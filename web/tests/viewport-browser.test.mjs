@@ -4,19 +4,19 @@ import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
 import {cdpBrowser} from '../../tools/browser/launch.mjs';
 import {fixtureReady} from './support/browser.mjs';
-let temp,browser,server,html,streaming=false;
+let temp,browser,server,html,streaming=false,holdActivation=false,releaseActivation;
 function once(s,from,to){if(s.split(from).length!==2)throw Error('viewport seed needs exactly one anchor: '+from);return s.replace(from,to);}
 beforeAll(async()=>{
  temp=mkdtempSync(resolve(tmpdir(),'exact-viewport-'));
- server=Bun.serve({port:0,fetch:req=>{if(new URL(req.url).pathname.startsWith('/enable/'))return Response.json('ready');const body=html;if(streaming){const at=body.lastIndexOf('<script>'),encoder=new TextEncoder();return new Response(new ReadableStream({start(controller){controller.enqueue(encoder.encode(body.slice(0,at)));setTimeout(()=>{controller.enqueue(encoder.encode(body.slice(at)));controller.close();},200);}}),{headers:{'content-type':'text/html','cache-control':'no-store'}});}return new Response(body,{headers:{'content-type':'text/html','cache-control':'no-store'}});}});
- const child=Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','viewport','--','--skip','viewport_bytes_and_seeded_growth'],{env:{...process.env,EXACT_VIEWPORT_OUTPUT:temp,EXACT_VIEWPORT_ORIGIN:server.url.origin},stdout:'inherit',stderr:'inherit'});
+ server=Bun.serve({port:0,fetch:req=>{if(new URL(req.url).pathname.startsWith('/enable/'))return Response.json('ready');const body=html;if(streaming){const at=body.lastIndexOf('<script>'),encoder=new TextEncoder();let timer,finish;return new Response(new ReadableStream({start(controller){controller.enqueue(encoder.encode(body.slice(0,at)));finish=()=>{if(releaseActivation===finish)releaseActivation=null;controller.enqueue(encoder.encode(body.slice(at)));controller.close();};if(holdActivation)releaseActivation=finish;else timer=setTimeout(finish,200);},cancel(){clearTimeout(timer);if(releaseActivation===finish)releaseActivation=null;}}),{headers:{'content-type':'text/html','cache-control':'no-store'}});}return new Response(body,{headers:{'content-type':'text/html','cache-control':'no-store'}});}});
+ const child=Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','viewport','viewport_publication'],{env:{...process.env,EXACT_VIEWPORT_OUTPUT:temp,EXACT_VIEWPORT_ORIGIN:server.url.origin},stdout:'inherit',stderr:'inherit'});
  expect(await child.exited).toBe(0);
 
  browser=await cdpBrowser();
 },120000);
 afterAll(async()=>{await browser?.close();server?.stop(true);if(temp)rmSync(temp,{recursive:true,force:true});});
 async function page(name,width,check,seed=s=>s,options={}){
- for(const variant of [name,name+'-two'])await onePage(variant,width,check,seed,options);
+ const results=[];for(const variant of [name,name+'-two'])results.push(await onePage(variant,width,check,seed,options));return results;
 }
 async function onePage(name,width,check,seed=s=>s,options={}){
  html=seed(readFileSync(resolve(temp,name+'.html'),'utf8'));
@@ -30,16 +30,18 @@ async function onePage(name,width,check,seed=s=>s,options={}){
   if(options.scriptDisabled)await send('Emulation.setScriptExecutionDisabled',{value:true});
   if(options.print)await send('Emulation.setEmulatedMedia',{media:'print'});
   if(options.safeArea)await send('Emulation.setSafeAreaInsetsOverride',{insets:options.safeArea});
-  await send('Emulation.setDeviceMetricsOverride',{width,height:600,deviceScaleFactor:1,mobile:false});
+  await send('Emulation.setDeviceMetricsOverride',{width,height:options.height||600,deviceScaleFactor:1,mobile:false});
   await send('Page.addScriptToEvaluateOnNewDocument',{source:`globalThis.viewportErrors=[];addEventListener('error',e=>viewportErrors.push(e.message));globalThis.viewportSeen=[];globalThis.viewportFirstFrame=null;const sample=()=>{for(const n of document.querySelectorAll('[data-testid=size]'))if(getComputedStyle(n).visibility!=='hidden'){viewportSeen.push(n.textContent);globalThis.viewportFirstFrame??=[n.textContent];}if(document.readyState!=='complete')requestAnimationFrame(sample);};requestAnimationFrame(sample);globalThis.viewportCLS=0;new PerformanceObserver(list=>{for(const e of list.getEntries())if(!e.hadRecentInput)viewportCLS+=e.value;}).observe({type:'layout-shift',buffered:true});`});
-  await send('Page.addScriptToEvaluateOnNewDocument',{source:`globalThis.guardAdded=0;globalThis.viewportPaints=[];new MutationObserver(records=>{for(const record of records)for(const node of record.addedNodes)if(node.nodeType===1&&node.matches('style[data-exact-viewport-pending]'))guardAdded++;}).observe(document,{childList:true,subtree:true});const capture=()=>{const content=document.querySelector('[data-testid=content]');if(content&&getComputedStyle(content).visibility==='visible')viewportPaints.push({sidebar:document.querySelectorAll('[data-testid=sidebar]').length,at:performance.now()});if(document.readyState!=='complete')requestAnimationFrame(capture);};requestAnimationFrame(capture);`});
+  await send('Page.addScriptToEvaluateOnNewDocument',{source:`globalThis.guardAdded=0;globalThis.viewportPaints=[];new MutationObserver(records=>{for(const record of records)for(const node of record.addedNodes)if(node.nodeType===1&&node.matches('style[data-exact-viewport-pending]'))guardAdded++;}).observe(document,{childList:true,subtree:true});const capture=()=>{const content=document.querySelector('[data-testid=content]');if(content&&getComputedStyle(content).visibility==='visible')viewportPaints.push({text:content.textContent,sidebar:document.querySelectorAll('[data-testid=sidebar]').length,at:performance.now()});if(document.readyState!=='complete')requestAnimationFrame(capture);};requestAnimationFrame(capture);`});
+  holdActivation=!!(streaming&&options.beforeActivate);
   await send('Page.navigate',{url:server.url.href});
+  if(options.beforeActivate)try{await options.beforeActivate(evaluate,send);expect(await evaluate(`document.readyState==='loading'`)).toBe(true);}finally{releaseActivation?.();holdActivation=false;}
   await fixtureReady({evaluate},name,`document.readyState==='complete'`);
   if(!options.scriptDisabled)await frames(evaluate);
   return await check(evaluate,send,name);
- }finally{await browser.cdp.send('Target.closeTarget',{targetId});}
+ }finally{releaseActivation?.();holdActivation=false;await browser.cdp.send('Target.closeTarget',{targetId});}
 }
-function exposeDoor(html){return once(html,'platformFirst();',"platformFirst();r.viewportDoor={deliver:complete,capabilities:[platformCapability],get verdict(){return verdict},get observation(){return {sequence:platformEntry.sequence,values:resources.filter(row=>row.platform).map(row=>row.value),observed:resources.filter(row=>row.platform).map(row=>row.platform.observed)}}};");}
+function exposeDoor(html){return once(html,'platformFirst();',"platformFirst();r.viewportDoor={deliver:complete,capabilities:[platformCapability],get verdict(){return verdict},get latest(){return Array.from(platformLatest.values())},get observation(){return {sequence:platformEntry.sequence,values:resources.filter(row=>row.platform).map(row=>row.value),observed:resources.filter(row=>row.platform).map(row=>row.platform.observed)}}};");}
 const frames=e=>e('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
 const visible=`id=>[...document.querySelectorAll('[data-testid="'+id+'"]')].filter(n=>n.getClientRects().length)`;
 async function cold(name,width,seed){return page(name,width,async e=>{
@@ -50,7 +52,17 @@ async function cold(name,width,seed){return page(name,width,async e=>{
  if(name.startsWith('data')){const expected=width+','+(name.includes('embed')?333:600);expect(value.size).toEqual([expected]);expect(value.first).toEqual([expected]);}
  return value;
  },seed);}
-async function refuses(check,seed){let applied=0;await expect(check(s=>{const next=seed(s);if(next===s)throw Error('viewport seed changed nothing');applied++;return next;})).rejects.toThrow();expect(applied).toBeGreaterThan(0);}
+let refusedSeeds=0;
+async function refuses(check,seed){
+ let applied=0,failure;
+ try{await check(s=>{const next=seed(s);if(next===s)throw Error('viewport seed changed nothing');applied++;return next;});}catch(error){failure=error;}
+ expect(applied).toBeGreaterThan(0);
+ expect(failure).toBeDefined();
+ const reason=failure.message.replace(/\x1b\[[0-9;]*m/g,'');
+ expect(reason).not.toMatch(/viewport seed needs|seed changed nothing|did not become ready|exceptionDetails/);
+ console.info('VIEWPORT_SEED_REFUSED='+JSON.stringify({seed:++refusedSeeds,reason:reason.slice(0,700)}));
+}
+
 async function layoutAcceptance(seed=s=>s){
  for(const name of ['data','data-dev'])await page(name,800,async(e,send)=>{
   expect(await e(`document.querySelector('[data-testid=size]').textContent`)).toBe('800,600');
@@ -64,7 +76,7 @@ async function layoutAcceptance(seed=s=>s){
 }
 test('layout viewport includes classic scrollbars and ignores document CSS widths',async()=>{await layoutAcceptance();},60000);
 test('content-box measurement seed fails the same viewport acceptance',async()=>{
- await refuses(layoutAcceptance,s=>once(s,'read:()=>[innerWidth,innerHeight]','read:()=>[document.documentElement.clientWidth,document.documentElement.clientHeight]'));
+ await refuses(layoutAcceptance,s=>once(s,'read:()=>[Math.round(innerWidth),Math.round(innerHeight)]','read:()=>[document.documentElement.clientWidth,document.documentElement.clientHeight]'));
 },60000);
 const lifetimeProbe=`globalThis.viewportListeners=[];const add=globalThis.addEventListener,remove=globalThis.removeEventListener;globalThis.addEventListener=function(type,callback,...rest){if(['resize','scroll','orientationchange','geometrychange','change'].includes(type))viewportListeners.push({type,callback,live:true});return add.call(this,type,callback,...rest);};globalThis.removeEventListener=function(type,callback,...rest){for(const row of viewportListeners)if(row.type===type&&row.callback===callback)row.live=false;return remove.call(this,type,callback,...rest);};globalThis.liveViewportListeners=()=>viewportListeners.filter(v=>v.live).map(v=>v.type);globalThis.viewportSamplesProbe=0;`;
 async function lifetimeAcceptance(seed=s=>s){
@@ -76,10 +88,12 @@ async function lifetimeAcceptance(seed=s=>s){
   expect(await e('viewportSamplesProbe-sampleBase')).toBe(0);
   await e(`dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}));`);await frames(e);
   expect(await e('viewportSamplesProbe-sampleBase')).toBe(1);
+  const published=await e('document.body.viewportDoor.observation');
   await e(`dispatchEvent(new Event('resize'));document.body.dispatchEvent(new Event('exact-retire'));globalThis.sampleBase=viewportSamplesProbe;`);await frames(e);
   expect(await e('viewportSamplesProbe-sampleBase')).toBe(0);
   expect(await e('liveViewportListeners()')).toEqual([]);
   expect(await e(`document.body.viewportDoor.deliver(document.body.viewportDoor.capabilities[0],{kind:'Platform',sequence:999,values:[[0,[900,600]]]})`)).toBe('OwnerGone');
+  expect(await e('document.body.viewportDoor.observation')).toEqual(published);
   expect(await e('viewportErrors')).toEqual([]);
  },s=>once(seed(s),'function platformRead(row){','function platformRead(row){viewportSamplesProbe++;'),{door:true,inject:lifetimeProbe});
 }
@@ -101,11 +115,12 @@ test('discarding events during a commit fails final-value acceptance',async()=>{
 },60000);
 async function adoptionAcceptance(seed=s=>s){
  for(const name of ['ratio','ratio-dev'])await page(name,800,async e=>{
+  expect(await e('globalThis.adoptionInput')).toEqual([[390]]);
   expect(await e('viewportErrors')).toEqual([]);
   expect(await e(`globalThis.adoptedRatio`)).toBe(String(100/390));
   expect(await e(`document.querySelector('[data-testid=ratio]').textContent`)).toBe('0.125');
   expect(await e('document.body.viewportDoor.verdict')).toBe('Accepted');
- },s=>once(seed(s),'adopt(r,view());',`adopt(r,view());globalThis.adoptedRatio=r.querySelector('[data-testid=ratio]').textContent;`),{door:true});
+ },s=>once(seed(s),'adopt(r,view());',`globalThis.adoptionInput=resources.filter(row=>row.platform).map(row=>row.value);adopt(r,view());globalThis.adoptedRatio=r.querySelector('[data-testid=ratio]').textContent;`),{door:true});
 }
 test('adoption uses the baked nonzero size and the first measured turn enters the door',async()=>{await adoptionAcceptance();},60000);
 test('zero-size adoption seed fails the same ratio acceptance',async()=>{
@@ -155,9 +170,10 @@ async function leafAcceptance(seed=s=>s){
  },s=>countPrimitives(seed(s)),{door:true,inject:primitiveProbe});
 }
 test('scalar leaf edits compose with retained ranges and a foreign preceding node',async()=>{await leafAcceptance();},60000);
-test('an incomplete leaf adapter fails the same scalar edit acceptance',async()=>{
- await refuses(leafAcceptance,s=>once(s,'firstChild:node,physical:node.parentNode,insertBefore(child,before){node.parentNode.insertBefore(child,before)}', 'physical:node.parentNode'));
+test('dropping a retained range input fails the same scalar edit acceptance',async()=>{
+ await refuses(leafAcceptance,s=>once(s,"function viewportList(id,key,inputs,compute){", "function viewportList(id,key,inputs,compute){inputs=[];"));
 },60000);
+
 async function paintAcceptance(kind,seed=s=>s){
  const name=kind==='refused'?'refused':kind==='agree'||kind==='differ'?'presence':'data';
  const width=kind==='agree'?480:960;
@@ -196,14 +212,14 @@ test('the mount is revealed after refusal, activation error, missing activation,
 },60000);
 test('paint, reveal, fallback, print and guard-removal seeds fail their unchanged checks',async()=>{
  const seeds=[
-  ['agree',s=>once(s,'if(!((innerWidth>=640)!==false))return;','if(false)return;')],
+  ['agree',s=>once(s,'if((v[0]>=640)!==false)document.head.append(guard);','if(true)document.head.append(guard);')],
   ['differ',s=>once(s,'visibility:hidden!important','visibility:visible!important')],
-  ['refused',s=>once(s,'r._viewportReveal?.();','')],
+  ['refused',s=>once(once(s,"r._viewportReveal?.();addEventListener('resize',platformChanged);","addEventListener('resize',platformChanged);"),'r._viewportReveal?.();})();','})();')],
   ['error',s=>once(s,"addEventListener('error',reveal);",'')],
   ['missing',s=>once(s,'timer=setTimeout(reveal,1000)','timer=setTimeout(()=>{},1000)')],
   ['noscript',s=>s.replace('<body>','<body style="visibility:hidden">')],
   ['print',s=>once(s,'@media screen{body,body *','@media all{body,body *')],
-  ['differ',s=>once(s,'guard.remove();','void guard;')],
+  ['differ',s=>once(s,'reveal=()=>{guard.remove();','reveal=()=>{void guard;')],
  ];
  for(const [kind,seed]of seeds)await refuses(s=>paintAcceptance(kind,s),seed);
 },60000);
@@ -286,4 +302,198 @@ test('displayed dimensions compare actual sizes and never paint baked numbers',a
 },60000);
 test('using a foreign sibling as the range cursor fails the same scalar and crossing check',async()=>{
  await refuses(leafAcceptance,s=>once(s,'while(node&&node!==parent.end&&!node._viewportEdge&&!node.dataset?.k)','while(false)'));
+},60000);
+
+async function rowAdoptionAcceptance(seed=s=>s,focus=false,nested=false,foreignTag='aside'){
+ streaming=true;
+ try {for(const size of [8,64])for(const suffix of ['', '-dev'])await page('adopt-'+(nested?'nested-':'')+size+suffix,480,async e=>{
+  expect(await e('viewportErrors')).toEqual([]);
+  expect(await e(`originalRow===document.querySelector('[data-testid=adopt-row]')`)).toBe(true);
+  expect(await e('originalRow.value')).toBe('Draft before activation');
+  expect(await e('adoptionWork.created')).toBe(0);
+  if(focus){expect(await e('adoptionWork.moves')).toBe(0);expect(await e('document.activeElement===originalRow')).toBe(true);expect(await e('hostAside.isConnected')).toBe(true);}
+ },seed,{inject:`globalThis.adoptionWork={created:0,moves:0};const create=document.createElement.bind(document);document.createElement=(tag,...args)=>{if(tag==='input')adoptionWork.created++;return create(tag,...args);};const insert=Node.prototype.insertBefore;Node.prototype.insertBefore=function(node,before){if(node.isConnected&&node.nodeType===1){adoptionWork.moves++;(adoptionWork.moved??=[]).push(node.tagName+':'+node.dataset.k);}return insert.call(this,node,before);};`,beforeActivate:async(e,send)=>{
+  await fixtureReady({evaluate:e},'streamed rows',`document.querySelectorAll('[data-testid=adopt-row]').length===${size}`);
+  await e(`globalThis.originalRow=document.querySelector('[data-testid=adopt-row]');originalRow.focus();`);
+  expect(await e('document.activeElement===originalRow')).toBe(true);
+  await send('Input.insertText',{text:'Draft before activation'});
+  if(focus)await e(`globalThis.hostAside=document.createElement(${JSON.stringify(foreignTag)});hostAside.textContent='Host';originalRow.before(hostAside);adoptionWork.created=0;`);
+ }});}finally{streaming=false;}
+}
+test('streamed list adoption keeps the original drafted input and creates zero rows',async()=>{await rowAdoptionAcceptance();},60000);
+test('returning before adoption fails the same node and row count acceptance',async()=>{
+ await refuses(rowAdoptionAcceptance,s=>once(s,'function adopt(parent,rows){','function adopt(parent,rows){return;'));
+},60000);
+test('initial ranges move zero rows and keep focus and unkeyed host children',async()=>{await rowAdoptionAcceptance(s=>s,true);},60000);
+test('moving adopted rows or collecting unkeyed children fails the same focus acceptance',async()=>{
+ for(const seed of [
+  s=>once(s,"parent.insertBefore(end,last?last.nextSibling:cursor);","parent.insertBefore(end,first||cursor);"),
+  s=>once(s,"if(!node.dataset.k)continue;",""),
+ ])await refuses(s=>rowAdoptionAcceptance(s,true),seed);
+},60000);
+
+async function integerAcceptance(seed=s=>s){
+ for(const name of ['data','data-dev'])await page(name,480,async e=>{
+  expect(await e('viewportErrors')).toEqual([]);
+  expect(await e(`document.querySelector('[data-testid=size]').textContent`)).toBe('640,600');
+  expect(await e('document.body.viewportDoor.verdict')).toBe('Accepted');
+  const published=await e('document.body.viewportDoor.observation');
+  expect(await e(`document.body.viewportDoor.deliver(document.body.viewportDoor.capabilities[0],{kind:'Platform',sequence:999,values:[[0,[639.5,600]]]})`)).toBe('Shape');
+  expect(await e('document.body.viewportDoor.observation')).toEqual(published);
+  await e(`Object.defineProperty(window,'innerWidth',{configurable:true,value:NaN});dispatchEvent(new Event('resize'));`);await frames(e);
+  expect(await e('document.body.viewportDoor.latest')).toEqual([[640,600]]);
+  await e(`document.querySelector('button').click()`);
+  expect(await e(`document.querySelector('[data-testid=size]').textContent`)).toBe('640,600');
+  expect(await e('document.body.viewportDoor.verdict')).toBe('Accepted');
+ },seed,{door:true,inject:`Object.defineProperty(window,'innerWidth',{configurable:true,value:639.5});`});
+}
+test('fractional dimensions activate as integers and invalid samples never enter replay',async()=>{await integerAcceptance();},60000);
+test('unrounded and unvalidated samples fail the same integer and replay acceptance',async()=>{
+ for(const seed of [s=>once(s,'read:()=>[Math.round(innerWidth),Math.round(innerHeight)]','read:()=>[innerWidth,Math.round(innerHeight)]'),s=>once(s,'if(!row.platform.valid(value))continue;','')])await refuses(integerAcceptance,seed);
+},60000);
+
+async function fieldPaintAcceptance(seed=s=>s,kinds=['fields','document','derive','local','param'],width=480){
+ streaming=true;
+ try {for(const kind of kinds)for(const suffix of ['', '-dev'])await page('paint-'+kind+suffix,width,async e=>{
+  expect(await e('viewportErrors')).toEqual([]);
+  expect(await e('guardAdded')).toBe(0);
+  expect(await e('viewportPaints.length')).toBeGreaterThan(0);
+  expect(await e(`performance.getEntriesByType('paint').find(p=>p.name==='first-contentful-paint').startTime<activationAt`)).toBe(true);
+ },s=>once(seed(s),'adopt(r,view());','globalThis.activationAt=performance.now();adopt(r,view());'),{height:844});}finally{streaming=false;}
+}
+for(const kind of ['fields','document','derive','local','param'])test('first paint compares '+kind+' without hiding equal answers',async()=>{await fieldPaintAcceptance(s=>s,[kind]);},60000);
+test('whole-width paint classification fails each equal-answer acceptance',async()=>{
+ for(const kind of ['fields','document','derive','local','param'])await refuses(seed=>fieldPaintAcceptance(seed,[kind]),s=>once(s,'if((v[0]>=640)!==false'+(kind==='fields'?'||v[1]!==844':'')+')document.head.append(guard);','if(v[0]!==390)document.head.append(guard);'));
+},60000);
+
+async function earlyResizeAcceptance(seed=s=>s){
+ streaming=true;
+ try {for(const name of ['presence','presence-dev'])await page(name,480,async e=>{
+  expect(await e('viewportErrors')).toEqual([]);
+  expect(await e('liveViewportListeners()')).toEqual(['resize']);
+  expect(await e('maximumResizeListeners')).toBe(1);
+  expect(await e(`document.querySelectorAll('[data-testid=sidebar]').length`)).toBe(1);
+  expect(await e(`viewportPaints.filter(frame=>frame.at>=resizedAt).every(frame=>frame.sidebar===1)`)).toBe(true);
+ },s=>once(seed(s),'const check=()=>{',"const check=()=>{if(document.querySelector('[data-testid=content]'))globalThis.resizedAt=performance.now();"),{inject:lifetimeProbe+`globalThis.maximumResizeListeners=0;const register=globalThis.addEventListener;globalThis.addEventListener=function(...args){const value=register.apply(this,args);maximumResizeListeners=Math.max(maximumResizeListeners,liveViewportListeners().filter(type=>type==='resize').length);return value;};`,beforeActivate:async(e,send)=>{
+  await fixtureReady({evaluate:e},'preactivation content',`!!document.querySelector('[data-testid=content]')`);
+  await send('Emulation.setDeviceMetricsOverride',{width:960,height:600,deviceScaleFactor:1,mobile:false});await frames(e);
+  expect(await e(`document.readyState!=='complete'`)).toBe(true);
+  expect(await e(`getComputedStyle(document.querySelector('[data-testid=content]')).visibility`)).toBe('hidden');
+  expect(await e('liveViewportListeners()')).toEqual(['resize']);
+ }});}finally{streaming=false;}
+}
+test('resize before activation guards the baked arm and transfers its single listener',async()=>{await earlyResizeAcceptance();},60000);
+test('a fixed guard and overlapping listeners fail the same early-resize acceptance',async()=>{
+ for(const seed of [s=>once(s,"addEventListener('resize',check);",''),s=>once(s,"r._viewportReveal?.();addEventListener('resize',platformChanged);","addEventListener('resize',platformChanged);")])await refuses(earlyResizeAcceptance,seed);
+},60000);
+
+async function refusedLeafAcceptance(seed=s=>s){
+ for(const size of [8,64])for(const suffix of ['', '-dev'])await page('refused-leaf-'+size+suffix,480,async(e,send)=>{
+  await e(`globalThis.retainedNodes=Array.from(document.querySelectorAll('[data-testid=retained]'));`);
+  const before=await e('({...primitiveWork})');await e('globalThis.beforeWrites=primitiveWork.writes');
+  await send('Emulation.setDeviceMetricsOverride',{width:800,height:600,deviceScaleFactor:1,mobile:false});await frames(e);
+  expect(await e('document.body.viewportDoor.verdict')).toBe('CommitRefused');
+  expect(await e(`retainedNodes.every(node=>node.isConnected&&node.textContent==='Before')`)).toBe(true);
+  expect(await e('primitiveWork.writes-beforeWrites'),).toBe(0);
+  const start=await e('({...primitiveWork})'),at=performance.now();
+  await e(`document.querySelector('[data-testid=fix]').click()`);
+  expect(await e('viewportErrors')).toEqual([]);
+  expect(await e('document.body.viewportDoor.verdict')).toBe('Accepted');
+  expect(await e(`Array.from(document.querySelectorAll('[data-testid=retained]'),node=>node.textContent)`)).toEqual(Array(size).fill('After'));
+  expect(await e(`retainedNodes.every((node,i)=>node===document.querySelectorAll('[data-testid=retained]')[i])`)).toBe(true);
+  const after=await e('({...primitiveWork})');
+  expect(after.turns-start.turns).toBe(1);expect(after.rows-start.rows).toBeLessThanOrEqual(size);expect(after.bindings-start.bindings).toBeLessThanOrEqual(size+4);expect(after.writes-start.writes).toBe(size+1);
+  console.info('VIEWPORT_REPAIR_COST='+JSON.stringify({size,suffix,rows:after.rows-start.rows,bindings:after.bindings-start.bindings,writes:after.writes-start.writes,ms:performance.now()-at}));
+ },s=>countPrimitives(seed(s)),{door:true,inject:primitiveProbe});
+}
+test('a refused crossing leaves retained rows responsive to the repairing scalar action',async()=>{await refusedLeafAcceptance();},60000);
+test('stale retained range inputs fail the same refused-crossing repair acceptance',async()=>{
+ await refuses(refusedLeafAcceptance,s=>once(s,'function viewportList(id,key,inputs,compute){','function viewportList(id,key,inputs,compute){inputs=[];'));
+},60000);
+
+test('nested initial ranges preserve draft and focus with zero moves at both sizes',async()=>{await rowAdoptionAcceptance(s=>s,true,true);},60000);
+async function fractionalPaintAcceptance(seed=s=>s){
+ streaming=true;
+ try {for(const name of ['presence','presence-dev'])await page(name,480,async e=>{
+  expect(await e('viewportErrors')).toEqual([]);
+  expect(await e('guardAdded')).toBe(1);
+  expect(await e('viewportPaints.length')).toBeGreaterThan(0);
+  expect(await e('viewportPaints.every(frame=>frame.sidebar===1)')).toBe(true);
+ },seed,{inject:`Object.defineProperty(window,'innerWidth',{configurable:true,value:639.5});`});}finally{streaming=false;}
+}
+test('first paint classifies a fractional dimension only after rounding and validation',async()=>{await fractionalPaintAcceptance();},60000);
+test('an unrounded guard fails the same fractional first-paint acceptance',async()=>{
+ await refuses(fractionalPaintAcceptance,s=>once(s,'const v=[Math.round(innerWidth)];','const v=[innerWidth];'));
+},60000);
+async function guardCostAcceptance(seed=s=>s){
+ streaming=true;
+ try{for(const size of [8,64])for(const suffix of ['', '-dev'])await page('adopt-'+size+suffix,480,async e=>{
+  expect(await e('viewportErrors')).toEqual([]);
+  expect(await e('guardWork.checks')).toBe(9);
+  expect(await e('guardWork.reads')).toBe(10);
+  expect(await e(`guardRows.every((node,i)=>node===document.querySelectorAll('[data-testid=adopt-row]')[i])`)).toBe(true);
+ },s=>once(seed(s),'const check=()=>{','const check=()=>{guardWork.checks++;'),{inject:`globalThis.guardWork={checks:0,reads:0};const width=Object.getOwnPropertyDescriptor(window,'innerWidth');Object.defineProperty(window,'innerWidth',{...width,get(){guardWork.reads++;return width.get.call(window);}});`,beforeActivate:async(e,send)=>{
+  await fixtureReady({evaluate:e},'guard workload',`document.querySelectorAll('[data-testid=adopt-row]').length===${size}`);
+  await e(`globalThis.guardRows=Array.from(document.querySelectorAll('[data-testid=adopt-row]'));`);
+  const at=performance.now();await send('Emulation.setDeviceMetricsOverride',{width:960,height:600,deviceScaleFactor:1,mobile:false});await frames(e);
+  await e(`for(let i=0;i<7;i++)dispatchEvent(new Event('resize'));`);
+  expect(await e('guardWork')).toEqual({checks:9,reads:9});
+  console.info('VIEWPORT_GUARD_COST='+JSON.stringify({size,suffix,events:8,checks:9,reads:9,ms:performance.now()-at}));
+ }});}finally{streaming=false;}
+}
+test('eight preactivation resizes cost nine guard evaluations at eight and sixty-four rows',async()=>{await guardCostAcceptance();},60000);
+test('repeating a guard evaluation exceeds its unchanged count law',async()=>{
+ await refuses(guardCostAcceptance,s=>once(s,'check();document.currentScript.remove();','check();check();document.currentScript.remove();'));
+},60000);
+
+async function routedPaintAcceptance(seed=s=>s){
+ streaming=true;
+ try{for(const name of ['paint-navigate','paint-navigate-dev'])await page(name,960,async e=>{
+  expect(await e('viewportErrors')).toEqual([]);
+  expect(await e('guardAdded')).toBe(1);
+  expect(await e('viewportPaints.length')).toBeGreaterThan(0);
+  expect(await e(`viewportPaints.every(frame=>frame.text==='Wide')`)).toBe(true);
+ },seed);}finally{streaming=false;}
+}
+test('routed input attachment retains the first-paint guard before different answers',async()=>{await routedPaintAcceptance();},60000);
+test('a missing routed guard fails its streamed different-answer acceptance',async()=>{
+ await refuses(routedPaintAcceptance,s=>once(s,'visibility:hidden!important','visibility:visible!important'));
+},60000);
+
+async function invalidPaintAcceptance(seed=s=>s){
+ streaming=true;
+ try {for(const name of ['data','data-dev'])await page(name,480,async e=>{
+  expect(await e('guardAdded')).toBe(0);
+  expect(await e('viewportErrors')).toEqual([]);
+  expect(await e('document.body.viewportDoor.verdict')).toBe('Accepted');
+  expect(await e(`document.querySelector('[data-testid=size]').textContent`)).toBe('390,844');
+  await e(`document.querySelector('button').click();Object.defineProperty(window,'innerWidth',{configurable:true,value:640});dispatchEvent(new Event('resize'));`);await frames(e);
+  expect(await e(`document.querySelector('[data-testid=size]').textContent`)).toBe('640,600');
+ },seed,{door:true,inject:`Object.defineProperty(window,'innerWidth',{configurable:true,value:NaN});`});}finally{streaming=false;}
+}
+test('an invalid first sample leaves the bake visible and still attaches controls',async()=>{await invalidPaintAcceptance();},60000);
+test('comparing an invalid guard sample fails its same visible-bake acceptance',async()=>{
+ await refuses(invalidPaintAcceptance,s=>once(s,'if(!v.every(n=>Number.isInteger(n)&&n>=0))return;',''));
+},60000);
+test('an unkeyed host input is skipped when stamping view-owned input rows',async()=>{await rowAdoptionAcceptance(s=>s,true,false,'input');},60000);
+
+async function coldParityAcceptance(seed=s=>s){
+ for(const name of ['presence','presence-dev','style','style-dev','data','data-dev']){
+  const live=await page(name,480,async(e,send)=>{
+   await send('Emulation.setDeviceMetricsOverride',{width:960,height:600,deviceScaleFactor:1,mobile:false});await frames(e);
+   expect(await e('viewportErrors')).toEqual([]);
+   return e(`(()=>{const q=${visible};return {content:q('content').map(n=>n.textContent),sidebar:q('sidebar').length,style:q('style').map(n=>getComputedStyle(n).color),size:q('size').map(n=>n.textContent)};})()`);
+  },seed);
+  const fresh=await cold(name,960,seed);
+  expect(live.length).toBe(2);expect(fresh.length).toBe(2);
+  expect(live).toEqual(fresh.map(({content,sidebar,style,size})=>({content,sidebar,style,size})));
+ }
+}
+test('live width changes equal cold publications for structure, styles and displayed sizes',async()=>{await coldParityAcceptance();},60000);
+test('replaying the bake fails the same cold and live comparison',async()=>{
+ await refuses(coldParityAcceptance,s=>once(s,'platformLatest.set(i,value.slice());','platformLatest.set(i,value.map((n,j)=>j===0?390:n));'));
+},60000);
+test('a shared action uses only the painted route arguments for its comparison facts',async()=>{await fieldPaintAcceptance(s=>s,['shared'],720);},60000);
+test('an unselected shared action comparison fails its same painted-route acceptance',async()=>{
+ await refuses(seed=>fieldPaintAcceptance(seed,['shared'],720),s=>once(s,'if((v[0]>=800)!==false)document.head.append(guard);','if((v[0]>=800)!==false||(v[0]>=640)!==false)document.head.append(guard);'));
 },60000);

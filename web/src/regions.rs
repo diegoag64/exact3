@@ -261,7 +261,7 @@ fn top(plan: &Plan, runner: &Runner<()>) -> Result<Value, String> {
         .ok_or("region top".into())
 }
 
-fn selection(plan: &Plan, runner: &Runner<()>) -> Result<BTreeMap<u32, usize>, String> {
+pub(crate) fn selection(plan: &Plan, runner: &Runner<()>) -> Result<BTreeMap<u32, usize>, String> {
     let mut selected = BTreeMap::new();
     let guards = plan.facts.name_guards.get_or_init(|| {
         plan.regions

@@ -1,4 +1,4 @@
 [viewport_helper]
-# Width-only publication: resize sampling, transactional observation and retirement.
-raw = 3611
-brotli = 1034
+# Rounded, validated samples and the transfer from the preactivation resize guard.
+raw = 3672
+brotli = 1054

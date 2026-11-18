@@ -66,7 +66,7 @@ pub(crate) fn slots<'a>(plan: &'a Plan) -> &'a BTreeSet<u32> {
     })
 }
 pub(crate) fn enabled(plan: &Plan) -> bool {
-    crate::bindings::scoped(plan) && !slots(plan).is_empty()
+    !crate::viewport_list::enabled(plan) && crate::bindings::scoped(plan) && !slots(plan).is_empty()
 }
 pub(crate) fn indices(plan: &Plan, codes: &[exact_plan::Code]) -> Vec<usize> {
     if !enabled(plan) {
@@ -148,15 +148,11 @@ pub(crate) fn wire(plan: &Plan, mut script: String) -> Result<String, String> {
         })
         .collect::<Vec<_>>()
         .join(",");
-    let helper = if crate::viewport_list::enabled(plan) {
-        range_parent(include_str!("leaf-updates.js"))?
-    } else {
-        include_str!("leaf-updates.js").into()
-    };
+    let helper = include_str!("leaf-updates.js");
     let helper = if plan.facts.development {
-        instrument(&helper)?
+        instrument(helper)?
     } else {
-        helper
+        helper.into()
     };
     crate::active::events::replace_once(
         &script,
@@ -166,9 +162,6 @@ pub(crate) fn wire(plan: &Plan, mut script: String) -> Result<String, String> {
             helper
         ),
     )
-}
-fn range_parent(source: &str) -> Result<String, String> {
-    crate::active::events::replace_once(source, "firstElementChild:node", "firstElementChild:node,firstChild:node,physical:node.parentNode,insertBefore(child,before){node.parentNode.insertBefore(child,before)}")
 }
 #[cfg(test)]
 #[path = "leaf_updates_tests.rs"]

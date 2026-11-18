@@ -29,6 +29,7 @@ pub(crate) fn escape(text: &str) -> String {
 #[derive(Default)]
 pub(crate) struct Page {
     pub html: String,
+    pub viewport_reads: Option<exact_runner::viewport_reads::Reads>,
     pub root_height: bool,
     pub head: exact_runner::head::Head,
     pub elements: BTreeMap<String, Range>,
@@ -80,6 +81,22 @@ pub(crate) fn project(
         head: runner.head(),
         ..Page::default()
     };
+    if crate::resource::sources::platforms(plan) {
+        let mut selected = crate::plan::Plan::new(plan);
+        selected.facts.route_arms =
+            Some(crate::regions::selection(plan, runner).map_err(unsupported)?);
+        let handlers = selected
+            .nodes
+            .iter()
+            .filter(|n| crate::regions::included(&selected, n.parent, n.arm))
+            .flat_map(|n| n.handlers.iter())
+            .collect::<Vec<_>>();
+        page.viewport_reads = Some(exact_runner::viewport_reads::Reads::of_codes(
+            plan,
+            &crate::regions::codes(&selected),
+            &handlers,
+        ));
+    }
     let mut context = Context {
         plan,
         map,

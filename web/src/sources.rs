@@ -780,28 +780,71 @@ pub(crate) fn platforms(plan: &Plan) -> bool {
 /// Native and browser names share the runner's field inventory. An unavailable
 /// browser fact is refused before publication rather than guessed.
 pub(crate) fn omit_unread_viewport(plan: &mut exact_plan::Plan) {
-    if plan.resources.is_empty()
-        || !plan.mutation_refreshes.is_empty()
-        || !plan
-            .resources
-            .iter()
-            .all(|row| plan.str(row.source) == exact_runner::viewport::SOURCE)
-    {
+    use exact_plan::Operand;
+    let Ok(code) = exact_runner::vm::instructions(&plan.code).collect::<Result<Vec<_>, _>>() else {
         return;
-    }
-    let mut read = false;
-    plan.each_code(&mut |code| {
-        for instruction in exact_runner::vm::instructions(plan.code(code)) {
-            read |= instruction.map_or(true, |i| {
-                i.op.operands()
-                    .contains(&exact_plan::Operand::Idx("resources"))
-            });
+    };
+    let mut read = std::collections::BTreeSet::new();
+    let mut references = Vec::new();
+    for i in code {
+        let mut offset = i.pc + 1;
+        for (operand, arg) in i.op.operands().iter().zip(i.args) {
+            if *operand == Operand::Idx("resources") {
+                read.insert(arg as usize);
+                references.push((offset, arg as usize));
+            }
+            offset += match operand {
+                Operand::U8 | Operand::Enum(_) => 1,
+                Operand::U16 => 2,
+                Operand::F64 => 8,
+                _ => 4,
+            };
         }
-    });
-    if !read {
-        plan.resources.clear();
     }
+    read.extend(
+        plan.resources
+            .iter()
+            .filter_map(|r| r.placeholder.map(|id| id.0 as usize)),
+    );
+    read.extend(
+        plan.mutation_refreshes
+            .iter()
+            .map(|r| r.resource.0 as usize),
+    );
+    let mut next = 0_u32;
+    let map = plan
+        .resources
+        .iter()
+        .enumerate()
+        .map(|(id, row)| {
+            if read.contains(&id) || plan.str(row.source) != exact_runner::viewport::SOURCE {
+                let index = next;
+                next += 1;
+                Some(index)
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>();
+    for (offset, old) in references {
+        plan.code.to_mut()[offset..offset + 4].copy_from_slice(&map[old].unwrap().to_le_bytes());
+    }
+    for row in &mut plan.resources {
+        if let Some(id) = &mut row.placeholder {
+            id.0 = map[id.0 as usize].unwrap();
+        }
+    }
+    for row in &mut plan.mutation_refreshes {
+        row.resource.0 = map[row.resource.0 as usize].unwrap();
+    }
+    let mut id = 0;
+    plan.resources.retain(|_| {
+        let keep = map[id].is_some();
+        id += 1;
+        keep
+    });
 }
+
 pub(crate) fn viewport_admit(
     plan: &Plan,
     embedded: bool,
@@ -818,6 +861,13 @@ pub(crate) fn viewport_admit(
         }
     }
     Ok(())
+}
+fn viewport_size(name: &str) -> Option<&'static str> {
+    match name {
+        "width" => Some("Math.round(innerWidth)"),
+        "height" => Some("Math.round(innerHeight)"),
+        _ => None,
+    }
 }
 pub(crate) fn platform_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Checked<String> {
     if !row.args.is_empty()
@@ -836,37 +886,15 @@ pub(crate) fn platform_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Check
     let mut names = Vec::new();
     for f in plan.type_(row.ty).fields.iter() {
         let name = plan.str(plan.field(f).name);
-        values.push(match name {
-            "width" => "innerWidth",
-            "height" => "innerHeight",
-            _ => {
-                return Err(format!(
-                    "viewport.{name} is not provided on the web yet; use width and height"
-                ))
-            }
-        });
+        values.push(viewport_size(name).ok_or_else(|| {
+            format!("viewport.{name} is not provided on the web yet; use width and height")
+        })?);
         names.push(name);
     }
     let reads = exact_runner::viewport_reads::Reads::of(plan);
     let mut keys = Vec::new();
     for (index, name) in names.iter().enumerate().filter(|(_, n)| reads.reads(n)) {
-        // Ask the runner about one fact at a time: a whole height does not
-        // turn a width comparison into a whole-width dependency.
-        let mut one = (**plan).clone();
-        let hidden = exact_plan::StrId(one.strings.len() as u32);
-        one.strings.push("unreadViewportFact");
-        let mask = one
-            .fields
-            .iter()
-            .map(|f| one.str(f.name) != *name)
-            .collect::<Vec<_>>();
-        for (field, mask) in one.fields.iter_mut().zip(mask) {
-            if mask {
-                field.name = hidden;
-            }
-        }
-        let fact = exact_runner::viewport_reads::Reads::of(&one);
-        if let Some(media) = fact.media() {
+        if let Some(media) = reads.media_for(name) {
             for m in media {
                 keys.push(viewport_comparison(&m, &format!("v[{index}]"))?);
             }
@@ -905,18 +933,28 @@ pub(crate) fn platform_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Check
     Ok(format!("{{platform:{{read:()=>[{body}],key:v=>{key},valid:v=>{validation}}},value:{initial},enabled:{enabled},pending:false,failed:false,failure:null,active:null,gate:()=>{gate}}}"))
 }
 /// Hide the mount only while the measured answers differ from the snapshot.
-const PAINT_READY: &str = "r._viewportReveal?.();})();</script>";
+const PAINT_READY: &str = "platformFirst();r._viewportReveal?.();";
 pub(crate) fn before_paint(plan: &Plan, script: String) -> Checked<String> {
     if !platforms(plan) {
         return Ok(script);
     }
+    let script = crate::active::events::replace_once(
+        &script,
+        "adopt(r,view());",
+        "document.currentScript.remove();adopt(r,view());",
+    )?;
     crate::active::events::replace_once(
         &script,
         "turn(()=>{});})();</script>",
-        &format!("platformFirst();{PAINT_READY}"),
+        &[PAINT_READY, "})();</script>"].concat(),
     )
 }
-pub(crate) fn paint_guard(plan: &Plan, html: String, document: bool) -> Checked<String> {
+pub(crate) fn paint_guard(
+    plan: &Plan,
+    html: String,
+    document: bool,
+    painted: Option<&exact_runner::viewport_reads::Reads>,
+) -> Checked<String> {
     match html.matches(PAINT_READY).count() {
         0 => return Ok(html),
         1 => (),
@@ -927,42 +965,37 @@ pub(crate) fn paint_guard(plan: &Plan, html: String, document: bool) -> Checked<
             "an embedded mount does not measure itself yet; publish a standalone document".into(),
         );
     }
-    let reads = exact_runner::viewport_reads::Reads::of(plan);
+    let all = exact_runner::viewport_reads::Reads::of(plan);
+    let reads = painted.unwrap_or(&all);
     let baked = exact_runner::viewport::Viewport::default();
-    let differences = if let Some(media) = reads.media() {
-        media
-            .iter()
-            .map(|m| {
-                Ok(format!(
+    let mut differences = Vec::new();
+    let mut inputs = Vec::new();
+    for (field, size) in [("width", baked.width), ("height", baked.height)] {
+        if !reads.reads(field) {
+            continue;
+        }
+        let input = format!("v[{}]", inputs.len());
+        inputs.push(viewport_size(field).expect("admitted size"));
+        if let Some(media) = reads.media_for(field) {
+            for m in media {
+                differences.push(format!(
                     "({})!=={}",
-                    viewport_comparison(
-                        m,
-                        if m.fact == "width" {
-                            "innerWidth"
-                        } else {
-                            "innerHeight"
-                        }
-                    )?,
+                    viewport_comparison(&m, &input)?,
                     m.holds(&baked)
-                ))
-            })
-            .collect::<Checked<Vec<_>>>()?
-    } else {
-        [
-            ("width", "innerWidth", baked.width),
-            ("height", "innerHeight", baked.height),
-        ]
-        .into_iter()
-        .filter(|(field, _, _)| reads.reads(field))
-        .map(|(_, input, size)| format!("{input}!=={size}"))
-        .collect()
-    };
+                ));
+            }
+        } else {
+            differences.push(format!("{input}!=={size}"));
+        }
+    }
+    let inputs = inputs.join(",");
     let condition = if differences.is_empty() {
         "false".into()
     } else {
         differences.join("||")
     };
-    let guard = format!("<script>(()=>{{if(!({condition}))return;const root=document.currentScript.parentElement,guard=document.createElement('style');guard.dataset.exactViewportPending='';guard.textContent='@media screen{{body,body *{{visibility:hidden!important}}}}';document.head.append(guard);const reveal=()=>{{guard.remove();clearTimeout(timer);removeEventListener('error',reveal);delete root._viewportReveal;}},timer=setTimeout(reveal,1000);root._viewportReveal=reveal;addEventListener('error',reveal);}})();</script>");
+    let guard = format!("<script>(()=>{{const root=document.currentScript.parentElement,guard=document.createElement('style');guard.dataset.exactViewportPending='';guard.textContent='@media screen{{body,body *{{visibility:hidden!important}}}}';const check=()=>{{const v=[{inputs}];if(!v.every(n=>Number.isInteger(n)&&n>=0))return;if({condition})document.head.append(guard);else guard.remove();}},reveal=()=>{{guard.remove();clearTimeout(timer);removeEventListener('resize',check);removeEventListener('error',reveal);delete root._viewportReveal;}},timer=setTimeout(reveal,1000);root._viewportReveal=reveal;addEventListener('error',reveal);addEventListener('resize',check);check();document.currentScript.remove();}})();</script>");
+
     crate::active::events::replace_once(&html, "<body>", &format!("<body>{guard}"))
 }
 fn viewport_comparison(
@@ -991,6 +1024,11 @@ pub(crate) fn routed_platforms(plan: &Plan, script: String) -> Checked<String> {
     if !platforms(plan) {
         return Ok(script);
     }
+    let script = crate::active::events::replace_once(
+        &script,
+        "if(before?.[0]!==focused[0]||before?.[2]!==focused[2])routeFocus();",
+        "if(published&&(before?.[0]!==focused[0]||before?.[2]!==focused[2]))routeFocus();",
+    )?;
     crate::active::events::replace_once(&script,"function routeGates(){for(const [index,row]of resources.entries()){","function routeGates(){platformReplay();for(const [index,row]of resources.entries()){if(row.platform){platformGate(row,forced.has(index));continue;}")
 }
 fn platform_wire(plan: &Plan, mut runtime: String) -> Checked<String> {
@@ -1065,9 +1103,9 @@ for(const i of platformRows){const row=resources[i];row.platform.observed=row.va
 const platformCapability=Object.freeze({session,generation,owner,ticket:++ticket,kind:'Subscription'}),platformEntry={platform:true,capability:platformCapability,status:'Subscribed',get sequence(){return resources[platformRows[0]].platform.sequence;}};book.set(platformCapability,platformEntry);/*platform.capability*/
 function platformDeliver(entry,reply){if(!r.isConnected)platformRetire();if(hidden||entry.status!=='Subscribed')return 'OwnerGone';if(!Number.isSafeInteger(reply.sequence)||reply.sequence<=entry.sequence)return 'StaleSequence';if(!Array.isArray(reply.values)||reply.values.some(v=>!Array.isArray(v)||v.length!==2||!platformIndices.has(v[0])))return 'WrongResource';if(reply.values.some(([i,v])=>!resources[i].platform.valid(v)))return 'Shape';if(!reply.values.length&&!reply.first)return 'Accepted';platformSequence=Math.max(platformSequence,reply.sequence);for(const [i,value]of reply.values){platformLatest.set(i,value.slice());platformAttempted.set(i,resources[i].platform.key(value));}return turn(()=>{});}
 function platformFirst(){platformSample(true);}
-function platformSample(first=false){platformFrame=null;if(!r.isConnected)platformRetire();if(hidden)return;const values=[];for(const index of platformRows){const row=resources[index];if(!row.enabled&&!first)continue;const value=platformRead(row);platformLatest.set(index,value);if(first||row.platform.key(value)!==platformAttempted.get(index))values.push([index,value]);}if(first||values.length)complete(platformCapability,{first,kind:'Platform',sequence:++platformSequence,values});}
+function platformSample(first=false){platformFrame=null;if(!r.isConnected)platformRetire();if(hidden)return;const values=[];for(const index of platformRows){const row=resources[index];if(!row.enabled&&!first)continue;const value=platformRead(row);if(!row.platform.valid(value))continue;platformLatest.set(index,value);if(first||row.platform.key(value)!==platformAttempted.get(index))values.push([index,value]);}if(first||values.length)complete(platformCapability,{first,kind:'Platform',sequence:++platformSequence,values});}
 function platformChanged(){if(!r.isConnected)platformRetire();if(!hidden&&platformFrame===null)platformFrame=requestAnimationFrame(()=>platformSample());}
-addEventListener('resize',platformChanged);
+r._viewportReveal?.();addEventListener('resize',platformChanged);
 function platformRetire(){if(platformEntry.status==='OwnerGone')return;hidden=true;platformEntry.status='OwnerGone';if(platformFrame!==null)cancelAnimationFrame(platformFrame);platformFrame=null;removeEventListener('resize',platformChanged);removeEventListener('pagehide',platformPageHide);removeEventListener('pageshow',platformPageShow);r.removeEventListener('exact-retire',platformRetire);if(wake!==null)clearTimeout(wake);wake=null;for(const entry of book.values())if(entry.status==='Pending'){entry.status='OwnerGone';entry.controller.abort();}}
 const platformPageHide=event=>{if(!event.persisted)platformRetire();},platformPageShow=event=>{if(event.persisted)platformChanged();};
 addEventListener('pagehide',platformPageHide);addEventListener('pageshow',platformPageShow);r.addEventListener('exact-retire',platformRetire);
@@ -1076,6 +1114,27 @@ addEventListener('pagehide',platformPageHide);addEventListener('pageshow',platfo
 #[cfg(test)]
 mod viewport_tests {
     use super::*;
+    #[test]
+    fn seeded_unread_filter_and_resource_remapping_are_required() {
+        let source = "shape Window\n  width: number\nsource load() as shape string\n  url \"https://viewport.example/value\"\ncomponent App\n  resource viewport = exactViewport() as shape Window\n  resource answer = load() as shape string\n  mutation save as shape string refreshes answer\n  view\n    text answer\n";
+        for seed in ["", "keep", "index"] {
+            let mut plan = contract::compile(source).unwrap();
+            if seed != "keep" {
+                omit_unread_viewport(&mut plan);
+            }
+            if seed == "index" {
+                plan.mutation_refreshes[0].resource.0 += 1;
+            }
+            let accepted = plan.resources.len() == 1
+                && plan.mutation_refreshes[0].resource.0 == 0
+                && plan.redecode().is_ok();
+            assert_eq!(
+                accepted,
+                seed.is_empty(),
+                "unread resource or stale reference: {seed}"
+            );
+        }
+    }
     #[test]
     fn seeded_viewport_runtime_hooks_refuse_missing_or_duplicate_anchors() {
         let compiled =
@@ -1113,21 +1172,22 @@ mod viewport_tests {
         let compiled =
             contract::compile(include_str!("../tests/fixtures/viewport/data.contract")).unwrap();
         let plan = Plan::new(&compiled);
-        for script in [
-            "absent",
-            "turn(()=>{});})();</script>turn(()=>{});})();</script>",
-        ] {
-            assert!(before_paint(&plan, script.into()).is_err());
+        let source = "adopt(r,view());turn(()=>{});})();</script>";
+        let script = before_paint(&plan, source.into()).unwrap();
+        for anchor in ["adopt(r,view());", "turn(()=>{});})();</script>"] {
+            for replacement in [String::new(), anchor.repeat(2)] {
+                let error = before_paint(&plan, source.replace(anchor, &replacement)).unwrap_err();
+                assert!(error.contains(anchor));
+            }
         }
-        let script = before_paint(&plan, "turn(()=>{});})();</script>".into()).unwrap();
-        assert!(paint_guard(&plan, format!("<body>{script}"), true)
+        assert!(paint_guard(&plan, format!("<body>{script}"), true, None)
             .unwrap()
             .contains("root._viewportReveal=reveal"));
-        assert!(paint_guard(&plan, format!("<body><body>{script}"), true).is_err());
-        assert!(paint_guard(&plan, script.clone(), true).is_err());
-        assert!(paint_guard(&plan, format!("{script}{script}"), false).is_err());
+        assert!(paint_guard(&plan, format!("<body><body>{script}"), true, None).is_err());
+        assert!(paint_guard(&plan, script.clone(), true, None).is_err());
+        assert!(paint_guard(&plan, format!("{script}{script}"), false, None).is_err());
         assert_eq!(
-            paint_guard(&plan, "<body>CSS only".into(), true).unwrap(),
+            paint_guard(&plan, "<body>CSS only".into(), true, None).unwrap(),
             "<body>CSS only"
         );
     }
@@ -1137,10 +1197,14 @@ mod viewport_tests {
             contract::compile(include_str!("../tests/fixtures/viewport/data.contract")).unwrap();
         let plan = Plan::new(&compiled);
         let runtime = include_str!("route-session.js");
-        let anchor = "function routeGates(){for(const [index,row]of resources.entries()){";
         assert!(routed_platforms(&plan, runtime.into()).is_ok());
-        for replacement in [String::new(), format!("{anchor}{anchor}")] {
-            assert!(routed_platforms(&plan, runtime.replace(anchor, &replacement)).is_err());
+        for anchor in [
+            "function routeGates(){for(const [index,row]of resources.entries()){".to_owned(),
+            "if(before?.[0]!==focused[0]||before?.[2]!==focused[2])routeFocus();".into(),
+        ] {
+            for replacement in [String::new(), anchor.repeat(2)] {
+                assert!(routed_platforms(&plan, runtime.replace(&anchor, &replacement)).is_err());
+            }
         }
     }
     #[test]

@@ -20,6 +20,10 @@ fn publish(
     std::fs::create_dir(&app).unwrap();
     std::fs::copy(fixture().join("app.json"), app.join("app.json")).unwrap();
     std::fs::write(app.join("app.contract"), source).unwrap();
+    if name.starts_with("snapshot-") {
+        std::fs::write(app.join("reply.json"), "\"Ready\"").unwrap();
+        std::fs::write(app.join("app.json"), r#"{"name":"Viewport","app":{"id":"dev.exact.viewport","name":"Viewport"},"web":{"url_states":["/"],"snapshots":{"https://viewport.example/value":"reply.json"}}}"#).unwrap();
+    }
     let result = exact_static_web::build(&exact_static_web::Build {
         app,
         out: temp.path().join(name),
@@ -109,14 +113,45 @@ fn viewport_bytes_and_seeded_growth() {
         if refuses(&html) {
             failures.push(format!("{name}: measured bytes exceed their row"));
         }
-        let mut seed = html.clone();
-        seed.resize(raw + 1, b' ');
-        assert!(refuses(&seed));
+        let raw_seed = vec![b' '; raw + 1];
+        let mut random = 0x12345678_u32;
+        let compressed_seed = (0..raw)
+            .map(|_| {
+                random ^= random << 13;
+                random ^= random >> 17;
+                random ^= random << 5;
+                b' ' + (random % 95) as u8
+            })
+            .collect::<Vec<_>>();
+        assert!(compressed_seed.len() <= raw && compressed(&compressed_seed) > brotli);
+        let acceptance = |check: &dyn Fn(&[u8]) -> bool| {
+            !check(&html) && check(&raw_seed) && check(&compressed_seed)
+        };
+        if !refuses(&html) {
+            assert!(
+                acceptance(&refuses),
+                "both independent growth seeds must refuse"
+            );
+            assert!(
+                !acceptance(&|bytes| bytes.len() > raw),
+                "deleting the Brotli leg must fail"
+            );
+            assert!(
+                !acceptance(&|bytes| compressed(bytes) > brotli),
+                "deleting the raw leg must fail"
+            );
+            println!("VIEWPORT_BYTE_SEEDS {name}: raw-only={} Brotli-only={}; deleting either comparison refuses", raw_seed.len(), compressed(&compressed_seed));
+        }
         if name == "data" {
             let width = "shape Window\n  width: number\ncomponent App\n  resource viewport = exactViewport() as shape Window\n  view\n    text `${viewport.width}`\n";
             let (width_temp, width_result) = publish("width", width, false, false);
             assert_eq!(width_result.exit_code, 0);
             let width_html = std::fs::read(width_temp.path().join("width/index.html")).unwrap();
+            println!(
+                "VIEWPORT_WIDTH_DOCUMENT raw={} brotli={}",
+                width_html.len(),
+                compressed(&width_html)
+            );
             let text = std::str::from_utf8(&width_html).unwrap();
             let start = text.find("let platformFrame=").unwrap();
             let marker = "r.addEventListener('exact-retire',platformRetire);";
@@ -169,7 +204,34 @@ fn viewport_publication() {
     let ratio = "shape Window\n  width: number\ncomponent App\n  resource viewport = exactViewport() as shape Window\n  derive ratio = 100 / viewport.width\n  view\n    text `${ratio}` testId=\"ratio\"\n";
     emit("ratio", ratio, false);
     emit("ratio-dev", ratio, true);
+    let header = "shape Window\n  width: number\n  height: number\ncomponent App\n  resource viewport = exactViewport() as shape Window\n";
+    let cases = [
+        ("paint-fields", format!("{header}  view\n    column testId=\"content\"\n      text `${{viewport.height}}`\n      text (viewport.width >= 640 ? \"Wide\" : \"Narrow\")\n")),
+        ("paint-document", format!("{header}  state count = 0\n  action add\n    count = count + 1\n  view\n    column testId=\"content\"\n      if top(nav).name == \"home\"\n        text (viewport.width >= 640 ? \"Wide\" : \"Narrow\")\n      else\n        text `${{viewport.width}}`\n      button press=add\n        text \"Add\"\n")),
+        ("paint-navigate", format!("{header}  action follow(url: string)\n    nav = go(nav, url)\n  view\n    column navigationKey=`${{top(nav).id}}` navigate=follow testId=\"content\"\n      if top(nav).name == \"home\"\n        text (viewport.width >= 640 ? \"Wide\" : \"Narrow\")\n      else\n        text `${{viewport.width}}`\n")),
+        ("paint-derive", format!("{header}  derive w = viewport.width\n  view\n    column testId=\"content\"\n      text (w >= 640 ? \"Wide\" : \"Narrow\")\n")),
+        ("paint-shared", format!("{header}  state label = \"Idle\"\n  action choose(w: number)\n    if w >= 640\n      label = \"Wide\"\n  action higher(w: number)\n    if w >= 800\n      label = \"Huge\"\n  view\n    column testId=\"content\"\n      if top(nav).name == \"home\"\n        column\n          button press=choose(0)\n            text label\n          button press=higher(viewport.width)\n            text \"High\"\n      else\n        button press=choose(viewport.width)\n          text label\n")),
+        ("paint-local", format!("{header}  state label = \"Narrow\"\n  action choose\n    let w = viewport.width\n    if w >= 640\n      label = \"Wide\"\n  view\n    column testId=\"content\"\n      button press=choose\n        text label\n")),
+        ("paint-param", format!("{header}  state label = \"Narrow\"\n  action choose(w: number)\n    if w >= 640\n      label = \"Wide\"\n  view\n    column testId=\"content\"\n      button press=choose(viewport.width)\n        text label\n")),
+    ];
+    for (name, source) in cases {
+        emit(name, &source, false);
+        emit(&format!("{name}-dev"), &source, true);
+    }
     for size in [8, 64] {
+        let adoption = format!("shape Window\n  width: number\ncomponent App\n  resource viewport = exactViewport() as shape Window\n  view\n    column\n      text (viewport.width >= 640 ? \"Wide\" : \"Narrow\") testId=\"class\"\n      for i in range({size}) key=i\n        input aria-label=\"Draft\" testId=\"adopt-row\"\n");
+        emit(&format!("adopt-{size}"), &adoption, false);
+        emit(&format!("adopt-{size}-dev"), &adoption, true);
+        let nested = adoption.replace(
+            &format!("      for i in range({size}) key=i\n        input"),
+            &format!(
+                "      for i in range(2) key=i\n        for j in range({}) key=j\n          input",
+                size / 2
+            ),
+        );
+        emit(&format!("adopt-nested-{size}"), &nested, false);
+        emit(&format!("adopt-nested-{size}-dev"), &nested, true);
+
         let source=include_str!("fixtures/viewport/data.contract").replace("      text `${viewport.width},${viewport.height}` testId=\"size\"\n", "")
             .replace("      button press=add", &format!("      text (viewport.width >= 800 ? \"Large\" : \"Small\") testId=\"second\"\n      for i in range({size}) key=i\n        text `${{count}}` testId=\"retained\"\n      button press=add"));
         emit(&format!("work-{size}"), &source, true);
@@ -181,6 +243,21 @@ fn viewport_publication() {
         let refused=include_str!("fixtures/viewport/refused.contract").replace("      button press=fix", &format!("      for i in range({size}) key=i\n        text \"Stable\" testId=\"retained\"\n      button press=fix"));
         emit(&format!("refused-list-{size}"), &refused, true);
         emit(&format!("refused-list-{size}-release"), &refused, false);
+        let repair = refused
+            .replace(
+                "  state allowed",
+                "  state label = \"Before\"\n  state allowed",
+            )
+            .replace(
+                "    allowed = true",
+                "    allowed = true\n    label = \"After\"",
+            )
+            .replace(
+                "text \"Stable\" testId=\"retained\"",
+                "text label testId=\"retained\"",
+            );
+        emit(&format!("refused-leaf-{size}"), &repair, false);
+        emit(&format!("refused-leaf-{size}-dev"), &repair, true);
     }
 }
 fn emit(name: &str, source: &str, development: bool) {
@@ -235,5 +312,58 @@ fn viewport_without_reads_has_no_helper_or_listener() {
             actual, expected,
             "an unread viewport costs no publication bytes"
         );
+    }
+}
+
+#[test]
+fn unread_viewport_beside_fetch_costs_nothing_before_admission() {
+    let source = "shape Window\n  width: number\nsource load() as shape string\n  url \"https://viewport.example/value\"\ncomponent App\n  resource answer = load() as shape string\n  derive entry = top(nav)\n  view\n    column\n      text entry.name\n      text answer\n";
+    for snapshot in [true, false] {
+        for development in [false, true] {
+            for position in ["  resource answer", "  view"] {
+                let plain = if snapshot {
+                    format!(
+                        "routes nav\n  home \"/\" render=build\n{}",
+                        source
+                            .replace("  derive entry = top(nav)\n", "")
+                            .replace("      text entry.name\n", "")
+                    )
+                } else {
+                    format!("routes nav\n  home \"/\" render=build\n    away \"/away\" render=build\n{}", source.replace("  derive entry = top(nav)\n", "  state count = 0\n  action add\n    count = count + 1\n").replace("      text entry.name", "      button press=add\n        text `${count}`"))
+                };
+                let unused = plain.replace(
+                    position,
+                    &format!("  resource viewport = exactViewport() as shape Window\n{position}"),
+                );
+                let name = if snapshot { "snapshot-plain" } else { "plain" };
+                let (a, ar) = publish(name, &plain, snapshot, development);
+                let (b, br) = publish(name, &unused, snapshot, development);
+                assert_eq!(ar.exit_code, 0, "{:?}", ar.findings);
+                assert_eq!(br.exit_code, 0, "{:?}", br.findings);
+                if development {
+                    continue;
+                }
+                let files = if snapshot {
+                    vec!["index.html"]
+                } else {
+                    vec!["index.html"]
+                };
+                for file in files {
+                    let expected = std::fs::read_to_string(a.path().join(name).join(file)).unwrap();
+                    let actual = std::fs::read_to_string(b.path().join(name).join(file)).unwrap();
+                    let at = expected
+                        .bytes()
+                        .zip(actual.bytes())
+                        .position(|(a, b)| a != b)
+                        .unwrap_or(0);
+                    assert!(
+                        actual == expected,
+                        "snapshot={snapshot} dev={development} position={position}: {} != {}",
+                        &actual[at.saturating_sub(50)..(at + 180).min(actual.len())],
+                        &expected[at.saturating_sub(50)..(at + 180).min(expected.len())]
+                    );
+                }
+            }
+        }
     }
 }

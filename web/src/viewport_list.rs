@@ -130,15 +130,15 @@ pub(crate) fn preserve(plan: &Plan, source: String) -> Checked<String> {
     };
     crate::active::events::replace_once(&source,anchor,&format!("{count}const wanted=new Set({keys});for(const [key,node]of old)if(!wanted.has(key)){{node.remove();old.delete(key);}}{anchor}"))
 }
+const ADOPT: (&str, &str) = (
+    "function adopt(parent,rows){if(parent.children.length!==rows.length)return;rows.forEach((row,i)=>{const node=parent.children[i];",
+    "function adopt(parent,rows){rows=viewportFlatten(rows);let cursor=parent.firstElementChild;rows.forEach(row=>{while(cursor&&(!cursor.dataset.k||cursor.localName!==row.tag))cursor=cursor.nextElementSibling;const node=cursor;if(!node)return;cursor=node.nextElementSibling;",
+);
 pub(crate) fn adopt(plan: &Plan, source: String) -> Checked<String> {
     if !enabled(plan) {
         return Ok(source);
     }
-    crate::active::events::replace_once(
-        &source,
-        "function adopt(parent,rows){",
-        "function adopt(parent,rows){rows=viewportFlatten(rows);",
-    )
+    crate::active::events::replace_once(&source, ADOPT.0, ADOPT.1)
 }
 const RUNTIME: &str = r#"
 const viewportRegions=new Map(),viewportJournals=[];
@@ -151,10 +151,10 @@ function viewportList(id,key,inputs,compute){const identity='viewport-list:'+id+
 
 function viewportFlatten(rows){/*viewport.flatten*/return rows.flatMap(row=>row.group?viewportFlatten(row.children):[row]);}
 function viewportCursor(parent,node){while(node&&node!==parent.end&&!node._viewportEdge&&!node.dataset?.k){/*viewport.foreign*/node=node.nextSibling;}return node===parent.end?null:node;}
-function viewportOld(parent){if(parent._slots){/*viewport.copy*/return new Map(parent._slots);}const old=new Map();for(const node of parent.children){/*viewport.scan*/old.set(old.has(node.dataset.k)?Symbol():node.dataset.k,node);}return old;}
+function viewportOld(parent){if(parent._slots){/*viewport.copy*/return new Map(parent._slots);}const old=new Map();for(const node of parent.children){/*viewport.scan*/if(!node.dataset.k)continue;old.set(old.has(node.dataset.k)?Symbol():node.dataset.k,node);}return old;}
 function viewportMove(parent,unit,cursor){viewportNodes(unit,node=>parent.insertBefore(node,cursor));}
 function viewportNodes(unit,visit){let node=unit.start;while(node){const next=node===unit.end?null:node.nextSibling;/*viewport.range*/visit(node);node=next;}}
-function viewportRange(parent,row,old,cursor){const start=document.createComment(''),end=document.createComment(''),physical=parent.physical||parent;start._viewportEdge=end._viewportEdge=true;parent.insertBefore(start,cursor);parent.insertBefore(end,cursor);const slots=new Map();for(const child of viewportFlatten(row.children)){/*viewport.transfer*/const node=old.get(child.key);if(node){slots.set(child.key,node);old.delete(child.key);}}return {start,end,physical,_slots:slots,get firstChild(){const node=start.nextSibling;return node===end?null:node;},insertBefore(node,before){physical.insertBefore(node,before||end);},remove(){viewportNodes(this,node=>node.remove());}};}
+function viewportRange(parent,row,old,cursor){const start=document.createComment(''),end=document.createComment(''),physical=parent.physical||parent;start._viewportEdge=end._viewportEdge=true;const slots=new Map();for(const child of viewportFlatten(row.children)){/*viewport.transfer*/const node=old.get(child.key);if(node){slots.set(child.key,node);old.delete(child.key);}}const first=slots.values().next().value,last=Array.from(slots.values()).at(-1);parent.insertBefore(start,first||cursor);parent.insertBefore(end,last?last.nextSibling:cursor);return {start,end,physical,_slots:slots,get firstChild(){const node=start.nextSibling;return node===end?null:node;},insertBefore(node,before){physical.insertBefore(node,before||end);},remove(){viewportNodes(this,node=>node.remove());}};}
 "#;
 const STYLE_RUNTIME: &str = r#"
 const viewportStyles=new WeakMap();
@@ -190,11 +190,10 @@ mod tests {
             )
             .is_err());
         }
-        for source in [
-            "absent",
-            "function adopt(parent,rows){function adopt(parent,rows){",
-        ] {
-            assert!(adopt(&plan, source.into()).is_err());
+        let source = include_str!("mutation.js");
+        assert!(adopt(&plan, source.into()).is_ok());
+        for replacement in [String::new(), ADOPT.0.repeat(2)] {
+            assert!(adopt(&plan, source.replace(ADOPT.0, &replacement)).is_err());
         }
     }
     #[test]

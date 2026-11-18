@@ -436,14 +436,19 @@ fn prepare_inner(
             ),
         };
         let html = expr::helpers(html, options.development);
-        let html = resource::sources::paint_guard(&plan, html, options.fragment.is_none())
-            .map_err(|why| {
-                refusal(
-                    diagnostic::STATIC,
-                    why,
-                    "Preserve the platform activation guard",
-                )
-            })?;
+        let html = resource::sources::paint_guard(
+            &plan,
+            html,
+            options.fragment.is_none(),
+            page.viewport_reads.as_ref(),
+        )
+        .map_err(|why| {
+            refusal(
+                diagnostic::STATIC,
+                why,
+                "Preserve the platform activation guard",
+            )
+        })?;
 
         for (path, range) in page.elements {
             elements.insert(format!("{url}#{path}"), range);

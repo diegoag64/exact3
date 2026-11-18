@@ -11,7 +11,7 @@
 
 use crate::viewport::{Viewport, FIELDS, SOURCE};
 use crate::vm::instructions;
-use exact_plan::{Code, Opcode, Plan, ResourcesId, StrId, TypeKind, Value};
+use exact_plan::{Code, HandlersId, Opcode, Plan, ResourcesId, StrId, TypeKind, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// How the plan reads one fact.
@@ -67,6 +67,21 @@ impl Reads {
     /// Walk every code body: each `exactViewport` resource's field read is a
     /// comparison with a constant, or not.
     pub fn of(plan: &Plan) -> Reads {
+        let mut codes = Vec::new();
+        plan.each_code(&mut |code| codes.push(code));
+        for row in &plan.derives {
+            if let Some(at) = codes.iter().position(|code| *code == row.body) {
+                codes.remove(at);
+            }
+        }
+        let handlers = (0..plan.handlers.len())
+            .map(|id| HandlersId(id as u32))
+            .collect::<Vec<_>>();
+        Self::of_codes(plan, &codes, &handlers)
+    }
+
+    /// Classify one publication, preserving its selected action/argument pairs.
+    pub fn of_codes(plan: &Plan, codes: &[Code], handlers: &[HandlersId]) -> Reads {
         let mut reads = Reads {
             facts: vec![None; FIELDS.len()],
         };
@@ -100,18 +115,58 @@ impl Reads {
         // Dependencies precede readers, so summaries need no recursive expansion.
         let mut returned = vec![Operand::Other; plan.derives.len()];
         let mut entries = BTreeMap::new();
-        plan.each_code(&mut |code| {
+        for code in codes {
             *entries.entry((code.offset, code.len)).or_insert(0_usize) += 1;
-        });
+        }
+        let mut reachable = BTreeSet::new();
+        let mut pending = entries
+            .iter()
+            .filter(|(_, count)| **count > 0)
+            .map(|(&(offset, len), _)| Code { offset, len })
+            .collect::<Vec<_>>();
+        while let Some(body) = pending.pop() {
+            for i in instructions(plan.code(body)).flatten() {
+                if i.op == Opcode::LoadDerive && reachable.insert(i.args[0] as usize) {
+                    pending.push(plan.derives[i.args[0] as usize].body);
+                }
+            }
+        }
         for (at, row) in plan.derives.iter().enumerate() {
-            if row.unsettled {
-                returned[at] = reads.scan(plan, row.body, &fields, &returned);
-                *entries.get_mut(&(row.body.offset, row.body.len)).unwrap() -= 1;
+            if reachable.contains(&at) {
+                returned[at] = reads.scan(plan, row.body, &fields, &returned, &[]);
+            }
+        }
+        let mut actions = BTreeSet::new();
+        let mut args = BTreeSet::new();
+        for id in handlers {
+            let handler = plan.handler(*id);
+            let body = plan.action(handler.action).body;
+            if entries.get(&(body.offset, body.len)).copied().unwrap_or(0) == 0 {
+                continue;
+            }
+            let params = handler
+                .args
+                .iter()
+                .map(|id| {
+                    args.insert(id);
+                    reads.scan(plan, plan.arg(id).expr, &fields, &returned, &[])
+                })
+                .collect::<Vec<_>>();
+            reads.scan(plan, body, &fields, &returned, &params);
+            actions.insert(handler.action);
+        }
+        for body in actions
+            .into_iter()
+            .map(|id| plan.action(id).body)
+            .chain(args.into_iter().map(|id| plan.arg(id).expr))
+        {
+            if let Some(count) = entries.get_mut(&(body.offset, body.len)) {
+                *count = count.saturating_sub(1);
             }
         }
         for ((offset, len), uses) in entries {
             if uses != 0 {
-                let result = reads.scan(plan, Code { offset, len }, &fields, &returned);
+                let result = reads.scan(plan, Code { offset, len }, &fields, &returned, &[]);
                 reads.whole(result, &fields);
             }
         }
@@ -124,6 +179,7 @@ impl Reads {
         body: Code,
         fields: &[(ResourcesId, Vec<Option<usize>>)],
         returned: &[Operand],
+        params: &[Operand],
     ) -> Operand {
         let Ok(code) = instructions(plan.code(body)).collect::<Result<Vec<_>, _>>() else {
             // A body the VM would refuse reads nothing; the runner never runs it.
@@ -145,6 +201,7 @@ impl Reads {
             .collect();
         let mut stack = Vec::new();
         let mut result = Operand::Other;
+        let mut locals = Vec::new();
         for i in code {
             // Values on opposite sides of a control-flow edge cannot be paired.
             if targets.contains(&i.pc) {
@@ -161,6 +218,22 @@ impl Reads {
                     .position(|(r, _)| r.0 as u64 == i.args[0])
                     .map_or(Operand::Other, Operand::Resource),
                 Opcode::LoadDerive => returned[i.args[0] as usize].clone(),
+                Opcode::LoadParam => params
+                    .get(i.args[0] as usize)
+                    .cloned()
+                    .unwrap_or(Operand::Other),
+                Opcode::BindLocal => {
+                    locals.push(stack.pop().unwrap_or(Operand::Other));
+                    continue;
+                }
+                Opcode::LoadLocal => locals
+                    .get(i.args[0] as usize)
+                    .cloned()
+                    .unwrap_or(Operand::Other),
+                Opcode::DropLocal => {
+                    locals.pop();
+                    continue;
+                }
                 Opcode::Field => match stack.pop() {
                     Some(Operand::Resource(resource)) => fields[resource]
                         .1
@@ -275,6 +348,17 @@ impl Reads {
             key.push(';');
         }
         key
+    }
+
+    /// Constant comparisons of one fact, or None when its whole value is read.
+    pub fn media_for(&self, fact: &str) -> Option<Vec<Media>> {
+        let mut one = self.clone();
+        for (name, value) in FIELDS.iter().zip(&mut one.facts) {
+            if *name != fact {
+                *value = None;
+            }
+        }
+        one.media()
     }
 
     /// Every comparison the plan makes, each as a media query, or `None`
@@ -443,11 +527,91 @@ mod tests {
     use exact_plan::{asm::Asm, builder::PlanBuilder};
 
     #[test]
+    fn selected_handler_ids_preserve_shared_action_argument_ownership() {
+        let mut b = PlanBuilder::new(0, 1);
+        let number = b.primitive(TypeKind::Number);
+        let viewport = b.record("Viewport", &[("width", number), ("height", number)]);
+        let resource = b.resource("viewport", SOURCE, &[], viewport, None);
+        let mut a = Asm::default();
+        a.op(Opcode::LoadParam, &[exact_plan::asm::Arg::U16(0)])
+            .number(640.0)
+            .op(Opcode::Ge, &[]);
+        let body = b.code(a);
+        let action = b.action("compare", &[("size", number)], &[], body);
+        let mut args = Vec::new();
+        for field in [0, 1] {
+            let mut a = Asm::default();
+            a.load_resource(resource).field(field);
+            let arg = b.code(a);
+            args.push(arg);
+            b.node(
+                exact_kernel::NodeType::Pressable as u8,
+                None,
+                None,
+                field as u32,
+                &[],
+                &[(exact_plan::EventKind::Press, action, &[arg])],
+                None,
+            );
+        }
+        let plan = b.finish().unwrap();
+        let accepts = |handlers: &[HandlersId]| {
+            let reads = Reads::of_codes(&plan, &[body, args[0]], handlers);
+            reads.reads("width")
+                && !reads.reads("height")
+                && reads.media_for("width").is_some_and(|m| m.len() == 1)
+        };
+        assert!(accepts(&[HandlersId(0)]));
+        assert!(
+            !accepts(&[HandlersId(0), HandlersId(1)]),
+            "unselected argument must not affect the painted document"
+        );
+    }
+    #[test]
+    fn seeded_fact_summaries_preserve_comparisons_through_locals_and_settled_derives() {
+        for local in [false, true] {
+            let mut b = PlanBuilder::new(0, 1);
+            let number = b.primitive(TypeKind::Number);
+            let viewport = b.record("Viewport", &[("width", number), ("height", number)]);
+            let resource = b.resource("viewport", SOURCE, &[], viewport, None);
+            let mut a = Asm::default();
+            a.load_resource(resource).field(0);
+            let body = b.code(a);
+            let width = b.derive("width", number, body);
+            let mut a = Asm::default();
+            a.load_derive(width);
+            if local {
+                a.op(Opcode::BindLocal, &[])
+                    .op(Opcode::LoadLocal, &[exact_plan::asm::Arg::U16(0)]);
+            }
+            a.number(640.0).op(Opcode::Ge, &[]);
+            if local {
+                a.op(Opcode::DropLocal, &[]);
+            }
+            let compare = b.code(a);
+            let mut a = Asm::default();
+            a.load_resource(resource).field(1);
+            let shown = b.code(a);
+            let plan = b.finish().unwrap();
+            let reads = Reads::of_codes(&plan, &[compare, shown], &[]);
+            let accepts = |reads: &Reads| {
+                reads
+                    .media_for("width")
+                    .is_some_and(|media| media.len() == 1 && media[0].query == "(width >= 640px)")
+                    && reads.media_for("height").is_none()
+            };
+            assert!(accepts(&reads));
+            let mut seed = reads;
+            seed.facts[0] = Some(Read::Whole);
+            assert!(!accepts(&seed), "whole fact refuses equal-comparison class");
+        }
+    }
+    #[test]
     fn a_straight_line_body_returns_its_first_return_operand() {
         for executable in [false, true] {
             let mut b = PlanBuilder::new(0, 1);
             let number = b.primitive(TypeKind::Number);
-            let boolean = b.primitive(TypeKind::Bool);
+
             let viewport = b.record("Viewport", &[("width", number)]);
             let resource = b.resource("viewport", SOURCE, &[], viewport, None);
             let mut a = Asm::default();
@@ -459,12 +623,14 @@ mod tests {
             let row = b.derive("width", number, body);
             if executable {
                 b.set_derive_unsettled(row, None);
-                let mut a = Asm::default();
-                a.load_derive(row).number(640.0).op(Opcode::Ge, &[]);
-                let body = b.code(a);
-                b.derive("wide", boolean, body);
             }
-            let reads = Reads::of(&b.finish().unwrap());
+            let mut a = Asm::default();
+            a.load_derive(row);
+            if executable {
+                a.number(640.0).op(Opcode::Ge, &[]);
+            }
+            let root = b.code(a);
+            let reads = Reads::of_codes(&b.finish().unwrap(), &[root], &[]);
             assert!(reads.reads("width"));
             if executable {
                 assert_eq!(reads.media().unwrap()[0].query, "(width >= 640px)");

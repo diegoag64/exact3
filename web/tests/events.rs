@@ -167,7 +167,7 @@ fn publication_hashes_at(app: &str, source: &std::path::Path) -> PageHashes {
     let result = exact_static_web::build(&exact_static_web::Build {
         app: source.into(),
         out: out.clone(),
-        development: false,
+        development: std::env::var("EXACT_ROOT_DEVELOPMENT").as_deref() == Ok("1"),
         fragment: None,
     });
     assert_eq!(result.exit_code, 0, "{app}: {:?}", result.findings);
@@ -302,10 +302,12 @@ fn root_all_published_artifacts_keep_main_bytes() {
     }
     let mut expected = expected;
     let current: PageHashes = serde_json::from_value(recorded::json("events-baseline")).unwrap();
-    expected.insert(
-        "apps/web-fixture".into(),
-        current["apps/web-fixture"].clone(),
-    );
+    if std::env::var("EXACT_ROOT_DEVELOPMENT").as_deref() != Ok("1") {
+        expected.insert(
+            "apps/web-fixture".into(),
+            current["apps/web-fixture"].clone(),
+        );
+    }
     let failures = page_failures(&expected, &actual);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     println!(
