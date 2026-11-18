@@ -1,9 +1,13 @@
 //! Track B's reference protocol and solver.
 mod allocation;
+mod environment;
+pub use environment::inset_edges;
 mod evaluation;
 mod fits;
 mod frame;
 mod geometry;
+mod grid;
+pub use grid::{Grid, GridItem, GridWork};
 mod interface;
 mod layer;
 mod padding;
@@ -34,7 +38,10 @@ pub struct Pass<'tree, 'text> {
     mode: Mode,
     answers: HashMap<AnswerKey, Answer>,
     evaluations: HashMap<EvaluationKey, Dry>,
+    settled: Option<SettledMemo>,
+    grid_probes: HashMap<grid::ProbeKey, grid::ProbeResult>,
     text_metrics: HashMap<text::MetricKey, exact_kernel::TextMetrics>,
+    measurement_revision: u64,
     provisional: bool,
     #[cfg(debug_assertions)]
     work: Work,
@@ -50,9 +57,23 @@ pub struct Pass<'tree, 'text> {
     repartition_wrap: bool,
     #[cfg(all(test, debug_assertions))]
     repeat_child_question: bool,
+    #[cfg(test)]
+    retain_provisional_answers: bool,
+    #[cfg(test)]
+    grid_seed: grid::GridSeed,
+    #[cfg(test)]
+    grid_trace: Option<grid::GridTrace>,
+    #[cfg(all(test, debug_assertions))]
+    repeat_grid_probe: bool,
 }
 
-type AnswerKey = (*const Node, u64, Question);
+type AnswerKey = (*const Node, u64, u64, Question);
+
+#[derive(Default)]
+struct SettledMemo {
+    answers: HashMap<AnswerKey, Answer>,
+    evaluations: HashMap<EvaluationKey, Dry>,
+}
 
 impl<'tree, 'text> Pass<'tree, 'text> {
     pub fn new(root: &'tree Node, text: &'text mut dyn TextMeasurer, mode: Mode) -> Self {
@@ -62,7 +83,10 @@ impl<'tree, 'text> Pass<'tree, 'text> {
             mode,
             answers: HashMap::new(),
             evaluations: HashMap::new(),
+            settled: None,
+            grid_probes: HashMap::new(),
             text_metrics: HashMap::new(),
+            measurement_revision: 0,
             provisional: false,
             #[cfg(debug_assertions)]
             work: Work::default(),
@@ -78,7 +102,22 @@ impl<'tree, 'text> Pass<'tree, 'text> {
             repartition_wrap: false,
             #[cfg(all(test, debug_assertions))]
             repeat_child_question: false,
+            #[cfg(test)]
+            retain_provisional_answers: false,
+            #[cfg(test)]
+            grid_seed: grid::GridSeed::None,
+            #[cfg(test)]
+            grid_trace: None,
+            #[cfg(all(test, debug_assertions))]
+            repeat_grid_probe: false,
         }
+    }
+
+    /// Keep accepted geometry answers across snapshots of this immutable tree.
+    /// The caller supplies a new environment revision when geometry inputs change.
+    pub fn with_settled_cache(mut self) -> Self {
+        self.settled = Some(SettledMemo::default());
+        self
     }
 
     #[cfg(debug_assertions)]
@@ -87,13 +126,10 @@ impl<'tree, 'text> Pass<'tree, 'text> {
     }
 
     pub fn measure(&mut self, offer: Offer) -> Result<Fragment, Diagnostic> {
-        #[cfg(debug_assertions)]
-        self.reset_work();
-        let result = self
-            .measure_node(self.root, offer)
-            .map(|layout| layout.publish(self.root, offer));
-        self.clear_memos();
-        result
+        self.snapshot(|pass| {
+            pass.measure_node(pass.root, offer)
+                .map(|layout| layout.publish(pass.root, offer))
+        })
     }
 
     pub fn intrinsic(
@@ -101,18 +137,53 @@ impl<'tree, 'text> Pass<'tree, 'text> {
         node: &'tree Node,
         question: Question,
     ) -> Result<Answer, Diagnostic> {
-        #[cfg(debug_assertions)]
-        self.reset_work();
-        let result = self.ask(node, question);
-        self.clear_memos();
-        result
+        self.snapshot(|pass| pass.ask(node, question))
     }
 
-    fn clear_memos(&mut self) {
-        self.answers.clear();
-        self.evaluations.clear();
+    /// Query one snapshot. A refused question discards new answers from the entire batch.
+    pub fn intrinsic_batch(
+        &mut self,
+        questions: &[(&'tree Node, Question)],
+    ) -> Result<Vec<Answer>, Diagnostic> {
+        self.snapshot(|pass| {
+            questions
+                .iter()
+                .map(|&(node, q)| pass.ask(node, q))
+                .collect()
+        })
+    }
+
+    fn snapshot<T>(
+        &mut self,
+        run: impl FnOnce(&mut Self) -> Result<T, Diagnostic>,
+    ) -> Result<T, Diagnostic> {
+        #[cfg(debug_assertions)]
+        self.reset_work();
+        self.measurement_revision = self.text.measure_revision();
+        let result = run(self);
+        #[cfg(test)]
+        let retain_provisional = self.retain_provisional_answers;
+        #[cfg(not(test))]
+        let retain_provisional = false;
+        if let Some(settled) = self.settled.as_mut().filter(|_| result.is_ok()) {
+            for (key, answer) in self.answers.drain() {
+                if !answer.provisional || retain_provisional {
+                    settled.answers.entry(key).or_insert(answer);
+                }
+            }
+            for (key, dry) in self.evaluations.drain() {
+                if !dry.value.provisional {
+                    settled.evaluations.entry(key).or_insert(dry);
+                }
+            }
+        } else {
+            self.answers.clear();
+            self.evaluations.clear();
+        }
         self.text_metrics.clear();
+        self.grid_probes.clear();
         self.provisional = false;
+        result
     }
 
     fn with_provisional<T>(
@@ -136,11 +207,7 @@ impl<'tree, 'text> Pass<'tree, 'text> {
         node: &'tree Node,
         request: Evaluate,
     ) -> Result<Evaluation, Diagnostic> {
-        #[cfg(debug_assertions)]
-        self.reset_work();
-        let result = self.eval(node, request).map(|dry| dry.value);
-        self.clear_memos();
-        result
+        self.snapshot(|pass| pass.eval(node, request).map(|dry| dry.value))
     }
 
     #[cfg(debug_assertions)]
@@ -159,10 +226,15 @@ impl<'tree, 'text> Pass<'tree, 'text> {
                 format!("use a nonnegative cross size, got {:?}", question.cross),
             ));
         }
-        if question.axis == Axis::Inline {
+        if question.axis == Axis::Inline && !matches!(node.builtin, Builtin::Grid(_)) {
             question.cross = None;
         }
-        let key = (std::ptr::from_ref(node), node.subtree_stamp, question);
+        let key = (
+            std::ptr::from_ref(node),
+            node.subtree_stamp,
+            self.measurement_revision,
+            question,
+        );
         #[cfg(debug_assertions)]
         {
             let counts = self.work.node(node);
@@ -174,6 +246,21 @@ impl<'tree, 'text> Pass<'tree, 'text> {
             {
                 self.work.node(node).hits += 1;
             }
+            self.provisional |= answer.provisional;
+            return Ok(answer);
+        }
+        if let Some(&answer) = self
+            .settled
+            .as_ref()
+            .and_then(|cache| cache.answers.get(&key))
+        {
+            #[cfg(debug_assertions)]
+            {
+                let counts = self.work.node(node);
+                counts.hits += 1;
+                counts.settled_hits += 1;
+            }
+            self.answers.insert(key, answer);
             self.provisional |= answer.provisional;
             return Ok(answer);
         }
@@ -211,8 +298,8 @@ impl<'tree, 'text> Pass<'tree, 'text> {
             }
             Builtin::Fits => self.delegated_answer(fits::first_alternative(node)?, q),
             Builtin::Scroll { axis, cap } => self.scroll_answer(node, *axis, *cap, q),
+            Builtin::Grid(grid) => self.grid_answer(node, grid, q),
             Builtin::Text(text) => self.text_answer(node, text, q),
-            _ => Err(pending(node)),
         }
     }
 
@@ -305,8 +392,8 @@ impl<'tree, 'text> Pass<'tree, 'text> {
             Builtin::Layer { sizing } => self.measure_layer(node, sizing, offer, phase),
             Builtin::Fits => self.measure_fits(node, offer, phase),
             Builtin::Scroll { axis, cap } => self.measure_scroll(node, *axis, *cap, offer, phase),
+            Builtin::Grid(grid) => self.measure_grid(node, grid, offer, phase),
             Builtin::Text(text) => self.measure_text(node, text, offer, phase),
-            _ => Err(pending(node)),
         }
     }
 
@@ -391,8 +478,4 @@ fn spacer(node: &Node) -> Result<Triple, Diagnostic> {
         maximum: None,
         ..Triple::ZERO
     })
-}
-
-fn pending(node: &Node) -> Diagnostic {
-    Diagnostic::at(node, "pending-builtin", format!("{:?}", node.builtin))
 }

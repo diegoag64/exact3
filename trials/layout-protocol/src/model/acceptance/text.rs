@@ -257,6 +257,7 @@ fn frames_reuse_the_inline_triple_for_text_without_an_assigned_width() {
             for seeded in [false, true] {
                 let start = Instant::now();
                 let mut counts = [0; 4];
+                let mut final_work = [0; 4];
                 for frame in &frames {
                     let child = &frame.children[0];
                     let mut text = fixture_measurer();
@@ -269,6 +270,9 @@ fn frames_reuse_the_inline_triple_for_text_without_an_assigned_width() {
                     assert_eq!(work.measurements, 1);
                     counts[0] += work.requests;
                     counts[1] += work.text_calls;
+                    for (sum, count) in final_work.iter_mut().zip(totals(pass.work())) {
+                        *sum += count;
+                    }
                     assert_frame_text_limit(frame, &pass, seeded);
                     let dry = pass.intrinsic(frame, question).unwrap();
                     assert_eq!(dry.size, Some(10));
@@ -287,8 +291,10 @@ fn frames_reuse_the_inline_triple_for_text_without_an_assigned_width() {
                         3 * count
                     ]
                 );
+                let questions = if seeded { 9 } else { 6 } * count;
+                assert_eq!(final_work, [questions, questions, 0, 2 * count]);
                 println!(
-                    "frame text {mode:?} n={count} seeded={seeded} {:?}: {counts:?}",
+                    "frame text {mode:?} n={count} seeded={seeded} {:?}: final {final_work:?}, probes {counts:?}",
                     start.elapsed()
                 );
             }

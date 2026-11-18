@@ -5,7 +5,10 @@ use std::{collections::BTreeSet, fs, path::Path, time::Instant};
 type Check = Result<(), String>;
 
 mod baselines;
+mod environment;
 mod fits;
+mod fixed;
+mod grid;
 mod layer;
 mod scroll;
 mod text;
@@ -106,10 +109,10 @@ fn limits(value: &Value, maximum: bool) -> [Option<Sizing>; 2] {
 }
 
 fn decode(node: &Value, inherited: Direction) -> Node {
-    decode_scaled(node, inherited, 1.0)
+    decode_snapshot(node, inherited, &environment::Snapshot::default())
 }
 
-fn decode_scaled(node: &Value, inherited: Direction, scale: f32) -> Node {
+fn decode_snapshot(node: &Value, inherited: Direction, env: &environment::Snapshot) -> Node {
     let props = &node["props"];
     let direction = props.get("direction").map_or(inherited, direction);
     let stack = || Stack {
@@ -118,19 +121,9 @@ fn decode_scaled(node: &Value, inherited: Direction, scale: f32) -> Node {
         justify: align(&props["justify"]),
     };
     let builtin = match string(&node["kind"]) {
-        "padding"
-            if props["edges"]
-                .as_array()
-                .is_some_and(|edges| edges.iter().any(Value::is_string)) =>
-        {
-            Builtin::Pending("environment-resolved padding".into())
-        }
         "padding" | "margin" | "border" => {
             let edges = if let Some(edges) = props.get("edges") {
-                Edges {
-                    start: [integer(&edges[0]), integer(&edges[1])],
-                    end: [integer(&edges[2]), integer(&edges[3])],
-                }
+                env.edges(edges, direction)
             } else {
                 Edges {
                     start: [integer(&props["inline"][0]), integer(&props["block"][0])],
@@ -168,11 +161,12 @@ fn decode_scaled(node: &Value, inherited: Direction, scale: f32) -> Node {
             }
         }
         "fits" => Builtin::Fits,
+        "grid" => Builtin::Grid(Box::new(grid::decode_grid(node, &env.env))),
         "scroll" => Builtin::Scroll {
             axis: props["axis"].as_str().map_or(Axis::Block, axis),
             cap: [props["cap"][0].as_i64(), props["cap"][1].as_i64()],
         },
-        "text" => decode_text(props, direction, scale),
+        "text" => decode_text(props, direction, env.scale),
         "spacer" => Builtin::Spacer,
         "row" => Builtin::Row(stack()),
         "column" => Builtin::Column(stack()),
@@ -189,7 +183,7 @@ fn decode_scaled(node: &Value, inherited: Direction, scale: f32) -> Node {
             ],
         },
         "image" => Builtin::FixedBox([integer(&props["size"][0]), integer(&props["size"][1])]),
-        name => Builtin::Pending(name.into()),
+        name => panic!("unknown fixture built-in {name}"),
     };
     Node {
         id: string(&node["id"]).into(),
@@ -208,7 +202,7 @@ fn decode_scaled(node: &Value, inherited: Direction, scale: f32) -> Node {
             .unwrap()
             .iter()
             .map(|n| {
-                let mut child = decode_scaled(n, direction, scale);
+                let mut child = decode_snapshot(n, direction, env);
                 if matches!(string(&node["kind"]), "row" | "wrap")
                     && matches!(
                         align(&props["align"]),
@@ -373,8 +367,8 @@ impl Observed {
         self.baseline_metrics.insert(
             id.clone(),
             json!({
-                "first": [first.distance, metric(first)],
-                "last": [last.distance, metric(last)],
+                "first": {"distance": first.distance, "source": metric(first)},
+                "last": {"distance": last.distance, "source": metric(last)},
             }),
         );
         self.ranges.insert(
@@ -512,6 +506,10 @@ fn check_work(node: &Node, work: &Work, parent: Option<&Node>, max_requests: usi
         ));
     }
     let allowed = parent.map_or(usize::from(count.measurements == 0), |parent| {
+        let p = work.at(parent);
+        if matches!(parent.builtin, Builtin::Grid(_)) {
+            return 576 * p.grid.invocations;
+        }
         let (question, measure) = match parent.builtin {
             Builtin::Padding(_) => (1, 0),
             Builtin::Frame(_) => (9, 9),
@@ -522,19 +520,22 @@ fn check_work(node: &Node, work: &Work, parent: Option<&Node>, max_requests: usi
             Builtin::Column(_) => (3, 6),
             _ => (0, 0),
         };
-        let p = work.at(parent);
         question.min(max_requests) * (p.computed - p.computed_evaluations)
             + measure.min(max_requests) * p.measurements
             + 9 * p.computed_evaluations
     });
     let evaluation_limit = parent.map_or(1, |parent| {
         let p = work.at(parent);
-        3 * (p.computed + p.measurements)
+        if matches!(parent.builtin, Builtin::Grid(_)) {
+            192 * p.grid.invocations
+        } else {
+            3 * (p.computed + p.measurements)
+        }
     });
     if count.evaluations > evaluation_limit
         || count.requests > allowed
         || count.computed + count.hits != count.requests
-        || count.computed != count.distinct_keys
+        || count.computed + count.settled_hits != count.distinct_keys
         || count.dry_allocations > count.computed
     {
         return Err(format!("{}: {count:?}, request limit {allowed}", node.id));
@@ -546,8 +547,16 @@ fn check_work(node: &Node, work: &Work, parent: Option<&Node>, max_requests: usi
 }
 
 fn check_case(case: &Value, root: &Node, mode: Mode) -> Check {
+    check_seeded_case(case, root, mode, super::grid::GridSeed::None)
+}
+
+fn check_seeded_case(case: &Value, root: &Node, mode: Mode, seed: super::grid::GridSeed) -> Check {
     let mut text = fixture_measurer();
     let mut pass = Pass::new(root, &mut text, mode);
+    pass.grid_seed = seed;
+    if case.get("bridge_queries").is_some() || case.get("bridge_lines").is_some() {
+        pass.grid_trace = Some(super::grid::GridTrace::default());
+    }
     let start = Instant::now();
     let result = pass.measure(offer(case));
     let id = string(&case["id"]);
@@ -589,6 +598,11 @@ fn check_case(case: &Value, root: &Node, mode: Mode) -> Check {
     #[cfg(debug_assertions)]
     check_measured_boxes(&seen, pass.work())?;
     let mut failures = compare(case, &seen, mode);
+    if let Some(trace) = pass.grid_trace.take() {
+        if let Err(error) = grid::check_observations(case, root, mode, &fragment, &trace) {
+            failures.push(error);
+        }
+    }
     for (id, axes) in case["expected"]["answers"]
         .as_object()
         .into_iter()
@@ -654,16 +668,29 @@ fn check_case(case: &Value, root: &Node, mode: Mode) -> Check {
         }
     }
     if let Some(expected) = case.get("selected") {
-        let actual = fragment
-            .children
-            .first()
-            .map(|placed| &placed.fragment.node);
-        equal(
-            "selected alternative",
-            &json!(actual),
-            expected,
-            &mut failures,
-        );
+        if let Some(alternatives) = expected.as_object() {
+            for (id, expected) in alternatives {
+                let actual =
+                    grid::fragment_at(&fragment, id).and_then(|node| node.children.first());
+                equal(
+                    &format!("selected alternative {id}"),
+                    &json!(actual.map(|child| &child.fragment.node)),
+                    expected,
+                    &mut failures,
+                );
+            }
+        } else {
+            let actual = fragment
+                .children
+                .first()
+                .map(|placed| &placed.fragment.node);
+            equal(
+                "selected alternative",
+                &json!(actual),
+                expected,
+                &mut failures,
+            );
+        }
     }
     for id in case["unmeasured"].as_array().into_iter().flatten() {
         if seen.boxes.contains_key(string(id)) {
@@ -673,10 +700,8 @@ fn check_case(case: &Value, root: &Node, mode: Mode) -> Check {
     if let Err(error) = scroll::check_presentation(case, root, &fragment) {
         failures.push(error);
     }
-    for field in ["cache_sequence", "bridge_queries", "bridge_lines"] {
-        if case.get(field).is_some() {
-            failures.push(format!("pending-observation: {field}"));
-        }
+    if let Err(error) = environment::check_sequence(case, root, mode, false) {
+        failures.push(error);
     }
     if failures.is_empty() {
         Ok(())
@@ -698,55 +723,6 @@ fn check_measured_boxes(seen: &Observed, work: &Work) -> Check {
         return Err(format!("measured {measured:?}, placed {placed:?}"));
     }
     Ok(())
-}
-
-fn corpus(strict: bool) {
-    let pending: BTreeSet<_> = include_str!("../../model/pending.txt").lines().collect();
-    let mut found = BTreeSet::new();
-    let mut failures = Vec::new();
-    let mut counts = std::collections::BTreeMap::<String, (usize, usize)>::new();
-    for case in fixtures() {
-        let id = string(&case["id"]);
-        assert!(found.insert(id.to_owned()), "duplicate fixture {id}");
-        let count = counts
-            .entry(string(&case["builtin"]).to_owned())
-            .or_default();
-        count.1 += 1;
-        let scale = case["environment"]["font_scale"].as_f64().unwrap_or(1.0) as f32;
-        let root = decode_scaled(&case["tree"], direction(&case["direction"]), scale);
-        let result = [Mode::Development, Mode::Release]
-            .into_iter()
-            .map(|mode| check_case(&case, &root, mode))
-            .collect::<Vec<_>>();
-        let errors: Vec<_> = result.into_iter().filter_map(Result::err).collect();
-        if errors.is_empty() {
-            count.0 += 1;
-            if pending.contains(id) {
-                failures.push(format!("{id}: passes, remove it from the pending list"));
-            }
-        } else if strict
-            || !pending.contains(id)
-            || errors.iter().any(|e| {
-                !e.starts_with("pending-builtin at ")
-                    && !matches!(e.as_str(), "pending-observation: cache_sequence")
-            })
-        {
-            failures.push(format!("{id}: {}", errors.join(" / ")));
-        }
-    }
-    for missing in pending.iter().filter(|id| !found.contains(**id)) {
-        failures.push(format!("pending fixture absent: {missing}"));
-    }
-    let (green, total) = counts
-        .values()
-        .fold((0, 0), |(green, total), (g, t)| (green + g, total + t));
-    println!("fixtures: {green}/{total} green; {counts:?}");
-    assert!(
-        failures.is_empty(),
-        "{} fixture failures\n{}",
-        failures.len(),
-        failures.join("\n")
-    );
 }
 
 fn fixture(id: &str) -> Value {
@@ -1224,12 +1200,46 @@ fn text_visible_ink_is_independent_of_the_box_and_minimum() {
 }
 
 #[test]
-fn implemented_rules_match_fixtures() {
-    corpus(false);
-}
-
-#[test]
-#[ignore = "reports every outstanding Track B fixture"]
 fn every_closed_fixture() {
-    corpus(true);
+    let mut found = BTreeSet::new();
+    let mut failures = Vec::new();
+    let mut counts = std::collections::BTreeMap::<String, (usize, usize)>::new();
+    for case in fixtures() {
+        let id = string(&case["id"]);
+        if !matches!(case["status"].as_str(), Some("closed" | "refusal")) {
+            failures.push(format!("{id}: expected a closed geometry or refusal case"));
+        }
+        assert!(found.insert(id.to_owned()), "duplicate fixture {id}");
+        let count = counts
+            .entry(string(&case["builtin"]).to_owned())
+            .or_default();
+        count.1 += 1;
+        let root = environment::decode_case(&case);
+        let errors: Vec<_> = [Mode::Development, Mode::Release]
+            .into_iter()
+            .filter_map(|mode| {
+                check_case(&case, &root, mode)
+                    .err()
+                    .map(|error| format!("{mode:?}: {error}"))
+            })
+            .collect();
+        if errors.is_empty() {
+            count.0 += 1;
+        } else {
+            failures.push(format!("{id}: {}", errors.join(" / ")));
+        }
+    }
+    let (green, total) = counts
+        .values()
+        .fold((0, 0), |(green, total), (g, t)| (green + g, total + t));
+    println!("fixtures: {green}/{total} green; {counts:?}");
+    if total != 105 {
+        failures.push(format!("expected 105 closed fixtures, found {total}"));
+    }
+    assert!(
+        failures.is_empty(),
+        "{} fixture failures\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
 }

@@ -108,7 +108,7 @@ impl From<Layout> for Dry {
     }
 }
 
-pub(super) type EvaluationKey = (*const Node, u64, Offer, Option<Kind>, Selection);
+pub(super) type EvaluationKey = (*const Node, u64, u64, Offer, Option<Kind>, Selection);
 
 impl<'tree> Pass<'tree, '_> {
     pub(super) fn eval(&mut self, node: &'tree Node, q: Evaluate) -> Result<Dry, Diagnostic> {
@@ -136,6 +136,7 @@ impl<'tree> Pass<'tree, '_> {
         let key = (
             std::ptr::from_ref(node),
             node.subtree_stamp,
+            self.measurement_revision,
             offer,
             kind,
             selection,
@@ -154,6 +155,21 @@ impl<'tree> Pass<'tree, '_> {
             }
             self.provisional |= result.value.provisional;
             return Ok(result.clone());
+        }
+        if let Some(result) = self
+            .settled
+            .as_ref()
+            .and_then(|cache| cache.evaluations.get(&key))
+        {
+            #[cfg(debug_assertions)]
+            {
+                let counts = self.work.node(node);
+                counts.hits += 1;
+                counts.settled_hits += 1;
+            }
+            let replay = result.clone();
+            self.evaluations.insert(key, replay.clone());
+            return Ok(replay);
         }
         #[cfg(debug_assertions)]
         {
@@ -244,6 +260,7 @@ impl<'tree> Pass<'tree, '_> {
                 let block = self.scroll_answer(node, *axis, *cap, block_question(q, kind))?;
                 (block, block.map(|height| [synthetic(height); 2]))
             }
+            Builtin::Grid(grid) => return self.grid_kind(node, grid, q, kind),
             Builtin::Text(text) => self.text_kind(node, text, q)?,
             Builtin::Padding(edges) => self.padding_kind(node, *edges, q)?,
             Builtin::Frame(frame) => self.frame_kind(node, frame, q, kind)?,
@@ -252,7 +269,6 @@ impl<'tree> Pass<'tree, '_> {
             Builtin::Wrap(style) => {
                 self.wrap_block(node, style, block_question(q, kind), Some(q.selection))?
             }
-            _ => return Err(pending(node)),
         };
         Ok(Dry::intrinsic(q.inline, height, metrics))
     }

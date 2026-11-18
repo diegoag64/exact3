@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 pub struct Counts {
     pub requests: usize,
     pub hits: usize,
+    pub settled_hits: usize,
     pub distinct_keys: usize,
     pub computed: usize,
     pub dry_allocations: usize,
@@ -14,6 +15,7 @@ pub struct Counts {
     pub computed_evaluations: usize,
     pub wrap_visits: usize,
     pub child_visits: usize,
+    pub grid: super::GridWork,
 }
 
 #[derive(Debug, Default)]

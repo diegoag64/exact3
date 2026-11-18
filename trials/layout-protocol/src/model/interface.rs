@@ -248,7 +248,7 @@ pub enum Builtin {
         baselines: [Option<Length>; 2],
     },
     Text(Text),
-    Pending(String),
+    Grid(Box<super::Grid>),
 }
 
 #[derive(Debug)]

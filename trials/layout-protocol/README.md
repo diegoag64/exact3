@@ -104,16 +104,18 @@ LLP 1177.018 §2 has fixed and available sizes but no cross-range lower bound.
 Its min/max-content query has no axis, cross size, provisional result or
 separate metric evaluation. Its fragment carries one optional baseline and
 an overflow size. This model needs two tagged baselines and signed overflow
-starts and ends as well as the separate scrollable extent. Grid will need
-callback roles, and the kernel's current text metrics supply only a first
+starts and ends as well as the separate scrollable extent. Grid uses
+explicit callback roles, and the kernel's text metrics supply only a first
 baseline. These differences are a finding for LLP 1172.004 E5.
 
 The debug counter records requests, memo hits, distinct keys, computed scalar
 answers, dry allocations and final measurements per node. A layout starts with
 one root measurement and zero root requests. Each selected node is measured once,
-and each requested key computes once. The following bounds apply to each child
-per parent computation. A cold pass can visit the entire tree. A pass-local memo
-serves one layout or intrinsic question, and there are no automatic retries.
+and each requested key computes at most once. A cold pass can visit the entire
+tree. A pass-local memo serves a layout or query batch. The optional settled
+cache keeps successful answers for the same immutable tree across snapshots.
+Environment and text-measurement revisions are in the key. A result read from
+the settled cache is local to the rest of that snapshot.
 
 | Parent | Requests per scalar answer | Requests per final measurement |
 | --- | ---: | ---: |
@@ -125,9 +127,7 @@ serves one layout or intrinsic question, and there are no automatic retries.
 
 `cargo test --locked --lib model::acceptance -- --nocapture` compares the model
 fixtures in development and release modes and prints the pass counts and times.
-`model/pending.txt` lists cases that still require an unimplemented rule.
-`cargo test --locked --lib model::acceptance::every_closed_fixture -- --ignored
---nocapture` reports every outstanding case as a failure.
+The default test run checks all 105 cases, including the expected refusals.
 
 The text fixtures use the kernel's `MonospaceMeasurer` with one advance and
 one line height per em, a 0.8 baseline fraction, and a 10 px resolved font
@@ -200,7 +200,127 @@ overlay question, repeated scroll content question and second fits scan fail
 their respective bounds. Geometry and refusals run in both solver modes
 and in an optimized build.
 
-Count formatted source under `src/model`, excluding `acceptance.rs` and
-`acceptance/`. Include the protocol types, counters and text adapter. The
-copied text service, copied grid algorithm and a future grid bridge are
-outside this count.
+### Track B findings
+
+**1. Fixture agreement and specification.** The solver agrees with all 105
+fixtures in both modes, including 12 expected refusals.
+
+- A clamped fixed frame gives its child the actual used size as the percentage
+  base. LLP 1177.021 §5 says an authored fixed size establishes a base and
+  leaves the clamped case implicit.
+- Wrap's inline maximum uses the row rule. LLP 1177.021 §7 specifies the line
+  partition and block aggregation and leaves the inline maximum implicit.
+- Mixed first- and last-baseline groups require per-child `align_self`. An
+  alignment on the row alone cannot express the mixed examples.
+- LLP 1177.021 §4's worked layer example centers an overlay whose alignment is
+  omitted. The specified default and the fixture place it at start.
+- A fits alternative under an unbounded inline offer uses its inline ideal,
+  clamped to its range, for the block minimum test when the block bound is
+  finite. LLP 1177.021 §7 gives the test at a width without naming this case.
+- LLP 1177.021 §3 deliberately omits priority and an independent shrink weight.
+  The allocator uses scaled-basis shrink.
+- The grid probe fixture records omit requested axes. The listed dry inputs are
+  two-axis probes. The copied solver supplies requested axes on its live
+  callbacks, and the tests capture its actual final inputs and cell lines.
+  A pass-local probe retains both baseline tags. The copied grid consumes the
+  first metric and the model synthesizes the grid's last metric at block end.
+- The kernel's track grammar admits some calculations that lower to opaque
+  handles. The model grid can consume fixed, intrinsic and percentage tracks
+  through the copied solver. A calculation requiring the kernel's private
+  runtime resolver refuses with `grid-calculation-resolver`. The closed corpus
+  has no such track.
+
+**2. Line ceiling.** The reference solver takes 3,578 formatted Rust lines,
+578 over the 3,000-line ceiling. The grid bridge adds 1,202 separately counted
+lines, including 191 for the trial's source attachment and grid seam. The
+copied algorithms, text service, and acceptance code are outside both counts.
+
+| Built-in or shared code | Lines | Fixtures agreeing |
+| --- | ---: | ---: |
+| Row and column | 643 | 20/20 and 7/7 |
+| Frame | 397 | 10/10 |
+| Text | 292 | 8/8 |
+| Scroll and sticky presentation | 197 | 7/7 |
+| Wrap | 184 | 3/3 |
+| Padding, border and margin wrappers | 140 | 4/4, 1/1 and 1/1 |
+| Fits | 85 | 3/3 |
+| Layer | 77 | 3/3 |
+| Environment edges | 44 | 5/5 |
+| Shared allocation, protocol, memoization, geometry, fixed leaves and counters | 1,519 | Baseline 8/8, spacer 2/2, errors 14/14 |
+| Solver subtotal | 3,578 | 96/96 |
+| Grid bridge | 1,202 | 9/9 |
+
+The largest dedicated rule groups are weighted row and column sizing with
+cross alignment (643 lines), independent frame bounds, fill and percentage
+transforms (397), and text min-content, width-dependent line and visible-ink
+metrics (292). Their direct source adds 1,332 lines. Subtracting those groups
+leaves 2,246 formatted lines before pricing a replacement. That remainder
+would lose weighted allocation and cross alignment, adaptive frames and
+measured text. Wrap would lose the row path it uses to lay out a line. Every
+rule stays in the reference.
+
+**3. Work laws.** The 8- and 64-child checks count scalar and evaluation
+questions including hits, computations on distinct inputs, and final
+measurements. The table uses the development build's `(questions,
+computations, final measurements)` readings. The leaf, edge and frame rows
+repeat independently selected instances because those built-ins have fixed
+arity. Environment batches query each child twice at one key.
+
+| Built-in or workload | 8 | 64 | Observed wall time at 8 and 64 |
+| --- | ---: | ---: | --- |
+| Row, fixed children | (40, 40, 9) | (320, 320, 65) | 0.39 and 2.74 ms |
+| Column, fixed children, start | (48, 40, 9) | (384, 320, 65) | 0.39 and 2.92 ms |
+| Baseline row with text | (40, 40, 9) | (320, 320, 65) | 0.86 and 5.27 ms |
+| Wrap with text | (40, 40, 9) | (320, 320, 65) | 0.70 and 4.00 ms |
+| Text children of a row | (40, 40, 9) | (320, 320, 65) | 0.64 and 4.81 ms |
+| Frame with one text child | (48, 48, 16) | (384, 384, 128) | 0.75 and 5.72 ms, including its separate dry leg |
+| Layer, stretch overlays | (28, 28, 9) | (252, 252, 65) | 0.19 and 2.06 ms |
+| Fits, all alternatives visited | (16, 16, 2) | (128, 128, 2) | 0.11 and 0.93 ms |
+| Scroll, block | (49, 49, 10) | (385, 385, 66) | 0.34 and 2.66 ms |
+| Scroll, inline | (74, 74, 10) | (578, 578, 66) | 0.57 and 4.33 ms |
+| Padding, border or margin | (0, 0, 16) | (0, 0, 128) | 0.16–0.19 and 0.47 ms |
+| Spacer, image or platform control | (0, 0, 8) | (0, 0, 64) | 0.12–0.15 and 0.19–0.30 ms |
+| Environment, new or settled revision | (16, 8, 0) | (128, 64, 0) | 0.12 and 0.99 ms |
+| Environment, unchanged or paint-only | (16, 0, 0) | (128, 0, 0) | 0.04 and 0.56 ms |
+| Grid, fixed columns | (24, 24, 9) | (192, 192, 65) | 0.91 and 6.22 ms |
+| Grid, auto columns and baseline probes | (62, 47, 9) | (496, 376, 65) | 1.50 and 10.86 ms |
+
+At each ordinary edge the ceiling is six scalar and three evaluation
+questions per parent computation and one final measurement per selected child.
+Wrap visits each child once per partition. Fits visits at most its number of
+alternatives. A cold environment batch allows two requests and one computation
+per child at each revision, or zero computations when the settled key survives.
+A cold text leaf uses at most `3 + 4W` service calls for `W` queried widths.
+These are laws for a traversal or a query batch. A cold pass can still visit
+every retained node.
+
+Grid allows 64N callbacks and 576N direct model requests per copied invocation
+for N children, with at most two invocations per final grid. Bridge record visits
+are bounded by `2T + 2S + 4N` per invocation, where T includes track entries
+and gutters and S sums both spans. Four line lookups per final cell share the
+conversion table. The fixed-column dry and placement calls make 16 and 24
+callbacks at 8 children and 128 and 192 at 64. The auto-column variant makes
+39 and 55 at 8 and 312 and 440 at 64. It maps 62 and 496 total model requests,
+uses 117 and 754 setup and line-conversion records, and converts 9 and 30
+distinct lines. The copied track scans are part of the future instruction
+reading. An inserted repeat produces 1,040 callbacks against 512 allowed and
+8,320 against 4,096 allowed.
+
+**4. Layout contract.** The following distinctions are absent from LLP
+1177.018's interface and matter to LLP 1172.004 E5.
+
+- Axis and minimum, ideal or maximum with an optional cross size,
+  infinity and provisional status in the answer.
+- An inclusive cross range with a lower bound beside the parent's
+  authoritative assignment. Available space and percentage bases have
+  distinct provenance.
+- Nonpublishing evaluation at a width with a block kind or range, including
+  intrinsic versus offered fits selection and dry baseline metrics.
+- Independent first and last metrics tagged real or synthesized. The text
+  service gives first only, so the trial obtains last by alphabetic end trim.
+- Signed visible-overflow starts and ends and a separate scrollable extent.
+- Intrinsic-contribution, baseline, final-size and final-placement roles at
+  the copied grid boundary, with a definite area or an absent percentage base.
+
+The browser classification and paired instruction reading remain planned
+measurements under LLP 1177.020. The trial adopts no production change.

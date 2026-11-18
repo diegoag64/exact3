@@ -232,7 +232,7 @@ impl Pass<'_, '_> {
         }
         let donors = match &node.builtin {
             Builtin::Layer { sizing } => &children[sizing[0]..=sizing[0]],
-            Builtin::Scroll { .. } => &[],
+            Builtin::Scroll { .. } | Builtin::Grid(_) => &[],
             _ => &children,
         };
         let baselines = donor_baselines(

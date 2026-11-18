@@ -680,6 +680,7 @@ dependencies = [
  "libc",
  "num-rational",
  "serde_json",
+ "taffy",
 ]
 
 [[package]]

@@ -14,12 +14,13 @@ exact-plan = { path = "../../plan" }
 exact-runner = { path = "../../runner" }
 exact-static-web = { path = "../../web" }
 serde_json = "1"
+taffy = { version = "0.14", default-features = false, features = ["std", "grid", "block_layout", "content_size"] }
 num-rational = "0.4"
 libc = "0.2"
 caltrain-data = { path = "../../apps/caltrain/data" }
 
 [patch.crates-io]
-taffy = { path = "../../vendor/taffy" }
+taffy = { path = "grid-engine" }
 
 [profile.release]
 opt-level = 3
