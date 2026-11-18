@@ -36,6 +36,30 @@ fn routes_emitted_comparison_awaits_url_lowering_notes() {
     emitted_comparison(generate::NOTES, true);
 }
 #[test]
+#[ignore = "Chrome drives the Notes release publication hourly"]
+fn routes_emitted_comparison_awaits_url_lowering_notes_release_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let build = exact_static_web::build(&exact_static_web::Build {
+        app: generate::root().join(generate::NOTES),
+        out: dir.path().join("site"),
+        development: false,
+        fragment: None,
+    });
+    assert_eq!(build.exit_code, 0, "{:?}", build.findings);
+    assert!(std::process::Command::new("bun")
+        .args([
+            "test",
+            "web/tests/routes/browser.test.mjs",
+            "--test-name-pattern",
+            "Notes release saves"
+        ])
+        .env("EXACT_NOTES_RELEASE", dir.path().join("site"))
+        .current_dir(generate::root())
+        .status()
+        .unwrap()
+        .success());
+}
+#[test]
 fn routes_hostless_emitted_movements() {
     emitted_comparison(generate::FIXTURE, false);
 }
@@ -383,7 +407,8 @@ fn seeded_routes_ceiling_refuses_growth() {
 // Landing, expiry and ownership journeys measure the accepted visit and ordinary keyed patch.
 // The delivery case and seed cover a retained tab in both publication modes.
 // The scalar password fixture records what the browser keeps in its entry.
-const ROUTES_CHECK_CEILING: usize = 7722;
+// The released Notes page checks the absent PATCH and the titles sent after a load or an edit.
+const ROUTES_CHECK_CEILING: usize = 7792;
 fn ceiling(lines: usize) {
     assert!(
         lines <= ROUTES_CHECK_CEILING,

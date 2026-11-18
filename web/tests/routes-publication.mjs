@@ -4,6 +4,7 @@ import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {siteFor} from './routes-browser.mjs';
 import {compareFrame,comparisons,at} from './comparison.mjs';
+import {fixtureReady} from './support/browser.mjs';
 import disagreements from './routes-disagreements.json';
 // One list of awaited disagreements; each consumer reads the rows of its subject and flags its stale ones.
 // Chrome measures history from the entry, so a row may name the fields Chrome sees as `chrome`.
@@ -43,6 +44,9 @@ export function publication(site,select=documentFor) {
   };
   return {handler,received,closed,documents,reply(step,expected){const res=held.get(step.ticket);if(!res||res.destroyed)return;const w=expected.requests.find(w=>w.ticket===step.ticket),id=w.url.split('/').at(-1);res.statusCode=step.status??200;res.end(JSON.stringify(step.body??(id==='notes'?[{id:1,title:'One'},{id:2,title:'Two'}]:{id:/^[12]$/.test(id)?Number(id):id,title:'Answer '+step.ticket})));}};
 }
+function recordFetches(page) {
+  return page.call('Page.addScriptToEvaluateOnNewDocument',{source:`(()=>{const native=fetch;self.routeFetches=[];self.fetch=(url,options)=>{routeFetches.push({url,method:options.method,body:options.body||'',headers:options.headers,cache:options.cache,redirect:options.redirect,credentials:options.credentials});if(String(url).startsWith('https://')){self.requestNumber=(self.requestNumber||0)+1;url='/__work/'+self.requestNumber;}return native(url,options)}})()`});
+}
 async function settle(page){await page.evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');}
 async function mouse(page,selector,{button='left',modifiers=0}={}) {
   const point=await page.evaluate(`(()=>{const n=document.querySelector(${JSON.stringify(selector)});if(!n)throw Error('missing '+${JSON.stringify(selector)});n.scrollIntoView({block:'nearest'});const r=n.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`);
@@ -78,7 +82,7 @@ async function compareWithReference(payload,site,tab,ref) {
   const server=publication(site);
   return siteFor(server.handler,async origin=>{
     const page=await tab();try {
-      await page.call('Page.addScriptToEvaluateOnNewDocument',{source:`(()=>{const native=fetch;self.routeFetches=[];self.fetch=(url,options)=>{routeFetches.push({url,method:options.method,body:options.body||'',headers:options.headers,cache:options.cache,redirect:options.redirect,credentials:options.credentials});if(String(url).startsWith('https://')){self.requestNumber=(self.requestNumber||0)+1;url='/__work/'+self.requestNumber;}return native(url,options)}})()`});
+      await recordFetches(page);
       await page.navigate(origin+payload.scenario.entry);await settle(page);
       compareFrame(server.documents.at(-1).status,served(payload.entry),payload.name+' document status','document status');
       if(payload.entry.refusal?.reason==='UnknownRoute'){compareFrame({scripts:await page.evaluate('document.scripts.length')},{scripts:0},payload.name+' stateless document','script');return 1;}
@@ -107,6 +111,47 @@ async function compareWithReference(payload,site,tab,ref) {
   });
 }
 export function emittedTests({test,tab}) {
+  if(process.env.EXACT_NOTES_RELEASE)test('routes emitted Notes release saves only owned titles',async()=>{
+    for(const loaded of [false,true]){
+      const server=publication(process.env.EXACT_NOTES_RELEASE);
+      const detail=Promise.withResolvers(),patch=Promise.withResolvers();
+      await siteFor((req,res)=>{
+        server.handler(req,res);
+        if(req.url==='/__work/2')req.once('end',detail.resolve);
+        if(req.method==='PATCH')req.once('end',patch.resolve);
+      },async origin=>{
+        const page=await tab();
+        try{
+          await recordFetches(page);
+          await page.navigate(origin+'/notes/1');
+          await detail.promise;
+          const input='document.querySelector("[data-testid=title]")';
+          const writes=()=>page.evaluate("routeFetches.filter(r=>r.method==='PATCH').map(r=>[r.url,JSON.parse(r.body)])");
+          const url='https://notes.example/notes/1';
+          if(loaded){
+            server.reply({ticket:2,body:{id:1,title:'Original'}},{requests:[{ticket:2,url}]});
+            await fixtureReady(page,'loaded note',input+".value==='Original'");
+          }else{
+            await mouse(page,'[data-testid=save]');
+            await settle(page);
+            assert.deepEqual(await writes(),[],'unloaded, unedited note');
+            await page.evaluate(input+'.focus()');
+            await page.call('Input.insertText',{text:'A draft'});
+            await page.evaluate(input+'.select()');
+            for(const type of ['keyDown','keyUp'])
+              await page.call('Input.dispatchKeyEvent',{type,key:'Backspace',code:'Backspace',windowsVirtualKeyCode:8});
+            assert.equal(await page.evaluate(input+'.value'),'');
+          }
+          await mouse(page,'[data-testid=save]');
+          const body={id:'1',title:loaded?'Original':''};
+          await settle(page);
+          assert.deepEqual(await writes(),[[url,body]]);
+          await patch.promise;
+          assert.deepEqual(server.received.filter(r=>r.method==='PATCH').map(r=>JSON.parse(r.body)),[body]);
+        }finally{await page.close();}
+      });
+    }
+  },60000);
   if(!process.env.EXACT_ROUTES_EMITTED)return;
   test('routes emitted publication compares every generated checkpoint',async()=>{
     const start=performance.now(),input=await Bun.file(process.env.EXACT_ROUTES_EMITTED).json();let frames=0;

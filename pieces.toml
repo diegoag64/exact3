@@ -439,6 +439,7 @@ interface = "session/api/src/lib.rs"
 # links it: the root paths an expression reads through its derives, a named refusal of
 # resources and mutations, and the expression over a host's values in the VM.
 grow = [
+  [2, "The CLI offers replay commands for authored counterexamples."],
   [138, "`style` and `why <node> <property>` print each resolved value's chain of origins with source-backed token names, and select the reader"],
   [22, "A build target reads its existing host record without launching or moving the checkpoint"],
   [37, "Style and why print the selected declaration, current decision inputs and losing declarations"],
@@ -485,6 +486,7 @@ interface = "session/verify/api/src/lib.rs"
 # 1,535 is main's forwarding and the state read's (wait2, wait3) after the merge.
 ceiling = 1535
 grow = [
+  [262, "Run authored tap schedules on fresh sessions, compare released HTTP work on replay, and report each assertion with its evidence."],
   [7, "Forwards the development style reader"],
 ]
 

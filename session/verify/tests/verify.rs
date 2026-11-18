@@ -111,7 +111,7 @@ fn hello_holds_controls_and_reachability_and_states_the_rest_unknown() {
 fn notes_reaches_each_route_and_names_each_control() {
     let r = receipt(&tree().join("apps/notes"), &Options::default());
     states_every_fact(&r).unwrap();
-    assert_eq!(r.verdict(), "verified (hostless): 3 held, 0 false, 4 unknown");
+    assert_eq!(r.verdict(), "verified (hostless): 4 held, 0 false, 4 unknown");
     let line = r.claim(Fact::Reachability).to_string();
     for route in [
         "notes by `open /`",

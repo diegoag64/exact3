@@ -406,7 +406,7 @@ pub fn witnesses() -> Vec<Case> {
             "newest-save",
             NOTES,
             "/notes/2",
-            json!([{"op":"save"},{"op":"save"},{"op":"reply","ticket":3},{"op":"land"}]),
+            json!([{"op":"save"},{"op":"reply","ticket":2},{"op":"save"},{"op":"save"},{"op":"reply","ticket":3},{"op":"land"}]),
             &["requests"],
         ),
         case(
@@ -448,12 +448,12 @@ pub fn programs() -> Vec<Case> {
         (
             "save-list-overlap",
             NOTES,
-            json!([{"op":"save"},{"op":"reply","ticket":3},{"op":"land"},{"op":"reply","ticket":1}]),
+            json!([{"op":"reply","ticket":2},{"op":"save"},{"op":"reply","ticket":3},{"op":"land"},{"op":"reply","ticket":1}]),
         ),
         (
             "save-new-first",
             NOTES,
-            json!([{"op":"save"},{"op":"save"},{"op":"reply","ticket":4},{"op":"land"},{"op":"reply","ticket":3}]),
+            json!([{"op":"reply","ticket":2},{"op":"save"},{"op":"save"},{"op":"reply","ticket":4},{"op":"land"},{"op":"reply","ticket":3}]),
         ),
     ] {
         out.push(case(

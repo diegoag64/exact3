@@ -314,9 +314,9 @@ fn lookups(inspected: &Value, at: &Lookup<'_>) -> Result<(), Wrong> {
     })?;
     let e = at("lookup no declaration", &["lookup", "app.contract:1:1"])?;
     refused("lookup no declaration", &e, "session.no-target", 13)?;
-    let e = at("lookup what is not mounted", &["lookup", "app.contract:54"])?;
+    let e = at("lookup what is not mounted", &["lookup", "app.contract:56"])?;
     passes("lookup what is not mounted", &e, 13, |r| {
-        r["nodes"] == json!([]) && r["declaration"]["line"] == 54
+        r["nodes"] == json!([]) && r["declaration"]["line"] == 56
     })
     .map(drop)
 }

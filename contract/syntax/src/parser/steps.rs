@@ -1186,6 +1186,10 @@ impl Parser {
                     "midi" => self.expect_midi(span)?,
                     "mediasession" => self.expect_media_session(span)?,
                     "perf" => self.expect_perf(span)?,
+                    "no" if self.at_ident("requests") => {
+                        self.next();
+                        Step::ExpectNoRequests { span }
+                    }
                     "no" => {
                         self.expect_word("failures")?;
                         Step::ExpectNoFailures { span }

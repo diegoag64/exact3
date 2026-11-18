@@ -7,6 +7,8 @@ license.workspace = true
 publish = false
 
 [dependencies]
+contract = { path = "../../contract/cli" }
+contract-syntax = { path = "../../contract/syntax" }
 exact-style-api = { path = "../../engine/style/api" }
 exact-diag = { path = "../../diag" }
 exact-engine-api = { path = "../../engine/api" }

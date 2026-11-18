@@ -29,8 +29,25 @@ fn run(dir: &Path, words: &[&str]) -> Value {
     let ops = Command::new(exact()).args(["ops", "verify", "--json"]).output().unwrap();
     let ops: Value = serde_json::from_slice(&ops.stdout).unwrap();
     let schema = &ops["result"]["operations"][0]["output_schema"];
-    let broken = schema::validate(schema, &envelope);
+    let mut broken = vec![];
+    if words[0] == "wait" {
+        // Wait has its own envelope. Its handle returns verify's result.
+        schema::check(
+            schema,
+            &schema["properties"]["result"],
+            &envelope["result"],
+            "$.result",
+            &mut broken,
+        );
+    } else {
+        broken = schema::validate(schema, &envelope);
+    }
     assert!(broken.is_empty(), "{broken:?}\n{envelope:#}");
+    if words[0] == "verify" && !words.contains(&"--handle") {
+        if let Some(handle) = envelope["result"]["handle"]["handle"].as_str() {
+            return run(dir, &["wait", handle, "--within", "60000"]);
+        }
+    }
     envelope
 }
 
@@ -94,7 +111,7 @@ fn a_handle_answers_at_once_and_wait_takes_the_receipt() {
     let app = Copy::of("../../apps/hello", "handle");
     let envelope = run(&app.0, &["verify", "--handle"]);
     let handle = envelope["result"]["handle"]["handle"].as_str().unwrap().to_string();
-    let waited = run_any(&app.0, &["wait", &handle, "--within", "60000"]);
+    let waited = run(&app.0, &["wait", &handle, "--within", "60000"]);
     assert_eq!(waited["result"]["verdict"], "verified (hostless): 3 held, 0 false, 4 unknown");
 }
 
@@ -130,4 +147,43 @@ fn a_false_claim_is_a_finding_with_the_commands_that_replay_it() {
 fn no_app_is_refused_by_name() {
     let envelope = run(&std::env::temp_dir(), &["verify"]);
     assert_eq!(envelope["findings"][0]["id"], "session.no-app");
+}
+
+/// Removing the action guard releases a PATCH even though the field still looks empty.
+#[test]
+fn seeded_notes_save_reports_the_wire_body_and_replays_the_two_inputs() {
+    let copy = Copy::of("../../apps/notes", "save");
+    let shallow = run(&copy.0, &["verify", "--depth", "0"]);
+    assert_eq!(shallow["result"]["properties"][0]["verdict"], "unknown");
+
+    let test = copy.0.join("app.test.contract");
+    let source = std::fs::read_to_string(&test).unwrap();
+    std::fs::write(&test, source.replace("tap \"save\"", "tap \"title\"")).unwrap();
+    let missed = run(&copy.0, &["verify"]);
+    assert_eq!(missed["result"]["properties"][0]["verdict"], "unknown", "{missed}");
+    std::fs::write(&test, source).unwrap();
+
+    let app = copy.0.join("app.contract");
+    let src = std::fs::read_to_string(&app).unwrap();
+    let (before, save) = src.split_once("  action save\n").unwrap();
+    let (_, view) = save.split_once("  view\n").unwrap();
+    std::fs::write(
+        app,
+        format!("{before}  action save\n    send saved = rename(openId, title)\n  view\n{view}"),
+    )
+    .unwrap();
+    let envelope = run(&copy.0, &["verify"]);
+    let property = &envelope["result"]["properties"][0];
+    assert_eq!(envelope["exit_code"], 1, "{envelope}");
+    assert_eq!(envelope["findings"][0]["id"], "verify.false");
+    assert_eq!(property["verdict"], "false");
+    assert_eq!(
+        property["counterexample"]["inputs"],
+        serde_json::json!(["open /notes/1", "press save"])
+    );
+    assert!(property["detail"]
+        .as_str()
+        .unwrap()
+        .contains(r#"PATCH https://notes.example/notes/1 {"id":"1","title":""}"#));
+    assert_eq!(envelope["next"][1]["argv"], serde_json::json!(["exact", "press", "save"]));
 }

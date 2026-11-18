@@ -506,8 +506,8 @@ keep visit bindings distinct from list rows and conditional arms. The document
 supplies the containing block for its percentage-height root.
 
 `routes-publication/apps/notes` is no longer awaited. The route comparison drives
-both the emitted hostless document and Chrome against the runner over eight
-schedules and 66 checkpoints. It reads the slice's replies and the Apple drive's
+both the emitted hostless document and Chrome against the runner over nine
+schedules and 72 checkpoints. It reads the slice's replies and the Apple drive's
 eleven selected checkpoints, then covers edits, refused saves, forced refresh,
 Back cancellation and a save reply after departure with the list reply later.
 The same comparison rejects four mutations injected into the emitted documents:
@@ -515,10 +515,13 @@ an abandoned detail overwritten by a save, a dropped refresh, a detail request
 kept after Back and a URL/detail identity mismatch. Page lifecycle comparisons
 remain awaited; routed links and the separate gates subject have no listed disagreements.
 
+Chrome also drives the release page at `/notes/1`. Before the detail arrives,
+Save sends no PATCH. Clearing a draft while the read is pending sends an empty
+title, and saving a loaded, unedited note sends the title the server returned.
+
 `web/tests/notes-refusals.json` records the build refusals encountered in order.
 `web/tests/notes-bytes/` bounds each production document in raw and Brotli
-bytes. Every document has the same 24,674-byte script (7,122 Brotli bytes).
-The authored not-found document answers 404 (LLP 1172.011 E3) and opens the
+bytes. The authored not-found document answers 404 (LLP 1172.011 E3) and opens the
 runner's state for its location, the not-found visit beneath the root.
 Hello, counter, products, draft, feed, saves and routes retain byte-identical
 production and development publications. This join adds no runtime module.

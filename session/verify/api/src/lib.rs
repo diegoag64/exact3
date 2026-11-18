@@ -151,6 +151,20 @@ pub struct Replayed {
     checkpoint: String,
 }
 
+impl Replayed {
+    /// Confirm the recorded inputs and the observation that violated an authored assertion.
+    pub fn observed<T: Eq>(
+        first: (&[String], &T),
+        again: (Vec<String>, T),
+        checkpoint: String,
+    ) -> Result<Self, String> {
+        if first != (again.0.as_slice(), &again.1) {
+            return Err("the fresh session did not repeat the inputs and released requests".into());
+        }
+        Ok(Self { inputs: again.0, checkpoint })
+    }
+}
+
 impl Counterexample {
     /// Replayed only when the session's state key equals the walk's.
     pub fn replayed(
@@ -178,8 +192,8 @@ pub enum Outcome {
 
 /// One fact's claim.
 #[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct Claim {
-    fact: Fact,
+pub struct Claim<F = Fact> {
+    fact: F,
     #[serde(flatten)]
     outcome: Outcome,
     /// What was found, in a sentence.
@@ -210,7 +224,15 @@ impl Claim {
     pub fn fact(&self) -> Fact {
         self.fact
     }
+}
 
+impl Claim<String> {
+    pub fn authored(name: String, outcome: Outcome, detail: String) -> Self {
+        Self { fact: name, outcome, detail, assumes: vec![] }
+    }
+}
+
+impl<F> Claim<F> {
     pub fn outcome(&self) -> &Outcome {
         &self.outcome
     }
@@ -240,11 +262,22 @@ pub struct Receipt {
     /// The world every claim was checked in.
     world: Vec<String>,
     claims: Vec<Claim>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    properties: Vec<Claim<String>>,
 }
 
 impl Receipt {
     /// Refused unless each fact of V4 has exactly one claim; the claims are kept in V4's order.
-    pub fn new(app: String, world: Vec<String>, mut claims: Vec<Claim>) -> Result<Receipt, String> {
+    pub fn new(app: String, world: Vec<String>, claims: Vec<Claim>) -> Result<Receipt, String> {
+        Self::with_properties(app, world, claims, vec![])
+    }
+
+    pub fn with_properties(
+        app: String,
+        world: Vec<String>,
+        mut claims: Vec<Claim>,
+        properties: Vec<Claim<String>>,
+    ) -> Result<Receipt, String> {
         claims.sort_by_key(|c| c.fact);
         for fact in Fact::ALL {
             let n = claims.iter().filter(|c| c.fact == fact).count();
@@ -252,12 +285,19 @@ impl Receipt {
                 return Err(format!("the receipt has {n} claims of `{}`; a receipt states every fact once, unknown where it is not checked", fact.name()));
             }
         }
-        let count = |v| claims.iter().filter(|c| c.verdict() == v).count();
+        let count = |v| {
+            claims
+                .iter()
+                .map(Claim::verdict)
+                .chain(properties.iter().map(Claim::verdict))
+                .filter(|w| *w == v)
+                .count()
+        };
         let (held, falsified, unknown) = (count("held"), count("false"), count("unknown"));
         let word = if falsified == 0 { "verified" } else { "not verified" };
         let verdict =
             format!("{word} (hostless): {held} held, {falsified} false, {unknown} unknown");
-        Ok(Receipt { app, scope: Scope::Hostless, verdict, world, claims })
+        Ok(Receipt { app, scope: Scope::Hostless, verdict, world, claims, properties })
     }
 
     pub fn claims(&self) -> &[Claim] {
@@ -297,9 +337,16 @@ impl Display for Walked {
     }
 }
 
-impl Display for Claim {
+impl Display for Fact {
     fn fmt(&self, f: &mut Formatter) -> fmt::Result {
-        let (name, verdict) = (self.fact.name(), self.verdict());
+        f.write_str(self.name())
+    }
+}
+
+impl<F: Display> Display for Claim<F> {
+    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        let name = &self.fact;
+        let verdict = self.verdict();
         let walk = |e: &Evidence| match e {
             Evidence::Exhaustive(w) | Evidence::Tested(w) => w.to_string(),
             Evidence::Proved(p) => match p._never {},
@@ -335,6 +382,9 @@ impl Display for Receipt {
         writeln!(f, "verify {}: {}", self.app, self.verdict)?;
         writeln!(f, "world: {}", self.world.join("; "))?;
         for claim in &self.claims {
+            writeln!(f, "{claim}")?;
+        }
+        for claim in &self.properties {
             writeln!(f, "{claim}")?;
         }
         Ok(())

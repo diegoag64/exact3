@@ -210,7 +210,7 @@ fn checks(app: &Path, w: &Walked) -> Result<String, Wrong> {
     let holds = [
         "node title-2 (node ",
         "site 3 [0, 2])",
-        "declared at app.contract:51:17",
+        "declared at app.contract:53:17",
         &mounted,
         "handler lands list at app.contract:32:3",
     ];
@@ -218,8 +218,8 @@ fn checks(app: &Path, w: &Walked) -> Result<String, Wrong> {
     let name = "why the save's error is absent names the condition that keeps it out";
     let holds = [
         "absent error",
-        "declared at app.contract:58:15",
-        "excluded by the condition at app.contract:57:13, false now",
+        "declared at app.contract:60:15",
+        "excluded by the condition at app.contract:59:13, false now",
         "    state saved",
         "      written by turn 11",
     ];

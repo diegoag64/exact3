@@ -424,6 +424,7 @@ fn step_json(step: &Step, s: &mut String) {
                 if *at_most { "<=" } else { "==" }
             ));
         }
+        Step::ExpectNoRequests { .. } => s.push_str("{\"op\":\"expect-no-requests\""),
         Step::ExpectNoFailures { .. } => s.push_str("{\"op\":\"expect-no-failures\""),
     }
     s.push_str(&format!(",\"line\":{line}}}"));

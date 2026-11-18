@@ -60,8 +60,11 @@ pub fn receipt(made: Result<crate::api::Receipt, Refusal>) -> OpenVerdict {
         }
     };
     let result = serde_json::to_value(&receipt).unwrap_or(Value::Null);
-    let claims = result["claims"].as_array().cloned().unwrap_or_default();
-    let findings = (claims.iter().filter(|c| c["verdict"] == "false"))
+    let claims = ["claims", "properties"]
+        .into_iter()
+        .flat_map(|k| result[k].as_array().into_iter().flatten());
+    let findings = claims
+        .filter(|c| c["verdict"] == "false")
         .map(|claim| {
             let (fact, detail) = (claim["fact"].as_str(), claim["detail"].as_str());
             let (fact, detail) = (fact.unwrap_or_default(), detail.unwrap_or_default());

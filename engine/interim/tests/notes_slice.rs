@@ -39,6 +39,71 @@ fn notes_slice() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
+#[test]
+fn save_uses_a_title_owned_by_the_open_note() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes/app.contract");
+    let url = "https://notes.example/notes/0";
+    let node =
+        |engine: &mut Interim, id: &str| match engine.sync(Question::Find { test_id: id.into() }) {
+            Ok(Answered::Node(Some(n))) => n,
+            other => panic!("missing {id}: {other:?}"),
+        };
+    for (reply, edit, title) in [
+        (None, false, None),
+        (None, true, Some("")),
+        (Some((200, 0)), false, Some("Original")),
+        (Some((200, 1)), false, None),
+        (Some((503, 0)), false, None),
+    ] {
+        let mut engine = Interim::new(&source, 1).unwrap();
+        engine.open("/notes/0").unwrap();
+        let detail = engine
+            .take_work()
+            .into_iter()
+            .find(|r| r.url == url && r.method == "GET")
+            .unwrap();
+        if let Some((status, id)) = reply {
+            let body =
+                serde_json::to_vec(&serde_json::json!({"id":id, "title":"Original"})).unwrap();
+            let answer = Reply::Response {
+                status,
+                headers: vec![],
+                body,
+            };
+            assert_eq!(
+                engine.deliver(&detail.capability, answer),
+                Verdict::Accepted
+            );
+        }
+        if edit {
+            let node = node(&mut engine, "title");
+            for text in ["A draft", ""] {
+                let input = Event::Text {
+                    node,
+                    text: text.into(),
+                };
+                assert_eq!(engine.post(input), Verdict::Queued);
+                assert_eq!(engine.run(), Verdict::Accepted);
+            }
+        }
+        let save = node(&mut engine, "save");
+        assert_eq!(engine.post(Event::Press { node: save }), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted);
+        let writes = engine.take_work();
+        assert_eq!(
+            writes.len(),
+            usize::from(title.is_some()),
+            "reply={reply:?}, edit={edit}"
+        );
+        if let Some(title) = title {
+            let patch = &writes[0];
+            assert_eq!((patch.method.as_str(), patch.url.as_str()), ("PATCH", url));
+            let body: serde_json::Value = serde_json::from_slice(&patch.body).unwrap();
+            assert_eq!(body, serde_json::json!({"id":"0","title":title}));
+        }
+    }
+}
+
 /// The interim with one behaviour mutated.
 struct Seeded(Interim, Seed);
 #[derive(PartialEq)]

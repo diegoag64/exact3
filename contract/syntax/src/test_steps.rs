@@ -444,6 +444,11 @@ pub enum Step {
         /// Where.
         span: Span,
     },
+    /// `expect no requests`: the preceding input released no HTTP work.
+    ExpectNoRequests {
+        /// Where.
+        span: Span,
+    },
     /// `expect no failures`: no resource or send failed, and the runner
     /// raised no alert, that the test did not arrange (LLP 1146 D4).
     ExpectNoFailures {

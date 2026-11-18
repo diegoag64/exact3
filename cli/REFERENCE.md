@@ -3050,16 +3050,16 @@ exact verify: Check the facts every app gets, hostless, and print a receipt of t
 
 Usage: exact verify [--depth <integer>] [--states <integer>] [--handle]
 
-The app's session, started if none runs, walks the directory's app on its own
-engine, with no host and apart from its own state: each declared route's URL
-opened from launch, then in every state a press on each control and Back, to
-the depth and states given. No runtime error, controls (a role and a non-empty
-name) and reachability are decided over the states reached; the other facts
-are unknown, each naming what would decide it. Every claim states its
-evidence: tested on the states visited, or exhaustive within the depth when
-nothing was merged or cut. A false claim carries inputs a fresh session
-replayed to the same state, and the checkpoint they reach. A walk longer than
-a few seconds answers with its handle; exact wait takes the receipt.
+A fresh hostless walk opens each route, presses controls, scrolls lists and
+goes Back within the given bounds. It checks runtime errors, control roles
+and names, and reachability. The receipt names the evidence for each fact
+and what would decide each unknown. A walk is exhaustive within its depth
+only if it merged no paths and cut none.
+In app.test.contract, use `at`, `before data`, one or more taps and
+`expect no requests` to check what the final tap released with HTTP replies
+withheld. Each authored test has its own bounds and verdict. A fresh session
+replays a counterexample and records its inputs and checkpoint. A long walk
+returns a handle for exact wait.
 
 Hosts: none; it takes no host.
 Target: none.
@@ -3090,49 +3090,13 @@ Its result, when it passes:
           "type": "array"
         },
         "counterexample": {
-          "additionalProperties": false,
-          "properties": {
-            "checkpoint": {
-              "type": "string"
-            },
-            "inputs": {
-              "description": "From launch, as the session's record names them.",
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            }
-          },
-          "required": [
-            "inputs",
-            "checkpoint"
-          ],
-          "type": "object"
+          "$ref": "#/$defs/counterexample"
         },
         "detail": {
           "type": "string"
         },
         "evidence": {
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
-              "enum": [
-                "proved",
-                "checked",
-                "exhaustive",
-                "tested"
-              ]
-            },
-            "walk": {
-              "description": "The bound and what the walk reached and held fixed.",
-              "type": "object"
-            }
-          },
-          "required": [
-            "kind",
-            "walk"
-          ],
-          "type": "object"
+          "$ref": "#/$defs/evidence"
         },
         "fact": {
           "enum": [
@@ -3147,6 +3111,89 @@ Its result, when it passes:
         },
         "obligation": {
           "description": "What would decide an unknown fact.",
+          "type": "string"
+        },
+        "verdict": {
+          "enum": [
+            "held",
+            "false",
+            "unknown"
+          ]
+        }
+      },
+      "required": [
+        "fact",
+        "verdict",
+        "detail",
+        "assumes"
+      ],
+      "type": "object"
+    },
+    "counterexample": {
+      "additionalProperties": false,
+      "properties": {
+        "checkpoint": {
+          "type": "string"
+        },
+        "inputs": {
+          "description": "From launch, as the session's record names them.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "inputs",
+        "checkpoint"
+      ],
+      "type": "object"
+    },
+    "evidence": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "proved",
+            "checked",
+            "exhaustive",
+            "tested"
+          ]
+        },
+        "walk": {
+          "description": "The bound and what the walk reached and held fixed.",
+          "type": "object"
+        }
+      },
+      "required": [
+        "kind",
+        "walk"
+      ],
+      "type": "object"
+    },
+    "property": {
+      "additionalProperties": false,
+      "properties": {
+        "assumes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "counterexample": {
+          "$ref": "#/$defs/counterexample"
+        },
+        "detail": {
+          "type": "string"
+        },
+        "evidence": {
+          "$ref": "#/$defs/evidence"
+        },
+        "fact": {
+          "description": "The authored test name.",
+          "type": "string"
+        },
+        "obligation": {
           "type": "string"
         },
         "verdict": {
@@ -3201,6 +3248,12 @@ Its result, when it passes:
     },
     "handle": {
       "type": "object"
+    },
+    "properties": {
+      "items": {
+        "$ref": "#/$defs/property"
+      },
+      "type": "array"
     },
     "scope": {
       "enum": [

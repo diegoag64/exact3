@@ -1,0 +1,5 @@
+test "Save before loading or editing releases no rename"
+  at "/notes/1"
+  before data
+  tap "save"
+  expect no requests

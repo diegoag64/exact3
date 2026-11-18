@@ -903,7 +903,9 @@ pub fn verify(request: &Request) -> Outcome {
 /// The commands that replay each false claim of a receipt from launch: each input its
 /// counterexample names by test id is a command; one named by node is not, and stops them.
 fn replays(result: &Value) -> Vec<exact_op::Next> {
-    let claims = result["claims"].as_array().into_iter().flatten();
+    let claims = ["claims", "properties"]
+        .into_iter()
+        .flat_map(|k| result[k].as_array().into_iter().flatten());
     let mut next = vec![];
     for claim in claims.filter(|c| c["verdict"] == "false") {
         let inputs = claim["counterexample"]["inputs"]

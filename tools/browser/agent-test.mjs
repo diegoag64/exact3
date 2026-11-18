@@ -1009,6 +1009,7 @@ export async function runTests({ host = 'web', browser, file, plan, app, size, e
             break;
           }
           // No failure the test did not arrange since launch or the last of these (LLP 1146 D4).
+          case 'expect-no-requests': failures.push(`${at}: this driver has no HTTP release queue; run exact verify in the app directory`); break;
           case 'expect-no-failures': {
             const now = await failureMark(s);
             const lines = unarranged(mark, now, { refusals, churn: churnLines((await peekLogs(s, mark.journal).catch(() => null))?.lines) });

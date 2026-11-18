@@ -6,6 +6,7 @@
 //! reachability; the other five are unknown, each naming what would decide it. A false
 //! claim's counterexample is replayed by a fresh session before it is reported.
 #![forbid(unsafe_code)]
+mod authored;
 mod child;
 mod facts;
 mod key;
@@ -104,7 +105,8 @@ pub fn verify(
     answers: Option<Box<dyn Answers>>,
 ) -> Result<Receipt, Refusal> {
     let compiled = Compiled::new(&app.join("app.contract")).map_err(Refusal::NoApp)?;
-    walked(app, &compiled, options, carrying, answers).map_err(Refusal::Failed)
+    let tests = authored::read(app).map_err(Refusal::NoApp)?;
+    walked(app, &compiled, options, carrying, answers, tests).map_err(Refusal::Failed)
 }
 
 /// The capability identity of the walk's engines: none of them meets another session's work.
@@ -117,6 +119,7 @@ fn walked(
     options: &Options,
     carrying: Carrying,
     answers: Option<Box<dyn Answers>>,
+    tests: Vec<contract_syntax::TestDecl>,
 ) -> Result<Receipt, String> {
     let plan = compiled.plan();
     let router = plan.router.map(|s| plan.str(plan.slot(s).name).to_string());
@@ -180,6 +183,8 @@ fn walked(
         replay::replay(app, carrying.clone(), (path, panics), (&router, &journal), options.seed)
     };
     let claims = facts::claims(&walk, &routes, &replay, options);
+    let properties =
+        tests.iter().map(|t| authored::check(t, app, compiled, options, calls, &journal)).collect();
     let engine = match options.built {
         Built::Development => "the session's own engine, with no host, at a 390 x 844 viewport, text measured monospace",
         Built::Host(_) => "a host's engine, built from the delivered plan with the links its registry selects, at a 390 x 844 viewport, text measured by the host's platform",
@@ -194,5 +199,5 @@ fn walked(
     }
     let name = app.canonicalize().map_err(|e| e.to_string())?;
     let name = name.file_name().map(|n| n.to_string_lossy().to_string());
-    Receipt::new(name.unwrap_or_default(), world, claims)
+    Receipt::with_properties(name.unwrap_or_default(), world, claims, properties)
 }
