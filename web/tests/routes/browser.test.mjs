@@ -1,6 +1,7 @@
 import {historyCommitTests} from './history-commits.mjs';
 import {historyTests} from './history.mjs';
 import {linksTests} from './links.mjs';
+import {coldStackTests} from './cold-stack.mjs';
 import {test, beforeAll, afterAll} from 'bun:test';
 import {cdpBrowser} from '../../../tools/browser/launch.mjs';
 import {fixtureDeadlineMs} from '../support/browser.mjs';
@@ -50,6 +51,7 @@ async function tab({cache=false,viewport=false}={}) {
 }
 historyCommitTests({test,tab,afterAll});
 historyTests({test,tab});linksTests({test,tab});emittedTests({test,tab});keyboardTests({test,tab});
+coldStackTests({test,tab,afterAll});
 if(process.env.EXACT_ROUTES_SHELL)test('routes shell binds the requested URL before activation',async()=>{
   const {publication}=await import('../routes-publication.mjs'),{siteFor}=await import('../routes-browser.mjs');
   const server=publication(process.env.EXACT_ROUTES_SHELL);

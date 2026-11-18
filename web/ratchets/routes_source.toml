@@ -15,4 +15,5 @@
 # Plan-selected route frames and handler arguments enter the view writer directly.
 # One line selects the retained-tab guard from declared tabs.
 # Retained scroller selection includes its Rust writer and reset runtime.
-lines = 1459
+# Cold visit binding and pathname construction add 12 lines on the merged tree.
+lines = 1471

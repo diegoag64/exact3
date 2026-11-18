@@ -1,9 +1,9 @@
 {
   "apps/notes/index.html": {
-    "after_brotli": 10478,
-    "after_raw": 37188,
-    "after_script": 36536,
-    "after_script_brotli": 10274,
+    "after_brotli": 10543,
+    "after_raw": 37469,
+    "after_script": 36817,
+    "after_script_brotli": 10346,
     "before_brotli": 7233,
     "before_raw": 24337,
     "bindings_brotli": 399,
@@ -12,7 +12,7 @@
     "layout_defaults_reason": "Zero-specificity heading margins and pressable sizing in the reset stylesheet.",
     "turn_cost_brotli": 650,
     "turn_cost_reason": "The control publication includes the shared activation and routed helpers.",
-    "turn_fixes_brotli": 1959,
-    "turn_fixes_reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication. Route-only browser history and keyed focus restoration. Recreated browser visits keep their keyed focus identity."
+    "turn_fixes_brotli": 2024,
+    "turn_fixes_reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication. Route-only browser history and keyed focus restoration. Recreated browser visits keep their keyed focus identity. Cold route frames share parameter binding and pathname construction with URL matching."
   }
 }

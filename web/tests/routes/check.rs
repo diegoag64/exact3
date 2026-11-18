@@ -328,6 +328,7 @@ fn routes_check_stays_under_its_line_ceiling() {
         "web/tests/routes-publication.test.mjs",
         "web/tests/comparison.mjs",
         "web/tests/routes/browser.test.mjs",
+        "web/tests/routes/cold-stack.mjs",
         "web/tests/routes/generate.rs",
         "web/tests/routes/product.rs",
         "web/tests/routes/tabs.rs",
@@ -376,10 +377,11 @@ fn seeded_routes_ceiling_refuses_growth() {
 // Native 8- and 64-entry cost trials, alternate selections and retirement seeds add 95 lines.
 // Scalar pop, duplicate visits, reload, authored markers and held input extend the same browser matrix.
 // Repeat restoration, recovery legs and seeded window counts extend the same matrix.
+// Cold visit labels, Back, and binding work extend the browser check.
 // Retained pane ownership and restored document paths are exercised in both publication modes.
 // Landing, expiry and ownership journeys measure the accepted visit and ordinary keyed patch.
 // The delivery case and seed cover a retained tab in both publication modes.
-const ROUTES_CHECK_CEILING: usize = 7575;
+const ROUTES_CHECK_CEILING: usize = 7687;
 fn ceiling(lines: usize) {
     assert!(
         lines <= ROUTES_CHECK_CEILING,
@@ -603,8 +605,8 @@ fn emitted_seeds(site: &std::path::Path, root: &std::path::Path, subject: &str) 
         ("stateless-script", "</body>", "<script>0</script></body>"),
         ("late-reply-applied", "if(entry.status!=='Pending')return entry.status;", "if(entry.status==='Consumed')return entry.status;"),
         ("back-does-not-cancel", "row.active=null;", "row.active=row.active;"),
-        ("raw-url-entry", "nav=routeMove('open',nav,d.url);", "nav=routeMove('open',nav,d.url);nav.stack.at(-1)[2]=location.pathname+location.search;"),
-        ("refused-address", "const d=routeURL(raw),out=", "history.replaceState(history.state,'',raw);const d=routeURL(raw),out="),
+        ("raw-url-entry", "nav=routeMove('open',nav,d.url,d);", "nav=routeMove('open',nav,d.url,d);nav.stack.at(-1)[2]=location.pathname+location.search;"),
+        ("refused-address", "d??=routeURL(raw);const out=", "history.replaceState(history.state,'',raw);d??=routeURL(raw);const out="),
         ("double-back", "nav=index>=0?{...nav,stack:nav.stack.slice(0,index+1)}", "nav=index>=0?{...nav,stack:nav.stack.slice(0,Math.max(1,index))}"),
     ]
     };

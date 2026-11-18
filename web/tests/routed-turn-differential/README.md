@@ -77,15 +77,15 @@ per input, and two browser snapshots per unique cold publication,
 address and state. The excess-read seed repeats the DOM walk at eight
 and sixty-four rows. The same check refuses both doubled observations.
 
-## Awaited on the baseline
+## Awaited observations
 
 | Class | Cause | Default prefixes | Expanded prefixes |
 | --- | --- | ---: | ---: |
-| PRODUCT | A cold ancestor carries a parameter that belongs to another visit | 24 | 24 |
-| PRODUCT | A cold parent stack entry contains a literal parameter marker | 24 | 24 |
 | PRODUCT | A covered visit's content is visible before activation | 14 | 14 |
 | PRODUCT | Reload drops accepted cart, query, option or resource state | 24 | 24 |
-| PRODUCT | Reload can rewind the visit number used by a later transition | 0 | 8 |
 | UNDECIDED | The static viewport binding shows the baked default until Chromium measures the window | 12 | 12 |
 
 The accepted Back property has 290 witnesses across both publication modes.
+The expanded schedules also exercise Back from a parameterised leaf, then
+reload the parent. The canonical parent URL keeps the visit sequence readable
+from its browser entry.

@@ -1,8 +1,8 @@
 {
   "routes/2.html": {
-    "brotli": 9287,
+    "brotli": 9363,
     "file": "routes/2.html",
-    "raw": 35153,
-    "reason": "Zero-specificity heading margins and pressable sizing in the reset stylesheet."
+    "raw": 35434,
+    "reason": "Zero-specificity heading margins and pressable sizing in the reset stylesheet. Cold route frames share parameter binding and pathname construction with URL matching."
   }
 }

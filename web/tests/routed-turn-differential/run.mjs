@@ -13,7 +13,7 @@ const frameKey = frame => JSON.stringify([frame.state, frame.answerReady]);
 const total = (rows, field) => rows.reduce((n, row) => n + row[field].length, 0);
 const seconds = (to, from) => ((to - from) / 1000).toFixed(2);
 
-async function runner(root, fixtures, journeys = []) {
+export async function runner(root, fixtures, journeys = []) {
   await Bun.write(resolve(root,'batch.json'), JSON.stringify({fixtures,journeys,reply,width,height}));
   const cargo = Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','routed_turn_differential',
     '--','--ignored','--nocapture'], {

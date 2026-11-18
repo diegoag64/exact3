@@ -4,11 +4,12 @@
 # +14 raw and +2 Brotli over the row (+6 over 346) bind the default clock's setTimeout and
 # clearTimeout, which throw when called as methods of another object.
 [clock]
+# Cold route frames share parameter binding and pathname construction with URL matching.
 # The expression-table lowering shares the timer turn: 23661/7324 -> 21368/6804 document bytes.
 # +14 raw / +3 Brotli: the bound default clock.
-raw = 24192
+raw = 24473
 # The routed deadline fixture includes the pop-only history lookup.
-brotli = 7687
+brotli = 7747
 helper_lines = 4
 helper_raw = 595
 helper_brotli = 352

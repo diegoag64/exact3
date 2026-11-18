@@ -1,16 +1,16 @@
 {
   "apps/web-fixture/clock/away/index.html": {
-    "after_brotli": 7622,
-    "after_raw": 23818,
-    "after_script": 23424,
-    "after_script_brotli": 7512,
+    "after_brotli": 7687,
+    "after_raw": 24099,
+    "after_script": 23705,
+    "after_script_brotli": 7575,
     "before_brotli": 6746,
     "before_raw": 21008,
     "bindings_brotli": 0,
     "derive_brotli": 0,
     "turn_cost_brotli": 178,
     "turn_cost_reason": "The control publication includes the shared activation and routed helpers.",
-    "turn_fixes_brotli": 639,
-    "turn_fixes_reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication. Route-only browser history and keyed focus restoration. Recreated browser visits keep their keyed focus identity."
+    "turn_fixes_brotli": 704,
+    "turn_fixes_reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication. Route-only browser history and keyed focus restoration. Recreated browser visits keep their keyed focus identity. Cold route frames share parameter binding and pathname construction with URL matching."
   }
 }

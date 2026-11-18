@@ -5,6 +5,12 @@ function urlDecode(text){
   try{return decodeURIComponent(text);}catch{urlRefuse('Utf8','escaped bytes','encode valid UTF-8 text');}
 }
 const urlEncode=text=>encodeURIComponent(text).replace(/[!'()*]/g,c=>'%'+c.charCodeAt(0).toString(16).toUpperCase());
+const routePathname=(row,params)=>'/'+(row.spell||row.parts).map(p=>params&&p.startsWith(':')?urlEncode(params[p.slice(1)]):p).join('/');
+function routeParams(row,read){
+  const params=Object.fromEntries(paramNames.map(n=>[n,'']));
+  row.parts.forEach((p,i)=>{if(p.startsWith(':')){const name=p.slice(1);params[name]=read(name,i);}});
+  return params;
+}
 function routeURL(raw,external=false){
   if(raw.includes('#'))urlRefuse('Syntax','fragment','this trial accepts path and typed query only');
   const q=raw.indexOf('?'),path=q<0?raw:raw.slice(0,q),query=q<0?'':raw.slice(q+1),values=new Map();
@@ -24,8 +30,7 @@ function routeURL(raw,external=false){
   const unmatched=!row;if(unmatched)row=routeRows.find(r=>r.notfound);
   if(!row)urlRefuse('UnknownRoute',path,'open a URL the app declares');
   if(unmatched){values.clear();for(const [k,v]of originalValues)values.set(k,v);}
-  const params=Object.fromEntries(paramNames.map(n=>[n,'']));
-  row.parts.forEach((p,i)=>{if(p.startsWith(':')){const name=p.slice(1);if(values.has(name))urlRefuse('Duplicate',name,'put a path parameter only in the path');params[name]=segments[i];values.set(name,segments[i]);}});
+  const params=routeParams(row,(name,i)=>{if(values.has(name))urlRefuse('Duplicate',name,'put a path parameter only in the path');values.set(name,segments[i]);return segments[i];});
   for(const [name,value]of [...values].sort(([a],[b])=>a<b?-1:a>b?1:0)){
     if(!queryNames.includes(name)&&!row.parts.includes(':'+name))urlRefuse('UnknownParameter',name,'use a parameter declared on this destination');
   }
@@ -35,5 +40,5 @@ function routeURL(raw,external=false){
   if(context!==undefined){const child=routeURL(context);urlRefuse('Placement',child.row.name,'choose a context allowed by the destination');}
   for(const [name,value]of outlets){routeURL(value);urlRefuse('Placement',name.slice(8),'declare this outlet on its owning destination');}
   const suffix=[...values].filter(([n])=>!row.parts.includes(':'+n)).sort(([a],[b])=>a<b?-1:a>b?1:0).map(([n,v])=>urlEncode(n)+'='+urlEncode(v)).join('&');
-  return {row,params,url:(unmatched?new URL('https://exact.invalid/'+segments.map(urlEncode).join('/')).pathname:'/'+(row.spell||row.parts).map(p=>p.startsWith(':')?urlEncode(params[p.slice(1)]):p).join('/'))+(suffix?'?'+suffix:'')};
+  return {row,params,url:(unmatched?new URL('https://exact.invalid/'+segments.map(urlEncode).join('/')).pathname:routePathname(row,params))+(suffix?'?'+suffix:'')};
 }

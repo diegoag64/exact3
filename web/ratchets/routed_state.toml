@@ -1,6 +1,7 @@
 # A live visit can focus its header or container after the browser resolves autofocus.
 # Visit-owned scalar state lives in browser entry state, with no page history cache.
 [routed_state]
+# Cold route frames share parameter binding and pathname construction with URL matching.
 # Cache refusal and controlled dispatch repair join nested native publication (LLP 1172.011 E16).
 # The merged spent-once source delivery adds 147 raw / 33 Brotli document bytes
 # and 147 raw / 34 Brotli script bytes to the accepted route-state fixture.
@@ -8,7 +9,7 @@
 # (+42 document / +54 script Brotli bytes even though raw bytes fell by 20).
 # The lookup now returns the saved scalar state and backward traversal key independently.
 # This costs 96 raw bytes and 28 document / 26 script Brotli bytes.
-raw = 28194
-brotli = 8237
-script = 27012
-script_brotli = 8001
+raw = 28475
+brotli = 8307
+script = 27293
+script_brotli = 8105
