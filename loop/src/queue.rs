@@ -4,7 +4,7 @@ use crate::lease::Lease;
 use crate::owners::Owners;
 use crate::process::capture;
 use crate::tree::digest;
-use crate::{gate, write_json, Finding, GateOptions, Verdict};
+use crate::{write_json, Finding, GateOptions, GateReport};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -34,17 +34,17 @@ pub struct QueueVerdict {
     pub authorized_rows: Vec<String>,
     pub budget_misses: Vec<BudgetMiss>,
     /// The gate on the integrated tree, its revision checks included.
-    pub gate: Option<Verdict>,
+    pub gate: Option<GateReport>,
     pub cost: Cost,
 }
 
 pub fn submit(options: &SubmitOptions) -> QueueVerdict {
-    submit_with(options, gate)
+    submit_with(options, crate::gate::integrated_gate)
 }
 
 fn submit_with(
     options: &SubmitOptions,
-    mut run_gate: impl FnMut(&GateOptions) -> Verdict,
+    mut run_gate: impl FnMut(&GateOptions, &str) -> GateReport,
 ) -> QueueVerdict {
     let started = Instant::now();
     let mut verdict = QueueVerdict { schema: 1, ..QueueVerdict::default() };
@@ -75,7 +75,7 @@ fn git(root: &Path, args: &[&str]) -> Result<String, String> {
 fn integrate(
     options: &SubmitOptions,
     verdict: &mut QueueVerdict,
-    run_gate: &mut impl FnMut(&GateOptions) -> Verdict,
+    run_gate: &mut impl FnMut(&GateOptions, &str) -> GateReport,
 ) -> Result<(), String> {
     let start = Instant::now();
     if options.message.trim().is_empty() || options.owner.trim().is_empty() {
@@ -189,13 +189,14 @@ fn integrate(
         build_files: crate::gate::BUILD_FILES,
     };
     let phase = Instant::now();
-    let result = run_gate(&gate_options);
+    let report = run_gate(&gate_options, &submitted);
+    let result = &report.verdict;
     verdict.phase_seconds.insert("gate".into(), phase.elapsed().as_secs_f64());
     verdict.budget_misses = result.budget_misses.clone();
     let unchecked = result.checks.as_ref().map_or(Vec::new(), |c| c.unchecked.clone());
     let passed = result.passed && unchecked.is_empty();
     verdict.cost = result.cost.clone();
-    verdict.gate = Some(result);
+    verdict.gate = Some(report);
     if !passed {
         return Err(if unchecked.is_empty() {
             "check-failed: the integrated gate failed; run the reproducing commands in gate.failures and resubmit"
@@ -203,6 +204,17 @@ fn integrate(
         } else {
             format!("check-failed: privacy categories were unchecked ({}); configure the external deny-list and resubmit", unchecked.join(", "))
         });
+    }
+    let gate = verdict.gate.as_ref().unwrap();
+    for (kind, actual) in [
+        ("worktree", gate.verdict.tree.as_deref().unwrap_or_default()),
+        ("index", gate.index.as_str()),
+    ] {
+        if actual != tree {
+            let deadline = Some(Instant::now() + Duration::from_secs(30));
+            let paths = crate::gate::tree_difference(&view, &tree, actual, deadline);
+            return Err(format!("integration-tree-mismatch: verified {kind} tree {actual} differs from merge tree {tree}; remove or commit the differing inputs: {paths}"));
+        }
     }
     lease.check()?;
     let records = options.cache.join("qualifications");

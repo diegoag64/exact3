@@ -18,18 +18,22 @@ fn check(repo: &Repo, selected: &[&str], rerun: &[&str]) {
     let result = repo.gate();
     assert!(result.passed, "{result:?}");
     assert!(result.passed_units.iter().all(|p| !p.reused), "stale receipt accepted: {result:?}");
-    let actual: BTreeSet<_> = result.passed_units.iter().map(|p| p.command.as_str()).collect();
-    assert_eq!(actual, selected.iter().copied().collect(), "{result:?}");
+    let actual: BTreeSet<_> = result.passed_units.iter().map(|p| p.key.command.clone()).collect();
+    assert_eq!(
+        actual,
+        selected.iter().map(|cmd| crate::receipt::component(cmd)).collect(),
+        "{result:?}"
+    );
     let mut options = repo.options();
     options.all = true;
     let result = gate(&options);
     assert!(result.passed, "{result:?}");
     let stale: BTreeSet<_> =
-        result.passed_units.iter().filter(|p| !p.reused).map(|p| p.command.as_str()).collect();
+        result.passed_units.iter().filter(|p| !p.reused).map(|p| p.key.command.as_str()).collect();
     // Selection just ran these; all other receipts must still be reusable.
     assert!(stale.is_empty(), "unexpected invalidation: {result:?}");
     for command in rerun {
-        assert!(actual.contains(command), "{result:?}");
+        assert!(actual.contains(&crate::receipt::component(command)), "{result:?}");
     }
 }
 
@@ -117,7 +121,10 @@ fn copied_rows_and_explicit_control_readers_keep_unrelated_receipts() {
     let result = repo.gate();
     assert!(result.passed, "{result:?}");
     assert_eq!(result.passed_units.len(), 2, "{result:?}");
-    assert!(result.passed_units.iter().any(|p| p.command == "true # copy" && p.reused));
+    assert!(result
+        .passed_units
+        .iter()
+        .any(|p| p.key.command == crate::receipt::component("true # copy") && p.reused));
 }
 
 /// The loop exception as the table states it; the fixture's two loop rows measure 31000 ms.
@@ -236,8 +243,12 @@ fn hourly_settings_select_the_policy_without_invalidating_blocking_checks() {
         repo.write("loop/tables/units.toml", &(settings.to_string() + &table));
         let result = repo.gate();
         assert!(result.passed, "{result:?}");
-        let commands: Vec<_> = result.passed_units.iter().map(|u| u.command.as_str()).collect();
-        assert_eq!(commands, ["true # tables"], "hourly metadata widened the blocking selection");
+        let commands: Vec<_> = result.passed_units.iter().map(|u| u.key.command.as_str()).collect();
+        assert_eq!(
+            commands,
+            [crate::receipt::component("true # tables")],
+            "hourly metadata widened the blocking selection"
+        );
     }
     let repo = fixture();
     let table = fs::read_to_string(repo.directory.path().join("loop/tables/units.toml")).unwrap();
@@ -248,7 +259,10 @@ fn hourly_settings_select_the_policy_without_invalidating_blocking_checks() {
     let result = repo.gate();
     assert!(result.passed, "{result:?}");
     assert!(
-        result.passed_units.iter().any(|u| u.command == "true # leaf"),
+        result
+            .passed_units
+            .iter()
+            .any(|u| u.key.command == crate::receipt::component("true # leaf")),
         "blocking-setting seed must still widen"
     );
 }

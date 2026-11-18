@@ -2,9 +2,115 @@
 use crate::tree::digest;
 use crate::under;
 use crate::units::{control, Unit, Units};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
+
+pub(crate) mod history;
+
+// Bump when a passing receipt could mean something different under the new
+// input projection or execution rules. Revision checks use their own cache.
+const GATE_VERSION: &str = "unit-inputs-v8";
+// Receipt compatibility unit-inputs-v8 f64eabb896411e0ef3143d041fa3a89148e46847d3908743a18829a916abe55a
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Key {
+    pub hash: String,
+    gate_version: String,
+    pub(crate) command: String,
+    tools: String,
+    budget: String,
+    inputs: String,
+}
+
+impl Key {
+    pub(crate) fn inputs_changed(&self, previous: Option<&Self>) -> bool {
+        previous.is_none_or(|previous| self.inputs != previous.inputs)
+    }
+
+    pub(crate) fn differences(&self, previous: &Self) -> Vec<&'static str> {
+        [
+            (self.gate_version != previous.gate_version, "gate version"),
+            (self.command != previous.command, "command"),
+            (self.tools != previous.tools, "tools"),
+            (self.budget != previous.budget, "budget"),
+            (self.inputs != previous.inputs, "inputs"),
+        ]
+        .into_iter()
+        .filter_map(|(changed, name)| changed.then_some(name))
+        .collect()
+    }
+}
+
+pub(crate) type ToolDigests = BTreeMap<String, String>;
+
+pub(crate) fn component(value: &str) -> String {
+    digest([value.as_bytes()])
+}
+
+fn key_hash(command: &str, tools: &str, budget: &str, parts: &[String]) -> String {
+    digest(
+        [GATE_VERSION, command, tools, budget]
+            .into_iter()
+            .map(str::as_bytes)
+            .chain(parts.iter().map(|p| p.as_bytes())),
+    )
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Qualification {
+    pub(crate) base: String,
+    pub(crate) tree: String,
+    pub(crate) keys: BTreeMap<String, Key>,
+    pub(crate) tools: ToolDigests,
+}
+
+pub(crate) fn qualification_path(cache: &Path, revision: &str) -> PathBuf {
+    cache.join("qualification-inputs").join(format!("{revision}.json"))
+}
+
+pub(crate) fn rerun(
+    prior: Option<&Qualification>,
+    unit: &Unit,
+    integrated: &Key,
+    tools: &[String],
+) -> crate::gate::Rerun {
+    let qualified = prior.and_then(|q| {
+        let mut matches = q.keys.values().filter(|key| key.command == integrated.command);
+        match (matches.next(), matches.next()) {
+            (Some(key), None) => Some(key),
+            _ => q.keys.get(&unit.id),
+        }
+    });
+    let differences = qualified.map(|key| integrated.differences(key));
+    let component = match differences.as_deref() {
+        None => "no matching qualification".into(),
+        Some([]) => "receipt missing".into(),
+        Some(parts) => parts.join(", "),
+    };
+    crate::gate::Rerun {
+        unit: unit.id.clone(),
+        changed_tools: qualified
+            .filter(|key| key.tools != integrated.tools)
+            .map_or_else(Vec::new, |_| tools.to_vec()),
+        reason: format!("re-run: {component}"),
+        qualified: qualified.cloned(),
+        integrated: integrated.clone(),
+        causes: Vec::new(),
+    }
+}
+
+pub(crate) fn changed_tools(prior: &ToolDigests, current: &ToolDigests) -> Vec<String> {
+    prior
+        .keys()
+        .chain(current.keys())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .filter(|name| prior.get(*name) != current.get(*name))
+        .cloned()
+        .collect()
+}
 
 pub(crate) struct Inputs {
     entries: BTreeMap<String, [String; 6]>,
@@ -14,16 +120,6 @@ pub(crate) struct Inputs {
 }
 
 impl Inputs {
-    /// List each snapshot once; absent entries still distinguish tracked inputs.
-    #[cfg(test)]
-    pub(crate) fn load(
-        root: &Path,
-        trees: &(String, String),
-        deadline: Instant,
-        base: &str,
-    ) -> Result<Self, String> {
-        Self::load_with(root, trees, deadline, base, &crate::work::Work::default())
-    }
     pub(crate) fn load_with(
         root: &Path,
         trees: &(String, String),
@@ -31,29 +127,18 @@ impl Inputs {
         base: &str,
         work: &crate::work::Work,
     ) -> Result<Self, String> {
-        let mut entries = BTreeMap::new();
-        let mut tables = BTreeMap::new();
-        let mut locks = BTreeMap::new();
+        let mut inputs = Self {
+            entries: BTreeMap::new(),
+            tables: BTreeMap::new(),
+            locks: BTreeMap::new(),
+            common: std::sync::OnceLock::new(),
+        };
         for (side, tree) in [trees.0.as_str(), trees.1.as_str(), base].into_iter().enumerate() {
             let listing = if side == 2 {
                 work.add(|c| c.object_id_lookups += 1);
-                work.capture(
-                    root,
-                    &[
-                        "git",
-                        "ls-tree",
-                        "-r",
-                        "-z",
-                        tree,
-                        "--",
-                        "Cargo.toml",
-                        "Cargo.lock",
-                        "loop/tables/units.toml",
-                        "copied",
-                    ],
-                    &[],
-                    Some(deadline),
-                )?
+                let mut args = vec!["git", "ls-tree", "-r", "-z", tree, "--", "copied"];
+                args.extend(CONTROL_PATHS);
+                work.capture(root, &args, &[], Some(deadline))?
             } else {
                 work.listing(root, tree, Some(deadline))?
             };
@@ -66,29 +151,38 @@ impl Inputs {
                 if header.len() != 3 {
                     return Err("invalid git ls-tree header".into());
                 }
-                let entry = entries
+                inputs.load_control(root, path, header[2], deadline, work)?;
+                let entry = inputs
+                    .entries
                     .entry(path.to_string())
                     .or_insert_with(|| std::array::from_fn(|_| "absent".to_string()));
-                if partial(path) && !tables.contains_key(header[2]) {
-                    let text = work.capture(
-                        root,
-                        &["git", "cat-file", "blob", header[2]],
-                        &[],
-                        Some(deadline),
-                    )?;
-                    if path == "Cargo.lock" {
-                        if let Some(graph) = crate::lock::graph(&text) {
-                            locks.insert(header[2].to_string(), graph);
-                        }
-                    }
-                    let table = toml::from_str(&text).unwrap_or(toml::Value::String(text));
-                    tables.insert(header[2].to_string(), table);
-                }
                 entry[side * 2] = header[2].to_string();
                 entry[side * 2 + 1] = header[0].to_string();
             }
         }
-        Ok(Self { entries, tables, locks, common: std::sync::OnceLock::new() })
+        Ok(inputs)
+    }
+
+    fn load_control(
+        &mut self,
+        root: &Path,
+        path: &str,
+        oid: &str,
+        deadline: Instant,
+        work: &crate::work::Work,
+    ) -> Result<(), String> {
+        if !partial(path) || oid == "absent" || self.tables.contains_key(oid) {
+            return Ok(());
+        }
+        let text = work.capture(root, &["git", "cat-file", "blob", oid], &[], Some(deadline))?;
+        if path == "Cargo.lock" {
+            if let Some(graph) = crate::lock::graph(&text) {
+                self.locks.insert(oid.to_string(), graph);
+            }
+        }
+        let table = toml::from_str(&text).unwrap_or(toml::Value::String(text));
+        self.tables.insert(oid.into(), table);
+        Ok(())
     }
 
     pub(crate) fn key(
@@ -98,13 +192,26 @@ impl Inputs {
         command: &str,
         tools: &str,
         prose: &impl Fn(&str) -> bool,
-    ) -> String {
-        let mut parts = vec![
-            "unit-inputs-v6".into(),
-            command.into(),
-            tools.into(),
-            unit.budget_ms.unwrap().to_string(),
-        ];
+    ) -> Key {
+        let budget = unit.budget_ms.unwrap().to_string();
+        let parts = self.input_parts(units, unit, prose);
+        Key {
+            hash: key_hash(command, tools, &budget, &parts),
+            gate_version: component(GATE_VERSION),
+            command: component(command),
+            tools: component(tools),
+            budget: component(&budget),
+            inputs: digest(parts.iter().map(|p| p.as_bytes())),
+        }
+    }
+
+    fn input_parts(
+        &self,
+        units: &Units,
+        unit: &Unit,
+        prose: &impl Fn(&str) -> bool,
+    ) -> Vec<String> {
+        let mut parts = Vec::new();
         let common = self.common.get_or_init(|| {
             self.entries
                 .keys()
@@ -113,11 +220,7 @@ impl Inputs {
                 .collect()
         });
         let packages: BTreeSet<_> = units.selection_packages(unit).collect();
-        let declared: Vec<_> = unit
-            .paths
-            .iter()
-            .chain(packages.iter().flat_map(|p| units.inputs.get(*p).into_iter().flatten()))
-            .collect();
+        let declared: Vec<_> = units.receipt_paths(unit).collect();
         let mut names = common.clone();
         let prefixes = declared
             .iter()
@@ -173,7 +276,7 @@ impl Inputs {
                 parts.push(format!("{path}{values:?}"));
             }
         }
-        digest(parts.iter().map(|p| p.as_bytes()))
+        parts
     }
 
     fn reading(
@@ -223,12 +326,19 @@ impl Inputs {
     }
 }
 
+const CONTROL_PATHS: [&str; 3] = ["Cargo.toml", "Cargo.lock", "loop/tables/units.toml"];
+
 pub(crate) fn partial(path: &str) -> bool {
-    ["Cargo.lock", "Cargo.toml", "loop/tables/units.toml"].contains(&path)
-        || path.starts_with("copied/") && path.ends_with(".toml")
+    CONTROL_PATHS.contains(&path) || path.starts_with("copied/") && path.ends_with(".toml")
 }
 
 impl Units {
+    pub(crate) fn receipt_paths<'a>(&'a self, unit: &'a Unit) -> impl Iterator<Item = &'a String> {
+        unit.paths
+            .iter()
+            .chain(self.selection_packages(unit).filter_map(|p| self.inputs.get(p)).flatten())
+    }
+
     pub(crate) fn command_packages<'a>(&'a self, unit: &'a Unit) -> BTreeSet<&'a str> {
         let mut packages: BTreeSet<_> = unit.package.as_deref().into_iter().collect();
         let words: Vec<_> = unit.check.split_whitespace().collect();
@@ -339,8 +449,7 @@ impl Units {
             return (!rows.is_empty() || global.is_some()).then(|| format!("{global:?}{rows:?}"));
         }
         let packages: BTreeSet<_> = self.selection_packages(unit).collect();
-        let declared = packages.iter().flat_map(|p| self.inputs.get(*p).into_iter().flatten());
-        let explicit = unit.paths.iter().chain(declared).any(|p| {
+        let explicit = self.receipt_paths(unit).any(|p| {
             (p.as_str() != "." || !["pieces.toml", "owners.toml"].contains(&path))
                 && (*p == "." || crate::under(path, p))
         });

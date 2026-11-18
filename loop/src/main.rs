@@ -1,7 +1,7 @@
 use exact_loop::checks::{check, default_deny, CheckOptions};
 use exact_loop::hourly::hourly;
 use exact_loop::queue::{submit, SubmitOptions};
-use exact_loop::{gate, GateOptions};
+use exact_loop::{gate_report, GateOptions};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -114,7 +114,7 @@ fn execute() -> Result<serde_json::Value, String> {
         }
     }
     match operation.as_str() {
-        "gate" => Ok(serde_json::to_value(gate(&options)).unwrap()),
+        "gate" => Ok(serde_json::to_value(gate_report(&options)).unwrap()),
         "check" => {
             let result = check(&CheckOptions { root: options.root, range, deny: options.deny })?;
             let mut value = serde_json::to_value(result).unwrap();

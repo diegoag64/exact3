@@ -30,7 +30,10 @@ fn a_pass_before_an_overrun_is_kept_and_resubmission_resumes() {
         Ok(charged(true, false, 1))
     });
     assert!(next.passed, "{next:?}");
-    assert!(next.passed_units.iter().any(|u| u.command == "true" && u.reused));
+    assert!(next
+        .passed_units
+        .iter()
+        .any(|u| u.key.command == crate::receipt::component("true") && u.reused));
 }
 
 #[test]
@@ -191,7 +194,8 @@ fn build_derivation_refuses_shell_programs_and_inserts_before_harness_arguments(
     ] {
         assert_eq!(build_command(command), None, "{command}");
     }
-    for command in ["cargo test -p leaf -- --nocapture", "cargo test -p leaf --doc -- --nocapture"] {
+    for command in ["cargo test -p leaf -- --nocapture", "cargo test -p leaf --doc -- --nocapture"]
+    {
         assert_eq!(build_command(command), Some("cargo test -p leaf --no-run".into()));
     }
     let repo = Repo::new();
@@ -333,8 +337,14 @@ fn a_completed_check_at_the_test_deadline_earns_no_receipt() {
 #[test]
 fn explicit_doctest_rows_refuse_executable_and_compile_fail_mutations() {
     for (seed, fixed) in [
-        ("/// ```\n/// assert_eq!(1, 2);\n/// ```\npub fn example() {}\n", "/// ```\n/// assert_eq!(1, 1);\n/// ```\npub fn example() {}\n"),
-        ("/// ```compile_fail\n/// let value = 1;\n/// ```\npub fn example() {}\n", "/// ```compile_fail\n/// let value: u8 = \"wrong\";\n/// ```\npub fn example() {}\n"),
+        (
+            "/// ```\n/// assert_eq!(1, 2);\n/// ```\npub fn example() {}\n",
+            "/// ```\n/// assert_eq!(1, 1);\n/// ```\npub fn example() {}\n",
+        ),
+        (
+            "/// ```compile_fail\n/// let value = 1;\n/// ```\npub fn example() {}\n",
+            "/// ```compile_fail\n/// let value: u8 = \"wrong\";\n/// ```\npub fn example() {}\n",
+        ),
     ] {
         let repo = Repo::new();
         repo.write("loop/tables/units.toml", "[[unit]]\ncheck = 'cargo test -p leaf --doc'\ngate = true\nbudget_ms = 1000\npackage = 'leaf'\n");
@@ -342,7 +352,10 @@ fn explicit_doctest_rows_refuse_executable_and_compile_fail_mutations() {
         repo.write("leaf/src/lib.rs", seed);
         let refused = repo.gate();
         assert!(!refused.passed && repo.receipts() == 0, "{refused:?}");
-        assert!(refused.failures.iter().any(|f| f.command == "cargo test -p leaf --doc" && f.reason.contains("test failed")));
+        assert!(refused
+            .failures
+            .iter()
+            .any(|f| f.command == "cargo test -p leaf --doc" && f.reason.contains("test failed")));
         repo.write("leaf/src/lib.rs", fixed);
         assert!(repo.gate().passed);
         assert_eq!(repo.receipts(), 1);

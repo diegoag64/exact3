@@ -28,5 +28,9 @@
 {"command":"cargo test -p exact-loop --lib units::table_checks -- --skip units::table_checks::blocking_","seconds":15.627728,"build_seconds":0.159472},
 {"command":"cargo test -p exact-apple-tool --test compile_products -- --ignored --test-threads=6 --nocapture --skip notes_device_development_seed_input","seconds":158.73,"build_seconds":0.18},
 {"command":"prepare: cargo run -p exact-apple-tool -- prebuild simulator && cargo run -p exact-apple-tool -- prebuild device && cargo build -p exact-cli --bins && bun install --frozen-lockfile\ncheck: VECTORS_RUNTIME=com.apple.CoreSimulator.SimRuntime.iOS-26-5 cargo test -p exact-apple-tool --test vectors -- --ignored --nocapture --test-threads=1","seconds":332.167,"build_seconds":0.0},
-{"command":"cargo test -p exact-apple-tool --test plan_bytes","seconds":0.071797,"build_seconds":0.1863}
+{"command":"cargo test -p exact-apple-tool --test plan_bytes","seconds":0.071797,"build_seconds":0.1863},
+{"command":"cargo test -p exact-loop --test queue_receipts -- blocking_queue_","seconds":0.89,"build_seconds":0.10},
+{"command":"cargo test -p exact-loop --test queue_receipts -- --skip blocking_queue_","seconds":8.01,"build_seconds":0.11},
+{"command":"cargo test -p exact-loop --lib hourly::artifact_tests -- --skip hourly::artifact_tests::dispatcher_law_counts_commands_and_artifacts_at_eightfold_sizes","seconds":4.56,"build_seconds":7.24},
+{"command":"cargo test -p exact-loop --lib hourly::artifact_tests::dispatcher_law_counts_commands_and_artifacts_at_eightfold_sizes -- --exact --nocapture","seconds":40.98,"build_seconds":0.11}
 ]

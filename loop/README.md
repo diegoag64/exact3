@@ -86,13 +86,16 @@ ordinary margin. Workspace controls and undeclared paths still report their wide
 `measure` records `uptime` before each of its five readings as `load_before`.
 
 The loop's core, receipt reuse and refusal, queue correctness and regressions,
-revision checks, operation formatting and queue CLI receipts block. The hourly
-no-receipt audit, configured commit identity, dispatcher regressions, scheduling
-replay and signal cleanup run hourly. The separate artifact-execution partition
-continues to block.
+revision checks and operation formatting block. The queue CLI blocks on
+unmoved-main receipt reuse and verified-tree refusal. Its remaining receipt
+fixtures, the no-receipt audit, configured commit identity, dispatcher
+regressions and signal cleanup run hourly.
+The artifact-execution partition blocks with a single generated dispatcher case.
+The dispatcher law at eightfold sizes has its own hourly row.
 Revision checks price the real table on every change. The table row keeps the
 tier and pricing refusal fixtures blocking. The full policy, source-wide tool
-audit, exhaustive oracle and scaled work checks run in the hourly table row.
+audit, exhaustive oracle, schedule replay and scaled work checks run in the
+hourly table row.
 Owner coverage has a separate blocking command because it reads tracked names
 and `owners.toml`. The table's `[settings.loop_exception]` is a rule for the
 `loop` path alone: the blocking rows it selects that not every path selects (its
@@ -184,6 +187,8 @@ ancestor copy rows and whole-table validators. Owners and pieces are control
 tables, priced by their selected readers rather than a package-path bound.
 Unit readings use `wait4`'s user plus system time for the reaped process tree.
 Sleep and waits also consume the whole-run wall allowance.
+A wall-bound refusal includes the tail of the command's output. Its processor
+figure excludes children still running at the bound.
 
 `scripts/gate measure <row id>...` runs each requested command five times,
 without receipts, and writes the largest reading to `measured_ms` and twice
@@ -252,7 +257,10 @@ has run, the gate retains its charge and names the unstarted test step.
 
 The tree's identity is the Git tree of the working tree, built through a
 private copy of its index, including untracked unignored files, tracked ignored
-files and explicitly declared ignored files. Every stat field, including ctime
+files and ignored files at or beneath input paths declared for blocking rows,
+including paths inherited through their packages. The
+`"."` selector covers the ordinary Git tree without bringing ignored build
+directories into its projection. Every stat field, including ctime
 and mtime nanoseconds, is compared before trusting a recorded object id. A stat
 mismatch removes that entry from the private index before adding its working
 bytes; restored mtimes and weak Git stat settings cannot hide edits. The private
@@ -276,15 +284,32 @@ inputs, its package and blocking dependency closure, its copy source, and every
 workspace control file and undeclared non-prose input, together with `prepare`,
 `check`, the unit budget, `rustc -V`, `bun --version`, OS name and version, architecture and, on
 macOS, both lines of `xcodebuild -version` or `absent`; `"."` includes the whole tree.
+The gate's key component is the compatibility version `unit-inputs-v8`.
+The blocking compatibility check fingerprints the named key, projection,
+command execution, admission and limit source items. Bump the version and
+record the new digest when a passing receipt changes meaning. Restate the
+digest when the guarded source changes and the behaviour holds. The executable's build identity and checkout and build
+directory paths are absent from the key. Revision checks use their own
+implementation identity and cache.
 OS version comes from `sw_vers -productVersion` on macOS and `uname -r` elsewhere.
 It is written immediately after a complete clean pass with the working tree and
 index unchanged, and reused across worktrees when those inputs are identical.
 A receipts directory copied between machines is reused only when the input bytes
 and every listed tool match.
+An all-reuse run also skips the build-directory scan and cleanup.
 Hourly always executes commands without receipts, so it can catch undeclared reads.
 Run the gate where you built, then submit: the queue reuses what passed;
 receipts live under `$HOME/.cache/exact3/gate`
 (`EXACT3_GATE_CACHE` or `--cache`).
+On a passing gate with a committed worktree and index, the cache remembers the
+qualification's unit keys and one set of tool digests by submitted revision. The queue reports a
+`re-run: <component>` reason beside the qualification and integration key
+digests for each unit it executes. A tool change names the probes whose digests
+differ. Probe output and literal commands are kept out of passing receipts and
+key reports. Missing qualifications and missing receipts are reported separately.
+Read and write errors in qualification inputs and unavailable history are
+diagnostics. The history read has a one-second allowance per submission. The
+receipt store and the queue's landing record remain required.
 
 Revision checks and units are independent: both always run and both are
 reported. The verdict carries `passed_units` (run or reused), `failures`,
@@ -292,7 +317,7 @@ reported. The verdict carries `passed_units` (run or reused), `failures`,
 `unit_times` reports charged processor `measured_ms` and actual build and test seconds for executed units, including
 failures. `cost` totals build seconds, test seconds (charged preparation and checks only),
 commands run and unit rows reused; reused receipts cost no command time.
-`wall_ms` includes commands and overhead; a pass's legacy `wall_ms` is its original duration.
+`wall_ms` includes commands and overhead.
 
 ### Receipt lookup work
 
@@ -300,8 +325,8 @@ With receipts and revision results present, let T be tracked files, C working
 files whose full stat identity changed, U selected units, and I their declared
 inputs. One listing per distinct Git tree supplies object ids; those ids are
 shared by receipt and revision readers. Content hashing covers C, not T, and an
-input is hashed once per invocation. Keys retain version 6 and its exact values:
-existing passing receipts remain valid. Lockfile graphs are parsed once, unchanged
+input is hashed once per invocation. Version 8 keys include ignored files under declared directories read by blocking rows, so keys
+differ from a fresh checkout when it lacks those declared inputs. Lockfile graphs are parsed once, unchanged
 control identities skip projection, and each unit visits its own input prefixes.
 Revision scans reuse unchanged file conclusions by path, object id and checker
 configuration. Rust include checks have the same cache rule. Initial cache
@@ -397,7 +422,9 @@ nothing. The integration worktree persists under the cache,
 one per repository, so its build state stays warm; each submission checks out
 the merged candidate once. It then always runs the gate on the merged tree, whose revision
 checks cover the squash message, and lands by compare-and-swap only when the
-gate passes and no privacy category is unchecked. A refusal leaves branch refs,
+gate passes, no privacy category is unchecked, and both verified trees
+match the merge tree. A mismatch names the worktree or index and its differing
+paths. A refusal leaves branch refs,
 the caller's files and main unchanged. Qualification records live under the
 cache's `qualifications/`, keyed by revision. The qualification record and queue stdout copy the
 gate's `budget_misses`, and the landing summary counts them. The queue runs the
@@ -413,10 +440,25 @@ The qualification record is written once, before main moves, with `wall_ms`
 measured up to that write. A landing prints wall time through the ref update
 and units run and reused to stderr. Nothing pushes.
 
-If main advances after lane qualification, the queue holds `exact3-queue.lock` through merge, gate and ref update, and checks the new candidate.
-The gate repeats discovery and revision checks and executes selected blocking units whose passing receipt is absent for the new input key. An external ref move after the gate causes the compare-and-swap to bounce.
-A later submission takes a new lease, merges with the main it reads then, and
-reuses passing receipts whose input keys still match.
+For N selected units with passing qualification receipts and unchanged tools
+and gate version, the queue executes only the units whose inputs have changed
+since qualification. If K of the N units have new keys, at most K commands
+run, with identical commands sharing an execution. Unchanged main and an
+identical merged tree give K=0. The gate still checks the integrated revision.
+For a changed input, the queue lists the repository-relative path and the
+latest intervening main commit that changed it. A difference without a match
+in main's history is reported as `cause not found: <path>`. The queue holds its lease
+through merge, gate and the compare-and-swap of main.
+
+`queue_work_after_main_moves_is_bounded_by_changed_inputs` qualifies N=8 and
+N=64 distinct commands, then changes one input on main and checks the exact
+unit set that ran. A seed that invalidates a second receipt fails the
+one-unit expectation. A second seed invalidates a different receipt and
+fails the two-unit expectation for the first seed. Cause lookup takes one tree diff and one main
+history read per submission with input misses, plus at most one blob read per
+changed control-file object. With D paths changed in the merged tree, at most
+2DK path projections run for K misses. The path count excludes Git's internal
+traversal and the existing work of discovering inputs and looking up receipts.
 
 ## Hourly
 
@@ -562,7 +604,7 @@ and simulator capacity. `recorded.json` and `recorded-additions.json` supply
 the recorded phase durations keyed by command and its `build_prepare` text.
 A missing timing identity refuses the replay and names the command to capture.
 
-The recorded replay has 267 commands and 100 shared writers. It includes the
+The recorded replay has 271 commands and 100 shared writers. It includes the
 expanded simulator navigation row (3233.54 s run, 0.57 s build), the
 routed-turn browser row (153.24 s run, 0 s build), the calibrated vector
 row (126 s for preparation and check), and the typed simulator row (905.91 s
@@ -570,10 +612,12 @@ run, 3.45 s build). Native scene navigation has a blocking pair (0.2912 s
 run, 0.3527 s build) and an hourly remainder (1.6024 s run, 0.174 s build).
 The table checks have a blocking row (0.392401 s run, 0.173749 s build) and an
 hourly row (15.627728 s run, 0.159472 s build).
-Warm and cold completion are each 7296.921 s, with an acceptance ceiling of
-7346 s for each.
+The queue receipt rows record 0.89 s blocking and 8.01 s hourly run time.
+The artifact rows record 4.56 s blocking and 40.98 s hourly run time.
+Warm and cold completion are each 7628.594 s, with an acceptance ceiling of
+7629 s for each.
 The navigation row's restored-shared seed takes the shared build directory
-and exceeds both ceilings at 8518.673 s warm and 8561.425 s cold.
+and exceeds both ceilings at 8850.346 s warm and 8893.008 s cold.
 The test also refuses an omitted row, a third simulator holder, a reader
 overlapping a writer and serialization that prevents independent builders from
 starting beside the shared compiler phase.

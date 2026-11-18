@@ -140,15 +140,10 @@ pub(crate) fn inventory_with(
 }
 
 // The index stores full stat fields even on Git builds that compare only seconds.
-pub(crate) fn stat_changes(
-    root: &Path,
-    mut listing: &str,
-) -> Result<(BTreeSet<String>, Vec<String>), String> {
-    let mut known = BTreeSet::new();
+pub(crate) fn stat_changes(root: &Path, mut listing: &str) -> Result<Vec<String>, String> {
     let mut dirty = Vec::new();
     while !listing.is_empty() {
         let (name, tail) = listing.split_once('\0').ok_or("invalid index stat entry")?;
-        known.insert(name.to_string());
         let lines: Vec<_> = tail.splitn(6, '\n').collect();
         if lines.len() != 6 {
             return Err("invalid index stat fields".into());
@@ -185,7 +180,7 @@ pub(crate) fn stat_changes(
             dirty.push(name.to_string());
         }
     }
-    Ok((known, dirty))
+    Ok(dirty)
 }
 
 // Keep unchanged bytes and mtimes; Cargo's fingerprints invalidate only edited inputs.

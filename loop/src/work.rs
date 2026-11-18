@@ -1,12 +1,15 @@
 //! Development counters belong to one gate invocation; release builds omit them.
 use serde::{Deserialize, Serialize};
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Counts {
     pub file_content_reads: u64,
     pub bytes_hashed: u64,
     pub object_id_lookups: u64,
     pub git_subprocesses: u64,
     pub revision_check_file_visits: u64,
+    pub main_history_calls: u64,
+    pub changed_input_projections: u64,
 }
 
 #[cfg(test)]

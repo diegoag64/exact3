@@ -1,15 +1,72 @@
+#[allow(dead_code)]
 mod support;
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
-fn git(root: &Path, args: &[&str]) -> String {
-    let output = support::command("git")
-        .args(args)
-        .current_dir(root)
+fn fixture_command(program: &str, root: &Path) -> std::process::Command {
+    let home = root
+        .ancestors()
+        .map(support::cargo_home)
+        .find(|path| path.is_dir())
+        .expect("isolated fixture Cargo home");
+    let scratch = home.join("tmp");
+    fs::create_dir_all(&scratch).unwrap();
+    let mut command = support::command_in(program, root);
+    command
+        .env("HOME", home)
+        .env("TMPDIR", scratch)
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .output()
+        .env("GIT_CONFIG_GLOBAL", "/dev/null");
+    command
+}
+
+fn fixture_output(command: &mut std::process::Command) -> std::process::Output {
+    use std::io::{Read, Seek};
+    use std::os::unix::process::CommandExt;
+    use std::time::{Duration, Instant};
+
+    let scratch = command.get_envs().find(|(key, _)| *key == "TMPDIR").unwrap().1.unwrap();
+    let mut stdout = tempfile::tempfile_in(scratch).unwrap();
+    let mut stderr = tempfile::tempfile_in(scratch).unwrap();
+    let mut child = command
+        .stdout(stdout.try_clone().unwrap())
+        .stderr(stderr.try_clone().unwrap())
+        .process_group(0)
+        .spawn()
         .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            // Let the CLI reap any separate groups it started.
+            unsafe { libc::kill(-(child.id() as i32), libc::SIGTERM) };
+            let cleanup = Instant::now() + Duration::from_secs(5);
+            while child.try_wait().unwrap().is_none() {
+                if Instant::now() >= cleanup {
+                    unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+                    child.wait().unwrap();
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("fixture command did not exit before its deadline: {command:?}");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let read = |file: &mut fs::File| {
+        let mut bytes = Vec::new();
+        file.rewind().unwrap();
+        file.read_to_end(&mut bytes).unwrap();
+        bytes
+    };
+    std::process::Output { status, stdout: read(&mut stdout), stderr: read(&mut stderr) }
+}
+
+fn git(root: &Path, args: &[&str]) -> String {
+    let output = fixture_output(fixture_command("git", root).args(args));
     assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
     String::from_utf8(output.stdout).unwrap().trim().to_string()
 }
@@ -32,7 +89,7 @@ fn a_failed_qualification_prints_the_saved_unit_verdict() {
     )
     .unwrap();
     let rows = [
-        "true",
+        "true # fixture-passing-command",
         "echo first-fixture-failure \"$PWD/input\"; exit 7",
         "echo second-fixture-failure \"$HOME/private-fixture\"; exit 8",
     ];
@@ -53,15 +110,14 @@ fn a_failed_qualification_prints_the_saved_unit_verdict() {
     git(root, &["checkout", "-qb", "lane/fixture"]);
     fs::write(root.join("input"), "changed\n").unwrap();
     git(root, &["-c", "commit.gpgsign=false", "commit", "-qam", "The input changes."]);
+    #[cfg(unix)]
+    let tools = version_wrapper(root, "bun", 0);
     let run = |args: &[&str], cache: &Path| {
-        let output = support::command_in(env!("CARGO_BIN_EXE_exact-loop"), root)
-            .args(args)
-            .arg("--cache")
-            .arg(cache)
-            .arg("--deny")
-            .arg(&deny)
-            .output()
-            .unwrap();
+        let mut command = fixture_command(env!("CARGO_BIN_EXE_exact-loop"), root);
+        #[cfg(unix)]
+        command.env("PATH", &tools);
+        let output =
+            fixture_output(command.args(args).arg("--cache").arg(cache).arg("--deny").arg(&deny));
         assert!(!output.status.success());
         let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         let gate = value.get("gate").unwrap_or(&value);
@@ -74,12 +130,20 @@ fn a_failed_qualification_prints_the_saved_unit_verdict() {
         assert_eq!(stderr.lines().last().unwrap(), format!("failed qualification record: {path}"));
         let body = fs::read_to_string(cache.join(path)).unwrap();
         for text in [&stdout, &stderr, &body] {
+            assert!(
+                !text.contains("fixture-private-version"),
+                "probe output reached a failing verdict"
+            );
+            if gate["passed_units"].as_array().is_some_and(|units| !units.is_empty()) {
+                assert!(
+                    !text.contains("fixture-passing-command"),
+                    "literal passed command reached a failing verdict"
+                );
+            }
             assert!(!text.contains(root.to_str().unwrap()), "{text}");
             assert!(!text.contains(cache.to_str().unwrap()), "{text}");
-            if let Some(home) = std::env::var_os("HOME").filter(|p| !p.is_empty()) {
-                let emitted = Path::new(&home).join("private-fixture");
-                assert!(!text.contains(emitted.to_str().unwrap()), "{text}");
-            }
+            let emitted = support::cargo_home(root).join("private-fixture");
+            assert!(!text.contains(emitted.to_str().unwrap()), "{text}");
         }
         let record: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(&record, gate);
@@ -94,7 +158,7 @@ fn a_failed_qualification_prints_the_saved_unit_verdict() {
         assert_ne!(previous.as_deref(), Some(path));
         previous = Some(path.to_string());
         assert_eq!(record["passed_units"].as_array().unwrap().len(), 1);
-        assert_eq!(record["passed_units"][0]["command"], rows[0]);
+        assert!(record["passed_units"][0]["command"].is_null());
         let failures = record["failures"].as_array().unwrap();
         assert_eq!(failures.len(), 2, "{record}");
         for (failure, (command, reason)) in failures
@@ -120,60 +184,24 @@ fn a_failed_qualification_prints_the_saved_unit_verdict() {
 }
 
 #[test]
-fn the_queue_cli_reports_landing_cost_and_reuses_the_worktree_pass() {
-    let repo = tempfile::tempdir().unwrap();
-    let cache = tempfile::tempdir().unwrap();
-    let root = repo.path();
-    support::isolate_cargo(root);
-    fs::write(root.join(".gitignore"), "target/\n").unwrap();
-    fs::create_dir_all(root.join("loop/tables")).unwrap();
-    fs::create_dir(root.join("input")).unwrap();
-    fs::write(root.join("input/value"), "original\n").unwrap();
-    fs::write(
-        root.join("loop/tables/units.toml"),
-        "[[unit]]\ncheck = 'test -s input/value'\ngate = true\nbudget_ms = 1000\nmeasured_ms = 500\npaths = ['input']\n",
-    )
-    .unwrap();
-    fs::write(
-        root.join("owners.toml"),
-        [".gitignore", "input", "loop", "owners.toml"]
-            .iter()
-            .map(|p| format!("[[owner]]\npath = {p:?}\nowner = 'fixture'\n"))
-            .collect::<String>(),
-    )
-    .unwrap();
-    let deny = cache.path().join("deny.txt");
-    fs::write(&deny, "# fixture rules\n").unwrap();
-    for args in [
-        vec!["init", "-q", "-b", "main"],
-        vec!["config", "user.name", "Fixture"],
-        vec!["config", "user.email", "fixture.invalid"],
-        vec!["add", "."],
-        vec!["-c", "commit.gpgsign=false", "commit", "-qm", "The declared inputs hold."],
-        vec!["checkout", "-qb", "lane/fixture"],
-    ] {
-        git(root, &args);
-    }
-    fs::write(root.join("input/value"), "changed\n").unwrap();
-    git(root, &["add", "."]);
-    git(root, &["-c", "commit.gpgsign=false", "commit", "-qm", "The input changes."]);
-    let run = |args: &[&str]| {
-        let output = support::command_in(env!("CARGO_BIN_EXE_exact-loop"), root)
-            .args(args)
-            .arg("--cache")
-            .arg(cache.path())
-            .arg("--deny")
-            .arg(&deny)
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
-        let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-        (value, String::from_utf8(output.stderr).unwrap())
-    };
-    let (passed, _) = run(&["gate"]);
+fn blocking_queue_unmoved_main_reuses_the_worktree_pass() {
+    let fixture = LandingFixture::with_path_inputs();
+    fixture.write("app/src/lib.rs", "pub fn value() -> u8 { 2 }\n");
+    fixture.commit(fixture.root());
+    let passed = fixture.qualify();
     assert_eq!(passed["cost"]["units_run"], 1);
-    let (landed, stderr) =
-        run(&["queue", "submit", "lane/fixture", "--message", "The input holds."]);
+    let output = fixture.output(
+        &fixture.submit_root(),
+        &["queue", "submit", "lane/fixture", "--message", "The input holds."],
+        |_| {},
+    );
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+    let landed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(passed["tree"], landed["gate"]["tree"]);
+    assert_eq!(passed["passed_units"][0]["key"], landed["gate"]["passed_units"][0]["key"]);
+    #[cfg(debug_assertions)]
+    assert_eq!(landed["gate"]["work_counts"]["main_history_calls"], 0);
     assert_eq!(landed["cost"]["units_run"], 0);
     assert_eq!(landed["cost"]["units_reused"], 1);
     let summary: Vec<_> = stderr.lines().filter(|l| l.starts_with("landed:")).collect();
@@ -182,25 +210,35 @@ fn the_queue_cli_reports_landing_cost_and_reuses_the_worktree_pass() {
         summary[0],
         format!("landed: {} ms, 0 units run, 1 units reused, 0 budget misses", landed["wall_ms"])
     );
-    assert_eq!(git(root, &["rev-parse", "main"]), landed["landed"].as_str().unwrap());
+    assert_eq!(git(fixture.root(), &["rev-parse", "main"]), landed["landed"].as_str().unwrap());
     let record: serde_json::Value =
         serde_json::from_slice(&fs::read(landed["qualification"].as_str().unwrap()).unwrap())
             .unwrap();
     assert_eq!(record["cost"]["units_run"], 0);
     #[cfg(debug_assertions)]
     assert!(record["gate"]["work_counts"]["git_subprocesses"].as_u64().unwrap() > 0);
-    assert_eq!(queue_timing(&record, &landed), Ok(()));
+    for verdict in [&record, &landed] {
+        assert!(verdict["wall_ms"].is_u64());
+        for phase in ["authorization", "merge", "integration", "gate"] {
+            assert!(verdict["phase_seconds"][phase].is_number(), "{verdict}");
+        }
+    }
+    assert!(landed["phase_seconds"]["ref_update"].is_number());
+}
+
+fn assert_queue_timing(record: &serde_json::Value, landed: &serde_json::Value) {
+    assert_eq!(queue_timing(record, landed), Ok(()));
     for bad in [serde_json::json!(0), serde_json::json!(-1), serde_json::Value::Null] {
         let mut seed = record.clone();
         seed["phase_seconds"]["gate"] = bad;
-        assert_eq!(queue_timing(&seed, &landed), Err("record gate duration".into()));
+        assert_eq!(queue_timing(&seed, landed), Err("record gate duration".into()));
     }
     let mut seed = landed.clone();
     seed["phase_seconds"]["ref_update"] = serde_json::json!(0);
-    assert_eq!(queue_timing(&record, &seed), Err("verdict ref_update duration".into()));
+    assert_eq!(queue_timing(record, &seed), Err("verdict ref_update duration".into()));
     let mut seed = record.clone();
     seed["wall_ms"] = serde_json::json!(landed["wall_ms"].as_u64().unwrap() + 1);
-    assert_eq!(queue_timing(&seed, &landed), Err("record exceeds verdict wall time".into()));
+    assert_eq!(queue_timing(&seed, landed), Err("record exceeds verdict wall time".into()));
 }
 
 fn queue_timing(record: &serde_json::Value, verdict: &serde_json::Value) -> Result<(), String> {
@@ -229,4 +267,629 @@ fn queue_timing(record: &serde_json::Value, verdict: &serde_json::Value) -> Resu
         return Err("record exceeds verdict wall time".into());
     }
     Ok(())
+}
+
+const PATH_ROWS: &str = r#"[[unit]]
+check = 'test -s app/src/lib.rs'
+gate = true
+budget_ms = 1000
+measured_ms = 500
+paths = ['app/src/lib.rs']
+"#;
+
+const FIXTURE_ROWS: &str = r#"[[unit]]
+check = 'test -s app/src/lib.rs'
+gate = true
+budget_ms = 1000
+measured_ms = 500
+package = "app"
+
+[[unit]]
+check = 'test -s loop/src/lib.rs'
+gate = true
+budget_ms = 1000
+measured_ms = 500
+package = "fixture-loop"
+"#;
+
+const FIXTURE_LOCK: &str = r#"# This file is automatically @generated by Cargo.
+# It is not intended for manual editing.
+version = 4
+
+[[package]]
+name = "app"
+version = "0.1.0"
+
+[[package]]
+name = "fixture-loop"
+version = "0.1.0"
+"#;
+
+struct LandingFixture {
+    directory: tempfile::TempDir,
+}
+
+impl LandingFixture {
+    fn new() -> Self {
+        Self::with_inputs(FIXTURE_ROWS, |fixture| {
+            fixture.write("Cargo.toml", "[workspace]\nmembers = ['app', 'loop']\nresolver = '2'\n");
+            fixture.write("Cargo.lock", FIXTURE_LOCK);
+            for (directory, package) in [("app", "app"), ("loop", "fixture-loop")] {
+                fixture.write(
+                    &format!("{directory}/Cargo.toml"),
+                    &format!(
+                        "[package]\nname = {package:?}\nversion = '0.1.0'\nedition = '2021'\n"
+                    ),
+                );
+            }
+            fixture.write("loop/src/lib.rs", "pub fn value() -> u8 { 1 }\n");
+        })
+    }
+
+    fn with_path_inputs() -> Self {
+        Self::with_inputs(PATH_ROWS, |_| {})
+    }
+
+    fn with_inputs(rows: &str, write_inputs: impl FnOnce(&Self)) -> Self {
+        let fixture = Self { directory: tempfile::tempdir().unwrap() };
+        let root = fixture.root();
+        support::isolate_cargo(root);
+        fixture.write(".gitignore", "target/\n");
+        fixture.write("loop/tables/units.toml", rows);
+        fixture.write("app/src/lib.rs", "pub fn value() -> u8 { 1 }\n");
+        write_inputs(&fixture);
+        fixture.write(
+            "owners.toml",
+            &[".gitignore", "Cargo.toml", "Cargo.lock", "app", "data", "loop", "owners.toml"]
+                .iter()
+                .map(|path| format!("[[owner]]\npath = {path:?}\nowner = 'fixture'\n"))
+                .collect::<String>(),
+        );
+        fs::write(fixture.directory.path().join("target/deny.txt"), "# fixture rules\n").unwrap();
+        git(root, &["init", "-q", "-b", "main"]);
+        git(root, &["config", "user.name", "Fixture"]);
+        git(root, &["config", "user.email", "fixture.invalid"]);
+        fixture.commit(root);
+        git(root, &["checkout", "-qb", "lane/fixture"]);
+        git(
+            root,
+            &["worktree", "add", "--detach", fixture.submit_root().to_str().unwrap(), "main"],
+        );
+        fixture
+    }
+
+    fn root(&self) -> &Path {
+        self.directory.path()
+    }
+
+    fn submit_root(&self) -> std::path::PathBuf {
+        self.root().join("target/submit")
+    }
+
+    fn cache(&self) -> std::path::PathBuf {
+        self.root().join("target/cache")
+    }
+
+    fn write(&self, path: &str, text: &str) {
+        let path = self.root().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    fn commit(&self, root: &Path) -> String {
+        git(root, &["add", "."]);
+        git(root, &["-c", "commit.gpgsign=false", "commit", "-qm", "The fixture input holds."]);
+        git(root, &["rev-parse", "HEAD"])
+    }
+
+    fn run(&self, root: &Path, args: &[&str]) -> serde_json::Value {
+        self.run_with(root, args, |_| {})
+    }
+
+    fn run_with(
+        &self,
+        root: &Path,
+        args: &[&str],
+        configure: impl FnOnce(&mut std::process::Command),
+    ) -> serde_json::Value {
+        let output = self.output(root, args, configure);
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+
+    fn output(
+        &self,
+        root: &Path,
+        args: &[&str],
+        configure: impl FnOnce(&mut std::process::Command),
+    ) -> std::process::Output {
+        let mut command = fixture_command(env!("CARGO_BIN_EXE_exact-loop"), root);
+        configure(&mut command);
+        fixture_output(
+            command
+                .args(args)
+                .arg("--cache")
+                .arg(self.cache())
+                .arg("--deny")
+                .arg(self.root().join("target/deny.txt"))
+                .env("CARGO_TARGET_DIR", root.join("target")),
+        )
+    }
+
+    fn qualify(&self) -> serde_json::Value {
+        self.run(self.root(), &["gate", "--base", "main", "--budget-ms", "3600000"])
+    }
+
+    fn submit(&self) -> serde_json::Value {
+        self.run(
+            &self.submit_root(),
+            &["queue", "submit", "lane/fixture", "--message", "The fixture qualifies."],
+        )
+    }
+
+    fn advance(&self, path: &str, text: &str) -> String {
+        let root = self.submit_root();
+        let previous = git(&root, &["rev-parse", "main"]);
+        git(&root, &["checkout", "--detach", &previous]);
+        fs::write(root.join(path), text).unwrap();
+        let next = self.commit(&root);
+        git(&root, &["update-ref", "refs/heads/main", &next, &previous]);
+        next
+    }
+}
+
+#[test]
+fn qualification_reuses_each_kind_of_same_tree_edit() {
+    let mut mismatches = Vec::new();
+    for (case, path, text, selected) in [
+        ("crate", "app/src/lib.rs", "pub fn value() -> u8 { 2 }\n".to_string(), 1),
+        ("loop", "loop/src/lib.rs", "pub fn value() -> u8 { 2 }\n".to_string(), 1),
+        ("table", "loop/tables/units.toml", FIXTURE_ROWS.replace("1000", "1200"), 2),
+        (
+            "workspace",
+            "Cargo.toml",
+            "[workspace]\nmembers = ['app', 'loop']\nresolver = '2'\n[profile.dev]\ndebug = 1\n"
+                .to_string(),
+            2,
+        ),
+    ] {
+        let fixture = LandingFixture::new();
+        fixture.write(path, &text);
+        fixture.commit(fixture.root());
+        let qualified = fixture.qualify();
+        let landed = fixture.submit();
+        if case == "crate" {
+            let record: serde_json::Value = serde_json::from_slice(
+                &fs::read(landed["qualification"].as_str().unwrap()).unwrap(),
+            )
+            .unwrap();
+            assert_queue_timing(&record, &landed);
+        }
+        let integrated = &landed["gate"];
+        assert_eq!(qualified["tree"], integrated["tree"]);
+        assert_eq!(qualified["cost"]["units_run"], selected);
+        #[cfg(debug_assertions)]
+        assert_eq!(integrated["work_counts"]["main_history_calls"], 0);
+        println!(
+            "{case}: selected {selected}, queue ran {}, {} ms",
+            landed["cost"]["units_run"], landed["wall_ms"]
+        );
+        if landed["cost"]["units_run"] != 0 || landed["cost"]["units_reused"] != selected {
+            mismatches.push(format!("{case}: qualified {qualified}, integrated {integrated}"));
+        }
+        for (before, after) in qualified["passed_units"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(integrated["passed_units"].as_array().unwrap())
+        {
+            let (before, after) = (&before["key"], &after["key"]);
+            if !before.is_object() || before != after {
+                mismatches.push(format!("{case}: qualification key {before}, queue key {after}"));
+            }
+        }
+    }
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
+
+fn assert_reruns(landed: &serde_json::Value, expected: &[(&str, &str)]) {
+    assert_eq!(landed["cost"]["units_run"], expected.len(), "{landed}");
+    let reruns = landed["gate"]["reruns"].as_array().expect("queue lists its actual reruns");
+    assert_eq!(reruns.len(), expected.len(), "{reruns:?}");
+    for (run, (unit, reason)) in reruns.iter().zip(expected) {
+        assert_eq!(run["unit"], *unit, "{run}");
+        assert_eq!(run["reason"], *reason, "{run}");
+        assert_ne!(run["qualified"]["hash"], run["integrated"]["hash"], "{run}");
+        println!("{run}");
+    }
+}
+
+#[test]
+fn qualification_refuses_receipts_for_changed_inputs_and_commands() {
+    for (path, text, command, reason) in [
+        (
+            "app/src/lib.rs",
+            "pub fn value() -> u8 { 3 }\n".to_string(),
+            "loop/tables/units.toml#unit[0]",
+            "re-run: inputs",
+        ),
+        (
+            "loop/tables/units.toml",
+            FIXTURE_ROWS.replace("test -s app", "test -r app"),
+            "loop/tables/units.toml#unit[0]",
+            "re-run: command, inputs",
+        ),
+    ] {
+        let fixture = LandingFixture::new();
+        fixture.write(
+            "Cargo.toml",
+            "[workspace]\nmembers = ['app', 'loop']\nresolver = '2'\n[profile.dev]\ndebug = 1\n",
+        );
+        fixture.commit(fixture.root());
+        assert_eq!(fixture.qualify()["cost"]["units_run"], 2);
+        let commit = fixture.advance(path, &text);
+        let landed = fixture.submit();
+        assert_reruns(&landed, &[(command, reason)]);
+        assert_eq!(
+            landed["gate"]["reruns"][0]["causes"],
+            serde_json::json!([{
+                "commit": commit, "path": path
+            }])
+        );
+    }
+}
+
+fn landing_work(
+    landed: &serde_json::Value,
+    selected: usize,
+    expected: &[&str],
+) -> Result<(), String> {
+    let gate = &landed["gate"];
+    let passed = gate["passed_units"].as_array().unwrap();
+    let executed: BTreeSet<_> = passed
+        .iter()
+        .filter(|u| u["reused"] == false)
+        .map(|u| u["unit"].as_str().unwrap())
+        .collect();
+    let reruns = gate["reruns"].as_array().unwrap();
+    let explained: BTreeSet<_> = reruns.iter().map(|u| u["unit"].as_str().unwrap()).collect();
+    let expected: BTreeSet<_> = expected.iter().copied().collect();
+    if executed != expected
+        || explained != expected
+        || reruns.len() != expected.len()
+        || landed["cost"]["units_run"] != expected.len()
+        || landed["cost"]["units_reused"] != selected - expected.len()
+    {
+        return Err(format!("expected {expected:?} out of {selected}, executed {executed:?}, explained {explained:?}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn queue_work_after_main_moves_is_bounded_by_changed_inputs() {
+    let affected = "loop/tables/units.toml#unit[2]";
+    let second = "loop/tables/units.toml#unit[3]";
+    let substituted = "loop/tables/units.toml#unit[4]";
+    for (selected, seed) in [(8, None), (64, None), (8, Some(second)), (8, Some(substituted))] {
+        let fixture = LandingFixture::new();
+        let mut rows = FIXTURE_ROWS.to_string();
+        for index in 0..selected - 2 {
+            let path = format!("data/input-{index}");
+            fixture.write(&path, "original\n");
+            rows.push_str(&format!(
+                "\n[[unit]]\ncheck = 'test -s {path}'\ngate = true\npaths = [{path:?}]\nbudget_ms = 1000\nmeasured_ms = 500\n"
+            ));
+        }
+        fixture.write("loop/tables/units.toml", &rows);
+        let base = fixture.commit(fixture.root());
+        git(fixture.root(), &["update-ref", "refs/heads/main", &base]);
+        fixture.write(
+            "Cargo.toml",
+            "[workspace]\nmembers = ['app', 'loop']\nresolver = '2'\n[profile.dev]\ndebug = 1\n",
+        );
+        fixture.commit(fixture.root());
+        let qualified = fixture.qualify();
+        assert_eq!(qualified["cost"]["units_run"], selected);
+        assert_eq!(qualified["passed_units"].as_array().unwrap().len(), selected);
+        let path = "data/input-0";
+        let commit = fixture.advance(path, "main change\n");
+        if let Some(seed) = seed {
+            // Invalidate the receipt for an input that main did not touch.
+            let other = qualified["passed_units"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|unit| unit["unit"] == seed)
+                .unwrap();
+            let hash = other["key"]["hash"].as_str().unwrap();
+            fs::remove_file(fixture.cache().join("receipts").join(format!("{hash}.json"))).unwrap();
+        }
+        let landed = fixture.submit();
+        println!(
+            "{selected} selected, seed {seed:?}, queue ran {}, reused {}, {} ms",
+            landed["cost"]["units_run"], landed["cost"]["units_reused"], landed["wall_ms"]
+        );
+        #[cfg(debug_assertions)]
+        {
+            let counts = &landed["gate"]["work_counts"];
+            assert_eq!(counts["main_history_calls"], 2, "{counts}");
+            assert_eq!(counts["changed_input_projections"], 2, "{counts}");
+            println!("two history calls, two changed input projections");
+        }
+        if let Some(seed) = seed {
+            assert!(landing_work(&landed, selected, &[affected]).is_err());
+            assert_eq!(
+                landing_work(&landed, selected, &[affected, second]).is_ok(),
+                seed == second,
+            );
+            landing_work(&landed, selected, &[affected, seed]).unwrap();
+        } else {
+            landing_work(&landed, selected, &[affected]).unwrap();
+            assert_eq!(
+                landed["gate"]["reruns"][0]["causes"],
+                serde_json::json!([{
+                    "commit": commit, "path": path
+                }])
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+fn version_wrapper(root: &Path, tool: &str, exit: u8) -> std::ffi::OsString {
+    use std::os::unix::fs::PermissionsExt;
+
+    let bin = root.join("target/test-tools");
+    fs::create_dir_all(&bin).unwrap();
+    let wrapper = bin.join(tool);
+    fs::write(
+        &wrapper,
+        format!("#!/bin/sh\nprintf '%s\n' /hom''e/fixture-private-version/bin fixture-private-version\nexit {exit}\n"),
+    )
+    .unwrap();
+    fs::set_permissions(wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut path = vec![bin];
+    path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+    std::env::join_paths(path).unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn qualification_refuses_a_receipt_for_a_different_tool_version() {
+    let fixture = LandingFixture::new();
+    fixture.write("app/src/lib.rs", "pub fn value() -> u8 { 2 }\n");
+    fixture.commit(fixture.root());
+    let path = version_wrapper(fixture.root(), "bun", 0);
+    let qualified = fixture.run_with(fixture.root(), &["gate"], |command| {
+        command.env("PATH", path);
+    });
+    assert_eq!(qualified["cost"]["units_run"], 1);
+    let landed = fixture.submit();
+    assert_eq!(qualified["tree"], landed["gate"]["tree"]);
+    for value in [&qualified, &landed] {
+        let output = value.to_string();
+        assert!(!output.contains("fixture-private-version"), "probe output reached stdout");
+        assert!(!output.contains("test -s app/src/lib.rs"), "literal command reached stdout");
+    }
+    for directory in ["qualification-inputs", "qualifications", "receipts"] {
+        let records = fs::read_dir(fixture.cache().join(directory)).unwrap();
+        for record in records {
+            let body = fs::read_to_string(record.unwrap().path()).unwrap();
+            assert!(!body.contains("fixture-private-version"), "probe output reached {directory}");
+            assert!(
+                !body.contains("test -s app/src/lib.rs"),
+                "literal command reached {directory}"
+            );
+        }
+    }
+    let rerun = &landed["gate"]["reruns"][0];
+    assert_eq!(rerun["reason"], "re-run: tools");
+    assert_eq!(rerun["changed_tools"], serde_json::json!(["bun"]));
+    for side in ["qualified", "integrated"] {
+        for component in ["tools", "command", "inputs", "budget", "gate_version"] {
+            let digest = rerun[side][component].as_str().unwrap();
+            assert!(digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()));
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_required_tool_probe_names_the_tool_without_its_output() {
+    let fixture = LandingFixture::new();
+    let tool = if cfg!(target_os = "macos") { "sw_vers" } else { "uname" };
+    let output = fixture_output(
+        fixture_command(env!("CARGO_BIN_EXE_exact-loop"), fixture.root())
+            .args(["gate", "--cache"])
+            .arg(fixture.cache())
+            .env("PATH", version_wrapper(fixture.root(), tool, 1)),
+    );
+    assert!(!output.status.success());
+    let verdict: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(verdict["failures"][0]["reason"].as_str().unwrap().contains(tool), "{verdict}");
+    let record = fixture.cache().join(verdict["record"].as_str().unwrap());
+    for text in [output.stdout, output.stderr, fs::read(record).unwrap()] {
+        assert!(!String::from_utf8(text).unwrap().contains("fixture-private-version"));
+    }
+}
+
+fn qualify_before_main_moves() -> LandingFixture {
+    let fixture = LandingFixture::new();
+    fixture.write(
+        "Cargo.toml",
+        "[workspace]\nmembers = ['app', 'loop']\nresolver = '2'\n[profile.dev]\ndebug = 1\n",
+    );
+    fixture.commit(fixture.root());
+    assert_eq!(fixture.qualify()["cost"]["units_run"], 2);
+    fixture.advance("app/src/lib.rs", "pub fn value() -> u8 { 3 }\n");
+    fixture
+}
+
+fn provenance_path(fixture: &LandingFixture) -> std::path::PathBuf {
+    let head = git(fixture.root(), &["rev-parse", "HEAD"]);
+    fixture.cache().join("qualification-inputs").join(format!("{head}.json"))
+}
+
+fn assert_diagnostic(result: &serde_json::Value, kind: &str) {
+    assert_eq!(result["passed"], true, "{result}");
+    let gate = result.get("gate").unwrap_or(result);
+    let diagnostics = gate["diagnostics"].as_array().expect("gate reports explaining failures");
+    assert_eq!(diagnostics.len(), 1, "{result}");
+    assert!(diagnostics[0].as_str().unwrap().starts_with(kind), "{result}");
+}
+
+#[test]
+fn provenance_write_failure_keeps_the_pass_and_receipts() {
+    let fixture = LandingFixture::new();
+    fixture.write("app/src/lib.rs", "pub fn value() -> u8 { 2 }\n");
+    fixture.commit(fixture.root());
+    fs::create_dir_all(fixture.cache()).unwrap();
+    fs::write(fixture.cache().join("qualification-inputs"), "blocked").unwrap();
+    assert_diagnostic(&fixture.qualify(), "qualification-provenance-save:");
+    let again = fixture.qualify();
+    assert_eq!(again["cost"]["units_reused"], 1, "{again}");
+    assert_diagnostic(&again, "qualification-provenance-save:");
+    let verdict: exact_loop::Verdict = serde_json::from_value(again).unwrap();
+    let decision = serde_json::to_value(verdict).unwrap();
+    assert!(decision.get("diagnostics").is_none(), "the verdict retained explanation state");
+}
+
+#[test]
+fn truncated_provenance_does_not_bounce() {
+    let fixture = qualify_before_main_moves();
+    fs::write(provenance_path(&fixture), "{").unwrap();
+    assert_damaged_provenance_lands(&fixture);
+}
+
+#[test]
+fn unreadable_provenance_does_not_bounce() {
+    let fixture = qualify_before_main_moves();
+    let path = provenance_path(&fixture);
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert_damaged_provenance_lands(&fixture);
+}
+
+fn assert_damaged_provenance_lands(fixture: &LandingFixture) {
+    let landed = fixture.submit();
+    assert_diagnostic(&landed, "qualification-provenance-read:");
+    assert_eq!(landed["cost"]["units_run"], 1, "{landed}");
+    assert_eq!(landed["cost"]["units_reused"], 1, "{landed}");
+}
+
+#[test]
+fn missing_history_object_does_not_bounce() {
+    let fixture = qualify_before_main_moves();
+    let path = provenance_path(&fixture);
+    let mut stored: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    stored["tree"] = "f".repeat(40).into();
+    fs::write(path, stored.to_string()).unwrap();
+    let landed = fixture.submit();
+    assert_diagnostic(&landed, "qualification-history-unavailable:");
+    assert_eq!(landed["cost"]["units_run"], 1, "{landed}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_history_timeout_does_not_bounce() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = qualify_before_main_moves();
+    let bin = fixture.root().join("target/history-tools");
+    let wrapper = bin.join("git");
+    fs::create_dir(&bin).unwrap();
+    fs::write(&wrapper, "#!/bin/sh\nif [ \"$1\" = diff-tree ] && [ \"$2\" = --no-commit-id ]; then sleep 35; fi\nPATH=${PATH#*:} exec git \"$@\"\n").unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut path = vec![bin];
+    path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+    let landed = fixture.run_with(
+        &fixture.submit_root(),
+        &["queue", "submit", "lane/fixture", "--message", "The fixture qualifies."],
+        |command| {
+            command.env("PATH", std::env::join_paths(path).unwrap());
+        },
+    );
+    assert_diagnostic(&landed, "qualification-history-timeout:");
+    assert_eq!(landed["cost"]["units_run"], 1, "{landed}");
+}
+
+#[test]
+fn blocking_queue_verified_tree_refuses_an_ignored_input() {
+    let fixture = LandingFixture::with_path_inputs();
+    fixture.write(".gitignore", "target/\napp/generated.txt\n");
+    fixture.commit(fixture.root());
+    let before = fixture.submit()["landed"].as_str().unwrap().to_string();
+    let integration = fs::read_dir(fixture.cache().join("queue"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path()
+        .join("integration");
+    fs::write(integration.join("app/generated.txt"), "fixture\n").unwrap();
+    fixture.write(
+        "loop/tables/units.toml",
+        &format!("{PATH_ROWS}\n[[unit]]\ncheck = 'test ! -e app/generated.txt || grep -qx fixture app/generated.txt'\ngate = true\nbudget_ms = 1000\nmeasured_ms = 500\npaths = ['app/generated.txt']\n"),
+    );
+    fixture.write("app/src/lib.rs", "pub fn value() -> u8 { 2 }\n");
+    fixture.commit(fixture.root());
+    let output = fixture.output(
+        &fixture.submit_root(),
+        &["queue", "submit", "lane/fixture", "--message", "The fixture qualifies."],
+        |_| {},
+    );
+    let verdict: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(verdict["gate"]["passed"], true, "{verdict}");
+    assert!(!output.status.success(), "queue landed a different tree: {verdict}");
+    let reason = verdict["failures"][0]["reason"].as_str().unwrap();
+    assert!(reason.contains("integration-tree-mismatch") && reason.contains("app/generated.txt"));
+    assert_eq!(git(fixture.root(), &["rev-parse", "main"]), before);
+    assert_eq!(fs::read_dir(fixture.cache().join("qualifications")).unwrap().count(), 1);
+}
+
+#[test]
+fn a_changed_path_without_a_history_match_is_reported() {
+    let fixture = qualify_before_main_moves();
+    let future_base = git(
+        fixture.root(),
+        &["commit-tree", "main^{tree}", "-p", "main", "-m", "The fixture has a later base."],
+    );
+    let qualified = fixture.run(fixture.root(), &["gate", "--base", &future_base, "--all"]);
+    assert_eq!(qualified["cost"]["units_reused"], 2, "{qualified}");
+    let landed = fixture.submit();
+    assert_diagnostic(&landed, "cause not found: app/src/lib.rs");
+    assert_eq!(landed["cost"]["units_run"], 1, "{landed}");
+    let recorded: serde_json::Value =
+        serde_json::from_slice(&fs::read(landed["qualification"].as_str().unwrap()).unwrap())
+            .unwrap();
+    assert_eq!(recorded["gate"]["diagnostics"], landed["gate"]["diagnostics"]);
+}
+
+#[test]
+fn only_declared_paths_used_by_blocking_rows_add_ignored_files() {
+    for shared in [false, true] {
+        let fixture = LandingFixture::new();
+        fixture.write(".gitignore", "target/\ndata/trial/generated.txt\n");
+        fixture.write("data/trial/source.txt", "source\n");
+        fixture.write("data/trial/generated.txt", "hourly preparation\n");
+        let package = if shared { "package = 'app'\n" } else { "" };
+        fixture.write(
+            "loop/tables/units.toml",
+            &format!("{FIXTURE_ROWS}\n[[unit]]\ncheck = 'true'\ngate = false\npaths = ['data/trial']\n{package}"),
+        );
+        fixture.write("app/src/lib.rs", "pub fn value() -> u8 { 2 }\n");
+        fixture.commit(fixture.root());
+        let committed = git(fixture.root(), &["rev-parse", "HEAD^{tree}"]);
+        let qualified = fixture.qualify();
+        assert_eq!(
+            qualified["tree"] != committed,
+            shared,
+            "only a blocking reader may add the ignored file: {qualified}",
+        );
+    }
 }

@@ -15,7 +15,7 @@ mod tree;
 pub mod units;
 mod work;
 
-pub use gate::{gate, Finding, GateOptions, Pass, Verdict, BUILD_FILES};
+pub use gate::{gate, gate_report, Finding, GateOptions, GateReport, Pass, Verdict, BUILD_FILES};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;

@@ -259,7 +259,7 @@ fn blocking_loop_row_keeps_its_correctness_suites() {
         "cargo test -p exact-loop --lib checks::tests",
         "cargo test -p exact-loop --test operation",
         "cargo test -p exact-loop --lib tests::receipts",
-        "cargo test -p exact-loop --test queue_receipts",
+        "cargo test -p exact-loop --test queue_receipts -- blocking_queue_",
     ] {
         assert!(checks.iter().any(|c| c == command), "missing correctness partition: {command}");
     }

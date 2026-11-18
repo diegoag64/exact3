@@ -98,7 +98,11 @@ fn cargo_inputs_read_all_manifests_and_locks_and_reuse_after_source_edits() {
             })
         });
         assert!(verdict.passed, "{verdict:?}");
-        verdict.passed_units.into_iter().find(|p| p.command == "true").unwrap()
+        verdict
+            .passed_units
+            .into_iter()
+            .find(|p| p.key.command == crate::receipt::component("true"))
+            .unwrap()
     };
     assert!(!run().reused);
     repo.write("leaf/src/lib.rs", "pub fn changed() {}\n");

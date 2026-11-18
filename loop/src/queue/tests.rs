@@ -165,19 +165,24 @@ fn budget_misses_land_once_with_a_record_and_hard_failures_never_retry() {
     for (cpu, success, lands) in [(1001, true, true), (10001, true, false), (1001, false, false)] {
         let (repo, options, before) = setup();
         let mut calls = 0;
-        let result = submit_with(&options, |o| {
+        let result = submit_with(&options, |o, _| {
             calls += 1;
-            crate::gate::gate_with(o, |_, command, _| {
-                let build = command.ends_with("--no-run");
-                Ok(crate::process::Output {
-                    success: build || success,
-                    timed_out: false,
-                    code: Some(if build || success { 0 } else { 7 }),
-                    log: String::new(),
-                    elapsed_ms: if build { 1 } else { cpu },
-                    cpu_ms: if build { 1 } else { cpu },
-                })
-            })
+            crate::gate::run_gate(
+                o,
+                |_, command, _| {
+                    let build = command.ends_with("--no-run");
+                    Ok(crate::process::Output {
+                        success: build || success,
+                        timed_out: false,
+                        code: Some(if build || success { 0 } else { 7 }),
+                        log: String::new(),
+                        elapsed_ms: if build { 1 } else { cpu },
+                        cpu_ms: if build { 1 } else { cpu },
+                    })
+                },
+                std::rc::Rc::default(),
+                crate::gate::Invocation::Fixture,
+            )
         });
         assert_eq!(result.passed, lands, "{result:?}");
         assert_eq!(calls, 1);
@@ -405,9 +410,9 @@ fn ownership_and_message_refusals_precede_discovery_and_select_no_units() {
         if std::env::var_os("EXACT_LOOP_SEED_REFUSAL_DELAY").is_some() {
             std::thread::sleep(Duration::from_millis(1100));
         }
-        let result = submit_with(&options, |_| {
+        let result = submit_with(&options, |_, _| {
             gate_calls += 1;
-            Verdict::default()
+            GateReport::default()
         });
         assert_eq!(gate_calls, 0);
         assert_eq!(result.cost.units_run, 0);

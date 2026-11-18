@@ -195,6 +195,44 @@ budget_ms = 200
 }
 
 #[test]
+fn a_wall_bound_stop_retains_the_childs_last_line() {
+    let repo = Repo::new();
+    let check =
+        "(printf 'checking dispatcher fixtures\\n' && touch target/unit-ready && sleep 30) & wait";
+    table(&repo, &[(check, 200)]);
+    let ready = repo.directory.path().join("target/unit-ready");
+    let mut options = repo.options();
+    options.budget = Duration::from_secs(300);
+    let verdict = crate::gate::gate_with(&options, |root, command, allowance| {
+        let deadline = Instant::now() + FIXTURE_WAIT;
+        let short_bound = Duration::from_millis(10);
+        let mut ready_since = None;
+        let mut output = process::shell_until(root, command, || {
+            Instant::now() >= deadline
+                || ready.is_file()
+                    && ready_since.get_or_insert_with(Instant::now).elapsed() >= short_bound
+        })?;
+        assert!(output.timed_out && ready_since.is_some(), "{}", output.log);
+        // Charge the real stop as a per-unit overrun without waiting for the full allowance.
+        output.elapsed_ms = allowance.as_millis() as u64 + 1;
+        Ok(output)
+    });
+    assert!(!verdict.passed && repo.receipts() == 0, "{verdict:?}");
+    assert_eq!(verdict.failures.len(), 1, "{verdict:?}");
+    let failure = &verdict.failures[0];
+    assert_eq!(failure.command, check);
+    let explains_stop = |reason: &str| {
+        reason.starts_with("unit-budget-exceeded:")
+            && reason.contains("processor figure excludes children still running")
+            && reason.lines().any(|line| line == "checking dispatcher fixtures")
+    };
+    println!("{}", failure.reason);
+    assert!(explains_stop(&failure.reason), "{}", failure.reason);
+    let seed = failure.reason.replace("\nchecking dispatcher fixtures", "");
+    assert!(!explains_stop(&seed), "a refusal without the child output passed");
+}
+
+#[test]
 fn busy_budget_misses_pass_once_and_hard_bounds_and_test_failures_refuse_receipts() {
     for (cpu, wall, success, passes) in [
         (201, 201, true, true),
@@ -526,8 +564,20 @@ fn nested_copy_changes_bound_ancestors_and_reuse_the_same_projection() {
         repo.write("copied/fixture.toml", &rows.replace("before", "after"));
         let units = repo.units();
         let trees = crate::gate::tree_id(repo.directory.path(), None).unwrap();
-        let inputs = crate::receipt::Inputs::load(repo.directory.path(), &trees, Instant::now() + Duration::from_secs(30), "main").unwrap();
-        let selection = units.select(&["copied/fixture.toml".into()].into(), |_| false, false, Some(&inputs.changed_readers(&units)));
+        let inputs = crate::receipt::Inputs::load_with(
+            repo.directory.path(),
+            &trees,
+            Instant::now() + Duration::from_secs(30),
+            "main",
+            &crate::work::Work::default(),
+        )
+        .unwrap();
+        let selection = units.select(
+            &["copied/fixture.toml".into()].into(),
+            |_| false,
+            false,
+            Some(&inputs.changed_readers(&units)),
+        );
         assert_eq!(units.budget_sum(&selection.gate), 32000);
         let (report, errors) = units.budget_report();
         let at = if parent.is_empty() { "verification[0]" } else { "copy[0].verification[0]" };
@@ -649,16 +699,10 @@ fn a_receipt_write_failure_is_attributed_to_the_unit_that_ran() {
     let baseline = repo.gate();
     assert!(baseline.passed && baseline.cost.units_run == 2, "{baseline:?}");
     let receipts = repo.cache.path().join("receipts");
-    let mut blocked = None;
+    let blocked = receipts.join(format!("{}.json", baseline.passed_units[0].key.hash));
     for entry in fs::read_dir(&receipts).unwrap() {
-        let path = entry.unwrap().path();
-        let row: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        if row["command"] == first {
-            blocked = Some(path.clone());
-        }
-        fs::remove_file(&path).unwrap();
+        fs::remove_file(entry.unwrap().path()).unwrap();
     }
-    let blocked = blocked.unwrap();
     let verdict = crate::gate::gate_with(&repo.options(), |root, command, remaining| {
         let output = process::shell(root, command, Instant::now() + remaining)?;
         if command == first {

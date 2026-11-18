@@ -686,8 +686,13 @@ grow = [
   [6, "apply fixture environment preparation to in-process Cargo lock checks"],
   [473, "price gate paths with an indexed range sweep, memoise one closure walk per blocking package in budget discovery, diagnose build timeouts, and retain failed qualification verdicts"],
   [-12, "share pricing and copied-row projection helpers and emit both selection reports from one sweep"],
+  [343, "report qualification key differences and main commit paths for misses, and skip build directory work on reuse"],
+  [-16, "keep explanation state outside the verdict and retain only receipt keys and tool digests in provenance"],
+  [-4, "share blocking input paths with receipt projection and remove repeated index conversions"],
   [78, "isolate fixture metadata locks, classify descriptor exhaustion, and use private staged and working indexes"],
   [118, "bound fixture waits, clean up subprocess groups, defer busy maintenance, account for descriptor exhaustion by launch phase, and sweep abandoned private indexes without disturbing active runs"],
+  [29, "compose the lane receipt verification and declared ignored inputs with private staged and working indexes and machine-limit accounting"],
+  [12, "retain the command output and explain incomplete processor accounting after a wall-bound stop"],
 ]
 
 [[piece]]

@@ -2,10 +2,14 @@
 use crate::checks::{self, CheckReport};
 use crate::owners::Owners;
 use crate::process::{capture, tail, Output};
+use crate::receipt::history::{Cause, History};
+use crate::receipt::{
+    changed_tools, component, qualification_path, Key, Qualification, ToolDigests,
+};
 use crate::units::{Selection, Unit, Units};
 use crate::{read_json, write_json};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -62,6 +66,27 @@ pub struct Verdict {
     pub budget_misses: Vec<BudgetMiss>,
 }
 
+impl Verdict {
+    fn timed<T>(&mut self, stage: &str, run: impl FnOnce() -> T) -> T {
+        let start = Instant::now();
+        let result = run();
+        *self.overhead_seconds.entry(stage.into()).or_default() += start.elapsed().as_secs_f64();
+        result
+    }
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct GateReport {
+    #[serde(flatten)]
+    pub verdict: Verdict,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reruns: Vec<Rerun>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diagnostics: Vec<String>,
+    #[serde(skip)]
+    pub(crate) index: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BudgetMiss {
     pub unit: String,
@@ -90,51 +115,101 @@ pub struct UnitTime {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+pub struct Rerun {
+    pub unit: String,
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changed_tools: Vec<String>,
+    pub qualified: Option<Key>,
+    pub integrated: Key,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub causes: Vec<Cause>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Finding {
     pub unit: String,
     pub command: String,
     pub reason: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Pass {
     pub unit: String,
-    pub command: String,
     pub reused: bool,
-    pub wall_ms: u64,
+    pub key: Key,
 }
 
 #[derive(Serialize, Deserialize)]
 struct Receipt {
     key: String,
-    command: String,
-    wall_ms: u64,
 }
 
 /// One verdict, whatever fails. Revision checks and units both always run.
 pub fn gate(options: &GateOptions) -> Verdict {
-    let mut verdict = gate_with(options, |root, command, budget| {
+    gate_report(options).verdict
+}
+
+pub fn gate_report(options: &GateOptions) -> GateReport {
+    evaluate(options, None)
+}
+
+pub(crate) fn integrated_gate(options: &GateOptions, submitted: &str) -> GateReport {
+    evaluate(options, Some(submitted))
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Invocation<'a> {
+    Qualification,
+    Integration(&'a str),
+    #[cfg(test)]
+    Fixture,
+}
+
+fn evaluate(options: &GateOptions, submitted: Option<&str>) -> GateReport {
+    let invocation = submitted.map_or(Invocation::Qualification, Invocation::Integration);
+    let execute = |root: &Path, command: &str, budget| {
         let start = Instant::now();
         crate::process::shell_until(root, command, || start.elapsed() >= budget)
-    });
-    if !verdict.passed {
+    };
+    let mut report = run_gate(options, execute, std::rc::Rc::default(), invocation);
+    if !report.verdict.passed {
         let paths = regex::Regex::new(
             r#"(?m)(^|[\s"'\x60=(:,\[<>])(?:https?://[^\s"'\x60<>]+|(?:file://)?(?:[a-zA-Z]:[\\/]|\\\\|/+|~[^/\s]*/)[^\s"'\x60<>()\[\]{},;:]*)"#,
         )
         .unwrap();
-        let mut value = serde_json::to_value(&verdict).unwrap();
+        let mut value = serde_json::to_value(&report).unwrap();
         remove_absolute_paths(&mut value, &paths);
-        verdict = serde_json::from_value(value).unwrap();
-        if let Err(error) = save_failure(&options.cache, &mut verdict) {
-            verdict.record = None;
-            verdict.failures.push(Finding {
+        report = serde_json::from_value(value).unwrap();
+        if let Err(error) = save_failure(&options.cache, &mut report) {
+            report.verdict.record = None;
+            report.verdict.failures.push(Finding {
                 unit: "qualification-record".into(),
-                command: format!("scripts/gate --base {}", verdict.base),
+                command: format!("scripts/gate --base {}", report.verdict.base),
                 reason: format!("check-failed: cannot save the gate verdict in failed-qualifications: {}; make the gate cache writable and retry", relative_diagnostic(&error.to_string(), &paths)),
             });
         }
     }
-    verdict
+    report
+}
+
+fn remember_qualification(
+    options: &GateOptions,
+    base: String,
+    tree: String,
+    tools: ToolDigests,
+    passes: &[Pass],
+) -> Result<(), String> {
+    let deadline = Some(Instant::now() + Duration::from_secs(30));
+    let head_and_tree = git(&options.root, &["rev-parse", "HEAD", "HEAD^{tree}"], deadline)?;
+    let (head, committed_tree) = head_and_tree.split_once('\n').ok_or("missing HEAD tree")?;
+    if committed_tree != tree {
+        return Ok(());
+    }
+    let path = qualification_path(&options.cache, head);
+    fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
+    let keys = passes.iter().map(|pass| (pass.unit.clone(), pass.key.clone())).collect();
+    write_json(&path, &Qualification { base, tree, keys, tools })
 }
 
 fn relative_diagnostic(text: &str, paths: &regex::Regex) -> String {
@@ -163,7 +238,7 @@ fn remove_absolute_paths(value: &mut serde_json::Value, paths: &regex::Regex) {
     }
 }
 
-fn save_failure(cache: &Path, verdict: &mut Verdict) -> std::io::Result<()> {
+fn save_failure(cache: &Path, report: &mut GateReport) -> std::io::Result<()> {
     const DIRECTORY: &str = "failed-qualifications";
     const LIMIT: usize = 8;
     let directory = cache.join(DIRECTORY);
@@ -186,8 +261,9 @@ fn save_failure(cache: &Path, verdict: &mut Verdict) -> std::io::Result<()> {
     }
     let mut file = tempfile::Builder::new().prefix("gate-").tempfile_in(&directory)?;
     let path = file.path().with_extension("json");
-    verdict.record = Some(format!("{DIRECTORY}/{}", path.file_name().unwrap().to_string_lossy()));
-    serde_json::to_writer(&mut file, verdict)?;
+    report.verdict.record =
+        Some(format!("{DIRECTORY}/{}", path.file_name().unwrap().to_string_lossy()));
+    serde_json::to_writer(&mut file, report)?;
     records.sort_unstable();
     for (_, path) in records.iter().take((records.len() + 1).saturating_sub(LIMIT)) {
         fs::remove_file(path)?;
@@ -196,27 +272,30 @@ fn save_failure(cache: &Path, verdict: &mut Verdict) -> std::io::Result<()> {
     Ok(())
 }
 
-pub(crate) fn gate_with(
-    options: &GateOptions,
-    execute: impl FnMut(&Path, &str, Duration) -> Result<Output, String>,
-) -> Verdict {
-    gate_with_work(options, execute, std::rc::Rc::default())
-}
-pub(crate) fn gate_with_work(
+#[cfg(test)]
+pub(crate) use crate::tests::{gate_with, gate_with_work};
+
+pub(crate) fn run_gate(
     options: &GateOptions,
     mut execute: impl FnMut(&Path, &str, Duration) -> Result<Output, String>,
     work: std::rc::Rc<crate::work::Work>,
-) -> Verdict {
+    invocation: Invocation<'_>,
+) -> GateReport {
     let start = Instant::now();
-    let mut verdict = Verdict {
-        schema: 1,
-        budget_ms: options.budget.as_millis() as u64,
-        build_budget_ms: options.build_budget.as_millis() as u64,
-        base: options.base.clone(),
-        ..Verdict::default()
+    let mut report = GateReport {
+        verdict: Verdict {
+            schema: 1,
+            budget_ms: options.budget.as_millis() as u64,
+            build_budget_ms: options.build_budget.as_millis() as u64,
+            base: options.base.clone(),
+            ..Verdict::default()
+        },
+        ..GateReport::default()
     };
     let mut pending = None;
-    if let Err(reason) = run(options, &mut execute, &mut verdict, work.clone(), &mut pending) {
+    let result = run(options, &mut execute, &mut report, work.clone(), &mut pending, invocation);
+    let verdict = &mut report.verdict;
+    if let Err(reason) = result {
         if let Some((units, selection)) = pending {
             let reported: HashSet<_> = verdict
                 .passed_units
@@ -259,16 +338,18 @@ pub(crate) fn gate_with_work(
         }
     }
     verdict.passed = verdict.failures.is_empty();
-    verdict
+    report
 }
 
 fn run(
     options: &GateOptions,
     execute: &mut impl FnMut(&Path, &str, Duration) -> Result<Output, String>,
-    verdict: &mut Verdict,
+    report: &mut GateReport,
     work: std::rc::Rc<crate::work::Work>,
     pending: &mut Option<(Units, Selection)>,
+    invocation: Invocation<'_>,
 ) -> Result<(), String> {
+    let verdict = &mut report.verdict;
     if options.budget.is_zero() {
         return Err("budget-exceeded: set a positive run allowance".into());
     }
@@ -285,13 +366,21 @@ fn run(
         return Err("Cargo metadata changed Cargo.lock; regenerate and commit the lockfile before running the gate".into());
     }
     let discovered = discovery.elapsed().as_secs_f64();
-    let start = Instant::now();
-    let mut snapshot = Snapshot::new(&root, Some(deadline), work.clone())?;
-    if let Ok(units) = &units {
-        snapshot.extra = units.units.iter().flat_map(|u| u.paths.iter().cloned()).collect();
-    }
-    let before = snapshot.read(&root, Some(deadline))?;
-    verdict.overhead_seconds.insert("tree_id".into(), start.elapsed().as_secs_f64());
+    let (snapshot, before) = verdict.timed("tree_id", || {
+        let mut snapshot = Snapshot::new(&root, Some(deadline), work.clone())?;
+        if let Ok(units) = &units {
+            snapshot.extra = units
+                .units
+                .iter()
+                .filter(|u| u.gate())
+                .flat_map(|u| units.receipt_paths(u))
+                .cloned()
+                .collect();
+            snapshot.extra.remove(".");
+        }
+        let trees = snapshot.read(&root, Some(deadline))?;
+        Ok::<_, String>((snapshot, trees))
+    })?;
     let start = Instant::now();
     verdict.tree = Some(before.0.clone());
     work.add(|c| c.git_subprocesses += 2);
@@ -308,20 +397,20 @@ fn run(
     if let Ok(units) = &units {
         verdict.overhead_seconds.insert("cargo_metadata".into(), units.metadata_seconds);
     }
-    let start = Instant::now();
     let range = format!("{}..HEAD", options.base);
-    let (report, failures) = checks::for_gate(
-        &root,
-        &range,
-        (&base, &before.0),
-        &options.deny,
-        &options.cache,
-        units.as_ref().ok(),
-        Some(deadline),
-        work.clone(),
-    );
-    verdict.overhead_seconds.insert("revision_checks".into(), start.elapsed().as_secs_f64());
-    verdict.checks = report;
+    let (checks, failures) = verdict.timed("revision_checks", || {
+        checks::for_gate(
+            &root,
+            &range,
+            (&base, &before.0),
+            &options.deny,
+            &options.cache,
+            units.as_ref().ok(),
+            Some(deadline),
+            work.clone(),
+        )
+    });
+    verdict.checks = checks;
     verdict.failures.extend(failures);
     if verdict.failures.iter().any(|f| f.reason.starts_with("interrupted")) {
         return Err("interrupted: completed receipts remain; retry scripts/gate".into());
@@ -333,10 +422,11 @@ fn run(
         let row = owners.as_ref().map(|o| o.row(path));
         path.ends_with(".md") || row.is_some_and(|r| r.is_ok_and(|r| r.prose))
     };
-    let start = Instant::now();
-    let inputs = crate::receipt::Inputs::load_with(&root, &before, deadline, &base, &work)?;
-    let controls = inputs.changed_readers(&units);
-    verdict.overhead_seconds.insert("receipt_inputs".into(), start.elapsed().as_secs_f64());
+    let (mut inputs, controls) = verdict.timed("receipt_inputs", || {
+        let inputs = crate::receipt::Inputs::load_with(&root, &before, deadline, &base, &work)?;
+        let controls = inputs.changed_readers(&units);
+        Ok::<_, String>((inputs, controls))
+    })?;
     let selection = units.select(
         &verdict.changed.iter().cloned().collect(),
         prose,
@@ -376,26 +466,25 @@ fn run(
         )
     })?;
     selected.sort_by_key(|u| (u.price(), &u.id));
-    let start = Instant::now();
-    let tools = tools(&root, Some(deadline))?;
-    verdict.overhead_seconds.insert("tools".into(), start.elapsed().as_secs_f64());
-    let start = Instant::now();
-    if let Err(reason) = deps_files(&units.build, options.build_files, deadline) {
-        verdict.skipped.push(Finding {
-            unit: "build-directory".into(),
-            command: "scripts/gate".into(),
-            reason,
-        });
-    }
-    verdict.overhead_seconds.insert("build_directory".into(), start.elapsed().as_secs_f64());
-    let mut outcomes = BTreeMap::<String, (String, String)>::new();
-    let mut completed = BTreeMap::new();
+    let (tools, tool_digests) = verdict.timed("tools", || tools(&root, Some(deadline)))?;
+    let prior: Option<Qualification> = if let Invocation::Integration(revision) = invocation {
+        read_json(&qualification_path(&options.cache, revision)).unwrap_or_else(|_| {
+            report.diagnostics.push("qualification-provenance-read: cannot read qualification inputs; remove the cache entry and qualify again".into());
+            None
+        })
+    } else {
+        None
+    };
+    let changed_tools =
+        prior.as_ref().map_or_else(Vec::new, |q| changed_tools(&q.tools, &tool_digests));
+    let mut outcomes = BTreeMap::<String, Result<(), (String, String)>>::new();
     let mut stopped: Option<String> = None;
     let mut changed = false;
+    let mut history = None;
     for unit in selected {
         let command = text(unit);
         let key = inputs.key(units, unit, &command, &tools, &prose);
-        let receipt_path = receipts.join(format!("{key}.json"));
+        let receipt_path = receipts.join(format!("{}.json", key.hash));
         if changed || stopped.is_some() || verdict.cost.test_seconds >= budget.as_secs_f64() {
             let reason =
                 stopped.as_deref().unwrap_or("the tree changed or the budget ran out first");
@@ -407,27 +496,65 @@ fn run(
                 r == "all" || unit.id == *r || units.command_packages(unit).contains(r.as_str())
             })
         }) {
-            if receipt.key != key {
+            if receipt.key != key.hash {
                 return Err(format!("{receipt_path:?}: receipt does not match its key; remove it"));
             }
-            verdict.cost.units_reused += 1;
-            verdict.passed_units.push(pass(unit, true, receipt.wall_ms));
+            pass(verdict, unit, true, key);
             continue;
         }
-        if let Some(&wall_ms) = completed.get(&command) {
-            record_pass(verdict, unit, &receipt_path, Receipt { key, command, wall_ms }, true);
+        if let Some(outcome) = outcomes.get(&command) {
+            match outcome {
+                Ok(()) => record_pass(verdict, unit, &receipt_path, key, true),
+                Err((command, reason)) => verdict
+                    .failures
+                    .push(Finding { command: command.clone(), ..finding(unit, reason.clone()) }),
+            }
             continue;
         }
-        if let Some((command, reason)) = outcomes.get(&command) {
-            verdict
-                .failures
-                .push(Finding { command: command.clone(), ..finding(unit, reason.clone()) });
-            continue;
+        if verdict.cost.units_run == 0 {
+            if let Err(reason) = verdict.timed("build_directory", || {
+                deps_files(&units.build, options.build_files, deadline)
+            }) {
+                verdict.skipped.push(Finding {
+                    unit: "build-directory".into(),
+                    command: "scripts/gate".into(),
+                    reason,
+                });
+            }
+        }
+        if matches!(invocation, Invocation::Integration(_)) {
+            let mut rerun = crate::receipt::rerun(prior.as_ref(), unit, &key, &changed_tools);
+            if let Some(prior) = prior.as_ref().filter(|q| {
+                q.base != base && q.tree != before.0 && key.inputs_changed(rerun.qualified.as_ref())
+            }) {
+                if history.is_none() {
+                    let compared = (prior, base.as_str(), before.0.as_str());
+                    let diagnostics = &mut report.diagnostics;
+                    let loaded = History::load(&root, compared, &mut inputs, &work, diagnostics);
+                    history = Some(match loaded {
+                        Ok(history) => history,
+                        Err(error) if error.starts_with("interrupted:") => return Err(error),
+                        Err(error) => {
+                            let diagnostic = if error.starts_with("budget-exceeded:") {
+                                "qualification-history-timeout: main history took over one second"
+                            } else {
+                                "qualification-history-unavailable: cannot read main history or its objects"
+                            };
+                            diagnostics.push(diagnostic.into());
+                            History::default()
+                        }
+                    });
+                }
+                rerun.causes =
+                    history.as_ref().unwrap().causes(&inputs, units, unit, &prose, &work);
+            }
+            report.reruns.push(rerun);
         }
         let (build_before, test_before) = (verdict.cost.build_seconds, verdict.cost.test_seconds);
         let (mut unit_ms, mut unit_wall_ms) = (0, 0);
         let mut step = unit.check.clone();
         let mut build_stop = None;
+        // receipt compatibility: command limits
         let mut ran_step = false;
         let mut phase = "test";
         let output = crate::measure::reading(unit, |command, building| {
@@ -468,6 +595,7 @@ fn run(
             output.success &= !unit.hard_over(unit_ms, unit_wall_ms) && !output.timed_out;
             Ok(output)
         });
+        // end receipt compatibility: command limits
         verdict.build_budget_exceeded |= build_stop.is_some();
         let build_seconds = verdict.cost.build_seconds - build_before;
         let test_seconds = verdict.cost.test_seconds - test_before;
@@ -482,7 +610,6 @@ fn run(
                 measured_ms: unit_ms,
             });
         }
-        let wall_ms = ((build_seconds + test_seconds) * 1000.0) as u64;
         let output = match output {
             Ok(output) => output,
             Err(reason) if machine_stop => {
@@ -520,17 +647,29 @@ fn run(
                 let elapsed = (verdict.cost.build_seconds * 1000.0).round() as u64;
                 format!("budget-exceeded: shared build budget of {allowance} ms exhausted after {elapsed} ms of build time {activity} {}; test result unavailable; increase --build-budget-ms or reduce this build", unit.id)
             } else {
-                "budget-exceeded: the command exhausted its budget; reduce this step or declare an hourly suite with a blocking subset".into()
+                format!("budget-exceeded: the command exhausted its budget after {unit_ms} ms processor and {unit_wall_ms} ms wall; reduce this step or declare an hourly suite with a blocking subset")
             };
-            let log = tail(&output.log, 12000);
-            Some(if log.is_empty() { reason } else { format!("{reason}\n{log}") })
+            Some(reason)
         } else if !output.success {
-            Some(format!("unit-failed: command exited nonzero:\n{}", tail(&output.log, 12000)))
+            Some("unit-failed: command exited nonzero:".into())
         } else {
             None
         };
+        let failure = failure.map(|mut reason| {
+            if unit_wall_ms > 120000 || (output.timed_out && build_stop.is_none()) {
+                reason.push_str(
+                    "\nThe processor figure excludes children still running at the wall bound.",
+                );
+            }
+            let log = tail(&output.log, 12000);
+            if log.is_empty() {
+                reason
+            } else {
+                format!("{reason}\n{log}")
+            }
+        });
         if let Some(reason) = &failure {
-            outcomes.insert(command.clone(), (step.to_string(), reason.clone()));
+            outcomes.insert(command.clone(), Err((step.clone(), reason.clone())));
             verdict
                 .failures
                 .push(Finding { command: step.clone(), ..finding(unit, reason.clone()) });
@@ -539,17 +678,28 @@ fn run(
             stopped = failure.clone();
         }
         // Verification must finish even after a timeout, to retain earlier true passes.
+        // receipt compatibility: receipt admission
         changed = !unchanged(&snapshot, &root, &before, &unit.check, verdict)?;
         if changed {
             continue;
         }
         if failure.is_none() {
-            completed.insert(command.clone(), wall_ms);
-            record_pass(verdict, unit, &receipt_path, Receipt { key, command, wall_ms }, false);
+            outcomes.insert(command, Ok(()));
+            record_pass(verdict, unit, &receipt_path, key, false);
         }
+        // end receipt compatibility: receipt admission
     }
     if !changed {
         unchanged(&snapshot, &root, &before, "scripts/gate", verdict)?;
+    }
+    report.index = before.1;
+    if matches!(invocation, Invocation::Qualification)
+        && verdict.failures.is_empty()
+        && before.0 == report.index
+        && remember_qualification(options, base, before.0, tool_digests, &verdict.passed_units)
+            .is_err()
+    {
+        report.diagnostics.push("qualification-provenance-save: cannot save qualification inputs; make the gate cache writable and qualify again".into());
     }
     Ok(())
 }
@@ -561,20 +711,16 @@ fn unchanged(
     command: &str,
     verdict: &mut Verdict,
 ) -> Result<bool, String> {
-    let start = Instant::now();
-    let deadline = Some(start + Duration::from_secs(30));
-    let after = snapshot.read(root, deadline)?;
-    *verdict.overhead_seconds.entry("verification".into()).or_default() +=
-        start.elapsed().as_secs_f64();
+    let deadline = Some(Instant::now() + Duration::from_secs(30));
+    let after = verdict.timed("verification", || snapshot.read(root, deadline))?;
     if after == *before {
         return Ok(true);
     }
     let files = [(&before.0, &after.0), (&before.1, &after.1)]
-        .iter()
-        .map(|(old, new)| {
-            git(root, &["diff-tree", "-r", "--name-only", "--no-renames", old, new], deadline)
-        })
-        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .filter(|(old, new)| old != new)
+        .map(|(old, new)| tree_difference(root, old, new, deadline))
+        .collect::<Vec<_>>()
         .join("\n");
     verdict.failures.push(Finding {
         unit: "tree-changed".into(),
@@ -669,20 +815,27 @@ fn finding(unit: &Unit, reason: String) -> Finding {
     Finding { unit: unit.id.clone(), command: unit.check.clone(), reason }
 }
 
-fn pass(unit: &Unit, reused: bool, wall_ms: u64) -> Pass {
-    Pass { unit: unit.id.clone(), command: unit.check.clone(), reused, wall_ms }
+fn pass(verdict: &mut Verdict, unit: &Unit, reused: bool, key: Key) {
+    verdict.cost.units_reused += usize::from(reused);
+    verdict.passed_units.push(Pass { unit: unit.id.clone(), reused, key });
 }
 
-fn record_pass(verdict: &mut Verdict, unit: &Unit, path: &Path, receipt: Receipt, reused: bool) {
-    if let Err(error) = write_json(path, &receipt) {
-        verdict.failures.push(finding(
-            unit,
-            format!("check-failed: cannot write receipt: {error}; make the gate cache writable and retry"),
-        ));
-    } else {
-        verdict.cost.units_reused += usize::from(reused);
-        verdict.passed_units.push(pass(unit, reused, receipt.wall_ms));
+fn record_pass(verdict: &mut Verdict, unit: &Unit, path: &Path, key: Key, reused: bool) {
+    let receipt = Receipt { key: key.hash.clone() };
+    match write_json(path, &receipt) {
+        Ok(()) => pass(verdict, unit, reused, key),
+        Err(error) => verdict.failures.push(finding(unit, format!("check-failed: cannot write receipt: {error}; make the gate cache writable and retry"))),
     }
+}
+
+pub(crate) fn tree_difference(
+    root: &Path,
+    old: &str,
+    new: &str,
+    deadline: Option<Instant>,
+) -> String {
+    git(root, &["diff-tree", "-r", "--name-only", "--no-renames", old, new], deadline)
+        .unwrap_or_else(|error| format!("paths unavailable: {error}"))
 }
 
 fn git(root: &Path, args: &[&str], deadline: Option<Instant>) -> Result<String, String> {
@@ -739,7 +892,7 @@ pub(crate) struct Snapshot {
     temporary: tempfile::TempDir,
     _live: fs::File,
     source_index: PathBuf,
-    extra: Vec<String>,
+    extra: BTreeSet<String>,
     pub(crate) work: std::rc::Rc<crate::work::Work>,
 }
 impl Snapshot {
@@ -760,9 +913,9 @@ impl Snapshot {
             .ok_or("Git did not report the private index directory")?;
         let directory = root.join(directory);
         let end = deadline.unwrap_or_else(|| Instant::now() + Duration::from_secs(30));
-        let (temporary, live) = private_index(&directory, end)
+        let (temporary, _live) = private_index(&directory, end)
             .map_err(|e| format!("private index directory {}: {e}", directory.display()))?;
-        Ok(Self { temporary, _live: live, source_index: root.join(index), work, extra: Vec::new() })
+        Ok(Self { temporary, _live, source_index: root.join(index), work, extra: BTreeSet::new() })
     }
 
     fn index_git(
@@ -784,13 +937,8 @@ impl Snapshot {
         root: &Path,
         deadline: Option<Instant>,
     ) -> Result<(String, String), String> {
-        let sparse = ["config", "--bool", "--default=false", "--get", "core.sparseCheckout"];
-        if self
-            .work
-            .capture(root, &["git"].into_iter().chain(sparse).collect::<Vec<_>>(), &[], deadline)?
-            .trim()
-            == "true"
-        {
+        let sparse = ["git", "config", "--bool", "--default=false", "--get", "core.sparseCheckout"];
+        if self.work.capture(root, &sparse, &[], deadline)?.trim() == "true" {
             return Err("sparse checkout hides inputs; run git sparse-checkout disable".into());
         }
         let staged = self.temporary.path().join("staged");
@@ -836,19 +984,24 @@ impl Snapshot {
         // Git builds may ignore subsecond stat fields. Compare them ourselves before
         // trusting any cached object id, including when mtime was restored by a writer.
         let listing = self.index_git(root, &index, &["ls-files", "--debug", "-z"], deadline)?;
-        let (known, mut dirty) = crate::tree::stat_changes(root, &listing)?;
-        dirty.extend(
-            self.extra
-                .iter()
-                .filter(|p| {
-                    !known.contains(*p)
-                        && root
-                            .join(p)
-                            .symlink_metadata()
-                            .is_ok_and(|m| m.is_file() || m.is_symlink())
-                })
-                .cloned(),
-        );
+        let mut dirty = crate::tree::stat_changes(root, &listing)?;
+        if !self.extra.is_empty() {
+            let mut args = vec![
+                "--literal-pathspecs",
+                "ls-files",
+                "--others",
+                "--ignored",
+                "--exclude-standard",
+                "-z",
+                "--",
+            ];
+            args.extend(self.extra.iter().map(String::as_str));
+            dirty.extend(
+                self.index_git(root, &index, &args, deadline)?
+                    .split_terminator('\0')
+                    .map(str::to_string),
+            );
+        }
         if !dirty.is_empty() {
             let mut args = vec!["update-index", "--force-remove", "--"];
             args.extend(dirty.iter().map(String::as_str));
@@ -877,14 +1030,7 @@ impl Snapshot {
                     deadline,
                 )?;
             }
-            self.work.add(|c| {
-                for name in &dirty {
-                    if let Ok(m) = root.join(name).symlink_metadata() {
-                        c.file_content_reads += 1;
-                        c.bytes_hashed += m.len();
-                    }
-                }
-            });
+            self.hash_counts(root, dirty.iter().map(String::as_str));
         }
         let others = self.index_git(
             root,
@@ -892,14 +1038,7 @@ impl Snapshot {
             &["ls-files", "--others", "--exclude-standard", "-z"],
             deadline,
         )?;
-        self.work.add(|c| {
-            for name in others.split('\0').filter(|p| !p.is_empty()) {
-                if let Ok(m) = root.join(name).symlink_metadata() {
-                    c.file_content_reads += 1;
-                    c.bytes_hashed += m.len();
-                }
-            }
-        });
+        self.hash_counts(root, others.split_terminator('\0'));
         self.index_git(
             root,
             &index,
@@ -920,12 +1059,22 @@ impl Snapshot {
         let tree = self.index_git(root, &index, &["write-tree"], deadline)?.trim().to_string();
         Ok((tree, indexed))
     }
+    fn hash_counts<'a>(&self, root: &Path, paths: impl IntoIterator<Item = &'a str>) {
+        self.work.add(|c| {
+            for name in paths {
+                if let Ok(m) = root.join(name).symlink_metadata() {
+                    c.file_content_reads += 1;
+                    c.bytes_hashed += m.len();
+                }
+            }
+        });
+    }
 }
 pub(crate) fn tree_id(root: &Path, deadline: Option<Instant>) -> Result<(String, String), String> {
     Snapshot::new(root, deadline, std::rc::Rc::default())?.read(root, deadline)
 }
 
-fn tools(root: &Path, deadline: Option<Instant>) -> Result<String, String> {
+fn tools(root: &Path, deadline: Option<Instant>) -> Result<(String, ToolDigests), String> {
     let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
     let mac = cfg!(target_os = "macos");
     let commands = [
@@ -933,17 +1082,33 @@ fn tools(root: &Path, deadline: Option<Instant>) -> Result<String, String> {
         (&["bun", "--version"][..], true),
         (if mac { &["sw_vers", "-productVersion"][..] } else { &["uname", "-r"][..] }, false),
     ];
-    let mut versions = vec![os.into(), arch.into()];
+    let mut versions = vec![("os", os.into()), ("arch", arch.into())];
     for (args, optional) in
         commands.into_iter().chain(mac.then_some((&["xcodebuild", "-version"][..], true)))
     {
-        let version = capture(root, args, &[], deadline);
-        if let Err(e) = &version {
-            if !optional || crate::process::stopped(e) {
-                return Err(e.clone());
+        let name = args[0];
+        let version = match capture(root, args, &[], deadline) {
+            Ok(version) => version.trim().to_string(),
+            Err(error) => {
+                if error.starts_with(crate::process::MACHINE_LIMIT) {
+                    return Err(error);
+                }
+                let kind = ["budget-exceeded", "interrupted"]
+                    .into_iter()
+                    .find(|kind| error.starts_with(kind));
+                if !optional || kind.is_some() {
+                    return Err(format!(
+                        "{}: {name} version probe failed; run {} to diagnose it",
+                        kind.unwrap_or("check-failed"),
+                        args.join(" ")
+                    ));
+                }
+                "absent".into()
             }
-        }
-        versions.push(version.unwrap_or_else(|_| "absent".into()).trim().to_string());
+        };
+        versions.push((name, version));
     }
-    Ok(versions.join("\n"))
+    let raw =
+        versions.iter().map(|(_, v): &(&str, String)| v.as_str()).collect::<Vec<_>>().join("\n");
+    Ok((raw, versions.into_iter().map(|(name, v)| (name.into(), component(&v))).collect()))
 }

@@ -5,6 +5,20 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+pub(crate) fn gate_with(
+    options: &GateOptions,
+    execute: impl FnMut(&Path, &str, Duration) -> Result<process::Output, String>,
+) -> Verdict {
+    gate_with_work(options, execute, std::rc::Rc::default())
+}
+pub(crate) fn gate_with_work(
+    options: &GateOptions,
+    execute: impl FnMut(&Path, &str, Duration) -> Result<process::Output, String>,
+    work: std::rc::Rc<crate::work::Work>,
+) -> Verdict {
+    crate::gate::run_gate(options, execute, work, crate::gate::Invocation::Fixture).verdict
+}
+
 /// A temporary repository with three small crates; `app` depends on `leaf`.
 pub(crate) struct Repo {
     pub(crate) directory: tempfile::TempDir,
@@ -488,8 +502,8 @@ fn the_cheapest_measured_unit_runs_first() {
     );
     repo.write("leaf/src/lib.rs", &format!("{PASSING}// edited again\n"));
     let verdict = gate(&options);
-    let order: Vec<_> = verdict.passed_units.iter().map(|p| p.command.as_str()).collect();
-    assert_eq!(order[0], "true", "{verdict:?}");
+    let order: Vec<_> = verdict.passed_units.iter().map(|p| p.key.command.as_str()).collect();
+    assert_eq!(order[0], crate::receipt::component("true"), "{verdict:?}");
 }
 
 #[test]

@@ -367,3 +367,35 @@ fn a_worktree_deletion_and_its_index_removal_invalidate_the_reader() {
     assert_eq!(reuse(&all(&repo)), [false, true]);
     assert_eq!(reuse(&all(&repo)), [true, true]);
 }
+
+#[test]
+fn ignored_descendants_are_inputs_of_a_declared_directory() {
+    let repo = Repo::new();
+    repo.write(".gitignore", "target/\ndata/readings/\n");
+    repo.write("data/tracked.txt", "tracked\n");
+    repo.write("data/readings/ignored.txt", "settled\n");
+    repo.write(
+        "loop/tables/units.toml",
+        "[[unit]]\ncheck = 'grep -qx settled data/readings/ignored.txt'\ngate = true\nbudget_ms = 1000\npackage = 'leaf'\npaths = ['data']\n[[unit]]\ncheck = 'true'\ngate = false\npackage = 'app'\n[[unit]]\ncheck = 'true'\ngate = false\npackage = 'spare'\n",
+    );
+    repo.commit();
+    assert_eq!(all(&repo).cost.units_run, 1);
+    assert_eq!(all(&repo).cost.units_reused, 1);
+    let path = "data/readings/ignored.txt";
+    let mut options = repo.options();
+    options.all = true;
+    for text in [Some("stale\n"), None] {
+        if let Some(text) = text {
+            repo.write(path, text);
+        } else {
+            fs::remove_file(repo.directory.path().join(path)).unwrap();
+        }
+        let result = gate(&options);
+        assert_eq!(result.cost.units_reused, 0, "stale receipt after editing {path}");
+        assert_eq!(result.cost.units_run, 1, "{result:?}");
+        assert!(!result.passed, "{result:?}");
+        assert_eq!(repo.receipts(), 1);
+    }
+    repo.write(path, "settled\n");
+    assert_eq!(all(&repo).cost.units_reused, 1);
+}

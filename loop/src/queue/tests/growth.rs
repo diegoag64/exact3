@@ -115,7 +115,7 @@ fn union_damaged_ceilings_are_refused_by_row_before_the_gate() {
     ] {
         let (repo, options) = branches("pieces.toml", &base, &a, &b);
         let before = git(repo.directory.path(), &["rev-parse", "main"]).unwrap();
-        let result = submit_with(&options, |_| panic!("damaged merge reached the gate"));
+        let result = submit_with(&options, |_, _| panic!("damaged merge reached the gate"));
         assert!(!result.passed, "{result:?}");
         assert!(
             result.failures[0].reason.contains("piece[leaf]")
@@ -139,7 +139,7 @@ fn seeded_old_growth_damage_is_refused_before_the_queue_gate() {
     ] {
         let (repo, options) = branches("pieces.toml", &base, &valid, &seed);
         let before = git(repo.directory.path(), &["rev-parse", "main"]).unwrap();
-        let result = submit_with(&options, |_| panic!("damaged growth reached the gate"));
+        let result = submit_with(&options, |_, _| panic!("damaged growth reached the gate"));
         assert!(!result.passed, "{result:?}");
         assert!(result.failures[0].reason.contains("piece[leaf]"), "{result:?}");
         assert_eq!(git(repo.directory.path(), &["rev-parse", "main"]).unwrap(), before);

@@ -769,14 +769,14 @@ paths = ["loop"]
 reason = "Receipt reuse and refusal block changes to the loop; the hourly no-receipt audit is separate."
 
 [[unit]]
-check = "cargo test -p exact-loop --test queue_receipts"
+check = "cargo test -p exact-loop --test queue_receipts -- blocking_queue_"
 gate = true
-budget_ms = 2400
-measured_ms = 1193
-# Processor readings_ms = [1193, 767, 850, 822, 1153]
+budget_ms = 2000
+measured_ms = 958
+# Processor readings_ms = [720, 958, 778, 705, 730]
 package = "exact-loop"
 paths = ["loop"]
-reason = "The queue CLI reuses a worktree receipt in 1.685 s serially under shared load."
+reason = "An unmoved main reuses the worktree pass, and the queue refuses to land a different tree from the one verified."
 
 [[unit]]
 check = "cargo test -p exact-loop --lib hourly::receipt_audit"
@@ -1891,12 +1891,13 @@ gate = false
 paths = ["."]
 
 [[unit]]
-check = "cargo test -p exact-loop --lib hourly::artifact_tests"
+check = "cargo test -p exact-loop --lib hourly::artifact_tests -- --skip hourly::artifact_tests::dispatcher_law_counts_commands_and_artifacts_at_eightfold_sizes"
 gate = true
 paths = ["loop", "tools/browser/cargo.rs"]
 measured_ms = 14281
 budget_ms = 28600
-reason = "Direct artifacts, build ownership and guards, counted dispatch work, quiet processor budgets and host worker settings retain their failure seeds in the blocking loop selection."
+# Mac figures retained until this partition is remeasured there.
+reason = "Direct artifacts, build ownership and guards, one counted dispatch, quiet processor budgets and host worker settings retain their failure seeds in the blocking loop selection."
 
 [[unit]]
 check = "cd trials/layout-protocol && cargo test --locked --no-fail-fast"
@@ -2055,6 +2056,13 @@ paths = ["."]
 reason = "The exhaustive oracle, real-table policy, scaled work bounds and schedule replay run hourly."
 
 [[unit]]
+check = "cargo test -p exact-loop --test queue_receipts -- --skip blocking_queue_"
+gate = false
+package = "exact-loop"
+paths = ["loop"]
+reason = "The remaining queue receipts cover changed inputs and tools, main movement, saved verdicts and provenance failures."
+
+[[unit]]
 check = "cargo test -p exact-apple-tool --test plan_bytes"
 gate = true
 paths = [
@@ -2067,3 +2075,9 @@ reason = "The device compiler and encoder produce the Hello and Notes plans with
 measured_ms = 106
 budget_ms = 300
 # Processor readings_ms = [106, 92, 92, 94, 92] from five all-unit remeasure runs.
+
+[[unit]]
+check = "cargo test -p exact-loop --lib hourly::artifact_tests::dispatcher_law_counts_commands_and_artifacts_at_eightfold_sizes -- --exact --nocapture"
+gate = false
+paths = ["loop", "tools/browser/cargo.rs"]
+reason = "Four full dispatches count work at eightfold sizes with and without helper builds. Under contention they can exceed the gate's 120 s unit wall bound."

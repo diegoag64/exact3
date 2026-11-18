@@ -1,9 +1,11 @@
 //! Files no unit reads, filling the dependency directory, leave a doctest row's verdict unchanged.
 use super::*;
 
+const FIXTURE_DEPS: &str = "target/debug/deps";
+
 /// The row's processor reading after `files` unread entries are added to `target/debug/deps`.
 fn doctest_reading(repo: &Repo, files: usize, build_files: usize) -> (Verdict, u64) {
-    let deps = repo.directory.path().join("target/debug/deps");
+    let deps = repo.directory.path().join(FIXTURE_DEPS);
     for i in 0..files {
         fs::File::create(deps.join(format!("unread-{i:07}.unread.cgu.0.rcgu.o"))).unwrap();
     }
@@ -85,4 +87,19 @@ fn a_dependency_directory_past_its_limit_is_removed_only_under_cargos_build_lock
     });
     assert!(gate(&options).passed);
     assert!(!deps.exists(), "pruning did not resume after the lock was released");
+}
+
+#[test]
+fn a_gate_reusing_every_pass_leaves_the_build_directory_alone() {
+    let repo = super::receipts::fixture(false);
+    let first = super::receipts::all(&repo);
+    let deps = repo.directory.path().join(FIXTURE_DEPS);
+    fs::create_dir_all(&deps).unwrap();
+    let retained = deps.join("retained");
+    fs::write(&retained, "").unwrap();
+    let options = GateOptions { all: true, build_files: 0, ..repo.options() };
+    let next = gate(&options);
+    assert!(next.passed && next.cost.units_run == 0, "{next:?}");
+    assert_eq!(next.cost.units_reused, first.cost.units_run);
+    assert!(retained.exists(), "receipt reuse touched the build directory");
 }
