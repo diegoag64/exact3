@@ -115,7 +115,7 @@ pub(crate) const fn disposition(id: StyleId) -> Disposition {
         | S::BorderRadiusTopRight | S::BorderRadiusBottomRight | S::BorderRadiusBottomLeft => Print(Length),
         S::LineHeight => Print(LineHeight),
         S::FontVariantNumeric => Print(Bits),
-        S::CornerShape => Print(Text),
+        S::CornerShape | S::BoxShadow => Print(Text),
         S::FontFamily => Print(FontStack),
 
         S::TintColor => Print(Color),
@@ -164,7 +164,7 @@ pub(crate) const fn disposition(id: StyleId) -> Disposition {
         S::Translate | S::TranslatePercent | S::TranslateZ => NotYet("translation needs its pixel and percentage rows combined"),
         S::AnimationTimeline | S::AnimationRange | S::TimelineScope | S::AnimationTrigger
         | S::ScrollTimelineName | S::ViewTimelineName | S::ViewTimelineInset => NotYet("timeline values need an animated target and scroll-driven browser cases"),
-        S::BoxShadow | S::BackdropFilter | S::ClipPath | S::ShapeOutside | S::Filter | S::BackgroundImage
+        S::BackdropFilter | S::ClipPath | S::ShapeOutside | S::Filter | S::BackgroundImage
         | S::TextShadow | S::MaskImage | S::PositionTryFallbacks
         | S::FontVariationSettings | S::FontFeatureSettings => NotYet(UNUSED),
     }
@@ -317,6 +317,32 @@ fn value(
         },
         (Printer::LineHeight, RowValue::LineHeight(line)) => line.css(),
         (Printer::Bits, RowValue::Number(bits)) => bits_text(id, bits).ok_or_else(refused)?,
+        (Printer::Text, RowValue::BoxShadow(v)) => {
+            if v.shadows().len() > 1 {
+                return Err(
+                    "box-shadow: more than one shadow is not projected; use one outer shadow"
+                        .into(),
+                );
+            }
+            for shadow in v.shadows() {
+                if shadow.inset {
+                    return Err("box-shadow: inset is not projected; use one outer shadow".into());
+                }
+                if ![shadow.offset.x, shadow.offset.y, shadow.blur, shadow.spread]
+                    .iter()
+                    .all(|n| n.is_finite())
+                {
+                    return Err("box-shadow: lengths must be finite numbers in px".into());
+                }
+                if !matches!(
+                    shadow.color,
+                    exact_kernel::ColorValue::Fixed(_) | exact_kernel::ColorValue::LightDark(..)
+                ) {
+                    return Err("box-shadow: use a plain or light-dark colour".into());
+                }
+            }
+            v.css()
+        }
         (Printer::Text, RowValue::Paint(v)) => v.css(),
         (Printer::Text, RowValue::DashArray(v)) => v.css(),
         (Printer::Text, RowValue::PaintOrder(v)) => v.css(),

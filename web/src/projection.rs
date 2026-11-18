@@ -31,6 +31,7 @@ pub(crate) struct Page {
     pub html: String,
     pub viewport_reads: Option<exact_runner::viewport_reads::Reads>,
     pub root_height: bool,
+    pub shadow: bool,
     pub head: exact_runner::head::Head,
     pub elements: BTreeMap<String, Range>,
     active: crate::active::Active,
@@ -78,6 +79,10 @@ pub(crate) fn project(
     }
     let mut page = Page {
         root_height: live && styles::root_height(plan),
+        shadow: live
+            && plan.bindings.iter().any(|b| {
+                b.kind == exact_plan::BindingKind::Style && b.id == StyleId::BoxShadow as u16
+            }),
         head: runner.head(),
         ..Page::default()
     };
@@ -194,6 +199,7 @@ fn emit_checked(
         .site_of(node.id)
         .ok_or_else(|| unsupported("A node lacks its plan site"))?
         .0;
+    page.shadow |= node.style.mask.has(StyleId::BoxShadow);
     if node.is_root {
         page.root_height |= styles::root_value(node.style);
     }

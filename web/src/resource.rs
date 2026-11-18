@@ -19,7 +19,8 @@ pub(crate) fn link_color(plan: &Plan, b: &exact_plan::BindingsRow, tag: &str) ->
 }
 pub(crate) fn live(plan: &Plan, snapshot: bool) -> bool {
     !snapshot
-        && (props::live(plan)
+        && (live_shadow(plan)
+            || props::live(plan)
             || crate::projection::nodes::controlled(plan)
             || crate::commands::enabled(plan)
             || crate::active::events::multiple(plan)
@@ -41,8 +42,16 @@ pub(crate) fn transactional(plan: &Plan) -> bool {
         .transactional
         .get_or_init(|| transactional_fact(plan))
 }
+fn live_shadow(plan: &Plan) -> bool {
+    plan.bindings.iter().any(|b| {
+        b.kind == BindingKind::Style
+            && b.id == exact_kernel::StyleId::BoxShadow as u16
+            && crate::active::reads_state(plan, b.expr)
+    })
+}
 fn transactional_fact(plan: &Plan) -> bool {
-    sources::platforms(plan)
+    live_shadow(plan)
+        || sources::platforms(plan)
         || props::live(plan)
         || crate::projection::nodes::controlled(plan)
         || !plan.mutations.is_empty()

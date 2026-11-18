@@ -85,6 +85,13 @@ fn values(id: StyleId, printer: Printer) -> Vec<(String, String)> {
         Fill | Stroke | StopColor | FloodColor | LightingColor => {
             return quoted(&["red", "#008000", "currentcolor", "none"])
         }
+        BoxShadow => {
+            return quoted(&[
+                "none",
+                "0px 2px 4px #555555",
+                "-1px 3px 0px 2px light-dark(#555555, #aaaaaa)",
+            ])
+        }
         StrokeDasharray => return quoted(&["none", "2 4", "3 1 2"]),
         PaintOrder => return quoted(&["normal", "stroke fill", "markers stroke fill"]),
         MarkerStart | MarkerMid | MarkerEnd | SvgMask => return quoted(&["none", "url(#target)"]),

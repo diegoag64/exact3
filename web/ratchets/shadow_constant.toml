@@ -1,0 +1,6 @@
+# One outer shadow, including automatic light/dark CSS; no shadow-specific script helper.
+[shadow_constant]
+raw = 528
+brotli = 202
+script_raw = 0
+script_brotli = 0

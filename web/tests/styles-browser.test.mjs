@@ -248,3 +248,5 @@ test('every SVG paint and geometry probe changes pixels across accepted values',
   const inactive = [...rows].filter(([, values]) => values.has(undefined) || values.size < 2).map(([row]) => row);
   expect(inactive, `paint and geometry probes must observe changed pixels: ${inactive.join(', ')}`).toEqual([]);
 });
+
+import './shadow-browser.test.mjs';

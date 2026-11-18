@@ -417,9 +417,18 @@ fn prepare_inner(
         } else {
             ""
         };
+        let root_css = format!(
+            "{}{}",
+            root_css,
+            if page.shadow {
+                "html{color-scheme:light dark}"
+            } else {
+                ""
+            }
+        );
         let html = match &options.fragment {
             None => head::document(
-                output::document(title, lang, &page.html, root_css),
+                output::document(title, lang, &page.html, &root_css),
                 &page.head,
             )
             .and_then(|html| projection::props::document(&plan, html))

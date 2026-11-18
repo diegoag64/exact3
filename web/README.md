@@ -739,3 +739,48 @@ Independent Rust mechanism rows use these data files in the existing matrix test
 The gate selects directories with the same input scope as the corresponding records.
 Changing record storage preserves every value and every published app and fixture byte.
 After merging, run `EXACT_BLESS=1 cargo test -p exact-static-web --test events events_unchanged_pages_keep_all_main_artifacts`; it writes only the keys your change touches.
+
+## One outer box shadow
+
+`apps/web-fixture/shadow` publishes one non-inset shadow. The style table routes
+both the snapshot and live binding through the same typed printer and the
+kernel's canonical CSS writer. The old `BoxShadow` not-yet disposition is
+removed. Numeric pixel offsets, nonnegative blur, signed spread, and fixed or
+`light-dark` colours are accepted; inset and multiple shadows are refused by
+name. Invalid lengths keep the runner's grammar refusal. Filter, backdrop and
+clip rows keep their named publication refusals.
+
+A constant shadow ships CSS and no script. A state-bound shadow selects the
+existing transactional style binding; it adds no runtime helper. Shadow
+documents declare `html{color-scheme:light dark}`, allowing the browser to
+resolve paired colours while authored subtree schemes still take precedence.
+Selection reads the plan's style rows for live documents and the typed
+snapshot for static routes. A shadow confined to another static route adds
+no bytes to the home document. Shadow-free publications retain their bytes.
+
+`tests/shadow-browser.test.mjs`, included by the style browser check, compares
+all shadow fields with the runner in light and dark, before activation, after
+a state write and after rebuilding. A refused numeric write preserves the
+accepted shadow. The retained wrong-blur seed fails on blur; removing the
+scheme declaration fails on dark colour. Hook mutations refuse missing and
+duplicate anchors before they can count as behavioral refusals.
+
+For one shadow input, the existing binder evaluates one style binding, makes
+one turn and one native attribute write. With N directly adjacent retained
+rows it enumerates N rows and patches N+3 rows; this slice does not remove that
+existing retained-state work. The bound is checked at N=8 and 64, for two
+successive changes in release and development, with time beside the counts.
+An eight-write seed fails the same law while retaining the right visible value.
+No counters enter the released publication.
+
+Complete release document and script bytes are recorded independently in
+`ratchets/shadow_constant.toml` and `ratchets/shadow_live.toml`:
+
+```sh
+EXACT_SHADOW_RECORD=1 cargo test -p exact-static-web --test shadow shadow_bytes_and_helpers -- --nocapture
+```
+
+The acceptance holds these as ceilings and retains one-byte growth seeds.
+The helper census compares a shadow with a paired-colour binding under the
+same existing event selection. The all-app artifact comparison checks every
+previously published app in both development and release.
