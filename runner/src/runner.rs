@@ -97,8 +97,11 @@ pub use source::{
 };
 mod delivery;
 mod links;
+mod request_links;
 pub use links::{CanvasLink, FormatLink, GeometryLink, RouterLink, RunnerLinks, SurfaceAnswer};
+pub use request_links::RequestLinks;
 pub use text_axes::TextAxesLink;
+pub use transport::TransportLinks;
 mod device;
 mod device_links;
 mod document;
@@ -288,7 +291,7 @@ struct PendingReq {
     fetch: Option<u64>,
     /// The request itself when a re-ask may keep it: a resource's plain
     /// HTTP request (LLP 1054.000.000 D3).
-    keepable: Option<Request>,
+    keepable: Option<std::rc::Rc<Request>>,
     /// An answer that keeps coming (LLP 1016.000): what it has delivered.
     stream: Option<StreamCount>,
     /// An upload's answer ([`Request::upload_progress`]), including its reply's later turns.
@@ -706,6 +709,12 @@ impl<D: DataSource> Runner<D> {
     ) -> Result<Runner<D>, RunnerError> {
         let program = plan.into();
         let plan = &*program;
+        links
+            .check_data(plan)
+            .map_err(|message| RunnerError::Data {
+                resource: "plan".into(),
+                error: DataError::Unavailable(message),
+            })?;
         viewport.device_pixel_ratio = kernel
             .reported_display_scale()
             .map(f64::from)

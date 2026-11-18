@@ -4,7 +4,7 @@
 //! an installed one, whose implementation the test plays as the host's
 //! native slot.
 
-use exact_runner::{CallOrigin, Reply, Runner};
+use exact_runner::{CallOrigin, Reply, Runner, RunnerLinks};
 use serde_json::{json, Value as Json};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -271,10 +271,15 @@ fn boot(app: &App) -> (Runner<NoData>, Told) {
     let (plan, _) = contract::compile_path_all(&app.0.join("app.contract"), false)
         .unwrap_or_else(|e| panic!("{e:?}"));
     let plan = exact_plan::Plan::decode(&plan.encode()).unwrap();
-    let r = Runner::boot(
+    let links = RunnerLinks::required(&plan);
+    let r = Runner::boot_with_delivery_linked(
+        links,
         plan,
         NoData,
         exact_kernel::Kernel::with_monospace(),
+        None,
+        Vec::new(),
+        Default::default(),
         Default::default(),
         "/",
     )
@@ -328,6 +333,7 @@ fn the_plan_names_a_package_s_view_and_its_extension() {
     assert_eq!(plan.str(row.extension), "swatch");
     assert!(row.displayed);
     assert_eq!(plan.str(row.binds), "tint");
+    assert!(RunnerLinks::required(&plan).requests.is_none());
 }
 
 /// A view the app's own commit shows is reported displayed with the app's

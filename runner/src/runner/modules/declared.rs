@@ -34,8 +34,8 @@
 //! its own outcome; a data-code call settles from its reply.
 
 use super::super::{DataSource, Runner};
-use super::{error_code, response, CallOrigin, Json, ModulesRow, Pending, Waits};
-use crate::request::{Dispatch, Outcome, Reply, Work};
+use super::{error_code, response, CallOrigin, Json, ModulesRow, PendingReply, Waits};
+use crate::request::{Dispatch, Outcome, Work};
 use crate::HoldAnswer;
 use exact_plan::Value;
 use serde_json::{json, Map};
@@ -98,7 +98,7 @@ struct HeldEffect {
     permission: String,
     origin: CallOrigin,
     /// A data-code call's reply, settled when the ticket is answered.
-    reply: Option<Arc<Mutex<Pending>>>,
+    reply: Option<Arc<dyn PendingReply>>,
 }
 
 /// What a call of a send that answers nothing did now.
@@ -164,7 +164,7 @@ impl<D: DataSource> Runner<D> {
         &mut self,
         row: &ModulesRow,
         args: Json,
-        reply: Option<Arc<Mutex<Pending>>>,
+        reply: Option<Arc<dyn PendingReply>>,
         origin: CallOrigin,
     ) -> Effect {
         let declared = self.plan.str(row.declared).to_owned();
@@ -219,7 +219,7 @@ impl<D: DataSource> Runner<D> {
             let pending = reply.clone();
             handler(
                 request.body,
-                Reply::new(move |outcome| {
+                (self.request_parts().reply)(Box::new(move |outcome| {
                     let refused = match &outcome {
                         Outcome::Response(r) => serde_json::from_slice::<Json>(&r.body)
                             .ok()
@@ -234,7 +234,7 @@ impl<D: DataSource> Runner<D> {
                         slot.changed("");
                     }
                     if let Some(pending) = &pending {
-                        Pending::complete(pending, outcome);
+                        pending.complete(outcome);
                     }
                     if owner != 0 {
                         let mut owned = statements.lock().unwrap_or_else(|e| e.into_inner());
@@ -247,7 +247,7 @@ impl<D: DataSource> Runner<D> {
                         drop(owned);
                         slot.changed("");
                     }
-                }),
+                })),
             );
             return match reply {
                 Some(_) => Effect::Held,
@@ -352,16 +352,12 @@ impl<D: DataSource> Runner<D> {
         args: Json,
         origin: CallOrigin,
     ) -> Dispatch {
-        let slot = Arc::new(Mutex::new(Pending::default()));
+        let slot = (self.request_parts().pending)();
         if let Effect::Now(answer) = self.module_effect(row, args, Some(slot.clone()), origin) {
             return Dispatch::Run(Work::Now(Box::new(move || response(&answer))));
         }
         Dispatch::Run(Work::Later(Box::new(move |reply| {
-            let mut s = slot.lock().unwrap_or_else(|e| e.into_inner());
-            match s.outcome.take() {
-                Some(outcome) => reply.send(outcome),
-                None => s.reply = Some(reply),
-            }
+            slot.attach(reply);
         })))
     }
 
@@ -613,7 +609,7 @@ impl<D: DataSource> Runner<D> {
             self.log(format!("{}: refused: {code}", self.plan.str(row.declared)));
         }
         if let Some(slot) = h.reply {
-            Pending::complete(&slot, response(&answer));
+            slot.complete(response(&answer));
         }
     }
 

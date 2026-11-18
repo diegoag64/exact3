@@ -75,6 +75,8 @@ fn every_compiling_corpus_plan_admits_exactly_its_links_and_refuses_each_removal
             )*};
         }
         remove!(
+            requests,
+            transport,
             router,
             lists,
             canvas,

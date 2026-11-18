@@ -27,9 +27,10 @@
 //! module's answers announces its sources' keys, so the host asks their
 //! readers again through [`Runner::apply_announced`].
 
+use super::request_links::PendingReply;
 use super::{DataError, DataSource, Runner, RunnerError, Target};
 use crate::failure::FailureCode;
-use crate::request::{Answer, Dispatch, Outcome, Reply, Request, Response, Work};
+use crate::request::{Answer, Dispatch, Outcome, Request, Response, Work};
 use exact_plan::{ModulesRow, TypesId, Value};
 use serde_json::{json, Value as Json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -78,7 +79,7 @@ pub(super) use events::EMITTED;
 pub use presence::{PresenceAnswer, PresenceAsk};
 pub(super) use processes::Refused;
 pub(super) use services::CLAIMED;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use values::{absent_is_none, fill, set_path};
 
 /// The key of the answer `decide` gives a send that lists what it answers,
@@ -221,7 +222,7 @@ struct Held {
     token: u64,
     /// A data-code call's reply, which the agent's answer completes; `None`
     /// for a Contract read or send, released through `release_work`.
-    reply: Option<Arc<Mutex<Pending>>>,
+    reply: Option<Arc<dyn PendingReply>>,
     /// The device hold the agent answers, `@N`.
     hold: u64,
     /// Its source's name in the plan.
@@ -249,24 +250,6 @@ struct Held {
     request: Option<u64>,
     /// A ceremony waiting behind a modal one, with no ticket yet (`ceremony.rs`).
     queued: bool,
-}
-
-/// A held data-code call's two halves, whichever comes first: the host's
-/// reply, or the answer to send through it.
-#[derive(Default)]
-struct Pending {
-    reply: Option<Reply>,
-    outcome: Option<Outcome>,
-}
-
-impl Pending {
-    fn complete(slot: &Mutex<Pending>, outcome: Outcome) {
-        let mut s = slot.lock().unwrap_or_else(|e| e.into_inner());
-        match s.reply.take() {
-            Some(reply) => reply.send(outcome),
-            None => s.outcome = Some(outcome),
-        }
-    }
 }
 
 fn response(answer: &Json) -> Outcome {
@@ -901,7 +884,7 @@ impl<D: DataSource> Runner<D> {
         let body =
             json!({ "extension": self.plan.str(row.extension), verb: self.plan.str(row.declared) });
         // Ordered work a host runs, never transport: its body says what it holds.
-        let mut request = Request::continuation(token);
+        let mut request = (self.request_parts().continuation)(token);
         request.body = body.to_string().into_bytes();
         request
     }
@@ -1066,7 +1049,7 @@ impl<D: DataSource> Runner<D> {
         match held.reply {
             Some(slot) => {
                 let row = self.module_row(&held.source);
-                Pending::complete(&slot, response(&self.completed(&row, answer)));
+                slot.complete(response(&self.completed(&row, answer)));
             }
             None => self.extensions.released.push((
                 token,
@@ -1090,7 +1073,9 @@ impl<D: DataSource> Runner<D> {
                 let Dispatch::Run(Work::Later(work)) = self.to_implementation(body) else {
                     return;
                 };
-                work(Reply::new(move |outcome| Pending::complete(&slot, outcome)));
+                work((self.request_parts().reply)(Box::new(move |outcome| {
+                    slot.complete(outcome)
+                })));
             }
             None => {
                 (self.extensions.released).push((token, Release::Forward(body), held.dispatched))
@@ -1212,7 +1197,7 @@ impl<D: DataSource> Runner<D> {
                     true => u64::MAX,
                     false => self.device_hold(&row, key, waits, origin, &permission, &args),
                 };
-                let slot = Arc::new(Mutex::new(Pending::default()));
+                let slot = (self.request_parts().pending)();
                 let deadline = match waits {
                     Waits::Span => Some(self.span_deadline(&row, &args)),
                     _ => timeout
@@ -1255,11 +1240,7 @@ impl<D: DataSource> Runner<D> {
                     }
                 }
                 Some(Dispatch::Run(Work::Later(Box::new(move |reply| {
-                    let mut s = slot.lock().unwrap_or_else(|e| e.into_inner());
-                    match s.outcome.take() {
-                        Some(outcome) => reply.send(outcome),
-                        None => s.reply = Some(reply),
-                    }
+                    slot.attach(reply);
                 }))))
             }
         };
@@ -1273,9 +1254,10 @@ impl<D: DataSource> Runner<D> {
         let Dispatch::Run(Work::Later(run)) = work else {
             return work;
         };
+        let make_reply = self.request_parts().reply;
         let (cursors, field) = (self.data_cursors(), field.to_owned());
         Dispatch::Run(Work::Later(Box::new(move |reply| {
-            run(Reply::new(move |outcome| {
+            run(make_reply(Box::new(move |outcome| {
                 if let Outcome::Response(Response { body, .. }) = &outcome {
                     let at = serde_json::from_slice::<Json>(body)
                         .ok()
@@ -1285,7 +1267,7 @@ impl<D: DataSource> Runner<D> {
                     }
                 }
                 reply.send(outcome);
-            }));
+            })));
         })))
     }
 

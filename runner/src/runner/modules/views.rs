@@ -23,7 +23,6 @@
 
 use super::super::{DataSource, Runner};
 use super::CallOrigin;
-use crate::request::Reply;
 use exact_kernel::{PropId, ViewId};
 use serde_json::{json, Value as Json};
 use std::collections::BTreeMap;
@@ -205,7 +204,7 @@ impl<D: DataSource> Runner<D> {
             body["origin"].as_str().unwrap_or_default()
         ));
         if let Some(handler) = self.native_slot().handler() {
-            handler(body.to_string().into_bytes(), Reply::new(|_| {}));
+            handler(body.to_string().into_bytes(), crate::Reply::notification());
         }
     }
 }

@@ -19,7 +19,7 @@
 
 use super::super::{DataSource, Runner};
 use super::{Decision, Json, ModulesRow, Route};
-use crate::request::{Reply, Request};
+use crate::request::Request;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -149,7 +149,7 @@ impl<D: DataSource> Runner<D> {
         let origin = self.call_origin();
         let body = self.forward_body(row, args, reader);
         self.anchor_body(row, &body, origin);
-        Request::native(body)
+        (self.request_parts().native)(body)
     }
 
     /// The body of a call of `row` for its implementation, `{"extension",
@@ -323,7 +323,10 @@ impl<D: DataSource> Runner<D> {
             let extension = key.split_once('.').map_or(key.as_str(), |(e, _)| e);
             if let Some(handler) = &handler {
                 let body = json!({ "extension": extension, "cancel": n });
-                handler(body.to_string().into_bytes(), Reply::new(|_| {}));
+                handler(
+                    body.to_string().into_bytes(),
+                    (self.request_parts().reply)(Box::new(|_| {})),
+                );
             }
         }
     }
@@ -395,7 +398,7 @@ impl<D: DataSource> Runner<D> {
         }
         let body =
             json!({ "extension": extension, "preferred": values, "permissions": permissions });
-        handler(body.to_string().into_bytes(), Reply::new(|_| {}));
+        handler(body.to_string().into_bytes(), crate::Reply::notification());
     }
 
     /// The app went to the foreground or left it: each implementation that
@@ -412,7 +415,10 @@ impl<D: DataSource> Runner<D> {
             .collect();
         for extension in told {
             let body = json!({ "extension": extension, "foreground": !self.page.in_background() });
-            handler(body.to_string().into_bytes(), Reply::new(|_| {}));
+            handler(
+                body.to_string().into_bytes(),
+                (self.request_parts().reply)(Box::new(|_| {})),
+            );
         }
     }
 
@@ -522,7 +528,10 @@ impl<D: DataSource> Runner<D> {
                             body["release"] = json!(name);
                             body["owner"] = json!(owner);
                         }
-                        handler(body.to_string().into_bytes(), Reply::new(|_| {}));
+                        handler(
+                            body.to_string().into_bytes(),
+                            (self.request_parts().reply)(Box::new(|_| {})),
+                        );
                     }
                 }
             }

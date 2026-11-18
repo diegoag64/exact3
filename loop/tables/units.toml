@@ -1019,6 +1019,7 @@ reason = "URLSession and scripted delivery agree over controlled loopback socket
 check = "cargo test -p exact-apple-transport"
 gate = true
 package = "exact-apple-transport"
+paths = ["apple/link_table.rs"]
 reason = "The selected transport archive retains its independent Rust boundary."
 measured_ms = 78
 budget_ms = 200

@@ -1,14 +1,25 @@
 use crate::Result;
 use exact_engine_interim::Interim;
 include!("../../link_table.rs");
+macro_rules! presenter {
+    (core) => {
+        true
+    };
+    (request) => {
+        false
+    };
+}
 macro_rules! names {
-    ($($name:ident => $field:ident),*) => { const NAMES: &[&str] = &[$(stringify!($name)),*]; };
+    ($($name:ident => $field:ident [$catalogue:ident]),*) => {
+        const NAMES: &[&str] = &[$(stringify!($name)),*];
+        const PRESENTERS: &[bool] = &[$(presenter!($catalogue)),*];
+    };
 }
 apple_links!(names);
 pub fn swift(bytes: &[u8]) -> Result<(String, String)> {
     let required = Interim::required_links(bytes)?;
     macro_rules! select {
-        ($($name:ident => $field:ident),*) => { vec![$(if required.$field.is_some() { Some(stringify!($name)) } else { None }),*] };
+        ($($name:ident => $field:ident [$catalogue:ident]),*) => { vec![$(if required.$field.is_some() { Some(stringify!($name)) } else { None }),*] };
     }
     let selected: Vec<_> = apple_links!(select).into_iter().flatten().collect();
     emit(
@@ -21,20 +32,18 @@ fn emit(selected: &[&str], accessible: bool) -> Result<(String, String)> {
     let mut swift =
         "import UIKit\nfunc appLinks() -> UnsafeMutableRawPointer {\n    let links = exact_links_create()!\n"
             .to_string();
+    let mut receipts = false;
     for name in selected {
-        if !NAMES.contains(name) {
+        let Some(index) = NAMES.iter().position(|known| known == name) else {
             return Err(format!("unknown link {name}; extend apple/link_table.rs").into());
-        }
+        };
+        receipts |= PRESENTERS[index];
         header += &format!("void exact_links_{name}(void *);\n");
         swift += &format!("    exact_links_{name}(links)\n");
     }
     if accessible {
-        // After the optional links, which choose receipts over the core's walk.
-        let publisher = if selected.is_empty() {
-            "walk"
-        } else {
-            "receipts"
-        };
+        // Protocol links preserve the publisher; presenter links choose receipts.
+        let publisher = if receipts { "receipts" } else { "walk" };
         header += &format!("void exact_links_accessibility_{publisher}(void *);\n");
         swift += &format!("    exact_links_accessibility_{publisher}(links)\n");
     }

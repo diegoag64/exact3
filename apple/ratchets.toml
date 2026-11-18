@@ -8,8 +8,8 @@ swift_lines = 2640 # 2,630 plus those 4 dialog lines, 1 modal announcement seed 
 # the ceiling returns to the M0 figure or below when the shell replaces the interim.
 [device.hello]
 owed = 3781968
-executable_bytes = 4200808 # The input catalogue and the line-free coder trap remove 200 bytes.
-bundle_bytes = 4202562 # Executable plus 1,754 resource bytes.
+executable_bytes = 4151656 # Shared view reports, request append and module cleanup change attribution within the same file size.
+bundle_bytes = 4153410 # The executable and its 1,754 resource bytes keep their sizes.
 
 [device.reference]
 executable_bytes = 91880 # Measured stripped device reference; no growth allowance.

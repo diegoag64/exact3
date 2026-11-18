@@ -20,7 +20,7 @@
 
 use super::super::{DataSource, Runner};
 use super::{Json, Release, TOKENS};
-use crate::request::{Dispatch, Outcome, Reply, Response, Work};
+use crate::request::{Dispatch, Outcome, Response, Work};
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 
@@ -147,8 +147,9 @@ impl<D: DataSource> Runner<D> {
         );
         // The handlers its call listed, for the handles it carries (`invoke.rs`).
         let (grant, granted) = (self.handler_grant(&row, &sent), self.granted());
+        let make_reply = self.request_parts().reply;
         Dispatch::Run(Work::Later(Box::new(move |reply| {
-            let watched = Reply::new(move |outcome: Outcome| {
+            let watched = make_reply(Box::new(move |outcome: Outcome| {
                 let ids = ids_in(&outcome, &paths);
                 if let Some(grant) = &grant {
                     super::invoke::grant_handles(&granted, &ids, grant);
@@ -158,7 +159,7 @@ impl<D: DataSource> Runner<D> {
                 drop(arrived);
                 native.changed("");
                 reply.send(outcome);
-            });
+            }));
             match handler {
                 Some(handler) => handler(body, watched),
                 None => watched.send(super::response(&json!({ "error": "NotSupportedError" }))),
@@ -217,7 +218,10 @@ impl<D: DataSource> Runner<D> {
         self.log(format!("dispose {extension} {}: {why}", ids.join(", ")));
         if let Some(handler) = self.native_slot().handler() {
             let body = json!({ "extension": extension, "dispose": ids });
-            handler(body.to_string().into_bytes(), Reply::new(|_| {}));
+            handler(
+                body.to_string().into_bytes(),
+                (self.request_parts().reply)(Box::new(|_| {})),
+            );
         }
     }
 

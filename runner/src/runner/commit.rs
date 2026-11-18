@@ -921,6 +921,7 @@ impl<D: DataSource> Runner<D> {
         requests: Vec<Request>,
         forced: bool,
     ) {
+        let clone_request = self.request_parts().clone;
         let single =
             requests.len() == 1 && self.pending.iter().filter(|p| p.target == target).count() == 1;
         let request = &requests[0];
@@ -937,7 +938,7 @@ impl<D: DataSource> Runner<D> {
                             == Request {
                                 reach: request.reach,
                                 prefetch: request.prefetch,
-                               ..k.clone()
+                               ..(clone_request)(k)
                             }
                     })
             }) {
@@ -1003,12 +1004,14 @@ impl<D: DataSource> Runner<D> {
         request: Request,
         refresh: bool,
     ) {
+        let part = self.request_parts();
         let keepable = Self::keepable(target, &request);
         let ticket = self.next_ticket;
         self.next_ticket += 1;
         let name = self.target_name(target);
         let mut request = request;
         crate::canvas_capture::from_fetch(&mut request);
+        let facts = (part.facts)(&request);
         self.number_data_call(&mut request);
         request.reach = self.reach_of(self.origin_for(Some(target)));
         self.log(super::lines::enqueued(ticket, &name, &request));
@@ -1034,7 +1037,7 @@ impl<D: DataSource> Runner<D> {
             args,
             continuation: request.continuation,
             fetch: request.fetch,
-            keepable: keepable.then(|| request.clone()),
+            keepable: keepable.then(|| std::rc::Rc::new((part.clone)(&request))),
             stream: sockets::stream_count(&request),
             upload: request.stream && request.upload_progress,
             sent: false,
@@ -1045,14 +1048,14 @@ impl<D: DataSource> Runner<D> {
                 .map(str::to_string),
             ask_again: false,
             module_again: None,
-            effects: request.has_effects(),
-            replay_unsafe: request.has_effects(),
+            effects: facts.effects,
+            replay_unsafe: facts.effects,
             origin: self.writes.tick(),
             write: match target {
                 Target::Mutation(_) | Target::Sent(..) => self.asked_write(target),
                 Target::Resource(_) => None,
             },
-            held: request.is_held(),
+            held: facts.held,
             long_poll: request.stream && request.long_poll.is_some(),
             replied: false,
             reask_at: None,
@@ -1073,10 +1076,8 @@ impl<D: DataSource> Runner<D> {
                 ticket,
                 target: name,
                 class: match target {
-                    Target::Resource(_) if request.is_plain_http() => RequestClass::Read,
-                    Target::Sent(m, _) if request.is_plain_http() => {
-                        RequestClass::Parallel(m as u32)
-                    }
+                    Target::Resource(_) if facts.plain_http => RequestClass::Read,
+                    Target::Sent(m, _) if facts.plain_http => RequestClass::Parallel(m as u32),
                     _ => RequestClass::Ordered,
                 },
                 request,

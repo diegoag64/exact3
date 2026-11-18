@@ -20,5 +20,6 @@ exact-session-verify-api = { path = "api" }
 serde_json = "1"
 
 [dev-dependencies]
+exact-apple-inputs = { path = "../../apple/inputs" }
 exact-apple-session = { path = "../../apple" }
 caltrain-data = { path = "../../apps/caltrain/data" }

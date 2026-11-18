@@ -64,11 +64,20 @@ fn published(links: impl Into<Linked>) -> Vec<Revision> {
     );
     let s = s.as_mut().unwrap();
     let mut out = vec![presented(s)];
-    let pressable = |r: &Revision| r.nodes.iter().find(|n| n.flags & exact_scene::flag::PRESSABLE != 0).map(|n| (n.node, n.generation));
+    let pressable = |r: &Revision| {
+        r.nodes
+            .iter()
+            .find(|n| n.flags & exact_scene::flag::PRESSABLE != 0)
+            .map(|n| (n.node, n.generation))
+    };
     let (node, generation) = pressable(&out[0]).unwrap();
     for _ in 0..2 {
         let revision = out.last().unwrap().header.revision;
-        assert!(s.post(Event::Shown { revision, generation, input: Box::new(Event::Press { node }) }));
+        assert!(s.post(Event::Shown {
+            revision,
+            generation,
+            input: Box::new(Event::Press { node })
+        }));
         assert_eq!(s.engine().unwrap().run(), Verdict::Accepted);
         out.push(presented(s));
     }
@@ -90,10 +99,16 @@ fn the_registrys_core_selection_publishes_what_receipts_publish() {
 fn seeded_a_publisher_whose_revisions_differ_is_refused() {
     let seeded: exact_engine_interim::Publish = |h, kernel, facts| {
         let mut r = exact_engine_interim::RECEIPTS(h, kernel, facts)?;
-        r.iter_mut().flat_map(|r| r.nodes.first_mut()).for_each(|n| n.x += 1.);
+        r.iter_mut()
+            .flat_map(|r| r.nodes.first_mut())
+            .for_each(|n| n.x += 1.);
         Ok(r)
     };
-    assert_ne!(published(Linked(Links::CORE, seeded)), published(Links::ALL), "a differing publisher escaped");
+    assert_ne!(
+        published(Linked(Links::CORE, seeded)),
+        published(Links::ALL),
+        "a differing publisher escaped"
+    );
 }
 
 fn frames(revision: &Revision) -> Vec<[f32; 4]> {
@@ -584,16 +599,33 @@ fn withheld_acknowledgement_keeps_the_shown_revision_during_two_updates() {
             s.engine().unwrap().acknowledge(ack);
         }
         for _ in 0..updates {
-            assert!(s.post(Event::Shown {revision:shown.header.revision,generation:node.generation,input:Box::new(Event::Press{node:node.node})}));
-            assert_eq!(s.engine().unwrap().run(),Verdict::Accepted);
-            if s.take().is_some() {return false;}
+            assert!(s.post(Event::Shown {
+                revision: shown.header.revision,
+                generation: node.generation,
+                input: Box::new(Event::Press { node: node.node })
+            }));
+            assert_eq!(s.engine().unwrap().run(), Verdict::Accepted);
+            if s.take().is_some() {
+                return false;
+            }
         }
-        assert_eq!(held.header.revision,shown.header.revision);
-        assert_eq!(s.engine().unwrap().acknowledge(ack),Verdict::Accepted);
-        let next=s.take().unwrap();held.apply(&next).unwrap();
-        held.tables().sides.texts.values().any(|(_,text)|text==&updates.to_string())
+        assert_eq!(held.header.revision, shown.header.revision);
+        assert_eq!(s.engine().unwrap().acknowledge(ack), Verdict::Accepted);
+        let next = s.take().unwrap();
+        held.apply(&next).unwrap();
+        held.tables()
+            .sides
+            .texts
+            .values()
+            .any(|(_, text)| text == &updates.to_string())
     }
-    for updates in [1,2] {assert!(accepts(false,updates));assert!(!accepts(true,updates),"early acknowledgement seed escaped");}
+    for updates in [1, 2] {
+        assert!(accepts(false, updates));
+        assert!(
+            !accepts(true, updates),
+            "early acknowledgement seed escaped"
+        );
+    }
 }
 
 include!("../link_table.rs");
@@ -603,7 +635,7 @@ fn selected(plan: &[u8]) -> Linked {
     let required = exact_engine_interim::Interim::required_links(plan).unwrap();
     let raw = unsafe { crate::links::exact_links_create() };
     macro_rules! select {
-        ($($name:ident => $field:ident),*) => { $(
+        ($($name:ident => $field:ident [$catalogue:ident]),*) => { $(
             if required.$field.is_some() {
                 unsafe { crate::links::$name::select(raw) };
             }

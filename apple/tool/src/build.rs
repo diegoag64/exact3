@@ -193,6 +193,7 @@ fn app_product_at(
     let mut vectors = false;
     let mut typography = resident.is_some();
     let mut input_catalogue = false;
+    let mut request_catalogue = false;
     let mut native_hints = resident.is_some();
     let mut alerts = resident.is_some();
     let mut visual_effects = resident.is_some();
@@ -299,6 +300,10 @@ fn app_product_at(
         if typography {
             sources.push(root().join("apple/swift/Typography.swift"));
         }
+        request_catalogue = resident.is_some() || {
+            let links = Interim::required_links(&bytes)?;
+            links.requests.is_some() || links.transport.is_some()
+        };
         let inputs = Interim::required_inputs(&bytes)?;
         input_catalogue = inputs;
         let create = match (resident.is_some(), text_styles, inputs) {
@@ -739,7 +744,7 @@ fn app_product_at(
             // A list, a scroll view or a timer boots the engine's input part, and a list's
             // reports and a timer's wake call their entries: all are linked by use (LLP 1172.006 E12).
             "inputs"
-        } else if sources.iter().any(|p| p.ends_with("TransportHost.swift")) {
+        } else if request_catalogue {
             "transport"
         } else {
             "session"

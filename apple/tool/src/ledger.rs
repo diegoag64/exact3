@@ -44,7 +44,7 @@ fn resources(
 }
 
 /// The crate a Rust symbol's path starts in, from either mangling.
-fn rust_crate(name: &str) -> Option<&str> {
+pub fn rust_crate(name: &str) -> Option<&str> {
     if let Some(rest) = name.strip_prefix("__ZN") {
         return identifier(rest);
     }

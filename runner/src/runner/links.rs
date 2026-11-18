@@ -1,16 +1,20 @@
 //! What a host links of the answers the runner gives itself (LLP 1047 D3).
 
-use super::{canvas2d, router, RunnerError};
+use super::{canvas2d, router, RequestLinks, RunnerError, TransportLinks};
 use crate::DataError;
 use exact_kernel::NodeType::{Canvas, List};
 use exact_plan::{Opcode, Plan, Stdlib, Value};
 
 /// What a host links of the answers the runner gives itself (LLP 1047 D3):
 /// each capability's, or `None` when the artifact doesn't link it, so its
-/// code is gone. Native hosts and tests boot with [`RunnerLinks::ALL`]; the
-/// web host passes what its entry registered.
+/// code is gone. General-purpose hosts and tests boot with [`RunnerLinks::ALL`].
+/// The web host passes what its entry registered.
 #[derive(Clone, Copy)]
 pub struct RunnerLinks {
+    /// Sources and mutations enter only through their selected request part.
+    pub requests: Option<&'static RequestLinks>,
+    /// The musical transport and its sequence declarations.
+    pub transport: Option<&'static TransportLinks>,
     /// A GPU surface's published record, as its `exactSurface` resource.
     pub surface_answer: SurfaceAnswer,
     /// The plan's router (LLP 1038), from its route table and shapes.
@@ -57,7 +61,9 @@ pub type SurfaceAnswer =
 
 impl RunnerLinks {
     /// Every capability.
-    pub const ALL: RunnerLinks = RunnerLinks {
+    pub const ALL: Self = RunnerLinks {
+        requests: Some(&RequestLinks::LINKED),
+        transport: Some(&TransportLinks::LINKED),
         surface_answer: Some(crate::surface_record::answer),
         router: Some(router::routing),
         lists: Some(&crate::instance::LISTS),
@@ -70,7 +76,9 @@ impl RunnerLinks {
     };
 
     /// The core alone.
-    pub const CORE: RunnerLinks = RunnerLinks {
+    pub const CORE: Self = RunnerLinks {
+        requests: None,
+        transport: None,
         surface_answer: None,
         router: None,
         lists: None,
@@ -101,6 +109,8 @@ macro_rules! roster {
     };
 }
 roster!(
+    requests,
+    transport,
     router,
     lists,
     canvas,
@@ -115,6 +125,24 @@ impl RunnerLinks {
     /// Select optional links from the same roster that names missing capabilities.
     pub fn required(plan: &Plan) -> Self {
         requirements(plan).links()
+    }
+    pub(super) fn check_data(self, plan: &Plan) -> Result<(), String> {
+        let required = requirements(plan);
+        let mut missing = Vec::new();
+        if required.requests && self.requests.is_none() {
+            missing.push("requests");
+        }
+        if required.transport && self.transport.is_none() {
+            missing.push("transport");
+        }
+        if missing.is_empty() {
+            Ok(())
+        } else {
+            Err(format!(
+                "missing links: {}; supply these capability links",
+                missing.join(", ")
+            ))
+        }
     }
     /// Refuse every required capability the host did not link.
     pub fn check(self, plan: &Plan) -> Result<(), String> {
@@ -139,6 +167,14 @@ fn requirements(p: &Plan) -> Required {
         }
     });
     Required {
+        transport: !p.sequences.is_empty()
+            || p.resources
+                .iter()
+                .any(|r| p.str(r.source) == crate::transport::SOURCE),
+        requests: !p.sources.is_empty()
+            || !p.fetches.is_empty()
+            || !p.mutations.is_empty()
+            || !p.resources.is_empty(),
         router: p.router.is_some(),
         lists: node(List),
         canvas: node(Canvas),
@@ -151,5 +187,152 @@ fn requirements(p: &Plan) -> Required {
             .any(|r| p.str(r.source) == "exactSurface"),
         grants: false,
         text_axes: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::DataSource;
+    use exact_kernel::{Kernel, SCHEMA_DIGEST};
+    use exact_plan::{builder::PlanBuilder, TypeKind};
+
+    struct Data;
+    impl DataSource for Data {
+        fn query(&mut self, _: &str, _: &[Value]) -> Result<Value, DataError> {
+            Ok(Value::Number(1.))
+        }
+    }
+
+    #[test]
+    fn selected_data_links_are_required_at_boot() {
+        let boot = |plan: Plan, links| {
+            super::super::Runner::boot_with_delivery_linked(
+                links,
+                plan,
+                Data,
+                Kernel::with_monospace(),
+                None,
+                Vec::new(),
+                Default::default(),
+                Default::default(),
+                "/",
+            )
+        };
+        let builder_plan = |kind| {
+            let mut b = PlanBuilder::new(SCHEMA_DIGEST, 1);
+            let number = b.primitive(TypeKind::Number);
+            match kind {
+                "source" => {
+                    b.source("read", &[], number);
+                }
+                "fetch" => {
+                    let source = b.source("read", &[], number);
+                    b.fetch(
+                        source,
+                        "GET",
+                        "https://example.test/read",
+                        "",
+                        &[],
+                        &[],
+                        "",
+                        "",
+                        "",
+                    );
+                }
+                "module" => {
+                    let source = b.source("read", &[], number);
+                    b.module(
+                        source,
+                        ("fixture", "@fixture/read"),
+                        "read",
+                        false,
+                        true,
+                        "",
+                        "",
+                        "{}",
+                    );
+                }
+                "mutation" => {
+                    let option = b.option(number);
+                    let none = b.constant(&Value::NONE);
+                    let slot = b.slot("send", option, none);
+                    b.mutation("send", slot, number);
+                }
+                _ => unreachable!(),
+            }
+            b.node(
+                exact_kernel::NodeType::View as u8,
+                None,
+                None,
+                0,
+                &[],
+                &[],
+                None,
+            );
+            b.finish().unwrap()
+        };
+        let component = |declaration: &str| {
+            contract::compile(&format!(
+                "shape Transport\n  state: string\ncomponent App\n{declaration}  view\n    text \"App\"\n"
+            ))
+            .unwrap()
+        };
+        for (kind, plan, requests, transport) in [
+            ("source", builder_plan("source"), true, false),
+            ("fetch", builder_plan("fetch"), true, false),
+            ("module", builder_plan("module"), true, false),
+            ("mutation", builder_plan("mutation"), true, false),
+            (
+                "resource",
+                component("  resource item = read() as shape number else empty()\n"),
+                true,
+                false,
+            ),
+            (
+                "sequence",
+                component("  sequence music when false\n    play([], bpm=120)\n"),
+                false,
+                true,
+            ),
+            (
+                "transport resource",
+                component("  resource sound = exactTransport() as shape Transport\n"),
+                true,
+                true,
+            ),
+            ("plain", component(""), false, false),
+        ] {
+            let selected = RunnerLinks::required(&plan);
+            assert_eq!(selected.requests.is_some(), requests, "{kind}");
+            assert_eq!(selected.transport.is_some(), transport, "{kind}");
+            assert!(boot(plan.clone(), selected).is_ok(), "{kind}");
+            for (link, missing) in [
+                (
+                    "requests",
+                    RunnerLinks {
+                        requests: None,
+                        ..selected
+                    },
+                ),
+                (
+                    "transport",
+                    RunnerLinks {
+                        transport: None,
+                        ..selected
+                    },
+                ),
+            ] {
+                if (link == "requests" && !requests) || (link == "transport" && !transport) {
+                    continue;
+                }
+                let error = boot(plan.clone(), missing).err().expect(kind);
+                assert!(
+                    matches!(&error, RunnerError::Data { error: DataError::Unavailable(message), .. }
+                        if message.contains(&format!("missing links: {link};"))),
+                    "{kind}: {error:?}"
+                );
+            }
+        }
     }
 }

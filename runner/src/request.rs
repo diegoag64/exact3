@@ -3,10 +3,10 @@
 //! @ref LLP 1016 D1 (a data source answers now, or hands back a request) /
 //! D2 (the host executes; a ticket names the reply) / D4 (failure is data)
 //!
-//! `Request` and `Response` are the runner's own two structs — the fields of
-//! ibex2's `stdlib::fetch::{Request, Response}` minus what a plan runner
-//! does not decide — because the runner builds for wasm and depends on
-//! nothing; a host converts, one line each way.
+//! `Request` and `Response` carry the portable plan runner's request
+//! and response fields. Platform-only settings stay at the host boundary.
+//! The records build for every host, including WebAssembly.
+//! Each host converts its platform records at that boundary.
 
 use exact_num::text;
 use exact_plan::Value;
@@ -1207,7 +1207,16 @@ enum Deliver {
 impl Reply {
     /// A reply that delivers through `deliver`, once.
     pub fn new(deliver: impl FnOnce(Outcome) + Send + 'static) -> Reply {
-        Reply(Some(Deliver::Once(Box::new(deliver))))
+        Self::boxed(Box::new(deliver))
+    }
+
+    pub(crate) fn boxed(deliver: Box<dyn FnOnce(Outcome) + Send>) -> Reply {
+        Reply(Some(Deliver::Once(deliver)))
+    }
+
+    /// A native notification has no ticket or outcome to deliver.
+    pub(crate) fn notification() -> Reply {
+        Reply(None)
     }
 
     /// A stream's reply (LLP 1016.000 D1): each `message` goes through

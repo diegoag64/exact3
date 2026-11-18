@@ -611,6 +611,7 @@ version = "0.1.0"
 dependencies = [
  "exact-apple-session",
  "exact-engine-api",
+ "exact-engine-interim",
  "exact-loader",
  "serde_json",
 ]
@@ -1274,6 +1275,7 @@ name = "exact-session-verify"
 version = "0.1.0"
 dependencies = [
  "caltrain-data",
+ "exact-apple-inputs",
  "exact-apple-session",
  "exact-diag",
  "exact-engine-api",

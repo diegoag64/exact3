@@ -119,6 +119,10 @@ fn boot(source: Sets) -> Runner<Sets> {
 }
 
 fn boot_with_guard(source: Sets, guard: bool) -> Runner<Sets> {
+    boot_sets(source, guard, true)
+}
+
+fn boot_sets(source: Sets, guard: bool, all: bool) -> Runner<Sets> {
     let mut b = PlanBuilder::new(exact_kernel::SCHEMA_DIGEST, 1);
     let number = b.primitive(TypeKind::Number);
     let zero = b.constant(&Value::Number(0.));
@@ -138,6 +142,8 @@ fn boot_with_guard(source: Sets, guard: bool) -> Runner<Sets> {
     body.refresh(rows);
     let body = b.code(body);
     b.action("refresh", &[], &[], body);
+    let body = b.code(Asm::new());
+    b.action("quiet", &[], &[], body);
     let optional = b.option(number);
     let none = b.constant(&Value::NONE);
     let source_name = b.str("send");
@@ -154,10 +160,20 @@ fn boot_with_guard(source: Sets, guard: bool) -> Runner<Sets> {
         b.action(name, &[], &[slot], body);
     }
     b.node(NodeType::View as u8, None, None, 0, &[], &[], None);
-    Runner::boot(
-        b.finish().unwrap(),
+    let plan = b.finish().unwrap();
+    let links = if all {
+        RunnerLinks::ALL
+    } else {
+        RunnerLinks::required(&plan)
+    };
+    Runner::boot_with_delivery_linked(
+        links,
+        plan,
         source,
         Kernel::with_monospace(),
+        None,
+        Vec::new(),
+        Default::default(),
         Default::default(),
         "/",
     )
@@ -282,11 +298,22 @@ fn a_kept_request_requires_one_old_and_one_new_request_and_no_force() {
     for (old_size, new_size, kept) in [(1, 1, true), (1, 2, false), (2, 1, false), (2, 2, false)] {
         let mut source = Sets::new(old_size);
         source.tagged = false;
-        let mut r = boot(source);
+        let mut r = boot_sets(source, false, false);
         let first = r.take_requests();
         r.data().size = new_size;
+        #[cfg(debug_assertions)]
+        r.measure(true, false);
         r.act("change", vec![Value::Number(1.)]).unwrap();
         let next = r.take_requests();
+        #[cfg(debug_assertions)]
+        if kept {
+            assert_eq!(
+                r.ids.work.request_entries.get(),
+                1,
+                "one clone table read on reuse"
+            );
+            assert_eq!(r.ids.work.transport_entries.get(), 0);
+        }
         assert_eq!(next.len(), if kept { 0 } else { new_size });
         assert!(first.iter().all(|p| r.holds(p.ticket) == kept));
         assert_eq!(r.pending().len(), new_size);
@@ -434,5 +461,269 @@ fn inspection_started_with_a_set_in_flight_tracks_every_ticket() {
     assert_eq!(
         r.resources[0].state.as_ref().unwrap().inspection_generation,
         generation
+    );
+}
+
+// Link reads are counted per operation across the whole turn. A batch reads
+// its clone entry once and each emitted request reads three entries. A
+// declared reply reads its decoder once. Each sequence publication reads
+// the transport twice. Idle turns and empty cleanup read neither table.
+#[test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "link read counters are development-only"
+)]
+fn request_and_transport_link_cost_laws() {
+    #[cfg(not(debug_assertions))]
+    eprintln!(
+        "request_and_transport_link_cost_laws did not run: link read counters are development-only"
+    );
+
+    #[cfg(debug_assertions)]
+    {
+        use std::time::Instant;
+        let snapshot = |r: &Runner<Sets>| {
+            (
+                r.ids.work.request_entries.get(),
+                r.ids.work.transport_entries.get(),
+            )
+        };
+        let check =
+            |label, n, selection, before: (u64, u64), after: (u64, u64), law, start: Instant| {
+                let counts = (after.0 - before.0, after.1 - before.1);
+                eprintln!(
+                    "{label} n={n} {selection}: request={} transport={} elapsed={} us",
+                    counts.0,
+                    counts.1,
+                    start.elapsed().as_micros()
+                );
+                (counts != law)
+                    .then(|| format!("{label} n={n} {selection}: {counts:?}, expected {law:?}"))
+            };
+        let mut failures = Vec::new();
+        let mut observe = |label, n, selection, before, after, law, start| {
+            failures.extend(check(label, n, selection, before, after, law, start));
+        };
+        for size in [8, 64] {
+            for (all, selection) in [(false, "selected"), (true, "all")] {
+                let mut r = boot_sets(Sets::new(size), false, all);
+                r.take_requests();
+                r.measure(true, false);
+                let before = snapshot(&r);
+                let start = Instant::now();
+                r.act("refresh", vec![]).unwrap();
+                let requests = r.take_requests();
+                assert_eq!(requests.len(), size);
+                observe(
+                    "issue",
+                    size,
+                    selection,
+                    before,
+                    snapshot(&r),
+                    (3 * size as u64 + 1, 0),
+                    start,
+                );
+
+                let before = snapshot(&r);
+                let start = Instant::now();
+                for (i, request) in requests.into_iter().enumerate() {
+                    if i + 1 == size {
+                        r.data().reply = Reply::Settle;
+                    }
+                    assert!(r.fulfill(request.ticket, response(200)).unwrap().is_some());
+                }
+                assert!(!r.has_pending());
+                assert!(r.take_requests().is_empty());
+                observe(
+                    "complete source replies",
+                    size,
+                    selection,
+                    before,
+                    snapshot(&r),
+                    (0, 0),
+                    start,
+                );
+
+                let before = snapshot(&r);
+                let start = Instant::now();
+                r.release_idle();
+                r.cancel_let_go();
+                observe(
+                    "empty cleanup",
+                    size,
+                    selection,
+                    before,
+                    snapshot(&r),
+                    (0, 0),
+                    start,
+                );
+
+                let quiet = |r: &mut Runner<Sets>, seed| {
+                    let before = snapshot(r);
+                    let start = Instant::now();
+                    r.act("quiet", vec![]).unwrap();
+                    if seed {
+                        std::hint::black_box(r.request_parts());
+                    }
+                    assert!(!r.has_pending());
+                    assert!(r.take_requests().is_empty());
+                    (before, snapshot(r), start)
+                };
+                let (before, after, start) = quiet(&mut r, false);
+                observe("quiet", size, selection, before, after, (0, 0), start);
+                let (before, after, start) = quiet(&mut r, true);
+                let refusal = check("quiet seed", size, selection, before, after, (0, 0), start)
+                    .expect("the quiet-turn law must refuse an extra table read");
+                assert!(refusal.contains("(1, 0), expected (0, 0)"), "{refusal}");
+                eprintln!("refused {refusal}");
+            }
+
+            for sequence in ["", "  sequence music when false\n    play([], bpm=120)\n"] {
+                let with_transport = !sequence.is_empty();
+                let plan = contract::compile(&format!(
+                    "shape Item\n  n: number\nsource item(id: number) as shape Item\n  url \"https://example.test/{{id}}\"\ncomponent App\n  resource items = item(i) for i in range({size}) as shape Item\n{sequence}  view\n    text \"Items\"\n"
+                ))
+                .unwrap();
+                let mut r = Runner::boot_with_delivery_linked(
+                    RunnerLinks::required(&plan),
+                    plan,
+                    Sets::new(1),
+                    Kernel::with_monospace(),
+                    None,
+                    Vec::new(),
+                    Default::default(),
+                    Default::default(),
+                    "/",
+                )
+                .unwrap();
+                let requests = r.take_requests();
+                assert_eq!(requests.len(), size);
+                r.measure(true, false);
+                let before = snapshot(&r);
+                let start = Instant::now();
+                for request in requests {
+                    let outcome = Outcome::Response(crate::Response {
+                        status: 200,
+                        headers: vec![],
+                        body: br#"{"n":42}"#.to_vec(),
+                    });
+                    assert!(r.fulfill(request.ticket, outcome).unwrap().is_some());
+                }
+                assert!(!r.has_pending());
+                assert!(r.take_requests().is_empty());
+                assert_eq!(
+                    r.resource("items"),
+                    Some(&Value::list(vec![
+                        Value::record(vec![Value::Number(42.)]);
+                        size
+                    ]))
+                );
+                let transport_reads = if with_transport { 2 * size as u64 } else { 0 };
+                let selection = if with_transport {
+                    "with sequence"
+                } else {
+                    "without sequence"
+                };
+                observe(
+                    "decode declared replies",
+                    size,
+                    selection,
+                    before,
+                    snapshot(&r),
+                    (size as u64, transport_reads),
+                    start,
+                );
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+}
+
+#[test]
+fn canvas_fetches_use_the_normalised_request_class_and_held_fact() {
+    struct Capture(bool);
+    impl DataSource for Capture {
+        fn canvas_surfaces(&self) -> Vec<(String, usize)> {
+            vec![("ink".into(), 0)]
+        }
+
+        fn query(&mut self, _: &str, _: &[Value]) -> Result<Value, DataError> {
+            unreachable!("capture always hands a request to the host")
+        }
+
+        fn answer(&mut self, _: &mut Store, _: &str, _: &[Value]) -> Result<Answer, DataError> {
+            let request = Request::post_json(
+                crate::canvas_capture::CANVAS_URL,
+                r#"{"surface":"ink","path":"app:/tmp/image.png"}"#,
+            );
+            Ok(Answer::Later(if self.0 { request.held() } else { request }))
+        }
+    }
+
+    let plan = contract::compile(
+        "component App
+  resource save = capture() as shape string
+  mutation saveAgain as shape string parallel
+  action go
+    send saveAgain = capture()
+  view
+    canvas surface=ink() width=40 height=40
+",
+    )
+    .unwrap();
+    let mut observed = Vec::new();
+    for held in [false, true] {
+        let mut r = Runner::boot_with_delivery_linked(
+            RunnerLinks::required(&plan),
+            plan.clone(),
+            Capture(held),
+            Kernel::with_monospace(),
+            None,
+            Vec::new(),
+            Default::default(),
+            Default::default(),
+            "/",
+        )
+        .unwrap();
+        assert_eq!(r.canvas_views().len(), 1);
+        r.act("go", vec![]).unwrap();
+        let requests = r.take_requests();
+        assert_eq!(requests.len(), 2);
+        for request in requests {
+            assert!(request.request.surface.is_some(), "{}", request.target);
+            let fact = r
+                .pending
+                .iter()
+                .find(|p| p.ticket == request.ticket)
+                .unwrap();
+            observed.push((
+                held,
+                request.target,
+                request.class,
+                fact.held,
+                request.request.is_held(),
+            ));
+        }
+    }
+    assert_eq!(
+        observed,
+        [
+            (false, "save".into(), RequestClass::Ordered, false, false),
+            (
+                false,
+                "saveAgain".into(),
+                RequestClass::Ordered,
+                false,
+                false
+            ),
+            (true, "save".into(), RequestClass::Ordered, false, false),
+            (
+                true,
+                "saveAgain".into(),
+                RequestClass::Ordered,
+                false,
+                false
+            ),
+        ]
     );
 }

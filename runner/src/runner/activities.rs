@@ -1,6 +1,6 @@
 //! @ref LLP 1126.001 WP9 — ActivityKit facts and sends never reach app data.
 use super::{DataError, DataSource, Runner, RunnerError};
-use crate::{Answer, Outcome, Request};
+use crate::{Answer, Outcome};
 use exact_kernel::CommitReceipt;
 use exact_plan::{Plan, TypeKind, TypesId, Value};
 use serde_json::{json, Value as Json};
@@ -168,7 +168,7 @@ impl<D: DataSource> Runner<D> {
                     .map_err(|e| DataError::BadArguments(e.to_string()))?,
             );
         }
-        Ok(Answer::Later(Request::post_json(
+        Ok(Answer::Later((self.request_parts().post_json)(
             "exact-activity:",
             &json!({"command":source,"args":values}).to_string(),
         )))

@@ -1,7 +1,7 @@
 use super::*;
 #[test]
 fn hello_links_core_and_notes_links_only_its_admitted_capabilities() {
-    for (app, expected) in [("hello", vec![]), ("notes", vec!["router"])] {
+    for (app, expected) in [("hello", vec![]), ("notes", vec!["requests", "router"])] {
         let plan =
             contract::compile_path_mapped(&crate::root().join(format!("apps/{app}/app.contract")))
                 .unwrap()
@@ -181,4 +181,25 @@ fn line_height_selects_optional_typography_without_changing_notes_or_hello() {
         assert!(typography(&plan));
         assert!(style_refusals(&plan).is_empty());
     }
+}
+
+#[test]
+fn protocol_links_preserve_the_walking_publisher() {
+    let accepts = |source: &str| source.contains("exact_links_accessibility_walk(links)");
+    for selected in [
+        vec!["requests"],
+        vec!["transport"],
+        vec!["requests", "transport"],
+    ] {
+        let (_, source) = emit(&selected, true).unwrap();
+        assert!(
+            accepts(&source),
+            "protocol links select a different scene publisher: {source}"
+        );
+    }
+    let (_, seed) = emit(&["router"], true).unwrap();
+    assert!(
+        !accepts(&seed),
+        "the presenter-link seed must be refused by the same publisher check"
+    );
 }

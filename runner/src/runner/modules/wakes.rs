@@ -53,7 +53,7 @@
 
 use super::super::{CommitReceipt, DataSource, Runner, RunnerError};
 use super::{CallOrigin, Json, Route};
-use crate::request::{FailureKind, Outcome, Reply};
+use crate::request::{FailureKind, Outcome};
 use serde_json::json;
 use std::collections::VecDeque;
 
@@ -894,7 +894,10 @@ impl<D: DataSource> Runner<D> {
     fn tell_woke(&self, extension: &str, id: &str, outcome: &str) {
         if let Some(handler) = self.native_slot().handler() {
             let body = json!({ "extension": extension, "woke": id, "outcome": outcome });
-            handler(body.to_string().into_bytes(), Reply::new(|_| {}));
+            handler(
+                body.to_string().into_bytes(),
+                (self.request_parts().reply)(Box::new(|_| {})),
+            );
         }
     }
 

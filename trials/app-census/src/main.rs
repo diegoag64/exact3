@@ -70,6 +70,8 @@ fn survey_mode(app: &Path, apple: bool) -> Value {
                 let links = Interim::required_links(&bytes).unwrap();
                 let mut names = vec![];
                 let exact_engine_interim::Links {
+                    requests: _,
+                    transport: _,
                     router: _,
                     lists: _,
                     canvas: _,
@@ -82,6 +84,8 @@ fn survey_mode(app: &Path, apple: bool) -> Value {
                 } = links;
                 macro_rules! fields { ($($f:ident),*) => { $(if links.$f.is_some() { names.push(stringify!($f)); })* }; }
                 fields!(
+                    requests,
+                    transport,
                     router,
                     lists,
                     canvas,

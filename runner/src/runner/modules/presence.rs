@@ -18,13 +18,13 @@
 //! (D12).
 
 use super::super::{CommitReceipt, DataSource, Runner, RunnerError};
-use super::{response, CallOrigin, Json, ModulesRow, Pending};
+use super::{response, CallOrigin, Json, ModulesRow, PendingReply};
 use crate::presence::{Backend, Checked, Done, Env, Event, Faults, Occupancy, Op};
 use crate::request::{Dispatch, Work};
 use crate::{HoldAnswer, StoreWrite};
 use serde_json::json;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 /// The session's presence state.
 #[derive(Default)]
@@ -104,7 +104,7 @@ pub enum PresenceAnswer {
 }
 
 struct Call {
-    slot: Arc<Mutex<Pending>>,
+    slot: Arc<dyn PendingReply>,
     ticket: Option<u64>,
     origin: CallOrigin,
     op: &'static str,
@@ -259,7 +259,7 @@ impl<D: DataSource> Runner<D> {
 
     /// A request goes out: a presence call's ticket is kept for its dispatch.
     pub(in crate::runner) fn presence_noted(&mut self, ticket: u64, request: &crate::Request) {
-        if request.is_native() && presence_body(&request.body).is_some() {
+        if (self.request_parts().facts)(request).native && presence_body(&request.body).is_some() {
             (self.extensions.presence.requests).push((ticket, request.body.clone()));
         }
     }
@@ -310,7 +310,7 @@ impl<D: DataSource> Runner<D> {
         };
         let backend = self.extensions.presence.backend.as_mut()?;
         backend.enqueue(&name, op_kind, Some(id));
-        let slot = Arc::new(Mutex::new(Pending::default()));
+        let slot = (self.request_parts().pending)();
         self.log(format!("store {op} {name} ({})", presence.policy.word()));
         self.extensions.presence.calls.insert(
             id,
@@ -325,11 +325,7 @@ impl<D: DataSource> Runner<D> {
         );
         self.pump_presence();
         Some(Dispatch::Run(Work::Later(Box::new(move |reply| {
-            let mut s = slot.lock().unwrap_or_else(|e| e.into_inner());
-            match s.outcome.take() {
-                Some(outcome) => reply.send(outcome),
-                None => s.reply = Some(reply),
-            }
+            slot.attach(reply);
         }))))
     }
 
@@ -455,7 +451,7 @@ impl<D: DataSource> Runner<D> {
         };
         self.log(format!("store {} {}: {outcome}", call.op, call.name));
         self.extensions.presence.holds.retain(|(_, c, _)| *c != id);
-        Pending::complete(&call.slot, response(&answer(&done)));
+        call.slot.complete(response(&answer(&done)));
     }
 
     /// Call `id` waits on the person: under the agent, a ticket (§7).

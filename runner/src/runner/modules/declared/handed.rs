@@ -19,7 +19,6 @@
 
 use super::super::super::{DataSource, Runner};
 use super::super::{Json, ModulesRow};
-use crate::request::Reply;
 use serde_json::json;
 
 /// The prefix of a `changed` topic that is a bound implementation's choice
@@ -73,7 +72,10 @@ impl<D: DataSource> Runner<D> {
                 .collect();
             let body = json!({ "extension": extension, "send": "exact:listed",
                 "args": { "state": state, "entries": entries } });
-            handler(body.to_string().into_bytes(), Reply::new(|_| {}));
+            handler(
+                body.to_string().into_bytes(),
+                (self.request_parts().reply)(Box::new(|_| {})),
+            );
         }
     }
 

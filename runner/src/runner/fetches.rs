@@ -29,7 +29,7 @@ impl<D: DataSource> Runner<D> {
         source: &str,
         args: &[Value],
     ) -> Result<Answer, DataError> {
-        declared_request(&self.plan, source, args, |secret| {
+        (self.request_parts().declared)(&self.plan, source, args, &|secret| {
             self.store
                 .read(secret)
                 .ok()
@@ -47,7 +47,7 @@ impl<D: DataSource> Runner<D> {
         source: &str,
         outcome: Outcome,
     ) -> Result<Answer, DataError> {
-        decode_source_reply(&self.plan, ty, source, outcome).map(Answer::Now)
+        (self.request_parts().decode)(&self.plan, ty, source, outcome).map(Answer::Now)
     }
 }
 

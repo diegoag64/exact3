@@ -328,6 +328,7 @@ grow = [
   [5, "Role-only modal content stays in the scene, commanded dialogs own native presentation, and modal announcements name native views"],
   [106, "Accepted design publications keep validated declaration metadata bound to their digest, with counted metadata work, retained corruption and excess-work seeds, and required formatting"],
   [56, "The development input adapter validates scroll identity against the composed publication before dispatch; its generic helper adds no released input entry"],
+  [26, "The link table selects whole protocol entries outside the core catalogue, the build chooses their catalogue from typed requirements, and protocol entries preserve the scene publisher"],
 ]
 # +21 buys shared Swift source/debug/object remapping and a strict generated-path ledger; Rust catalogue paths use the release wrapper.
 # +318 buys the accessibility presenter, linked only by use: Accessibility.swift and its
@@ -350,7 +351,7 @@ interface = "apple/transport/Carrier.h"
 # The draft counts 221 lines (128 Swift, 70 Rust, 23 header), rounded to 250.
 # Buys bounded URLSession streaming, cancellation, posted delivery and selected linking.
 ceiling = 250
-grow = []
+grow = [[100, "Table-selected request and sequence exports and the required formatting of their carrier"]]
 
 [[piece]]
 path = "session"

@@ -54,6 +54,12 @@ pub struct SiteWork {
 /// What is measured: a row per plan node, empty while nothing is.
 #[derive(Debug, Default)]
 pub struct Work {
+    /// Request table reads while measuring, including reads during refusal.
+    #[cfg(debug_assertions)]
+    pub request_entries: std::cell::Cell<u64>,
+    /// Transport table reads while measuring.
+    #[cfg(debug_assertions)]
+    pub transport_entries: std::cell::Cell<u64>,
     /// Timer attempts by admission kind: precise, frame, update, scrollend, idle, cap, frame task.
     pub timer_firings: [u64; 7],
     /// By node index.

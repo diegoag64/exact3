@@ -368,6 +368,8 @@ pub(crate) fn link_for_tests() {
 #[cfg(any(test, feature = "reference-host"))]
 pub(crate) fn runner_links() -> exact_runner::RunnerLinks {
     exact_runner::RunnerLinks {
+        requests: exact_runner::RunnerLinks::ALL.requests,
+        transport: exact_runner::RunnerLinks::ALL.transport,
         surface_answer: linked().surface_answer,
         router: linked().router,
         lists: linked().collections,

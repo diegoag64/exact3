@@ -23,7 +23,7 @@
 use super::super::{DataError, DataSource, Runner};
 use super::handles::{collect, ids_in};
 use super::{CallOrigin, Json, ModulesRow};
-use crate::request::{Answer, Dispatch, Outcome, Reply, RequestOut, Work};
+use crate::request::{Answer, Dispatch, Outcome, RequestOut, Work};
 use exact_plan::Value;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -158,12 +158,13 @@ impl<D: DataSource> Runner<D> {
         let Dispatch::Run(Work::Later(run)) = work else {
             return work;
         };
+        let make_reply = self.request_parts().reply;
         let granted = self.granted();
         Dispatch::Run(Work::Later(Box::new(move |reply| {
-            run(Reply::new(move |outcome: Outcome| {
+            run(make_reply(Box::new(move |outcome: Outcome| {
                 grant_handles(&granted, &ids_in(&outcome, &paths), &grant);
                 reply.send(outcome);
-            }));
+            })));
         })))
     }
 
@@ -317,12 +318,13 @@ impl<D: DataSource> Runner<D> {
         let Dispatch::Run(Work::Later(run)) = work else {
             return work;
         };
+        let make_reply = self.request_parts().reply;
         let anchors = self.extensions.invocations.anchors.clone();
         Dispatch::Run(Work::Later(Box::new(move |reply| {
-            run(Reply::new(move |outcome: Outcome| {
+            run(make_reply(Box::new(move |outcome: Outcome| {
                 anchors.lock().unwrap_or_else(|e| e.into_inner()).remove(&n);
                 reply.send(outcome);
-            }));
+            })));
         })))
     }
 
@@ -359,7 +361,7 @@ impl<D: DataSource> Runner<D> {
                 if request.module.is_some() {
                     run.module = request.module.clone();
                 }
-                run.effects = request.has_effects();
+                run.effects = (self.request_parts().facts)(&request).effects;
                 run.fetch = request.fetch;
                 run.continuation = request.continuation;
                 // A program starts only from the app's origin (LLP 1133.007

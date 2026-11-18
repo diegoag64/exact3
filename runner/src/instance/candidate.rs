@@ -111,6 +111,10 @@ impl Ids {
             theme: self.theme.clone(),
             tabs: self.tabs.clone(),
             work: crate::perf::Work {
+                #[cfg(debug_assertions)]
+                request_entries: w.request_entries.clone(),
+                #[cfg(debug_assertions)]
+                transport_entries: w.transport_entries.clone(),
                 timer_firings: w.timer_firings,
                 sites: w.sites.clone(),
                 moves: w.moves,

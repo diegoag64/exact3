@@ -85,20 +85,31 @@ fn current_device_products_stay_within_their_ceilings() -> Result<()> {
         .iter()
         .all(|name| evidence.get(name).is_some()));
     let mut main_ledgers = std::collections::BTreeMap::new();
+    let mut failures = Vec::new();
     for app in ["hello", "notes"] {
         let product: build::Product = serde_json::from_value(evidence[app].clone()).unwrap();
-        if let Some(ledger) = unchanged_feature_free_product(app, &product)? {
-            main_ledgers.insert(app.to_string(), ledger);
+        match unchanged_feature_free_product(app, &product) {
+            Ok(Some(ledger)) => {
+                main_ledgers.insert(app.to_string(), ledger);
+            }
+            Ok(None) => {}
+            Err(error) => failures.push(error.to_string()),
         }
     }
-    let result = ratchets::check_against(&mut evidence, &main_ledgers);
+    if let Err(error) = ratchets::check_against(&mut evidence, &main_ledgers) {
+        failures.push(error.to_string());
+    }
     std::fs::create_dir_all(root().join("target/lane")).map_err(|e| e.to_string())?;
     std::fs::write(
         root().join("target/lane/device-ratchets.json"),
         serde_json::to_vec_pretty(&evidence).unwrap(),
     )
     .map_err(|e| e.to_string())?;
-    result
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n").into())
+    }
 }
 
 #[path = "ratchet_inputs/check.rs"]
@@ -122,20 +133,19 @@ fn unchanged_feature_free_product(
     let baseline: serde_json::Value =
         serde_json::from_str(&baseline_text).map_err(|e| e.to_string())?;
     let bytes = std::fs::read(&product.executable).map_err(|e| e.to_string())?;
-    assert_eq!(
-        product.executable_bytes,
-        baseline[app]["executable_bytes"].as_u64().unwrap(),
-        "{app} grows without selecting the optional feature"
-    );
-    assert_eq!(
-        identity::digest(&bytes)?,
-        baseline[app]["content_sha256"].as_str().unwrap(),
-        "{app} changes unused-feature release payload; select optional link units by use"
-    );
+    let digest = identity::digest(&bytes)?;
+    let recorded_bytes = baseline[app]["executable_bytes"].as_u64().unwrap();
+    let recorded_digest = baseline[app]["content_sha256"].as_str().unwrap();
     eprintln!(
-        "{app}: content-identical to the device baseline (LC_UUID excluded); executable {} bytes, bundle {} bytes; raw sha256 {:x}, baseline {}",
-        product.executable_bytes, product.bundle_bytes, Sha256::digest(&bytes), baseline[app]["sha256"].as_str().unwrap()
+        "{app}: executable {} bytes, bundle {} bytes; content sha256 {digest}, baseline {recorded_digest}; raw sha256 {:x}",
+        product.executable_bytes, product.bundle_bytes, Sha256::digest(&bytes)
     );
+    if product.executable_bytes != recorded_bytes || digest != recorded_digest {
+        return Err(format!(
+            "{app} changes unused-feature release payload (LC_UUID excluded); select optional link units by use"
+        ).into());
+    }
+    eprintln!("{app}: content-identical to the device baseline (LC_UUID excluded)");
     // A byte-identical current-main product also supplies its pre-strip symbol attribution.
     // Local symbol folding may differ from a recorded ledger without changing shipped bytes.
     baseline[app]["link_map"]
@@ -209,3 +219,6 @@ fn only_a_catalogue_for_lists_and_timers_exports_their_entries() {
 
 #[path = "ratchet_inputs/catalogue.rs"]
 mod catalogue;
+
+#[path = "ratchet_inputs/requests.rs"]
+mod requests;

@@ -93,10 +93,14 @@ component App
 "#,
     )
     .unwrap();
-    Runner::boot(
+    Runner::boot_with_delivery_linked(
+        RunnerLinks::required(&plan),
         plan,
         Saving::default(),
         Kernel::with_monospace(),
+        None,
+        Vec::new(),
+        Default::default(),
         Default::default(),
         "/",
     )
@@ -124,6 +128,8 @@ fn round(r: &mut Runner<Saving>) -> Option<u64> {
 #[test]
 fn a_round_is_in_flight_held_and_pending_and_its_rounds_never_forget() {
     let mut r = runner();
+    #[cfg(debug_assertions)]
+    r.measure(true, false);
     assert!(round(&mut r).is_none(), "an idle module hands out none");
     r.act("save", vec![Value::Number(3.)]).unwrap();
     let first = round(&mut r).expect("the background's round");
@@ -157,6 +163,11 @@ fn a_round_is_in_flight_held_and_pending_and_its_rounds_never_forget() {
         .any(|l| l.ends_with("background: done (3 operations)")));
     assert!(journal.iter().any(|l| l.ends_with("console: saving 3")));
     assert_eq!(r.data().landed, 3);
+    #[cfg(debug_assertions)]
+    {
+        assert_eq!(r.ids.work.request_entries.get(), 0);
+        assert_eq!(r.ids.work.transport_entries.get(), 0);
+    }
 }
 
 #[test]

@@ -179,7 +179,7 @@ impl<D: DataSource> Runner<D> {
         if let Some(handler) = self.native_slot().handler() {
             handler(
                 body.to_string().into_bytes(),
-                crate::request::Reply::new(|_| {}),
+                (self.request_parts().reply)(Box::new(|_| {})),
             );
         }
     }

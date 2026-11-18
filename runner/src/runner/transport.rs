@@ -10,7 +10,60 @@
 use super::*;
 use crate::transport::{Answer, Out, Seen, SOURCE};
 
+/// The musical protocol operations, without runner or interpreter entry points.
+pub struct TransportLinks {
+    stood: fn(
+        &mut crate::transport::Transport,
+        &Plan,
+        &mut Out<'_>,
+        f64,
+        bool,
+        Vec<Seen>,
+        &mut Vec<String>,
+    ),
+    suspend: fn(&mut crate::transport::Transport, &Plan, &mut Out<'_>, f64, &mut Vec<String>),
+    wake: fn(&mut crate::transport::Transport, &Plan, &mut Out<'_>, f64, bool, &mut Vec<String>),
+    follow: fn(
+        &mut crate::transport::Transport,
+        &Plan,
+        &mut Out<'_>,
+        f64,
+        bool,
+        &[(f64, Vec<u8>)],
+        &mut Vec<String>,
+    ),
+    end: fn(
+        &mut crate::transport::Transport,
+        &Plan,
+        &mut crate::midi::Midi,
+        f64,
+        &mut Vec<String>,
+    ) -> Option<ActionsId>,
+    answer: fn(&crate::transport::Transport) -> Answer,
+    publish: fn(&mut crate::transport::Transport),
+}
+impl TransportLinks {
+    /// The copied sequence implementation, linked only through this record.
+    pub const LINKED: Self = Self {
+        stood: crate::transport::Transport::stood,
+        suspend: crate::transport::Transport::suspend,
+        wake: crate::transport::Transport::wake,
+        follow: crate::transport::Transport::follow,
+        end: crate::transport::Transport::end,
+        answer: crate::transport::Transport::answer,
+        publish: crate::transport::Transport::publish,
+    };
+}
 impl<D: DataSource> Runner<D> {
+    fn transport_parts(&self) -> Option<&'static TransportLinks> {
+        #[cfg(debug_assertions)]
+        if !self.ids.work.sites.is_empty() {
+            let reads = &self.ids.work.transport_entries;
+            reads.set(reads.get() + 1);
+        }
+        self.links.transport
+    }
+
     /// The gate step's part (LLP 1092 D8): each sequence's gate, its key's
     /// text while the gate holds, and its six arguments, read now and kept
     /// for [`Runner::transport_stood`]. A trap, or a key that is no key,
@@ -72,7 +125,10 @@ impl<D: DataSource> Runner<D> {
         if seen.is_none() && !suspend {
             return;
         }
-        let before = self.transport.answer();
+        let Some(part) = self.transport_parts() else {
+            return;
+        };
+        let before = (part.answer)(&self.transport);
         let (now, live) = (self.now_ms, self.clock_live());
         let mut lines = Vec::new();
         let mut out = Out {
@@ -80,12 +136,18 @@ impl<D: DataSource> Runner<D> {
             midi: &mut self.midi,
         };
         if let Some(seen) = seen {
-            self.transport
-                .stood(&self.plan, &mut out, now, live, seen, &mut lines);
+            (part.stood)(
+                &mut self.transport,
+                &self.plan,
+                &mut out,
+                now,
+                live,
+                seen,
+                &mut lines,
+            );
         }
         if suspend {
-            self.transport
-                .suspend(&self.plan, &mut out, now, &mut lines);
+            (part.suspend)(&mut self.transport, &self.plan, &mut out, now, &mut lines);
         }
         self.transport_said(lines, before);
     }
@@ -95,8 +157,11 @@ impl<D: DataSource> Runner<D> {
     fn transport_said(&mut self, mut lines: Vec<String>, before: Answer) {
         self.sounds.settle(&mut lines);
         lines.into_iter().for_each(|l| self.log(l));
-        self.transport.publish();
-        if !self.transport.readers.is_empty() && self.transport.answer() != before {
+        let part = self
+            .transport_parts()
+            .expect("transport link admitted before loading the plan");
+        (part.publish)(&mut self.transport);
+        if !self.transport.readers.is_empty() && (part.answer)(&self.transport) != before {
             self.transport.answer_due = self.transport.answer_due.min(self.now_ms);
         }
     }
@@ -104,42 +169,68 @@ impl<D: DataSource> Runner<D> {
     /// Its own wake at `at` (a fill, the count-in's end): no action, no
     /// commit, no receipt.
     pub(super) fn transport_wake(&mut self, at: f64) {
-        let before = self.transport.answer();
+        let Some(part) = self.transport_parts() else {
+            return;
+        };
+        let before = (part.answer)(&self.transport);
         let live = self.clock_live();
         let mut lines = Vec::new();
         let mut out = Out {
             sounds: &mut self.sounds,
             midi: &mut self.midi,
         };
-        self.transport
-            .wake(&self.plan, &mut out, at, live, &mut lines);
+        (part.wake)(
+            &mut self.transport,
+            &self.plan,
+            &mut out,
+            at,
+            live,
+            &mut lines,
+        );
         self.transport_said(lines, before);
     }
 
     /// One delivery's clock messages from the followed input (LLP 1125 D9),
     /// `(stamp, bytes)` each in arrival order: no action, no commit.
     pub(super) fn transport_clock(&mut self, msgs: &[(f64, Vec<u8>)]) {
-        let before = self.transport.answer();
+        let Some(part) = self.transport_parts() else {
+            return;
+        };
+        let before = (part.answer)(&self.transport);
         let (now, live) = (self.now_ms, self.clock_live());
         let mut lines = Vec::new();
         let mut out = Out {
             sounds: &mut self.sounds,
             midi: &mut self.midi,
         };
-        self.transport
-            .follow(&self.plan, &mut out, now, live, msgs, &mut lines);
+        (part.follow)(
+            &mut self.transport,
+            &self.plan,
+            &mut out,
+            now,
+            live,
+            msgs,
+            &mut lines,
+        );
         self.transport_said(lines, before);
     }
 
     /// The last finite track ended at the clock's time: the `ended=`
     /// action, if any, to run as a timer's.
     pub(super) fn transport_end(&mut self) -> Option<ActionsId> {
-        let before = self.transport.answer();
+        let Some(part) = self.transport_parts() else {
+            return None;
+        };
+        let before = (part.answer)(&self.transport);
         let mut lines = Vec::new();
         let now = self.now_ms;
-        let action = self
-            .transport
-            .end(&self.plan, &mut self.midi, now, &mut lines);
+        let action = (part.end)(
+            &mut self.transport,
+            &self.plan,
+            &mut self.midi,
+            now,
+            &mut lines,
+        );
         self.transport_said(lines, before);
         action
     }
@@ -164,7 +255,12 @@ impl<D: DataSource> Runner<D> {
                 self.plan.str(ty.name)
             )));
         }
-        let answer = self.transport.answer();
+        let part = self.transport_parts().ok_or_else(|| {
+            DataError::Unavailable(
+                "missing transport link; supply it before loading the plan".into(),
+            )
+        })?;
+        let answer = (part.answer)(&self.transport);
         let mut fields = Vec::with_capacity(ty.fields.len as usize);
         for f in ty.fields.iter() {
             let name = self.plan.str(self.plan.field(f).name);

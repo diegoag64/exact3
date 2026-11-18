@@ -3,6 +3,7 @@
 //! them. Each input must do there what it does in the development engine the session runs:
 //! the same states, the same inputs refused by name, and no panic. So an input one refuses and
 //! the other panics on, or accepts, is seen.
+use exact_apple_inputs as _;
 use exact_apple_session as _;
 use exact_engine_api::{Metrics, Platform};
 use exact_engine_interim::{Interim, Linked, Links, DEFAULT_VIEWPORT};
@@ -13,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 include!("../../../apple/link_table.rs");
 macro_rules! registry {
-    ($($name:ident => $field:ident),*) => {
+    ($($name:ident => $field:ident [$catalogue:ident]),*) => {
         extern "C" {
             fn exact_links_create() -> *mut c_void;
             $(

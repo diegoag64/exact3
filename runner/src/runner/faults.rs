@@ -210,7 +210,11 @@ impl<D: DataSource> Runner<D> {
     /// A stream is not matched (D5). The journal says so.
     pub fn fault_dispatch(&mut self, r: &RequestOut) -> Option<Dispatch> {
         let request = &r.request;
-        if request.stream || request.is_native() || request.is_auth() || request.surface.is_some() {
+        if request.stream
+            || (self.request_parts().facts)(request).native
+            || request.is_auth()
+            || request.surface.is_some()
+        {
             return None;
         }
         if self.faults.is_empty() || !self.faults.take(&request.url) {

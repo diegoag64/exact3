@@ -68,7 +68,7 @@ impl<D: DataSource> Runner<D> {
             ) {
                 continue;
             }
-            let request = self.requests[i].request.clone();
+            let request = (self.request_parts().clone)(&self.requests[i].request);
             let Some(crate::SurfaceRequest::Canvas { name, .. }) = request.surface.as_deref()
             else {
                 unreachable!()

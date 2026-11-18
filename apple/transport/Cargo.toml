@@ -12,6 +12,7 @@ path = "carrier.rs"
 crate-type = ["staticlib"]
 
 [dependencies]
+exact-engine-interim = { path = "../../engine/interim" }
 exact-apple-session = { path = ".." }
 exact-engine-api = { path = "../../engine/api" }
 exact-loader = { path = "../../loader" }
