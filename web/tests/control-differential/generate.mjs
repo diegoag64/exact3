@@ -20,10 +20,10 @@ const readerChoices = kind => kind === 'text' ? ['input', 'none'] : ['both', 'in
 export function fixtures() {
   const result = [];
   function add(kind, placement, gate, reader, options = {}) {
-    const {edge = edges[0], routed = false, siblings = 1} = options;
+    const {edge = edges[0], routed = false, siblings = 1, changeResult} = options;
     const id = [kind, placement, gate, reader, kind === 'range' ? edge[0] : null,
-      routed ? 'routed' : null, siblings === 1 ? null : siblings].filter(Boolean).join('-');
-    result.push({ id, kind, placement, gate, reader, routed, siblings, edge });
+      routed ? 'routed' : null, siblings === 1 ? null : siblings, changeResult].filter(Boolean).join('-');
+    result.push({ id, kind, placement, gate, reader, routed, siblings, edge, changeResult });
   }
   for (const kind of kinds) {
     const readers = readerChoices(kind);
@@ -50,6 +50,8 @@ export function fixtures() {
   for (const siblings of [8, 64]) {
     add('range', 'plain', 'open', 'input', {siblings, edge:edges.find(edge => edge[0] === 'tiny')});
   }
+  add('range', 'plain', 'open', 'change', {changeResult:'rewrite'});
+  add('select', 'plain', 'open', 'change', {changeResult:'refuse'});
   return result.filter((fixture, i) => result.findIndex(f => f.id === fixture.id) === i);
 }
 
@@ -65,11 +67,12 @@ export function contract(f, state = {}) {
     : kind === 'range' ? `type="range" min="${edge[1]}" max="${edge[2]}" step="${edge[3]}"` : '';
   const start = kind === 'range' ? edge[4] : initial[kind];
   const write = kind === 'range' ? edge[5] : written[kind];
+  const headMarker = 'for(const node of old.values())node.remove();';
   const type = mark ? 'bool' : kind === 'range' ? 'number' : 'string';
   const input = reader === 'both' || reader === 'input';
   const change = reader === 'both' || reader === 'change';
   const target = [
-    `${kind === 'select' ? 'select' : 'input'} ${attr} ${property}=value${gate === 'disabled' ? ' disabled=true' : ''}${input ? ' input=edit' : ''}${change ? ' change=observe' : ''} aria-label="Target" testId="target"`,
+    `${kind === 'select' ? 'select' : 'input'} ${attr} ${property}=${f.resourceValue ? '(answer.value == "" ? value : answer.value)' : 'value'}${gate === 'disabled' ? ' disabled=true' : ''}${input ? ' input=edit' : ''}${change ? ' change=observe' : ''} aria-label="Target" testId="target"`,
     ...(kind === 'select' ? ['  option "Alpha" value="a"', '  option "Beta" value="b"', '  option "Gamma" value="c"', '  option "Disabled" value="d" disabled=true'] : []),
   ];
   const inside = [
@@ -77,7 +80,7 @@ export function contract(f, state = {}) {
     'text `${count}` testId="count"',
     // Keep a constant checkbox next to the numeric text. Larger workloads keep
     // the same shape and add siblings without adding subscriptions.
-    ...Array.from({length: siblings}, (_, i) => `input type="checkbox" checked=true aria-label="Constant" testId="constant-${i}"`),
+    ...Array.from({length: f.readerOnly ? 0 : siblings}, (_, i) => `input type="checkbox" checked=true aria-label="Constant" testId="constant-${i}"`),
     'text `${seen}` testId="seen"',
   ];
   const indent = rows => rows.map(row => '  ' + row);
@@ -100,6 +103,7 @@ export function contract(f, state = {}) {
   }
   if (routed) content = ['if top(nav).name == "home"', ...indent(content)];
   return [
+    ...(f.answer ? ['shape Answer', '  value: string', 'source read() as shape Answer', `  url ${literal(f.answer)}`, '  method "GET"'] : []),
     ...(routed ? ['routes nav', '  home "/"', '    away "/away"'] : []),
     'component App',
     `  state value = ${literal(state.value ?? start)}`,
@@ -107,18 +111,25 @@ export function contract(f, state = {}) {
     `  state seen = ${literal(state.seen ?? start)}`,
     `  state shown = ${state.shown ?? 1}`,
     '  state divisor = 0',
+    ...(f.headMarker ? ['  state marker = ""'] : []),
+    ...(f.answer ? ['  resource answer = read() as shape Answer else empty()'] : []),
     `  action edit(v: ${type})`, '    value = v',
-    `  action observe(v: ${type})`, reader === 'both' ? '    seen = v' : '    value = v',
-    '  action write', `    value = ${literal(write)}`,
+    `  action observe(v: ${type})`, ...(f.changeResult === 'refuse' ? ['    value = v', '    count = 1 / divisor']
+      : f.changeResult === 'rewrite' ? [`    value = ${literal(start)}`]
+      : reader === 'both' ? ['    seen = v'] : ['    value = v']),
+    '  action write', f.headMarker ? `    marker = ${literal(headMarker)}` : f.readerOnly ? '    count = count + 1' : `    value = ${literal(write)}`,
     '  action bump', '    count = count + 1',
     '  action refuse', ...(kind === 'text' ? [] : [`    value = ${literal(write)}`]), '    count = 1 / divisor',
     '  action toggle', '    shown = 1 - shown',
-    '  view', '    column',
+    ...(f.editorCase ? ['  action onKey(key: string)', '    count = count + 1'] : []),
+    '  view', `    column${f.editorCase ? ' keyup=onKey' : ''}`,
+    ...(f.headMarker ? ['      head title="Editor resource"', `      text ${literal(headMarker)} testId="head-marker"`, '      text marker testId="action-marker"'] : []),
     ...indent(indent(indent(content))),
     '      text `${value}` testId="accepted"',
     '      text `${shown}` testId="bound"',
     '      button press=write testId="write"', '        text "Write"',
     '      button press=bump testId="bump"', '        text "Count"',
+    ...(f.answer ? ['      text answer.value testId="answer"'] : []),
     '      button press=refuse testId="refuse"', '        text "Refuse"',
     ...(placement === 'conditional' ? ['      button press=toggle testId="toggle"', '        text "Toggle"'] : []),
     ...(routed ? ['      link href="/away" testId="away"', '        text "Away"'] : []),
@@ -168,4 +179,22 @@ export function* sequences(f, extra) {
     const next = random(seed);
     yield [`seed:${seed}`, Array.from({length: 1 + seed % 6}, () => steps[next() % steps.length])];
   }
+}
+
+export function editorCases(answer, coldSource) {
+  const all = fixtures();
+  const base = all.find(f => f.id === 'text-plain-open-none');
+  return [
+    {...base, id:'editor-change', reader:'change'},
+    ...['rewrite', 'refuse'].map(changeResult => ({...base, id:`editor-change-${changeResult}`, reader:'change', changeResult})),
+    {...base, id:'editor-unread', editorCase:true},
+    {...base, id:'editor-change-resource', reader:'change', resourceValue:true, answer},
+    {...base, id:'editor-head', reader:'change', headMarker:true, readerOnly:true, answer},
+    {...base, id:'editor-cold-route', baseApp:'apps/web-fixture', source:coldSource},
+    {...all.find(f => f.id === 'range-list-open-change-decimal'), id:'editor-range'},
+    {...all.find(f => f.id === 'checkbox-plain-open-none-8'), id:'editor-checkbox'},
+    {...all.find(f => f.id === 'select-plain-open-both'), id:'editor-select', reader:'input', readerOnly:true},
+    {...all.find(f => f.id === 'checkbox-plain-open-both'), id:'editor-checkbox-input', reader:'input', readerOnly:true},
+    {...base, id:'editor-input', placement:'list', reader:'input', readerOnly:true},
+  ];
 }

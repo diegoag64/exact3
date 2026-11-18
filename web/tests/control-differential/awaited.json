@@ -1,13 +1,5 @@
 {
   "PRODUCT": {
-    "An unrelated accepted action leaves a pending range draft visible": [
-      ["rebuild after activation / value","range-list-open-change-decimal","development","pair:down:bump",2],
-      ["rebuild after activation / value","range-list-open-change-decimal","release","pair:down:bump",2],
-      ["rebuild before activation / value","range-list-open-change-decimal","development","pair:down:bump",2],
-      ["rebuild before activation / value","range-list-open-change-decimal","release","pair:down:bump",2],
-      ["value","range-list-open-change-decimal","development","pair:down:bump",2],
-      ["value","range-list-open-change-decimal","release","pair:down:bump",2]
-    ],
     "An authored write leaves a native text draft in a list": [
       ["rebuild after activation / value","text-list-open-input","release","pair:g:write",2],
       ["rebuild after activation / value","text-list-open-none","development","repeat:write:g:write",3],
@@ -401,6 +393,18 @@
   },
   "UNDECIDED": {
     "Bare change follows a cancelled observation": [
+      ["value","range-plain-open-change-decimal-rewrite","development","interrupt:down:cancel:change",3],
+      ["value","range-plain-open-change-decimal-rewrite","release","interrupt:down:cancel:change",3],
+      ["value","select-plain-open-change-refuse","development","interrupt:input:cancel:change",3],
+      ["value","select-plain-open-change-refuse","release","interrupt:input:cancel:change",3],
+      ["reads","range-plain-open-change-decimal-rewrite","development","interrupt:down:cancel:change",3],
+      ["reads","range-plain-open-change-decimal-rewrite","release","interrupt:down:cancel:change",3],
+      ["reads","select-plain-open-change-refuse","development","interrupt:input:cancel:change",3],
+      ["reads","select-plain-open-change-refuse","release","interrupt:input:cancel:change",3],
+      ["turns","range-plain-open-change-decimal-rewrite","development","interrupt:down:cancel:change",3],
+      ["turns","range-plain-open-change-decimal-rewrite","release","interrupt:down:cancel:change",3],
+      ["turns","select-plain-open-change-refuse","development","interrupt:input:cancel:change",3],
+      ["turns","select-plain-open-change-refuse","release","interrupt:input:cancel:change",3],
       ["checked","checkbox-plain-open-both","development","interrupt:input:cancel:change",3],
       ["checked","checkbox-plain-open-both","release","interrupt:input:cancel:change",3],
       ["checked","checkbox-plain-open-both-64","development","interrupt:input:cancel:change",3],

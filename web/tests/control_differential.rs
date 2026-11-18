@@ -9,6 +9,7 @@ mod differential;
 use differential::fixture_jobs;
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Fixture {
     id: String,
     kind: String,
@@ -17,6 +18,7 @@ struct Fixture {
     routed: bool,
     siblings: usize,
     source: String,
+    base_app: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -79,7 +81,26 @@ fn control_differential_exchange() {
 
 fn publish(root: &Path, fixtures: &[Fixture]) {
     let results = fixture_jobs(fixtures, |f| {
-        differential::publish(root, &f.id, &f.source, [], &["release", "development"])
+        let modes = ["release", "development"];
+        let Some(base) = &f.base_app else {
+            return differential::publish(root, &f.id, &f.source, [], &modes);
+        };
+        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(base);
+        let app = root.join("apps").join(&f.id);
+        copy_app(&base, &app);
+        fs::write(app.join("app.contract"), &f.source).unwrap();
+        modes
+            .iter()
+            .map(|mode| {
+                let result = exact_static_web::build(&exact_static_web::Build {
+                    app: app.clone(),
+                    out: root.join("sites").join(&f.id).join(mode),
+                    development: *mode == "development",
+                    fragment: None,
+                });
+                (result.exit_code != 0).then(|| format!("{}/{mode}: {:?}", f.id, result.findings))
+            })
+            .collect()
     });
     let refused: Vec<_> = results.into_iter().flatten().flatten().collect();
     let total = fixtures.len() * 2;
@@ -87,7 +108,25 @@ fn publish(root: &Path, fixtures: &[Fixture]) {
         "{}/{total} fixture publications accepted",
         total - refused.len()
     );
-    assert!(refused.is_empty(), "{}", refused.join("\n"));
+    let receipt = root.join("editor-receipt.json");
+    if receipt.is_file() {
+        fs::write(receipt, serde_json::to_vec(&refused).unwrap()).unwrap();
+    } else {
+        assert!(refused.is_empty(), "{}", refused.join("\n"));
+    }
+}
+
+fn copy_app(source: &Path, out: &Path) {
+    fs::create_dir_all(out).unwrap();
+    for entry in fs::read_dir(source).unwrap() {
+        let entry = entry.unwrap();
+        let target = out.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_app(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).unwrap();
+        }
+    }
 }
 
 fn node<'a>(kernel: &'a Kernel, test_id: &str) -> Option<NodeRef<'a>> {
@@ -184,13 +223,17 @@ impl<'a> Model<'a> {
     fn press(&mut self, kind: &str) {
         let id = node(self.runner.kernel(), kind).unwrap().id;
         self.turns += 1;
+        // A change reader still owns the offered value until delivery or a different model value.
+        let pending_change = self.fixture.reader == "change" && self.native.is_some();
+        let previous = pending_change.then(|| self.slot("value"));
         let accepted = self.runner.dispatch(id, Event::Press).is_ok();
         assert_eq!(accepted, kind != "refuse", "{kind}");
-        if accepted {
+        if accepted && previous.is_none_or(|value| value != self.slot("value")) {
             self.native = None;
         }
         if node(self.runner.kernel(), "target").is_none() {
             self.observation = None;
+            self.native = None;
         }
     }
 

@@ -46,8 +46,10 @@ Rust publishes and replays in bounded batches and keeps the report order.
 | Route and Back | Check the runner's accepted location and projection. Chromium owns its history and the browser carrier may enter a turn for a repeated navigation attempt that creates no runner delivery. The control-turn count excludes navigation steps. The read count still includes them. [History](https://html.spec.whatwg.org/multipage/nav-history-apis.html#the-history-interface) |
 | Range projection | Replay validates accepted numbers through the runner. The displayed number comes from assigning the runner's bound value to a separate native range with the fixture's authored attributes. The range-state algorithm constrains the native property to its bounds and step. The runner's nine-decimal calculation and the browser's property can differ even when the native element is correct. [Range state](https://html.spec.whatwg.org/dev/input.html#range-state-(type=range)) |
 
-An unread control may retain a native edit until an accepted turn. The rebuilt
-comparison covers settled projections and skips that temporary browser state.
+An unread control may retain a native edit until an accepted turn. A change
+reader retains its pending browser value across an unrelated turn when the
+accepted value stays equal. The rebuilt comparison covers settled projections
+and skips temporary browser state.
 Values sent by a reader pass through the runner's control validation and the
 kernel's range or select rules.
 
@@ -62,9 +64,8 @@ to the untriaged merged run.
 | PRODUCT | Cold virtual list omits the first window | Initial document | 20 × 2 | 352 | The fixtures know the rows, the 240 px port and the 160 px row estimate at publication. LLP 1172.011 E3 and E4 require the known snapshot and a bounded window. Publish the initial estimated window and adopt its keyed rows. |
 | PRODUCT | An authored write leaves a native text draft in a list | g, write | 5 release, 2 development | 19 | The runner's bound text value is `Write`. Release can leave `gBeta` visible. Development also leaves a draft on some repeated equal writes. Reconcile edited list text to the accepted value even when the row model is equal. LLP 1172.011 E16. |
 | PRODUCT | An unrelated accepted action leaves an unread text draft visible | input, bump | 3 × 1 | 9 | The runner commits the count and keeps the bound value. The release flat editor keeps the offered value. Track the edited controlled field for reconciliation after the accepted action. LLP 1172.011 E16. |
-| PRODUCT | An unrelated accepted action leaves a pending range draft visible | down, bump | 1 × 2 | 6 | The runner commits the count and retains 0.84. The page still shows 0.27 while waiting for a change reader. Repair the property at acceptance while preserving the cached observation for the reader. LLP 1172.011 E16. |
 | PRODUCT | Retiring a range reads the same observation twice | down, toggle | 1 × 2 | 2 | Chromium emits a change during removal after the input was read. The runtime clears the observation before DOM removal and reads again. Keep the observation through synchronous removal and clear it at retirement. LLP 1172.011 E16 counts one read for the pair. |
-| UNDECIDED | Bare change follows a cancelled observation | input, cancel, change | 13 × 2 | 124 | A fresh external change could be accepted without a preceding input. A late notification from the cancelled gesture should be suppressed. The identical payload carries no identity. Specify the boundary for a fresh change after cancellation. |
+| UNDECIDED | Bare change follows a cancelled observation | input, cancel, change | 15 × 2 | 136 | A fresh external change could be accepted without a preceding input. A late notification from the cancelled gesture should be suppressed. The identical payload carries no identity. Specify the boundary for a fresh change after cancellation. |
 | UNDECIDED | Synthetic text input reaches a closed gate | input | 5 × 2 | 20 | Exact could apply the discrete control gate to text. It could also accept text notifications explicitly dispatched by script. HTML gates user interaction. Specify the synthetic text policy, then share the door if required. [HTML disabled controls](https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#enabling-and-disabling-form-controls:-the-disabled-attribute) |
 | ORACLE | The driver invents a property edit on an unread change | change, bump | 30 × 2 | 150 | Use the notification alone when there is no change reader. The input leg still makes the edit. [HTML input events](https://html.spec.whatwg.org/multipage/input.html#common-input-element-events) |
 | ORACLE | Native range property is compared to the runner number | Initial document | 8 × 2 | 16 | Use native range sanitization for the displayed property and retain exact runner equality for the accepted slot. [HTML range state](https://html.spec.whatwg.org/dev/input.html#range-state-(type=range)) |
@@ -103,3 +104,27 @@ The check runs these three legs at 8 and 64 constant siblings and repeats the
 select leg with a seeded second platform read.
 
 Publisher seeds and measurement substitutions affect served test responses.
+
+## Editor gestures and publication
+
+The named editor sequences hold activation or an HTTP answer open while Chromium
+delivers keyboard, pointer and composition events. The activation leg reads the
+first animation frame after the published script runs. The resource legs count
+one HTTP request. The change fixtures cover acceptance, an equal-model rewrite
+and a refusal after a draft write. The held range checks the thumb before release
+and the model after release. The checkbox case counts writes to its checked
+property. The seeded legs suppress a real change delivery and add a redundant
+checked write, and the same assertions identify each difference.
+
+The editor ledger records the exact observed value at each awaited step.
+The check refuses changed observations and entries whose discrepancy disappears.
+Release still awaits repaint of an activated unread draft and repair after a
+cancelled composition with a pending accepted turn. Development still awaits
+preserving early drafts and active composition across activation and delivery.
+
+The publication ledger pins the complete artifact set of each generated fixture
+without an unread text binding. It also pins the text, select and checkbox
+input-only pages and the direct cold route, with raw and quality-11 Brotli
+measurements. The app census check compares every artifact of all accepted apps
+in both publication modes against a build of main. The fixtures and app census
+use the publisher entry point used by the CLI.

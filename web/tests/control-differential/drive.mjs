@@ -30,14 +30,26 @@ export const mutations = {
 export function site(root) {
   const pages = new Map();
   const failures = new Set();
-  const server = Bun.serve({port: 0, fetch(request) {
+  const server = Bun.serve({port: 0, async fetch(request) {
     const url = new URL(request.url);
+    if (url.pathname === '/editor-answer') {
+      const origin = request.headers.get('origin');
+      const editor = origin && pages.get(new URL(origin).hostname)?.editor;
+      if (!editor?.answer) return new Response('Unexpected editor answer request', {status:404});
+      editor.requests++;
+      await editor.answer.promise;
+      return Response.json({value:'Delivered'}, {headers:{'access-control-allow-origin':'*'}});
+    }
     const page = pages.get(url.hostname);
     if (!page) return new Response('Unknown fixture', {status: 404});
     const path = url.pathname === '/' || url.pathname === '/away'
       ? join(url.pathname, 'index.html') : url.pathname;
     try {
-      const {fixture, mode, mutation, observed, cold} = page;
+      const {fixture, mode, mutation, observed, cold, editor} = page;
+      if (url.pathname === '/activation.js') {
+        await editor.ready;
+        return new Response(editor.script + '\nrequestAnimationFrame(() => { diff.activation = diff.readActivation(); });', {headers:{'content-type':'text/javascript'}});
+      }
       let body = readFileSync(join(root, 'sites', fixture.id, mode, path), 'utf8');
       if (path.endsWith('.html')) {
         const home = url.pathname === '/';
@@ -77,6 +89,12 @@ export function site(root) {
           }
         }
       }
+      if (editor?.ready) {
+        body = once(body, /<script>([\s\S]+?)<\/script>/, (_, script) => {
+          editor.script = script;
+          return '<script defer src="/activation.js"></script>';
+        });
+      }
       const type = path.endsWith('html') ? 'text/html' : 'application/json';
       return new Response(body, {headers:{'content-type':type, 'cache-control':'public, max-age=3600'}});
     } catch (error) {
@@ -88,9 +106,10 @@ export function site(root) {
   }});
   return {
     close: () => server.stop(true), failures,
-    url(fixture, mode, mutation, observed, cold = false, route = '/') {
+    answer: `http://localhost:${server.port}/editor-answer`,
+    url(fixture, mode, mutation, observed, cold = false, route = '/', editor = null) {
       const host = `${fixture.id}.${mode}.${pages.size}.localhost`;
-      pages.set(host, {fixture, mode, mutation, observed, cold});
+      pages.set(host, {fixture, mode, mutation, observed, cold, editor});
       return `http://${host}:${server.port}${route}`;
     },
   };
@@ -107,10 +126,17 @@ function installFieldset() {
 
 function capture() {
   globalThis.diff = {events: [], errors: [], signals: [], turns: 0, reads: 0};
+  addEventListener('touchstart', e => diff.touchTarget = e.target, {capture:true, passive:true});
+  for (const kind of ['touchend', 'touchcancel']) {
+    addEventListener(kind, () => diff.touchTarget = null, {capture:true, passive:true});
+  }
   for (const kind of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel',
-    'keydown', 'focus', 'blur', 'input', 'change']) {
+    'keydown', 'focus', 'blur', 'input', 'change', 'compositionstart', 'compositionupdate', 'compositionend']) {
     addEventListener(kind, e => {
-      if (e.target.dataset?.testid === 'target' && e.isTrusted) diff.signals.push(kind);
+      if (e.target.dataset?.testid === 'target' && (e.isTrusted || kind === 'compositionend')) diff.signals.push(kind);
+      if (kind === 'input' && e.target.dataset?.testid === 'target' && e.isTrusted && e.isComposing) {
+        diff.composingInput = true;
+      }
     }, true);
   }
   addEventListener('error', e => diff.errors.push(e.message));
@@ -131,6 +157,14 @@ function capture() {
       }
     }, true);
   }
+}
+
+function countTargetWrites() {
+  const descriptor = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'checked');
+  Object.defineProperty(HTMLInputElement.prototype, 'checked', {...descriptor, set(value) {
+    if (this.dataset.testid === 'target') diff.sets++;
+    descriptor.set.call(this, value);
+  }});
 }
 
 function snapshot(kind, siblings) {
@@ -159,7 +193,7 @@ function snapshot(kind, siblings) {
 }
 
 const target = "document.querySelector('[data-testid=target]')";
-const virtualKeys = {Space:32, Enter:13, ArrowLeft:37, ArrowRight:39, ArrowUp:38, ArrowDown:40,
+const virtualKeys = {Tab:9, Space:32, Enter:13, ArrowLeft:37, ArrowRight:39, ArrowUp:38, ArrowDown:40,
   Home:36, End:35, Escape:27, g:71};
 
 export async function driver(browser) {
@@ -174,10 +208,10 @@ export async function driver(browser) {
   };
   await send('Page.enable');
   await send('Page.addScriptToEvaluateOnNewDocument', {source:`(${capture})();`});
-  const ready = (url, previous) => fixtureReady({evaluate}, url, `(()=>{
+  const ready = (url, previous, testId = 'accepted') => fixtureReady({evaluate}, url, `(()=>{
     if(performance.timeOrigin===${JSON.stringify(previous)})return false;
     const error=document.querySelector('[data-diff-load-error]');if(error)throw Error(error.textContent);
-    return document.readyState==='complete'&&!!document.querySelector('[data-testid=accepted]');
+    return document.readyState==='complete'&&!!document.querySelector('[data-testid='+${JSON.stringify(testId)}+']');
   })()`);
   const focus = () => evaluate(`${target}?.focus();void 0`);
   let held = false;
@@ -192,6 +226,9 @@ export async function driver(browser) {
     } else if ((op === 'up' || op === 'cancel') && held) {
       held = false;
       await send('Input.dispatchTouchEvent', {type:op === 'up' ? 'touchEnd' : 'touchCancel',touchPoints:[]});
+      if (op === 'cancel') {
+        await fixtureReady({evaluate}, 'native touch cancellation', '!diff.touchTarget?.isConnected');
+      }
     } else if (op === 'cancel') {
       await evaluate(`${target}?.dispatchEvent(new PointerEvent('pointercancel',{bubbles:true}));void 0`);
     }
@@ -222,12 +259,68 @@ export async function driver(browser) {
   }
   return {
     close: () => browser.cdp.send('Target.closeTarget', {targetId}),
+    async editor(f, url, steps, {activate, answer, count, seed} = {}) {
+      const previous = await evaluate('performance.timeOrigin');
+      const request = await send('Page.navigate', {url});
+      if (request.errorText) throw Error(request.errorText);
+      if (activate) {
+        await fixtureReady({evaluate}, url, `performance.timeOrigin!==${previous}&&!!${target}`);
+      } else await ready(url, previous, 'target');
+      await focus();
+      if (count) await evaluate(`(${countTargetWrites})();void 0`);
+      await evaluate(`if(typeof ${target}?.selectionStart==='number')${target}.setSelectionRange(2,2);
+        diff.sets=0`);
+      const frames = [];
+      const read = `()=>{
+        const n=${target},text=id=>document.querySelector('[data-testid='+id+']')?.textContent;
+        const signal=kind=>diff.signals.includes(kind),composingInput=!!diff.composingInput;
+        diff.composingInput=false;
+        return {value:n.value, attribute:n.getAttribute('value'), checked:n.checked,
+          caret:[n.selectionStart,n.selectionEnd], accepted:text('accepted'), count:text('count'),
+          title:document.title, headMarker:text('head-marker'), actionMarker:text('action-marker'),
+          answer:text('answer'), sets:diff.sets, errors:diff.errors,
+          input:signal('input'), change:signal('change'), pointer:signal('pointerdown'),
+          composingInput, compositionEnded:signal('compositionend'),
+          offered:diff.events.findLast(e=>e.kind==='change')?.value};
+      }`;
+      if (activate) await evaluate(`diff.readActivation=${read};void 0`);
+      for (const op of steps) {
+        if (op === 'Tab') {
+          if (seed === 'skip change write') {
+            await evaluate("addEventListener('change', e => e.stopImmediatePropagation(), {capture:true, once:true})");
+          }
+          await key(op);
+        }
+        else if (op === 'keyup') await send('Input.dispatchKeyEvent', {type:'keyUp',key:'g',code:'KeyG',windowsVirtualKeyCode:71});
+        else if (op === 'click target') await evaluate(`${target}.click();void 0`);
+        else if (op === 'letter') await send('Input.insertText', {text:'g'});
+        else if (op === 'compose') await send('Input.imeSetComposition', {text:'候', selectionStart:1, selectionEnd:1});
+        else if (op === 'continue composition') {
+          await send('Input.imeSetComposition', {text:'候補', selectionStart:2, selectionEnd:2});
+        } else if (op === 'confirm') {
+          await send('Input.insertText', {text:'候'});
+        } else if (op === 'cancel composition') {
+          await send('Input.imeSetComposition', {text:'', selectionStart:0, selectionEnd:0});
+        } else if (op === 'answer') {
+          answer.resolve();
+          await fixtureReady({evaluate}, 'resource response', "document.querySelector('[data-testid=answer]')?.textContent==='Delivered'");
+        } else if (op === 'activate') {
+          activate();
+          await fixtureReady({evaluate}, 'first activation frame', '!!diff.activation');
+        } else await perform(op, f);
+        if (op === 'bump' && seed === 'extra checked write') {
+          await evaluate(`const n=${target};n.checked=n.checked;void 0`);
+        }
+        frames.push(await evaluate(op === 'activate' ? 'diff.activation' : `(${read})()`));
+      }
+      return frames;
+    },
     projectRanges: rows => evaluate(`(${JSON.stringify(rows)}).map(([min,max,step,value])=>{
       const input=document.createElement('input');
       input.type='range';input.min=min;input.max=max;input.step=step;input.value=value;
       return input.valueAsNumber;
     })`),
-    async trace(f, mode, url, seed, steps, observed) {
+    async trace(f, mode, url, seed, steps, observed, cold) {
       const trace = {fixture:f.id, mode, seed, steps, events:[], actual:[], errors:[], signals:[], elapsed:[]};
       const read = `(${snapshot})(${JSON.stringify(f.kind)},${f.siblings})`;
       let counts = {turns:0, reads:0};
@@ -258,6 +351,9 @@ export async function driver(browser) {
         const request = await send('Page.navigate', {url});
         if (request.errorText) throw Error(request.errorText);
         await ready(url, previous);
+        if (f.placement === 'virtual' && !cold) {
+          await fixtureReady({evaluate}, `${f.id} first window`, `!!${target}?.getClientRects().length`);
+        }
         await focus();
         await save(true);
         for (const op of steps) {
