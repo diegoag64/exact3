@@ -1,4 +1,7 @@
 #![cfg(exact_native)]
+#[path = "navigation/presented_stack.rs"]
+mod presented_stack;
+
 use exact_scene::*;
 fn tables(attrs: &str) -> Result<Tables, String> {
     let source = format!(

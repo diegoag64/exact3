@@ -69,8 +69,8 @@ fn enumeration(rust: &mut String, swift: &mut String, name: &str, values: &[Valu
 }
 
 /// A record in Rust and C (which Swift imports), with a constructor of its plain fields.
-fn record(rust: &mut String, c: &mut String, name: &str, fields: &[Value]) {
-    let all: Vec<(String, &str)> = fields.iter().flat_map(stored).collect();
+fn record(rust: &mut String, c: &mut String, name: &str, fields: &[Value], extra: &[Value]) {
+    let all: Vec<(String, &str)> = fields.iter().chain(extra).flat_map(stored).collect();
     let declared = fields.iter().map(|f| (s(&f[0]), s(&f[1])));
     let plain: Vec<_> = declared.filter(|f| !matches!(f.1, "str" | "list")).collect();
     let params = plain.iter().map(|(f, t)| format!("{f}: {t}, ")).collect::<String>();
@@ -564,8 +564,10 @@ fn generate(table: &Value, suffix: &str) {
         "#if canImport(UIKit)\nimport UIKit\nextension SceneRole {{\n    var traits: UIAccessibilityTraits {{\n        \
          switch self {{\n{traits}        }}\n    }}\n}}\n#endif\n"
     );
+    let native = list(&table["tables"]).iter().any(|r| r["feature"] == "native");
     for r in list(&table["records"]).iter().chain(list(&table["tables"])) {
-        record(&mut rust, &mut c, s(r), list(&r["fields"]));
+        let extra = r["native_fields"].as_array().filter(|_| native);
+        record(&mut rust, &mut c, s(r), list(&r["fields"]), extra.map_or(&[], Vec::as_slice));
     }
     let access = access(table, &mut rust);
     revision(table, &mut rust, &mut swift);

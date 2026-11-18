@@ -375,9 +375,19 @@ final class SessionView: UIView {
         let oldEntries = navChanged ? snapshot.entries : []
         let changedVisits = Set(revision.entries.map { $0.visit }).union(removedEntries)
         let outlets = Set(revision.entries.map { $0.outlet } + oldEntries.filter { changedVisits.contains($0.visit) }.map { $0.outlet })
+#if NATIVE_HINTS
+        let oldStack = oldEntries.first { $0.presented_stack != 0 }?.presented_stack
+        let newStack = revision.entries.first { $0.presented_stack != 0 }?.presented_stack
+        let switchesTab = !whole && oldStack != nil && newStack != nil && oldStack != newStack
+        let relevantEntries = oldEntries.filter { oldStack == nil || $0.presented_stack != 0 || changedVisits.contains($0.visit) }
+        let entryRoots = relevantEntries.filter { e in outlets.contains(e.outlet) || removedEntries.contains(e.visit) }.map { $0.node }
+        let entryNodes = Set(relevantEntries.map { $0.node } + revision.entries.map { $0.node }), coveredEntries = Set(entryNodes.filter { snapshot.inert($0) })
+        var containers = switchesTab ? Set<Int64>() : Set((entryRoots + revision.entries.map { $0.node }).filter { $0 != 0 }.compactMap { placement($0)?.0 }.map { $0 === self ? -1 : Int64($0.tag) })
+#else
         let entryRoots = oldEntries.filter { e in outlets.contains(e.outlet) || removedEntries.contains(e.visit) }.map { $0.node }
         let entryNodes = Set(oldEntries.map { $0.node } + revision.entries.map { $0.node }), coveredEntries = Set(entryNodes.filter { snapshot.inert($0) })
         var containers = Set((entryRoots + revision.entries.map { $0.node }).filter { $0 != 0 }.compactMap { placement($0)?.0 }.map { $0 === self ? -1 : Int64($0.tag) })
+#endif
 #if ROUTED_PAINT
         let fillChanges = revision.paints.compactMap { paint -> UInt32? in
             let old: ExactScenePaint? = snapshot.row(paint.node, .paint)
@@ -431,8 +441,19 @@ final class SessionView: UIView {
 #endif
         }
         for id in touched { update(id) }
+#if NAVIGATION && NATIVE_HINTS && DEVELOPMENT
+        if seeded("tab-visits-all") { for id in snapshot.all { update(id) } }
+#endif
 #if NAVIGATION
+#if NATIVE_HINTS
+        var activeEntries = navChanged ? snapshot.entries : []
+        if activeEntries.contains(where: { $0.presented_stack != 0 }) { activeEntries.removeAll { $0.presented_stack == 0 } }
+        let entryGeometry = navChanged ? entryRoots + activeEntries.filter { outlets.contains($0.outlet) || whole }.map { $0.node } : []
+        geometry += entryGeometry
+        let entryScope = switchesTab ? [] : entryGeometry
+#else
         let entryScope = navChanged ? entryRoots + snapshot.entries.filter { outlets.contains($0.outlet) || whole }.map { $0.node } : []; geometry += entryScope
+#endif
 #else
         let entryScope: [UInt32] = []
 #endif
@@ -448,6 +469,13 @@ final class SessionView: UIView {
             if let scroll = scrollAncestor(id) { scrolls.insert(scroll) }
             if let scroll = views[id]?.superview as? UIScrollView { scrolls.insert(UInt32(scroll.tag)) }
             #endif
+#if NAVIGATION && NATIVE_HINTS
+            if !whole && orderSet.contains(id) && !seeded("skips-sibling-outlet-order"),
+               let outlet = navigation[id]?.view, let parent = outlet.superview {
+                worked("ordered", id)
+                parent.bringSubviewToFront(outlet)
+            }
+#endif
             mount(id, ordering: orderSet.contains(id), framing: frameSet.contains(id))
             #if SCROLL || NOTES
             if let scroll = placement(id)?.0 as? UIScrollView { scrolls.insert(UInt32(scroll.tag)) }
@@ -501,7 +529,9 @@ final class SessionView: UIView {
 #endif
         }
 #if NAV_CHROME
-        applyNavigationChrome()
+        let coverage = whole ? Set(views.keys) : Set(replaced + revision.covered.map { $0.node } + revision.removals.filter { $0.table == SceneTable.covered.rawValue }.map { UInt32(truncatingIfNeeded: $0.key) })
+        let chromeChanged = navChanged || !replaced.isEmpty || !revision.chrome.isEmpty || revision.removals.contains { $0.table == SceneTable.chrome.rawValue }
+        applyNavigationChrome(changed: chromeChanged, coverage: coverage)
 #endif
 #if VIEWPORT
         fitViewport()

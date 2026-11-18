@@ -100,6 +100,8 @@ where their shared inputs would push a single path over 30 s; the kernel library
 scene, interim, worker and web library/binaries retain blocking checks.
 The whole scene suite is hourly; its blocking subset runs every test but the whole
 receipt shape product, and a seeded sample of that product's words.
+The native navigation check blocks on selected-tab publication and a quiet
+reopen of the current URL. Its other eight cases run hourly.
 The full host suite is hourly because kernel inputs exceed the measured bound.
 The full CLI suite is hourly because kernel/tables/schema.json otherwise selects
 31221 measured ms; the notes CLI slice and loop operation formatting block.
@@ -547,14 +549,16 @@ and simulator capacity. `recorded.json` and `recorded-additions.json` supply
 the recorded phase durations keyed by command and its `build_prepare` text.
 A missing timing identity refuses the replay and names the command to capture.
 
-The recorded replay has 265 commands and 99 shared writers. It includes the
+The recorded replay has 266 commands and 100 shared writers. It includes the
 expanded simulator navigation row (3233.54 s run, 0.57 s build), the
 routed-turn browser row (153.24 s run, 0 s build), the calibrated vector
 row (126 s for preparation and check), and the typed simulator row (905.91 s
-run, 3.45 s build). Warm and cold completion are each 7345.905 s, with an
-acceptance ceiling of 7346 s for each.
+run, 3.45 s build). Native scene navigation has a blocking pair (0.2912 s
+run, 0.3527 s build) and an hourly remainder (1.6024 s run, 0.174 s build).
+Warm and cold completion are each 7296.921 s, with an acceptance ceiling of
+7346 s for each.
 The navigation row's restored-shared seed takes the shared build directory
-and exceeds both ceilings at 8535.396 s warm and 8577.887 s cold.
+and exceeds both ceilings at 8535.687 s warm and 8578.531 s cold.
 The test also refuses an omitted row, a third simulator holder, a reader
 overlapping a writer and serialization that prevents independent builders from
 starting beside the shared compiler phase.

@@ -19,6 +19,16 @@ impl<S: Answering> Interim<S> {
         self.image_read(read)
             .ok_or_else(|| "open the image app before taking its scene".into())
     }
+    /// Settle the image catalogue and read the engine's facts from that publication.
+    pub fn image_scene<R>(&mut self, read: impl FnOnce(&Kernel, &Self) -> R) -> Result<R, String> {
+        self.layout()?;
+        self.image_read(|kernel, _, _| read(kernel, self))
+            .ok_or_else(|| "open the image app before taking its scene".into())
+    }
+
+    pub fn scene_facts(&self) -> Facts<'_> {
+        self.at.scene_facts()
+    }
     /// Apply validated natural dimensions inside the engine's commit boundary.
     pub fn image_turn(
         &mut self,
@@ -30,5 +40,21 @@ impl<S: Answering> Interim<S> {
                 .as_mut()
                 .map_or(Verdict::Ended, |r| act(r.kernel_mut()))
         })
+    }
+}
+
+impl Ledger {
+    #[inline(always)]
+    pub(super) fn scene_facts(&self) -> Facts<'_> {
+        Facts {
+            visits: &self.visits,
+            routes: &self.routes,
+            #[cfg(exact_native)]
+            presented: self
+                .presented
+                .as_ref()
+                .map(presented_stack::Selection::fact),
+            ..Facts::default()
+        }
     }
 }

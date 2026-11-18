@@ -15,11 +15,15 @@ use std::{
     path::{Path, PathBuf},
 };
 fn prepare_native() -> Result<()> {
-    for package in [
+    prepare_catalogues(&[
         "exact-apple-session",
         "exact-apple-inputs",
         "exact-apple-transport",
-    ] {
+        "exact-apple-images",
+    ])
+}
+fn prepare_catalogues(packages: &[&str]) -> Result<()> {
+    for &package in packages {
         exact_apple_tool::run(
             "cargo",
             &exact_apple_tool::strings(&[
@@ -161,6 +165,17 @@ fn walk(
     steps: &[Value],
     seed: &str,
 ) -> Result<Value> {
+    walk_capturing(device, product, cold, steps, seed, |_| true)
+}
+
+fn walk_capturing(
+    device: &mut Simulator,
+    product: &Product,
+    cold: &str,
+    steps: &[Value],
+    seed: &str,
+    capture_state: impl Fn(usize) -> bool,
+) -> Result<Value> {
     fs::write(
         product.bundle.join("walk.json"),
         serde_json::to_vec(steps).unwrap(),
@@ -195,7 +210,11 @@ fn walk(
     for index in 0..=steps.len() {
         let checkpoint = format!("{name}.{index}");
         let final_state = index == steps.len();
-        record = device.tree(product, if final_state { &name } else { &checkpoint }, pid)?;
+        record = device.tree_in(
+            &documents,
+            if final_state { &name } else { &checkpoint },
+            pid,
+        )?;
         let states = record["walk"].as_array().unwrap();
         assert_eq!(states.len(), index + 1, "checkpoint {checkpoint}: {record}");
         let state = &states[index];
@@ -208,14 +227,19 @@ fn walk(
         if !expected_refusal.map_or(refusal.is_empty(), |expected| refusal.contains(expected)) {
             return Err(format!("checkpoint {checkpoint}: {}", state["refusal"]).into());
         }
-        shots.push(device.screenshot(&format!("phase-{capture}-{index}.png"))?);
+        if capture_state(index) {
+            shots.push((
+                index,
+                device.screenshot(&format!("phase-{capture}-{index}.png"))?,
+            ));
+        }
         if !final_state {
             fs::write(documents.join(format!("{checkpoint}.advance")), b"").unwrap();
         }
     }
     let scale = record["scale"].as_f64().unwrap();
-    for (state, shot) in record["walk"].as_array_mut().unwrap().iter_mut().zip(shots) {
-        read_presented_pixels(&shot, scale, state);
+    for (state, shot) in shots {
+        read_presented_pixels(&shot, scale, &mut record["walk"][state]);
     }
     fs::write(
         root().join("target/skelios/evidence").join(name),
@@ -551,8 +575,7 @@ fn set_appearance(device: &Simulator, style: &str) -> Result<()> {
     Ok(())
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Checkpoint {
     flavour: String,
     from: String,
@@ -561,62 +584,17 @@ struct Checkpoint {
     assertion: String,
 }
 
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Awaited {
-    case: String,
-    checkpoint: Checkpoint,
-}
-
-fn awaited(case: &str) -> Vec<Checkpoint> {
-    #[derive(serde::Deserialize)]
-    struct Table {
-        failure: Vec<Awaited>,
-    }
-    let table: Table = toml::from_str(include_str!("navigation/awaited.toml")).unwrap();
-    table
-        .failure
-        .into_iter()
-        .filter(|row| row.case == case)
-        .map(|row| row.checkpoint)
-        .collect()
-}
-
 fn finish(case: &str, failures: &[Checkpoint]) {
-    let mut pending = awaited(case);
     let mut observed = failures.to_vec();
-    pending.sort();
     observed.sort();
-    assert_eq!(observed, pending, "awaited {case}");
-    eprintln!("awaited {case}: {} exact mismatches", observed.len());
-}
-
-#[test]
-fn an_awaited_url_finding_requires_every_tuple_field() {
-    let expected = awaited("live-url-first");
-    finish("live-url-first", &expected);
-    for field in ["flavour", "from", "to", "state", "assertion"] {
-        let mut wrong = expected.clone();
-        let finding = &mut wrong[0];
-        match field {
-            "flavour" => finding.flavour = "release".into(),
-            "from" => finding.from = "/detail".into(),
-            "to" => finding.to = "/detail".into(),
-            "state" => finding.state += 1,
-            "assertion" => finding.assertion = "selected".into(),
-            _ => unreachable!(),
-        }
-        assert!(
-            std::panic::catch_unwind(|| finish("live-url-first", &wrong)).is_err(),
-            "awaited URL comparison accepted the wrong {field}"
-        );
-    }
+    assert!(observed.is_empty(), "{case}: {observed:#?}");
+    eprintln!("{case}: {} mismatches", observed.len());
 }
 
 #[test]
 #[ignore = "compares three cold URLs and six live ordered pairs on an owned simulator"]
 fn live_and_cold_tab_urls_match_the_hostless_engine() -> Result<()> {
-    prepare_native()?;
+    prepare_catalogues(&["exact-apple-session", "exact-apple-inputs"])?;
     let source = source("urls", "", false, false);
     let mut device = Simulator::named(&format!("phase-url-{}", std::process::id()))?;
     let result = (|| -> Result<()> {
@@ -632,11 +610,12 @@ fn live_and_cold_tab_urls_match_the_hostless_engine() -> Result<()> {
                 &source,
             )?;
             for cold in ["/", "/second", "/detail"] {
-                for target in ["/", "/second", "/detail"]
+                let targets = ["/", "/second", "/detail"]
                     .into_iter()
-                    .filter(|u| *u != cold)
-                {
-                    let steps = vec![json!({"open":target})];
+                    .filter(|u| *u != cold);
+                for target in std::iter::once(None).chain(targets.map(Some)) {
+                    let steps: Vec<_> = target.map(|u| json!({"open":u})).into_iter().collect();
+                    let target = target.unwrap_or(cold);
                     let expected = oracle(&source, cold, &steps);
                     let row = walk(&mut device, &product, cold, &steps, "")?;
                     let errors = compare(&row, &expected);
@@ -663,11 +642,337 @@ fn live_and_cold_tab_urls_match_the_hostless_engine() -> Result<()> {
             }
         }
         finish("live-url-first", &failures);
+        select_tabs_without_native_hints(&mut device)?;
         Ok(())
     })();
     let deleted = device.delete();
     result?;
     deleted
+}
+
+fn select_tabs_without_native_hints(device: &mut Simulator) -> Result<()> {
+    let source = source_with(
+        include_str!("navigation/tab_roots.contract"),
+        "tab-roots",
+        "",
+        false,
+        false,
+    );
+    let steps = [json!({"open":"/second"}), json!({"open":"/"})];
+    for development in [true, false] {
+        let product = build::build_app_from(
+            Options {
+                simulator: true,
+                development,
+                reference: false,
+            },
+            "phase-tab-roots",
+            &source,
+        )?;
+        let result = walk(device, &product, "/", &steps, "")?;
+        let visible: Vec<_> = result["walk"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                row["labels"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|label| {
+                        let text = label["text"].as_str()?;
+                        (label["shown"] == true && ["first", "second"].contains(&text))
+                            .then_some(text)
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        assert_eq!(
+            visible,
+            [vec!["first"], vec!["second"], vec!["first"]],
+            "development={development}"
+        );
+    }
+    eprintln!("tab roots without hints: 6/6 presented checkpoints");
+    Ok(())
+}
+
+fn root_chrome(row: &Value, frame: &Value) -> Result<()> {
+    let stack = &row["stack"];
+    if stack["barHidden"] != true || &stack["contentFrame"] != frame || !frame.is_array() {
+        return Err(format!(
+            "root chrome or content frame differs: hidden={}, frame={}, expected {frame}",
+            stack["barHidden"], stack["contentFrame"]
+        )
+        .into());
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "reads navigation bars and content frames in both simulator publications"]
+fn auto_chrome_matches_at_each_tab_root() -> Result<()> {
+    let source = source_with(
+        include_str!("../../../scene/tests/navigation/auto_tab_roots.contract"),
+        "auto-tab-roots",
+        "",
+        false,
+        false,
+    );
+    let plan = contract::compile_path(&source).unwrap();
+    let catalogue = if exact_apple_tool::selection::native(&plan, "Image") {
+        "exact-apple-images"
+    } else {
+        "exact-apple-session"
+    };
+    prepare_catalogues(&[catalogue])?;
+    let mut device = Simulator::named(&format!("phase-auto-{}", std::process::id()))?;
+    let mut findings = Vec::new();
+    for development in [true, false] {
+        let product = build::build_app_from(
+            Options {
+                simulator: true,
+                development,
+                reference: false,
+            },
+            "phase-auto-tab-roots",
+            &source,
+        )?;
+        let live = walk_capturing(
+            &mut device,
+            &product,
+            "/",
+            &[json!({"open":"/second"})],
+            "",
+            |_| false,
+        )?;
+        let cold = walk_capturing(&mut device, &product, "/second", &[], "", |_| false)?;
+        let frame = &live["walk"][0]["stack"]["contentFrame"];
+        for row in [&live["walk"][0], &live["walk"][1], &cold["walk"][0]] {
+            if let Err(why) = root_chrome(row, frame) {
+                findings.push(format!("development={development}: {why}"));
+            }
+        }
+        if development {
+            let seed = walk_capturing(&mut device, &product, "/", &[], "chrome-bar", |_| false)?;
+            let why = root_chrome(&seed["walk"][0], frame).expect_err("chrome-bar seed");
+            assert!(why.to_string().contains("root chrome"), "{why}");
+            eprintln!("chrome-bar seed refused: {why}");
+        }
+    }
+    assert!(findings.is_empty(), "{}", findings.join("\n"));
+    eprintln!("auto chrome: 6/6 presented checkpoints");
+    device.delete()
+}
+
+fn check_dialog(row: &Value, expected: [bool; 5]) -> Result<()> {
+    let states = row["walk"].as_array().unwrap();
+    let actual: Vec<_> = states
+        .iter()
+        .map(|state| state["modal"].as_bool().expect("UIKit modal observation"))
+        .collect();
+    if actual != expected {
+        return Err(format!("UIKit modal states {actual:?}, expected {expected:?}").into());
+    }
+    let departed = states[3]["dialogCoverage"].as_array().unwrap();
+    if departed.len() != 3
+        || departed
+            .iter()
+            .filter(|dialog| dialog["inert"] == true && dialog["controller"] == false)
+            .count()
+            != 2
+    {
+        return Err(
+            format!("the departed visit's dialog must remain in the scene: {departed:?}").into(),
+        );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "reads visit and session sheet presentation during live tab navigation"]
+fn visit_dialog_follows_its_tab_and_session_dialog_stays_presented() -> Result<()> {
+    prepare_catalogues(&["exact-apple-session"])?;
+    let source = source_with(
+        include_str!("navigation/visit_dialog.contract"),
+        "visit-dialog",
+        "",
+        false,
+        false,
+    );
+    let mut device = Simulator::named(&format!("phase-dialog-{}", std::process::id()))?;
+    let mut findings = Vec::new();
+    for development in [true, false] {
+        let product = build::build_app_from(
+            Options {
+                simulator: true,
+                development,
+                reference: false,
+            },
+            "phase-visit-dialog",
+            &source,
+        )?;
+        for (control, stays, alert) in [
+            ("Open visit sheet", false, false),
+            ("Open visit alert", false, true),
+            ("Open session sheet", true, false),
+        ] {
+            let steps = [
+                json!({"press":control}),
+                json!({"open":"/#invalid", "expect-refusal":"fragment"}),
+                json!({"open":"/second"}),
+                json!({"open":"/"}),
+            ];
+            let expected = [false, true, true, stays, stays];
+            let actual = walk_capturing(&mut device, &product, "/", &steps, "", |_| false)?;
+            assert_eq!(actual["walk"][1]["alert"], alert, "{control}");
+            if let Err(why) = check_dialog(&actual, expected) {
+                findings.push(format!("development={development}, {control}: {why}"));
+            }
+            if development && control == "Open visit sheet" {
+                let seed = walk_capturing(
+                    &mut device,
+                    &product,
+                    "/",
+                    &steps,
+                    "keeps-inactive-dialog",
+                    |_| false,
+                )?;
+                let why = check_dialog(&seed, expected).expect_err("keeps-inactive-dialog seed");
+                assert!(
+                    why.to_string().contains("[false, true, true, true, true]"),
+                    "{why}"
+                );
+                eprintln!("keeps-inactive-dialog refused: {why}");
+            }
+        }
+        let cold = walk_capturing(&mut device, &product, "/second/detail", &[], "", |_| false)?;
+        let first = &cold["walk"][0];
+        let shown: Vec<_> = first["labels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|row| {
+                let text = row["text"].as_str()?;
+                (row["shown"] == true && ["first", "second", "secondDetail"].contains(&text))
+                    .then_some(text)
+            })
+            .collect();
+        assert_eq!(shown, ["secondDetail"], "development={development}");
+        assert_eq!(
+            first["stack"]["entryBackings"].as_array().map(Vec::len),
+            Some(2)
+        );
+    }
+    assert!(findings.is_empty(), "{}", findings.join("\n"));
+    eprintln!("visit and session dialogs: 30/30 presented checkpoints; cold second detail: 2/2");
+    device.delete()
+}
+
+fn check_sibling_hits(walk: &Value) -> Result<()> {
+    let states = walk["walk"].as_array().unwrap();
+    let hits: Vec<_> = states
+        .iter()
+        .map(|state| state["hits"]["Route"].as_str())
+        .collect();
+    let expected = [Some("Route"), Some("Route"), Some("Sibling"), Some("Route")];
+    if hits != expected {
+        return Err(format!("outlet sibling hit order {hits:?}, expected {expected:?}").into());
+    }
+    assert!(
+        states[0]["stack"]["navigationFrame"].is_array(),
+        "navigation view is absent"
+    );
+    for state in &states[1..] {
+        assert_eq!(
+            state["stack"]["navigationFrame"],
+            states[0]["stack"]["navigationFrame"]
+        );
+        assert_eq!(state["work"]["navigation-insert"].as_u64().unwrap_or(0), 0);
+        assert_eq!(state["work"]["navigation-remove"].as_u64().unwrap_or(0), 0);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "checks hit order around a stationary navigation view on UIKit"]
+fn two_sibling_reorders_preserve_a_stationary_navigation_view() -> Result<()> {
+    prepare_catalogues(&["exact-apple-session"])?;
+    let source = source_with(
+        include_str!("navigation/stationary_siblings.contract"),
+        "stationary-siblings",
+        "",
+        false,
+        false,
+    );
+    let mut device = Simulator::named(&format!("phase-siblings-{}", std::process::id()))?;
+    let steps = [
+        json!({"press":"Move"}),
+        json!({"press":"Move"}),
+        json!({"press":"Move"}),
+    ];
+    let mut findings = Vec::new();
+    for development in [true, false] {
+        let product = build::build_app_from(
+            Options {
+                simulator: true,
+                development,
+                reference: false,
+            },
+            "phase-stationary-siblings",
+            &source,
+        )?;
+        let row = walk_capturing(&mut device, &product, "/", &steps, "", |_| false)?;
+        if let Err(why) = check_sibling_hits(&row) {
+            findings.push(format!("development={development}: {why}"));
+        }
+        if development {
+            let seed = walk_capturing(
+                &mut device,
+                &product,
+                "/",
+                &steps,
+                "skips-sibling-outlet-order",
+                |_| false,
+            )?;
+            let why = check_sibling_hits(&seed).expect_err("stationary outlet seed");
+            assert!(
+                why.to_string().contains("outlet sibling hit order"),
+                "{why}"
+            );
+            eprintln!("skips-sibling-outlet-order refused: {why}");
+        }
+    }
+    assert!(findings.is_empty(), "{}", findings.join("\n"));
+    eprintln!("stationary siblings: 8/8 presented checkpoints");
+    device.delete()
+}
+
+#[test]
+#[ignore = "compiles development and release route-free viewport products with the iOS SDK"]
+fn route_free_viewport_products_compile() -> Result<()> {
+    prepare_catalogues(&["exact-apple-session"])?;
+    let source = source_with(
+        include_str!("navigation/route_free_viewport.contract"),
+        "route-free-viewport",
+        "",
+        false,
+        false,
+    );
+    for development in [true, false] {
+        let product = build::build_app_from(
+            Options {
+                simulator: true,
+                development,
+                reference: false,
+            },
+            "phase-route-free-viewport",
+            &source,
+        )?;
+        assert!(product.executable.is_file());
+    }
+    eprintln!("route-free viewport: 2/2 products compile");
+    Ok(())
 }
 
 fn law_source(tabs: usize, screens: usize) -> PathBuf {
@@ -708,143 +1013,183 @@ fn law_source(tabs: usize, screens: usize) -> PathBuf {
     fs::copy(root().join("apps/hello/app.json"), dir.join("app.json")).unwrap();
     dir.join("app.contract")
 }
-fn counts(row: &Value) -> [u64; 3] {
-    let work = &row["work"];
+fn counts(row: &Value) -> [u64; 4] {
+    let work = |name| row["work"][name].as_u64().unwrap_or(0);
     [
-        work["parented"].as_u64().unwrap_or(0)
-            + work["navigation-insert"].as_u64().unwrap_or(0)
-            + work["ordered"].as_u64().unwrap_or(0),
-        work["removed"].as_u64().unwrap_or(0) + work["navigation-remove"].as_u64().unwrap_or(0),
-        work["visibility"].as_u64().unwrap_or(0),
+        work("parented") + work("navigation-insert") + work("navigation-stack") + work("ordered"),
+        work("removed") + work("navigation-remove"),
+        work("visibility"),
+        work("created") + work("framed") + work("gates") + work("updated") + work("chrome"),
     ]
 }
+
+fn work_misses(counts: [u64; 4], depth: usize) -> Vec<&'static str> {
+    let s = depth as u64;
+    [
+        "parenting-bound",
+        "retirement-bound",
+        "visibility-bound",
+        "update-bound",
+    ]
+    .into_iter()
+    .zip(
+        counts
+            .into_iter()
+            .zip([16 * s + 16, 2 * s, 8 * s + 4, 6 * s + 8]),
+    )
+    .filter_map(|(name, (count, limit))| (count > limit).then_some(name))
+    .collect()
+}
+
 #[test]
-#[ignore = "counts every apply and reports the exact unpresented generated states"]
+#[ignore = "counts UIKit work across retained tab sizes and compares development and release screens"]
 fn tab_selection_touches_only_the_departed_and_entered_tabs() -> Result<()> {
-    prepare_native()?;
+    prepare_catalogues(&["exact-apple-inputs"])?;
     let mut device = Simulator::named(&format!("phase-law-{}", std::process::id()))?;
     let mut failures = Vec::new();
     let mut readings = Vec::new();
-    let mut prior = None;
+    let mut two_tabs = std::collections::BTreeMap::new();
     let mut accepted = 0;
-    for (tabs, screens) in [(2, 1), (8, 1), (8, 8)] {
-        let source = law_source(tabs, screens);
-        let product = build::build_app_from(
-            Options {
-                simulator: true,
-                development: true,
-                reference: false,
-            },
-            "phase-law",
-            &source,
-        )?;
+    for (tabs, depth) in [(2, 1), (8, 1), (2, 8), (8, 8)] {
+        let source = law_source(tabs, depth);
         let url = |tab| {
-            if screens != 1 {
-                format!("/t{tab}/d{}", screens - 1)
-            } else if tab == 0 {
+            if tab == 0 {
                 "/".into()
             } else {
                 format!("/t{tab}")
             }
         };
-        let checkpoint = |from, to, state, assertion: &str| Checkpoint {
-            flavour: "development".into(),
-            from: url(from),
-            to: url(to),
-            state,
-            assertion: assertion.into(),
+        let top = |tab| {
+            if depth == 1 {
+                url(tab)
+            } else {
+                format!("/t{tab}/d{}", depth - 1)
+            }
         };
-        let mut steps: Vec<_> = (1..tabs).map(|tab| json!({"open":url(tab)})).collect();
+        let mut steps = Vec::new();
+        let mut ready = Vec::new();
+        for tab in 0..tabs {
+            if tab != 0 {
+                steps.push(json!({"open":url(tab)}));
+            }
+            for screen in 1..depth {
+                steps.push(json!({"open":format!("/t{tab}/d{screen}")}));
+            }
+            ready.push(steps.len());
+        }
         steps.extend([json!({"press":"First"}), json!({"press":"Second"})]);
-        let mut control = None;
-        let mut seeded_over_bound = false;
-        for seed in ["", "tab-visits-all"] {
-            let row = walk(&mut device, &product, &url(0), &steps, seed)?;
-            let states = row["walk"].as_array().unwrap();
-            assert_eq!(
-                states.len(),
-                steps.len() + 1,
-                "every generated input was accepted"
-            );
-            accepted += states.len() - 1;
-            let last = states.len() - 1;
-            let measured = counts(&states[last]);
-            let bounds = [
-                16 * screens as u64 + 16,
-                2 * screens as u64,
-                8 * screens as u64 + 4,
-            ];
-            let bound_misses = ["parenting-bound", "retirement-bound", "visibility-bound"]
-                .into_iter()
-                .zip(measured.into_iter().zip(bounds))
-                .filter_map(|(name, (count, limit))| (count > limit).then_some(name));
-            readings.push(json!({"tabs":tabs,"screens":screens,"seed":seed,"counts":measured,"ms":states[last]["milliseconds"]}));
-            eprintln!(
-                "law T={tabs} S={screens} seed={seed:?}: {measured:?}; {} ms",
-                states[last]["milliseconds"]
-            );
-            if seed.is_empty() {
+        for development in [true, false] {
+            let product = build::build_app_from(
+                Options {
+                    simulator: true,
+                    development,
+                    reference: false,
+                },
+                "phase-law",
+                &source,
+            )?;
+            let flavour = if development {
+                "development"
+            } else {
+                "release"
+            };
+            let seeds = if development {
+                &["", "tab-visits-all"][..]
+            } else {
+                &[""]
+            };
+            for seed in seeds {
+                let row = walk_capturing(&mut device, &product, "/", &steps, seed, |state| {
+                    state >= steps.len() - 1
+                })?;
+                let states = row["walk"].as_array().unwrap();
+                assert_eq!(
+                    states.len(),
+                    steps.len() + 1,
+                    "every generated input was accepted"
+                );
+                accepted += steps.len();
+                for &state in &ready {
+                    assert_eq!(
+                        states[state]["stack"]["entryBackings"]
+                            .as_array()
+                            .map(Vec::len),
+                        Some(depth),
+                        "{flavour} T={tabs} S={depth}: warm state {state}"
+                    );
+                }
+                let last = steps.len();
                 for (state, from, to, button) in
                     [(last - 1, tabs - 1, 0, "First"), (last, 0, 1, "Second")]
                 {
-                    let name = if screens == 1 {
+                    let checkpoint = |assertion: &str| Checkpoint {
+                        flavour: flavour.into(),
+                        from: top(from),
+                        to: top(to),
+                        state,
+                        assertion: assertion.into(),
+                    };
+                    let label = if depth == 1 {
                         format!("t{to}")
                     } else {
-                        format!("d{to}_{}", screens - 1)
+                        format!("d{to}_{}", depth - 1)
                     };
                     let labels = states[state]["labels"].as_array().unwrap();
-                    if !labels.iter().any(|v| {
-                        v["text"] == name
-                            && v["shown"] == true
-                            && v["ink"].as_u64().unwrap_or(0) > 0
-                    }) {
-                        failures.push(checkpoint(from, to, state, "presented-screen"));
+                    let shown: Vec<_> = labels
+                        .iter()
+                        .filter_map(|v| {
+                            let text = v["text"].as_str()?;
+                            (matches!(text.as_bytes(), [b't' | b'd', b'0'..=b'9', ..])
+                                && v["shown"] == true
+                                && v["ink"].as_u64().unwrap_or(0) > 0)
+                                .then_some(text)
+                        })
+                        .collect();
+                    if shown != [label.as_str()] {
+                        failures.push(checkpoint("presented-screen"));
                     }
                     if !labels
                         .iter()
                         .any(|v| v["text"] == button && v["selected"] == true)
                     {
-                        failures.push(checkpoint(from, to, state, "selected-tab"));
+                        failures.push(checkpoint("selected-tab"));
                     }
-                }
-                failures.extend(bound_misses.map(|assertion| checkpoint(0, 1, last, assertion)));
-                if screens == 1 {
-                    if let Some(previous) = prior {
-                        if measured != previous {
-                            failures.push(checkpoint(0, 1, last, "retained-tab-work"));
+                    if !development {
+                        continue;
+                    }
+                    let measured = counts(&states[state]);
+                    let misses = work_misses(measured, depth);
+                    let ms = &states[state]["milliseconds"];
+                    readings.push(json!({"tabs":tabs,"depth":depth,"state":state,"seed":seed,"counts":measured,"ms":ms,"misses":misses}));
+                    eprintln!("law T={tabs} S={depth}, {from}->{to}, seed={seed:?}: {measured:?}, {ms} ms; {misses:?}");
+                    if seed.is_empty() {
+                        failures.extend(misses.into_iter().map(checkpoint));
+                        if state == last && tabs == 2 {
+                            two_tabs.insert(depth, measured);
                         }
+                        if state == last && tabs == 8 && measured != two_tabs[&depth] {
+                            failures.push(checkpoint("retained-tab-work"));
+                        }
+                    } else {
+                        assert!(
+                            misses.contains(&"update-bound"),
+                            "all-tabs update seed escaped T={tabs} S={depth}: {measured:?}"
+                        );
                     }
-                    prior = Some(measured);
                 }
-                control = Some(measured);
-            } else {
-                let baseline = control.unwrap();
-                assert!(
-                    measured[2] > baseline[2],
-                    "all-tabs seed left visibility work unchanged"
-                );
-                seeded_over_bound = bound_misses
-                    .into_iter()
-                    .any(|name| name == "visibility-bound");
-                eprintln!(
-                    "tab-visits-all: visibility {} -> {}",
-                    baseline[2], measured[2]
-                );
             }
         }
-        assert!(
-            screens > 1 || seeded_over_bound,
-            "all-tabs visibility seed escaped T={tabs} S={screens}"
-        );
     }
-    assert_eq!(accepted, 42);
+    assert_eq!(accepted, 282);
+    eprintln!("tab-selection-law: {accepted} accepted inputs");
     fs::write(
         root().join("target/aphase1/law.json"),
         serde_json::to_vec_pretty(&readings).unwrap(),
     )
     .unwrap();
+    let deleted = device.delete();
     finish("tab-selection-law", &failures);
-    device.delete()
+    deleted
 }
 #[test]
 fn fixture_oracle_accepts_every_declared_navigation_state() {
@@ -863,7 +1208,7 @@ fn fixture_oracle_accepts_every_declared_navigation_state() {
 #[test]
 fn cost_fixtures_accept_every_generated_route() {
     let mut accepted = 0;
-    for (tabs, screens) in [(2, 1), (8, 1), (8, 8)] {
+    for (tabs, screens) in [(2, 1), (8, 1), (2, 8), (8, 8)] {
         let source = law_source(tabs, screens);
         for tab in 0..tabs {
             let url = if screens == 1 {
@@ -886,5 +1231,5 @@ fn cost_fixtures_accept_every_generated_route() {
             accepted += 1;
         }
     }
-    assert_eq!(accepted, 18);
+    assert_eq!(accepted, 20);
 }

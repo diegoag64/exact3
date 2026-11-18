@@ -156,15 +156,33 @@ impl Snapshot {
     }
 
     /// In each outlet only the top entry takes input; the content of the others is covered.
-    /// An entry not yet realised has no outlet of its own: it is in the stack of the entry
-    /// before it in legacy snapshots. Native records name an outlet explicitly; zero is unbound.
+    /// When the selected top has no outlet yet, its previous content stays inert until placement.
     pub(crate) fn cover(&mut self) {
         let (mut top, mut outlet) = (BTreeMap::new(), 0);
+        #[cfg(exact_native)]
+        let tabbed = self.sides.entries.values().any(|(entry, _)| entry.stack().is_some());
+        #[cfg(exact_native)]
+        let mut pending = false;
         for (e, _) in self.entries() {
+            #[cfg(exact_native)]
+            if tabbed {
+                if e.stack().is_none() {
+                    continue;
+                }
+                pending = e.outlet == 0;
+            }
             outlet = if e.node != 0 || cfg!(exact_native) { e.outlet } else { outlet };
             top.insert(outlet, e.order);
         }
         let entries = self.sides.entries.values().map(|(e, _)| e);
+        #[cfg(exact_native)]
+        let covered = entries.filter(|e| {
+            e.node != 0
+                && (pending
+                    || (tabbed && e.stack().is_none())
+                    || top.get(&e.outlet) != Some(&e.order))
+        });
+        #[cfg(not(exact_native))]
         let covered = entries.filter(|e| e.node != 0 && top.get(&e.outlet) != Some(&e.order));
         self.covered = covered.map(|e| e.node).collect();
     }

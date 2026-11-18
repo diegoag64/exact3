@@ -213,9 +213,9 @@ struct Ledger {
     top: u64,
     visits: Vec<(u64, String)>,
     routes: Vec<(u64, u32)>,
-    /// Beside `turns`, where the development source map is installed.
+    #[cfg(exact_native)]
+    presented: Option<presented_stack::Selection>,
     details: Vec<Detail>,
-    /// The runner's cause for the turn in progress, if it refused it.
     refusal: Option<String>,
     scrolls: BTreeMap<Node, f64>,
 }
@@ -406,7 +406,7 @@ impl<S: Answering> Interim<S> {
         #[cfg(exact_native)]
         let facts = Facts {
             pressed: Some(&|id| pressed.contains(&id)),
-            ..facts
+            ..presented_stack::facts(&self.at, facts)
         };
         self.scene.walk(runner.kernel(), &facts).map(Some)
     }
@@ -489,6 +489,8 @@ impl<S: Answering> Interim<S> {
         });
         verdict
     }
+    /// Collect the runner's committed effects. The route and its presentation are
+    /// published from the same accepted change.
     fn effects(&mut self) -> (Vec<Ticket>, Vec<Ticket>) {
         let at = &mut self.at;
         let (mut released, mut cancelled) = (vec![], vec![]);
@@ -496,6 +498,8 @@ impl<S: Answering> Interim<S> {
             if let Some(change) = runner.take_router_change() {
                 (at.url, at.top) = (change.location(), change.top);
                 (at.visits, at.routes) = (change.visits, change.routes);
+                #[cfg(exact_native)]
+                presented_stack::commit(at, &self.plan, runner);
             }
             for out in runner.take_requests() {
                 let ticket = out.ticket;
@@ -596,11 +600,7 @@ macro_rules! engine {
             return self.input_event(event, false);
         }
         self.turn(Cause::Event(event.clone()), |me| {
-            let facts = Facts {
-                visits: &me.at.visits,
-                routes: &me.at.routes,
-                ..Facts::default()
-            };
+            let facts = me.at.scene_facts();
             let event = match event {
                 Event::Shown {
                     revision,
@@ -744,7 +744,7 @@ macro_rules! engine {
         #[cfg(exact_native)]
         let pressed=me.native_pressed();
         #[cfg(exact_native)]
-        let facts=Facts {pressed:Some(&|id|pressed.contains(&id)),..facts};
+        let facts=Facts {pressed:Some(&|id|pressed.contains(&id)),..presented_stack::facts(&me.at,facts)};
         me.runner
             .as_ref()
             .map(|r| me.scene.next(r.kernel(), &facts))
@@ -835,3 +835,6 @@ mod native;
 
 #[cfg(exact_vectors)]
 mod vector_access;
+
+#[cfg(exact_native)]
+mod presented_stack;

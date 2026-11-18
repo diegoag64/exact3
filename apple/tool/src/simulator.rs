@@ -188,7 +188,12 @@ impl Simulator {
 
     /// Waits for the tree document `name` from this PID and keeps a copy as evidence.
     pub fn tree(&self, product: &Product, name: &str, pid: i32) -> Result<Value> {
-        let path = self.documents(product)?.join(name);
+        self.tree_in(&self.documents(product)?, name, pid)
+    }
+
+    /// Reads a checkpoint in a container already resolved for this launch.
+    pub fn tree_in(&self, documents: &std::path::Path, name: &str, pid: i32) -> Result<Value> {
+        let path = documents.join(name);
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(30) {
             if let Ok(bytes) = fs::read(&path) {

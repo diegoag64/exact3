@@ -217,3 +217,8 @@ pub const NATIVE_IMAGES_C_HEADER: &str =
 #[cfg(any(exact_native, feature = "native_headers"))]
 pub const NATIVE_IMAGES_SWIFT: &str =
     include_str!(concat!(env!("OUT_DIR"), "/Scene-images-native.swift"));
+
+#[cfg(exact_native)]
+mod presented_stack;
+#[cfg(exact_native)]
+pub use presented_stack::PresentedStack;

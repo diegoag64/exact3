@@ -307,6 +307,8 @@ grow = [[561, "Typed optional field, dialog, appearance, link, chrome and viewpo
   [2, "Case-normalized command tokens share the explicit native popover refusal"],
   [141,"Pinned formatting and optional vector rows and checked table selection carry plan identities and live paint without changing core records."],
   [12,"The vector-only scene refuses images before reaching their symbol catalogue; the combined selection retains it."],
+  [48, "The native entry schema and both publishers carry the selected stack in order, with inactive visits outside the input projection."],
+  [9, "The selected pending visit makes earlier content inert, and native chrome reads each tab stack's root."],
 ]
 ceiling = 2265 # Main plus 84 typography lines, including matching core and image catalogues.
 
@@ -357,7 +359,9 @@ grow = [
   [26, "The link table selects whole protocol entries outside the core catalogue, the build chooses their catalogue from typed requirements, and protocol entries preserve the scene publisher"],
   [38, "The development listener reads typed style changes from UIKit and counts replay publications and updates"],
   [-12, "The carrier owns the replay journal. The development listener reports foreground state, fields, unambiguous gap geometry and counted UIKit work."],
+  [79, "UIKit installs the presented stack, retains inactive controllers and scopes geometry, ordering and visibility to changed presentation."],
   [-2, "One selection supplies the appearance comparison source and flag in both simulator publications."],
+  [29, "Native tabs select their catalogue, scope dialogs and sibling order, and carry an excess-work seed only in development."],
 ]
 # +21 buys shared Swift source/debug/object remapping and a strict generated-path ledger; Rust catalogue paths use the release wrapper.
 # +318 buys the accessibility presenter, linked only by use: Accessibility.swift and its
@@ -578,6 +582,8 @@ grow = [
   [3, "The optional native completion audit compiles the shell with an explicit refusal arm"],
   [39,"Pinned formatting and the selected vector publisher reads plan identities for its live instances and validates icon-button input."],
   [108, "Typed omitted binding, alias and dial records are decoded at development table installation and queried without scanning other records"],
+  [74, "Accepted native router changes carry the selected stack to the core, image and vector scene publishers."],
+  [53, "Native publication reads retained stack roots for chrome and checks declared tab membership before commit."],
 ]
 # +39: the development screen read and the state read (root paths in, persisted values out),
 # generic over the engine so an app that never asks links none of it; the evaluator is the session's.

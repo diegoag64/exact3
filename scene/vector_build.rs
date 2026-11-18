@@ -8,20 +8,12 @@ pub fn select(table: &Value, enabled: bool) -> Value {
                 row["feature"] = Value::Null;
             }
         }
-        for key in ["version", "core_version", "typography_version", "native_version"] {
-            if !out[key].is_null() {
-                out[key] = Value::from(
-                    table["vector_version"].as_u64().unwrap()
-                        + if std::env::var_os("CARGO_CFG_EXACT_NATIVE").is_some() {
-                            2
-                        } else if std::env::var_os("CARGO_CFG_EXACT_TYPOGRAPHY").is_some() {
-                            1
-                        } else {
-                            0
-                        },
-                );
-            }
-        }
+        let flavor = if std::env::var_os("CARGO_CFG_EXACT_NATIVE").is_some() {
+            2
+        } else {
+            u64::from(std::env::var_os("CARGO_CFG_EXACT_TYPOGRAPHY").is_some())
+        };
+        version(&mut out, table, flavor);
         for row in out["kinds"].as_array_mut().unwrap() {
             if let Some(replacement) =
                 table["vector_kinds"].as_array().unwrap().iter().find(|r| r["name"] == row["name"])
@@ -36,11 +28,7 @@ pub fn select(table: &Value, enabled: bool) -> Value {
 }
 pub fn headers(table: &Value, flavor: u64) -> Value {
     let mut out = select(table, true);
-    for key in ["version", "core_version", "typography_version", "native_version"] {
-        if !out[key].is_null() {
-            out[key] = Value::from(table["vector_version"].as_u64().unwrap() + flavor);
-        }
-    }
+    version(&mut out, table, flavor);
     if flavor < 2 {
         for key in ["tables", "records"] {
             out[key].as_array_mut().unwrap().retain(|r| r["feature"] != "native");
@@ -55,4 +43,17 @@ pub fn headers(table: &Value, flavor: u64) -> Value {
         }
     }
     out
+}
+
+fn version(out: &mut Value, table: &Value, flavor: u64) {
+    let version = if flavor == 2 {
+        table["native_vector_version"].as_u64().unwrap()
+    } else {
+        table["vector_version"].as_u64().unwrap() + flavor
+    };
+    for key in ["version", "core_version", "typography_version", "native_version"] {
+        if !out[key].is_null() {
+            out[key] = version.into();
+        }
+    }
 }

@@ -37,29 +37,26 @@ impl ImageScene {
         if self.flight {
             return Ok(None);
         }
-        #[cfg(exact_native)]
-        let pressed = engine.native_pressed();
-        #[cfg(exact_vectors)]
-        let revision = engine.vector_layout(|kernel, visits, routes, site| {
+        let revision = engine.image_scene(|kernel, engine| {
+            let shared = engine.scene_facts();
+            #[cfg(exact_native)]
+            let pressed = engine.native_pressed();
+            #[cfg(exact_vectors)]
+            let vector_site = |id| engine.vector_site(id);
             let facts = scene::Facts {
-                visits,
-                routes,
+                visits: shared.visits,
+                routes: shared.routes,
                 access,
-                vector_site: Some(site),
+                #[cfg(exact_vectors)]
+                vector_site: Some(&vector_site),
                 #[cfg(exact_native)]
                 pressed: Some(&|id| pressed.contains(&id)),
-                ..scene::Facts::default()
-            };
-            self.producer.publish(kernel, &facts)
-        })??;
-        #[cfg(not(exact_vectors))]
-        let revision = engine.image_layout(|kernel, visits, routes| {
-            let facts = scene::Facts {
-                visits,
-                routes,
-                access,
                 #[cfg(exact_native)]
-                pressed: Some(&|id| pressed.contains(&id)),
+                presented: shared.presented.map(|s| scene::PresentedStack {
+                    route: s.route,
+                    visits: s.visits,
+                    roots: s.roots,
+                }),
                 ..scene::Facts::default()
             };
             self.producer.publish(kernel, &facts)
@@ -99,12 +96,19 @@ impl ImageScene {
             return false;
         }
         engine
-            .image_read(|kernel, visits, routes| {
+            .image_read(|kernel, _, _| {
+                let shared = engine.scene_facts();
                 #[cfg(exact_vectors)]
                 let vector_site = |id| engine.vector_site(id);
                 let facts = scene::Facts {
-                    visits,
-                    routes,
+                    visits: shared.visits,
+                    routes: shared.routes,
+                    #[cfg(exact_native)]
+                    presented: shared.presented.map(|s| scene::PresentedStack {
+                        route: s.route,
+                        visits: s.visits,
+                        roots: s.roots,
+                    }),
                     #[cfg(exact_vectors)]
                     vector_site: Some(&vector_site),
                     ..scene::Facts::default()

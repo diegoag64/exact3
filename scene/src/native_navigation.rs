@@ -53,12 +53,12 @@ pub(crate) fn record<S: Sink>(
     };
     let pressed = |id| facts.pressed.is_some_and(|f| f(id));
     let shape = kernel.header_shape(n.id, n.props.str(PropId::NavigationBack), true, &pressed);
-    let pushed = n
-        .props
-        .str(PropId::NavigationKey)
-        .and_then(|k| k.parse::<u64>().ok())
-        .and_then(|key| facts.visits.iter().position(|(v, _)| *v == key))
-        .is_some_and(|i| i > 0);
+    let pushed =
+        n.props.str(PropId::NavigationKey).and_then(|k| k.parse::<u64>().ok()).is_some_and(|key| {
+            facts.visits.iter().position(|(v, _)| *v == key).is_some_and(|order| {
+                facts.presented.map_or(order > 0, |selection| !selection.roots.contains(&key))
+            })
+        });
     let bar = exact_kernel::bars::Bar::of(mode == 1, shape.is_some(), pushed, true) as u32;
     let header = shape.as_ref().map_or(0, |s| s.header);
     if header != 0 && bar != 2 {

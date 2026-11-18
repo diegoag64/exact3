@@ -126,12 +126,14 @@ final class TabChecks {
     }
     func visibilityChecks() {
         guard let h = host, let w = h.window, let control = h.views.values.compactMap({ $0 as? UIControl }).first(where: { $0.accessibilityLabel == "Products" }), let parent = control.superview else { check(false, "visibility control"); return }
-        let frame = control.frame, clipped = parent.clipsToBounds
+        let frame = control.frame, clipped = parent.clipsToBounds, controlClipped = control.clipsToBounds
         for condition in ["hidden", "transparent", "zero", "clipped"] {
             switch condition {
             case "hidden": control.isHidden = true
             case "transparent": control.alpha = 0
-            case "zero": control.frame.size = .zero
+            case "zero":
+                // A plain control's label can paint outside its bounds.
+                control.clipsToBounds = true; control.frame.size = .zero
             default: parent.clipsToBounds = true; control.frame.origin.y = parent.bounds.maxY + 60
             }
             check(visibleCentre(control) == nil, "\(condition) has no visible centre")
@@ -140,7 +142,8 @@ final class TabChecks {
             catch { check(String(describing: error).contains("not visible"), "\(condition) named visibility refusal: \(error)") }
             do { try pointPress(control, in: w); check(false, "\(condition) press escaped") }
             catch { check(String(describing: error).contains("visible centre"), "\(condition) shared press refusal: \(error)") }
-            control.frame = frame; control.alpha = 1; control.isHidden = false; parent.clipsToBounds = clipped
+            control.frame = frame; control.alpha = 1; control.isHidden = false
+            control.clipsToBounds = controlClipped; parent.clipsToBounds = clipped
         }
     }
     func compare() {

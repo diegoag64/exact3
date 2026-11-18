@@ -2,8 +2,10 @@ import UIKit
 extension SessionView: UINavigationControllerDelegate {
     func entryGroups() -> [UInt32: [ExactSceneEntry]] {
 #if NATIVE_HINTS
+        let entries = snapshot?.entries ?? []
+        let tabbed = entries.contains { $0.presented_stack != 0 }
         var groups: [UInt32: [ExactSceneEntry]] = [:]
-        for entry in snapshot?.entries ?? [] where entry.outlet != 0 {
+        for entry in entries where entry.outlet != 0 && (!tabbed || entry.presented_stack != 0) {
             groups[entry.outlet, default: []].append(entry)
         }
 #if DEVELOPMENT
@@ -37,6 +39,13 @@ extension SessionView: UINavigationControllerDelegate {
     func presentEntries() throws {
         guard let snapshot = snapshot else { return }
         let entries = snapshot.entries
+#if NATIVE_HINTS
+        // A realised visit can keep content while its stack is off screen.
+        // Its controller holds that content outside the presented hierarchy.
+        for entry in entries where entry.node != 0 && entry.presented_stack == 0 && controllers[entry.visit] == nil {
+            _ = entryController(entry)
+        }
+#endif
         installing = true
         defer { installing = false }
         var stacks: [UInt32: [UIViewController]] = [:]
@@ -45,6 +54,9 @@ extension SessionView: UINavigationControllerDelegate {
           let resets = seeded("resets-tab-stack") && group.count > 1 && group.last.flatMap { controllers[$0.visit] }.map { c in navigation[outlet]?.viewControllers.contains(c) == false } == true
 #endif
           for entry in group {
+#if NATIVE_HINTS
+            let controller = entryController(entry)
+#else
             let controller = controllers[entry.visit] ?? UIViewController()
             if controllers[entry.visit] == nil {
                 let content = SceneContent(); content.host = self; content.tag = Int(entry.node); controller.view = content
@@ -53,6 +65,7 @@ extension SessionView: UINavigationControllerDelegate {
             }
             controller.view.tag = Int(entry.node)
             controllers[entry.visit] = controller
+#endif
             stacks[outlet, default: []].append(controller)
           }
 #if DEVELOPMENT
@@ -62,7 +75,12 @@ extension SessionView: UINavigationControllerDelegate {
         }
         for (outlet, nav) in navigation {
             let retained = nav.viewControllers.filter { c in stacks[outlet]?.contains(where: { $0 === c }) == true }
-            if retained != nav.viewControllers { nav.setViewControllers(retained, animated: false) }
+            if retained != nav.viewControllers {
+#if NATIVE_HINTS && DEVELOPMENT
+                worked("navigation-stack", outlet)
+#endif
+                nav.setViewControllers(retained, animated: false)
+            }
         }
         for outlet in Array(navigation.keys) where stacks[outlet] == nil {
 #if DEVELOPMENT
@@ -84,13 +102,37 @@ extension SessionView: UINavigationControllerDelegate {
                 worked("navigation-insert",outlet); addSubview(nav.view); nav.view.frame = bounds; nav.didMove(toParent: nav.parent)
                 navigation[outlet] = nav
             }
-            if nav.viewControllers != stack { nav.setViewControllers(stack, animated: false) }
+            if nav.viewControllers != stack {
+#if NATIVE_HINTS && DEVELOPMENT
+                worked("navigation-stack", outlet)
+#endif
+                nav.setViewControllers(stack, animated: false)
+            }
             nav.view.layoutIfNeeded()
         }
         layoutEntries()
         for visit in Array(controllers.keys) where !entries.contains(where: { $0.visit == visit }) { controllers.removeValue(forKey: visit) }
     }
+#if NATIVE_HINTS
+    private func entryController(_ entry: ExactSceneEntry) -> UIViewController {
+        if let controller = controllers[entry.visit] {
+            controller.view.tag = Int(entry.node)
+            return controller
+        }
+        let controller = UIViewController()
+        let content = SceneContent(); content.host = self; content.tag = Int(entry.node)
+        content.backgroundColor = .systemBackground
+        controller.view = content
+        if seeded("forces-back-title") { controller.navigationItem.backButtonTitle = "Back" }
+        controllers[entry.visit] = controller
+        return controller
+    }
+#endif
     func layoutEntries() {
+#if NATIVE_HINTS
+        let tabbedDelta = snapshot?.header.whole == 0 && snapshot?.entries.contains { $0.presented_stack != 0 } == true
+        var orderParents: Set<ObjectIdentifier> = []
+#endif
         for (outlet, nav) in navigation {
             let placed = snapshot?.entries.contains(where: { $0.node == outlet }) == true && !seeded("stack-in-own-entry") ? nil : placement(outlet)
             var frame = bounds
@@ -140,6 +182,9 @@ extension SessionView: UINavigationControllerDelegate {
 #endif
             if nav.view.superview !== target {
                 worked("navigation-insert", outlet)
+#if NATIVE_HINTS
+                orderParents.insert(ObjectIdentifier(target))
+#endif
 #if ALERTS
                 attachStack(nav, to: target)
 #else
@@ -148,8 +193,17 @@ extension SessionView: UINavigationControllerDelegate {
             }
             nav.view.frame = convert(frame, to:target); nav.view.layoutIfNeeded()
         }
+#if NATIVE_HINTS
+        if tabbedDelta && orderParents.isEmpty { return }
+#endif
         if !seeded("skips-order"), let snapshot = snapshot {
             for id in mountOrder(snapshot.all) {
+#if NATIVE_HINTS
+                if tabbedDelta {
+                    let parents = [navigation[id]?.view.superview, views[id]?.superview]
+                    guard parents.compactMap({ $0.map(ObjectIdentifier.init) }).contains(where: orderParents.contains) else { continue }
+                }
+#endif
 #if DEVELOPMENT
                 if navigation[id]?.view.superview != nil { worked("ordered", id) }
                 if views[id]?.superview != nil { worked("ordered", id) }

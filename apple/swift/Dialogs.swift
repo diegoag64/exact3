@@ -78,9 +78,16 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
     }
     func refresh() {
         guard let host=host,let s=host.snapshot else {return}
+#if NAVIGATION
+        let ids=s.all.filter {row($0) != nil && (host.seeded("keeps-inactive-dialog") || !s.inert($0))}
+#else
         let ids=s.all.filter {row($0) != nil}
+#endif
         handlers=handlers.filter {key,_ in let part:ExactSceneDialogPart?=s.row(key,.dialogpart);return part?.part == 4}
         for id in Array(controllers.keys) where !ids.contains(id) {
+#if NAVIGATION
+            if pending?.1 == id {pending=nil}
+#endif
             controllers.removeValue(forKey:id)?.dismiss(animated:false)
             actionShapes.removeValue(forKey:id)
         }

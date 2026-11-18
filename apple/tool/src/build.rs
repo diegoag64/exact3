@@ -245,7 +245,7 @@ fn app_product_at(
         }
         hrefs |= crate::selection::hrefs(&plan);
         viewport |= crate::selection::viewport(&plan);
-        nav_chrome |= crate::selection::navigation_chrome(&plan) || viewport;
+        nav_chrome |= crate::selection::navigation_chrome(&plan);
         if hrefs {
             sources.push(root().join("apple/swift/Href.swift"));
         }

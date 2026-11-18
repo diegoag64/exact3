@@ -46,6 +46,46 @@ fn route_free_presenter_omits_navigation_source() {
 }
 
 #[test]
+fn tab_roots_select_the_native_catalogue_without_property_hints() {
+    let plan = contract::compile(include_str!("../tests/navigation/tab_roots.contract")).unwrap();
+    assert!(swift_registry(&plan.encode()).unwrap().1);
+    let check = |select: fn(&exact_plan::Plan) -> bool| {
+        select(&plan)
+            .then_some(())
+            .ok_or("two tab roots need the native catalogue")
+    };
+    check(native_hints).unwrap();
+    assert_eq!(
+        check(authored_native_hints),
+        Err("two tab roots need the native catalogue")
+    );
+    for app in ["hello", "notes"] {
+        let plan = contract::compile_path(&crate::root().join(format!("apps/{app}/app.contract")))
+            .unwrap();
+        assert_eq!(native_hints(&plan), authored_native_hints(&plan), "{app}");
+    }
+}
+
+#[test]
+fn route_free_viewport_selects_its_adapter_without_navigation_chrome() {
+    let plan = contract::compile(include_str!(
+        "../tests/navigation/route_free_viewport.contract"
+    ))
+    .unwrap();
+    assert!(viewport(&plan));
+    assert!(!swift_registry(&plan.encode()).unwrap().1);
+    let check = |selected| match selected {
+        false => Ok(()),
+        true => Err("a route-free viewport selected navigation chrome"),
+    };
+    check(navigation_chrome(&plan)).unwrap();
+    assert_eq!(
+        check(viewport(&plan)),
+        Err("a route-free viewport selected navigation chrome")
+    );
+}
+
+#[test]
 fn unused_appearance_is_absent_from_hello_and_reached_by_notes() {
     for (app, wanted) in [("hello", false), ("notes", true)] {
         let plan =

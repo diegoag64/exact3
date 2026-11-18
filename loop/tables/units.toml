@@ -1738,10 +1738,22 @@ requires = ["xcrun --find simctl"]
 reason = "Independent UIKit navigation comparisons and painted outlet checks cover scroll clips, appearance, paint-only turns, focused stacks, sheets, Back and system margins."
 
 [[unit]]
-check = "env RUSTFLAGS='--cfg exact_native --cfg exact_typography' cargo test -p exact-scene --test navigation"
+builds = "The native scene test compiles a separate catalogue configuration."
+exclusive = ["build-directory"]
+check = "env RUSTFLAGS='--cfg exact_native --cfg exact_typography' cargo test -p exact-scene --test navigation -- --exact presented_stack::cold_and_live_tab_urls_publish_the_router_stack presented_stack::first_second_and_opening_the_current_url_publish_no_extra_revision"
+prepare = "cargo build -p exact-scene && env RUSTFLAGS='--cfg exact_native --cfg exact_typography' cargo test -p exact-scene --test navigation --no-run"
+gate = true
+measured_ms = 269
+budget_ms = 600
+package = "exact-scene"
+paths = ["scene", "apps/apple-navigation", "apple/tool/tests/navigation/tabbed.contract"]
+reason = "Cold and live URLs must present the router's selected tab, and reopening the current URL must publish nothing."
+
+[[unit]]
+check = "env RUSTFLAGS='--cfg exact_native --cfg exact_typography' cargo test -p exact-scene --test navigation -- --skip presented_stack::cold_and_live_tab_urls_publish_the_router_stack --skip presented_stack::first_second_and_opening_the_current_url_publish_no_extra_revision"
 gate = false
 package = "exact-scene"
-paths = ["scene", "apps/apple-navigation"]
+paths = ["scene", "apps/apple-navigation", "apple/tool/tests/navigation/tabbed.contract"]
 reason = "Typed destinations, chrome and viewport policy carry platform intent and name unsupported or ambiguous values."
 
 [[unit]]

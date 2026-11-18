@@ -3,6 +3,9 @@ use exact_engine_images::Imaged;
 use exact_engine_interim::{Interim, Links, DEFAULT_VIEWPORT};
 use exact_image_api::*;
 use exact_scene_images::{ImageSource, Revision, Snapshot};
+#[cfg(exact_native)]
+#[path = "images/navigation.rs"]
+mod navigation;
 struct Fixed;
 impl Platform for Fixed {
     fn measure(&self, _: &str, size: f32, _: f32) -> Metrics {

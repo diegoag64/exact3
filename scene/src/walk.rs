@@ -20,8 +20,7 @@ mod vector;
 use exact_kernel::generated::StyleId;
 use exact_kernel::{ControlKind, Kernel, NodeRef, PropId, StyleMask, TextAlign};
 
-/// A node's accessibility state and its progress value, read from its props by
-/// [`crate::access::read`] for an app whose registry selects it (R11).
+/// The selected reader of a node's accessibility state and progress (R11).
 pub type Access = fn(&exact_kernel::PropList, Kind) -> Refused<(u32, u32)>;
 
 /// What the engine knows beside the kernel.
@@ -41,8 +40,9 @@ pub struct Facts<'a> {
     pub access: Option<Access>,
     #[cfg(exact_native)]
     pub pressed: Option<&'a dyn Fn(u32) -> bool>,
+    #[cfg(exact_native)]
+    pub presented: Option<crate::PresentedStack<'a>>,
 }
-
 impl Facts<'_> {
     /// The route `visit` names, or 0 when the engine gave none.
     pub(crate) fn route(&self, visit: u64) -> u32 {
@@ -278,8 +278,7 @@ pub fn walk(kernel: &Kernel, facts: &Facts) -> Refused<Tables> {
 }
 
 /// The walk into a sink. Entries are the router's visits, each bound to the node that
-/// realises its content: one carrying the visit's navigation key below an outlet (a node
-/// naming a Back).
+/// realises it by carrying its navigation key below an outlet (a node naming a Back).
 pub(crate) fn walk_into<S: Sink>(kernel: &Kernel, facts: &Facts, sink: &mut S) -> Refusal {
     crate::paint::order(kernel, sink)?;
     let roots = kernel.roots();
@@ -311,11 +310,12 @@ pub(crate) fn walk_into<S: Sink>(kernel: &Kernel, facts: &Facts, sink: &mut S) -
         let (node, outlet, p) = bound.unwrap_or((0, 0, Presentation::Push));
         let route = facts.route(*visit);
         let entry = Entry::new(*visit, node, outlet, len32(order)?, p as u32, route);
+        #[cfg(exact_native)]
+        let entry = entry.with_selection(facts.presented);
         row(sink, entry, || url.clone())?;
     }
     Ok(())
 }
-
 #[cfg(exact_typography)]
 fn text_decoration(kernel: &Kernel, node: u32) -> u32 {
     // Decoration propagates through ancestors even when the child specifies none.

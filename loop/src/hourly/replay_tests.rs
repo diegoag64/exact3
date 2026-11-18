@@ -281,7 +281,7 @@ pub(super) fn acceptance() {
                 .take(rows.len())
                 .filter(|j| j.exclusive.iter().any(|r| r == "build-directory"))
                 .count()
-                <= 99 // The typed simulator check is one additional shared writer.
+                <= 100 // The typed simulator and native navigation checks own their builds.
         );
         assert!(jobs
             .iter()

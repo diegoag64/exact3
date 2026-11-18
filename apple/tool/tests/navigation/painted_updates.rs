@@ -179,7 +179,6 @@ fn paint_only_changes_reconcile_the_affected_outlet() -> Result<()> {
                         row["milliseconds"]
                     );
                     if (reads, moves) != (expected_reads, expected_moves) {
-                        eprintln!("work {}", row["work"]);
                         failures.push(format!("{name} state={i}: {reads}/{moves} reads/moves, expected {expected_reads}/{expected_moves}"));
                     }
                 }

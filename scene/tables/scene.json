@@ -1334,6 +1334,12 @@
     {
       "name": "Entry",
       "rows": "entries",
+      "native_fields": [
+        [
+          "presented_stack",
+          "u32"
+        ]
+      ],
       "key": [
         "visit"
       ],
@@ -2714,7 +2720,7 @@
       "strikethroughStyle"
     ]
   },
-  "native_version": 16,
+  "native_version": 17,
   "field_traits": {
     "content": [
       [
@@ -3047,6 +3053,7 @@
     "external": "https://developer.apple.com/documentation/uikit/uiapplication/open(_:options:completionhandler:)"
   },
   "vector_version": 100,
+  "native_vector_version": 103,
   "vector_kinds": [
     {
       "name": "Svg",

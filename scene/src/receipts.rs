@@ -277,7 +277,6 @@ impl Receipts {
             out.reverse();
             out
         };
-        // Rebind visits only along receipt candidates. Their preorder decides duplicate keys.
         let mut navigation = self.navigation.clone();
         for id in &candidates {
             navigation.remove(id);
@@ -305,6 +304,8 @@ impl Receipts {
                 binding.map_or((0, 0, Presentation::Push), |(&id, &(_, o, p))| (id, o, p));
             let route = facts.route(*visit);
             let entry = Entry::new(*visit, node, outlet, len32(order)?, p as u32, route);
+            #[cfg(exact_native)]
+            let entry = entry.with_selection(facts.presented);
             sides.entries.insert(*visit, (entry, url.clone()));
         }
         delta.sides = sides;
@@ -378,8 +379,7 @@ impl Receipts {
             Some(h) => Some(encode(h, &delta.roots, &changed, &diff.rows, diff.removals)?),
             None => None,
         };
-        // Trusted rows from the kernel, rather than a second consumer validation and a
-        // copy of every side table, update the producer's own retained snapshot.
+        // Trusted kernel rows update the producer's snapshot without a second validation or copy.
         for &id in &wiped {
             if let Some(i) = self.snapshot.items.remove(&id) {
                 if let Some(key) = self.allocations.remove(&id) {

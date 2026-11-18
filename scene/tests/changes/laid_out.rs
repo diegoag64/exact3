@@ -156,6 +156,27 @@ fn a_whole_snapshot_of_the_core_tables_refuses_a_fact_it_leaves_out() {
     assert!(refusal.contains("Label row, which these tables leave out"), "{refusal}");
 }
 
+#[test]
+fn hello_keeps_the_core_scene_bytes() {
+    use exact_engine_api::{Engine, Metrics, Platform};
+    use exact_engine_interim::{Interim, Links, DEFAULT_VIEWPORT};
+
+    struct Measure;
+    impl Platform for Measure {
+        fn measure(&self, _: &str, size: f32, width: f32) -> Metrics {
+            Metrics { width: width.min(100.), height: size, baseline: size }
+        }
+    }
+    let plan = contract::compile(include_str!("../../../apps/hello/app.contract")).unwrap();
+    let mut engine =
+        Interim::from_plan(&plan.encode(), 7, Box::new(Measure), DEFAULT_VIEWPORT, Links::CORE)
+            .unwrap();
+    engine.open("/").unwrap();
+    let published = engine.take_revision().unwrap().unwrap();
+    let core = engine.image_read(|kernel, _, _| Revision::after(kernel, 7, 0)).unwrap().unwrap();
+    assert_eq!(serde_json::to_vec(&published).unwrap(), serde_json::to_vec(&core).unwrap());
+}
+
 /// The kernel gives a replaced item a new node: a tap aimed at the old row before its turn
 /// resolves to nothing.
 #[test]

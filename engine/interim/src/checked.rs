@@ -19,12 +19,16 @@ pub fn checked(plan: &Plan) -> Result<Option<Box<dyn Routing>>, RunnerError> {
     Ok(Some(Box::new(Checked {
         inner,
         plan: plan.clone(),
+        #[cfg(exact_native)]
+        tabs: crate::presented_stack::declared_tabs(plan),
     })))
 }
 
 struct Checked {
     inner: Box<dyn Routing>,
     plan: Plan,
+    #[cfg(exact_native)]
+    tabs: std::collections::BTreeSet<String>,
 }
 
 impl Checked {
@@ -44,6 +48,15 @@ impl Routing for Checked {
         let Some(mut change) = self.inner.change(value)? else {
             return Ok(None);
         };
+        #[cfg(exact_native)]
+        for tab in crate::presented_stack::tab_records(value).1.iter() {
+            let (name, _) = crate::presented_stack::tab_stack(tab);
+            if !self.tabs.contains(name) {
+                return Err(RunnerError::Router(format!(
+                    "undeclared tab `{name}` in assigned router. Use a tab from the routes table"
+                )));
+            }
+        }
         // The table refuses a fragment, so an admitted location is the URL alone.
         let url = change.location();
         match exact_engine_host::canonical_url(&self.plan, Some(&url)) {

@@ -51,6 +51,9 @@ extension FrameObserver {
                    walkKeyboard?.shows == 0 && CACurrentMediaTime() - walkStart < 4 { return true }
             }
             if walk.count > 0 && steps[walk.count - 1]["back"] != nil && CACurrentMediaTime() - walkStart < 0.6 { return true }
+#if ALERTS
+            if h.dialogues.moving || controller.presentedViewController?.isBeingDismissed == true { return true }
+#endif
             let labels = h.views.compactMap { id, v -> [String: Any]? in
                 guard v is UILabel || v is UIButton else { return nil }
                 let text = (v as? UILabel)?.text ?? (v as? UIButton)?.title(for: .normal) ?? ""
@@ -61,12 +64,25 @@ extension FrameObserver {
                     "shown": shown, "selected": v.accessibilityTraits.contains(.selected)]
             }
             var reading: [String: Any] = ["labels": labels, "refusal": h.failure?.text ?? "", "milliseconds": (CACurrentMediaTime()-walkStart)*1000]
+#if ALERTS
+            reading["modal"] = controller.presentedViewController != nil
+            reading["alert"] = controller.presentedViewController is UIAlertController
+            if let snapshot = h.snapshot {
+                reading["dialogCoverage"] = snapshot.all.compactMap { id -> [String: Any]? in
+                    guard let _: ExactSceneDialog = snapshot.row(id, .dialog) else { return nil }
+                    return ["node": id, "parent": snapshot.parent(id), "inert": snapshot.inert(id),
+                            "controller": h.dialogues.controllers[id] != nil]
+                }
+            }
+#endif
             if let nav = h.navigation.values.first(where: { $0.view.window === window && !$0.view.isHidden }),
                let parent = nav.view.superview, let top = nav.topViewController?.view {
                 let presented = controller.presentedViewController?.view
                 reading["stack"] = ["parent": String(describing: type(of: parent)),
                     "frame": rect(top.convert(top.bounds, to: window)),
                     "bar": rect(nav.navigationBar.convert(nav.navigationBar.bounds, to: window)),
+                    "barHidden": nav.isNavigationBarHidden,
+                    "contentFrame": rect(top.convert(top.safeAreaLayoutGuide.layoutFrame, to: window)),
                     "navigationFrame": rect(nav.view.convert(nav.view.bounds, to: window)),
                     "backing": top.backgroundColor?.resolvedColor(with: top.traitCollection).cgColor.alpha ?? -1,
                     "entryBackings": nav.viewControllers.map { $0.view.backgroundColor?.cgColor.alpha ?? -1 },

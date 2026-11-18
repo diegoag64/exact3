@@ -62,8 +62,17 @@ fn emit(selected: &[&str], accessible: bool) -> Result<(String, String)> {
 #[path = "selection_tests.rs"]
 mod tests;
 
-/// Input hints select an optional scene catalogue and their UIKit assignments.
+/// Multiple tab roots and authored hints select the native scene catalogue.
 pub fn native_hints(plan: &exact_plan::Plan) -> bool {
+    plan.routes
+        .iter()
+        .filter(|route| route.tab)
+        .nth(1)
+        .is_some()
+        || authored_native_hints(plan)
+}
+
+fn authored_native_hints(plan: &exact_plan::Plan) -> bool {
     let scene: serde_json::Value =
         serde_json::from_str(include_str!("../../../scene/tables/scene.json")).unwrap();
     let kernel: serde_json::Value =
@@ -406,11 +415,12 @@ fn native_property(plan: &exact_plan::Plan, names: &[&str]) -> bool {
     })
 }
 pub fn navigation_chrome(plan: &exact_plan::Plan) -> bool {
-    native_property(plan, &["navigationBar", "navigationScroll"])
-        || plan
-            .handlers
-            .iter()
-            .any(|h| h.event == exact_plan::EventKind::Navigate)
+    plan.router.is_some()
+        && (native_property(plan, &["navigationBar", "navigationScroll", "viewportFit"])
+            || plan
+                .handlers
+                .iter()
+                .any(|h| h.event == exact_plan::EventKind::Navigate))
 }
 pub fn hrefs(plan: &exact_plan::Plan) -> bool {
     native_property(plan, &["href"])

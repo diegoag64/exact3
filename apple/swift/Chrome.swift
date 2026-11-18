@@ -18,13 +18,14 @@ extension SessionView {
         return bounds.inset(by:UIEdgeInsets(top:content.minY-whole.minY,left:content.minX-whole.minX,
                                           bottom:whole.maxY-content.maxY,right:whole.maxX-content.maxX))
     }
-    func applyNavigationChrome() {
+    func applyNavigationChrome(changed: Bool, coverage: Set<UInt32>) {
         guard let s=snapshot else{return}
-        for (outlet,group) in entryGroups() {
+        for (outlet,group) in changed ? entryGroups() : [:] {
             guard let nav=navigation[outlet] else{continue}
             nav.navigationBar.prefersLargeTitles = !seeded("chrome-large") && group.contains {chrome($0.node)?.large == 1}
             for entry in group {
                 guard let c=controllers[entry.visit] else{continue}
+                worked("chrome", entry.node)
                 let r=chrome(entry.node)
                 c.title=chromeTitle(entry.node)
                 c.navigationItem.largeTitleDisplayMode = r?.large == 1 && !seeded("chrome-large") ? .always : .never
@@ -39,9 +40,13 @@ extension SessionView {
             nav.setNavigationBarHidden(seeded("chrome-bar") ? !hidden : hidden,animated:false)
             nav.view.layoutIfNeeded()
         }
-        for id in s.all {let r:ExactSceneCovered?=s.row(id,.covered);if let view=views[id] {worked("visibility",id);view.isHidden=r?.whole == 1}}
-#if DEVELOPMENT
-        if seeded("tab-visits-all") { for view in views.values { operationWork["visibility", default: 0] += 1; let hidden = view.isHidden; view.isHidden = hidden } }
-#endif
+        let visibility = seeded("tab-visits-all") ? Set(s.all) : coverage
+        for id in visibility {
+            guard let view = views[id] else { continue }
+            let row: ExactSceneCovered? = s.row(id, .covered)
+            worked("visibility", id)
+            let hidden = row?.whole == 1
+            if view.isHidden != hidden { view.isHidden = hidden }
+        }
     }
 }

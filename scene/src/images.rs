@@ -74,3 +74,9 @@ pub const VECTORS_NATIVE_C_HEADER: &str =
     include_str!(concat!(env!("OUT_DIR"), "/Scene-images-vectors-native.h"));
 pub const VECTORS_NATIVE_SWIFT: &str =
     include_str!(concat!(env!("OUT_DIR"), "/Scene-images-vectors-native.swift"));
+
+#[cfg(exact_native)]
+#[path = "presented_stack.rs"]
+mod presented_stack;
+#[cfg(exact_native)]
+pub use presented_stack::PresentedStack;
