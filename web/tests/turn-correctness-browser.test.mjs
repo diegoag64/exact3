@@ -78,15 +78,22 @@ test('keeping speculative entries is refused by the same retry outcome check',as
 });
 
 async function covered(evaluate){return evaluate(`(()=>{for(const id of [0,1]){const n=get('draft-'+id);n.value='edited'+id;n.dispatchEvent(new InputEvent('input',{bubbles:true,data:n.value}));}click('other');click('remove');click('restore');click('home');return [0,1].map(id=>get('draft-'+id).value);})()`)}
+async function coveredModes(name, mutate=s=>s){
+ return [
+  await page(name,covered,mutate),
+  await page(name+'-release',covered,mutate,`!!document.querySelector('[data-testid=other]')?.onclick`),
+ ];
+}
+const retiredDrafts=[['','edited1'],['','edited1']];
 test('covered removal retires only the removed owner before equal reinsertion',async()=>{
- expect(await page('covered',covered)).toEqual(['','edited1']);
+ expect(await coveredModes('covered')).toEqual(retiredDrafts);
 });
 test('ignoring covered membership is refused by the same retirement check',async()=>{
- expect(await page('covered',covered,s=>once(s,'function scopeCovered(identity,old,version,members,site,key){','function scopeCovered(identity,old,version,members,site,key){return old;'))).not.toEqual(['','edited1']);
+ expect(await coveredModes('covered',s=>once(s,'function scopeCovered(identity,old,version,members,site,key){','function scopeCovered(identity,old,version,members,site,key){return old;'))).toEqual([['edited0','edited1'],['edited0','edited1']]);
 });
 
 test('covered conditional removal retires local state without removing its row key',async()=>{
- expect(await page('covered-arm',covered)).toEqual(['','edited1']);
+ expect(await coveredModes('covered-arm')).toEqual(retiredDrafts);
 });
 
 async function releaseLiteral(evaluate){return evaluate(`(()=>{const n=get('draft');n.value='12';n.dispatchEvent(new InputEvent('input',{bubbles:true,data:'12'}));return [n.value,get('number').textContent,pageErrors];})()`)}
@@ -137,11 +144,11 @@ test('folding zero signs fails the same derive and slot outcome checks',async()=
 });
 
 test('covered retirement invalidates cached enclosing rows before equal reinsertion',async()=>{
- expect(await page('covered-nested',covered)).toEqual(['','edited1']);
+ expect(await coveredModes('covered-nested')).toEqual(retiredDrafts);
 });
 
 test('retaining a cached ancestor fails the same covered reinsertion check',async()=>{
- expect(await page('covered-nested',covered,s=>once(s,"next.entries.delete('b|'+id);",'void 0;'))).not.toEqual(['','edited1']);
+ expect(await coveredModes('covered-nested',s=>once(s,"next.entries.delete('b|'+id);",'void 0;'))).toEqual([['edited0','edited1'],['edited0','edited1']]);
 });
 
 });

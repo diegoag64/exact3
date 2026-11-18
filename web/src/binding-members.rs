@@ -3,14 +3,42 @@ use crate::{
     expr::{lower, Scope},
     plan::Plan,
 };
-use exact_plan::{ArmsId, NodesId, RegionKind};
+use exact_plan::{ArmsId, Code, NodesId, Opcode, RegionKind};
+
+#[derive(Default)]
+pub(super) struct Membership {
+    pub codes: Vec<Code>,
+    pub collection: bool,
+}
+
+// A guard with no members still runs in the existing walk. Ignore its inputs
+// only when evaluating it cannot refuse or register a local owner.
+fn simple_guard(plan: &Plan, code: Code) -> bool {
+    exact_runner::vm::instructions(plan.code(code)).all(|i| {
+        let i = i.unwrap();
+        match i.op {
+            Opcode::LoadSlot => plan.slots[i.args[0] as usize].owner.is_none(),
+            Opcode::Bool
+            | Opcode::Number
+            | Opcode::Str
+            | Opcode::LoadItem
+            | Opcode::LoadIndex
+            | Opcode::Eq
+            | Opcode::Ne
+            | Opcode::Not
+            | Opcode::Return => true,
+            _ => false,
+        }
+    })
+}
 
 pub(super) fn tree(
     plan: &Plan,
     parent: Option<NodesId>,
     arm: Option<ArmsId>,
     scope: &Scope,
-) -> Result<String, String> {
+    membership: &mut Membership,
+) -> Result<(String, bool), String> {
     let mut rows = Vec::new();
     if parent.is_none() {
         for (i, id) in crate::resource::slots(plan).iter().enumerate() {
@@ -19,6 +47,7 @@ pub(super) fn tree(
             }
         }
     }
+    let mut observes = !rows.is_empty();
     for (id, _) in plan
         .nodes_at(parent, arm)
         .filter(|(_, n)| crate::regions::included(plan, n.parent, n.arm))
@@ -31,10 +60,9 @@ pub(super) fn tree(
         {
             continue;
         }
-        rows.push(format!(
-            "...{}",
-            tree(plan, Some(NodesId(id as u32)), arm, scope)?
-        ));
+        let (child, observed) = tree(plan, Some(NodesId(id as u32)), arm, scope, membership)?;
+        rows.push(format!("...{child}"));
+        observes |= observed;
     }
     let joined = crate::routes::joined(plan);
     let indexed = crate::expr::indexed(plan);
@@ -55,6 +83,7 @@ pub(super) fn tree(
         let v = scope.next(joined);
         let x = indexed.then(|| format!("x{}", v.trim_start_matches('v')));
         let mut arms = Vec::new();
+        let mut observed = false;
         for (n, arm) in region.arms.iter().enumerate() {
             if plan
                 .facts
@@ -74,7 +103,17 @@ pub(super) fn tree(
                 _ => scope.with(None, None, false),
             }
             .in_region(id as u32);
-            arms.push(tree(plan, None, Some(arm), &inner)?);
+            let (body, child) = tree(plan, None, Some(arm), &inner, membership)?;
+            arms.push(body);
+            observed |= child;
+        }
+        if observed || region.kind == RegionKind::Each || !simple_guard(plan, region.subject) {
+            membership.codes.push(region.subject);
+            observes = true;
+        }
+        if region.kind == RegionKind::Each {
+            membership.codes.push(region.key);
+            membership.collection = true;
         }
         let empty = "[]".to_owned();
         let a = arms.first().unwrap_or(&empty);
@@ -117,5 +156,5 @@ pub(super) fn tree(
         };
         rows.push(format!("...{value}"));
     }
-    Ok(format!("[{}]", rows.join(",")))
+    Ok((format!("[{}]", rows.join(",")), observes))
 }

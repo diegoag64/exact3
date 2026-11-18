@@ -184,10 +184,6 @@ fn instrument(source: &str) -> Result<String, String> {
     }
     Ok(source)
 }
-fn region_store(flat: bool) -> String {
-    let args = if flat { "site,key" } else { "" };
-    format!("regionCache.set(identity,{{inputs,value,scope:captured.scope,memberInputs:inputs,members:members?members({args}):[]}});")
-}
 pub(crate) fn wire(plan: &Plan, mut script: String) -> Result<String, String> {
     if !enabled(plan) {
         return Ok(script);
@@ -195,7 +191,7 @@ pub(crate) fn wire(plan: &Plan, mut script: String) -> Result<String, String> {
     for (from, to) in HOOKS {
         script = crate::active::events::replace_once(&script, from, to)?;
     }
-    let region = region_store(plan.facts.flat_view.get());
+    let region = crate::bindings::region_store(plan.facts.flat_view.get());
     script = crate::active::events::replace_once(
         &script,
         &region,

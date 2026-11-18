@@ -86,6 +86,15 @@ pub(crate) fn value(
 }
 
 pub(crate) fn inputs(plan: &Plan, codes: Vec<Code>, scope: &Scope) -> Result<Vec<String>, String> {
+    version_inputs(plan, codes, scope, false)
+}
+
+fn version_inputs(
+    plan: &Plan,
+    codes: Vec<Code>,
+    scope: &Scope,
+    membership: bool,
+) -> Result<Vec<String>, String> {
     let mut values = BTreeSet::new();
     let mut pending = codes;
     let mut seen = BTreeSet::new();
@@ -98,12 +107,14 @@ pub(crate) fn inputs(plan: &Plan, codes: Vec<Code>, scope: &Scope) -> Result<Vec
             if i.op == Opcode::LoadDerive && !crate::derive::validates(plan, id) {
                 pending.push(plan.derives[id as usize].body);
             }
-            for (operand, id) in i.op.operands().iter().zip(i.args) {
-                if matches!(operand, exact_plan::Operand::Idx("resources")) {
-                    pending.extend(crate::active::resource_inputs(
-                        plan,
-                        &plan.resources[id as usize],
-                    ));
+            if !membership {
+                for (operand, id) in i.op.operands().iter().zip(i.args) {
+                    if matches!(operand, exact_plan::Operand::Idx("resources")) {
+                        pending.extend(crate::active::resource_inputs(
+                            plan,
+                            &plan.resources[id as usize],
+                        ));
+                    }
                 }
             }
             let value = match i.op {
@@ -112,7 +123,8 @@ pub(crate) fn inputs(plan: &Plan, codes: Vec<Code>, scope: &Scope) -> Result<Vec
                 }
                 Opcode::LoadSlot if plan.router.is_some_and(|r| r.0 == id) => "nav".into(),
                 Opcode::LoadSlot
-                    if crate::leaf_updates::enabled(plan)
+                    if !membership
+                        && crate::leaf_updates::enabled(plan)
                         && crate::leaf_updates::slots(plan).contains(&id) =>
                 {
                     continue
@@ -143,7 +155,7 @@ pub(crate) fn inputs(plan: &Plan, codes: Vec<Code>, scope: &Scope) -> Result<Vec
     if !scope.flat {
         values.extend(scope.values(plan));
     }
-    if plan.facts.development {
+    if plan.facts.development && !membership {
         values.insert("hostStyles".into());
     }
     Ok(values.into_iter().collect())
@@ -302,9 +314,42 @@ pub(crate) fn hidden(
     let inert = inert
         .strip_prefix(",inert:")
         .ok_or("hidden region needs its declared inert expression")?;
+    let mut membership = members::Membership::default();
     let members = (scoped(plan) && plan.router.is_some())
-        .then(|| members::tree(plan, Some(NodesId(id as u32)), node.arm, scope))
+        .then(|| {
+            members::tree(
+                plan,
+                Some(NodesId(id as u32)),
+                node.arm,
+                scope,
+                &mut membership,
+            )
+        })
         .transpose()?;
+    if membership.collection {
+        plan.facts.member_collection.set(true);
+    }
+    // A slot owned below this visit can have many live values. Its plan id
+    // alone cannot name the member's value without visiting the instances.
+    let named_inputs = membership.collection
+        && !crate::active::walk(plan, membership.codes.clone())
+            .iter()
+            .any(|i| i.op == Opcode::LoadSlot && plan.slots[i.args[0] as usize].owner.is_some());
+    let narrow = if named_inputs {
+        let inputs = version_inputs(plan, membership.codes, scope, true)?;
+        (inputs != deps).then(|| {
+            // Membership inputs form a suffix of the visible snapshot. Flat
+            // readers append the same lexical captures to both versions.
+            deps.retain(|dep| !inputs.contains(dep));
+            deps.extend(inputs.iter().cloned());
+            crate::shapes::inputs(plan, scope, inputs)
+        })
+    } else {
+        None
+    };
+    if narrow.is_some() {
+        plan.facts.member_version.set(true);
+    }
     let region = if plan.facts.development {
         let runtime = crate::viewport_list::retained(plan)?;
         if scope.flat {
@@ -317,17 +362,26 @@ pub(crate) fn hidden(
     };
     let deps = crate::shapes::inputs(plan, scope, deps);
     Ok(if scope.flat {
-        let version = census.view_functions.read(plan, scope, &deps);
+        let version = match narrow {
+            Some(narrow) => census
+                .view_functions
+                .read_member_version(plan, scope, &deps, &narrow),
+            None => census.view_functions.read(plan, scope, &deps),
+        };
         let compute = census.view_functions.callback(plan, scope, &body);
         let members = members.map_or_else(
             || "null".into(),
-            |body| census.view_functions.read(plan, scope, &body),
+            |(body, _)| census.view_functions.read(plan, scope, &body),
         );
         let env = crate::shapes::capture(plan, scope);
         format!("{region}({id},k,!({inert}),{version},{compute},{members}{env})")
     } else {
-        let members = members.map_or_else(String::new, |body| format!(",()=>{body}"));
-        format!("{region}({id},k,!({inert}),()=>{deps},()=>{body}{members})")
+        let members = members.map_or_else(String::new, |(body, _)| format!(",()=>{body}"));
+        let version = narrow.map_or_else(
+            || format!("()=>{deps}"),
+            |narrow| format!("m=>m?{narrow}:{deps}"),
+        );
+        format!("{region}({id},k,!({inert}),{version},()=>{body}{members})")
     })
 }
 pub(crate) fn rollback(source: &str, cold: bool) -> Result<String, String> {
@@ -558,6 +612,13 @@ pub(crate) fn runtime(scoped: bool) -> Result<String, String> {
     }
     scoped_runtime(RUNTIME)
 }
+
+pub(crate) fn region_store(flat: bool) -> String {
+    let args = if flat { "site,key" } else { "" };
+    format!(
+        "regionCache.set(identity,{{inputs,value,scope:captured.scope,memberInputs:inputs,members:members?members({args}):[]}});"
+    )
+}
 fn scoped_runtime(source: &str) -> Result<String, String> {
     let mut runtime = source.to_owned();
     for (from,to,count) in [
@@ -578,9 +639,11 @@ fn scoped_runtime(source: &str) -> Result<String, String> {
     ] {
         runtime = crate::active::events::replace_once(&runtime, from, to)?;
     }
-    runtime = crate::active::events::replace_once(&runtime,
+    runtime = crate::active::events::replace_once(
+        &runtime,
         "regionCache.set(identity,{inputs,value,scope:captured.scope});",
-        "regionCache.set(identity,{inputs,value,scope:captured.scope,memberInputs:inputs,members:members?members():[]});")?;
+        &region_store(false),
+    )?;
     runtime = crate::active::events::replace_once(
         &runtime,
         "const inputs=version();if(old&&",
@@ -619,6 +682,38 @@ fn hooks(source: &str, rows: &[(&str, &str)]) -> Result<String, String> {
     }
     Ok(source)
 }
+
+const MEMBER_EQUAL: &str = "inputs.length===old.memberInputs.length&&inputs.every((v,i)=>cacheEqual(v,old.memberInputs[i]))";
+const MEMBER_EQUAL_FLAT: &str = "shapeSameInputs(inputs,old.memberInputs)";
+
+fn membership_version(source: &str, flat: bool) -> Result<String, String> {
+    let (read, narrow) = if flat {
+        ("version(site,key)", "version(site,key,true)")
+    } else {
+        ("version()", "version(true)")
+    };
+    let equal = if flat {
+        MEMBER_EQUAL_FLAT
+    } else {
+        MEMBER_EQUAL
+    };
+    let compare = if flat {
+        "shapeSameInputs(inputs,old.memberInputs.slice(old.memberInputs.length-inputs.length))"
+    } else {
+        "inputs.every((v,i)=>cacheEqual(v,old.memberInputs[old.memberInputs.length-inputs.length+i]))"
+    };
+    hooks(
+        source,
+        &[
+            (read, narrow),
+            (
+                &format!("if({equal})return old;"),
+                &format!("if({compare}){{old.memberInputs=inputs;return old;}}"),
+            ),
+        ],
+    )
+}
+
 pub(crate) fn scope_runtime(
     plan: &Plan,
     runtime: &str,
@@ -628,15 +723,32 @@ pub(crate) fn scope_runtime(
     let membership = if !covered {
         String::new()
     } else if plan.facts.flat_view.get() {
-        hooks(include_str!("binding-members.js"), &[
-            ("scopeCovered(identity,old,version,members)", "scopeCovered(identity,old,version,members,site,key)"),
-            ("version()", "version(site,key)"),
-            ("members()", "members(site,key)"),
-            ("inputs.length===old.memberInputs.length&&inputs.every((v,i)=>cacheEqual(v,old.memberInputs[i]))", "shapeSameInputs(inputs,old.memberInputs)"),
-        ])?
+        hooks(
+            include_str!("binding-members.js"),
+            &[
+                (
+                    "scopeCovered(identity,old,version,members)",
+                    "scopeCovered(identity,old,version,members,site,key)",
+                ),
+                ("version()", "version(site,key)"),
+                ("members()", "members(site,key)"),
+                (MEMBER_EQUAL, MEMBER_EQUAL_FLAT),
+            ],
+        )?
     } else {
         include_str!("binding-members.js").into()
     };
+    let membership = if plan.facts.member_version.get() {
+        membership_version(&membership, plan.facts.flat_view.get())?
+    } else {
+        membership
+    };
+    let membership =
+        if covered && plan.facts.member_collection.get() && crate::viewport_list::enabled(plan) {
+            viewport_members(&membership)?
+        } else {
+            membership
+        };
     Ok(format!(
         "{}{}let bindingVersions=Array({slots}).fill(0);{}",
         crate::shapes::arguments(
@@ -651,6 +763,42 @@ pub(crate) fn scope_runtime(
 pub(crate) fn scope_wire(script: &str) -> Result<String, String> {
     hooks(script, SCOPE_COMMIT_HOOKS)
 }
+
+const PRUNED_CHILD: &str = "if(id.startsWith('n'))next.entries.delete('b|'+id);else{const entry=regionCache.get(id);if(entry)regionCache.set(id,{...entry,scope:kept,invalid:true});}";
+
+fn viewport_members(source: &str) -> Result<String, String> {
+    crate::active::events::replace_once(
+        source,
+        PRUNED_CHILD,
+        "const entry=regionCache.get(id);if(entry)regionCache.set(id,{...entry,scope:kept,invalid:true});else{next.entries.delete('b|'+id);if(viewportRegions.has(id)){bindingCache.delete(id);viewportForget(id);}}",
+    )
+}
+
+#[test]
+fn seeded_viewport_members_refuse_missing_or_duplicate_hook() {
+    assert!(viewport_members(include_str!("binding-members.js")).is_ok());
+    assert!(viewport_members("").is_err());
+    assert!(viewport_members(&PRUNED_CHILD.repeat(2)).is_err());
+}
+
+#[test]
+fn seeded_membership_hooks_require_one_read_and_comparison() {
+    for (flat, read) in [(false, "version()"), (true, "version(site,key)")] {
+        let equal = if flat {
+            MEMBER_EQUAL_FLAT
+        } else {
+            MEMBER_EQUAL
+        };
+        let check = format!("if({equal})return old;");
+        let source = format!("{read};{check}");
+        assert!(membership_version(&source, flat).is_ok());
+        for anchor in [read, &check] {
+            assert!(membership_version(&source.replace(anchor, ""), flat).is_err());
+            assert!(membership_version(&source.replace(anchor, &anchor.repeat(2)), flat).is_err());
+        }
+    }
+}
+
 #[test]
 fn seeded_scope_hooks_refuse_missing_and_duplicate_anchors() {
     for rows in [SCOPE_INSTANCE_HOOKS, SCOPE_COMMIT_HOOKS] {

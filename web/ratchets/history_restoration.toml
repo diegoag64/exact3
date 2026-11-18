@@ -9,5 +9,6 @@
 # Zero-specificity heading margins and pressable sizing in the reset stylesheet.
 # Merged field-path declarations and kept arguments add 15 raw and 26 Brotli bytes.
 # Retained scroller registration and visit frames compose with focus landing.
-raw = 65914
-brotli = 13339
+# Covered rows compare the membership suffix of the visible snapshot.
+raw = 66006
+brotli = 13368

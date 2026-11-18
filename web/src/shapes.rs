@@ -53,13 +53,38 @@ impl ViewFunctions {
     }
 
     pub fn read(&mut self, plan: &Plan, scope: &crate::expr::Scope, expr: &str) -> String {
+        self.read_with(plan, scope, "", expr)
+    }
+
+    pub fn read_member_version(
+        &mut self,
+        plan: &Plan,
+        scope: &crate::expr::Scope,
+        full: &str,
+        members: &str,
+    ) -> String {
+        let branch = if crate::viewport_list::enabled(plan) {
+            "m?"
+        } else {
+            "m ?"
+        };
+        self.read_with(plan, scope, ",m", &format!("{branch}{members}:{full}"))
+    }
+
+    fn read_with(
+        &mut self,
+        plan: &Plan,
+        scope: &crate::expr::Scope,
+        flag: &str,
+        expr: &str,
+    ) -> String {
         let env = environment(plan, scope);
         let params = match env.as_slice() {
             [] => "_,k".into(),
             [one] => format!("{one},k"),
             _ => format!("[{}],k", env.join(",")),
         };
-        self.declare(&params, &format!("return {expr}"))
+        self.declare(&format!("{params}{flag}"), &format!("return {expr}"))
     }
 
     pub fn retained(&mut self, source: &str) -> Result<&'static str, String> {

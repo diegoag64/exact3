@@ -233,6 +233,8 @@ pub(crate) fn script(
         js.push_str("];const k='';");
     }
     plan.facts.view_each.set(false);
+    plan.facts.member_collection.set(false);
+    plan.facts.member_version.set(false);
     let head_helpers = plan.facts.expr_helpers.take();
     let view = view(plan, None, None, census, flat && instances);
     page.view_helpers = plan.facts.expr_helpers.get();
@@ -341,11 +343,8 @@ pub(crate) fn script(
             js.push_str(crate::bindings::EQUALITY);
         }
         let scoped = crate::bindings::scoped(plan);
-        js.push_str(&crate::shapes::kept(
-            plan,
-            crate::bindings::runtime(scoped)?,
-            scoped,
-        )?);
+        let bindings = crate::shapes::kept(plan, crate::bindings::runtime(scoped)?, scoped)?;
+        js.push_str(&bindings);
     }
     js.push_str(&if plan.facts.binding_graph.get() {
         crate::bindings::rollback(&runtime, plan.facts.cold_region.is_some())?

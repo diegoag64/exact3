@@ -2,12 +2,12 @@
   "apps/web-fixture/turn": {
     "exit": 0,
     "files": {
-      "404.html": "61f20de0d175f655eea3ccd3ed3a0dcc49dcde8359d8c980374c356d539a160d",
-      "cart/index.html": "9231e4e350f315c5014607726cac858016bf094d497cc6da3fd72ce9108b80bc",
-      "collection/index.html": "e2a50c669974aa7530a5b0da5741fd259612cf61bad7b5e1c9794a84f069c7a9",
-      "index.html": "83fc0d006558dbbc801bca667c49e1193edd7074fe0df97b7e9b6eee56f51749",
+      "404.html": "41d95172f90af43b6a4546737ceec051aee63bdf517ae9551f9bad9e6c216e24",
+      "cart/index.html": "6dc1d4b6a02e7f3bbe4b97af1a9183eba9460e3c1df8e729ef44e1cba2af975f",
+      "collection/index.html": "d9601a3c265847ed952fc2536b9c499912a6758e3cf80fc03cb16537ae882460",
+      "index.html": "b34da1e7eddf253ef41469230ef814d681293d3191cf7065cb317e07bad8d383",
       "routes.json": "ad3844ee6ff101ab339a2b2ecc255e4998055d95b2daf3cb049850fcb20ece49",
-      "search/index.html": "9f412f200ff2ddb43d26e669e3a88240b9908fadbfca55334ac1007acaa397c7"
+      "search/index.html": "603218aa4a086546e9a8514918b7ba8d5b71c0e714c1c6f2e63fc729677df5f5"
     },
     "inputs_sha256": "b83d5232031015b6916ed87776bb9e01a79ac1a69fa0830cb8d642e676967209"
   }

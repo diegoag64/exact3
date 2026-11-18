@@ -124,27 +124,25 @@ fn turn_mechanisms_are_priced() {
 fn turn_capture_publication_costs() {
     use std::{collections::BTreeSet, io::Write};
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let baseline: serde_json::Value =
-        serde_json::from_value(recorded::json("events-baseline")).unwrap();
-    let mut apps = baseline
-        .as_object()
-        .unwrap()
-        .keys()
-        .cloned()
-        .collect::<BTreeSet<_>>();
-    apps.extend(
-        [
-            "turn",
-            "turn-shop",
-            "reach",
-            "requests",
-            "state-inputs",
-            "routes/links",
-            "routes/navigate",
-            "dynamic-controls",
-        ]
-        .map(|s| format!("apps/web-fixture/{s}")),
-    );
+    let development = std::env::var_os("EXACT_TURN_DEV_COSTS").is_some();
+    let fixture = |name: &str| format!("apps/web-fixture/{name}");
+    let mut apps =
+        BTreeSet::from(["turn", "turn-shop", "turn-startup/8", "turn-startup/64"].map(fixture));
+    if !development {
+        let baseline = recorded::json("events-baseline");
+        apps.extend(baseline.as_object().unwrap().keys().cloned());
+        apps.extend(
+            [
+                "reach",
+                "requests",
+                "state-inputs",
+                "routes/links",
+                "routes/navigate",
+                "dynamic-controls",
+            ]
+            .map(fixture),
+        );
+    }
     let temp = tempfile::tempdir().unwrap();
     let mut rows = vec![];
     let mut scripts = vec![];
@@ -156,7 +154,7 @@ fn turn_capture_publication_costs() {
         let result = exact_static_web::build(&exact_static_web::Build {
             app: root.join(app),
             out: site.clone(),
-            development: false,
+            development,
             fragment: None,
         });
         if result.exit_code != 0 {

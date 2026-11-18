@@ -22,7 +22,7 @@ fn leaf_updates_require_direct_leaf_reads_and_refuse_every_missing_hook() {
     }
     for flat in [false, true] {
         plan.facts.flat_view.set(flat);
-        let region = region_store(flat);
+        let region = crate::bindings::region_store(flat);
         let anchors = HOOKS.iter().map(|(from, _)| *from).chain([
             "const bindingCache=new Map(),regionCache=new Map();",
             region.as_str(),
