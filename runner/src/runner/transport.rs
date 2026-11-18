@@ -10,28 +10,31 @@
 use super::*;
 use crate::transport::{Answer, Out, Seen, SOURCE};
 
+type TransportStood = fn(
+    &mut crate::transport::Transport,
+    &Plan,
+    &mut Out<'_>,
+    f64,
+    bool,
+    Vec<Seen>,
+    &mut Vec<String>,
+);
+type TransportFollow = fn(
+    &mut crate::transport::Transport,
+    &Plan,
+    &mut Out<'_>,
+    f64,
+    bool,
+    &[(f64, Vec<u8>)],
+    &mut Vec<String>,
+);
+
 /// The musical protocol operations, without runner or interpreter entry points.
 pub struct TransportLinks {
-    stood: fn(
-        &mut crate::transport::Transport,
-        &Plan,
-        &mut Out<'_>,
-        f64,
-        bool,
-        Vec<Seen>,
-        &mut Vec<String>,
-    ),
+    stood: TransportStood,
     suspend: fn(&mut crate::transport::Transport, &Plan, &mut Out<'_>, f64, &mut Vec<String>),
     wake: fn(&mut crate::transport::Transport, &Plan, &mut Out<'_>, f64, bool, &mut Vec<String>),
-    follow: fn(
-        &mut crate::transport::Transport,
-        &Plan,
-        &mut Out<'_>,
-        f64,
-        bool,
-        &[(f64, Vec<u8>)],
-        &mut Vec<String>,
-    ),
+    follow: TransportFollow,
     end: fn(
         &mut crate::transport::Transport,
         &Plan,
@@ -64,10 +67,8 @@ impl<D: DataSource> Runner<D> {
         self.links.transport
     }
 
-    /// The gate step's part (LLP 1092 D8): each sequence's gate, its key's
-    /// text while the gate holds, and its six arguments, read now and kept
-    /// for [`Runner::transport_stood`]. A trap, or a key that is no key,
-    /// refuses the commit.
+    /// Read each sequence's gate and, while it holds, its key text and six arguments
+    /// for [`Runner::transport_stood`] (LLP 1092 D8). A trap or invalid key refuses the commit.
     pub(super) fn sequence_step(&mut self) -> Result<(), RunnerError> {
         self.transport.pending = None;
         if self.plan.sequences.is_empty() {
@@ -117,8 +118,7 @@ impl<D: DataSource> Runner<D> {
     }
 
     /// The commit that read the gates stood: arm, restart, edit or stop.
-    /// A background stop the commit asked for (`set_page`) is applied here
-    /// too, after the gates, so a refused commit leaves it unmade.
+    /// Apply a background stop (`set_page`) here after the gates, once the commit stands.
     pub(super) fn transport_stood(&mut self) {
         let suspend = std::mem::take(&mut self.transport.suspend);
         let seen = self.transport.pending.take();
@@ -218,9 +218,7 @@ impl<D: DataSource> Runner<D> {
     /// The last finite track ended at the clock's time: the `ended=`
     /// action, if any, to run as a timer's.
     pub(super) fn transport_end(&mut self) -> Option<ActionsId> {
-        let Some(part) = self.transport_parts() else {
-            return None;
-        };
+        let part = self.transport_parts()?;
         let before = (part.answer)(&self.transport);
         let mut lines = Vec::new();
         let now = self.now_ms;

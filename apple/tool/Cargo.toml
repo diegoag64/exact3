@@ -35,6 +35,9 @@ png = "0.17"
 exact-engine-slice = { path = "../../engine/slice" }
 exact-loader = { path = "../../loader" }
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_native)'] }
+
 [[example]]
 name = "input-core"
 path = "tests/ratchet_inputs/core.rs"

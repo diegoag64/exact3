@@ -119,9 +119,6 @@ fn current_device_products_stay_within_their_ceilings() -> Result<()> {
     }
 }
 
-#[path = "ratchet_inputs/check.rs"]
-#[allow(dead_code)]
-mod input_check;
 #[test]
 #[ignore = "the gate row prepares optimized host products before running this check"]
 fn hello_links_no_scroll_clock_collection_or_timer() {

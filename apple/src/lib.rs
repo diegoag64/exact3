@@ -153,8 +153,7 @@ impl Session {
 /// Bytes are readable for len; the callback remains callable until free.
 /// Links is an owned selection from exact_links_create, transferred exactly once.
 pub unsafe fn create<const INPUTS: bool>(
-    bytes: *const u8,
-    len: usize,
+    (bytes, len): (*const u8, usize),
     id: u64,
     width: f32,
     height: f32,
@@ -337,7 +336,7 @@ macro_rules! input_constructors {
             measure: Option<$crate::Measure>,
             links: *mut ::std::ffi::c_void,
         ) -> *mut ::std::ffi::c_void {
-            $crate::create::<$inputs>(bytes, len, id, width, height, font, measure, links)
+            $crate::create::<$inputs>((bytes, len), id, width, height, font, measure, links)
         }
     };
 }
