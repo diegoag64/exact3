@@ -577,7 +577,7 @@ pub(crate) fn instances(
             if !plan
                 .slots
                 .iter()
-                .any(|s| s.owner == Some(owner) && crate::resource::sources::delayed(plan, &s))
+                .any(|s| s.owner == Some(owner) && crate::resource::sources::delayed(plan, s))
             {
                 let body = crate::resource::children(plan, None, Some(owner), &mut instrument)?;
                 view = code_replace(&view, &body, &format!("(routeLocal({i},k),{body})"));
@@ -654,7 +654,7 @@ pub(crate) fn instances(
     let runtime = if plan
         .slots
         .iter()
-        .any(|s| s.owner.is_some() && crate::resource::sources::delayed(plan, &s))
+        .any(|s| s.owner.is_some() && crate::resource::sources::delayed(plan, s))
     {
         checked_route_hooks(
             runtime,

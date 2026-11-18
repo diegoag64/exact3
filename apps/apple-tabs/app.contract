@@ -25,10 +25,10 @@ component App
         for e in stack(nav) key=e.id
           column navigationKey=`${e.id}` position="absolute" inset=0 navigationBar="none" testId=`screen-${e.name}`
             if e.name == "home"
-              button press=detail width="100%" height=60 testId="pending"
+              button appearance="none" press=detail width="100%" height=60 testId="pending"
                 text "Products" font-size=20
               for item in items key=item.id
-                button press=detail width="100%" height=60 testId=`row-${item.id}`
+                button appearance="none" press=detail width="100%" height=60 testId=`row-${item.id}`
                   text item.title font-size=20
             if e.name == "detail"
               text "Product detail" width="100%" height=60 testId="detail-title"

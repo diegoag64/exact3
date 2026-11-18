@@ -438,7 +438,7 @@ fn seeded_src3_initializers_admit_earlier_state_and_refuse_unavailable_inputs() 
         .iter()
         .find(|s| plan.str(s.name) == "draft")
         .unwrap();
-    state(&plan, &slot).unwrap();
+    state(&plan, slot).unwrap();
     let mut seeded = plan.clone();
     seeded.slots.swap(0, 1);
     let slot = seeded
@@ -446,7 +446,7 @@ fn seeded_src3_initializers_admit_earlier_state_and_refuse_unavailable_inputs() 
         .iter()
         .find(|s| seeded.str(s.name) == "draft")
         .unwrap();
-    let refusal = state(&crate::plan::Plan::new(&seeded), &slot).unwrap_err();
+    let refusal = state(&crate::plan::Plan::new(&seeded), slot).unwrap_err();
     assert!(
         refusal.contains("initializer `draft`") && refusal.contains("reads state `draft`"),
         "{refusal}"

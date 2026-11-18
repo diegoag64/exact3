@@ -1,14 +1,18 @@
 //! Studio's four rows on the fixture and notes, through the built CLI.
 mod support;
 use std::path::Path;
-use support::walk::interfaces::{self, FEED, NOTES};
+use support::walk::interfaces::{
+    self,
+    fixtures::{feed, notes},
+    FEED, NOTES,
+};
 use support::{exact, Scratch};
 
 #[test]
 fn feed_four_rows_engine() {
     let scratch = Scratch::new("feed-rows");
     let app = scratch.0.join("app");
-    interfaces::feed(
+    feed(
         &app,
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/web-fixture/feed"),
     );
@@ -23,7 +27,7 @@ fn notes_four_rows_engine() {
     let scratch = Scratch::new("notes-rows");
     let app = scratch.0.join("app");
     support::copy_app(&app);
-    interfaces::notes(&app);
+    notes(&app);
     let result = interfaces::run_walk(&app, None, &NOTES);
     let _ = exact(&app, &["close"]);
     eprintln!("notes engine four rows: {result:?}");
@@ -47,7 +51,7 @@ enum Seed {
 fn seeded(seed: Seed) -> String {
     let scratch = Scratch::new(&format!("rows-{seed:?}"));
     let app = scratch.0.join("app");
-    interfaces::feed(
+    feed(
         &app,
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/web-fixture/feed"),
     );
@@ -151,7 +155,7 @@ fn seeded_walk_surface_refuses_absent_and_duplicate_anchors() {
         std::fs::create_dir_all(&original).unwrap();
         std::fs::write(original.join("app.contract"), "    column\n".repeat(repeat)).unwrap();
         let app = scratch.0.join("app");
-        assert!(std::panic::catch_unwind(|| interfaces::feed(&app, &original)).is_err());
+        assert!(std::panic::catch_unwind(|| feed(&app, &original)).is_err());
     }
 }
 
@@ -170,16 +174,13 @@ fn seeded_inspection_surfaces_refuse_missing_and_repeated_text_anchors() {
             ),
         )
         .unwrap();
-        assert!(
-            std::panic::catch_unwind(|| interfaces::feed(&scratch.0.join("app"), &original))
-                .is_err()
-        );
+        assert!(std::panic::catch_unwind(|| feed(&scratch.0.join("app"), &original)).is_err());
         std::fs::write(
             original.join("app.contract"),
             "h1 \"Page not found\"\n".repeat(repeat),
         )
         .unwrap();
-        assert!(std::panic::catch_unwind(|| interfaces::notes(&original)).is_err());
+        assert!(std::panic::catch_unwind(|| notes(&original)).is_err());
     }
 }
 

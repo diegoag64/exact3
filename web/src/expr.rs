@@ -186,11 +186,13 @@ fn indexed_fact(plan: &Plan) -> bool {
 /// The names the rows and arms around an expression bind, outermost first,
 /// one frame a row or arm, as the runner pushes them (LoadItem, LoadIndex and
 /// LoadBound count frames from the innermost).
+type Frame = (Option<String>, Option<String>, bool, Option<u32>);
+
 #[derive(Clone, Default)]
 pub(crate) struct Scope {
     pub turns: bool,
     pub alternatives: bool,
-    frames: Vec<(Option<String>, Option<String>, bool, Option<u32>)>,
+    frames: Vec<Frame>,
     shift: u32,
 }
 
@@ -277,7 +279,7 @@ impl Scope {
             })
             .collect()
     }
-    fn frame(&self, depth: u64) -> Option<&(Option<String>, Option<String>, bool, Option<u32>)> {
+    fn frame(&self, depth: u64) -> Option<&Frame> {
         self.frames.iter().rev().nth(depth as usize)
     }
 }

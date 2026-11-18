@@ -7,5 +7,9 @@
 {"command":"cargo test -p exact-apple-tool --test product_paths device_products_ignore_checkout_path -- --ignored --exact --nocapture","build_prepare":"cargo run -p exact-apple-tool -- prebuild device","build_seconds":2.232489041,"seconds":993.161922333},
 {"command":"cargo test -p exact-engine-wire","build_seconds":1.30965136596933,"seconds":14.916547375032678},
 {"command":"bun test web/tests/viewport-browser.test.mjs","seconds":27.39135778596392,"build_seconds":0.0},
+{"command":"cargo test -p exact-static-web --test events","seconds":8.522742231027223,"build_seconds":0.0},
+{"command":"cargo test --locked --manifest-path trials/app-census/Cargo.toml --no-run","seconds":0.11555573699297383,"build_seconds":0.0},
+{"command":"prepare: bun install --frozen-lockfile && cargo build -p exact-web-js && touch \"${CARGO_TARGET_DIR:-target}/debug/exact-web-js\"\ncheck: bun test ./host/web-js/build.test.mjs ./host/web-js/module-seam.test.mjs ./host/web-js/files.test.js ./host/web-js/scroll-timelines.test.mjs ./host/web-js/rust-module-load.test.mjs ./host/web-js/watched-topics.test.mjs ./tools/browser/test.test.mjs --timeout 15000","seconds":20.01518062094692,"build_seconds":0.0},
+{"command":"prepare: bun install --frozen-lockfile && cargo build -p exact-web-js && touch \"${CARGO_TARGET_DIR:-target}/debug/exact-web-js\"\ncheck: bun test ./host/web-js/build.test.mjs ./host/web-js/module-seam.test.mjs ./host/web-js/files.test.js ./host/web-js/scroll-timelines.test.mjs ./host/web-js/rust-module-load.test.mjs ./host/web-js/watched-topics.test.mjs --timeout 15000","seconds":18.10373062203871,"build_seconds":0.0},
 {"command":"cargo test -p exact-static-web --lib --bins -- --ignored --skip cases_for_the_browser --skip nodes_cases_for_browser --skip constant_style_census --skip route_shell_builds_one_document_per_pattern","seconds":5.1706247619586065,"build_seconds":2.62}
 ]

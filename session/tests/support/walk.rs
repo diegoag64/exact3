@@ -299,10 +299,9 @@ fn steps(
 /// `lookup` is `inspect`'s inverse: the inspected title's place answers the node inspected
 /// and its sibling row's, each under its rows' keys, outermost first, on every host; a place
 /// that is no declaration is refused; one whose node is not mounted answers none.
-fn lookups(
-    inspected: &Value,
-    at: &dyn Fn(&'static str, &[&str]) -> Result<Value, Wrong>,
-) -> Result<(), Wrong> {
+type Lookup<'a> = dyn Fn(&'static str, &[&str]) -> Result<Value, Wrong> + 'a;
+
+fn lookups(inspected: &Value, at: &Lookup<'_>) -> Result<(), Wrong> {
     let p = &inspected["result"]["place"];
     let place = format!("app.contract:{}:{}", p["line"], p["col"]);
     let e = at("lookup the title's place", &["lookup", &place])?;

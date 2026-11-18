@@ -561,12 +561,7 @@ fn control_runtime(
     } else {
         "node._control=row.control;controlRepair(node);node._press=row.press;"
     };
-    hook(
-        html,
-        "node._press=row.press;",
-        &children,
-        "control children",
-    )?;
+    hook(html, "node._press=row.press;", children, "control children")?;
     let call = if html.contains("n._events[id](e)") {
         "n._events[id](e)"
     } else {

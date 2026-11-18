@@ -63,10 +63,10 @@ async function refuses(check,seed){
  console.info('VIEWPORT_SEED_REFUSED='+JSON.stringify({seed:++refusedSeeds,reason:reason.slice(0,700)}));
 }
 
-async function layoutAcceptance(seed=s=>s){
+async function layoutAcceptance(seed=s=>s,scrollbar=16){
  for(const name of ['data','data-dev'])await page(name,800,async(e,send)=>{
   expect(await e(`document.querySelector('[data-testid=size]').textContent`)).toBe('800,600');
-  await e(`document.documentElement.style.cssText='overflow:scroll;width:399.5px';dispatchEvent(new Event('resize'));`);await frames(e);
+  await e(`document.head.appendChild(Object.assign(document.createElement('style'),{textContent:'::-webkit-scrollbar{width:${scrollbar}px;height:${scrollbar}px}'}));document.documentElement.style.cssText='overflow:scroll;width:399.5px';dispatchEvent(new Event('resize'));`);await frames(e);
   expect(await e(`document.querySelector('[data-testid=size]').textContent`)).toBe('800,600');
   expect(await e(`document.documentElement.clientHeight<innerHeight`)).toBe(true);
   await send('Emulation.setDeviceMetricsOverride',{width:640,height:480,deviceScaleFactor:1,mobile:false});await frames(e);
@@ -77,6 +77,7 @@ async function layoutAcceptance(seed=s=>s){
 test('layout viewport includes classic scrollbars and ignores document CSS widths',async()=>{await layoutAcceptance();},60000);
 test('content-box measurement seed fails the same viewport acceptance',async()=>{
  await refuses(layoutAcceptance,s=>once(s,'read:()=>[Math.round(innerWidth),Math.round(innerHeight)]','read:()=>[document.documentElement.clientWidth,document.documentElement.clientHeight]'));
+ await expect(layoutAcceptance(s=>s,0)).rejects.toThrow();
 },60000);
 const lifetimeProbe=`globalThis.viewportListeners=[];const add=globalThis.addEventListener,remove=globalThis.removeEventListener;globalThis.addEventListener=function(type,callback,...rest){if(['resize','scroll','orientationchange','geometrychange','change'].includes(type))viewportListeners.push({type,callback,live:true});return add.call(this,type,callback,...rest);};globalThis.removeEventListener=function(type,callback,...rest){for(const row of viewportListeners)if(row.type===type&&row.callback===callback)row.live=false;return remove.call(this,type,callback,...rest);};globalThis.liveViewportListeners=()=>viewportListeners.filter(v=>v.live).map(v=>v.type);globalThis.viewportSamplesProbe=0;`;
 async function lifetimeAcceptance(seed=s=>s){

@@ -206,7 +206,7 @@ fn browser(apps: &[(&str, &str)]) {
                 ),
                 (
                     "unreachable-entry-kept",
-                    "target=!traversing&&published&&changed&&(",
+                    "target=!traversing&&published&&!tabChanged&&now.length<old.length&&changed&&(",
                     "target=!traversing&&published&&changed&&(entries[at+1]||",
                 ),
             ] {

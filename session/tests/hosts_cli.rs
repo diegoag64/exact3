@@ -615,11 +615,13 @@ fn replacing_prepared_binaries_keeps_the_harness_snapshot() {
     let source = scratch.0.join("source");
     let held = scratch.0.join("held");
     std::fs::create_dir_all(&source).unwrap();
-    for name in ["exact"] {
+    {
+        let name = "exact";
         std::fs::write(source.join(name), b"prepared").unwrap();
     }
     support::snapshot(&source, &held);
-    for name in ["exact"] {
+    {
+        let name = "exact";
         let replacement = source.join("new");
         std::fs::write(&replacement, b"replacement").unwrap();
         std::fs::rename(replacement, source.join(name)).unwrap();

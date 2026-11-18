@@ -22,6 +22,7 @@ name = "app-census"
 version = "0.1.0"
 dependencies = [
  "brotli",
+ "brotlic",
  "caltrain",
  "contract",
  "contract-lower",
@@ -30,6 +31,7 @@ dependencies = [
  "exact-engine-api",
  "exact-engine-images",
  "exact-engine-interim",
+ "exact-forma",
  "exact-kernel",
  "exact-location",
  "exact-markdown",
@@ -45,7 +47,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
- "toml 0.8.23",
+ "toml 1.2.1+spec-1.1.0",
  "url",
 ]
 

@@ -1,37 +1,37 @@
 //! The static web tier: settled Contract trees become documents (LLP 1172.011 E1, E14).
 #![forbid(unsafe_code)]
 
-mod active;
-mod admission;
-mod assets;
-mod bindings;
-mod census;
-mod commands;
-mod derive;
-mod diagnostic;
-mod expr;
-mod head;
-mod leaf_updates;
-mod lowering;
-mod markup;
-mod mutation;
-mod native_route;
-mod number_rows;
-mod output;
-mod plan;
-mod projection;
-mod provenance;
+pub(crate) mod active;
+pub(crate) mod admission;
+pub(crate) mod assets;
+pub(crate) mod bindings;
+pub(crate) mod census;
+pub(crate) mod commands;
+pub(crate) mod derive;
+pub(crate) mod diagnostic;
+pub(crate) mod expr;
+pub(crate) mod head;
+pub(crate) mod leaf_updates;
+pub(crate) mod lowering;
+pub(crate) mod markup;
+pub(crate) mod mutation;
+pub(crate) mod native_route;
+pub(crate) mod number_rows;
+pub(crate) mod output;
+pub(crate) mod plan;
+pub(crate) mod projection;
+pub(crate) mod provenance;
 #[cfg(test)]
 #[path = "../tests/support/records.rs"]
-mod recorded;
-mod regions;
-mod resource;
-mod routes;
-mod snapshot;
-mod tokens;
-mod turn_work;
-mod url_inputs;
-mod viewport_list;
+pub(crate) mod recorded;
+pub(crate) mod regions;
+pub(crate) mod resource;
+pub(crate) mod routes;
+pub(crate) mod snapshot;
+pub(crate) mod tokens;
+pub(crate) mod turn_work;
+pub(crate) mod url_inputs;
+pub(crate) mod viewport_list;
 
 use std::{collections::BTreeMap, path::PathBuf, time::Instant};
 
@@ -71,7 +71,7 @@ pub struct Build {
     pub fragment: Option<String>,
 }
 
-struct Prepared {
+pub(crate) struct Prepared {
     regions: Option<serde_json::Value>,
     files: BTreeMap<String, Vec<u8>>,
     inputs_sha256: String,
@@ -131,7 +131,7 @@ fn prepare(options: &Build) -> Result<Prepared, Vec<Diagnostic>> {
     prepare_recorded(options, &mut census::Census::default())
 }
 
-fn prepare_recorded(
+pub(crate) fn prepare_recorded(
     options: &Build,
     census: &mut census::Census,
 ) -> Result<Prepared, Vec<Diagnostic>> {
@@ -598,13 +598,13 @@ pub(crate) fn document(title: &str, lang: &str, content: &str) -> String {
 }
 
 #[cfg(test)]
-mod census_tests;
+pub(crate) mod census_tests;
 #[cfg(test)]
-mod expr_tests;
+pub(crate) mod expr_tests;
 #[cfg(test)]
-mod regressions_tests;
+pub(crate) mod regressions_tests;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 #[cfg(test)]
-mod route_tests;
+pub(crate) mod route_tests;

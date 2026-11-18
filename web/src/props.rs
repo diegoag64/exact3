@@ -588,7 +588,7 @@ fn possible_id(plan: &crate::plan::Plan, site: usize, name: &str) -> bool {
     let mut found = false;
     crate::expr::finite(plan, binding.expr, &id_scope(plan, site), &mut |v| {
         found |= v.text() == name;
-        Ok(crate::resource::quote(&v.text()))
+        Ok(crate::resource::quote(v.text()))
     })
     .is_ok()
         && found
@@ -623,18 +623,6 @@ pub(crate) fn target_site(
 }
 /// Per-site attributes share the same declaration and value printer. References
 /// select a lifetime before emission; a repeated target follows its row's key.
-#[cfg(test)]
-pub(crate) fn expression_at(
-    plan: &crate::plan::Plan,
-    site: usize,
-    id: PropId,
-    value: &str,
-    tag: &str,
-    ns: &str,
-) -> Result<String, String> {
-    expression_scoped(plan, site, id, value, tag, ns, &id_scope(plan, site))
-}
-
 pub(crate) fn expression_scoped(
     plan: &crate::plan::Plan,
     site: usize,
@@ -703,7 +691,7 @@ pub(crate) fn expression_scoped(
                 .find(|b| b.kind == exact_plan::BindingKind::Prop && b.id == id as u16)
                 .ok_or("reference binding is absent")?;
             let reference = crate::expr::lower(plan, binding.expr, scope)?;
-            match crate::expr::finite(plan, binding.expr, scope, &mut |v| resolve(&v.text())) {
+            match crate::expr::finite(plan, binding.expr, scope, &mut |v| resolve(v.text())) {
                 Ok(value) => value,
                 Err(_) => {
                     let matches = (0..plan.nodes.len())

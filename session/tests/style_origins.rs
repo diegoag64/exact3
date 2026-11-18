@@ -68,7 +68,7 @@ fn shared_alias_dial_and_default_origins_use_their_own_ranges() {
     std::fs::create_dir_all(&app).unwrap();
     std::fs::write(app.join("app.contract"),"style Shared\n  opacity=0.7\n\ncomponent App\n  view\n    column direction=\"rtl\"\n      text \"shared\" class=Shared color=\"ink\" testId=\"child\"\n      text \"default\" testId=\"plain\"\n").unwrap();
     std::fs::write(app.join("app.forma"),"forma origins\n\ndials\n  accent: color = #123456\n\ntheme\n  base = accent\n  ink = base\n").unwrap();
-    let result = (|| {
+    {
         let mut engine = Interim::new(&app.join("app.contract"), 1).unwrap();
         engine.open("/").unwrap();
         let Ok(Answered::Node(Some(node))) = engine.sync(Question::Find {
@@ -115,9 +115,8 @@ fn shared_alias_dial_and_default_origins_use_their_own_ranges() {
             engine.style_trace_from(node, "text_color", &table).unwrap(),
             token
         );
-    })();
+    }
     std::fs::remove_dir_all(&app).unwrap();
-    result
 }
 
 #[test]

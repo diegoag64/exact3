@@ -296,7 +296,7 @@ pub(crate) fn script(
             &format!(
                 "const r=document.currentScript.parentElement;{}{}{definitions}",
                 crate::derive::equality(),
-                &crate::derive::runtime(crate::bindings::scoped(plan))?
+                crate::derive::runtime(crate::bindings::scoped(plan))?
             ),
         )?;
     }
@@ -327,7 +327,7 @@ pub(crate) fn script(
             &kinds,
             census.events_multiple,
             include_str!("mutation-dom.js"),
-            &anchor,
+            anchor,
             true,
         )?;
         if census.input {
@@ -336,7 +336,7 @@ pub(crate) fn script(
             crate::active::events::without_input(&dom)?
         }
     } else {
-        crate::active::events::wire(plan, include_str!("mutation-dom.js"), &anchor)?
+        crate::active::events::wire(plan, include_str!("mutation-dom.js"), anchor)?
     };
     let dom = if plan.facts.binding_graph.get() {
         crate::bindings::dom(&dom)?

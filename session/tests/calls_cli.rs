@@ -190,7 +190,10 @@ fn logged(log: &Path, line: &str) {
 /// The calls the carrier ran, and the pid of the last carrier started.
 fn ran(log: &Path) -> (usize, Option<String>) {
     let text = std::fs::read_to_string(log).unwrap_or_default();
-    let pid = text.lines().filter_map(|l| l.strip_prefix("pid ")).last();
+    let pid = text
+        .lines()
+        .filter_map(|l| l.strip_prefix("pid "))
+        .next_back();
     let calls = text.lines().filter(|l| !l.starts_with("pid ")).count();
     (calls, pid.map(String::from))
 }

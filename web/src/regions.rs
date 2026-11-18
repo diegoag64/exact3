@@ -257,7 +257,7 @@ fn top(plan: &Plan, runner: &Runner<()>) -> Result<Value, String> {
         .slot(plan.str(plan.slots[routing.slot().0 as usize].name))
         .ok_or("region router value")?;
     routing
-        .call(plan, Stdlib::Top, &[value.clone()])
+        .call(plan, Stdlib::Top, std::slice::from_ref(value))
         .ok_or("region top".into())
 }
 
@@ -365,7 +365,7 @@ fn dynamic(
     let mut cold_plan = exact_plan::Plan::clone(plan);
     cold_plan
         .timers
-        .retain(|t| !matches!(evaluate(plan, &runner, t.gate), Ok(Value::Bool(false))));
+        .retain(|t| !matches!(evaluate(plan, runner, t.gate), Ok(Value::Bool(false))));
     let mut cold_plan = Plan::new(&cold_plan);
     cold_plan.facts.route_arms = plan.facts.route_arms.clone();
     let prelude = if dynamic_url {

@@ -407,6 +407,7 @@ grow = [
   [138, "`style` and `why <node> <property>` print each resolved value's chain of origins with source-backed token names, and select the reader"],
   [22, "A build target reads its existing host record without launching or moving the checkpoint"],
   [37, "Style and why print the selected declaration, current decision inputs and losing declarations"],
+  [3, "Local closure lint scopes retain complete protocol replies for diagnostics without changing the boundary types"],
 ]
 # +4 (alist1) buys `scroll --to <px>` (session/src/cli.rs).
 ceiling = 5202 # 3897: +15 records the app once for engine edits, hosts and board copies; +5 retains the named refusal for an unregistered host. Includes the qualified 516 lines for handles and stages.

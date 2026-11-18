@@ -26,8 +26,7 @@ pub const NOTES: App = App {
 };
 
 #[path = "walk-fixtures.rs"]
-mod fixtures;
-pub use fixtures::{feed, notes};
+pub mod fixtures;
 
 fn pixels(value: &Value, expected: f64) -> bool {
     value
@@ -246,10 +245,9 @@ pub fn walk(
 /// declaration looks up, a row's under its key, and no answer holds one test id twice under
 /// one key, so the two rows are told apart; a place that is no declaration is refused, and
 /// one whose node is not mounted now answers none.
-fn lookups(
-    source: &str,
-    at: &mut dyn FnMut(&str, &[&str]) -> Result<Value, Wrong>,
-) -> Result<(), Wrong> {
+type Lookup<'a> = dyn FnMut(&str, &[&str]) -> Result<Value, Wrong> + 'a;
+
+fn lookups(source: &str, at: &mut Lookup<'_>) -> Result<(), Wrong> {
     let mut ids: Vec<&str> = source
         .split("testId=\"")
         .skip(1)

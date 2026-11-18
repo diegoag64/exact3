@@ -15,7 +15,7 @@ fn compile_checked(app: &Path, expression: &str, boolean: bool) -> Result<Until,
         format!("component Probe\n  derive observation = {expression}\n  view\n    text \"\"\n");
     let file = contract_syntax::parse(&probe).map_err(|e| e.to_string())?;
     let root = &file.components[0];
-    if root.derives.len() != 1 || root.states.len() != 0 || root.view.len() != 1 {
+    if root.derives.len() != 1 || !root.states.is_empty() || root.view.len() != 1 {
         return Err("give one Contract expression".into());
     }
     let mut expressions = vec![expression.to_string()];

@@ -37,7 +37,7 @@ fn the_web_host_conforms() {
 }
 
 #[test]
-fn journey_publication_names_its_missing_containing_block() {
+fn journey_publication_names_its_pending_resource_projection() {
     let scratch = tempfile::tempdir().unwrap();
     let app = scratch.path().join("app");
     exact_session::copy_app(
@@ -58,7 +58,7 @@ fn journey_publication_names_its_missing_containing_block() {
         Err(e) => e,
     };
     assert!(
-        error.contains("percentage-height root containing block"),
+        error.contains("resource text needs a scalar projection"),
         "{error}"
     );
 }

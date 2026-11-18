@@ -5,6 +5,10 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 [dependencies]
+exact-forma = { path = "../../forma" }
+exact-op = { path = "../../cli/op" }
+sha2 = "0.10"
+brotlic = "0.8.4"
 exact-markdown = { path = "../../markdown" }
 url = "2"
 exact-location = { path = "../../location" }
@@ -27,10 +31,8 @@ serde = { version = "1", features = ["derive"] }
 exact-route = { path = "../../route" }
 caltrain = { path = "../../apps/caltrain" }
 [dev-dependencies]
-sha2 = "0.10"
 tempfile = "3"
-toml = "0.8"
-exact-op = { path = "../../cli/op" }
+toml = "1"
 brotli = "8"
 
 [patch.crates-io]

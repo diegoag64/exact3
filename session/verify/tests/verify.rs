@@ -186,7 +186,11 @@ fn caltrain_reaches_home_through_its_answers() {
     let app = tree().join("apps/caltrain");
     let r =
         verify(&app, &Options::default(), exact_session::built_carrier(), Some(answers)).unwrap();
-    states_every_fact(&r).unwrap();
+    caltrain_claims(&r);
+}
+
+fn caltrain_claims(r: &Receipt) {
+    states_every_fact(r).unwrap();
     assert!(r.to_string().contains("app call answers ("), "{r}");
     let unread = "the scene has no kind for Image";
     let reachability = r.claim(Fact::Reachability).to_string();
@@ -239,9 +243,7 @@ fn hourly_caltrain_through_its_built_carrier() {
     caltrain_copy(&copy);
     let r = receipt(&copy, &Options::default());
     let _ = std::fs::remove_dir_all(&copy);
-    states_every_fact(&r).unwrap();
-    assert!(r.claim(Fact::Reachability).to_string().contains("home by `open /`"), "{r}");
-    assert!(r.to_string().contains("app call answers ("), "{r}");
+    caltrain_claims(&r);
 }
 
 /// A control whose name empties in a reachable state is false; the fresh session replays

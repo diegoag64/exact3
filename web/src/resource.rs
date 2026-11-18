@@ -49,7 +49,7 @@ fn transactional_fact(plan: &Plan) -> bool {
         || plan
             .slots
             .iter()
-            .any(|s| s.owner.is_some() && sources::delayed(plan, &s))
+            .any(|s| s.owner.is_some() && sources::delayed(plan, s))
         || crate::active::events::multiple(plan)
         || sources::keyed(plan)
         || crate::admission::clock::enabled(plan)
@@ -686,7 +686,7 @@ fn nested(
                 "...each({subject},([v,x])=>((items,indices)=>{})([v,...items],[x,...indices]),([v,x],key)=>((items,indices)=>{{const k='r{id}:'+key;return {a}}})([v,...items],[x,...indices]))",key()?),
             (RegionKind::Each, [a]) if joined => format!(
                 "...each({subject},v=>((items)=>{})([v,...items]),(v,key)=>((items)=>{{const k='r{id}:'+key;return {a}}})([v,...items]))", key()?),
-            (RegionKind::Each, [a]) if crate::bindings::scoped(plan) || plan.slots.iter().any(|s| s.owner.is_some() && sources::delayed(plan, &s)) => format!("...each({subject},{}=>{},({row},key)=>((parentKey)=>{{const k=JSON.stringify([...JSON.parse(parentKey||'[]'),[{id},key]]);return {a}}})(k))", if index.is_some() { format!("({row})") } else { row.clone() }, key()?),
+            (RegionKind::Each, [a]) if crate::bindings::scoped(plan) || plan.slots.iter().any(|s| s.owner.is_some() && sources::delayed(plan, s)) => format!("...each({subject},{}=>{},({row},key)=>((parentKey)=>{{const k=JSON.stringify([...JSON.parse(parentKey||'[]'),[{id},key]]);return {a}}})(k))", if index.is_some() { format!("({row})") } else { row.clone() }, key()?),
             (RegionKind::Each, [a]) => format!("...each({subject},{}=>{},({row},key)=>{{const k='r{id}:'+key;return {a}}})", if index.is_some() { format!("({row})") } else { row.clone() }, key()?),
             (RegionKind::Match, [a,b]) if indexed => format!("...(({v})=>((items,indices)=>{v}===null?{b}:{a})([{v},...items],[undefined,...indices]))({subject})"),
             (RegionKind::Match, [a, b]) => format!("...(({v})=>{v}===null?{b}:{a})({subject})"),
@@ -704,7 +704,7 @@ fn nested(
         let dynamic = plan
             .slots
             .iter()
-            .any(|s| s.owner == Some(owner) && sources::delayed(plan, &s));
+            .any(|s| s.owner == Some(owner) && sources::delayed(plan, s));
         if dynamic {
             for (i, id) in slots(plan).iter().enumerate() {
                 let slot = &plan.slots[*id as usize];
@@ -722,7 +722,7 @@ fn nested(
         && plan
             .slots
             .iter()
-            .any(|s| s.owner.is_none() && sources::delayed(plan, &s))
+            .any(|s| s.owner.is_none() && sources::delayed(plan, s))
     {
         initializers.push("initialize()".into());
     }
@@ -794,7 +794,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
                 || plan
                     .slots
                     .iter()
-                    .any(|s| s.owner.is_some() && sources::delayed(plan, &s)))
+                    .any(|s| s.owner.is_some() && sources::delayed(plan, s)))
         {
             page.html =
                 crate::routes::instances(plan, plan, std::mem::take(&mut page.html), census)?;

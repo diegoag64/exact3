@@ -8,12 +8,15 @@
 
 /// A closure that takes one kind of answer out of a reply and hands back any other.
 macro_rules! pick {
-    ($kind:path, $v:ident => $e:expr) => {
-        |a| match a {
+    ($kind:path, $v:ident => $e:expr) => {{
+        // Keep a mismatched protocol answer intact for its diagnostic.
+        #[allow(clippy::result_large_err)]
+        let pick = |a| match a {
             $kind($v) => Ok($e),
             other => Err(other),
-        }
-    };
+        };
+        pick
+    }};
 }
 
 mod board;

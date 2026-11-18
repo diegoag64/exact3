@@ -551,7 +551,8 @@ fn readonly_retained_workloads_and_rebuilt_state_publish() {
     for n in [8, 64] {
         publish(&format!("readonly-{n}"),&format!("{source}      column\n        for i in range({n}) key=i\n          text \"Retained\" testId=\"retained\"\n"),true);
     }
-    for tag in ["input"] {
+    {
+        let tag = "input";
         let html = publish(
             &format!("readonly-static-{tag}"),
             &format!("component App\n  view\n    {tag} readonly=true aria-label=\"Draft\"\n"),
@@ -920,10 +921,8 @@ fn helper_growth(name: &str, helper: &[u8]) -> Vec<String> {
     let limits: toml::Value = recorded::ratchets();
     [("raw", helper.len()), ("brotli", compressed.len())]
         .into_iter()
-        .filter_map(|(key, size)| {
-            (size as i64 > limits[name][key].as_integer().unwrap())
-                .then(|| format!("{name}.{key}: {size}"))
-        })
+        .filter(|(key, size)| *size as i64 > limits[name][key].as_integer().unwrap())
+        .map(|(key, size)| format!("{name}.{key}: {size}"))
         .collect()
 }
 fn check_helper(name: &str, helper: &[u8]) {

@@ -6,84 +6,13 @@ macro_rules! env {
     ("CARGO_MANIFEST_DIR") => { concat!(std::env!("CARGO_MANIFEST_DIR"), "/../../web") };
     ($($t:tt)*) => { std::env!($($t)*) };
 }
-#[path = "../../../web/src/active.rs"]
-mod active;
-#[path = "../../../web/src/admission.rs"]
-mod admission;
-#[path = "../../../web/src/assets.rs"]
-mod assets;
-#[path = "../../../web/src/bindings.rs"]
-mod bindings;
-#[path = "../../../web/src/census.rs"]
-mod census;
-#[path = "../../../web/src/clock.rs"]
-mod clock;
-#[path = "../../../web/src/commands.rs"]
-mod commands;
-#[path = "../../../web/src/derive.rs"]
-mod derive;
-#[path = "../../../web/src/diagnostic.rs"]
-mod diagnostic;
-#[path = "../../../web/src/expr.rs"]
-mod expr;
-#[path = "../../../web/src/head.rs"]
-mod head;
-#[path = "../../../web/src/lowering.rs"]
-mod lowering;
-#[path = "../../../web/src/markup.rs"]
-mod markup;
-#[path = "../../../web/src/mutation.rs"]
-mod mutation;
-#[path = "../../../web/src/native_route.rs"]
-mod native_route;
-#[path = "../../../web/src/plan.rs"]
-mod plan;
-#[path = "../../../web/src/projection.rs"]
-mod projection;
-#[path = "../../../web/src/provenance.rs"]
-mod provenance;
-#[path = "../../../web/src/regions.rs"]
-mod regions;
-#[path = "../../../web/src/resource.rs"]
-mod resource;
-#[path = "../../../web/src/turn_work.rs"]
-mod turn_work;
-#[path = "../../../web/src/routes.rs"]
-mod routes;
-#[path = "../../../web/src/snapshot.rs"]
-mod snapshot;
-#[path = "../../../web/src/url_inputs.rs"]
-mod url_inputs;
-#[cfg(test)]
-pub(crate) fn document(title: &str, lang: &str, content: &str) -> String {
-    format!("<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\"><title>{}</title><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><link rel=\"icon\" href=\"data:,\"><style>body{{margin:0;font:1rem system-ui,sans-serif}}</style></head><body>{content}</body></html>",
-        projection::escape(lang), projection::escape(title))
-}
-#[cfg(test)]
-mod regressions_tests {
-    pub(crate) fn fixture(source: &str) -> (tempfile::TempDir, super::Build) {
-        let temp = tempfile::tempdir().unwrap();
-        let app = temp.path().join("app");
-        std::fs::create_dir(&app).unwrap();
-        std::fs::write(
-            app.join("app.json"),
-            r#"{"name":"Test","app":{"id":"dev.exact.test","name":"Test"}}"#,
-        )
-        .unwrap();
-        std::fs::write(app.join("app.contract"), source).unwrap();
-        let request = super::Build {
-            app,
-            out: temp.path().join("site"),
-            development: true,
-            fragment: None,
-        };
-        (temp, request)
-    }
-}
+// Keep the publisher module graph and its crate-root references together.
+#[allow(unused_imports)]
+#[path = "../../../web/src/lib.rs"]
+mod publisher;
 use exact_engine_api::{Engine, Metrics, Platform};
 use exact_engine_interim::{Interim, DEFAULT_VIEWPORT};
-#[cfg(test)]
-use exact_static_web::{build, Build};
+use publisher::*;
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,

@@ -117,13 +117,15 @@ impl Engine for Client {
     }
 
     fn sync(&mut self, question: Question) -> Result<Answered, Verdict> {
+        // Keep a mismatched protocol answer intact for its diagnostic.
+        #[allow(clippy::result_large_err)]
         let answered = |a| match a {
             Answer::Answered(a) => Ok(Ok(a)),
             Answer::Verdict(v) => Ok(Err(v)),
             other => Err(other),
         };
-        let asked = self.ask(Op::Sync(question), answered);
-        asked.unwrap_or(Err(Verdict::Ended))
+        self.ask(Op::Sync(question), answered)
+            .unwrap_or(Err(Verdict::Ended))
     }
 
     fn deliver(&mut self, capability: &CapabilityInfo, reply: Reply) -> Verdict {

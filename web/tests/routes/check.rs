@@ -364,7 +364,6 @@ fn seeded_routes_ceiling_refuses_growth() {
     assert!(std::panic::catch_unwind(|| ceiling(4527)).is_err());
 }
 // The routed browser history table, retained context and acceptance seeds state their combined measured ceiling.
-// +46 formats the retained routed-link, visit-state and input seeds.
 fn ceiling(lines: usize) {
     assert!(lines <= 4526, "routes check: {lines}/4526");
 }
@@ -381,6 +380,7 @@ fn reference_server_refuses_the_seeded_root_fallback() {
         .unwrap()
         .success());
 }
+// URL Standard query parsing preserves +; only form decoding maps it to a space.
 #[test]
 fn seeded_url_lowering_compares_every_engine_url_row() {
     use std::{
@@ -591,7 +591,7 @@ fn emitted_seeds(site: &std::path::Path, root: &std::path::Path, subject: &str) 
     };
     rows.extend([
         ("entry-on-load", "function routeCommit(){", "function routeCommit(){if(!published)history.pushState(null,'','/');"),
-        ("body-on-back", "function routeFocus(){document.activeElement?.blur();}", if subject==generate::NOTES {"function routeFocus(){r.querySelector('[data-testid=row-2]')?.focus();}"} else {"function routeFocus(){r.querySelector('[data-testid=push]')?.focus();}"}),
+        if subject==generate::NOTES {("body-on-back", "node?.focus({preventScroll:true});", "void node;")}else{("body-on-back", "function routeFocus(){document.activeElement?.blur();}", "function routeFocus(){r.querySelector('[data-testid=push]')?.focus();}")},
         if subject==generate::NOTES {("painted-inactive","visibility:hidden","visibility:visible")}else{("painted-inactive","function routeCommit(){","function routeCommit(){r.insertAdjacentHTML('beforeend','<div inert>Inactive route</div>');")},
     ]);
     let mut seeds = serde_json::Map::new();
