@@ -20,4 +20,5 @@
 # The publisher includes the build-time sensitive write graph.
 # Each ancestor binds only its own captures, and literal tables omit capture lowering.
 # Build-time route selection removes inactive runtime variants.
-lines = 1936
+# One line carries authored tab key ownership into routed templates.
+lines = 1937

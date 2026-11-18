@@ -416,6 +416,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
         selected.facts.live_shadow = plan.facts.live_shadow;
         selected.facts.viewport_bake = plan.facts.viewport_bake.clone();
         selected.facts.route_arms = plan.facts.route_arms.clone();
+        selected.facts.authored_tab_keys = plan.facts.authored_tab_keys.clone();
         selected.facts.cold_region = plan.facts.cold_region.clone();
         crate::mutation::script(&selected, page, census, census.development, Some(plan))?;
         let mut script = std::mem::take(&mut page.activation);

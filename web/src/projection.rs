@@ -61,6 +61,9 @@ pub(crate) fn project(
 ) -> Result<Page, Box<Diagnostic>> {
     let mut plan = crate::plan::Plan::new(runner.plan());
     plan.facts.development = census.development;
+    plan.facts
+        .authored_tab_keys
+        .clone_from(&census.authored_tab_keys);
     plan.facts.viewport_bake = plan
         .resources
         .iter()
@@ -302,6 +305,9 @@ fn emit_checked(
     } else {
         String::new()
     } + if pressable { " type=\"button\"" } else { "" };
+    if plan.facts.authored_tab_keys.contains(&site.0) {
+        attrs.push_str(" data-exact-key=\"\"");
+    }
     if let Some(marker) = census.layout_defaults.mark(
         heading.is_some(),
         pressable,
@@ -489,7 +495,7 @@ fn emit_checked(
     Ok(())
 }
 
-fn unsupported(message: impl Into<String>) -> Diagnostic {
+pub(crate) fn unsupported(message: impl Into<String>) -> Diagnostic {
     refusal(
         STATIC,
         message,

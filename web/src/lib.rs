@@ -31,6 +31,7 @@ mod route_scroll;
 pub(crate) mod routes;
 mod shapes;
 pub(crate) mod snapshot;
+mod tab_keys;
 pub(crate) mod tokens;
 pub(crate) mod turn_work;
 pub(crate) mod url_inputs;
@@ -393,17 +394,24 @@ fn prepare_inner(
         );
     }
     let mut statuses = BTreeMap::new();
+    let all_tabs = tab_keys::select(&plan);
+    plan.facts.authored_tab_keys.clone_from(&all_tabs.authored);
+    let mut tabs_by_document = BTreeMap::new();
+    let mut document_files = std::collections::BTreeSet::new();
+    let split_regions =
+        options.fragment.is_none() && snapshot.is_none() && regions::eligible(&plan);
     for (url, file) in &routes {
         let previous = census
             .refusals
             .keys()
             .cloned()
             .collect::<std::collections::BTreeSet<_>>();
-        census.native = routed
+        let native = routed
             && options.fragment.is_none()
-            && !options.development
+            && (!options.development || all_tabs.enabled)
             && snapshot.is_none()
             && native_route::prove(&plan, url);
+        census.native = native && !options.development;
         if census.native {
             census.mixed = true;
         }
@@ -412,10 +420,33 @@ fn prepare_inner(
                 if let Some(snapshot) = &snapshot {
                     snapshot.settle(&mut runner, census)?;
                 }
-                let activates = !census.native
-                    && (!routed
-                        || routes::varies(&plan, url)
-                        || resource::sources::platforms(&plan));
+                let publishes_runtime =
+                    !routed || routes::varies(&plan, url) || resource::sources::platforms(&plan);
+                let activates = !census.native && publishes_runtime;
+                let current;
+                let tabs = if all_tabs.enabled && plan.router.is_some() {
+                    let can_change_route = !native
+                        && publishes_runtime
+                        && base_live
+                        && (routes::input(&plan) || split_regions)
+                        && (!split_regions
+                            || url.contains("__exact_")
+                            || regions::continues(&plan, &runner)
+                                .map_err(projection::unsupported)?);
+                    if can_change_route {
+                        &all_tabs
+                    } else {
+                        current =
+                            tab_keys::applies(&plan, &runner).map_err(projection::unsupported)?;
+                        &current
+                    }
+                } else {
+                    &all_tabs
+                };
+                census.authored_tab_keys.clone_from(&tabs.authored);
+                if tabs.enabled {
+                    tabs_by_document.insert(file.clone(), !tabs.authored.is_empty());
+                }
                 projection::project(
                     &runner,
                     &map,
@@ -472,7 +503,7 @@ fn prepare_inner(
                     |scheme| format!("{root_css}{layout_css}html{{color-scheme:{scheme}}}"),
                 );
                 head::document(
-                    output::document(title, lang, &page.html, &root_css),
+                    output::open_document(title, lang, &page.html, &root_css),
                     &page.head,
                 )
                 .and_then(|html| projection::props::document(&plan, html))
@@ -511,6 +542,7 @@ fn prepare_inner(
         for (path, range) in page.elements {
             elements.insert(format!("{url}#{path}"), range);
         }
+        document_files.insert(file.clone());
         files.insert(file.clone(), html.into_bytes());
     }
     if !statuses.is_empty() {
@@ -534,13 +566,31 @@ fn prepare_inner(
         }
     }
     if !options.development && options.fragment.is_none() && snapshot.is_none() {
-        regions::split(&plan, &routes, &mut files, census).map_err(|why| {
+        let shells = regions::split(&plan, &routes, &mut files, census).map_err(|why| {
             refusal(
                 diagnostic::STATIC,
                 why,
                 "Restore the region emission boundary",
             )
         })?;
+        if all_tabs.enabled {
+            tabs_by_document.extend(
+                shells
+                    .iter()
+                    .cloned()
+                    .map(|file| (file, !all_tabs.authored.is_empty())),
+            );
+        }
+        document_files.extend(shells);
+    }
+    for file in document_files {
+        let bytes = files.get_mut(&file).expect("a published document exists");
+        if let Some(authored) = tabs_by_document.remove(&file) {
+            tab_keys::emit(bytes, options.fragment.as_deref(), authored);
+        }
+        if options.fragment.is_none() {
+            bytes.extend_from_slice(output::DOCUMENT_END.as_bytes());
+        }
     }
     files
         .entry("404.html".into())

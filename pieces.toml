@@ -265,6 +265,8 @@ grow = [
   [142, "Covered collections use the plan's membership dependencies to skip row walks on unrelated inputs while reusing the accepted scope and retirement path."],
   [47, "Covered membership reuses visible dependency reads and invalidates viewport caches when their retained scope is pruned."],
   [-6, "Restore route focus landing for all routed plans. The web piece has 15609 counted source lines."],
+  [55, "Authored tab lists select the stateless arrow focus handler and preserve native Tab order. The web piece has 15667 counted source lines."],
+  [237, "Finite role and route selection, authored key ownership and fragment-local registration hold the tab focus helper to one eligible focus attempt. The web piece has 16093 counted source lines."],
   [71, "Compose literal Forma pins through plan ancestry and fold their style leaves into published CSS."],
 ]
 

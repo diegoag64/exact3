@@ -18,6 +18,7 @@ type ChildrenIndex = BTreeMap<(Option<u32>, Option<u32>), Children>;
 #[derive(Default)]
 pub(crate) struct Facts {
     pub(crate) development: bool,
+    pub(crate) authored_tab_keys: BTreeSet<u32>,
     pub(crate) viewport_bake: BTreeMap<u32, (exact_plan::Value, bool)>,
     pub(crate) derive_cache: Cell<bool>,
     pub(crate) shapes: OnceCell<crate::shapes::Shapes>,

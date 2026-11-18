@@ -246,6 +246,7 @@ pub(crate) struct Scope {
     pub(crate) flat: bool,
     pub(crate) instances: bool,
     pub alternatives: bool,
+    pub(crate) finite_items: bool,
     frames: Vec<Frame>,
     shift: u32,
 }
@@ -310,6 +311,7 @@ impl Scope {
             shift: self.shift + (self.frames.len() - frames.len()) as u32,
             turns: self.turns,
             alternatives: self.alternatives,
+            finite_items: self.finite_items,
             flat: self.flat,
             instances: self.instances,
         })
@@ -462,6 +464,34 @@ pub(crate) fn collect(plan: &Plan, code: Code, scope: &Scope) -> (String, Vec<St
     (value, errors)
 }
 
+pub(crate) fn constant(plan: &Plan, code: Code, scope: &Scope) -> Option<Value> {
+    let mut scope = scope.clone();
+    scope.alternatives = true;
+    scope.finite_items = true;
+    lower_checked(plan, code, &scope, None).ok()?.value
+}
+
+fn item_alternatives(plan: &Plan, scope: &Scope, depth: u64, item: &Entry) -> Option<Entry> {
+    let region = plan.region(scope.frame_region(depth)?);
+    let mut outer = scope.clone();
+    outer
+        .frames
+        .truncate(outer.frames.len() - depth as usize - 1);
+    let Value::List(items) = constant(plan, region.subject, &outer)? else {
+        return None;
+    };
+    let mut values = items.iter().map(|v| known(v.clone()));
+    let mut result = values.next()??;
+    for value in values {
+        let yes = value?;
+        let condition = format!("({}==={})", item.js, yes.js);
+        let mut choice = entry(format!("({condition}?{}:{})", yes.js, result.js), true);
+        choice.choice = Some(Box::new((condition, yes, result)));
+        result = choice;
+    }
+    Some(result)
+}
+
 /// Map only the result's finite leaves, leaving its conditions in their original scopes.
 pub(crate) fn finite(
     plan: &Plan,
@@ -523,7 +553,7 @@ fn lower_checked(
     let (mut stack, mut locals, mut choices) = (Vec::<Entry>::new(), Vec::<Entry>::new(), vec![]);
     let mut statements = String::new();
     // Conditionals awaiting their join, innermost last, with the callbacks open at each.
-    type Join = (usize, usize, String, Option<Entry>, String, usize, usize);
+    type Join = (usize, usize, Entry, Option<Entry>, String, usize, usize);
     let mut joins: Vec<Join> = vec![];
     // Open callbacks: where each ends, its caller's stack, its list and whether it filters.
     let mut callbacks: Vec<(usize, Vec<Entry>, String, bool)> = vec![];
@@ -539,7 +569,8 @@ fn lower_checked(
                 .last()
                 .is_some_and(|j| j.0 == i.pc && j.1 == callbacks.len())
             {
-                let (_, _, condition, yes, yes_statements, prefix, base) = joins.pop().unwrap();
+                let (_, _, test, yes, yes_statements, prefix, base) = joins.pop().unwrap();
+                let condition = test.js;
                 let no_statements = statements.split_off(prefix);
                 match yes {
                     Some(yes) => {
@@ -554,8 +585,15 @@ fn lower_checked(
                             format!("(()=>{{if({condition}){{{yes_statements}return {};}}else{{{no_statements}return {};}}}})()",yes.js,no.js)
                         };
                         let mut result = entry(js, yes.scalar && no.scalar);
-                        if yes_statements.is_empty() && no_statements.is_empty() {
-                            result.choice = Some(Box::new((condition, yes, no)));
+                        if pure {
+                            result = match (scope.finite_items, test.value) {
+                                (true, Some(Value::Bool(true))) => yes,
+                                (true, Some(Value::Bool(false))) => no,
+                                _ => {
+                                    result.choice = Some(Box::new((condition, yes, no)));
+                                    result
+                                }
+                            };
                         }
                         stack.push(result);
                     }
@@ -628,7 +666,7 @@ fn lower_checked(
                 }
                 Opcode::LoadLocal => Some(locals.get(id as usize).ok_or("resource local")?.clone()),
                 Opcode::JumpIfFalse => {
-                    let condition = pop(&mut stack)?.js;
+                    let condition = pop(&mut stack)?;
                     choices.push((
                         condition,
                         locals.clone(),
@@ -641,7 +679,7 @@ fn lower_checked(
                 Opcode::JumpIfNone => {
                     let top = &stack.last().ok_or("option match")?.js;
                     choices.push((
-                        format!("({top}!==null)"),
+                        entry(format!("({top}!==null)"), true),
                         locals.clone(),
                         stack.clone(),
                         statements.len(),
@@ -742,7 +780,15 @@ fn lower_checked(
                     };
                     let values = stack.split_off(stack.len().checked_sub(n).ok_or("list items")?);
                     let items: Vec<_> = values.iter().map(|v| v.js.as_str()).collect();
-                    Some(entry(format!("[{}]", items.join(",")), false))
+                    let mut list = entry(format!("[{}]", items.join(",")), false);
+                    if scope.finite_items && i.op == Opcode::List {
+                        list.value = values
+                            .into_iter()
+                            .map(|v| v.value)
+                            .collect::<Option<Vec<_>>>()
+                            .map(Value::list);
+                    }
+                    Some(list)
                 }
                 Opcode::PendingMutation => Some(entry(format!("mutations[{id}].pending"), true)),
                 Opcode::FailedMutation => {
@@ -775,13 +821,19 @@ fn lower_checked(
                         ..entry(js, false)
                     })
                 }
-                Opcode::LoadItem if joined => {
-                    Some(entry(format!("items[{}]", id + scope.shift), false))
+                Opcode::LoadItem => {
+                    let js = if joined {
+                        format!("items[{}]", id + scope.shift)
+                    } else {
+                        frame.and_then(|f| f.0.clone()).ok_or_else(unlowered)?
+                    };
+                    let item = entry(js, false);
+                    Some(if scope.finite_items {
+                        item_alternatives(plan, scope, i.args[0], &item).unwrap_or(item)
+                    } else {
+                        item
+                    })
                 }
-                Opcode::LoadItem => Some(entry(
-                    frame.and_then(|f| f.0.clone()).ok_or_else(unlowered)?,
-                    false,
-                )),
                 Opcode::LoadIndex if joined => {
                     Some(entry(format!("indices[{}]", id + scope.shift), true))
                 }

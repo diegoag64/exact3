@@ -242,7 +242,7 @@ fn nested(
             element_result,
             ("div".into(), crate::projection::nodes::HTML),
         );
-        let heading = census.take(format!("node:{id}"), heading_tag(plan, &node), None);
+        let heading = census.take(format!("node:{id}"), heading_tag(plan, &node, scope), None);
         let tag = heading.as_deref().unwrap_or(&element);
         census.input |= (tag == "input" && node.node_type != NodeType::Control as u8
             || matches!(tag, "select" | "input")
@@ -255,6 +255,9 @@ fn nested(
         let pressable = node.node_type == NodeType::Pressable as u8 && tag == "button";
         let (mut attrs, mut styles, mut text, mut press, mut inert) =
             (vec![], vec![], None, "null".to_string(), String::new());
+        if plan.facts.authored_tab_keys.contains(&(id as u32)) {
+            attrs.push("'data-exact-key':''".into());
+        }
         if scope.instances && plan.router.is_some() && crate::routes::entry_frame(plan, &node) {
             attrs.push("'data-route-frame':k".into());
         }
@@ -1083,7 +1086,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
     Ok(())
 }
 
-fn heading_tag(plan: &Plan, node: &exact_plan::NodesRow) -> Checked<Option<String>> {
+fn heading_tag(plan: &Plan, node: &exact_plan::NodesRow, scope: &Scope) -> Checked<Option<String>> {
     let mut props = exact_kernel::PropList::default();
     for id in node.bindings.iter() {
         let b = plan.binding(id);
@@ -1096,10 +1099,19 @@ fn heading_tag(plan: &Plan, node: &exact_plan::NodesRow) -> Checked<Option<Strin
         {
             continue;
         }
-        let value = match crate::lowering::lower(plan, b.expr)?.value {
-            crate::lowering::Expr::Number(n) => exact_plan::Value::Number(n),
-            crate::lowering::Expr::Text(s) => exact_plan::Value::str(&s),
-            _ => return Err("Role and heading metadata need constant numbers or text".into()),
+        let value = match crate::lowering::lower(plan, b.expr).map(|body| body.value) {
+            Ok(crate::lowering::Expr::Number(n)) => exact_plan::Value::Number(n),
+            Ok(crate::lowering::Expr::Text(s)) => exact_plan::Value::str(&s),
+            _ if b.id == PropId::AccessibilityRole as u16 => {
+                let mut scope = scope.clone();
+                scope.finite_items = true;
+                crate::expr::finite(plan, b.expr, &scope, &mut |role| match role.as_str() {
+                    Some(role) if role != "heading" => Ok(String::new()),
+                    _ => Err("A heading role needs constant heading metadata".into()),
+                })?;
+                continue;
+            }
+            _ => return Err("Heading levels need constant numbers".into()),
         };
         let (id, value) =
             exact_runner::bridge::prop_value(b.id, &value).map_err(|e| format!("{e:?}"))?;

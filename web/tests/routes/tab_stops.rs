@@ -1,3 +1,4 @@
+const _: &str = include_str!("../../ratchets/tab_focus.toml");
 use super::generate::root;
 use std::{fmt::Write, path::Path};
 
@@ -17,9 +18,18 @@ fn tab_stop_publications() {
         ("routed", ROUTED.into()),
         ("routed-history", include_str!("history.contract").into()),
         ("local-live", LIVE.into()),
+        ("local-late", LATE.into()),
         ("local-static", standalone(8)),
         ("local-static-large", standalone(64)),
         ("local-plain", PLAIN.into()),
+        ("local-dead", dead(false)),
+        ("local-dead-live", dead(true)),
+        ("local-fixed-roles", FIXED_ROLES.into()),
+        ("routed-tab-elsewhere", ELSEWHERE.into()),
+        ("local-authored", authored(false)),
+        ("local-mixed-keys", authored(true)),
+        ("local-fragment", standalone(8)),
+        ("local-fragment-second", standalone(8)),
     ] {
         std::fs::write(app.join("app.contract"), source).unwrap();
         for (mode, development) in [("release", false), ("dev", true)] {
@@ -27,7 +37,11 @@ fn tab_stop_publications() {
                 app: app.into(),
                 out: Path::new(&output).join(kind).join(mode),
                 development,
-                fragment: None,
+                fragment: match kind {
+                    "local-fragment" => Some("mount".into()),
+                    "local-fragment-second" => Some("second".into()),
+                    _ => None,
+                },
             });
             assert_eq!(result.exit_code, 0, "{kind}/{mode}: {:?}", result.findings);
             println!("{kind}/{mode}: {}", result.result["files"]);
@@ -85,6 +99,21 @@ const PLAIN: &str = r#"component App
       text "[role=tablist] [role=tab] ArrowRight tabindex"
 "#;
 
+const LATE: &str = r#"component App
+  state shown = false
+  action show(value: bool)
+    shown = value
+  view
+    main
+      input type="checkbox" checked=shown change=show testId="show" aria-label="Show tabs"
+      if shown
+        row role="tablist"
+          button role="tab" aria-selected=true testId="one"
+            text "One"
+          button role="tab" testId="two"
+            text "Two"
+"#;
+
 fn standalone(count: usize) -> String {
     let mut source = String::from(
         r#"component App
@@ -131,5 +160,92 @@ fn standalone(count: usize) -> String {
           text "Reachable"
 "#,
     );
+    source
+}
+
+fn dead(live: bool) -> String {
+    let control = if live {
+        "      input type=\"checkbox\" checked=changed change=toggle aria-label=\"Changed\" testId=\"changed\"\n"
+    } else {
+        ""
+    };
+    format!(
+        r#"component App
+  state changed = false
+  action toggle(value: bool)
+    changed = value
+  view
+    main
+{control}      if false
+        row role="tablist"
+          button role="tab"
+            text "Unreachable"
+"#
+    )
+}
+
+const FIXED_ROLES: &str = r#"component App
+  view
+    main
+      for item in ["group", "region"] key=item
+        row role=item
+          text item
+"#;
+
+const ELSEWHERE: &str = r#"routes nav
+  tab home "/" render=request
+  tab other "/other" render=request
+component App
+  action follow(url: string)
+    nav = go(nav, url)
+  view
+    main navigationKey=`${top(nav).id}` navigate=follow
+      link href="/other"
+        text "Other"
+      if top(nav).name == "other"
+        row role="tablist"
+          button role="tab" testId="one"
+            text "One"
+          button role="tab" testId="two"
+            text "Two"
+      else
+        text "Home"
+"#;
+
+fn authored(mixed: bool) -> String {
+    let mut source = String::from(
+        r#"component App
+  state seen = ""
+  action remember(k: string)
+    seen = k
+  action rememberList(k: string)
+    seen = `List ${k}`
+  action focused
+    seen = "Focused"
+  view
+    main
+      row role="tablist" testId="tabs"
+        button role="tab" keyup=remember testId="one"
+          text "One"
+        button role="tab" testId="two"
+          text "Two"
+      row role="tablist" key=rememberList
+        button role="tab" testId="list-one"
+          text "List one"
+        button role="tab" testId="list-two"
+          text "List two"
+      text seen testId="seen"
+"#,
+    );
+    if mixed {
+        source.push_str(
+            r#"      row role="tablist"
+        button role="tab" testId="free-one"
+          text "Free one"
+        button role="tab" focus=focused testId="free-two"
+          text "Free two"
+"#,
+        );
+    }
     source
 }

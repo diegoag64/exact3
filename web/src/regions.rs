@@ -51,9 +51,10 @@ pub(crate) fn split(
     documents: &[(String, String)],
     files: &mut Files,
     census: &mut Census,
-) -> Result<(), String> {
+) -> Result<Vec<String>, String> {
+    let mut shells = Vec::new();
     if !eligible(plan) {
-        return Ok(());
+        return Ok(shells);
     }
     let Some(source) = documents
         .iter()
@@ -61,7 +62,7 @@ pub(crate) fn split(
         .filter_map(|b| std::str::from_utf8(b).ok())
         .find(|s| s.contains("const sourceNames="))
     else {
-        return Ok(());
+        return Ok(shells);
     };
     let script = source
         .split_once("<script>")
@@ -91,6 +92,10 @@ pub(crate) fn split(
         let selected = selection(plan, &runner)?;
         let mut selected_plan = Plan::new(plan);
         selected_plan.facts.route_arms = Some(selected.clone());
+        selected_plan
+            .facts
+            .authored_tab_keys
+            .clone_from(&plan.facts.authored_tab_keys);
         let mut local = Census::default();
         local.mixed = true;
         local.document = true;
@@ -177,6 +182,10 @@ pub(crate) fn split(
             .to_string();
         let mut selected_plan = Plan::new(plan);
         selected_plan.facts.route_arms = Some(selections[&name].clone());
+        selected_plan
+            .facts
+            .authored_tab_keys
+            .clone_from(&plan.facts.authored_tab_keys);
         let cold = if url.contains("__exact_") {
             None
         } else {
@@ -218,6 +227,7 @@ pub(crate) fn split(
                 &manifest,
                 &census.title,
             )?;
+            shells.push(shell.clone());
             files.insert(shell.clone(), format!("{before}{code}{after}").into_bytes());
             let mut rows: Vec<serde_json::Value> =
                 serde_json::from_slice(&files["routes.json"]).map_err(|e| e.to_string())?;
@@ -242,7 +252,13 @@ pub(crate) fn split(
             format!("{before}{script}{after}").into_bytes(),
         );
     }
-    Ok(())
+    Ok(shells)
+}
+
+pub(crate) fn continues(plan: &Plan, runner: &Runner<()>) -> Result<bool, String> {
+    let mut selected = Plan::new(plan);
+    selected.facts.route_arms = Some(selection(plan, runner)?);
+    Ok(!scalar::script(&selected, runner)?.is_some_and(|js| js.is_empty()))
 }
 
 fn top(plan: &Plan, runner: &Runner<()>) -> Result<Value, String> {
@@ -364,6 +380,10 @@ fn dynamic(
         .retain(|t| !matches!(evaluate(plan, runner, t.gate), Ok(Value::Bool(false))));
     let mut cold_plan = Plan::new(&cold_plan);
     cold_plan.facts.route_arms = plan.facts.route_arms.clone();
+    cold_plan
+        .facts
+        .authored_tab_keys
+        .clone_from(&plan.facts.authored_tab_keys);
     let prelude = if dynamic_url {
         format!("{}const d=routeURL(location.pathname+location.search,true);const routeTop=()=>[0,d.row.name,d.url,'',paramNames.map(n=>d.params[n]||''),''];let nav;", crate::routes::prelude(plan))
     } else {

@@ -6,7 +6,13 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, path::Path};
 
 pub(crate) fn document(title: &str, lang: &str, content: &str, root_css: &str) -> String {
-    format!("<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\"><title>{}</title><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><link rel=\"icon\" href=\"data:,\"><style>{root_css}body{{margin:0;font:1rem system-ui,sans-serif}}</style></head><body>{content}</body></html>",
+    open_document(title, lang, content, root_css) + DOCUMENT_END
+}
+
+pub(crate) const DOCUMENT_END: &str = "</body></html>";
+
+pub(crate) fn open_document(title: &str, lang: &str, content: &str, root_css: &str) -> String {
+    format!("<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\"><title>{}</title><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><link rel=\"icon\" href=\"data:,\"><style>{root_css}body{{margin:0;font:1rem system-ui,sans-serif}}</style></head><body>{content}",
         crate::projection::escape(lang), crate::projection::escape(title))
 }
 

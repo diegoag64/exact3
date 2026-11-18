@@ -454,7 +454,7 @@ fn image_url(source: &str) -> Result<(), String> {
     }
     Ok(())
 }
-fn binding(plan: &Plan, site: usize, id: PropId) -> Option<exact_plan::BindingsRow> {
+pub(crate) fn binding(plan: &Plan, site: usize, id: PropId) -> Option<exact_plan::BindingsRow> {
     plan.node(exact_plan::NodesId(site as u32))
         .bindings
         .iter()
@@ -470,7 +470,11 @@ pub(crate) fn literal(plan: &Plan, site: usize, id: PropId) -> Option<String> {
 pub(crate) fn has_prop(plan: &Plan, site: usize, id: PropId) -> bool {
     binding(plan, site, id).is_some()
 }
-fn arms(plan: &crate::plan::Plan, site: usize) -> Vec<exact_plan::ArmsId> {
+fn parent_arms(
+    plan: &Plan,
+    parent: Option<exact_plan::NodesId>,
+    arm: Option<exact_plan::ArmsId>,
+) -> Vec<exact_plan::ArmsId> {
     fn collect(
         plan: &crate::plan::Plan,
         parent: Option<exact_plan::NodesId>,
@@ -487,9 +491,22 @@ fn arms(plan: &crate::plan::Plan, site: usize) -> Vec<exact_plan::ArmsId> {
         }
     }
     let mut out = vec![];
-    let n = plan.node(exact_plan::NodesId(site as u32));
-    collect(plan, n.parent, n.arm, &mut out);
+    collect(plan, parent, arm, &mut out);
     out
+}
+fn arms(plan: &Plan, site: usize) -> Vec<exact_plan::ArmsId> {
+    let n = plan.node(exact_plan::NodesId(site as u32));
+    parent_arms(plan, n.parent, n.arm)
+}
+pub(crate) fn site_scope(
+    plan: &Plan,
+    parent: Option<exact_plan::NodesId>,
+    arm: Option<exact_plan::ArmsId>,
+) -> Scope {
+    parent_arms(plan, parent, arm)
+        .last()
+        .map(|a| Scope::at_arm(plan, *a))
+        .unwrap_or_default()
 }
 fn repeated_site(plan: &crate::plan::Plan, site: usize) -> bool {
     let n = plan.node(exact_plan::NodesId(site as u32));
@@ -531,10 +548,8 @@ fn id_binding(plan: &crate::plan::Plan, site: usize) -> Option<exact_plan::Bindi
         .find(|b| b.kind == exact_plan::BindingKind::Prop && b.id == PropId::Id as u16)
 }
 fn id_scope(plan: &crate::plan::Plan, site: usize) -> crate::expr::Scope {
-    arms(plan, site)
-        .last()
-        .map(|a| crate::expr::Scope::at_arm(plan, *a))
-        .unwrap_or_default()
+    let n = plan.node(exact_plan::NodesId(site as u32));
+    site_scope(plan, n.parent, n.arm)
 }
 // An injective template of the list key names one possible row. Other data
 // expressions cannot prove a unique target and retain the named refusal.

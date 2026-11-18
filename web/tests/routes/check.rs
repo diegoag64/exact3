@@ -399,6 +399,7 @@ fn routes_check_stays_under_its_line_ceiling() {
         "web/tests/routes/tabs.rs",
         "web/tests/routes/tab_stops.rs",
         "web/tests/routes/tab-stops.mjs",
+        "web/tests/routes/tab-focus-awaited.json",
         "web/tests/routes/same-address-focus.mjs",
         "web/tests/support/routes.rs",
         "web/tests/routes-browser.mjs",
@@ -454,7 +455,7 @@ fn seeded_routes_ceiling_refuses_growth() {
 // Browser traversal journeys and the in-memory history carrier share this ceiling.
 // Tab keyboard journeys check native reachability in cold HTML and both publication modes.
 // The reload journey checks focus and its history receipt for a new visit at the same URL.
-const ROUTES_CHECK_CEILING: usize = 9803; // Trusted focus adds 6 lines.
+const ROUTES_CHECK_CEILING: usize = 10281; // Awaited focus in nested fragments and direct shadow-root mounts.
 fn ceiling(lines: usize) {
     assert!(
         lines <= ROUTES_CHECK_CEILING,
