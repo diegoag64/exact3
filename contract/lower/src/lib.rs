@@ -114,7 +114,7 @@ use lint::{unknown_attr, unknown_tag};
 pub use native::{is_module_tag, module_tags};
 pub use native_typed::{DeclaredView, DeclaredViews, EVENT_MARKER};
 pub use selection::Selection;
-pub use sites::{ButtonSite, Declared, NodeSite, Origin, Sites, Written};
+pub use sites::{ButtonSite, CaptureSites, Declared, NodeSite, Origin, Sites, Written};
 pub use states::PRESS_OPACITY_TO;
 pub use swipe_rows::expand_row_deletes;
 pub use theme::vocab as forma_vocab;
@@ -363,18 +363,19 @@ pub fn lower(
 
 /// Lower, reporting every independent refusal: each element and each of its
 /// attributes is lowered whatever its siblings' fate (at most
-/// [`MAX_REFUSALS`]). `mapped` also returns the development source sites;
+/// [`MAX_REFUSALS`]). `capture` selects the source sites to return;
 /// `profile` is the surface the plan is for. `warned` collects diagnostics using
 /// the same control appearance decisions as the plan.
 pub fn lower_all(
     checked: &Checked<'_>,
     analysis: &Analysis,
     asset_root: Option<&Path>,
-    mapped: bool,
+    capture: impl Into<CaptureSites>,
     profile: Profile,
     warned: Option<&mut Vec<LowerError>>,
 ) -> Result<(Plan, Option<Sites>), Vec<LowerError>> {
-    if mapped && checked.expanded.instances.is_empty() {
+    let capture = capture.into();
+    if capture.is_mapped() && checked.expanded.instances.is_empty() {
         return Err(vec![LowerError {
             id: "lower-source-sites",
             message: "mapped lowering needs source provenance from `check_all(file, true)`".into(),
@@ -390,7 +391,7 @@ pub fn lower_all(
         checked,
         analysis,
         asset_root,
-        mapped,
+        capture,
         profile,
         warned.as_ref().map(|_| &mut text_styles),
     );
@@ -420,7 +421,7 @@ fn lower_with_sites(
     checked: &Checked<'_>,
     _analysis: &Analysis,
     asset_root: Option<&Path>,
-    capture_sites: bool,
+    capture: CaptureSites,
     profile: Profile,
     text_styles: Option<&mut warnings::TextStyles>,
 ) -> Result<(Plan, Option<Sites>), Vec<LowerError>> {
@@ -443,7 +444,7 @@ fn lower_with_sites(
     let mut l = Lowerer {
         b: PlanBuilder::new(exact_kernel::SCHEMA_DIGEST, compiler_identity()),
         theme: Vec::new(),
-        sites: capture_sites.then(|| Sites::declared(file, ex)),
+        sites: capture.is_mapped().then(|| Sites::declared(file, ex, capture)),
         text_styles,
         types,
         sharing: sharing::Sharing::new(ex),

@@ -56,6 +56,8 @@ pub(crate) struct Sources {
     /// Each source's text as compiled, by source id: the source map checks
     /// a row's written place against it (LLP 1122 D6), never the disk.
     pub(crate) texts: Vec<std::sync::Arc<str>>,
+    /// The app's selected design, by source id.
+    pub(crate) app_design_source: Option<usize>,
     /// The literals a motion token was written into, or that a component's
     /// argument names one in (LLP 1121 D3): what `uses` reports for one.
     pub(crate) motion: Vec<contract_lower::motion::Site>,
@@ -407,6 +409,7 @@ fn design(
         file: Some(path.clone().into()),
         related: Box::new([]),
     })?;
+    sources.app_design_source = Some(sources.paths.len());
     sources.paths.push(path.clone());
     sources.origins.push(Origin::App);
     sources.digests.push(digest(&text));
@@ -625,6 +628,7 @@ impl<'a> Loader<'a> {
                 digests: vec![digest(src)],
                 homes: Vec::new(),
                 texts: vec![src.into()],
+                app_design_source: None,
                 imports: Vec::new(),
                 packages: Vec::new(),
                 consulted: Vec::new(),

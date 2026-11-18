@@ -34,7 +34,11 @@ pub(crate) mod turn_work;
 pub(crate) mod url_inputs;
 pub(crate) mod viewport_list;
 
-use std::{collections::BTreeMap, path::PathBuf, time::Instant};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    time::Instant,
+};
 
 use exact_diag::Diagnostic;
 use exact_op::{Envelope, Outcome, Receipt};
@@ -142,7 +146,7 @@ pub(crate) fn prepare_recorded(
         (Err(d), true) => Err(vec![*d]),
         (result, false) => {
             let app = options.app.canonicalize().unwrap();
-            let (plan, map) = contract::compile_path_mapped(&app.join("app.contract"))
+            let (plan, map) = compile_publication(&app.join("app.contract"), census)
                 .expect("The emission plan already compiled");
             let mut errors = census.diagnostics(&plan::Plan::new(&plan), &map, &app);
             if let Err(d) = result {
@@ -154,6 +158,21 @@ pub(crate) fn prepare_recorded(
             Err(errors)
         }
     }
+}
+
+fn compile_publication(
+    entry: &Path,
+    census: &mut census::Census,
+) -> Result<(exact_plan::Plan, contract::SourceMap), contract::CompileError> {
+    let development = census.development;
+    #[cfg(test)]
+    let development = development || census.seed_release_omissions;
+    let (plan, map) = contract::compile_path_mapped_with_omissions(entry, development)?;
+    #[cfg(test)]
+    {
+        census.omitted_records += map.omitted_style_record_count();
+    }
+    Ok((plan, map))
 }
 
 fn prepare_inner(
@@ -217,7 +236,7 @@ fn prepare_inner(
     };
     census.title = title.into();
     let entry = app.join("app.contract");
-    let (mut compiled, map) = contract::compile_path_mapped(&entry).map_err(|e| {
+    let (mut compiled, map) = compile_publication(&entry, census).map_err(|e| {
         let mut d = refusal(
             INPUT,
             e.message.clone(),

@@ -2,6 +2,17 @@
 
 use super::*;
 
+fn omitted_style_rows(
+    attr: &Attr,
+) -> impl Iterator<Item = (exact_kernel::StyleId, Span, String)> + '_ {
+    let Expr::Str(name, _) = &attr.value else {
+        unreachable!("an omitted style reads a literal token name")
+    };
+    tags::rows(attr)
+        .into_iter()
+        .map(move |row| (row, attr.span, name.clone()))
+}
+
 pub(super) struct ElementStep<'n> {
     pub(super) id: NodesId,
     pub(super) children: std::borrow::Cow<'n, [Node]>,
@@ -48,18 +59,15 @@ impl Lowerer<'_> {
         let Some(t) = tags::tag(tag).or_else(|| native::tag(tag)) else {
             return Err(unknown_tag(tag, *span));
         };
-        let omitted_readers: Vec<_> = if self.sites.is_some() {
+        let capture_omissions = self
+            .sites
+            .as_ref()
+            .is_some_and(|sites| sites.capture_omissions);
+        let mut omitted_readers: Vec<_> = if capture_omissions {
             attrs
                 .iter()
                 .filter(|a| self.inherited_attr(a))
-                .flat_map(|a| {
-                    let Expr::Str(name, _) = &a.value else {
-                        unreachable!()
-                    };
-                    tags::rows(a)
-                        .into_iter()
-                        .map(move |row| (row, a.span, name.clone()))
-                })
+                .flat_map(omitted_style_rows)
                 .collect()
         } else {
             Vec::new()
@@ -123,7 +131,20 @@ impl Lowerer<'_> {
             .map(|a| a.span)
             .collect();
         if let Some(rows) = &mut expanded {
-            rows.retain(|a| !self.inherited_attr(a));
+            let mut shared_omissions = Vec::new();
+            rows.retain(|a| {
+                let omitted = self.inherited_attr(a);
+                if omitted && capture_omissions && a.written && !class_choices.contains_key(&a.name)
+                {
+                    shared_omissions.extend(omitted_style_rows(a));
+                }
+                !omitted
+            });
+            if !shared_omissions.is_empty() {
+                // The table visits shared rows before the element's own rows, which win.
+                shared_omissions.append(&mut omitted_readers);
+                omitted_readers = shared_omissions;
+            }
         }
         let button = self.button_appearance(
             tag,
@@ -1024,7 +1045,8 @@ impl Lowerer<'_> {
         // @ref LLP 1121 D8 — its host-known states' looks, each row lowered
         // as the node's own literal rows are (before the node is made: a
         // refusal leaves no node behind).
-        let (mut look_rows, mut look_sites) = (Vec::new(), Vec::new());
+        let (mut look_rows, mut look_sites, mut look_omissions) =
+            (Vec::new(), Vec::new(), Vec::new());
         for (state, attrs) in states.as_ref().map_or(&[][..], |s| s.looks.as_slice()) {
             let mut bindings = Vec::new();
             // Each row's origin, for the map: its part's place, the class's
@@ -1036,6 +1058,9 @@ impl Lowerer<'_> {
                 _ => "focus-visible",
             };
             for a in attrs {
+                if capture_omissions && self.inherited_attr(a) {
+                    look_omissions.extend(omitted_style_rows(a));
+                }
                 let (mut handlers, mut surface) = (Vec::new(), None);
                 self.attr(
                     tag,
@@ -1065,6 +1090,9 @@ impl Lowerer<'_> {
                         span: a.span,
                     },
                 );
+            }
+            if bindings.is_empty() {
+                continue;
             }
             if self.sites.is_some() {
                 look_sites.push((named, sites::style_rows(&bindings, &origins)));
@@ -1098,7 +1126,13 @@ impl Lowerer<'_> {
                 origins.as_deref().expect("site origins"),
                 look_sites,
             );
-            site.omitted = omitted_readers;
+            site.omitted = if look_omissions.is_empty() {
+                omitted_readers
+            } else {
+                // A base omission explains a default before a state-only omission.
+                look_omissions.extend(omitted_readers);
+                look_omissions
+            };
             site.end = sites.extents.get(span).copied().unwrap_or(*span);
             site.part = self
                 .part_names

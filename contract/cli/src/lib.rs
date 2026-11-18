@@ -76,12 +76,16 @@ pub use contract_types::strings::Strings;
 /// crate its grants for the compatibility id (`Caltrain.grants()`).
 pub use exact_runner::DataSource;
 mod preload;
+use contract_lower::CaptureSites;
 pub use logic::{
     apple_linked, linux_entry, native_storage_constructor, rust_entry, rust_entry_naming,
     web_linked, web_rust_mode,
 };
 pub use manifest::{Activity, Configuration, Manifest, Parameter, Widget};
-pub use map::{plan_digest, DevelopmentLocation, DevelopmentTable, SourceMap};
+pub use map::{
+    compile_path_mapped_with_omissions, plan_digest, DevelopmentLocation, DevelopmentTable,
+    SourceMap,
+};
 pub use module_rust::module_rust;
 pub use preload::preload_expression;
 pub use resolve::Origin;
@@ -347,7 +351,7 @@ pub fn compile_warned(src: &str) -> (Result<Plan, CompileError>, Vec<CompileErro
                 &file,
                 None,
                 None,
-                false,
+                CaptureSites::None,
                 contract_lower::Profile::Web,
                 Some(&mut warned),
             )
@@ -796,7 +800,7 @@ fn compile_path_all_warned_with(path: &Path, mapped: bool, surfaces: bool) -> Wa
         compile_path_warned(
             path,
             &src,
-            mapped,
+            mapped.into(),
             surfaces,
             contract_lower::Profile::Web,
             Some(&mut warned),
@@ -877,13 +881,13 @@ fn compile_path_checked(
     surfaces: bool,
     profile: contract_lower::Profile,
 ) -> Result<(Plan, Option<SourceMap>), Vec<CompileError>> {
-    compile_path_warned(path, src, mapped, surfaces, profile, None)
+    compile_path_warned(path, src, mapped.into(), surfaces, profile, None)
 }
 
 fn compile_path_warned(
     path: &Path,
     src: &str,
-    mapped: bool,
+    capture: CaptureSites,
     surfaces: bool,
     profile: contract_lower::Profile,
     warned: Option<&mut Vec<CompileError>>,
@@ -897,7 +901,7 @@ fn compile_path_warned(
     let compiled = loaded.and_then(|(file, sources)| {
         let warned = warned.is_some().then_some(&mut own);
         compile_loaded(
-            path, &app_root, file, sources, mapped, surfaces, profile, warned,
+            path, &app_root, file, sources, capture, surfaces, profile, warned,
         )
     });
     // A warning about a program some of which was refused may be about what
@@ -914,7 +918,7 @@ fn compile_loaded(
     app_root: &Path,
     file: File,
     sources: sources::Sources,
-    mapped: bool,
+    capture: CaptureSites,
     surfaces: bool,
     profile: contract_lower::Profile,
     warned: Option<&mut Vec<CompileError>>,
@@ -969,7 +973,7 @@ fn compile_loaded(
         &file,
         Some(&app_root),
         strings,
-        mapped,
+        capture,
         profile,
         warned.is_some().then_some(&mut own),
     );
@@ -1025,7 +1029,7 @@ fn compile_file_output(
     mapped: bool,
     profile: contract_lower::Profile,
 ) -> Result<(Plan, Option<contract_lower::Sites>), Vec<CompileError>> {
-    compile_file_warned(file, asset_root, strings, mapped, profile, None)
+    compile_file_warned(file, asset_root, strings, mapped.into(), profile, None)
 }
 
 /// [`compile_file_output`], adding to `warned`, when given, the warnings of
@@ -1037,10 +1041,11 @@ fn compile_file_warned(
     file: &File,
     asset_root: Option<&Path>,
     strings: Option<std::sync::Arc<contract_types::strings::Strings>>,
-    mapped: bool,
+    capture: CaptureSites,
     profile: contract_lower::Profile,
     warned: Option<&mut Vec<CompileError>>,
 ) -> Result<(Plan, Option<contract_lower::Sites>), Vec<CompileError>> {
+    let mapped = capture.is_mapped();
     // Each pass runs on what the one before it accepted, and reports all of
     // its own refusals.
     fn each<E: Into<CompileError>>(
@@ -1095,7 +1100,7 @@ fn compile_file_warned(
             &checked,
             &analysis,
             asset_root,
-            mapped,
+            capture,
             profile,
             warned.as_ref().map(|_| &mut lower_warnings),
         )

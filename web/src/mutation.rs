@@ -471,7 +471,7 @@ pub(crate) fn script(
         });
         js.push_str(&crate::shapes::arguments(
             plan,
-            host_runtime(plan)?,
+            host_runtime(plan, census.has_omitted_styles())?,
             crate::shapes::HOST,
         )?);
         if routed {
@@ -541,18 +541,59 @@ fn seeded_routed_resource_gate_hook_refuses_absent_and_duplicate_anchors() {
 }
 
 const MEMBER_TARGET: &str = "hostTargets[0][e.resource]";
-fn host_runtime(plan: &Plan) -> Checked<String> {
-    let runtime = include_str!("host-dev.js");
+fn host_runtime(plan: &Plan, omitted_styles: bool) -> Checked<String> {
+    let base = include_str!("host-dev.js");
+    let mut runtime = if omitted_styles {
+        omitted_style_runtime(base)?
+    } else {
+        base.into()
+    };
     if crate::resource::sources::keyed(plan) {
-        crate::active::events::replace_once(
-            runtime,
+        runtime = crate::active::events::replace_once(
+            &runtime,
             MEMBER_TARGET,
             "hostTargets[0][resources[e.resource].family??e.resource]",
-        )
-    } else {
-        Ok(runtime.into())
+        )?;
+    }
+    Ok(runtime)
+}
+
+const STYLE_LOOKUP: &str = "const nodes=[...r.querySelectorAll('[data-site]')],number=n=>nodes.indexOf(n),numeric=/^(?:node )?([0-9]+)$/.exec(id);\n    const first=numeric&&Number(numeric[1])<=0xffffffff?nodes[Number(numeric[1])]:this.node(id);";
+const STYLE_READ: &str = "const read=n=>{";
+
+fn omitted_style_runtime(base: &str) -> Checked<String> {
+    use crate::active::events::replace_once;
+    let indexed = replace_once(
+        base,
+        STYLE_LOOKUP,
+        r"hostStyleVisits=0;
+    const nodes=hostMutations?hostNodes:[...r.querySelectorAll('[data-site]')];
+    const number=n=>hostMutations?hostNumbers.get(n):nodes.indexOf(n),numeric=/^(?:node )?([0-9]+)$/.exec(id);
+    hostStyleVisits++;
+    const first=numeric&&Number(numeric[1])<=0xffffffff?nodes[Number(numeric[1])]:hostMutations?hostNamed.get(id):this.node(id);",
+    )?;
+    let mut indexed = replace_once(
+        &indexed,
+        STYLE_READ,
+        "const read=n=>hostOmittedTrace(n,property,resolve(n));\n    const resolve=n=>{",
+    )?;
+    indexed.push_str(include_str!("host-style-index.js"));
+    Ok(indexed)
+}
+
+#[test]
+fn seeded_omitted_style_hooks_refuse_absent_and_duplicate_anchors() {
+    let runtime = include_str!("host-dev.js");
+    for anchor in [STYLE_LOOKUP, STYLE_READ] {
+        for replacement in [String::new(), anchor.repeat(2)] {
+            let seeded = runtime.replace(anchor, &replacement);
+            assert_ne!(runtime, seeded);
+            let refusal = omitted_style_runtime(&seeded).unwrap_err();
+            assert!(refusal.contains(&format!("{anchor:?}")), "{refusal}");
+        }
     }
 }
+
 #[test]
 fn seeded_member_target_hooks_refuse_absent_and_duplicate_anchors() {
     let runtime = include_str!("host-dev.js");

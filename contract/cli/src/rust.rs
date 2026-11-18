@@ -111,7 +111,7 @@ pub fn compile_path_for_rust(
         &app_root,
         file,
         sources,
-        false,
+        contract_lower::CaptureSites::None,
         false,
         contract_lower::Profile::Web,
         None,

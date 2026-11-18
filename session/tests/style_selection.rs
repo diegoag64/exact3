@@ -642,7 +642,11 @@ fn omitted_accent_reaches_style_and_why_on_both_readers() {
     for (name, text) in [
         (
             "app.contract",
-            include_str!("../../apps/forma-starter/app.contract"),
+            concat!(
+                include_str!("../../apps/forma-starter/app.contract"),
+                "      column color=\"#123456\"\n",
+                "        text \"Child\" testId=\"child\" color=\"control.accent\"\n",
+            ),
         ),
         (
             "app.forma",
@@ -669,6 +673,7 @@ fn omitted_accent_reaches_style_and_why_on_both_readers() {
     .unwrap();
     let result = std::panic::catch_unwind(|| {
         let mut reference = None;
+        let mut inherited_text = None;
         for web in [false, true] {
             let words = |verb: &str, rest: &[&str]| {
                 let args = support::walk::aimed(web.then_some("web"), &[&[verb], rest].concat());
@@ -697,6 +702,30 @@ fn omitted_accent_reaches_style_and_why_on_both_readers() {
                 "CSS default",
             ] {
                 assert!(text.contains(expected), "{text}");
+            }
+            let styled = words("style", &["child", "text_color"]);
+            assert_eq!(styled["verdict"], "pass", "{styled}");
+            let chain = &styled["result"]["chain"];
+            assert_eq!(chain[0]["origin"]["kind"], "inherited");
+            assert_eq!(chain[0]["origin"]["node"], chain[1]["node"]);
+            assert_eq!(chain[1]["origin"]["kind"], "authored");
+            let why = words("why", &["child", "text_color"]);
+            assert_eq!(why["result"]["why"]["style"], *chain);
+            let text = why["result"]["text"].as_str().unwrap();
+            let child = chain[0]["node"].as_u64().unwrap();
+            let parent = chain[1]["node"].as_u64().unwrap();
+            let text = text
+                .replace(&format!("node {child} text_color"), "node child text_color")
+                .replace(
+                    &format!("node {parent} text_color"),
+                    "node parent text_color",
+                );
+            assert!(text.contains("inherited from node parent text_color"));
+            assert!(text.contains("authored at app.contract:"));
+            if let Some(reference) = &inherited_text {
+                assert_eq!(&text, reference);
+            } else {
+                inherited_text = Some(text);
             }
         }
     });

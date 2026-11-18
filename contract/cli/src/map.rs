@@ -2,7 +2,7 @@
 //! @ref LLP 1035.005 D3; LLP 1035.002 D6.
 
 use crate::{sources::Sources, BakeError, CompileError, RelatedLocation};
-use contract_lower::{Declared, Origin, Sites};
+use contract_lower::{CaptureSites, Declared, Origin, Profile, Sites};
 use contract_syntax::Span;
 use sha2::{Digest, Sha256};
 use std::io::Write;
@@ -22,6 +22,23 @@ mod style_sites;
 pub struct SourceMap {
     sites: Sites,
     sources: Sources,
+}
+
+/// Compile with source ranges for diagnostics, capturing omitted style rows
+/// only for a development publication.
+pub fn compile_path_mapped_with_omissions(
+    path: &std::path::Path,
+    development_provenance: bool,
+) -> Result<(exact_plan::Plan, SourceMap), CompileError> {
+    let source = super::read_source(path)?;
+    let capture = if development_provenance {
+        CaptureSites::WithOmissions
+    } else {
+        CaptureSites::Mapped
+    };
+    super::compile_path_warned(path, &source, capture, true, Profile::Web, None)
+        .map(|(plan, map)| (plan, map.expect("map requested")))
+        .map_err(super::first)
 }
 
 /// SHA-256 of the final encoded plan, matching the development envelope.

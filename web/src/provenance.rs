@@ -136,7 +136,11 @@ fn style_origins(
         }
         tokens.insert(plan.str(t.name).into(), json!(links));
     }
-    json!({"bindings":origins,"tokens":tokens,"omitted":omitted})
+    let mut result = json!({"bindings":origins,"tokens":tokens});
+    if !omitted.is_empty() {
+        result["omitted"] = serde_json::Value::Object(omitted);
+    }
+    result
 }
 
 /// Read a compiler decision through the page's existing expression emitter.

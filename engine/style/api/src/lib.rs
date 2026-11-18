@@ -29,7 +29,7 @@ pub enum StyleOrigin {
         binding: Box<StyleOrigin>,
         links: Vec<StyleRange>,
     },
-    /// Omitted intent, followed by this reader's independently resolved default.
+    /// Omitted intent and the origin of the value presented in its place.
     Omitted {
         record: OmittedReader,
         default: Box<StyleOrigin>,

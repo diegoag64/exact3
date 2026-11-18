@@ -67,3 +67,79 @@ fn seeded_a_multiline_range_ending_on_its_first_line_is_refused() {
     at.end = SOURCE.find("text \"three\"").unwrap() + "text \"three\"".len();
     assert_eq!(wrong(&table).len(), 1, "{:?}", wrong(&table));
 }
+
+fn release_omission_law(records: usize) -> Result<(), &'static str> {
+    if records == 0 {
+        Ok(())
+    } else {
+        Err("release lowering collected omission records")
+    }
+}
+
+#[test]
+fn release_lowering_collects_zero_omission_records() {
+    let mut failures = vec![];
+    for count in [8, 64, 512] {
+        let mut source = String::from("component App\n  view\n    column\n");
+        for _ in 0..count {
+            source.push_str("      text \"Child\" color=\"control.accent\"\n");
+        }
+        let (_temp, mut request) = fixture(&source);
+        std::fs::write(
+            request.app.join("app.forma"),
+            include_str!("../../apps/forma-starter/app.forma"),
+        )
+        .unwrap();
+        for (development, seed) in [(false, false), (true, false), (false, true)] {
+            request.development = development;
+            let mut census = crate::census::Census::default();
+            census.seed_release_omissions = seed;
+            let start = std::time::Instant::now();
+            crate::prepare_recorded(&request, &mut census).unwrap_or_else(|findings| {
+                panic!("{count} omitted rows, development={development}, seed={seed}: {findings:?}")
+            });
+            let records = census.omitted_records;
+            eprintln!("omitted rows={count} development={development} seed={seed} records={records} elapsed={:?}",start.elapsed());
+            if seed {
+                assert_eq!(records, count);
+                assert_eq!(
+                    release_omission_law(records),
+                    Err("release lowering collected omission records")
+                );
+            } else if development {
+                assert_eq!(
+                    records, count,
+                    "all offered omission records reached lowering"
+                );
+            } else if let Err(reason) = release_omission_law(records) {
+                failures.push(format!("{count} omitted rows: {reason} ({records})"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn token_edits_keep_the_publications_omission_selection() {
+    for (before, changed, same_selection) in [
+        ("#123456", "accent", "#765432"),
+        ("accent", "#123456", "accent"),
+    ] {
+        let (_temp, request) = fixture(
+            "component App\n  view\n    column\n      text \"Child\" color=\"control.accent\"\n",
+        );
+        let design = format!(
+            "forma test\n\ndials\n  accent: color = inherit\n\ntheme\n  unused = accent\n  control.accent = {before}\n"
+        );
+        let path = request.app.join("app.forma");
+        std::fs::write(&path, &design).unwrap();
+        let host = crate::Design::read(&request.app).unwrap();
+        let refusal = host.prepare("control.accent", changed).unwrap_err();
+        assert!(
+            refusal.contains("changes omitted style readers"),
+            "{refusal}"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), design);
+        host.prepare("control.accent", same_selection).unwrap();
+    }
+}

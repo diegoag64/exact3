@@ -8,9 +8,38 @@ use contract_syntax::{Expanded, Instance, Span};
 use exact_kernel::StyleId;
 use exact_plan::{BindingKind, BindingsRow};
 
+/// Source information requested by the publication.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CaptureSites {
+    /// Lower only the plan.
+    None,
+    /// Keep mapped sites without collecting omitted style rows.
+    Mapped,
+    /// Keep mapped sites and omitted style rows.
+    WithOmissions,
+}
+
+impl CaptureSites {
+    /// Whether checking must prepare sites for lowering.
+    pub fn is_mapped(self) -> bool {
+        self != Self::None
+    }
+}
+
+impl From<bool> for CaptureSites {
+    fn from(mapped: bool) -> Self {
+        if mapped {
+            Self::WithOmissions
+        } else {
+            Self::None
+        }
+    }
+}
+
 /// Where every row the map describes came from, in plan order.
 #[derive(Debug, Clone)]
 pub struct Sites {
+    pub(crate) capture_omissions: bool,
     /// Declaration choices, compiled separately from the release plan.
     pub selections: Vec<crate::Selection>,
     /// The development evaluator's plan, absent when no choice needs it.
@@ -173,7 +202,11 @@ impl Sites {
 
     /// The declarations' sites from the expansion; nodes are pushed as the
     /// lowering emits them.
-    pub(crate) fn declared(file: &contract_syntax::File, ex: &Expanded) -> Sites {
+    pub(crate) fn declared(
+        file: &contract_syntax::File,
+        ex: &Expanded,
+        capture: CaptureSites,
+    ) -> Sites {
         let root = &ex.root;
         let declared = |name: &str, span: Span, instance: u32| Declared {
             name: name.to_string(),
@@ -190,6 +223,7 @@ impl Sites {
             site
         };
         Sites {
+            capture_omissions: capture == CaptureSites::WithOmissions,
             selections: Vec::new(),
             selection_program: None,
             pending: Vec::new(),

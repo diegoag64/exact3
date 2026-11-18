@@ -142,40 +142,36 @@ fn read_trace<S: Answering>(
         .map(|key| selection::resolve(runner, node, key, table))
         .transpose()?
         .flatten();
-    if let Some(from) = source.filter(|n| *n != node) {
+    if source != Some(node) {
+        let mut origin = match source {
+            Some(from) => StyleOrigin::Inherited {
+                node: from,
+                property: property.into(),
+            },
+            None => StyleOrigin::Default { owner },
+        };
+        if let Some(record) = key
+            .filter(|_| source.is_none())
+            .map(|key| table.omitted(key))
+            .transpose()?
+            .flatten()
+        {
+            origin = StyleOrigin::Omitted {
+                record,
+                default: Box::new(origin),
+            };
+        }
         let mut trace = vec![StyleValue {
             selection,
             node,
             property: property.into(),
             value,
-            origin: StyleOrigin::Inherited {
-                node: from,
-                property: property.into(),
-            },
+            origin,
         }];
-        trace.extend(read_trace(runner, plan, from, property, table)?);
-        return Ok(trace);
-    }
-    if source.is_none() {
-        if let Some(record) = key.map(|key| table.omitted(key)).transpose()?.flatten() {
-            return Ok(vec![StyleValue {
-                selection,
-                node,
-                property: property.into(),
-                value,
-                origin: StyleOrigin::Omitted {
-                    record,
-                    default: Box::new(StyleOrigin::Default { owner }),
-                },
-            }]);
+        if let Some(from) = source {
+            trace.extend(read_trace(runner, plan, from, property, table)?);
         }
-        return Ok(vec![StyleValue {
-            selection,
-            node,
-            property: property.into(),
-            value,
-            origin: StyleOrigin::Default { owner },
-        }]);
+        return Ok(trace);
     }
     let token = runner.row_token(node, row);
     let mut origin = match key {
@@ -191,12 +187,10 @@ fn read_trace<S: Answering>(
                 }
             } else if let Some(range) = style_range(table, 5, key) {
                 StyleOrigin::ComponentDefault { range }
-            } else if source == Some(node) {
+            } else {
                 return Err(format!(
                     "style property `{property}` has no origin; rebuild development sites"
                 ));
-            } else {
-                StyleOrigin::Default { owner }
             }
         }
         None => StyleOrigin::Default { owner },

@@ -71,7 +71,7 @@ pub fn compile_path_advised(
         &root,
         file,
         sources,
-        mapped,
+        mapped.into(),
         false,
         profile,
         Some(&mut warnings),

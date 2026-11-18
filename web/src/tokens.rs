@@ -188,14 +188,19 @@ fn edit_tokens(
                 .join("; ")
         )
     })?;
+    let mut original = crate::census::Census::design();
+    prepare_design(&app, before, source, &mut original)
+        .map_err(|_| format!("{name}: rebuild the launched page before editing tokens"))?;
+    if original.has_omitted_styles() != census.has_omitted_styles() {
+        return Err(format!(
+            "{name}: editing this token changes omitted style readers. Change the design and reopen the page."
+        ));
+    }
     let edited = census
         .shadow_edit
         .take()
         .expect("design emission records shadows");
     if edited.used {
-        let mut original = crate::census::Census::design();
-        prepare_design(&app, before, source, &mut original)
-            .map_err(|_| format!("{name}: rebuild the launched page before editing tokens"))?;
         let original = original
             .shadow_edit
             .expect("design emission records shadows");

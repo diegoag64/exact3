@@ -29,6 +29,10 @@ pub(crate) struct Census {
     pub omit: Option<String>,
     #[cfg(test)]
     pub first_expression_refusal: bool,
+    #[cfg(test)]
+    pub omitted_records: usize,
+    #[cfg(test)]
+    pub seed_release_omissions: bool,
 }
 #[derive(Default)]
 pub(crate) struct ShadowEdit {
@@ -38,6 +42,12 @@ pub(crate) struct ShadowEdit {
 }
 
 impl Census {
+    pub(crate) fn has_omitted_styles(&self) -> bool {
+        self.sites
+            .iter()
+            .any(|site| site["origins"].get("omitted").is_some())
+    }
+
     pub fn design() -> Self {
         Self {
             shadow_edit: Some(ShadowEdit::default()),

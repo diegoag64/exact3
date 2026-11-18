@@ -3,14 +3,21 @@ use super::SourceMap;
 use contract_syntax::Span;
 use serde_json::{json, Value};
 impl SourceMap {
+    /// Omitted row records retained by lowering, before envelope construction.
+    #[doc(hidden)]
+    pub fn omitted_style_record_count(&self) -> usize {
+        self.sites.nodes.iter().map(|site| site.omitted.len()).sum()
+    }
+
     pub(super) fn omitted_sites(&self) -> Result<Value, String> {
         let mut records = serde_json::Map::new();
         let mut designs = vec![];
         for (source, text) in self.sources.texts.iter().enumerate() {
-            if self
-                .sources
-                .home(source)
-                .is_some_and(|p| p.ends_with(".forma"))
+            if self.sources.app_design_source == Some(source)
+                || self
+                    .sources
+                    .home(source)
+                    .is_some_and(|p| p.ends_with(".forma"))
             {
                 designs.push((
                     source,
@@ -34,7 +41,14 @@ impl SourceMap {
                             .map(|t| (*source, d, t))
                     })
                     .collect();
-                let record = if let [(source, design, token)] = found.as_slice() {
+                let winner = found
+                    .iter()
+                    .find(|(source, _, _)| Some(*source) == self.sources.app_design_source)
+                    .or(match found.as_slice() {
+                        [only] => Some(only),
+                        _ => None,
+                    });
+                let record = if let Some((source, design, token)) = winner {
                     let dial = design
                         .dials
                         .iter()
