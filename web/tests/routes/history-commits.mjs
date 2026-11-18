@@ -1,0 +1,855 @@
+import assert from 'node:assert/strict';
+import {existsSync, mkdtempSync, readFileSync, rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {documentFor} from '../routes-publication.mjs';
+import awaited from './history-commits-awaited.json';
+
+const deadline = 120_000;
+const outside = '<!doctype html><title>Outside</title><p>Outside</p>';
+const frame = page => page.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+const click = (page, id) => page.evaluate(`void matrix.node(${JSON.stringify(id)}).click()`);
+const read = page => page.evaluate('matrix.read()');
+const edit = (page, value) => page.evaluate(`matrix.edit(${JSON.stringify(value)})`);
+
+function initialize({strip, noApi, seed}) {
+  const api = window.navigation;
+  const intercept = NavigateEvent.prototype.intercept;
+  const entries = api.entries.bind(api);
+  const traverseTo = api.traverseTo.bind(api);
+  const matrix = window.matrix = {
+    token: crypto.randomUUID(), changes: [], navigates: [], departures: [], returns: [],
+    options: [], traversalTiming: [], rejections: [], blurs: [], calls: [], enumerations: 0, modals: 0, errors: [],
+    node(id) {
+      return [...document.querySelectorAll(`[data-testid="${id}"]`)].find(node => !node.closest('[inert]'));
+    },
+    text(id) {
+      return this.node(id)?.textContent ?? null;
+    },
+    read() {
+      return {
+        url: location.pathname, view: this.text('route'), edit: this.text('edited'),
+        edits: this.text('edits'), row: this.text('retained'), blur: this.text('blurred'), focus: this.text('focused'),
+        active: document.activeElement?.dataset.testid ?? null, modal: !!this.node('notice')?.open,
+        window: [scrollX, scrollY], scroll: this.node('scroll')?.scrollTop ?? null,
+        scrollX: this.node('scroll')?.scrollLeft ?? null,
+      };
+    },
+    edit(value) {
+      const field = this.node('draft');
+      field.value = value;
+      field.dispatchEvent(new InputEvent('input', {bubbles: true, data: value}));
+    },
+    records() {
+      return {
+        entries: entries().map(e => [e.id, e.getState()]),
+        stored: Object.keys(sessionStorage).sort().map(key => [key, sessionStorage.getItem(key)]),
+      };
+    },
+    holdBack(phase = 'precommitHandler') {
+      let release;
+      const open = new Promise((resolve, reject) => {
+        release = failure => failure ? reject(new Error(failure)) : resolve();
+      });
+      this.held = null;
+      api.addEventListener('navigate', event => {
+        if (event.navigationType !== 'traverse') return;
+        this.held = {started: false, release, signal: event.signal, target: event.destination.key};
+        intercept.call(event, {[phase]: () => {
+          this.held.started = true;
+          return open;
+        }});
+      }, {once: true});
+    },
+    installInlineReceipt() {
+      api.traverseTo = key => {
+        const from = api.currentEntry;
+        const target = entries().find(entry=>entry.key===key);
+        let state = target.getState();
+        const projected = {key, id:target.id, index:target.index, url:target.url, getState:()=>state};
+        this.inlineReplace = true;
+        try { History.prototype.replaceState.call(history,null,'',target.url); }
+        finally { this.inlineReplace = false; }
+        Object.defineProperty(api,'currentEntry',{value:projected});
+        api.updateCurrentEntry = update => {
+          state = structuredClone(update.state);
+          this.inlineStamps++;
+        };
+        this.inlineStamps = 0;
+        this.inTraverse = true;
+        try { api.dispatchEvent(new NavigationCurrentEntryChangeEvent('currententrychange',{navigationType:'traverse',from})); }
+        finally { this.inTraverse = false; }
+        return {committed:Promise.resolve(projected),finished:Promise.resolve(projected)};
+      };
+    },
+  };
+  if (noApi) Object.defineProperty(window, 'navigation', {value: undefined});
+  NavigateEvent.prototype.intercept = function(options) {
+    matrix.options.push([this.navigationType, Object.hasOwn(options, 'precommitHandler')]);
+    const {precommitHandler, ...compatible} = options;
+    if (strip || !precommitHandler) return intercept.call(this, compatible);
+    return intercept.call(this, {...compatible, precommitHandler(...args) {
+      matrix.traversalTiming.push(['precommit', !!matrix.inTraverse]);
+      return precommitHandler.apply(this, args);
+    }});
+  };
+  api.entries = function() {
+    matrix.enumerations++;
+    return entries();
+  };
+  api.traverseTo = function(key, options) {
+    let result;
+    matrix.inTraverse = true;
+    try { result = traverseTo(key, options); }
+    finally { matrix.inTraverse = false; }
+    result.committed.catch(error => matrix.rejections.push(['committed', error.message]));
+    result.finished.catch(error => matrix.rejections.push(['finished', error.message]));
+    return result;
+  };
+  for (const method of ['pushState', 'replaceState']) {
+    const native = history[method];
+    history[method] = function(...args) {
+      matrix.calls.push([method, args[2], matrix.text('route'), matrix.modals]);
+      if (matrix.breakHistory === method) {
+        matrix.breakHistory = null;
+        throw new DOMException('history write rejected', 'SecurityError');
+      }
+      return native.apply(this, args);
+    };
+  }
+  const showModal = HTMLDialogElement.prototype.showModal;
+  HTMLDialogElement.prototype.showModal = function() {
+    matrix.modals++;
+    return showModal.call(this);
+  };
+  api.addEventListener('navigate', event => {
+    matrix.navigates.push([event.navigationType, event.cancelable, new URL(event.destination.url).pathname]);
+    if (seed === 'abort-back' && event.navigationType === 'traverse' && event.cancelable) event.preventDefault();
+  });
+  api.addEventListener('currententrychange', event => {
+    if (!event.navigationType) return;
+    if (matrix.inlineReplace) {
+      event.stopImmediatePropagation();
+      return;
+    }
+    matrix.changes.push([event.navigationType, location.pathname, event.from.id, api.currentEntry.id]);
+    if (event.navigationType === 'traverse') matrix.traversalTiming.push(['receipt', !!matrix.inTraverse]);
+  });
+  window.addEventListener('blur', event => {
+    if (event.target.dataset?.testid?.endsWith('-blur')) {
+      matrix.blurs.push(matrix.text('route'));
+    }
+  }, true);
+  if (seed === 'drop-held-input') {
+    window.addEventListener('input', event=>event.stopImmediatePropagation(), true);
+  }
+  window.addEventListener('pagehide', event => matrix.departures.push(event.persisted));
+  window.addEventListener('pageshow', event => matrix.returns.push(event.persisted));
+  window.addEventListener('error', event => matrix.errors.push(event.message));
+  window.addEventListener('unhandledrejection', event => matrix.errors.push(String(event.reason)));
+}
+
+function assertFrame(label, actual, expected) {
+  assert.deepEqual(Object.fromEntries(Object.keys(expected).map(key => [key, actual[key]])), expected, label);
+}
+
+async function wait(page, condition, ms = 1_000) {
+  const start = performance.now();
+  do {
+    if (await page.evaluate(condition)) return true;
+    await Bun.sleep(12);
+  } while (performance.now() - start < ms);
+  return false;
+}
+
+async function toolbar(page, delta) {
+  const {currentIndex, entries} = await page.call('Page.getNavigationHistory');
+  const destination = entries[currentIndex + delta];
+  assert.ok(destination, 'toolbar destination exists');
+  await page.call('Page.navigateToHistoryEntry', {entryId: destination.id});
+  const path = new URL(destination.url).pathname;
+  await wait(page, `location.pathname===${JSON.stringify(path)}`);
+  await frame(page);
+}
+
+async function pressLink(page, id) {
+  const point = await page.evaluate(`(() => {
+    const box = matrix.node(${JSON.stringify(id)}).getBoundingClientRect();
+    return {x:box.x+box.width/2, y:box.y+box.height/2};
+  })()`);
+  for (const type of ['mousePressed', 'mouseReleased']) {
+    await page.call('Input.dispatchMouseEvent', {type, ...point, button: 'left', clickCount: 1});
+  }
+}
+
+async function openDetail(page) {
+  await click(page, 'push');
+  assertFrame('detail setup accepts its push', await read(page), {url:'/detail', view:'/detail'});
+}
+
+const rowsAre = (size, count) => Array.from({length:size}, (_, index) => `${index}:${count}`);
+const rows = page => page.evaluate(`[...document.querySelectorAll('[data-testid=retained]')].map(node=>node.textContent)`);
+
+const checks = {
+  async 'toolbar-back-twice'({page}) {
+    await openDetail(page);
+    await click(page, 'alternate');
+    assertFrame('second toolbar setup accepts its push', await read(page), {url:'/alternate', view:'/alternate'});
+    await toolbar(page, -1);
+    const first = await read(page);
+    await toolbar(page, -1);
+    const second = await read(page);
+    const events = await page.evaluate("matrix.navigates.filter(row => row[0] === 'traverse')");
+    assert.deepEqual(events.at(-1), ['traverse', false, '/'], 'second toolbar traversal is non-cancelable');
+    assert.deepEqual([first.url, first.view, second.url, second.view],
+      ['/detail','/detail','/','/'], 'both toolbar receipts reconcile their screens');
+  },
+
+  async 'back-and-input'({page, open}) {
+    await openDetail(page);
+    await page.evaluate("matrix.holdBack(); matrix.node('back').click(); matrix.edit('same task')");
+    await wait(page, 'matrix.held?.started');
+    const waiting = await read(page);
+    const held = await page.evaluate('!!matrix.held?.started');
+    await page.evaluate('matrix.held?.release()');
+    await wait(page, "location.pathname==='/'");
+    await frame(page);
+    const live = await read(page);
+    assertFrame('same-task input accepts while Back waits', waiting, {row:'0:1', edit:'same task', edits:'1', view:'/'});
+    assert.equal(held, true, 'same-task input runs with a held browser operation');
+    assertFrame('same-task input cannot discard Back', live, {url:'/', view:'/', row:'0:1', edit:'same task', edits:'1'});
+    await open(async cold => {
+      assertFrame('cold publication starts at the same URL', await read(cold), {url:'/', view:'/', row:'0:0', edit:'', edits:'0'});
+      await click(cold, 'bump');
+      await edit(cold, 'same task');
+      assertFrame('live Back and independent input agree with a cold replay', await read(cold),
+        {url:live.url, view:live.view, row:live.row, edit:live.edit, edits:live.edits});
+    });
+  },
+
+  async 'retained-back-write'({open, mode}) {
+    const observations = [];
+    for (const size of [24, 192]) {
+      await open(async page => {
+        await openDetail(page);
+        assert.deepEqual(await rows(page), rowsAre(size, 0), 'fixture mounts every retained row');
+        const start = performance.now();
+        await page.evaluate("matrix.first=matrix.node('retained'); matrix.holdBack(); matrix.baseline=document.body.turnWork?.turns; matrix.node('back').click()");
+        await wait(page, 'matrix.held?.started');
+        const pending = await rows(page);
+        await page.evaluate('matrix.held?.release()');
+        await wait(page, "location.pathname==='/'");
+        await frame(page);
+        const confirmed = await rows(page);
+        const metrics = await page.evaluate(`({
+          retained:matrix.first===matrix.node('retained'),
+          turns:document.body.turnWork?.turns-matrix.baseline,
+          receipts:matrix.changes.filter(row=>row[0]==='traverse').length
+        })`);
+        console.info('HISTORY_BACK_WORK', JSON.stringify({mode, size, ms:performance.now()-start,
+          updatedBeforeReceipt:pending.filter((row,i)=>row===`${i}:1`).length, ...metrics}));
+        observations.push({size, pending, confirmed, metrics});
+
+      }, {fixture:size===24?'ready':'many'});
+    }
+    for (const {size, pending, confirmed, metrics} of observations) {
+      assert.equal(pending.filter((row, i)=>row===`${i}:1`).length, size, 'Back updates every retained row before confirmation');
+      assert.deepEqual(confirmed, rowsAre(size, 1), 'Back writes each retained row once');
+      assert.equal(metrics.receipts, 1, 'authored Back confirms once');
+      assert.equal(metrics.retained, true, 'Back preserves the retained row');
+      if (Number.isFinite(metrics.turns)) assert.equal(metrics.turns, 1, 'Back uses one turn through confirmation');
+    }
+  },
+
+  async 'throwing-blur'({page}) {
+    await page.evaluate("matrix.node('refuse-blur').focus(); matrix.node('push').click()");
+    await frame(page);
+    assertFrame('throwing blur refuses only itself', await read(page), {url:'/detail', view:'/detail', blur:'0'});
+    assert.deepEqual(await page.evaluate('matrix.blurs'), ['/detail'], 'throwing blur starts after publication');
+  },
+
+  async 'dialog-focus'({page}) {
+    await click(page, 'reveal');
+    await frame(page);
+    assertFrame('real modal focus has an independent write', await read(page), {modal:true, focus:'1', active:'dialog-field'});
+    assert.equal(await page.evaluate('matrix.modals'), 1, 'one modal effect releases');
+  },
+
+  async 'reload-live-offsets'({page}) {
+    await page.evaluate("scrollTo(90,330); matrix.node('scroll').scrollTo(70,240); matrix.node('draft').focus({preventScroll:true})");
+    await frame(page);
+    assertFrame('live offsets reach both targets before reload', await read(page), {window:[90,330], scrollX:70, scroll:240, active:'draft'});
+    await page.reload();
+    await frame(page);
+    assertFrame('reload restores live document and element offsets', await read(page), {window:[90,330], scrollX:70, scroll:240, active:null});
+  },
+
+  async 'older-entry-newer-visit'({page}) {
+    const set = value => page.evaluate(`matrix.node('scroll').scrollTop=${value}`);
+    const olderKey = await page.evaluate('navigation.currentEntry.key');
+    await set(100);
+    await click(page, 'other');
+    await click(page, 'list');
+    await frame(page);
+    const initial = (await read(page)).scroll;
+    await set(500);
+    await click(page, 'other');
+    await page.evaluate(`navigation.traverseTo(${JSON.stringify(olderKey)}).finished.catch(()=>{})`);
+    await frame(page);
+    await openDetail(page);
+    await click(page, 'back');
+    await wait(page, "location.pathname==='/'");
+    await frame(page);
+    const older = await read(page);
+    await click(page, 'other');
+    await click(page, 'list');
+    await frame(page);
+    assert.deepEqual([initial, older.url, older.view, older.scroll, (await read(page)).scroll],
+      [100, '/', '/', 100, 500], 'entry restore and visit carry retain independent offsets');
+  },
+
+  async 'listener-rejections'({page}) {
+    await openDetail(page);
+    await page.evaluate("matrix.navTarget=navigation.entries().find(e=>e.index===navigation.currentEntry.index-1).key");
+    const before = await page.evaluate('matrix.records()');
+    await page.evaluate(`matrix.node('draft').focus({preventScroll:true}); matrix.node('scroll').scrollTop=210;
+      matrix.holdBack(); void navigation.traverseTo(matrix.navTarget)`);
+    assert.equal(await wait(page, 'matrix.held?.started'), true, 'real precommit listener holds the staged operation');
+    await page.evaluate("matrix.held.release('external precommit rejection')");
+    await wait(page, "matrix.rejections.some(row=>row[1]==='external precommit rejection')");
+    await frame(page);
+    const refused = await page.evaluate('matrix.records()');
+    const refusedUrl = (await read(page)).url;
+    await page.evaluate("matrix.holdBack('handler'); void navigation.traverseTo(matrix.navTarget)");
+    assert.equal(await wait(page, 'matrix.held?.started'), true, 'real postcommit listener runs');
+    const confirmed = await page.evaluate('({entry:navigation.currentEntry.id, records:matrix.records()})');
+    await page.evaluate("matrix.held.release('external postcommit rejection')");
+    await wait(page, "matrix.rejections.some(row=>row[1]==='external postcommit rejection')");
+    await frame(page);
+    assert.equal(refusedUrl, '/detail', 'precommit rejection leaves the source entry current');
+    assert.deepEqual(refused.entries.map(([id,state],i)=>[id,JSON.stringify(state)===JSON.stringify(before.entries[i]?.[1])]),
+      before.entries.map(([id])=>[id,true]), 'precommit rejection writes no entry stamps');
+    assert.deepEqual(refused.stored,before.stored, 'precommit rejection writes no storage snapshots');
+    assert.deepEqual(await page.evaluate('({entry:navigation.currentEntry.id, records:matrix.records()})'),
+      confirmed, 'postcommit rejection keeps confirmed history records');
+    assertFrame('postcommit rejection keeps the accepted screen', await read(page), {url:'/', view:'/', row:'0:0'});
+  },
+
+  async 'authored-back-receipt'({page, mode, config}) {
+    await openDetail(page);
+    await click(page, 'back');
+    await wait(page, "location.pathname==='/'");
+    await frame(page);
+    console.info('HISTORY_RECEIPT_TIMING', JSON.stringify({mode,strip:!!config.strip,
+      events:await page.evaluate('matrix.traversalTiming')}));
+    assertFrame('authored Back commits URL view and write', await read(page), {url:'/', view:'/', row:'0:1'});
+    assert.equal(await page.evaluate("matrix.changes.filter(row=>row[0]==='traverse').length"), 1,
+      'authored Back has one browser receipt');
+  },
+
+  async 'in-call-receipt'({page}) {
+    await openDetail(page);
+    await page.evaluate(`matrix.installInlineReceipt();
+      matrix.startTurns=document.body.turnWork?.turns;
+      matrix.node('back').click()`);
+    await frame(page);
+    assert.deepEqual(await page.evaluate('matrix.traversalTiming'), [['receipt',true]],
+      'the substituted traversal delivers its receipt inside the call');
+    assertFrame('an in-call receipt confirms without replaying the app turn', await read(page),
+      {url:'/',view:'/',row:'0:1'});
+    const {stamps, turnCount, stampedRoute} = await page.evaluate(`({
+      stamps:matrix.inlineStamps, turnCount:document.body.turnWork?.turns-matrix.startTurns,
+      stampedRoute:navigation.currentEntry.getState()?.router?.stack.at(-1)?.[2]
+    })`);
+    assert.deepEqual([stamps,stampedRoute], [1,'/'], 'the in-call receipt stamps the destination exactly once');
+    if (Number.isFinite(turnCount)) assert.equal(turnCount,1,'the in-call receipt starts no app turn');
+  },
+
+  async 'window-reload'({page}) {
+    await page.evaluate('scrollTo(0,330)');
+    await frame(page);
+    const before = await page.evaluate('({mode:history.scrollRestoration, y:scrollY})');
+    await page.reload();
+    await frame(page);
+    assert.deepEqual([before, await page.evaluate('({mode:history.scrollRestoration, y:scrollY})')],
+      [{mode:'auto',y:330},{mode:'auto',y:330}], 'declared element scroller leaves document reload to Chromium');
+  },
+
+  async 'cold-window-restoration'({open}) {
+    const extent = "({view:matrix.text('route'), extent:matrix.text('extent'), height:document.documentElement.scrollHeight})";
+    const cold = await open(page=>page.evaluate(extent), {path:'/other'});
+    assert.equal(cold.extent, 'Other content', 'the cold destination publishes its full extent');
+    const readings = [];
+    for (const userScroll of [false,true]) {
+      await open(async (page, origin, server) => {
+        assert.deepEqual(await page.evaluate(extent),cold,'the older entry starts as the cold publication');
+        const saved = await page.evaluate('scrollTo(0,900);scrollY');
+        assert.equal(saved, 900, 'the older entry starts at the intended offset');
+        await page.evaluate("navigation.navigate('/detail',{history:'push'}).finished.then(()=>{})");
+        await frame(page);
+        assertFrame('the short detail cannot retain the older window offset', await read(page),
+          {url:'/detail',view:'Detail',window:[0,0]});
+
+        assert.equal(await page.evaluate("matrix.evictRegion('other')"),true,'the older region becomes cold');
+        server.hold = true;
+        await toolbar(page,-1);
+        assert.equal((await read(page)).url, '/other', 'the browser confirms the cold destination');
+        for (let i=0; i<100 && !server.requests.length; i++) await Bun.sleep(10);
+        assert.ok(server.requests.includes(server.destination),
+          'cold traversal loads the destination region after confirmation');
+        assert.equal(await page.evaluate("!!matrix.node('extent')"), false,
+          'the destination extent is absent while its region is held');
+        assert.deepEqual((await read(page)).window,[0,0],'the window cannot yet reach the saved offset');
+        let expected = saved;
+        if (userScroll) {
+          // Give the loading document a smaller scroll range for real user input.
+          await page.evaluate("document.documentElement.style.minHeight='1200px'");
+          await page.call('Input.dispatchMouseEvent',{type:'mouseWheel',x:180,y:300,deltaX:0,deltaY:180});
+          assert.equal(await wait(page,'scrollY>0 && scrollY<900'),true,'the user scrolls before the region mounts');
+          await frame(page);
+          expected = await page.evaluate('scrollY');
+        }
+        server.release();
+        assert.equal(await wait(page,"matrix.text('extent')==='Other content'"),true,'the released region mounts');
+        await frame(page);
+        assert.deepEqual(await page.evaluate(extent),cold,'the mounted region matches its cold publication');
+        readings.push({userScroll, expected, actual:await page.evaluate('scrollY')});
+      }, {path:'/other', evict:true});
+    }
+    for (const {userScroll, expected, actual} of readings) {
+      assert.equal(actual,expected,userScroll
+        ? 'late content preserves the newer user scroll'
+        : 'late content restores the confirmed window offset once it can reach it');
+    }
+  },
+
+  async 'frozen-return'({page, origin}) {
+    await page.evaluate("matrix.node('draft').focus({preventScroll:true}); scrollTo(100,350); matrix.node('scroll').scrollTo(80,225)");
+    await frame(page);
+    const before = await read(page);
+    const token = await page.evaluate('matrix.token');
+    await page.navigate(origin+'/__outside');
+    await toolbar(page, -1);
+    await wait(page, 'matrix.returns.includes(true)');
+    const returned = await page.evaluate('({token:matrix.token, hidden:matrix.departures, shown:matrix.returns})');
+    if (returned.token !== token || returned.shown.at(-1) !== true) {
+      const status = await page.call('Page.getNavigationHistory');
+      throw Error(`Chromium did not return a frozen document: ${JSON.stringify({returned, index:status.currentIndex})}`);
+    }
+    assert.deepEqual(returned.hidden, [true], 'the original document really froze');
+    assertFrame('persisted return leaves frozen focus and offsets intact', await read(page),
+      {active:before.active, window:before.window, scrollX:before.scrollX, scroll:before.scroll});
+  },
+
+  async 'held-release-chunk'({open, mode}) {
+    const readings = [];
+    for (const cold of [true, false]) {
+      await open(async (page, origin, server) => {
+        if (!cold) {
+          await pressLink(page, 'detail');
+          assert.equal(await wait(page, "matrix.text('route')==='Detail'"), true, 'first region activates the live session');
+        }
+        if (mode === 'dev') {
+          await page.evaluate(`navigation.addEventListener('navigate',event => {
+            event.intercept({handler:() => fetch('/__hold', {signal:event.signal})});
+          }, {once:true})`);
+        }
+        server.hold = true;
+        await pressLink(page, cold ? 'detail' : 'other');
+        for (let i=0; i<100 && !server.requests.length; i++) await Bun.sleep(10);
+        assert.ok(server.requests.length > 0, 'region or development handler requested held bytes');
+        await page.evaluate("matrix.node('draft').focus({preventScroll:true})");
+        await page.call('Input.insertText',{text:'typed during fetch'});
+        const edited = (await read(page)).edit;
+        server.release();
+        await wait(page, `matrix.text('route')===${cold ? "'Detail'" : "'Other'"}`);
+        await frame(page);
+        readings.push({cold, edited, ...(await read(page))});
+      });
+    }
+    assert.deepEqual(readings.map(({cold,edited,url,view,edit})=>[cold,edited,url,view,edit]), [
+      [true,'typed during fetch','/detail','Detail','typed during fetch'],
+      [false,'typed during fetch','/other','Other','typed during fetch'],
+    ], 'real input and each held chunk both accept');
+  },
+
+  async 'blur-navigates'({page}) {
+    await page.evaluate("matrix.calls=[]; matrix.node('navigate-blur').focus(); matrix.node('push').click()");
+    await frame(page);
+    assertFrame('blur navigation supplies the final route', await read(page), {url:'/other', view:'/other', blur:'1'});
+    assert.deepEqual(await page.evaluate('matrix.calls'), [['pushState','/other','/other',0]],
+      'blur navigation causes exactly one browser operation after publication');
+    assert.deepEqual(await page.evaluate('matrix.blurs'), ['/detail'], 'navigating blur starts after publication');
+  },
+
+  async 'supersession'({open, mode}) {
+    const readings = [];
+    for (const size of [8, 64]) {
+      await open(async page => {
+        await openDetail(page);
+        await click(page, 'alternate');
+        await page.evaluate(`matrix.keys=Object.fromEntries(navigation.entries().map(e=>[new URL(e.url).pathname,e.key]))`);
+        const move = path => page.evaluate(`navigation.traverseTo(matrix.keys[${JSON.stringify(path)}]).finished.catch(()=>{})`);
+        const start = performance.now();
+        const samples = [];
+        for (let i=0; i<size; i++) {
+          await move('/detail');
+          await page.evaluate(`matrix.node('scroll').scrollTop=${100+i}; matrix.holdBack(); void navigation.traverseTo(matrix.keys['/'])`);
+          const held = await wait(page, 'matrix.held?.started', 200);
+          await move('/alternate');
+          samples.push(await page.evaluate(`(() => {
+            const attempt=matrix.held;
+            attempt?.release();
+            return {held:${held}, aborted:!!attempt?.signal.aborted, route:location.pathname};
+          })()`));
+        }
+        const enumerations = await page.evaluate(`(() => {
+          let n=matrix.enumerations;
+          matrix.node('push').click();
+          const push=matrix.enumerations-n;
+          n=matrix.enumerations;
+          matrix.node('other').click();
+          return {push,tab:matrix.enumerations-n};
+        })()`);
+        const native = samples.filter(s=>s.held&&s.aborted&&s.route==='/alternate').length;
+        console.info('HISTORY_SUPERSESSION_WORK', JSON.stringify({mode, size,
+          ms:performance.now()-start, native, enumerations}));
+        readings.push({size,native,enumerations});
+      });
+    }
+    for (const {size,native,enumerations} of readings) {
+      assert.equal(native, size, 'each real held traversal loses to its newer navigation');
+      assert.deepEqual(enumerations, {push:0,tab:0}, 'push and tab change enumerate no history');
+    }
+  },
+
+  async 'synchronous-history-failure'({open}) {
+    const readings = [];
+    for (const [method, button, source] of [['pushState','push-effect','/'], ['replaceState','replace','/detail']]) {
+      await open(async page => {
+        if (method === 'replaceState') await openDetail(page);
+        const before = await page.evaluate('matrix.records()');
+        await page.evaluate(`matrix.breakHistory=${JSON.stringify(method)}; matrix.node(${JSON.stringify(button)}).click()`);
+        await frame(page);
+        const {url,view,modal,focus} = await read(page);
+        const modals = await page.evaluate('matrix.modals');
+        const records = await page.evaluate('matrix.records()');
+        readings.push({method,source,url,view,modal,focus,modals,unchanged:JSON.stringify(records)===JSON.stringify(before)});
+      });
+      await open(async page => {
+        if (method === 'replaceState') await openDetail(page);
+        await page.evaluate('matrix.calls.length=0');
+        await click(page,button);
+        await frame(page);
+        const actual = await page.evaluate('({calls:matrix.calls, modals:matrix.modals})');
+        const path = method === 'replaceState' ? '/alternate' : '/detail';
+        assert.deepEqual(actual,{calls:[[method,path,path,0]],modals:1},
+          'the real successful browser call returns before its effect releases');
+      });
+    }
+    assert.deepEqual(readings, ['pushState','replaceState'].map((method,index)=>{
+      const source=index?'/detail':'/';
+      return {method,source,url:source,view:source,modal:false,focus:'0',modals:0,unchanged:true};
+    }), 'synchronous push and replace failures reconcile without effects or records');
+  },
+
+  async 'asynchronous-refusal'({page, mode}) {
+    await openDetail(page);
+    const source = await page.evaluate('navigation.currentEntry.id');
+    const start = performance.now();
+    await page.evaluate("matrix.holdBack(); matrix.startTurns=document.body.turnWork?.turns; matrix.node('back-effect').click(); matrix.edit('independent')");
+    assert.equal(await wait(page, 'matrix.held?.started'), true, 'browser actually holds the traversal');
+    const waiting = await read(page);
+    await page.evaluate("matrix.held.release('latest traversal refused')");
+    await wait(page, "matrix.rejections.some(row=>row[0]==='committed')");
+    await frame(page);
+    const terminal = await read(page);
+    const metrics = await page.evaluate(`({turns:document.body.turnWork?.turns-matrix.startTurns,
+      modals:matrix.modals, receipts:matrix.changes.filter(row=>row[0]==='traverse').length,
+      rejection:matrix.rejections.find(row=>row[0]==='committed')?.[1]})`);
+    console.info('HISTORY_REFUSAL_WORK', JSON.stringify({mode, ms:performance.now()-start,...metrics}));
+    assert.equal(metrics.rejection, 'latest traversal refused', 'the latest committed promise really rejects');
+    assert.equal(await page.evaluate('navigation.currentEntry.id'), source, 'terminal failure leaves the browser on its source');
+    assertFrame('terminal asynchronous refusal reconciles and keeps accepted writes and effects', terminal,
+      {url:'/detail', view:'/detail', row:'0:1', edit:'independent', edits:'1', modal:true, focus:'1'});
+    assertFrame('traversal effects release at acceptance before the refusal', waiting, {view:'/', modal:true, focus:'1'});
+    assert.equal(metrics.modals, 1, 'terminal refusal does not repeat released effects');
+    assert.equal(metrics.receipts, 0, 'terminal refusal has no successful traversal receipt');
+    if (Number.isFinite(metrics.turns)) assert.ok(metrics.turns<=4, 'terminal failure uses at most one reconciliation turn');
+  },
+
+  async 'cold-link-and-traversal'({page}) {
+    const token = await page.evaluate('matrix.token');
+    assertFrame('cold link starts with source HTML', await read(page), {url:'/', view:'List'});
+    await pressLink(page, 'detail');
+    await wait(page, "matrix.text('route')==='Detail'");
+    const detail = await read(page);
+    await toolbar(page, -1);
+    assert.deepEqual([detail.url, detail.view, (await read(page)).url, (await read(page)).view,
+      await page.evaluate('matrix.token')], ['/detail','Detail','/','List',token],
+    'cold link and following traversal work without precommit');
+  },
+
+  async 'no-precommit-options'({open}) {
+    const collected = [];
+    await open(async page => {
+      await openDetail(page);
+      await click(page,'back');
+      await wait(page, "location.pathname==='/'");
+      collected.push(...await page.evaluate('matrix.options'));
+    });
+    await open(async page => {
+      await pressLink(page,'detail');
+      await wait(page, "matrix.text('route')==='Detail'");
+      await pressLink(page,'other');
+      await wait(page, "matrix.text('route')==='Other'");
+      collected.push(...await page.evaluate('matrix.options'));
+    }, {fixture:'split'});
+    assert.deepEqual(collected.filter(([, precommit])=>precommit), [], 'product never passes the precommit option');
+  },
+
+  async 'no-navigation-api'({page}) {
+    const initial = await page.evaluate('matrix.token');
+    const initialErrors = await page.evaluate('matrix.errors');
+    await pressLink(page, 'detail');
+    await wait(page, "location.pathname==='/detail' && matrix.text('route')==='Detail'");
+    assertFrame('links load a new document without the Navigation API', await read(page), {url:'/detail', view:'Detail'});
+    assert.notEqual(await page.evaluate('matrix.token'), initial, 'fallback link is a document navigation');
+    assert.deepEqual([initialErrors,await page.evaluate('matrix.errors')], [[],[]],
+      'fallback installs no router that needs the Navigation API');
+  },
+};
+
+const specs = [
+  ['toolbar-back-twice'],
+  ['back-and-input'],
+  ['retained-back-write'],
+  ['throwing-blur'],
+  ['dialog-focus'],
+  ['reload-live-offsets'],
+  ['older-entry-newer-visit'],
+  ['listener-rejections'],
+  ['authored-back-receipt'],
+  ['in-call-receipt'],
+  ['window-reload'],
+  ['cold-window-restoration', {fixture:'split', releaseOnly:true}],
+  ['frozen-return', {cache:true}],
+  ['held-release-chunk', {fixture:'split'}],
+  ['blur-navigates'],
+  ['supersession'],
+  ['synchronous-history-failure'],
+  ['asynchronous-refusal'],
+  ['cold-link-and-traversal', {fixture:'split', strip:true}],
+  ['no-precommit-options'],
+  ['no-navigation-api', {fixture:'split', noApi:true}],
+];
+
+const compatible = new Set(['toolbar-back-twice', 'back-and-input', 'retained-back-write',
+  'older-entry-newer-visit', 'listener-rejections', 'authored-back-receipt', 'asynchronous-refusal', 'supersession']);
+
+const evictionAnchor = 'regionViews=new Map(),regionLoads=new Map();';
+function evictionProbe(source) {
+  const parts = source.split(evictionAnchor);
+  assert.equal(parts.length,2,'the continuation cache probe needs exactly one anchor');
+  return parts.join(evictionAnchor+"matrix.evictRegion=name=>{regionLoads.delete(name);return regionViews.delete(name);};");
+}
+
+function serve(site, regions) {
+  const table = JSON.parse(readFileSync(join(site,'routes.json'), 'utf8'));
+  const pending = [];
+  const state = {
+    hold:false, requests:[], destination:regions?.templates.other,
+    release() {
+      this.hold = false;
+      for (const request of pending.splice(0)) request();
+    },
+  };
+  const server = Bun.serve({hostname:'127.0.0.1',port:0, async fetch(request) {
+    const {pathname, search} = new URL(request.url);
+    if (pathname === '/__outside') return new Response(outside, {headers:{'content-type':'text/html'}});
+    const asset = pathname.startsWith('/regions/') || pathname === '/__hold';
+    let response;
+    if (asset) {
+      if (state.hold) {
+        state.requests.push(pathname);
+        await new Promise(resolve=>pending.push(resolve));
+      }
+      if (pathname === '/__hold') return new Response('ready');
+      let source = readFileSync(join(site,pathname),'utf8');
+      if (pathname === regions?.continuation) source = evictionProbe(source);
+      response = new Response(source,{headers:{'content-type':'text/javascript'}});
+    } else {
+      const row = documentFor(table,pathname+search);
+      const html = readFileSync(join(site,row.document), 'utf8');
+      response = new Response(html, {status:row.status??200,headers:{'content-type':'text/html'}});
+    }
+    return response;
+  }});
+  return {state, origin:server.url.origin, stop(){state.release();server.stop(true);}};
+}
+
+async function windowTrial(tab, {delay, seed = false}) {
+  const html = `<!doctype html><title>Window restoration trial</title><main></main><script>
+    const main=document.querySelector('main');
+    const render=height=>{const next=document.createElement('section'); next.style.height=height+'px'; main.replaceChildren(next)};
+    render(3200);
+    window.trial={views:[], move(){
+      scrollTo(0,900);
+      history.pushState(null,'','/detail');
+      render(100);
+    }};
+    navigation.addEventListener('currententrychange',e=>{
+      if(e.navigationType!=='traverse')return;
+      trial.views.push({url:location.pathname, y:scrollY, height:document.documentElement.scrollHeight});
+      if(!${delay}) render(3200);
+      else trial.ready=()=>render(3200);
+    });
+  </script>`;
+  const server=Bun.serve({hostname:'127.0.0.1',port:0,fetch:()=>new Response(html,{headers:{'content-type':'text/html'}})});
+  const page=await tab({viewport:true});
+  try {
+    await page.navigate(server.url.href);
+    assert.equal(await page.evaluate('history.scrollRestoration'),'auto','trial uses browser restoration');
+    await page.evaluate('trial.move()');
+    await frame(page);
+    assert.equal(await page.evaluate('scrollY'),0,'short detail cannot retain the list offset');
+    await toolbar(page,-1);
+    const before=await page.evaluate('({y:scrollY,height:document.documentElement.scrollHeight,views:trial.views})');
+    if (delay) await page.evaluate('trial.ready()');
+    if (seed) await page.evaluate('scrollTo(0,0)');
+    await frame(page);
+    const after=await page.evaluate('({y:scrollY,height:document.documentElement.scrollHeight})');
+    assert.equal(before.views.length,1,'trial sees a real same-document receipt');
+    return {before,after};
+  } finally {
+    await page.close();
+    server.stop(true);
+  }
+}
+
+function restoredWindow(result) {
+  assert.equal(result.after.y,900,'browser restores the saved window offset after content replacement');
+}
+
+function assertOutcome(key, failure, reason) {
+  if (reason===undefined) {
+    if (failure) throw failure;
+    return;
+  }
+  assert.ok(failure, key+' passed and must leave the awaited list');
+  assert.equal(failure.code,'ERR_ASSERTION', key+' must reach its behavioural assertion');
+  assert.equal(failure.message.split('\n',1)[0],reason,key+' fails for its recorded assertion');
+}
+
+export function historyCommitTests({test, tab, afterAll}) {
+  let directory, ready;
+  afterAll(() => {
+    if (directory) rmSync(directory,{recursive:true,force:true});
+  });
+  async function publications() {
+    return ready ??= (async () => {
+      directory = mkdtempSync(join(tmpdir(),'exact-history-commits-'));
+      const child = Bun.spawn(['cargo','test','-q','-p','exact-web-routes-check','publish_history_commit_matrix','--','--ignored'],{
+        env:{...process.env,CARGO_INCREMENTAL:'0',EXACT_HISTORY_COMMIT_CASES:directory},stdout:'inherit',stderr:'inherit',
+      });
+      assert.equal(await child.exited, 0, 'matrix publications build');
+      return directory;
+    })();
+  }
+  async function run(name, mode, options = {}) {
+    const root = await publications();
+    const open = async (check, overrides={}) => {
+      const config = {...options,...overrides,mode};
+      const site = join(root,mode,config.fixture??'ready');
+      assert.ok(existsSync(join(site,'index.html')), `missing ${mode} publication for ${name}`);
+      const regions = config.evict ? JSON.parse(readFileSync(join(root,'split-regions.json'),'utf8')) : undefined;
+      const server = serve(site,regions);
+      const page = await tab({cache:config.cache,viewport:true});
+      try {
+        await page.call('Page.addScriptToEvaluateOnNewDocument',{source:`(${initialize})(${JSON.stringify(config)})`});
+        await page.navigate(server.origin+(config.path??'/'));
+        await frame(page);
+        return await check(page,server.origin,server.state);
+      } finally {
+        await page.close();
+        server.stop();
+      }
+    };
+    if (['retained-back-write','held-release-chunk','supersession','synchronous-history-failure',
+      'no-precommit-options','cold-window-restoration'].includes(name)) {
+      await checks[name]({open,mode});
+    } else {
+      await open((page,origin,server)=>checks[name]({page,origin,server,open,mode,config:options}));
+    }
+  }
+
+  function record(name, mode, options, key) {
+    test('history commits '+key,async () => {
+      let failure;
+      try { await run(name,mode,options); } catch (error) { failure=error; }
+      const assertion = failure?.message.split('\n',1)[0];
+      console.info('HISTORY_MATRIX',JSON.stringify({key,status:failure?'fail':'pass',
+        assertion, actual:failure?.actual, expected:failure?.expected}));
+      assertOutcome(key, failure, awaited[key]);
+    },deadline);
+  }
+  const keys = new Set();
+  for (const mode of ['dev','release']) {
+    for (const [name, options] of specs) {
+      if (options?.releaseOnly && mode!=='release') continue;
+      const key = `${name}/${mode}`;
+      keys.add(key);
+      record(name, mode, options, key);
+      if (compatible.has(name)) {
+        const compatibleKey = `${name}/${mode}/compatible`;
+        keys.add(compatibleKey);
+        record(name, mode, {...options,strip:true},compatibleKey);
+      }
+    }
+  }
+  test('history commits rule 7 window trial', async () => {
+    const ready = await windowTrial(tab,{delay:false});
+    const late = await windowTrial(tab,{delay:true});
+    console.info('HISTORY_WINDOW_TRIAL',JSON.stringify({ready,late}));
+    restoredWindow(ready);
+    assert.throws(()=>restoredWindow(late),error=>error.code==='ERR_ASSERTION'&&error.actual===0&&error.expected===900);
+  },deadline);
+  test('history commits rule 7 forced window reset seed',async()=>{
+    const seeded=await windowTrial(tab,{delay:false,seed:true});
+    assert.throws(()=>restoredWindow(seeded),error=>error.code==='ERR_ASSERTION'&&error.actual===0&&error.expected===900);
+  },deadline);
+  const seeds = [
+    ['authored-back-receipt','abort-back','authored Back commits URL view and write',['dev','release']],
+    ['held-release-chunk','drop-held-input','real input and each held chunk both accept',['dev','release']],
+  ];
+  for (const [name, seed, label, modes] of seeds) for (const mode of modes) {
+    const options = specs.find(([candidate])=>name===candidate)[1];
+    test(`history commits seed ${seed}/${mode}`,async()=>{
+      await assert.rejects(()=>run(name,mode,{...options,seed}),
+        error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]===label);
+      console.info('HISTORY_SEED',JSON.stringify({seed,mode,assertion:label}));
+    },deadline);
+  }
+  test('history commits awaited rows name known checks',() => {
+    for (const [key, reason] of Object.entries(awaited)) {
+      assert.ok(keys.has(key), key+' is a matrix leg');
+      assert.ok(typeof reason==='string' && reason.length>0, key+' names its assertion');
+    }
+  });
+  test('history commits ledger rejects missing, stale and wrong assertions',() => {
+    const key = 'seeded leg';
+    const failure = new assert.AssertionError({message:'behavioural failure'});
+    assertOutcome(key, undefined, undefined);
+    assertOutcome(key, failure, 'behavioural failure');
+    assert.throws(()=>assertOutcome(key, failure, undefined), error=>error===failure);
+    assert.throws(()=>assertOutcome(key, undefined, 'behavioural failure'), /passed and must leave/);
+    assert.throws(()=>assertOutcome(key, failure, 'different failure'), /recorded assertion/);
+    assert.throws(()=>assertOutcome(key, Error('behavioural failure'), 'behavioural failure'), /behavioural assertion/);
+  });
+  test('history commits region cache probe refuses missing and duplicate anchors',() => {
+    assert.match(evictionProbe(evictionAnchor),/matrix.evictRegion/);
+    for (const source of ['',evictionAnchor.repeat(2)]) {
+      assert.throws(()=>evictionProbe(source),/cache probe needs exactly one anchor/);
+    }
+  });
+}

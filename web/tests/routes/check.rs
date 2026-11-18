@@ -1,5 +1,6 @@
 mod generate;
 mod history;
+mod history_commits;
 mod links;
 mod product;
 #[allow(dead_code)]
@@ -306,6 +307,11 @@ fn routes_check_stays_under_its_line_ceiling() {
         "web/tests/routes/check.rs",
         "web/tests/routes/history.rs",
         "web/tests/routes/history.mjs",
+        "web/tests/routes/history_commits.rs",
+        "web/tests/routes/history-commits.mjs",
+        "web/tests/routes/history-commits-awaited.json",
+        "web/tests/routes/history-commits.contract",
+        "web/tests/routes/history-commits-split.contract",
         "web/tests/routes/history.contract",
         "web/tests/routes/history-awaited.json",
         "web/tests/routes/history-table.json",
@@ -341,7 +347,7 @@ fn routes_check_stays_under_its_line_ceiling() {
         })
         .sum();
     ceiling(lines);
-    println!("routes check: {lines}/4526");
+    println!("routes check: {lines}/{ROUTES_CHECK_CEILING}");
 }
 #[test]
 fn seeded_routes_source_rows_cannot_disappear() {
@@ -360,12 +366,17 @@ fn seeded_routes_source_rows_cannot_disappear() {
 #[test]
 fn seeded_routes_ceiling_refuses_growth() {
     ceiling(0);
-    ceiling(4526);
-    assert!(std::panic::catch_unwind(|| ceiling(4527)).is_err());
+    ceiling(ROUTES_CHECK_CEILING);
+    assert!(std::panic::catch_unwind(|| ceiling(ROUTES_CHECK_CEILING + 1)).is_err());
 }
 // The routed browser history table, retained context and acceptance seeds state their combined measured ceiling.
+// The history commit matrix and its fixtures add 1068 measured test lines.
+const ROUTES_CHECK_CEILING: usize = 5592;
 fn ceiling(lines: usize) {
-    assert!(lines <= 4526, "routes check: {lines}/4526");
+    assert!(
+        lines <= ROUTES_CHECK_CEILING,
+        "routes check: {lines}/{ROUTES_CHECK_CEILING}"
+    );
 }
 #[test]
 fn reference_server_refuses_the_seeded_root_fallback() {

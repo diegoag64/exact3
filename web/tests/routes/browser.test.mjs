@@ -1,3 +1,4 @@
+import {historyCommitTests} from './history-commits.mjs';
 import {historyTests} from './history.mjs';
 import {linksTests} from './links.mjs';
 import {test, beforeAll, afterAll} from 'bun:test';
@@ -32,19 +33,22 @@ afterAll(async()=>{
   for(const carrier of [browser,cacheBrowser])if(carrier){carrier.cdp.listeners.splice(carrier.cdp.listeners.indexOf(receive),1);await carrier.close();}
 },fixtureDeadlineMs);
 
-async function tab({cache=false}={}) {
+async function tab({cache=false,viewport=false}={}) {
   if(cache&&!cacheBrowser){cacheBrowser=await cdpBrowser({needs:['bfcache']});cacheBrowser.cdp.listeners.push(receive);}
   const carrier=cache?cacheBrowser:browser;
   const {targetId,sessionId}=await carrier.page();
   const send=(method,params)=>carrier.cdp.send(method,params,sessionId,fixtureDeadlineMs);
   network.set(sessionId,{requests:new Map(),cancelled:[],loader:null});await send('Network.enable');await send('Page.enable');await send('Runtime.enable');
+  if(viewport)await send('Emulation.setDeviceMetricsOverride',{width:375,height:800,deviceScaleFactor:1,mobile:false});
   return {sessionId,call:send,aborts:()=>{const n=network.get(sessionId);return n.cancelled.filter(r=>r.loader===n.loader).map(r=>r.ticket);},errors:()=>errors.get(sessionId)||[],
     async reload(){const loaded=event('Page.loadEventFired',sessionId);await send('Page.reload');await loaded;},
+    async traverseDocument(n){const h=await send('Page.getNavigationHistory'),target=h.entries[h.currentIndex+n];if(!target)throw Error('unavailable document traversal');const navigated=event('Page.frameNavigated',sessionId);await send('Page.navigateToHistoryEntry',{entryId:target.id});await navigated;},
     async navigate(url,push=false){const loaded=event('Page.loadEventFired',sessionId);if(push)await send('Runtime.evaluate',{expression:`navigation.navigate(${JSON.stringify(url)},{history:'push'});void 0`});else await send('Page.navigate',{url});await loaded;},
     async evaluate(expression){const r=await send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value;},
     close:()=>carrier.cdp.send('Target.closeTarget',{targetId}),
   };
 }
+historyCommitTests({test,tab,afterAll});
 historyTests({test,tab});linksTests({test,tab});emittedTests({test,tab});keyboardTests({test,tab});
 if(process.env.EXACT_ROUTES_SHELL)test('routes shell binds the requested URL before activation',async()=>{
   const {publication}=await import('../routes-publication.mjs'),{siteFor}=await import('../routes-browser.mjs');
