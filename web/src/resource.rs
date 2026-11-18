@@ -257,6 +257,7 @@ fn nested(
         if scope.instances && plan.router.is_some() && crate::routes::entry_frame(plan, &node) {
             attrs.push("'data-route-frame':k".into());
         }
+        let mut scroll_frame = String::new();
         let mut link_ink = None;
         let mut live_styles = Vec::new();
         let default_css = crate::projection::nodes::default_css(
@@ -409,6 +410,9 @@ fn nested(
                     if let Some(field) = head {
                         attrs.push(format!("'data-head-{field}':{}", keep(census, value)?));
                     } else if inert_key {
+                        if let Some(index) = crate::route_scroll::frame(plan, b.expr, scope) {
+                            scroll_frame = format!(",scrollFrame:items[{index}][0]");
+                        }
                         inert = format!(",inert:{}!=={outlet}", keep(census, value)?);
                     } else if prop == PropId::Text {
                         text = Some(keep(census, value)?);
@@ -693,7 +697,7 @@ fn nested(
             |(_, site)| format!("'n'+s[{}]+k", site.level),
         );
         let row = format!(
-            "{{tag:'{tag}'{}{},key:{key},attrs:{{{}}},{content}{interaction}{event}{inert}}}",
+            "{{tag:'{tag}'{}{},key:{key},attrs:{{{}}},{content}{interaction}{event}{inert}{scroll_frame}}}",
             if namespace == crate::projection::nodes::SVG {
                 format!(",ns:{}", quote(namespace))
             } else {

@@ -26,6 +26,7 @@ pub(crate) mod provenance;
 pub(crate) mod recorded;
 pub(crate) mod regions;
 pub(crate) mod resource;
+mod route_scroll;
 pub(crate) mod routes;
 mod shapes;
 pub(crate) mod snapshot;

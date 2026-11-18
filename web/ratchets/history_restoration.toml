@@ -6,5 +6,6 @@
 [history_restoration]
 # Zero-specificity heading margins and pressable sizing in the reset stylesheet.
 # Merged field-path declarations and kept arguments add 15 raw and 26 Brotli bytes.
-raw = 63897
-brotli = 12886
+# Retained scroller registration and visit frames compose with focus landing.
+raw = 66013
+brotli = 13338

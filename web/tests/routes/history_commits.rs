@@ -17,7 +17,68 @@ fn publish_history_commit_matrix() {
     assert_eq!(ready.matches(scroller).count(), 1, "one declared scroller");
     let window = ready.replace(scroller, "column width=320 height=150");
     let window_many = window.replace(small, "range(192)");
+    let retained =
+        "      for i in range(24) key=i\n        text `${i}:${count}` testId=\"retained\"\n";
+    assert_eq!(ready.matches(retained).count(), 1, "one retained row loop");
+    let visit_heading =
+        "\n            else\n              text e.name role=\"heading\" testId=\"heading\"\n";
+    assert_eq!(
+        ready.matches(visit_heading).count(),
+        1,
+        "one ordinary visit heading"
+    );
+    let mounted = ready.replace(retained, "").replace(
+        visit_heading,
+        &format!("{visit_heading}            if e.name == \"list\"\n              for i in range(24) key=i\n                text `${{i}}:${{count}}` testId=\"retained\"\n"),
+    );
+    let mounted_many = mounted.replace(small, "range(192)");
+    let (shell, _) = ready
+        .split_once("      for t in nav.tabs key=t.name\n")
+        .unwrap();
+    let pane = format!(
+        "        {scroller} testId=\"scroll\"\n          text \"Pane\" height=2000 width=1200 min-height=2000\n"
+    );
+    let recreated = format!(
+        "{shell}      if top(nav).name == \"list\"\n{pane}      else\n{pane}      text \"Document\" width=1800 height=2200 min-height=2200 flex-shrink=0\n"
+    );
+    let linked = format!(
+        "{ready}      link href=\"/\" testId=\"home-link\"\n        text \"Home link\"\n      text \"for(const node of routeScrollers()){{\" testId=\"scroll-hook-marker\"\n"
+    );
+    let shared = ready
+        .replace("testId=\"scroll\"", "testId=\"scroll-owned\"")
+        .replace(
+            "    main navigationKey=",
+            &format!("    {scroller} testId=\"scroll\" navigationKey="),
+        );
+    let fragment = format!(
+        "{}      link href=\"/other#other-details\" testId=\"cross-fragment\"\n        text \"Details\"\n",
+        window.replace(
+            "min-height=2200 flex-shrink=0\n",
+            "min-height=2200 flex-shrink=0\n            text \"Details\" id=`${e.name}-details` height=100\n"
+        )
+    );
+    let shorten = ready.replace(
+        "min-height=2200 flex-shrink=0",
+        "min-height=2200 flex-shrink=0 testId=\"document-extent\"",
+    );
+    let coverage = ready
+        .replace("    detail \"/detail\"", "    detail \"/detail/:id\"")
+        .replace("push(nav, \"/detail\")", "push(nav, \"/detail/a\")")
+        .replace("  state count = 0", "  state count = 0\n  state panes = true")
+        .replace(
+            "  action edit",
+            "  action toggle\n    panes = !panes\n  action popCovered\n    nav = back(select(nav, \"list\"))\n  action replaceCovered\n    nav = replace(select(nav, \"list\"), \"/detail/b\")\n  action edit",
+        )
+        .replace(
+            "      button press=pick(\"list\")",
+            "      button press=toggle testId=\"toggle-pane\"\n        text \"Toggle pane\"\n      button press=popCovered testId=\"pop-covered\"\n        text \"Pop covered\"\n      button press=replaceCovered testId=\"replace-covered\"\n        text \"Replace covered\"\n      button press=pick(\"list\")",
+        )
+        .replace(
+            &format!("            {scroller} testId=\"scroll\"\n              text \"Element content\" height=2000 width=1200 min-height=2000"),
+            &format!("            if panes || e.name == \"other\"\n              {scroller} testId=\"scroll\"\n                text \"Element content\" height=2000 width=1200 min-height=2000"),
+        );
     let split = include_str!("history-commits-split.contract");
+    let split_marker = split.replace("state draft = \"\"", "state draft = \"const view=\"");
     let extent = "text \"Other content\" height=";
     assert_eq!(split.matches(extent).count(), 1, "one cold extent");
     let cold = split.replace(extent, "text \"Other content\" width=1800 height=");
@@ -25,14 +86,40 @@ fn publish_history_commit_matrix() {
         "{cold}        scroll width=320 height=100 overflow=\"auto\"\n          text \"Element content\" height=200\n"
     );
     let scalar = include_str!("history-commits-scalar.contract");
+    let stack = r#"routes nav
+  home "/"
+    item "/items/:id"
+component Stack
+  state count = 0
+  action next
+    count = count + 1
+    nav = push(nav, "/items/b")
+  view
+    column
+      text top(nav).url testId="route"
+      button press=next testId="next"
+        text "Next"
+      scroll width=320 height=150 overflow="auto" testId="scroll"
+        text `${count}` height=1600 min-height=1600
+"#;
     let marker = scalar.replace("plain string", "routeCommit();");
     for (name, source) in [
         ("ready", ready),
         ("many", &many),
+        ("mounted-ready", &mounted),
+        ("mounted-many", &mounted_many),
         ("split", split),
         ("split-scroll", &cold),
+        ("split-marker", &split_marker),
         ("window", &window),
         ("window-many", &window_many),
+        ("recreated", &recreated),
+        ("linked", &linked),
+        ("shared-pane", &shared),
+        ("fragment-tabs", &fragment),
+        ("short-document", &shorten),
+        ("covered-changes", &coverage),
+        ("stack-pane", stack),
         ("plain", "component Plain\n  view\n    text \"Hello\"\n"),
         (
             "scalar",
@@ -50,6 +137,16 @@ fn publish_history_commit_matrix() {
                 development,
                 fragment: None,
             });
+            if name == "split-marker" && built.exit_code != 0 {
+                assert_eq!(built.findings.len(), 1, "{:?}", built.findings);
+                fs::create_dir_all(&publication).unwrap();
+                fs::write(
+                    publication.join("matrix-refusal.json"),
+                    serde_json::to_vec(&built.findings[0]).unwrap(),
+                )
+                .unwrap();
+                continue;
+            }
             assert_eq!(built.exit_code, 0, "{name}/{mode}: {:?}", built.findings);
             assert!(
                 publication.join("index.html").is_file(),

@@ -593,7 +593,11 @@ pub(crate) fn session(plan: &Plan, development: bool) -> Result<String, String> 
             || props::literal(plan, id, PropId::AccessibilityRole).as_deref() == Some("menu")
     });
     let blur = plan.handlers.iter().any(|h| h.event == EventKind::Blur);
-    let source = scroll_session(&scroll_kinds(plan), include_str!("route-focus.js"));
+    let source = scroll_session(
+        &scroll_kinds(plan),
+        crate::route_scroll::enabled(plan),
+        include_str!("route-focus.js"),
+    )?;
     let source = select_template(&source, "tab-focus", plan.routes.iter().any(|r| r.tab));
     let session = route_session(&source, expanded(plan), development, visit_state(plan))?;
     const OVERLAY: &str = "||Array.from(r.querySelectorAll('dialog[open],:popover-open,[role=menu]:not([popover])')).some(routeVisible)";
@@ -631,7 +635,7 @@ pub(crate) fn development(plan: &Plan) -> String {
 }
 #[test]
 fn seeded_route_retirement_requires_one_confirmation_hook() {
-    let source = scroll_session(&[], "");
+    let source = scroll_session(&[], false, "").unwrap();
     let anchor = "/*route.retire*/";
     for development in [false, true] {
         assert!(route_session(&source, true, development, false).is_ok());
@@ -897,7 +901,7 @@ fn checked_route_hooks(mut script: String, hooks: &[(&str, &str)]) -> Result<Str
 }
 #[test]
 fn seeded_visit_hooks_refuse_absent_and_duplicate_anchors() {
-    let source = scroll_session(&[], "");
+    let source = scroll_session(&[], false, "").unwrap();
     assert!(route_session(&source, false, false, true).is_ok());
     for &(anchor, _) in VISIT_SESSION {
         assert!(route_session(&source.replacen(anchor, "", 1), false, false, true).is_err());
@@ -1054,7 +1058,7 @@ addEventListener('wheel',routeScrollCancel,{passive:true});addEventListener('tou
 r.addEventListener('load',()=>{if(routeScrollWaiting)routeScrollRestore(true);},true);
 addEventListener('pageshow',event=>{if(event.persisted)routeScrollRestore(true);});
 "#;
-fn scroll_kinds(plan: &Plan) -> Vec<usize> {
+pub(crate) fn scroll_kinds(plan: &Plan) -> Vec<usize> {
     use exact_kernel::{NodeType, StyleId};
     plan.nodes
         .iter()
@@ -1071,7 +1075,7 @@ fn scroll_kinds(plan: &Plan) -> Vec<usize> {
         .collect()
 }
 
-fn scroll_session(kinds: &[usize], landing: &str) -> String {
+fn scroll_session(kinds: &[usize], retained: bool, landing: &str) -> Result<String, String> {
     let (runtime, save, restore, commit) = if kinds.is_empty() {
         (
             String::new(),
@@ -1087,7 +1091,12 @@ fn scroll_session(kinds: &[usize], landing: &str) -> String {
             "if(changed&&!traversing&&!target)routeScrollRestore(!published);",
         )
     };
-    [
+    let runtime = if retained {
+        crate::route_scroll::runtime(runtime)?
+    } else {
+        runtime
+    };
+    Ok([
         include_str!("route-session.js"),
         r#"function routeCapture(){if(!published||traversing||publishing)return;"#,
         save,
@@ -1095,15 +1104,17 @@ fn scroll_session(kinds: &[usize], landing: &str) -> String {
 function routeHeading(node=r,within=false){if(node.inert||node.hidden)return;within||=!!node.getAttribute('data-route-frame');if(within&&(/^h[1-6]$/i.test(node.tagName)||node.getAttribute('role')==='heading'))return routeVisible(node)?node:null;for(const child of node.children){const heading=routeHeading(child,within);if(heading)return heading;}}
 function routeRestore(){let node=routeNode(current().focus,current().focusVisit,current().focusFrame);if(!routeVisible(node)){node=routeHeading()||routeHeading(r,true);if(node)node.setAttribute('tabindex','-1');}node?.focus({preventScroll:true});"#,
         restore,
+        if retained { "routeScrollConfirm(false,routeTop());" } else { "" },
         "}\n",
         &runtime,
         landing,
         include_str!("route-commit.js"),
         "  ",
+        if retained { "if(!target)routeScrollConfirm(tabChanged,top);" } else { "" },
         commit,
         include_str!("route-receipt.js"),
     ]
-    .concat()
+    .concat())
 }
 
 // A declared visit frame distinguishes route keys from equal-valued global row keys.

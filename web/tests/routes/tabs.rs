@@ -368,6 +368,8 @@ fn routes_tabs_script_cost() {
         "route-dev.js",
         "route-links.js",
         "route-href.js",
+        "route_scroll.rs",
+        "route-retained-scroll.js",
     ]
     .iter()
     .map(|p| {
@@ -377,8 +379,8 @@ fn routes_tabs_script_cost() {
             .count()
     })
     .sum();
-    assert!(source <= limits["routes_source"]["lines"].as_integer().unwrap() as usize);
     println!("routes source: {source} lines");
+    assert!(source <= limits["routes_source"]["lines"].as_integer().unwrap() as usize);
 }
 #[test]
 fn routes_tabs_static_roots_ship_no_script() {

@@ -1,8 +1,363 @@
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {readdirSync, readFileSync} from 'node:fs';
+import {join, relative} from 'node:path';
 
 const pane = (page,id='scroll') => page.evaluate(`[matrix.node('${id}').scrollLeft,matrix.node('${id}').scrollTop]`);
 const setPane = (page,id,x,y) => page.evaluate(`matrix.node('${id}').scrollTo(${x},${y})`);
 const pressLink = (page,id) => page.evaluate(`void matrix.node('${id}').click()`);
+
+export function mountedCases(test, run, record, deadline) {
+  for (const mode of ['dev','release']) {
+    for (const [target, fixtures] of [['pane',['ready','many']],['window',['window','window-many']]]) {
+      for (const fixture of fixtures) {
+        const site = target==='pane'?`mounted-${fixture}`:fixture;
+        record('mounted-visit',mode,{fixture:site,target,countWindow:true},`mounted-visit/${mode}/${target}/${fixture}`);
+      }
+    }
+    for (const [leg,fixture] of [
+      ['recreated','recreated'], ['link','linked'], ['reselect-abort','ready'],
+      ['shared-pane','shared-pane'], ['cross-route-fragment','fragment-tabs'],
+      ['unreachable-window-pane-back','short-document'], ['rapid-window-selection','window'],
+      ['stack-only-publication','stack-pane'], ['document-tab-position','window'],
+      ['recreated-owned-pane','covered-changes'], ['covered-pop','covered-changes'],
+      ['parameter-change','covered-changes'],
+      ...(mode==='release'?[['split-authored-boundary','split-marker']]:[]),
+    ]) {
+      record('mounted-fallback',mode,{fixture,leg,countWindow:true},`mounted-fallback/${mode}/${leg}`);
+    }
+    for (const [seed,assertion] of [
+      ['reset-pane','the reactivated visit keeps its offset'],
+      ['extra-pane-write','reactivation writes no retained element offsets'],
+      ...(mode==='dev'?[['retained-row-scan','reset visits no retained rows']]:[]),
+    ]) test(`history commits mounted seed ${seed}/${mode}`,async()=>{
+      await assert.rejects(()=>run('mounted-visit',mode,{fixture:'mounted-many',target:'pane',seed,countWindow:true}),
+        error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]===assertion);
+      console.info('HISTORY_SEED',JSON.stringify({seed,mode,assertion}));
+    },deadline);
+  }
+}
+
+export function countResetRows(matrix, seed, development) {
+  if (development) {
+    const {get} = Object.getOwnPropertyDescriptor(HTMLElement.prototype,'dataset');
+    Object.defineProperty(HTMLElement.prototype,'dataset',{configurable:true,get(){
+      if ((matrix.inReset||matrix.countIncoming&&matrix.reactivating)
+          && this.getAttribute('data-testid')==='retained') matrix.resetRows++;
+      return get.call(this);
+    }});
+    const inert = Object.getOwnPropertyDescriptor(HTMLElement.prototype,'inert');
+    Object.defineProperty(HTMLElement.prototype,'inert',{...inert,get(){
+      if (matrix.inReset && this.getAttribute('data-testid')==='scroll') matrix.resetPanes++;
+      return inert.get.call(this);
+    }});
+  }
+  matrix.resetRows = 0;
+  matrix.resetPanes = 0;
+  navigation.addEventListener('currententrychange',event=>{
+    if (matrix.reactivating&&seed==='retained-row-scan'&&event.navigationType==='push') {
+      for (const node of document.querySelectorAll('[data-testid=retained]')) void node.dataset.k;
+    }
+  });
+  const raf = window.requestAnimationFrame;
+  window.requestAnimationFrame = function(callback) {
+    if (!String(callback).includes('routeScrollEpoch')) return raf.call(this,callback);
+    return raf.call(this,time=>{
+      matrix.inReset = matrix.reactivating;
+      try {
+        callback(time);
+        if (matrix.inReset && (seed==='reset-pane'||seed==='extra-pane-write')) {
+          const node=matrix.node('scroll');
+          node.scrollTop=seed==='reset-pane'?0:node.scrollTop;
+        }
+      } finally {
+        matrix.inReset = false;
+      }
+    });
+  };
+}
+
+export function assertStackPublication(site, mode) {
+  const digest = createHash('sha256');
+  for (const path of readdirSync(site,{recursive:true}).sort()) {
+    if (path.endsWith('.html') || path.endsWith('.js') || path.endsWith('.json')) {
+      digest.update(relative(site,join(site,path))+'\0').update(readFileSync(join(site,path)));
+    }
+  }
+  const expected = {
+    dev: 'a35507f6ec6b47da01785143df0977b577aa034aadb1e1481dc0a5956efe5eb9',
+    release: '69ede36508f54ab8aac4b1e325a2c6f9e0d7800233d53005a8dd8ad0bb11403c',
+  };
+  assert.equal(digest.digest('hex'),expected[mode],'stack-only publication matches the main build byte for byte');
+}
+
+export async function retainedScrollAndFocus(page, {click,frame}) {
+  await page.evaluate("matrix.kept = matrix.node('scroll'); matrix.kept.scrollTo(80,650)");
+  assert.equal(await page.evaluate('matrix.kept.scrollTop'),650,'the list reaches its saved offset');
+  await click(page,'other');
+  await frame(page);
+  await page.evaluate(`const heading=matrix.node('heading');
+    heading.tabIndex=-1;heading.focus({preventScroll:true});
+    matrix.elementWrites=[];matrix.focusedNodes=[];
+    document.addEventListener('focusin',event=>matrix.focusedNodes.push(event.target.dataset.testid));`);
+  await click(page,'list');
+  await frame(page);
+  assert.deepEqual(await page.evaluate(`[location.pathname, matrix.kept===matrix.node('scroll'),
+    matrix.kept.scrollLeft, matrix.kept.scrollTop, matrix.elementWrites.length]`),
+    ['/',true,80,650,0],'reselect keeps the same list at its offset with zero element writes');
+  assert.deepEqual(await page.evaluate('[document.activeElement.tagName,matrix.focusedNodes]'),
+    ['BODY',[]],'reselect leaves focus with the browser');
+
+  await page.evaluate(`document.head.appendChild(document.createElement('style')).textContent=
+    'header [data-testid=heading]{margin-top:1200px!important}'`);
+  await click(page,'alternate');
+  await frame(page);
+  assert.deepEqual(await page.evaluate(`[location.pathname,document.activeElement===matrix.node('heading'),
+    matrix.kept.isConnected,matrix.kept.scrollLeft,matrix.kept.scrollTop]`),
+    ['/alternate',true,true,80,650],'the push focuses its heading and keeps the covered list offset');
+  assert.equal(await page.evaluate('scrollY'),0,'landing focus does not scroll to the offscreen heading');
+  assert.equal(await page.evaluate("matrix.node('heading').getBoundingClientRect().top>innerHeight"),
+    true,'the landing target is below the viewport');
+  assert.deepEqual(await page.evaluate('matrix.errors'),[],'the combined journey reports no browser errors');
+}
+
+export async function mountedVisit(page, {target, fixture, mode, seed}, {frame,toolbar,click}) {
+  const scroller = target === 'pane';
+  const position = () => page.evaluate(scroller ? "[matrix.node('scroll').scrollLeft,matrix.node('scroll').scrollTop]" : '[scrollX,scrollY]');
+  const move = pair => page.evaluate(`scrollTo(${pair});${scroller ? `matrix.node('scroll').scrollTo(${pair})` : ''}`);
+  const home = [80,650], other = [52,280];
+  await move(home);
+  assert.deepEqual(await position(),home,'the fixture reaches the first tab offset');
+  if (scroller) await page.evaluate("matrix.retainedPane=matrix.node('scroll')");
+  await click(page,'other');
+  await frame(page);
+  assert.deepEqual(await position(),[0,0],'a first visit to a tab starts at top');
+  if (scroller) {
+    assert.deepEqual(await page.evaluate('[matrix.retainedPane.isConnected,matrix.retainedPane.scrollLeft,matrix.retainedPane.scrollTop]'),
+      [true,...home],'the covered pane stays mounted at its offset');
+  }
+  await move(other);
+  assert.deepEqual(await position(),other,'the fixture reaches the second tab offset');
+  await page.evaluate(`matrix.windowWrites=0;matrix.elementWrites=[];matrix.resetRows=0;matrix.resetPanes=0;
+    matrix.countIncoming=${scroller};matrix.reactivating=true`);
+  const start = performance.now();
+  await click(page,'list');
+  await frame(page);
+  await page.evaluate('matrix.reactivating=false');
+  assert.equal(await page.evaluate('location.pathname'),'/','the new entry activates the first tab');
+  if (scroller) assert.equal(await page.evaluate("matrix.retainedPane===matrix.node('scroll')"),true,'the same pane is active');
+  const writes = await page.evaluate('({window:matrix.windowWrites,elements:matrix.elementWrites.length})');
+  const actual = await position();
+  const rows = await page.evaluate("document.querySelectorAll('[data-testid=retained]').length");
+  const resetRows = mode==='dev' ? await page.evaluate('matrix.resetRows') : undefined;
+  const resetPanes = mode==='dev' ? await page.evaluate('matrix.resetPanes') : undefined;
+  assert.equal(rows,fixture.endsWith('many')?192:24,'the fixture mounts every counted row');
+  console.info('HISTORY_MOUNTED_VISIT',JSON.stringify({mode,target,rows,actual,writes,resetRows,resetPanes,ms:performance.now()-start,seed}));
+  assert.deepEqual(actual,scroller?home:[0,0],scroller?'the reactivated visit keeps its offset':'document positioning follows the ordinary tab reset');
+  assert.equal(writes.elements,0,'reactivation writes no retained element offsets');
+  assert.equal(writes.window,1,'reactivation writes the shared window once');
+  if(mode==='dev'){
+    assert.equal(resetRows,0,'reset visits no retained rows');
+    assert.equal(resetPanes,scroller?2:0,'reset visits only the two registered pane candidates');
+  }
+  await toolbar(page,-1);
+  assert.deepEqual([await page.evaluate('location.pathname'),await position()],['/other',other],'Back restores the other tab entry');
+  await toolbar(page,1);
+  assert.deepEqual([await page.evaluate('location.pathname'),await position()],['/',scroller?home:[0,0]],'Forward restores the first tab entry');
+  await click(page,'list');
+  await frame(page);
+  assert.deepEqual(await position(),scroller?home:[0,0],'selecting the same root follows the ordinary route path');
+  assert.deepEqual(await page.evaluate('matrix.errors'),[],'tab selection reports no browser errors');
+}
+
+export async function mountedFallback(page, leg, {frame,toolbar,click,wait}) {
+  const set = (x,y) => page.evaluate(`matrix.node('scroll').scrollTo(${x},${y});scrollTo(${x},${y})`);
+  const position = () => page.evaluate("[scrollX,scrollY,matrix.node('scroll').scrollLeft,matrix.node('scroll').scrollTop]");
+  const home = [80,650,80,650];
+  if (leg==='link') {
+    const marker = await page.evaluate(`fetch('/').then(r=>r.text()).then(html=>
+      new DOMParser().parseFromString(html,'text/html').querySelector('[data-testid=scroll-hook-marker]').textContent)`);
+    assert.equal(marker,'for(const node of routeScrollers()){','the cold page includes the authored reset text');
+    assert.equal(await page.evaluate("matrix.text('scroll-hook-marker')"),marker,'activation preserves the authored reset text');
+  }
+  await set(80,650);
+  assert.deepEqual(await position(),home,'the setup reaches both offsets');
+  if (leg==='reselect-abort') {
+    const root = await page.evaluate('navigation.currentEntry.index');
+    await click(page,'push');
+    await frame(page);
+    await page.evaluate('matrix.holdBack()');
+    await click(page,'list');
+    assert.equal(await wait(page,'matrix.held?.started'),true,'the real traversal waits for confirmation');
+    const saved = `navigation.entries()[${root}].getState().scroll`;
+    const before = await page.evaluate(saved);
+    await page.evaluate("matrix.held.release('reselect refused')");
+    assert.equal(await wait(page,"matrix.rejections.some(([phase,message])=>phase==='committed'&&message==='reselect refused')"),true,
+      'the real traversal aborts its reselect');
+    assert.equal(await page.evaluate('location.pathname'),'/detail','the aborted reselect leaves the browser entry current');
+    assert.deepEqual(await page.evaluate(saved),before,'the aborted reselect leaves the root scroll record intact');
+    await toolbar(page,-1);
+    assert.deepEqual(await position(),home,'ordinary Back after the abort restores the root without a stale reset');
+    await click(page,'push');
+    await frame(page);
+    await click(page,'list');
+    assert.equal(await wait(page,"location.pathname==='/'"),true,'the accepted reselect returns to the root');
+    await frame(page);
+    assert.deepEqual(await position(),home,'the accepted pop restores its browser entry');
+    await click(page,'push');
+    await frame(page);
+    await set(80,650);
+    await click(page,'replace');
+    await frame(page);
+    assert.equal(await page.evaluate('location.pathname'),'/alternate','the replacement is accepted');
+    assert.deepEqual(await position(),[0,0,0,0],'a replacement starts at top');
+    await set(80,650);
+    await page.evaluate("matrix.breakHistory='pushState';matrix.windowWrites=0;matrix.elementWrites=[]");
+    await click(page,'other');
+    await frame(page);
+    assert.deepEqual(await page.evaluate('[location.pathname,scrollX,scrollY,matrix.windowWrites,matrix.elementWrites.length]'),
+      ['/alternate',80,650,0,0],'a refused entry publishes no scroll placement');
+  } else {
+    await page.evaluate("matrix.originalPane=matrix.node('scroll');matrix.originalDocument=matrix.token");
+    await click(page,'other');
+    await frame(page);
+    assert.deepEqual(await position(),[0,0,0,0],'the first tab selection begins at top');
+    await set(52,280);
+    await click(page,leg==='link'?'home-link':'list');
+    assert.equal(await wait(page,"location.pathname==='/'"),true,'the home entry becomes active');
+    await frame(page);
+    const rebuilt = leg==='recreated';
+    assert.deepEqual(await page.evaluate("[matrix.originalPane.isConnected,matrix.originalPane===matrix.node('scroll'),matrix.originalDocument===matrix.token]"),
+      [!rebuilt,!rebuilt,true],'the fixture verifies its actual mount and document identities');
+    assert.deepEqual(await position(),rebuilt?[0,0,0,0]:[0,0,80,650],
+      rebuilt?'the recreated pane starts at top':'a same-document link preserves the retained pane');
+  }
+  assert.deepEqual(await page.evaluate('matrix.errors'),[],'the settled selection reports no browser errors');
+}
+
+export async function mountedFinding(page, leg, {frame,toolbar,click,wait}) {
+  switch (leg) {
+    case 'shared-pane':
+      await page.evaluate("matrix.shared=matrix.node('scroll')");
+      await click(page,'other');
+      await frame(page);
+      await setPane(page,'scroll',0,400);
+      assert.deepEqual(await pane(page),[0,400],'the shared pane reaches the outgoing offset');
+      await click(page,'list');
+      await frame(page);
+      assert.equal(await page.evaluate("matrix.shared===matrix.node('scroll')"),true,'both tabs use the same pane');
+      assert.deepEqual(await pane(page),[0,0],'a shared pane resets for the incoming tab');
+      break;
+    case 'cross-route-fragment':
+      await pressLink(page,'cross-fragment');
+      assert.equal(await wait(page,"location.pathname==='/other'&&location.hash==='#other-details'"),true,'the cross-route fragment is current');
+      await frame(page);
+      assert.equal(await page.evaluate(`[...document.querySelectorAll('[id=other-details]')].some(node=>{
+        const box=node.getBoundingClientRect();return !node.closest('[inert]')&&box.top>=0&&box.top<innerHeight
+      })`),true,'the browser brings the cross-route fragment into view');
+      break;
+    case 'unreachable-window-pane-back': {
+      await page.evaluate("matrix.extent=matrix.node('document-extent');scrollTo(0,900)");
+      assert.equal(await page.evaluate('scrollY'),900,'the outgoing document reaches 900');
+      await click(page,'other');
+      await frame(page);
+      await page.evaluate(`const style=document.head.appendChild(document.createElement('style'));
+        style.textContent='[data-testid=document-extent]{display:none!important}'`);
+      await click(page,'list');
+      await frame(page);
+      assert.ok(await page.evaluate('document.documentElement.scrollHeight-innerHeight<900'),'the old window offset is unreachable');
+      await page.evaluate("matrix.node('scroll').tabIndex=-1;matrix.node('scroll').focus({preventScroll:true})");
+      for (const type of ['keyDown','keyUp']) {
+        await page.call('Input.dispatchKeyEvent',{type,key:'End',code:'End',windowsVirtualKeyCode:35});
+      }
+      assert.equal(await wait(page,`(()=>{const n=matrix.node('scroll');
+        return n.scrollTop===n.scrollHeight-n.clientHeight&&n.scrollTop>400})()`),true,'keyboard scroll moves the active pane');
+      const saved = await pane(page);
+      await click(page,'other');
+      await frame(page);
+      await toolbar(page,-1);
+      assert.deepEqual(await pane(page),saved,'an unreachable window offset leaves the pane departure checkpoint intact');
+      break;
+    }
+    case 'rapid-window-selection':
+      await page.evaluate(`scrollTo(0,600);matrix.rapidStart=scrollY;
+        matrix.node('other').click();matrix.node('list').click()`);
+      assert.equal(await page.evaluate('matrix.rapidStart'),600,'the first tab reaches 600 before the two selections');
+      await frame(page);
+      await click(page,'other');
+      await frame(page);
+      assert.equal(await page.evaluate('scrollY'),0,'a same-task pair of selections leaves the other window at top');
+      break;
+    case 'stack-only-publication':
+      await setPane(page,'scroll',0,400);
+      assert.deepEqual(await pane(page),[0,400],'the stack pane reaches the outgoing offset');
+      await click(page,'next');
+      await frame(page);
+      assert.equal(await page.evaluate("matrix.text('route')"),'/items/b','the stack pushes a detail');
+      await toolbar(page,-1);
+      assert.deepEqual(await pane(page),[0,400],'browser Back restores the stack pane');
+      break;
+    case 'document-tab-position':
+      await page.evaluate('scrollTo(0,600)');
+      assert.equal(await page.evaluate('scrollY'),600,'the tab reaches its document offset');
+      await click(page,'other');
+      await frame(page);
+      await click(page,'list');
+      await frame(page);
+      assert.equal(await page.evaluate('scrollY'),600,'a reselected document tab recalls its own offset');
+      break;
+    case 'recreated-owned-pane':
+      await page.evaluate("matrix.original=matrix.node('scroll')");
+      await click(page,'other');
+      await frame(page);
+      await click(page,'toggle-pane');
+      await click(page,'list');
+      await frame(page);
+      assert.equal(await page.evaluate('matrix.original.isConnected'),false,'the first return removes the hidden pane');
+      await click(page,'other');
+      await frame(page);
+      await click(page,'toggle-pane');
+      await page.evaluate(`navigation.addEventListener('currententrychange',function mount(event){
+        if(event.navigationType!=='push'||location.pathname!=='/')return;
+        navigation.removeEventListener('currententrychange',mount);
+        matrix.recreated=matrix.node('scroll');
+        matrix.recreated.scrollTop=250;
+        matrix.mountedOffset=matrix.recreated.scrollTop;
+      })`);
+      await click(page,'list');
+      await frame(page);
+      assert.equal(await page.evaluate('matrix.mountedOffset'),250,'the replacement pane reaches a nonzero offset before reset');
+      assert.equal(await page.evaluate("matrix.recreated===matrix.node('scroll')&&matrix.recreated!==matrix.original"),true,'the same visit mounts a different pane');
+      assert.deepEqual(await pane(page),[0,0],'a pane mounted on return gets the zero write');
+      break;
+    case 'covered-pop':
+    case 'parameter-change': {
+      const pop = leg==='covered-pop';
+      if (pop) await page.evaluate("matrix.previousPane=matrix.node('scroll')");
+      await click(page,'push');
+      await frame(page);
+      assert.equal(await page.evaluate('location.pathname'),'/detail/a','a detail visit is active before cover');
+      if (!pop) await page.evaluate("matrix.previousPane=matrix.node('scroll')");
+      await click(page,'other');
+      await frame(page);
+      await page.evaluate("matrix.previousPane.scrollTop=250;matrix.elementWrites=[]");
+      assert.equal(await page.evaluate('matrix.previousPane.scrollTop'),250,'the covered pane can reach a nonzero offset');
+      await click(page,pop?'pop-covered':'replace-covered');
+      await frame(page);
+      assert.equal(await page.evaluate('location.pathname'),pop?'/':'/detail/b','the destination selects the changed stack');
+      assert.deepEqual(await pane(page),[0,0],'a changed covered visit gets the zero write');
+      assert.ok(await page.evaluate("matrix.elementWrites.some(([id,key])=>id==='scroll'&&key==='scrollTop')"),'the writer resets the changed pane');
+      break;
+    }
+    case 'split-authored-boundary':
+      assert.equal(await page.evaluate("matrix.text('edited')"),'const view=','the cold document carries the authored marker');
+      await pressLink(page,'other');
+      assert.equal(await wait(page,"matrix.text('route')==='Other'"),true,'the split region mounts with the authored boundary text');
+      break;
+    default:
+      throw Error('Unknown retained selection case '+leg);
+  }
+}
 
 export const recoveryNames = [
   'shorter-pane', 'rows-four-seconds-late', 'move-then-depart', 'freeze-with-queued-frame',

@@ -376,9 +376,10 @@ fn seeded_routes_ceiling_refuses_growth() {
 // Native 8- and 64-entry cost trials, alternate selections and retirement seeds add 95 lines.
 // Scalar pop, duplicate visits, reload, authored markers and held input extend the same browser matrix.
 // Repeat restoration, recovery legs and seeded window counts extend the same matrix.
+// Retained pane ownership and restored document paths are exercised in both publication modes.
 // Landing, expiry and ownership journeys measure the accepted visit and ordinary keyed patch.
 // The delivery case and seed cover a retained tab in both publication modes.
-const ROUTES_CHECK_CEILING: usize = 7050;
+const ROUTES_CHECK_CEILING: usize = 7575;
 fn ceiling(lines: usize) {
     assert!(
         lines <= ROUTES_CHECK_CEILING,

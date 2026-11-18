@@ -377,6 +377,11 @@ pub(crate) fn script(
     };
     let dom = crate::viewport_list::dom(plan, dom)?;
     let dom = crate::viewport_list::preserve(plan, dom)?;
+    let dom = if routed && crate::route_scroll::enabled(plan) {
+        crate::route_scroll::dom(dom)?
+    } else {
+        dom
+    };
     js.push_str(&dom.replace(
         "node._press=row.press;",
         if crate::routes::joined(plan) {

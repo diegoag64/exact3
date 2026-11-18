@@ -345,6 +345,9 @@ impl Scope {
     fn frame(&self, depth: u64) -> Option<&Frame> {
         self.frames.iter().rev().nth(depth as usize)
     }
+    pub(crate) fn frame_region(&self, depth: u64) -> Option<exact_plan::RegionsId> {
+        self.frame(depth)?.3.map(exact_plan::RegionsId)
+    }
 }
 
 /// A printed value: its script, whether it is a number, string or bool,

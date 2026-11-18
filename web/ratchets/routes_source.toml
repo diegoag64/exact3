@@ -14,4 +14,5 @@
 # The forward snapshot lookup, scalar template selection and retained seed add 51 lines.
 # Plan-selected route frames and handler arguments enter the view writer directly.
 # One line selects the retained-tab guard from declared tabs.
-lines = 1255
+# Retained scroller selection includes its Rust writer and reset runtime.
+lines = 1459

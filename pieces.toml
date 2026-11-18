@@ -250,6 +250,9 @@ grow = [
   [1, "Select the retained-tab focus guard from declared tabs while preserving other routed publications."],
   [14, "Shared layout declarations for promoted headings and native controls precede authored styles in both static and live projection."],
   [53, "The stylesheet selects heading margins and pressable sizing in both cold and live projections, omitting defaults covered by authored rows. The web piece has 14860 source lines."],
+  [85, "Capture the outgoing window before view publication, position the shared document by visit, preserve retained panes, and carry active-tab reset intent through history confirmation."],
+  [118, "Typed tab frames and mount lifecycle indexing preserve continuously owned scrollers without a retained row scan. The merged web piece has 14996 counted source lines."],
+  [4, "Compose the focus landing and retained-scroller session builders. The merged web piece has 15115 counted source lines."],
 ]
 
 [[piece]]

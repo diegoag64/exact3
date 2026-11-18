@@ -340,6 +340,38 @@ export function historyTests({test,tab}){
   await p.reload();await settle(p);assert.deepEqual(await offsets(p),{window:[30,310],own:[0,410],list:250},'reload restores entry offsets');
  }
  acceptance('scroll',scroll);
+ async function retainedList(p){
+  const list=p=>p.evaluate("[...document.querySelectorAll('[data-testid=list-scroller]')].find(n=>!n.closest('[inert]')).scrollTop");
+  await p.evaluate(`window.retainedList=document.querySelector('[data-testid=list-scroller]');retainedList.scrollTop=550;
+    window.listWrites=0;const d=Object.getOwnPropertyDescriptor(Element.prototype,'scrollTop');
+    Object.defineProperty(retainedList,'scrollTop',{get(){return d.get.call(this)},set(y){listWrites++;d.set.call(this,y)}});`);
+  await click(p,'tab-search');
+  assert.deepEqual(await p.evaluate('[retainedList.isConnected,retainedList.scrollTop]'),[true,550],'the list stays mounted while covered');
+  await click(p,'tab-home');
+  assert.deepEqual([await list(p),await p.evaluate('listWrites')],[550,0],'selecting a mounted visit keeps its list at its offset with zero writes');
+  await traverse(p,-1);
+  assert.equal((await read(p)).tab,'search','Back selects the second tab');
+  await traverse(p,1);
+  assert.deepEqual([(await read(p)).tab,await list(p)],['home',550],'Forward restores the first tab entry and list');
+ }
+ acceptance('mounted-list-dev',retainedList);
+ acceptance('mounted-list-release',retainedList,'release');
+ async function retainedSupersession(p){
+  await p.evaluate("document.querySelector('[data-testid=scroller]').scrollTop=230");
+  await click(p,'tab-search');
+  await p.evaluate(`window.searchList=document.querySelector('[data-testid=list-scroller]:not([inert] *)');searchList.scrollTop=550;`);
+  await click(p,'shrink');
+  await traverse(p,-1);
+  assert.equal((await offsets(p)).own[1],0,'Back begins an element restore against short content');
+  await p.evaluate(`window.searchWrites=0;const d=Object.getOwnPropertyDescriptor(Element.prototype,'scrollTop');
+    Object.defineProperty(searchList,'scrollTop',{get(){return d.get.call(this)},set(y){searchWrites++;d.set.call(this,y)}});`);
+  await click(p,'tab-search');
+  await click(p,'expand');
+  assert.deepEqual([(await read(p)).tab, (await offsets(p)).list, await p.evaluate('searchWrites')],
+    ['search',550,0],'late content does not restart the previous entry restore after a retained selection');
+ }
+ acceptance('mounted-supersession-dev',retainedSupersession);
+ acceptance('mounted-supersession-release',retainedSupersession,'release');
  async function windowScroll(p){
   await p.evaluate('scrollTo(90,420)');await click(p,'push-product');assert.deepEqual(await p.evaluate('[scrollX,scrollY]'),[0,0],'a new navigation starts the document at the top');
   await p.evaluate('scrollTo(40,310)');await traverse(p,-1);assert.deepEqual(await p.evaluate('[scrollX,scrollY]'),[90,420],'native window Back keeps its entry offset');await traverse(p,1);assert.deepEqual(await p.evaluate('[scrollX,scrollY]'),[40,310],'native window Forward keeps its entry offset');await p.reload();await settle(p);assert.deepEqual(await p.evaluate('[scrollX,scrollY]'),[40,310],'native window reload keeps its entry offset');

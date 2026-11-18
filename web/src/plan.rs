@@ -47,6 +47,7 @@ pub(crate) struct Facts {
     pub(crate) live_shadow: bool,
     pub(crate) transactional: OnceCell<bool>,
     pub(crate) joined: OnceCell<bool>,
+    pub(crate) scroll_retention: OnceCell<bool>,
     pub(crate) indexed: OnceCell<bool>,
 }
 

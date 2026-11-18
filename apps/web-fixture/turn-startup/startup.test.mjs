@@ -127,7 +127,8 @@ test('release function-body count and executable-body bytes are equal at 8 and 6
   checkAwaited(bodyLaws, bodyFailures(...readings), readings);
   for (const reading of readings) {
     expect(reading.functions).toBeLessThanOrEqual(327);
-    expect(reading.bytes).toBeLessThanOrEqual(45500);
+    // Both row counts select the retained scroller index and route focus landing.
+    expect(reading.bytes).toBeLessThanOrEqual(47206);
   }
 });
 

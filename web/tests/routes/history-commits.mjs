@@ -4,7 +4,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {documentFor} from '../routes-publication.mjs';
 import awaited from './history-commits-awaited.json';
-import {recoveryNames, scrollRecovery} from './scroll-recovery.mjs';
+import {assertStackPublication, countResetRows, mountedCases, mountedFallback, mountedFinding, mountedVisit, recoveryNames, retainedScrollAndFocus, scrollRecovery} from './scroll-recovery.mjs';
 
 const deadline = 120_000;
 const outside = '<!doctype html><title>Outside</title><p>Outside</p>';
@@ -13,7 +13,7 @@ const click = (page, id) => page.evaluate(`void matrix.node(${JSON.stringify(id)
 const read = page => page.evaluate('matrix.read()');
 const edit = (page, value) => page.evaluate(`matrix.edit(${JSON.stringify(value)})`);
 
-function initialize({strip, noApi, seed, countWindow, countRetry}) {
+function initialize({strip, noApi, seed, countWindow, countRetry, mode}, countResetRows) {
   const api = window.navigation;
   const intercept = NavigateEvent.prototype.intercept;
   const entries = api.entries.bind(api);
@@ -136,6 +136,7 @@ function initialize({strip, noApi, seed, countWindow, countRetry}) {
       }});
     }
   }
+  if (countWindow && (mode==='dev' || seed)) countResetRows(matrix,seed,mode==='dev');
   if (countRetry) {
     const work = matrix.retry = {attempts:0, batches:0};
     const schedule = window.requestAnimationFrame;
@@ -461,6 +462,8 @@ const checks = {
     assertFrame('a dialog opened by navigation owns focus', await read(page),
       {url:'/detail', view:'/detail', modal:true, active:'dialog-field'});
   },
+
+  'retained-scroll-and-focus': ({page}) => retainedScrollAndFocus(page,{click,frame}),
 
   async 'reload-live-offsets'({page}) {
     await page.evaluate("scrollTo(90,330); matrix.node('scroll').scrollTo(70,240); matrix.node('draft').focus({preventScroll:true})");
@@ -1093,6 +1096,7 @@ const specs = [
   ['throwing-blur'],
   ['dialog-focus'],
   ['arrival-heading'],
+  ['retained-scroll-and-focus', {fixture:'mounted-ready', countWindow:true}],
   ['reload-live-offsets'],
   ['older-entry-newer-visit'],
   ['listener-rejections'],
@@ -1127,6 +1131,7 @@ const evictionAnchor = 'regionViews=new Map(),regionLoads=new Map();';
 const retirementAnchor = 'if(target){pending=target.key;';
 const retirementWorkAnchor = 'function routeRetire(value){';
 const scalarLookupAnchor = 'const back=e.index<at&&e.url===url;';
+const arrivalFocusAnchor = 'const node=routeVisible(heading)?heading:pane;';
 
 function reloadClamp(html,css) {
   const parts = html.split('</head>');
@@ -1168,6 +1173,8 @@ function serve(site, regions, seed, fixture) {
         'if(confirmed&&confirmed!==value)for(const [,stack] of value.tabs)for(const visit of stack)$work.retirementVisits++;');
       if (seed === 'backward-only') html = attachProbe(html, scalarLookupAnchor, 'if(!back)return false;');
       if (seed === 'pop-rescan') html = attachProbe(html, scalarLookupAnchor, 'navigation.entries();');
+      if (seed === 'scroll-on-focus') html = attachProbe(html, arrivalFocusAnchor,
+        'if(node)node.focus=()=>HTMLElement.prototype.focus.call(node);');
       response = new Response(html, {status:row.status??200,headers:{'content-type':'text/html'}});
     }
     return response;
@@ -1219,7 +1226,7 @@ function restoredWindow(result) {
 }
 
 function assertOutcome(key, failure, reason) {
-  if (reason===undefined) {
+  if (reason==null) {
     if (failure) throw failure;
     return;
   }
@@ -1254,7 +1261,7 @@ export function historyCommitTests({test, tab, afterAll}) {
       const server = serve(site,regions,config.seed,config.fixture);
       const page = await tab({cache:config.cache,viewport:true});
       try {
-        await page.call('Page.addScriptToEvaluateOnNewDocument',{source:`(${initialize})(${JSON.stringify(config)})`});
+        await page.call('Page.addScriptToEvaluateOnNewDocument',{source:`(${initialize})(${JSON.stringify(config)},${countResetRows})`});
         await page.navigate(server.origin+(config.path??'/'));
         await frame(page);
         return await check(page,server.origin,server.state);
@@ -1265,6 +1272,21 @@ export function historyCommitTests({test, tab, afterAll}) {
     };
     if (name === 'reload-restore') return reloadRestore(open,options.variant);
     if (name === 'repeat-restore') return repeatRestore(open,options.variant);
+    if (name === 'mounted-visit') return open(page=>mountedVisit(page, {...options,mode}, {frame,toolbar,click}));
+    if (name === 'mounted-fallback') {
+      const {leg,fixture}=options, helpers={frame,toolbar,click,wait};
+      const refusal=join(root,mode,fixture,'matrix-refusal.json');
+      if (leg==='split-authored-boundary'&&existsSync(refusal)) {
+        const finding=JSON.parse(readFileSync(refusal,'utf8'));
+        assert.equal(finding.id,'web.static-required','the split marker reaches the publication boundary');
+        assert.ok(finding.message.includes('const view='),finding.message);
+        assert.fail('the split region mounts with the authored boundary text');
+      }
+      if (['recreated','link','reselect-abort'].includes(leg)) return open(page=>mountedFallback(page,leg,helpers));
+      await open(page=>mountedFinding(page,leg,helpers));
+      if (leg==='stack-only-publication') assertStackPublication(join(root,mode,fixture),mode);
+      return;
+    }
     if (recoveryNames.includes(name)) return scrollRecovery(open,name,{frame,wait,toolbar,click});
     if (['retained-back-write','held-release-chunk','supersession','synchronous-history-failure',
       'no-precommit-options','cold-window-restoration'].includes(name)) {
@@ -1285,6 +1307,10 @@ export function historyCommitTests({test, tab, afterAll}) {
     },deadline);
   }
   const keys = new Set();
+  mountedCases(test,run,(name,mode,options,key)=>{
+    keys.add(key);
+    record(name,mode,options,key);
+  },deadline);
   for (const mode of ['dev','release']) {
     test(`history commits authored scroll marker/${mode}`,()=>run('scroll-marker',mode,{fixture:'scroll-recovery'}),deadline);
     for (const name of recoveryNames) {
@@ -1366,7 +1392,7 @@ export function historyCommitTests({test, tab, afterAll}) {
     const server = serve(join(root,mode,fixture));
     const page = await tab({cache:true,viewport:true});
     try {
-      await page.call('Page.addScriptToEvaluateOnNewDocument',{source:`(${initialize})(${JSON.stringify({countWindow:true,seed})})`});
+      await page.call('Page.addScriptToEvaluateOnNewDocument',{source:`(${initialize})(${JSON.stringify({countWindow:true,seed,mode})},${countResetRows})`});
       await page.navigate(server.origin+'/');
       await frame(page);
       assert.equal((await rows(page)).length,size,'the window work fixture mounts its retained rows');
@@ -1427,6 +1453,7 @@ export function historyCommitTests({test, tab, afterAll}) {
     ['supersession','retirement-overwork','retirement examines at most the prior and next visits',['dev']],
     ['scalar-forward','backward-only','pop restores the forward-only scalar visit',['dev','release']],
     ['scalar-forward','pop-rescan','scalar pop enumerates history once',['dev','release']],
+    ['retained-scroll-and-focus','scroll-on-focus','landing focus does not scroll to the offscreen heading',['dev','release']],
   ];
   for (const [name, seed, label, modes] of seeds) for (const mode of modes) {
     const options = specs.find(([candidate])=>name===candidate)[1];
@@ -1439,7 +1466,7 @@ export function historyCommitTests({test, tab, afterAll}) {
   test('history commits awaited rows name known checks',() => {
     for (const [key, reason] of Object.entries(awaited)) {
       assert.ok(keys.has(key), key+' is a matrix leg');
-      assert.ok(typeof reason==='string' && reason.length>0, key+' names its assertion');
+      assert.ok(reason===null || typeof reason==='string' && reason.length>0, key+' names its assertion or passes');
     }
   });
   test('history commits ledger rejects missing, stale and wrong assertions',() => {
@@ -1453,7 +1480,7 @@ export function historyCommitTests({test, tab, afterAll}) {
     assert.throws(()=>assertOutcome(key, Error('behavioural failure'), 'behavioural failure'), /behavioural assertion/);
   });
   test('history commits browser probes refuse missing and duplicate anchors',() => {
-    for (const anchor of [evictionAnchor, retirementAnchor, retirementWorkAnchor, scalarLookupAnchor]) {
+    for (const anchor of [evictionAnchor, retirementAnchor, retirementWorkAnchor, scalarLookupAnchor, arrivalFocusAnchor]) {
       assert.equal(attachProbe(anchor,anchor,'seed'),anchor+'seed');
       for (const source of ['',anchor.repeat(2)]) {
         assert.throws(()=>attachProbe(source,anchor,'seed'),/browser probe needs exactly one anchor/);
