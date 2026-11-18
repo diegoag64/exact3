@@ -361,9 +361,9 @@
       },
       "editor-cold-route": {
         "index.html": {
-          "raw": 2221,
-          "brotli": 602,
-          "sha256": "fb2f90f33f7ef6f08d3590ff738c22bd9b48b867e4edd7984797918ba12d700c"
+          "raw": 2296,
+          "brotli": 648,
+          "sha256": "5cf10cff199396cd8cb8c0f7a1b35421586801934f1c76d94d429fbd78bc8e65"
         }
       }
     },
@@ -421,9 +421,9 @@
       },
       "editor-cold-route": {
         "index.html": {
-          "raw": 181903,
-          "brotli": 33655,
-          "sha256": "de30b61ff041537e6f4e028d290f78c7b096f99a0f9c15097dca83646f942584"
+          "raw": 182554,
+          "brotli": 33708,
+          "sha256": "d08cfc93ba7e806de3d10ebbc46176be8d227796f98cea76ebed4f6fce33c54e"
         }
       }
     }

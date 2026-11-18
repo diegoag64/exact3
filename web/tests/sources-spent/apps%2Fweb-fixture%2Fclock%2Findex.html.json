@@ -1,13 +1,15 @@
 {
   "apps/web-fixture/clock/index.html": {
-    "after_brotli": 7453,
-    "after_raw": 23441,
-    "after_script": 22673,
-    "after_script_brotli": 7268,
+    "after_brotli": 7687,
+    "after_raw": 24192,
+    "after_script": 23424,
+    "after_script_brotli": 7512,
     "before_brotli": 6807,
     "before_raw": 21382,
     "bindings_brotli": 0,
     "derive_brotli": 0,
+    "turn_cost_brotli": 175,
+    "turn_cost_reason": "The control publication includes the shared activation and routed helpers.",
     "turn_fixes_brotli": 646,
     "turn_fixes_reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication. Route-only browser history and keyed focus restoration. Recreated browser visits keep their keyed focus identity."
   }

@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
 pub(crate) struct Census {
+    pub layout_defaults: crate::projection::styles::LayoutDefaults,
     pub input: bool,
     pub(crate) view_functions: crate::shapes::ViewFunctions,
     pub events_multiple: bool,

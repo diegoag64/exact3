@@ -549,6 +549,14 @@ refused. A covered entry's content is `inert`, as the scene reads it: its
 navigation key differs from its outlet's. Only documents with entries carry the
 patch's `inert` assignment.
 
+The reset stylesheet supplies zero block margins to promoted headings and
+content-box sizing to pressable buttons that need those defaults. Each rule
+is selected by emitted nodes and live templates. A fully authored margin
+or an authored box-sizing row needs no marker for that property. The patch
+reads a layout marker at most once per qualifying element it visits and
+sets it at most once per new qualifying element. The browser check counts
+these operations with 8 and 64 retained rows and refuses a repeated write.
+
 `web/tests/routes/keyboard.rs` judges every pressable in the notes publication
 and the routes and saves fixtures, in six states. The runner and the scene give
 the focus order, role, name, disabled flag and inertness. Hostless
@@ -822,3 +830,14 @@ The acceptance holds each raw and Brotli ceiling independently with a one-byte
 boundary and a changed publication. The runtime comparison uses one event on
 a shadow and one event on a native checkbox. The complete home route and
 hello documents have byte checks in development and release.
+
+## Awaited layout and style publication cases
+
+| Case | Current behaviour |
+| --- | --- |
+| Adjacent images and outer SVGs in a plain block | Inline baseline alignment leaves the text descent below them. |
+| A link with an href in a plain block | The browser supplies inline flow and an underline. |
+| A horizontal rule | The browser supplies its margins and inset border. |
+| A padded search field with an explicit width | Native search input keeps border-box sizing. |
+| A Contract textarea | Publication refuses the semantic element. |
+| A development source style edit | The rebuild comparison finds the first `hostSites=` and `let hostStyles=` text in emitted scripts. An authored string containing either spelling is a case for passing the tables directly from emission. |

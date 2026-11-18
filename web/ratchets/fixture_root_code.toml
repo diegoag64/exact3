@@ -1,12 +1,13 @@
 # The live continuation schedules the landing after the browser processes autofocus.
 [fixture_root_code]
+# Zero-specificity heading margins and pressable sizing in the reset stylesheet.
 # Measured history continuation and kept argument template spellings.
 "@continuation" = { raw = 36691, brotli = 11061 }
-"counter" = { raw = 8483, brotli = 1664 }
-"docs" = { raw = 48888, brotli = 11232 }
-"form" = { raw = 9296, brotli = 1872 }
-"live" = { raw = 9293, brotli = 1811 }
-"marketing" = { raw = 8967, brotli = 1783 }
-"notfound" = { raw = 8422, brotli = 1627 }
-"product" = { raw = 7538, brotli = 1548 }
-"products" = { raw = 7683, brotli = 1393 }
+"counter" = { raw = 8531, brotli = 1673 }
+"docs" = { raw = 49320, brotli = 11262 }
+"form" = { raw = 9344, brotli = 1884 }
+"live" = { raw = 9341, brotli = 1830 }
+"marketing" = { raw = 9015, brotli = 1795 }
+"notfound" = { raw = 8470, brotli = 1634 }
+"product" = { raw = 7562, brotli = 1559 }
+"products" = { raw = 7707, brotli = 1404 }

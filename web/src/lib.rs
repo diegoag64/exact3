@@ -461,11 +461,12 @@ fn prepare_inner(
                 _ => "light dark",
             }
         });
+        let layout_css = census.layout_defaults.css();
         let html = match &options.fragment {
             None => {
                 let root_css = scheme.map_or_else(
-                    || root_css.to_owned(),
-                    |scheme| format!("{root_css}html{{color-scheme:{scheme}}}"),
+                    || format!("{root_css}{layout_css}"),
+                    |scheme| format!("{root_css}{layout_css}html{{color-scheme:{scheme}}}"),
                 );
                 head::document(
                     output::document(title, lang, &page.html, &root_css),
@@ -485,7 +486,7 @@ fn prepare_inner(
                     .map(|scheme| format!(";color-scheme:{scheme}"))
                     .unwrap_or_default();
                 format!(
-                    "<style>@scope (#{root}){{:scope{{font:1rem system-ui,sans-serif{scheme}}}}}</style>{}",
+                    "<style>@scope (#{root}){{:scope{{font:1rem system-ui,sans-serif{scheme}}}{layout_css}}}</style>{}",
                     page.html
                 )
             }

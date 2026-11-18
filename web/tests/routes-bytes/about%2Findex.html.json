@@ -1,7 +1,8 @@
 {
   "about/index.html": {
-    "brotli": 9134,
+    "brotli": 9182,
     "file": "about/index.html",
-    "raw": 34250
+    "raw": 34357,
+    "reason": "Zero-specificity heading margins and pressable sizing in the reset stylesheet."
   }
 }

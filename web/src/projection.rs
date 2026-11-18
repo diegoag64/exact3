@@ -94,6 +94,7 @@ pub(crate) fn project(
         head: runner.head(),
         ..Page::default()
     };
+    census.layout_defaults = styles::LayoutDefaults::default();
     if crate::resource::sources::platforms(plan) {
         let mut selected = crate::plan::Plan::new(plan);
         selected.facts.route_arms =
@@ -301,6 +302,13 @@ fn emit_checked(
     } else {
         String::new()
     } + if pressable { " type=\"button\"" } else { "" };
+    if let Some(marker) = census.layout_defaults.mark(
+        heading.is_some(),
+        pressable,
+        node.style.mask.union(node.style.written),
+    ) {
+        attrs.push_str(&format!(" data-exact-layout=\"{marker}\""));
+    }
     let stepped_range = props::stepped_range(plan, site.0 as usize);
     if stepped_range {
         attrs.push_str(&format!(
@@ -489,8 +497,7 @@ fn unsupported(message: impl Into<String>) -> Diagnostic {
     )
 }
 
-/// A pressable is the platform's button without its look (LLP 1172.023.000 §1): these
-/// declarations remove the user agent's button box and type, and keep its focus and keys.
+/// A pressable is the platform's button without its look (LLP 1172.023.000 §1).
 pub(crate) const RESET: &str = "background:none;border:0;padding:0;font:inherit;color:inherit;";
 
 pub(crate) use styles::STYLES;

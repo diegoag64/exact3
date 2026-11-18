@@ -8,7 +8,57 @@
 //! `web/tests/styles-chrome.json`.
 
 use contract_lower::{style_names::STYLE_NAMES, tags::AttrTarget};
-use exact_kernel::{Dimension, RowValue, StyleId, StyleProps};
+use exact_kernel::{Dimension, RowValue, StyleId, StyleMask, StyleProps};
+
+/// Collected from cold elements and live templates for one publication.
+#[derive(Default)]
+pub(crate) struct LayoutDefaults {
+    heading: bool,
+    button: bool,
+}
+
+impl LayoutDefaults {
+    pub fn mark(
+        &mut self,
+        heading: bool,
+        button: bool,
+        declared: StyleMask,
+    ) -> Option<&'static str> {
+        use StyleId::*;
+        // The embedding page can choose either axis as the block axis.
+        if heading
+            && ![MarginTop, MarginBottom, MarginLeft, MarginRight]
+                .into_iter()
+                .all(|id| declared.has(id))
+        {
+            self.heading = true;
+            Some("h")
+        } else if button && !declared.has(BoxSizing) {
+            self.button = true;
+            Some("b")
+        } else {
+            None
+        }
+    }
+
+    pub fn css(&self) -> String {
+        let heading = if self.heading {
+            ":where([data-exact-layout=h]){margin-block:0}"
+        } else {
+            ""
+        };
+        let button = if self.button {
+            ":where([data-exact-layout=b]){box-sizing:content-box}"
+        } else {
+            ""
+        };
+        if self.heading || self.button {
+            format!("@layer{{{heading}{button}}}")
+        } else {
+            String::new()
+        }
+    }
+}
 
 /// Root percentages read the document's dynamic viewport, with CSS 2's fallback.
 /// Overflow stays on the document unless an authored element establishes a scroller.

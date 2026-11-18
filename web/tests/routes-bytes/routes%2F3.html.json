@@ -1,7 +1,8 @@
 {
   "routes/3.html": {
-    "brotli": 9152,
+    "brotli": 9187,
     "file": "routes/3.html",
-    "raw": 34273
+    "raw": 34380,
+    "reason": "Zero-specificity heading margins and pressable sizing in the reset stylesheet."
   }
 }

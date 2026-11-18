@@ -1,7 +1,8 @@
 {
   "404.html": {
-    "brotli": 10499,
+    "brotli": 10573,
     "file": "404.html",
-    "raw": 37625
+    "raw": 37801,
+    "reason": "Zero-specificity heading margins and pressable sizing in the reset stylesheet."
   }
 }

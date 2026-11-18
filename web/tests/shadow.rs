@@ -630,9 +630,13 @@ fn shadow_free_static_route_keeps_its_bytes() {
                 fs::read_to_string(control.path().join("site/index.html")).unwrap()
             );
         }
-        let anchor = "<style>body{";
+        let anchor = "body{margin:0;font:1rem system-ui,sans-serif}";
         assert_eq!(html.matches(anchor).count(), 1);
-        let seed = html.replacen(anchor, "<style>html{color-scheme:light dark}body{", 1);
+        let seed = html.replacen(
+            anchor,
+            &format!("html{{color-scheme:light dark}}{anchor}"),
+            1,
+        );
         assert!(
             !matches_home(&seed),
             "{mode} home identity refuses a leaked scheme"

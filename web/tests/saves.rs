@@ -374,8 +374,12 @@ fn seeded_saves_byte_growth_is_refused() {
     assert_eq!(result.exit_code, 0, "{:?}", result.findings);
     let html = std::fs::read_to_string(options.out.join("index.html")).unwrap();
     assert!(saves_byte_refusals(&html).is_empty());
+    let ceiling = recorded::ratchets()["saves"]["raw"].as_integer().unwrap() as usize;
+    let padding = " ".repeat(ceiling + 1 - html.len());
     assert!(
-        !saves_byte_refusals(&(html + " ")).is_empty(),
+        saves_byte_refusals(&(html + &padding))
+            .iter()
+            .any(|error| error.starts_with("saves.raw:")),
         "one shipped byte over the ceiling must fail"
     );
 }

@@ -71,7 +71,7 @@ async function mount(cases, seed = '') {
 function readings(cases) {
   const read = (e, c) => {
     const box = e.getBoundingClientRect(), host = e.getRootNode().host.getBoundingClientRect();
-    const attributes = Object.fromEntries([...e.attributes].filter(a => !['data-k'].includes(a.name)).sort((a,b)=>a.name.localeCompare(b.name)).map(a => [a.name,a.value]));
+    const attributes = Object.fromEntries([...e.attributes].filter(a => !['data-k','data-exact-layout'].includes(a.name)).sort((a,b)=>a.name.localeCompare(b.name)).map(a => [a.name,a.value]));
     const property = c.attribute?.startsWith('aria-') ? 'aria' + c.attribute.slice(5).split('-').map(s=>s[0].toUpperCase()+s.slice(1)).join('')
       : ({'tabindex':'tabIndex','maxlength':'maxLength','inputmode':'inputMode','enterkeyhint':'enterKeyHint','viewBox':'viewBox'}[c.attribute] ?? c.attribute);
     let value = property && e[property];

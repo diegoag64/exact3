@@ -248,6 +248,8 @@ grow = [
   [418, "Named sibling view functions, explicit lexical inputs in the shared environment, and structured keyed-row dispatch reduce release activation exposure from 129154 to 92156 bytes at both row counts. The web piece has 14757 source lines."],
   [54, "Projection registers only emitted factories and expression lowering records helper dependencies. The merged web piece has 14793 source lines."],
   [1, "Select the retained-tab focus guard from declared tabs while preserving other routed publications."],
+  [14, "Shared layout declarations for promoted headings and native controls precede authored styles in both static and live projection."],
+  [53, "The stylesheet selects heading margins and pressable sizing in both cold and live projections, omitting defaults covered by authored rows. The web piece has 14860 source lines."],
 ]
 
 [[piece]]

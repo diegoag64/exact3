@@ -871,8 +871,8 @@
   "same": true
  },
  "Pressable": {
-  "generated": "<div id=\"target\"><button type=\"button\" title=\"sample\" style=\"background:none;border:0;padding:0;font:inherit;color:inherit;\"></button></div>",
-  "live": "[{tag:'div',key:'n0'+k,attrs:{id:\"target\"},children:[{tag:'button',key:'n1'+k,attrs:{type:\"button\",title:\"sample\",style:\"background:none;border:0;padding:0;font:inherit;color:inherit;\"},children:[],press:null}],press:null}]",
+  "generated": "<div id=\"target\"><button type=\"button\" data-exact-layout=\"b\" title=\"sample\" style=\"background:none;border:0;padding:0;font:inherit;color:inherit;\"></button></div>",
+  "live": "[{tag:'div',key:'n0'+k,attrs:{id:\"target\"},children:[{tag:'button',key:'n1'+k,attrs:{type:\"button\",title:\"sample\",'data-exact-layout':'b',style:\"background:none;border:0;padding:0;font:inherit;color:inherit;\"},children:[],press:null}],press:null}]",
   "reference": "<div id=\"target\"><button type=\"button\" style=\"background:none;border:0;padding:0;font:inherit;color:inherit;\" title=\"sample\"></button></div>",
   "same": true
  },

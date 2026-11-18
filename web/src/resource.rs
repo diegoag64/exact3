@@ -276,6 +276,7 @@ fn nested(
             attrs.push("type:\"button\"".into());
             styles.push(quote(crate::projection::RESET));
         }
+        let mut declared = exact_kernel::StyleMask::EMPTY;
         for id in node.bindings.iter() {
             let b = plan.binding(id);
             let site = format!("binding:{}", id.0);
@@ -337,6 +338,11 @@ fn nested(
                         crate::projection::styles::declaration(&style, id, plan)
                             .map(|css| quote(&css))
                     })?;
+                    if heading.is_some() || pressable {
+                        declared.set(
+                            exact_kernel::StyleId::from_bit(b.id as u32).expect("validated style"),
+                        );
+                    }
                     let literal = serde_json::from_str::<String>(&css).is_ok();
                     if let Some(edit) = &mut census.shadow_edit {
                         if shadow_binding(&b) {
@@ -439,6 +445,12 @@ fn nested(
             }
         }
         let controlled = crate::projection::nodes::needs_control(plan, id, &node);
+        if let Some(marker) = census
+            .layout_defaults
+            .mark(heading.is_some(), pressable, declared)
+        {
+            attrs.push(format!("'data-exact-layout':'{marker}'"));
+        }
         let kind = props::literal(plan, id, PropId::Type);
         if controlled
             && kind.as_deref() == Some("checkbox")

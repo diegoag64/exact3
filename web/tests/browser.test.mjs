@@ -171,6 +171,187 @@ for (const [width, height, name] of [[390, 844, 'phone'], [1200, 800, 'desktop']
   });
 }
 
+for (const mode of ['release', 'development']) {
+  const url = route => `${site}${route}?layout-defaults=${mode}`;
+  for (const size of [8, 64]) test(`layout defaults match the kernel on the first keyed mount (${mode}, ${size} retained rows)`, async () => {
+    const page = await tab(800, 600);
+    const expected = await (await fetch(`${site}/layout-defaults.json`)).json();
+    expect(expected.map(boxes => boxes.map(Math.round))).toEqual(Array(2).fill([60, 98, 50, 110, 36, 80]));
+    const read = () => page.evaluate(`(() => {
+      const element = id => document.querySelector('[data-testid="'+id+'"]');
+      const rect = id => element(id).getBoundingClientRect();
+      const heading = element('heading'), button = element('bordered');
+      if (!heading || !button) return {mounted: [...document.querySelectorAll('h2,button')].length};
+      const row = rect('heading-row'), bordered = rect('bordered');
+      return {
+        tag: heading.localName, title: heading.textContent,
+        boxes: [row.height, bordered.width, bordered.height, rect('below').y - row.y,
+          rect('spaced-row').height, rect('budgeted').width],
+      };
+    })()`);
+    const labels = ['heading row height', 'button width', 'button height', 'content offset', 'authored margins', 'outer width budget'];
+    const check = (actual, boxes) => {
+      if (!boxes) return actual.mounted === 0 ? [] : ['elements existed before the first mount'];
+      if (!actual.boxes) return ['first keyed row did not mount'];
+      return labels.flatMap((name, i) =>
+        Math.abs(actual.boxes[i] - boxes[i]) <= 0.1 ? [] : [name]);
+    };
+    try {
+      await page.call('Emulation.setScriptExecutionDisabled', {value:true});
+      await page.navigate(url('/'));
+      expect(check(await read())).toEqual([]);
+      await page.call('Emulation.setScriptExecutionDisabled', {value:false});
+      await page.navigate(url('/'));
+      const input = `document.querySelector('[data-testid=change]')`;
+      await fixtureReady(page, mode, `!!${input}?.oninput`);
+      const type = async (target, value) => {
+        await page.evaluate(`${target}.focus()`);
+        await page.call('Input.insertText', {text:value});
+      };
+      const resize = `document.querySelector('[data-testid=resize]')`;
+      if (size === 64) await type(resize, '64');
+      expect(await page.evaluate(`document.querySelectorAll('[data-testid^="kept-"]').length`)).toBe(size);
+      expect(check(await read())).toEqual([]);
+      await page.evaluate(`{
+        const parent = document.querySelector('body');
+        parent.append(document.createElement('h2'), document.createElement('button'));
+      }`);
+      expect(check(await read())).toEqual(['elements existed before the first mount']);
+      await page.evaluate(`document.querySelectorAll('h2,button').forEach(node => node.remove())`);
+      if (mode === 'development') await page.evaluate(`{
+        const set = Element.prototype.setAttribute;
+        const get = Element.prototype.getAttribute;
+        window.layoutWork = {reads: 0, writes: 0};
+        Element.prototype.getAttribute = function(name) {
+          if (name === 'data-exact-layout') window.layoutWork.reads++;
+          return get.call(this, name);
+        };
+        Element.prototype.setAttribute = function(name, value) {
+          if (name === 'data-exact-layout') window.layoutWork.writes++;
+          return set.call(this, name, value);
+        };
+      }`);
+      const started = performance.now();
+      await type(input, 'After');
+      if (mode === 'development') {
+        const elapsed = performance.now() - started;
+        const readWork = () => page.evaluate('window.layoutWork');
+        const within = ({reads, writes}, newNodes, keptNodes) =>
+          reads <= newNodes + keptNodes && writes <= newNodes;
+        const mount = await readWork();
+        expect(mount.writes).toBe(2);
+        expect(within(mount, 2, 0)).toBe(true);
+        await page.evaluate(`{
+          const marker = document.querySelector('[data-exact-layout]');
+          marker.setAttribute('data-exact-layout', marker.dataset.exactLayout);
+        }`);
+        expect(within(await readWork(), 2, 0)).toBe(false);
+        await page.evaluate('window.layoutWork = {reads: 0, writes: 0}');
+        await type(resize, size === 8 ? '64' : 'x');
+        expect(await page.evaluate(`document.querySelectorAll('[data-testid^="kept-"]').length`)).toBe(size === 8 ? 64 : 8);
+        const retained = await readWork();
+        expect(within(retained, 0, 2)).toBe(true);
+        console.info(`LAYOUT_DEFAULTS_WORK retained=${size} created=2 mount=${JSON.stringify(mount)} kept=${JSON.stringify(retained)} input_ms=${elapsed.toFixed(3)}`);
+      }
+      const live = await read();
+      expect(check(live, expected[0])).toEqual([]);
+      expect([live.tag, live.title]).toEqual(['h2', 'After']);
+      expect(await page.evaluate(`document.querySelector('[data-testid=spaced]').hasAttribute('data-exact-layout')`)).toBe(false);
+      expect(await page.evaluate(`document.querySelector('[data-testid=budgeted]').hasAttribute('data-exact-layout')`)).toBe(false);
+      for (const [id, css, error] of [
+        ['heading', 'margin-block:0.83em;', 'heading row height'],
+        ['bordered', 'box-sizing:border-box;', 'button height'],
+      ]) {
+        const target = `document.querySelector('[data-testid=${id}]')`;
+        const saved = await page.evaluate(`${target}.style.cssText`);
+        await page.evaluate(`${target}.style.cssText += ${JSON.stringify(css)}`);
+        const errors = check(await read(), expected[0]);
+        expect(errors).toContain(error);
+        expect(errors).toContain('content offset');
+        await page.evaluate(`${target}.style.cssText = ${JSON.stringify(saved)}`);
+      }
+      await page.call('Emulation.setScriptExecutionDisabled', {value:true});
+      await page.navigate(url('/rebuilt'));
+      const rebuilt = await read();
+      expect(check(rebuilt, expected[1])).toEqual([]);
+      expect(rebuilt).toEqual(live);
+      await page.call('Emulation.setScriptExecutionDisabled', {value:false});
+      await page.navigate(url('/rebuilt'));
+      await fixtureReady(page, mode, `!!${input}?.oninput`);
+      expect(await read()).toEqual(rebuilt);
+      console.info(`LAYOUT_DEFAULTS ${mode} ${JSON.stringify({expected, live, rebuilt})}`);
+    } finally { await page.close(); }
+  });
+
+  test(`layout defaults yield to the published fragment and embedder styles (${mode})`, async () => {
+    const page = await tab();
+    const read = () => page.evaluate(`(() => {
+      const element = id => document.querySelector('[data-testid="'+id+'"]');
+      const css = id => getComputedStyle(element(id));
+      return {
+        embedMargin: css('embed-heading').marginBlockStart,
+        embedBox: css('embed-button').boxSizing,
+        embedWidth: element('embed-button').getBoundingClientRect().width,
+        authored: [css('spaced').marginBlockStart, css('spaced').marginBlockEnd],
+        ordinary: parseFloat(getComputedStyle(document.querySelector('#ordinary')).marginBlockStart),
+        displayRows: ['hidden', 'native'].map(id =>
+          [...(element(id).getAttribute('style') || '').matchAll(/display:([^;]+);/g)].map(m => m[1])),
+      };
+    })()`);
+    const check = ({embedMargin, embedBox, embedWidth, authored, ordinary, displayRows}) => [
+      ...(embedMargin === '12px' ? [] : ['embedding heading margin']),
+      ...(embedBox === 'border-box' && embedWidth === 80 ? [] : ['embedding button box']),
+      ...(authored.join(',') === '7px,9px' ? [] : ['authored heading margin']),
+      ...(ordinary > 0 ? [] : ['ordinary HTML heading margin']),
+      ...(JSON.stringify(displayRows) === '[["none"],["flex"]]' ? [] : ['superseded display declaration']),
+    ];
+    try {
+      await page.navigate(url('/embed'));
+      expect(check(await read())).toEqual([]);
+      for (const [target, mutation, error] of [
+        ['[data-testid=embed-heading]', 'node.style.marginBlock="0"', 'embedding heading margin'],
+        ['[data-testid=embed-button]', 'node.style.boxSizing="content-box"', 'embedding button box'],
+        ['[data-testid=spaced]', 'node.style.marginBlock="0"', 'authored heading margin'],
+        ['#ordinary', 'node.style.marginBlock="0"', 'ordinary HTML heading margin'],
+        ['[data-testid=hidden]', 'node.setAttribute("style","display:block;"+node.getAttribute("style"))', 'superseded display declaration'],
+      ]) {
+        await page.evaluate(`{const node=document.querySelector(${JSON.stringify(target)});${mutation}}`);
+        expect(check(await read())).toEqual([error]);
+        await page.navigate(url('/embed'));
+      }
+    } finally { await page.close(); }
+  });
+
+  test(`layout defaults let the browser close a published popover (${mode})`, async () => {
+    const page = await tab();
+    const state = () => page.evaluate(`(() => {
+      const query = document.getElementById('query');
+      return [query.matches(':popover-open'), query.getClientRects().length > 0];
+    })()`);
+    const closed = reading => reading[0] === false && reading[1] === false;
+    try {
+      await page.navigate(url('/embed'));
+      expect(closed(await state())).toBe(true);
+      const point = await page.evaluate(`(() => {
+        const r = document.querySelector('[data-testid=invoker]').getBoundingClientRect();
+        return {x:r.x + r.width/2,y:r.y + r.height/2};
+      })()`);
+      for (const type of ['mousePressed', 'mouseReleased']) {
+        await page.call('Input.dispatchMouseEvent', {type, ...point, button:'left', clickCount:1});
+      }
+      expect(await state()).toEqual([true, true]);
+      for (const type of ['keyDown', 'keyUp']) {
+        await page.call('Input.dispatchKeyEvent', {type, key:'Escape', code:'Escape', windowsVirtualKeyCode:27});
+      }
+      expect(closed(await state())).toBe(true);
+      await page.evaluate(`document.getElementById('query').style.display = 'block'`);
+      const seeded = await state();
+      expect(seeded).toEqual([false, true]);
+      expect(closed(seeded)).toBe(false);
+    } finally { await page.close(); }
+  });
+}
+
 test('two copies stay inside their roots and styles stay inside their scope', async () => {
   const page = await tab();
   try {

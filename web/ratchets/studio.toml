@@ -2,13 +2,14 @@
 # mutations that refresh it, and a text input. Set at the first measured size.
 # The `main` landmark and the expression and node tables' printing: raw falls, Brotli +8 / +10.
 [studio]
+# Zero-specificity heading margins and pressable sizing in the reset stylesheet.
 # Mounted cache retirement, refusal invalidation and cache leaf comparison select these bytes (LLP 1172.011 E16).
 # Declared input caches and controlled model reconciliation in the accepted canvas cut.
 # The operation outcome and message/fix views carry refusals over successful transport.
 # Grid cards replace the wrapping row: page 20626 -> 20719 raw, 5549 -> 5579 Brotli;
 # its grid declarations and live row template add 39 raw / 32 Brotli script bytes.
 # Named view functions reduce parsed body exposure from 95577 to 67676 bytes.
-raw = 33229
-brotli = 7609
-script = 32127
+raw = 33352
+brotli = 7659
+script = 32175
 script_brotli = 7389

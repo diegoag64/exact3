@@ -1,13 +1,17 @@
 {
   "apps/notes/404.html": {
-    "after_brotli": 9835,
-    "after_raw": 35350,
-    "after_script": 34213,
-    "after_script_brotli": 9581,
+    "after_brotli": 10573,
+    "after_raw": 37801,
+    "after_script": 36536,
+    "after_script_brotli": 10274,
     "before_brotli": 7339,
     "before_raw": 24928,
     "bindings_brotli": 406,
     "derive_brotli": 124,
+    "layout_defaults_brotli": 74,
+    "layout_defaults_reason": "Zero-specificity heading margins and pressable sizing in the reset stylesheet.",
+    "turn_cost_brotli": 621,
+    "turn_cost_reason": "The control publication includes the shared activation and routed helpers.",
     "turn_fixes_brotli": 1950,
     "turn_fixes_reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication. Route-only browser history and keyed focus restoration. Recreated browser visits keep their keyed focus identity."
   }

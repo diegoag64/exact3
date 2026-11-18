@@ -90,6 +90,100 @@ fn oracle(path: &str) -> Vec<u8> {
     .unwrap()
 }
 
+fn layout_defaults_site(site: &std::path::Path) {
+    let app = support::hello()
+        .with_file_name("web-fixture")
+        .join("layout-defaults");
+    let plan = contract::compile_path(&app.join("app.contract")).unwrap();
+    let frames = [("/", true), ("/rebuilt", false)].map(|(route, change)| {
+        let mut runner = Runner::boot(
+            plan.clone(),
+            (),
+            Kernel::with_monospace(),
+            Viewport {
+                width: 800.into(),
+                height: 600.into(),
+                ..Default::default()
+            },
+            route,
+        )
+        .unwrap();
+        let node = |runner: &Runner<()>, name| {
+            let key = runner.kernel().find_first_by_test_id(name).unwrap();
+            runner.kernel().node_by_key(key).unwrap().id
+        };
+        if change {
+            assert!(runner.kernel().find_first_by_test_id("heading").is_none());
+            assert!(runner.kernel().find_first_by_test_id("bordered").is_none());
+            runner
+                .dispatch(
+                    node(&runner, "change"),
+                    exact_runner::Event::Input("After".into()),
+                )
+                .unwrap();
+        }
+        let root = runner.kernel().roots()[0];
+        runner
+            .kernel_mut()
+            .compute_layout(root, Offer::definite(800., 600.))
+            .unwrap();
+        let frame = |name| {
+            runner
+                .kernel()
+                .find_by_test_id(name)
+                .into_iter()
+                .map(|key| runner.kernel().node_by_key(key).unwrap().frame)
+                .find(|frame| frame.height > 0.)
+                .unwrap_or_else(|| panic!("no visible {name} on {route} after change={change}"))
+        };
+        [
+            frame("heading-row").height,
+            frame("bordered").width,
+            frame("bordered").height,
+            frame("below").y - frame("heading-row").y,
+            frame("spaced-row").height,
+            frame("budgeted").width,
+        ]
+    });
+    std::fs::write(
+        site.join("layout-defaults.json"),
+        serde_json::to_vec(&frames).unwrap(),
+    )
+    .unwrap();
+    let embed = site.join("layout-embed-source");
+    std::fs::create_dir(&embed).unwrap();
+    std::fs::copy(app.join("app.json"), embed.join("app.json")).unwrap();
+    std::fs::write(
+        embed.join("app.contract"),
+        include_str!("fixtures/layout-embed.contract"),
+    )
+    .unwrap();
+    for (mode, development) in [("release", false), ("development", true)] {
+        let mut options = support::options(&app, &site.join("layout-defaults").join(mode));
+        options.development = development;
+        let result = exact_static_web::build(&options);
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+
+        options.app = embed.clone();
+        options.out = site.join("layout-embed").join(mode);
+        options.fragment = Some("mount".into());
+        let result = exact_static_web::build(&options);
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        let fragment = std::fs::read_to_string(options.out.join("index.html")).unwrap();
+        std::fs::write(
+            options.out.join("index.html"),
+            format!(
+                r#"<!doctype html><meta charset="utf-8"><style>
+:where(#mount [data-testid=embed-heading]){{margin-block:12px}}
+:where(#mount [data-testid=embed-button]){{box-sizing:border-box}}
+:where(#mount [data-testid=spaced]){{margin-block:32px}}
+</style><div id="mount"><h2 id="ordinary" data-layout="h">Ordinary HTML</h2>{fragment}</div>"#
+            ),
+        )
+        .unwrap();
+    }
+}
+
 #[test]
 #[ignore = "Bun's browser test starts this std-only server in its own test process"]
 fn std_site() {
@@ -98,6 +192,7 @@ fn std_site() {
     let result = exact_static_web::build(&support::options(&support::hello(), &site));
     assert_eq!(result.exit_code, 0, "{:?}", result.findings);
     std::fs::write(site.join("two.html"), support::two_copies(temp.path())).unwrap();
+    layout_defaults_site(&site);
     let counter = support::counter_site(temp.path());
     for name in ["index.html", "counter/index.html"] {
         let target = site.join(name);
@@ -375,6 +470,38 @@ fn serve(mut stream: TcpStream, site: &std::path::Path) -> bool {
             200,
             "application/json",
             serde_json::to_vec(&feed::schedules(4)).unwrap(),
+        )
+    } else if path == "/layout-defaults.json" {
+        (
+            200,
+            "application/json",
+            std::fs::read(site.join("layout-defaults.json")).unwrap(),
+        )
+    } else if let Some((route, mode)) =
+        path.split_once("?layout-defaults=")
+            .filter(|(route, mode)| {
+                matches!(*route, "/" | "/rebuilt" | "/embed")
+                    && matches!(*mode, "release" | "development")
+            })
+    {
+        let root = if route == "/embed" {
+            "layout-embed"
+        } else {
+            "layout-defaults"
+        };
+        let file = site
+            .join(root)
+            .join(mode)
+            .join(if route == "/embed" {
+                ""
+            } else {
+                route.trim_start_matches('/')
+            })
+            .join("index.html");
+        (
+            200,
+            "text/html; charset=utf-8",
+            std::fs::read(file).unwrap(),
         )
     } else if path.starts_with("/__kernel?") {
         (200, "application/json", oracle(path))
@@ -683,7 +810,7 @@ fn seeded_text_geometry() {
                 "test",
                 "./web/tests/browser.test.mjs",
                 "--test-name-pattern",
-                "matches the copied kernel",
+                "matches the copied kernel|layout defaults match the kernel",
             ])
             .env_remove("EXACT_WEB_GEOMETRY_SEED");
         if mutant {

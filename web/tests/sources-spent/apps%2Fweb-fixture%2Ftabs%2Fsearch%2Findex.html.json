@@ -1,13 +1,17 @@
 {
   "apps/web-fixture/tabs/search/index.html": {
-    "after_brotli": 10026,
-    "after_raw": 36952,
-    "after_script": 34919,
-    "after_script_brotli": 9743,
+    "after_brotli": 10633,
+    "after_raw": 39721,
+    "after_script": 37495,
+    "after_script_brotli": 10326,
     "before_brotli": 7695,
     "before_raw": 27507,
     "bindings_brotli": 867,
     "derive_brotli": 151,
+    "layout_defaults_brotli": 42,
+    "layout_defaults_reason": "Zero-specificity heading margins and pressable sizing in the reset stylesheet.",
+    "turn_cost_brotli": 482,
+    "turn_cost_reason": "The control publication includes the shared activation and routed helpers.",
     "turn_fixes_brotli": 1337,
     "turn_fixes_reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication. Route-only browser history and keyed focus restoration. Recreated browser visits keep their keyed focus identity."
   }

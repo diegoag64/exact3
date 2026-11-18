@@ -1,13 +1,17 @@
 {
   "apps/web-fixture/routes/index.html": {
-    "after_brotli": 8632,
-    "after_raw": 32008,
-    "after_script": 30188,
-    "after_script_brotli": 8313,
+    "after_brotli": 9182,
+    "after_raw": 34351,
+    "after_script": 32448,
+    "after_script_brotli": 8851,
     "before_brotli": 7363,
     "before_raw": 26850,
     "bindings_brotli": 417,
     "derive_brotli": 113,
+    "layout_defaults_brotli": 46,
+    "layout_defaults_reason": "Zero-specificity heading margins and pressable sizing in the reset stylesheet.",
+    "turn_cost_brotli": 443,
+    "turn_cost_reason": "The control publication includes the shared activation and routed helpers.",
     "turn_fixes_brotli": 741,
     "turn_fixes_reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication. Route-only browser history and keyed focus restoration. Recreated browser visits keep their keyed focus identity."
   }

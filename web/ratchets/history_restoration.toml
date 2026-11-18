@@ -4,6 +4,7 @@
 # Public fixture script marginals are measured with native window reset in history and keyed presentation identity in focus.
 # Named view functions reduce repeated source traversal during activation.
 [history_restoration]
+# Zero-specificity heading margins and pressable sizing in the reset stylesheet.
 # Merged field-path declarations and kept arguments add 15 raw and 26 Brotli bytes.
-raw = 63661
-brotli = 12813
+raw = 63897
+brotli = 12886
