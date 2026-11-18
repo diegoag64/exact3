@@ -3,7 +3,11 @@
 # Cache refusal and controlled dispatch repair join nested native publication (LLP 1172.011 E16).
 # The merged spent-once source delivery adds 147 raw / 33 Brotli document bytes
 # and 147 raw / 34 Brotli script bytes to the accepted route-state fixture.
-raw = 27329
-brotli = 7938
-script = 26147
-script_brotli = 7692
+# The single-lookup preparation/commit handoff changed the compressed token stream
+# (+42 document / +54 script Brotli bytes even though raw bytes fell by 20).
+# The lookup now returns the saved scalar state and backward traversal key independently.
+# This costs 96 raw bytes and 28 document / 26 script Brotli bytes.
+raw = 27405
+brotli = 8008
+script = 26223
+script_brotli = 7772

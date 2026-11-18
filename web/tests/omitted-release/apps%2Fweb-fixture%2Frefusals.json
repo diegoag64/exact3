@@ -1,0 +1,7 @@
+{
+  "apps/web-fixture/refusals": {
+    "exit": 1,
+    "files": {},
+    "inputs_sha256": "7601e34733c9a21d99496b696964a91222443df8b87337d0a317f38a9fa86002"
+  }
+}

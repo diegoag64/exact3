@@ -9,4 +9,6 @@
 # +1 formats the timer guard: a timer input already owns its transaction.
 # +1: the helper-ceiling test binds its two plans to the facts each lowering reads once.
 # +1 carries the document’s mounted shadow selection into routed lowering.
-lines = 1086
+# The guarded history lookup and confirmation-only retirement add 65 lines.
+# The forward snapshot lookup, scalar template selection and retained seed add 51 lines.
+lines = 1202

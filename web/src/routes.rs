@@ -397,17 +397,8 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
         selected.facts.cold_region = plan.facts.cold_region.clone();
         crate::mutation::script(&selected, page, census, census.development, Some(plan))?;
         let mut script = page.html.split_off(start);
-        for runtime in [
-            include_str!("route-session.js"),
-            include_str!("route-dev.js"),
-        ] {
-            script = script.replace(runtime, &route_template(runtime, expanded(plan)));
-        }
         if !census.refusals.is_empty() {
             return Ok(());
-        }
-        if visit_state(plan) {
-            script = visit_script(script)?;
         }
         if input(plan) && plan.facts.cold_region.is_none() {
             let end = "})();</script>";
@@ -534,17 +525,69 @@ pub(crate) fn expanded(plan: &Plan) -> bool {
         })
 }
 fn route_template(source: &str, tabs: bool) -> String {
+    select_template(source, "tabs", tabs)
+}
+fn select_template(source: &str, choice: &str, selected: bool) -> String {
+    let start = format!("/*{choice}{{*/");
+    let end = format!("/*}}{choice}*/");
     let mut out = String::new();
     let mut rest = source;
-    while let Some((head, tail)) = rest.split_once("/*tabs{*/") {
+    while let Some((head, tail)) = rest.split_once(&start) {
         out.push_str(head);
         let (yes, tail) = tail.split_once("/*}else{*/").expect("route alternative");
-        let (no, tail) = tail.split_once("/*}tabs*/").expect("route alternative end");
-        out.push_str(if tabs { yes } else { no });
+        let (no, tail) = tail.split_once(&end).expect("route alternative end");
+        out.push_str(if selected { yes } else { no });
         rest = tail;
     }
     out.push_str(rest);
     out
+}
+pub(crate) fn session(plan: &Plan, development: bool) -> Result<String, String> {
+    route_session(
+        include_str!("route-session.js"),
+        expanded(plan),
+        development,
+        visit_state(plan),
+    )
+}
+fn route_session(
+    source: &str,
+    tabs: bool,
+    development: bool,
+    visit: bool,
+) -> Result<String, String> {
+    let session = checked_route_hooks(
+        select_template(&route_template(source, tabs), "visit", visit),
+        &[(
+            "/*route.retire*/",
+            if development { "routeRetire(nav);" } else { "" },
+        )],
+    )?;
+    if visit {
+        checked_route_hooks(session, VISIT_SESSION)
+    } else {
+        Ok(session)
+    }
+}
+pub(crate) fn development(plan: &Plan) -> String {
+    route_template(include_str!("route-dev.js"), expanded(plan))
+}
+#[test]
+fn seeded_route_retirement_requires_one_confirmation_hook() {
+    let source = include_str!("route-session.js");
+    let anchor = "/*route.retire*/";
+    for development in [false, true] {
+        assert!(route_session(source, true, development, false).is_ok());
+        for replacement in [String::new(), anchor.repeat(2)] {
+            assert!(route_session(
+                &source.replace(anchor, &replacement),
+                true,
+                development,
+                false
+            )
+            .is_err());
+        }
+    }
 }
 pub(crate) fn instances(
     plan: &Plan,
@@ -662,7 +705,10 @@ pub(crate) fn instances(
     };
     head.push_str(&format!("const routeDepth={};{runtime}", json!(depths)));
     let routed = plan.router.is_some() && (census.development || enabled(plan));
-    let commit = String::from("patch(r,prepared);") + ["", "routeCommit();"][routed as usize];
+    let commit = format!(
+        "patch(r,prepared);{}",
+        commit_call(routed, visit_state(plan))
+    );
     *tail = checked_route_hooks(std::mem::take(tail), &[
         ("waiting:[...m.waiting]})),sequence};", "waiting:[...m.waiting]})),sequence,instances:structuredClone(routeLocals)};"),
         ("sequence=saved.sequence;", "sequence=saved.sequence;routeLocals=saved.instances;"),
@@ -755,15 +801,28 @@ pub(crate) fn visit_state(plan: &Plan) -> bool {
         && !crate::admission::clock::enabled(plan)
         && !crate::resource::slots(plan).is_empty()
 }
-const VISIT_HOOKS: &[(&str, &str)] = &[
-        ("router:nav}", "router:nav,visitState:read()}"),
-        ("const sources=[", "const routeInitial=read();restore(current().visitState||routeInitial);function routeState(){if(!published||traversing||routeTop()[0]===published.stack.at(-1)[0])return;const entry=navigation.entries().findLast(e=>e.getState()?.scope===routeScope&&e.getState()?.router?.stack.at(-1)[0]===routeTop()[0]);restore(entry?.getState()?.visitState||routeInitial);}const sources=["),
-        ("sync();routeGates();", "routeState();sync();routeGates();"),
-        ("traversing=true;turn(()=>{", "traversing=true;turn(()=>{restore(state.visitState||routeInitial);"),
-    ];
-fn visit_script(script: String) -> Result<String, String> {
-    checked_route_hooks(script, VISIT_HOOKS)
+
+pub(crate) fn commit_call(routed: bool, visit: bool) -> &'static str {
+    match (routed, visit) {
+        (true, true) => "routeCommit(arguments[0]);",
+        (true, false) => "routeCommit();",
+        (false, _) => "",
+    }
 }
+pub(crate) const VISIT_STATE: &str = "const routeInitial=read();restore(current().visitState||routeInitial);function routeState(){const old=published?.stack,top=routeTop();if(!old||traversing||top[0]===old.at(-1)[0])return;const target=nav.stack.length<old.length&&routeTarget(top);restore(target?.[1]||routeInitial);return [nav,target?.[0]];}";
+const VISIT_SESSION: &[(&str, &str)] = &[
+    ("router:nav}", "router:nav,visitState:read()}"),
+    ("function routeCommit(){", "function routeCommit(visit){"),
+    (
+        "target=!traversing&&!tabChanged&&changed&&now.length<old.length&&routeTarget(top)",
+        "target=!traversing&&!tabChanged&&changed&&now.length<old.length&&(visit?.[0]===nav?visit[1]:routeTarget(top)[0])",
+    ),
+    ("pending=target.key;navigation.traverseTo(target.key);", "pending=target;navigation.traverseTo(target);"),
+    (
+        "traversing=true;turn(()=>{",
+        "traversing=true;turn(()=>{restore(state.visitState||routeInitial);",
+    ),
+];
 fn checked_route_hooks(mut script: String, hooks: &[(&str, &str)]) -> Result<String, String> {
     for &(anchor, replacement) in hooks {
         script = crate::active::events::replace_once(&script, anchor, replacement)?;
@@ -772,17 +831,47 @@ fn checked_route_hooks(mut script: String, hooks: &[(&str, &str)]) -> Result<Str
 }
 #[test]
 fn seeded_visit_hooks_refuse_absent_and_duplicate_anchors() {
-    for hooks in [VISIT_HOOKS] {
-        let source = hooks
-            .iter()
-            .map(|(anchor, _)| *anchor)
-            .collect::<Vec<_>>()
-            .join(";");
-        assert!(checked_route_hooks(source.clone(), hooks).is_ok());
-        for &(anchor, _) in hooks {
-            assert!(checked_route_hooks(source.replacen(anchor, "", 1), hooks).is_err());
-            assert!(checked_route_hooks(source.clone() + anchor, hooks).is_err());
-        }
+    let source = include_str!("route-session.js");
+    assert!(route_session(source, false, false, true).is_ok());
+    for &(anchor, _) in VISIT_SESSION {
+        assert!(route_session(&source.replacen(anchor, "", 1), false, false, true).is_err());
+        assert!(route_session(&(source.to_owned() + anchor), false, false, true).is_err());
+    }
+}
+
+#[test]
+fn seeded_scalar_commit_search_refuses_the_published_authored_marker() {
+    use crate::active::events::replace_once;
+    use std::fs;
+
+    let app = tempfile::tempdir().unwrap();
+    let source = include_str!("../tests/routes/history-commits-scalar.contract");
+    fs::write(
+        app.path().join("app.json"),
+        include_str!("../tests/routes/history-app.json"),
+    )
+    .unwrap();
+    fs::write(
+        app.path().join("app.contract"),
+        source.replace("plain string", "routeCommit();"),
+    )
+    .unwrap();
+    for development in [false, true] {
+        let out = app.path().join(if development { "dev" } else { "release" });
+        let result = crate::build(&crate::Build {
+            app: app.path().into(),
+            out: out.clone(),
+            development,
+            fragment: None,
+        });
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        let html = fs::read_to_string(out.join("index.html")).unwrap();
+        let seeded = replace_once(&html, "routeCommit(arguments[0]);", "routeCommit();").unwrap();
+        let error = replace_once(&seeded, "routeCommit();", "routeCommit(visit);").unwrap_err();
+        assert!(
+            error.contains("exactly one \"routeCommit();\" hook"),
+            "{error}"
+        );
     }
 }
 

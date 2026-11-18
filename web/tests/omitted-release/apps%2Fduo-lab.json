@@ -1,0 +1,7 @@
+{
+  "apps/duo-lab": {
+    "exit": 1,
+    "files": {},
+    "inputs_sha256": "63281c2129f5efbb0f19034cc7e9b26e4ab8b4b3f9e71f144c49dd3cebb11549"
+  }
+}

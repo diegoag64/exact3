@@ -1,0 +1,13 @@
+{
+  "apps/web-fixture/routes/navigate": {
+    "exit": 0,
+    "files": {
+      "404.html": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265",
+      "about/index.html": "e2773db33821aba1bd1e37185c9ad83056163c20f14da21845151d2bbf1caab1",
+      "index.html": "732b12696cd7d4b086959b19685a6ba1fc91c7493d9642f9b46338d6d015ebb2",
+      "routes.json": "d05f6a0986f5099e3e597c1cef46e29aa79d2158b154ebb494cef085456f22a8",
+      "routes/1.html": "c7bb7445f28b11c8b709d7d87f6fe3504c71045bea7e09a41ca4af43d77c4ee6"
+    },
+    "inputs_sha256": "890c0960319f0ce3a86174996a7f03e346f25ee665070be347f3e79eb1339912"
+  }
+}

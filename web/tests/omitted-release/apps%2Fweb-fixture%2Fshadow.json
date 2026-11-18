@@ -1,0 +1,10 @@
+{
+  "apps/web-fixture/shadow": {
+    "exit": 0,
+    "files": {
+      "404.html": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265",
+      "index.html": "2156c67a580b9a6698a01fe2ccc22a9731c3a4f947654cbaa371f0d83b7db13b"
+    },
+    "inputs_sha256": "a0b7b1b1ca9fb80a93f6ea78baa370cfc7e8cc63a7c3444ecfab3afa7c90dddc"
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "apps/web-fixture/state-inputs": {
+    "exit": 0,
+    "files": {
+      "404.html": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265",
+      "index.html": "1e911a1bbe89e095b82966b7782d289705c69c915b9ffb4ebe78f0df95f904d4"
+    },
+    "inputs_sha256": "754ef0d233d4952a2a291a6439548a00ae678d3dc92029ba2338f9aef7eedd33"
+  }
+}

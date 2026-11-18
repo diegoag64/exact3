@@ -2,7 +2,7 @@
 [fixture_root_app]
 # Merged history and kept values compose in the complete delivered closure; raw shrinks and compression context changes.
 # The app ledger includes the selected shared continuation and affected cold documents (LLP 1172.011 E16).
-raw = 352267
-brotli = 94005
-script = 278297
-script_brotli = 75473
+raw = 352045
+brotli = 93981
+script = 278075
+script_brotli = 75402

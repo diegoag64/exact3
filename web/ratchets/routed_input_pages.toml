@@ -1,5 +1,6 @@
 # The full selected closure, including the existing transaction and router.
 [routed_input_pages]
 # Stateless link rows own caches and native publication counts nested focus commits (LLP 1172.011 E16).
-raw = 33065
-brotli = 9370
+# Scalar links restore a surviving visit using the same lookup as the traversal key.
+raw = 33141
+brotli = 9450

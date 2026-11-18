@@ -1,0 +1,14 @@
+{
+  "apps/web-fixture/turn-startup/8": {
+    "exit": 0,
+    "files": {
+      "404.html": "82b8480000dcf13985a3ff21f93aa4723c084be897e3799dce94910c67f0d67a",
+      "cart/index.html": "18afa6be1feee4cf05d62098d579f5e7eae49a63b394f9f4e7e31344fa833817",
+      "collection/index.html": "429f67940815d7f449cdc96252a08a44eabd4e66b588db6cff978a25667c4998",
+      "index.html": "acaa8db19c5a5a80abde392c99e7425e1816c947f70d0c11bd29a06fdc6e7776",
+      "routes.json": "ad3844ee6ff101ab339a2b2ecc255e4998055d95b2daf3cb049850fcb20ece49",
+      "search/index.html": "8f49302bf97216ff315d4e4cef009a95655bd779b97c1f928238e3797d8f6c05"
+    },
+    "inputs_sha256": "01d7a292389e8f8b67a3e0d8b9f7176f8e7f0da51385a3030313e632e2f73ef4"
+  }
+}

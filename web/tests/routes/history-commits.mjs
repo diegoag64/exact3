@@ -19,7 +19,8 @@ function initialize({strip, noApi, seed}) {
   const traverseTo = api.traverseTo.bind(api);
   const matrix = window.matrix = {
     token: crypto.randomUUID(), changes: [], navigates: [], departures: [], returns: [],
-    options: [], traversalTiming: [], rejections: [], blurs: [], calls: [], enumerations: 0, modals: 0, errors: [],
+    options: [], traversalTiming: [], rejections: [], blurs: [], calls: [],
+    enumerations: 0, candidates: 0, historicalReads: 0, modals: 0, errors: [],
     node(id) {
       return [...document.querySelectorAll(`[data-testid="${id}"]`)].find(node => !node.closest('[inert]'));
     },
@@ -44,6 +45,33 @@ function initialize({strip, noApi, seed}) {
       return {
         entries: entries().map(e => [e.id, e.getState()]),
         stored: Object.keys(sessionStorage).sort().map(key => [key, sessionStorage.getItem(key)]),
+      };
+    },
+    fillHistory(size) {
+      const state = api.currentEntry.getState();
+      for (let n = entries().length; n < size; n++) {
+        history.pushState(null, '', location.href);
+        api.updateCurrentEntry({state});
+      }
+      return entries().length;
+    },
+    async historyWork(button, view = 'route', {fill, pad} = {}) {
+      const nativeEntries = fill ? this.fillHistory(fill) : entries().length;
+      const start = performance.now(), enumerations = this.enumerations, reads = this.historicalReads;
+      const candidates = this.candidates;
+      const receipts = this.changes.length;
+      const before = document.body.routeCheck?.frame();
+      const retirementVisits = document.body.turnWork?.retirementVisits;
+      this.padHistory = pad;
+      try { this.node(button).click(); } finally { this.padHistory = 0; }
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const after = document.body.routeCheck?.frame();
+      return {
+        ms: performance.now() - start, enumerations: this.enumerations - enumerations,
+        nativeEntries, candidates: this.candidates - candidates,
+        historicalReads: this.historicalReads - reads, receipts: this.changes.length - receipts,
+        retirement: before && after && [document.body.turnWork.retirementVisits - retirementVisits, before.visits.length + after.visits.length],
+        url: location.pathname, view: this.text(view),
       };
     },
     holdBack(phase = 'precommitHandler') {
@@ -95,7 +123,20 @@ function initialize({strip, noApi, seed}) {
   };
   api.entries = function() {
     matrix.enumerations++;
-    return entries();
+    const result = entries();
+    // Chromium trims its retained history after a traversal. The larger reading adds
+    // nonmatching candidates to the real entries while keeping the same browser action.
+    if (matrix.padHistory > result.length) result.unshift(...Array(matrix.padHistory-result.length).fill(result[0]));
+    result.findLast = match => Array.prototype.findLast.call(result, entry => {
+      matrix.candidates++;
+      return match(entry);
+    });
+    return result;
+  };
+  const getState = NavigationHistoryEntry.prototype.getState;
+  NavigationHistoryEntry.prototype.getState = function() {
+    if (this.id !== api.currentEntry.id) matrix.historicalReads++;
+    return getState.call(this);
   };
   api.traverseTo = function(key, options) {
     let result;
@@ -125,6 +166,7 @@ function initialize({strip, noApi, seed}) {
   api.addEventListener('navigate', event => {
     matrix.navigates.push([event.navigationType, event.cancelable, new URL(event.destination.url).pathname]);
     if (seed === 'abort-back' && event.navigationType === 'traverse' && event.cancelable) event.preventDefault();
+    if (seed === 'history-scan' && event.navigationType === 'push') api.entries()[0].getState();
   });
   api.addEventListener('currententrychange', event => {
     if (!event.navigationType) return;
@@ -151,6 +193,15 @@ function initialize({strip, noApi, seed}) {
 
 function assertFrame(label, actual, expected) {
   assert.deepEqual(Object.fromEntries(Object.keys(expected).map(key => [key, actual[key]])), expected, label);
+}
+
+function assertHistoryWork(work, path, mode) {
+  assertFrame('measured input confirms URL and view once', work, {url:path, view:path, receipts:1});
+  assert.equal(work.retirement !== undefined, mode === 'dev', 'only development reports retirement work');
+  if (work.retirement) {
+    const [examined, visits] = work.retirement;
+    assert.ok(examined > 0 && examined <= visits, 'retirement examines at most the prior and next visits');
+  }
 }
 
 async function wait(page, condition, ms = 1_000) {
@@ -187,10 +238,74 @@ async function openDetail(page) {
   assertFrame('detail setup accepts its push', await read(page), {url:'/detail', view:'/detail'});
 }
 
+const value = page => page.evaluate("matrix.text('value')");
+const increment = (page, count) => page.evaluate(`for(let i=0;i<${count};i++)matrix.node('increment').click()`);
+
+async function forwardScalar(page, mode, size = 2) {
+  const nativeSize = Math.min(size, 8);
+  assert.equal(await page.evaluate(`matrix.fillHistory(${nativeSize-1})`), nativeSize-1, 'direct entry starts at the required history size');
+  await click(page, 'next');
+  await click(page, 'root');
+  assert.equal((await read(page)).url, '/', 'first root action replaces the detail entry');
+  await increment(page, 7);
+  assert.equal(await value(page), '7', 'the root visit has seven edits');
+  await toolbar(page, -1);
+  assert.equal((await read(page)).url, '/items/a', 'Back returns to the direct entry');
+  const history = await page.evaluate(`({count:navigation.entries().length,index:navigation.currentEntry.index,
+    roots:navigation.entries().filter(e=>new URL(e.url).pathname==='/').map(e=>e.index)})`);
+  assert.deepEqual(history, {count:nativeSize,index:nativeSize-2,roots:[nativeSize-1]}, 'the only root entry is forward');
+  const work = await page.evaluate(`matrix.historyWork('root','route',{pad:${size}})`);
+  assertHistoryWork(work, '/', mode);
+  assert.equal(await value(page), '7', 'pop restores the forward-only scalar visit');
+  assert.equal(work.enumerations, 1, 'scalar pop enumerates history once');
+  assert.equal(work.candidates, size, 'scalar pop examines the forward snapshot and each possible backward entry once');
+  assert.ok(work.historicalReads > 0 && work.historicalReads <= size, 'scalar pop reads at most one state per entry');
+  await toolbar(page, 1);
+  assert.equal(await value(page), '7', 'browser Forward restores the same edited root');
+  return work;
+}
+
 const rowsAre = (size, count) => Array.from({length:size}, (_, index) => `${index}:${count}`);
 const rows = page => page.evaluate(`[...document.querySelectorAll('[data-testid=retained]')].map(node=>node.textContent)`);
 
 const checks = {
+  async 'scalar-forward'({page, mode}) {
+    await forwardScalar(page, mode);
+  },
+
+  async 'scalar-marker'({page}) {
+    const cold = await page.evaluate(`fetch(location.href).then(r=>r.text()).then(html=>
+      new DOMParser().parseFromString(html,'text/html').querySelector('[data-testid="marker"]').textContent)`);
+    assert.equal(cold, 'routeCommit();', 'the cold publication shows the authored marker');
+    assert.equal(await page.evaluate("matrix.text('marker')"), cold, 'activation preserves the authored marker');
+    await click(page, 'increment');
+    assert.equal(await page.evaluate("matrix.text('value')"), '1', 'the published page activates');
+  },
+
+  async 'scalar-duplicate-reload'({page}) {
+    await click(page, 'next');
+    await increment(page, 2);
+    const prior = await page.evaluate('navigation.currentEntry.key');
+    await click(page, 'third');
+    await increment(page, 3);
+    const middle = await page.evaluate('navigation.currentEntry.key');
+    await click(page, 'next');
+    await increment(page, 1);
+    assert.notEqual(await page.evaluate('navigation.currentEntry.key'), prior, 'each visit has its own browser entry');
+    await page.reload();
+    await frame(page);
+    assert.equal(await value(page), '1', 'reload adopts the current duplicate visit');
+    await click(page, 'to-c');
+    assert.ok(await wait(page, `navigation.currentEntry.key===${JSON.stringify(middle)}`), 'reload adopts the browser entry stack');
+    assert.equal(await value(page), '3', 'pop restores the middle visit');
+    await click(page, 'to-b');
+    assert.ok(await wait(page, `navigation.currentEntry.key===${JSON.stringify(prior)}`), 'pop selects the older visit with the same URL');
+    assert.equal(await value(page), '2', 'the newer duplicate does not supply the older visit state');
+    await toolbar(page, 1);
+    assert.equal(await value(page), '3', 'browser Forward restores the middle visit');
+    await toolbar(page, 1);
+    assert.equal(await value(page), '1', 'browser Forward restores the newer duplicate');
+  },
   async 'toolbar-back-twice'({page}) {
     await openDetail(page);
     await click(page, 'alternate');
@@ -485,7 +600,7 @@ const checks = {
   async 'supersession'({open, mode}) {
     const readings = [];
     for (const size of [8, 64]) {
-      await open(async page => {
+      const push = await open(async page => {
         await openDetail(page);
         await click(page, 'alternate');
         await page.evaluate(`matrix.keys=Object.fromEntries(navigation.entries().map(e=>[new URL(e.url).pathname,e.key]))`);
@@ -503,24 +618,82 @@ const checks = {
             return {held:${held}, aborted:!!attempt?.signal.aborted, route:location.pathname};
           })()`));
         }
-        const enumerations = await page.evaluate(`(() => {
-          let n=matrix.enumerations;
-          matrix.node('push').click();
-          const push=matrix.enumerations-n;
-          n=matrix.enumerations;
-          matrix.node('other').click();
-          return {push,tab:matrix.enumerations-n};
-        })()`);
         const native = samples.filter(s=>s.held&&s.aborted&&s.route==='/alternate').length;
-        console.info('HISTORY_SUPERSESSION_WORK', JSON.stringify({mode, size,
-          ms:performance.now()-start, native, enumerations}));
-        readings.push({size,native,enumerations});
+        console.info('HISTORY_SUPERSESSION', JSON.stringify({mode, size, ms:performance.now()-start, native}));
+        assert.equal(native, size, 'each real held traversal loses to its newer navigation');
+        return page.evaluate(`matrix.historyWork('push','route',{fill:${size}})`);
       });
+      const tab = await open(async page => {
+        return page.evaluate(`matrix.historyWork('other','route',{fill:${size}})`);
+      });
+      console.info('HISTORY_SUPERSESSION_WORK', JSON.stringify({mode, size, push, tab}));
+      assert.deepEqual([push.nativeEntries,tab.nativeEntries],[size,size], 'both actions start with the required browser entries');
+      for (const [work, path] of [[push, '/detail'], [tab, '/other']]) assertHistoryWork(work, path, mode);
+      readings.push({push, tab});
     }
-    for (const {size,native,enumerations} of readings) {
-      assert.equal(native, size, 'each real held traversal loses to its newer navigation');
-      assert.deepEqual(enumerations, {push:0,tab:0}, 'push and tab change enumerate no history');
+    for (const {push, tab} of readings) {
+      assert.deepEqual([push.enumerations, tab.enumerations, push.historicalReads, tab.historicalReads],
+        [0, 0, 0, 0], 'push and tab change enumerate no history');
     }
+    for (const size of [8, 64]) {
+      for (const [fixture, button, view, path] of [
+        ['window', 'push', 'route', '/detail'],
+        ['window', 'other', 'route', '/other'],
+        ['scalar', 'next', 'url', '/items/b'],
+      ]) {
+        const work = await open(async page => {
+          return page.evaluate(`matrix.historyWork('${button}','${view}',{fill:${size}})`);
+        }, {fixture});
+        console.info('HISTORY_SELECTION_WORK', JSON.stringify({mode, size, fixture, button, work}));
+        assert.equal(work.nativeEntries, size, 'alternate selection starts with the required browser entries');
+        assertHistoryWork(work, path, mode);
+        assert.deepEqual([work.enumerations, work.historicalReads], [0, 0], 'alternate route selections enumerate no history');
+      }
+      const pop = await open(page => forwardScalar(page, mode, size), {fixture:'scalar-pop', path:'/items/a'});
+      console.info('HISTORY_SCALAR_POP_WORK', JSON.stringify({mode, size, pop}));
+    }
+    for (const [size, abort] of [[8, false], [64, true]]) await open(async page => {
+      assert.equal(await page.evaluate(`matrix.fillHistory(${size-1})`), size-1, 'Back starts with the required browser entries');
+      await openDetail(page);
+      const departed = await page.evaluate("navigation.currentEntry.getState().router.stack.at(-1)[0]");
+      await page.evaluate("matrix.enumerations=matrix.historicalReads=0;matrix.holdBack();matrix.node('back').click()");
+      assert.ok(await wait(page, 'matrix.held?.started'), 'authored Back waits before confirmation');
+      assert.deepEqual(await page.evaluate('[matrix.enumerations,matrix.historicalReads]'), [1,1],
+        'Back enumerates once and reads the matching candidate once');
+      assertFrame('held Back publishes the accepted view', await read(page), {url:'/detail', view:'/'});
+      if (mode === 'dev') {
+        assert.deepEqual(await page.evaluate('document.body.routeCheck.frame().removed'), [], 'held Back retires no visit');
+      }
+      if (abort) {
+        await page.evaluate("matrix.held.release('history retirement trial')");
+        assert.ok(await wait(page, "matrix.rejections.some(r=>r[0]==='committed')"), 'browser refuses the held Back');
+      } else {
+        await page.evaluate('matrix.held.release()');
+        assert.ok(await wait(page, "location.pathname==='/'"), 'browser confirms the held Back');
+      }
+      await frame(page);
+      assertFrame('the URL follows the browser result', await read(page), abort ? {url:'/detail'} : {url:'/', view:'/'});
+      if (mode === 'dev') {
+        assert.deepEqual(await page.evaluate('document.body.routeCheck.frame().removed'),
+          abort ? [] : [departed], 'only confirmation reports the retired visit');
+      }
+    });
+  },
+
+  async 'input-during-held-back'({page}) {
+    await openDetail(page);
+    await page.evaluate("matrix.holdBack();matrix.node('back').click()");
+    assert.ok(await wait(page, 'matrix.held?.started'), 'native Back stays unconfirmed while input arrives');
+    const entry = '({key:navigation.currentEntry.key,router:navigation.currentEntry.getState().router})';
+    const before = await page.evaluate(entry);
+    assertFrame('held Back is staged on the source entry', await read(page), {url:'/detail', view:'/'});
+    await edit(page, 'independent input');
+    assert.equal((await read(page)).edit, 'independent input', 'the input produces its visible edit');
+    const after = await page.evaluate(entry);
+    await page.evaluate("matrix.held.release('held Back input trial')");
+    assert.ok(await wait(page, "matrix.rejections.some(([phase])=>phase==='committed')"), 'the held Back aborts');
+    assert.equal(after.key, before.key, 'input did not confirm navigation');
+    assert.deepEqual(after.router, before.router, 'ordinary input preserves the router on an unconfirmed entry');
   },
 
   async 'synchronous-history-failure'({open}) {
@@ -637,6 +810,10 @@ const specs = [
   ['held-release-chunk', {fixture:'split'}],
   ['blur-navigates'],
   ['supersession'],
+  ['scalar-forward', {fixture:'scalar-pop', path:'/items/a'}],
+  ['scalar-duplicate-reload', {fixture:'scalar-pop'}],
+  ['scalar-marker', {fixture:'scalar-marker'}],
+  ['input-during-held-back'],
   ['synchronous-history-failure'],
   ['asynchronous-refusal'],
   ['cold-link-and-traversal', {fixture:'split', strip:true}],
@@ -647,14 +824,17 @@ const specs = [
 const compatible = new Set(['toolbar-back-twice', 'back-and-input', 'retained-back-write',
   'older-entry-newer-visit', 'listener-rejections', 'authored-back-receipt', 'asynchronous-refusal', 'supersession']);
 
-const evictionAnchor = 'regionViews=new Map(),regionLoads=new Map();';
-function evictionProbe(source) {
-  const parts = source.split(evictionAnchor);
-  assert.equal(parts.length,2,'the continuation cache probe needs exactly one anchor');
-  return parts.join(evictionAnchor+"matrix.evictRegion=name=>{regionLoads.delete(name);return regionViews.delete(name);};");
+function attachProbe(source, anchor, code) {
+  const parts = source.split(anchor);
+  assert.equal(parts.length, 2, 'browser probe needs exactly one anchor');
+  return parts.join(anchor + code);
 }
+const evictionAnchor = 'regionViews=new Map(),regionLoads=new Map();';
+const retirementAnchor = 'if(target){pending=target.key;';
+const retirementWorkAnchor = 'function routeRetire(value){';
+const scalarLookupAnchor = 'const back=e.index<at&&e.url===url;';
 
-function serve(site, regions) {
+function serve(site, regions, seed, fixture) {
   const table = JSON.parse(readFileSync(join(site,'routes.json'), 'utf8'));
   const pending = [];
   const state = {
@@ -676,11 +856,17 @@ function serve(site, regions) {
       }
       if (pathname === '/__hold') return new Response('ready');
       let source = readFileSync(join(site,pathname),'utf8');
-      if (pathname === regions?.continuation) source = evictionProbe(source);
+      if (pathname === regions?.continuation) source = attachProbe(source, evictionAnchor,
+        "matrix.evictRegion=name=>{regionLoads.delete(name);return regionViews.delete(name);};");
       response = new Response(source,{headers:{'content-type':'text/javascript'}});
     } else {
       const row = documentFor(table,pathname+search);
-      const html = readFileSync(join(site,row.document), 'utf8');
+      let html = readFileSync(join(site,row.document), 'utf8');
+      if (seed === 'eager-retirement' && fixture === undefined) html = attachProbe(html, retirementAnchor, 'routeRetire(nav);');
+      if (seed === 'retirement-overwork' && fixture === undefined) html = attachProbe(html, retirementWorkAnchor,
+        'if(confirmed&&confirmed!==value)for(const [,stack] of value.tabs)for(const visit of stack)$work.retirementVisits++;');
+      if (seed === 'backward-only') html = attachProbe(html, scalarLookupAnchor, 'if(!back)return false;');
+      if (seed === 'pop-rescan') html = attachProbe(html, scalarLookupAnchor, 'navigation.entries();');
       response = new Response(html, {status:row.status??200,headers:{'content-type':'text/html'}});
     }
     return response;
@@ -763,7 +949,7 @@ export function historyCommitTests({test, tab, afterAll}) {
       const site = join(root,mode,config.fixture??'ready');
       assert.ok(existsSync(join(site,'index.html')), `missing ${mode} publication for ${name}`);
       const regions = config.evict ? JSON.parse(readFileSync(join(root,'split-regions.json'),'utf8')) : undefined;
-      const server = serve(site,regions);
+      const server = serve(site,regions,config.seed,config.fixture);
       const page = await tab({cache:config.cache,viewport:true});
       try {
         await page.call('Page.addScriptToEvaluateOnNewDocument',{source:`(${initialize})(${JSON.stringify(config)})`});
@@ -821,6 +1007,11 @@ export function historyCommitTests({test, tab, afterAll}) {
   const seeds = [
     ['authored-back-receipt','abort-back','authored Back commits URL view and write',['dev','release']],
     ['held-release-chunk','drop-held-input','real input and each held chunk both accept',['dev','release']],
+    ['supersession','history-scan','push and tab change enumerate no history',['dev','release']],
+    ['supersession','eager-retirement','held Back retires no visit',['dev']],
+    ['supersession','retirement-overwork','retirement examines at most the prior and next visits',['dev']],
+    ['scalar-forward','backward-only','pop restores the forward-only scalar visit',['dev','release']],
+    ['scalar-forward','pop-rescan','scalar pop enumerates history once',['dev','release']],
   ];
   for (const [name, seed, label, modes] of seeds) for (const mode of modes) {
     const options = specs.find(([candidate])=>name===candidate)[1];
@@ -846,10 +1037,12 @@ export function historyCommitTests({test, tab, afterAll}) {
     assert.throws(()=>assertOutcome(key, failure, 'different failure'), /recorded assertion/);
     assert.throws(()=>assertOutcome(key, Error('behavioural failure'), 'behavioural failure'), /behavioural assertion/);
   });
-  test('history commits region cache probe refuses missing and duplicate anchors',() => {
-    assert.match(evictionProbe(evictionAnchor),/matrix.evictRegion/);
-    for (const source of ['',evictionAnchor.repeat(2)]) {
-      assert.throws(()=>evictionProbe(source),/cache probe needs exactly one anchor/);
+  test('history commits browser probes refuse missing and duplicate anchors',() => {
+    for (const anchor of [evictionAnchor, retirementAnchor, retirementWorkAnchor, scalarLookupAnchor]) {
+      assert.equal(attachProbe(anchor,anchor,'seed'),anchor+'seed');
+      for (const source of ['',anchor.repeat(2)]) {
+        assert.throws(()=>attachProbe(source,anchor,'seed'),/browser probe needs exactly one anchor/);
+      }
     }
   });
 }

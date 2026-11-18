@@ -1,0 +1,12 @@
+{
+  "apps/web-fixture/turn-startup/independent": {
+    "exit": 0,
+    "files": {
+      "404.html": "1bcad1633638a83558ca2992cab102ef46450ac7573fb72f7addf486c21d34b8",
+      "away/index.html": "f7cfb6b2aa5ad2923212fc659cdf8e5e85b32ce14a6c3476ca6c635b17e2cd83",
+      "index.html": "f7cfb6b2aa5ad2923212fc659cdf8e5e85b32ce14a6c3476ca6c635b17e2cd83",
+      "routes.json": "2bda412b48b8db38144cf3d6f4466b17b591fed7d68791fbcbb9ef182d3b3967"
+    },
+    "inputs_sha256": "22144afa7fa3f0a02224ee75553e1410768e534b1a87acd7af8d7acbef34a3d0"
+  }
+}

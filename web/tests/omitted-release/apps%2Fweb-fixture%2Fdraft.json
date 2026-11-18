@@ -1,0 +1,10 @@
+{
+  "apps/web-fixture/draft": {
+    "exit": 0,
+    "files": {
+      "404.html": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265",
+      "index.html": "4e47a1ce515f0db713c60ad812e0f784806586261cbc689ebaf407081cce6e0b"
+    },
+    "inputs_sha256": "7bc7e0930934240ac017d213582fbb6f6341cc4993ce2ad18a965a728061e1e6"
+  }
+}

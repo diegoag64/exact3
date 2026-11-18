@@ -11,10 +11,22 @@ fn publish_history_commit_matrix() {
     let small = "range(24)";
     assert_eq!(ready.matches(small).count(), 1, "one retained row fixture");
     let many = ready.replace(small, "range(192)");
+    let scroller = "scroll width=320 height=150 overflow=\"auto\"";
+    assert_eq!(ready.matches(scroller).count(), 1, "one declared scroller");
+    let window = ready.replace(scroller, "column width=320 height=150");
+    let scalar = include_str!("history-commits-scalar.contract");
+    let marker = scalar.replace("plain string", "routeCommit();");
     for (name, source) in [
         ("ready", ready),
         ("many", &many),
+        ("window", &window),
+        (
+            "scalar",
+            include_str!("../../../apps/web-fixture/routes/gates/app.contract"),
+        ),
         ("split", include_str!("history-commits-split.contract")),
+        ("scalar-pop", scalar),
+        ("scalar-marker", &marker),
     ] {
         fs::write(app.path().join("app.contract"), source).unwrap();
         for (mode, development) in [("dev", true), ("release", false)] {

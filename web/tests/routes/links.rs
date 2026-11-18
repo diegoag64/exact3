@@ -196,8 +196,8 @@ fn browser(apps: &[(&str, &str)]) {
             for (seed, from, to) in [
                 (
                     "visit-shown-on-another",
-                    "restore(entry?.getState()?.visitState||routeInitial);",
-                    "void entry;",
+                    "restore(target?.[1]||routeInitial);",
+                    "",
                 ),
                 (
                     "visit-not-restored",
@@ -206,8 +206,8 @@ fn browser(apps: &[(&str, &str)]) {
                 ),
                 (
                     "unreachable-entry-kept",
-                    "target=!traversing&&published&&!tabChanged&&now.length<old.length&&changed&&(",
-                    "target=!traversing&&published&&changed&&(entries[at+1]||",
+                    "target=!traversing&&!tabChanged&&changed&&now.length<old.length&&(visit?.[0]===nav?visit[1]:routeTarget(top)[0])",
+                    "target=!traversing&&published&&changed&&(navigation.entries()[navigation.currentEntry.index+1]?.key||(visit?.[0]===nav?visit[1]:routeTarget(top)[0]))",
                 ),
             ] {
                 let mutant = dir.path().join(seed);

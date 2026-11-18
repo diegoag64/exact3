@@ -1,0 +1,10 @@
+{
+  "apps/web-fixture/events": {
+    "exit": 0,
+    "files": {
+      "404.html": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265",
+      "index.html": "8b343637a37ffefe805540fb12d0d863c19270b5ea7fa9ba57b19cb4c9fcd233"
+    },
+    "inputs_sha256": "0c0f9fc61974770c70a2a7abce8e83755ecc9301a3f285b9ab1a21bce3632cda"
+  }
+}

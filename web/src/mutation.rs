@@ -76,12 +76,13 @@ pub(crate) fn script(
     let routed = plan.router.is_some()
         && (development || crate::routes::enabled(plan))
         && plan.facts.cold_region.is_none();
+    let visit = routed && crate::routes::visit_state(plan);
     if let Some(prelude) = &plan.facts.cold_region {
         js.push_str(prelude);
     }
     if routed {
         js.push_str(&crate::routes::prelude(plan));
-        js.push_str(include_str!("route-session.js"));
+        js.push_str(&crate::routes::session(plan, development)?);
     }
     for (i, id) in reached.iter().enumerate() {
         census.record(format!("slot {id}"), "script");
@@ -108,7 +109,11 @@ pub(crate) fn script(
     if crate::resource::sources::extended(plan) {
         js.push_str(&crate::resource::sources::helpers(plan));
     }
-    js.push_str("function applyWrite(i,v){const a=read();a[i]=v;restore(a);if(writes[i]>=0){const m=mutations[writes[i]];m.failure=null;if(m.mode==='newest'){if(m.active.length)ended.add(writes[i]);m.active=[];}}}const sources=[");
+    js.push_str("function applyWrite(i,v){const a=read();a[i]=v;restore(a);if(writes[i]>=0){const m=mutations[writes[i]];m.failure=null;if(m.mode==='newest'){if(m.active.length)ended.add(writes[i]);m.active=[];}}}");
+    if visit {
+        js.push_str(crate::routes::VISIT_STATE);
+    }
+    js.push_str("const sources=[");
     for f in &plan.fetches {
         if crate::resource::sources::carried(plan, f) {
             js.push_str(&crate::resource::sources::request(plan, f)?);
@@ -235,6 +240,11 @@ pub(crate) fn script(
             ""
         },
     );
+    let runtime = if routed {
+        route_turn(plan, runtime, visit)?
+    } else {
+        runtime
+    };
     let runtime = crate::leaf_updates::turn(plan, runtime)?;
     let runtime =
         crate::active::events::replace_once(&runtime, "/*turn.validate*/", &derive_validation)?;
@@ -259,23 +269,6 @@ pub(crate) fn script(
         runtime
     } else {
         runtime.replace("args.forEach(finite);", "")
-    };
-    let runtime = if routed {
-        route_gate_hook(plan, &runtime)?
-            .replace(
-                "return {slots:read(),",
-                "return {navigation:nav,slots:read(),",
-            )
-            .replace(
-                "restore(saved.slots);",
-                "restore(saved.slots);nav=saved.navigation;",
-            )
-            .replace(
-                "function commitView(){patch(r,prepared);}",
-                "function commitView(){patch(r,prepared);routeCommit();}",
-            )
-    } else {
-        runtime
     };
     let runtime = crate::number_rows::wire(plan, runtime, true)?;
     let runtime = crate::commands::wire(plan, runtime)?;
@@ -386,7 +379,7 @@ pub(crate) fn script(
         js.push_str(include_str!("mutation-dev.js"));
     }
     if routed && development {
-        js.push_str(include_str!("route-dev.js"));
+        js.push_str(&crate::routes::development(plan));
     }
     if routed && crate::routes::joined(plan) && development {
         if let Some(detail) = plan
@@ -471,7 +464,7 @@ pub(crate) fn script(
         });
         js.push_str(&crate::shapes::arguments(
             plan,
-            host_runtime(plan, census.has_omitted_styles())?,
+            host_runtime(plan, visit, census.has_omitted_styles())?,
             crate::shapes::HOST,
         )?);
         if routed {
@@ -513,41 +506,73 @@ pub(crate) fn script(
     Ok(())
 }
 
-fn route_gate_hook(plan: &Plan, runtime: &str) -> Checked<String> {
-    crate::active::events::replace_once(
-        runtime,
-        "sync();gates();",
-        if crate::resource::sources::keyed(plan) {
-            "sync();gates();"
-        } else {
-            "sync();routeGates();"
-        },
-    )
+fn route_turn(plan: &Plan, mut runtime: String, visit: bool) -> Checked<String> {
+    let gates = if crate::resource::sources::keyed(plan) {
+        "sync();gates();"
+    } else {
+        "sync();routeGates();"
+    };
+    let prepare = if visit {
+        format!("const visit=routeState();{gates}")
+    } else {
+        gates.into()
+    };
+    let commit = crate::routes::commit_call(true, visit);
+    for (anchor, replacement) in [
+        ("sync();gates();", prepare.as_str()),
+        (
+            "commitView();",
+            if visit {
+                "commitView(visit);"
+            } else {
+                "commitView();"
+            },
+        ),
+        (
+            "function commitView(){patch(r,prepared);}",
+            &format!("function commitView(){{patch(r,prepared);{commit}}}"),
+        ),
+        (
+            "return {slots:read(),",
+            "return {navigation:nav,slots:read(),",
+        ),
+        (
+            "restore(saved.slots);",
+            "restore(saved.slots);nav=saved.navigation;",
+        ),
+    ] {
+        runtime = crate::active::events::replace_once(&runtime, anchor, replacement)?;
+    }
+    Ok(runtime)
 }
 #[test]
-fn seeded_routed_resource_gate_hook_refuses_absent_and_duplicate_anchors() {
+fn seeded_routed_turn_disallows_absent_and_duplicate_template_points() {
     let plan = contract::compile("component App\n  view\n    text \"Gate\"\n").unwrap();
     let runtime = include_str!("mutation.js");
     let plan = crate::plan::Plan::new(&plan);
-    assert!(route_gate_hook(&plan, runtime).is_ok());
-    for changed in [
-        runtime.replace("sync();gates();", ""),
-        runtime.replace("sync();gates();", "sync();gates();sync();gates();"),
-    ] {
-        assert!(route_gate_hook(&plan, &changed)
-            .unwrap_err()
-            .contains("sync();gates();"));
+    for visit in [false, true] {
+        assert!(route_turn(&plan, runtime.into(), visit).is_ok());
+        for anchor in [
+            "sync();gates();",
+            "commitView();",
+            "function commitView(){patch(r,prepared);}",
+            "return {slots:read(),",
+            "restore(saved.slots);",
+        ] {
+            for replacement in [String::new(), anchor.repeat(2)] {
+                assert!(
+                    route_turn(&plan, runtime.replace(anchor, &replacement), visit)
+                        .unwrap_err()
+                        .contains(anchor)
+                );
+            }
+        }
     }
 }
 
 const MEMBER_TARGET: &str = "hostTargets[0][e.resource]";
-fn host_runtime(plan: &Plan, omitted_styles: bool) -> Checked<String> {
-    let base = include_str!("host-dev.js");
-    let mut runtime = if omitted_styles {
-        omitted_style_runtime(base)?
-    } else {
-        base.into()
-    };
+fn host_runtime(plan: &Plan, visit: bool, omitted_styles: bool) -> Checked<String> {
+    let mut runtime = include_str!("host-dev.js").to_owned();
     if crate::resource::sources::keyed(plan) {
         runtime = crate::active::events::replace_once(
             &runtime,
@@ -555,7 +580,19 @@ fn host_runtime(plan: &Plan, omitted_styles: bool) -> Checked<String> {
             "hostTargets[0][resources[e.resource].family??e.resource]",
         )?;
     }
-    Ok(runtime)
+    if visit {
+        for (anchor, replacement) in [
+            ("commitView=()=>{", "commitView=visit=>{"),
+            ("hostCommit();", "hostCommit(visit);"),
+        ] {
+            runtime = crate::active::events::replace_once(&runtime, anchor, replacement)?;
+        }
+    }
+    if omitted_styles {
+        omitted_style_runtime(&runtime)
+    } else {
+        Ok(runtime)
+    }
 }
 
 const STYLE_LOOKUP: &str = "const nodes=[...r.querySelectorAll('[data-site]')],number=n=>nodes.indexOf(n),numeric=/^(?:node )?([0-9]+)$/.exec(id);\n    const first=numeric&&Number(numeric[1])<=0xffffffff?nodes[Number(numeric[1])]:this.node(id);";

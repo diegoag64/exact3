@@ -4,6 +4,10 @@ use exact_engine_interim::Interim;
 use exact_style::StyleRead;
 use std::{fs, path::Path};
 
+#[allow(dead_code)]
+#[path = "support/records.rs"]
+mod recorded;
+
 fn root() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -205,10 +209,10 @@ fn release_publications_keep_every_byte() {
             }
         }
     }
-    let path = std::env::var_os("EXACT_OMITTED_RELEASE_CONTROL")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| root().join("web/tests/omitted-release.json"));
-    let expected: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    let expected = std::env::var_os("EXACT_OMITTED_RELEASE_CONTROL").map_or_else(
+        || recorded::json("omitted-release"),
+        |path| serde_json::from_slice(&fs::read(path).unwrap()).unwrap(),
+    );
     let mut inputs = vec![];
     apps(&root().join("apps"), &mut inputs);
     inputs.sort();

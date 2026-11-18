@@ -17,7 +17,7 @@ if(hostMutations){
   hostMutations.observe(r,{subtree:true,childList:true,attributes:true,attributeOldValue:true,attributeFilter:['data-site','data-testid']});
   hostIndex();
   const commit=commitView;
-  commitView=()=>{commit();hostChanged(hostMutations.takeRecords());};
+  commitView=(...args)=>{commit(...args);hostChanged(hostMutations.takeRecords());};
 }
 Object.assign(r.sessionHost,{
   styleVisits:()=>hostStyleVisits,

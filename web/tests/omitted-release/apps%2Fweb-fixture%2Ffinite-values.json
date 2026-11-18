@@ -1,0 +1,10 @@
+{
+  "apps/web-fixture/finite-values": {
+    "exit": 0,
+    "files": {
+      "404.html": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265",
+      "index.html": "3125fab1213a84d7b19a025b9efc8afa5e88e38deb1ed2c97b71f7efd3cae011"
+    },
+    "inputs_sha256": "901d689b6ddd06125e3b8439928896e5830e372a67559f7d1df2012b937c8720"
+  }
+}

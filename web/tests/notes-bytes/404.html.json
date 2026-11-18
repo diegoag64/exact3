@@ -1,8 +1,8 @@
 {
   "404.html": {
-    "brotli": 9835,
+    "brotli": 9848,
     "file": "404.html",
-    "raw": 35350,
-    "reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication. Browser tab history policy. Route-only node-key focus restoration and visible-heading fallback. Recreated browser visits retain keyed presentation identity. Field-path inputs and retained lexical values compose with the merged history. Root percentages read a definite dynamic-viewport chain (+26 raw bytes); script is unchanged."
+    "raw": 35312,
+    "reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication. Browser tab history policy. Route-only node-key focus restoration and visible-heading fallback. Recreated browser visits retain keyed presentation identity. Field-path inputs and retained lexical values compose with the merged history. Root percentages read a definite dynamic-viewport chain (+26 raw bytes); script is unchanged. The pop-only history scan reads each candidate state once."
   }
 }

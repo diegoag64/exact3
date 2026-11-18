@@ -1,0 +1,10 @@
+{
+  "apps/web-fixture/src3-items": {
+    "exit": 0,
+    "files": {
+      "404.html": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265",
+      "index.html": "7f62c293642b55b4cf83adf5b1921ed3ca3854111d93e0ac09332ad6969dcea5"
+    },
+    "inputs_sha256": "ab8242299c224de6ef2d7a8b8d8704132c30d5cb942b18c4c608ad3572907c2f"
+  }
+}

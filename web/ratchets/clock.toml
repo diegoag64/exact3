@@ -6,7 +6,8 @@
 # The expression-table lowering shares the timer turn: 23661/7324 -> 21368/6804 document bytes.
 # +14 raw / +3 Brotli: the bound default clock.
 raw = 23441
-brotli = 7453
+# The routed deadline fixture includes the pop-only history lookup.
+brotli = 7465
 helper_lines = 4
 helper_raw = 595
 helper_brotli = 352

@@ -1,0 +1,14 @@
+{
+  "apps/apple-tabs": {
+    "exit": 0,
+    "files": {
+      "404.html": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265",
+      "detail/index.html": "56c2fffe7b09825fb874645ad22e25807b64592961b0fe13d73bea63f6662f71",
+      "index.html": "461c0336bbb07aaf886fd4ad9bdc5ad902625b8ee63a7a340bbcae4908ff19d9",
+      "routes.json": "fd60943a7dc3f906a621dc9b85b78c48e91600b3adba00661a79498634582412",
+      "saved/index.html": "7df1b745f9d92b94255c31de21a8f68a9c303579eda3b23d73a21630061a4243",
+      "search/index.html": "b1477947cb0fa7245c9baee37e1acc85430d0100466d9c44673628bfbca43d18"
+    },
+    "inputs_sha256": "9a6bc0ec848bc894bf88aa22951d2cd4594ae4dccbda137cfeb133b0012c8226"
+  }
+}

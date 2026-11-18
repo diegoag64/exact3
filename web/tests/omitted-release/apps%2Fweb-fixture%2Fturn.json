@@ -1,0 +1,14 @@
+{
+  "apps/web-fixture/turn": {
+    "exit": 0,
+    "files": {
+      "404.html": "e633d0ca949f0937f5781d5c6af6651981d3d3d15e9debb0feb061d27dc1ec1d",
+      "cart/index.html": "94098018067af5acbad47b7d13cc0f9aba7ee1e00fd04a71f10c7d8da7e6415f",
+      "collection/index.html": "0a7a6052b88da0c6e3de4a03ef5e25bf7872045876354be71df385cac9978f22",
+      "index.html": "44a88b5f9b650b012990371fc722ff4298bcbdc7e50827bdce7df356a7f5b721",
+      "routes.json": "ad3844ee6ff101ab339a2b2ecc255e4998055d95b2daf3cb049850fcb20ece49",
+      "search/index.html": "4b92e93ef8d6cd6709926053614ee4dc56009def4de11b0c8f8799d8eba2de65"
+    },
+    "inputs_sha256": "b83d5232031015b6916ed87776bb9e01a79ac1a69fa0830cb8d642e676967209"
+  }
+}

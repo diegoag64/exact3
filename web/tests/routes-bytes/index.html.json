@@ -1,8 +1,8 @@
 {
   "index.html": {
-    "brotli": 8632,
+    "brotli": 8644,
     "file": "index.html",
-    "raw": 32008,
-    "reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication. Route-only node-key focus restoration and visible-heading fallback. Recreated browser visits retain keyed presentation identity. Field-path inputs and retained lexical values compose with the merged history."
+    "raw": 31970,
+    "reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication. Route-only node-key focus restoration and visible-heading fallback. Recreated browser visits retain keyed presentation identity. Field-path inputs and retained lexical values compose with the merged history. The pop-only history scan reads each candidate state once."
   }
 }

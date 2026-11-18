@@ -1,0 +1,10 @@
+{
+  "apps/web-fixture/reach": {
+    "exit": 0,
+    "files": {
+      "404.html": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265",
+      "index.html": "1c5c61080b72b0f80e78ce9014f420ebc1454fe258e8b8ed5eaf6455e544351a"
+    },
+    "inputs_sha256": "95c3b4dc49ea2d9f3f8b92d6f5f3a1dc7e49c085e973bd9c7d18841237f3fe4a"
+  }
+}
