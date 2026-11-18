@@ -2,15 +2,15 @@
   "recorded": "Unsigned release device executables. The content digest excludes the LC_UUID payload.",
   "hello": {
     "executable_bytes": 4151656,
-    "sha256": "3e1cae55786079f3edebc17b2c41f4131e4ae8fe4b6b69b8f326473a3615929f",
-    "content_sha256": "02b4a056dc481e409a2c2eaf3d47b7060c63d47ec6e39886d839efad16865cb1",
-    "why": "View reports bypass request setup, request append reads the converted capture, and module retirement and let-go skip unused request work. The live symbols for report_views, append_request, retire_modules and cancel_let_go move by -136, +36, -56 and -20 bytes respectively. Text falls 136 bytes, data constants fall 176 and unwind information grows 8. Executable and bundle totals are unchanged."
+    "sha256": "d87bebf7959841bbff14c2e2efce584d3bd3ea286b62b4797c11f76ae6f4dbc1",
+    "content_sha256": "5df392b5e1147378b6341c9d7221badb8a0e5bcb6bed31cb0c04b79f84fd58fd",
+    "why": "Omitted style-site lowering changes fat LTO ordering in the session catalogue. The 20-byte boolean iterator drop moves ahead of three shared drops of 204, 112 and 64 bytes. Branch targets and compact unwind offsets follow the moves within the existing executable and bundle sizes."
   },
   "notes": {
     "executable_bytes": 4575928,
-    "sha256": "59bd6ca8fdb045096c0c2abf7f98c28a5f6a3cbdd4e13136620069a864b8b982",
-    "content_sha256": "db06ca9f43ee16445cde6d349bf901da4d74e13620d6047c443481ac75a13957",
-    "why": "The shared view report, converted request append, module retirement and let-go paths change the linked runner group by -144 bytes and unnamed Rust data by -212 bytes. Scene grows 32 bytes, and the headers, alignment and link-edit group grows 332 bytes. Executable and bundle totals are unchanged."
+    "sha256": "dfca48fd7a3fc5802558b81af0087568bd92c63ff1d657463cfc32ca2e98fa32",
+    "content_sha256": "24f9373e81ed05c5932598651cf69077f67092b2a4beaac8572c9dc6768bcdf8",
+    "why": "Mapped style-site capture changes fat LTO ordering in the transport catalogue. The linker emits a four-byte compact-unwind entry for the reordered 48-byte byte-slice copy helper and adds four alignment bytes. This uses eight bytes of section padding within the existing executable and bundle sizes."
   },
   "images": {
     "executable_bytes": 4596408,

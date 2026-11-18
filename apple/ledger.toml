@@ -96,8 +96,8 @@
 
 [notes]
 "build-source-paths" = 78
-"headers-alignment-and-linkedit" = 75728
-"linker-synthesized" = 39062
+"headers-alignment-and-linkedit" = 75720 # Compact unwind uses eight bytes of section padding.
+"linker-synthesized" = 39070 # A reordered byte-slice copy adds a four-byte compact-unwind entry and four alignment bytes.
 "resource:Info.plist" = 1312
 "resource:fixtures.json" = 2
 "resource:hello.plan" = 4527
