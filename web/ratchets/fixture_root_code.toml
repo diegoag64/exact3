@@ -4,7 +4,7 @@
 # Cold route frames share parameter binding and pathname construction with URL matching.
 # Zero-specificity heading margins and pressable sizing in the reset stylesheet.
 # Measured history continuation and kept argument template spellings.
-"@continuation" = { raw = 36777, brotli = 11090 }
+"@continuation" = { raw = 36250, brotli = 10957 }
 "counter" = { raw = 8531, brotli = 1673 }
 "docs" = { raw = 49320, brotli = 11262 }
 "form" = { raw = 9344, brotli = 1884 }

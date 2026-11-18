@@ -14,6 +14,45 @@ const _: &str = include_str!("../ratchets/routed_link_ink.toml");
 const _: &str = include_str!("../ratchets/fragment_href.toml");
 use super::*;
 use std::process::Command;
+
+#[test]
+fn routed_publication_selects_path_binding_and_focus_landing() {
+    let app = r#"component App
+  state count = 0
+  action next
+    count = count + 1
+  view
+    column
+      button press=next
+        text `${count}`
+"#;
+    for development in [false, true] {
+        for (routes, path_bound, inherits) in [
+            ("", false, false),
+            ("    item \"/items/:id\"\n", true, false),
+            (
+                "    item \"/items/:id\"\n      detail \"/items/:id/detail\"\n",
+                true,
+                true,
+            ),
+        ] {
+            let source = format!("routes nav\n  home \"/\"\n{routes}{app}");
+            let (_temp, mut request) = super::regressions_tests::fixture(&source);
+            request.development = development;
+            let result = build(&request);
+            assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+            let html = std::fs::read_to_string(request.out.join("index.html")).unwrap();
+            for (helper, selected) in [
+                ("function routeParams(", path_bound),
+                ("function routeAncestor(", inherits),
+                ("function routeArrive(", true),
+                ("replace cannot change the root route", development),
+            ] {
+                assert_eq!(html.contains(helper), selected, "{routes:?} {helper}");
+            }
+        }
+    }
+}
 #[test]
 #[ignore = "Chrome process startup is qualified hourly"]
 fn route_shell_builds_one_document_per_pattern() {

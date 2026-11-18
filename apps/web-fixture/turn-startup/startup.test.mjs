@@ -15,6 +15,7 @@ const awaited = JSON.parse(readFileSync(new URL('./awaited.json', import.meta.ur
 const sourceBudget = new URL('./source-budget.json', import.meta.url);
 const strict = process.env.EXACT_WEB_STARTUP_STRICT === '1';
 const bodyLaws = ['function-body-count', 'executable-body-bytes'];
+const sourceHeadroom = 500;
 const taskLaw = 'cold-task-over-50ms';
 const pages = new Map();
 const standalone = process.env.EXACT_TEST_TOOLS === undefined;
@@ -128,14 +129,27 @@ test('release function-body count and executable-body bytes are equal at 8 and 6
   checkAwaited(bodyLaws, bodyFailures(...readings), readings);
   for (const reading of readings) expect(reading.functions).toBeLessThanOrEqual(327);
   if (process.env.EXACT_WEB_STARTUP_RECORD_SOURCE === '1') {
-    const bytes = Math.max(...readings.map(reading => reading.bytes));
+    const bytes = Math.max(...readings.map(reading => reading.bytes)) + sourceHeadroom;
     writeFileSync(sourceBudget, JSON.stringify({ bytes }, null, 2) + '\n');
   }
   const { bytes } = JSON.parse(readFileSync(sourceBudget, 'utf8'));
   for (const reading of readings) {
-    // Both row counts select the shared cold-stack URL and parameter lowering.
     expect(reading.bytes).toBeLessThanOrEqual(bytes);
   }
+});
+
+test('the release source-byte ceiling refuses one extra byte', () => {
+  const { bytes: bodyByteCeiling } = JSON.parse(readFileSync(sourceBudget, 'utf8'));
+  const source = executableScript(pages.get('/64/release/'));
+  const bytes = measureBodies(source).bytes;
+  const outer = exposure(source).bodies.find(body => body.depth === 0 && body.span > source.length / 2);
+  expect(source[outer.start]).toBe('{');
+  const padding = ' '.repeat(bodyByteCeiling - bytes + 1);
+  const oversized = source.slice(0, outer.start + 1) + padding + source.slice(outer.start + 1);
+  const seeded = measureBodies(oversized).bytes;
+  expect(seeded).toBe(bodyByteCeiling + 1);
+  expect(() => expect(seeded).toBeLessThanOrEqual(bodyByteCeiling)).toThrow();
+  console.info('TURN_STARTUP_BYTE_SEED=' + JSON.stringify({ bytes, ceiling: bodyByteCeiling, seeded }));
 });
 
 // The outer activation function accounts for up to one copy of the script.

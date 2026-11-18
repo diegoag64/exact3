@@ -1,8 +1,8 @@
 {
   "apps/notes": {
-    "404.html": "6dc51b48deddf562f6a104b280220b7c297aebdf3e26b5f26b894d80efa53c00",
-    "index.html": "f61f6d5b7cb5f827e340522f9e266ded09288503580849bf83315af9025eae32",
+    "404.html": "8d7cc6e470f2a7f949779b400974481fd31206a126033327a95685c3b9d7312e",
+    "index.html": "d37cde5e387df43c518c005d094ceb7a90c1d9ddf96f324dd29d8a8e43d14c4d",
     "routes.json": "6245e74a9b66704fa1d908488b520305ef7b5e4636217bdded1a487b440ac627",
-    "routes/1.html": "e0fd55ccd91bdad507a1a638ee3fc98cff5e29dac03fb88d8b57659932af0bc5"
+    "routes/1.html": "7f05a9aba4f4e6361f7ef0873001bedc7bea360da04f991564f775eec64d2038"
   }
 }

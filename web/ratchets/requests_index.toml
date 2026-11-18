@@ -7,5 +7,5 @@
 # Covered membership and stateless instance ownership compose with indexed row frames (LLP 1172.011 E16).
 # The selected dynamic-viewport root adds 26 raw and 7 Brotli bytes; script stays identical.
 # Cold-stack parameter binding shares the live URL lowering.
-raw = 39149
-brotli = 10604
+raw = 38521
+brotli = 10441

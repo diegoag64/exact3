@@ -399,6 +399,7 @@ fn routes_check_stays_under_its_line_ceiling() {
         "web/tests/routes/tabs.rs",
         "web/tests/routes/tab_stops.rs",
         "web/tests/routes/tab-stops.mjs",
+        "web/tests/routes/same-address-focus.mjs",
         "web/tests/support/routes.rs",
         "web/tests/routes-browser.mjs",
         "web/tests/routes-publication.mjs",
@@ -452,7 +453,8 @@ fn seeded_routes_ceiling_refuses_growth() {
 // Rollback, write-graph seeds and awaited destinations extend the browser matrix.
 // Browser traversal journeys and the in-memory history carrier share this ceiling.
 // Tab keyboard journeys check native reachability in cold HTML and both publication modes.
-const ROUTES_CHECK_CEILING: usize = 9668; // Trusted focus adds 6 lines.
+// The reload journey checks focus and its history receipt for a new visit at the same URL.
+const ROUTES_CHECK_CEILING: usize = 9803; // Trusted focus adds 6 lines.
 fn ceiling(lines: usize) {
     assert!(
         lines <= ROUTES_CHECK_CEILING,

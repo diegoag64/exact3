@@ -260,7 +260,9 @@ grow = [
   [-161, "Remove the tab stop and selection projection after the smaller arrow helper exceeds its delivery ceiling."],
   [94, "Scalar browser visits project sensitive control writes out of kept state and restore those slots from their initial values, with development-only index counts."],
   [345, "Build the sensitive write dependency graph once per publication, keep dense visit records and admit routed text and password type switches."],
+  [24, "Select route binding, landing and release operations from the plan to cut shipped start-up bytes. The web piece has 15615 measured source lines."],
   [25, "Bind only an ancestor’s declared captures and omit capture lowering for literal route tables. The merged web piece has 15591 counted source lines."],
+  [-6, "Restore route focus landing for all routed plans. The web piece has 15609 counted source lines."],
 ]
 
 [[piece]]

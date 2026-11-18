@@ -85,8 +85,8 @@ export function assertStackPublication(site, mode) {
     }
   }
   const expected = {
-    dev: '8e9b9ef604ef0522db016fbdd0b1c985aed97dfb336f3d7d2e8aadbc6b5c3a46',
-    release: 'b070e7b9339e945d6d51d311dbfe27a68b61e84306ad66da0d99fddce44ef848',
+    dev: 'f11588e284426e83515a52d3367358e28860a4eb7dd7d696537cf79a4f6e9760',
+    release: 'b66f4b0bad4fc836f48118caef879a401204822f9d7e3611737ef23ff4bfa085',
   };
   assert.equal(digest.digest('hex'),expected[mode],'stack-only publication matches its recorded artifacts');
 }

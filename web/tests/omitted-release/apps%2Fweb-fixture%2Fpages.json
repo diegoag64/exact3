@@ -2,10 +2,10 @@
   "apps/web-fixture/pages": {
     "exit": 0,
     "files": {
-      "404.html": "a0357edd2cf3ce2aa71145f48f5d8b77247f8510be951ee80a5d17b5dc0441f4",
-      "index.html": "dfae37a8820150ff2787f3ef9114d536ef0db07951a7bb61215be28d35d23fec",
+      "404.html": "0b00568a70e9cf9ebcd8dfcde7cfb4522d856591e0b30a3ca9fe7ce249df4ceb",
+      "index.html": "a2329a83272ccf7b2851638208d1cca92658c0bcd286b26379ff3e6892152e2f",
       "routes.json": "6245e74a9b66704fa1d908488b520305ef7b5e4636217bdded1a487b440ac627",
-      "routes/1.html": "609708cb3db3470e53bfbac1869dc29e8a58ef295203ee1983f976e20bc9ebd5"
+      "routes/1.html": "f6379535178f413bf437179c1d5f93fc8b8c48f28d644536271d826f13326658"
     },
     "inputs_sha256": "5a675279a9c31c4447e639aae2927ef966a4489dc9b3bbb7d51060389a31926f"
   }

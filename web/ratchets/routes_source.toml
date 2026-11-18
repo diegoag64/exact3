@@ -19,4 +19,5 @@
 # Sensitive visit indices and development-only counting are included.
 # The publisher includes the build-time sensitive write graph.
 # Each ancestor binds only its own captures, and literal tables omit capture lowering.
-lines = 1917
+# Build-time route selection removes inactive runtime variants.
+lines = 1936

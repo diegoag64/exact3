@@ -298,16 +298,18 @@ pub(crate) fn prelude(plan: &Plan) -> String {
         let mut row=json!({"name":plan.str(r.name),"parts":parts,"parent":r.parent.map(|p|p.0),"notfound":r.notfound});
         if spell.iter().zip(&parts).any(|(a,b)|a!=b){row["spell"]=json!(spell);}
         row}).collect::<Vec<_>>();
+    let spelling = rows.iter().any(|row| row.get("spell").is_some());
     let data = json!({"routeRows":rows,"paramNames":names,"queryNames":plan.query_params.iter().map(|q|plan.str(q.name)).collect::<Vec<_>>()});
+    let url = select_template(include_str!("route-url.js"), "spelling", spelling);
+    let url = select_template(&url, "path-params", !names.is_empty());
+    let url = select_template(&url, "query-params", !plan.query_params.is_empty());
+    let url = select_template(&url, "fallback", plan.routes.iter().any(|r| r.notfound));
     const COVERED: &str = "document.head.insertAdjacentHTML('beforeend','<style>[inert]{visibility:hidden}</style>');";
     format!(
         "{}const {{routeRows,paramNames,queryNames}}={};{}",
         ["", COVERED][joined(plan) as usize],
         data.to_string().replace('<', "\\u003c"),
-        select_template(include_str!("route-url.js"), "captures", !names.is_empty())
-            .lines()
-            .map(str::trim)
-            .collect::<String>()
+        url.lines().map(str::trim).collect::<String>()
     )
 }
 
@@ -564,7 +566,7 @@ fn select_template(source: &str, choice: &str, selected: bool) -> String {
 pub(crate) fn session(plan: &Plan, development: bool, private: bool) -> Result<String, String> {
     use crate::projection::{nodes, props};
     use exact_kernel::PropId;
-    use exact_plan::{BindingKind, EventKind, Opcode};
+    use exact_plan::{BindingKind, EventKind, Opcode, Stdlib};
     let (root, _) = plan
         .nodes_at(None, None)
         .next()
@@ -582,13 +584,13 @@ pub(crate) fn session(plan: &Plan, development: bool, private: bool) -> Result<S
                 item.then(|| format!("[data-k^='n{id}[']"))
             })
             .collect::<Vec<_>>();
-    let pane = if frames.is_empty() {
-        root
-    } else {
-        format!(
+    let pane = match frames.as_slice() {
+        [] => root,
+        [frame] => format!(r#"r.querySelector(`[data-k$=',"${{visit[0]}}:0"]]']{frame}`)||{root}"#),
+        _ => format!(
             r#"r.querySelector(`[data-k$=',"${{visit[0]}}:0"]]']:is({})`)||{root}"#,
             frames.join(",")
-        )
+        ),
     };
     let overlay = plan.nodes.iter().enumerate().any(|(id, node)| {
         nodes::plan_element(plan, &node).is_ok_and(|(tag, _)| tag == "dialog")
@@ -596,27 +598,42 @@ pub(crate) fn session(plan: &Plan, development: bool, private: bool) -> Result<S
             || props::literal(plan, id, PropId::AccessibilityRole).as_deref() == Some("menu")
     });
     let blur = plan.handlers.iter().any(|h| h.event == EventKind::Blur);
-    let source = scroll_session(
-        &scroll_kinds(plan),
-        crate::route_scroll::enabled(plan),
-        include_str!("route-focus.js"),
-    )?;
-    let has_captures = |row: &exact_plan::RoutesRow| {
-        plan.str(row.pattern)
-            .split('/')
-            .any(|part| part.starts_with(':'))
-    };
+    let parameters =
+        |r: &exact_plan::RoutesRow| plan.str(r.pattern).split('/').any(|p| p.starts_with(':'));
+    let path_params = plan.routes.iter().any(parameters);
     let captured_parent = plan.routes.iter().any(|row| {
         row.parent
-            .is_some_and(|id| has_captures(&plan.routes[id.0 as usize]))
+            .is_some_and(|id| parameters(&plan.routes[id.0 as usize]))
     });
     let captured_root = plan
         .routes
         .iter()
         .find(|row| !row.notfound && row.parent.is_none())
-        .is_some_and(has_captures);
-    let source = select_template(&source, "ancestor", captured_parent || captured_root);
+        .is_some_and(parameters);
+    let source = scroll_session(
+        &scroll_kinds(plan),
+        crate::route_scroll::enabled(plan),
+        include_str!("route-focus.js"),
+    )?;
     let source = select_template(&source, "tab-focus", plan.routes.iter().any(|r| r.tab));
+    let source = select_template(&source, "path-params", path_params);
+    let source = select_template(&source, "ancestor", captured_parent || captured_root);
+    let source = select_template(&source, "fallback", plan.routes.iter().any(|r| r.notfound));
+    // The development route door can invoke these operations without an authored call.
+    let (mut back, mut replace) = (development, development);
+    plan.each_code(&mut |code| {
+        if back && replace {
+            return;
+        }
+        for op in exact_runner::vm::instructions(plan.code(code)).flatten() {
+            if op.op == Opcode::Call {
+                back |= op.args[0] == Stdlib::Back as u64;
+                replace |= op.args[0] == Stdlib::Replace as u64;
+            }
+        }
+    });
+    let source = select_template(&source, "back", back);
+    let source = select_template(&source, "replace", replace);
     let session = route_session(
         &source,
         expanded(plan),
