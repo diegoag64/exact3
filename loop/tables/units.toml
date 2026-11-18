@@ -1741,12 +1741,24 @@ reason = "macOS retired-instruction counters read a single why observation and t
 [[unit]]
 check = "cargo test -p exact-vector"
 gate = true
-measured_ms = 252
-budget_ms = 600
-# Processor readings_ms = [196, 252, 250, 199, 216] from five all-unit remeasure runs.
+measured_ms = 5300
+budget_ms = 10600
+# Processor readings_ms = [5076, 4963, 4975, 5238, 5300] from five all-unit remeasure runs.
 package = "exact-vector"
-paths = ["vector", "trials/vectors/corpus", "trials/vectors/src/seed.rs", "apps/apple-vectors"]
-reason = "Build-time bounded records, complete refusals, binary form and retained path mutations run without a device. Chrome and presented pixels run hourly."
+paths = [
+  "vector",
+  "contract/lower/src/keyframes.rs",
+  "contract/lower/src/lib.rs",
+  "contract/lower/src/sharing.rs",
+  "contract/lower/src/svg.rs",
+  "contract/lower/tests/support/fold_cases.rs",
+  "apple/vectors/Host.swift",
+  "apple/vectors/swift/VectorRecord.swift",
+  "trials/vectors/corpus",
+  "trials/vectors/src/seed.rs",
+  "apps/apple-vectors",
+]
+reason = "Bounded records and fold differentials run on every host. The macOS leg compares optimized and unoptimized Swift catalogue and path decoders with the engine scene, including alias and selection seeds. Chrome and presented pixels run hourly."
 
 [[unit]]
 check = "cargo test -p exact-apple-tool --test vectors -- --ignored --nocapture"

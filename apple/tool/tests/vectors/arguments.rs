@@ -370,3 +370,70 @@ fn literal_arguments_build_for_device() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "requires macOS Swift: argument raster comparison and padded-stride seed"
+)]
+fn pixel_rule_refuses_sparse_channels_mean_error_and_padded_stride_seed() {
+    let checks = include_str!("Checks.swift");
+    let anchor = "func vectorPixelsAgree(";
+    assert_eq!(checks.matches(anchor).count(), 1);
+    let helper = format!("{anchor}{}", checks.split_once(anchor).unwrap().1);
+    let dir = root().join("target/avec4-pixels");
+    fs::create_dir_all(&dir).unwrap();
+    let test = r#"
+let black: [UInt8] = [0, 0, 0, 255]
+let control = Array(repeating: black, count: 100).flatMap { $0 }
+func raster(_ bytes: [UInt8]) -> VectorPixels {
+    VectorPixels(width: 10, height: 10, bytesPerRow: 40, bytes: bytes)
+}
+var sparse = control
+for pixel in 0..<3 { sparse[pixel*4] = 255 }
+let oldFraction = Double(zip(sparse, control).filter { abs(Int($0)-Int($1)) > 64 }.count)/Double(control.count)
+precondition(oldFraction == 0.0075)
+precondition(vectorPixelsAgree(raster(control), raster(control)))
+precondition(!vectorPixelsAgree(raster(sparse), raster(control)))
+let gray: [UInt8] = [5, 5, 5, 255]
+let mean = Array(repeating: gray, count: 100).flatMap { $0 }
+precondition(!vectorPixelsAgree(raster(mean), raster(control)))
+var oneWrongPixel = control
+oneWrongPixel[0...2] = [255, 255, 255]
+var wrongAlpha = control
+wrongAlpha[3] = 0
+let acceptsWrongPixel = vectorPixelsAgree(raster(oneWrongPixel), raster(control))
+let acceptsWrongAlpha = vectorPixelsAgree(raster(wrongAlpha), raster(control))
+precondition(!acceptsWrongPixel && !acceptsWrongAlpha, "single wrong pixel accepted=\(acceptsWrongPixel), alpha-only error accepted=\(acceptsWrongAlpha)")
+var edge = control
+edge[0...3] = [64, 32, 0, 128]
+precondition(vectorPixelsAgree(raster(edge), raster(edge)))
+precondition(!vectorPixelsAgree(raster([]), raster([])))
+
+func padded(_ bytes: [UInt8]) -> VectorPixels {
+    VectorPixels(width: 2, height: 2, bytesPerRow: 200, bytes: bytes)
+}
+var paddedSeed = control
+paddedSeed[200] = 255
+precondition(Double(1) / Double(control.count / 4) == 0.01)
+precondition(!vectorPixelsAgree(padded(paddedSeed), padded(control)))
+let paddedRow = Array(control.prefix(8)) + [UInt8](repeating: 255, count: 192)
+let tight = VectorPixels(width: 2, height: 2, bytesPerRow: 8, bytes: Array(control.prefix(16)))
+precondition(vectorPixelsAgree(padded(paddedRow + paddedRow), tight))
+let wrongWidth = VectorPixels(width: 3, height: 2, bytesPerRow: 200, bytes: control)
+precondition(!vectorPixelsAgree(wrongWidth, padded(control)))
+print("single bad pixel, alpha-only error, sparse channels, mean error, padded-row error and dimension mismatch refused")
+"#;
+    fs::write(dir.join("main.swift"), helper + test).unwrap();
+    let output = std::process::Command::new("xcrun")
+        .arg("swift")
+        .arg(dir.join("main.swift"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    eprintln!("{}", String::from_utf8_lossy(&output.stdout));
+}

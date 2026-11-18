@@ -394,6 +394,8 @@ pub fn lower_all(
         capture,
         profile,
         warned.as_ref().map(|_| &mut text_styles),
+        #[cfg(test)]
+        None,
     );
     if let Some(out) = warned {
         out.extend(warnings::with_text_styles(
@@ -424,6 +426,7 @@ fn lower_with_sites(
     capture: CaptureSites,
     profile: Profile,
     text_styles: Option<&mut warnings::TextStyles>,
+    #[cfg(test)] svg_meter: Option<&mut sharing::SvgFold>,
 ) -> Result<(Plan, Option<Sites>), Vec<LowerError>> {
     // An earlier compile's targets and roles go first: lowering may stop
     // before the design is read, and the warnings still run.
@@ -508,7 +511,10 @@ fn lower_with_sites(
     // A refusal that stops lowering is said after those collected before it
     // (a refused token, then a statement no plan can hold), never in their
     // place.
-    match lower_body(&mut l, checked, asset_root) {
+    #[cfg(test)] if let Some(meter) = &svg_meter { l.sharing.svg_fold.clone_seed = meter.clone_seed; }
+    let lowered = lower_body(&mut l, checked, asset_root);
+    #[cfg(test)] if let Some(meter) = svg_meter { *meter = std::mem::take(&mut l.sharing.svg_fold); }
+    match lowered {
         Ok(()) => {
             let mut plan = std::mem::take(&mut l.b).finish().map_err(|e| LowerError {
                 id: "lower-invalid-plan",
@@ -979,6 +985,7 @@ impl<'a> Lowerer<'a> {
         scope: &Scope,
         locals: u16,
         parent_tag: Option<&str>,
+        svg_limit: Option<keyframes::Limit>,
     ) -> Result<(), LowerError> {
         match n {
             Node::Element { .. } => {
@@ -1047,10 +1054,10 @@ impl<'a> Lowerer<'a> {
                 span,
             } => {
                 let subject = self.expr_code(cond, scope, locals)?;
-                let unit = self.b.constant(&Value::Unit);
+                let key = self.when_key(svg_limit, cond);
                 let (_r, arms) =
                     self.b
-                        .region(RegionKind::When, parent, arm, order, subject, unit, 2);
+                        .region(RegionKind::When, parent, arm, order, subject, key, 2);
                 if let Some(sites) = &mut self.sites {
                     sites.region(*tag, *span);
                 }

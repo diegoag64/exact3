@@ -1381,9 +1381,9 @@ pub(crate) fn animation_reason(e: &exact_kernel::StyleValueError, value: &Expr) 
 /// SVG children after conditions on literal instance arguments are decided.
 pub(crate) fn constant_children<'a>(
     nodes: &'a [contract_syntax::Node],
-    fns: &[contract_syntax::FnDecl],
+    decide: &mut impl FnMut(&Expr) -> Result<Option<bool>, crate::keyframes::Limit>,
     arm_owners: &std::collections::BTreeSet<u32>,
-) -> Vec<&'a contract_syntax::Node> {
+) -> Vec<(&'a contract_syntax::Node, Option<crate::keyframes::Limit>)> {
     use contract_syntax::Node;
     nodes
         .iter()
@@ -1398,14 +1398,17 @@ pub(crate) fn constant_children<'a>(
                 && plain_svg(then, arm_owners)
                 && plain_svg(otherwise, arm_owners) =>
             {
-                match crate::keyframes::condition(cond, fns) {
-                    Some(selected) => {
-                        constant_children(if selected { then } else { otherwise }, fns, arm_owners)
-                    }
-                    None => vec![node],
+                match decide(cond) {
+                    Ok(Some(selected)) => constant_children(
+                        if selected { then } else { otherwise },
+                        decide,
+                        arm_owners,
+                    ),
+                    Ok(None) => vec![(node, None)],
+                    Err(limit) => vec![(node, Some(limit))],
                 }
             }
-            _ => vec![node],
+            _ => vec![(node, None)],
         })
         .collect()
 }

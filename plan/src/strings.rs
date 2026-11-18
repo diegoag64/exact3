@@ -318,3 +318,6 @@ mod tests {
         assert_eq!(fill("{x}", |_| Some(""), 0).as_deref(), Some(""));
     }
 }
+
+/// The maximum UTF-8 byte length of a string built by an expression.
+pub const MAX_STRING: usize = 1 << 26;

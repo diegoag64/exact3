@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use exact_kernel::style::{Color, ColorValue};
 use exact_kernel::svg::{self, Paint as KPaint, Seg as KSeg, TransformList};
 use exact_kernel::{NodeType, PropId, StyleId};
-use exact_plan::{BindingKind, NodesId, Opcode, Plan};
+use exact_plan::{BindingKind, NodesId, Opcode, Plan, RegionKind};
 
 use crate::record::*;
 
@@ -64,8 +64,11 @@ fn operand(plan: &Plan, code: exact_plan::Code) -> String {
     let mut reader = Reader::new(plan.read_code(plan.code(code)).0);
     while !reader.is_empty() {
         let op = Opcode::from_wire(reader.u8().unwrap()).unwrap();
+        if matches!(op, Opcode::LoadItem | Opcode::LoadIndex | Opcode::LoadBound | Opcode::LoadParam) {
+            return format!("not a constant: {op:?}");
+        }
         for field in op.operands() {
-            match field {
+            let width = match field {
                 Operand::Idx(table) => {
                     let id = reader.u32().unwrap();
                     let name = match *table {
@@ -75,25 +78,19 @@ fn operand(plan: &Plan, code: exact_plan::Code) -> String {
                         _ => None,
                     };
                     if let Some(name) = name {
-                        return format!("{op:?} `{}`", plan.str(name));
+                        return format!("not a constant: {op:?} `{}`", plan.str(name));
                     }
+                    0
                 }
-                Operand::U8 | Operand::Enum(_) => {
-                    reader.u8().unwrap();
-                }
-                Operand::U16 => {
-                    reader.u16().unwrap();
-                }
-                Operand::U32 | Operand::Str => {
-                    reader.u32().unwrap();
-                }
-                Operand::F64 => {
-                    reader.f64().unwrap();
-                }
-            }
+                Operand::U8 | Operand::Enum(_) => 1,
+                Operand::U16 => 2,
+                Operand::U32 | Operand::Str => 4,
+                Operand::F64 => 8,
+            };
+            reader.bytes(width).unwrap();
         }
     }
-    "expression not folded by the compiler".into()
+    "selection kept as a region (constancy unknown)".into()
 }
 
 /// Every binding of a node, by kind and id.
@@ -182,11 +179,11 @@ pub fn lower_plan<'a>(plan: &'a Plan, seed: Option<&'a dyn Fn(&str) -> String>) 
     let mut regions = BTreeMap::new();
     for r in plan.regions.iter() {
         if let Some(p) = r.parent {
-            regions.entry(p.0).or_insert_with(Vec::new).push(format!(
-                "{:?} condition with non-constant operand {}",
-                r.kind,
-                operand(plan, r.subject)
-            ));
+            let reason = match (r.kind, value(plan, r.key)) {
+                (RegionKind::When, Value::Str(diagnostic)) => diagnostic.to_owned(),
+                _ => format!("{:?} condition: {}", r.kind, operand(plan, r.subject)),
+            };
+            regions.entry(p.0).or_insert_with(Vec::new).push(reason);
         }
     }
     let (mut out, mut refusals) = (vec![], vec![]);

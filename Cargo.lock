@@ -1444,6 +1444,8 @@ name = "exact-vector"
 version = "0.1.0"
 dependencies = [
  "contract",
+ "exact-engine-api",
+ "exact-engine-interim",
  "exact-kernel",
  "exact-plan",
  "serde",

@@ -24,6 +24,7 @@ pub(super) struct Sharing {
     pub regions: BTreeMap<u32, u32>,
     parents: Vec<Option<u32>>,
     svg_arm_owners: BTreeSet<u32>,
+    pub(super) svg_fold: SvgFold,
 }
 
 impl Sharing {
@@ -43,6 +44,7 @@ impl Sharing {
             }
         }
         Self {
+            svg_fold: SvgFold::default(),
             thunks: thunks.to_vec(),
             by_span,
             rows: vec![None; thunks.len()],
@@ -82,12 +84,13 @@ impl Lowerer<'_> {
         // Expansion has substituted each instance's arguments. Flatten only
         // SVG conditions the compiler can decide, before assigning sibling order.
         let selected = if self.svg_depth > 0 {
-            let fns: Vec<_> = self.fns.values().map(|(f, _)| (*f).clone()).collect();
-            crate::svg::constant_children(nodes, &fns, &self.sharing.svg_arm_owners)
+            self.sharing
+                .svg_fold
+                .children(nodes, &self.fns, &self.sharing.svg_arm_owners)
         } else {
-            nodes.iter().collect()
+            nodes.iter().map(|node| (node, None)).collect()
         };
-        for (order, n) in selected.into_iter().enumerate() {
+        for (order, (n, svg_limit)) in selected.into_iter().enumerate() {
             if theme::retained::stops_at_refusal() && !self.errors.is_empty() {
                 break;
             }
@@ -98,12 +101,35 @@ impl Lowerer<'_> {
                 }
                 _ => outer.1,
             };
-            if let Err(e) = self.node(n, parent, arm, order as u32, scope, locals, parent_tag) {
+            if let Err(e) = self.node(
+                n,
+                parent,
+                arm,
+                order as u32,
+                scope,
+                locals,
+                parent_tag,
+                svg_limit,
+            ) {
                 self.errors.push(e);
             }
         }
         (self.sharing.arm, self.sharing.instance) = outer;
         Ok(())
+    }
+
+    pub(super) fn when_key(
+        &mut self,
+        limit: Option<crate::keyframes::Limit>,
+        cond: &Expr,
+    ) -> exact_plan::Code {
+        // When has no runtime key. Carry a lowering diagnostic in that slot
+        // only for a retained SVG condition that spent its fold budget.
+        let value = match limit {
+            Some(limit) => exact_plan::Value::str(&limit.diagnostic(cond.span())),
+            None => exact_plan::Value::Unit,
+        };
+        self.b.constant(&value)
     }
 
     pub(crate) fn shared_expression(
@@ -254,5 +280,114 @@ fn same_reads(e: &Expr, reader: &Scope, owner: &Scope, cut: u32, bound: &mut Vec
         _ => e
             .operands()
             .all(|e| same_reads(e, reader, owner, cut, bound)),
+    }
+}
+
+/// The SVG fold borrows declarations and the same shared bodies the runtime compiles.
+#[derive(Default)]
+pub(super) struct SvgFold {
+    #[cfg(test)]
+    calls: usize,
+    #[cfg(test)]
+    clones: usize,
+    #[cfg(test)]
+    pub(super) clone_seed: bool,
+}
+impl SvgFold {
+    fn children<'n>(
+        &mut self,
+        nodes: &'n [Node],
+        fns: &BTreeMap<&str, (&contract_syntax::FnDecl, &Expr)>,
+        owners: &BTreeSet<u32>,
+    ) -> Vec<(&'n Node, Option<crate::keyframes::Limit>)> {
+        #[cfg(test)]
+        if self.clone_seed {
+            let copied: Vec<_> = fns
+                .values()
+                .map(|(f, _)| {
+                    self.clones += 1;
+                    (*f).clone()
+                })
+                .collect();
+            std::hint::black_box(copied);
+        }
+        crate::svg::constant_children(
+            nodes,
+            &mut |cond| {
+                crate::keyframes::condition(
+                    cond,
+                    &|name| fns.get(name).copied(),
+                    #[cfg(test)]
+                    &mut self.calls,
+                )
+            },
+            owners,
+        )
+    }
+}
+
+#[cfg(test)]
+mod svg_cost {
+    use super::*;
+    fn accepted(fold: &SvgFold, conditions: usize) -> bool {
+        fold.clones == 0 && fold.calls == conditions
+    }
+    #[test]
+    fn svg_condition_work_is_independent_of_declared_functions() {
+        for functions in [8, 64] {
+            for lists in [8, 64] {
+                for conditions in [0, 8, 64] {
+                    let mut source = String::new();
+                    for i in 0..functions {
+                        source += &format!("fn f{i}(): bool = true\n");
+                    }
+                    source += "component App\n  view\n    svg\n";
+                    for i in 0..lists {
+                        source += "      g\n";
+                        for _ in 0..conditions {
+                            source +=
+                                &format!("        if f{}()\n          circle r=1\n", i % functions);
+                        }
+                        source += "        circle r=2\n";
+                    }
+                    let file = contract_syntax::parse(&source).unwrap();
+                    let checked = contract_types::check(&file, crate::tags::style).unwrap();
+                    let analysis = contract_analyze::check(&checked).unwrap();
+                    for seed in [false, true] {
+                        let start = std::time::Instant::now();
+                        let mut fold = SvgFold {
+                            clone_seed: seed,
+                            ..Default::default()
+                        };
+                        let (plan, _) = crate::lower_with_sites(
+                            &checked,
+                            &analysis,
+                            None,
+                            crate::sites::CaptureSites::None,
+                            crate::Profile::Web,
+                            None,
+                            Some(&mut fold),
+                        )
+                        .unwrap();
+                        assert!(
+                            plan.regions.is_empty(),
+                            "all eligible conditions in this fixture fold"
+                        );
+                        assert_eq!(plan.nodes.len(), 1 + lists * (2 + conditions));
+                        assert_eq!(accepted(&fold, lists * conditions), !seed);
+                        assert_eq!(
+                            fold.clones,
+                            if seed {
+                                functions * (1 + lists * (2 + conditions))
+                            } else {
+                                0
+                            },
+                            "the clone seed reaches only the child lists inside the SVG"
+                        );
+                        eprintln!("functions={functions} lists={lists} conditions={} seed={seed} clones={} calls={} ms={:.3}", lists*conditions, fold.clones, fold.calls, start.elapsed().as_secs_f64()*1000.);
+                    }
+                }
+            }
+        }
     }
 }

@@ -137,8 +137,7 @@ final class VectorProductChecks {
                     hand.layer.addSublayer(layer)
                 }
                 let actual = pixels(vector), expected = pixels(hand)
-                let different = zip(actual,expected).filter { abs(Int($0)-Int($1)) > 64 }.count
-                if actual.count != expected.count || Double(different)/Double(max(1,actual.count)) > 0.01 { failures.append("selection-pixels-\(index)-stage-\(stage)") }
+                if !vectorPixelsAgree(actual, expected) { failures.append("selection-pixels-\(index)-stage-\(stage)") }
                 comparisons += 1
             }
         } catch { failures.append("selection-reference-\(error)") }
@@ -167,15 +166,7 @@ final class VectorProductChecks {
             if wrapper.isAccessibilityElement != native.isAccessibilityElement || (!label.isEmpty && (wrapper.accessibilityLabel != native.accessibilityLabel || !wrapper.accessibilityTraits.contains(.image))) { failures.append("accessibility-\(id)") }
             let hand = reference(record, size: vector.bounds.size, dark: host.traitCollection.userInterfaceStyle == .dark, pressed: pressed, disabled: disabled)
             let actual = pixels(vector), expected = pixels(hand)
-            var different = 0, sum = 0
-            if actual.count == expected.count {
-                for pixel in stride(from:0,to:actual.count,by:4) {
-                    let channels = (0..<3).map { abs(Int(actual[pixel+$0])-Int(expected[pixel+$0])) }
-                    if channels.max()! > 64 { different += 1 }; sum += channels.reduce(0,+)
-                }
-            }
-            let pixels = max(1, actual.count/4)
-            if actual.count != expected.count || Double(different)/Double(pixels) > 0.01 || Double(sum)/Double(pixels*3) > 4 { failures.append("pixels-\(site)-stage-\(stage)") }
+            if !vectorPixelsAgree(actual, expected) { failures.append("pixels-\(site)-stage-\(stage)") }
             comparisons += 1
         }
     }
@@ -213,13 +204,20 @@ final class VectorProductChecks {
         }
         return view
     }
-    func pixels(_ view: UIView) -> [UInt8] {
+    func pixels(_ view: UIView) -> VectorPixels {
         view.layoutIfNeeded()
-        let format = UIGraphicsImageRendererFormat(); format.scale = 3; format.opaque = true
-        let image = UIGraphicsImageRenderer(size:view.bounds.size,format:format).image { context in
-            UIColor.white.setFill(); context.fill(view.bounds); view.layer.render(in:context.cgContext)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 3
+        format.opaque = false
+        format.preferredRange = .standard
+        let image = UIGraphicsImageRenderer(size: view.bounds.size, format: format).image { context in
+            view.layer.render(in: context.cgContext)
         }.cgImage!
-        return Array(UnsafeBufferPointer(start:CFDataGetBytePtr(image.dataProvider!.data!),count:image.bytesPerRow*image.height))
+        precondition(image.bitsPerComponent == 8 && image.bitsPerPixel == 32)
+        precondition(image.alphaInfo == .premultipliedFirst || image.alphaInfo == .premultipliedLast)
+        let data = image.dataProvider!.data!
+        let bytes = Array(UnsafeBufferPointer(start: CFDataGetBytePtr(data), count: CFDataGetLength(data)))
+        return VectorPixels(width: image.width, height: image.height, bytesPerRow: image.bytesPerRow, bytes: bytes)
     }
     func finish() {
         let value: [String:Any] = ["comparisons":comparisons,"failures":failures,"counts":counts,"frames":frames]
@@ -227,5 +225,31 @@ final class VectorProductChecks {
             let url = FileManager.default.urls(for:.documentDirectory,in:.userDomainMask)[0].appendingPathComponent("vectors.json")
             try JSONSerialization.data(withJSONObject:value,options:[.sortedKeys]).write(to:url)
         } catch { NSLog("Vector check refused: %@",String(describing:error)) }
+    }
+}
+
+func vectorPixelsAgree(_ actual: VectorPixels, _ expected: VectorPixels) -> Bool {
+    guard actual.width == expected.width, actual.height == expected.height,
+          actual.valid, expected.valid else { return false }
+    // Both images use the same renderer, so antialiased coverage must also agree.
+    let visibleBytes = actual.width * 4
+    for y in 0..<actual.height {
+        let a = y * actual.bytesPerRow
+        let b = y * expected.bytesPerRow
+        if !actual.bytes[a..<a + visibleBytes].elementsEqual(expected.bytes[b..<b + visibleBytes]) {
+            return false
+        }
+    }
+    return true
+}
+
+struct VectorPixels {
+    let width: Int
+    let height: Int
+    let bytesPerRow: Int
+    let bytes: [UInt8]
+
+    var valid: Bool {
+        width > 0 && height > 0 && width <= bytesPerRow / 4 && height <= bytes.count / bytesPerRow
     }
 }

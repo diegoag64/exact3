@@ -34,7 +34,7 @@ use std::rc::Rc;
 /// The longest string, in UTF-8 bytes, an expression may build or an
 /// action may take or keep: doubling a string every few instructions
 /// otherwise outruns memory within one evaluation.
-pub const MAX_STRING: usize = 1 << 26;
+pub use exact_plan::strings::MAX_STRING;
 
 /// The most values a list, record or option the VM builds may hold, a shared
 /// one counted once per place it appears: that expanded tree is what
