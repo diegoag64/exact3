@@ -125,45 +125,74 @@ test('dialog effects use the native method after acceptance and the native close
 test('routed item resources reconcile their arguments once before requests',async()=>{
  const temp=mkdtempSync(resolve(tmpdir(),'exact-routed-items-'));let browser,server;
  try{
-  const output=resolve(temp,'page.html');const run=Bun.spawnSync(['cargo','test','-q','-p','exact-static-web','--test','routed_items','--','--include-ignored'],{env:{...process.env,EXACT_ROUTED_ITEMS_PAGE:output},stdout:'inherit',stderr:'inherit'});expect(run.exitCode).toBe(0);
-  const original=readFileSync(output,'utf8');let html=original,requests=[],replies=[];
+  const output=resolve(temp,'page.html'),releaseOutput=resolve(temp,'release.html');
+  const run=Bun.spawnSync(['cargo','test','-q','-p','exact-static-web','--test','routed_items','--','--include-ignored'],{env:{...process.env,EXACT_ROUTED_ITEMS_PAGE:output,EXACT_ROUTED_ITEMS_RELEASE_PAGE:releaseOutput},stdout:'inherit',stderr:'inherit'});expect(run.exitCode).toBe(0);
+  const original=readFileSync(output,'utf8'),release=readFileSync(releaseOutput,'utf8');let html,requests=[],replies=[];
   server=Bun.serve({port:0,fetch(request){const url=new URL(request.url);if(url.pathname==='/info'){requests.push(url.pathname);return new Promise(resolve=>replies.push(()=>resolve(Response.json({value:'Info'}))));}if(url.pathname.startsWith('/read/')){requests.push(url.pathname);const value=url.pathname.endsWith('/a')?'A':requests.length>3?'B2':'B';return new Promise(resolve=>replies.push(()=>resolve(Response.json({value}))));}return new Response(html.replaceAll('https://routed-items.example',`http://localhost:${server.port}`),{headers:{'Content-Type':'text/html'}});}});
-  browser=await cdpBrowser();const {sessionId}=await browser.page('about:blank');const send=(m,p={})=>browser.cdp.send(m,p,sessionId);
+  browser=await cdpBrowser();let targetId,sessionId;
+  const send=(m,p={})=>browser.cdp.send(m,p,sessionId);
   const evaluate=async expression=>{const r=await send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value;};
-  await send('Page.navigate',{url:`http://localhost:${server.port}/`});await fixtureReady({evaluate},'routed resource surface',`!!document.body?.sessionHost`);
-  expect(await evaluate(`document.body.sessionHost.open('/')`)).toEqual({Ok:'/'});
-  await fixtureReady({evaluate},'initial routed requests',`document.body.sessionHost.frame().requests.length===3`);
-  expect(await evaluate(`document.body.sessionHost.frame().requests.map(r=>r.target)`)).toEqual(['header','answers','answers']);
-  for(const reply of replies.splice(0))reply();
-  await fixtureReady({evaluate},'routed item replies',`document.querySelector('[data-testid="answers"]')?.textContent==='A,B'`);expect(requests).toEqual(['/info','/read/a','/read/b']);expect(await evaluate(`['snapshot-0','snapshot-1'].map(id=>document.querySelector('[data-testid="'+id+'"]')?.textContent)`)).toEqual(['A','B']);expect(await evaluate(`document.querySelector('[data-testid="bound-0"]')?.textContent`)).toBe('A!:0');expect(await evaluate(`document.querySelector('[data-testid="direct-0"]')?.textContent`)).toBe('A');
-  await evaluate(`document.querySelector('[data-testid="remove"]').click();document.querySelector('[data-testid="reload"]').click()`);
-  await fixtureReady({evaluate},'routed refresh request',`document.body.sessionHost.frame().requests.length===1`);
-  expect(await evaluate(`document.body.sessionHost.frame().requests.map(r=>r.target)`)).toEqual(['answers']);
-  for(const reply of replies.splice(0))reply();
-  await fixtureReady({evaluate},'routed item refresh',`document.querySelector('[data-testid="answers"]')?.textContent==='B2'`);expect(requests).toEqual(['/info','/read/a','/read/b','/read/b']);
-  const bound='items[1][0]';expect(original.includes(bound)).toBe(true);
-  html=original.replaceAll(bound,'v[0]');requests=[];
-  await send('Page.navigate',{url:`http://localhost:${server.port}/?seed=wrong-binding`});await fixtureReady({evaluate},'seeded bound row requests',`document.body?.sessionHost?.frame().requests.length===3`);
-  for(const reply of replies.splice(0))reply();await new Promise(resolve=>setTimeout(resolve,50));
-  expect(await evaluate(`document.querySelector('[data-testid="direct-0"]')?.textContent`)).not.toBe('A');
-  const identity="const k=JSON.stringify([...JSON.parse(parentKey||'[]'),[";expect(original.split(identity).length-1).toBe(2);
-  html=original.replace(identity,"const k='broken';const unused=JSON.stringify([...JSON.parse(parentKey||'[]'),[");requests=[];
-  await send('Page.navigate',{url:`http://localhost:${server.port}/?seed=wrong-identity`});await fixtureReady({evaluate},'seeded row requests',`document.body?.sessionHost?.frame().requests.length===3`);
-  for(const reply of replies.splice(0))reply();await new Promise(resolve=>setTimeout(resolve,50));
-  expect(await evaluate(`document.querySelector('[data-testid="snapshot-0"]')?.textContent`)).not.toBe('A');
+  const open=`document.body.sessionHost.open('/')`;
+  const nodeText=id=>`document.querySelector('[data-testid="${id}"]')?.textContent`;
+  async function load(seed, document=original, development=true){
+   if(targetId)await browser.cdp.send('Target.closeTarget',{targetId});
+   html=document;requests=[];replies=[];
+   ({targetId,sessionId}=await browser.page('about:blank'));
+   await send('Page.navigate',{url:`http://localhost:${server.port}/`});
+   const ready=development?'!!document.body?.sessionHost':`!!document.querySelector('[data-testid="remove"]')?.onclick`;
+   await fixtureReady({evaluate},seed,ready);
+  }
+  async function reply(count){
+   await fixtureReady({evaluate:()=>replies.length>=count},`${count} HTTP requests`);
+   expect(replies).toHaveLength(count);
+   for(const respond of replies.splice(0))respond();
+  }
+  const targets=`document.body.sessionHost.frame().requests.map(r=>r.target)`;
+  const snapshots=`[${nodeText('snapshot-0')},${nodeText('snapshot-1')}]`;
+  for(const [mode,document] of [['release',release],['development',original]]){
+   const development=mode==='development';
+   await load(mode,document,development);
+   if(development){
+    expect(await evaluate(open)).toEqual({Ok:'/'});
+    expect(await evaluate(targets)).toEqual(['header','answers','answers']);
+   }
+   await reply(3);
+   await fixtureReady({evaluate},'routed item replies',`${nodeText('answers')}==='A,B'`);
+   expect(requests).toEqual(['/info','/read/a','/read/b']);
+   expect(await evaluate(snapshots)).toEqual(['A','B']);
+   expect(await evaluate(nodeText('bound-0'))).toBe('A!:0');
+   expect(await evaluate(nodeText('direct-0'))).toBe('A');
+   await evaluate(`document.querySelector('[data-testid="remove"]').click();document.querySelector('[data-testid="reload"]').click()`);
+   if(development)expect(await evaluate(targets)).toEqual(['answers']);
+   await reply(1);
+   await fixtureReady({evaluate},'routed item refresh',`${nodeText('answers')}==='B2'`);
+   expect(requests).toEqual(['/info','/read/a','/read/b','/read/b']);
+
+   const bound='items[1][0]';expect(document.split(bound).length-1).toBe(1);
+   await load(mode+' wrong-binding',document.replace(bound,'items[0][0]'),development);
+   if(development)expect(await evaluate(open)).toEqual({Ok:'/'});
+   await reply(3);
+   await fixtureReady({evaluate},'seeded bound row',`${nodeText('direct-0')}!==undefined`);
+   expect(await evaluate(nodeText('direct-0'))).toBe('x');
+   const identity="const k=JSON.stringify([...JSON.parse(parentKey||'[]'),[1,key]]);";expect(document.split(identity).length-1).toBe(1);
+   await load(mode+' wrong-identity',document.replace(identity,"const k=parentKey||'[]';"),development);
+   if(development)expect(await evaluate(open)).toEqual({Ok:'/'});
+   await reply(3);
+   await fixtureReady({evaluate},'seeded snapshot row',`${nodeText('answers')}==='A,B'`);
+   expect(await evaluate(snapshots)).toEqual(['A','A']);
+  }
   const familyTarget='hostTargets[0][resources[e.resource].family??e.resource]';expect(original.split(familyTarget).length-1).toBe(1);
-  html=original.replace(familyTarget,'hostTargets[0][e.resource]');requests=[];
-  await send('Page.navigate',{url:`http://localhost:${server.port}/?seed=wrong-target`});await fixtureReady({evaluate},'seeded member request surface',`!!document.body?.sessionHost`);
-  expect(await evaluate(`document.body.sessionHost.frame().requests.map(r=>r.target)`)).not.toEqual(['header','answers','answers']);
-  for(const reply of replies.splice(0))reply();
+  await load('wrong-target',original.replace(familyTarget,'hostTargets[0][e.resource]'));
+  expect(await evaluate(open)).toEqual({Ok:'/'});
+  expect(await evaluate(targets)).not.toEqual(['header','answers','answers']);
+  await reply(3);
   expect(original.split('sync();gates();').length-1).toBe(1);
-  html=original.replace('sync();gates();','sync();routeGates();');requests=[];
-  await send('Page.navigate',{url:`http://localhost:${server.port}/?seed=wrong-gates`});await fixtureReady({evaluate},'seeded routed surface',`!!document.body?.sessionHost`);
-  const failure=await evaluate(`(()=>{try{document.body.sessionHost.open('/');return null;}catch(error){return error.message;}})()`);
-  expect(failure).toContain('undefined');
-  expect(original.split('return derived(1,k,').length).toBe(2);html=original.replace('const v=items[0];return derived(1,k,','return derived(1,k,');
-  await send('Page.navigate',{url:`http://localhost:${server.port}/?seed=derive-frame`});await fixtureReady({evaluate},'derive frame seed',`!!document.body?.sessionHost`);
-  expect(await evaluate(`(()=>{try{document.body.sessionHost.open('/');return null;}catch(error){return error.message;}})()`)).toContain('v is not defined');
+  const openFailure=`(()=>{try{${open};return null;}catch(error){return error.message;}})()`;
+  await load('wrong-gates',original.replace('sync();gates();','sync();routeGates();'));
+  expect(await evaluate(openFailure)).toContain('undefined');
+  const derive='const v=items[0];return derived(1,k,';expect(original.split(derive).length-1).toBe(1);
+  await load('derive-frame',original.replace(derive,'return derived(1,k,'));
+  expect(await evaluate(openFailure)).toBe('v is not defined');
   console.info('routed item sources: two initial effects and one remaining-member refresh, with real arguments');
  }finally{await browser?.close();server?.stop();rmSync(temp,{recursive:true,force:true});}
 },120000);

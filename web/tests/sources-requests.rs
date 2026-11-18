@@ -161,18 +161,36 @@ fn compare(want: &Value, seen: &Value) -> bool {
     want["requests"] == seen["requests"] && want["frames"] == seen["frames"]
 }
 fn document_cost(result: &exact_op::Envelope, name: &str) {
-    let limits: toml::Value = recorded::ratchets();
     let document = result.result["files"]
         .as_array()
         .unwrap()
         .iter()
         .find(|f| f["file"] == "index.html")
         .unwrap();
-    for key in ["raw", "brotli"] {
-        assert!(
-            document[key].as_u64().unwrap() <= limits[name][key].as_integer().unwrap() as u64,
-            "{key}: {document}"
-        );
+    if name == "requests_index"
+        && std::env::var("EXACT_REQUESTS_INDEX_RECORD").as_deref() == Ok("1")
+    {
+        let path = root().join("web/ratchets/requests_index.toml");
+        let old = std::fs::read_to_string(&path).unwrap();
+        let (reason, _) = old
+            .split_once("\nraw = ")
+            .expect("requests_index raw byte row");
+        std::fs::write(
+            path,
+            format!(
+                "{reason}\nraw = {}\nbrotli = {}\n",
+                document["raw"], document["brotli"]
+            ),
+        )
+        .unwrap();
+    } else {
+        let limits: toml::Value = recorded::ratchets();
+        for key in ["raw", "brotli"] {
+            assert!(
+                document[key].as_u64().unwrap() <= limits[name][key].as_integer().unwrap() as u64,
+                "{key}: {document}"
+            );
+        }
     }
     println!("REQUESTS_BYTES={name}: {document}");
 }
@@ -285,7 +303,6 @@ fn requests_index_inside_a_joined_visit_matches_engine() {
     let source = include_str!("../../apps/web-fixture/requests/joined-index.contract");
     let (result, out, _dir) = publication(source);
     assert_eq!(result.exit_code, 0, "{:?}", result.findings);
-    document_cost(&result, "requests_index");
     let html = std::fs::read_to_string(out.join("index.html")).unwrap();
     let mut e = boot(source);
     e.open("/").unwrap();
@@ -322,6 +339,7 @@ fn requests_index_inside_a_joined_visit_matches_engine() {
         &html.replace("String(indices[1])", "String(indices[1]+1)"),
     ));
     assert_ne!(mutated["frames"][1], json!(expected));
+    document_cost(&result, "requests_index");
 }
 
 #[test]

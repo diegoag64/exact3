@@ -103,7 +103,7 @@ async function compareWithReference(payload,site,tab,ref) {
         compareFrame([...new Set([...server.closed,...page.aborts()])].sort((a,b)=>a-b),expected.cancelled,`${payload.name} carrier aborts ${i}`,'requests aborted');
         compareFrame(await page.evaluate('routeFetches'),wanted.map(w=>({url:w.url,method:w.method,body:w.body,headers:w.headers,cache:w.method==='GET'?(w.forced?'reload':'default'):undefined,redirect:'error',credentials:'omit'})),`${payload.name} carrier options ${i}`,'requests sent');
         }catch(error){if(!error.comparison)throw error;engineError??=at(i,error);differences.push({step:i,kind:'engine',fields:error.fields,actual:error.actual,expected:error.expected});}
-        assert.deepEqual(page.errors(),[],'page exception');await observe(page,ref,payload,i,differences);frames++;
+        assert.deepEqual(page.errors(),[],'page exception');await observe(page,ref,payload,i,differences,mouse);frames++;
       }catch(error){throw at(i,error);}
       if(differences.length)console.info(JSON.stringify({appearance:payload.name,coordinates:history(payload.scenario.entry,payload.steps),differences}));
       if(engineError)throw engineError;compareFrame(differences,[],payload.name+' presentation','presentation');return frames;

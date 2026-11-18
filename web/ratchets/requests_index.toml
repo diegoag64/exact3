@@ -6,5 +6,6 @@
 # Kept derive slots and their declared inputs.
 # Covered membership and stateless instance ownership compose with indexed row frames (LLP 1172.011 E16).
 # The selected dynamic-viewport root adds 26 raw and 7 Brotli bytes; script stays identical.
-raw = 39049
-brotli = 10552
+# Cold-stack parameter binding shares the live URL lowering.
+raw = 39149
+brotli = 10604

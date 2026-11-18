@@ -1,5 +1,8 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 
+const args = process.argv.slice(2);
+const record = args.length === 1 && args[0] === '--record';
+if (args.length && !record) throw Error('Pass --record to update the turn start-up fixtures');
 const source = readFileSync(new URL('../turn/app.contract', import.meta.url), 'utf8');
 const sizes = [8, 64];
 
@@ -10,7 +13,6 @@ function replaceOnce(text, anchor, replacement) {
 
 for (const size of sizes) {
   const dir = new URL(`./${size}/`, import.meta.url);
-  mkdirSync(dir, { recursive: true });
   const rows = Array.from({ length: size }, (_, i) => [
     '              column',
     `                button press=increment testId="activation-${i}"`,
@@ -28,6 +30,10 @@ for (const size of sizes) {
 
   const name = `Turn start-up ${size}`;
   const manifest = { name, app: { id: `dev.exact.web.turn-startup-${size}`, name } };
-  writeFileSync(new URL('app.contract', dir), fixture);
-  writeFileSync(new URL('app.json', dir), JSON.stringify(manifest) + '\n');
+  if (record) mkdirSync(dir, { recursive: true });
+  for (const [name, bytes] of [['app.contract', fixture], ['app.json', JSON.stringify(manifest) + '\n']]) {
+    const file = new URL(name, dir);
+    if (record) writeFileSync(file, bytes);
+    else if (readFileSync(file, 'utf8') !== bytes) throw Error(`${size}/${name} changed. Run the generator with --record.`);
+  }
 }

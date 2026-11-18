@@ -452,7 +452,7 @@ fn seeded_routes_ceiling_refuses_growth() {
 // Rollback, write-graph seeds and awaited destinations extend the browser matrix.
 // Browser traversal journeys and the in-memory history carrier share this ceiling.
 // Tab keyboard journeys check native reachability in cold HTML and both publication modes.
-const ROUTES_CHECK_CEILING: usize = 9662;
+const ROUTES_CHECK_CEILING: usize = 9668; // Trusted focus adds 6 lines.
 fn ceiling(lines: usize) {
     assert!(
         lines <= ROUTES_CHECK_CEILING,

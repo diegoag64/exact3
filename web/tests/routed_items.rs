@@ -8,16 +8,21 @@ use exact_static_web::{build, Build};
 fn routed_item_resource_fixture_publishes() {
     let app =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/web-fixture/routed-items");
-    let temp = tempfile::tempdir().unwrap();
-    let result = build(&Build {
-        app,
-        out: temp.path().join("site"),
-        development: true,
-        fragment: None,
-    });
-    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
-    if let Some(path) = std::env::var_os("EXACT_ROUTED_ITEMS_PAGE") {
-        std::fs::copy(temp.path().join("site/index.html"), path).unwrap();
+    for (development, output) in [
+        (false, "EXACT_ROUTED_ITEMS_RELEASE_PAGE"),
+        (true, "EXACT_ROUTED_ITEMS_PAGE"),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let result = build(&Build {
+            app: app.clone(),
+            out: temp.path().join("site"),
+            development,
+            fragment: None,
+        });
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        if let Some(path) = std::env::var_os(output) {
+            std::fs::copy(temp.path().join("site/index.html"), path).unwrap();
+        }
     }
 }
 

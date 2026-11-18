@@ -1,21 +1,27 @@
 // The source table's emitted page against the hostless engine, with retained mutations.
 import { beforeAll, afterAll, expect, test } from 'bun:test';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {suiteBrowser} from '../../tools/browser/launch.mjs';
 import {fixtureReady} from './support/browser.mjs';
 const root=resolve(import.meta.dir,'../..');
-let data,browser,page,server,html,body,status;
-const cases=resolve(root,'web/tests/sources-cases.json');
+let temp,data,browser,page,server,html,body,status;
 beforeAll(async()=>{
-  const run=Bun.spawnSync(['cargo','test','-q','-p','exact-static-web','--test','sources','sources_table_matches_engine','--','--include-ignored'],{cwd:root,env:{...process.env,EXACT_SOURCES_RECORD:'1'},stdout:'inherit',stderr:'inherit'});
+  const target=resolve(root,'target');
+  mkdirSync(target,{recursive:true});
+  temp=mkdtempSync(resolve(target,'sources-browser-'));
+  const cases=resolve(temp,'cases.json');
+  const run=Bun.spawnSync(['cargo','test','-q','-p','exact-static-web','--test','sources','sources_table_matches_engine','--','--include-ignored'],{cwd:root,env:{...process.env,EXACT_SOURCES_CASES_OUT:cases},stdout:'inherit',stderr:'inherit'});
   if(run.exitCode)throw Error('source comparison failed');
   data=JSON.parse(readFileSync(cases,'utf8'));
   browser=await suiteBrowser();
   page=await browser.newPage();
   server=Bun.serve({port:0,fetch:req=>new URL(req.url).pathname==='/rows'?new Response(body,{status}):new Response(html.replaceAll('https://sources.example',server.url.origin),{headers:{'content-type':'text/html'}})});
 },180000);
-afterAll(async()=>{server?.stop(true);await browser?.close()});
+afterAll(async()=>{
+  try{server?.stop(true);await browser?.close()}
+  finally{if(temp)rmSync(temp,{recursive:true,force:true})}
+});
 async function show(document=data.html,rows=data.rows,code=200){
   html=document;body=rows;status=code;
   await page.goto(server.url.href);

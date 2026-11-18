@@ -12,6 +12,7 @@ const ids = size => Array.from({ length: size }, (_, i) => `activation-${i}`);
 const rowIds = ids(8);
 const sizes = [8, 64];
 const awaited = JSON.parse(readFileSync(new URL('./awaited.json', import.meta.url), 'utf8'));
+const sourceBudget = new URL('./source-budget.json', import.meta.url);
 const strict = process.env.EXACT_WEB_STARTUP_STRICT === '1';
 const bodyLaws = ['function-body-count', 'executable-body-bytes'];
 const taskLaw = 'cold-task-over-50ms';
@@ -125,10 +126,15 @@ test('release function-body count and executable-body bytes are equal at 8 and 6
   });
   console.info('TURN_STARTUP_SOURCE=' + JSON.stringify(readings));
   checkAwaited(bodyLaws, bodyFailures(...readings), readings);
+  for (const reading of readings) expect(reading.functions).toBeLessThanOrEqual(327);
+  if (process.env.EXACT_WEB_STARTUP_RECORD_SOURCE === '1') {
+    const bytes = Math.max(...readings.map(reading => reading.bytes));
+    writeFileSync(sourceBudget, JSON.stringify({ bytes }, null, 2) + '\n');
+  }
+  const { bytes } = JSON.parse(readFileSync(sourceBudget, 'utf8'));
   for (const reading of readings) {
-    expect(reading.functions).toBeLessThanOrEqual(327);
-    // Both row counts select the retained scroller index and route focus landing.
-    expect(reading.bytes).toBeLessThanOrEqual(47206);
+    // Both row counts select the shared cold-stack URL and parameter lowering.
+    expect(reading.bytes).toBeLessThanOrEqual(bytes);
   }
 });
 

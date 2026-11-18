@@ -165,14 +165,18 @@ fn sources_table_matches_engine() {
         differences(&expected, &page(&html, &body)),
         Vec::<String>::new()
     );
-    if std::env::var_os("EXACT_SOURCES_RECORD").is_some() {
+    if let Some(path) = std::env::var_os("EXACT_SOURCES_CASES_OUT") {
+        let refusal = engine(&s, "{\"private\":\"hidden\"}", 403, &["failure".into()]);
+        let cases = json!({"html":html,"rows":body,"engine":expected,"refusal":refusal});
+        std::fs::write(path, cases.to_string()).unwrap();
+    }
+    if std::env::var("EXACT_SOURCES_RECORD").as_deref() == Ok("1") {
         std::fs::write(root().join("apps/web-fixture/sources/app.contract"), &s).unwrap();
         std::fs::write(
             root().join("apps/web-fixture/sources/rows.json"),
             format!("{body}\n"),
         )
         .unwrap();
-        std::fs::write(root().join("web/tests/sources-cases.json"),json!({"html":html,"rows":body,"ids":ids(),"engine":expected,"refusal":engine(&s,"{\"private\":\"hidden\"}",403,&["failure".into()])}).to_string()).unwrap();
     }
     println!(
         "7 type rows, 8 field forms, {} presented comparisons",

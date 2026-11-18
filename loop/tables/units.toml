@@ -1343,12 +1343,21 @@ reason = "Chrome's own listeners and frames compare eleven accepted event kinds 
 
 [[unit]]
 builds = "The script can compile generated app or oracle products through Cargo."
-check = "bun test ./web/tests/sources-browser.test.mjs ./web/tests/sources-requests.test.mjs ./web/tests/src3-browser.test.mjs"
+check = '''
+bun test ./web/tests/sources-browser.test.mjs ./web/tests/sources-requests.test.mjs ./web/tests/src3-browser.test.mjs
+test_status=$?
+changes=$(git --no-optional-locks status --porcelain) || exit $?
+if [ -n "$changes" ]; then
+    printf 'Web tests left the tree dirty:\n%s\n' "$changes" >&2
+    exit 1
+fi
+exit "$test_status"
+'''
 exclusive = ["build-directory","browser"]
 gate = false
 paths = ["web", "apps/web-fixture/sources", "apps/web-fixture/requests", "apps/web-fixture/src3-items", "apps/web-fixture/src3-constructors", "engine", "runner", "plan"]
 requires = ["command -v bun"]
-reason = "Every source row form compares Chrome with the hostless engine, including shape, body privacy and failed internal turn seeds. Recorded comparisons and seeds run in the existing blocking web library unit."
+reason = "Every source row form compares Chrome with the hostless engine, including shape, body privacy and failed internal turn seeds. A porcelain status check after the run refuses checkout writes even when the browser tests fail. Recorded comparisons and seeds run in the existing blocking web library unit."
 
 [[unit]]
 builds = "The platform oracle builds native products and release archives."
