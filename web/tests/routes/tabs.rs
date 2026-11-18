@@ -370,6 +370,7 @@ fn routes_tabs_script_cost() {
         "route-href.js",
         "route_scroll.rs",
         "route-retained-scroll.js",
+        "visit_writes.rs",
     ]
     .iter()
     .map(|p| {

@@ -16,4 +16,6 @@
 # One line selects the retained-tab guard from declared tabs.
 # Retained scroller selection includes its Rust writer and reset runtime.
 # Cold visit binding and pathname construction add 12 lines on the merged tree.
-lines = 1471
+# Sensitive visit indices and development-only counting are included.
+# The publisher includes the build-time sensitive write graph.
+lines = 1892

@@ -1,6 +1,4 @@
 {
-  "scalar-password-history/dev": "a scalar history entry excludes the typed password",
-  "scalar-password-history/release": "a scalar history entry excludes the typed password",
   "mounted-visit/dev/pane/ready": null,
   "mounted-visit/dev/pane/many": null,
   "mounted-visit/dev/window/window": null,
@@ -117,5 +115,17 @@
   "repeat/release/split/2/element/pane/freeze": "repeat restore writes each pending pane once",
   "repeat/release/split/2/element/rows/move": "repeat restore settles every owned offset",
   "input-during-held-back/dev": "ordinary input preserves the router on an unconfirmed entry",
-  "input-during-held-back/release": "ordinary input preserves the router on an unconfirmed entry"
+  "input-during-held-back/release": "ordinary input preserves the router on an unconfirmed entry",
+  "sensitive authored path parameter/dev": "sensitive values stay out of the path parameter",
+  "sensitive authored path parameter/release": "sensitive values stay out of the path parameter",
+  "sensitive authored query parameter/dev": "sensitive values stay out of the query parameter",
+  "sensitive authored query parameter/release": "sensitive values stay out of the query parameter",
+  "sensitive authored request URL/dev": "sensitive values stay out of request URLs",
+  "sensitive authored request URL/release": "sensitive values stay out of request URLs",
+  "sensitive keyed focus/dev": "sensitive row keys stay out of focus paths",
+  "sensitive keyed focus/release": "sensitive row keys stay out of focus paths",
+  "sensitive keyed scroll/dev": "sensitive row keys stay out of scroll paths",
+  "sensitive keyed scroll/release": "sensitive row keys stay out of scroll paths",
+  "sensitive unvisited stamp/dev": "an unvisited entry loses its old sensitive value",
+  "sensitive unvisited stamp/release": "an unvisited entry loses its old sensitive value"
 }

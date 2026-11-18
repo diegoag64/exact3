@@ -4,6 +4,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {documentFor} from '../routes-publication.mjs';
 import awaited from './history-commits-awaited.json';
+import {visitPrivacyTests} from './visit-privacy.mjs';
 import {assertStackPublication, countResetRows, mountedCases, mountedFallback, mountedFinding, mountedVisit, recoveryNames, retainedScrollAndFocus, scrollRecovery} from './scroll-recovery.mjs';
 
 const deadline = 120_000;
@@ -342,16 +343,6 @@ const checks = {
     assert.equal(await page.evaluate("matrix.text('marker')"), cold, 'activation preserves the authored marker');
     await click(page, 'increment');
     assert.equal(await page.evaluate("matrix.text('value')"), '1', 'the published page activates');
-  },
-  async 'scalar-password-history'({page}) {
-    const text = 'test-draft';
-    assert.equal(await page.evaluate("matrix.node('password').type"),'password');
-    await page.evaluate("void matrix.node('password').focus()");
-    await page.call('Input.insertText',{text});
-    assert.equal(await page.evaluate("matrix.node('password').value"),text,'the field accepts the typed value');
-    assert.deepEqual(page.errors(),[],'the field reports no page errors');
-    const stored = await page.evaluate(`navigation.currentEntry.getState()?.visitState?.includes(${JSON.stringify(text)}) === true`);
-    assert.equal(stored,false,'a scalar history entry excludes the typed password');
   },
   async 'scalar-duplicate-reload'({page}) {
     await click(page, 'next');
@@ -1120,7 +1111,6 @@ const specs = [
   ['scalar-forward', {fixture:'scalar-pop', path:'/items/a'}],
   ['scalar-duplicate-reload', {fixture:'scalar-pop'}],
   ['scalar-marker', {fixture:'scalar-marker'}],
-  ['scalar-password-history', {fixture:'scalar-password', path:'/items/a'}],
   ['input-during-held-back'],
   ['synchronous-history-failure'],
   ['asynchronous-refusal'],
@@ -1132,10 +1122,10 @@ const specs = [
 const compatible = new Set(['toolbar-back-twice', 'back-and-input', 'retained-back-write',
   'older-entry-newer-visit', 'listener-rejections', 'authored-back-receipt', 'asynchronous-refusal', 'supersession']);
 
-function attachProbe(source, anchor, code) {
+function attachProbe(source, anchor, code, before = false) {
   const parts = source.split(anchor);
   assert.equal(parts.length, 2, 'browser probe needs exactly one anchor');
-  return parts.join(anchor + code);
+  return parts.join(before ? code + anchor : anchor + code);
 }
 const evictionAnchor = 'regionViews=new Map(),regionLoads=new Map();';
 const retirementAnchor = 'if(target){pending=target.key;';
@@ -1153,7 +1143,7 @@ function serve(site, regions, seed, fixture) {
   const table = JSON.parse(readFileSync(join(site,'routes.json'), 'utf8'));
   const pending = [];
   const state = {
-    hold:false, requests:[], destination:regions?.templates.other,
+    hold:false, requests:[], visitRequests:[], destination:regions?.templates.other,
     release() {
       this.hold = false;
       for (const request of pending.splice(0)) request();
@@ -1162,6 +1152,10 @@ function serve(site, regions, seed, fixture) {
   const server = Bun.serve({hostname:'127.0.0.1',port:0, async fetch(request) {
     const {pathname, search} = new URL(request.url);
     if (pathname === '/__outside') return new Response(outside, {headers:{'content-type':'text/html'}});
+    if (pathname.startsWith('/__visit-argument/')) {
+      state.visitRequests.push(pathname);
+      return Response.json({label:decodeURIComponent(pathname.slice('/__visit-argument/'.length))});
+    }
     const asset = pathname.startsWith('/regions/') || pathname === '/__hold';
     let response;
     if (asset) {
@@ -1176,7 +1170,7 @@ function serve(site, regions, seed, fixture) {
       response = new Response(source,{headers:{'content-type':'text/javascript'}});
     } else {
       const row = documentFor(table,pathname+search);
-      let html = readFileSync(join(site,row.document), 'utf8');
+      let html = readFileSync(join(state.site ?? site,row.document), 'utf8');
       if (state.clamp) html = reloadClamp(html,state.clamp);
       if (seed === 'eager-retirement' && fixture === undefined) html = attachProbe(html, retirementAnchor, 'routeRetire(nav);');
       if (seed === 'retirement-overwork' && fixture === undefined) html = attachProbe(html, retirementWorkAnchor,
@@ -1185,6 +1179,8 @@ function serve(site, regions, seed, fixture) {
       if (seed === 'pop-rescan') html = attachProbe(html, scalarLookupAnchor, 'navigation.entries();');
       if (seed === 'scroll-on-focus') html = attachProbe(html, arrivalFocusAnchor,
         'if(node)node.focus=()=>HTMLElement.prototype.focus.call(node);');
+      if (typeof state.seed === 'function') html = state.seed(html);
+      else if (state.seed !== false && typeof seed === 'function') html = seed(html);
       response = new Response(html, {status:row.status??200,headers:{'content-type':'text/html'}});
     }
     return response;
@@ -1265,7 +1261,7 @@ export function historyCommitTests({test, tab, afterAll}) {
     const root = await publications();
     const open = async (check, overrides={}) => {
       const config = {...options,...overrides,mode};
-      const site = join(root,mode,config.fixture??'ready');
+      const site = join(config.root ?? root,mode,config.fixture??'ready');
       assert.ok(existsSync(join(site,'index.html')), `missing ${mode} publication for ${name}`);
       const regions = config.evict ? JSON.parse(readFileSync(join(site,'matrix-regions.json'),'utf8')) : undefined;
       const server = serve(site,regions,config.seed,config.fixture);
@@ -1280,6 +1276,7 @@ export function historyCommitTests({test, tab, afterAll}) {
         server.stop();
       }
     };
+    if (typeof name === 'function') return open((page, origin, server) => name({page, origin, frame, toolbar, wait, server, site: base => join(base,mode,options.fixture), root}));
     if (name === 'reload-restore') return reloadRestore(open,options.variant);
     if (name === 'repeat-restore') return repeatRestore(open,options.variant);
     if (name === 'mounted-visit') return open(page=>mountedVisit(page, {...options,mode}, {frame,toolbar,click}));
@@ -1317,6 +1314,7 @@ export function historyCommitTests({test, tab, afterAll}) {
     },deadline);
   }
   const keys = new Set();
+  visitPrivacyTests(test, run, (name,mode,options,key)=>{ keys.add(key); record(name,mode,options,key); }, attachProbe, deadline);
   mountedCases(test,run,(name,mode,options,key)=>{
     keys.add(key);
     record(name,mode,options,key);

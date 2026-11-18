@@ -420,7 +420,8 @@ pub(crate) fn runtime(
 }
 
 /// Element selection is fixed at build. An authored link still selects an
-/// anchor when its destination is live; type and semantic tag must be literal.
+/// anchor when its destination is live. A routed text editor may switch
+/// between text and password while remaining the same element.
 pub(crate) fn plan_element(
     plan: &crate::plan::Plan,
     node: &exact_plan::NodesRow,
@@ -455,9 +456,21 @@ pub(crate) fn plan_element(
             }
         }
         if matches!(id, PropId::Type | PropId::SemanticTag) {
-            let value = match crate::lowering::lower(plan, b.expr)?.value {
-                crate::lowering::Expr::Text(value) => value,
-                _ => return Err(format!("element selection needs constant {}", id.name())),
+            let value = match crate::lowering::lower(plan, b.expr) {
+                Ok(crate::lowering::Body {
+                    value: crate::lowering::Expr::Text(value),
+                    ..
+                }) => value,
+                _ if id == PropId::Type
+                    && node.node_type == NodeType::TextInput as u8
+                    && plan.router.is_some() =>
+                {
+                    continue;
+                }
+                other => {
+                    other?;
+                    return Err(format!("element selection needs constant {}", id.name()));
+                }
             };
             props.set(id, value.into());
         }

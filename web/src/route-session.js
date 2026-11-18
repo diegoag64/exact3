@@ -22,7 +22,7 @@ const routeTop=()=>nav.stack.at(-1);
   return out;}
 /*tabs{*/let routeEntry,nav=routeShape({tabs:[],tab:'',next:0});/*}else{*/let routeEntry,nav={stack:[],next:0};/*}tabs*/
 let published=null,traversing=false,publishing=0,pending;const current=()=>navigation.currentEntry.getState()||{},routeScope=current().scope||crypto.randomUUID();
-function stamp(){navigation.updateCurrentEntry({state:{...current(),scope:routeScope,router:nav}});/*route.retire*/}
+function stamp(){navigation.updateCurrentEntry({state:{...current(),scope:routeScope,router:nav/*visit{*/,visitState:/*private-visit{*/visitRecord()/*}else{*/read()/*}private-visit*//*}else{*//*}visit*/}});/*route.retire*/}
 try{const d=routeURL(location.pathname+location.search+location.hash,true);routeEntry={status:d.row.notfound?404:200,url:d.url};nav=routeMove('open',nav,d.url,d);}catch(refusal){routeEntry={status:refusal.reason==='UnknownRoute'?404:400,refusal};r.routeCheck={entry:routeEntry};r.textContent=JSON.stringify(refusal);return;}
 function routeFocus(){document.activeElement?.blur();}
 function routePath(node){const path=[];for(;node&&node!==r;node=node.parentElement){if(!node.dataset?.k)return [];path.unshift(node.dataset.k);}return path;}

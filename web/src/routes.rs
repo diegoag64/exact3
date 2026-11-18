@@ -558,7 +558,7 @@ fn select_template(source: &str, choice: &str, selected: bool) -> String {
     out.push_str(rest);
     out
 }
-pub(crate) fn session(plan: &Plan, development: bool) -> Result<String, String> {
+pub(crate) fn session(plan: &Plan, development: bool, private: bool) -> Result<String, String> {
     use crate::projection::{nodes, props};
     use exact_kernel::PropId;
     use exact_plan::{BindingKind, EventKind, Opcode};
@@ -599,7 +599,13 @@ pub(crate) fn session(plan: &Plan, development: bool) -> Result<String, String> 
         include_str!("route-focus.js"),
     )?;
     let source = select_template(&source, "tab-focus", plan.routes.iter().any(|r| r.tab));
-    let session = route_session(&source, expanded(plan), development, visit_state(plan))?;
+    let session = route_session(
+        &source,
+        expanded(plan),
+        development,
+        visit_state(plan),
+        private,
+    )?;
     const OVERLAY: &str = "||Array.from(r.querySelectorAll('dialog[open],:popover-open,[role=menu]:not([popover])')).some(routeVisible)";
     const BLUR: &str = "||document.activeElement?._row?.event?.[0]==='blur'";
     checked_route_hooks(
@@ -616,9 +622,12 @@ fn route_session(
     tabs: bool,
     development: bool,
     visit: bool,
+    private: bool,
 ) -> Result<String, String> {
+    let session = route_template(source, tabs);
+    let session = select_template(&session, "private-visit", private);
     let session = checked_route_hooks(
-        select_template(&route_template(source, tabs), "visit", visit),
+        select_template(&session, "visit", visit),
         &[(
             "/*route.retire*/",
             if development { "routeRetire(nav);" } else { "" },
@@ -638,13 +647,14 @@ fn seeded_route_retirement_requires_one_confirmation_hook() {
     let source = scroll_session(&[], false, "").unwrap();
     let anchor = "/*route.retire*/";
     for development in [false, true] {
-        assert!(route_session(&source, true, development, false).is_ok());
+        assert!(route_session(&source, true, development, false, false).is_ok());
         for replacement in [String::new(), anchor.repeat(2)] {
             assert!(route_session(
                 &source.replace(anchor, &replacement),
                 true,
                 development,
-                false
+                false,
+                false,
             )
             .is_err());
         }
@@ -879,19 +889,34 @@ pub(crate) fn commit_call(routed: bool, visit: bool) -> &'static str {
         (false, _) => "",
     }
 }
-pub(crate) const VISIT_STATE: &str = "const routeInitial=read();restore(current().visitState||routeInitial);function routeState(){const old=published?.stack,top=routeTop();if(!old||traversing||top[0]===old.at(-1)[0])return;const target=nav.stack.length<old.length&&routeTarget(top);restore(target?.[1]||routeInitial);return [nav,target?.[0]];}";
+pub(crate) fn visit_runtime(excluded: &[usize], development: bool) -> String {
+    let mut js = String::from("const routeInitial=read();");
+    let restore = if excluded.is_empty() {
+        "restore"
+    } else {
+        let writes = if development {
+            "$work.visitWrites=($work.visitWrites||0)+1;"
+        } else {
+            ""
+        };
+        let reads = if development {
+            "$work.visitReads=($work.visitReads||0)+1;"
+        } else {
+            ""
+        };
+        js.push_str(&format!("const visitExcluded={};function visitRecord(){{const v=read();for(const i of visitExcluded){{{writes}v[i]=routeInitial[i];}}return v;}}function restoreVisit(v){{if(!Array.isArray(v)||v.length!==routeInitial.length)v=routeInitial;for(const i of visitExcluded){{{reads}v[i]=routeInitial[i];}}restore(v);}}", json!(excluded)));
+        "restoreVisit"
+    };
+    js.push_str(&format!("{restore}(current().visitState||routeInitial);function routeState(){{const old=published?.stack,top=routeTop();if(!old||traversing||top[0]===old.at(-1)[0])return;const target=nav.stack.length<old.length&&routeTarget(top);{restore}(target?.[1]||routeInitial);return [nav,target?.[0]];}}"));
+    js
+}
 const VISIT_SESSION: &[(&str, &str)] = &[
-    ("router:nav}", "router:nav,visitState:read()}"),
     ("function routeCommit(){", "function routeCommit(visit){"),
     (
         "target=!traversing&&!tabChanged&&changed&&now.length<old.length&&routeTarget(top)",
         "target=!traversing&&!tabChanged&&changed&&now.length<old.length&&(visit?.[0]===nav?visit[1]:routeTarget(top)[0])",
     ),
     ("pending=target.key;navigation.traverseTo(target.key);", "pending=target;navigation.traverseTo(target);"),
-    (
-        "traversing=true;turn(()=>{",
-        "traversing=true;turn(()=>{restore(state.visitState||routeInitial);",
-    ),
 ];
 fn checked_route_hooks(mut script: String, hooks: &[(&str, &str)]) -> Result<String, String> {
     for &(anchor, replacement) in hooks {
@@ -902,10 +927,10 @@ fn checked_route_hooks(mut script: String, hooks: &[(&str, &str)]) -> Result<Str
 #[test]
 fn seeded_visit_hooks_refuse_absent_and_duplicate_anchors() {
     let source = scroll_session(&[], false, "").unwrap();
-    assert!(route_session(&source, false, false, true).is_ok());
+    assert!(route_session(&source, false, false, true, false).is_ok());
     for &(anchor, _) in VISIT_SESSION {
-        assert!(route_session(&source.replacen(anchor, "", 1), false, false, true).is_err());
-        assert!(route_session(&(source.to_owned() + anchor), false, false, true).is_err());
+        assert!(route_session(&source.replacen(anchor, "", 1), false, false, true, false).is_err());
+        assert!(route_session(&(source.to_owned() + anchor), false, false, true, false).is_err());
     }
 }
 

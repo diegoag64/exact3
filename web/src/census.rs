@@ -13,6 +13,7 @@ pub(crate) struct Census {
     pub events_multiple: bool,
     pub regions: Option<serde_json::Value>,
     pub development: bool,
+    pub(crate) visit_excluded: crate::visit_writes::Excluded,
     pub emitted_live: bool,
     pub live_shadow: bool,
     pub refusals: BTreeMap<(String, String), exact_diag::Diagnostic>,
@@ -193,6 +194,7 @@ impl Census {
         false
     }
     pub fn plan(&mut self, plan: &Plan) {
+        self.visit_excluded.take();
         for node in plan.nodes.iter() {
             for id in node.handlers.iter() {
                 self.want(format!("handler {}", id.0));

@@ -96,12 +96,21 @@ pub(crate) fn script(
         && (development || crate::routes::enabled(plan))
         && plan.facts.cold_region.is_none();
     let visit = routed && crate::routes::visit_state(plan);
+    let excluded = if visit {
+        crate::visit_writes::indices(authored.unwrap_or(plan), reached, &census.visit_excluded)?
+    } else {
+        Vec::new()
+    };
     if let Some(prelude) = &plan.facts.cold_region {
         js.push_str(prelude);
     }
     if routed {
         js.push_str(&crate::routes::prelude(plan));
-        js.push_str(&crate::routes::session(plan, development)?);
+        js.push_str(&crate::routes::session(
+            plan,
+            development,
+            !excluded.is_empty(),
+        )?);
     }
     for (i, id) in reached.iter().enumerate() {
         census.record(format!("slot {id}"), "script");
@@ -130,7 +139,7 @@ pub(crate) fn script(
     }
     js.push_str("function applyWrite(i,v){const a=read();a[i]=v;restore(a);if(writes[i]>=0){const m=mutations[writes[i]];m.failure=null;if(m.mode==='newest'){if(m.active.length)ended.add(writes[i]);m.active=[];}}}");
     if visit {
-        js.push_str(crate::routes::VISIT_STATE);
+        js.push_str(&crate::routes::visit_runtime(&excluded, development));
     }
     js.push_str("const sources=[");
     for f in &plan.fetches {

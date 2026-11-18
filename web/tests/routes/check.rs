@@ -337,6 +337,10 @@ fn routes_check_stays_under_its_line_ceiling() {
         "web/tests/routes/history-commits.contract",
         "web/tests/routes/history-commits-scalar.contract",
         "web/tests/routes/history-commits-scalar-password.contract",
+        "web/tests/routes/history-commits-expanded-password.contract",
+        "web/tests/routes/visit-privacy.mjs",
+        "web/tests/routes/visit-resource.contract",
+        "web/tests/routes/visit-write-graph.contract",
         "web/tests/routes/history-commits-split.contract",
         "web/tests/routes/history-restore.contract",
         "web/tests/routes/scroll-recovery.mjs",
@@ -406,9 +410,9 @@ fn seeded_routes_ceiling_refuses_growth() {
 // Retained pane ownership and restored document paths are exercised in both publication modes.
 // Landing, expiry and ownership journeys measure the accepted visit and ordinary keyed patch.
 // The delivery case and seed cover a retained tab in both publication modes.
-// The scalar password fixture records what the browser keeps in its entry.
 // The released Notes page checks the absent PATCH and the titles sent after a load or an edit.
-const ROUTES_CHECK_CEILING: usize = 7792;
+// Rollback, write-graph seeds and awaited destinations extend the browser matrix.
+const ROUTES_CHECK_CEILING: usize = 8402;
 fn ceiling(lines: usize) {
     assert!(
         lines <= ROUTES_CHECK_CEILING,

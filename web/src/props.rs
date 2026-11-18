@@ -633,6 +633,18 @@ pub(crate) fn expression_scoped(
     scope: &crate::expr::Scope,
     retained: impl FnOnce() -> Result<String, String>,
 ) -> Result<String, String> {
+    if id == PropId::Type
+        && plan.router.is_some()
+        && plan.node(exact_plan::NodesId(site as u32)).node_type
+            == exact_kernel::NodeType::TextInput as u8
+        && literal(plan, site, id).is_none()
+    {
+        let typ = binding(plan, site, id).ok_or("a changing input type needs a binding")?;
+        crate::expr::finite(plan, typ.expr, scope, &mut |value| match value.as_str() {
+            Some("text" | "password") => Ok(String::new()),
+            _ => Err("a changing input type needs text or password in every arm".into()),
+        })?;
+    }
     if id == PropId::ImageSource {
         if let Ok(source) = serde_json::from_str::<String>(value) {
             if source.starts_with("symbol:") {

@@ -86,6 +86,40 @@ fn publish_history_commit_matrix() {
         "{cold}        scroll width=320 height=100 overflow=\"auto\"\n          text \"Element content\" height=200\n"
     );
     let scalar = include_str!("history-commits-scalar.contract");
+    let password = include_str!("history-commits-scalar-password.contract");
+    let computed_type = password
+        .replace(
+            "type=\"password\" value=draft",
+            "type=(divisor == 0 ? \"text\" : \"password\") value=draft",
+        )
+        .replace("divisor = 1 / divisor", "divisor = 1 - divisor");
+    let urls = password
+        .replace(
+            "nav = push(nav, \"/items/b\")",
+            "nav = push(nav, path(\"item\", draft))",
+        )
+        .replace(
+            "  action refuse\n    divisor = 1 / divisor",
+            "  action refuse\n    nav = push(nav, path(\"item\", \"b\") + `?q=${draft}`)",
+        )
+        .replace(
+            "      text top(nav).url testId=\"route\"",
+            "      text top(nav).url testId=\"route\"\n      text searchParam(top(nav), \"q\") testId=\"query\"",
+        );
+    let keyed = include_str!("history-commits-expanded-password.contract").replace(
+        "      scroll width=320 height=150 overflow=\"auto\" testId=\"scroll\"\n        text \"Element content\" height=2000 width=1200",
+        "      for key in [draft] key=key\n        scroll width=320 height=150 overflow=\"auto\" testId=\"scroll\"\n          button press=next testId=\"row-open\"\n            text \"Open\"\n          text \"Element content\" height=2000 width=1200",
+    );
+    let (declarations, view) = password.split_once("  view\n").unwrap();
+    let padding = 8..64;
+    let slots = padding
+        .clone()
+        .map(|i| format!("  state extra{i} = {i}\n"))
+        .collect::<String>();
+    let readers = padding
+        .map(|i| format!("      text `${{extra{i}}}`\n"))
+        .collect::<String>();
+    let password_many = format!("{declarations}{slots}  view\n{view}{readers}");
     let stack = r#"routes nav
   home "/"
     item "/items/:id"
@@ -127,9 +161,22 @@ component Stack
         ),
         ("scalar-pop", scalar),
         ("scalar-marker", &marker),
+        ("scalar-password", password),
+        ("scalar-password-many", &password_many),
         (
-            "scalar-password",
-            include_str!("history-commits-scalar-password.contract"),
+            "visit-write-graph",
+            include_str!("visit-write-graph.contract"),
+        ),
+        ("visit-computed-type", &computed_type),
+        ("visit-url-sinks", &urls),
+        ("visit-keyed-records", &keyed),
+        (
+            "scalar-password-resource",
+            include_str!("visit-resource.contract"),
+        ),
+        (
+            "expanded-password",
+            include_str!("history-commits-expanded-password.contract"),
         ),
     ] {
         fs::write(app.join("app.contract"), source).unwrap();

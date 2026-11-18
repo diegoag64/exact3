@@ -1191,7 +1191,7 @@ mod viewport_tests {
         let compiled =
             contract::compile(include_str!("../tests/fixtures/viewport/data.contract")).unwrap();
         let plan = Plan::new(&compiled);
-        let runtime = crate::routes::session(&plan, false).unwrap();
+        let runtime = crate::routes::session(&plan, false, false).unwrap();
         assert!(routed_platforms(&plan, runtime.clone()).is_ok());
         let anchor = "function routeGates(){for(const [index,row]of resources.entries()){";
         for replacement in [String::new(), anchor.repeat(2)] {
