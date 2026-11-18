@@ -7,25 +7,55 @@ func text(_ get: (UnsafeMutablePointer<Int>) -> UnsafePointer<UInt8>?) -> String
 func measure(_ p: UnsafePointer<UInt8>?, _ count: Int, _ size: Float, _ width: Float, _ out: UnsafeMutablePointer<ExactSceneMetrics>?) {
     out?.pointee=ExactSceneMetrics(width:min(Float(count)*size,width),height:size,baseline:size)
 }
-func session() -> UnsafeMutableRawPointer {
-    let bytes=try! Data(contentsOf:URL(fileURLWithPath:CommandLine.arguments[3]))
-    let links=exact_links_create()!;exact_links_router(links)
-    return bytes.withUnsafeBytes {exact_session_create($0.bindMemory(to:UInt8.self).baseAddress,$0.count,1,390,844,17,measure,links)!}
+struct BootRefusal: Error, CustomStringConvertible {
+    let description: String
+}
+func session(_ bytes: Data, requests: Bool) throws -> UnsafeMutableRawPointer {
+    let links = exact_links_create()!
+    exact_links_router(links)
+    if requests { exact_links_requests(links) }
+    guard let session = bytes.withUnsafeBytes({
+        exact_session_create($0.bindMemory(to: UInt8.self).baseAddress, $0.count, 1, 390, 844, 17, measure, links)
+    }) else {
+        throw BootRefusal(description: "no session handle; recreate it with a valid plan")
+    }
+    let refusal = text { exact_session_error(session, $0) }
+    if !refusal.isEmpty {
+        exact_session_free(session)
+        throw BootRefusal(description: refusal)
+    }
+    return session
 }
 func drive(_ s: UnsafeMutableRawPointer,_ step: [String:Any]) -> [String:Any] {
     let bytes=try! JSONSerialization.data(withJSONObject:step)
     let value=bytes.withUnsafeBytes {b in text {exact_session_drive(s,b.bindMemory(to:UInt8.self).baseAddress,b.count,$0)}}
     return try! JSONSerialization.jsonObject(with:Data(value.utf8)) as! [String:Any]
 }
+func reply(_ row: [String: Any]) {
+    let bytes = try! JSONSerialization.data(withJSONObject: row, options: [.sortedKeys])
+    print(String(decoding: bytes, as: UTF8.self))
+    fflush(stdout)
+}
 @main struct Comparison {
     static func main() {
-        let test=Compare(CommandLine.arguments[1],CommandLine.arguments[2])
+        let args = CommandLine.arguments
+        let seed = args[1]
+        let test: Compare
+        do {
+            test = try Compare(seed, args[2], plan: args[3])
+        } catch {
+            reply(["refusal": "carrier.boot: \(error)"])
+            exit(1)
+        }
+        reply(["ready": true])
+        if seed == "twice-boot-reply" { reply(["ready": true]) }
         DispatchQueue.global().async {
             while let line=readLine() {
                 let command=try! JSONSerialization.jsonObject(with:Data(line.utf8)) as! [String:Any]
                 let done=DispatchSemaphore(value:0)
                 DispatchQueue.main.async {test.step(command) {row in
-                    let bytes=try! JSONSerialization.data(withJSONObject:row,options:[.sortedKeys]);print(String(decoding:bytes,as:UTF8.self));fflush(stdout);done.signal()
+                    reply(row)
+                    done.signal()
                 }}
                 done.wait()
             }
@@ -35,11 +65,24 @@ func drive(_ s: UnsafeMutableRawPointer,_ step: [String:Any]) -> [String:Any] {
     }
 }
 final class Compare {
-    let native=session(), script=session()
+    let native: UnsafeMutableRawPointer
+    let script: UnsafeMutableRawPointer
     let carrier: URLCarrier
     var scriptRequests: [UnsafeMutableRawPointer]=[]
     var released: [[String:Any]]=[], cancelled: [UInt64]=[], deliveries: [String]=[], answers:[String]=[]
-    init(_ seed:String,_ origin:String) {
+    init(_ seed: String, _ origin: String, plan: String) throws {
+        guard let bytes = try? Data(contentsOf: URL(fileURLWithPath: plan)) else {
+            throw BootRefusal(description: "cannot read plan; supply a readable compiled plan")
+        }
+        let requests = seed != "no-request-link"
+        let native = try session(bytes, requests: requests)
+        do {
+            script = try session(bytes, requests: requests)
+        } catch {
+            exact_session_free(native)
+            throw error
+        }
+        self.native = native
         carrier=URLCarrier(session:native,queue:.main,changed:{})
         carrier.seed=seed;carrier.origin=origin
     }

@@ -6,6 +6,7 @@ use std::{
     fs,
     io::{BufRead, BufReader, Write},
     process::{Child, ChildStdin, Command, Stdio},
+    time::{Duration, Instant},
 };
 #[path = "carrier/schedules.rs"]
 mod schedules;
@@ -19,7 +20,12 @@ struct Host {
     output: BufReader<std::process::ChildStdout>,
 }
 impl Host {
-    fn start(seed: &str, origin: &str, device: &Simulator) -> Self {
+    fn start(seed: &str, origin: &str, device: &Simulator) -> Result<Self, String> {
+        let mut host = Self::spawn(seed, origin, device);
+        host.boot()?;
+        Ok(host)
+    }
+    fn spawn(seed: &str, origin: &str, device: &Simulator) -> Self {
         let errors = root().join(format!("target/carrier/stderr-{seed}.log"));
         let mut child = Command::new("xcrun")
             .args(["simctl", "spawn", &device.id])
@@ -41,17 +47,38 @@ impl Host {
             output,
         }
     }
+    fn boot(&mut self) -> Result<(), String> {
+        let row = self.reply()?;
+        if let Some(refusal) = row["refusal"].as_str() {
+            Err(refusal.into())
+        } else if row == json!({"ready": true}) {
+            Ok(())
+        } else {
+            Err(format!(
+                "carrier comparison sent an invalid boot reply: {row}"
+            ))
+        }
+    }
     fn step(&mut self, step: Value) -> Value {
         writeln!(self.input, "{step}").unwrap();
         self.input.flush().unwrap();
+        let row = self.reply().unwrap_or_else(|error| panic!("{error}"));
+        assert_ne!(row["ready"], true, "duplicate carrier boot reply");
+        row
+    }
+    fn reply(&mut self) -> Result<Value, String> {
         let mut line = String::new();
-        self.output.read_line(&mut line).unwrap();
-        assert!(
-            !line.is_empty(),
-            "carrier comparison exited before replying: {}",
-            fs::read_to_string(&self.errors).unwrap()
-        );
-        serde_json::from_str(&line).unwrap_or_else(|e| panic!("carrier output {line}: {e}"))
+        self.output
+            .read_line(&mut line)
+            .map_err(|error| format!("read carrier reply: {error}"))?;
+        if line.is_empty() {
+            let stderr = fs::read_to_string(&self.errors)
+                .unwrap_or_else(|error| format!("could not read child stderr: {error}"));
+            return Err(format!(
+                "carrier comparison exited before replying: {stderr}"
+            ));
+        }
+        serde_json::from_str(&line).map_err(|error| format!("carrier output {line}: {error}"))
     }
 }
 impl Drop for Host {
@@ -98,7 +125,7 @@ fn build() {
             "-D",
             "CARRIER_CHECK",
             "-import-objc-header",
-            "apple/transport/Carrier.h",
+            "apple/tests/swift/CarrierComparison.h",
             "-I",
             "target/carrier",
             "-I",
@@ -117,7 +144,7 @@ fn build() {
 }
 #[test]
 #[ignore = "builds the URLSession comparison on its own simulator and controls loopback sockets"]
-fn carrier_comparison() {
+fn carrier_comparison() -> Result<(), String> {
     let _build_lock = byte_build_lock();
     build();
     let device = Simulator::create().unwrap();
@@ -131,12 +158,9 @@ fn carrier_comparison() {
         "off-turn",
         "no-bound",
         "redirect",
+        "twice-boot-reply",
     ] {
         let result = std::panic::catch_unwind(|| schedules::run(seed, &device));
-        eprintln!(
-            "carrier seed {seed:?}: {}",
-            if result.is_ok() { "passes" } else { "refused" }
-        );
         let wanted = match seed {
             "late" => "retired request",
             "no-cancel" => "server did not see client abort",
@@ -144,10 +168,21 @@ fn carrier_comparison() {
             "off-turn" => "engine-turn",
             "no-bound" => "body-ceiling",
             "redirect" => "redirect-admission",
+            "twice-boot-reply" => "duplicate carrier boot reply",
             _ => "",
         };
         match result {
-            Ok(()) if !seed.is_empty() => failures.push(format!("seed {seed}: escaped")),
+            Ok(result) => {
+                let (boots, elapsed) = result?;
+                if seed.is_empty() {
+                    assert_eq!(boots, 8);
+                    eprintln!(
+                        "carrier comparison: {boots} boot replies for {boots} starts in {elapsed:?}"
+                    );
+                } else {
+                    failures.push(format!("seed {seed}: escaped"));
+                }
+            }
             Err(error) => {
                 let message = error
                     .downcast_ref::<String>()
@@ -156,17 +191,37 @@ fn carrier_comparison() {
                     .unwrap_or_default();
                 if seed.is_empty() || !message.contains(wanted) {
                     failures.push(format!("seed {seed:?}: wrong refusal: {message}"));
+                } else {
+                    eprintln!("carrier seed {seed:?}: refused");
                 }
             }
-            _ => {}
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+    boot_refusal(&device);
+    Ok(())
+}
+
+fn boot_refusal(device: &Simulator) {
+    let server = server::Server::new();
+    let before = Instant::now();
+    let mut host = Host::spawn("no-request-link", &server.origin, device);
+    let refusal = host.boot().unwrap_err();
+    assert_eq!(
+        refusal,
+        "carrier.boot: missing links: requests; supply these capability links"
+    );
+    let mut extra = String::new();
+    assert_eq!(host.output.read_line(&mut extra).unwrap(), 0, "{extra}");
+    assert_eq!(host.child.wait().unwrap().code(), Some(1));
+    let elapsed = before.elapsed();
+    assert!(!server.contacted(), "a refused boot sent a request");
+    eprintln!("missing request link seed: one refusal for one start in {elapsed:?}, zero requests");
 }
 
 #[test]
 #[ignore = "sends a declared numeric request through URLSession on its own simulator"]
-fn declared_request_whole_number_reaches_the_wire() {
+fn declared_request_whole_number_reaches_the_wire() -> Result<(), String> {
     let _build_lock = byte_build_lock();
     let plan = contract::compile(
         "shape Reply\n  count: number\nsource sendNumber(count: number) as shape Reply\n  url \"https://notes.example/number\"\n  method \"POST\"\n  body json\ncomponent Numbers\n  resource answer = sendNumber(24) as shape Reply else empty()\n  view\n    text `${answer.count}`\n",
@@ -176,7 +231,12 @@ fn declared_request_whole_number_reaches_the_wire() {
     fs::write(root().join("target/carrier/notes.plan"), plan.encode()).unwrap();
     let device = Simulator::create().unwrap();
     let mut server = server::Server::new();
-    let mut host = Host::start("", &server.origin, &device);
+    let before = Instant::now();
+    let mut host = Host::start("", &server.origin, &device)?;
+    eprintln!(
+        "declared request: one boot reply for one start in {:?}",
+        before.elapsed()
+    );
     let _ = host.step(json!({}));
     let mut socket = server.accept("/number");
     let body: Vec<u8> = serde_json::from_value(server.received[0]["body"].clone()).unwrap();
@@ -198,6 +258,7 @@ fn declared_request_whole_number_reaches_the_wire() {
     assert_eq!(row["violations"], json!([]));
     assert_eq!(row["native"]["texts"], row["script"]["texts"]);
     eprintln!("declared request on simulator: POST /number, body {} ({} bytes), one request; old 24.0 seed refused", String::from_utf8_lossy(&body), body.len());
+    Ok(())
 }
 
 #[test]

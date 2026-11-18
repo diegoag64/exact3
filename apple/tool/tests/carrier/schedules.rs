@@ -26,12 +26,21 @@ fn body(name: &str) -> String {
 fn received(host: &mut Host, server: &Server) {
     step(host, json!({"received":server.received}));
 }
-pub fn run(seed: &str, device: &Simulator) {
+pub fn run(seed: &str, device: &Simulator) -> Result<(usize, Duration), String> {
+    let mut boots = 0;
+    let mut elapsed = Duration::ZERO;
+    let mut start = |origin: &str| -> Result<Host, String> {
+        let before = Instant::now();
+        let host = Host::start(seed, origin, device)?;
+        boots += 1;
+        elapsed += before.elapsed();
+        Ok(host)
+    };
     let list_body = body("notes.json");
     let note = body("note-1.json");
     {
         let mut server = Server::new();
-        let mut host = Host::start(seed, &server.origin, device);
+        let mut host = start(&server.origin)?;
         step(&mut host, json!({"open":"/"}));
         let mut list = server.accept("/notes");
         Server::answer(&mut list, 200, list_body.as_bytes());
@@ -60,7 +69,7 @@ pub fn run(seed: &str, device: &Simulator) {
     }
     for reverse in [false, true] {
         let mut server = Server::new();
-        let mut host = Host::start(seed, &server.origin, device);
+        let mut host = start(&server.origin)?;
         step(&mut host, json!({"open":"/notes/1"}));
         let mut sockets = server.pair("/notes", "/notes/1");
         for which in if reverse { [1, 0] } else { [0, 1] } {
@@ -80,7 +89,7 @@ pub fn run(seed: &str, device: &Simulator) {
     }
     for over in [false, true] {
         let mut server = Server::new();
-        let mut host = Host::start(seed, &server.origin, device);
+        let mut host = start(&server.origin)?;
         step(&mut host, json!({"open":"/notes/1"}));
         let mut sockets = server.pair("/notes", "/notes/1");
         Server::answer(&mut sockets[0], 200, list_body.as_bytes());
@@ -101,7 +110,7 @@ pub fn run(seed: &str, device: &Simulator) {
     }
     {
         let mut server = Server::new();
-        let mut host = Host::start(seed, &server.origin, device);
+        let mut host = start(&server.origin)?;
         step(&mut host, json!({"open":"/"}));
         let mut reset = server.accept("/notes");
         reset
@@ -115,7 +124,7 @@ pub fn run(seed: &str, device: &Simulator) {
         received(&mut host, &server);
     }
     {
-        let mut host = Host::start(seed, "http://127.0.0.1:1", device);
+        let mut host = start("http://127.0.0.1:1")?;
         step(
             &mut host,
             json!({"await":true,"reply":{"to":0,"failed":"network"}}),
@@ -123,7 +132,7 @@ pub fn run(seed: &str, device: &Simulator) {
     }
     {
         let mut server = Server::new();
-        let mut host = Host::start(seed, &server.origin, device);
+        let mut host = start(&server.origin)?;
         let destination = Server::new();
         step(&mut host, json!({"open":"/"}));
         let mut redirect = server.accept("/notes");
@@ -136,4 +145,5 @@ pub fn run(seed: &str, device: &Simulator) {
         );
         received(&mut host, &server);
     }
+    Ok((boots, elapsed))
 }
