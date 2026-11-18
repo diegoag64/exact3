@@ -233,8 +233,15 @@ impl Shapes {
             format!("(e,s,k){{e.stopPropagation();turn(()=>{{{params}{body}}})}}"),
         )
     }
+    // A shared row receives the site record, the instance key and the ordered
+    // environment. The environment holds the values `kept` compares: current
+    // dependencies followed by any lexical captures. These shapes capture no
+    // lexical values beyond the key; a leaf supplies its dependencies on refresh.
+    fn row_function(&self, body: &str) -> String {
+        self.function(None, format!("(s,k,env){{{body}}}"))
+    }
     pub fn row(&self, site: Site, row: String, dev: bool) -> Option<String> {
-        let func = self.function(None, format!("(s,k){{return {row}}}"));
+        let func = self.row_function(&format!("return {row}"));
         let at = site.level;
         let styles = if dev { "hostStyles," } else { "" };
         let value = if !site.fast || at == 2 {
@@ -245,7 +252,7 @@ impl Shapes {
         let deps = format!("[{styles}{value}]");
         let call = if site.fast && at == 2 {
             let version = self.function(None, format!("(s){{return {deps}}}"));
-            format!("leaf('n'+s[2],k,{version},{func},[s[5]],s)")
+            format!("leaf('n'+s[2],k,{version},{func},[s[5]],s,shapeEnv)")
         } else {
             format!("kept('n'+s[{at}],k,{deps},{func},s)")
         };
@@ -260,12 +267,12 @@ impl Shapes {
     pub fn text(&self, site: Site, dev: bool) -> String {
         let slot = "shapeSlot(s[5])";
         let value = if site.stringify {
-            format!("String({slot})")
+            "String(env[0])"
         } else {
-            slot.into()
+            "env[0]"
         };
         let count = if dev { "$work.bindings++;" } else { "" };
-        let read = self.function(None, format!("(s){{{count}return {value}}}"));
+        let read = self.row_function(&format!("{count}return {value}"));
         format!("kept('binding:'+s[3],k,[{slot}],{read},s)")
     }
     pub fn data(&self) -> String {
@@ -289,6 +296,9 @@ impl Shapes {
             .map(|i| format!("case {i}:return s{i};"))
             .collect::<String>();
         let mut js=format!("const shapeData=document.currentScript.previousElementSibling,shapeSites=JSON.parse(shapeData.textContent);shapeData.remove();function shapeSlot(i){{switch(i){{{cases}}}throw Error('Unknown shape slot; rebuild the page')}}function shapeDoor(e){{const row=this._row;if(this.dataset.k!==row.key||this.disabled||this.closest('[inert]'))return 'Dropped';return row.action(e,row.site,row.instance)}}");
+        if self.sites.values().any(|site| site.fast) {
+            js.push_str("const shapeEnv=[];");
+        }
         for ((_, body), i) in self.bodies.borrow().iter() {
             js.push_str(&format!("function shape{i}{body}"));
         }
@@ -375,36 +385,39 @@ const SAME_INPUTS: (&str, &str) = (
     "inputs.length===old.inputs.length&&inputs.every((v,i)=>cacheEqual(v,old.inputs[i]))",
     "shapeSameInputs(inputs,old.inputs)",
 );
-const COMPUTE: (&str, &str) = ("const value=compute();", "const value=compute(site,key);");
+const COMPUTE: (&str, &str) = (
+    "const value=compute();",
+    "const value=compute(site,key,inputs);",
+);
 const COMPUTE_SCOPED: (&str, &str) = (
     "{value:compute()}:scopeCapture(identity,compute)",
-    "{value:compute(site,key)}:scopeCapture(identity,compute,site,key)",
+    "{value:compute(site,key,inputs)}:scopeCapture(identity,compute,site,key,inputs)",
 );
 pub(crate) const SCOPE: &[(&str, &str)] = &[
     (
         "function scopeCapture(identity,compute){",
-        "function scopeCapture(identity,compute,site,key){",
+        "function scopeCapture(identity,compute,site,key,inputs){",
     ),
     (
         "return {value:compute(),scope};",
-        "return {value:compute(site,key),scope};",
+        "return {value:compute(site,key,inputs),scope};",
     ),
 ];
 pub(crate) const LEAF: &[(&str, &str)] = &[
     (
         "function leaf(id,key,version,compute,slots){",
-        "function leaf(id,key,version,compute,slots,site){",
+        "function leaf(id,key,version,compute,slots,site,env){",
     ),
     (
-        "kept(id,key,version(),compute);",
-        "kept(id,key,version(site),compute,site);if(site&&old?.value===value)return value;",
+        "value=kept(id,key,version(),compute);",
+        "inputs=version(site),cached=site&&bindingCache.get(identity);if(env?.length)inputs.push(...env);const value=kept(id,key,inputs,compute,site);if(site&&old?.value===value&&cached===bindingCache.get(identity))return value;",
     ),
     (
         "refresh:()=>leaf(id,key,version,compute,slots)",
-        "refresh:()=>leaf(id,key,version,compute,slots,site)",
+        "refresh:()=>leaf(id,key,version,compute,slots,site,env)",
     ),
 ];
-pub(crate) const HOST: &[(&str, &str)] = &[("(id,key,inputs,compute)=>hostReading?compute():hostKept(id,key,inputs,compute)", "(id,key,inputs,compute,site)=>hostReading?compute(site,key):hostKept(id,key,inputs,compute,site)")];
+pub(crate) const HOST: &[(&str, &str)] = &[("(id,key,inputs,compute)=>hostReading?compute():hostKept(id,key,inputs,compute)", "(id,key,inputs,compute,site)=>hostReading?compute(site,key,inputs):hostKept(id,key,inputs,compute,site)")];
 
 const REGION: &str = "\nfunction region(";
 const SHAPE_SAME_INPUTS: &str = "function shapeSameInputs(a,b){if(a.length!==b.length)return false;for(let i=0;i<a.length;i++)if(!cacheEqual(a[i],b[i]))return false;return true;}";
@@ -442,13 +455,6 @@ fn hooks(runtime: String, rows: &[(&str, &str)]) -> Result<String, String> {
     rows.iter().try_fold(runtime, |source, (from, to)| {
         crate::active::events::replace_once(&source, from, to)
     })
-}
-
-pub(crate) fn beside_script(html: String, data: &str) -> Result<String, String> {
-    if data.is_empty() {
-        return Ok(html);
-    }
-    crate::active::events::replace_once(&html, "<script>", &format!("{data}<script>"))
 }
 
 #[cfg(test)]

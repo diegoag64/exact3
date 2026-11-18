@@ -239,6 +239,7 @@ grow = [
   [70, "Structured view specialization and allocation-free shared cache hits with mounted press validation; 14026 to 14096 counted source lines including 36 for pinned formatting."],
   [88, "A single scalar pop lookup supplies state from forward history and a backward traversal key, template commit wiring ignores authored strings, and retirement counts visits directly; 14255 counted source lines with pinned formatting."],
   [-2, "The omitted-style reader and scalar visit commit share the keyed host template selection; 14334 counted source lines on the merged tree."],
+  [5, "Structural activation assembly and explicit shared-row environments through kept and leaf, with 14339 counted web source lines."],
 ]
 
 [[piece]]

@@ -29,6 +29,7 @@ pub(crate) fn escape(text: &str) -> String {
 #[derive(Default)]
 pub(crate) struct Page {
     pub html: String,
+    pub activation: String,
     pub shape_data: String,
     pub viewport_reads: Option<exact_runner::viewport_reads::Reads>,
     pub root_height: bool,
@@ -144,20 +145,26 @@ pub(crate) fn project(
             let result = crate::resource::script(plan, &mut page, context.census);
             context.census.take("plan:script", result, ());
         }
-        page.html = crate::head::wire(plan, page.html, context.census).map_err(unsupported)?;
+        page.activation =
+            crate::head::wire(plan, page.activation, context.census).map_err(unsupported)?;
         if context.census.refusals.is_empty() {
-            page.html = crate::viewport_list::finish(plan, std::mem::take(&mut page.html))
-                .map_err(unsupported)?;
-            nodes::runtime(plan, &mut page.html, context.census.development)
+            page.activation =
+                crate::viewport_list::finish(plan, std::mem::take(&mut page.activation))
+                    .map_err(unsupported)?;
+            nodes::runtime(plan, &mut page.activation, context.census.development)
                 .map_err(unsupported)?;
             if plan.facts.development && crate::resource::sources::platforms(plan) {
-                page.html = crate::turn_work::rows(&page.html).map_err(unsupported)?;
+                page.activation = crate::turn_work::rows(&page.activation).map_err(unsupported)?;
             }
         }
     } else {
-        page.html
-            .push_str(&page.active.script(plan, context.census));
+        page.activation = page.active.script(plan, context.census);
     }
+    if !page.shape_data.is_empty() {
+        page.activation = crate::expr::helpers(page.activation, context.census.development);
+        page.html.push_str(&page.shape_data);
+    }
+    page.html.push_str(&page.activation);
     Ok(page)
 }
 

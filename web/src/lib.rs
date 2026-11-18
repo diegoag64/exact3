@@ -490,14 +490,11 @@ fn prepare_inner(
                 )
             }
         };
-        let html = expr::helpers(html, options.development);
-        let html = shapes::beside_script(html, &page.shape_data).map_err(|why| {
-            refusal(
-                diagnostic::STATIC,
-                why,
-                "Restore the inline activation script",
-            )
-        })?;
+        let html = if page.shape_data.is_empty() {
+            expr::helpers(html, options.development)
+        } else {
+            html
+        };
         let html = resource::sources::paint_guard(
             &plan,
             html,

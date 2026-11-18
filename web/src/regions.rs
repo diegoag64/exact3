@@ -100,7 +100,7 @@ pub(crate) fn split(
             return Err(format!("Route {name} region: {:?}", local.refusals));
         }
         let view = page
-            .html
+            .activation
             .split_once("const view=")
             .ok_or("selected route view")?
             .1
@@ -393,10 +393,9 @@ fn dynamic(
     local.title = title.to_string();
     let mut page = projection::Page::default();
     crate::routes::script(&cold_plan, &mut page, &mut local)?;
-    page.html = crate::head::wire(&cold_plan, page.html, &local)?;
-    let observe_unread = projection::nodes::runtime(&cold_plan, &mut page.html, false)?;
-    let html = page.html;
-    let html = crate::expr::helpers(html, false);
+    page.activation = crate::head::wire(&cold_plan, page.activation, &local)?;
+    let observe_unread = projection::nodes::runtime(&cold_plan, &mut page.activation, false)?;
+    let html = crate::expr::helpers(page.activation, false);
     let body = html
         .strip_prefix("<script>(()=>{")
         .and_then(|s| s.strip_suffix("})();</script>"))

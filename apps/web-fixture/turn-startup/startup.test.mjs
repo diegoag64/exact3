@@ -574,7 +574,7 @@ function countCacheHits(html, seed) {
   for (const node of callbackCreations(body)) {
     edits.push([node.start, '(reading&&reading.created++,'], [node.end, ')']);
   }
-  if (seed) edits[0][1] += 'if(site)compute=(reading&&reading.created++,compute.bind(null,site,key));';
+  if (seed) edits[0][1] += 'if(site)compute=(reading&&reading.created++,compute.bind(null,site,key,inputs));';
   let instrumented = source;
   for (const [at, text] of edits.sort(([a], [b]) => b - a)) {
     instrumented = instrumented.slice(0, at) + text + instrumented.slice(at);

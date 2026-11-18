@@ -374,7 +374,6 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
         admit(plan).map_err(|d| d.message.clone())?;
     }
     if census.development || stateful(plan) {
-        let start = page.html.len();
         let mut lowered = exact_plan::Plan::clone(plan);
         // Input is installed by the DOM node; the event wrapper below supplies its scalar.
         if !census.development && expanded(plan) && plan.mutations.is_empty() {
@@ -396,8 +395,9 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
         selected.facts.route_arms = plan.facts.route_arms.clone();
         selected.facts.cold_region = plan.facts.cold_region.clone();
         crate::mutation::script(&selected, page, census, census.development, Some(plan))?;
-        let mut script = page.html.split_off(start);
+        let mut script = std::mem::take(&mut page.activation);
         if !census.refusals.is_empty() {
+            page.shape_data.clear();
             return Ok(());
         }
         if input(plan) && plan.facts.cold_region.is_none() {
@@ -411,7 +411,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
         if plan.facts.cold_region.is_none() {
             script = scroll_script(plan, script)?;
         }
-        page.html.push_str(&script);
+        page.activation = script;
         return Ok(());
     }
     let mut js = format!(
@@ -445,7 +445,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
     js.push_str("const view=()=>");
     js.push_str(&crate::resource::children(plan, None, None, census)?);
     js.push_str(";patch(r,view());addEventListener('hashchange',()=>{nav[5]=location.hash.slice(1);patch(r,view());});})();</script>");
-    page.html.push_str(&js);
+    page.activation = js;
     Ok(())
 }
 pub(crate) fn call(

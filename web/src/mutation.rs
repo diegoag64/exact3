@@ -500,9 +500,8 @@ pub(crate) fn script(
     head.push_str(&view);
     head.push(';');
     head.push_str(&js);
-    let js = crate::resource::sources::before_paint(plan, head)?;
+    page.activation = crate::resource::sources::before_paint(plan, head)?;
     page.shape_data = shapes.data();
-    page.html.push_str(&js);
     Ok(())
 }
 

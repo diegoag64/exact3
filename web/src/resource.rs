@@ -839,7 +839,7 @@ fn reached(plan: &Plan) -> Vec<u32> {
 pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Checked<()> {
     if crate::routes::enabled(plan) || census.development && plan.router.is_some() {
         crate::routes::script(plan, page, census)?;
-        page.html = sources::routed_platforms(plan, std::mem::take(&mut page.html))?;
+        page.activation = sources::routed_platforms(plan, std::mem::take(&mut page.activation))?;
         return Ok(());
     }
     if census.development || transactional(plan) {
@@ -975,7 +975,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
     }
     js.push_str("})();</script>");
     census.handler_count(plan, census.emitted_handlers)?;
-    page.html.push_str(&js);
+    page.activation = js;
     Ok(())
 }
 
