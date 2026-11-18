@@ -1,10 +1,14 @@
 //! Track B's reference protocol and solver.
 mod allocation;
 mod evaluation;
+mod fits;
 mod frame;
 mod geometry;
 mod interface;
+mod layer;
 mod padding;
+mod scroll;
+pub use scroll::{Sticky, StickyPlacement};
 mod stack;
 mod text;
 pub use interface::*;
@@ -44,6 +48,8 @@ pub struct Pass<'tree, 'text> {
     repeat_text_question: bool,
     #[cfg(all(test, debug_assertions))]
     repartition_wrap: bool,
+    #[cfg(all(test, debug_assertions))]
+    repeat_child_question: bool,
 }
 
 type AnswerKey = (*const Node, u64, Question);
@@ -70,6 +76,8 @@ impl<'tree, 'text> Pass<'tree, 'text> {
             repeat_text_question: false,
             #[cfg(all(test, debug_assertions))]
             repartition_wrap: false,
+            #[cfg(all(test, debug_assertions))]
+            repeat_child_question: false,
         }
     }
 
@@ -198,9 +206,35 @@ impl<'tree, 'text> Pass<'tree, 'text> {
             Builtin::Row(style) => self.stack_answer(node, style, q, Axis::Inline),
             Builtin::Column(style) => self.stack_answer(node, style, q, Axis::Block),
             Builtin::Wrap(style) => self.wrap_answer(node, style, q),
+            Builtin::Layer { sizing } => {
+                self.delegated_answer(layer::sizing_child(node, sizing)?, q)
+            }
+            Builtin::Fits => self.delegated_answer(fits::first_alternative(node)?, q),
+            Builtin::Scroll { axis, cap } => self.scroll_answer(node, *axis, *cap, q),
             Builtin::Text(text) => self.text_answer(node, text, q),
             _ => Err(pending(node)),
         }
+    }
+
+    fn child_answer(
+        &mut self,
+        node: &'tree Node,
+        axis: Axis,
+        kind: Kind,
+        cross: Option<Length>,
+        context: Context,
+    ) -> Result<Extent, Diagnostic> {
+        Ok(self
+            .ask(
+                node,
+                Question {
+                    axis,
+                    kind,
+                    cross,
+                    context,
+                },
+            )?
+            .size)
     }
 
     fn triple(
@@ -268,6 +302,9 @@ impl<'tree, 'text> Pass<'tree, 'text> {
                 layout.baselines = tagged_baselines(*baselines, layout.size[1]);
                 Ok(layout)
             }
+            Builtin::Layer { sizing } => self.measure_layer(node, sizing, offer, phase),
+            Builtin::Fits => self.measure_fits(node, offer, phase),
+            Builtin::Scroll { axis, cap } => self.measure_scroll(node, *axis, *cap, offer, phase),
             Builtin::Text(text) => self.measure_text(node, text, offer, phase),
             _ => Err(pending(node)),
         }
@@ -281,17 +318,7 @@ impl<'tree, 'text> Pass<'tree, 'text> {
         natural: Size,
     ) -> Result<Layout, Diagnostic> {
         let size = Axis::ALL.map(|axis| offer.bounds(axis).clamp(natural[axis.index()]));
-        let mut diagnostics = Vec::new();
-        for axis in Axis::ALL {
-            self.mark_minimum(
-                node,
-                axis,
-                size[axis.index()],
-                natural[axis.index()],
-                &mut diagnostics,
-            );
-        }
-        self.finish(node, phase, size, Vec::new(), [0; 2], diagnostics)
+        self.finish_box(node, phase, size, natural, Vec::new())
     }
 
     fn place(
@@ -303,19 +330,7 @@ impl<'tree, 'text> Pass<'tree, 'text> {
     ) -> Result<Child<'tree>, Diagnostic> {
         let layout = match phase {
             Phase::Final => self.measure_node(node, offer)?,
-            Phase::Dry(selection) => {
-                debug_assert_eq!(offer.axis, Axis::Inline);
-                self.eval(
-                    node,
-                    Evaluate {
-                        inline: offer.definite,
-                        block: BlockQuestion::Range(offer.cross),
-                        selection,
-                        context: offer.context,
-                    },
-                )?
-                .into_layout()
-            }
+            Phase::Dry(selection) => self.eval_offer(node, offer, None, selection)?.into_layout(),
         };
         #[cfg(all(test, debug_assertions))]
         if phase == Phase::Final && self.double_child_measurement {

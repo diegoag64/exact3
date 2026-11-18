@@ -5,6 +5,9 @@ use std::{collections::BTreeSet, fs, path::Path, time::Instant};
 type Check = Result<(), String>;
 
 mod baselines;
+mod fits;
+mod layer;
+mod scroll;
 mod text;
 mod wrap;
 
@@ -145,6 +148,30 @@ fn decode_scaled(node: &Value, inherited: Direction, scale: f32) -> Node {
                 align(props.get("align_block").unwrap_or(&props["align"])),
             ],
         }),
+        "layer" => {
+            let markers: Vec<_> = match &props["sizing"] {
+                Value::Array(markers) => markers.iter().map(string).collect(),
+                Value::String(id) => vec![id.as_str()],
+                _ => Vec::new(),
+            };
+            let children = node["children"].as_array().unwrap();
+            Builtin::Layer {
+                sizing: markers
+                    .iter()
+                    .map(|id| {
+                        children
+                            .iter()
+                            .position(|child| child["id"] == *id)
+                            .unwrap_or(children.len())
+                    })
+                    .collect(),
+            }
+        }
+        "fits" => Builtin::Fits,
+        "scroll" => Builtin::Scroll {
+            axis: props["axis"].as_str().map_or(Axis::Block, axis),
+            cap: [props["cap"][0].as_i64(), props["cap"][1].as_i64()],
+        },
         "text" => decode_text(props, direction, scale),
         "spacer" => Builtin::Spacer,
         "row" => Builtin::Row(stack()),
@@ -171,6 +198,10 @@ fn decode_scaled(node: &Value, inherited: Direction, scale: f32) -> Node {
         direction,
         grow: props.get("grow").map(ratio),
         align_self: props.get("align_self").map(align),
+        layer_align: [
+            align(props.get("align_inline").unwrap_or(&props["align"])),
+            align(props.get("align_block").unwrap_or(&props["align"])),
+        ],
         builtin,
         children: node["children"]
             .as_array()
@@ -326,7 +357,10 @@ impl Observed {
         self.physical
             .insert(id.clone(), json!([physical[0], physical[1], w, h]));
         let visible = fragment.visible_overflow;
-        self.extents.insert(id.clone(), json!(visible.end));
+        self.extents.insert(
+            id.clone(),
+            json!(fragment.scrollable.unwrap_or(visible).end),
+        );
         self.visible.insert(id.clone(), rectangle(visible));
         if let Some(scrollable) = fragment.scrollable {
             self.scrollable.insert(id.clone(), rectangle(scrollable));
@@ -481,6 +515,9 @@ fn check_work(node: &Node, work: &Work, parent: Option<&Node>, max_requests: usi
         let (question, measure) = match parent.builtin {
             Builtin::Padding(_) => (1, 0),
             Builtin::Frame(_) => (9, 9),
+            Builtin::Layer { .. } => (2, 4),
+            Builtin::Fits => (2, 2),
+            Builtin::Scroll { .. } => (2, 3),
             Builtin::Row(_) | Builtin::Wrap(_) => (5, 6),
             Builtin::Column(_) => (3, 6),
             _ => (0, 0),
@@ -540,10 +577,10 @@ fn check_case(case: &Value, root: &Node, mode: Mode) -> Check {
             return Err(format!(
                 "{} at {}: {}",
                 error.code, error.node, error.detail
-            ))
+            ));
         }
         Ok(_) if expected_error.is_some() => {
-            return Err(format!("expected refusal {expected_error:?}"))
+            return Err(format!("expected refusal {expected_error:?}"));
         }
         Ok(fragment) => fragment,
     };
@@ -616,15 +653,27 @@ fn check_case(case: &Value, root: &Node, mode: Mode) -> Check {
             failures.push(error);
         }
     }
-    for field in [
-        "cache_sequence",
-        "selected",
-        "unmeasured",
-        "presented",
-        "scroll_range",
-        "bridge_queries",
-        "bridge_lines",
-    ] {
+    if let Some(expected) = case.get("selected") {
+        let actual = fragment
+            .children
+            .first()
+            .map(|placed| &placed.fragment.node);
+        equal(
+            "selected alternative",
+            &json!(actual),
+            expected,
+            &mut failures,
+        );
+    }
+    for id in case["unmeasured"].as_array().into_iter().flatten() {
+        if seen.boxes.contains_key(string(id)) {
+            failures.push(format!("unselected alternative {id} has a fragment"));
+        }
+    }
+    if let Err(error) = scroll::check_presentation(case, root, &fragment) {
+        failures.push(error);
+    }
+    for field in ["cache_sequence", "bridge_queries", "bridge_lines"] {
         if case.get(field).is_some() {
             failures.push(format!("pending-observation: {field}"));
         }
@@ -1037,7 +1086,6 @@ fn totals(work: &Work) -> [usize; 4] {
         })
 }
 
-#[cfg(debug_assertions)]
 fn stack_case(main: Axis, count: usize, grow: i32, stretch: bool) -> Value {
     let mut children = Vec::with_capacity(count);
     let mut maximum = [10; 2];

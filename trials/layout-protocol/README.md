@@ -172,3 +172,35 @@ width, because the text answers are independent of percentage bases.
 The 8- and 64-frame workloads count six scalar questions per text child
 in final measurement and in a dry block query without a width. Repeating
 the inline triple makes nine and fails the same count check.
+
+Layers query only the sizing child for intrinsic answers. One scalar answer
+requests at most two child scalars. Final layout visits and measures every
+child once. Each overlay takes an inline triple and, with block stretch,
+one block maximum. An offered evaluation also asks one range evaluation
+per child and creates no fragments. The source-order paint and baseline
+donor rules are independent of the overlay measurements.
+
+Scroll asks at most two scalars per intrinsic answer or viewport sizing
+operation. The release fallback for unbounded grow adds one minimum question.
+Each scroll measures one content child. In the counted workload with N fixed
+children inside that child, the pass makes 6N + 1 scalar requests for block
+scroll and 9N + 2 for inline scroll, and N + 2 final measurements. Scroll
+content extent is available separately from the clipped viewport. Sticky
+presentation reads one scrollport, containing block and normal box per axis
+and writes no layout state. Its inputs use one coordinate space.
+
+Fits visits at most A alternatives per offered selection, making at most two
+scalar requests per alternative and one final measurement of the selection.
+An intrinsic computation uses the first alternative with at most two scalar
+requests or one metric evaluation. Offered evaluation follows the same
+selection and creates no fragment.
+
+The layer, scroll and fits count checks use 8 and 64 children. A repeated
+overlay question, repeated scroll content question and second fits scan fail
+their respective bounds. Geometry and refusals run in both solver modes
+and in an optimized build.
+
+Count formatted source under `src/model`, excluding `acceptance.rs` and
+`acceptance/`. Include the protocol types, counters and text adapter. The
+copied text service, copied grid algorithm and a future grid bridge are
+outside this count.

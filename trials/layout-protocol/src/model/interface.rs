@@ -234,6 +234,14 @@ pub enum Builtin {
     Row(Stack),
     Column(Stack),
     Wrap(Wrap),
+    Fits,
+    Scroll {
+        axis: Axis,
+        cap: [Extent; 2],
+    },
+    Layer {
+        sizing: Vec<usize>,
+    },
     FixedBox(Size),
     Control {
         size: Size,
@@ -251,6 +259,7 @@ pub struct Node {
     pub direction: Direction,
     pub grow: Option<Ratio>,
     pub align_self: Option<Align>,
+    pub layer_align: [Align; 2],
     pub builtin: Builtin,
     pub children: Vec<Node>,
 }

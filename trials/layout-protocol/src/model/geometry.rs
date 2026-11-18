@@ -37,6 +37,15 @@ impl Offer {
         }
     }
 
+    pub(super) fn ranges(self) -> [Range; 2] {
+        Axis::ALL.map(|axis| self.bounds(axis))
+    }
+
+    pub(super) fn child_context(self) -> Context {
+        self.context
+            .with_percent(self.ranges().map(Range::singleton))
+    }
+
     pub(super) fn validate(self, node: &Node) -> Result<(), Diagnostic> {
         if self.definite < 0
             || self.cross.lower < 0
@@ -102,6 +111,14 @@ pub(super) fn offset(align: Align, size: Length, child: Length) -> Length {
     }
 }
 
+pub(super) fn child_block_range(align: Align, height: Length, maximum: Extent) -> Range {
+    if align == Align::Stretch {
+        Range::exact(height.min(maximum.unwrap_or(height)))
+    } else {
+        Range::up_to(Some(height))
+    }
+}
+
 pub(super) fn synthetic(block: Length) -> Baseline {
     Baseline {
         distance: block,
@@ -163,6 +180,22 @@ impl Pass<'_, '_> {
         }
     }
 
+    pub(super) fn finish_box(
+        &self,
+        node: &Node,
+        phase: Phase,
+        size: Size,
+        minimum: Size,
+        children: Vec<Child<'_>>,
+    ) -> Result<Layout, Diagnostic> {
+        let mut marks = Vec::new();
+        for axis in Axis::ALL {
+            let i = axis.index();
+            self.mark_minimum(node, axis, size[i], minimum[i], &mut marks);
+        }
+        self.finish(node, phase, size, children, [0; 2], marks)
+    }
+
     pub(super) fn finish(
         &self,
         node: &Node,
@@ -197,17 +230,29 @@ impl Pass<'_, '_> {
                 visible_overflow.end[i] = visible_overflow.end[i].max(ink_end).max(edge_end);
             }
         }
-        let [first, last] = donor_baselines(
+        let donors = match &node.builtin {
+            Builtin::Layer { sizing } => &children[sizing[0]..=sizing[0]],
+            Builtin::Scroll { .. } => &[],
+            _ => &children,
+        };
+        let baselines = donor_baselines(
             node,
             size[1],
             matches!(node.builtin, Builtin::Row(_)),
-            children
+            donors
                 .iter()
                 .map(|child| (child.offset[1], child.layout.baselines)),
         )?;
+        let scrollable = matches!(node.builtin, Builtin::Scroll { .. }).then_some(visible_overflow);
+        if scrollable.is_some() {
+            visible_overflow = Rect {
+                start: [0; 2],
+                end: size,
+            };
+        }
         let mut layout = Layout {
             size,
-            baselines: [first, last],
+            baselines,
             provisional: children.iter().any(|child| child.layout.provisional),
             children: if phase == Phase::Final {
                 children.into_iter().map(Child::publish).collect()
@@ -215,6 +260,7 @@ impl Pass<'_, '_> {
                 Vec::new()
             },
             visible_overflow,
+            scrollable,
             diagnostics,
         };
         self.mark_overflow(node, &mut layout);
@@ -243,4 +289,32 @@ impl Pass<'_, '_> {
             }
         }
     }
+}
+
+pub(super) fn grow_weight(node: &Node) -> Result<Ratio, Diagnostic> {
+    let default = if matches!(node.builtin, Builtin::Spacer) {
+        Ratio::ONE
+    } else {
+        Ratio::ZERO
+    };
+    let grow = node.grow.unwrap_or(default);
+    if grow.numerator < 0 || grow.denominator <= 0 {
+        return Err(Diagnostic::at(
+            node,
+            "negative-weight",
+            format!("use a nonnegative rational grow weight, got {grow:?}"),
+        ));
+    }
+    Ok(grow)
+}
+
+pub(super) fn check_unbounded_grow(node: &Node, mode: Mode) -> Result<(), Diagnostic> {
+    if mode == Mode::Development {
+        return Err(Diagnostic::at(
+            node,
+            "unbounded-grow",
+            "bound the ancestor on the allocation axis or remove grow",
+        ));
+    }
+    Ok(())
 }

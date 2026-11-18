@@ -1,9 +1,6 @@
 environment-cache
 environment-insets
 environment-insets-rtl
-fits-fallback
-fits-none
-fits-wrap
 grid-auto-fill
 grid-missing-last-baseline
 grid-model-fits
@@ -13,16 +10,3 @@ grid-rtl
 grid-shared-line-rounding
 grid-span
 grid-tracks
-invalid-empty-fits
-invalid-layer-marker
-invalid-layer-multiple-markers
-layer-center
-layer-overlay
-layer-rtl
-scroll-cap
-scroll-inline
-scroll-inline-mixed-direction
-scroll-sticky
-scroll-sticky-opposed-oversize
-scroll-viewport
-scroll-wrapper-minimum

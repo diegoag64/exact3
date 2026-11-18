@@ -10,6 +10,7 @@ pub(super) struct Layout {
     pub size: Size,
     pub baselines: [Baseline; 2],
     pub visible_overflow: Rect,
+    pub scrollable: Option<Rect>,
     pub diagnostics: Vec<Diagnostic>,
     pub provisional: bool,
     pub children: Vec<Placement>,
@@ -27,7 +28,7 @@ impl Layout {
             last,
             children: self.children,
             visible_overflow: self.visible_overflow,
-            scrollable: None,
+            scrollable: self.scrollable,
             provisional: self.provisional,
             diagnostics: self.diagnostics,
         }
@@ -88,6 +89,7 @@ impl Dry {
                 .baselines()
                 .expect("range evaluation has both baselines"),
             visible_overflow: self.ink,
+            scrollable: None,
             diagnostics: self.value.diagnostics,
             provisional: self.value.provisional,
             children: Vec::new(),
@@ -106,21 +108,38 @@ impl From<Layout> for Dry {
     }
 }
 
-pub(super) type EvaluationKey = (*const Node, u64, Evaluate);
+pub(super) type EvaluationKey = (*const Node, u64, Offer, Option<Kind>, Selection);
 
 impl<'tree> Pass<'tree, '_> {
     pub(super) fn eval(&mut self, node: &'tree Node, q: Evaluate) -> Result<Dry, Diagnostic> {
+        let (cross, kind) = match q.block {
+            BlockQuestion::Kind(kind) => (Range::up_to(None), Some(kind)),
+            BlockQuestion::Range(range) => (range, None),
+        };
         let offer = Offer {
             axis: Axis::Inline,
             definite: q.inline,
-            cross: match q.block {
-                BlockQuestion::Kind(_) => Range::up_to(None),
-                BlockQuestion::Range(range) => range,
-            },
+            cross,
             context: q.context,
         };
+        self.eval_offer(node, offer, kind, q.selection)
+    }
+
+    pub(super) fn eval_offer(
+        &mut self,
+        node: &'tree Node,
+        offer: Offer,
+        kind: Option<Kind>,
+        selection: Selection,
+    ) -> Result<Dry, Diagnostic> {
         offer.validate(node)?;
-        let key = (std::ptr::from_ref(node), node.subtree_stamp, q);
+        let key = (
+            std::ptr::from_ref(node),
+            node.subtree_stamp,
+            offer,
+            kind,
+            selection,
+        );
         #[cfg(debug_assertions)]
         {
             let counts = self.work.node(node);
@@ -143,16 +162,53 @@ impl<'tree> Pass<'tree, '_> {
             counts.computed_evaluations += 1;
         }
         let result = self.with_provisional(
-            |pass| match q.block {
-                BlockQuestion::Range(_) => pass
-                    .arrange(node, offer, Phase::Dry(q.selection))
+            |pass| match kind {
+                None => pass
+                    .arrange(node, offer, Phase::Dry(selection))
                     .map(Into::into),
-                BlockQuestion::Kind(kind) => pass.evaluate_kind(node, q, kind),
+                Some(kind) => pass.evaluate_kind(
+                    node,
+                    Evaluate {
+                        inline: offer.definite,
+                        block: BlockQuestion::Kind(kind),
+                        context: offer.context,
+                        selection,
+                    },
+                    kind,
+                ),
             },
             |dry| &mut dry.value.provisional,
         )?;
         self.evaluations.insert(key, result.clone());
         Ok(result)
+    }
+
+    pub(super) fn delegated_answer(
+        &mut self,
+        child: &'tree Node,
+        mut q: Question,
+    ) -> Result<Extent, Diagnostic> {
+        if q.axis == Axis::Block && q.cross.is_none() {
+            let context = q.context.with_percent([None; 2]);
+            q.cross = self.child_answer(child, Axis::Inline, Kind::Ideal, None, context)?;
+        }
+        q.context = q.context.with_percent([q.cross, None]);
+        Ok(self.ask(child, q)?.size)
+    }
+
+    fn delegated_kind(
+        &mut self,
+        child: &'tree Node,
+        q: Evaluate,
+    ) -> Result<(Extent, Option<[Baseline; 2]>), Diagnostic> {
+        let dry = self.eval(
+            child,
+            Evaluate {
+                context: q.context.with_percent([Some(q.inline), None]),
+                ..q
+            },
+        )?;
+        Ok((dry.value.size[1], dry.baselines()))
     }
 
     fn evaluate_kind(
@@ -173,6 +229,20 @@ impl<'tree> Pass<'tree, '_> {
             Builtin::Control { size, baselines } => {
                 let height = fixed_box(node, *size)?[1];
                 (Some(height), Some(tagged_baselines(*baselines, height)))
+            }
+            Builtin::Layer { sizing } => {
+                self.delegated_kind(layer::sizing_child(node, sizing)?, q)?
+            }
+            Builtin::Fits => self.delegated_kind(
+                fits::first_alternative(node)?,
+                Evaluate {
+                    selection: Selection::Intrinsic,
+                    ..q
+                },
+            )?,
+            Builtin::Scroll { axis, cap } => {
+                let block = self.scroll_answer(node, *axis, *cap, block_question(q, kind))?;
+                (block, block.map(|height| [synthetic(height); 2]))
             }
             Builtin::Text(text) => self.text_kind(node, text, q)?,
             Builtin::Padding(edges) => self.padding_kind(node, *edges, q)?,

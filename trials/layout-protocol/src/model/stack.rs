@@ -39,25 +39,7 @@ impl<'tree> StackChildren<'tree> {
             node,
             i128::from(style.gap) * nodes.len().saturating_sub(1) as i128,
         )?;
-        let grow = nodes
-            .iter()
-            .map(|child| {
-                let default = if matches!(child.builtin, Builtin::Spacer) {
-                    Ratio::ONE
-                } else {
-                    Ratio::ZERO
-                };
-                let grow = child.grow.unwrap_or(default);
-                if grow.numerator < 0 || grow.denominator <= 0 {
-                    return Err(Diagnostic::at(
-                        child,
-                        "negative-weight",
-                        format!("use a nonnegative rational grow weight, got {grow:?}"),
-                    ));
-                }
-                Ok(grow)
-            })
-            .collect::<Result<_, _>>()?;
+        let grow = nodes.iter().map(grow_weight).collect::<Result<_, _>>()?;
         Ok(Self { nodes, gaps, grow })
     }
 
@@ -78,6 +60,18 @@ impl<'tree> StackChildren<'tree> {
         allocate(node, triples, &self.grow, (size - self.gaps).max(0))
     }
 
+    fn main_size(
+        &self,
+        node: &Node,
+        triples: &[Triple],
+        range: Range,
+    ) -> Result<Length, Diagnostic> {
+        match range.singleton() {
+            Some(assigned) => Ok(assigned),
+            None => Ok(range.clamp(self.total(node, triples.iter().map(|child| child.ideal))?)),
+        }
+    }
+
     fn final_sizes(
         &self,
         node: &Node,
@@ -86,10 +80,7 @@ impl<'tree> StackChildren<'tree> {
         mode: Mode,
     ) -> Result<(Length, Vec<Length>), Diagnostic> {
         self.bound_grow(triples, range, mode)?;
-        let size = match range.singleton() {
-            Some(assigned) => assigned,
-            None => range.clamp(self.total(node, triples.iter().map(|child| child.ideal))?),
-        };
+        let size = self.main_size(node, triples, range)?;
         Ok((size, self.sizes(node, triples, size)?))
     }
 
@@ -103,13 +94,7 @@ impl<'tree> StackChildren<'tree> {
             for ((child, grow), triple) in self.nodes.iter().zip(&self.grow).zip(triples.iter_mut())
             {
                 if grow.numerator > 0 {
-                    if mode == Mode::Development {
-                        return Err(Diagnostic::at(
-                            child,
-                            "unbounded-grow",
-                            "bound the ancestor on the allocation axis or remove grow",
-                        ));
-                    }
+                    check_unbounded_grow(child, mode)?;
                     triple.ideal = triple.minimum;
                     triple.maximum = Some(triple.minimum);
                 }
@@ -139,6 +124,32 @@ impl<'tree> StackChildren<'tree> {
 }
 
 type BlockMetrics = (Extent, Option<[Baseline; 2]>);
+
+fn stacked_blocks(
+    node: &Node,
+    gap: Length,
+    blocks: impl IntoIterator<Item = Result<BlockMetrics, Diagnostic>>,
+    selection: Option<Selection>,
+) -> Result<BlockMetrics, Diagnostic> {
+    let mut height = Some(0);
+    let mut donors = Vec::new();
+    for (index, block) in blocks.into_iter().enumerate() {
+        let (block, baselines) = block?;
+        height = match height.zip(block) {
+            Some((previous, size)) => {
+                let start = add(node, previous, if index == 0 { 0 } else { gap })?;
+                donors.extend(baselines.map(|metrics| (start, metrics)));
+                Some(add(node, start, size)?)
+            }
+            None => None,
+        };
+    }
+    let metrics = height
+        .zip(selection)
+        .map(|(height, _)| donor_baselines(node, height, false, donors))
+        .transpose()?;
+    Ok((height, metrics))
+}
 
 struct RowPart {
     align: Align,
@@ -182,8 +193,11 @@ fn row_shift(
     }
 }
 
-fn row_height(node: &Node, parts: &[RowPart]) -> Result<Extent, Diagnostic> {
-    let peaks = peaks(parts.iter().filter_map(|p| Some((p.align, p.baselines?))));
+fn row_height(
+    node: &Node,
+    parts: &[RowPart],
+    peaks: [Option<Length>; 2],
+) -> Result<Extent, Diagnostic> {
     let mut height = 0;
     for part in parts {
         let Some(block) = part.block else {
@@ -195,28 +209,11 @@ fn row_height(node: &Node, parts: &[RowPart]) -> Result<Extent, Diagnostic> {
     Ok(Some(height))
 }
 
-impl<'tree> Pass<'tree, '_> {
-    fn child_answer(
-        &mut self,
-        node: &'tree Node,
-        axis: Axis,
-        kind: Kind,
-        cross: Option<Length>,
-        context: Context,
-    ) -> Result<Extent, Diagnostic> {
-        Ok(self
-            .ask(
-                node,
-                Question {
-                    axis,
-                    kind,
-                    cross,
-                    context,
-                },
-            )?
-            .size)
-    }
+fn part_peaks(parts: &[RowPart]) -> [Option<Length>; 2] {
+    peaks(parts.iter().filter_map(|p| Some((p.align, p.baselines?))))
+}
 
+impl<'tree> Pass<'tree, '_> {
     fn child_triples(
         &mut self,
         node: &'tree Node,
@@ -273,27 +270,31 @@ impl<'tree> Pass<'tree, '_> {
         Ok(result.0)
     }
 
-    fn dry_inline(
+    fn dry_width(
         &mut self,
         node: &'tree Node,
         stack: &StackChildren<'tree>,
         q: Question,
-    ) -> Result<(Length, Context, Vec<Triple>), Diagnostic> {
-        let context = q.context.with_percent([None; 2]);
+        inline_main: bool,
+    ) -> Result<(Length, Context), Diagnostic> {
         let width = match q.cross {
             Some(width) => width,
             None => finite(
                 node,
-                self.inline_extent(node, stack, Kind::Ideal, context, true)?,
+                self.inline_extent(
+                    node,
+                    stack,
+                    Kind::Ideal,
+                    q.context.with_percent([None; 2]),
+                    inline_main,
+                )?,
             )?,
         };
-        let context = q.context.with_percent([Some(width), None]);
-        let triples = self.child_triples(node, Axis::Inline, context)?;
         #[cfg(debug_assertions)]
         {
             self.work.node(node).dry_allocations += 1;
         }
-        Ok((width, context, triples))
+        Ok((width, q.context.with_percent([Some(width), None])))
     }
 
     fn row_block(
@@ -304,7 +305,8 @@ impl<'tree> Pass<'tree, '_> {
         question: Question,
         selection: Option<Selection>,
     ) -> Result<BlockMetrics, Diagnostic> {
-        let (width, context, triples) = self.dry_inline(node, &stack, question)?;
+        let (width, context) = self.dry_width(node, &stack, question, true)?;
+        let triples = self.child_triples(node, Axis::Inline, context)?;
         let widths = stack.sizes(node, &triples, width)?;
         self.line_block(
             node,
@@ -336,10 +338,10 @@ impl<'tree> Pass<'tree, '_> {
             question.kind,
             selection,
         )?;
-        let height = row_height(node, &parts)?;
+        let peaks = part_peaks(&parts);
+        let height = row_height(node, &parts, peaks)?;
         let metrics = match (height, selection) {
             (Some(height), Some(_)) => {
-                let peaks = peaks(parts.iter().filter_map(|p| Some((p.align, p.baselines?))));
                 let donors = parts
                     .iter()
                     .filter_map(|part| {
@@ -441,9 +443,8 @@ impl<'tree> Pass<'tree, '_> {
         phase: Phase,
     ) -> Result<Layout, Diagnostic> {
         let stack = StackChildren::read(node, style, Axis::Inline, &node.children)?;
-        let width_range = offer.bounds(Axis::Inline);
-        let height_range = offer.bounds(Axis::Block);
-        let context = child_context(offer);
+        let [width_range, height_range] = offer.ranges();
+        let context = offer.child_context();
         let mut triples = self.child_triples(node, Axis::Inline, context)?;
         let (width, widths) = stack.final_sizes(node, &mut triples, width_range, self.mode)?;
         let line_offer = Offer {
@@ -455,16 +456,14 @@ impl<'tree> Pass<'tree, '_> {
         let (height, minimum, children) =
             self.measure_line(node, &stack, style, widths, line_offer, phase)?;
 
-        let mut marks = Vec::new();
-        self.mark_minimum(
+        let inline_min = stack.total(node, triples.iter().map(|child| child.minimum))?;
+        self.finish_box(
             node,
-            Axis::Inline,
-            width,
-            stack.total(node, triples.iter().map(|child| child.minimum))?,
-            &mut marks,
-        );
-        self.mark_minimum(node, Axis::Block, height, minimum, &mut marks);
-        self.finish(node, phase, [width, height], children, [0; 2], marks)
+            phase,
+            [width, height],
+            [inline_min, minimum],
+            children,
+        )
     }
     fn measure_line(
         &mut self,
@@ -485,30 +484,31 @@ impl<'tree> Pass<'tree, '_> {
 
         let minimum_parts =
             self.row_parts(stack.nodes, style, &widths, context, Kind::Minimum, None)?;
-        let minimum = finite(node, row_height(node, &minimum_parts)?)?;
+        let minimum = finite(
+            node,
+            row_height(node, &minimum_parts, part_peaks(&minimum_parts))?,
+        )?;
         let height = if let Some(height) = fixed_height {
             height
         } else {
             let ideal = self.row_parts(stack.nodes, style, &widths, context, Kind::Ideal, None)?;
-            height_range.clamp(finite(node, row_height(node, &ideal)?)?)
+            height_range.clamp(finite(node, row_height(node, &ideal, part_peaks(&ideal))?)?)
         };
         let positions = stack.positions(node, style, width, &widths)?;
         let mut children = Vec::with_capacity(stack.nodes.len());
         for ((child, width), position) in stack.nodes.iter().zip(widths).zip(positions) {
             let align = child.align_self.unwrap_or(style.align);
-            let range = if align == Align::Stretch {
-                let maximum =
-                    self.child_answer(child, Axis::Block, Kind::Maximum, Some(width), context)?;
-                Range::exact(height.min(maximum.unwrap_or(Length::MAX)))
+            let maximum = if align == Align::Stretch {
+                self.child_answer(child, Axis::Block, Kind::Maximum, Some(width), context)?
             } else {
-                Range::up_to(Some(height))
+                None
             };
             let placed = self.place(
                 child,
                 Offer {
                     axis: Axis::Inline,
                     definite: width,
-                    cross: range,
+                    cross: child_block_range(align, height, maximum),
                     context,
                 },
                 [position, 0],
@@ -545,56 +545,17 @@ impl<'tree> Pass<'tree, '_> {
         question: Question,
         selection: Option<Selection>,
     ) -> Result<BlockMetrics, Diagnostic> {
-        let width = match question.cross {
-            Some(width) => width,
-            None => finite(
-                node,
-                self.inline_extent(
-                    node,
-                    &stack,
-                    Kind::Ideal,
-                    question.context.with_percent([None; 2]),
-                    false,
-                )?,
-            )?,
-        };
-        let context = question.context.with_percent([Some(width), None]);
-        #[cfg(debug_assertions)]
-        {
-            self.work.node(node).dry_allocations += 1;
-        }
-        let mut height = Some(0);
-        let mut donors = Vec::new();
-        for (i, (child, grow)) in node.children.iter().zip(stack.grow).enumerate() {
+        let (width, context) = self.dry_width(node, &stack, question, false)?;
+        let blocks = node.children.iter().zip(stack.grow).map(|(child, grow)| {
             let width = self.column_child_width(child, style, width, context)?;
             let kind = if question.kind == Kind::Maximum && grow.numerator == 0 {
                 Kind::Ideal
             } else {
                 question.kind
             };
-            let (block, baselines) = self.block_at(child, width, context, kind, selection)?;
-            height = match (height, block) {
-                (Some(previous), Some(block)) => {
-                    let start = if i == 0 {
-                        previous
-                    } else {
-                        add(node, previous, style.gap)?
-                    };
-                    if let Some(baselines) = baselines {
-                        donors.push((start, baselines));
-                    }
-                    Some(add(node, start, block)?)
-                }
-                _ => None,
-            };
-        }
-        let Some(height) = height else {
-            return Ok((None, None));
-        };
-        let metrics = selection
-            .map(|_| donor_baselines(node, height, false, donors))
-            .transpose()?;
-        Ok((Some(height), metrics))
+            self.block_at(child, width, context, kind, selection)
+        });
+        stacked_blocks(node, style.gap, blocks, selection)
     }
 
     pub(super) fn measure_column(
@@ -605,9 +566,8 @@ impl<'tree> Pass<'tree, '_> {
         phase: Phase,
     ) -> Result<Layout, Diagnostic> {
         let stack = StackChildren::read(node, style, Axis::Block, &node.children)?;
-        let width_range = offer.bounds(Axis::Inline);
-        let height_range = offer.bounds(Axis::Block);
-        let context = child_context(offer);
+        let [width_range, height_range] = offer.ranges();
+        let context = offer.child_context();
         let width = match stretch_preference(style.align, width_range) {
             Some(width) => width,
             None => width_range.clamp(finite(
@@ -641,35 +601,19 @@ impl<'tree> Pass<'tree, '_> {
             } else {
                 Range::up_to(Some(width))
             };
-            let child_offer = match phase {
-                Phase::Final => Offer {
-                    axis: Axis::Block,
-                    definite: height,
-                    cross: range,
-                    context,
-                },
-                Phase::Dry(_) => Offer {
-                    axis: Axis::Inline,
-                    definite: child_width,
-                    cross: Range::exact(height),
-                    context,
-                },
+            let child_offer = Offer {
+                axis: Axis::Block,
+                definite: height,
+                cross: range,
+                context,
             };
             let mut placed = self.place(child, child_offer, [0, position], phase)?;
             placed.offset[0] = offset(style.align, width, placed.layout.size[0]);
             children.push(placed);
         }
 
-        let mut marks = Vec::new();
-        self.mark_minimum(node, Axis::Inline, width, minimum, &mut marks);
-        self.mark_minimum(
-            node,
-            Axis::Block,
-            height,
-            stack.total(node, triples.iter().map(|child| child.minimum))?,
-            &mut marks,
-        );
-        self.finish(node, phase, [width, height], children, [0; 2], marks)
+        let block_min = stack.total(node, triples.iter().map(|child| child.minimum))?;
+        self.finish_box(node, phase, [width, height], [minimum, block_min], children)
     }
 
     fn column_child_width(
@@ -689,12 +633,6 @@ impl<'tree> Pass<'tree, '_> {
                 .unwrap_or(Length::MAX),
         ))
     }
-}
-
-fn child_context(offer: Offer) -> Context {
-    offer
-        .context
-        .with_percent(Axis::ALL.map(|axis| offer.bounds(axis).singleton()))
 }
 
 fn stretch_preference(align: Align, range: Range) -> Option<Length> {

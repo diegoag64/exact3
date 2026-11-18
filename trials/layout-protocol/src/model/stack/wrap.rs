@@ -84,14 +84,10 @@ impl<'tree> Pass<'tree, '_> {
     ) -> Result<BlockMetrics, Diagnostic> {
         style.validate(node)?;
         let stack = StackChildren::read(node, &style.line, Axis::Inline, &node.children)?;
-        let (width, context, triples) = self.dry_inline(node, &stack, q)?;
-        let mut block = Some(0);
-        let mut donors = Vec::new();
-        for (i, span) in self
-            .partitions(node, style, &triples, q.cross)
-            .into_iter()
-            .enumerate()
-        {
+        let (width, context) = self.dry_width(node, &stack, q, true)?;
+        let triples = self.child_triples(node, Axis::Inline, context)?;
+        let partitions = self.partitions(node, style, &triples, q.cross);
+        let blocks = partitions.into_iter().map(|span| {
             let line = StackChildren::read(
                 node,
                 &style.line,
@@ -99,34 +95,16 @@ impl<'tree> Pass<'tree, '_> {
                 &node.children[span.clone()],
             )?;
             let widths = line.sizes(node, &triples[span], width)?;
-            let (next, baselines) = self.line_block(
+            self.line_block(
                 node,
                 line.nodes,
                 &style.line,
                 &widths,
                 Question { context, ..q },
                 selection,
-            )?;
-            block = match (block, next) {
-                (Some(previous), Some(next)) => {
-                    let start = if i == 0 {
-                        previous
-                    } else {
-                        add(node, previous, style.line_gap)?
-                    };
-                    if let Some(baselines) = baselines {
-                        donors.push((start, baselines));
-                    }
-                    Some(add(node, start, next)?)
-                }
-                _ => None,
-            };
-        }
-        let metrics = block
-            .zip(selection)
-            .map(|(block, _)| donor_baselines(node, block, false, donors))
-            .transpose()?;
-        Ok((block, metrics))
+            )
+        });
+        stacked_blocks(node, style.line_gap, blocks, selection)
     }
 
     pub(in crate::model) fn measure_wrap(
@@ -139,13 +117,10 @@ impl<'tree> Pass<'tree, '_> {
         style.validate(node)?;
         let stack = StackChildren::read(node, &style.line, Axis::Inline, &node.children)?;
         let width_range = offer.bounds(Axis::Inline);
-        let context = child_context(offer);
+        let context = offer.child_context();
         let mut triples = self.child_triples(node, Axis::Inline, context)?;
         stack.bound_grow(&mut triples, width_range, self.mode)?;
-        let width = match width_range.singleton() {
-            Some(width) => width,
-            None => width_range.clamp(stack.total(node, triples.iter().map(|child| child.ideal))?),
-        };
+        let width = stack.main_size(node, &triples, width_range)?;
         let bound = width_range.upper.map(|_| width);
         let partitions = self.partitions(node, style, &triples, bound);
         #[cfg(all(test, debug_assertions))]
@@ -196,10 +171,13 @@ impl<'tree> Pass<'tree, '_> {
         }
         let height = offer.bounds(Axis::Block).clamp(block);
         let inline_min = triples.iter().map(|t| t.minimum).max().unwrap_or(0);
-        let mut marks = Vec::new();
-        self.mark_minimum(node, Axis::Inline, width, inline_min, &mut marks);
-        self.mark_minimum(node, Axis::Block, height, minimum, &mut marks);
-        let mut layout = self.finish(node, phase, [width, height], children, [0; 2], marks)?;
+        let mut layout = self.finish_box(
+            node,
+            phase,
+            [width, height],
+            [inline_min, minimum],
+            children,
+        )?;
         layout.baselines = donor_baselines(node, height, false, donors)?;
         Ok(layout)
     }

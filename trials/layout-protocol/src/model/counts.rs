@@ -13,6 +13,7 @@ pub struct Counts {
     pub evaluations: usize,
     pub computed_evaluations: usize,
     pub wrap_visits: usize,
+    pub child_visits: usize,
 }
 
 #[derive(Debug, Default)]
