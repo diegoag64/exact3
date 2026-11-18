@@ -54,6 +54,8 @@ pub struct NodeSite {
     /// Every style row the node binds, with where the binding came from —
     /// the winner when two bindings named one row.
     pub rows: Vec<(StyleId, Origin)>,
+    /// Compatible author bindings removed before plan construction.
+    pub omitted: Vec<(StyleId, Span, String)>,
     /// Each host-known state's look rows (`hover`, `focus-visible`), each an
     /// [`Origin::State`] at its part's row (LLP 1122).
     pub looks: Vec<(&'static str, Vec<(StyleId, Origin)>)>,
@@ -248,6 +250,7 @@ pub(crate) fn node_site(
         instance,
         parent,
         rows: style_rows(bindings, origins),
+        omitted: Vec::new(),
         looks,
         button,
         part: None,

@@ -105,8 +105,18 @@ fn style_origins(
     use serde_json::json;
     let range = |s: &contract::DevelopmentLocation| json!({"file":s.path,"start":s.range[0],"end":s.range[1],"line":s.position[0],"col":s.position[1],"end_line":s.position[2],"end_col":s.position[3]});
     let mut origins = serde_json::Map::new();
+    let mut omitted = serde_json::Map::new();
     for row in exact_kernel::StyleId::ALL {
         let key = (site << 32) | row as u64;
+        match table.omitted(key) {
+            Ok(Some(record)) => {
+                omitted.insert(row.name().into(), json!({"record":record}));
+            }
+            Err(refused) => {
+                omitted.insert(row.name().into(), json!({"refused":refused}));
+            }
+            Ok(None) => {}
+        }
         let origin = if let Some(s) = table.get(3, key) {
             json!({"kind":"authored","range":range(s)})
         } else if let Some(s) = table.get(4, key) {
@@ -126,7 +136,7 @@ fn style_origins(
         }
         tokens.insert(plan.str(t.name).into(), json!(links));
     }
-    json!({"bindings":origins,"tokens":tokens})
+    json!({"bindings":origins,"tokens":tokens,"omitted":omitted})
 }
 
 /// Read a compiler decision through the page's existing expression emitter.

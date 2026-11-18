@@ -9,6 +9,8 @@ use std::io::Write;
 
 #[path = "component_costs.rs"]
 mod component_costs;
+#[path = "omitted_sites.rs"]
+mod omitted_sites;
 #[path = "selection_sites.rs"]
 mod selection_sites;
 #[path = "style_sites.rs"]

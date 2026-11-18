@@ -1,0 +1,384 @@
+//! Omitted bindings retain intent without changing their reader's default.
+use exact_engine_api::{Answered, Engine, Question};
+use exact_engine_interim::Interim;
+use exact_style::StyleRead;
+use std::{fs, path::Path};
+
+fn root() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .into()
+}
+fn chain(trace: &serde_json::Value) -> Result<(), String> {
+    let o = &trace[0]["origin"];
+    if o["kind"] != "omitted"
+        || o["record"]["token"] != "control.accent"
+        || o["record"]["dial"] != "accent"
+        || o["record"]["value"] != "inherit"
+        || o["default"] != serde_json::json!({"kind":"default","owner":"css"})
+    {
+        return Err(format!("missing omitted accent chain: {trace}"));
+    }
+    Ok(())
+}
+#[test]
+fn engine_style_explains_the_starters_omitted_accent() {
+    let app = root().join("apps/forma-starter/app.contract");
+    let mut engine = Interim::new(&app, 1).unwrap();
+    engine.open("/").unwrap();
+    let Answered::Node(Some(node)) = engine
+        .sync(Question::Find {
+            test_id: "starter-primary".into(),
+        })
+        .unwrap()
+    else {
+        panic!("mounted primary")
+    };
+    let trace = serde_json::to_value(engine.style_trace(node, "text_color").unwrap()).unwrap();
+    chain(&trace).unwrap();
+    let record = &trace[0]["origin"]["record"];
+    for (key, expected) in [
+        ("applying", "color=\"control.accent\""),
+        ("alias", "control.accent = accent"),
+        ("declaration", "accent: color = inherit"),
+    ] {
+        let r = &record[key];
+        let source =
+            fs::read_to_string(app.parent().unwrap().join(r["file"].as_str().unwrap())).unwrap();
+        assert_eq!(
+            &source[r["start"].as_u64().unwrap() as usize..r["end"].as_u64().unwrap() as usize],
+            expected
+        );
+    }
+    let mut seed = trace.clone();
+    seed[0]["origin"] = seed[0]["origin"]["default"].clone();
+    assert!(chain(&seed)
+        .unwrap_err()
+        .starts_with("missing omitted accent chain"));
+}
+#[test]
+fn publication_fixtures_starter() {
+    let dest = std::env::var_os("EXACT_OMITTED_PUBLICATIONS").map(std::path::PathBuf::from);
+    let temp = tempfile::tempdir().unwrap();
+    let dest = dest.as_deref().unwrap_or(temp.path());
+    let mut engine = Interim::new(&root().join("apps/forma-starter/app.contract"), 1).unwrap();
+    engine.open("/").unwrap();
+    let Answered::Node(Some(node)) = engine
+        .sync(Question::Find {
+            test_id: "starter-primary".into(),
+        })
+        .unwrap()
+    else {
+        panic!("mounted primary")
+    };
+    fs::create_dir_all(dest).unwrap();
+    fs::write(
+        dest.join("engine.json"),
+        serde_json::to_vec(&engine.style_trace(node, "text_color").unwrap()).unwrap(),
+    )
+    .unwrap();
+    for development in [true, false] {
+        let out = dest.join(if development {
+            "development"
+        } else {
+            "release"
+        });
+        let result = exact_static_web::build(&exact_static_web::Build {
+            app: root().join("apps/forma-starter"),
+            out: out.clone(),
+            development,
+            fragment: None,
+        });
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        assert!(fs::read_to_string(out.join("index.html"))
+            .unwrap()
+            .contains("starter-primary"));
+    }
+}
+
+/// Compare every app offered, including identical refusals, and every accepted file.
+#[test]
+fn release_publications_keep_every_byte() {
+    use sha2::{Digest, Sha256};
+    fn apps(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+        if dir.join("app.json").is_file() && dir.join("app.contract").is_file() {
+            out.push(dir.into());
+        }
+        for e in fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() && p.file_name().unwrap() != ".exact" {
+                apps(&p, out);
+            }
+        }
+    }
+    fn files(dir: &Path, prefix: &Path, out: &mut std::collections::BTreeMap<String, String>) {
+        for e in fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                files(&p, prefix, out);
+            } else {
+                out.insert(
+                    p.strip_prefix(prefix).unwrap().to_string_lossy().into(),
+                    format!("{:x}", Sha256::digest(fs::read(&p).unwrap())),
+                );
+            }
+        }
+    }
+    let path = std::env::var_os("EXACT_OMITTED_RELEASE_CONTROL")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| root().join("web/tests/omitted-release.json"));
+    let expected: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    let mut inputs = vec![];
+    apps(&root().join("apps"), &mut inputs);
+    inputs.sort();
+    let mut results = std::collections::BTreeMap::new();
+    let mut seeded = None;
+    let mut accepted = 0;
+    for app in &inputs {
+        let temp = tempfile::tempdir().unwrap();
+        let out = temp.path().join("site");
+        let result = exact_static_web::build(&exact_static_web::Build {
+            app: app.clone(),
+            out: out.clone(),
+            development: false,
+            fragment: None,
+        });
+        let mut hashes = std::collections::BTreeMap::new();
+        if result.exit_code == 0 {
+            accepted += 1;
+            files(&out, &out, &mut hashes);
+        }
+        let names = std::process::Command::new("git")
+            .current_dir(root())
+            .args(["ls-files", "-z", "--"])
+            .arg(app.strip_prefix(root()).unwrap())
+            .output()
+            .unwrap();
+        assert!(names.status.success());
+        let mut digest = Sha256::new();
+        for name in names.stdout.split(|b| *b == 0).filter(|n| !n.is_empty()) {
+            digest.update(name);
+            digest.update([0]);
+            digest.update(fs::read(root().join(std::str::from_utf8(name).unwrap())).unwrap());
+            digest.update([0]);
+        }
+        let app_key = app
+            .strip_prefix(root())
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        let row = serde_json::json!({"exit":result.exit_code,"files":hashes,"inputs_sha256":format!("{:x}",digest.finalize())});
+        results.insert(app_key.clone(), row.clone());
+        if result.exit_code == 0
+            && seeded.is_none()
+            && row["inputs_sha256"] == expected[&app_key]["inputs_sha256"]
+        {
+            let file = hashes.keys().next().unwrap();
+            let mut bytes = fs::read(out.join(file)).unwrap();
+            bytes.push(b' ');
+            fs::write(out.join(file), bytes).unwrap();
+            let mut changed = std::collections::BTreeMap::new();
+            files(&out, &out, &mut changed);
+            seeded = Some((app_key, changed));
+        }
+    }
+    eprintln!(
+        "release publications: accepted {accepted}/{} offered",
+        inputs.len()
+    );
+    assert!(accepted >= 25, "accepted publication floor");
+    let actual = serde_json::to_value(results).unwrap();
+    if let Some(export) = std::env::var_os("EXACT_OMITTED_RELEASE_EXPORT") {
+        fs::write(export, serde_json::to_vec_pretty(&actual).unwrap()).unwrap();
+    }
+    let mut compared = 0;
+    for (app, row) in actual.as_object().unwrap() {
+        // Source edits select their own publication checks; this compares unchanged apps.
+        if row["inputs_sha256"] != expected[app]["inputs_sha256"] {
+            continue;
+        }
+        same_release(row, &expected[app]).unwrap_or_else(|e| panic!("{app}: {e}"));
+        compared += usize::from(row["exit"] == 0);
+    }
+    assert!(compared >= 25, "unchanged accepted publication coverage");
+    eprintln!("release byte identity: {compared} unchanged accepted apps compared");
+    let (app, files) = seeded.unwrap();
+    same_release(&actual[&app], &expected[&app]).unwrap();
+    let mut seed = actual[&app].clone();
+    seed["files"] = serde_json::to_value(files).unwrap();
+    let refusal = same_release(&seed, &expected[&app]).unwrap_err();
+    eprintln!("publication byte seed refused: {refusal}");
+    assert_eq!(refusal, "release publication bytes changed");
+}
+
+fn design_app(design: &str) -> tempfile::TempDir {
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(
+        temp.path().join("app.json"),
+        include_str!("../../apps/hello/app.json"),
+    )
+    .unwrap();
+    fs::write(temp.path().join("app.contract"), "component App\n  view\n    button color=\"control.accent\" testId=\"primary\"\n      text \"Action\"\n").unwrap();
+    fs::write(temp.path().join("app.forma"), design).unwrap();
+    temp
+}
+fn read_design(design: &str) -> Result<serde_json::Value, String> {
+    let app = design_app(design);
+    let mut engine = Interim::new(&app.path().join("app.contract"), 1)?;
+    engine.open("/").unwrap();
+    let Answered::Node(Some(node)) = engine
+        .sync(Question::Find {
+            test_id: "primary".into(),
+        })
+        .unwrap()
+    else {
+        panic!("mounted primary")
+    };
+    engine
+        .style_trace(node, "text_color")
+        .map(|t| serde_json::to_value(t).unwrap())
+}
+#[test]
+fn two_hop_omitted_alias_is_refused_by_name() {
+    let e = read_design("forma test\n\ndials\n  accent: color = inherit\n\ntheme\n  brand = accent\n  control.accent = brand\n").unwrap_err();
+    assert!(e.contains("dial-provenance.chain"), "{e}");
+}
+#[test]
+fn when_between_inherited_dials_is_refused_by_name() {
+    let e = read_design("forma test\n\naxes\n  tone = a | b\n\ndials\n  accent: color = inherit\n  other: color = inherit\n\ntheme\n  control.accent = accent\n    when tone=b: other\n").unwrap_err();
+    assert!(e.contains("dial-provenance.when"), "{e}");
+}
+#[test]
+fn computed_literal_dial_keeps_the_emitted_token_origin() {
+    let t = read_design("forma test\n\ndials\n  accent: color = #245f93\n\ntheme\n  control.accent = color-mix(in srgb, accent 60%, white)\n").unwrap();
+    assert_eq!(t[0]["origin"]["kind"], "token");
+    assert_eq!(t[0]["origin"]["name"], "control.accent");
+}
+#[test]
+fn computed_inherited_dial_keeps_its_existing_refusal() {
+    let e = read_design("forma test\n\ndials\n  accent: color = inherit\n\ntheme\n  control.accent = color-mix(in srgb, accent 60%, white)\n").unwrap_err();
+    assert!(e.contains("forma.inherit-computed"), "{e}");
+}
+
+#[test]
+fn publication_fixtures_query_work() {
+    let temp = tempfile::tempdir().unwrap();
+    let export = std::env::var_os("EXACT_OMITTED_PUBLICATIONS").map(std::path::PathBuf::from);
+    let dest = export.as_deref().unwrap_or(temp.path());
+    let mut accepted = 0;
+    for selection in ["static", "live", "routes-scroll"] {
+        for kind in ["nodes", "dials"] {
+            for count in [8, 64, 512] {
+                let app = tempfile::tempdir().unwrap();
+                fs::write(
+                    app.path().join("app.json"),
+                    include_str!("../../apps/hello/app.json"),
+                )
+                .unwrap();
+                let mut source = String::new();
+                if selection == "routes-scroll" {
+                    source.push_str(
+                        "routes nav\n  home \"/\" render=build\n  away \"/away\" render=build\n\n",
+                    );
+                }
+                source.push_str("component App\n");
+                if selection != "static" {
+                    source
+                        .push_str("  state count = 0\n  action increment\n    count = count + 1\n");
+                }
+                source.push_str(if selection == "routes-scroll" {
+                    "  view\n    column height=64 overflow-y=\"scroll\"\n"
+                } else {
+                    "  view\n    column\n"
+                });
+                for i in 0..if kind == "nodes" { count } else { 0 } {
+                    source.push_str(&format!("      text \"Retained {i}\"\n"));
+                }
+                source.push_str("      button color=\"control.accent\" testId=\"primary\"");
+                if selection != "static" {
+                    source.push_str(" press=increment");
+                }
+                source.push_str("\n        text \"Action\"\n");
+                if selection != "static" {
+                    source.push_str("      text `${count}` testId=\"count\"\n");
+                }
+                let mut design = String::from("forma counts\n\ndials\n  accent: color = inherit\n");
+                for i in 0..if kind == "dials" { count } else { 0 } {
+                    design.push_str(&format!("  spare{i}: color = inherit\n"));
+                }
+                design.push_str("\ntheme\n  control.accent = accent\n");
+                for i in 0..if kind == "dials" { count } else { 0 } {
+                    design.push_str(&format!("  extra{i} = spare{i}\n"));
+                }
+                fs::write(app.path().join("app.contract"), &source).unwrap();
+                fs::write(app.path().join("app.forma"), &design).unwrap();
+                let out = dest.join(format!("{selection}-{kind}-{count}"));
+                let result = exact_static_web::build(&exact_static_web::Build {
+                    app: app.path().into(),
+                    out,
+                    development: true,
+                    fragment: None,
+                });
+                assert_eq!(
+                    result.exit_code, 0,
+                    "{selection}/{kind}/{count}: {:?}",
+                    result.findings
+                );
+                accepted += 1;
+            }
+        }
+    }
+    assert_eq!(accepted, 18, "every generated publication is accepted");
+    eprintln!("query law publications: {accepted}/18 offered inputs accepted");
+}
+
+#[test]
+fn publication_fixtures_named_refusals() {
+    let temp = tempfile::tempdir().unwrap();
+    let export = std::env::var_os("EXACT_OMITTED_PUBLICATIONS").map(std::path::PathBuf::from);
+    let dest = export.as_deref().unwrap_or(temp.path());
+    for (name, design) in [
+        ("two-hop", "forma test\n\ndials\n  accent: color = inherit\n\ntheme\n  brand = accent\n  control.accent = brand\n"),
+        ("when", "forma test\n\naxes\n  tone = a | b\n\ndials\n  accent: color = inherit\n  other: color = inherit\n\ntheme\n  control.accent = accent\n    when tone=b: other\n"),
+        ("computed-literal", "forma test\n\ndials\n  accent: color = #245f93\n\ntheme\n  control.accent = color-mix(in srgb, accent 60%, white)\n"),
+    ] {
+        let app = design_app(design);
+        let result = exact_static_web::build(&exact_static_web::Build { app: app.path().into(), out: dest.join(name), development: true, fragment: None });
+        assert_eq!(result.exit_code, 0, "{name}: {:?}", result.findings);
+    }
+}
+
+fn same_release(
+    actual: &serde_json::Value,
+    expected: &serde_json::Value,
+) -> Result<(), &'static str> {
+    if actual != expected {
+        Err("release publication bytes changed")
+    } else {
+        Ok(())
+    }
+}
+
+#[test]
+fn omitted_radius_expansion_is_refused_by_name() {
+    let mut engine = Interim::new(&root().join("apps/forma-starter/app.contract"), 1).unwrap();
+    engine.open("/").unwrap();
+    let Answered::Node(Some(node)) = engine
+        .sync(Question::Find {
+            test_id: "starter-primary".into(),
+        })
+        .unwrap()
+    else {
+        panic!("mounted primary")
+    };
+    for property in [
+        "border_radius_top_left",
+        "border_radius_top_right",
+        "border_radius_bottom_left",
+        "border_radius_bottom_right",
+    ] {
+        let refusal = engine.style_trace(node, property).unwrap_err();
+        assert!(refusal.contains("dial-provenance.kind"), "{refusal}");
+    }
+}

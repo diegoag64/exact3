@@ -29,6 +29,11 @@ pub enum StyleOrigin {
         binding: Box<StyleOrigin>,
         links: Vec<StyleRange>,
     },
+    /// Omitted intent, followed by this reader's independently resolved default.
+    Omitted {
+        record: OmittedReader,
+        default: Box<StyleOrigin>,
+    },
     ComponentDefault {
         range: StyleRange,
     },
@@ -84,3 +89,16 @@ pub enum SelectionInput {
 }
 /// The subject first, followed by referenced ancestors, each stored once.
 pub type StyleTrace = Vec<StyleValue>;
+
+/// One unconditional alias to an inherited dial, with no observed value or owner.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OmittedReader {
+    pub token: String,
+    pub applying: StyleRange,
+    pub alias: StyleRange,
+    pub dial: String,
+    pub declaration: StyleRange,
+    pub kind: String,
+    pub value: String,
+}

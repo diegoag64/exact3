@@ -25,6 +25,7 @@ impl SourceMap {
     pub(super) fn selection_sites(&self, bytes: &[u8]) -> Result<Value, String> {
         let plan = exact_plan::Plan::decode(bytes).map_err(|e| e.to_string())?;
         let tokens = self.token_selections(&plan)?;
+        let omitted = self.omitted_sites()?;
         let mut rows = serde_json::Map::new();
         for s in &self.sites.selections {
             let candidates = s
@@ -35,10 +36,14 @@ impl SourceMap {
             let inputs=s.inputs.iter().map(|(name,span,code)| Ok(json!({"name":name,"range":self.selection_range(*span)?,"code":[code.offset,code.len]}))).collect::<Result<Vec<_>,String>>()?;
             rows.insert(s.key.to_string(),json!({"candidates":candidates,"winner":[s.winner.offset,s.winner.len],"guards":s.guards.iter().map(|c|[c.offset,c.len]).collect::<Vec<_>>(),"inputs":inputs}));
         }
-        if rows.is_empty() && tokens.as_object().is_none_or(|t| t.is_empty()) {
+        if rows.is_empty()
+            && tokens.as_object().is_none_or(|t| t.is_empty())
+            && omitted.as_object().is_none_or(|t| t.is_empty())
+        {
             return Ok(Value::Null);
         }
-        let mut out = json!({"rows":rows,"tokens":tokens});
+        let inputs: Vec<_> = self.sources.digested().map(|(_, digest)| digest).collect();
+        let mut out = json!({"rows":rows,"tokens":tokens,"omitted":omitted,"inputs":inputs});
         if let Some(program) = &self.sites.selection_program {
             // Keep byte-vector codecs out of shared compiler instantiations (LLP 1172.020 E10).
             out["program"] = Value::Array(program.encode().into_iter().map(Value::from).collect());

@@ -2,10 +2,29 @@
 // A held page (the helper's EXACT_SESSION_HOLD_PRESENTATION) applies and never presents.
 let hostApplied=0,hostPresented=0,hostStamp=null,hostRows=[],hostInput={},hostReading=false;
 for(const kind of ['click','input','popstate'])addEventListener(kind,event=>{hostInput[kind]={trusted:event.isTrusted,serial:(hostInput[kind]?.serial||0)+1};},true);
+let hostNodes=[],hostNamed=new Map(),hostNumbers=new WeakMap(),hostStyleVisits=0,hostIndexVisits=0,hostMutationVisits=0;
+function hostIndex(){
+  hostNodes=[...r.querySelectorAll('[data-site]')];hostIndexVisits+=hostNodes.length;hostNamed=new Map();hostNumbers=new WeakMap();
+  hostNodes.forEach((node,index)=>{hostIndexVisits++;hostNumbers.set(node,index);if(!hostNamed.has(node.dataset.testid))hostNamed.set(node.dataset.testid,node);});
+}
+function hostChanged(records){
+  let changed=false;
+  for(const record of records){
+    hostMutationVisits++;
+    if(record.type==='attributes')changed||=record.oldValue!==record.target.getAttribute(record.attributeName);
+    else for(const node of [...record.addedNodes,...record.removedNodes]){hostMutationVisits++;changed||=node.nodeType===1;}
+  }
+  if(changed)hostIndex();
+}
+const hostMutations=typeof MutationObserver==='function'?new MutationObserver(hostChanged):null;
+if(hostMutations){
+  hostMutations.observe(r,{subtree:true,childList:true,attributes:true,attributeOldValue:true,attributeFilter:['data-site','data-testid']});
+  hostIndex();
+}
 const hostCommit=commitView;
 commitView=()=>{
   const stamp=JSON.stringify(prepared);
-  hostCommit();
+  hostCommit();if(hostMutations)hostChanged(hostMutations.takeRecords());
   if(stamp!==hostStamp){
     hostStamp=stamp;hostRows=prepared;hostApplied++;
     const revision=hostApplied;
@@ -44,10 +63,16 @@ r.sessionHost={
     const [red,green,blue,alpha=1]=value.match(/[\d.]+/g).map(Number);
     return '#'+[red,green,blue,Math.round(alpha*255)].map(v=>Math.round(v).toString(16).padStart(2,'0')).join('');
   },
+  styleVisits:()=>hostStyleVisits,
+  styleIndexVisits:()=>hostIndexVisits,
+  styleMutationVisits:()=>hostMutationVisits,
   styleTrace(id,property){
+    if(!hostMutations)throw Error('Style provenance requires MutationObserver; use a browser session');
+    hostStyleVisits=0;
     const schema=hostStyleSchema[property];if(!schema)throw Error('No schema style property '+property+'; use a schema style property');
-    const nodes=[...r.querySelectorAll('[data-site]')],number=n=>nodes.indexOf(n),numeric=/^(?:node )?([0-9]+)$/.exec(id);
-    const first=numeric&&Number(numeric[1])<=0xffffffff?nodes[Number(numeric[1])]:this.node(id);if(!first)throw Error('No mounted node '+id+'; use a mounted test id or node number');
+    const number=n=>hostNumbers.get(n),numeric=/^(?:node )?([0-9]+)$/.exec(id);
+    hostStyleVisits++;
+    const first=numeric&&Number(numeric[1])<=0xffffffff?hostNodes[Number(numeric[1])]:hostNamed.get(id);if(!first)throw Error('No mounted node '+id+'; use a mounted test id or node number');
     const read=n=>{
       let binding=hostSites[n.dataset.site]?.origins.bindings[property];
       const entry=hostSites[n.dataset.site],css=hostProperties[property],selection=n.dataset.selection?JSON.parse(n.dataset.selection)[property]:undefined;
@@ -64,6 +89,13 @@ r.sessionHost={
         value='#'+[red,green,blue,Math.round(alpha*255)].map(v=>Math.round(v).toString(16).padStart(2,'0')).join('');
       }
       let own=binding&&n.style.getPropertyValue(css)!=='inherit',origin=own?binding:{kind:'default',owner:'css'};
+      const omitted=entry?.origins.omitted?.[property];
+      if(!own&&omitted){
+        if(omitted.refused)throw Error(omitted.refused);
+        for(const key of ['applying','alias','declaration']){hostStyleVisits++;const range=omitted.record?.[key];if(!range?.file||!(range.start<range.end))throw Error('Invalid omitted chain; rebuild development sites');}
+        origin={kind:'omitted',record:omitted.record,default:origin};
+        return [{node:number(n),property,value,origin}];
+      }
       if(!own&&schema.inherited){
         for(let parent=n.parentElement;parent&&parent!==r;parent=parent.parentElement){
           if(hostSites[parent.dataset.site]?.origins.bindings[property]){

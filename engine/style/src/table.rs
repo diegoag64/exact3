@@ -1,7 +1,11 @@
 //! The optional style reader owns selection decoding and its generic instantiations.
 use serde_json::Value;
 /// The optional selection decoder owns its payload beside the location-only table.
-pub struct SelectionTable(contract::DevelopmentTable, Value);
+pub struct SelectionTable(
+    contract::DevelopmentTable,
+    pub(super) Value,
+    pub(super) super::omitted::Records,
+);
 impl std::ops::Deref for SelectionTable {
     type Target = contract::DevelopmentTable;
     fn deref(&self) -> &Self::Target {
@@ -85,7 +89,7 @@ impl SelectionTable {
         let invalid = "development sites: corrupt table; rebuild the development bundle";
         if bytes.get(..4) != Some(b"XST\x02") {
             return contract::SourceMap::read_development_table(bytes, plan)
-                .map(|t| SelectionTable(t, Value::Null));
+                .map(|t| SelectionTable(t, Value::Null, Default::default()));
         }
         let end = bytes
             .len()
@@ -102,7 +106,8 @@ impl SelectionTable {
         original.extend_from_slice(locations);
         original.extend_from_slice(&Sha256::digest(&original));
         let locations = contract::SourceMap::read_development_table(&original, plan)?;
-        let selections = serde_json::from_slice(payload).map_err(|_| invalid)?;
-        Ok(SelectionTable(locations, selections))
+        let mut selections = serde_json::from_slice(payload).map_err(|_| invalid)?;
+        let omitted = super::omitted::decode(&mut selections)?;
+        Ok(SelectionTable(locations, selections, omitted))
     }
 }

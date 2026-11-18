@@ -48,6 +48,22 @@ impl Lowerer<'_> {
         let Some(t) = tags::tag(tag).or_else(|| native::tag(tag)) else {
             return Err(unknown_tag(tag, *span));
         };
+        let omitted_readers: Vec<_> = if self.sites.is_some() {
+            attrs
+                .iter()
+                .filter(|a| self.inherited_attr(a))
+                .flat_map(|a| {
+                    let Expr::Str(name, _) = &a.value else {
+                        unreachable!()
+                    };
+                    tags::rows(a)
+                        .into_iter()
+                        .map(move |row| (row, a.span, name.clone()))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let omitted = self.without_inherited(attrs);
         let attrs = omitted.as_ref().unwrap_or(attrs);
         // Two layout refusals the compiler can make without measuring
@@ -1082,6 +1098,7 @@ impl Lowerer<'_> {
                 origins.as_deref().expect("site origins"),
                 look_sites,
             );
+            site.omitted = omitted_readers;
             site.end = sites.extents.get(span).copied().unwrap_or(*span);
             site.part = self
                 .part_names

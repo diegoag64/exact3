@@ -49,6 +49,20 @@ fn origin(o: &StyleOrigin, app: &Path, out: &mut String) -> Result<(), String> {
                 }
             }
         }
+        StyleOrigin::Omitted { record, default } => {
+            out.push_str(&format!(
+                "  omitted {} at {}\n  alias {} at {}\n  dial {}: {} = {} at {}\n",
+                record.token,
+                range(&record.applying),
+                record.token,
+                range(&record.alias),
+                record.dial,
+                record.kind,
+                record.value,
+                range(&record.declaration)
+            ));
+            origin(default, app, out)?;
+        }
         StyleOrigin::Inherited { node, property } => {
             out.push_str(&format!("  inherited from node {node} {property}\n"))
         }

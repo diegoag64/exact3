@@ -101,7 +101,12 @@ budget_ms = 11200
 measured_ms = 5553
 # Processor readings_ms = [5420, 5553, 5360, 5431, 5351]
 package = "exact-session"
-paths = ["session", "cli", "engine", "apps/notes"]
+paths = [
+  "session", "cli", "engine", "apps/notes",
+  "apps/forma-starter/app.contract",
+  "apps/forma-starter/app.forma",
+  "apps/forma-starter/app.json",
+]
 reason = "All retained session seeds and the positive named-host notes walk block. The duplicate positive engine CLI notes walk and the two-session whole-record control run hourly; the engine slice, record seeds and host isolation remain blocking. Prepared binaries are immutable per harness; one schema listing serves every envelope check."
 
 [[unit]]

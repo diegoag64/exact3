@@ -225,9 +225,12 @@ grow = [
   [134, "Composition-aware refused text repair, range normalization, retained flat controls with direct Boolean leaf links and checked control-only transport selection; the complete checkbox script falls from 14360 to 7218 raw bytes, with 13160 measured source lines"],
   [78, "Unread resource remapping, ownership-based adoption and stationary ranges, validated size and document-specific first-paint classes with selected handler identities, a counted preactivation guard and independent byte refusals, including required formatting; the redundant viewport leaf adapter is deleted; 12478 to 12556 measured source lines"],
   [3, "A test-only module shares per-key recorded-file readers across the web acceptance checks; publication code is unchanged"],
+  [28, "Development omitted-reader projection and mounted-node indexing; release publications retain their bytes"],
+  [11, "The development node index consumes structural mutation records; scalar edits retain it, with counted real-DOM insertion/removal and excess-refresh seeds"],
   [64, "Unread controlled inputs keep one dirty set and repair it after accepted publication; numeric text leaves reuse scalar subscriptions so unrelated counter turns visit no retained control siblings; checked attachment hooks and refusal seeds qualify 13305 source lines"],
   [16, "Numeric range readers capture their observed bounds and perform the complete runner sanitization, with a final clamp and 49-case oracle comparison; 13321 measured source lines"],
   [50, "One validated outer box shadow uses the shared typed CSS printer; state-bound shadows select existing transactional style bindings and shadow documents declare automatic light and dark schemes. Shadow-free publications retain their bytes."],
+  [3, "Hostless publications run without a style observer and unsupported provenance reads name the browser requirement"],
 ]
 
 [[piece]]
@@ -410,6 +413,7 @@ grow = [
   [138, "`style` and `why <node> <property>` print each resolved value's chain of origins with source-backed token names, and select the reader"],
   [22, "A build target reads its existing host record without launching or moving the checkpoint"],
   [37, "Style and why print the selected declaration, current decision inputs and losing declarations"],
+  [14, "Print the omitted binding, alias and dial before the independently resolved reader default"],
   [3, "Local closure lint scopes retain complete protocol replies for diagnostics without changing the boundary types"],
 ]
 # +4 (alist1) buys `scroll --to <px>` (session/src/cli.rs).
@@ -532,6 +536,7 @@ grow = [
   [27, "Image natural sizes: a cleared source removes its size in one turn, conflicting sizes for one image are refused before unchanged ones are filtered, and the refused seeds run through the same path"],
   [3, "The optional native completion audit compiles the shell with an explicit refusal arm"],
   [39,"Pinned formatting and the selected vector publisher reads plan identities for its live instances and validates icon-button input."],
+  [108, "Typed omitted binding, alias and dial records are decoded at development table installation and queried without scanning other records"],
 ]
 # +39: the development screen read and the state read (root paths in, persisted values out),
 # generic over the engine so an app that never asks links none of it; the evaluator is the session's.

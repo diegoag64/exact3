@@ -633,3 +633,75 @@ fn a_tag_default_is_not_attributed_to_a_class_or_state_that_did_not_apply() {
         }
     }
 }
+
+#[test]
+#[ignore = "real browser omitted provenance acceptance runs hourly"]
+fn omitted_accent_reaches_style_and_why_on_both_readers() {
+    use std::sync::Arc;
+    let scratch = support::Scratch::new("omitted-verbs");
+    for (name, text) in [
+        (
+            "app.contract",
+            include_str!("../../apps/forma-starter/app.contract"),
+        ),
+        (
+            "app.forma",
+            include_str!("../../apps/forma-starter/app.forma"),
+        ),
+        (
+            "app.json",
+            include_str!("../../apps/forma-starter/app.json"),
+        ),
+    ] {
+        std::fs::write(scratch.0.join(name), text).unwrap();
+    }
+    let dir = exact_session::default_dir(&scratch.0).unwrap();
+    let hosts = exact_session::Hosts::default().carrier(
+        "web",
+        Arc::new(|app, dir| Ok(Box::new(exact_session_web::Web::launch_at(app, dir)?))),
+    );
+    exact_session::start_for(
+        Some(&scratch.0),
+        &dir,
+        exact_session::interim_for(&scratch.0, &dir),
+        hosts,
+    )
+    .unwrap();
+    let result = std::panic::catch_unwind(|| {
+        let mut reference = None;
+        for web in [false, true] {
+            let words = |verb: &str, rest: &[&str]| {
+                let args = support::walk::aimed(web.then_some("web"), &[&[verb], rest].concat());
+                support::exact(&scratch.0, &args).unwrap()
+            };
+            assert_eq!(words("open", &["/"])["verdict"], "pass");
+            let styled = words("style", &["starter-primary", "text_color"]);
+            assert_eq!(styled["verdict"], "pass", "{styled}");
+            let origin = &styled["result"]["origin"];
+            assert_eq!(origin["kind"], "omitted", "{styled}");
+            assert_eq!(origin["record"]["token"], "control.accent");
+            assert_eq!(origin["record"]["dial"], "accent");
+            assert_eq!(origin["default"], json!({"kind":"default","owner":"css"}));
+            if let Some(reference) = &reference {
+                assert_eq!(origin, reference);
+            } else {
+                reference = Some(origin.clone());
+            }
+            let why = words("why", &["starter-primary", "text_color"]);
+            assert_eq!(why["result"]["why"]["style"], styled["result"]["chain"]);
+            let text = why["result"]["text"].as_str().unwrap();
+            for expected in [
+                "omitted control.accent",
+                "alias control.accent",
+                "dial accent: color = inherit",
+                "CSS default",
+            ] {
+                assert!(text.contains(expected), "{text}");
+            }
+        }
+    });
+    exact_session::close(&dir).unwrap();
+    if let Err(error) = result {
+        std::panic::resume_unwind(error);
+    }
+}

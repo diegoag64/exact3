@@ -6,6 +6,7 @@ use exact_plan::Plan;
 use exact_runner::{agent, Runner};
 use exact_style_api::*;
 use serde_json::Value as Json;
+mod omitted;
 mod selection;
 mod table;
 pub use table::SelectionTable;
@@ -156,6 +157,18 @@ fn read_trace<S: Answering>(
         return Ok(trace);
     }
     if source.is_none() {
+        if let Some(record) = key.map(|key| table.omitted(key)).transpose()?.flatten() {
+            return Ok(vec![StyleValue {
+                selection,
+                node,
+                property: property.into(),
+                value,
+                origin: StyleOrigin::Omitted {
+                    record,
+                    default: Box::new(StyleOrigin::Default { owner }),
+                },
+            }]);
+        }
         return Ok(vec![StyleValue {
             selection,
             node,
