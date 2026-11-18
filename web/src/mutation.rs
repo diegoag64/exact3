@@ -202,10 +202,21 @@ pub(crate) fn script(
     } else {
         String::new()
     };
+    let local_controls = !development
+        && crate::projection::nodes::controlled(plan)
+        && plan.fetches.is_empty()
+        && plan.resources.is_empty()
+        && plan.mutations.is_empty()
+        && plan.router.is_none()
+        && plan.timers.is_empty()
+        && plan.facts.cold_region.is_none()
+        && !crate::commands::enabled(plan);
     let runtime = if plan.facts.cold_region.is_some() {
-        include_str!("region-turn.js")
+        include_str!("region-turn.js").to_owned()
+    } else if local_controls {
+        trim_local_controls(include_str!("mutation.js"))?
     } else {
-        include_str!("mutation.js")
+        include_str!("mutation.js").to_owned()
     }
     .replace(
         "/*finite*/",
@@ -260,7 +271,7 @@ pub(crate) fn script(
     let runtime = crate::number_rows::wire(plan, runtime, true)?;
     let runtime = crate::commands::wire(plan, runtime)?;
     let runtime = crate::admission::clock::wire(plan, runtime)?;
-    let runtime = if plan.facts.cold_region.is_none() {
+    let runtime = if plan.facts.cold_region.is_none() && !local_controls {
         crate::resource::sources::wire(plan, runtime)?
     } else {
         runtime
@@ -508,5 +519,95 @@ fn seeded_member_target_hooks_refuse_absent_and_duplicate_anchors() {
                 .unwrap_err()
                 .contains(MEMBER_TARGET)
         );
+    }
+}
+
+// Local pages omit delivery definitions and helpers over empty tables.
+// The empty-table helpers' turn calls are removed with their definitions.
+const LOCAL_UNUSED: &[&str] = &[
+    "function reconcile(",
+    "const requestFor=",
+    "const encode=",
+    "/*finite*/function scalar(",
+    "function array(",
+    "function field(",
+    "function basis(",
+    "function sync(",
+    "function idle(",
+    "function scan(",
+    "function send(",
+    "function gates(",
+    "function carry(",
+    "function release(",
+    "function schedule(",
+    "function decodeReply(",
+    "function jsonError(",
+    "function conclude(",
+    "function deliver(",
+    "function complete(",
+    "function land(",
+    "const session=",
+];
+const LOCAL_HOOKS: &[(&str, &str)] = &[
+    ("ticket=0,", ""),
+    ("pumping=false,wake=null,", ""),
+    ("sample=/*clock.sample*/()=>performance.now(),", ""),
+    ("for(const m of ended)reconcile(m);sync();gates();", ""),
+    ("release();scan(true);", ""),
+    ("scan(false);", ""),
+    ("schedule();return verdict;", "return verdict;"),
+];
+fn trim_local_controls(source: &str) -> Checked<String> {
+    let mut source = source.to_owned();
+    for prefix in LOCAL_UNUSED
+        .iter()
+        .copied()
+        .chain(["addEventListener('pagehide',event=>{"])
+    {
+        let rows = source
+            .lines()
+            .filter(|line| line.starts_with(prefix))
+            .collect::<Vec<_>>();
+        if rows.len() != 1 {
+            return Err(format!(
+                "Local controls need one {prefix} declaration; restore its runtime row"
+            ));
+        }
+        let replacement = if prefix.starts_with("addEventListener") {
+            "addEventListener('pagehide',event=>{if(event.persisted)return;hidden=true;verdict='Accepted';});"
+        } else if prefix.starts_with("/*finite*/") {
+            "/*finite*/"
+        } else {
+            ""
+        };
+        source = crate::active::events::replace_once(&source, rows[0], replacement)?;
+    }
+    for &(from, to) in LOCAL_HOOKS {
+        source = crate::active::events::replace_once(&source, from, to)?;
+    }
+    Ok(source)
+}
+#[test]
+fn seeded_local_control_selection_requires_each_declared_row_and_hook() {
+    let source = include_str!("mutation.js");
+    let selected = trim_local_controls(source).unwrap();
+    for prefix in LOCAL_UNUSED {
+        assert!(!selected.lines().any(|line| line.starts_with(prefix)));
+        let row = source
+            .lines()
+            .find(|line| line.starts_with(prefix))
+            .unwrap();
+        for replacement in [String::new(), format!("{row}\n{row}")] {
+            let error = trim_local_controls(&source.replace(row, &replacement)).unwrap_err();
+            assert!(error.contains(prefix), "{error}");
+        }
+    }
+    for &(hook, _) in LOCAL_HOOKS {
+        for replacement in [String::new(), hook.repeat(2)] {
+            assert!(
+                trim_local_controls(&source.replace(hook, &replacement)).is_err(),
+                "{hook}"
+            );
+        }
     }
 }

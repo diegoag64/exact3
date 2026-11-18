@@ -1036,7 +1036,6 @@ mod image_hint_tests;
 
 pub(crate) fn stepped_range(plan: &Plan, site: usize) -> bool {
     literal(plan, site, PropId::Type).as_deref() == Some("range")
-        && has_prop(plan, site, PropId::Step)
 }
 pub(crate) fn range_min(plan: &Plan, site: usize, scope: &Scope) -> Result<String, String> {
     let Some(binding) = binding(plan, site, PropId::Min) else {

@@ -1,0 +1,4 @@
+[native_checkbox_page]
+# The complete release script of one state-bound checkbox, with no source, mutation, route or timer.
+raw = 7218
+brotli = 2322

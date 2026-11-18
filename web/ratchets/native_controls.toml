@@ -1,3 +1,4 @@
 [native_controls]
-brotli = 102
-raw = 201
+# Immediate repairs and an independent observation replace the activation, selection and end helpers.
+raw = 227
+brotli = 112

@@ -275,7 +275,7 @@ pub(crate) fn runtime(
             };
             let drop = if readers { "controlDrop(node);" } else { "" };
             hook(html, removal, &format!("for(const node of old.values()){{if(parent.localName==='select')parent._choices=null;{drop}node.remove();}}"), "option removal invalidation")?;
-            hook(html, "function controlRepair(n){", &format!("{}function controlRepair(n){{if(n.localName==='select'){{if(n._control)controlSelect(n);return;}}", include_str!("select.js")), "selected identity helper")?;
+            hook(html, "function controlRepair(n){if(n._clickReading)return;", &format!("{}function controlRepair(n){{if(n._clickReading)return;if(n.localName==='select'){{if(n._control)controlSelect(n);return;}}", include_str!("select.js")), "selected identity helper")?;
         }
         hook(
             html,
@@ -300,7 +300,7 @@ pub(crate) fn runtime(
             hook(
                 html,
                 anchor,
-                &format!("{anchor}function controlNumber(value){{return Number(value)}}"),
+                &format!("{anchor}function controlNumber(value,step){{const n=Number(value);return step?.toLowerCase()==='any'?n:Math.round(Math.abs(n)*1e9)/1e9*Math.sign(n)}}"),
                 "range numeric input",
             )?;
         }
@@ -480,7 +480,7 @@ fn control_runtime(
     text: bool,
 ) -> Result<(), String> {
     if checked {
-        hook(html, "if(name==='value'){", "if(name==='checked'&&row.control){node.checkedModel=value!==null;if(node.checked!==node.checkedModel)node.checked=node.checkedModel;}else if(name==='value'){", "controlled checked property")?;
+        hook(html, "if(name==='value'){", "if(name==='checked'&&row.control){node.checkedModel=value!==null;if(!node._clickReading&&node.checked!==node.checkedModel)node.checked=node.checkedModel;}else if(name==='value'){", "controlled checked property")?;
     }
     hook(
         html,
@@ -492,7 +492,7 @@ fn control_runtime(
         hook(html,"if(!node.composing&&!node._eventComposing&&node.value!==node.model)node.value=node.model;","if(!node.composing&&!node._eventComposing&&node.value!==node.model)node.value=node.model;if(node.type==='range')node._painted=node.value;","native range normalization")?;
     }
     if html.contains("repair(node);") || html.contains("&&repair(n)") {
-        hook(html,"function repair(node){if(node.model!==undefined&&!node.composing&&!node._eventComposing&&node.value!==node.model)node.value=node.model;}","function repair(node){controlRepair(node)}","cached control repair")?;
+        hook(html,"function repair(node){if(node.model!==undefined&&!node.composing&&!node._eventComposing&&node.value!==node.model)node.value=node.model;}","function repair(node){if(!node._control)controlRepair(node)}","cached control repair")?;
     }
     if html.contains("function input(node){") || html.contains("input(node);") {
         hook(
@@ -547,6 +547,8 @@ fn control_runtime(
             "for(const node of old.values()){controlDrop(node);node.remove();}",
             "control observation retirement",
         )?;
+    }
+    if readers || text {
         hook(
             html,
             "node._press(e)",
@@ -570,7 +572,7 @@ fn control_runtime(
     } else {
         "n._eventRun(e)"
     };
-    if readers && html.contains("function attachEvent(") {
+    if (readers || text) && html.contains("function attachEvent(") {
         hook(
             html,
             call,
@@ -591,6 +593,8 @@ fn control_runtime(
     };
     let observation = if readers {
         include_str!("controls.js")
+    } else if text {
+        "function controlRun(n,e,run){try{return run(e)}finally{controlRepair(n)}}"
     } else {
         ""
     };
@@ -598,7 +602,7 @@ fn control_runtime(
         html,
         anchor,
         &format!(
-            "{anchor}{observation}function controlRepair(n){{{checked}if(n.model!==undefined&&!n.composing&&!n._eventComposing&&n.value!=={value})n.value={value};}}"
+            "{anchor}{observation}function controlRepair(n){{if(n._clickReading)return;{checked}if(n.model!==undefined&&!n.composing&&!n._eventComposing&&n.value!=={value})n.value={value};}}"
         ),
         "control repair",
     )?;

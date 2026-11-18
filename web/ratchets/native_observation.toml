@@ -1,3 +1,4 @@
 [native_observation]
-brotli = 429
-raw = 1155
+# Reader-aware click repair and cancellation cleanup retain one platform reading.
+raw = 1570
+brotli = 547

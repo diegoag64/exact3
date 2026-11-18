@@ -1,3 +1,4 @@
 [native_checkbox]
-brotli = 166
-raw = 422
+# Checked-property projection defers reader-owned click paint across the whole turn.
+raw = 469
+brotli = 181

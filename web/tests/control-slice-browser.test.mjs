@@ -70,12 +70,12 @@ function workProbe(s,seed=''){
  s=once(s,'function turn(body){','function turn(body){controlWork.turns++;');
  s=once(s,'let cursor=parent.firstElementChild;for(const row of rows){','let cursor=parent.firstElementChild;for(const row of rows){controlWork.rows++;');
  if(s.includes('function controlRead(n){')){
-  const read="n.type==='checkbox'?{checked:n.checked}:{value:n.value}";
+  const read="n.type==='checkbox'?{checked:n.checked}:{value:n.value,step:n.step}";
   let body=read;if(seed==='read')body=`(n.type==='checkbox'?n.checked:n.value,${read})`;
   s=once(s,'function controlRead(n){return '+read+'}', 'function controlRead(n){controlWork.snapshots++;controlWork.reading=true;try{return '+body+'}finally{controlWork.reading=false}}');
  }
  if(s.includes('function controlSelect(n){'))s=once(s,'for(let i=1;i<n.options.length;i++){','for(let i=1;i<n.options.length;i++){controlWork.options++;');
- if(seed==='walk')s=once(s,'controlRepair(n)}}',"for(const c of r.querySelectorAll('input,select')){controlWork.scans++;controlRepair(c)}controlRepair(n)}}");
+ if(seed==='walk')s=once(s,'if(!pending)controlRepair(n)',"if(!pending){for(const c of r.querySelectorAll('input,select')){controlWork.scans++;controlRepair(c)}controlRepair(n)}");
  return s;
 }
 function workFailures(r,readers,observations,changes=readers){return r.snapshots!==observations||r.reads!==observations||r.turns!==readers||r.writes>changes||r.rows>8*readers||r.options!==0||r.scans!==0}

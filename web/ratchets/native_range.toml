@@ -1,3 +1,4 @@
 [native_range]
-brotli = 29
-raw = 51
+# Only numeric control events link this conversion helper.
+raw = 139
+brotli = 97

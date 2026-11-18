@@ -1,3 +1,4 @@
+const _: &str = include_str!("../ratchets/native_checkbox_page.toml");
 const _: &str = include_str!("../ratchets/native_checkbox.toml");
 const _: &str = include_str!("../ratchets/native_choices.toml");
 const _: &str = include_str!("../ratchets/native_controls.toml");
@@ -1069,4 +1070,21 @@ fn native_model_writer_variants_stay_under_their_byte_rows() {
             helper.as_bytes(),
         );
     }
+}
+
+#[test]
+fn one_checkbox_whole_script_stays_under_its_byte_row() {
+    let source = include_str!("fixtures/one-checkbox.contract");
+    let plan = contract::compile(source).unwrap();
+    assert!(plan.fetches.is_empty() && plan.resources.is_empty() && plan.mutations.is_empty());
+    assert!(plan.router.is_none() && plan.timers.is_empty());
+    let html = publish("one-checkbox-bytes", source, false);
+    let script = html
+        .split_once("<script>")
+        .unwrap()
+        .1
+        .split_once("</script>")
+        .unwrap()
+        .0;
+    check_helper("native_checkbox_page", script.as_bytes());
 }

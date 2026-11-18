@@ -2,14 +2,35 @@
 use crate::{active, plan::Plan};
 use exact_plan::{BindingKind, NodesId, Opcode, TypeKind};
 use std::collections::BTreeSet;
+pub(crate) fn flat_controls(plan: &Plan) -> bool {
+    plan.router.is_none()
+        && plan.fetches.is_empty()
+        && plan.resources.is_empty()
+        && plan.mutations.is_empty()
+        && plan.derives.is_empty()
+        && plan.timers.is_empty()
+        && plan.slots.iter().all(|s| s.owner.is_none())
+        && !plan
+            .regions
+            .iter()
+            .any(|r| r.kind == exact_plan::RegionKind::Each)
+        && crate::projection::nodes::controlled(plan)
+        && plan.nodes.iter().enumerate().any(|(site, node)| {
+            node.node_type == exact_kernel::NodeType::Control as u8
+                && !crate::projection::nodes::needs_control(plan, site, &node)
+        })
+}
 pub(crate) fn slots<'a>(plan: &'a Plan) -> &'a BTreeSet<u32> {
     plan.facts.leaf_slots.get_or_init(|| {
+        let flat = flat_controls(plan);
         let mut eligible = active::writable(plan)
             .iter()
             .copied()
             .filter(|id| {
                 let slot = &plan.slots[*id as usize];
-                slot.owner.is_none() && plan.type_(slot.ty).kind == TypeKind::String
+                slot.owner.is_none()
+                    && (plan.type_(slot.ty).kind == TypeKind::String
+                        || flat && plan.type_(slot.ty).kind == TypeKind::Bool)
             })
             .collect::<BTreeSet<_>>();
         let mut observed = BTreeSet::new();
@@ -39,6 +60,10 @@ pub(crate) fn slots<'a>(plan: &'a Plan) -> &'a BTreeSet<u32> {
                 let reads = active::access(plan, binding.expr, Opcode::LoadSlot);
                 if repeated {
                     observed.extend(reads.iter().copied());
+                } else if flat {
+                    observed.extend(reads.iter().copied().filter(|id| {
+                        plan.type_(plan.slots[*id as usize].ty).kind == TypeKind::Bool
+                    }));
                 }
                 let ops = exact_runner::vm::instructions(plan.code(binding.expr))
                     .map(Result::unwrap)
@@ -50,7 +75,16 @@ pub(crate) fn slots<'a>(plan: &'a Plan) -> &'a BTreeSet<u32> {
                         exact_kernel::PropId::Text as u16,
                         exact_kernel::PropId::Value as u16,
                     ]
-                    .contains(&binding.id);
+                    .contains(&binding.id)
+                    || flat
+                        && binding.kind == BindingKind::Prop
+                        && matches!(
+                            exact_kernel::PropId::from_wire(binding.id),
+                            Some(
+                                exact_kernel::PropId::Checked
+                                    | exact_kernel::PropId::AccessibilityChecked
+                            )
+                        );
                 if !leaf || !direct || !plain {
                     eligible.retain(|id| !reads.contains(id));
                 }

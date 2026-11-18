@@ -21,11 +21,8 @@ pub(crate) fn selection(plan: &Plan) -> (bool, bool) {
     let retained = plan.regions.iter().any(|r| {
         r.kind == exact_plan::RegionKind::Each && crate::regions::included(plan, r.parent, r.arm)
     });
-    let select = crate::projection::nodes::controlled(plan)
-        && plan.nodes.iter().any(|n| {
-            crate::projection::nodes::plan_element(plan, &n).is_ok_and(|(tag, _)| tag == "select")
-        });
-    (derive, derive || retained || select)
+    let controls = crate::projection::nodes::controlled(plan);
+    (derive, derive || retained || controls)
 }
 pub(crate) fn scoped(plan: &Plan) -> bool {
     plan.facts.cold_region.is_none()
@@ -34,7 +31,9 @@ pub(crate) fn scoped(plan: &Plan) -> bool {
             || plan.regions.iter().any(|r| {
                 r.kind == exact_plan::RegionKind::Each
                     && crate::regions::included(plan, r.parent, r.arm)
-            }))
+            })
+            || crate::leaf_updates::flat_controls(plan)
+                && !crate::leaf_updates::slots(plan).is_empty())
 }
 pub(crate) const EQUALITY: &str = include_str!("cache-equal.js");
 pub(crate) const RUNTIME: &str = include_str!("bindings.js");

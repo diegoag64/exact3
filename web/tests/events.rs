@@ -944,3 +944,48 @@ fn recorded_directory_checks() {
         "altered-record seed"
     );
 }
+
+#[test]
+#[ignore = "compares the control-free publications with a current main control build"]
+fn control_free_apps_keep_current_main_artifacts() {
+    let path = std::env::var("EXACT_ROOT_PUBLICATIONS")
+        .expect("set EXACT_ROOT_PUBLICATIONS to the current main control-build matrix");
+    let baseline: PageHashes = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let mut expected = PageHashes::new();
+    let mut actual = PageHashes::new();
+    for (app, files) in baseline {
+        let plan = contract::compile_path(&root().join(&app).join("app.contract")).unwrap();
+        if plan.nodes.iter().any(|n| {
+            n.node_type == exact_kernel::NodeType::Control as u8
+                && n.bindings.iter().any(|id| {
+                    let b = plan.binding(id);
+                    b.kind == exact_plan::BindingKind::Prop
+                        && b.id == exact_kernel::PropId::Type as u16
+                        && exact_runner::vm::instructions(plan.code(b.expr)).any(|op| {
+                            op.is_ok_and(|op| {
+                                op.op == exact_plan::Opcode::Str
+                                    && matches!(
+                                        plan.str(exact_plan::StrId(op.args[0] as u32)),
+                                        "checkbox" | "switch" | "range" | "select"
+                                    )
+                            })
+                        })
+                })
+        }) {
+            continue;
+        }
+        actual.extend(publication_hashes(&app));
+        expected.insert(app, files);
+    }
+    assert!(
+        expected.len() >= 20,
+        "retain the control-free publication corpus"
+    );
+    let failures = page_failures(&expected, &actual);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    println!(
+        "CONTROL_FREE_MAIN_IDENTITY={} apps, {} artifacts",
+        actual.len(),
+        actual.values().map(|files| files.len()).sum::<usize>()
+    );
+}
