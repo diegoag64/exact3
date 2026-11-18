@@ -286,20 +286,24 @@ fn root_all_published_artifacts_keep_main_bytes() {
     assert!(apps.len() >= 21, "retain every previously published app");
     let path =
         std::env::var("EXACT_ROOT_PUBLICATIONS").expect("name the pinned main publication matrix");
-    if std::env::var("EXACT_ROOT_RECORD").as_deref() != Ok("1") {
-        let pinned: PageHashes = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        apps = pinned.into_keys().collect();
+    let recording = std::env::var("EXACT_ROOT_RECORD").as_deref() == Ok("1");
+    let pinned: PageHashes = match std::fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).unwrap(),
+        Err(error) if recording && error.kind() == std::io::ErrorKind::NotFound => {
+            PageHashes::new()
+        }
+        Err(error) => panic!("cannot read the pinned publication matrix: {error}"),
+    };
+    if recording {
+        apps.extend(pinned.keys().cloned());
+    } else {
+        apps = pinned.keys().cloned().collect();
     }
     let actual: PageHashes = apps
         .iter()
         .flat_map(|app| publication_hashes(app))
         .collect();
-    let path =
-        std::env::var("EXACT_ROOT_PUBLICATIONS").expect("name the pinned main publication matrix");
-    if std::env::var("EXACT_ROOT_RECORD").as_deref() == Ok("1") {
-        std::fs::write(&path, serde_json::to_vec(&actual).unwrap()).unwrap();
-    }
-    let expected: PageHashes = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let expected = if recording { actual.clone() } else { pinned };
     assert!(
         actual.len() >= 25 && actual.values().map(|files| files.len()).sum::<usize>() >= 80,
         "retain at least 25 accepted apps and 80 published artifacts"
@@ -326,6 +330,9 @@ fn root_all_published_artifacts_keep_main_bytes() {
     }
     let failures = page_failures(&expected, &actual);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+    if recording {
+        std::fs::write(&path, serde_json::to_vec(&actual).unwrap()).unwrap();
+    }
     println!(
         "ROOT_PAGE_IDENTITY={} apps, {} artifacts, {} HTML pages",
         actual.len() - 1,

@@ -111,6 +111,28 @@ fn published_fixture_controls_have_no_web_table_refusals() {
         assert!(a["web"].is_null(), "{name}: {}", a["web"]);
     }
 }
+
+#[test]
+fn a_source_only_fixture_counts_the_missing_manifest() {
+    let app = root().join("apps/web-fixture/turn-shop/back-members");
+    let (plan, map) = contract::compile_path_mapped(&app.join("app.contract")).unwrap();
+    let findings = audit(&plan, &map, &app);
+    for stage in ["apple", "web"] {
+        let missing = findings[stage]
+            .as_object()
+            .unwrap()
+            .iter()
+            .filter(|(class, _)| {
+                class.starts_with(match stage {
+                    "apple" => "manifest unavailable:",
+                    _ => "Cannot read app.json:",
+                })
+            })
+            .map(|(_, finding)| finding["count"].as_u64().unwrap())
+            .sum::<u64>();
+        assert_eq!(missing, 1, "{stage}: {findings}");
+    }
+}
 #[test]
 fn every_recorded_publication_has_a_clean_web_audit() {
     let reading: Value = serde_json::from_str(include_str!("../data/web-now.json")).unwrap();

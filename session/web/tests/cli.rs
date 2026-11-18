@@ -220,11 +220,11 @@ fn four_rows(name: &str) {
     let app = scratch.path().join("app");
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let spec = if name == "feed" {
-        walk::interfaces::feed(&app, &repo.join("apps/web-fixture/feed"));
+        walk::interfaces::fixtures::feed(&app, &repo.join("apps/web-fixture/feed"));
         &walk::interfaces::FEED
     } else {
         copy(&repo.join("apps/notes"), &app);
-        walk::interfaces::notes(&app);
+        walk::interfaces::fixtures::notes(&app);
         &walk::interfaces::NOTES
     };
     let dir = exact_session::default_dir(&app).unwrap();

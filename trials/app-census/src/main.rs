@@ -1,18 +1,7 @@
 //! Read-only pipeline trial; counts plan sites, never repairs an app.
-#![allow(dead_code)]
-// Source-imported tests resolve their fixtures relative to the web crate.
-#[cfg(test)]
-macro_rules! env {
-    ("CARGO_MANIFEST_DIR") => { concat!(std::env!("CARGO_MANIFEST_DIR"), "/../../web") };
-    ($($t:tt)*) => { std::env!($($t)*) };
-}
-// Keep the publisher module graph and its crate-root references together.
-#[allow(unused_imports)]
-#[path = "../../../web/src/lib.rs"]
-mod publisher;
 use exact_engine_api::{Engine, Metrics, Platform};
 use exact_engine_interim::{Interim, DEFAULT_VIEWPORT};
-use publisher::*;
+use exact_plan::{BindingKind, Code, Opcode, Plan, StrId};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
@@ -46,6 +35,7 @@ fn public(s: &str) -> String {
 fn loc(path: &Path, line: u32, col: u32) -> String {
     format!("{}:{line}:{col}", public(&path.display().to_string()))
 }
+#[cfg(test)]
 fn survey(app: &Path) -> Value {
     survey_mode(app, false)
 }
@@ -109,7 +99,16 @@ fn survey_mode(app: &Path, apple: bool) -> Value {
                                     .map(|r| r.map(|r| format!("{:?}", r.header)))
                             }
                         });
-                out["engine"] = json!({"capabilities":names.iter().map(|n|json!({"name":n,"available":true,"implementation":"copied runner; selected by required_links"})).collect::<Vec<_>>(),"sources":plan.resources.iter().map(|r|json!({"resource":plan.str(r.name),"source":plan.str(r.source),"seeded_bytes":r.initial.len,"carrier":if ["exactActivities","exactDelivery","exactViewport","exactTime","exactPage","exactTransport"].contains(&plan.str(r.source)){"copied built-in"}else if plan.fetches.iter().any(|f|plan.str(plan.sources[f.source.0 as usize].name)==plan.str(r.source)){"declared fetch"}else{"no interim app-data carrier"}})).collect::<Vec<_>>(),"links":names,"first_scene": opened, "raw_boot": projection::boot(plan.clone(), "/").map(|_| "opened").map_err(|e|e.message)});
+                let raw_boot = exact_runner::Runner::boot(
+                    plan.clone(),
+                    (),
+                    exact_kernel::Kernel::with_monospace(),
+                    Default::default(),
+                    "/",
+                )
+                .map(|_| "opened")
+                .map_err(|error| format!("Static settlement failed: {error:?}"));
+                out["engine"] = json!({"capabilities":names.iter().map(|n|json!({"name":n,"available":true,"implementation":"copied runner; selected by required_links"})).collect::<Vec<_>>(),"sources":plan.resources.iter().map(|r|json!({"resource":plan.str(r.name),"source":plan.str(r.source),"seeded_bytes":r.initial.len,"carrier":if ["exactActivities","exactDelivery","exactViewport","exactTime","exactPage","exactTransport"].contains(&plan.str(r.source)){"copied built-in"}else if plan.fetches.iter().any(|f|plan.str(plan.sources[f.source.0 as usize].name)==plan.str(r.source)){"declared fetch"}else{"no interim app-data carrier"}})).collect::<Vec<_>>(),"links":names,"first_scene": opened, "raw_boot": raw_boot});
             }
         }
     }
@@ -381,9 +380,28 @@ fn line(path: &str, needle: &str) -> String {
         + 1;
     format!("{path}:{n}")
 }
-fn audit(p: &exact_plan::Plan, map: &contract::SourceMap, app: &Path) -> Value {
-    let wrapped = plan::Plan::new(p);
-    let p = &wrapped;
+fn literal_text(plan: &Plan, code: Code) -> Option<&str> {
+    let mut instructions = exact_runner::vm::instructions(plan.read_code(plan.code(code)).0);
+    let literal = instructions.next()?.ok()?;
+    let end = instructions.next()?.ok()?;
+    (literal.op == Opcode::Str && end.op == Opcode::Return && instructions.next().is_none())
+        .then(|| plan.str(StrId(literal.args[0] as u32)))
+}
+
+fn string_prop<'a>(
+    plan: &'a Plan,
+    node: &exact_plan::NodesRow,
+    id: exact_kernel::PropId,
+) -> Option<&'a str> {
+    let binding = node
+        .bindings
+        .iter()
+        .map(|binding| plan.binding(binding))
+        .find(|binding| binding.kind == BindingKind::Prop && binding.id == id as u16)?;
+    literal_text(plan, binding.expr)
+}
+
+fn audit(p: &Plan, map: &contract::SourceMap, app: &Path) -> Value {
     use exact_kernel::{NodeType as N, PropId as P};
     use exact_plan::BindingKind as B;
     let mut f = Findings::default();
@@ -407,8 +425,6 @@ fn audit(p: &exact_plan::Plan, map: &contract::SourceMap, app: &Path) -> Value {
     };
     let styles = schema["styles"].as_array().unwrap();
     let props = schema["props"].as_array().unwrap();
-    let manifest: Value =
-        serde_json::from_slice(&std::fs::read(app.join("app.json")).unwrap()).unwrap();
     let add = |f: &mut Findings, stage: &str, class: String, site: String, location: String| {
         f.add(
             stage,
@@ -422,10 +438,10 @@ fn audit(p: &exact_plan::Plan, map: &contract::SourceMap, app: &Path) -> Value {
     for (i, n) in p.nodes.iter().enumerate() {
         let at = node_loc(map, i);
         let name = node_name(n.node_type);
-        let control = projection::props::literal(p, i, P::Type);
+        let control = string_prop(p, &n, P::Type);
         let mut kind_props = exact_kernel::PropList::default();
         for prop in [P::Type, P::AccessibilityRole] {
-            if let Some(value) = projection::props::literal(p, i, prop) {
+            if let Some(value) = string_prop(p, &n, prop) {
                 kind_props.set(prop, exact_kernel::PropValue::Str(value.into()));
             }
         }
@@ -450,7 +466,7 @@ fn audit(p: &exact_plan::Plan, map: &contract::SourceMap, app: &Path) -> Value {
                 "apple",
                 format!(
                     "scene.kind:{name}{}",
-                    control.as_ref().map_or(String::new(), |c| format!(":{c}"))
+                    control.map_or(String::new(), |c| format!(":{c}"))
                 ),
                 format!("node:{i}"),
                 at.clone(),
@@ -476,24 +492,21 @@ fn audit(p: &exact_plan::Plan, map: &contract::SourceMap, app: &Path) -> Value {
                     .as_str()
                     .unwrap();
                 if name == "presentation" {
-                    if let Ok(body) = lowering::lower(p, b.expr) {
-                        if let lowering::Expr::Text(value) = body.value {
-                            if !scene["presentations"]
-                                .as_array()
-                                .unwrap()
-                                .iter()
-                                .flat_map(|r| r["from"].as_array().unwrap())
-                                .any(|r| r == &value)
-                            {
-                                add(
-                                    &mut f,
-                                    "apple",
-                                    format!("presentation:{value}"),
-                                    site.clone(),
-                                    at.clone(),
-                                );
-                            }
-                        }
+                    if let Some(value) = literal_text(p, b.expr).filter(|value| {
+                        !scene["presentations"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .flat_map(|r| r["from"].as_array().unwrap())
+                            .any(|r| r == *value)
+                    }) {
+                        add(
+                            &mut f,
+                            "apple",
+                            format!("presentation:{value}"),
+                            site.clone(),
+                            at.clone(),
+                        );
                     }
                 }
             }
@@ -596,14 +609,33 @@ fn audit(p: &exact_plan::Plan, map: &contract::SourceMap, app: &Path) -> Value {
             );
         }
     }
-    for key in ["widgets", "watch", "live_activities"] {
-        if manifest.get(key).is_some() {
+    let manifest_path = app.join("app.json");
+    let manifest = std::fs::read(&manifest_path)
+        .map_err(|error| error.to_string())
+        .and_then(|bytes| {
+            serde_json::from_slice::<Value>(&bytes).map_err(|error| error.to_string())
+        });
+    match manifest {
+        Ok(manifest) => {
+            for key in ["widgets", "watch", "live_activities"] {
+                if manifest.get(key).is_some() {
+                    add(
+                        &mut f,
+                        "apple",
+                        format!("manifest not carried:{key}"),
+                        key.into(),
+                        public(&manifest_path.display().to_string()),
+                    );
+                }
+            }
+        }
+        Err(error) => {
             add(
                 &mut f,
                 "apple",
-                format!("manifest not carried:{key}"),
-                key.into(),
-                public(&app.join("app.json").display().to_string()),
+                format!("manifest unavailable: {error}"),
+                "app.json".into(),
+                public(&manifest_path.display().to_string()),
             );
         }
     }

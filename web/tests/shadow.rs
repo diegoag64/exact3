@@ -107,15 +107,28 @@ fn shadow_free_hello_keeps_release_and_development_bytes() {
             fragment: None,
         });
         assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        record_html(temp.path(), "index.html", "hello", development);
         let html = fs::read(out.join("index.html")).unwrap();
-        let digest = format!("{:x}", Sha256::digest(&html));
+        document_identity("hello", &baseline, mode, &html);
+    }
+}
+
+fn document_identity(key: &str, baseline: &serde_json::Value, mode: &str, html: &[u8]) -> String {
+    let digest = format!("{:x}", Sha256::digest(html));
+    if mode == "development" && std::env::var("EXACT_SHADOW_IDENTITY_RECORD").as_deref() == Ok("1")
+    {
+        let mut row = baseline[key].clone();
+        row[mode] = json!(digest);
+        recorded::write("shadow-before", key, &row);
+    } else {
         assert_eq!(
             Some(digest.as_str()),
-            baseline["hello"][mode].as_str(),
-            "{mode} hello differs from the complete pre-shadow HTML ({} raw bytes)",
+            baseline[key][mode].as_str(),
+            "{mode} {key} differs from the recorded complete HTML ({} raw bytes)",
             html.len()
         );
     }
+    digest
 }
 #[test]
 fn shadow_publication() {
@@ -613,14 +626,7 @@ fn shadow_free_static_route_keeps_its_bytes() {
         let (shadow, result) = publish("routes", &source, development);
         assert_eq!(result.exit_code, 0, "{:?}", result.findings);
         let html = fs::read_to_string(shadow.path().join("site/index.html")).unwrap();
-        let expected = baseline["routes-home"][mode].as_str().unwrap();
-        let matches_home = |html: &str| format!("{:x}", Sha256::digest(html)) == expected;
-        assert!(
-            matches_home(&html),
-            "{mode} home route changed: {} raw bytes, {:x}",
-            html.len(),
-            Sha256::digest(&html)
-        );
+        let expected = document_identity("routes-home", &baseline, mode, html.as_bytes());
         if !development {
             let plain = source.replace(&format!(" box-shadow=\"{FIRST}\""), "");
             let (control, result) = publish("routes-control", &plain, false);
@@ -638,7 +644,7 @@ fn shadow_free_static_route_keeps_its_bytes() {
             1,
         );
         assert!(
-            !matches_home(&seed),
+            format!("{:x}", Sha256::digest(&seed)) != expected,
             "{mode} home identity refuses a leaked scheme"
         );
     }

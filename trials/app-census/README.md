@@ -27,10 +27,8 @@ is installed and launched on one newly created simulator, captured and deleted.
 The existing hourly events unit prepares it with
 `cargo test --locked --manifest-path trials/app-census/Cargo.toml --no-run`.
 Its declared paths include the web sources and this entire trial; no blocking
-command is added. The test dependencies include `toml`, `exact-op` and `brotli`.
-Source-imported tests resolve their fixtures as the web crate does through a
-test-only environment macro; their document wrapper and fixture builder are
-reproduced for the metadata and provenance tests. Production publication always uses `exact-static-web::build`.
+command is added. The trial uses `exact-static-web::build` and
+`exact-static-web::check` for publication and its refusal audit.
 
 Compiler errors use `compile_path_all`. Engine construction uses the actual
 required link roster; all selected implementations are copied runner code.
