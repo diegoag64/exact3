@@ -112,12 +112,7 @@ impl Inputs {
                 .cloned()
                 .collect()
         });
-        let mut packages: BTreeSet<&str> = unit.package.as_deref().into_iter().collect();
-        if unit.block_on_dependency_change {
-            if let Some(package) = &unit.package {
-                packages.extend(units.closure(package));
-            }
-        }
+        let packages: BTreeSet<_> = units.selection_packages(unit).collect();
         let declared: Vec<_> = unit
             .paths
             .iter()
@@ -245,10 +240,8 @@ impl Units {
         unit: &'a Unit,
         rows: &'a [(String, toml::Value)],
     ) -> impl Iterator<Item = &'a (String, toml::Value)> {
-        rows.iter().filter(move |(_, r)| {
-            ["check", "package", "prepare"].map(|k| r.get(k).and_then(|v| v.as_str()))
-                == [Some(unit.check.as_str()), unit.package.as_deref(), unit.prepare.as_deref()]
-        })
+        rows.iter()
+            .filter(move |(_, row)| crate::units::copy_signature(row) == unit.copy_signature())
     }
     // Selection and receipt keys read this projection. Hourly runs every unit
     // without receipts, catching a read wrongly excluded by this narrowing.
@@ -303,7 +296,7 @@ impl Units {
                     .collect();
                 let closure: BTreeSet<_> = packages
                     .iter()
-                    .flat_map(|p| self.closure(p))
+                    .flat_map(|p| self.closure(p).iter().map(String::as_str))
                     .chain(packages.iter().copied())
                     .collect();
                 let keys: BTreeSet<_> = closure
@@ -345,17 +338,11 @@ impl Units {
             };
             return (!rows.is_empty() || global.is_some()).then(|| format!("{global:?}{rows:?}"));
         }
-        let mut packages = BTreeSet::new();
-        if let Some(package) = &unit.package {
-            packages.insert(package.as_str());
-            if unit.block_on_dependency_change {
-                packages.extend(self.closure(package));
-            }
-        }
+        let packages: BTreeSet<_> = self.selection_packages(unit).collect();
         let declared = packages.iter().flat_map(|p| self.inputs.get(*p).into_iter().flatten());
         let explicit = unit.paths.iter().chain(declared).any(|p| {
             (p.as_str() != "." || !["pieces.toml", "owners.toml"].contains(&path))
-                && (*p == "." || under(path, p))
+                && (*p == "." || crate::under(path, p))
         });
         (unit.source.as_deref() == Some(path)
             || explicit

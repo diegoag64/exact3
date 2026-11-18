@@ -158,6 +158,9 @@ fn main() {
     let value = execute().unwrap_or_else(|reason| serde_json::json!({"schema": 1, "passed": false,
         "failures": [{"unit": "operation", "command": "scripts/gate", "reason": format!("check-failed: {reason}")}]}));
     println!("{value}");
+    if let Some(path) = value["record"].as_str().or_else(|| value["gate"]["record"].as_str()) {
+        eprintln!("failed qualification record: {path}");
+    }
     if value["passed"] != true {
         std::process::exit(1);
     }

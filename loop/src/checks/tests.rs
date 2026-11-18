@@ -414,3 +414,43 @@ fn tracked_target_files_and_home_directory_roots_are_checked() {
     assert_eq!(report.by_category.get("home-path"), Some(&3), "{report:?}");
     assert!(report.findings.iter().all(|f| f.file == "target/tracked.txt"));
 }
+
+#[test]
+fn repository_discovery_counts_owner_and_cargo_input_probes() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let units = Units::load(root, None).unwrap();
+    let snapshots = inputs::inventory(root, None).unwrap();
+    let cargo_inputs = units.work.counts().cargo_input_probes;
+    let before = units.work.counts().path_checks;
+    let start = Instant::now();
+    declared::undeclared(&units, &snapshots, None).unwrap();
+    let declared_probes = units.work.counts().path_checks - before;
+    let declared_wall = start.elapsed();
+    let revision =
+        |name| capture(root, &["git", "rev-parse", name], &[], None).unwrap().trim().to_owned();
+    let before = units.work.counts().path_checks;
+    let start = Instant::now();
+    super::format::refusals(
+        root,
+        (&revision("main^{tree}"), &revision("HEAD^{tree}")),
+        &units,
+        &snapshots,
+        None,
+        &crate::work::Work::default(),
+    )
+    .unwrap();
+    let format_probes = units.work.counts().path_checks - before;
+    let format_wall = start.elapsed();
+    let before = units.work.counts();
+    let start = Instant::now();
+    let (budget, failures) = units.budget_report();
+    let after = units.work.counts();
+    let sweep = after.steps - before.steps + after.path_checks - before.path_checks;
+    println!(
+        "discovery: packages={} cases={} sweep={sweep} ({:?}), declared owner={declared_probes} ({declared_wall:?}), cargo input={cargo_inputs}, format owner={format_probes} ({format_wall:?})",
+        units.packages.len(),
+        budget.count,
+        start.elapsed()
+    );
+    assert!(failures.is_empty(), "{failures:?}");
+}

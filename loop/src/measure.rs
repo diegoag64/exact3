@@ -111,26 +111,30 @@ pub fn measure(root: &Path, ids: &[String], check: bool) -> Result<serde_json::V
 
 /// Every declared non-control path prefix, using the gate's selection and command deduplication.
 pub fn selections(root: &Path, margin: Option<u64>) -> Result<serde_json::Value, String> {
-    let mut units = Units::load(root, None)?;
+    selection_report(&mut Units::load(root, None)?, margin)
+}
+
+pub(crate) fn selection_report(
+    units: &mut Units,
+    margin: Option<u64>,
+) -> Result<serde_json::Value, String> {
     let margin = margin.unwrap_or(units.selection_margin_ms);
     if !(1..=30000).contains(&margin) {
         return Err("margin must be within 1..30000".into());
     }
     units.selection_margin_ms = margin;
-    let mut rows: Vec<_> = units.path_selections().into_iter().map(|(s, path)| {
-        serde_json::json!({"path": path, "measured_ms": units.budget_sum(&s),
-            "units": s.iter().map(|&i| serde_json::json!({"id": units.units[i].id,
+    let mut rows = Vec::new();
+    let (_, failures) = units.budget_report_for(Some(&mut rows));
+    rows.sort_by(|(a, x, _), (b, y, _)| {
+        (std::cmp::Reverse(*x), a).cmp(&(std::cmp::Reverse(*y), b))
+    });
+    let selections: Vec<_> = rows.into_iter().map(|(path, measured_ms, rows)| {
+        serde_json::json!({"path": path, "measured_ms": measured_ms,
+            "units": rows.iter().map(|&i| serde_json::json!({"id": units.units[i].id,
                 "check": units.units[i].check, "measured_ms": units.units[i].measured_ms})).collect::<Vec<_>>()})
     }).collect();
-    rows.sort_by_key(|r| {
-        (
-            std::cmp::Reverse(r["measured_ms"].as_u64().unwrap()),
-            r["path"].as_str().unwrap().to_string(),
-        )
-    });
-    let failures = units.budget_report().1;
     Ok(serde_json::json!({"passed": failures.is_empty(), "margin_ms": margin,
-        "selections": rows, "failures": failures}))
+        "selections": selections, "failures": failures}))
 }
 
 pub(crate) fn format_drift(output: &mut Output, ceiling: usize) {

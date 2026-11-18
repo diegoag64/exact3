@@ -227,7 +227,8 @@ pub fn check(options: &CheckOptions) -> Result<CheckReport, String> {
     let root = options.root.canonicalize().map_err(|e| e.to_string())?;
     let inputs = inputs::inventory(&root, None)?;
     let mut report = check_inputs(options, &inputs, None, None, &crate::work::Work::default())?;
-    report.declare(&Units::load(&root, None)?, &inputs, None)?;
+    let units = Units::load(&root, None)?;
+    report.declare(&units, &inputs, None)?;
     report.wall_ms = start.elapsed().as_millis() as u64;
     Ok(report)
 }

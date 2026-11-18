@@ -8,6 +8,23 @@ pub struct Counts {
     pub git_subprocesses: u64,
     pub revision_check_file_visits: u64,
 }
+
+#[cfg(test)]
+#[path = "work/selection_tests.rs"]
+mod selection;
+#[cfg(test)]
+pub(crate) use selection::{SelectionCounts, SelectionWork};
+
+macro_rules! count_selection {
+    ($counter:expr) => {
+        #[cfg(test)]
+        {
+            $counter;
+        }
+    };
+}
+pub(crate) use count_selection;
+
 #[derive(Default)]
 pub(crate) struct Work {
     #[cfg(test)]

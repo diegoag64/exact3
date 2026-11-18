@@ -636,6 +636,8 @@ grow = [
   [59, "build audited rows privately, export declared Cargo tools, and price only blocking budget selections"],
   [5, "isolate fixture child environments while production commands retain caller exports"],
   [6, "apply fixture environment preparation to in-process Cargo lock checks"],
+  [473, "price gate paths with an indexed range sweep, memoise one closure walk per blocking package in budget discovery, diagnose build timeouts, and retain failed qualification verdicts"],
+  [-12, "share pricing and copied-row projection helpers and emit both selection reports from one sweep"],
 ]
 
 [[piece]]

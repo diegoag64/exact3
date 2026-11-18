@@ -17,6 +17,44 @@ fn table(repo: &Repo, rows: &[(&str, u64)]) {
 }
 
 #[test]
+fn a_build_timeout_names_the_shared_allowance_and_unreached_test_phase() {
+    let repo = Repo::new();
+    repo.write(
+        "leaf/build.rs",
+        r#"fn main() {
+    println!("cargo:rerun-if-changed=delay.txt");
+    if std::path::Path::new("delay.txt").exists() {
+        std::thread::sleep(std::time::Duration::from_secs(5));
+    }
+}
+"#,
+    );
+    table(&repo, &[("cargo test -p leaf --lib", 100), ("true # later", 200)]);
+    repo.command(&["cargo", "test", "-p", "leaf", "--lib", "--offline", "--no-run"]);
+    repo.write("leaf/delay.txt", "delay this build");
+    let mut options = repo.options();
+    options.build_budget = Duration::from_millis(1000);
+    let verdict = gate(&options);
+    let unit = "loop/tables/units.toml#unit[0]";
+    let failure = verdict.failures.iter().find(|failure| failure.unit == unit).unwrap();
+    let elapsed = (verdict.cost.build_seconds * 1000.0).round() as u64;
+    println!("{}", failure.reason);
+    assert!(!verdict.passed);
+    assert!(verdict.build_budget_exceeded);
+    assert_eq!(failure.command, "cargo test -p leaf --lib --no-run");
+    assert_eq!(
+        failure.reason.lines().next().unwrap(),
+        format!("budget-exceeded: shared build budget of 1000 ms exhausted after {elapsed} ms of build time while building {unit}; test result unavailable; increase --build-budget-ms or reduce this build"),
+    );
+    assert!(failure.reason.contains("Compiling leaf"), "{}", failure.reason);
+    assert!((900..5000).contains(&elapsed), "{elapsed}");
+    assert_eq!(verdict.cost.test_seconds, 0.0);
+    assert_eq!(verdict.not_started.len(), 1);
+    assert_eq!(verdict.not_started[0].unit, "loop/tables/units.toml#unit[1]");
+    assert_eq!(repo.receipts(), 0);
+}
+
+#[test]
 fn busy_budget_misses_pass_once_and_hard_bounds_and_test_failures_refuse_receipts() {
     for (cpu, wall, success, passes) in [
         (201, 201, true, true),
@@ -365,4 +403,138 @@ fn hourly_format_drift_refuses_growth_and_errors_but_accepts_shrinkage() {
         }).unwrap();
         assert_eq!(record.passed, passes, "{record:?}");
     }
+}
+
+#[test]
+fn failed_record_retention_removes_the_oldest_record() {
+    let repo = Repo::new();
+    table(&repo, &[("exit 7", 100)]);
+    let retained = repo.cache.path().join("failed-qualifications");
+    let oldest = repo.gate().record.unwrap();
+    let oldest = repo.cache.path().join(oldest);
+    // Make the oldest unambiguous even when this filesystem has coarse timestamps.
+    fs::File::options()
+        .write(true)
+        .open(&oldest)
+        .unwrap()
+        .set_times(fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH))
+        .unwrap();
+    fs::write(retained.join("unrelated.json"), "{}").unwrap();
+    for _ in 0..8 {
+        let latest = repo.gate().record.unwrap();
+        assert!(repo.cache.path().join(latest).is_file());
+    }
+    let records = fs::read_dir(&retained)
+        .unwrap()
+        .filter(|e| {
+            let name = e.as_ref().unwrap().file_name();
+            let name = name.to_str().unwrap();
+            name.starts_with("gate-") && name.ends_with(".json")
+        })
+        .count();
+    assert_eq!(records, 8);
+    assert!(!oldest.exists());
+    assert!(retained.join("unrelated.json").is_file());
+}
+
+#[test]
+fn a_build_at_its_allowance_keeps_its_natural_status_and_charges_overshoot() {
+    let mut readings = Vec::new();
+    for (compile, elapsed_ms) in [(false, 101), (true, 100), (true, 101)] {
+        let repo = Repo::new();
+        table(&repo, &[("cargo test -p leaf --lib", 100)]);
+        if !compile {
+            repo.write("leaf/src/lib.rs", "compile_error!(\"fixture compiler diagnostic\");");
+        }
+        let mut options = repo.options();
+        options.build_budget = Duration::from_millis(100);
+        let mut commands = Vec::new();
+        let verdict = crate::gate::gate_with(&options, |root, command, remaining| {
+            commands.push(command.to_string());
+            let mut output =
+                process::shell(root, command, Instant::now() + Duration::from_secs(30))?;
+            if command.ends_with("--no-run") {
+                assert_eq!(remaining, Duration::from_millis(100));
+                assert_eq!(output.success, compile, "{}", output.log);
+                assert!(!output.timed_out);
+                output.elapsed_ms = elapsed_ms;
+            }
+            Ok(output)
+        });
+        let reason = verdict.failures.first().map(|f| f.reason.as_str()).unwrap_or("");
+        println!("compile={compile} elapsed={elapsed_ms} passed={} {reason}", verdict.passed);
+        readings.push((verdict, commands, repo.receipts()));
+    }
+    let [(failure, failed_commands, failed_receipts), (exact, exact_commands, exact_receipts), (over, over_commands, over_receipts)] =
+        readings.as_slice()
+    else {
+        unreachable!()
+    };
+    assert!(!failure.passed);
+    assert_eq!(failed_commands.len(), 1);
+    assert_eq!(*failed_receipts, 0);
+    assert!(failure.failures[0].reason.starts_with("unit-failed:"));
+    assert!(failure.failures[0].reason.contains("fixture compiler diagnostic"));
+    assert!(exact.passed, "{exact:?}");
+    assert_eq!(exact_commands.len(), 2);
+    assert_eq!(*exact_receipts, 1);
+    assert!(!over.passed, "a successful build exceeding the allowance passed: {over:?}");
+    assert_eq!(over_commands.len(), 1);
+    assert_eq!(*over_receipts, 0);
+    assert!(over.failures[0].reason.starts_with("budget-exceeded:"));
+    for (verdict, expected) in [(failure, false), (exact, false), (over, true)] {
+        assert_eq!(serde_json::to_value(verdict).unwrap()["build_budget_exceeded"], expected);
+    }
+}
+
+#[test]
+fn a_receipt_write_failure_is_attributed_to_the_unit_that_ran() {
+    let repo = Repo::new();
+    let first = "true # receipt refused";
+    let second = "true # receipt saved";
+    table(&repo, &[(first, 100), (second, 200)]);
+    let baseline = repo.gate();
+    assert!(baseline.passed && baseline.cost.units_run == 2, "{baseline:?}");
+    let receipts = repo.cache.path().join("receipts");
+    let mut blocked = None;
+    for entry in fs::read_dir(&receipts).unwrap() {
+        let path = entry.unwrap().path();
+        let row: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        if row["command"] == first {
+            blocked = Some(path.clone());
+        }
+        fs::remove_file(&path).unwrap();
+    }
+    let blocked = blocked.unwrap();
+    let verdict = crate::gate::gate_with(&repo.options(), |root, command, remaining| {
+        let output = process::shell(root, command, Instant::now() + remaining)?;
+        if command == first {
+            assert!(output.success);
+            fs::create_dir(&blocked).unwrap();
+        }
+        Ok(output)
+    });
+    assert!(!verdict.passed);
+    assert_eq!(failed(&verdict), ["loop/tables/units.toml#unit[0]"], "{verdict:?}");
+    assert!(verdict.failures[0].reason.contains("cannot write receipt"));
+    assert_eq!(verdict.cost.units_run, 2);
+    assert!(verdict.not_started.is_empty(), "{verdict:?}");
+    assert_eq!(ran(&verdict), [("loop/tables/units.toml#unit[1]", false)]);
+    assert_eq!(verdict.unit_times.len(), 2);
+}
+
+#[test]
+fn selection_cli_prices_and_renders_with_one_projection() {
+    let repo = Repo::new();
+    table(&repo, &[("true", 100)]);
+    let mut units = repo.units();
+    let report = crate::measure::selection_report(&mut units, None).unwrap();
+    assert_eq!(report["passed"], true, "{report}");
+    assert_eq!(report["selections"].as_array().unwrap().len(), 3);
+    assert_eq!(units.work.counts().projection_builds, 1);
+    let mut seed = repo.units();
+    seed.budget_report(); // The previous CLI built the projection again for its verdict.
+    let duplicate = crate::measure::selection_report(&mut seed, None).unwrap();
+    assert_eq!(duplicate, report);
+    assert_eq!(seed.work.counts().projection_builds, 2);
 }

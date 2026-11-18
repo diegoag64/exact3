@@ -18,6 +18,221 @@ fn independent_writers(rows: &[super::Unit]) -> Vec<&str> {
 use crate::units::Units;
 use std::fs;
 
+mod budget_work {
+    use super::*;
+    use crate::work::SelectionCounts;
+    use std::collections::BTreeSet;
+    use std::path::Path;
+    use std::time::Instant;
+
+    fn within_law(units: &Units, counts: &SelectionCounts, scale: u64) -> Result<(), String> {
+        let u = units.units.len() as u64;
+        let declarations = units
+            .units
+            .iter()
+            .flat_map(|row| row.paths.iter())
+            .map(|path| path.split('/').count() as u64)
+            .sum::<u64>();
+        let package_paths =
+            units.packages.values().map(|p| p.directory.split('/').count() as u64).sum::<u64>();
+        let direct_edges =
+            units.packages.values().map(|p| p.dependencies.len() as u64).sum::<u64>();
+        let roots = units
+            .units
+            .iter()
+            .filter(|u| u.gate() && u.block_on_dependency_change)
+            .filter_map(|u| u.package.as_deref())
+            .collect::<BTreeSet<_>>()
+            .len() as u64;
+        // Replicas have no cross-replica dependency edges.
+        let dependency_bound = roots * (direct_edges / scale);
+        let bound = 16 * (u + declarations + package_paths + dependency_bound);
+        if counts.closures > roots
+            || counts.dependency_edges > dependency_bound
+            || counts.steps + counts.path_checks > bound
+        {
+            return Err(format!("discovery work exceeds {roots} closures, {dependency_bound} dependency edges or {bound} steps: {counts:?}"));
+        }
+        Ok(())
+    }
+
+    fn replicate(root: &Path, baseline: &Units, scale: u64) -> Units {
+        let mut result = Units::load(root, None).unwrap();
+        result.units.clear();
+        result.packages.clear();
+        result.inputs.clear();
+        result.copy_rows.clear();
+        result.exception = None;
+        for shard in 0..scale {
+            let namespace = |name: &str| format!("batch/{shard}/{name}");
+            let path = |name: &str| match name {
+                "." => name.into(),
+                "" => format!("batch/{shard}"),
+                _ => namespace(name),
+            };
+            let command = |text: &str| format!("{text} # batch/{shard}");
+            let copy = |file: &str| {
+                format!(
+                    "copied/{}-{shard}",
+                    file.trim_end_matches(".toml").trim_start_matches("copied/")
+                ) + ".toml"
+            };
+            for (name, package) in &baseline.packages {
+                let mut package = package.clone();
+                package.directory = path(&package.directory);
+                package.dependencies = package.dependencies.iter().map(|p| namespace(p)).collect();
+                package.closure = Default::default();
+                result.packages.insert(namespace(name), package);
+            }
+            for (file, rows) in &baseline.copy_rows {
+                let mut rows = rows.clone();
+                for (_, row) in &mut rows {
+                    for (key, convert) in [
+                        ("package", &namespace as &dyn Fn(&str) -> String),
+                        ("check", &command),
+                        ("prepare", &command),
+                    ] {
+                        if let Some(value) = row.get_mut(key) {
+                            *value = convert(value.as_str().unwrap()).into();
+                        }
+                    }
+                }
+                result.copy_rows.insert(copy(file), rows);
+            }
+            for unit in &baseline.units {
+                let mut unit = unit.clone();
+                if let Some(file) = &mut unit.source {
+                    let renamed = copy(file);
+                    unit.id = format!("{renamed}{}", &unit.id[file.len()..]);
+                    *file = renamed;
+                } else {
+                    unit.id = namespace(&unit.id);
+                }
+                unit.package = unit.package.as_deref().map(namespace);
+                unit.check = command(&unit.check);
+                unit.prepare = unit.prepare.as_deref().map(command);
+                unit.paths = unit.paths.iter().map(|p| path(p)).collect();
+                unit.measured_ms = Some(1);
+                unit.budget_ms = Some(1);
+                result.units.push(unit);
+            }
+            for (name, paths) in &baseline.inputs {
+                result.inputs.insert(namespace(name), paths.iter().map(|p| path(p)).collect());
+            }
+        }
+        result
+    }
+
+    #[test]
+    fn shared_package_budget_work_is_bounded() {
+        let repo = crate::tests::Repo::new();
+        let root = repo.directory.path();
+        let within = |size, counts: &SelectionCounts| {
+            let bound = 30 * size + 100;
+            let observed = counts.steps + counts.path_checks;
+            assert_eq!(counts.closures, 0);
+            (observed <= bound).then_some(observed).ok_or((observed, bound))
+        };
+        let mut previous = None;
+        for size in [8, 64, 512] {
+            let mut rows = String::new();
+            for i in 0..size {
+                let path = format!("outside/{i:04}");
+                repo.write(&path, "external input");
+                rows.push_str(&format!(
+                    "[[unit]]\ncheck = 'true # row {i}'\npackage = 'leaf'\ngate = true\npaths = [{path:?}]\nmeasured_ms = 1\nbudget_ms = 100\n"
+                ));
+            }
+            repo.write("loop/tables/units.toml", &rows);
+            let units = Units::load(root, None).unwrap();
+            let start = Instant::now();
+            let (budget, errors) = units.budget_report();
+            let counts = units.work.counts();
+            println!(
+                "shared package: rows={size} cases={} {counts:?} wall={:?}",
+                budget.count,
+                start.elapsed()
+            );
+            assert!(errors.is_empty(), "{errors:?}");
+            assert_eq!(budget.count as u64, size + 3);
+            assert_eq!(budget.median_ms, size as f64);
+            let observed = within(size, &counts).expect("shared package exceeds the linear bound");
+            if let Some((previous_size, last, last_increment)) = previous {
+                let increment = observed - last;
+                if let Some(last_increment) = last_increment {
+                    assert!(increment <= 9 * last_increment);
+                }
+                previous = Some((size, observed, Some(increment)));
+                assert_eq!(size, 8 * previous_size);
+            } else {
+                previous = Some((size, observed, None));
+            }
+            if size == 64 {
+                let seed = Units::load(root, None).unwrap();
+                let start = Instant::now();
+                let (report, errors) = crate::units::legacy::Walk(&seed).report();
+                assert!(errors.is_empty(), "{errors:?}");
+                assert_eq!(
+                    serde_json::to_value(report).unwrap(),
+                    serde_json::to_value(budget).unwrap()
+                );
+                let refusal = within(size, &seed.work.counts()).unwrap_err();
+                println!(
+                    "shared package exhaustive seed refused {refusal:?} in {:?}",
+                    start.elapsed()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn budget_discovery_work_is_bounded() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let baseline = Units::load(root, None).unwrap();
+        let mut base_work = 0;
+        let mut base_cases = 0;
+        for scale in [1, 8, 64] {
+            let generated;
+            let units = if scale == 1 {
+                &baseline
+            } else {
+                generated = replicate(root, &baseline, scale);
+                &generated
+            };
+            let start = Instant::now();
+            let (distribution, errors) = units.budget_report();
+            let elapsed = start.elapsed();
+            assert!(errors.is_empty(), "{errors:?}");
+            assert_eq!(units.units.len() as u64, baseline.units.len() as u64 * scale);
+            let counts = units.work.counts();
+            println!(
+                "{scale}x units={} cases={} {counts:?} wall={elapsed:?}",
+                units.units.len(),
+                distribution.count
+            );
+            within_law(units, &counts, scale).unwrap();
+            let work = counts.steps + counts.path_checks + counts.dependency_edges;
+            if scale == 1 {
+                base_work = work;
+                base_cases = distribution.count as u64;
+            }
+            assert!(distribution.count as u64 >= base_cases * scale);
+            assert!(work <= 2 * scale * base_work, "{scale}x exceeded the linear count from 1x");
+        }
+        let seed = Units::load(root, None).unwrap();
+        let start = Instant::now();
+        let (distribution, errors) = crate::units::legacy::Walk(&seed).report();
+        let counts = seed.work.counts();
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(
+            serde_json::to_value(distribution).unwrap(),
+            serde_json::to_value(baseline.budget_report().0).unwrap(),
+        );
+        let refusal = within_law(&seed, &counts, 1).unwrap_err();
+        println!("per-path recomputation refused after {:?}: {refusal}", start.elapsed());
+    }
+}
+
 fn blocking_checks(name: &str) -> Vec<String> {
     let table: toml::Value = toml::from_str(include_str!("../tables/units.toml")).unwrap();
     table["unit"]
@@ -242,6 +457,11 @@ fn budget_projection_preserves_every_path_and_its_selected_rows() {
                 selected == &units.select(&[path.clone()].into(), |_| false, false, None).gate
             })
     }
+    fn path_selections(units: &Units) -> Vec<(Vec<usize>, String)> {
+        let mut rows = Vec::new();
+        units.budget_report_for(Some(&mut rows));
+        rows.into_iter().map(|(name, _, rows)| (rows, name)).collect()
+    }
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let units = Units::load(root, None).unwrap();
     let required = units
@@ -256,7 +476,10 @@ fn budget_projection_preserves_every_path_and_its_selected_rows() {
                 && !units.undeclared(path, &|_| false)
         })
         .collect();
-    assert!(agrees(&units, &units.path_selections(), &required));
+    let mut rows = path_selections(&units);
+    rows.sort_by(|a, b| a.1.cmp(&b.1));
+    assert_eq!(rows, super::legacy::Walk(&units).rows());
+    assert!(agrees(&units, &rows, &required));
     for size in [8, 64] {
         let repo = crate::tests::Repo::new();
         let mut units = Units::load(repo.directory.path(), None).unwrap();
@@ -265,23 +488,23 @@ fn budget_projection_preserves_every_path_and_its_selected_rows() {
         units.units.extend(inputs.iter().map(|path| super::Unit {
             check: format!("true # {path}"),
             gate: Some(true),
-            package: Some("leaf".into()),
+            budget_ms: Some(1),
             paths: vec![path.clone()],
             ..Default::default()
         }));
         let required = inputs.iter().map(String::as_str).collect();
-        let rows = units.path_selections();
+        let rows = path_selections(&units);
         assert!(agrees(&units, &rows, &required));
         let mut changed = Units::load(repo.directory.path(), None).unwrap();
         changed.units = units.units.clone();
         changed.units[first].paths.clear();
         assert!(
-            !agrees(&units, &changed.path_selections(), &required),
+            !agrees(&units, &path_selections(&changed), &required),
             "the projection omitted its first path"
         );
         changed.units[first + 1].paths.push(inputs[0].clone());
         assert!(
-            !agrees(&units, &changed.path_selections(), &required),
+            !agrees(&units, &path_selections(&changed), &required),
             "the projection put the first path in the wrong row"
         );
         println!(
@@ -300,4 +523,242 @@ fn js_tool_helper_has_a_declared_hourly_row() {
         .units
         .iter()
         .any(|u| !u.gate() && u.check == "bun test ./loop/tests/tools.test.mjs"));
+}
+
+#[test]
+fn coincident_copied_locations_charge_both_commands() {
+    let repo = crate::tests::Repo::new();
+    repo.write("one", "first input");
+    repo.write("two", "second input");
+    repo.write(
+        "copied/demo.toml",
+        r#"
+[a.b]
+check = "true # first"
+paths = ["one"]
+gate = true
+measured_ms = 16000
+budget_ms = 32000
+
+["a.b"]
+check = "true # second"
+paths = ["two"]
+gate = true
+measured_ms = 16000
+budget_ms = 32000
+"#,
+    );
+    let report = crate::measure::selections(repo.directory.path(), Some(30000)).unwrap();
+    assert_eq!(report["passed"], false, "{report}");
+    let failures = report["failures"].as_array().unwrap();
+    assert_eq!(failures.len(), 2, "{failures:?}");
+    assert!(
+        failures
+            .iter()
+            .all(|failure| failure.as_str().unwrap().starts_with(
+                "copied/demo.toml#a.b: copied declaration selects 32000 measured ms;"
+            )),
+        "{failures:?}"
+    );
+}
+
+#[test]
+fn old_budget_prices_copy_rows_independently() {
+    let repo = crate::tests::Repo::new();
+    repo.write(
+        "copied/price.toml",
+        "[trial]\ncheck = 'true'\ngate = true\npackage = 'leaf'\nmeasured_ms = 4000\nbudget_ms = 8000\n",
+    );
+    let units = Units::load(repo.directory.path(), None).unwrap();
+    let (reference, errors) = super::legacy::Walk(&units).report();
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(reference.largest.contains(&("copied/price.toml#trial".into(), 4000)), "{reference:?}");
+}
+
+#[test]
+fn budget_and_selection_match_the_exhaustive_walk() {
+    use std::cmp::Reverse;
+    use std::collections::BTreeSet;
+
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let units = Units::load(root, None).unwrap();
+    let walk = super::legacy::Walk(&units);
+    let paths: BTreeSet<_> =
+        walk.paths().into_iter().chain(units.copy_rows.keys().map(String::as_str)).collect();
+    let compare = |units: &Units, paths: BTreeSet<String>, controls| {
+        let expected = super::legacy::Walk(units).select(&paths, controls);
+        let actual = units.select(&paths, |_| false, false, controls);
+        assert_eq!(actual.gate, expected.gate, "{paths:?}");
+        assert_eq!(actual.hourly, expected.hourly, "{paths:?}");
+        assert_eq!(actual.widened, expected.widened, "{paths:?}");
+        actual
+    };
+    for path in &paths {
+        compare(&units, [path.to_string()].into(), None);
+    }
+
+    let mut selections: Vec<_> = walk
+        .rows()
+        .into_iter()
+        .map(|(rows, path)| {
+            serde_json::json!({"path": path, "measured_ms": walk.price(&rows),
+            "units": rows.iter().map(|&i| serde_json::json!({"id": units.units[i].id,
+                "check": units.units[i].check, "measured_ms": units.units[i].measured_ms}))
+                .collect::<Vec<_>>()})
+        })
+        .collect();
+    selections.sort_by_key(|r| {
+        (Reverse(r["measured_ms"].as_u64().unwrap()), r["path"].as_str().unwrap().to_owned())
+    });
+    let (distribution, errors) = walk.report();
+    assert_eq!(
+        serde_json::to_vec(&crate::measure::selections(root, None).unwrap()).unwrap(),
+        serde_json::to_vec(&serde_json::json!({"passed": errors.is_empty(),
+            "margin_ms": units.selection_margin_ms, "selections": selections, "failures": errors}))
+        .unwrap(),
+    );
+    assert_eq!(
+        serde_json::to_value(distribution).unwrap(),
+        serde_json::to_value(units.budget_report().0).unwrap()
+    );
+    println!(
+        "walk compared {} declared paths and {} selection rows",
+        paths.len(),
+        selections.len()
+    );
+
+    let repo = crate::tests::Repo::new();
+    for file in ["leaf/deleted.txt", "leaf/from.txt", "spare/edit.txt", "loop/input"] {
+        repo.write(file, file);
+    }
+    repo.write(
+        "loop/tables/units.toml",
+        r#"
+[settings]
+selection_margin_ms = 8000
+[settings.loop_exception]
+name = "fixture"
+measured_ms = 31000
+headroom_percent = 1
+reason = "Fixture checks the exception before the ordinary margin."
+
+[[unit]]
+check = "true # everywhere"
+paths = ["."]
+gate = true
+measured_ms = 4000
+budget_ms = 8000
+
+[[unit]]
+check = "true # loop"
+paths = ["loop"]
+gate = true
+measured_ms = 32000
+budget_ms = 60000
+
+[[unit]]
+check = "true # duplicate"
+package = "leaf"
+gate = true
+measured_ms = 5000
+budget_ms = 10000
+
+[[unit]]
+check = "true # duplicate"
+package = "spare"
+gate = true
+measured_ms = 6000
+budget_ms = 12000
+
+[[unit]]
+check = "true # hourly"
+package = "leaf"
+gate = false
+"#,
+    );
+    repo.write(
+        "copied/fixture.toml",
+        r#"
+[parent]
+check = "true # everywhere"
+paths = ["loop"]
+gate = true
+measured_ms = 4000
+budget_ms = 8000
+
+[parent.child]
+check = "true # child"
+paths = ["spare"]
+gate = true
+measured_ms = 5000
+budget_ms = 10000
+"#,
+    );
+    repo.commit();
+    let root = repo.directory.path();
+    let units = Units::load(root, None).unwrap();
+    let changed = || {
+        repo.command(&["git", "add", "-A"]);
+        let diff = crate::process::capture(
+            root,
+            &["git", "diff", "--cached", "--name-only", "--no-renames", "-z"],
+            &[],
+            None,
+        )
+        .unwrap();
+        diff.split_terminator('\0').map(str::to_owned).collect::<BTreeSet<_>>()
+    };
+    fs::remove_file(root.join("leaf/deleted.txt")).unwrap();
+    let paths = changed();
+    assert_eq!(paths, ["leaf/deleted.txt".into()].into());
+    let deleted = compare(&units, paths, None);
+    assert!(deleted
+        .hourly
+        .iter()
+        .any(|(_, reason)| reason.contains("depends on changed package leaf")));
+    assert!(deleted.hourly.iter().any(|(_, reason)| reason == "declared gate = false"));
+    repo.commit();
+
+    fs::rename(root.join("leaf/from.txt"), root.join("spare/to.txt")).unwrap();
+    let paths = changed();
+    assert_eq!(paths, ["leaf/from.txt".into(), "spare/to.txt".into()].into());
+    compare(&units, paths, None);
+
+    repo.write("spare/edit.txt", "new");
+    let paths = changed();
+    assert_eq!(
+        paths,
+        ["leaf/from.txt".into(), "spare/to.txt".into(), "spare/edit.txt".into()].into()
+    );
+    compare(&units, paths, None);
+    repo.commit();
+
+    repo.write("spare/edit.txt", "again");
+    let lock = fs::read_to_string(root.join("Cargo.lock")).unwrap();
+    repo.write("Cargo.lock", &format!("{lock}\n# Control edit\n"));
+    let paths = changed();
+    assert_eq!(paths, ["Cargo.lock".into(), "spare/edit.txt".into()].into());
+    assert!(compare(&units, paths.clone(), None).widened.is_some());
+    let scoped = [("Cargo.lock".into(), vec![false; units.units.len()])].into();
+    assert!(compare(&units, paths, Some(&scoped)).widened.is_none());
+
+    let (reference, errors) = super::legacy::Walk(&units).report();
+    let expected = (serde_json::to_value(reference).unwrap(), errors);
+    let compare_report = |mutate: fn(&mut Units)| {
+        let mut candidate = Units::load(root, None).unwrap();
+        mutate(&mut candidate);
+        let (actual, errors) = candidate.budget_report();
+        (serde_json::to_value(actual).unwrap(), errors)
+    };
+    assert_eq!(compare_report(|_| {}), expected);
+    assert!(expected.1.iter().any(|e| e.contains("identical commands")));
+    assert!(expected.1.iter().any(|e| e.contains("every path selects it")));
+    assert!(expected.1.iter().any(|e| e.contains("loop: its own rows sum")));
+    assert!(expected.1.iter().any(|e| e.contains("blocking measurements sum")));
+    assert!(expected.1.iter().any(|e| e.contains("copied declaration selects")));
+    let seed = compare_report(|candidate| {
+        candidate.copy_rows.get_mut("copied/fixture.toml").unwrap().remove(0);
+    });
+    assert!(seed.1.iter().all(|e| !e.contains("copied declaration selects")), "{seed:?}");
+    assert_ne!(seed, expected, "the oracle must reject a missing copied ancestor");
 }

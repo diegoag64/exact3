@@ -2,10 +2,11 @@
 use crate::checks::{self, CheckReport};
 use crate::owners::Owners;
 use crate::process::{capture, tail, Output};
-use crate::units::{Unit, Units};
+use crate::units::{Selection, Unit, Units};
 use crate::{read_json, write_json};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -36,8 +37,12 @@ pub struct Verdict {
     pub wall_ms: u64,
     pub budget_ms: u64,
     pub build_budget_ms: u64,
+    #[serde(default)]
+    pub build_budget_exceeded: bool,
     pub base: String,
     pub tree: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record: Option<String>,
     pub changed: Vec<String>,
     pub widened: Option<String>,
     pub exceptions: Vec<String>,
@@ -108,10 +113,87 @@ struct Receipt {
 
 /// One verdict, whatever fails. Revision checks and units both always run.
 pub fn gate(options: &GateOptions) -> Verdict {
-    gate_with(options, |root, command, budget| {
+    let mut verdict = gate_with(options, |root, command, budget| {
         let start = Instant::now();
         crate::process::shell_until(root, command, || start.elapsed() >= budget)
-    })
+    });
+    if !verdict.passed {
+        let paths = regex::Regex::new(
+            r#"(?m)(^|[\s"'\x60=(:,\[<>])(?:https?://[^\s"'\x60<>]+|(?:file://)?(?:[a-zA-Z]:[\\/]|\\\\|/+|~[^/\s]*/)[^\s"'\x60<>()\[\]{},;:]*)"#,
+        )
+        .unwrap();
+        let mut value = serde_json::to_value(&verdict).unwrap();
+        remove_absolute_paths(&mut value, &paths);
+        verdict = serde_json::from_value(value).unwrap();
+        if let Err(error) = save_failure(&options.cache, &mut verdict) {
+            verdict.record = None;
+            verdict.failures.push(Finding {
+                unit: "qualification-record".into(),
+                command: format!("scripts/gate --base {}", verdict.base),
+                reason: format!("check-failed: cannot save the gate verdict in failed-qualifications: {}; make the gate cache writable and retry", relative_diagnostic(&error.to_string(), &paths)),
+            });
+        }
+    }
+    verdict
+}
+
+fn relative_diagnostic(text: &str, paths: &regex::Regex) -> String {
+    paths
+        .replace_all(text, |hit: &regex::Captures<'_>| {
+            let token = &hit[0][hit[1].len()..];
+            if token.starts_with("https://") || token.starts_with("http://") {
+                hit[0].to_string()
+            } else {
+                format!("{}<path>", &hit[1])
+            }
+        })
+        .into_owned()
+}
+
+fn remove_absolute_paths(value: &mut serde_json::Value, paths: &regex::Regex) {
+    match value {
+        serde_json::Value::String(s) => *s = relative_diagnostic(s, paths),
+        serde_json::Value::Array(items) => {
+            items.iter_mut().for_each(|item| remove_absolute_paths(item, paths))
+        }
+        serde_json::Value::Object(fields) => {
+            fields.values_mut().for_each(|value| remove_absolute_paths(value, paths))
+        }
+        _ => {}
+    }
+}
+
+fn save_failure(cache: &Path, verdict: &mut Verdict) -> std::io::Result<()> {
+    const DIRECTORY: &str = "failed-qualifications";
+    const LIMIT: usize = 8;
+    let directory = cache.join(DIRECTORY);
+    fs::create_dir_all(&directory)?;
+    let lock = fs::File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(directory.join(".lock"))?;
+    lock.lock()?;
+    let mut records = Vec::new();
+    for entry in fs::read_dir(&directory)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name.to_str().is_some_and(|n| n.starts_with("gate-") && n.ends_with(".json"))
+            && entry.file_type()?.is_file()
+        {
+            records.push((entry.metadata()?.modified()?, entry.path()));
+        }
+    }
+    let mut file = tempfile::Builder::new().prefix("gate-").tempfile_in(&directory)?;
+    let path = file.path().with_extension("json");
+    verdict.record = Some(format!("{DIRECTORY}/{}", path.file_name().unwrap().to_string_lossy()));
+    serde_json::to_writer(&mut file, verdict)?;
+    records.sort_unstable();
+    for (_, path) in records.iter().take((records.len() + 1).saturating_sub(LIMIT)) {
+        fs::remove_file(path)?;
+    }
+    file.persist_noclobber(path)?;
+    Ok(())
 }
 
 pub(crate) fn gate_with(
@@ -133,7 +215,30 @@ pub(crate) fn gate_with_work(
         base: options.base.clone(),
         ..Verdict::default()
     };
-    if let Err(reason) = run(options, &mut execute, &mut verdict, work.clone()) {
+    let mut pending = None;
+    if let Err(reason) = run(options, &mut execute, &mut verdict, work.clone(), &mut pending) {
+        if let Some((units, selection)) = pending {
+            let reported: HashSet<_> = verdict
+                .passed_units
+                .iter()
+                .map(|unit| unit.unit.as_str())
+                .chain(
+                    [&verdict.failures, &verdict.not_started, &verdict.hourly, &verdict.skipped]
+                        .into_iter()
+                        .flatten()
+                        .map(|unit| unit.unit.as_str()),
+                )
+                .collect();
+            let unreported = selection
+                .gate
+                .into_iter()
+                .chain(selection.hourly.into_iter().map(|(i, _)| i))
+                .map(|i| &units.units[i])
+                .filter(|u| !reported.contains(u.id.as_str()))
+                .map(|u| finding(u, format!("gate stopped before recording this unit: {reason}")))
+                .collect::<Vec<_>>();
+            verdict.not_started.extend(unreported);
+        }
         let command = format!("scripts/gate --base {}", options.base);
         verdict.failures.push(Finding { unit: "discovery".into(), command, reason });
     }
@@ -158,6 +263,7 @@ fn run(
     execute: &mut impl FnMut(&Path, &str, Duration) -> Result<Output, String>,
     verdict: &mut Verdict,
     work: std::rc::Rc<crate::work::Work>,
+    pending: &mut Option<(Units, Selection)>,
 ) -> Result<(), String> {
     if options.budget.is_zero() {
         return Err("budget-exceeded: set a positive run allowance".into());
@@ -233,6 +339,7 @@ fn run(
         options.all,
         Some(&controls),
     );
+    let (units, selection) = &*pending.insert((units, selection));
     let mut budget = options.budget;
     if verdict.changed.iter().any(|p| crate::under(p, "loop"))
         && units.budget_sum(&selection.gate) > 30000
@@ -244,12 +351,12 @@ fn run(
             verdict.budget_ms = budget.as_millis() as u64;
         }
     }
-    verdict.widened = selection.widened;
-    for (index, reason) in selection.hourly {
-        let unit = &units.units[index];
+    verdict.widened = selection.widened.clone();
+    for (index, reason) in &selection.hourly {
+        let unit = &units.units[*index];
         let missing = unit.missing(&root, deadline)?;
         if missing.is_empty() {
-            verdict.hourly.push(finding(unit, reason));
+            verdict.hourly.push(finding(unit, reason.clone()));
         } else {
             verdict
                 .skipped
@@ -257,8 +364,14 @@ fn run(
         }
     }
     let mut selected: Vec<&Unit> = selection.gate.iter().map(|&i| &units.units[i]).collect();
-    std::fs::create_dir_all(options.cache.join("receipts")).map_err(|e| e.to_string())?;
-    selected.sort_by_key(|u| (u.measured_ms.or(u.budget_ms).unwrap(), &u.id));
+    let receipts = options.cache.join("receipts");
+    fs::create_dir_all(&receipts).map_err(|e| {
+        format!(
+            "cannot create the receipt directory {}: {e}; make the gate cache writable",
+            receipts.display()
+        )
+    })?;
+    selected.sort_by_key(|u| (u.price(), &u.id));
     let start = Instant::now();
     let tools = tools(&root, Some(deadline))?;
     verdict.overhead_seconds.insert("tools".into(), start.elapsed().as_secs_f64());
@@ -271,8 +384,8 @@ fn run(
     let mut changed = false;
     for unit in selected {
         let command = text(unit);
-        let key = inputs.key(&units, unit, &command, &tools, &prose);
-        let receipt_path = options.cache.join("receipts").join(format!("{key}.json"));
+        let key = inputs.key(units, unit, &command, &tools, &prose);
+        let receipt_path = receipts.join(format!("{key}.json"));
         if changed || stopped.is_some() || verdict.cost.test_seconds >= budget.as_secs_f64() {
             let reason =
                 stopped.as_deref().unwrap_or("the tree changed or the budget ran out first");
@@ -292,9 +405,7 @@ fn run(
             continue;
         }
         if let Some(&wall_ms) = completed.get(&command) {
-            write_json(&receipt_path, &Receipt { key, command, wall_ms })?;
-            verdict.cost.units_reused += 1;
-            verdict.passed_units.push(pass(unit, true, wall_ms));
+            record_pass(verdict, unit, &receipt_path, Receipt { key, command, wall_ms }, true);
             continue;
         }
         if let Some((command, reason)) = outcomes.get(&command) {
@@ -307,6 +418,7 @@ fn run(
         let (build_before, test_before) = (verdict.cost.build_seconds, verdict.cost.test_seconds);
         let (mut unit_ms, mut unit_wall_ms) = (0, 0);
         let mut step = unit.check.clone();
+        let mut build_stop = None;
         let output = crate::measure::reading(unit, |command, building| {
             step = command.into();
             let (limit, charged) = if building {
@@ -316,6 +428,10 @@ fn run(
             };
             let remaining = limit.saturating_sub(Duration::from_secs_f64(*charged));
             if remaining.is_zero() {
+                if building {
+                    build_stop = Some("before starting the build of");
+                    return Ok(Output { timed_out: true, ..Output::default() });
+                }
                 return Err("budget-exceeded: no time to start a command".into());
             }
             let allowance = if building {
@@ -325,14 +441,21 @@ fn run(
             };
             let mut output = crate::process::command_output(execute(&root, command, allowance))?;
             *charged += output.elapsed_ms as f64 / 1000.0;
-            if !building {
+            if building {
+                output.timed_out |=
+                    output.success && Duration::from_millis(output.elapsed_ms) > allowance;
+                if output.timed_out {
+                    build_stop = Some("while building");
+                }
+            } else {
                 unit_ms += output.cpu_ms;
                 unit_wall_ms += output.elapsed_ms;
+                output.timed_out |= verdict.cost.test_seconds >= budget.as_secs_f64();
             }
-            output.timed_out |= verdict.cost.test_seconds >= budget.as_secs_f64();
             output.success &= !unit.hard_over(unit_ms, unit_wall_ms) && !output.timed_out;
             Ok(output)
         });
+        verdict.build_budget_exceeded |= build_stop.is_some();
         let build_seconds = verdict.cost.build_seconds - build_before;
         let test_seconds = verdict.cost.test_seconds - test_before;
         verdict.unit_times.push(UnitTime {
@@ -365,7 +488,15 @@ fn run(
             let files = deps_files(&units.build, usize::MAX)?;
             Some(format!("unit-budget-exceeded: observed {unit_ms} ms processor, {unit_wall_ms} ms wall, beside {files} files in the fullest dependency directory; hard bound is ten times measured and over 5000 ms processor, or over 120000 ms wall; reduce this unit"))
         } else if output.timed_out {
-            Some(format!("budget-exceeded: the command exhausted its budget; reduce this step or declare an hourly suite with a blocking subset\n{}", tail(&output.log, 12000)))
+            let reason = if let Some(activity) = build_stop {
+                let allowance = options.build_budget.as_millis();
+                let elapsed = (verdict.cost.build_seconds * 1000.0).round() as u64;
+                format!("budget-exceeded: shared build budget of {allowance} ms exhausted after {elapsed} ms of build time {activity} {}; test result unavailable; increase --build-budget-ms or reduce this build", unit.id)
+            } else {
+                "budget-exceeded: the command exhausted its budget; reduce this step or declare an hourly suite with a blocking subset".into()
+            };
+            let log = tail(&output.log, 12000);
+            Some(if log.is_empty() { reason } else { format!("{reason}\n{log}") })
         } else if !output.success {
             Some(format!("unit-failed: command exited nonzero:\n{}", tail(&output.log, 12000)))
         } else {
@@ -387,8 +518,7 @@ fn run(
         }
         if failure.is_none() {
             completed.insert(command.clone(), wall_ms);
-            write_json(&receipt_path, &Receipt { key, command, wall_ms })?;
-            verdict.passed_units.push(pass(unit, false, wall_ms));
+            record_pass(verdict, unit, &receipt_path, Receipt { key, command, wall_ms }, false);
         }
     }
     if !changed {
@@ -487,6 +617,18 @@ fn finding(unit: &Unit, reason: String) -> Finding {
 
 fn pass(unit: &Unit, reused: bool, wall_ms: u64) -> Pass {
     Pass { unit: unit.id.clone(), command: unit.check.clone(), reused, wall_ms }
+}
+
+fn record_pass(verdict: &mut Verdict, unit: &Unit, path: &Path, receipt: Receipt, reused: bool) {
+    if let Err(error) = write_json(path, &receipt) {
+        verdict.failures.push(finding(
+            unit,
+            format!("check-failed: cannot write receipt: {error}; make the gate cache writable and retry"),
+        ));
+    } else {
+        verdict.cost.units_reused += usize::from(reused);
+        verdict.passed_units.push(pass(unit, reused, receipt.wall_ms));
+    }
 }
 
 fn git(root: &Path, args: &[&str], deadline: Option<Instant>) -> Result<String, String> {

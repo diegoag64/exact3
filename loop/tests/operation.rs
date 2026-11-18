@@ -65,3 +65,19 @@ fn measure_writes_five_readings_and_only_budget_values_and_failed_checks_write_n
         "new rows can be measured before they have budgets"
     );
 }
+
+#[test]
+fn check_json_has_no_selection_counters() {
+    let root = tempfile::tempdir().unwrap();
+    support::isolate_cargo(root.path());
+    let git = support::command_in("git", root.path()).args(["init", "-q"]).output().unwrap();
+    assert!(git.status.success());
+    let output = support::command_in(env!("CARGO_BIN_EXE_exact-loop"), root.path())
+        .args(["gate", "check"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(report["budgets"].is_object(), "{report}");
+    assert!(report.get("selection_work").is_none(), "{report}");
+}

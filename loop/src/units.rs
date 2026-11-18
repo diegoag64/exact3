@@ -4,14 +4,28 @@
 //! `loop/tables/units.toml`, or as any table with a `check` key in
 //! `copied/*.toml`; a workspace package no unit names gets `cargo test -p`.
 use crate::process::{capture, shell, tail};
+use crate::work::count_selection;
 use crate::{under, validate_path};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Instant;
+
+mod budget;
+#[cfg(test)]
+#[path = "units/legacy_tests.rs"]
+mod legacy;
 
 const UNITS: &str = "loop/tables/units.toml";
 pub(crate) const KEYS: &str = "whole_tables cargo_inputs check gate paths package block_on_dependency_change prepare reason requires unavailable_exit awaited budget_ms measured_ms max_format_files exclusive quiet warm builds build_prepare hourly_seconds tool_build";
+
+type Command<'a> = (Option<&'a str>, &'a str);
+type CopySignature<'a> = [Option<&'a str>; 3];
+
+pub(crate) fn copy_signature(row: &toml::Value) -> CopySignature<'_> {
+    ["check", "package", "prepare"].map(|key| row.get(key).and_then(toml::Value::as_str))
+}
 
 /// The keys the gate reads; other keys of a copy table are measurements.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -67,8 +81,20 @@ pub struct Awaited {
 }
 
 impl Unit {
+    fn command(&self) -> Command<'_> {
+        (self.prepare.as_deref(), &self.check)
+    }
+
+    pub(crate) fn price(&self) -> u64 {
+        self.measured_ms.or(self.budget_ms).unwrap()
+    }
+
+    pub(crate) fn copy_signature(&self) -> CopySignature<'_> {
+        [Some(&self.check), self.package.as_deref(), self.prepare.as_deref()]
+    }
+
     pub(crate) fn hard_over(&self, cpu: u64, wall: u64) -> bool {
-        let bound = self.measured_ms.or(self.budget_ms).unwrap().saturating_mul(10);
+        let bound = self.price().saturating_mul(10);
         wall > 120000 || cpu > 5000 && cpu > bound
     }
 
@@ -90,12 +116,14 @@ impl Unit {
 }
 
 /// A local package: a workspace member, path dependency or patch.
+#[cfg_attr(test, derive(Clone))]
 pub(crate) struct Package {
     pub(crate) directory: String,
     pub(crate) member: bool,
     pub(crate) edition: String,
     pub(crate) targets: Vec<Target>,
     dependencies: BTreeSet<String>,
+    closure: OnceLock<Vec<String>>,
     pub(crate) workspace_keys: BTreeSet<String>,
 }
 
@@ -112,11 +140,14 @@ pub(crate) struct Target {
 }
 
 pub(crate) struct Units {
+    #[cfg(test)]
+    pub(crate) work: crate::work::SelectionWork,
     pub(crate) units: Vec<Unit>,
     pub(crate) exception: Option<BudgetException>,
     pub(crate) selection_margin_ms: u64,
     pub(crate) simulator_limit: usize,
     pub(crate) packages: BTreeMap<String, Package>,
+    owner_by_directory: HashMap<String, String>,
     pub(crate) metadata_seconds: f64,
     /// Cargo's build directory; every compiler a check starts lists its `<profile>/deps`.
     pub(crate) build: PathBuf,
@@ -321,6 +352,8 @@ impl Units {
                 ..Unit::default()
             });
         }
+        #[cfg(test)]
+        let work = crate::work::SelectionWork::default();
         if units.iter().any(|u| u.cargo_inputs) {
             let listing = capture(
                 root,
@@ -345,7 +378,12 @@ impl Units {
             for unit in units.iter_mut().filter(|u| u.cargo_inputs) {
                 let extra: Vec<_> = paths
                     .iter()
-                    .filter(|p| !unit.paths.iter().any(|prefix| under(p, prefix)))
+                    .filter(|p| {
+                        !unit.paths.iter().any(|prefix| {
+                            count_selection!(work.cargo_input_probes(1));
+                            under(p, prefix)
+                        })
+                    })
                     .map(|p| p.to_string())
                     .collect();
                 unit.paths.extend(extra);
@@ -366,9 +404,14 @@ impl Units {
                 inputs.entry(package.clone()).or_default().extend(unit.paths.iter().cloned());
             }
         }
+        let owner_by_directory =
+            packages.iter().map(|(name, p)| (p.directory.clone(), name.clone())).collect();
         Ok(Self {
+            #[cfg(test)]
+            work,
             units,
             packages,
+            owner_by_directory,
             inputs,
             metadata_seconds,
             build,
@@ -383,131 +426,57 @@ impl Units {
         selected
             .iter()
             .map(|&i| &self.units[i])
-            .map(|u| ((&u.prepare, &u.check), u.measured_ms.unwrap_or(u.budget_ms.unwrap())))
-            .collect::<BTreeMap<_, _>>()
+            .map(|u| (u.command(), u.price()))
+            .collect::<HashMap<_, _>>()
             .values()
             .sum()
     }
 
-    pub(crate) fn path_selections(&self) -> Vec<(Vec<usize>, String)> {
-        self.packages
-            .values()
-            .map(|p| p.directory.clone())
-            .chain(self.units.iter().flat_map(|u| u.paths.clone()))
-            .filter(|p| {
-                ![".", "owners.toml", "pieces.toml"].contains(&p.as_str())
-                    && !crate::receipt::partial(p)
-            })
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .filter(|p| !control(p) && !self.undeclared(p, &|_| false))
-            .map(|p| {
-                let rows = self.units.iter().enumerate().filter(|(_, u)| u.gate());
-                let rows = rows.filter_map(|(i, u)| self.reads(u, &p, None).map(|_| i)).collect();
-                (rows, p)
-            })
-            .collect()
-    }
-
-    pub(crate) fn budget_report(&self) -> (BudgetDistribution, Vec<String>) {
-        let mut commands = BTreeMap::new();
-        let mut errors = Vec::new();
-        for u in self.units.iter().filter(|u| u.gate()) {
-            if commands
-                .insert((&u.prepare, &u.check), (u.measured_ms, u.budget_ms))
-                .is_some_and(|b| b != (u.measured_ms, u.budget_ms))
-            {
-                errors.push(format!(
-                    "{}: identical commands need identical measured_ms and budget_ms",
-                    u.id
-                ));
-            }
-        }
-        let selections = self.path_selections();
-        // The rows every path selects: by `"."`, by a package input or through dependencies.
-        let everywhere = selections
-            .iter()
-            .map(|(s, _)| s.iter().copied().collect::<BTreeSet<_>>())
-            .reduce(|a, b| &a & &b)
-            .unwrap_or_default();
-        for (u, ms) in everywhere
-            .iter()
-            .map(|&i| &self.units[i])
-            .filter_map(|u| Some(u).zip(u.measured_ms.filter(|&ms| ms > EVERY_PATH_MS)))
-        {
-            errors.push(format!("{} {:?}: every path selects it and it measures {ms} ms, over {EVERY_PATH_MS} ms; declare it gate = false and its blocking subset as its own row", u.id, u.check));
-        }
-        let mut cases = Vec::new();
-        for (selected, path) in selections {
-            let rule = self.exception.as_ref().filter(|_| path == "loop");
-            let (own, every): (Vec<usize>, Vec<usize>) =
-                selected.iter().partition(|&i| rule.is_some() && !everywhere.contains(i));
-            let own_ms = self.budget_sum(&own);
-            if let Some(e) = rule.filter(|e| own_ms > e.bound_ms()) {
-                errors.push(format!("loop: its own rows sum to {own_ms} ms; bound {} ms ({} ms + {}%); move a partition hourly, or restate measured_ms with a reason", e.bound_ms(), e.measured_ms, e.headroom_percent));
-            }
-            let sum = self.budget_sum(&every);
-            if sum > self.selection_margin_ms {
-                let units: Vec<_> = every.iter().map(|&i| &self.units[i].check).collect();
-                errors.push(format!("{path}: blocking measurements sum to {sum} ms; ceiling 30000 ms; margin {} ms; units: {units:?}; move dependent checks hourly or split the blocking subset", self.selection_margin_ms));
-            }
-            cases.push((path, sum + own_ms));
-        }
-        for u in self.units.iter().filter(|u| u.source.is_some()) {
-            let selected = self
-                .units
-                .iter()
-                .enumerate()
-                .filter(|(_, v)| {
-                    v.gate()
-                        && (v.whole_tables
-                            || Self::declaration_rows(
-                                v,
-                                &self.copy_rows[u.source.as_ref().unwrap()],
-                            )
-                            .any(|(at, _)| {
-                                let ancestor = format!("{}#{at}", u.source.as_ref().unwrap());
-                                u.id == ancestor
-                                    || u.id
-                                        .strip_prefix(&ancestor)
-                                        .is_some_and(|tail| at.is_empty() || tail.starts_with('.'))
-                            }))
-                })
-                .map(|(i, _)| i)
-                .collect::<Vec<_>>();
-            let sum = self.budget_sum(&selected);
-            if sum > self.selection_margin_ms {
-                errors.push(format!("{}: copied declaration selects {sum} measured ms; ceiling 30000 ms; margin {} ms; split its blocking subset", u.id, self.selection_margin_ms));
-            }
-            cases.push((u.id.clone(), sum));
-        }
-        cases.sort_by_key(|(p, sum)| (std::cmp::Reverse(*sum), p.clone()));
-        let count = cases.len();
-        let median_ms = cases
-            .get(count / 2)
-            .map_or(0.0, |(_, hi)| (hi + cases[(count - 1) / 2].1) as f64 / 2.0);
-        let wide_ms = commands.values().map(|(m, b)| m.or(*b).unwrap()).sum();
-        cases.truncate(5);
-        (BudgetDistribution { largest: cases, median_ms, count, wide_ms }, errors)
-    }
-
     /// The local package whose directory most closely contains `path`.
     pub(crate) fn owner(&self, path: &str) -> Option<&str> {
-        let containing = self.packages.iter().filter(|(_, p)| under(path, &p.directory));
-        containing.max_by_key(|(_, p)| p.directory.len()).map(|(name, _)| name.as_str())
+        std::iter::once(path)
+            .chain(path.rmatch_indices('/').map(|(end, _)| &path[..end]))
+            .chain(std::iter::once(""))
+            .find_map(|directory| {
+                count_selection!(self.work.path_checks(1));
+                self.owner_by_directory.get(directory).map(String::as_str)
+            })
     }
 
-    pub(crate) fn closure(&self, name: &str) -> BTreeSet<&str> {
-        let mut seen = BTreeSet::new();
-        let mut stack = vec![name];
-        while let Some(next) = stack.pop() {
-            for dependency in self.packages.get(next).into_iter().flat_map(|p| &p.dependencies) {
-                if seen.insert(dependency.as_str()) {
-                    stack.push(dependency);
+    pub(crate) fn closure(&self, name: &str) -> &[String] {
+        self.packages.get(name).map_or(&[], |package| {
+            package.closure.get_or_init(|| {
+                count_selection!(self.work.closures(1));
+                let mut seen = BTreeSet::new();
+                let mut stack = vec![name];
+                while let Some(next) = stack.pop() {
+                    for dependency in
+                        self.packages.get(next).into_iter().flat_map(|p| &p.dependencies)
+                    {
+                        count_selection!(self.work.dependency_edges(1));
+                        if seen.insert(dependency.as_str()) {
+                            stack.push(dependency);
+                        }
+                    }
                 }
-            }
-        }
-        seen
+                seen.into_iter().map(str::to_string).collect()
+            })
+        })
+    }
+
+    pub(crate) fn selection_packages<'a>(
+        &'a self,
+        unit: &'a Unit,
+    ) -> impl Iterator<Item = &'a str> {
+        unit.package.as_deref().into_iter().flat_map(|package| {
+            std::iter::once(package).chain(
+                unit.block_on_dependency_change
+                    .then(|| self.closure(package))
+                    .into_iter()
+                    .flatten()
+                    .map(String::as_str),
+            )
+        })
     }
 
     pub(crate) fn undeclared(&self, path: &str, prose: &impl Fn(&str) -> bool) -> bool {
@@ -560,7 +529,11 @@ impl Units {
                 selection.hourly.push((index, "declared gate = false".into()));
             } else if let Some(package) = &unit.package {
                 let closure = self.closure(package);
-                if let Some(changed) = owners.values().flatten().find(|o| closure.contains(**o)) {
+                if let Some(changed) = owners
+                    .values()
+                    .flatten()
+                    .find(|o| closure.binary_search_by(|name| name.as_str().cmp(o)).is_ok())
+                {
                     let reason =
                         format!("depends on changed package {changed}; it does not block on that");
                     selection.hourly.push((index, reason));
@@ -688,7 +661,15 @@ fn packages(root: &Path, deadline: Option<Instant>) -> Result<Packages, String> 
         let edition = package.edition.clone();
         packages.insert(
             package.name.clone(),
-            Package { directory, member, edition, targets, dependencies, workspace_keys },
+            Package {
+                directory,
+                member,
+                edition,
+                targets,
+                dependencies,
+                closure: OnceLock::new(),
+                workspace_keys,
+            },
         );
     }
     Ok((packages, metadata.build_directory.unwrap_or(metadata.target_directory)))

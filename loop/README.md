@@ -143,6 +143,11 @@ package without `block_on_dependency_change`, are listed in the verdict's
 
 ## Execution and receipts
 
+A failed gate writes its verdict under the cache's `failed-qualifications/`.
+The JSON `record` field and the final stderr line give a cache-relative locator
+for both direct and integrated runs. The verdict replaces absolute path tokens
+with `<path>`. The cache keeps the eight newest failed records.
+
 Selected units run one at a time, cheapest first by declared `measured_ms`.
 A unit passes when `prepare` and `check` each exit 0 within the hard bounds.
 A landing using the loop exception prints its name in `exceptions` and runs
@@ -155,7 +160,9 @@ the same count. A passing unit earns its receipt;
 nothing is retried and the run changes no budget. A hard bound still fails:
 processor time greater than ten times `measured_ms` and greater than 5 s, or
 execution wall time over 120 s. These bounds catch runaway work. Separately charged
-Cargo preparation retains its build allowance; prepare/check execution shares
+Cargo preparation retains its build allowance and sets `build_budget_exceeded`
+when a build overruns it. A natural compiler failure reports its compile diagnostic.
+Prepare/check execution shares
 the unit's 120 s wall limit. Later units still run within the whole-run allowance. The table check prices every declared package and non-package path through the
 blocking selection projection. It refuses selections over the declared margin
 and names the path, sum and commands. A blocking row every path selects (by `"."`, a package input or
@@ -218,9 +225,9 @@ the hard bound, and pruning restores the passing verdict.
 
 A failed
 build reports its command and output and does not start its test. Builds share a total 20-minute bound (`--build-budget-ms`),
-and charge only the build budget. A build timeout fails the run; it
-never changes a tier. At the budget the running command's process group is killed
-before the child is reaped, the run fails with `budget-exceeded`, and
+and charge only the build budget. At the budget the gate stops and reaps the
+running command's process group. The `budget-exceeded` reason names the build
+budget, elapsed build time and unit, and reports that its test result is unavailable.
 `not_started` lists what did not run. An exhausted shared build budget fails
 the unit that needs it; later units are listed and final tree verification still
 runs. Helper commands, including discovery and revision checks, use the overhead deadline. Every verification tree read has
@@ -390,6 +397,11 @@ stdout also includes the final ref update. This queue performs no fetch or push.
 The qualification record is written once, before main moves, with `wall_ms`
 measured up to that write. A landing prints wall time through the ref update
 and units run and reused to stderr. Nothing pushes.
+
+If main advances after lane qualification, the queue holds `exact3-queue.lock` through merge, gate and ref update, and checks the new candidate.
+The gate repeats discovery and revision checks and executes selected blocking units whose passing receipt is absent for the new input key. An external ref move after the gate causes the compare-and-swap to bounce.
+A later submission takes a new lease, merges with the main it reads then, and
+reuses passing receipts whose input keys still match.
 
 ## Hourly
 
