@@ -9,6 +9,7 @@ mod recorded;
 use super::*;
 use std::io::Write;
 #[test]
+#[ignore = "hourly: requests number product matches declared engine requests"]
 fn requests_number_product_matches_declared_engine_requests() {
     let mut plan = contract::compile(include_str!(
         "../../../apps/web-fixture/requests/app.contract"
@@ -186,6 +187,7 @@ fn growth(name: &str, raw: usize, brotli: usize) -> Vec<String> {
         .collect()
 }
 #[test]
+#[ignore = "hourly: requests mechanism costs"]
 fn requests_mechanism_costs() {
     let plan = contract::compile(include_str!(
         "../../../apps/web-fixture/requests/app.contract"
@@ -240,6 +242,7 @@ fn seeded_requests_mechanism_growth_is_refused() {
 }
 
 #[test]
+#[ignore = "hourly: requests scalar spent once cost"]
 fn requests_scalar_spent_once_cost() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()

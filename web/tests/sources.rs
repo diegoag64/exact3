@@ -155,6 +155,7 @@ fn differences(a: &BTreeMap<String, String>, b: &BTreeMap<String, String>) -> Ve
         .collect()
 }
 #[test]
+#[ignore = "hourly: sources table matches engine"]
 fn sources_table_matches_engine() {
     let s = source();
     let html = build(&s);
@@ -179,6 +180,7 @@ fn sources_table_matches_engine() {
     );
 }
 #[test]
+#[ignore = "hourly: sources invalid reply matches engine"]
 fn sources_invalid_reply_matches_engine() {
     let s = source();
     let html = build(&s);
@@ -200,6 +202,7 @@ fn sources_invalid_reply_matches_engine() {
 }
 
 #[test]
+#[ignore = "hourly: sources pointer matches engine"]
 fn sources_pointer_matches_engine() {
     let s = source().replace(
         "  url \"https://sources.example/rows\"",
@@ -216,6 +219,7 @@ fn sources_pointer_matches_engine() {
 }
 
 #[test]
+#[ignore = "hourly: sources record refresh matches engine"]
 fn sources_record_refresh_matches_engine() {
     let s = source()
         .replace("source load() as shape Row[]", "source load() as shape Row")
@@ -234,6 +238,7 @@ fn sources_record_refresh_matches_engine() {
 }
 
 #[test]
+#[ignore = "hourly: sources recorded browser matches engine"]
 fn sources_recorded_browser_matches_engine() {
     let s = source();
     let html = build(&s);
@@ -261,6 +266,7 @@ fn sources_recorded_browser_matches_engine() {
 }
 
 #[test]
+#[ignore = "hourly: seeded sources decoders are refused"]
 fn seeded_sources_decoders_are_refused() {
     let s = source();
     let html = build(&s);
@@ -300,6 +306,7 @@ fn seeded_sources_decoders_are_refused() {
 }
 
 #[test]
+#[ignore = "hourly: seeded sources internal turn is spent without retry"]
 fn seeded_sources_internal_turn_is_spent_without_retry() {
     let html = build(&source());
     let body = rows().to_string();
@@ -319,6 +326,7 @@ fn seeded_sources_internal_turn_is_spent_without_retry() {
 }
 
 #[test]
+#[ignore = "hourly: sources without mutations match engine"]
 fn sources_without_mutations_match_engine() {
     let s = source()
         .replace("  mutation saved as shape Row\n", "")

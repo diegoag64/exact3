@@ -32,6 +32,7 @@ fn build(source: &str) -> (tempfile::TempDir, exact_op::Envelope) {
     (temp, result)
 }
 #[test]
+#[ignore = "hourly: wprops publication"]
 fn wprops_publication() {
     let source = include_str!("../../apps/web-fixture/wprops/app.contract");
     let (mut temp, mut result) = build(source);
@@ -102,6 +103,7 @@ fn wprops_image_state_without_resources_activates() {
     }
 }
 #[test]
+#[ignore = "hourly: wprops nested row ids publish"]
 fn wprops_nested_row_ids_publish() {
     let (temp, result) = build(include_str!(
         "../../apps/web-fixture/wprops/nested.contract"
@@ -226,6 +228,7 @@ fn wprops_live_symbol_rows_publish() {
     }
 }
 #[test]
+#[ignore = "hourly: wprops symbol delivery compares inline and sprite"]
 fn wprops_symbol_delivery_compares_inline_and_sprite() {
     for count in [1, 10] {
         let roles = if count == 1 {
@@ -307,6 +310,7 @@ fn wprops_symbol_delivery_compares_inline_and_sprite() {
     }
 }
 #[test]
+#[ignore = "hourly: wprops repeated alerts publish"]
 fn wprops_repeated_alerts_publish() {
     let (temp, result) = build(include_str!(
         "../../apps/web-fixture/wprops/alerts.contract"
@@ -325,6 +329,7 @@ fn wprops_raster_tint_keeps_its_named_mask_dependency() {
     }
 }
 #[test]
+#[ignore = "hourly: wprops literal marker text does not link image code"]
 fn wprops_literal_marker_text_does_not_link_image_code() {
     for image in ["", "      image \"/first.svg\"\n"] {
         let source = include_str!("../../apps/web-fixture/wprops/references.contract");

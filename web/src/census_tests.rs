@@ -33,6 +33,7 @@ fn options(app: &Path, out: &Path) -> Build {
     }
 }
 #[test]
+#[ignore = "hourly: every admitted plan accounts for every item"]
 fn every_admitted_plan_accounts_for_every_item() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let mut paths = Vec::new();
@@ -130,6 +131,7 @@ fn resource_reads_follow_transitive_resource_and_derive_inputs() {
 }
 
 #[test]
+#[ignore = "hourly: resource multiple handlers require live projection"]
 fn resource_multiple_handlers_require_live_projection() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let mut plan =
@@ -226,6 +228,7 @@ mod collection_acceptance {
 }
 
 #[test]
+#[ignore = "hourly: publication reports the selected site closure"]
 fn publication_reports_the_selected_site_closure() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let app = root.join("apps/web-fixture/counter");

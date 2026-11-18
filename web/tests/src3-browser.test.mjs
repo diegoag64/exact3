@@ -11,7 +11,7 @@ test('item requests match the runner over native fetch, including retired replie
   const dir=mkdtempSync(resolve(tmpdir(),'exact-items-'));let browser,html,requests=[],pending=[];
   const server=Bun.serve({port:0,fetch(req){if(new URL(req.url).pathname.startsWith('/read/')){requests.push(req.url);return new Promise(done=>pending.push(done));}return new Response(html,{headers:{'content-type':'text/html'}})}});
   try{
-    const proc=Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','src3','src3_items_match_runner','--','--nocapture'],{cwd:root,env:{...process.env,EXACT_SRC3_RECORD:resolve(dir,'journey.json')},stdout:'inherit',stderr:'inherit'});
+    const proc=Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','src3','src3_items_match_runner','--','--include-ignored','--nocapture'],{cwd:root,env:{...process.env,EXACT_SRC3_RECORD:resolve(dir,'journey.json')},stdout:'inherit',stderr:'inherit'});
     expect(await proc.exited).toBe(0);
     const {input,want}=JSON.parse(readFileSync(resolve(dir,'journey.json')));
     browser=await cdpBrowser();
@@ -47,7 +47,7 @@ test('constructed state is independent in two mounts in one browser realm',async
   const dir=mkdtempSync(resolve(tmpdir(),'exact-constructors-'));let browser,html;
   const server=Bun.serve({port:0,fetch(){return new Response(html,{headers:{'content-type':'text/html'}})}});
   try{
-    const proc=Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','src3','src3_constructor_state_matches','--','--nocapture'],{cwd:root,env:{...process.env,EXACT_SRC3_CONSTRUCTORS_RECORD:resolve(dir,'journey.json')},stdout:'inherit',stderr:'inherit'});
+    const proc=Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','src3','src3_constructor_state_matches','--','--include-ignored','--nocapture'],{cwd:root,env:{...process.env,EXACT_SRC3_CONSTRUCTORS_RECORD:resolve(dir,'journey.json')},stdout:'inherit',stderr:'inherit'});
     expect(await proc.exited).toBe(0);const {input,want}=JSON.parse(readFileSync(resolve(dir,'journey.json')));
     browser=await cdpBrowser();
     async function compare(document){

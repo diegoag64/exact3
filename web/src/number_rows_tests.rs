@@ -21,6 +21,7 @@ fn seeded_retained_decode_hooks_require_one_anchor() {
 }
 
 #[test]
+#[ignore = "hourly: parsed record fields follow decoded changes without retaining retired rows"]
 fn parsed_record_fields_follow_decoded_changes_without_retaining_retired_rows() {
     let parse = crate::expr::HELPERS
         .iter()

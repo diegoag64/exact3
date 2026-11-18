@@ -1,5 +1,6 @@
 use exact_static_web::{build, Build};
 #[test]
+#[ignore = "hourly: finite style results lower without a runtime helper"]
 fn finite_style_results_lower_without_a_runtime_helper() {
     let app =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/web-fixture/finite-values");

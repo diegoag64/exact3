@@ -1,5 +1,6 @@
 use exact_static_web::{build, Build};
 #[test]
+#[ignore = "hourly: modal commands publish through the transaction boundary"]
 fn modal_commands_publish_through_the_transaction_boundary() {
     let app =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/web-fixture/dialog-command");

@@ -8,7 +8,7 @@ const root=resolve(import.meta.dir,'../..');
 let data,browser,page,server,html,body,status;
 const cases=resolve(root,'web/tests/sources-cases.json');
 beforeAll(async()=>{
-  const run=Bun.spawnSync(['cargo','test','-q','-p','exact-static-web','--test','sources','sources_table_matches_engine'],{cwd:root,env:{...process.env,EXACT_SOURCES_RECORD:'1'},stdout:'inherit',stderr:'inherit'});
+  const run=Bun.spawnSync(['cargo','test','-q','-p','exact-static-web','--test','sources','sources_table_matches_engine','--','--include-ignored'],{cwd:root,env:{...process.env,EXACT_SOURCES_RECORD:'1'},stdout:'inherit',stderr:'inherit'});
   if(run.exitCode)throw Error('source comparison failed');
   data=JSON.parse(readFileSync(cases,'utf8'));
   browser=await suiteBrowser();

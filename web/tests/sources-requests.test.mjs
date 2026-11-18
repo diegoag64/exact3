@@ -20,7 +20,7 @@ test('requests match the engine over native fetch and refuse every retained seed
     return new Response(html,{headers:{'content-type':'text/html'}});
   }});
   try {
-  const run=Bun.spawnSync(['cargo','test','-q','-p','exact-static-web','--test','sources-requests','requests_match_engine'],{cwd:root,env:{...process.env,EXACT_REQUESTS_ORIGIN:server.url.origin,EXACT_REQUESTS_RECORD:resolve(dir,'oracle.json')},stdout:'inherit',stderr:'inherit'});
+  const run=Bun.spawnSync(['cargo','test','-q','-p','exact-static-web','--test','sources-requests','requests_match_engine','--','--include-ignored'],{cwd:root,env:{...process.env,EXACT_REQUESTS_ORIGIN:server.url.origin,EXACT_REQUESTS_RECORD:resolve(dir,'oracle.json')},stdout:'inherit',stderr:'inherit'});
   expect(run.exitCode).toBe(0);
   const data=JSON.parse(readFileSync(resolve(dir,'oracle.json'),'utf8'));
   browser=await chromium.launch({executablePath:process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':undefined,headless:true});
@@ -82,7 +82,7 @@ test('numeric request bytes match the runner through a typed local server',async
     return new Response(html,{headers:{'content-type':'text/html'}});
   }});
   try {
-    const run=Bun.spawnSync(['cargo','test','-q','-p','exact-static-web','--test','sources-requests','requests_numeric_wire_matches_runner'],{cwd:root,env:{...process.env,EXACT_REQUESTS_ORIGIN:server.url.origin,EXACT_REQUEST_VALUES_RECORD:resolve(dir,'values.json')},stdout:'pipe',stderr:'pipe'});
+    const run=Bun.spawnSync(['cargo','test','-q','-p','exact-static-web','--test','sources-requests','requests_numeric_wire_matches_runner','--','--include-ignored'],{cwd:root,env:{...process.env,EXACT_REQUESTS_ORIGIN:server.url.origin,EXACT_REQUEST_VALUES_RECORD:resolve(dir,'values.json')},stdout:'pipe',stderr:'pipe'});
     expect(existsSync(resolve(dir,'values.json')),new TextDecoder().decode(run.stdout)+new TextDecoder().decode(run.stderr)).toBe(true);
     const cases=JSON.parse(readFileSync(resolve(dir,'values.json'),'utf8'));
     expect(cases).toHaveLength(12);

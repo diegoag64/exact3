@@ -1,5 +1,6 @@
 use exact_static_web::{build, Build};
 #[test]
+#[ignore = "hourly: finite and keyed control targets publish"]
 fn finite_and_keyed_control_targets_publish() {
     let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../apps/web-fixture/dynamic-controls");

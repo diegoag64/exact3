@@ -581,7 +581,7 @@ measured_ms = 1760
 # Processor readings_ms = [1760, 1465, 1632, 1550, 1549]
 package = "exact-static-web"
 paths = ["web","apps","contract/corpus","engine","model","runner"]
-reason = "All hostless web assertions block in target partitions; only the browser page-against-engine comparison runs hourly."
+reason = "Small web refusals, retained defect seeds, binding work checks and fixture byte ratchets block; corpus and publication matrices run hourly."
 
 [[unit]]
 exclusive = ["build-directory"]
@@ -1872,3 +1872,11 @@ gate = false
 package = "exact-static-web"
 paths = ["web", "runner/src/viewport.rs", "runner/src/viewport_reads.rs", "tools/browser/launch.mjs"]
 reason = "Document width and height, baked adoption, conditional first paint, atomic observations, retained ranges and coalesced subscriptions compare with real Chrome; malformed publication and excess-work seeds use the same acceptance checks."
+
+
+[[unit]]
+check = "cargo test -p exact-static-web --lib --bins -- --ignored --skip cases_for_the_browser --skip nodes_cases_for_browser --skip constant_style_census --skip route_shell_builds_one_document_per_pattern"
+gate = false
+package = "exact-static-web"
+paths = ["web", "apps", "contract/corpus", "engine", "model", "runner"]
+reason = "Corpus accounting, complete node/style/expression matrices, resource wire and lifetime products, derive and routed publication comparisons exceed the blocking processor allowance. Browser fixture writers and the manual census keep their separate invocations."

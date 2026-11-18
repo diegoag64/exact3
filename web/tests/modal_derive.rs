@@ -1,4 +1,5 @@
 #[test]
+#[ignore = "hourly: modal and root numeric derive publish"]
 fn modal_and_root_numeric_derive_publish() {
     let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/modal-derive");
     let temp = tempfile::tempdir().unwrap();

@@ -365,6 +365,7 @@ fn verdict(key: &str, outcome: &Outcome, recorded: &Value) -> Option<String> {
 }
 
 #[test]
+#[ignore = "hourly: every printed row holds to the browsers recorded verdict"]
 fn every_printed_row_holds_to_the_browsers_recorded_verdict() {
     let cases = cases();
     let (outcomes, _) = lower(&cases);

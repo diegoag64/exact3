@@ -51,6 +51,7 @@ fn accepts(html: &str, loading: &str, priority: Option<&str>) -> bool {
 }
 
 #[test]
+#[ignore = "hourly: authored image hints and defaults"]
 fn authored_image_hints_and_defaults() {
     for stateful in [false, true] {
         for loading in ["lazy", "eager"] {

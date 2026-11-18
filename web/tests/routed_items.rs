@@ -4,6 +4,7 @@ const _: &str = include_str!("../ratchets/navigation_container_boot.toml");
 mod recorded;
 use exact_static_web::{build, Build};
 #[test]
+#[ignore = "hourly: routed item resource fixture publishes"]
 fn routed_item_resource_fixture_publishes() {
     let app =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/web-fixture/routed-items");
@@ -21,6 +22,7 @@ fn routed_item_resource_fixture_publishes() {
 }
 
 #[test]
+#[ignore = "hourly: navigation only shell fixture publishes"]
 fn navigation_only_shell_fixture_publishes() {
     let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../apps/web-fixture/navigation-shell");
@@ -67,6 +69,7 @@ fn navigation_only_shell_fixture_publishes() {
 }
 
 #[test]
+#[ignore = "hourly: list default fixture publishes"]
 fn list_default_fixture_publishes() {
     let app =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/web-fixture/list-default");

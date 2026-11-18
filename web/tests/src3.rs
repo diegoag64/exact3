@@ -163,6 +163,7 @@ fn hostless(input: &Value) -> Result<Value, String> {
     serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())
 }
 #[test]
+#[ignore = "hourly: src3 items match runner"]
 fn src3_items_match_runner() {
     let source = include_str!("../../apps/web-fixture/src3-items/app.contract");
     let steps = steps();
@@ -217,6 +218,7 @@ fn src3_helper_bytes_stay_under_their_rows() {
 }
 
 #[test]
+#[ignore = "hourly: seeded src3 items comparison refuses identity and lifetime defects"]
 fn seeded_src3_items_comparison_refuses_identity_and_lifetime_defects() {
     let source = include_str!("../../apps/web-fixture/src3-items/app.contract");
     let steps = steps();
@@ -249,6 +251,7 @@ fn seeded_src3_items_comparison_refuses_identity_and_lifetime_defects() {
 }
 
 #[test]
+#[ignore = "hourly: src3 items refresh duplicates and single key share the row mechanism"]
 fn src3_items_refresh_duplicates_and_single_key_share_the_row_mechanism() {
     let original = include_str!("../../apps/web-fixture/src3-items/app.contract");
     let schedules = [
@@ -294,6 +297,7 @@ fn src3_items_refresh_duplicates_and_single_key_share_the_row_mechanism() {
 }
 
 #[test]
+#[ignore = "hourly: src3 items generated scalar keys all reach the comparison"]
 fn src3_items_generated_scalar_keys_all_reach_the_comparison() {
     let original = include_str!("../../apps/web-fixture/src3-items/app.contract");
     let mut accepted = 0;
@@ -331,6 +335,7 @@ fn src3_items_generated_scalar_keys_all_reach_the_comparison() {
 }
 
 #[test]
+#[ignore = "hourly: src3 items keep keys while arguments and membership change"]
 fn src3_items_keep_keys_while_arguments_and_membership_change() {
     let source = r#"shape Item
   id: string
@@ -404,6 +409,7 @@ fn constructor_case(source: &str) -> (Value, Value) {
     )
 }
 #[test]
+#[ignore = "hourly: src3 constructor state matches independent runner instances"]
 fn src3_constructor_state_matches_independent_runner_instances() {
     let source = include_str!("../../apps/web-fixture/src3-constructors/app.contract");
     let (input, want) = constructor_case(source);
@@ -478,6 +484,7 @@ fn initializer_engine(source: &str, steps: &Value) -> Value {
     json!(frames)
 }
 #[test]
+#[ignore = "hourly: initializer activation order retention and retirement match engine"]
 fn initializer_activation_order_retention_and_retirement_match_engine() {
     let source = include_str!("../../apps/web-fixture/state-inputs/app.contract");
     let steps = initializer_steps();
@@ -516,6 +523,7 @@ fn initializer_activation_order_retention_and_retirement_match_engine() {
 }
 
 #[test]
+#[ignore = "hourly: dialog commands release only after the runner accepts"]
 fn dialog_commands_release_only_after_the_runner_accepts() {
     let source = include_str!("../../apps/web-fixture/dialog-command/app.contract");
     let plan = contract::compile(source).unwrap();

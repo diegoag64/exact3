@@ -8,7 +8,7 @@ const once=(s,a,b)=>{expect(s.split(a).length, a).toBe(2);return s.replace(a,b)}
 test('root derive validation precedes command preparation and native release',async()=>{
  const temp=mkdtempSync(resolve(tmpdir(),'exact-modal-'));let browser,server,html;
  try{
-  const run=Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','modal_derive'],{env:{...process.env,EXACT_MODAL_OUTPUT:temp},stdout:'inherit',stderr:'inherit'});expect(await run.exited).toBe(0);
+  const run=Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','modal_derive','--','--include-ignored'],{env:{...process.env,EXACT_MODAL_OUTPUT:temp},stdout:'inherit',stderr:'inherit'});expect(await run.exited).toBe(0);
   const expected=JSON.parse(readFileSync(resolve(temp,'runner.json'),'utf8'));
   server=Bun.serve({port:0,fetch:()=>new Response(html,{headers:{'content-type':'text/html'}})});browser=await cdpBrowser();
   const readings=[];

@@ -45,6 +45,7 @@ fn built() -> Provenance {
 }
 
 #[test]
+#[ignore = "hourly: a declaration covers its last token on one line and several"]
 fn a_declaration_covers_its_last_token_on_one_line_and_several() {
     assert_eq!(wrong(&built()), Vec::<String>::new());
 }

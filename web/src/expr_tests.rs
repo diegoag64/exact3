@@ -452,6 +452,7 @@ fn the_fixture_is_generated_from_the_table() {
 }
 
 #[test]
+#[ignore = "hourly: every lowered row presents what the runner presents"]
 fn every_lowered_row_presents_what_the_runner_presents() {
     let source = source();
     let mut failures = vec![];
@@ -562,6 +563,7 @@ fn seeded(at: &str) -> String {
 }
 
 #[test]
+#[ignore = "hourly: seeded wrong lowerings and an unused helper are refused"]
 fn seeded_wrong_lowerings_and_an_unused_helper_are_refused() {
     let (source, ids) = (source(), ids());
     let html = build(&source).unwrap();

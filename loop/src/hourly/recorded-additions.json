@@ -6,5 +6,6 @@
 {"command":"cargo test -p exact-apple-tool --test simulator -- --ignored applier_schema_comparison","build_prepare":"cargo run -p exact-apple-tool -- prebuild simulator","build_seconds":2.5592662500000074,"seconds":429.40017825},
 {"command":"cargo test -p exact-apple-tool --test product_paths device_products_ignore_checkout_path -- --ignored --exact --nocapture","build_prepare":"cargo run -p exact-apple-tool -- prebuild device","build_seconds":2.232489041,"seconds":993.161922333},
 {"command":"cargo test -p exact-engine-wire","build_seconds":1.30965136596933,"seconds":14.916547375032678},
-{"command":"bun test web/tests/viewport-browser.test.mjs","seconds":27.39135778596392,"build_seconds":0.0}
+{"command":"bun test web/tests/viewport-browser.test.mjs","seconds":27.39135778596392,"build_seconds":0.0},
+{"command":"cargo test -p exact-static-web --lib --bins -- --ignored --skip cases_for_the_browser --skip nodes_cases_for_browser --skip constant_style_census --skip route_shell_builds_one_document_per_pattern","seconds":5.1706247619586065,"build_seconds":2.62}
 ]

@@ -32,6 +32,7 @@ fn run(source: &str, seed: bool) -> bool {
         .success()
 }
 #[test]
+#[ignore = "hourly: derives pull once and equal values cut off their readers"]
 fn derives_pull_once_and_equal_values_cut_off_their_readers() {
     let source="component App\n  state n = 0\n  derive parity = n % 2\n  derive label = `${parity}`\n  action change\n    n = n + 2\n  view\n    text label\n";
     assert!(run(source, false));
@@ -41,6 +42,7 @@ fn derives_pull_once_and_equal_values_cut_off_their_readers() {
     );
 }
 #[test]
+#[ignore = "hourly: conditional dependencies do not pull an unread trap"]
 fn conditional_dependencies_do_not_pull_an_unread_trap() {
     let source="component App\n  state show = false\n  state zero = 0\n  derive unused = zero\n  derive value = show ? 1 / zero : 1\n  view\n    text `${value}`\n";
     let compiled = contract::compile(source).unwrap();
@@ -122,6 +124,7 @@ fn unread_root_refusals_keep_the_copied_runners_turn_boundary() {
 }
 
 #[test]
+#[ignore = "hourly: cache leaves distinguish signed zero and retain nan"]
 fn cache_leaves_distinguish_signed_zero_and_retain_nan() {
     let accepts = |comparison: &str| {
         let script = format!("{comparison}{RUNTIME}if(cacheEqual(-0,0)||cacheEqual([-0],[0])||cacheEqual([[-0]],[[0]])||!cacheEqual(NaN,NaN))process.exit(1);let calls=0;derived(0,'',[NaN],()=>{{calls++;return NaN}});derived(0,'',[NaN],()=>{{calls++;return NaN}});if(calls!==1)process.exit(2);");
@@ -138,6 +141,7 @@ fn cache_leaves_distinguish_signed_zero_and_retain_nan() {
 }
 
 #[test]
+#[ignore = "hourly: field paths and conservative reads keep their outcomes"]
 fn field_paths_and_conservative_reads_keep_their_outcomes() {
     let prefix = "shape Inner\n  value: number\nshape Box\n  inner: Inner\n  other: number\n  items: number[]\ncomponent App\n  state box = Box(inner=Inner(value=1), other=9, items=[3,4])\n  state selected = true\n  state index = 0\n";
     for (body, expected, calls) in [

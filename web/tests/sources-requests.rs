@@ -177,6 +177,7 @@ fn document_cost(result: &exact_op::Envelope, name: &str) {
     println!("REQUESTS_BYTES={name}: {document}");
 }
 #[test]
+#[ignore = "hourly: requests match engine"]
 fn requests_match_engine() {
     let source = std::env::var("EXACT_REQUESTS_ORIGIN").map_or_else(
         |_| SOURCE.to_owned(),
@@ -207,6 +208,7 @@ fn requests_match_engine() {
 }
 
 #[test]
+#[ignore = "hourly: seeded requests comparison refuses wire and status defects"]
 fn seeded_requests_comparison_refuses_wire_and_status_defects() {
     let want = journey(SOURCE);
     let (result, out, _dir) = publication(SOURCE);
@@ -222,6 +224,7 @@ fn seeded_requests_comparison_refuses_wire_and_status_defects() {
 }
 
 #[test]
+#[ignore = "hourly: requests nested arguments and constant state match engine"]
 fn requests_nested_arguments_and_constant_state_match_engine() {
     let source=SOURCE.replace("shape Payload", "shape Nested\n  names: string[]\n  enabled: bool\n\nshape Payload")
         .replace("  zeta: string\n", "  nested: Nested\n  matrix: number[][]\n  maybe: option<Answer[]>\n  zeta: string\n")
@@ -238,6 +241,7 @@ fn requests_nested_arguments_and_constant_state_match_engine() {
     ));
 }
 #[test]
+#[ignore = "hourly: requests argument headers match engine"]
 fn requests_argument_headers_match_engine() {
     let source = SOURCE.replace(
         "header \"X-Schema\" \"one\"",
@@ -256,6 +260,7 @@ fn requests_argument_headers_match_engine() {
 }
 
 #[test]
+#[ignore = "hourly: requests statement branches match engine"]
 fn requests_statement_branches_match_engine() {
     let source = include_str!("../../apps/web-fixture/requests/branches.contract");
     let want = journey(source);
@@ -275,6 +280,7 @@ fn requests_statement_branches_match_engine() {
 }
 
 #[test]
+#[ignore = "hourly: requests index inside a joined visit matches engine"]
 fn requests_index_inside_a_joined_visit_matches_engine() {
     let source = include_str!("../../apps/web-fixture/requests/joined-index.contract");
     let (result, out, _dir) = publication(source);
@@ -319,6 +325,7 @@ fn requests_index_inside_a_joined_visit_matches_engine() {
 }
 
 #[test]
+#[ignore = "hourly: requests resource record matches engine"]
 fn requests_resource_record_matches_engine() {
     let source = include_str!("../../apps/web-fixture/requests/resource.contract");
     single_read(source, r#"{"data":{"answer":{"title":"reply"}}}"#);
@@ -353,6 +360,7 @@ fn single_read(source: &str, body: &str) {
 }
 
 #[test]
+#[ignore = "hourly: requests resource row types and constant placeholders match engine"]
 fn requests_resource_row_types_and_constant_placeholders_match_engine() {
     use exact_plan::TypeKind;
     let original = include_str!("../../apps/web-fixture/requests/resource.contract");
@@ -417,6 +425,7 @@ fn seeded_requests_scalar_failed_turn_is_spent_once() {
 }
 
 #[test]
+#[ignore = "hourly: requests index used only by a joined handler matches engine"]
 fn requests_index_used_only_by_a_joined_handler_matches_engine() {
     let source = include_str!("../../apps/web-fixture/requests/joined-handler-index.contract");
     let mut e = boot(source);
@@ -468,6 +477,7 @@ fn requests_index_used_only_by_a_joined_handler_matches_engine() {
 }
 
 #[test]
+#[ignore = "hourly: requests numeric wire matches runner"]
 fn requests_numeric_wire_matches_runner() {
     let fixture = include_str!("request-values.contract");
     let origin =
@@ -566,6 +576,7 @@ fn requests_graphql_native_variables_keep_integer_tokens() {
 }
 
 #[test]
+#[ignore = "hourly: seeded requests number work is one format per numeric leaf"]
 fn seeded_requests_number_work_is_one_format_per_numeric_leaf() {
     fn attach(text: &str, from: &str, to: &str) -> Result<String, &'static str> {
         if text.matches(from).count() != 1 {
@@ -621,6 +632,7 @@ fn seeded_requests_number_work_is_one_format_per_numeric_leaf() {
 }
 
 #[test]
+#[ignore = "hourly: requests present optional and missing argument follow runner admission"]
 fn requests_present_optional_and_missing_argument_follow_runner_admission() {
     let source = include_str!("request-values.contract")
         .replace("draft, 24, draft.absent", "draft, 24, draft.present");
@@ -657,6 +669,7 @@ fn requests_present_optional_and_missing_argument_follow_runner_admission() {
 }
 
 #[test]
+#[ignore = "hourly: requests mutation numeric forms match runner"]
 fn requests_mutation_numeric_forms_match_runner() {
     for number in ["24", "24.5", "1e21"] {
         let source = SOURCE.replace("draft, 1)", &format!("draft, {number})"));

@@ -7,6 +7,7 @@ mod saves;
 mod saves_product;
 use std::io::Write;
 #[test]
+#[ignore = "hourly: sources status derives match queued failures and stalls"]
 fn sources_status_derives_match_queued_failures_and_stalls() {
     let mut payloads = vec![];
     for case in saves_product::candidates()

@@ -4,6 +4,7 @@ const _: &str = include_str!("../ratchets/activation_initializers.toml");
 mod recorded;
 use exact_static_web::{build, Build};
 #[test]
+#[ignore = "hourly: activation initializers publish in runner order"]
 fn activation_initializers_publish_in_runner_order() {
     let app =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/web-fixture/state-inputs");

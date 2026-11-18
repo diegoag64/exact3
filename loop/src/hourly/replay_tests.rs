@@ -207,8 +207,9 @@ pub(super) fn acceptance() {
             .collect();
         durations.push(compile);
         let runs = replay(&jobs, &durations, &early, compile);
-        // The viewport and wire rows retain both measured phase contributions.
-        let ceiling = if cold { 8557.0 } else { 7063.0 };
+        // The web library's hourly row adds 2.620 s of measured compilation;
+        // its run fits beside existing work, so the warm ceiling stays fixed.
+        let ceiling = if cold { 8559.0 } else { 7063.0 };
         let makespan = finish(&runs);
         println!("OBSERVED_REPLAY cold={cold} makespan={makespan} ceiling={ceiling}");
         assert!(accepts(&jobs, &durations, &runs, &early, ceiling));

@@ -50,6 +50,7 @@ fn timer_without_handlers_does_not_borrow_a_text_range() {
 }
 
 #[test]
+#[ignore = "hourly: query and fragment bindings publish with a url script"]
 fn query_and_fragment_bindings_publish_with_a_url_script() {
     for (expr, feature) in [
         ("searchParam(top(nav), \"q\")", "query"),
@@ -63,6 +64,7 @@ fn query_and_fragment_bindings_publish_with_a_url_script() {
 }
 
 #[test]
+#[ignore = "hourly: query read through a derive publishes with a url script"]
 fn query_read_through_a_derive_publishes_with_a_url_script() {
     let source = "routes nav\n  tab home \"/\" render=build\n  notfound render=build\ncomponent App\n  derive query = searchParam(top(nav), \"q\")\n  view\n    text query\n";
     let (_temp, request) = fixture(source);
@@ -70,6 +72,7 @@ fn query_read_through_a_derive_publishes_with_a_url_script() {
 }
 
 #[test]
+#[ignore = "hourly: fragment binding publishes with a url script"]
 fn fragment_binding_publishes_with_a_url_script() {
     let source = "routes nav\n  tab home \"/\" render=build\n  notfound render=build\ncomponent App\n  view\n    text fragment(top(nav))\n";
     let (_temp, request) = fixture(source);
@@ -85,6 +88,7 @@ fn inline_runs_are_refused_at_the_run() {
 }
 
 #[test]
+#[ignore = "hourly: percentage height root has a definite document basis"]
 fn percentage_height_root_has_a_definite_document_basis() {
     let source = "component App\n  view\n    column height=\"100%\"\n      text \"Full height\"\n";
     let (_temp, request) = fixture(source);
@@ -97,6 +101,7 @@ fn percentage_height_root_has_a_definite_document_basis() {
 const NOTFOUND: &str = "routes nav\n  tab home \"/\" render=build\n  notfound render=build\ncomponent App\n  view\n    column\n      if top(nav).name == \"notfound\"\n        text \"Authored missing page\"\n      else\n        text \"Home\"\n";
 
 #[test]
+#[ignore = "hourly: authored notfound renders its own state and provenance"]
 fn authored_notfound_renders_its_own_state_and_provenance() {
     let (_temp, request) = fixture(NOTFOUND);
     let result = build(&request);
@@ -140,6 +145,7 @@ fn existing_output_fix_names_only_the_output_problem() {
 }
 
 #[test]
+#[ignore = "hourly: location fields do not capture query or fragment at build"]
 fn location_fields_do_not_capture_query_or_fragment_at_build() {
     for expr in ["top(nav).fragment", "top(nav).url"] {
         let source = format!("routes nav\n  tab home \"/\" render=build\n  notfound render=build\ncomponent App\n  view\n    text {expr}\n");
@@ -259,6 +265,7 @@ fn nested_option_lowering_refuses_each_generated_depth() {
 }
 
 #[test]
+#[ignore = "hourly: repeating no op action still publishes its deadline"]
 fn repeating_no_op_action_still_publishes_its_deadline() {
     let (_temp,request)=fixture("component App\n  action tick\n    let done = true\n  task clock mount\n    every(1000, tick)\n  view\n    text \"Static\"\n");
     let built = build(&request);
@@ -284,6 +291,7 @@ fn reads_given_facts(lower: impl Fn(&crate::plan::Plan, &mut census::Census)) ->
         && plan.facts.indexed.get().is_some()
 }
 #[test]
+#[ignore = "hourly: lowering reads plan facts computed once"]
 fn lowering_reads_plan_facts_computed_once() {
     assert!(reads_given_facts(|plan, census| {
         crate::resource::children(plan, None, None, census).unwrap();

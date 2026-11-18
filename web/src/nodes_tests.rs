@@ -383,12 +383,14 @@ fn differences(data: &Value, recorded: &Value) -> Vec<String> {
 }
 
 #[test]
+#[ignore = "hourly: nodes and props hold the recorded browser verdicts"]
 fn nodes_and_props_hold_the_recorded_browser_verdicts() {
     let failures = differences(&cases(), &recorded());
     assert!(failures.is_empty(), "browser verdicts differ: {failures:?}");
 }
 
 #[test]
+#[ignore = "hourly: nodes seeded mutations fail the recorded browser comparison"]
 fn nodes_seeded_mutations_fail_the_recorded_browser_comparison() {
     let data = cases();
     let recorded = recorded();
