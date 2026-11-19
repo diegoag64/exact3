@@ -288,3 +288,12 @@ owner = "loop"
 [[owner]]
 path = "vector"
 owner = "apple"
+
+[[owner]]
+path = "store"
+owner = "store"
+
+[[owner]]
+path = "llp/1172.026.004-the-byte-store.spec.md"
+owner = "store"
+prose = true

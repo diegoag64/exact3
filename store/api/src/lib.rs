@@ -1,0 +1,181 @@
+//! The synchronous byte-store interface in LLP 1172.026.004 §2.
+
+#![forbid(unsafe_code)]
+
+use std::collections::BTreeMap;
+use std::fmt;
+pub use std::ops::Bound;
+use std::path::Path;
+
+pub const MAX_KEY_BYTES: usize = 1_024;
+pub const MAX_BATCH_BYTES: usize = 4 * 1_024 * 1_024;
+
+/// Keys beginning with this prefix belong to the store's metadata.
+pub const RESERVED_PREFIX: &[u8] = b"\0exact-store\0";
+
+pub type Epoch = u64;
+pub type Value = Vec<u8>;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Durability {
+    Strict,
+    Relaxed,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Space {
+    pub disk: u64,
+    pub reclaimable: u64,
+    pub allowance: Option<u64>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Refusal {
+    KeyOutOfBounds { bytes: usize },
+    ReservedKey,
+    BatchOutOfBounds,
+    Superseded { requested: Epoch, recorded: Epoch },
+    Busy,
+    Full,
+    HostFailure(String),
+    NotAByteStore,
+    UnsupportedFormat { version: u32 },
+    CannotRecover(String),
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::KeyOutOfBounds { bytes } => {
+                write!(f, "key has {bytes} bytes; use 1 to {MAX_KEY_BYTES} bytes")
+            }
+            Self::ReservedKey => f.write_str("key has the store metadata prefix; use another key"),
+            Self::BatchOutOfBounds => {
+                write!(f, "batch exceeds {MAX_BATCH_BYTES} bytes; reduce the batch")
+            }
+            Self::Superseded {
+                requested,
+                recorded,
+            } => {
+                write!(
+                    f,
+                    "epoch {requested} was superseded by {recorded}; open as the current writer"
+                )
+            }
+            Self::Busy => f.write_str("store is busy; retry"),
+            Self::Full => f.write_str("store is full; make space before retrying"),
+            Self::HostFailure(reason) => write!(f, "store I/O failed: {reason}"),
+            Self::NotAByteStore => f.write_str("file is not a byte store; use another directory"),
+            Self::UnsupportedFormat { version } => {
+                write!(
+                    f,
+                    "store format {version} is unsupported; use a compatible build"
+                )
+            }
+            Self::CannotRecover(reason) => write!(f, "store cannot recover: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for Refusal {}
+
+pub fn validate_key(key: &[u8]) -> Result<(), Refusal> {
+    if !(1..=MAX_KEY_BYTES).contains(&key.len()) {
+        return Err(Refusal::KeyOutOfBounds { bytes: key.len() });
+    }
+    if key.starts_with(RESERVED_PREFIX) {
+        return Err(Refusal::ReservedKey);
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Operation {
+    Put(Vec<u8>, Value),
+    Delete(Vec<u8>),
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Batch(BTreeMap<Vec<u8>, Option<Value>>);
+
+impl Batch {
+    /// Charges all submitted keys and values, including overwritten operations.
+    pub fn new(operations: impl IntoIterator<Item = Operation>) -> Result<Self, Refusal> {
+        let mut batch = Self::default();
+        let mut remaining = MAX_BATCH_BYTES;
+        for operation in operations {
+            let (key, value) = match operation {
+                Operation::Put(key, value) => (key, Some(value)),
+                Operation::Delete(key) => (key, None),
+            };
+            validate_key(&key)?;
+            remaining = remaining
+                .checked_sub(key.len())
+                .and_then(|bytes| bytes.checked_sub(value.as_ref().map_or(0, Vec::len)))
+                .ok_or(Refusal::BatchOutOfBounds)?;
+            batch.0.insert(key, value);
+        }
+        Ok(batch)
+    }
+
+    pub fn entries(&self) -> impl Iterator<Item = (&[u8], Option<&[u8]>)> {
+        self.0
+            .iter()
+            .map(|(key, value)| (key.as_slice(), value.as_deref()))
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Range<'a> {
+    pub lo: Bound<&'a [u8]>,
+    pub hi: Bound<&'a [u8]>,
+    pub limit: usize,
+    pub reverse: bool,
+}
+
+impl Range<'_> {
+    /// Validates both bounds and reports whether the range can contain entries.
+    pub fn has_entries(self) -> Result<bool, Refusal> {
+        for bound in [self.lo, self.hi] {
+            if let Bound::Included(key) | Bound::Excluded(key) = bound {
+                validate_key(key)?;
+            }
+        }
+        let ordered = match (self.lo, self.hi) {
+            (Bound::Unbounded, _) | (_, Bound::Unbounded) => true,
+            (Bound::Included(lo), Bound::Included(hi)) => lo <= hi,
+            (
+                Bound::Included(lo) | Bound::Excluded(lo),
+                Bound::Included(hi) | Bound::Excluded(hi),
+            ) => lo < hi,
+        };
+        Ok(self.limit > 0 && ordered)
+    }
+}
+
+pub trait Store {
+    fn get(&self, key: &[u8]) -> Result<Option<Value>, Refusal>;
+    fn get_many(&self, keys: &[&[u8]]) -> Result<Vec<Option<Value>>, Refusal>;
+    /// Visits borrowed entries. Returning false stops the range after this entry.
+    /// The visitor may call `get`, `get_many`, `range` and `space` on this handle.
+    /// Those reads see the same committed state as the outer range.
+    fn range(
+        &self,
+        range: Range<'_>,
+        visit: &mut dyn FnMut(&[u8], &[u8]) -> bool,
+    ) -> Result<(), Refusal>;
+    fn commit(&mut self, batch: &Batch, durability: Durability) -> Result<(), Refusal>;
+    /// Runs one bounded maintenance slice. True means more work is owed.
+    fn maintain(&mut self) -> Result<bool, Refusal>;
+    /// Inspects storage without reading any key or value.
+    fn space(&self) -> Result<Space, Refusal>;
+}
+
+/// A directory can belong to the filesystem or to a caller-owned registry.
+pub trait StoreDirectory {
+    type Handle: Store;
+
+    fn open(&self, dir: &Path, epoch: Epoch) -> Result<Self::Handle, Refusal>;
+    fn close(&self, store: Self::Handle) -> Result<(), Refusal>;
+    fn destroy(&self, dir: &Path) -> Result<(), Refusal>;
+}

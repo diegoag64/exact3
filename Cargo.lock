@@ -1349,6 +1349,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-store-api"
+version = "0.1.0"
+
+[[package]]
+name = "exact-store-conformance"
+version = "0.1.0"
+dependencies = [
+ "exact-store-api",
+ "exact-store-memory",
+ "exact-store-sqlite",
+ "tempfile",
+]
+
+[[package]]
+name = "exact-store-memory"
+version = "0.1.0"
+dependencies = [
+ "exact-store-api",
+]
+
+[[package]]
+name = "exact-store-sqlite"
+version = "0.1.0"
+dependencies = [
+ "exact-store-api",
+ "rusqlite",
+ "tempfile",
+]
+
+[[package]]
 name = "exact-studio"
 version = "0.1.0"
 dependencies = [

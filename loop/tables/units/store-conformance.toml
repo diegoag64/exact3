@@ -1,0 +1,12 @@
+check = "cargo test -p exact-store-api -p exact-store-memory -p exact-store-sqlite -p exact-store-conformance --no-fail-fast"
+measured_ms = 1946
+budget_ms = 3900
+readings_ms = [1946, 1923, 1876, 1920, 1942]
+
+gate = true
+
+paths = ["store"]
+
+package = "exact-store-conformance"
+
+reason = "All four store packages run. SQLite compares 8 seeds of 400 generated and 4 scripted steps each, and the driver refuses all eight seeded defects."

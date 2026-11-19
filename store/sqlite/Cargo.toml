@@ -1,0 +1,16 @@
+[package]
+name = "exact-store-sqlite"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+exact-store-api = { path = "../api" }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rusqlite = { version = "0.41.1", features = ["bundled"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+tempfile = "3"
+rusqlite = { version = "0.41.1", features = ["trace"] }

@@ -1107,3 +1107,44 @@ grow = [
   [717, "Session lifecycle, compact cancellation, admitted signatures, framing, terminal decisions and every compatible adverse pair follow one policy table; observed map and copy primitives refuse unannotated work and empty maps release ended-call storage"],
   [-19, "Structured predicates replace expression parsing, the table generates lifecycle transitions and one checked hook inserts generated code; 1298 counted source lines"],
 ]
+
+[[piece]]
+path = "store"
+check = "cargo test -p exact-store-conformance"
+seeded = "cargo test -p exact-store-conformance seeded_"
+interface = "store/api/src/lib.rs"
+# The container holds no source. Each crate has its own ceiling.
+ceiling = 0
+grow = []
+
+[[piece]]
+path = "store/api"
+check = "cargo test -p exact-store-conformance --test answers reference_named_answers"
+seeded = "cargo test -p exact-store-api seeded_"
+interface = "store/api/src/lib.rs"
+ceiling = 250
+grow = []
+
+[[piece]]
+path = "store/conformance"
+check = "cargo test -p exact-store-conformance"
+seeded = "cargo test -p exact-store-conformance seeded_"
+interface = "store/api/src/lib.rs"
+ceiling = 600
+grow = []
+
+[[piece]]
+path = "store/memory"
+check = "cargo test -p exact-store-conformance --test answers reference_named_answers"
+seeded = "cargo test -p exact-store-conformance seeded_"
+interface = "store/api/src/lib.rs"
+ceiling = 200
+grow = []
+
+[[piece]]
+path = "store/sqlite"
+check = "cargo test -p exact-store-sqlite -p exact-store-conformance"
+seeded = "cargo test -p exact-store-sqlite seeded_"
+interface = "store/api/src/lib.rs"
+ceiling = 400
+grow = [[50, "Publish new databases atomically, identify files before opening, and bound maintenance and disk accounting"]]
