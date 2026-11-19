@@ -1,5 +1,4 @@
-check = "cargo test -p exact-session-ios --lib -- --ignored --nocapture --test-threads=1 --exact resident_tests::caltrain::resident_hello_starts_no_carrier"
-hourly_seconds = 67.06
+check = "cargo test -p exact-session-ios --lib -- --ignored --exact resident_tests::caltrain::resident_hello_starts_no_carrier"
 exclusive = ["simulator"]
 prebuilt = ["cache:apple-resident"]
 gate = false

@@ -5,6 +5,7 @@ grow = [
   [-1337, "Independent catalogue publication and separate simulator rows shorten the recorded cold completion."],
   [675, "The painted navigation row adds field and dismissal walks, and the replay includes current web control and route rows."],
   [113, "The integrated store and toolchain rows extend the cold replay."],
+  [-118, "The resident app-call row releases the shared catalogue and reuses one boot."],
 ]
 
 [shared_writers]
@@ -20,4 +21,5 @@ ceiling = 4015
 grow = [
   [545, "Measured painted navigation, web control and route readings extend the cold replay."],
   [113, "The integrated store and toolchain readings extend the measured cold replay."],
+  [-125, "One resident app-call simulator lease replaces eight boots in the measured replay."],
 ]

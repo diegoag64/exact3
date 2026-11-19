@@ -1,9 +1,8 @@
-check = "cargo test -p exact-session-ios --lib -- --ignored --nocapture --test-threads=1 resident_tests::app_calls::"
-hourly_seconds = 415.0
-builds = "Builds the selected simulator catalogue and the fixture's data carrier on a cache miss."
-exclusive = ["simulator", "build:apple-catalogue", "target/ios-app-call-fixture", "target/skelios/rust-app-calls"]
+check = "cargo test -p exact-session-ios --lib -- --ignored --nocapture --exact resident_tests::app_calls::resident_app_calls"
+builds = "Builds the app-call resident host and fixture carrier in their dedicated output directories on a cache miss."
+exclusive = ["simulator", "cache:apple-resident-app-calls", "target/ios-app-call-fixture", "target/skelios/rust-app-calls"]
 gate = false
 package = "exact-session-ios"
 paths = ["apple", "engine/calls", "engine/carrier", "engine/interim", "scene", "session/ios", "session/src"]
 requires = ["xcrun --find simctl"]
-reason = "Dedicated simulators check ordered calls, refusal, lost and malformed responses, UIKit release discovery, replacement, carrier recovery and listener work."
+reason = "One pooled simulator checks ordered calls, refusal, lost and malformed responses, UIKit release discovery, replacement, carrier recovery and listener work."

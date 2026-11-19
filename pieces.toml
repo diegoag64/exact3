@@ -1084,6 +1084,7 @@ grow = [
   [78, "Retry the same unacknowledged app-call exchange and keep its cursor with the listener."],
   [30, "Decode the full response before accepting the sequence or revising the Mac session."],
   [22, "Keep unmatched replayed calls with the replacement until its carrier can adopt them."],
+  [22, "The simulator fixture stops the carrier pump at an observed release so it can exercise an in-flight call without waiting for settlement."],
 ]
 # +10: shared launch entry and launched design revision.
 

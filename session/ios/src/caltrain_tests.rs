@@ -122,13 +122,7 @@ fn seed_exited_carrier(scratch: &Scratch) {
     use exact_engine_api::{Call, Reply};
     use std::process::Command;
 
-    let tree = exact_apple_tool::root();
-    let seed = Scratch::at(tree.join("target").join(scratch.0.file_name().unwrap()));
-    fs::create_dir_all(&seed.0).unwrap();
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/call-fixture/data");
-    std::os::unix::fs::symlink(fixture, seed.0.join("data")).unwrap();
-    let starts = exact_session::built_carrier()(&seed.0).expect("build the process seed");
-    let exited = seed.0.join("exited");
+    let exited = scratch.0.join("exited");
     let marker = exited.clone();
     let mut channel = exact_session::CarrierChannel::with_starts(
         Box::new(move || {
@@ -136,10 +130,9 @@ fn seed_exited_carrier(scratch: &Scratch) {
             command
                 .args([
                     "-c",
-                    r#"exec 3<&0; "$1" <&3 & wait $!; [ "$?" = 3 ] && : > "$2""#,
+                    r#"IFS= read -r request || exit 4; (exit 3) & wait "$!"; [ "$?" = 3 ] && : > "$1""#,
                     "carrier-seed",
                 ])
-                .arg(starts().get_program())
                 .arg(&marker);
             command
         }),

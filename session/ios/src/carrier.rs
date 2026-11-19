@@ -175,15 +175,38 @@ impl Ios {
     }
 
     fn settle_calls(&mut self) -> Result<(), Box<Diagnostic>> {
+        self.settle_calls_until(|_| false)
+    }
+
+    #[cfg(test)]
+    pub(super) fn settle_through_release(&mut self, source: &str) -> Result<(), Box<Diagnostic>> {
+        let released =
+            |carrier: &Carrier| carrier.waiting.values().any(|call| call.source == source);
+        self.settle_calls_until(released)?;
+        if self.carrier.as_ref().is_some_and(released) {
+            Ok(())
+        } else {
+            Err(refused(format!("the carrier did not release {source}")))
+        }
+    }
+
+    fn settle_calls_until(
+        &mut self,
+        reached: impl Fn(&Carrier) -> bool,
+    ) -> Result<(), Box<Diagnostic>> {
         let Some(mut carrier) = self.carrier.take() else {
             return Ok(());
         };
-        let result = self.pump_calls(&mut carrier);
+        let result = self.pump_calls(&mut carrier, reached);
         self.carrier = Some(carrier);
         result
     }
 
-    fn pump_calls(&mut self, carrier: &mut Carrier) -> Result<(), Box<Diagnostic>> {
+    fn pump_calls(
+        &mut self,
+        carrier: &mut Carrier,
+        reached: impl Fn(&Carrier) -> bool,
+    ) -> Result<(), Box<Diagnostic>> {
         // The Mac session takes released calls after the listener answers the input.
         // Replies return in separate listener requests.
         let until = Instant::now() + Duration::from_secs(2);
@@ -193,7 +216,7 @@ impl Ios {
         ) {
             carrier.accept(self.call_exchange(AppCallRequest::Take)?);
         }
-        loop {
+        while !reached(carrier) {
             if carrier.replies.is_empty() && carrier.channel.is_pending() {
                 carrier.replies.extend(
                     carrier
@@ -226,6 +249,7 @@ impl Ios {
                 return Ok(());
             }
         }
+        Ok(())
     }
 
     pub(super) fn record_with_calls(
