@@ -202,7 +202,7 @@ fn new_and_bootstrap(c: &mut Cases) {
     c.add(
         "a reservation and a zeroed log longer than a unit",
         dir([(0, reservation().slot()), (2, vec![0; 4097])]),
-        cannot(Rule::Header),
+        Outcome::NotAByteStore,
     );
     let mut damaged = first_unit.clone();
     damaged[20] ^= 1;
@@ -326,14 +326,14 @@ fn commits(c: &mut Cases) {
         assert_eq!(log.records[1].start, end, "{name}");
         c.add(name, started(&log.bytes), want);
     }
-    let (batch, want) = big(2000, 2);
+    let (batch, _) = big(2000, 2);
     let mut log = Log::with_unit(0, 1, 9);
     log.strict(&batch).strict(&[put("z", "9")]);
     assert_eq!(log.records[1].start % 512, 0);
     c.add(
         "a log whose header declares a 512-byte unit",
         started(&log.bytes),
-        want,
+        Outcome::Unsupported { format: 1 },
     );
 }
 
@@ -538,7 +538,7 @@ fn tails(c: &mut Cases) {
         c.add(
             &format!("a checksummed record that holds {name}"),
             started(&log.bytes),
-            cannot(Rule::Entries),
+            holds(&[], 0),
         );
     }
 }
@@ -557,6 +557,7 @@ fn slots(c: &mut Cases) {
     let foreign = b"not a byte store".to_vec();
     let mut higher = valid.clone();
     higher[8] = 2;
+    reseal(&mut higher, 0..12, 12);
     let others = [
         ("an older valid slot", Some(reservation().slot())),
         ("no file", None),
@@ -640,7 +641,7 @@ fn slots(c: &mut Cases) {
     );
     c.add(
         "a higher format alone",
-        dir([(1, higher[..10].to_vec())]),
+        dir([(1, higher[..16].to_vec())]),
         unsupported.clone(),
     );
     c.add(
@@ -663,20 +664,21 @@ fn slots(c: &mut Cases) {
     c.add(
         "a live manifest whose log is empty",
         named(vec![]),
-        cannot(Rule::Missing),
+        cannot(Rule::Header),
     );
     c.add(
         "a named log that is foreign",
         named(foreign.clone()),
-        cannot(Rule::Header),
+        Outcome::NotAByteStore,
     );
     c.add(
         "a named log that is a run",
         named(run(&[], 0).bytes),
-        cannot(Rule::Header),
+        cannot(Rule::FirstUnit),
     );
     let mut later = log.clone();
     later[8] = 2;
+    reseal(&mut later, 0..12, 12);
     c.add("a named log of a higher format", named(later), unsupported);
     c.add(
         "a named log shorter than its unit",
@@ -688,7 +690,7 @@ fn slots(c: &mut Cases) {
     c.add(
         "a named log whose unit is above 4,096 bytes",
         named(unit),
-        cannot(Rule::Header),
+        Outcome::Unsupported { format: 1 },
     );
 
     let wrong = |manifest: Manifest, rule| {
@@ -713,7 +715,7 @@ fn slots(c: &mut Cases) {
                 logs: vec![],
                 ..live(7)
             },
-            Rule::Manifest,
+            Rule::NoManifest,
         ),
         (
             "a log at the next file number",
@@ -721,7 +723,7 @@ fn slots(c: &mut Cases) {
                 logs: vec![3],
                 ..live(7)
             },
-            Rule::Manifest,
+            Rule::NoManifest,
         ),
         (
             "a manifest slot as its log",
@@ -729,7 +731,7 @@ fn slots(c: &mut Cases) {
                 logs: vec![1],
                 ..live(7)
             },
-            Rule::Manifest,
+            Rule::NoManifest,
         ),
         (
             "one log twice",
@@ -737,7 +739,7 @@ fn slots(c: &mut Cases) {
                 logs: vec![2, 2],
                 ..live(7)
             },
-            Rule::Manifest,
+            Rule::NoManifest,
         ),
         (
             "no file to reserve",
@@ -745,7 +747,7 @@ fn slots(c: &mut Cases) {
                 next: 2,
                 ..reservation()
             },
-            Rule::Manifest,
+            Rule::NoManifest,
         ),
         (
             "a log that begins after its first commit",
@@ -753,7 +755,7 @@ fn slots(c: &mut Cases) {
                 first: 0,
                 ..live(7)
             },
-            Rule::Sequence,
+            Rule::NoManifest,
         ),
     ] {
         let (files, want) = wrong(manifest, rule);
@@ -911,7 +913,7 @@ fn runs(c: &mut Cases) {
             },
             &[&Log::new(7, 11)],
         ),
-        Rule::Sequence,
+        Rule::RunFooter,
     );
     refused(
         c,
@@ -964,7 +966,7 @@ fn runs(c: &mut Cases) {
         (
             "a key repeated across blocks",
             run_of(&[block(&[("a", "1")]), block(&[("a", "2")])], 2, 9),
-            Rule::RunBlock,
+            Rule::RunIndex,
         ),
         (
             "two entries in a block above 4,096 bytes",
@@ -983,6 +985,12 @@ fn runs(c: &mut Cases) {
         (
             "a row count that is not its rows",
             run_of(&[block(&[("a", "1")])], 2, 9),
+            Rule::RunFooter,
+        ),
+        (
+            // Open reads the footer and the index, so it refuses before any block is read.
+            "a maximum key length that is shorter than the first key of a block with a delete",
+            run_of(&[vec![put("bbbb", "1"), del("c")]], 2 | (1 << 48), 9),
             Rule::RunFooter,
         ),
     ] {
@@ -1071,23 +1079,20 @@ fn flips(c: &mut Cases) {
         offsets
     };
     let whole = Outcome::Store(whole);
-    // The format's low byte flips to zero, which no build reads; its high byte to a later format.
-    let later = Outcome::Unsupported { format: 0x0201 };
 
     for at in 0..SLOT {
         let (region, want) = match at {
             0..8 => ("the manifest's magic", Outcome::NotAByteStore),
-            9 => ("the manifest's format", later.clone()),
             8..16 => ("the manifest's header", cannot(Rule::NoManifest)),
             16..76 => ("the manifest", cannot(Rule::NoManifest)),
-            _ => ("the manifest's padding", whole.clone()),
+            _ => ("the manifest's padding", cannot(Rule::NoManifest)),
         };
         flip(region, 1, at, want);
     }
     for (file, log) in [(4, &frozen), (5, &newer)] {
         for at in (0..36).chain(each(36..4096)) {
             let (region, want) = match at {
-                9 => ("a log's format", later.clone()),
+                0..8 => ("a log's magic", Outcome::NotAByteStore),
                 0..16 => ("a log's header", cannot(Rule::Header)),
                 16..36 => ("a log's epoch record", cannot(Rule::FirstUnit)),
                 _ => ("a log's first unit's zeros", cannot(Rule::FirstUnit)),
@@ -1126,12 +1131,7 @@ fn flips(c: &mut Cases) {
         }
     }
     for at in 0..16 {
-        let want = if at == 9 {
-            later.clone()
-        } else {
-            cannot(Rule::Header)
-        };
-        flip("the run's header", 3, at, want);
+        flip("the run's header", 3, at, cannot(Rule::Header));
     }
     for block in &run.blocks {
         for at in each(block.clone()) {

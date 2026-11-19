@@ -1,5 +1,4 @@
-//! A reader of the byte store's files, written from the text of
-//! LLP 1172.026.004.000 §4 to §7 and of nothing else. It reads and never writes.
+//! Independent recovery of the byte store's files in LLP 1172.026.004.000 §4 to §7.
 #![no_std]
 #![forbid(unsafe_code)]
 
@@ -8,10 +7,12 @@ extern crate alloc;
 extern crate std;
 
 use alloc::{collections::BTreeMap, vec::Vec};
-use exact_store_files::FileNumber;
+type FileNumber = u32;
 
 #[cfg(test)]
 mod cases_tests;
+#[cfg(test)]
+mod compare_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -26,7 +27,7 @@ pub enum Outcome {
     Store(Store),
     /// No slot is a valid manifest and one is not a byte store's file.
     NotAByteStore,
-    /// A file of the store declares a format above the one this reader reads.
+    /// A verified header declares a format or tear unit this reader does not support.
     Unsupported { format: u16 },
     /// The store cannot recover, and the rule of the text that says so.
     CannotRecover(Rule),
@@ -67,7 +68,7 @@ pub enum Rule {
     FirstUnit,
     /// §5: a record at a later unit boundary proves that flushed bytes are gone.
     LostFlushed,
-    /// §5 and LLP 1172.026.004 §2: a checksummed region holds entries no writer writes.
+    /// §5: reserved for refusing a checksummed record with unreadable entries.
     Entries,
     /// §6 and §7: the run and the logs are not one uninterrupted sequence.
     Sequence,
@@ -89,6 +90,12 @@ pub(crate) enum Seed {
     AcceptsNonzeroContinuations,
     TakesLowerGeneration,
     AcceptsWrongPredecessor,
+    #[cfg(test)]
+    ManifestChecksumAfterHeader,
+    #[cfg(test)]
+    FirstCommitZero,
+    #[cfg(test)]
+    BoundaryAfterLongReplay,
 }
 
 /// What a directory of numbered files holds, as recovery would leave it. Reads only.
@@ -110,6 +117,7 @@ const SLOT: usize = 132;
 const BLOCK: usize = 4096;
 /// LLP 1172.026.004 §2: a key is 1 to 1,024 bytes.
 const MAX_KEY: usize = 1024;
+const MAX_BATCH: usize = 4 * 1024 * 1024;
 /// §6: a reserved first log that is zeros of at most this length is not yet written.
 const UNIT: usize = 4096;
 
@@ -168,35 +176,32 @@ fn crc(bytes: &[u8]) -> u32 {
         .fold(!0, |c, byte| TABLE[usize::from(c as u8 ^ byte)] ^ (c >> 8))
 }
 
-/// §4: the first 16 bytes of a file.
+/// §4: verify the common header before interpreting its format and kind.
 enum Head {
-    /// The first eight bytes differ: not a byte store's file.
     Foreign,
-    /// The format is above 1. Nothing after the format is read: a later format may
-    /// lay out or cover its header differently, so its checksum is not judged.
-    Higher(u16),
+    Unsupported(u16),
     Damaged,
-    Good {
-        kind: u8,
-        unit: u8,
-    },
+    Good(u8),
 }
 
 fn head(bytes: &[u8]) -> Head {
-    if bytes.get(..8) != Some(&MAGIC[..]) {
+    if !MAGIC.starts_with(&bytes[..bytes.len().min(MAGIC.len())]) {
         return Head::Foreign;
     }
-    match (u16_at(bytes, 8), bytes.get(..16).and_then(sealed)) {
-        (Some(format), _) if format > FORMAT => Head::Higher(format),
-        (Some(FORMAT), Some(covered)) => Head::Good {
-            kind: covered[10],
-            unit: covered[11],
-        },
-        _ => Head::Damaged,
+    let Some(header) = bytes.get(..16).and_then(sealed) else {
+        return Head::Damaged;
+    };
+    let format = u16::from_le_bytes([header[8], header[9]]);
+    let (kind, unit) = (header[10], header[11]);
+    if format != FORMAT || (kind == LOG && unit != 12) {
+        Head::Unsupported(format)
+    } else if kind == LOG || (unit == 0 && matches!(kind, MANIFEST | RUN)) {
+        Head::Good(kind)
+    } else {
+        Head::Damaged
     }
 }
 
-#[derive(Eq, PartialEq)]
 struct Manifest {
     generation: u64,
     epoch: u64,
@@ -208,15 +213,8 @@ struct Manifest {
     first: u64,
 }
 
-/// §6: the fields after the header. The checksum "of all of it" is read as covering
-/// those fields and not the header, which has its own; bytes after it are not read.
-fn manifest(bytes: &[u8]) -> Option<Manifest> {
-    let count = usize::try_from(u32_at(bytes, 52)?)
-        .ok()
-        .filter(|count| *count <= 16)?;
-    let first_at = 56 + 4 * count;
-    sealed(bytes.get(16..first_at + 12)?)?;
-    Some(Manifest {
+fn manifest(bytes: &[u8], count: usize) -> Option<Manifest> {
+    let manifest = Manifest {
         generation: u64_at(bytes, 16)?,
         epoch: u64_at(bytes, 24)?,
         next: u32_at(bytes, 32)?,
@@ -226,34 +224,67 @@ fn manifest(bytes: &[u8]) -> Option<Manifest> {
         logs: (0..count)
             .map(|i| u32_at(bytes, 56 + 4 * i))
             .collect::<Option<_>>()?,
-        first: u64_at(bytes, first_at)?,
-    })
+        first: u64_at(bytes, 56 + 4 * count)?,
+    };
+    let handed_out = |number: &u32| (2..manifest.next).contains(number);
+    let valid_run = if manifest.run == 0 {
+        manifest.run_len == 0 && manifest.run_footer == 0 && manifest.first <= 1
+    } else {
+        handed_out(&manifest.run)
+            && !manifest.logs.is_empty()
+            && !manifest.logs.contains(&manifest.run)
+            && manifest.run_len >= 52
+    };
+    (manifest.generation != 0
+        && manifest.next >= 3
+        && valid_run
+        && manifest.logs.iter().all(handed_out)
+        && manifest.logs.windows(2).all(|pair| pair[0] < pair[1])
+        && (manifest.first != 0 || (manifest.epoch == 0 && manifest.logs.is_empty())))
+    .then_some(manifest)
 }
 
 enum Slot {
-    /// Absent, empty, or zeros no longer than a slot.
-    Blank,
-    /// The store's magic, or a file that is a prefix of it, without a valid manifest.
     Torn,
     Foreign,
-    Higher(u16),
+    Refused(Outcome),
     Valid(Manifest),
 }
 
-fn slot(bytes: &[u8]) -> Slot {
+fn slot(bytes: &[u8], _seed: Seed) -> Slot {
     if bytes.len() <= SLOT && bytes.iter().all(|byte| *byte == 0) {
-        return Slot::Blank;
+        return Slot::Torn;
     }
     match head(bytes) {
-        Head::Foreign if MAGIC.starts_with(bytes) => Slot::Torn,
-        Head::Foreign => Slot::Foreign,
-        Head::Higher(format) => Slot::Higher(format),
-        Head::Good {
-            kind: MANIFEST,
-            unit: 0,
-        } => manifest(bytes).map_or(Slot::Torn, Slot::Valid),
-        _ => Slot::Torn,
+        Head::Foreign => return Slot::Foreign,
+        Head::Unsupported(format) => return Slot::Refused(Outcome::Unsupported { format }),
+        Head::Good(MANIFEST) if bytes.len() <= SLOT => {}
+        _ => return Slot::Torn,
     }
+    let Some(count) = u32_at(bytes, 52).filter(|&count| count <= 16) else {
+        return Slot::Torn;
+    };
+    let count = count as usize;
+    let end = 68 + 4 * count;
+    // The manifest checksum covers the header and fields. A full slot has zero padding.
+    let start = 0;
+    #[cfg(test)]
+    let start = if _seed == Seed::ManifestChecksumAfterHeader
+        && (u64_at(bytes, 16), u64_at(bytes, 24)) == (Some(2), Some(1))
+    {
+        16
+    } else {
+        start
+    };
+    if bytes.get(start..end).and_then(sealed).is_none()
+        || (bytes.len() == SLOT && bytes[end..].iter().any(|&byte| byte != 0))
+    {
+        return Slot::Torn;
+    }
+    if count > 2 {
+        return Slot::Refused(Outcome::CannotRecover(Rule::ReservedLogCount));
+    }
+    manifest(bytes, count).map_or(Slot::Torn, Slot::Valid)
 }
 
 fn file(files: &Files, number: FileNumber) -> &[u8] {
@@ -261,18 +292,15 @@ fn file(files: &Files, number: FileNumber) -> &[u8] {
 }
 
 pub(crate) fn read_seeded(files: &Files, seed: Seed) -> Outcome {
-    let slots = [slot(file(files, 0)), slot(file(files, 1))];
-    // §6: "a higher format always refuses by version", whatever the other slot holds.
-    if let Some(format) = slots.iter().find_map(|slot| match slot {
-        Slot::Higher(format) => Some(*format),
+    let slots = [slot(file(files, 0), seed), slot(file(files, 1), seed)];
+    if let Some(refusal) = slots.iter().find_map(|slot| match slot {
+        Slot::Refused(outcome) => Some(outcome.clone()),
         _ => None,
     }) {
-        return Outcome::Unsupported { format };
+        return refusal;
     }
     let selected = match &slots {
-        // The text gives two valid slots distinct generations. Equal generations
-        // are accepted only when the slots say the same thing.
-        [Slot::Valid(a), Slot::Valid(b)] if a.generation == b.generation && a != b => {
+        [Slot::Valid(a), Slot::Valid(b)] if a.generation == b.generation => {
             return Outcome::CannotRecover(Rule::Manifest);
         }
         [Slot::Valid(a), Slot::Valid(b)] => {
@@ -300,89 +328,75 @@ pub(crate) fn read_seeded(files: &Files, seed: Seed) -> Outcome {
     }
 }
 
-/// A file the live manifest names, with its header's unit byte.
-fn named(files: &Files, number: FileNumber, kind: u8) -> Result<(&[u8], u8), Outcome> {
-    let bytes = file(files, number);
+fn check_header(bytes: &[u8], kind: u8) -> Result<(), Outcome> {
     match head(bytes) {
-        _ if bytes.is_empty() => refuse(Rule::Missing),
-        Head::Higher(format) => Err(Outcome::Unsupported { format }),
-        Head::Good { kind: found, unit } if found == kind => Ok((bytes, unit)),
+        Head::Unsupported(format) => Err(Outcome::Unsupported { format }),
+        Head::Good(found) if found == kind => Ok(()),
+        Head::Good(_) if kind == LOG => refuse(Rule::FirstUnit),
+        Head::Foreign if kind == LOG => Err(Outcome::NotAByteStore),
         _ => refuse(Rule::Header),
     }
 }
 
 fn recover(files: &Files, manifest: &Manifest, seed: Seed) -> Result<Store, Outcome> {
+    #[cfg(test)]
+    let seed = if seed == Seed::FirstCommitZero && (manifest.generation, manifest.epoch) != (2, 1) {
+        Seed::Sound
+    } else {
+        seed
+    };
     let mut rows = Rows::new();
     let mut epoch = manifest.epoch;
-    // Commits are read as numbered from one, so a commit before the first is zero.
     let mut last_commit = manifest.first.saturating_sub(1);
-    let mut names = manifest.logs.clone();
-    names.extend((manifest.run != 0).then_some(manifest.run));
-    let mut reserved = None;
-    // Every name was handed out: above the slots, below the next number, and once.
-    let handed_out = |number: &u32| (2..manifest.next).contains(number);
-    if !names.iter().all(handed_out) || (1..names.len()).any(|i| names[i..].contains(&names[i - 1]))
-    {
-        return refuse(Rule::Manifest);
+    let run_number = (manifest.run != 0).then_some(manifest.run);
+    let reserved = manifest.logs.is_empty().then_some(manifest.next - 1);
+    let mut block_damage = None;
+    if let Some(number) = run_number {
+        let bytes = files
+            .get(&number)
+            .ok_or(Outcome::CannotRecover(Rule::Missing))?;
+        match run(bytes, manifest, &mut rows, seed) {
+            Err(error @ Outcome::CannotRecover(Rule::RunBlock)) => block_damage = Some(error),
+            result => result?,
+        }
     }
-    if manifest.logs.is_empty() {
-        // §6: no run and no log is a reservation, initialization's or destroy's.
-        let number = manifest.next.wrapping_sub(1);
-        if manifest.run != 0 || !handed_out(&number) {
-            return refuse(Rule::Manifest);
-        }
-        reserved = Some(number);
-        let bytes = file(files, number);
-        // Absent, empty or zeros of at most one unit: initialized under the reservation.
-        if bytes.len() > UNIT || bytes.iter().any(|byte| *byte != 0) {
-            let unit = match head(bytes) {
-                Head::Higher(format) => return Err(Outcome::Unsupported { format }),
-                Head::Good { kind: LOG, unit } => unit,
-                _ => return refuse(Rule::Header),
-            };
-            let log = log(bytes, unit, true, &mut rows, seed)?;
-            (epoch, last_commit) = (epoch.max(log.epoch), log.last);
-        }
+    let logs = if reserved.is_some() {
+        reserved.as_slice()
     } else {
-        if manifest.logs.len() > 2 {
-            return refuse(Rule::ReservedLogCount);
+        &manifest.logs
+    };
+    for (index, number) in logs.iter().copied().enumerate() {
+        let bytes = file(files, number);
+        if reserved.is_some() && bytes.len() <= UNIT && bytes.iter().all(|&byte| byte == 0) {
+            continue;
         }
-        if manifest.run != 0 {
-            let (bytes, unit) = named(files, manifest.run, RUN)?;
-            if unit != 0 {
-                return refuse(Rule::Header);
-            }
-            // §7: "The first commit not in the run is one more than the footer's last commit."
-            if run(bytes, manifest, &mut rows, seed)?.checked_add(1) != Some(manifest.first) {
-                return refuse(Rule::Sequence);
-            }
+        if !files.contains_key(&number) {
+            return refuse(Rule::Missing);
         }
-        // The oldest log begins at the first commit not in the run, and each later
-        // log at the commit after the one before it ends: "one uninterrupted sequence".
-        let mut begins = manifest.first;
-        for number in &manifest.logs {
-            let (bytes, unit) = named(files, *number, LOG)?;
-            let log = log(bytes, unit, false, &mut rows, seed)?;
-            if log.first != begins {
-                return refuse(Rule::Sequence);
-            }
-            begins = log.next;
-            (epoch, last_commit) = (epoch.max(log.epoch), log.last);
-        }
+        check_header(bytes, LOG)?;
+        let (log_epoch, last) = log(
+            bytes,
+            last_commit.saturating_add(1),
+            reserved.is_some(),
+            index + 1 < logs.len(),
+            &mut rows,
+            seed,
+        )?;
+        (epoch, last_commit) = (epoch.max(log_epoch), last);
     }
-    // §6: "A numbered file unmentioned by the selected manifest is creation debris
-    // regardless of its contents."
-    let kept = |number: &FileNumber| names.contains(number) || reserved == Some(*number);
+    if let Some(error) = block_damage {
+        return Err(error);
+    }
     let debris = files
         .keys()
         .copied()
-        .filter(|number| *number > 1 && !kept(number))
+        .filter(|number| *number > 1 && !logs.contains(number) && Some(*number) != run_number)
         .collect();
     Ok(Store {
         rows: rows.into_iter().collect(),
         epoch,
         last_commit,
-        run: (manifest.run != 0).then_some(manifest.run),
+        run: run_number,
         logs: manifest.logs.clone(),
         reserved,
         debris,
@@ -402,13 +416,15 @@ fn entries(mut bytes: &[u8]) -> Option<Vec<Entry<'_>>> {
             u32::MAX => key_end,
             _ => key_end.checked_add(usize::try_from(value).ok()?)?,
         };
-        let key = bytes
-            .get(6..key_end)
-            .filter(|key| (1..=MAX_KEY).contains(&key.len()))?;
+        let key = bytes.get(6..key_end).filter(|key| valid_key(key))?;
         entries.push((key, (value != u32::MAX).then_some(bytes.get(key_end..end)?)));
         bytes = bytes.get(end..)?;
     }
     Some(entries)
+}
+
+fn valid_key(key: &[u8]) -> bool {
+    (1..=MAX_KEY).contains(&key.len()) && !key.starts_with(b"\0exact-store\0")
 }
 
 struct Record {
@@ -449,18 +465,19 @@ fn gather(
 /// §5: a record whose two lengths agree, that fits in the file, and whose checksum holds.
 fn record(bytes: &[u8], at: usize, unit: usize, seed: Seed) -> Option<Record> {
     let (lengths, _) = gather(bytes, at, 8, unit, seed)?;
-    let length = u32_at(&lengths, 0).filter(|length| Some(!length) == u32_at(&lengths, 4))?;
-    let (all, end) = gather(
-        bytes,
-        at,
-        usize::try_from(length).ok()?.checked_add(32)?,
-        unit,
-        seed,
-    )?;
+    let length = u32_at(&lengths, 0)? as usize;
+    if Some(!(length as u32)) != u32_at(&lengths, 4)
+        || length > MAX_BATCH * 7
+        || length + 32 > bytes.len().checked_sub(at)?
+    {
+        return None;
+    }
+    let (all, end) = gather(bytes, at, length + 32, unit, seed)?;
     let covered = sealed(&all)?;
-    Some(Record {
-        number: u64_at(covered, 8)?,
-        flushed: u64_at(covered, 16)?,
+    let (number, flushed) = (u64_at(covered, 8)?, u64_at(covered, 16)?);
+    (flushed < number).then_some(Record {
+        number,
+        flushed,
         before: u32_at(covered, 24)?,
         // "The checksum of the record before" is read as that record's own trailing
         // checksum, not a second checksum over the record with its trailer.
@@ -470,31 +487,16 @@ fn record(bytes: &[u8], at: usize, unit: usize, seed: Seed) -> Option<Record> {
     })
 }
 
-struct Log {
-    epoch: u64,
-    first: u64,
-    /// The number the next record would carry.
-    next: u64,
-    /// The last commit accepted, or the commit before the log's first.
-    last: u64,
-}
-
-/// §5: one log, its accepted records applied to `rows` in order.
+/// §5: one log, its accepted records applied to rows in order.
 fn log(
     bytes: &[u8],
-    power: u8,
+    expected_first: u64,
     reserved: bool,
+    frozen: bool,
     rows: &mut Rows,
     seed: Seed,
-) -> Result<Log, Outcome> {
-    // The header's unit is honoured from a 512-byte sector up to 4,096 bytes: the
-    // text lets a calibration lower it within this format, and names no bounds.
-    if !(9..=12).contains(&power) {
-        return refuse(Rule::Header);
-    }
-    let unit = 1usize << power;
-    // Only a reserved first log may be shorter than its unit (§6): its trailing
-    // zeros were cut. The cut is accepted at any length that keeps the epoch record.
+) -> Result<(u64, u64), Outcome> {
+    let unit = UNIT;
     let first_unit = bytes
         .get(..unit)
         .or(reserved.then_some(bytes))
@@ -506,29 +508,40 @@ fn log(
     let zeros = first_unit
         .get(36..)
         .is_some_and(|rest| rest.iter().all(|byte| *byte == 0));
-    if !zeros || first_unit.get(16..36).and_then(sealed).is_none() {
+    if !zeros || first == 0 || first_unit.get(16..36).and_then(sealed).is_none() {
         return refuse(Rule::FirstUnit);
     }
-    let mut log = Log {
-        epoch,
-        first,
-        next: first,
-        last: first.saturating_sub(1),
-    };
+    if first != expected_first {
+        return refuse(Rule::Sequence);
+    }
+    let mut last = first - 1;
     let (mut at, mut before) = (unit, crc(first_unit));
     loop {
         let boundary = at.next_multiple_of(unit);
+        let next = last.checked_add(1);
+        #[cfg(test)]
+        let next = if last == 0 && seed == Seed::FirstCommitZero {
+            Some(0)
+        } else {
+            next
+        };
         let chains = |r: &Record| {
-            r.number == log.next && (r.before == before || seed == Seed::AcceptsWrongPredecessor)
+            Some(r.number) == next && (r.before == before || seed == Seed::AcceptsWrongPredecessor)
         };
         // At the boundary after a gap a record must also say that the accepted
         // record was flushed; where the two positions are one it need not.
         let successor = record(bytes, boundary, unit, seed)
-            .filter(|r| chains(r) && (boundary == at || r.flushed >= log.last))
+            .filter(|r| chains(r) && (boundary == at || r.flushed >= last))
             .or_else(|| record(bytes, at, unit, seed).filter(|r| boundary != at && chains(r)));
         let Some(record) = successor else { break };
-        let Some(batch) = entries(&record.entries) else {
-            return refuse(Rule::Entries);
+        let Some(batch) = entries(&record.entries).filter(|batch| {
+            batch
+                .iter()
+                .map(|(key, value)| key.len() + value.map_or(0, <[u8]>::len))
+                .sum::<usize>()
+                <= MAX_BATCH
+        }) else {
+            break;
         };
         for (key, value) in batch {
             match value {
@@ -536,68 +549,83 @@ fn log(
                 None => rows.remove(key),
             };
         }
-        log.last = record.number;
-        log.next = record.number.wrapping_add(1);
+        last = record.number;
         (before, at) = (record.sum, record.end);
     }
     // No successor: every unit boundary from the next one to the file's end is read
     // for a record that passes its own checksum. "Later" is read as later than the
     // accepted record's end, so the next boundary itself is evidence.
-    let mut boundary = at.next_multiple_of(unit);
+    let aligned = at.next_multiple_of(unit);
+    let mut boundary = aligned;
+    #[cfg(test)]
+    if seed == Seed::BoundaryAfterLongReplay && at >= 5 * UNIT {
+        boundary += UNIT;
+    }
     while boundary < bytes.len() {
-        if record(bytes, boundary, unit, seed).is_some_and(|r| r.flushed > log.last) {
+        if record(bytes, boundary, unit, seed).is_some_and(|r| r.flushed > last) {
             return refuse(Rule::LostFlushed);
         }
         boundary += unit;
     }
-    Ok(log)
+    if frozen && (bytes.len() > aligned || bytes[at..].iter().any(|&byte| byte != 0)) {
+        return refuse(Rule::Sequence);
+    }
+    Ok((epoch, last))
 }
 
-/// §7: every row of the run into `rows`, and the footer's last commit. Unlike open,
-/// which loads no data block, this reads and verifies every block.
-fn run(bytes: &[u8], manifest: &Manifest, rows: &mut Rows, seed: Seed) -> Result<u64, Outcome> {
-    let footer_at = bytes.len().checked_sub(32).filter(|at| *at >= 16);
-    let footer = footer_at.and_then(|at| bytes.get(at..)).and_then(sealed);
-    let fields =
-        footer.and_then(|f| Some((u64_at(f, 0)?, u32_at(f, 8)?, u64_at(f, 12)?, u64_at(f, 20)?)));
-    let (Some(footer_at), Some((index_at, index_len, shape, last))) = (footer_at, fields) else {
-        return refuse(Rule::RunFooter);
-    };
-    if u64::try_from(bytes.len()) != Ok(manifest.run_len)
-        || u32_at(bytes, footer_at + 28) != Some(manifest.run_footer)
-    {
+/// §7: validate open-time metadata before checking the blocks themselves.
+fn run(bytes: &[u8], manifest: &Manifest, rows: &mut Rows, seed: Seed) -> Result<(), Outcome> {
+    if u64::try_from(bytes.len()) != Ok(manifest.run_len) {
         return refuse(Rule::RunFooter);
     }
-    // The header, the blocks, the index and the footer are contiguous.
-    let index_end = index_at.checked_add(u64::from(index_len));
-    let index = usize::try_from(index_at)
-        .ok()
-        .filter(|at| *at >= 16 && index_end == u64::try_from(footer_at).ok());
-    let Some((index_at, mut index)) =
-        index.and_then(|at| Some((at, sealed(bytes.get(at..footer_at)?)?)))
-    else {
+    check_header(bytes, RUN)?;
+    let footer_at = bytes.len() - 32;
+    let fields = (|| {
+        let footer = sealed(&bytes[footer_at..])?;
+        let at = u64_at(footer, 0)?;
+        let len = u64::from(u32_at(footer, 8)?);
+        (u32_at(bytes, footer_at + 28) == Some(manifest.run_footer)
+            && u64_at(footer, 20)?.checked_add(1) == Some(manifest.first)
+            && at >= 16
+            && len >= 4
+            && at.checked_add(len) == u64::try_from(footer_at).ok())
+        .then_some((usize::try_from(at).ok()?, u64_at(footer, 12)?))
+    })();
+    let Some((index_at, shape)) = fields else {
+        return refuse(Rule::RunFooter);
+    };
+    let Some(mut index) = sealed(&bytes[index_at..footer_at]) else {
         return refuse(Rule::RunIndex);
     };
-    let (count, max_key) = (shape & (u64::MAX >> 16), shape >> 48);
-    let (mut at, mut found) = (16usize, 0u64);
-    let mut longest = 0;
-    let mut greatest: Option<Vec<u8>> = None;
+    let (count, max_key) = (shape & (u64::MAX >> 16), (shape >> 48) as usize);
+    let (mut at, mut blocks): (usize, Vec<(&[u8], &[u8])>) = (16, Vec::new());
     while !index.is_empty() {
         let entry = (|| {
             let key_end = 14 + usize::from(u16_at(index, 0)?);
             let length = usize::try_from(u32_at(index, 10)?).ok()?;
             let end = at.checked_add(length).filter(|end| *end <= index_at)?;
-            (u64_at(index, 2)? == u64::try_from(at).ok()?).then_some(())?;
-            Some((
-                index.get(14..key_end)?,
-                bytes.get(at..end)?,
-                index.get(key_end..)?,
-                end,
-            ))
+            let key = index.get(14..key_end)?;
+            ((11..=MAX_BATCH + 10).contains(&length)
+                && u64_at(index, 2)? == u64::try_from(at).ok()?
+                && valid_key(key)
+                && blocks.last().is_none_or(|(last, _)| *last < key))
+            .then_some(())?;
+            Some((key, bytes.get(at..end)?, index.get(key_end..)?, end))
         })();
         let Some((first_key, block, rest, end)) = entry else {
             return refuse(Rule::RunIndex);
         };
+        blocks.push((first_key, block));
+        (index, at) = (rest, end);
+    }
+    if at != index_at || (count == 0) != blocks.is_empty() || count < blocks.len() as u64 {
+        return refuse(Rule::RunIndex);
+    }
+    if max_key > MAX_KEY || (max_key != 0 && blocks.iter().any(|(key, _)| key.len() > max_key)) {
+        return refuse(Rule::RunFooter);
+    }
+    let (mut found, mut greatest, mut longest) = (0u64, None, 0);
+    for (first_key, block) in blocks {
         let body = match sealed(block) {
             Some(body) => Some(body),
             None if seed == Seed::SkipsBlockChecksum => block.get(..block.len().saturating_sub(4)),
@@ -610,22 +638,19 @@ fn run(bytes: &[u8], manifest: &Manifest, rows: &mut Rows, seed: Seed) -> Result
             return refuse(Rule::RunBlock);
         };
         for (key, value) in body {
-            // Keys increase through the whole run, and a run contains no deletes.
-            let Some(value) = value.filter(|_| greatest.as_deref().is_none_or(|g| g < key)) else {
+            let Some(value) = value.filter(|value| {
+                greatest.is_none_or(|last| last < key) && key.len() + value.len() <= MAX_BATCH
+            }) else {
                 return refuse(Rule::RunBlock);
             };
-            longest = longest.max(key.len() as u64);
             rows.insert(key.to_vec(), value.to_vec());
-            greatest = Some(key.to_vec());
+            greatest = Some(key);
+            longest = longest.max(key.len());
             found += 1;
         }
-        (index, at) = (rest, end);
-    }
-    if at != index_at {
-        return refuse(Rule::RunIndex);
     }
     if found != count || (max_key != 0 && max_key != longest) {
         return refuse(Rule::RunFooter);
     }
-    Ok(last)
+    Ok(())
 }

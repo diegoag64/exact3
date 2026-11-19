@@ -69,7 +69,7 @@ impl Manifest {
             bytes.extend(log.to_le_bytes());
         }
         bytes.extend(self.first.to_le_bytes());
-        let sum = crc(&bytes[16..]);
+        let sum = crc(&bytes);
         bytes.extend(sum.to_le_bytes());
         bytes
     }

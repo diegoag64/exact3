@@ -1,10 +1,9 @@
+use super::crash_schedules::{self, cycle_key, cycle_put, write, Cut, Slice, View};
 use super::*;
-use exact_store_api::Operation;
-use exact_store_faults::{Crash, Image};
+use exact_store_faults::Image;
 use std::time::Instant;
 
 const DIR: &str = "";
-type View = BTreeMap<Vec<u8>, Value>;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Phase {
@@ -21,33 +20,6 @@ enum Finding {
     Rows(Phase),
 }
 
-struct Cut {
-    phase: Phase,
-    crash: Crash,
-    views: Vec<View>,
-}
-
-fn key(byte: u8) -> Vec<u8> {
-    vec![byte; 40]
-}
-
-fn put(byte: u8, bytes: usize) -> Operation {
-    Operation::Put(key(byte), vec![byte; bytes])
-}
-
-fn starting_rows() -> impl Iterator<Item = (Vec<u8>, Value)> {
-    (1..=7).map(|byte| {
-        (
-            key(byte),
-            vec![byte; if byte == 1 || byte == 7 { 5_003 } else { 1_500 }],
-        )
-    })
-}
-
-fn write(store: &mut impl Store, edits: impl IntoIterator<Item = Operation>, mode: Durability) {
-    store.commit(&Batch::new(edits).unwrap(), mode).unwrap();
-}
-
 fn rows(store: &impl Store) -> Result<View, Refusal> {
     let mut rows = View::new();
     store.range(ALL, &mut |key, value| {
@@ -61,22 +33,11 @@ fn source() -> Image {
     let mut directory = Driver::new(TestHost::default());
     directory.inner.options.rewrite_floor = 1;
     let disk = directory.prepare(Path::new(DIR));
-    let mut store = directory.inner.open(Path::new(DIR), 1).unwrap();
-    write(
-        &mut store,
-        starting_rows().map(|(key, value)| Operation::Put(key, value)),
-        Durability::Strict,
-    );
-    for _ in 0..10 {
-        serve(&disk, &store, true);
-        if !store.maintain().unwrap() {
-            assert!(store.run.as_ref().unwrap().blocks.len() >= 5);
-            assert_eq!(store.get(&key(1)), Ok(Some(vec![1; 5_003])));
-            // Keep unused preopened files out of the reusable contents.
-            return disk.crash().resolve("-").unwrap();
-        }
-    }
-    panic!("initial run was not published");
+    let store = directory.inner.open(Path::new(DIR), 1).unwrap();
+    crash_schedules::run_source(&disk, store, |store| {
+        assert!(store.run.as_ref().unwrap().blocks.len() >= 5);
+        assert_eq!(store.get(&cycle_key(1)), Ok(Some(vec![1; 5_003])));
+    })
 }
 
 #[derive(Default)]
@@ -85,7 +46,7 @@ struct Verification {
 }
 
 impl Verification {
-    fn verify(&mut self, cut: Cut, search: (usize, usize)) -> Result<usize, Finding> {
+    fn verify(&mut self, cut: Cut<Phase>, search: (usize, usize)) -> Result<usize, Finding> {
         let states = cut.crash.states(17, search.0, search.1);
         let count = states.images.len();
         let dir = Path::new(DIR);
@@ -102,12 +63,12 @@ impl Verification {
             driver.close(first).unwrap();
             let mut second = driver.open(dir, 1).map_err(|_| Finding::Open(cut.phase))?;
             assert_eq!(found, rows(&second).unwrap());
-            write(&mut second, [put(12, 3)], Durability::Strict);
+            write(&mut second, [cycle_put(12, 3)], Durability::Strict);
             let image = driver.prepare(dir).crash().resolve("-").unwrap();
             let fresh = Driver::new(TestHost::with_disk(Files::from_image(image)));
             let reopened = fresh.open(dir, 1).unwrap();
             let mut expected = found;
-            expected.insert(key(12), vec![12; 3]);
+            expected.insert(cycle_key(12), vec![12; 3]);
             assert_eq!(rows(&reopened), Ok(expected));
         }
         Ok(count)
@@ -118,7 +79,7 @@ fn schedule(
     image: Image,
     defect: Defect,
     fail_at: Option<usize>,
-    mut probe: impl FnMut(Cut, Option<usize>) -> Result<(), Finding>,
+    probe: impl FnMut(Cut<Phase>, Option<usize>) -> Result<(), Finding>,
 ) -> Result<(), Finding> {
     let disk = Files::from_image(image);
     if let Some(call) = fail_at {
@@ -128,124 +89,40 @@ fn schedule(
     driver.inner.options.rewrite_floor = 1;
     driver.inner.options.slice_bytes = 1200;
     let dir = Path::new(DIR);
-    let mut store = driver.open(dir, 1).unwrap();
-    let mut accepted: View = starting_rows().collect();
-    let replacement = vec![90; 6_503];
-    write(
-        &mut store,
-        [
-            Operation::Put(key(1), replacement.clone()),
-            Operation::Delete(key(2)),
-            put(8, 600),
-        ],
-        Durability::Strict,
-    );
-    accepted.insert(key(1), replacement);
-    accepted.remove(&key(2));
-    accepted.insert(key(8), vec![8; 600]);
-    let mut views = vec![accepted.clone()];
-    probe(
-        Cut {
-            phase: Phase::Commit,
-            crash: disk.crash(),
-            views: views.clone(),
-        },
-        None,
-    )?;
-    write(&mut store, [put(9, 20)], Durability::Relaxed);
-    accepted.insert(key(9), vec![9; 20]);
-    views.push(accepted.clone());
-    let mut interleaved = 0;
-    for _ in 0..96 {
-        serve(&disk, &store, false);
-        let phase = if store.retired.is_some() {
-            Phase::Reclaim
-        } else if let Some(rewrite) = &store.rewrite {
-            if rewrite.ready().is_some() {
-                Phase::Publish
+    let store = driver.open(dir, 1).unwrap();
+    crash_schedules::maintenance_cycle(
+        &disk,
+        store,
+        fail_at.is_some(),
+        Phase::Commit,
+        |store| {
+            let phase = if store.retired.is_some() {
+                Phase::Reclaim
+            } else if let Some(rewrite) = &store.rewrite {
+                if rewrite.ready().is_some() {
+                    Phase::Publish
+                } else {
+                    Phase::Rewrite
+                }
             } else {
-                Phase::Rewrite
-            }
-        } else {
-            Phase::Freeze
-        };
-        let before = driver.host.counts.get().total() as usize;
-        driver.host.trace.replace(Some(Vec::new()));
-        let result = store.maintain();
-        let trace = driver.host.trace.take().unwrap();
-        if fail_at.is_none() {
-            for (offset, crash) in trace.into_iter().enumerate() {
-                probe(
-                    Cut {
-                        phase,
-                        crash,
-                        views: views.clone(),
-                    },
-                    Some(before + offset + 1),
-                )?;
-            }
-        }
-        let after = disk.crash();
-        probe(
-            Cut {
+                Phase::Freeze
+            };
+            let before = driver.host.counts.get().total() as usize;
+            driver.host.trace.replace(Some(Vec::new()));
+            let result = store.maintain();
+            let cuts = driver.host.trace.take().unwrap();
+            let reclaimed = phase == Phase::Reclaim && store.retired.is_none();
+            Slice {
                 phase,
-                crash: after,
-                views: views.clone(),
-            },
-            None,
-        )?;
-        if let Err(error) = result {
-            assert_eq!(error, Refusal::Full);
-            assert!(fail_at.is_some());
-            return Ok(());
-        }
-        let present = disk.present();
-        for &file in store.finished() {
-            if present.contains(&file) {
-                disk.remove(file).unwrap();
-                probe(
-                    Cut {
-                        phase,
-                        crash: disk.crash(),
-                        views: views.clone(),
-                    },
-                    None,
-                )?;
+                before,
+                cuts,
+                result,
+                reclaimed,
+                frozen: store.state.frozen.is_some(),
             }
-        }
-        if store.state.frozen.is_none() || interleaved == 2 {
-            if phase == Phase::Reclaim && store.retired.is_none() {
-                assert_eq!(interleaved, 2);
-                assert!(fail_at.is_none(), "scheduled refusal did not occur");
-                return Ok(());
-            }
-            continue;
-        }
-        if interleaved == 0 {
-            write(
-                &mut store,
-                [Operation::Delete(key(1)), put(10, 20)],
-                Durability::Strict,
-            );
-            accepted.remove(&key(1));
-            accepted.insert(key(10), vec![10; 20]);
-            views = vec![accepted.clone()];
-        } else {
-            write(&mut store, [put(11, 20)], Durability::Relaxed);
-            accepted.insert(key(11), vec![11; 20]);
-            views.push(accepted.clone());
-        }
-        interleaved += 1;
-        probe(
-            Cut {
-                phase: Phase::Commit,
-                crash: disk.crash(),
-                views: views.clone(),
-            },
-            None,
-        )?;
-    }
-    panic!("cycle failed to settle");
+        },
+        probe,
+    )
 }
 
 #[test]

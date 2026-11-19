@@ -330,3 +330,5 @@
 {"command":"cargo test -p exact-store-web-host","seconds":0.07,"build_seconds":0.0,"evidence":"measured"}
 {"command":"prepare: bun install --frozen-lockfile && cargo build -p exact-store-web-host --profile web --target wasm32-unknown-unknown && cargo build -p exact-store-web-host --target wasm32-unknown-unknown && cargo build -p exact-store-web-host --example named\ncheck: EXACT_STORE_READINGS=1 bun test store/web-host/tests/browser.test.mjs","seconds":12.44,"build_seconds":0.22,"evidence":"measured"}
 {"command":"cargo test -p exact-store-reader","seconds":1.108,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test --release -p exact-store-reader hourly_recovered_images_agree -- --ignored --nocapture","seconds":96.592,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-store-reader -- --skip compare_tests:: && cargo test --release -p exact-store-reader -- --nocapture","seconds":3.393,"build_seconds":0.0,"evidence":"apportioned"}

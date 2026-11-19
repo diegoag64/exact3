@@ -441,29 +441,24 @@ fn destroy_crash_and_refusal_at_each_file_call() {
     control.inner.destroy_checked(dir).unwrap();
     let cuts = control.host.trace.take().unwrap();
     assert_eq!(cuts.len(), 6);
-    let mut images = 0;
-    let mut verify = |crash: exact_store_faults::Crash| {
-        for (image, _) in crash.states(17, 96, 16).images {
-            images += 1;
+    let images = crash_schedules::destroy_cuts(
+        &image,
+        cuts,
+        |disk| {
+            Driver::new(TestHost::with_disk(disk.clone()))
+                .inner
+                .destroy_checked(dir)
+                .map(drop)
+        },
+        |image| {
             let fresh = Driver::new(TestHost::with_disk(Files::from_image(image)));
             let opened = fresh.open(dir, 1).unwrap();
             assert!(matches!(opened.get(&[1]), Ok(None) | Ok(Some(_))));
             if let Some(value) = opened.get(&[1]).unwrap() {
                 assert_eq!(value, [7]);
             }
-        }
-    };
-    for (call, cut) in cuts.into_iter().enumerate() {
-        verify(cut);
-        let disk = Files::from_image(image.clone());
-        disk.fail_at(call + 1, FileRefusal::NoSpace);
-        let refused = Driver::new(TestHost::with_disk(disk.clone()));
-        assert!(matches!(
-            refused.inner.destroy_checked(dir),
-            Err(Refusal::Full)
-        ));
-        verify(disk.crash());
-    }
+        },
+    );
     println!("destroy: 6 cuts, 6 refusals, {images} images");
 }
 

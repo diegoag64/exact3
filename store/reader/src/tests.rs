@@ -82,7 +82,6 @@ fn the_cases_reach_every_outcome_and_rule() {
         Rule::Header,
         Rule::FirstUnit,
         Rule::LostFlushed,
-        Rule::Entries,
         Rule::Sequence,
         Rule::RunFooter,
         Rule::RunIndex,

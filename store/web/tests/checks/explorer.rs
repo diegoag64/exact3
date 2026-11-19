@@ -2,7 +2,7 @@ use super::*;
 use exact_store_api::Operation;
 use exact_store_faults::Durability as CrashDurability;
 use exact_store_faults::{
-    explore, generated, replay, Call, Edit, Limits, OpenError, Report, Rows, Rule, Step, Subject,
+    explore, replay, Call, Edit, Limits, OpenError, Report, Rows, Rule, Step, Subject,
 };
 use std::time::Instant;
 use CrashDurability::{Relaxed, Strict};
@@ -157,31 +157,8 @@ fn seeded_recovery_edit() {
 
 fn measure(seeds: u64, limits: Limits) {
     let start = Instant::now();
-    let scripts = (0..seeds)
-        .map(|seed| {
-            let mut script = generated(seed, 8);
-            script.insert(4, Step::Takeover(42));
-            script.insert(5, Step::Stale(Strict, put(20)));
-            (seed, script)
-        })
-        .chain([
-            (
-                17,
-                vec![
-                    Step::Commit(Strict, put(1)),
-                    Step::Commit(
-                        Relaxed,
-                        vec![Edit::Put(vec![2], vec![2; 8192]), Edit::Delete(vec![1])],
-                    ),
-                    Step::Commit(Strict, vec![]),
-                    Step::Commit(Strict, put(3)),
-                    corrupt(true),
-                ],
-            ),
-            (17, vec![Step::Commit(Strict, put(1)), corrupt(false)]),
-        ]);
     let mut total = Report::default();
-    for (seed, script) in scripts {
+    for (seed, script) in crash_schedules::log_scripts(seeds) {
         let counts = explore::<SubjectStore<0>>(seed, &script, limits)
             .unwrap_or_else(|finding| panic!("{finding} {:?}", finding.report));
         total.exhaustive_states += counts.exhaustive_states;
@@ -233,17 +210,14 @@ fn interrupted_initialization_reopens() {
     let control = Driver::new(TestHost::default());
     control.open(dir, 7).unwrap();
     let last = control.host.counts.get().total();
-    let mut images = 0;
-    for call in 1..=last {
-        let disk = Files::default();
-        disk.fail_at(call as usize, FileRefusal::NoSpace);
-        let first = Driver::new(TestHost::with_disk(disk.clone()));
-        assert!(
-            matches!(first.open(dir, 7), Err(Refusal::Full)),
-            "call {call}"
-        );
-        for (image, choices) in disk.crash().states(17, 96, 16).images {
-            images += 1;
+    let images = crash_schedules::initialization_refusals(
+        last as usize,
+        |disk| {
+            Driver::new(TestHost::with_disk(disk.clone()))
+                .open(dir, 7)
+                .map(drop)
+        },
+        |image, call, choices| {
             let debris = Files::from_image(image.clone());
             let empty = Driver::new(TestHost::with_disk(debris.clone()));
             empty.destroy(dir).unwrap_or_else(|error| {
@@ -267,8 +241,8 @@ fn interrupted_initialization_reopens() {
                 Err(Refusal::Superseded { recorded: 7, .. })
             ));
             assert_eq!(fresh.open(dir, 7).unwrap().get(&[1]), Ok(Some(vec![7])));
-        }
-    }
+        },
+    );
     assert!(images >= 24, "{images}");
     println!("initialization: {images} images at {last} refused calls");
 }

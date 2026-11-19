@@ -1,5 +1,6 @@
 mod churn;
 mod conformance;
+mod crash_schedules;
 mod cycle;
 mod explorer;
 mod law;
@@ -307,18 +308,4 @@ const ALL: Range<'static> = Range {
     reverse: false,
 };
 
-fn serve(disk: &Files, requests: &impl FileRequests, remove: bool) {
-    let present = disk.present();
-    if remove {
-        for &file in requests.finished() {
-            if present.contains(&file) {
-                disk.remove(file).unwrap();
-            }
-        }
-    }
-    for &file in requests.needed() {
-        if !present.contains(&file) {
-            disk.create(file).unwrap();
-        }
-    }
-}
+use crash_schedules::serve;

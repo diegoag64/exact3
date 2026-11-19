@@ -1384,7 +1384,10 @@ dependencies = [
 name = "exact-store-reader"
 version = "0.1.0"
 dependencies = [
+ "exact-store-api",
+ "exact-store-faults",
  "exact-store-files",
+ "exact-store-web",
 ]
 
 [[package]]

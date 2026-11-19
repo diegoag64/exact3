@@ -1,0 +1,10 @@
+check = "cargo test --release -p exact-store-reader hourly_recovered_images_agree -- --ignored --nocapture"
+measured_ms = 96592
+budget_ms = 193200
+readings_ms = [94956, 96534, 96592, 96148, 95404]
+
+gate = false
+
+package = "exact-store-reader"
+
+reason = "The reader and the web store compare the 64 generated scripts and both corruption scripts with the full explorer limits."
