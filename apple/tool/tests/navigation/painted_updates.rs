@@ -1,4 +1,54 @@
+use super::super::{walk_with_capture, Screenshot};
 use super::{build, fixture, json, last, prepare_native, walk, Options, Result, Simulator, Value};
+
+const UNSETTLED_PAINT: &str = "paint launch dissolve still covers the reference swatches";
+
+fn paint_walk(
+    device: &mut Simulator,
+    product: &super::super::Product,
+    steps: &[Value],
+    seed: &str,
+) -> Result<Value> {
+    walk_with_capture(
+        device,
+        product,
+        "/",
+        steps,
+        seed,
+        &["--paint-references"],
+        |device, name, record, index| {
+            let points: [[f64; 2]; 2] = serde_json::from_value(
+                record["walk"][0]["paintReferences"].clone(),
+            )
+            .map_err(|error| format!("paint checkpoint needs two reference swatches: {error}"))?;
+            let scale = record["scale"]
+                .as_f64()
+                .ok_or("paint checkpoint needs the screen scale")?;
+            // The simulator compositor can still mix in the launch screen after UIKit has
+            // activated and committed its layers. The opaque swatches reveal that mix.
+            const ATTEMPTS: usize = 6;
+            let start = std::time::Instant::now();
+            let mut last = [[0; 3]; 2];
+            for attempt in 1..=ATTEMPTS {
+                let path = device.screenshot(&format!("{attempt}-{name}"))?;
+                let shot = Screenshot::open(&path);
+                last = points.map(|[x, y]| shot.pixel((x * scale) as usize, (y * scale) as usize));
+                if last == [[0; 3], [255; 3]] {
+                    eprintln!(
+                        "paint capture state={index} attempts={attempt} ms={}",
+                        start.elapsed().as_millis()
+                    );
+                    return Ok(Some(path));
+                }
+            }
+            Err(format!(
+                "{UNSETTLED_PAINT} after {ATTEMPTS} captures: {last:?} ({} ms)",
+                start.elapsed().as_millis()
+            )
+            .into())
+        },
+    )
+}
 
 fn ancestor_source(depth: usize, persistent: bool) -> String {
     let source = include_str!("painted_toggle.contract");
@@ -68,6 +118,14 @@ fn a_refused_route_preserves_the_painted_outlet() -> Result<()> {
 #[test]
 #[ignore = "compares both live paint states with cold UIKit publications"]
 fn live_and_cold_paint_states_have_the_same_native_result() -> Result<()> {
+    let runs = match std::env::var("EXACT_PAINT_REPEATS") {
+        Ok(value) => value
+            .parse::<std::num::NonZeroUsize>()
+            .map_err(|error| format!("EXACT_PAINT_REPEATS needs a positive integer: {error}"))?
+            .get(),
+        Err(std::env::VarError::NotPresent) => 1,
+        Err(error) => return Err(format!("EXACT_PAINT_REPEATS: {error}").into()),
+    };
     prepare_native()?;
     let initial = ancestor_source(3, true);
     let anchor = "state painted = false";
@@ -80,6 +138,7 @@ fn live_and_cold_paint_states_have_the_same_native_result() -> Result<()> {
         json!({"press":"Toggle paint"}),
         json!({"press":"Toggle paint"}),
     ];
+    let mut failures = Vec::new();
     for development in [true, false] {
         let options = Options {
             simulator: true,
@@ -90,26 +149,45 @@ fn live_and_cold_paint_states_have_the_same_native_result() -> Result<()> {
         let on = build::build_app_from(options, "cold-paint-on", &on)?;
         for style in ["light", "dark"] {
             super::super::set_appearance(&device, style)?;
-            let live = walk(&mut device, &off, "/", &steps, "")?;
-            let cold = walk(&mut device, &on, "/", &[], "")?;
-            let states = live["walk"].as_array().unwrap();
-            assert_eq!(states[0]["stack"]["backing"], 1);
-            assert_eq!(states[1]["stack"]["backing"], 0);
-            let scale = live["scale"].as_f64().unwrap();
-            let read = |state: &Value| {
-                let path = std::path::Path::new(state["screenshot"].as_str().unwrap());
-                let shot = super::super::Screenshot::open(path);
-                [[80., 240.], [150., 420.], [250., 600.]]
-                    .map(|[x, y]| shot.pixel((x * scale) as usize, (y * scale) as usize))
-            };
-            for (mounted, rebuilt) in [(&states[1], last(&cold)), (&states[2], &states[0])] {
-                assert_eq!(mounted["stack"], rebuilt["stack"]);
-                assert_eq!(mounted["hits"], rebuilt["hits"]);
-                assert_eq!(read(mounted), read(rebuilt));
+            for run in 1..=runs {
+                let live = paint_walk(&mut device, &off, &steps, "")?;
+                let cold = paint_walk(&mut device, &on, &[], "")?;
+                let states = live["walk"].as_array().unwrap();
+                assert_eq!(states[0]["stack"]["backing"], 1);
+                assert_eq!(states[1]["stack"]["backing"], 0);
+                let scale = live["scale"].as_f64().unwrap();
+                let read = |state: &Value| {
+                    let path = std::path::Path::new(state["screenshot"].as_str().unwrap());
+                    let shot = Screenshot::open(path);
+                    [[80., 240.], [150., 420.], [250., 600.]]
+                        .map(|[x, y]| shot.pixel((x * scale) as usize, (y * scale) as usize))
+                };
+                for (state, mounted, rebuilt) in [
+                    ("on", &states[1], last(&cold)),
+                    ("off", &states[2], &states[0]),
+                ] {
+                    assert_eq!(mounted["stack"], rebuilt["stack"]);
+                    assert_eq!(mounted["hits"], rebuilt["hits"]);
+                    let live_rgb = read(mounted);
+                    let cold_rgb = read(rebuilt);
+                    eprintln!(
+                        "PAIR dev={development} {style} run={run} state={state} {live_rgb:?} {cold_rgb:?} {} {}",
+                        mounted["screenshot"], rebuilt["screenshot"]
+                    );
+                    if live_rgb != cold_rgb || state == "on" && live_rgb != [[22, 138, 205]; 3] {
+                        failures.push(format!(
+                            "development={development} {style} run={run} {state}: {live_rgb:?} vs {cold_rgb:?}"
+                        ));
+                    }
+                }
+                let seed = paint_walk(&mut device, &on, &[], "holds-launch-dissolve")
+                    .expect_err("a held launch dissolve escaped the paint capture check");
+                assert!(seed.to_string().starts_with(UNSETTLED_PAINT), "{seed}");
+                eprintln!("PAINT SEED dev={development} {style} run={run}: {seed}");
             }
-            eprintln!("cold/live paint development={development} {style}: both states agree");
         }
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
     device.delete()
 }
 

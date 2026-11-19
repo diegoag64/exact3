@@ -132,6 +132,9 @@ extension FrameObserver {
                 return (label.text!, (try? h.observedTexts(id)) ?? [])
             })
 #endif
+            if walk.isEmpty && CommandLine.arguments.contains("--paint-references") {
+                reading["paintReferences"] = installPaintReferences(in: window)
+            }
             walk.append(reading)
             if walkNext < steps.count {
                 write("\(name).\(walkNext)", controller)
@@ -144,6 +147,30 @@ extension FrameObserver {
             write("\(name).\(walkNext)", controller)
             return false
         }
+    }
+
+    private func installPaintReferences(in window: UIWindow) -> [[Double]] {
+        let points = [CGPoint(x: 16, y: 220), CGPoint(x: 40, y: 220)]
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        for (point, colour) in zip(points, [UIColor.black, .white]) {
+            let swatch = CALayer()
+            swatch.frame = CGRect(x: point.x - 6, y: point.y - 6, width: 12, height: 12)
+            swatch.backgroundColor = colour.cgColor
+            swatch.zPosition = 1
+            window.layer.addSublayer(swatch)
+        }
+        if argument("--applier-seed") == "holds-launch-dissolve" {
+            let launch = CALayer()
+            launch.frame = window.bounds
+            launch.backgroundColor = UIColor.systemBackground
+                .resolvedColor(with: window.traitCollection).cgColor
+            launch.opacity = 0.02
+            launch.zPosition = 2
+            window.layer.addSublayer(launch)
+        }
+        return points.map { [Double($0.x), Double($0.y)] }
     }
 
     private func drive(_ step: [String: String], _ controller: ScreenController, _ h: SessionView, _ window: UIWindow) throws {

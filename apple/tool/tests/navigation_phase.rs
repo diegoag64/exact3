@@ -149,6 +149,30 @@ fn walk_capturing(
     seed: &str,
     capture_state: impl Fn(usize) -> bool,
 ) -> Result<Value> {
+    walk_with_capture(
+        device,
+        product,
+        cold,
+        steps,
+        seed,
+        &[],
+        |device, name, _, index| {
+            capture_state(index)
+                .then(|| device.screenshot(name))
+                .transpose()
+        },
+    )
+}
+
+fn walk_with_capture(
+    device: &mut Simulator,
+    product: &Product,
+    cold: &str,
+    steps: &[Value],
+    seed: &str,
+    extra_arguments: &[&str],
+    capture_frame: impl Fn(&Simulator, &str, &Value, usize) -> Result<Option<PathBuf>>,
+) -> Result<Value> {
     fs::write(
         product.bundle.join("walk.json"),
         serde_json::to_vec(steps).unwrap(),
@@ -164,19 +188,18 @@ fn walk_capturing(
         .unwrap()
         .as_nanos();
     let name = format!("phase-{capture}.json");
-    let pid = device.start(
-        product,
-        &[
-            "--tree",
-            &name,
-            "--navigation-walk",
-            "walk.json",
-            "--url",
-            cold,
-            "--applier-seed",
-            seed,
-        ],
-    )?;
+    let mut arguments = vec![
+        "--tree",
+        &name,
+        "--navigation-walk",
+        "walk.json",
+        "--url",
+        cold,
+        "--applier-seed",
+        seed,
+    ];
+    arguments.extend_from_slice(extra_arguments);
+    let pid = device.start(product, &arguments)?;
     let documents = device.documents(product)?;
     let mut shots = Vec::new();
     let mut record = Value::Null;
@@ -197,18 +220,23 @@ fn walk_capturing(
         let refusal = state["refusal"]
             .as_str()
             .expect("checkpoint refusal record");
-        let allowed_refusal = index.checked_sub(1).and_then(|i| steps[i]["allow-refusal"].as_str());
+        let allowed_refusal = index
+            .checked_sub(1)
+            .and_then(|i| steps[i]["allow-refusal"].as_str());
         if !expected_refusal.map_or(
             refusal.is_empty() || allowed_refusal.is_some_and(|allowed| refusal.contains(allowed)),
             |expected| refusal.contains(expected),
         ) {
             return Err(format!("checkpoint {checkpoint}: {}", state["refusal"]).into());
         }
-        if capture_state(index) {
-            shots.push((
-                index,
-                device.screenshot(&format!("phase-{capture}-{index}.png"))?,
-            ));
+        let screenshot = format!("phase-{capture}-{index}.png");
+        match capture_frame(device, &screenshot, &record, index) {
+            Ok(Some(path)) => shots.push((index, path)),
+            Ok(None) => {}
+            Err(error) => {
+                device.stop(pid)?;
+                return Err(error);
+            }
         }
         if !final_state {
             fs::write(documents.join(format!("{checkpoint}.advance")), b"").unwrap();
