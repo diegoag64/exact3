@@ -1,10 +1,11 @@
 mod format;
 
 pub use format::boundary_lookalike;
+pub(crate) use format::crc;
 
 use exact_store_faults::{Durability, Edit, Files, OpenError, Rows, Subject, UNIT};
 use exact_store_files::{FileInventory, FileLayer, Refusal};
-use format::{crc, decode, encode, num, pack};
+use format::{decode, encode, num, pack};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy)]
@@ -24,6 +25,11 @@ pub enum Defect {
     RefuseAnyDamage,
     ForgetOnTakeover,
     AppendAfterTornRepair,
+    SplitHeader,
+    ShortFirstUnit,
+    AppendAfterRefusal,
+    UnderstatedFlush,
+    ShortWriteReportedAsSuccess,
     None,
 }
 
@@ -91,7 +97,12 @@ impl<const DEFECT: u8> Subject for Log<DEFECT> {
 
         let strict = matches!(durability, Durability::Strict);
         let flush_now = strict && DEFECT != Defect::EarlyAck as u8;
-        let written = self.files.write(LOG, self.end as u64, &bytes);
+        let offered = if DEFECT == Defect::ShortWriteReportedAsSuccess as u8 {
+            &bytes[..bytes.len() - 1]
+        } else {
+            &bytes
+        };
+        let written = self.files.write(LOG, self.end as u64, offered);
         let stored = written.and_then(|()| {
             if flush_now {
                 self.files.flush(LOG)
@@ -125,18 +136,10 @@ impl<const DEFECT: u8> Subject for Log<DEFECT> {
 impl<const DEFECT: u8> Log<DEFECT> {
     fn recover(mut files: Files, epoch: u64) -> Result<Self, FixtureError> {
         let damaged = || FixtureError(OpenError::CannotRecover);
-        let data = match files.len(LOG) {
-            Err(Refusal::NotFound) if files.present().iter().all(|&file| file < LOG) => {
+        let mut data = match files.len(LOG) {
+            Err(Refusal::NotFound) if files.present().is_empty() => {
                 files.create(LOG)?;
-                let mut unit = HEADER.to_vec();
-                unit.extend(crc(&HEADER).to_le_bytes());
-                unit.extend(epoch.to_le_bytes());
-                unit.extend(1u64.to_le_bytes());
-                unit.extend(crc(&unit[16..]).to_le_bytes());
-                unit.resize(UNIT, 0);
-                files.write(LOG, 0, &unit)?;
-                files.flush(LOG)?;
-                unit
+                Vec::new()
             }
             Err(Refusal::NotFound) => return Err(damaged()),
             other => {
@@ -145,6 +148,18 @@ impl<const DEFECT: u8> Log<DEFECT> {
                 data
             }
         };
+        let blank = data.len() <= UNIT && data.iter().all(|&byte| byte == 0);
+        let cut = data.len() < UNIT && data.len() >= 512 && data.len().is_multiple_of(512);
+        if (blank || cut) && files.present().contains(&FENCE) {
+            return Err(damaged());
+        }
+        if blank {
+            data = first_unit(epoch);
+            files.write(LOG, 0, &data)?;
+            files.flush(LOG)?;
+        } else if cut && DEFECT != Defect::ShortFirstUnit as u8 {
+            data.resize(UNIT, 0);
+        }
         let unit = data.get(..UNIT).ok_or_else(damaged)?;
         if unit[..8] == HEADER[..8]
             && u16::from_le_bytes([unit[8], unit[9]]) > 1
@@ -181,11 +196,15 @@ impl<const DEFECT: u8> Log<DEFECT> {
             .and_then(|first| first.checked_sub(1))
             .ok_or_else(damaged)?;
         let mut previous = crc(unit);
+        let mut read_through = 0;
         let framed = DEFECT != Defect::UnframedContinuation as u8;
         let read = |at| decode(&data, at, false, framed);
         let mut rows = BTreeMap::new();
         loop {
             let next = |at| {
+                if DEFECT == Defect::SplitHeader as u8 && at % UNIT + 28 > UNIT {
+                    return None;
+                }
                 let record = decode(&data, at, DEFECT == Defect::Checksum as u8, framed)?;
                 (record.number == number.checked_add(1)? && record.previous == previous)
                     .then_some((at, record))
@@ -200,7 +219,7 @@ impl<const DEFECT: u8> Log<DEFECT> {
                 }
                 (boundary(position)..data.len())
                     .step_by(UNIT)
-                    .find_map(|at| read(at).map(|record| (at, record)))
+                    .find_map(next)
             });
             let Some((at, mut record)) = found else { break };
             if DEFECT == Defect::DropLastEdit as u8 && record.edits.len() > 1 {
@@ -208,6 +227,7 @@ impl<const DEFECT: u8> Log<DEFECT> {
             }
             apply(&mut rows, &record.edits);
             number = record.number;
+            read_through = record.through;
             previous = record.checksum;
             position = at + record.len;
         }
@@ -222,7 +242,8 @@ impl<const DEFECT: u8> Log<DEFECT> {
             return Err(damaged());
         }
 
-        if data[position..].iter().any(|&byte| byte != 0) {
+        let has_tail = data[position..].iter().any(|&byte| byte != 0);
+        if has_tail {
             if DEFECT == Defect::RefuseAnyDamage as u8 {
                 return Err(damaged());
             }
@@ -231,23 +252,33 @@ impl<const DEFECT: u8> Log<DEFECT> {
             }
         }
 
+        let forgotten = if DEFECT == Defect::ForgetOnTakeover as u8 && owner != 0 && epoch > owner {
+            let durable = Files::from_image(files.crash().resolve("-").unwrap());
+            Some(Log::<{ Defect::None as u8 }>::recover(durable, owner)?.rows)
+        } else {
+            None
+        };
+        let understate = DEFECT == Defect::UnderstatedFlush as u8 && !cut && !has_tail;
         let repair = |error| FixtureError(OpenError::Repair(error));
         if DEFECT == Defect::DestroyOnOpen as u8 && number > 0 {
             files.truncate(LOG, UNIT as u64)?;
             files.flush(LOG)?;
         } else {
-            if data
-                .get(position..)
-                .is_some_and(|tail| tail.iter().any(|&byte| byte != 0))
-            {
-                files.truncate(LOG, position as u64).map_err(repair)?;
+            if has_tail {
+                let result = files.truncate(LOG, position as u64);
+                if result.is_err() && DEFECT == Defect::AppendAfterRefusal as u8 {
+                    files.write(LOG, position as u64, &[0x9a])?;
+                }
+                result.map_err(repair)?;
             }
-            if data.len() != position || boundary(position) != position {
+            if cut && !blank || data.len() != position || boundary(position) != position {
                 files
                     .truncate(LOG, boundary(position) as u64)
                     .map_err(repair)?;
             }
-            files.flush(LOG).map_err(repair)?;
+            if !understate {
+                files.flush(LOG).map_err(repair)?;
+            }
         }
 
         // The test uses a separate epoch cell, leaving manifest publication to LLP 1172.026.004.000 §6.
@@ -256,9 +287,6 @@ impl<const DEFECT: u8> Log<DEFECT> {
         }
         files.write(FENCE, 0, &epoch.to_le_bytes())?;
         files.flush(FENCE)?;
-        if DEFECT == Defect::ForgetOnTakeover as u8 && epoch == 42 {
-            rows.remove(&vec![2]);
-        }
         Ok(Self {
             files,
             epoch,
@@ -270,9 +298,9 @@ impl<const DEFECT: u8> Log<DEFECT> {
                 boundary(position)
             },
             number,
-            through: number,
+            through: if understate { read_through } else { number },
             previous,
-            rows,
+            rows: forgotten.unwrap_or(rows),
             stopped: false,
             late_flush: false,
         })
@@ -296,14 +324,19 @@ fn apply(rows: &mut BTreeMap<Vec<u8>, Vec<u8>>, edits: &[Edit]) {
     }
 }
 
-pub fn retry_lookalike() -> Vec<Edit> {
-    let short = encode(&[Edit::Put(vec![1], vec![1])]).unwrap();
+fn first_unit(epoch: u64) -> Vec<u8> {
     let mut unit = HEADER.to_vec();
     unit.extend(crc(&HEADER).to_le_bytes());
-    unit.extend(1u64.to_le_bytes());
+    unit.extend(epoch.to_le_bytes());
     unit.extend(1u64.to_le_bytes());
     unit.extend(crc(&unit[16..]).to_le_bytes());
     unit.resize(UNIT, 0);
+    unit
+}
+
+pub fn retry_lookalike() -> Vec<Edit> {
+    let short = encode(&[Edit::Put(vec![1], vec![1])]).unwrap();
+    let unit = first_unit(1);
     let mut record = Vec::new();
     record.extend((short.len() as u32).to_le_bytes());
     record.extend((!(short.len() as u32)).to_le_bytes());

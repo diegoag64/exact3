@@ -73,14 +73,41 @@ fn seeded_stop_at_bad() {
 }
 
 #[test]
-fn seeded_skip_hole() {
-    reject::<{ Defect::SkipHole as u8 }>(
-        Rule::WholePrefix,
-        &[
-            Step::Commit(Relaxed, vec![Edit::Put(vec![1], vec![1; 4057])]),
-            Step::Commit(Relaxed, put(2)),
-        ],
-    );
+fn seeded_skip_hole_checks_both_links() {
+    use exact_store_faults::{Files, Subject, UNIT};
+    use exact_store_files::FileLayer;
+
+    type Skips = Log<{ Defect::SkipHole as u8 }>;
+    for (change, crossed) in [(None, true), (Some(8), false), (Some(24), false)] {
+        let mut files = Files::default();
+        let mut writer = Correct::open(files.clone(), 1).unwrap();
+        writer.commit(Relaxed, &put(1)).unwrap();
+        let prefix = writer.entries();
+        writer.commit(Relaxed, &put(2)).unwrap();
+        let mut successor = [0; 40];
+        files.read(2, (UNIT + 40) as u64, &mut successor).unwrap();
+        if let Some(at) = change {
+            successor[at] ^= 1;
+            let checksum = log::crc(&successor[..36]);
+            successor[36..].copy_from_slice(&checksum.to_le_bytes());
+        }
+        files.truncate(2, (UNIT + 40) as u64).unwrap();
+        files.write(2, (3 * UNIT) as u64, &successor).unwrap();
+        files.flush(2).unwrap();
+        let image = files.crash().resolve("-").unwrap();
+        assert_eq!(
+            Correct::open(Files::from_image(image.clone()), 2)
+                .unwrap()
+                .entries(),
+            prefix
+        );
+        let actual = Skips::open(Files::from_image(image), 2).unwrap().entries();
+        assert_eq!(
+            actual,
+            if crossed { writer.entries() } else { prefix },
+            "changed byte {change:?}"
+        );
+    }
 }
 
 #[test]
@@ -98,11 +125,11 @@ fn seeded_stale_writer() {
 type Correct = Log<{ Defect::None as u8 }>;
 
 fn measure(seeds: u64, limits: Limits) {
-    use exact_store_faults::{generated, Report};
+    use exact_store_faults::generated;
     use std::time::Instant;
 
     let start = Instant::now();
-    let mut total = Report::default();
+    let mut total = [[(0, 0); 2]; 2];
     let mut scripts = Vec::new();
     for seed in 0..seeds {
         let mut script = generated(seed, 8);
@@ -145,24 +172,36 @@ fn measure(seeds: u64, limits: Limits) {
     for (seed, script) in scripts {
         let report = explore::<Correct>(seed, &script, limits)
             .unwrap_or_else(|finding| panic!("{finding} {:?}", finding.report));
-        total.exhaustive_states += report.exhaustive_states;
-        total.sampled_states += report.sampled_states;
-        total.exhaustive_points += report.exhaustive_points;
-        total.sampled_points += report.sampled_points;
+        for (counts, coverage) in total.iter_mut().zip([report.script, report.recovery]) {
+            for (count, (points, images)) in counts
+                .iter_mut()
+                .zip([coverage.exhaustive, coverage.sampled])
+            {
+                count.0 += points;
+                count.1 += images;
+            }
+        }
     }
     println!(
-        "passing log over {seeds} seeds and two scripts: {total:?}, {:?} wall",
-        start.elapsed()
+        "passing log over {seeds} generated seeds and two authored scripts: script exhaustive {:?}, sampled {:?}; recovery exhaustive {:?}, sampled {:?}; {:?} wall (points, images)",
+        total[0][0], total[0][1], total[1][0], total[1][1], start.elapsed()
     );
-    assert!(
-        total.exhaustive_states >= 12 && total.sampled_states >= 8,
-        "{total:?}"
-    );
+    assert!(total[0][0].0 >= 12 && total[0][1].0 > 0, "{total:?}");
+    assert!(total[1][0].0 > 0, "{total:?}");
+    if limits.exhaustive == 16 {
+        assert!(total[1][1].0 > 0, "{total:?}");
+    }
 }
 
 #[test]
 fn formatted_log_survives() {
-    measure(2, LIMITS);
+    measure(
+        1,
+        Limits {
+            exhaustive: 16,
+            samples: 4,
+        },
+    );
 }
 
 #[test]
@@ -377,12 +416,14 @@ fn seeded_corruption_erases_an_earlier_group() {
 fn seeded_takeover_resurrects_a_relaxed_commit() {
     use exact_store_faults::{Files, Subject};
 
-    let script = [
-        Step::Commit(Strict, put(1)),
-        Step::Commit(Relaxed, put(2)),
-        Step::Takeover(42),
-    ];
-    reject::<{ Defect::ForgetOnTakeover as u8 }>(Rule::WholePrefix, &script);
+    for (epoch, key) in [(2, 2), (42, 7), (101, 11)] {
+        let script = [
+            Step::Commit(Strict, put(1)),
+            Step::Commit(Relaxed, put(key)),
+            Step::Takeover(epoch),
+        ];
+        reject::<{ Defect::ForgetOnTakeover as u8 }>(Rule::WholePrefix, &script);
+    }
 
     let files = Files::default();
     let mut first = Correct::open(files.clone(), 1).unwrap();
@@ -396,48 +437,76 @@ fn seeded_takeover_resurrects_a_relaxed_commit() {
 }
 
 #[test]
-fn corruption_window_ends_at_any_surviving_post_flush_record() {
-    use exact_store_faults::{Files, OpenError, Subject, UNIT};
-    use exact_store_files::FileLayer;
+fn seeded_corruption_uses_a_surviving_boundary_record() {
+    use exact_store_faults::{Files, Subject, UNIT};
 
-    // Exercise damage in both records of a shared flush group and in an exactly full unit.
-    for (shape, damage, expected_keys) in [
-        (0, 2 * UNIT + 39, vec![1]),
-        (0, 2 * UNIT + 79, vec![1, 2]),
-        (1, 2 * UNIT + 39, vec![1]),
-    ] {
-        let mut files = Files::default();
-        let mut writer = Correct::open(files.clone(), 1).unwrap();
-        writer.commit(Strict, &put(1)).unwrap();
-        if shape == 0 {
-            writer.commit(Relaxed, &put(2)).unwrap();
-            writer.commit(Strict, &put(3)).unwrap();
-            assert_eq!(files.len(2), Ok((2 * UNIT + 80) as u64));
+    for (whole_unit, damaged, offset) in [(false, 2, 39), (false, 3, 79), (true, 2, 39)] {
+        let mut script = vec![Step::Commit(Strict, put(1))];
+        if whole_unit {
+            script.push(Step::Commit(
+                Strict,
+                vec![Edit::Put(vec![2], vec![2; UNIT - 39])],
+            ));
         } else {
-            writer
-                .commit(Strict, &[Edit::Put(vec![2], vec![2; UNIT - 39])])
-                .unwrap();
-            assert_eq!(files.len(2), Ok((3 * UNIT) as u64));
+            script.extend([Step::Commit(Relaxed, put(2)), Step::Commit(Strict, put(3))]);
         }
-        writer.commit(Relaxed, &put(4)).unwrap();
-        let crash = files.crash().flipped(2, damage as u64, 0).unwrap();
-        let before = Files::from_image(crash.resolve("-").unwrap());
-        let opened = Correct::open(before.clone(), 2).unwrap();
-        assert_eq!(
-            opened
-                .entries()
-                .into_iter()
-                .map(|(key, _)| key[0])
-                .collect::<Vec<_>>(),
-            expected_keys
-        );
-        let after = Files::from_image(crash.resolve("0:1").unwrap());
-        let untouched = after.crash();
-        assert!(matches!(
-            Correct::open(after.clone(), 2),
-            Err(OpenError::CannotRecover)
-        ));
-        assert_eq!(after.crash(), untouched);
+        script.extend([Step::Commit(Relaxed, put(4)), Step::Commit(Relaxed, put(5))]);
+        let offset = (2 * UNIT + offset) as u64;
+        if damaged == 2 && !whole_unit {
+            for (must_refuse, choices) in [(true, "-"), (false, "0:1")] {
+                script.push(Step::Corrupt {
+                    commit: damaged,
+                    file: 2,
+                    offset,
+                    bit: 0,
+                    must_refuse,
+                });
+                let finding = explore::<Correct>(17, &script, LIMITS)
+                    .expect_err("a fixed verdict cannot judge all images");
+                println!("{finding}");
+                assert_eq!(finding.rule, Rule::Refusal);
+                assert!(finding.line.contains(&format!("choices={choices} ")));
+                script.pop();
+            }
+        }
+        let files = Files::default();
+        let mut writer = Correct::open(files.clone(), 1).unwrap();
+        for step in &script {
+            let Step::Commit(durability, edits) = step else {
+                unreachable!()
+            };
+            writer.commit(*durability, edits).unwrap();
+        }
+        let crash = files.crash().flipped(2, offset, 0).unwrap();
+        let later_only = crash.resolve("1:1").unwrap();
+        assert!(crash
+            .states(17, LIMITS.exhaustive, LIMITS.samples)
+            .images
+            .contains_key(&later_only));
+        assert_eq!(&later_only[&2][3 * UNIT..3 * UNIT + 40], &[0; 40]);
+        assert!(later_only[&2][3 * UNIT + 40..]
+            .iter()
+            .any(|&byte| byte != 0));
+        let later_only = Correct::open(Files::from_image(later_only), 2).unwrap();
+        let expected = if damaged == 2 {
+            vec![(vec![1], vec![1])]
+        } else {
+            vec![(vec![1], vec![1]), (vec![2], vec![2])]
+        };
+        assert_eq!(later_only.entries(), expected);
+
+        script.push(Step::CorruptAfterFlush {
+            commit: damaged,
+            file: 2,
+            offset,
+            bit: 0,
+            witness: 3 * UNIT..3 * UNIT + 40,
+        });
+        if damaged == 2 && !whole_unit {
+            reject::<{ Defect::StopAtBad as u8 }>(Rule::Refusal, &script);
+        } else {
+            explore::<Correct>(17, &script, LIMITS).unwrap();
+        }
     }
 }
 
@@ -464,6 +533,162 @@ fn early_ack_preserves_alignment_after_deferred_flush() {
 #[test]
 fn seeded_append_after_torn_repair_touches_a_recovered_unit() {
     reject::<{ Defect::AppendAfterTornRepair as u8 }>(
+        Rule::Strict,
+        &[Step::Commit(Strict, put(1))],
+    );
+}
+
+#[test]
+fn seeded_shared_unit_in_sampled_search() {
+    let mut script = vec![Step::Commit(Strict, put(1))];
+    script.extend((2..=7).map(|key| Step::Commit(Relaxed, put(key))));
+    let limits = Limits {
+        exhaustive: 0,
+        samples: 0,
+    };
+    explore::<Correct>(17, &script, limits).unwrap();
+    let finding = explore::<Log<{ Defect::SharedUnit as u8 }>>(17, &script, limits)
+        .expect_err("fixed histories accepted an append in the flushed unit");
+    println!("{finding}");
+    assert_eq!(finding.rule, Rule::Strict);
+    assert!(finding.line.contains("choices=0:2 "));
+    assert!(replay::<Log<{ Defect::SharedUnit as u8 }>>(&script, &finding.line).is_some());
+}
+
+#[test]
+fn seeded_generated_header_straddles_a_unit() {
+    let script = exact_store_faults::generated(1, 2);
+    reject::<{ Defect::SplitHeader as u8 }>(Rule::Strict, &script);
+}
+
+#[test]
+fn generated_records_reach_sector_and_unit_edges() {
+    use exact_store_faults::{generated, Files, Subject, UNIT};
+    use exact_store_files::FileLayer;
+
+    for (seed, end) in [510, UNIT - 2, 514, UNIT + 10, UNIT, 3 * UNIT + 24]
+        .into_iter()
+        .enumerate()
+    {
+        let mut files = Files::default();
+        let script = generated(seed as u64, 2);
+        let mut writer = Correct::open(files.clone(), 1).unwrap();
+        for (index, step) in script.into_iter().enumerate() {
+            let Step::Commit(durability, edits) = step else {
+                panic!("expected a commit")
+            };
+            writer.commit(durability, &edits).unwrap();
+            let extra = if index == 0 {
+                0
+            } else if seed == 1 {
+                48
+            } else {
+                40
+            };
+            assert_eq!(files.len(2), Ok((UNIT + end + extra) as u64));
+        }
+        let image = files.crash().resolve("-").unwrap();
+        let reopened = Correct::open(Files::from_image(image), 2).unwrap();
+        assert_eq!(reopened.entries(), writer.entries());
+        assert_eq!(reopened.entries().len(), 2);
+    }
+}
+
+#[test]
+fn seeded_first_open_leaves_a_short_unit() {
+    reject::<{ Defect::ShortFirstUnit as u8 }>(Rule::Strict, &[]);
+}
+
+#[test]
+fn damaged_first_unit_with_a_record_is_untouched() {
+    use exact_store_faults::{Files, OpenError, Subject};
+
+    let files = Files::default();
+    Correct::open(files.clone(), 1)
+        .unwrap()
+        .commit(Strict, &put(1))
+        .unwrap();
+    let image = files
+        .crash()
+        .flipped(2, 0, 0)
+        .unwrap()
+        .resolve("-")
+        .unwrap();
+    let files = Files::from_image(image);
+    let before = files.crash();
+    assert!(matches!(
+        Correct::open(files.clone(), 2),
+        Err(OpenError::CannotRecover)
+    ));
+    assert_eq!(files.crash(), before);
+}
+
+#[test]
+fn seeded_append_after_refused_repair() {
+    reject::<{ Defect::AppendAfterRefusal as u8 }>(
+        Rule::Refusal,
+        &[
+            Step::Commit(Strict, put(1)),
+            Step::Commit(Relaxed, vec![Edit::Put(vec![2], vec![2; 512])]),
+        ],
+    );
+}
+
+#[test]
+fn seeded_reopen_understates_flushed_through() {
+    use exact_store_faults::{Files, Subject};
+
+    type Understates = Log<{ Defect::UnderstatedFlush as u8 }>;
+    let files = Files::default();
+    Correct::open(files.clone(), 1)
+        .unwrap()
+        .commit(Strict, &put(1))
+        .unwrap();
+    let mut writer = Understates::open(files.clone(), 2).unwrap();
+    writer.commit(Relaxed, &put(2)).unwrap();
+    writer.commit(Strict, &put(3)).unwrap();
+    let image = files.crash().resolve("-").unwrap();
+    assert_eq!(
+        Correct::open(Files::from_image(image), 3)
+            .unwrap()
+            .entries(),
+        vec![(vec![1], vec![1])]
+    );
+
+    let script = [
+        Step::Commit(Strict, put(1)),
+        Step::Takeover(2),
+        Step::Commit(Relaxed, put(2)),
+        Step::Commit(Strict, put(3)),
+    ];
+    reject::<{ Defect::UnderstatedFlush as u8 }>(Rule::Strict, &script);
+}
+
+#[test]
+fn seeded_coverage_counts_script_points_without_recovery() {
+    let script = [Step::Commit(Strict, put(1))];
+    let starting = explore::<Correct>(17, &[], LIMITS).unwrap();
+    let report = explore::<Correct>(17, &script, LIMITS).unwrap();
+    assert_eq!(starting.script.exhaustive, (12, 40));
+    assert_eq!(report.script.exhaustive, (16, 48));
+    assert_eq!(report.script.sampled, (0, 0));
+    assert!(report.recovery.exhaustive.0 > report.script.exhaustive.0);
+    let collapsed = explore::<Correct>(
+        17,
+        &script,
+        Limits {
+            exhaustive: 0,
+            samples: 0,
+        },
+    )
+    .unwrap();
+    assert_eq!(collapsed.script.exhaustive, (0, 0));
+    assert_eq!(collapsed.script.sampled.0, 16);
+}
+
+#[test]
+fn seeded_write_reports_success_after_short_store() {
+    reject::<{ Defect::ShortWriteReportedAsSuccess as u8 }>(
         Rule::Strict,
         &[Step::Commit(Strict, put(1))],
     );

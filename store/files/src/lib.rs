@@ -19,6 +19,8 @@ pub enum Refusal {
 pub trait FileLayer {
     fn len(&mut self, file: FileNumber) -> Result<u64, Refusal>;
     fn read(&mut self, file: FileNumber, at: u64, out: &mut [u8]) -> Result<(), Refusal>;
+    /// Writes every supplied byte at the offset, extending the file as needed, or refuses.
+    /// A refusal may leave bytes behind. Use `flush` to make a successful write durable.
     fn write(&mut self, file: FileNumber, at: u64, bytes: &[u8]) -> Result<(), Refusal>;
     fn truncate(&mut self, file: FileNumber, len: u64) -> Result<(), Refusal>;
     fn flush(&mut self, file: FileNumber) -> Result<(), Refusal>;

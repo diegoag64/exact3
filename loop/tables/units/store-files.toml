@@ -1,7 +1,7 @@
 check = "cargo test -p exact-store-files -p exact-store-faults"
-measured_ms = 7556
-budget_ms = 15200
-readings_ms = [7501, 7499, 7516, 7512, 7556]
+measured_ms = 11414
+budget_ms = 22900
+readings_ms = [11245, 11150, 11414, 11235, 11229]
 
 gate = true
 

@@ -38,6 +38,14 @@ pub enum Step {
         bit: u8,
         must_refuse: bool,
     },
+    /// Judge damage by whether this post-flush boundary record survives whole.
+    CorruptAfterFlush {
+        commit: usize,
+        file: FileNumber,
+        offset: u64,
+        bit: u8,
+        witness: std::ops::Range<usize>,
+    },
 }
 
 #[derive(Debug)]
@@ -75,6 +83,25 @@ pub struct Report {
     pub sampled_points: usize,
     pub exhaustive_states: usize,
     pub sampled_states: usize,
+    pub script: Coverage,
+    pub recovery: Coverage,
+}
+
+impl Report {
+    fn totals(mut self) -> Self {
+        self.exhaustive_points = self.script.exhaustive.0 + self.recovery.exhaustive.0;
+        self.exhaustive_states = self.script.exhaustive.1 + self.recovery.exhaustive.1;
+        self.sampled_points = self.script.sampled.0 + self.recovery.sampled.0;
+        self.sampled_states = self.script.sampled.1 + self.recovery.sampled.1;
+        self
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Coverage {
+    /// (Crash points, distinct images counted once per point.)
+    pub exhaustive: (usize, usize),
+    pub sampled: (usize, usize),
 }
 
 #[derive(Debug)]

@@ -44,8 +44,37 @@ impl Crash {
             save(&mut order.iter().copied().filter(|&i| !hidden(i)).map(full));
             save(&mut order.iter().copied().filter(|&i| hidden(i)).map(full));
             for &i in &order {
-                if matches!(self.ops[i].1, Op::Write(..)) {
-                    save(&mut std::iter::once(full(i)));
+                let (file, op) = &self.ops[i];
+                match op {
+                    Op::Write(..) => {
+                        save(&mut std::iter::once(full(i)));
+                        let mut prefix = vec![b'0'; op.units()];
+                        for unit in 0..op.units() {
+                            for mode in b'2'..=op.last_mode(unit) {
+                                prefix[unit] = mode;
+                                let mut modes = prefix.clone();
+                                if mode == b'2' {
+                                    modes[..unit].fill(b'0');
+                                }
+                                save(&mut std::iter::once((i, modes)));
+                            }
+                            prefix[unit] = b'1';
+                        }
+                    }
+                    Op::Resize(_) => {
+                        save(&mut std::iter::once(full(i)));
+                        save(
+                            &mut std::iter::once(full(i)).chain(
+                                (0..i)
+                                    .filter(|&j| {
+                                        self.ops[j].0 == *file
+                                            && matches!(self.ops[j].1, Op::Write(..))
+                                    })
+                                    .map(full),
+                            ),
+                        );
+                    }
+                    _ => {}
                 }
             }
             let mut rng = Random(seed);
@@ -109,10 +138,11 @@ impl Crash {
         let (file, op) = &self.ops[i];
         if matches!(op, Op::LoseName | Op::Remove) {
             image.remove(file);
-        } else if modes.is_empty() || modes.iter().any(|&mode| mode != b'0') {
-            if let Some(data) = image.get_mut(file) {
-                op.apply(Rc::make_mut(data), Some(modes));
-            }
+        } else if let Some(data) = image
+            .get_mut(file)
+            .filter(|_| modes.is_empty() || modes.iter().any(|&mode| mode != b'0'))
+        {
+            op.apply(Rc::make_mut(data), modes);
         }
     }
 

@@ -17,9 +17,7 @@ pub(super) enum Op {
 impl Op {
     pub(super) fn units(&self) -> usize {
         match self {
-            Self::Write(at, bytes) if !bytes.is_empty() => {
-                (at + bytes.len()).div_ceil(UNIT) - at / UNIT
-            }
+            Self::Write(at, bytes) => (at + bytes.len()).div_ceil(UNIT) - at / UNIT,
             _ => 0,
         }
     }
@@ -31,42 +29,46 @@ impl Op {
         let unit = (at / UNIT + index) * UNIT;
         let start = (*at).max(unit);
         let end = (at + bytes.len()).min(unit + UNIT);
-        b'2' + (((end - 1) / SECTOR) - start / SECTOR) as u8
+        let cuts = (end - 1) / SECTOR - start / SECTOR;
+        b'2' + cuts as u8 + u8::from(cuts >= 2)
     }
 
-    pub(super) fn apply(&self, file: &mut Vec<u8>, modes: Option<&[u8]>) {
+    pub(super) fn apply(&self, file: &mut Vec<u8>, modes: &[u8]) {
         match self {
             Self::Resize(len) => file.resize(*len, 0),
             Self::LoseName | Self::Remove => {}
-            Self::Write(at, bytes) if !bytes.is_empty() => {
+            Self::Write(at, bytes) => {
                 let end = at + bytes.len();
-                if let Some(modes) = modes {
-                    for (i, mode) in modes.iter().enumerate() {
-                        let unit = (at / UNIT + i) * UNIT;
-                        let past = end.min(unit + UNIT);
-                        match mode {
-                            b'0' => {}
-                            b'2' => {
-                                file.resize(file.len().max(past), 0);
-                                let limit = file.len().min(unit + UNIT);
-                                file[unit..limit].fill(0);
-                            }
-                            mode => {
-                                let start = (*at).max(unit);
-                                let stop = if *mode == b'1' {
-                                    past
-                                } else {
-                                    (start / SECTOR + usize::from(*mode - b'2')) * SECTOR
-                                };
+                for (i, mode) in modes.iter().enumerate() {
+                    let unit = (at / UNIT + i) * UNIT;
+                    let past = end.min(unit + UNIT);
+                    match mode {
+                        b'0' => {}
+                        b'2' => {
+                            file.resize(file.len().max(past), 0);
+                            let limit = file.len().min(unit + UNIT);
+                            file[unit..limit].fill(0);
+                        }
+                        mode => {
+                            let start = (*at).max(unit);
+                            let stop = if *mode == b'1' {
+                                past
+                            } else {
+                                (start / SECTOR + usize::from(*mode - b'2')) * SECTOR
+                            };
+                            if *mode != b'1' && stop >= past {
+                                // Leave the second touched sector old.
+                                let first = (start / SECTOR + 1) * SECTOR;
+                                let third = first + SECTOR;
+                                write(file, start, &bytes[start - at..first - at]);
+                                write(file, third, &bytes[third - at..past - at]);
+                            } else {
                                 write(file, start, &bytes[start - at..stop - at]);
                             }
                         }
                     }
-                } else {
-                    write(file, *at, bytes);
                 }
             }
-            Self::Write(..) => {}
         }
     }
 }
@@ -78,7 +80,7 @@ fn write(file: &mut Vec<u8>, at: usize, bytes: &[u8]) {
 
 #[derive(Default)]
 struct File {
-    live: Vec<u8>,
+    live: Rc<Vec<u8>>,
     durable: Rc<Vec<u8>>,
     pending: Vec<Op>,
     flushed: bool,
@@ -106,7 +108,8 @@ struct Disk {
     edits: usize,
     fault: Option<(usize, Refusal)>,
     fault_kind: Option<Call>,
-    trace: Option<Vec<(usize, Call, Crash)>>,
+    trace: Option<Vec<(usize, Option<Call>, Crash)>>,
+    trace_reads: bool,
 }
 
 #[derive(Clone, Default)]
@@ -115,13 +118,15 @@ pub struct Files(Rc<RefCell<Disk>>);
 impl Files {
     pub fn from_image(image: Image) -> Self {
         let files = image.into_iter().map(|(id, durable)| {
-            let file = File {
-                live: (*durable).clone(),
-                durable,
-                flushed: true,
-                ..File::default()
-            };
-            (id, file)
+            (
+                id,
+                File {
+                    live: durable.clone(),
+                    durable,
+                    flushed: true,
+                    ..File::default()
+                },
+            )
         });
         Self(Rc::new(RefCell::new(Disk {
             files: files.collect(),
@@ -131,14 +136,12 @@ impl Files {
 
     pub fn create(&self, file: FileNumber) -> Result<(), Refusal> {
         let mut disk = self.0.borrow_mut();
-        match disk.files.entry(file) {
-            std::collections::btree_map::Entry::Vacant(slot) => {
-                slot.insert(File::default());
-                disk.edits = disk.edits.saturating_add(1);
-                Ok(())
-            }
-            _ => Err(Refusal::Host("file number already used".into())),
-        }
+        let std::collections::btree_map::Entry::Vacant(slot) = disk.files.entry(file) else {
+            return Err(Refusal::Host("file number already used".into()));
+        };
+        slot.insert(File::default());
+        disk.edits = disk.edits.saturating_add(1);
+        Ok(())
     }
 
     pub fn remove(&self, file: FileNumber) -> Result<(), Refusal> {
@@ -164,28 +167,27 @@ impl Files {
         self.0.borrow().crash()
     }
 
+    pub(super) fn bytes(&self, id: FileNumber, range: std::ops::Range<usize>) -> Option<Vec<u8>> {
+        Some(self.0.borrow_mut().file(id).ok()?.live.get(range)?.to_vec())
+    }
+
     pub(super) fn edits(&self) -> usize {
         self.0.borrow().edits
     }
 
-    pub(super) fn take_trace(&self) -> Vec<(usize, Call, Crash)> {
-        self.0
-            .borrow_mut()
-            .trace
-            .replace(Vec::new())
-            .unwrap_or_default()
+    pub(super) fn take_trace(&self, trace_reads: bool) -> Vec<(usize, Option<Call>, Crash)> {
+        let mut disk = self.0.borrow_mut();
+        disk.trace_reads = trace_reads;
+        disk.trace.replace(Vec::new()).unwrap_or_default()
     }
 }
 
 impl Disk {
     fn crash(&self) -> Crash {
-        let base = self
-            .files
-            .iter()
-            .map(|(&id, file)| (id, file.durable.clone()))
-            .collect();
+        let mut base = Image::new();
         let mut ops = Vec::new();
         for (&id, file) in &self.files {
+            base.insert(id, file.durable.clone());
             ops.extend(file.pending.iter().cloned().map(|op| (id, op)));
             if !file.flushed {
                 ops.push((id, Op::LoseName));
@@ -199,8 +201,8 @@ impl Disk {
 
     fn step(&mut self, kind: Option<Call>) -> Result<(), Refusal> {
         self.call = self.call.saturating_add(1);
-        if let Some(kind) = kind {
-            self.edits = self.edits.saturating_add(1);
+        self.edits = self.edits.saturating_add(usize::from(kind.is_some()));
+        if kind.is_some() || self.trace_reads {
             self.record(kind);
         }
         if kind.is_some() && kind == self.fault_kind {
@@ -213,12 +215,10 @@ impl Disk {
         }
     }
 
-    fn record(&mut self, kind: Call) {
+    fn record(&mut self, kind: Option<Call>) {
         if self.trace.is_some() {
             let point = (self.call, kind, self.crash());
-            if let Some(trace) = &mut self.trace {
-                trace.push(point);
-            }
+            self.trace.as_mut().unwrap().push(point);
         }
     }
 
@@ -272,17 +272,16 @@ impl FileLayer for Files {
         }
         let at = extent(at, bytes.len())?;
         let file = disk.file(file)?;
-        let bytes = if result.is_err() {
+        let visible = if result.is_err() {
             let cut = (at + bytes.len() - 1) / SECTOR * SECTOR;
             &bytes[..cut.saturating_sub(at)]
         } else {
             bytes
         };
-        if !bytes.is_empty() {
-            let op = Op::Write(at, bytes.into());
-            op.apply(&mut file.live, None);
-            file.pending.push(op);
+        if !visible.is_empty() {
+            write(Rc::make_mut(&mut file.live), at, visible);
         }
+        file.pending.push(Op::Write(at, bytes.into()));
         result
     }
 
@@ -290,20 +289,20 @@ impl FileLayer for Files {
         let mut disk = self.0.borrow_mut();
         disk.step(Some(Call::Truncate))?;
         let file = disk.file(file)?;
-        let op = Op::Resize(extent(len, 0)?);
-        op.apply(&mut file.live, None);
-        file.pending.push(op);
+        let len = extent(len, 0)?;
+        Rc::make_mut(&mut file.live).resize(len, 0);
+        file.pending.push(Op::Resize(len));
         Ok(())
     }
 
     fn flush(&mut self, file: FileNumber) -> Result<(), Refusal> {
         let mut disk = self.0.borrow_mut();
         let result = disk.step(Some(Call::Flush));
-        disk.record(Call::InsideFlush);
+        disk.record(Some(Call::InsideFlush));
         result?;
         let file = disk.file(file)?;
         if !file.pending.is_empty() {
-            file.durable = Rc::new(file.live.clone());
+            file.durable = file.live.clone();
             file.pending.clear();
         }
         file.flushed = true;

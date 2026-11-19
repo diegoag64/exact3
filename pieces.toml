@@ -1126,7 +1126,10 @@ seeded = "cargo test -p exact-store-faults seeded_"
 interface = "store/faults/src/lib.rs"
 # No interim explorer. The fixture log is its interim subject.
 ceiling = 700
-grow = [[200, "Explore crashes in recovery and verify sector tears and flush groups."]]
+grow = [
+  [200, "Explore crashes in recovery and verify sector tears and flush groups."],
+  [150, "Build fixed tear and truncate histories, generate boundary records, trace first open, and inject refusals during recovery and its strict commit."],
+]
 
 [[piece]]
 path = "store"

@@ -11,7 +11,7 @@ fn every_call_can_refuse_at_its_number() {
         |files| files.truncate(2, 0),
         |files| files.flush(2),
     ];
-    for call in calls {
+    for (number, call) in calls.into_iter().enumerate() {
         for refusal in [Refusal::NoSpace, Refusal::Host("handle closed".into())] {
             let mut files = Files::default();
             files.create(2).unwrap();
@@ -20,8 +20,14 @@ fn every_call_can_refuse_at_its_number() {
             files.fail_at(4, refusal.clone());
             assert_eq!(files.len(2), Ok(1));
             let before = files.crash();
-            assert_eq!(call(&mut files), Err(refusal));
-            assert_eq!(files.crash(), before);
+            assert_eq!(call(&mut files), Err(refusal.clone()));
+            let after = files.crash();
+            if number == 2 && refusal == Refusal::NoSpace {
+                assert_eq!(after.resolve("-"), before.resolve("-"));
+                assert_eq!(after.resolve("0:1").unwrap()[&2].as_slice(), &[8]);
+            } else {
+                assert_eq!(after, before);
+            }
             assert_eq!(call(&mut files), Ok(()));
         }
     }
@@ -49,9 +55,10 @@ fn no_space_can_leave_a_partial_write() {
     let crash = files.crash();
     let states = crash.states(1, 32, 2);
     assert!(states.exhaustive);
-    assert_eq!(states.images.len(), 3);
+    assert_eq!(states.images.len(), 7);
+    assert_eq!(&crash.resolve("0:11").unwrap()[&2][UNIT - 1..], &[1, 2]);
     assert_eq!(crash.resolve("-").unwrap()[&2].len(), 0);
-    assert_eq!(crash.resolve("0:1").unwrap()[&2][UNIT - 1], 1);
+    assert_eq!(crash.resolve("0:10").unwrap()[&2][UNIT - 1], 1);
 }
 
 #[test]
@@ -144,13 +151,21 @@ fn seeded_excess_histories_exceed_the_search_law() {
     };
     for size in [1, 8] {
         let writes = 3 * size;
-        let ceiling = BOUND + SAMPLES + 2 + writes;
+        let units = writes;
+        let cuts = 2 * size;
+        let gaps = size;
+        let truncates = size;
+        let ceiling = BOUND + SAMPLES + 2 + writes + units + cuts + gaps + 2 * truncates;
         let mut files = Files::default();
         files.create(2).unwrap();
         files.write(2, 0, &vec![7; UNIT * size]).unwrap();
         files.flush(2).unwrap();
-        for value in 0..writes {
-            files.write(2, 0, &[value as u8]).unwrap();
+        for unit in 0..size {
+            let start = (unit * UNIT) as u64;
+            files.write(2, start, &[2; 1536]).unwrap();
+            files.write(2, start, &[3]).unwrap();
+            files.write(2, start, &[4]).unwrap();
+            files.truncate(2, start + 1024).unwrap();
         }
         let crash = files.crash();
         let start = std::time::Instant::now();
@@ -246,4 +261,58 @@ fn inventory_reports_only_present_files_at_each_reopen() {
     assert!(inventories.contains(&vec![2, 7]));
     assert!(inventories.contains(&vec![3, 7]));
     assert!(inventories.iter().all(|files| files.contains(&7)));
+}
+
+#[test]
+fn sampled_histories_tear_each_unit_and_move_truncate_first() {
+    let mut files = Files::default();
+    files.create(2).unwrap();
+    files.write(2, 0, &vec![1; UNIT * 2]).unwrap();
+    files.flush(2).unwrap();
+    files.write(2, (UNIT - 768) as u64, &vec![2; 1536]).unwrap();
+    files.truncate(2, (UNIT - 1024) as u64).unwrap();
+    let crash = files.crash();
+    let states = crash.states(17, 0, 0);
+    for choices in ["0:20", "0:02", "0:30", "0:13", "1:", "1:,0:11"] {
+        let image = crash.resolve(choices).unwrap();
+        assert!(states.images.contains_key(&image), "missing {choices}");
+    }
+}
+
+#[test]
+fn sampled_refused_write_can_persist_whole_or_skip_a_sector() {
+    for refused in [true, false] {
+        let mut files = Files::default();
+        files.create(2).unwrap();
+        files.write(2, 0, &[1; 1536]).unwrap();
+        files.flush(2).unwrap();
+        if refused {
+            files.fail_at(3, Refusal::NoSpace);
+        }
+        assert_eq!(
+            files.write(2, 0, &[2; 1536]),
+            if refused {
+                Err(Refusal::NoSpace)
+            } else {
+                Ok(())
+            }
+        );
+        let crash = files.crash();
+        let states = crash.states(17, 0, 0);
+        let mut gap = [2; 1536];
+        gap[512..1024].fill(1);
+        for expected in [[2; 1536], gap] {
+            let (image, choices) = states
+                .images
+                .iter()
+                .find(|(image, _)| image[&2].as_slice() == expected)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "missing {}/{}/{} after refused={refused}",
+                        expected[0], expected[512], expected[1024]
+                    )
+                });
+            assert_eq!(crash.resolve(choices).as_ref(), Some(image));
+        }
+    }
 }

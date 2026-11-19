@@ -1,7 +1,7 @@
-check = "cargo test -p exact-store-faults --test explorer hourly_formatted_log_survives -- --ignored --nocapture"
-measured_ms = 63891
-budget_ms = 127800
-readings_ms = [63423, 63382, 63362, 63891, 63838]
+check = "cargo test --release -p exact-store-faults --test explorer hourly_formatted_log_survives -- --ignored --nocapture"
+measured_ms = 28056
+budget_ms = 56200
+readings_ms = [28056, 27941, 27940, 27923, 27936]
 
 gate = false
 
