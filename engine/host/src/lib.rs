@@ -109,7 +109,7 @@ impl Host {
         }
         Ok(input)
     }
-    /// Validate the observation and return its authored input, if it completes one.
+    /// On consumption, the stamp matches this publisher's current revision and the node's live generation.
     pub fn observed(
         &mut self,
         o: Observation,

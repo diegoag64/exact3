@@ -58,3 +58,28 @@ impl Ledger {
         }
     }
 }
+
+impl<S: Answering> Interim<S> {
+    /// Record one scroll resolved by the companion that presented its target.
+    pub fn image_scroll(
+        &mut self,
+        record: Observation,
+        value: Vec<u8>,
+        offset: f64,
+        resolved: bool,
+    ) -> Verdict {
+        self.turn(Cause::Event(Event::Observed { record, value }), |me| {
+            if !resolved {
+                return Verdict::Dropped;
+            }
+            me.input_event(
+                Event::Scroll {
+                    node: record.node,
+                    motion: ScrollMotion::Offset(offset),
+                    position: None,
+                },
+                true,
+            )
+        })
+    }
+}

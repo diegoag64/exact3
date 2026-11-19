@@ -26,7 +26,7 @@ pub(super) fn prebuild(simulator: bool) -> Result<Vec<PathBuf>> {
                 ""
             };
             let flags = format!("build.rustflags=['--cfg','exact_vectors'{extra}{combined}]");
-            archives.push(catalogue::compile(&strings(&[
+            let mut args = strings(&[
                 "rustc",
                 "--locked",
                 "-p",
@@ -43,7 +43,10 @@ pub(super) fn prebuild(simulator: bool) -> Result<Vec<PathBuf>> {
                 "apple/tool/release.toml",
                 "--config",
                 &flags,
-            ]))?);
+            ]);
+            archives.push(catalogue::compile(&args)?);
+            args[3] = "exact-apple-image-reports".into();
+            archives.push(catalogue::compile(&args)?);
         }
     }
     Ok(archives)

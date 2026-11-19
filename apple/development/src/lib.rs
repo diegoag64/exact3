@@ -33,7 +33,7 @@ pub unsafe extern "C" fn exact_host_routes(bytes: *const u8, len: usize) -> bool
     exact_plan::Plan::decode(slice::from_raw_parts(bytes, len)).is_ok_and(|p| p.router.is_some())
 }
 /// # Safety
-/// The image session and target are live and exclusive, with earlier commands settled.
+/// The image session and target are live and exclusive.
 #[no_mangle]
 pub unsafe extern "C" fn exact_host_scrolled(
     raw: *mut c_void,
@@ -41,7 +41,7 @@ pub unsafe extern "C" fn exact_host_scrolled(
     target: *const exact_apple_images::Target,
     offset: f64,
 ) -> bool {
-    exact_apple_images::development_scroll::<true>(raw, session, target, offset)
+    exact_apple_images::scroll(raw, session, target, offset)
 }
 /// # Safety
 /// Pointer is an unfreed return from create.
@@ -189,7 +189,7 @@ impl Listener {
             }
             Record::Relaunch => return Err("the carrier relaunches".into()),
             Record::SetStyle { .. } => Answered::StyleSet(Applied::Replayed),
-            // UIKit moved its scroll view; its report entered through the session's queue.
+            // UIKit moved its scroll view and delivered the offset captured by its delegate.
             Record::Scroll { .. } => Answered::Scrolled {
                 position: serde_json::from_value(shown).map_err(|e| e.to_string())?,
                 through: Through::Platform,
@@ -305,11 +305,13 @@ pub unsafe extern "C" fn exact_host_alert_action(
     target: *const exact_scene::Target,
 ) -> bool {
     let listener = &mut *raw.cast::<Listener>();
+    if !exact_apple_images::drain_input(session) {
+        return false;
+    }
     let session = &mut *session.cast::<Session>();
     let Ok(engine) = session.engine() else {
         return false;
     };
-    while engine.run() != Verdict::Idle {}
     let queued = engine.post(Event::Native {
         target: *target,
         kind: exact_scene::NativeEvent::Activate,

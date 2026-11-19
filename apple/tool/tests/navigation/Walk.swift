@@ -33,6 +33,17 @@ extension FrameObserver {
                 throw NSError(domain: "navigation walk needs steps with string values", code: 1)
             }
             guard let window = h.window else { return true }
+#if REPORTS
+            if walk.isEmpty, steps.contains(where: { $0["rotate"] != nil }), h.viewport.width > h.viewport.height {
+                guard CACurrentMediaTime() - walkStart < 5, let scene = window.windowScene else {
+                    throw NSError(domain: "walk never presented a portrait viewport", code: 1)
+                }
+                if scene.interfaceOrientation != .portrait {
+                    scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait))
+                }
+                return true
+            }
+#endif
             if walk.count > walkNext {
                 let permit = document("\(name).\(walkNext).advance")
                 guard FileManager.default.fileExists(atPath: permit.path) else { return true }
@@ -53,6 +64,43 @@ extension FrameObserver {
             if walk.count > 0 && (steps[walk.count - 1]["retire"] != nil || steps[walk.count - 1]["fill"] != nil || steps[walk.count - 1]["animated-edits"] != nil || steps[walk.count - 1]["reopen-sheet"] != nil) && CACurrentMediaTime() - walkStart < 1.5 { return true }
             if walk.count > 0 && steps[walk.count - 1]["back"] != nil && CACurrentMediaTime() - walkStart < 0.6 { return true }
             if walk.count > 0 && steps[walk.count - 1]["wait-for-clock"] != nil && CACurrentMediaTime() - walkStart < 0.65 { return true }
+#if REPORTS
+            if walk.count > 0, steps[walk.count - 1]["scroll-batch"] != nil {
+                let checkpoint = walk.count - 1
+                let before = walk[checkpoint]["postedBefore"] as! Int
+                walk[checkpoint]["batchSent"] = h.reports.posted - before
+                walk[checkpoint]["batchRemaining"] = h.views.values.filter { $0 is UIScrollView }.count
+            }
+            if walk.count > 0, steps[walk.count - 1]["scroll-identity"] != nil {
+                if h.acknowledgement != nil { return true }
+                let checkpoint = walk.count - 1
+                let before = walk[checkpoint]["postedBefore"] as! Int
+                walk[checkpoint]["identitySent"] = h.reports.posted - before
+                walk[checkpoint]["retainedReports"] = h.reports.pending.count
+#if DEVELOPMENT
+                let previous = walk[checkpoint]["turnsBefore"] as! Int
+                walk[checkpoint]["identityTurns"] = Array(try turns(h).dropFirst(previous))
+#endif
+            }
+            if walk.count > 0, steps[walk.count - 1]["rotate"] != nil {
+                let checkpoint = walk.count - 1
+                if let report = walk[checkpoint]["rotationReport"] as? [String: Any] {
+                    if try !finishRotationReport(h, checkpoint, report) { return true }
+                } else {
+                    if let error = walk[checkpoint]["rotationError"] as? String {
+                        throw NSError(domain: error, code: 1)
+                    }
+                    if h.viewport.width <= h.viewport.height || h.acknowledgement != nil {
+                        guard CACurrentMediaTime() - walkStart < 5 else {
+                            throw NSError(domain: "walk never presented a landscape viewport", code: 1)
+                        }
+                        return true
+                    }
+                    try startRotationReport(h, checkpoint)
+                    return true
+                }
+            }
+#endif
 #if ALERTS
             if h.dialogues.moving || controller.presentedViewController?.isBeingDismissed == true { return true }
 #endif
@@ -112,8 +160,15 @@ extension FrameObserver {
             if let edit = editField(h) {
                 reading["edit"] = ["text": edit.text ?? "", "marked": edit.markedTextRange != nil,
                                    "selection": selection(edit), "enabled": edit.isEnabled]
+                reading["editGeneration"] = h.snapshot?.node(edit.tag)?.generation
                 reading["mirroredEdit"] = h.views.values.first(where: { $0.accessibilityLabel == "Mirror" })
                     .flatMap { ($0 as? UITextField)?.text }
+            }
+#endif
+#if DEVELOPMENT
+            if walk.count > 0, steps[walk.count - 1]["field-generation"] != nil {
+                let previous = walk[walk.count - 1]["turnsBefore"] as! Int
+                reading["editTurns"] = Array(try turns(h).dropFirst(previous))
             }
 #endif
             reading["hits"] = Dictionary(h.views.values.compactMap { view -> (String, String)? in
@@ -148,6 +203,185 @@ extension FrameObserver {
             return false
         }
     }
+
+#if DEVELOPMENT
+    private func turns(_ h: SessionView) throws -> [[String: Any]] {
+        guard let session = h.session else {
+            throw NSError(domain: "walk has no session to inspect", code: 1)
+        }
+        let bytes = Array(#"{"inspect":true}"#.utf8)
+        let response = bytes.withUnsafeBufferPointer { bytes in
+            stringBytes { exact_session_drive(session, bytes.baseAddress, bytes.count, $0) }
+        }
+        let record = try JSONSerialization.jsonObject(with: Data(response.utf8)) as? [String: Any]
+        guard let turns = record?["turns"] as? [[String: Any]] else {
+            throw NSError(domain: "walk did not read the engine turns", code: 1)
+        }
+        return turns
+    }
+#endif
+
+#if REPORTS
+    private func scrollBeforeChange(_ h: SessionView, _ mode: String, _ checkpoint: Int) throws {
+        guard let session = h.session, let snapshot = h.snapshot,
+              let scroll = h.views.values.compactMap({ $0 as? UIScrollView }).first,
+              let node = snapshot.node(scroll.tag), mainAxis(scroll).maximum > 0 else {
+            throw NSError(domain: "walk has no scrollable target", code: 1)
+        }
+        walk[checkpoint]["postedBefore"] = h.reports.posted
+#if DEVELOPMENT
+        walk[checkpoint]["turnsBefore"] = try turns(h).count
+#endif
+        let capture = {
+            scroll.setContentOffset(CGPoint(x: 0, y: mainAxis(scroll).maximum), animated: false)
+        }
+        let inFlight = mode == "in-flight"
+        if !inFlight { capture() }
+        if mode == "replace" {
+            h.remove(node.node)
+            h.update(node.node)
+            guard let replacement = h.views[node.node] as? UIScrollView, replacement !== scroll else {
+                throw NSError(domain: "walk did not replace the scroller under its node", code: 1)
+            }
+            // Keep the old view alive through the flush so the identity check, not deallocation, drops it.
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(250)) { withExtendedLifetime(scroll) {} }
+        } else {
+            guard exact_session_resize(session, Float(h.viewport.width - 1), Float(h.viewport.height), h.font) else {
+                throw NSError(domain: h.sessionError(), code: 1)
+            }
+            h.take()
+            guard h.views[node.node] === scroll, snapshot.node(node.node)?.generation == node.generation else {
+                throw NSError(domain: "walk resize replaced the scroller", code: 1)
+            }
+        }
+        if inFlight {
+            guard h.acknowledgement != nil else {
+                throw NSError(domain: "walk did not leave a publication awaiting acknowledgement", code: 1)
+            }
+            capture()
+            walk[checkpoint]["capturedBeforeAck"] = h.acknowledgement != nil
+        }
+        guard let captured = h.reports.pending[node.node] else {
+            throw NSError(domain: "UIKit did not capture the scroll report", code: 1)
+        }
+        walk[checkpoint]["scrollRevision"] = captured.target.revision
+        walk[checkpoint]["scrollSession"] = captured.session
+        walk[checkpoint]["scrollNode"] = captured.target.node
+        walk[checkpoint]["scrollGeneration"] = captured.target.generation
+        walk[checkpoint]["laterRevision"] = h.snapshot?.header.revision
+#if DEVELOPMENT
+        if inFlight && h.seeded("rotation-cancels-scroll-observer") {
+            h.reports.cancel()
+        }
+#endif
+    }
+
+    private func startRotationReport(_ h: SessionView, _ checkpoint: Int) throws {
+        guard let scroll = h.views.values.compactMap({ $0 as? UIScrollView }).first,
+              let snapshot = h.snapshot, let port = snapshot.node(scroll.tag),
+              let edges = h.views.values.compactMap({ ($0 as? UILabel)?.text })
+                  .first(where: { $0.hasPrefix("Edges: ") }) else {
+            throw NSError(domain: "walk needs a published scroller and edge count after rotation", code: 1)
+        }
+        let axis = mainAxis(scroll)
+        var report: [String: Any] = [
+            "postedBefore": h.reports.posted,
+            "edgesBefore": edges,
+            "revision": snapshot.header.revision,
+            "session": snapshot.header.session,
+            "node": port.node,
+            "generation": port.generation,
+            "viewport": [h.viewport.width, h.viewport.height],
+            "port": [port.width, port.height],
+            "scrollBounds": [scroll.bounds.width, scroll.bounds.height],
+            "maximum": axis.maximum,
+        ]
+#if DEVELOPMENT
+        report["turnsBefore"] = try turns(h).count
+#if FIELD
+        report["takesBefore"] = h.operationWork["publication-attempt", default: 0]
+#endif
+#endif
+        let insets = scroll.adjustedContentInset
+        let offset = axis.across
+            ? CGPoint(x: axis.maximum - insets.left, y: scroll.contentOffset.y)
+            : CGPoint(x: scroll.contentOffset.x, y: axis.maximum - insets.top)
+        report["started"] = CACurrentMediaTime()
+        scroll.setContentOffset(offset, animated: false)
+        guard let captured = h.reports.pending[port.node] else {
+            throw NSError(domain: "UIKit did not capture the landscape scroll", code: 1)
+        }
+        report["callbackRevision"] = captured.target.revision
+        report["offset"] = mainAxis(scroll).offset
+#if DEVELOPMENT
+        if h.seeded("rotation-cancels-scroll-observer"), let observer = h.reports.observer {
+            CFRunLoopObserverInvalidate(observer)
+        }
+#endif
+        walk[checkpoint]["rotationReport"] = report
+        // Sample after the report observer's take and before the queued acknowledgement follow-up.
+        let witness = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, false, CFIndex.max) {
+            [weak self, weak h] _, _ in
+            guard let h else { return }
+            self?.walk[checkpoint]["afterFirstTake"] = h.snapshot?.header.revision
+#if DEVELOPMENT
+            if h.seeded("scroll-republishes-after-ack"), let session = h.session {
+                _ = exact_session_resize(session, Float(h.viewport.width - 1), Float(h.viewport.height), h.font)
+            }
+#endif
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), witness, .commonModes)
+    }
+
+    private func finishRotationReport(_ h: SessionView, _ checkpoint: Int, _ started: [String: Any]) throws -> Bool {
+        let sent = h.reports.posted - (started["postedBefore"] as! Int)
+        let elapsed = CACurrentMediaTime() - (started["started"] as! Double)
+        guard sent > 0 else {
+            if elapsed >= 4 {
+                throw NSError(domain: "walk did not post the scroll before the deadline", code: 1)
+            }
+            return false
+        }
+        guard h.acknowledgement == nil,
+              let firstTake = walk[checkpoint]["afterFirstTake"] as? UInt64 else {
+            if elapsed >= 4 {
+                throw NSError(domain: "walk did not present the scroll before the deadline", code: 1)
+            }
+            return false
+        }
+#if FIELD && DEVELOPMENT
+        let takes = h.operationWork["publication-attempt", default: 0] - (started["takesBefore"] as! Int)
+        if firstTake > (started["revision"] as! UInt64), takes < 2 {
+            if elapsed >= 4 {
+                throw NSError(domain: "walk did not run the acknowledgement follow-up", code: 1)
+            }
+            return false
+        }
+#endif
+        guard let scroll = h.views[started["node"] as! UInt32] as? UIScrollView else {
+            throw NSError(domain: "walk lost the scroller after posting its offset", code: 1)
+        }
+        var report = started
+        report["sent"] = sent
+        report["after"] = h.snapshot?.header.revision
+        report["settledOffset"] = mainAxis(scroll).offset
+        report["milliseconds"] = elapsed * 1000
+#if VECTORS
+        report["vectors"] = h.views.values.compactMap { $0 as? SceneVectorView }
+            .filter { $0.window != nil && !$0.isHidden && $0.vector != nil }.count
+#else
+        report["vectors"] = 0
+#endif
+#if DEVELOPMENT
+        walk[checkpoint]["rotationTurns"] = Array(try turns(h).dropFirst(started["turnsBefore"] as! Int))
+#if FIELD
+        report["takes"] = takes
+#endif
+#endif
+        walk[checkpoint]["rotationReport"] = report
+        return true
+    }
+#endif
 
     private func installPaintReferences(in window: UIWindow) -> [[Double]] {
         let points = [CGPoint(x: 16, y: 220), CGPoint(x: 40, y: 220)]
@@ -187,6 +421,43 @@ extension FrameObserver {
            let scroll = h.views.values.compactMap({ $0 as? UIScrollView }).first {
             scroll.setContentOffset(CGPoint(x: 0, y: offset), animated: false)
         }
+#if REPORTS
+        if let batch = step["scroll-batch"] {
+            let scrolls = h.views.values.compactMap { $0 as? UIScrollView }.sorted { $0.tag < $1.tag }
+            guard scrolls.count == 2, scrolls.allSatisfy({ mainAxis($0).maximum > 0 }) else {
+                throw NSError(domain: "walk needs two scrollable lists", code: 1)
+            }
+            walk[walk.count - 1]["postedBefore"] = h.reports.posted
+            var reporting = scrolls[...]
+            if batch == "queued" {
+                let controls = h.views.values.compactMap { $0 as? UIControl }
+                guard let button = controls.first(where: { $0.accessibilityLabel == "Remove" }),
+                      let snapshot = h.snapshot, let node = snapshot.node(button.tag), let session = h.session else {
+                    throw NSError(domain: "walk needs the presented Remove action", code: 1)
+                }
+                var target = ExactSceneTarget(revision: snapshot.header.revision, node: node.node, generation: node.generation)
+                guard exact_session_press(session, &target) else { throw NSError(domain: h.sessionError(), code: 1) }
+                reporting = reporting.dropFirst()
+            }
+            for scroll in reporting {
+                scroll.setContentOffset(CGPoint(x: 0, y: mainAxis(scroll).maximum), animated: false)
+            }
+        }
+        if let identity = step["scroll-identity"] {
+            try scrollBeforeChange(h, identity, walk.count - 1)
+        }
+        if step["rotate"] != nil {
+            guard let scene = window.windowScene else {
+                throw NSError(domain: "walk cannot rotate without a window scene", code: 1)
+            }
+            let checkpoint = walk.count - 1
+            walk[checkpoint]["portraitViewport"] = [h.viewport.width, h.viewport.height]
+            walk[checkpoint]["portraitRevision"] = h.snapshot?.header.revision
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight)) { error in
+                self.walk[checkpoint]["rotationError"] = error.localizedDescription
+            }
+        }
+#endif
         if let name = step["focus"] {
             guard let field = h.views.values.compactMap({ $0 as? UITextField }).first(where: { $0.accessibilityLabel == name }),
                   field.becomeFirstResponder() else { throw NSError(domain: "walk cannot focus \(name)", code: 1) }
@@ -209,6 +480,13 @@ extension FrameObserver {
 #endif
 #if FIELD
         if let edit = editField(h) {
+            if let value = step["field-generation"] {
+#if DEVELOPMENT
+                walk[walk.count - 1]["turnsBefore"] = try turns(h).count
+#endif
+                edit.text = value
+                edit.sendActions(for: .editingChanged)
+            }
             if let values = step["edits"] {
                 for value in values.split(separator: ",") {
                     edit.text = String(value)

@@ -55,7 +55,7 @@ final class SessionView: UIView {
     var workHistory: [[String: Any]] = [], workFailures: [String] = []
     var refusedChanges = 0
     var pressSink: ((ExactSceneTarget) -> Void)?
-    var textSink: ((inout ExactSceneTarget) -> Void)?
+    var textSink: ((ExactSceneTarget) -> Void)?
     var backSink: ((UInt32) -> Void)?
     var revisionWork: [String: [UInt32]] = [:]
 #if COLOUR_SCOPES
@@ -938,7 +938,7 @@ final class SessionView: UIView {
         wake.cancel()
 #endif
 #if REPORTS
-        if let observer = reports.observer { CFRunLoopObserverInvalidate(observer) }; reports.observer = nil
+        reports.cancel()
 #endif
 #if IMAGES
         for view in views.values { (view as? SceneImageView)?.cancelImage() }

@@ -6,6 +6,8 @@ license.workspace = true
 publish = false
 [lib]
 path = "../interim/src/images.rs"
+[features]
+reports = []
 [dependencies]
 exact-engine-api = { path = "../api" }
 exact-image-api = { path = "../api/images" }

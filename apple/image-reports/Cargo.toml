@@ -1,0 +1,12 @@
+[package]
+name = "exact-apple-image-reports"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+exact-apple-images = { path = "../images", features = ["reports"] }

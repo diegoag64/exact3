@@ -586,3 +586,521 @@ fn field_publication_keeps_canonical_equivalent_text() -> Result<()> {
     result?;
     deleted
 }
+
+fn a_retired_list_report_leaves_the_screen_visible() -> Result<()> {
+    prepare_native()?;
+    let source = source_with(
+        include_str!("../../../images/tests/scroll/app.contract"),
+        "scroll-batch",
+        "",
+        false,
+        false,
+    );
+    let mut device = Simulator::named(&format!("scroll-batch-{}", std::process::id()))?;
+    let result = (|| -> Result<()> {
+        for development in [true, false] {
+            let product = build::build_app_from(
+                Options {
+                    simulator: true,
+                    development,
+                    reference: false,
+                },
+                "scroll-batch",
+                &source,
+            )?;
+            for (batch, sent, edges) in [
+                ("edges", 2, "First: 1 Second: 0"),
+                ("queued", 1, "First: 0 Second: 0"),
+            ] {
+                let record = walk_capturing(
+                    &mut device,
+                    &product,
+                    "/",
+                    &[json!({"scroll-batch":batch})],
+                    "",
+                    |_| false,
+                )?;
+                let before = &record["walk"][0];
+                let after = &record["walk"][1];
+                assert_eq!(before["batchSent"], sent, "{before}");
+                assert_eq!(before["batchRemaining"], 1, "{before}");
+                assert!(shown_label(before, "First: 0 Second: 0"), "{before}");
+                assert_eq!(after["refusal"], "", "{after}");
+                assert!(shown_label(after, edges), "{after}");
+                eprintln!("batch={batch}, development={development}: posted {sent}, {edges}, one list remains");
+            }
+        }
+        Ok(())
+    })();
+    let deleted = device.delete();
+    result?;
+    deleted
+}
+
+fn rebound_field_delivers_its_generation_in_release() -> Result<()> {
+    prepare_native()?;
+    let source = source_with(
+        include_str!("field_generation.contract"),
+        "field-generation",
+        "",
+        false,
+        false,
+    );
+    let steps = [
+        json!({"press":"Toggle editor"}),
+        json!({"press":"Toggle editor"}),
+        json!({"field-generation":"rebound"}),
+    ];
+    let mut device = Simulator::named(&format!("field-generation-{}", std::process::id()))?;
+    let result = (|| -> Result<()> {
+        for development in [false, true] {
+            let product = build::build_app_from(
+                Options {
+                    simulator: true,
+                    development,
+                    reference: false,
+                },
+                "phase-field-generation",
+                &source,
+            )?;
+            for seed in ["", "field-target-generation-zero"]
+                .into_iter()
+                .filter(|seed| development || seed.is_empty())
+            {
+                let record = walk_capturing(&mut device, &product, "/", &steps, seed, |_| false)?;
+                let walk = record["walk"].as_array().unwrap();
+                assert_eq!(walk[0]["editGeneration"], 1, "{record}");
+                assert!(walk[1]["editGeneration"].is_null(), "{record}");
+                let generation = walk[2]["editGeneration"]
+                    .as_u64()
+                    .expect("recreated field generation");
+                assert!(
+                    generation > 1,
+                    "the edit must target a reused field: {record}"
+                );
+                let final_state = &walk[3];
+                assert_eq!(final_state["editGeneration"], generation, "{record}");
+                assert_eq!(final_state["refusal"], "", "{record}");
+                let value = if seed.is_empty() { "rebound" } else { "ready" };
+                assert_eq!(final_state["edit"]["text"], value, "{record}");
+                assert!(
+                    shown_label(final_state, &format!("Model: {value}")),
+                    "{record}"
+                );
+                if development {
+                    let [turn] = final_state["editTurns"].as_array().unwrap().as_slice() else {
+                        panic!("expected one engine edit turn: {record}");
+                    };
+                    let shown = &turn["cause"]["Event"]["Shown"];
+                    assert_eq!(shown["input"]["Text"]["text"], "rebound", "{turn}");
+                    assert_eq!(
+                        shown["generation"],
+                        if seed.is_empty() { generation } else { 0 },
+                        "{turn}"
+                    );
+                    assert_eq!(
+                        turn["verdict"],
+                        if seed.is_empty() {
+                            "Accepted"
+                        } else {
+                            "Dropped"
+                        },
+                        "{turn}"
+                    );
+                    assert_eq!(
+                        turn["writes"].as_array().unwrap().len(),
+                        usize::from(seed.is_empty()),
+                        "{turn}"
+                    );
+                }
+                eprintln!("rebound generation {generation}, development={development}, seed={seed:?}: {value}");
+            }
+        }
+        Ok(())
+    })();
+    let deleted = device.delete();
+    result?;
+    deleted
+}
+
+fn scroll_keeps_its_callback_identity() -> Result<()> {
+    prepare_native()?;
+    let mut device = Simulator::named(&format!("scroll-identity-{}", std::process::id()))?;
+    let result = (|| -> Result<()> {
+        for (development, images) in [(true, false), (false, false), (true, true), (false, true)] {
+            let name = if images {
+                "scroll-identity-image"
+            } else {
+                "scroll-identity-core"
+            };
+            let source = source_with(&rotation_source(64, images), name, "", false, false);
+            let product = build::build_app_from(
+                Options {
+                    simulator: true,
+                    development,
+                    reference: false,
+                },
+                name,
+                &source,
+            )?;
+            for (change, seed) in [
+                ("publish", ""),
+                ("replace", ""),
+                ("in-flight", ""),
+                ("publish", "scroll-restamps-target"),
+                ("replace", "scroll-ignores-replaced-view"),
+                ("in-flight", "rotation-cancels-scroll-observer"),
+                ("in-flight", "reports-reset-offset"),
+            ] {
+                if (!development && !seed.is_empty()) || (images && change == "replace") {
+                    continue;
+                }
+                let steps = [json!({"scroll-identity":change})];
+                let record = walk_capturing(&mut device, &product, "/", &steps, seed, |_| false)?;
+                let before = &record["walk"][0];
+                let after = &record["walk"][1];
+                assert_eq!(after["refusal"], "", "{record}");
+                assert_eq!(before["retainedReports"], 0, "{record}");
+                let accepted = if change == "replace" {
+                    before["identitySent"] == 0 && shown_label(after, "Edges: 0")
+                } else if change == "in-flight" {
+                    assert_eq!(before["capturedBeforeAck"], true, "{record}");
+                    assert_eq!(
+                        before["scrollRevision"], before["laterRevision"],
+                        "{record}"
+                    );
+                    let accepted_turn = |turn: &Value| {
+                        let target = &turn["cause"]["Event"]["Observed"]["record"];
+                        target["revision"] == before["scrollRevision"]
+                            && target["session"] == before["scrollSession"]
+                            && target["node"] == before["scrollNode"]
+                            && target["node_generation"] == before["scrollGeneration"]
+                            && turn["verdict"] == "Accepted"
+                            && turn["writes"]
+                                .as_array()
+                                .is_some_and(|writes| writes.len() == 1)
+                    };
+                    match seed {
+                        "rotation-cancels-scroll-observer" => {
+                            assert_eq!(before["identitySent"], 0, "{record}");
+                            assert!(shown_label(after, "Edges: 0"), "{record}");
+                        }
+                        "reports-reset-offset" => assert_eq!(before["identitySent"], 2, "{record}"),
+                        _ => {}
+                    }
+                    before["identitySent"] == 1
+                        && (!development
+                            || before["identityTurns"].as_array().is_some_and(
+                                |turns| matches!(turns.as_slice(), [turn] if accepted_turn(turn)),
+                            ))
+                        && shown_label(after, "Edges: 1")
+                } else {
+                    assert!(
+                        before["laterRevision"].as_u64() > before["scrollRevision"].as_u64(),
+                        "{before}"
+                    );
+                    let target_matches = !development
+                        || before["identityTurns"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|turn| {
+                                let target = &turn["cause"]["Event"]["Observed"]["record"];
+                                target["revision"] == before["scrollRevision"]
+                                    && target["session"] == before["scrollSession"]
+                                    && target["node"] == before["scrollNode"]
+                                    && target["node_generation"] == before["scrollGeneration"]
+                                    && turn["verdict"] == "Dropped"
+                                    && turn["writes"].as_array().is_some_and(Vec::is_empty)
+                            });
+                    before["identitySent"] == 1 && target_matches && shown_label(after, "Edges: 0")
+                };
+                eprintln!("{change}, image={images}, development={development}, seed={seed:?}: {} reports, callback revision {}, later revision {}", before["identitySent"], before["scrollRevision"], before["laterRevision"]);
+                assert_eq!(accepted, seed.is_empty(), "{record}");
+            }
+        }
+        Ok(())
+    })();
+    let deleted = device.delete();
+    result?;
+    deleted
+}
+
+fn rotation_source(rows: usize, images: bool) -> String {
+    let template = include_str!("field_rotation.contract");
+    let image = concat!(
+        r#"            image "symbol:star" width=16 height=16"#,
+        "\n"
+    );
+    assert_eq!(template.matches("range(8)").count(), 1);
+    assert_eq!(template.matches(image).count(), 1);
+    let source = template.replacen("range(8)", &format!("range({rows})"), 1);
+    if images {
+        source
+    } else {
+        source.replacen(image, "", 1)
+    }
+}
+
+fn vector_rotation_source(rows: usize) -> String {
+    let source = rotation_source(rows, true);
+    let image = "            image \"symbol:star\" width=16 height=16\n";
+    let svg = concat!(
+        "            svg width=16 height=16 viewBox=\"0 0 16 16\" fill=\"blue\"\n",
+        "              circle cx=8 cy=8 r=6\n",
+    );
+    assert_eq!(source.matches(image).count(), 1);
+    source.replacen(image, svg, 1)
+}
+
+#[test]
+fn rotation_route_selects_its_authored_publisher() {
+    for images in [true, false] {
+        let plan = contract::compile(&rotation_source(8, images)).unwrap();
+        assert!(exact_apple_tool::selection::reports(&plan));
+        assert_eq!(
+            exact_apple_tool::selection::native(&plan, "Image"),
+            images,
+            "the scrolled route selects the image companion with the authored image"
+        );
+    }
+    let vector = contract::compile(&vector_rotation_source(8)).unwrap();
+    assert!(exact_apple_tool::selection::reports(&vector));
+    assert!(exact_apple_tool::selection::native(&vector, "Svg"));
+    assert!(!exact_apple_tool::selection::native(&vector, "Image"));
+}
+
+fn check_scroll_entry(
+    product: &Product,
+    publisher: &str,
+    development: bool,
+) -> std::result::Result<(), String> {
+    // These symbols come from the linked executable before the build strips it.
+    let path = product.bundle.parent().unwrap().join("symbols.txt");
+    let symbols = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    let defines = |name| {
+        symbols
+            .lines()
+            .any(|line| line.split_whitespace().next_back() == Some(name) && line.contains(" T "))
+    };
+    let image = defines("_exact_images_scrolled");
+    let core = defines("_exact_session_scrolled");
+    let companion = publisher != "core";
+    if (image, core) != (companion, !companion || development) {
+        return Err(format!(
+            "linked scroll entries differ from the expected publisher: image={image}, core={core}, development={development}"
+        ));
+    }
+    let map = fs::read(path.with_file_name("link.map")).map_err(|e| e.to_string())?;
+    let vector_archive = String::from_utf8_lossy(&map).lines().any(|line| {
+        line.starts_with('[')
+            && line.contains("/rust-vectors")
+            && line.contains("/libexact_apple_image_reports.a(")
+    });
+    if vector_archive != (publisher == "vector") {
+        return Err(format!(
+            "the {publisher} product has vector scroll archive: {vector_archive}"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "rotates a UIKit window and scrolls its landscape list"]
+fn rotated_viewport_precedes_scroll_report() -> Result<()> {
+    prepare_native()?;
+    let mut device = Simulator::named(&format!("phase-rotation-{}", std::process::id()))?;
+    let result = (|| -> Result<()> {
+        for (rows, development, publisher) in [
+            (8, true, "image"),
+            (64, true, "image"),
+            (8, false, "image"),
+            (64, false, "image"),
+            (8, true, "core"),
+            (64, true, "core"),
+            (8, false, "core"),
+            (64, false, "core"),
+            (8, true, "vector"),
+            (64, true, "vector"),
+            (8, false, "vector"),
+            (64, false, "vector"),
+        ] {
+            let contract = if publisher == "vector" {
+                vector_rotation_source(rows)
+            } else {
+                rotation_source(rows, publisher == "image")
+            };
+            let source = source_with(
+                &contract,
+                &format!("rotation-{publisher}-{rows}"),
+                "",
+                false,
+                false,
+            );
+            let seeds: &[&str] = if development && rows == 8 && publisher == "image" {
+                &[
+                    "rotation-cancels-scroll-observer",
+                    "",
+                    "uses-core-scroll-target",
+                    "reports-reset-offset",
+                    "scroll-republishes-after-ack",
+                ]
+            } else {
+                &[""]
+            };
+            for &seed in seeds {
+                // UIKit remembers the requested geometry for the bundle it just rotated.
+                let name = if seed.is_empty() {
+                    format!("phase-rotation-{publisher}-{rows}")
+                } else {
+                    format!("phase-rotation-{publisher}-{rows}-{seed}")
+                };
+                let product = build::build_app_from(
+                    Options {
+                        simulator: true,
+                        development,
+                        reference: false,
+                    },
+                    &name,
+                    &source,
+                )?;
+                check_scroll_entry(&product, publisher, development)?;
+                if publisher == "core" {
+                    let why = check_scroll_entry(&product, "image", development).unwrap_err();
+                    assert!(why.contains("image=false, core=true"), "{why}");
+                    eprintln!("core-only product refused as a companion: {why}");
+                }
+                if publisher == "image" {
+                    let why = check_scroll_entry(&product, "vector", development).unwrap_err();
+                    assert!(why.contains("vector scroll archive: false"), "{why}");
+                }
+                let plist = product.bundle.join("Info.plist");
+                exact_apple_tool::run(
+                    "/usr/bin/plutil",
+                    &exact_apple_tool::strings(&[
+                        "-insert",
+                        "UISupportedInterfaceOrientations",
+                        "-json",
+                        r#"["UIInterfaceOrientationPortrait","UIInterfaceOrientationLandscapeRight"]"#,
+                        plist.to_str().unwrap(),
+                    ]),
+                )?;
+                let mut step = json!({"edits":"rotating", "rotate":"yes"});
+                if seed == "rotation-cancels-scroll-observer" {
+                    step["expect-refusal"] =
+                        json!("walk did not post the scroll before the deadline");
+                }
+                let record = walk_capturing(&mut device, &product, "/", &[step], seed, |_| false)?;
+                if seed == "rotation-cancels-scroll-observer" {
+                    eprintln!(
+                        "cancelled observer refused: {}",
+                        record["walk"][1]["refusal"]
+                    );
+                    continue;
+                }
+                let start = &record["walk"][0];
+                let portrait = &start["portraitViewport"];
+                let report = &start["rotationReport"];
+                let landscape = &report["viewport"];
+                let end = &record["walk"][1];
+                let wrong_entry = seed == "uses-core-scroll-target";
+                let excess = seed == "reports-reset-offset";
+                let republished = seed == "scroll-republishes-after-ack";
+                eprintln!(
+                    "{publisher}: rows={rows}, development={development}, seed={seed:?}: portrait {portrait} at {}, report {report}, final scroll {}, turns {}",
+                    start["portraitRevision"], end["scroll"], start["rotationTurns"]
+                );
+                assert_eq!(report["edgesBefore"], "Edges: 0", "{report}");
+                assert!(portrait[0].as_f64().unwrap() < portrait[1].as_f64().unwrap());
+                assert!(landscape[0].as_f64().unwrap() > landscape[1].as_f64().unwrap());
+                assert!(
+                    report["revision"].as_u64().unwrap()
+                        > start["portraitRevision"].as_u64().unwrap()
+                );
+                assert_eq!(report["callbackRevision"], report["revision"], "{report}");
+                assert_eq!(
+                    report["vectors"],
+                    usize::from(publisher == "vector"),
+                    "{report}"
+                );
+                let first_take = start["afterFirstTake"]
+                    .as_u64()
+                    .expect("first take witness");
+                let last_take = report["after"].as_u64().unwrap();
+                if republished {
+                    assert!(last_take > first_take, "{record}");
+                    assert_eq!(report["sent"], 1, "{report}");
+                    assert!(shown_label(end, "Edges: 1"), "{record}");
+                    eprintln!("second-publication seed refused: first take {first_take}, final revision {last_take}");
+                    continue;
+                }
+                assert_eq!(last_take, first_take, "the follow-up published: {record}");
+                if excess {
+                    assert_eq!(report["sent"], 2, "{report}");
+                    eprintln!("excess-report seed refused: two reports after one scroll");
+                } else {
+                    assert_eq!(report["sent"], 1, "{report}");
+                }
+                for axis in 0..2 {
+                    let published = report["port"][axis].as_f64().unwrap();
+                    let drawn = report["scrollBounds"][axis].as_f64().unwrap();
+                    assert!((published - drawn).abs() < 1.0, "{report}");
+                    assert!((published - end["scroll"][axis + 2].as_f64().unwrap()).abs() < 1.0);
+                }
+                let offset = report["offset"].as_f64().unwrap();
+                assert!(offset > 0.0 && (offset - report["maximum"].as_f64().unwrap()).abs() < 1.0);
+                assert!(
+                    (offset - report["settledOffset"].as_f64().unwrap()).abs() < 1.0,
+                    "{report}"
+                );
+                assert!(shown_label(end, "Model: rotating"), "{record}");
+                assert_eq!(end["refusal"], "", "{record}");
+                if development {
+                    // The flush attempts publication once and a presented change schedules one follow-up.
+                    let published =
+                        report["after"].as_u64().unwrap() > report["revision"].as_u64().unwrap();
+                    assert_eq!(report["takes"], if published { 2 } else { 1 }, "{report}");
+                    let turns = start["rotationTurns"].as_array().unwrap();
+                    let scrolls: Vec<_> = turns
+                        .iter()
+                        .filter(|turn| {
+                            turn["cause"]["Event"]["Observed"]["record"]["kind"]
+                                == exact_scene::Observed::Scroll as u32
+                        })
+                        .collect();
+                    assert_eq!(scrolls.len(), 1 + usize::from(excess), "{turns:?}");
+                    let turn = scrolls.last().unwrap();
+                    let verdict = if wrong_entry { "Dropped" } else { "Accepted" };
+                    assert_eq!(turn["verdict"], verdict, "{turn}");
+                    let observed = &turn["cause"]["Event"]["Observed"];
+                    let target = &observed["record"];
+                    assert_eq!(target["session"], report["session"]);
+                    assert_eq!(target["revision"], report["revision"]);
+                    assert_eq!(target["node"], report["node"]);
+                    assert_eq!(target["node_generation"], report["generation"]);
+                    let bytes: Vec<_> = observed["value"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|byte| u8::try_from(byte.as_u64().unwrap()).unwrap())
+                        .collect();
+                    assert_eq!(target["value_count"], bytes.len());
+                    let delivered = std::str::from_utf8(&bytes).unwrap().parse::<f64>().unwrap();
+                    assert!((delivered - offset).abs() < 0.001, "{observed}");
+                    if !excess {
+                        assert_eq!(turns.len(), 1, "{turns:?}");
+                    }
+                }
+                let edges = if wrong_entry { "Edges: 0" } else { "Edges: 1" };
+                assert!(shown_label(end, edges), "{record}");
+            }
+        }
+        Ok(())
+    })();
+    let deleted = device.delete();
+    result?;
+    deleted?;
+    scroll_keeps_its_callback_identity()?;
+    a_retired_list_report_leaves_the_screen_visible()?;
+    rebound_field_delivers_its_generation_in_release()
+}

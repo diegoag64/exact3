@@ -774,6 +774,11 @@ fn applier_schema_comparison() -> Result<()> {
     ]
     .concat();
     let mut rows = vec![];
+    let seed = std::env::var("EXACT_APPLIER_SCHEMA_SEED").ok();
+    let mut arguments = vec!["--notes-suite", "--applier-fixtures"];
+    if let Some(seed) = seed.as_deref() {
+        arguments.extend(["--applier-seed", seed]);
+    }
     eprintln!(
         "schema simulator: {} cases, seed 0x1177010, full depth-three product {}",
         cases.len(),
@@ -781,11 +786,7 @@ fn applier_schema_comparison() -> Result<()> {
     );
     for (index, batch) in cases.chunks(8).enumerate() {
         super::products::install_cases(&mut device, &product, batch)?;
-        let (record, pid) = device.launch(
-            &product,
-            &format!("schema-{index}.json"),
-            &["--notes-suite", "--applier-fixtures"],
-        )?;
+        let (record, pid) = device.launch(&product, &format!("schema-{index}.json"), &arguments)?;
         device.stop(pid)?;
         rows.extend(
             record["fixtures"]
@@ -851,8 +852,8 @@ fn applier_timing_comparison() -> Result<()> {
 }
 
 #[test]
-#[ignore = "creates and deletes its own simulator for the current projection diagnostics"]
-fn applier_projection_probe() -> Result<()> {
+#[ignore = "compares UIKit input receipts after a person scrolls the schema fixtures"]
+fn applier_schema_owned_scroll_reports_the_visible_target() -> Result<()> {
     build::prebuild(true)?;
     let product = build::build_app(
         Options {
@@ -863,20 +864,11 @@ fn applier_projection_probe() -> Result<()> {
         "notes",
     )?;
     let mut device = Simulator::create()?;
-    let names = [
-        "schema-17-owned",
-        "schema-78-17-owned",
-        "schema-107-173-17-owned",
-    ];
-    let cases: Vec<_> = [
-        simulator_cases(),
-        super::programs(),
-        super::products::comparison_programs(),
-    ]
-    .concat()
-    .into_iter()
-    .filter(|c| names.contains(&c["name"].as_str().unwrap()))
-    .collect();
+    let cases: Vec<_> = simulator_cases()
+        .into_iter()
+        .filter(|c| c["name"] == "schema-17-owned")
+        .collect();
+    assert_eq!(cases.len(), 1);
     super::products::install_cases(&mut device, &product, &cases)?;
     let (record, pid) = device.launch(
         &product,
@@ -891,8 +883,37 @@ fn applier_projection_probe() -> Result<()> {
     for row in rows {
         eprintln!("{}: {}", row["name"], row["failures"]);
     }
-    assert_eq!(rows.len(), names.len());
-    assert!(rows.iter().all(|r| r["failures"] == json!([])));
+    let failures = super::products::qualify(&cases, rows);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    for (seed, receipt) in [
+        ("field-receipt-needs-session", "[]"),
+        ("field-target-generation-zero", "[\"1/2/0\"]"),
+    ] {
+        let (seeded, pid) = device.launch(
+            &product,
+            &format!("{seed}.json"),
+            &[
+                "--notes-suite",
+                "--applier-fixtures",
+                "--applier-seed",
+                seed,
+            ],
+        )?;
+        device.stop(pid)?;
+        let rows = seeded["fixtures"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "{seeded}");
+        assert_eq!(rows[0]["name"], "schema-17-owned", "{seeded}");
+        assert_eq!(
+            rows[0]["failures"],
+            json!([{
+                "diagnostic": format!("press: receipt count or node/revision/generation differs from scene hit. UITextField, applied 2, expected 1/2/1, received {receipt}"),
+                "observation": "press",
+                "step": 2,
+            }]),
+            "{seed} did not produce its own receipt mismatch: {seeded}"
+        );
+        eprintln!("{seed} refused: {}", rows[0]["failures"]);
+    }
     Ok(())
 }
 

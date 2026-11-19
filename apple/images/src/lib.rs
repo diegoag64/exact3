@@ -29,7 +29,15 @@ mod observation {
 struct ImageSession {
     base: Session,
     images: ImageScene,
+    #[cfg(not(any(feature = "reports", test)))]
     pending: std::collections::VecDeque<(Target, Event)>,
+    #[cfg(any(feature = "reports", test))]
+    pending: std::collections::VecDeque<Pending>,
+}
+#[cfg(any(feature = "reports", test))]
+enum Pending {
+    Engine(Event),
+    Shown(Target, Event),
 }
 impl ImageSession {
     fn record(&mut self, result: Result<(), String>) -> bool {
@@ -39,6 +47,17 @@ impl ImageSession {
         };
         *self.base.image_error() = error;
         accepted
+    }
+
+    #[cfg(any(feature = "reports", test))]
+    fn post(&mut self, target: Target, event: Event) -> bool {
+        let earlier = match self.base.engine() {
+            Ok(e) => e.engine.posted().drain(..).map(Pending::Engine),
+            Err(error) => return self.record(Err(error)),
+        };
+        self.pending.extend(earlier);
+        self.pending.push_back(Pending::Shown(target, event));
+        true
     }
 }
 /// Add the image companion to a session booted by the development catalogue.
@@ -170,8 +189,13 @@ pub unsafe extern "C" fn exact_images_press(raw: *mut c_void, t: *const Target) 
     {
         return true;
     }
-    s.pending.push_back((*t, Event::Press { node: (*t).node }));
-    true
+    #[cfg(any(feature = "reports", test))]
+    return s.post(*t, Event::Press { node: (*t).node });
+    #[cfg(not(any(feature = "reports", test)))]
+    {
+        s.pending.push_back((*t, Event::Press { node: (*t).node }));
+        true
+    }
 }
 /// # Safety
 /// Records and arena are readable; the session is exclusive. Called on a posted host turn.
@@ -256,6 +280,15 @@ pub unsafe extern "C" fn exact_images_text(
 ) -> bool {
     let s = &mut *raw.cast::<ImageSession>();
     match read(bytes, len) {
+        #[cfg(any(feature = "reports", test))]
+        Ok(text) => s.post(
+            *t,
+            Event::Text {
+                node: (*t).node,
+                text: text.into(),
+            },
+        ),
+        #[cfg(not(any(feature = "reports", test)))]
         Ok(text) => {
             s.pending.push_back((
                 *t,
@@ -272,6 +305,7 @@ pub unsafe extern "C" fn exact_images_text(
 /// # Safety
 /// Session is live, exclusive; queued targets are checked against the current kernel.
 #[no_mangle]
+#[cfg(not(any(feature = "reports", test)))]
 pub unsafe extern "C" fn exact_images_run(raw: *mut c_void) -> bool {
     let s = &mut *raw.cast::<ImageSession>();
     if let Some((target, event)) = s.pending.pop_front() {
@@ -296,6 +330,93 @@ pub unsafe extern "C" fn exact_images_run(raw: *mut c_void) -> bool {
     exact_session_run(raw)
 }
 
+/// # Safety
+/// Session is live and exclusive.
+#[no_mangle]
+#[cfg(any(feature = "reports", test))]
+pub unsafe extern "C" fn exact_images_run(raw: *mut c_void) -> bool {
+    run_pending::<0>(raw)
+}
+
+#[cfg(any(feature = "reports", test))]
+unsafe fn run_pending<const SEED: u8>(raw: *mut c_void) -> bool {
+    let s = &mut *raw.cast::<ImageSession>();
+    let Some(pending) = s.pending.front() else {
+        return exact_session_run(raw);
+    };
+    let engine = match s.base.engine() {
+        Ok(engine) => engine,
+        Err(error) => return s.record(Err(error)),
+    };
+    let event = match pending {
+        Pending::Engine(event) => event,
+        Pending::Shown(target, event) if s.images.target(&engine.engine, *target) => event,
+        Pending::Shown(..) => {
+            s.pending.pop_front();
+            return true;
+        }
+    };
+    // Posting a companion input captures the engine events ahead of it. Park any arrivals
+    // since then while transferring and running this front entry.
+    let ordered = !cfg!(test) || SEED != POP_THEN_POST;
+    let later = (ordered && !engine.engine.posted().is_empty())
+        .then(|| std::mem::take(engine.engine.posted()));
+    let verdict = engine.post(event.clone());
+    #[cfg(test)]
+    if SEED == DUPLICATE_INPUT && verdict == Verdict::Queued {
+        assert_eq!(engine.post(event.clone()), Verdict::Queued);
+    }
+    if verdict == Verdict::Queued || !ordered {
+        s.pending.pop_front();
+    }
+    let accepted = if verdict == Verdict::Queued {
+        exact_session_run(ptr::from_mut(&mut s.base).cast())
+    } else {
+        s.record(Err(format!(
+            "post {verdict:?}; retry input when the queue has room"
+        )))
+    };
+    if let Some(mut later) = later {
+        let posted = s
+            .base
+            .engine()
+            .expect("a posted turn retains its engine")
+            .engine
+            .posted();
+        later.append(posted);
+        *posted = later;
+    }
+    accepted
+}
+
+/// # Safety
+/// Session is live and exclusive. Runs the posted inputs that precede the caller's input.
+#[cfg(any(feature = "reports", test))]
+pub unsafe fn drain_input(raw: *mut c_void) -> bool {
+    drain_checked::<0>(raw)
+}
+
+#[cfg(any(feature = "reports", test))]
+unsafe fn drain_checked<const SEED: u8>(raw: *mut c_void) -> bool {
+    while {
+        let s = &mut *raw.cast::<ImageSession>();
+        !s.pending.is_empty() || s.base.engine().is_ok_and(|e| !e.engine.posted().is_empty())
+    } {
+        if !run_pending::<SEED>(raw) {
+            return false;
+        }
+    }
+    true
+}
+
+/// # Safety
+/// Session is live and exclusive. The clock reading follows earlier posted inputs.
+#[no_mangle]
+#[cfg(any(feature = "reports", test))]
+pub unsafe extern "C" fn exact_images_wake(raw: *mut c_void, now: f64) -> bool {
+    drain_input(raw) && inputs::exact_session_wake(raw, now)
+}
+
 unsafe fn read<'a>(bytes: *const u8, len: usize) -> Result<&'a str, String> {
     if bytes.is_null() {
         return Err("text bytes are absent; supply UTF-8 input".into());
@@ -307,49 +428,84 @@ unsafe fn read<'a>(bytes: *const u8, len: usize) -> Result<&'a str, String> {
 #[path = "../export.rs"]
 mod export;
 
-/// The development catalogue admits a scroll against the image publication, whose
-/// revision is independent of the core publication. The generic is instantiated only
-/// by that catalogue, so released image products gain no optional input entry.
+/// Admit a scroll against the image publication, which has its own revision sequence.
+/// The standalone companion report archive and the resident host select this entry.
 /// # Safety
-/// The session is live and exclusive, with earlier commands settled; target is readable.
-pub unsafe fn development_scroll<const DEVELOPMENT: bool>(
+/// The session is live and exclusive; target is readable.
+#[cfg(any(feature = "reports", test))]
+pub unsafe fn scroll(raw: *mut c_void, session: u64, target: *const Target, offset: f64) -> bool {
+    scroll_checked::<0>(raw, session, target, offset)
+}
+
+#[cfg(any(feature = "reports", test))]
+const SKIP_EARLIER_INPUT: u8 = 1;
+#[cfg(any(feature = "reports", test))]
+const KERNEL_SLOT_ONLY: u8 = 2;
+#[cfg(any(feature = "reports", test))]
+const REFUSE_DROPPED_SCROLL: u8 = 3;
+#[cfg(any(feature = "reports", test))]
+const ALLOW_OLD_SCROLL: u8 = 4;
+#[cfg(any(feature = "reports", test))]
+const POP_THEN_POST: u8 = 5;
+#[cfg(test)]
+const DUPLICATE_INPUT: u8 = 6;
+
+#[cfg(any(feature = "reports", test))]
+unsafe fn scroll_checked<const SEED: u8>(
     raw: *mut c_void,
     session: u64,
     target: *const Target,
     offset: f64,
 ) -> bool {
-    let s = &mut *raw.cast::<ImageSession>();
     let t = *target;
-    let held = s.images.producer.snapshot();
-    let shown = held
-        .item(t.node)
-        .is_some_and(|n| n.node.generation == t.generation);
-    let current = s
-        .base
-        .engine()
-        .ok()
-        .and_then(|e| {
-            e.engine.image_read(|k, _, _| {
-                k.node(t.node)
-                    .is_some_and(|n| n.key.generation == t.generation)
-            })
-        })
-        .unwrap_or(false);
-    if !DEVELOPMENT
-        || session != held.header.session
-        || t.revision != held.header.revision
-        || !shown
-        || !current
-        || !offset.is_finite()
-    {
+    let s = &mut *raw.cast::<ImageSession>();
+    let header = s.images.producer.snapshot().header;
+    if session != header.session || !offset.is_finite() {
         return s.record(Err(
-            "scroll target is stale; inspect the current image publication before scrolling".into(),
+            "invalid image scroll; report a finite offset from the current session".into(),
         ));
     }
-    let event = Event::Scroll {
-        node: t.node,
-        motion: ScrollMotion::Offset(offset),
-        position: None,
-    };
-    s.base.post(event) && exact_session_run(raw)
+    if SEED != SKIP_EARLIER_INPUT && !drain_checked::<SEED>(raw) {
+        return false;
+    }
+    let s = &mut *raw.cast::<ImageSession>();
+    let result = s.base.engine().and_then(|e| {
+        let resolved = if SEED == KERNEL_SLOT_ONLY {
+            e.engine
+                .image_read(|k, _, _| {
+                    k.node(t.node)
+                        .is_some_and(|n| n.key.generation == t.generation)
+                })
+                .unwrap_or(false)
+        } else {
+            if SEED == ALLOW_OLD_SCROLL {
+                s.images.scroll_target::<_, true>(&e.engine, t)?
+            } else {
+                s.images.scroll_target::<_, false>(&e.engine, t)?
+            }
+        };
+        let value = offset.to_string().into_bytes();
+        let record = Observation {
+            session,
+            generation: header.generation,
+            revision: t.revision,
+            node: t.node,
+            node_generation: t.generation,
+            kind: scene::Observed::Scroll as u32,
+            phase: scene::Phase::Changed as u32,
+            value_count: value.len() as u32,
+            ..Observation::default()
+        };
+        Ok(e.engine.image_scroll(record, value, offset, resolved))
+    });
+    match result {
+        Ok(Verdict::Accepted | Verdict::Idle) => exact_session_run(raw),
+        Ok(Verdict::Dropped) if SEED != REFUSE_DROPPED_SCROLL => true,
+        Ok(v) => s.record(Err(format!("scroll {v:?}; inspect the engine record"))),
+        Err(error) => s.record(Err(error)),
+    }
 }
+
+#[cfg(test)]
+#[path = "../tests/scroll/check.rs"]
+mod scroll_tests;

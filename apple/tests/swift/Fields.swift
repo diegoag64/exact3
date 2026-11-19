@@ -26,10 +26,9 @@ func fieldAcceptance(_ host: SessionView, _ id: UInt32, _ complete: @escaping ([
         let turns = inspect()["turns"] as! [[String: Any]]
         let event = turns.compactMap { (($0["cause"] as? [String: Any])?["Event"] as? [String: Any])?["Shown"] as? [String: Any] }.last!
         check((event["revision"] as? NSNumber)?.uint64Value == shown && (event["generation"] as? NSNumber)?.uint32Value == generation && ((event["input"] as? [String: Any])?["Text"] as? [String: Any])?["text"] as? String == "Accepted", "Text does not carry the displayed target and value")
-        host.textSink = { $0.generation = 0 }
+        let priorSeed = host.seedOverride
         stage = "rejected input"
         field.text = "Rejected"; settled {
-            host.textSink = nil
             check(field.text == "Accepted" && host.snapshot!.text(id) == "Accepted", "engine-refused keystroke stays in the field")
             check((inspect()["turns"] as! [[String: Any]]).last?["verdict"] as? String == "Dropped", "rejection did not reach the engine")
             let start = field.position(from: field.beginningOfDocument, offset: 1)!, end = field.position(from: field.beginningOfDocument, offset: 3)!
@@ -61,7 +60,9 @@ func fieldAcceptance(_ host: SessionView, _ id: UInt32, _ complete: @escaping ([
             }
             revise()
         }
+        host.seedOverride = "field-target-generation-zero"
         field.sendActions(for: .editingChanged)
+        host.seedOverride = priorSeed
     }
     field.sendActions(for: .editingChanged)
 }

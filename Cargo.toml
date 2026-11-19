@@ -2,6 +2,7 @@
 members = [
     "apple",
     "apple/images",
+    "apple/image-reports",
     "apple/vectors",
     "apple/inputs",
     "apple/development",

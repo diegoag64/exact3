@@ -1,9 +1,31 @@
 use super::*;
 /// The image consumer has the same C surface, selected by its generated host registry.
-pub(super) fn image_api(accessible: bool) -> Result<(String, String)> {
-    image_api_from(include_str!("../../../include/Session.h"), accessible)
+pub(super) fn image_api(
+    accessible: bool,
+    reports: bool,
+    ordered_clock: bool,
+) -> Result<(String, String)> {
+    image_api_from(
+        include_str!("../../../include/Session.h"),
+        accessible,
+        reports,
+        ordered_clock,
+    )
 }
-fn image_api_from(source: &str, accessible: bool) -> Result<(String, String)> {
+fn image_api_from(
+    source: &str,
+    accessible: bool,
+    reports: bool,
+    ordered_clock: bool,
+) -> Result<(String, String)> {
+    for (selected, entry) in [(reports, "scrolled"), (ordered_clock, "wake")] {
+        let name = format!("exact_session_{entry}");
+        if selected && source.matches(&format!("{name}(")).count() != 1 {
+            return Err(
+                format!("image input needs exactly one {name} declaration in Session.h").into(),
+            );
+        }
+    }
     for implementation in [
         include_str!("../../../src/snapshot.rs"),
         include_str!("../../../src/revision.rs"),
@@ -38,9 +60,9 @@ fn image_api_from(source: &str, accessible: bool) -> Result<(String, String)> {
             .ok_or("C image export has no parameters; restore its declaration")?
             + start;
         let name = &line[start..end];
-        let session = name
-            .strip_prefix("exact_session_")
-            .is_some_and(|n| selected.contains(&n));
+        let session = name.strip_prefix("exact_session_").is_some_and(|n| {
+            selected.contains(&n) || (reports && n == "scrolled") || (ordered_clock && n == "wake")
+        });
         if !session && !name.starts_with("exact_snapshot_") && !name.starts_with("exact_revision_")
         {
             continue;
@@ -65,7 +87,9 @@ fn image_api_from(source: &str, accessible: bool) -> Result<(String, String)> {
             declaration
         };
         header.push('\n');
-        swift += &format!("let {name} = {image}\n");
+        if name != "exact_session_scrolled" {
+            swift += &format!("let {name} = {image}\n");
+        }
     }
     Ok((header, swift))
 }
@@ -90,17 +114,55 @@ mod tests {
     #[test]
     fn seeded_image_api_hooks_refuse_missing_and_duplicate_declarations() {
         let source = include_str!("../../../include/Session.h");
-        image_api_from(source, false).unwrap();
+        image_api_from(source, false, false, false).unwrap();
         let anchor = "void *exact_snapshot_create(void);";
         assert_eq!(source.matches(anchor).count(), 1);
         for seed in [
             source.replace(anchor, ""),
             source.replace(anchor, &anchor.repeat(2)),
         ] {
-            assert!(image_api_from(&seed, false)
+            assert!(image_api_from(&seed, false, false, false)
                 .unwrap_err()
                 .to_string()
                 .contains("restore exactly one"));
         }
+    }
+
+    #[test]
+    fn selected_image_scroll_requires_its_declaration_once() {
+        let source = include_str!("../../../include/Session.h");
+        let anchor =
+            "bool exact_session_scrolled(void *, uint64_t, const ExactSceneTarget *, double);";
+        assert_eq!(source.matches(anchor).count(), 1);
+        let (header, _) = image_api_from(source, false, false, false).unwrap();
+        assert!(!header.contains("exact_images_scrolled"));
+        let (header, _) = image_api_from(source, false, true, false).unwrap();
+        assert_eq!(header.matches("exact_images_scrolled(").count(), 1);
+        for seed in [
+            source.replace(anchor, ""),
+            source.replace(anchor, &anchor.repeat(2)),
+        ] {
+            assert!(image_api_from(&seed, false, true, false)
+                .unwrap_err()
+                .to_string()
+                .contains("exactly one exact_session_scrolled declaration"));
+        }
+    }
+
+    #[test]
+    fn ordered_clock_alias_is_present_only_when_selected() {
+        let source = include_str!("../../../include/Session.h");
+        let declaration = "bool exact_session_wake(void *, double);";
+        assert_eq!(source.matches(declaration).count(), 1);
+        let (header, swift) = image_api_from(source, false, true, false).unwrap();
+        assert!(!header.contains("exact_images_wake(") && !swift.contains("exact_images_wake"));
+        let (header, swift) = image_api_from(source, false, true, true).unwrap();
+        assert_eq!(header.matches("exact_images_wake(").count(), 1);
+        assert!(swift.contains("let exact_session_wake = exact_images_wake"));
+        let seed = source.replacen(declaration, "", 1);
+        assert!(image_api_from(&seed, false, true, true)
+            .unwrap_err()
+            .to_string()
+            .contains("exactly one exact_session_wake declaration"));
     }
 }

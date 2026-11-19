@@ -13,7 +13,7 @@ app-calls = ["dep:serde"]
 exact-style = { path = "../../engine/style" }
 exact-style-api = { path = "../../engine/style/api" }
 exact-apple-session = { path = ".." }
-exact-apple-images = { path = "../images" }
+exact-apple-images = { path = "../images", features = ["reports"] }
 exact-engine-api = { path = "../../engine/api" }
 exact-scene = { path = "../../scene" }
 exact-session-host = { path = "../../session/host" }

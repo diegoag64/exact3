@@ -537,9 +537,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-apple-image-reports"
+version = "0.1.0"
+dependencies = [
+ "exact-apple-images",
+]
+
+[[package]]
 name = "exact-apple-images"
 version = "0.1.0"
 dependencies = [
+ "contract",
  "exact-apple-inputs",
  "exact-apple-session",
  "exact-engine-api",
@@ -624,6 +632,7 @@ dependencies = [
 name = "exact-apple-vectors"
 version = "0.1.0"
 dependencies = [
+ "contract",
  "exact-apple-inputs",
  "exact-apple-session",
  "exact-engine-api",

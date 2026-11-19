@@ -226,7 +226,7 @@ final class HostListener {
                 _ = exact_session_back(host.session!); _ = exact_session_run(host.session!)
 #endif
             } else if let target = action["inputTarget"] as? String, action.keys.contains("scroll") {
-                // UIKit's own scroll view moves; its report enters through the session's queue.
+                // Move UIKit's scroll view and flush the offset captured by its delegate.
                 guard let node = action["scroll"] as? NSNumber else {
                     rejectInput("scroll", target, "use the test id of a mounted scroll view", missing: true); return
                 }

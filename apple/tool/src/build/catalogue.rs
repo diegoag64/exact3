@@ -32,6 +32,7 @@ fn input_key(simulator: bool) -> Result<String> {
             "exact-apple-inputs",
             "exact-apple-transport",
             "exact-apple-images",
+            "exact-apple-image-reports",
             "exact-apple-vectors",
         ],
         names(simulator).1,

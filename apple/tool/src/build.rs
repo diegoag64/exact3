@@ -88,12 +88,12 @@ fn prebuild_piece(simulator: bool, resident: bool, calls: bool) -> Result<Vec<Pa
         *admission_args.last_mut().unwrap() =
             "build.rustflags=['--cfg','exact_typography','--cfg','exact_native','--cfg','exact_scene_admission']".into();
         for mut args in [native_args, admission_args] {
-            for package in ["transport", "session", "images", "inputs"] {
+            for package in ["transport", "session", "images", "inputs", "image-reports"] {
                 args[3] = format!("exact-apple-{package}");
                 archives.push(catalogue::compile(&args)?);
             }
         }
-        for package in ["session", "images"] {
+        for package in ["session", "images", "image-reports"] {
             typography_args[3] = format!("exact-apple-{package}");
             archives.push(catalogue::compile(&typography_args)?);
         }
@@ -116,7 +116,7 @@ fn prebuild_piece(simulator: bool, resident: bool, calls: bool) -> Result<Vec<Pa
     let packages = if resident {
         &["development"][..]
     } else {
-        &["images", "inputs", "transport", "session"][..]
+        &["images", "inputs", "transport", "session", "image-reports"][..]
     };
     for package in packages {
         args[3] = format!("exact-apple-{package}");
@@ -322,6 +322,7 @@ fn build_at(
         false, false, false, false, false, false, false, false, false, false, false,
     );
     let mut vectors = false;
+    let mut image_reports = false;
     let mut routed_paint = false;
     let mut typography = resident.is_some();
     let mut input_catalogue = false;
@@ -456,8 +457,13 @@ fn build_at(
         if images && development && app == "apple-images" {
             sources.push(root().join("apple/tool/tests/images/ProductChecks.swift"));
         }
+        reports = resident.is_some() || crate::selection::reports(&plan);
+        image_reports = resident.is_none() && (images || vectors) && reports;
+        clock = resident.is_some() || crate::selection::clock(&plan);
         if images || vectors {
-            let (image_header, image_swift) = images::image_api(accessibility)?;
+            let ordered_clock = clock && (image_reports || resident.is_some());
+            let (image_header, image_swift) =
+                images::image_api(accessibility, image_reports, ordered_clock)?;
             header += &image_header;
             registry += &image_swift;
         }
@@ -488,8 +494,6 @@ fn build_at(
         button = resident.is_some() || crate::selection::native(&plan, "Button");
         field = resident.is_some() || crate::selection::native(&plan, "Field");
         scroll = resident.is_some() || crate::selection::native(&plan, "Scroll");
-        reports = resident.is_some() || crate::selection::reports(&plan);
-        clock = resident.is_some() || crate::selection::clock(&plan);
         if reports {
             sources.push(root().join("apple/swift/Reports.swift"));
         }
@@ -758,6 +762,7 @@ fn build_at(
         (resident.is_some(), "RESIDENT"),
         (scroll, "SCROLL"),
         (reports, "REPORTS"),
+        (image_reports, "IMAGE_REPORTS"),
         (clock, "CLOCK"),
         (
             sources.iter().any(|p| p.ends_with("TransportHost.swift")),
@@ -898,6 +903,8 @@ fn build_at(
         let target = catalogue::target(simulator);
         let piece = if resident.is_some() {
             "development"
+        } else if image_reports {
+            "image_reports"
         } else if vectors {
             "vectors"
         } else if images {

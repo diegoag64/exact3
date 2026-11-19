@@ -437,9 +437,12 @@ grow = [
   [21, "Classify an already settled call before it enters a native delivery turn."],
   [-2, "Keep the resident listener aliases in development sources, outside the shared Swift app."],
   [20, "Apply authored reading direction to UIKit paragraphs and fields and deliver picture hits to the owning control."],
+  [68, "Select a companion scroll input archive for UIKit lists and witness eligible field targets in the detached applier comparison."],
+  [70, "Capture UIKit scroll identity at the callback, discard retired views, settle earlier companion input, and share the field target while preserving its release code."],
   [156, "Resolve mounted paint and symbol tint, select scene admissions, measure traversal work and release absent whole-snapshot scopes."],
   [-1, "Keep the whole-window appearance seed in the mounted simulator fixture."],
   [295, "Validate recorded Canvas 2D commands, refuse unsupported UIKit canvases during the build, and measure Core Graphics replay in the selected fixture."],
+  [150, "Select strict scroll identity and ordered companion input, including mixed queue capacity and clock delivery."],
 ]
 # +21 buys shared Swift source/debug/object remapping and a strict generated-path ledger; Rust catalogue paths use the release wrapper.
 # +318 buys the accessibility presenter, linked only by use: Accessibility.swift and its
@@ -684,6 +687,8 @@ grow = [
   [72, "The selected calling engine uses styled platform measurement and the same live clock and deadline as the ordinary engine."],
   [87, "Separate pending and finished tickets in the calling engine and count its actual cancellation visits."],
   [-3, "Borrow the last calling turn directly for the selected listener."],
+  [68, "Resolve companion scrolls with a fresh scene walk and record accepted or dropped reports through the interim turn."],
+  [17, "Compare the live and published companion scenes with the same selected facts before accepting an offset."],
 ]
 # +39: the development screen read and the state read (root paths in, persisted values out),
 # generic over the engine so an app that never asks links none of it; the evaluator is the session's.

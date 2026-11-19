@@ -1,4 +1,4 @@
-check = "cargo test -p exact-apple-tool --test simulator -- --ignored applier_schema_comparison"
+check = "cargo test -p exact-apple-tool --test simulator -- --ignored --test-threads=1 applier_schema"
 
 exclusive = ["simulator", "target/skelios/simulator-notes-development"]
 

@@ -4,15 +4,12 @@ use exact_engine_interim::{Answering, Declared, Interim};
 use exact_image_api::*;
 use exact_scene_images as scene;
 use std::collections::BTreeMap;
-
-#[doc(hidden)]
-pub const SEED_DUPLICATE: u8 = 1;
-#[doc(hidden)]
-pub const SEED_KEEP_CLEARED: u8 = 2;
 pub struct ImageScene {
     pub producer: scene::Producer,
     session: u64,
     flight: bool,
+    #[cfg(feature = "reports")]
+    access: Option<scene::Access>,
 }
 impl ImageScene {
     pub fn new(session: u64) -> Result<Self, String> {
@@ -20,6 +17,8 @@ impl ImageScene {
             producer: scene::Producer::new(session, 1)?,
             session,
             flight: false,
+            #[cfg(feature = "reports")]
+            access: None,
         })
     }
     pub fn take<S: Answering>(
@@ -62,6 +61,10 @@ impl ImageScene {
             self.producer.publish(kernel, &facts)
         })??;
         self.flight = revision.is_some();
+        #[cfg(feature = "reports")]
+        if self.flight {
+            self.access = access;
+        }
         Ok(revision)
     }
     pub fn acknowledge(&mut self, a: Acknowledgement) -> Verdict {
@@ -125,8 +128,7 @@ impl ImageScene {
             })
             .unwrap_or(false)
     }
-    /// `SEED` is 0 in a product; [`SEED_DUPLICATE`] and [`SEED_KEEP_CLEARED`] are the refused
-    /// implementations the acceptance tests run through this same path.
+    /// Tests seed duplicate sizes and retention of cleared sizes on this path.
     pub fn sizes<S: Answering, const SEED: u8>(
         &self,
         engine: &mut Interim<S>,
@@ -142,8 +144,7 @@ impl ImageScene {
                     if size.session != self.session {
                         return Verdict::WrongSession;
                     }
-                    // An empty source reports absence, with zero dimensions.
-                    let present = !size.source.is_empty();
+                    let present = !size.source.is_empty(); // An empty source clears the dimensions.
                     let measured = if present {
                         [size.width, size.height]
                             .iter()
@@ -183,8 +184,7 @@ impl ImageScene {
                         continue;
                     }
                     let dimensions = present.then_some((size.width, size.height));
-                    // A conflict is refused before unchanged dimensions are filtered out.
-                    if seen
+                    if seen // Check conflicts even for unchanged dimensions.
                         .insert(size.node, dimensions)
                         .is_some_and(|old| old != dimensions)
                     {
@@ -238,6 +238,11 @@ impl ImageScene {
         })
     }
 }
+#[doc(hidden)]
+pub const SEED_DUPLICATE: u8 = 1;
+#[doc(hidden)]
+pub const SEED_KEEP_CLEARED: u8 = 2;
+
 /// A hostless image host drives the same companion that the Apple session selects.
 pub struct Imaged<S: Answering = Declared> {
     pub engine: Interim<S>,
@@ -282,4 +287,63 @@ impl<S: Answering> std::ops::DerefMut for Imaged<S> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.engine
     }
+}
+
+#[cfg(feature = "reports")]
+impl ImageScene {
+    /// Resolve a report using the publisher that stamped it.
+    pub fn scroll_target<S: Answering, const ALLOW_OLD: bool>(
+        &self,
+        engine: &Interim<S>,
+        target: exact_scene::Target,
+    ) -> Result<bool, String> {
+        let shown = self.producer.snapshot();
+        // Use the same stamp rule as Host::observed, with this publisher's own revision.
+        if !(target.revision == shown.header.revision
+            || ALLOW_OLD && target.revision != 0 && target.revision < shown.header.revision)
+            || shown.inert(target.node)
+            || !shown.item(target.node).is_some_and(|item| {
+                item.node.generation == target.generation
+                    && item.node.flags & scene::flag::SCROLLS != 0
+            })
+        {
+            return Ok(false);
+        }
+        engine
+            .image_read(|kernel, _, _| {
+                let live = with_facts(engine, self.access, |facts| scene::walk(kernel, facts))?;
+                // Earlier input can change the scene before the host takes its next revision.
+                Ok(ALLOW_OLD || live == shown.tables())
+            })
+            .unwrap_or(Ok(false))
+    }
+}
+
+#[cfg(feature = "reports")]
+fn with_facts<S: Answering, R>(
+    engine: &Interim<S>,
+    access: Option<scene::Access>,
+    read: impl FnOnce(&scene::Facts<'_>) -> R,
+) -> R {
+    let shared = engine.scene_facts();
+    #[cfg(exact_native)]
+    let pressed = engine.native_pressed();
+    #[cfg(exact_vectors)]
+    let vector_site = |id| engine.vector_site(id);
+    read(&scene::Facts {
+        visits: shared.visits,
+        routes: shared.routes,
+        access,
+        #[cfg(exact_vectors)]
+        vector_site: Some(&vector_site),
+        #[cfg(exact_native)]
+        pressed: Some(&|id| pressed.contains(&id)),
+        #[cfg(exact_native)]
+        presented: shared.presented.map(|s| scene::PresentedStack {
+            route: s.route,
+            visits: s.visits,
+            roots: s.roots,
+        }),
+        ..scene::Facts::default()
+    })
 }

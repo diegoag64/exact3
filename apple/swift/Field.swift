@@ -106,9 +106,30 @@ extension SessionView: UITextFieldDelegate {
     }
     @objc func edit(_ field: UITextField) {
         let id = UInt32(clamping: field.tag)
+#if DEVELOPMENT
+        guard let snapshot = snapshot, views[id] === field, let n = snapshot.node(id) else { return }
+#else
         guard let session = session, let snapshot = snapshot, views[id] === field, let n = snapshot.node(id) else { return }
+#endif
         let allowed = !snapshot.inert(id) && n.flags & SceneFlag.disabled == 0 && n.flags & SceneFlag.editable != 0
         if !allowed && seeded("field-ignores-disabled") { return }
+#if DEVELOPMENT
+        let attached = session != nil
+        let delivered: String
+        if attached {
+            worked("field-edit-read", id)
+            delivered = field.text ?? ""
+            dirtyFields[id] = delivered
+            if !allowed {
+                if postedRuns == 0, acknowledgement == nil { settleField(id, delivered) }
+                return
+            }
+        } else {
+            guard allowed, !seeded("field-receipt-needs-session") else { return }
+            delivered = ""
+        }
+        let generation = seeded("field-target-generation-zero") ? 0 : n.generation
+#else
         worked("field-edit-read", id)
         let delivered = field.text ?? ""
         dirtyFields[id] = delivered
@@ -116,9 +137,12 @@ extension SessionView: UITextFieldDelegate {
             if postedRuns == 0, acknowledgement == nil { settleField(id, delivered) }
             return
         }
-        var target = ExactSceneTarget(revision: snapshot.header.revision, node: id, generation: n.generation)
+        let generation = n.generation
+#endif
+        var target = ExactSceneTarget(revision: snapshot.header.revision, node: id, generation: generation)
 #if DEVELOPMENT
-        textSink?(&target)
+        textSink?(target)
+        guard let session = session else { return }
 #if RESIDENT
         hostWitness.delivered()
 #endif

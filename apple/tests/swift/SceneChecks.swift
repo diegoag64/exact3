@@ -103,7 +103,7 @@ func sceneInputChecks(_ host: SessionView, _ expected: Snapshot) -> [String] {
     let prior = host.pressSink, priorText = host.textSink
     var targets: [ExactSceneTarget] = [], failures: [String] = []
     host.pressSink = { targets.append($0); prior?($0) }
-    host.textSink = { target in targets.append(target); priorText?(&target) }
+    host.textSink = { target in targets.append(target); priorText?(target) }
     defer { host.pressSink = prior; host.textSink = priorText }
     let offsets = Dictionary(uniqueKeysWithValues: host.views.compactMap { id, view -> (String,[CGFloat])? in
         guard let s = view as? UIScrollView else { return nil }; return (String(id),[s.contentOffset.x,s.contentOffset.y])
@@ -115,7 +115,14 @@ func sceneInputChecks(_ host: SessionView, _ expected: Snapshot) -> [String] {
         guard let control = window.hitTest(point,with:nil) as? UIControl, host.views[id] === control else { continue }
         targets=[];control.sendActions(for:control is UITextField ? .editingChanged : .touchUpInside)
         if targets.count != 1 || targets[0].node != id || targets[0].revision != expected.header.revision || targets[0].generation != node.generation {
-            failures.append("press: receipt count or node/revision/generation differs from scene hit");break
+            let receipts = targets.map { "\($0.node)/\($0.revision)/\($0.generation)" }
+            let applied = host.snapshot?.header.revision ?? 0
+            failures.append(
+                "press: receipt count or node/revision/generation differs from scene hit. "
+                    + "\(type(of: control)), applied \(applied), "
+                    + "expected \(id)/\(expected.header.revision)/\(node.generation), received \(receipts)"
+            )
+            break
         }
     }
     return failures
