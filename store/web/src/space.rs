@@ -1,4 +1,7 @@
+#[cfg(test)]
+use crate::checks::Defect;
 use crate::format::{boundary, file_error, ENTRY_HEADER, UNIT};
+use crate::log::framed_length;
 use crate::manifest::MAX_BYTES;
 use crate::{Host, WebStore};
 use exact_store_api::{Batch, Durability, Refusal, Space};
@@ -114,11 +117,33 @@ impl Reservation {
         reservation
     }
 
+    /// Where the log is charged to once this record is appended at `start`.
     fn end(self, start: u64) -> Result<u64, Refusal> {
-        start
-            .checked_add(crate::log::framed_length(start, self.record) as u64)
-            .ok_or(Refusal::Full)
+        let end = start
+            .checked_add(framed_length(start, self.record) as u64)
+            .ok_or(Refusal::Full)?;
+        if self.strict {
+            return boundary(end);
+        }
+        Ok(end)
     }
+}
+
+/// What the disk must hold for a live log ending at `end` beside `held` bytes of frozen
+/// log and run. The first figure is now, through a rewrite of `data` put bytes under
+/// keys of at most `key` bytes, with one more strict record of a unit after `end` if
+/// `unit`. The second is later: that rewrite's run beside its log, one such record and
+/// the rewrite after it. A rewrite under way has its next log already.
+fn need(end: u64, held: u64, frozen: bool, data: u64, key: usize, unit: bool) -> [u64; 2] {
+    // Each pair of consecutive blocks needs at least 4,092 data bytes. Every term is a
+    // length the store holds in a file or in memory, so the sums stay far below 2^64.
+    let blocks = 2 * (data / (UNIT - 4)) + 2;
+    let output = data + blocks * (key as u64 + 18) + 52;
+    let next = (end + framed_length(end, UNIT as usize) as u64).next_multiple_of(UNIT);
+    let (header, later) = if frozen { (0, next) } else { (UNIT, 2 * UNIT) };
+    let fixed = 2 * MAX_BYTES as u64 + output;
+    let now = if unit { next } else { end };
+    [fixed + header + now + held, fixed + later + UNIT + output]
 }
 
 impl<F: FileLayer + FileInventory> WebStore<F> {
@@ -126,38 +151,68 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         self.quota.allowance.map(|_| Reservation::new(batch, mode))
     }
 
+    /// Admits a commit the allowance holds. One it does not hold is busy where maintenance
+    /// has a log record, a rewrite or debris to clear and the allowance could hold the
+    /// batch in an empty store, and that refusal makes a rewrite owed. Otherwise it is full.
     pub(crate) fn reserve(&mut self, reservation: Option<Reservation>) -> Result<(), Refusal> {
         #[cfg(test)]
-        if self.defect == crate::checks::Defect::IgnoreAllowance {
+        if self.defect == Defect::IgnoreAllowance {
             return Ok(());
         }
-        let (Some(allowance), Some(reservation)) = (self.quota.allowance, reservation) else {
+        let Some(reservation) = reservation else {
             return Ok(());
         };
-        let log_only = reservation.puts == 0;
+        let Reservation { puts, max_key, .. } = reservation;
+        let unit = puts != 0;
         #[cfg(test)]
-        let log_only = log_only && self.defect != crate::checks::Defect::DeleteReservation;
-        #[cfg(test)]
-        let log_only = log_only || self.defect == crate::checks::Defect::LogOnlyPut;
+        let unit = match self.defect {
+            Defect::DeleteReservation => true,
+            Defect::NoUnit => false,
+            _ => unit,
+        };
         let end = reservation.end(self.log.end)?;
-        let charge = if log_only {
-            let disk = self.file_space()?.disk;
-            let live = self.live();
-            let length = self.files.get_mut().len(live).map_err(file_error)?;
-            disk.saturating_add(end.saturating_sub(length))
+        let charge = self.charge(end, puts, max_key, unit);
+        #[cfg(test)]
+        let charge = if self.defect == Defect::LogOnlyPut {
+            [end, 0]
         } else {
-            self.rewrite_charge(reservation, end)?
+            charge
         };
-        let retired = if log_only {
-            0
-        } else {
-            self.quota.retired_bytes
-        };
-        if charge.saturating_add(retired) <= allowance {
+        if self.fits(charge)? {
+            #[cfg(test)]
+            if self.defect == Defect::EagerPressure {
+                self.pressed = true;
+            }
             return Ok(());
         }
+        // No store holds this batch in less: two manifests, two log units, the record
+        // and a run of its puts.
+        let alone = 2 * (MAX_BYTES as u64 + UNIT) + reservation.record as u64 + puts;
+        let clears =
+            self.log.end > UNIT || self.frozen_extent != 0 || self.quota.retired_bytes != 0;
+        if !clears || Some(alone) > self.quota.allowance {
+            return Err(Refusal::Full);
+        }
+        self.pressed = true;
         #[cfg(test)]
-        let ask = self.defect != crate::checks::Defect::StaleAllowance;
+        if self.defect == Defect::NoPressure {
+            self.pressed = false;
+        }
+        Err(Refusal::Busy)
+    }
+
+    /// Whether the allowance holds the second figure, and the first beside the debris the
+    /// host still holds. Before a refusal the host is asked for its allowance again, and
+    /// debris it has removed is forgotten.
+    pub(crate) fn fits(&mut self, [now, later]: [u64; 2]) -> Result<bool, Refusal> {
+        let over = |quota: &Quota<F>| {
+            Some(later.max(now.saturating_add(quota.retired_bytes))) > quota.allowance
+        };
+        if self.quota.allowance.is_none() || !over(&self.quota) {
+            return Ok(true);
+        }
+        #[cfg(test)]
+        let ask = self.defect != Defect::StaleAllowance;
         #[cfg(not(test))]
         let ask = true;
         if ask {
@@ -167,60 +222,38 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
                 .as_ref()
                 .and_then(|ask| ask.read(self.files.get_mut()));
         }
-        let Some(allowance) = self.quota.allowance else {
-            return Ok(());
-        };
-        if !log_only && charge.saturating_add(self.quota.retired_bytes) > allowance {
-            #[cfg(test)]
-            if self.defect == crate::checks::Defect::StaleQuota {
-                return Err(Refusal::Full);
-            }
+        if self.quota.allowance.is_none() {
+            return Ok(true);
+        }
+        #[cfg(test)]
+        if self.defect == Defect::StaleQuota {
+            return Ok(!over(&self.quota));
+        }
+        if over(&self.quota) {
             self.quota.refresh(self.files.get_mut())?;
         }
-        let retired = if log_only {
-            0
-        } else {
-            self.quota.retired_bytes
-        };
-        if charge.saturating_add(retired) > allowance {
-            return Err(Refusal::Full);
-        }
-        Ok(())
+        Ok(!over(&self.quota))
     }
 
-    fn rewrite_charge(&self, reservation: Reservation, end: u64) -> Result<u64, Refusal> {
+    /// `need` for this store with its live log ending at `end` and `puts` more put bytes
+    /// under keys of at most `key` bytes.
+    pub(crate) fn charge(&self, end: u64, puts: u64, key: usize, unit: bool) -> [u64; 2] {
         let (run, retained_data, retained_key) = self.run.as_ref().map_or((0, 0, 0), |run| {
             (run.file.length, run.data_bytes(), run.max_key)
         });
-        let data = retained_data
-            .saturating_add(self.frozen.put_bytes)
-            .saturating_add(self.rows.put_bytes)
-            .saturating_add(reservation.puts);
+        let data = retained_data + self.frozen.put_bytes + self.rows.put_bytes + puts;
         let key = retained_key
             .max(self.frozen.max_key())
             .max(self.rows.max_key())
-            .max(reservation.max_key);
+            .max(key);
         #[cfg(test)]
-        let key = if self.defect == crate::checks::Defect::WideReservation {
+        let key = if self.defect == Defect::WideReservation {
             exact_store_api::MAX_KEY_BYTES
         } else {
             key
         };
-        // Each pair of consecutive blocks needs at least 4,092 data bytes.
-        let blocks = 2 * (data / (UNIT - 4)) + 2;
-        let output = data
-            .saturating_add(blocks * (key as u64 + 18))
-            .saturating_add(52);
-        let end = if reservation.strict {
-            boundary(end)?
-        } else {
-            end
-        };
-        Ok((2 * MAX_BYTES as u64 + UNIT)
-            .saturating_add(end)
-            .saturating_add(self.frozen_extent)
-            .saturating_add(run)
-            .saturating_add(output))
+        let frozen = self.frozen_extent;
+        need(end, frozen + run, frozen != 0, data, key, unit)
     }
 
     pub(crate) fn file_space(&self) -> Result<Space, Refusal> {
@@ -251,7 +284,7 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         }
         for (&number, &reclaimable) in &numbers {
             #[cfg(test)]
-            if self.defect == crate::checks::Defect::StaleSpace {
+            if self.defect == Defect::StaleSpace {
                 files.len(number).map_err(file_error)?;
             }
             let Some(length) = present_length(&mut *files, number)? else {

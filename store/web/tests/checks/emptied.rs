@@ -1,4 +1,5 @@
-//! LLP 1172.026.004 §7, check 6: a store whose put was refused as full can be emptied.
+//! LLP 1172.026.004 §5 and §7, check 6: a store whose put was refused as full can be emptied.
+use super::full_schedule::view;
 use super::*;
 use exact_store_api::Operation;
 use std::time::Instant;
@@ -12,6 +13,7 @@ struct Tight {
     reported: Rc<Cell<u64>>,
     peak: Rc<Cell<u64>>,
     refused: Rc<Cell<u64>>,
+    written: Rc<Cell<u64>>,
 }
 
 impl Tight {
@@ -93,6 +95,7 @@ impl FileLayer for Tight {
 
     fn write(&mut self, file: FileNumber, at: u64, data: &[u8]) -> Result<(), FileRefusal> {
         self.resize(file, at + data.len() as u64, false)?;
+        self.written.set(self.written.get() + data.len() as u64);
         let mut files = self.files.borrow_mut();
         files.get_mut(&file).unwrap()[at as usize..][..data.len()].copy_from_slice(data);
         Ok(())
@@ -150,28 +153,29 @@ fn settle(store: &mut WebStore<Tight>, volume: &Tight) -> Result<usize, Refusal>
     }
 }
 
-/// Rows of 40-byte keys, committed and deleted strictly `batch` at a time.
+/// Rows of 40-byte keys, committed and deleted `batch` at a time.
 #[derive(Clone, Copy, Debug)]
 struct Shape {
     allowance: u64,
     batch: u32,
     value: usize,
     rewrite_floor: u64,
+    mode: Durability,
 }
 
-/// Where a full store stayed full.
+/// Where the law of LLP 1172.026.004 §5 broke.
 #[derive(Debug, Eq, PartialEq)]
 enum Stuck {
-    /// The host refused a call or maintenance failed while the store filled.
+    /// The host refused a call, maintenance failed or a put stayed busy while the store filled.
     Fill,
-    /// A delete was refused as full while rows remained and maintenance owed nothing.
+    /// A delete that fits one unit was refused again after maintenance ran to idle.
     Delete,
-    /// Maintenance ran out of room after a delete, which stops the handle.
+    /// Maintenance returned a refusal after a delete.
     Maintenance,
-    /// Every row was deleted and maintenance owes nothing, with no fewer bytes on disk.
-    Space,
-    /// The put that was refused is refused again after every row was deleted.
+    /// With every row deleted, a row the store held was refused again after maintenance.
     Put,
+    /// The disk never held fewer bytes than when the store was full.
+    Space,
 }
 
 #[derive(Debug)]
@@ -179,45 +183,83 @@ struct Emptied {
     rows: u32,
     run: u64,
     full: u64,
-    after: u64,
+    deleted: u64,
+    low: u64,
     peak: u64,
+    rewrites: u64,
+    written: u64,
 }
 
-/// Fills a store until a put is refused though maintenance owes nothing, deletes every
-/// row with maintenance run to idle after each batch, and commits the refused put.
+enum Tried {
+    Took,
+    Refused(Refusal),
+    Stopped(Refusal),
+}
+
+/// A commit as the law lets a caller make it: once, and after a refusal for room once
+/// more when maintenance has run to idle. `low` takes the least disk seen after maintenance.
+fn attempt(
+    store: &mut WebStore<Tight>,
+    volume: &Tight,
+    batch: &Batch,
+    mode: Durability,
+    low: &mut u64,
+) -> Tried {
+    match store.commit(batch, mode) {
+        Ok(()) => return Tried::Took,
+        Err(Refusal::Full | Refusal::Busy) => {}
+        Err(error) => return Tried::Refused(error),
+    }
+    if let Err(error) = settle(store, volume) {
+        return Tried::Stopped(error);
+    }
+    *low = (*low).min(store.space().unwrap().disk);
+    match store.commit(batch, mode) {
+        Ok(()) => Tried::Took,
+        Err(error) => Tried::Refused(error),
+    }
+}
+
+fn opened(shape: Shape, defect: Defect) -> (Tight, WebStore<Tight>) {
+    let volume = Tight::new(shape.allowance);
+    let mut directory = WebDirectory {
+        defect,
+        ..WebDirectory::new(volume.clone())
+    };
+    directory.options.rewrite_floor = shape.rewrite_floor;
+    let store = directory.open(Path::new(""), 1).unwrap();
+    (volume, store)
+}
+
+/// The law on one shape. Fills a store until a put is refused as full with maintenance
+/// idle, deletes every row, and puts every row again. A batch of deletes refused after
+/// maintenance is made again a row at a time, since the law promises a delete of one unit.
 fn emptied(shape: Shape, defect: Defect) -> Result<Emptied, (Stuck, String)> {
     let Shape {
         allowance,
         batch,
         value,
-        rewrite_floor,
+        mode,
+        ..
     } = shape;
-    let volume = Tight::new(allowance);
-    let mut directory = WebDirectory {
-        defect,
-        ..WebDirectory::new(volume.clone())
-    };
-    directory.options.rewrite_floor = rewrite_floor;
-    let mut store = directory.open(Path::new(""), 1).unwrap();
+    let (volume, mut store) = opened(shape, defect);
     let mut rows = 0;
+    let mut low = u64::MAX;
     let stuck = |what: &str, error: Refusal| (Stuck::Fill, format!("{what}: {error}"));
     loop {
-        let batch = puts(rows..rows + batch, value);
-        match store.commit(&batch, Durability::Strict) {
-            Ok(()) => {}
-            Err(Refusal::Full) => {
-                // Full is a put refused again once maintenance owes nothing and the
-                // host has removed every finished file.
-                settle(&mut store, &volume).map_err(|error| stuck("maintenance", error))?;
-                match store.commit(&batch, Durability::Strict) {
-                    Ok(()) => {}
-                    Err(Refusal::Full) => break,
-                    Err(error) => return Err(stuck("put", error)),
-                }
-            }
-            Err(error) => return Err(stuck("put", error)),
+        match attempt(
+            &mut store,
+            &volume,
+            &puts(rows..rows + batch, value),
+            mode,
+            &mut low,
+        ) {
+            Tried::Took => {}
+            Tried::Refused(Refusal::Full) => break,
+            Tried::Refused(error) => return Err(stuck("put", error)),
+            Tried::Stopped(error) => return Err(stuck("maintenance", error)),
         }
-        rows += batch.entries().count() as u32;
+        rows += batch;
         // The engine runs a few slices between requests.
         for _ in 0..8 {
             volume.serve(&store);
@@ -233,6 +275,7 @@ fn emptied(shape: Shape, defect: Defect) -> Result<Emptied, (Stuck, String)> {
     assert!(rows > 0, "{shape:?} admits no put");
     let full = store.space().unwrap().disk;
     let run = store.state.run.map_or(0, |run| run.length);
+    let (generation, written) = (store.state.generation, volume.written.get());
     let said = |store: &WebStore<Tight>, what: String| {
         let space = store.space().unwrap();
         format!(
@@ -240,32 +283,52 @@ fn emptied(shape: Shape, defect: Defect) -> Result<Emptied, (Stuck, String)> {
             space.disk
         )
     };
+    low = u64::MAX;
+    let delete = |rows: std::ops::Range<u32>| {
+        Batch::new(rows.map(|row| Operation::Delete(key(row)))).unwrap()
+    };
     for first in (0..rows).step_by(batch as usize) {
-        let deletes = (first..first + batch).map(|row| Operation::Delete(key(row)));
-        if let Err(error) = store.commit(&Batch::new(deletes).unwrap(), Durability::Strict) {
-            assert_eq!(error, Refusal::Full);
-            assert_eq!(settle(&mut store, &volume), Ok(1), "maintenance owed work");
-            return Err((
-                Stuck::Delete,
-                said(&store, format!("delete from row {first}")),
-            ));
-        }
-        if let Err(error) = settle(&mut store, &volume) {
-            assert_eq!(error, Refusal::Full);
-            let what = format!("maintenance after the delete from row {first}");
-            return Err((Stuck::Maintenance, said(&store, what)));
+        let mut pending = vec![first..first + batch];
+        while let Some(part) = pending.pop() {
+            match attempt(&mut store, &volume, &delete(part.clone()), mode, &mut low) {
+                Tried::Took => {}
+                Tried::Refused(_) if part.len() > 1 => {
+                    pending.extend(part.rev().map(|row| row..row + 1));
+                    continue;
+                }
+                Tried::Refused(error) => {
+                    let what = format!("delete of row {} ({error})", part.start);
+                    return Err((Stuck::Delete, said(&store, what)));
+                }
+                Tried::Stopped(error) => {
+                    let what = format!("maintenance for the delete of row {}", part.start);
+                    assert_eq!(error, Refusal::Full);
+                    return Err((Stuck::Maintenance, said(&store, what)));
+                }
+            }
+            if let Err(error) = settle(&mut store, &volume) {
+                assert_eq!(error, Refusal::Full);
+                let what = format!("maintenance after the delete from row {}", part.start);
+                return Err((Stuck::Maintenance, said(&store, what)));
+            }
         }
     }
-    let after = store.space().unwrap().disk;
-    if after >= full {
-        return Err((
-            Stuck::Space,
-            said(&store, format!("{full} bytes when full")),
-        ));
+    let deleted = store.space().unwrap().disk;
+    let rewrites = (store.state.generation - generation) / 2;
+    let written = volume.written.get() - written;
+    for first in (0..rows).step_by(batch as usize) {
+        let again = puts(first..first + batch, value);
+        match attempt(&mut store, &volume, &again, mode, &mut low) {
+            Tried::Took => {}
+            Tried::Refused(error) | Tried::Stopped(error) => {
+                let what = format!("put of row {first} after every delete ({error})");
+                return Err((Stuck::Put, said(&store, what)));
+            }
+        }
     }
-    if let Err(error) = store.commit(&puts(rows..rows + batch, value), Durability::Strict) {
-        assert_eq!(error, Refusal::Full);
-        return Err((Stuck::Put, said(&store, "put after every delete".into())));
+    if low.min(deleted) >= full {
+        let what = format!("{full} bytes when full, never fewer");
+        return Err((Stuck::Space, said(&store, what)));
     }
     // The reservation covered every write: the host never had to refuse one.
     assert_eq!(volume.refused.get(), 0, "{shape:?}");
@@ -274,8 +337,11 @@ fn emptied(shape: Shape, defect: Defect) -> Result<Emptied, (Stuck, String)> {
         rows,
         run,
         full,
-        after,
+        deleted,
+        low: low.min(deleted),
         peak: volume.peak.get(),
+        rewrites,
+        written,
     })
 }
 
@@ -285,76 +351,575 @@ const fn shape(allowance: u64, batch: u32, value: usize, rewrite_floor: u64) -> 
         batch,
         value,
         rewrite_floor,
+        mode: Durability::Strict,
+    }
+}
+
+const fn relaxed(shape: Shape) -> Shape {
+    Shape {
+        mode: Durability::Relaxed,
+        ..shape
     }
 }
 
 const FLOOR: u64 = 256 * 1024;
-/// A run of about 1 MiB and one of about 16 MiB when full, in batches whose deletes pass
-/// the rewrite's record threshold.
+/// A run of about 1 MiB and one of about 16 MiB when full, in batches.
 const ABOUT_1_MIB: Shape = shape(2_500_000, 100, 300, FLOOR);
 const ABOUT_16_MIB: Shape = shape(32 << 20, 1_000, 300, FLOOR);
 
-/// What does not hold yet (LLP 1177.010 W1): each entry stays stuck in the way listed
-/// until its fix lands, and one that empties while listed fails the check.
-const OPEN: [(Shape, Stuck); 6] = [
-    // Just above an empty store's 4,360 bytes: one row fits, its delete adds a unit of
-    // log, and no rewrite is owed below 256 KiB of records.
-    (shape(16 << 10, 1, 300, FLOOR), Stuck::Space),
-    // Strict deletes each take a unit of the room the last put left for the rewrite.
-    (shape(24_000, 1, 300, FLOOR), Stuck::Delete),
-    // With a rewrite owed after any record, that rewrite no longer fits.
-    (shape(24_000, 1, 300, 1), Stuck::Maintenance),
-    // One-row strict puts fill 2.5 MB with alignment padding around 193 KB of rows.
-    (shape(2_500_000, 1, 300, FLOOR), Stuck::Delete),
-    // Deletes of large rows stay under the record threshold, so no rewrite is owed.
-    (shape(2_500_000, 20, 3_000, FLOOR), Stuck::Space),
-    (shape(32 << 20, 100, 3_000, FLOOR), Stuck::Space),
+/// The shapes the law is checked on in every build. The least allowance that admits a
+/// put is 16,384 bytes and the put's own rewrite, so a strict 300-byte row needs 17,162
+/// in a new store, and 52 more in one that has been emptied and keeps its empty run.
+const SHAPES: [Shape; 6] = [
+    // With nothing owed by the byte thresholds, only pressure frees a deleted row.
+    relaxed(shape(18_000, 1, 300, FLOOR)),
+    shape(17_162 + 52, 1, 300, FLOOR),
+    shape(24_000, 1, 300, FLOOR),
+    // With a rewrite owed after any record.
+    shape(24_000, 1, 300, 1),
+    // Deletes of large rows stay under the record threshold.
+    shape(2_500_000, 20, 3_000, FLOOR),
+    ABOUT_1_MIB,
+];
+const LARGE: [Shape; 3] = [
+    // One-row strict commits pad every record to a unit: 30 rewrites of a 1.2 MB run.
+    shape(2_500_000, 1, 300, FLOOR),
+    ABOUT_16_MIB,
+    shape(32 << 20, 100, 3_000, FLOOR),
 ];
 
-fn emptied_or_listed(shapes: &[Shape], open: &[(Shape, Stuck)]) {
+/// The cost law (LLP 1177.010 W10) for emptying a full store of `rows` rows. A commit
+/// refused for room causes at most one rewrite, so a delete does. Where each strict
+/// commit deletes one row of s put bytes, a rewrite that has dropped j rows leaves
+/// 2 j s bytes of room, the run's and its reserved rewrite's, and each delete takes one
+/// unit of it: the rows deleted grow by the factor 1 + 2 s / 4,096 from one rewrite to
+/// the next, after at most 4,096 / 2 s rewrites that each free less than a unit.
+fn rewrite_bound(shape: Shape, rows: u32) -> u64 {
+    let commits = u64::from(rows / shape.batch) * u64::from(shape.batch.min(2));
+    if shape.batch > 1 || shape.mode != Durability::Strict || shape.rewrite_floor != FLOOR {
+        // A refused batch is made again a row at a time.
+        return commits.max(u64::from(rows));
+    }
+    let freed = 2.0 * (46 + shape.value) as f64 / 4_096.0;
+    (1.0 / freed).ceil() as u64 + (f64::from(rows).ln() / freed.ln_1p()).ceil() as u64
+}
+
+fn the_law_holds(shapes: &[Shape]) {
+    let mut broken = 0;
     for &shape in shapes {
         let start = Instant::now();
-        let emptied = emptied(shape, Defect::None).unwrap();
+        let emptied = match emptied(shape, Defect::None) {
+            Ok(emptied) => emptied,
+            Err((stuck, sequence)) => {
+                println!("the law broke ({stuck:?}), {shape:?}: {sequence}");
+                broken += 1;
+                continue;
+            }
+        };
         let Emptied {
             rows,
             run,
             full,
-            after,
+            deleted,
+            low,
             peak,
+            rewrites,
+            written,
         } = emptied;
         println!(
-            "emptied: allowance {} B, {rows} rows, run {run} B, {full} B when full, {after} B after, peak {peak} B, {:?}",
+            "emptied: allowance {} B, {:?} batches of {} rows of {} B, floor {}: {rows} rows, run {run} B, {full} B when full, {deleted} B with every row deleted, least {low} B, peak {peak} B, {rewrites} rewrites and {written} B written while deleting, {:?}",
             shape.allowance,
+            shape.mode,
+            shape.batch,
+            shape.value,
+            shape.rewrite_floor,
             start.elapsed()
         );
-        assert!(run > 0 && after < 2 * format::UNIT);
+        assert!(
+            rewrites <= rewrite_bound(shape, rows),
+            "{rewrites} rewrites"
+        );
     }
-    for (shape, want) in open {
-        let (stuck, sequence) = emptied(*shape, Defect::None).expect_err("a listed shape emptied");
-        assert_eq!(stuck, *want, "{shape:?}: {sequence}");
-        println!("still stuck ({stuck:?}), {shape:?}: {sequence}");
-    }
+    assert_eq!(broken, 0, "shapes on which the law broke");
 }
 
 #[test]
 fn a_full_store_is_emptied_by_deletes_and_maintenance() {
-    emptied_or_listed(&[ABOUT_1_MIB, ABOUT_16_MIB], &OPEN[..5]);
+    the_law_holds(&SHAPES);
 }
 
 #[test]
-#[ignore = "a 16 MiB run of 3,000-byte rows"]
-fn hourly_a_full_store_of_large_rows_stays_full() {
-    emptied_or_listed(&[], &OPEN[5..]);
+#[ignore = "runs of 16 MiB, and thirty rewrites of 1.2 MB"]
+fn hourly_a_full_store_with_a_large_run_is_emptied() {
+    the_law_holds(&LARGE);
 }
 
-/// A put that reserves its log record and nothing for the rewrite: the host has to refuse
-/// a write of the rewrite the put owes, which stops the handle.
+/// A put that reserves its log record and nothing for the rewrite: the rewrite the put
+/// owes has no room.
 #[test]
 fn seeded_put_that_reserves_nothing_for_the_rewrite_fills_the_disk() {
     let (stuck, sequence) = emptied(ABOUT_1_MIB, Defect::LogOnlyPut).unwrap_err();
     assert_eq!(stuck, Stuck::Fill);
     assert_eq!(sequence, format!("maintenance: {}", Refusal::Full));
     println!("{sequence}");
+}
+
+/// Pressure that owes nothing: the put is answered busy, maintenance is idle, and the
+/// put is busy again.
+#[test]
+fn seeded_pressure_that_owes_no_rewrite_leaves_a_put_busy() {
+    let (stuck, sequence) = emptied(SHAPES[2], Defect::NoPressure).unwrap_err();
+    assert_eq!(stuck, Stuck::Fill);
+    assert_eq!(sequence, format!("put: {}", Refusal::Busy));
+    println!("{sequence}");
+}
+
+/// Pressure after every delete: each of 280 deletes rewrites the run, against a bound of
+/// 42 rewrites. The sound store's count at 10 rows is in the law's check, and at 3,491 hourly.
+#[test]
+fn seeded_rewrite_for_every_delete_is_over_the_bound() {
+    let shape = shape(200_000, 1, 300, FLOOR);
+    let sound = emptied(shape, Defect::None).unwrap();
+    let eager = emptied(shape, Defect::EagerPressure).unwrap();
+    let bound = rewrite_bound(shape, sound.rows);
+    assert!(sound.rewrites <= bound && eager.rewrites > bound);
+    println!(
+        "{} rows: {} rewrites, the seeded store {}, bound {bound}",
+        sound.rows, sound.rewrites, eager.rewrites
+    );
+}
+
+const NO_UNIT: &str = "a store that had just accepted a put refused a delete of one unit";
+
+/// A put leaves a unit: with no maintenance since the last put it accepted, a store
+/// accepts a strict delete whose record is 4,096 bytes. Small relaxed rows fill the
+/// allowance to within less than that record.
+fn first_delete(allowance: u64, defect: Defect) -> Result<u32, &'static str> {
+    let (volume, mut store) = opened(relaxed(shape(allowance, 1, 1, FLOOR)), defect);
+    let mut rows = 0;
+    while store.commit(&puts(rows..rows + 1, 1), Durability::Relaxed) == Ok(()) {
+        rows += 1;
+    }
+    assert!(rows > 0, "{allowance} admits no put");
+    let deletes = (0..88).map(key).chain([vec![9; 10]]).map(Operation::Delete);
+    let unit = Batch::new(deletes).unwrap();
+    let at = store.log.end;
+    assert_eq!(log::framed_length(at - at % 4_096, 4_096), 4_096);
+    if store.commit(&unit, Durability::Strict) != Ok(()) {
+        return Err(NO_UNIT);
+    }
+    assert_eq!(
+        store.log.record_bytes % 4_096,
+        (u64::from(rows) * 79) % 4_096
+    );
+    assert_eq!(volume.refused.get(), 0);
+    Ok(rows)
+}
+
+#[test]
+fn a_put_leaves_a_unit_for_the_first_delete() {
+    for allowance in [17_162, 24_000, 200_000] {
+        let rows = first_delete(allowance, Defect::None).unwrap();
+        println!("a unit left: allowance {allowance} B, {rows} relaxed rows");
+    }
+}
+
+#[test]
+fn seeded_put_that_leaves_no_unit_and_delete_that_takes_two() {
+    for defect in [Defect::NoUnit, Defect::DeleteReservation] {
+        for allowance in [17_162, 24_000, 200_000] {
+            assert_eq!(first_delete(allowance, defect), Err(NO_UNIT));
+        }
+    }
+    println!("{NO_UNIT}");
+}
+
+const NOT_OWED: &str = "a rewrite without room did not stay owed";
+const BEGAN: &str = "a rewrite began without room";
+const NOT_RECOVERED: &str = "the store did not recover when the allowance was raised";
+
+/// A host lowers its allowance under a full store. The store learns of it when its own
+/// figure refuses a commit. The rewrite that refusal makes owed has no room: it stays
+/// owed, no file changes and the handle is not stopped. Raised again, the rewrite runs.
+fn lowered(defect: Defect) -> Result<(), &'static str> {
+    let allowance = 24_000;
+    let (volume, mut store) = opened(shape(allowance, 1, 300, FLOOR), defect);
+    let mut rows = 0;
+    while store.commit(&puts(rows..rows + 1, 300), Durability::Strict) == Ok(()) {
+        rows += 1;
+    }
+    // Two rows in a log of three units. A delete alone needs 12,728 bytes, and the
+    // rewrite of this store after one more unit of log needs 21,604.
+    assert_eq!((rows, store.log.end), (2, 3 * 4_096));
+    volume.reported.set(16_000);
+    let delete = |row| Batch::new([Operation::Delete(key(row))]).unwrap();
+    let mut row = 0;
+    while store.commit(&delete(row), Durability::Strict) == Ok(()) {
+        row += 1;
+    }
+    assert!(row < rows, "every delete fit");
+    // From here the disk holds no more either.
+    volume.capacity.set(volume.used());
+    volume.serve(&store);
+    let before = volume.files.borrow().clone();
+    for _ in 0..3 {
+        volume.serve(&store);
+        let owed = store.maintain();
+        if volume.refused.get() != 0 || *volume.files.borrow() != before {
+            return Err(BEGAN);
+        }
+        let again = store.commit(&delete(row), Durability::Strict);
+        if owed != Err(Refusal::Full) || again != Err(Refusal::Busy) {
+            return Err(NOT_OWED);
+        }
+    }
+    assert_eq!(view(&store).unwrap().len() as u32, rows - row);
+    volume.limit(allowance);
+    if settle(&mut store, &volume).is_err()
+        || store.commit(&delete(row), Durability::Strict) != Ok(())
+    {
+        return Err(NOT_RECOVERED);
+    }
+    assert_eq!(volume.refused.get(), 0);
+    assert_eq!(view(&store).unwrap().len() as u32, rows - row - 1);
+    Ok(())
+}
+
+#[test]
+fn a_rewrite_without_room_stays_owed_until_the_allowance_is_raised() {
+    assert_eq!(lowered(Defect::None), Ok(()));
+}
+
+#[test]
+fn seeded_rewrite_that_freezes_without_room() {
+    assert_eq!(lowered(Defect::FreezeWithoutRoom), Err(BEGAN));
+    println!("{BEGAN}");
+}
+
+/// What a put, a delete and a rewrite reserve on a settled store, against the text's
+/// figures (LLP 1172.026.004 §5), at three sizes.
+#[test]
+fn a_put_a_delete_and_a_rewrite_reserve_the_texts_figures() {
+    for rows in [0u32, 3_000, 24_000] {
+        let volume = Tight::new(1 << 40);
+        let directory = WebDirectory::new(volume.clone());
+        let mut store = directory.open(Path::new(""), 1).unwrap();
+        for first in (0..rows).step_by(1_000) {
+            let batch = puts(first..first + 1_000, 300);
+            store.commit(&batch, Durability::Relaxed).unwrap();
+        }
+        store.pressed = rows > 0;
+        settle(&mut store, &volume).unwrap();
+        // A new handle counts no file the host has since removed.
+        drop(store);
+        let store = directory.open(Path::new(""), 1).unwrap();
+        let run = store.state.run.map_or(0, |run| run.length);
+        let data = store.run.as_ref().map_or(0, |run| run.data_bytes());
+        assert!(data >= u64::from(rows) * 346 && data <= u64::from(rows) * 348);
+        // A store with no row has no key to bound an index entry by.
+        let held = if rows == 0 { 18 } else { 40 + 18 };
+        let bound = |data: u64, key| data + (2 * (data / 4_092) + 2) * key + 52;
+        assert_eq!(store.log.end, 4_096);
+        // A strict record of one row ends at 8,192, and a unit after it at 12,288.
+        let put = store.charge(8_192, 346, 40, true);
+        let delete = store.charge(8_192, 0, 0, false);
+        let rewrite = store.charge(4_096, 0, 0, false)[0];
+        let fixed = 2 * 132 + 4_096;
+        assert_eq!(
+            put,
+            [
+                fixed + 12_288 + run + bound(data + 346, 58),
+                fixed + 2 * 4_096 + 2 * bound(data + 346, 58)
+            ]
+        );
+        assert_eq!(
+            delete,
+            [
+                fixed + 8_192 + run + bound(data, held),
+                fixed + 2 * 4_096 + 2 * bound(data, held)
+            ]
+        );
+        assert_eq!(rewrite, fixed + 4_096 + run + bound(data, held));
+        println!(
+            "reserved with a run of {run} B: a strict put of one 346 B row {} B, a strict delete of one row {} B, a rewrite {rewrite} B",
+            put[0].max(put[1]),
+            delete[0].max(delete[1]),
+        );
+    }
+}
+
+/// A seeded generator for the walk (splitmix64).
+struct Walk(u64);
+
+impl Walk {
+    fn below(&mut self, limit: u64) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        (z ^ (z >> 31)) % limit
+    }
+}
+
+#[derive(Debug, Default)]
+struct Walked {
+    puts: u32,
+    refused: u32,
+    deletes: u32,
+    after_maintenance: u32,
+    slices: u32,
+    rewrites: u64,
+    held: usize,
+    ended: u64,
+}
+
+/// A delete of at most 80 rows under 40-byte keys, a record of at most 3,712 bytes: it is
+/// accepted, at once or after one run of maintenance to idle.
+fn unit_delete(
+    store: &mut WebStore<Tight>,
+    volume: &Tight,
+    rows: &[u32],
+    mode: Durability,
+    walked: &mut Walked,
+) -> Result<(), String> {
+    let batch = Batch::new(rows.iter().map(|&row| Operation::Delete(key(row)))).unwrap();
+    match store.commit(&batch, mode) {
+        Ok(()) => {
+            walked.deletes += 1;
+            return Ok(());
+        }
+        Err(Refusal::Busy | Refusal::Full) => {}
+        Err(error) => return Err(format!("delete: {error}")),
+    }
+    settle(store, volume).map_err(|error| format!("maintenance for a delete: {error}"))?;
+    store
+        .commit(&batch, mode)
+        .map_err(|error| format!("a delete of one unit after maintenance: {error}"))?;
+    walked.after_maintenance += 1;
+    Ok(())
+}
+
+/// The largest value a new store under this allowance takes in one strict put.
+fn largest_put(allowance: u64) -> usize {
+    let fits = |value: usize| {
+        let (_, mut store) = opened(shape(allowance, 1, 0, FLOOR), Defect::None);
+        let put = Batch::new([Operation::Put(key(0), vec![7; value])]).unwrap();
+        store.commit(&put, Durability::Strict).is_ok()
+    };
+    let (mut least, mut most) = (0, exact_store_api::MAX_BATCH_BYTES - 6 - 40);
+    assert!(fits(least), "{allowance} admits no put");
+    if fits(most) {
+        return most;
+    }
+    while most - least > 1 {
+        let middle = (least + most) / 2;
+        if fits(middle) {
+            least = middle;
+        } else {
+            most = middle;
+        }
+    }
+    least
+}
+
+/// The law on a generated history: puts and deletes of single rows and batches, strict
+/// and relaxed, over a pool of keys sized to overwrite, with maintenance slices at random
+/// points. Every delete is of one unit and is accepted after at most one run of
+/// maintenance, maintenance never returns a refusal, and the host never refuses a write.
+/// Then every row is deleted and maintenance runs to idle. A put is accepted. The largest
+/// put a new store takes is then made under fresh keys until one is answered busy, and
+/// after that refusal's maintenance the disk holds the emptied store's 4,412 bytes and
+/// a run of those puts, with nothing of the history.
+fn walk(allowance: u64, seed: u64, steps: u32, defect: Defect) -> Result<Walked, String> {
+    let (volume, mut store) = opened(shape(allowance, 1, 0, FLOOR), defect);
+    let mut model = BTreeMap::<u32, usize>::new();
+    let mut walk = Walk(seed);
+    let mut walked = Walked::default();
+    // An allowance has some 16,500 bytes that hold no row. Some thirty of the largest
+    // batches fill the rest, a delete is of at most as many rows as a put, and the keys
+    // number four times what the rest holds.
+    let rest = allowance - 16_500;
+    let value = (rest / 16).clamp(1, 3_000);
+    let most = (rest / 30 / (value + 46)).clamp(1, 400);
+    let pool = 4 * rest / (value + 46) + 8;
+    let generation = store.state.generation;
+    for step in 0..steps {
+        let said =
+            |what: String| format!("allowance {allowance}, seed {seed}, step {step}: {what}");
+        let mode = [Durability::Strict, Durability::Relaxed][walk.below(2) as usize];
+        match walk.below(10) {
+            0..=4 => {
+                let count = 1 + walk.below(4).min(1) * walk.below(most);
+                let first = walk.below(pool) as u32;
+                let value = (value / 2 + walk.below(value / 2 + 1)) as usize;
+                let rows = first..first + count as u32;
+                match store.commit(&puts(rows.clone(), value), mode) {
+                    Ok(()) => {
+                        model.extend(rows.map(|row| (row, value)));
+                        walked.puts += 1;
+                    }
+                    Err(Refusal::Full | Refusal::Busy) => walked.refused += 1,
+                    Err(error) => return Err(said(format!("put: {error}"))),
+                }
+            }
+            5..=7 => {
+                let from = walk.below(pool) as u32;
+                let count = 1 + (walk.below(4).min(1) * walk.below(most.min(80))) as usize;
+                let rows: Vec<u32> = model.range(from..).take(count).map(|row| *row.0).collect();
+                if !rows.is_empty() {
+                    unit_delete(&mut store, &volume, &rows, mode, &mut walked).map_err(said)?;
+                }
+                for row in rows {
+                    model.remove(&row);
+                }
+            }
+            _ => {
+                for _ in 0..=walk.below(8) {
+                    volume.serve(&store);
+                    walked.slices += 1;
+                    match store.maintain() {
+                        Ok(true) => {}
+                        Ok(false) => break,
+                        Err(error) => return Err(said(format!("maintenance: {error}"))),
+                    }
+                }
+                volume.serve(&store);
+            }
+        }
+    }
+    let said = |what: String| format!("allowance {allowance}, seed {seed}, at the end: {what}");
+    let found = view(&store).unwrap();
+    let lengths = found.values().map(Vec::len);
+    assert!(found.keys().cloned().eq(model.keys().map(|&row| key(row))));
+    assert!(lengths.eq(model.values().copied()), "values differ");
+    walked.held = model.len();
+    let all: Vec<u32> = model.into_keys().collect();
+    for rows in all.chunks(80) {
+        unit_delete(&mut store, &volume, rows, Durability::Strict, &mut walked).map_err(said)?;
+    }
+    settle(&mut store, &volume).map_err(|error| said(format!("maintenance: {error}")))?;
+    assert!(view(&store).unwrap().is_empty());
+    let mut low = u64::MAX;
+    match attempt(
+        &mut store,
+        &volume,
+        &puts(0..1, 300),
+        Durability::Strict,
+        &mut low,
+    ) {
+        Tried::Took => {}
+        Tried::Refused(error) | Tried::Stopped(error) => {
+            return Err(said(format!("a put with every row deleted: {error}")))
+        }
+    }
+    unit_delete(&mut store, &volume, &[0], Durability::Strict, &mut walked).map_err(said)?;
+    // An emptied store's run of 52 bytes stands in the room of a new store's largest put.
+    let value = largest_put(allowance) - 64;
+    let mut live = 0;
+    for row in 0.. {
+        let large = Batch::new([Operation::Put(key(u32::MAX - row), vec![7; value])]).unwrap();
+        match store.commit(&large, Durability::Strict) {
+            Ok(()) => live += value as u64 + 46,
+            Err(Refusal::Busy) => {
+                settle(&mut store, &volume).map_err(|error| said(format!("{error}")))?;
+                walked.ended = store.space().unwrap().disk;
+                let run = if live == 0 {
+                    0
+                } else {
+                    live + (live / 2_046 + 2) * 58
+                };
+                if walked.ended > 4_412 + run {
+                    let what = format!("{} bytes around {live} bytes of rows", walked.ended);
+                    return Err(said(what));
+                }
+                let again = store.commit(&large, Durability::Strict);
+                if live == 0 && again != Ok(()) {
+                    return Err(said("an emptied store refused a new store's put".into()));
+                }
+                break;
+            }
+            Err(error) => return Err(said(format!("the largest put: {error}"))),
+        }
+    }
+    walked.rewrites = (store.state.generation - generation) / 2;
+    assert_eq!(volume.refused.get(), 0, "the host refused a write");
+    assert!(volume.peak.get() <= allowance);
+    Ok(walked)
+}
+
+/// Ten allowances from the least that holds a strict 300-byte row in an emptied store to
+/// 32 MiB. Below 17,162 bytes no such row is admitted at all.
+const ALLOWANCES: [u64; 10] = [
+    17_214,
+    20_000,
+    24_000,
+    48_000,
+    131_072,
+    500_000,
+    1 << 20,
+    2_500_000,
+    8 << 20,
+    32 << 20,
+];
+
+fn walks(allowances: &[u64], seeds: u64, steps: u32) {
+    let mut total = Walked::default();
+    for &allowance in allowances {
+        let start = Instant::now();
+        for seed in 0..seeds {
+            let walked = walk(allowance, seed, steps, Defect::None).unwrap();
+            // The generator feeds the law only with what the store accepts, and only
+            // where its puts fill the allowance. The least allowance holds a few rows
+            // and refuses most puts, so the floor is one accepted step in forty.
+            let deletes = walked.deletes + walked.after_maintenance;
+            assert!(
+                walked.puts >= steps / 40 && deletes >= steps / 40 && walked.refused > 0,
+                "{allowance}, {seed}: {walked:?}"
+            );
+            total.puts += walked.puts;
+            total.refused += walked.refused;
+            total.deletes += walked.deletes;
+            total.after_maintenance += walked.after_maintenance;
+            total.slices += walked.slices;
+            total.rewrites += walked.rewrites;
+            total.held += walked.held;
+            total.ended = total.ended.max(walked.ended);
+        }
+        println!("walked: allowance {allowance} B, {seeds} seeds of {steps} steps, so far {total:?}, {:?}", start.elapsed());
+    }
+    let walks = allowances.len() as u32 * seeds as u32;
+    assert!(
+        total.after_maintenance >= walks && total.held > 0,
+        "{total:?}"
+    );
+}
+
+#[test]
+fn a_generated_history_ends_emptied_and_takes_a_put() {
+    walks(&ALLOWANCES[..7], 3, 240);
+}
+
+#[test]
+#[ignore = "walks under 2.5 MB, 8 MiB and 32 MiB, and more seeds under each allowance"]
+fn hourly_generated_histories_end_emptied() {
+    walks(&ALLOWANCES, 12, 400);
+}
+
+/// The walk refuses pressure that owes nothing and a put that reserves no rewrite.
+#[test]
+fn seeded_stores_are_refused_by_the_walk() {
+    for (defect, reason) in [
+        (Defect::NoPressure, ": store is busy; retry"),
+        (
+            Defect::LogOnlyPut,
+            ": store is full; make space before retrying",
+        ),
+    ] {
+        let found = (0..3).find_map(|seed| walk(24_000, seed, 240, defect).err());
+        let found = found.expect("a seeded store walked");
+        assert!(found.ends_with(reason), "{found}");
+        println!("{found}");
+    }
 }
 
 const NOT_THE_TEXT: &str = "the reservation is not the figure the text states";
@@ -395,20 +960,28 @@ fn worst_case(backpressure: u64, defect: Defect) -> Result<(u64, u64, u64), &'st
     let value = vec![7; MAX_BATCH_BYTES - 6 - 40];
     let crossing = Batch::new([Operation::Put(key(next), value)]).unwrap();
 
-    // The figure, from the text: both manifests, the next log's first unit, the log
-    // through this record and its padding, the old run, and a replacement that holds
-    // every put with an index entry for each block at the longest key.
+    // The figure, from the text: both manifests and a replacement that holds every put
+    // with an index entry for each block at the longest key, beside the larger of two
+    // sums. Now: the next log's first unit, the log through this record and its padding,
+    // and the old run.
     let run = store.run.as_ref().unwrap();
     let data = run.data_bytes() + store.rows.put_bytes + MAX_BATCH_BYTES as u64;
     let blocks = 2 * (data / 4_092) + 2;
     let replacement = data + blocks * (40 + 18) + 52;
     let record = log::RECORD_OVERHEAD + MAX_BATCH_BYTES;
     let end = boundary(store.log.end + log::framed_length(store.log.end, record) as u64).unwrap();
-    let figure = 2 * 132 + 4_096 + end + old + replacement;
+    // Now, one more unit of log follows the record. Later, the replacement stands beside
+    // a log of two units, the next log's first unit and its own rewrite. The index bound
+    // of two blocks for each 4,092 bytes makes the later figure the larger here.
+    let now = 4_096 + end + 4_096 + old;
+    let later = 3 * 4_096 + replacement;
+    assert!(later > now);
+    let figure = 2 * 132 + replacement + later;
 
     volume.reported.set(figure - 1);
     let before = volume.used();
-    if store.commit(&crossing, Durability::Strict) != Err(Refusal::Full) || volume.used() != before
+    // The batch would fit a store holding nothing else, so the refusal is busy.
+    if store.commit(&crossing, Durability::Strict) != Err(Refusal::Busy) || volume.used() != before
     {
         return Err(NOT_THE_TEXT);
     }

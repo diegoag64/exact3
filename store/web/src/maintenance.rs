@@ -244,6 +244,8 @@ pub(crate) enum Slice {
     Idle,
     More,
     Waiting,
+    /// The allowance does not hold the rewrite that is owed.
+    Full,
 }
 
 impl<F: FileLayer + FileInventory> WebStore<F> {
@@ -263,6 +265,7 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
             || self.retired.is_some()
             || self.uncompacted() > extent_trigger
             || self.record_rewrite_due()
+            || (self.pressed && self.log.end > UNIT)
     }
 
     pub(crate) fn record_rewrite_due(&self) -> bool {
@@ -299,6 +302,7 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
 
     fn step(&mut self, force: bool) -> Result<Slice, Refusal> {
         if !force && !self.owes_work() {
+            self.pressed = false;
             return Ok(Slice::Idle);
         }
         if let Some(retired) = &mut self.retired {
@@ -387,6 +391,13 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         let [file, output] = self.requests.needed[..] else {
             return Err(Refusal::Full);
         };
+        // A rewrite the allowance does not hold stays owed, and nothing changes.
+        let fits = self.fits([self.charge(self.log.end, 0, 0, false)[0], 0])?;
+        #[cfg(test)]
+        let fits = fits || self.defect == super::checks::Defect::FreezeWithoutRoom;
+        if !fits {
+            return Ok(Slice::Full);
+        }
         let next = output.checked_add(1).ok_or(Refusal::Full)?;
         let old = self.live();
         let state = super::Manifest {
@@ -447,6 +458,7 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
             self.slot
         };
         self.rewrite = Some(Rewrite::new(output, self.log.number));
+        self.pressed = false;
         self.frozen = std::mem::take(&mut self.rows);
         self.frozen_extent = end;
         self.state = state;

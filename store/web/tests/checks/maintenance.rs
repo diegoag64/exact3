@@ -245,7 +245,8 @@ fn seeded_removed_files_still_count() {
 const WIDE_RESERVATION: &str =
     "reservation used the interface key limit instead of the retained keys";
 const STALE_ALLOWANCE: &str = "commit ignored a higher allowance after open";
-const DELETE_RESERVATION: &str = "a delete with room for its log record was refused";
+const DELETE_RESERVATION: &str =
+    "a delete with room for its log record and the rewrite it leaves owed was refused";
 
 fn reservation_with_a_run(defect: Defect) -> Result<(), &'static str> {
     let dir = Path::new("");
@@ -295,17 +296,24 @@ fn delete_with_only_log_space(defect: Defect) -> Result<(), &'static str> {
     let mut store = driver.open(dir, 1).unwrap();
     let disk = driver.prepare(dir);
     let batch = Batch::new([Operation::Delete(vec![7])]).unwrap();
-    let record_end = store.space().unwrap().disk + 39;
-    driver.host.allowance.set(Some(record_end - 1));
+    // The put's record ends in the log's ninth unit, and the open extended the log to
+    // that unit's end. The delete's 39 bytes begin there, at 36,864, and the charged log
+    // ends at 40,960.
+    // With it the allowance holds both manifests, the next log's first unit and a
+    // rewrite of the 30,007 put bytes in at most 16 blocks under a one-byte key.
+    let held = store.space().unwrap().disk;
+    assert_eq!(held, 2 * 132 + 36_864);
+    let figure = 2 * 132 + 4_096 + 40_960 + (30_007 + 16 * 19 + 52);
+    driver.host.allowance.set(Some(figure - 1));
     let before = disk.crash();
-    assert_eq!(store.commit(&batch, Durability::Strict), Err(Refusal::Full));
+    assert_eq!(store.commit(&batch, Durability::Strict), Err(Refusal::Busy));
     assert_eq!(disk.crash(), before);
     assert_eq!(store.get(&[7]), Ok(Some(vec![42; 30_000])));
-    driver.host.allowance.set(Some(record_end));
+    driver.host.allowance.set(Some(figure));
     if store.commit(&batch, Durability::Strict) != Ok(()) {
         return Err(DELETE_RESERVATION);
     }
-    assert_eq!(store.space().unwrap().disk, record_end);
+    assert_eq!(store.space().unwrap().disk, 2 * 132 + 36_864 + 39);
     assert_eq!(store.get(&[7]), Ok(None));
     driver.close(store).unwrap();
     assert_eq!(driver.open(dir, 1).unwrap().get(&[7]), Ok(None));
@@ -332,7 +340,7 @@ fn quota_uses_retained_key_lengths() {
 }
 
 #[test]
-fn quota_admits_a_delete_with_room_for_its_log_record() {
+fn quota_admits_a_delete_with_room_for_its_record_and_the_rewrite() {
     assert_eq!(delete_with_only_log_space(Defect::None), Ok(()));
 }
 

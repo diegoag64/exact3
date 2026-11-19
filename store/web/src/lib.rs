@@ -148,6 +148,8 @@ pub struct WebStore<F> {
     requests: Requests,
     finished_cursor: usize,
     quota: space::Quota<F>,
+    /// A commit was refused for room that maintenance can clear, so a rewrite is owed.
+    pressed: bool,
     backpressure_count: u64,
     #[cfg(test)]
     defect: checks::Defect,
@@ -403,6 +405,7 @@ impl<H: Host> WebDirectory<H> {
         };
         Ok(WebStore {
             quota,
+            pressed: false,
             backpressure_count: 0,
             files: RefCell::new(files),
             state,
@@ -719,6 +722,7 @@ impl<F: FileLayer + FileInventory> Store for WebStore<F> {
                 }
                 match self.maintenance_step(true) {
                     Ok(Slice::Waiting) => return Err(Refusal::Busy),
+                    Ok(Slice::Full) => return Err(Refusal::Full),
                     Ok(Slice::More | Slice::Idle) => waited = true,
                     Err(Refusal::Full) => {
                         let refusal = Refusal::HostFailure(
@@ -749,7 +753,10 @@ impl<F: FileLayer + FileInventory> Store for WebStore<F> {
     }
 
     fn maintain(&mut self) -> Result<bool, Refusal> {
-        self.maintenance_step(false).map(|step| step != Slice::Idle)
+        match self.maintenance_step(false)? {
+            Slice::Full => Err(Refusal::Full),
+            step => Ok(step != Slice::Idle),
+        }
     }
 
     fn space(&self) -> Result<Space, Refusal> {

@@ -77,6 +77,10 @@ pub(super) enum Defect {
     LogOnlyPut,
     PublishUnflushed,
     HalfOnFull,
+    NoUnit,
+    NoPressure,
+    FreezeWithoutRoom,
+    EagerPressure,
 }
 
 type Writers = Rc<RefCell<BTreeSet<Epoch>>>;
