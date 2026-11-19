@@ -8,6 +8,7 @@ mod log;
 mod maintenance;
 mod manifest;
 mod reads;
+mod rows;
 mod run;
 mod space;
 
@@ -16,10 +17,10 @@ use exact_store_api::{
 };
 use exact_store_files::{FileInventory, FileLayer, FileNumber, FileRequests};
 use format::{boundary, damage, file_error};
-use maintenance::{upcoming, Retired, Rewrite, Slice};
+use maintenance::{upcoming, Rewrite, Slice};
 use manifest::Manifest;
+use rows::Rows;
 use std::cell::RefCell;
-use std::collections::BTreeMap;
 use std::num::NonZeroU64;
 use std::path::Path;
 use std::rc::Rc;
@@ -114,21 +115,6 @@ impl From<Refusal> for OpenFailure {
     }
 }
 
-#[derive(Default)]
-struct Rows {
-    map: BTreeMap<Vec<u8>, Option<Value>>,
-    put_bytes: u64,
-    key_lengths: BTreeMap<u32, u64>,
-}
-
-impl Rows {
-    fn max_key(&self) -> usize {
-        self.key_lengths
-            .last_key_value()
-            .map_or(0, |(&length, _)| length as usize)
-    }
-}
-
 pub struct WebStore<F> {
     files: RefCell<F>,
     state: Manifest,
@@ -141,7 +127,8 @@ pub struct WebStore<F> {
     #[cfg(test)]
     prepared_cut: Option<u64>,
     rewrite: Option<Rewrite>,
-    retired: Option<Retired>,
+    /// The files a published run replaced, to hand back in the next maintenance call.
+    retired: Option<[Option<FileNumber>; 2]>,
     options: Options,
     commit_slice_limit: usize,
     stopped: Option<Refusal>,
@@ -530,32 +517,6 @@ fn check_empty(files: &mut impl FileLayer, present: &[FileNumber]) -> Result<(),
     Ok(())
 }
 
-impl Rows {
-    fn apply(&mut self, key: &[u8], value: Option<&[u8]>) {
-        let replacement = value.map(<[u8]>::to_vec);
-        let prior = if let Some(entry) = self.map.get_mut(key) {
-            std::mem::replace(entry, replacement)
-        } else {
-            self.map.insert(key.to_vec(), replacement);
-            None
-        };
-        self.put_bytes -= space::put_bytes(key, prior.as_deref());
-        self.put_bytes += space::put_bytes(key, value);
-        let length = key.len() as u32;
-        match (prior.is_some(), value.is_some()) {
-            (false, true) => *self.key_lengths.entry(length).or_default() += 1,
-            (true, false) => {
-                let count = self.key_lengths.get_mut(&length).unwrap();
-                *count -= 1;
-                if *count == 0 {
-                    self.key_lengths.remove(&length);
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
 fn required_writer(
     files: &mut impl FileLayer,
     state: Manifest,
@@ -648,6 +609,10 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
             previous: crc,
         };
         for (key, value) in batch.entries() {
+            #[cfg(test)]
+            if self.defect == checks::Defect::ReplayPerEntry {
+                std::hint::black_box(key.to_vec());
+            }
             self.rows.apply(key, value);
         }
         Ok(())

@@ -372,9 +372,8 @@ fn law(rows: u32, defect: Defect, churn_all: bool) -> Result<(), &'static str> {
         );
         assert_eq!(store.state.epoch, epoch);
         let [memtable, frozen] = [&store.rows, &store.frozen].map(|rows| {
-            rows.map
-                .iter()
-                .map(|(key, value)| key.capacity() + value.as_ref().map_or(0, Vec::capacity))
+            rows.range(Bound::Unbounded, Bound::Unbounded)
+                .map(|(key, value)| key.len() + value.map_or(0, <[u8]>::len))
                 .sum::<usize>()
         });
         let [live_held, frozen_held] = [&mut store.rows, &mut store.frozen].map(|rows| {

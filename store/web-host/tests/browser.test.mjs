@@ -77,7 +77,7 @@ for (const engine of ['chromium', 'firefox', 'webkit']) {
         const dev = await import('/dev/tests/browser-cases.mjs');
         const checks = {release: await release.browserCases(expected), development: await dev.browserCases(expected)};
         const law = await dev.workLaw();
-        return {checks, law, ...(measure ? {costs: await release.poolCosts(), readings: await release.readings()} : {})};
+        return {checks, law, ...(measure ? {costs: await release.poolCosts(), readings: await release.readings(), openRates: await release.openRates()} : {})};
       }, {expected: reference(), measure: process.env.EXACT_STORE_READINGS === '1'});
       // The superseded writer is refused over the origin's files on both builds: six claims
       // with its handles gone, five with them returned, and the seeded worker is caught.

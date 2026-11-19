@@ -1,24 +1,25 @@
+use crate::rows::Rows;
 use crate::run::{DataBlock, Run};
-use crate::{Rows, WebStore};
+use crate::WebStore;
 use exact_store_api::{validate_key, Range, Refusal, Value};
 use exact_store_files::FileLayer;
 use std::ops::RangeBounds;
 
 impl<F: FileLayer> WebStore<F> {
-    fn memory_row(&self, key: &[u8]) -> Option<&Option<Value>> {
-        if let Some(value) = self.rows.map.get(key) {
+    fn memory_row(&self, key: &[u8]) -> Option<Option<&[u8]>> {
+        if let Some(value) = self.rows.get(key) {
             return Some(value);
         }
         #[cfg(test)]
         if self.defect == crate::checks::Defect::SkipFrozen {
             return None;
         }
-        self.frozen.map.get(key)
+        self.frozen.get(key)
     }
 
     pub(crate) fn get_row(&self, key: &[u8]) -> Result<Option<Value>, Refusal> {
         if let Some(value) = self.memory_row(key) {
-            return Ok(value.clone());
+            return Ok(value.map(<[u8]>::to_vec));
         }
         if let Some((run, index)) = self
             .run
@@ -57,7 +58,7 @@ impl<F: FileLayer> WebStore<F> {
         let mut requests = Vec::with_capacity(run.map_or(0, |_| keys.len()));
         for (position, &key) in keys.iter().enumerate() {
             if let Some(value) = self.memory_row(key) {
-                answers[position] = value.clone();
+                answers[position] = value.map(<[u8]>::to_vec);
             } else if let Some(block) = run.and_then(|run| run.point_block(key)) {
                 requests.push((block, key, position));
             }
@@ -165,7 +166,7 @@ impl<F: FileLayer> WebStore<F> {
     }
 }
 
-type Entry<'a> = (&'a [u8], Option<&'a [u8]>);
+use crate::rows::Edit as Entry;
 
 // Orders a batch's requests by block, key and position in place, in at most
 // 3 n log2(n) comparisons. The library's sort costs the shipped module 1.5 KB
@@ -190,13 +191,12 @@ pub(crate) fn sort<T: Ord + Copy>(heap: &mut [T]) {
 }
 
 fn edits<'a>(rows: &'a Rows, range: Range<'a>) -> impl Iterator<Item = Entry<'a>> {
-    let mut iter = rows.map.range::<[u8], _>((range.lo, range.hi));
+    let mut iter = rows.range(range.lo, range.hi);
     std::iter::from_fn(move || {
-        let entry = if range.reverse {
+        if range.reverse {
             iter.next_back()
         } else {
             iter.next()
-        };
-        entry.map(|(key, value)| (key.as_slice(), value.as_deref()))
+        }
     })
 }

@@ -2,7 +2,7 @@
 use super::churn::Volume;
 use super::upgrade_fixture::{self as fixture, Files as Image, Rows as Wanted, IMAGES};
 use super::*;
-use exact_store_api::Operation;
+use exact_store_api::{Bound, Operation};
 
 /// The epoch of the writer that wrote the fixture.
 const EPOCH: Epoch = 3;
@@ -110,22 +110,23 @@ fn census(name: &str, image: &Image, rows: &Wanted) {
         .unwrap();
     let run = store.run.as_ref().unwrap();
     assert!(run.index.len() >= 3, "a run of several blocks");
-    let in_run =
-        |key: &[u8]| !store.rows.map.contains_key(key) && !store.frozen.map.contains_key(key);
+    let in_run = |key: &[u8]| store.rows.get(key).is_none() && store.frozen.get(key).is_none();
     let large = |row: &&(Vec<u8>, Vec<u8>)| row.1.len() > crate::run::BLOCK_BYTES;
     assert!(
         rows.iter().filter(large).any(|row| in_run(&row.0)),
         "an entry above a block"
     );
     assert!(store.state.frozen.is_some(), "a frozen log and a live log");
+    fn all(rows: &Rows) -> crate::rows::Edits<'_> {
+        rows.range(Bound::Unbounded, Bound::Unbounded)
+    }
     let crossing = |rows: &Rows| {
-        rows.map
-            .values()
-            .flatten()
+        all(rows)
+            .filter_map(|(_, value)| value)
             .any(|value| value.len() > format::UNIT as usize)
     };
     assert!(crossing(&store.frozen), "a record that crosses a unit");
-    let deleted = |rows: &Rows| rows.map.values().any(Option::is_none);
+    let deleted = |rows: &Rows| all(rows).any(|(_, value)| value.is_none());
     assert!(
         deleted(&store.frozen) && deleted(&store.rows),
         "deletes of keys the run holds"

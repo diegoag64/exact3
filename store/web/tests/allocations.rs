@@ -16,7 +16,6 @@ enum Seed {
     IndexCopies,
     PointCopy,
     BatchCopy,
-    ReplayCopies,
     RefuseWrite,
     CopyBeforeRefusingWrite,
 }
@@ -68,11 +67,6 @@ impl FileLayer for TestFiles {
             }
             Seed::BatchCopy if file > 2 && at == 16 => {
                 black_box(out.to_vec());
-            }
-            Seed::ReplayCopies if file == 2 && at > 0 => {
-                for record in out.chunks(1024) {
-                    black_box(record.to_vec());
-                }
             }
             _ => {}
         }
@@ -207,7 +201,6 @@ fn opened_index_and_point_allocations_are_bounded() {
 }
 
 const ENCODE: &str = "spanning commit allocated more than one framed record buffer";
-const REPLAY: &str = "replay allocated for a repeated record body or overwritten key";
 
 fn encode_law(length: usize, seed: Seed) -> Result<(), &'static str> {
     let files = empty(seed);
@@ -238,41 +231,16 @@ fn encode_law(length: usize, seed: Seed) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn replay_law(records: usize, seed: Seed) -> Result<usize, &'static str> {
-    let files = empty(seed);
-    let directory = WebDirectory::new(files);
-    let dir = Path::new("");
-    let mut store = directory.open(dir, 1).unwrap();
-    let key = vec![3; 1024];
-    let batch = Batch::new([Operation::Put(key.clone(), Vec::new())]).unwrap();
-    for _ in 0..records {
-        store.commit(&batch, Durability::Relaxed).unwrap();
-    }
-    store.commit(&Batch::default(), Durability::Strict).unwrap();
-    directory.close(store).unwrap();
-    let (store, allocation, time) = measured(0, || directory.open(dir, 1).unwrap());
-    assert_eq!(store.get(&key), Ok(Some(Vec::new())));
-    let count = allocation.calls;
-    println!("{records} replayed edits: {count} allocations, {time:?}");
-    if count > 12 {
-        return Err(REPLAY);
-    }
-    Ok(count)
-}
-
+// What a replay allocates is the open law's (`checks/open_law.rs`).
 #[test]
-fn framed_write_and_replay_reuse_their_buffers() {
-    let writes = [5_000, 40_000].map(|length| encode_law(length, Seed::RefuseWrite));
-    let replay = [8, 64].map(|records| replay_law(records, Seed::None));
-    assert_eq!(writes, [Ok(()), Ok(())]);
-    assert_eq!(replay[0].unwrap(), replay[1].unwrap());
-    for (length, records) in [(5_000, 8), (40_000, 64)] {
+fn framed_write_uses_one_buffer() {
+    for length in [5_000, 40_000] {
+        assert_eq!(encode_law(length, Seed::RefuseWrite), Ok(()));
         encode_law(length, Seed::None).unwrap();
         assert_eq!(
             encode_law(length, Seed::CopyBeforeRefusingWrite),
             Err(ENCODE)
         );
-        assert_eq!(replay_law(records, Seed::ReplayCopies), Err(REPLAY));
     }
 }
 

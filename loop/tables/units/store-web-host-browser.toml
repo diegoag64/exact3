@@ -2,10 +2,10 @@ prepare = "bun install --frozen-lockfile && cargo build -p exact-store-web-host 
 check = "EXACT_STORE_READINGS=1 bun test store/web-host/tests/browser.test.mjs"
 
 gate = false
-hourly_seconds = 12.44
+hourly_seconds = 29.11
 
 paths = ["store/web-host", "store/api", "store/files", "store/memory", "store/web", "tools/browser/launch.mjs", "tools/browser/agent-playwright.mjs"]
 
 exclusive = ["browser"]
 
-reason = "Real workers compare the release and development stores with the reference answers, refuse seeded file faults, count bridge work, and read the 64,000-row shapes."
+reason = "Real workers compare the release and development stores with the reference answers, refuse seeded file faults, count bridge work, read the 64,000-row shapes and read what an open costs over a 4 MiB log at each shape."

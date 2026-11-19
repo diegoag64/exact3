@@ -108,7 +108,7 @@ fn measure(rows: u32, defect: Defect) -> Result<(), &'static str> {
         "{rows} rows, open over {log} log bytes and {finished} finished file: {calls:?}; {time:?}"
     );
     if calls.lengths > 3
-        || calls.reads > log.div_ceil(4096) + 4
+        || calls.reads > log.div_ceil(log::SPAN) + 3
         || calls.read_bytes > disk + 4096
         || calls.writes != 0
         || calls.flushes != 1

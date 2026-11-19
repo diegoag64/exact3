@@ -1,9 +1,9 @@
 use super::format::{
-    boundary, checksum, damage, decode_entry, entry_header, file_error, header, kind, u32_at,
-    u64_at, Checksum, ENTRY_HEADER, UNIT,
+    boundary, checksum, damage, entry_header, file_error, header, kind, u32_at, u64_at, Checksum,
+    Wide, ENTRY_HEADER, UNIT,
 };
 use super::{OpenFailure, Rows};
-use exact_store_api::{Batch, Epoch, Refusal, MAX_BATCH_BYTES};
+use exact_store_api::{validate_key, Batch, Epoch, Refusal, MAX_BATCH_BYTES};
 use exact_store_files::{FileLayer, FileNumber, Refusal as FileRefusal};
 
 const PAGE: usize = UNIT as usize;
@@ -147,58 +147,130 @@ impl Frame {
     }
 }
 
+/// The bytes one replay read fetches, unless a record needs more to be whole.
+pub(crate) const SPAN: u64 = 64 * UNIT;
+
 struct Reader<'a, F> {
     files: &'a mut F,
     file: FileNumber,
     extent: u64,
     padding_valid: bool,
     #[cfg(test)]
+    defect: super::checks::Defect,
+    #[cfg(test)]
     ignore_checksum: bool,
-    // The aligned candidate and its packed predecessor can straddle different units.
-    cache: [(u64, [u8; PAGE]); 2],
+    /// The first `held` of `bytes` are the file's from `base`, a unit boundary.
+    base: u64,
+    held: usize,
+    bytes: Vec<u8>,
+    wide: Wide,
 }
 
 impl<F: FileLayer> Reader<'_, F> {
-    fn packet(&mut self, start: u64, pos: &mut u64, mut out: &mut [u8]) -> Result<bool, Refusal> {
-        while !out.is_empty() && *pos < self.extent {
-            let unit = *pos / UNIT;
-            let index = (unit % 2) as usize;
-            let (loaded, contents) = &mut self.cache[index];
-            let base = unit * UNIT;
-            let available = (self.extent - base).min(UNIT) as usize;
-            if *loaded != unit {
-                self.files
-                    .read(self.file, base, &mut contents[..available])
-                    .map_err(file_error)?;
-                *loaded = unit;
-            }
-            let mut local = (*pos - base) as usize;
-            if local == 0 && *pos != start {
-                if available < CONTINUATION {
-                    return Ok(false);
-                }
-                self.padding_valid &= contents[..CONTINUATION] == [0; CONTINUATION];
-                local = CONTINUATION;
-                *pos += CONTINUATION as u64;
-            }
-            let count = out.len().min(available - local);
-            out[..count].copy_from_slice(&contents[local..local + count]);
-            out = &mut out[count..];
-            *pos += count as u64;
+    /// Holds the file from the unit of `keep` to `to`, or says that it ends before `to`.
+    /// Bytes held already are kept and not read again.
+    fn hold(&mut self, keep: u64, to: u64) -> Result<bool, Refusal> {
+        if to > self.extent {
+            return Ok(false);
         }
-        Ok(out.is_empty())
+        let end = self.base + self.held as u64;
+        if keep >= self.base && to <= end {
+            return Ok(true);
+        }
+        let base = keep - keep % UNIT;
+        let kept = if (self.base..=end).contains(&base) {
+            (base - self.base) as usize..self.held
+        } else {
+            0..0
+        };
+        let span = SPAN;
+        #[cfg(test)]
+        let span = if self.defect == super::checks::Defect::ReplayByUnit {
+            UNIT
+        } else {
+            span
+        };
+        let from = base + kept.len() as u64;
+        let more = (to.max(from + span).min(self.extent) - from) as usize;
+        let held = kept.len() + more;
+        if held > self.bytes.len() {
+            // The window is zeroed once, when it is made or must grow for a record.
+            // Zeroed by doubling: built for size, a fill of the whole takes a byte a step.
+            let size = held.max(2 * self.bytes.len());
+            let mut bytes = Vec::new();
+            bytes.try_reserve_exact(size).map_err(|_| Refusal::Full)?;
+            bytes.resize(size.min(64), 0);
+            while bytes.len() < size {
+                bytes.extend_from_within(..bytes.len().min(size - bytes.len()));
+            }
+            bytes[..kept.len()].copy_from_slice(&self.bytes[kept]);
+            self.bytes = bytes;
+        } else {
+            self.bytes.copy_within(kept.clone(), 0);
+        }
+        (self.base, self.held) = (base, held);
+        self.files
+            .read(self.file, from, &mut self.bytes[held - more..held])
+            .map_err(file_error)
+            .map(|()| true)
     }
 
+    /// The next bytes of a record that began at `start`: at most `count` of them at `pos`
+    /// and within its unit, after the continuation that begins a unit inside a record.
+    fn part(
+        &mut self,
+        keep: u64,
+        start: u64,
+        pos: &mut u64,
+        count: usize,
+    ) -> Result<Option<std::ops::Range<usize>>, Refusal> {
+        if *pos % UNIT == 0 && *pos != start {
+            if !self.hold(keep, *pos + CONTINUATION as u64)? {
+                return Ok(None);
+            }
+            let at = (*pos - self.base) as usize;
+            self.padding_valid &= self.bytes[at..at + CONTINUATION] == [0; CONTINUATION];
+            *pos += CONTINUATION as u64;
+        }
+        let count = (count as u64).min(UNIT - *pos % UNIT);
+        if !self.hold(keep, *pos + count)? {
+            return Ok(None);
+        }
+        let at = (*pos - self.base) as usize;
+        *pos += count;
+        Ok(Some(at..at + count as usize))
+    }
+
+    fn fill(
+        &mut self,
+        keep: u64,
+        start: u64,
+        pos: &mut u64,
+        mut out: &mut [u8],
+    ) -> Result<bool, Refusal> {
+        while !out.is_empty() {
+            let Some(part) = self.part(keep, start, pos, out.len())? else {
+                return Ok(false);
+            };
+            let (head, rest) = out.split_at_mut(part.len());
+            head.copy_from_slice(&self.bytes[part]);
+            out = rest;
+        }
+        Ok(true)
+    }
+
+    /// The complete record at `start` that `wanted` accepts. The file stays held from
+    /// `keep`, and so does the whole of a record within the batch bound.
     fn record(
         &mut self,
+        keep: u64,
         start: u64,
         wanted: &dyn Fn(&Prefix) -> bool,
-        scratch: &mut Vec<u8>,
     ) -> Result<Option<Record>, Refusal> {
         self.padding_valid = true;
         let mut end = start;
         let mut prefix = [0; PREFIX];
-        if !self.packet(start, &mut end, &mut prefix)? {
+        if !self.fill(keep, start, &mut end, &mut prefix)? {
             return Ok(None);
         }
         let Some(record) = Prefix::read(&prefix).filter(wanted) else {
@@ -207,28 +279,28 @@ impl<F: FileLayer> Reader<'_, F> {
         if record.length as u64 + 4 > self.extent - end {
             return Ok(None);
         }
-        // The stated length is untrusted: bytes above the batch bound are verified
-        // through the same buffer and not kept.
-        let keep = record.length.min(MAX_BATCH_BYTES);
-        if scratch.len() < keep {
-            scratch
-                .try_reserve(keep - scratch.len())
-                .map_err(|_| Refusal::Full)?;
-            scratch.resize(keep, 0);
+        // The stated length is untrusted: a record above the batch bound is verified
+        // a span at a time and not held.
+        let whole = record.length <= MAX_BATCH_BYTES;
+        let framed = framed_length(start, RECORD_OVERHEAD + record.length.min(MAX_BATCH_BYTES));
+        if whole && !self.hold(keep, start + framed as u64)? {
+            return Ok(None);
         }
+        let body = end;
         let mut sum = Checksum::default();
         sum.update(&prefix);
         let mut left = record.length;
         while left != 0 {
-            let part = &mut scratch[..left.min(keep)];
-            if !self.packet(start, &mut end, part)? {
+            let keep = if whole { keep } else { end };
+            let Some(part) = self.part(keep, start, &mut end, left)? else {
                 return Ok(None);
-            }
-            sum.update(part);
+            };
             left -= part.len();
+            self.wide.update(&mut sum, &self.bytes[part]);
         }
         let mut trailer = [0; 4];
-        if !self.packet(start, &mut end, &mut trailer)? {
+        let keep = if whole { keep } else { end };
+        if !self.fill(keep, start, &mut end, &mut trailer)? {
             return Ok(None);
         }
         let crc = sum.finish();
@@ -236,10 +308,66 @@ impl<F: FileLayer> Reader<'_, F> {
         #[cfg(test)]
         let valid = valid || self.ignore_checksum;
         Ok(valid.then_some(Record {
+            body,
             end,
             crc,
             prefix: record,
         }))
+    }
+
+    /// Stores the entries of the held record that began at `start`, in their order, each
+    /// key and value copied once to the memtable. Says whether they fill `left` bytes
+    /// at `pos` with valid keys.
+    fn entries(
+        &mut self,
+        start: u64,
+        mut pos: u64,
+        mut left: usize,
+        rows: &mut Rows,
+    ) -> Result<bool, Refusal> {
+        #[cfg(test)]
+        let mut seen = false;
+        while left != 0 {
+            let mut header = [0; ENTRY_HEADER];
+            if left < ENTRY_HEADER || !self.fill(start, start, &mut pos, &mut header)? {
+                return Ok(false);
+            }
+            let key = u16::from_le_bytes([header[0], header[1]]) as usize;
+            let value = u32_at(&header, 2).filter(|&length| length != u32::MAX);
+            let value = value.map(|length| length as usize);
+            let size = key + value.unwrap_or(0);
+            left -= ENTRY_HEADER;
+            if size > left {
+                return Ok(false);
+            }
+            left -= size;
+            #[cfg(test)]
+            {
+                use super::checks::Defect;
+                if self.defect == Defect::DropLastEdit && seen && left == 0 {
+                    break;
+                }
+                if self.defect == Defect::ReplayPerEntry {
+                    std::hint::black_box(vec![0u8; key]);
+                }
+                seen = true;
+            }
+            let buffer = rows.room(size);
+            let mut copied = 0;
+            while copied != size {
+                let Some(part) = self.part(start, start, &mut pos, size - copied)? else {
+                    return Ok(false);
+                };
+                copied += part.len();
+                rows.buffers[buffer].extend(&self.bytes[part]);
+            }
+            let stored = &rows.buffers[buffer];
+            if validate_key(&stored[stored.len() - size..][..key]).is_err() {
+                return Ok(false);
+            }
+            rows.link(buffer, key, value);
+        }
+        Ok(true)
     }
 }
 
@@ -267,6 +395,7 @@ impl Prefix {
 }
 
 struct Record {
+    body: u64,
     end: u64,
     crc: u32,
     prefix: Prefix,
@@ -283,7 +412,12 @@ pub(crate) fn validate(
         file,
         extent: head.extent,
         padding_valid: true,
-        cache: [(0, [0; PAGE]); 2],
+        base: 0,
+        held: 0,
+        bytes: Vec::new(),
+        wide: Wide::new(),
+        #[cfg(test)]
+        defect,
         #[cfg(test)]
         ignore_checksum: defect == super::checks::Defect::Checksum,
     };
@@ -295,23 +429,24 @@ pub(crate) fn validate(
         previous: head.previous,
     };
     let mut rows = Rows::default();
-    let mut scratch = Vec::new();
     loop {
         let aligned = boundary(log.end)?;
         let next = log.number.checked_add(1);
         let previous = log.previous;
         let mut found = None;
+        let mut start = aligned;
         if aligned != log.end {
             let flushed = |p: &Prefix| p.chains(next, previous) && p.through >= log.number;
-            found = reader.record(aligned, &flushed, &mut scratch)?;
+            found = reader.record(log.end, aligned, &flushed)?;
         }
         if found.is_none() {
-            found = reader.record(log.end, &|_| true, &mut scratch)?;
+            start = log.end;
+            found = reader.record(log.end, log.end, &|_| true)?;
         }
         let sequence = || damage("complete log record does not follow its predecessor");
         let Some(record) = found else {
             let nearby = |p: &Prefix| Some(p.number) == next || p.previous == previous;
-            if aligned != log.end && reader.record(aligned, &nearby, &mut scratch)?.is_some() {
+            if aligned != log.end && reader.record(log.end, aligned, &nearby)?.is_some() {
                 return Err(sequence());
             }
             break;
@@ -320,26 +455,14 @@ pub(crate) fn validate(
         if !prefix.chains(next, previous) || prefix.through >= prefix.number {
             return Err(sequence());
         }
-        let entries = || damage("complete log record has invalid entries or continuation");
-        if !reader.padding_valid || prefix.length > MAX_BATCH_BYTES {
-            return Err(entries());
-        }
-        let mut edits = &scratch[..prefix.length];
-        #[cfg(test)]
-        let mut seen = false;
-        while let Some((key, value)) = decode_entry(&mut edits) {
-            #[cfg(test)]
-            {
-                if defect == super::checks::Defect::DropLastEdit && seen && edits.is_empty() {
-                    break;
-                }
-                seen = true;
-            }
-            rows.apply(key, value);
-        }
         // The rows are dropped with the refusal, so an entry is applied as it decodes.
-        if !edits.is_empty() {
-            return Err(entries());
+        if !reader.padding_valid
+            || prefix.length > MAX_BATCH_BYTES
+            || !reader.entries(start, record.body, prefix.length, &mut rows)?
+        {
+            return Err(damage(
+                "complete log record has invalid entries or continuation",
+            ));
         }
         log = Log {
             end: record.end,
@@ -353,10 +476,9 @@ pub(crate) fn validate(
     let aligned = boundary(log.end)?;
     let mut keep = head.extent.min(aligned);
     if keep > log.end {
-        let mut tail = [0; PAGE];
-        let tail = &mut tail[..(keep - log.end) as usize];
-        let mut at = log.end;
-        if !reader.packet(at, &mut at, tail)? || tail.iter().any(|&byte| byte != 0) {
+        reader.hold(log.end, keep)?;
+        let tail = (log.end - reader.base) as usize..(keep - reader.base) as usize;
+        if reader.bytes[tail].iter().any(|&byte| byte != 0) {
             keep = log.end;
         }
     }
@@ -367,12 +489,16 @@ pub(crate) fn validate(
     let mut probe = aligned;
     while probe < head.extent {
         let later = |p: &Prefix| p.through > log.number && p.through < p.number;
-        if reader.record(probe, &later, &mut scratch)?.is_some() && reader.padding_valid {
+        if reader.record(probe, probe, &later)?.is_some() && reader.padding_valid {
             return Err(damage(
                 "a surviving record proves that flushed log data is missing",
             ));
         }
         probe = boundary(probe.checked_add(1).ok_or(Refusal::Full)?)?;
+    }
+    #[cfg(test)]
+    if defect == super::checks::Defect::ReplayKeepsLog {
+        rows.buffers.push(vec![0; head.extent as usize]);
     }
     Ok((log, rows, keep))
 }

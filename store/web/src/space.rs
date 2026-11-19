@@ -270,12 +270,7 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
             .chain(self.state.frozen)
             .chain(self.state.run.map(|run| run.number))
             .chain(self.requests.needed.iter().copied())
-            .chain(
-                self.retired
-                    .iter()
-                    .flat_map(|retired| retired.files)
-                    .flatten(),
-            )
+            .chain(self.retired.iter().flat_map(|&retired| retired).flatten())
         {
             numbers.insert(number, 0);
         }

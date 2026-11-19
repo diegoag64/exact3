@@ -820,3 +820,82 @@ export async function readings() {
     return {samples, strictRow, strictBatch, point, window, openMs, churn};
   } finally { store.stop(); reopened.stop(); }
 }
+
+// A reading, not a check: the platform's read alone, 4 MiB taken a unit a call and a span
+// a call through a synchronous handle, eight passes a timing.
+async function readAlone(bytes = 4 << 20) {
+  const code = `onmessage = async ({data: bytes}) => {
+    const root = await navigator.storage.getDirectory();
+    const file = await (await root.getFileHandle('open-rate-read', {create: true})).createSyncAccessHandle();
+    file.truncate(0);
+    file.write(new Uint8Array(bytes).fill(7), {at: 0});
+    file.flush();
+    const time = size => {
+      const buffer = new Uint8Array(size), times = [];
+      for (let run = 0; run < 5; run++) {
+        const start = performance.now();
+        for (let pass = 0; pass < 8; pass++) for (let at = 0; at < bytes; at += size) file.read(buffer, {at});
+        times.push((performance.now() - start) / 8);
+      }
+      return times.sort((a, b) => a - b)[2];
+    };
+    const result = {unitMs: time(4096), spanMs: time(262144)};
+    file.close();
+    await root.removeEntry('open-rate-read');
+    postMessage(result);
+  };`;
+  const port = new Worker(URL.createObjectURL(new Blob([code], {type: 'text/javascript'})));
+  try {
+    return await new Promise((resolve, reject) => {
+      port.onmessage = ({data}) => resolve(data);
+      port.onerror = event => reject(Error(event.message));
+      port.postMessage(bytes);
+    });
+  } finally { port.terminate(); }
+}
+
+// A reading, not a check: what an open costs over a live log of 4 MiB in each shape of
+// LLP 1172.026.004 §5, in a worker that has the module (warm) and in a new one (cold),
+// beside the same over a log with no record.
+export async function openRates() {
+  const idle = {sliceBytes: 32768, rewriteFloor: 1n << 40n, rewriteRatio: 8n, backpressureBytes: 64n << 20n};
+  const median = times => times.sort((a, b) => a - b)[times.length >> 1];
+  const shapes = {
+    empty: async () => {},
+    strict: async store => { for (let i = 0; i < 1022; i++) await commit(store, edits(i, 1, contents(7))); },
+    batches: async store => {
+      for (let i = 0; i < 121; i++) await commit(store, edits(i * 100, 100, contents(7)), false);
+      await commit(store, []);
+    },
+    large: async store => {
+      await commit(store, [[keyFor(0), new Uint8Array((4 << 20) - 46).fill(7)]], false);
+      await commit(store, []);
+    },
+  };
+  const result = {};
+  for (const [shape, write] of Object.entries(shapes)) {
+    const name = `open-rate-${shape}`;
+    const writer = worker();
+    try {
+      await open(writer, name, 1n, idle);
+      await write(writer);
+      await writer.call('close');
+    } finally { writer.stop(); }
+    // Three new workers give the cold reading, and the last of them 15 more opens.
+    const cold = [], warm = [];
+    for (let fresh = 0; fresh < 3; fresh++) {
+      const store = worker();
+      try {
+        for (let i = 0; i < (fresh === 2 ? 16 : 1); i++) {
+          const start = performance.now();
+          await open(store, name, 1n, idle);
+          (i === 0 ? cold : warm).push(performance.now() - start);
+          await store.call('close');
+        }
+      } finally { store.stop(); }
+    }
+    result[shape] = {coldMs: median(cold), warmMs: median(warm), warmLeastMs: warm[0]};
+  }
+  try { result.read = await readAlone(); } catch (error) { result.read = {error: String(error)}; }
+  return result;
+}

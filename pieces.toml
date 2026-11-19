@@ -1278,6 +1278,7 @@ seeded = "cargo test -p exact-store-web seeded_"
 ceiling = 3000
 grow = [
     [-6, "Publish a freeze in one call and retain the split cut only as a test seed"],
+    [157, "An open's law (LLP 1172.026.004 §5): the memtable as buffers and ordered 16-byte handles (211 lines), a replay that reads the log 256 KiB a call and verifies and copies from that window (110), and the eight-table checksum a replay builds (23). The map of owned keys and values, the reader of a unit a call, the replay's scratch buffer and the sliced drop of a frozen memtable are deleted (63)."],
 ]
 
 [[piece]]

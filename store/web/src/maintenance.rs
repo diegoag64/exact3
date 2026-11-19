@@ -91,8 +91,7 @@ impl Rewrite {
         let mut input = budget;
         let after = self.after.clone();
         let mut edits = frozen
-            .map
-            .range::<[u8], _>((Excluded(after.as_slice()), Unbounded))
+            .range(Excluded(after.as_slice()), Unbounded)
             .peekable();
         while output > 0 {
             let pending = match self.stage {
@@ -129,9 +128,7 @@ impl Rewrite {
                         })?;
                     }
                     let old = self.cursor.entry();
-                    let frozen = edits
-                        .peek()
-                        .map(|(key, value)| (key.as_slice(), value.as_deref()));
+                    let frozen = edits.peek().copied();
                     let key = match (old.map(|(key, _)| key), frozen.map(|(key, _)| key)) {
                         (Some(a), Some(b)) => a.min(b),
                         (Some(key), None) | (None, Some(key)) => key,
@@ -220,25 +217,6 @@ impl Rewrite {
     }
 }
 
-pub(crate) struct Retired {
-    pub(crate) files: [Option<FileNumber>; 2],
-    rows: Rows,
-}
-
-impl Retired {
-    fn slice(&mut self, mut budget: usize) -> bool {
-        while budget > 0 {
-            if let Some((key, value)) = self.rows.map.pop_first() {
-                budget =
-                    budget.saturating_sub(ENTRY_HEADER + key.len() + value.map_or(0, |v| v.len()));
-            } else {
-                break;
-            }
-        }
-        self.rows.map.is_empty()
-    }
-}
-
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) enum Slice {
     Idle,
@@ -305,15 +283,12 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
             self.pressed = false;
             return Ok(Slice::Idle);
         }
-        if let Some(retired) = &mut self.retired {
-            if retired.slice(self.options.slice_bytes) {
-                let finished = retired.files;
-                self.prune_finished()?;
-                self.requests
-                    .finished
-                    .extend(finished.into_iter().flatten());
-                self.retired = None;
-            }
+        if let Some(finished) = self.retired {
+            self.prune_finished()?;
+            self.requests
+                .finished
+                .extend(finished.into_iter().flatten());
+            self.retired = None;
             return Ok(if self.owes_work() {
                 Slice::More
             } else {
@@ -523,10 +498,9 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
             index: rewrite.index,
             max_key: rewrite.max_key,
         });
-        self.retired = Some(Retired {
-            files: [self.state.frozen, self.state.run.map(|run| run.number)],
-            rows: std::mem::take(&mut self.frozen),
-        });
+        // The frozen memtable is a few buffers, so it is dropped here in one step.
+        self.retired = Some([self.state.frozen, self.state.run.map(|run| run.number)]);
+        self.frozen = Rows::default();
         if let Some(file) = self.state.frozen {
             self.quota.retire(file, self.frozen_extent);
         }

@@ -8,7 +8,9 @@ mod full;
 mod full_schedule;
 mod law;
 mod maintenance;
+mod open_law;
 mod reads;
+mod rows;
 mod run;
 mod run_law;
 mod upgrade;
@@ -81,6 +83,9 @@ pub(super) enum Defect {
     NoPressure,
     FreezeWithoutRoom,
     EagerPressure,
+    ReplayPerEntry,
+    ReplayByUnit,
+    ReplayKeepsLog,
 }
 
 type Writers = Rc<RefCell<BTreeSet<Epoch>>>;
