@@ -202,3 +202,72 @@ fn seeded_commit_in_unnamed_log() {
         Err(Finding::Rows(Phase::Commit))
     );
 }
+
+#[test]
+fn unfinished_run_flush_cannot_publish_a_replacement() {
+    let dir = Path::new(DIR);
+    let value = vec![17; 1_200_000];
+    for refuse in [false, true] {
+        let driver = Driver::new(TestHost::default());
+        let disk = driver.prepare(dir);
+        let mut store = driver.open(dir, 1).unwrap();
+        let batch = Batch::new([exact_store_api::Operation::Put(vec![1], value.clone())]).unwrap();
+        store.commit(&batch, Durability::Strict).unwrap();
+        let limit = (1 << 20) - store.options.slice_bytes as u64;
+        for _ in 0..40 {
+            if store
+                .rewrite
+                .as_ref()
+                .is_some_and(|run| run.offset >= limit)
+            {
+                break;
+            }
+            serve(&disk, &store, true);
+            assert_eq!(store.maintain(), Ok(true));
+        }
+        let run = store.rewrite.as_ref().unwrap();
+        assert!((limit..1 << 20).contains(&run.offset));
+        let remaining = (1 << 20) - run.offset;
+        let abandoned = run.file;
+        let manifest = store.state;
+        let needed = store.needed().to_vec();
+        let before = driver.host.counts.get();
+        let reason = "replacement run flush refused";
+        if refuse {
+            disk.fail_at(
+                before.total() as usize + 2,
+                FileRefusal::Host(reason.into()),
+            );
+        }
+        let expected = if refuse {
+            Err(Refusal::HostFailure(reason.into()))
+        } else {
+            Ok(true)
+        };
+        assert_eq!(store.maintain(), expected);
+        let after = driver.host.counts.get();
+        assert_eq!(
+            (after.writes - before.writes, after.flushes - before.flushes),
+            (1, 1)
+        );
+        assert_eq!(after.written_bytes - before.written_bytes, remaining);
+        assert_eq!(store.state, manifest);
+        assert_eq!(store.needed(), needed);
+        assert!(store.finished().is_empty());
+
+        let crashed = Files::from_image(disk.crash().resolve("-").unwrap());
+        let reopened = Driver::new(TestHost::with_disk(crashed.clone()));
+        let mut store = reopened.open(dir, 1).unwrap();
+        assert_eq!(store.state, manifest);
+        assert_ne!(store.rewrite.as_ref().unwrap().file, abandoned);
+        assert_eq!(store.get(&[1]).unwrap().as_deref(), Some(value.as_slice()));
+        for _ in 0..64 {
+            serve(&crashed, &store, true);
+            if !store.maintain().unwrap() {
+                break;
+            }
+        }
+        assert!(!store.owes_work());
+        assert_eq!(store.get(&[1]).unwrap().as_deref(), Some(value.as_slice()));
+    }
+}

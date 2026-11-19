@@ -5,6 +5,8 @@ use exact_store_api::Refusal;
 use exact_store_files::{FileInventory, FileLayer, FileNumber};
 use std::ops::Bound::{Excluded, Unbounded};
 
+const RUN_FLUSH_BYTES: usize = 1 << 20;
+
 enum Stage {
     Rows,
     Index,
@@ -18,7 +20,7 @@ pub(crate) struct Rewrite {
     last: u64,
     rows: u64,
     max_key: usize,
-    flushed: bool,
+    flushed: u64,
     stage: Stage,
     after: Vec<u8>,
     cursor: Cursor,
@@ -36,7 +38,7 @@ impl Rewrite {
             last,
             rows: 0,
             max_key: 0,
-            flushed: false,
+            flushed: 0,
             offset: 0,
             stage: Stage::Rows,
             after: Vec::new(),
@@ -78,7 +80,14 @@ impl Rewrite {
         {
             self.cursor.advance();
         }
-        let mut output = budget;
+        let flush_bytes = RUN_FLUSH_BYTES;
+        #[cfg(test)]
+        let flush_bytes = if defect == super::checks::Defect::FlushRunAtEnd {
+            usize::MAX
+        } else {
+            flush_bytes
+        };
+        let mut output = budget.min(flush_bytes - (self.offset - self.flushed) as usize);
         let mut input = budget;
         let after = self.after.clone();
         let mut edits = frozen
@@ -192,6 +201,10 @@ impl Rewrite {
                 Stage::Ready { .. } => break,
             }
         }
+        if self.offset - self.flushed == flush_bytes as u64 && self.ready().is_none() {
+            files.flush(self.file).map_err(file_error)?;
+            self.flushed = self.offset;
+        }
         Ok(())
     }
 
@@ -239,9 +252,16 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         if self.defect == super::checks::Defect::RewriteTooSoon && self.log.end > UNIT {
             return true;
         }
+        let extent_trigger = self.options.backpressure_bytes / 4;
+        #[cfg(test)]
+        let extent_trigger = if self.defect == super::checks::Defect::LateExtentRewrite {
+            self.options.backpressure_bytes
+        } else {
+            extent_trigger
+        };
         self.rewrite.is_some()
             || self.retired.is_some()
-            || self.uncompacted() > self.options.backpressure_bytes
+            || self.uncompacted() > extent_trigger
             || self.record_rewrite_due()
     }
 
@@ -468,14 +488,14 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
             #[cfg(test)]
             self.defect,
         )?;
-        if !rewrite.flushed {
+        if rewrite.flushed != file.length {
             let flush = true;
             #[cfg(test)]
             let flush = flush && self.defect != super::checks::Defect::RunBeforeFlush;
             if flush {
                 files.flush(file.number).map_err(file_error)?;
             }
-            rewrite.flushed = true;
+            rewrite.flushed = file.length;
             return Ok(());
         }
         let slot = publish(

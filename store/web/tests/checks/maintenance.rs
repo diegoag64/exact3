@@ -32,7 +32,7 @@ fn cycle(defect: Defect) -> Result<usize, &'static str> {
             }
         }
         slices += 1;
-        if slices > 16 {
+        if slices > 32 {
             return Err("maintenance ignored an opened handle");
         }
         if !owed {
@@ -88,7 +88,7 @@ fn allowance_check(defect: Defect) -> Result<(), &'static str> {
 fn an_unserved_host_defers_only_after_the_backpressure_bound() {
     let dir = Path::new("");
     let mut driver = Driver::new(TestHost::default());
-    driver.inner = driver.inner.with_commit_slice_limit(128);
+    driver.inner = driver.inner.with_commit_slice_limit(256);
     driver.inner.options.backpressure_bytes = exact_store_api::MAX_BATCH_BYTES as u64 + 1;
     let disk = driver.prepare(dir);
     let mut store = driver.inner.open(dir, 1).unwrap();
@@ -412,6 +412,7 @@ fn seeded_rewrite_starts_on_alignment_padding() {
 }
 
 const UNBOUNDED_COMMIT: &str = "a pressured commit completed more than one maintenance slice";
+const REPEATED_FLUSH: &str = "an empty strict commit grew an already pressured, flushed log";
 const BLOCKED_FLUSH: &str = "flush-only strict commit waited for a file request";
 
 fn pressured_commit_check(empty: bool, defect: Defect) -> Result<(), &'static str> {
@@ -441,6 +442,11 @@ fn pressured_commit_check(empty: bool, defect: Defect) -> Result<(), &'static st
         );
         assert_eq!(store.needed(), [3, 4]);
         assert_eq!(store.backpressure_count(), 0);
+        let flushed = disk.crash();
+        store.commit(&Batch::default(), Durability::Strict).unwrap();
+        if disk.crash() != flushed {
+            return Err(REPEATED_FLUSH);
+        }
         let durable = Driver::new(TestHost::with_disk(Files::from_image(
             disk.crash().resolve("-").unwrap(),
         )));
@@ -488,6 +494,7 @@ fn seeded_unbounded_commit_and_blocked_flush() {
     for (empty, defect, reason) in [
         (false, Defect::UnboundedCommit, UNBOUNDED_COMMIT),
         (true, Defect::BlockFlushOnly, BLOCKED_FLUSH),
+        (true, Defect::RepeatPressureFlush, REPEATED_FLUSH),
     ] {
         assert_eq!(pressured_commit_check(empty, defect), Err(reason));
         println!("{reason}");

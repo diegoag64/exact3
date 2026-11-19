@@ -243,12 +243,16 @@ async function burst(name, instrumented) {
 }
 
 async function settle(store, reason, limit = 2000) {
-  let peak = 0;
+  const times = [];
   for (let i = 0; i < limit; i++) {
     const start = performance.now();
     const more = await store.call('maintain');
-    peak = Math.max(peak, performance.now() - start);
-    if (!more) return {steps: i + 1, peak};
+    times.push(performance.now() - start);
+    if (!more) {
+      times.sort((a, b) => a - b);
+      const at = p => times[Math.ceil(times.length * p) - 1];
+      return {steps: times.length, p50: at(.5), p95: at(.95), p99: at(.99), peak: at(1)};
+    }
   }
   throw Error(reason);
 }
@@ -460,6 +464,7 @@ export async function browserCases(expected) {
   await coldWriters();
   await interruptedDestroy();
   const maintenance = await cycle('cycle-real');
+  await interruptedRewrite();
   await reopen('reopen-close', undefined, false);
   await reopen('reopen-kill', undefined, true);
   await burst('burst', development);
@@ -495,6 +500,27 @@ async function populate(store, size) {
     await commit(store, edits(i, Math.min(1000, size - i), contents(41)), false);
   }
   await commit(store, []);
+}
+
+async function interruptedRewrite() {
+  const first = worker(), second = worker();
+  const name = 'interrupted-rewrite';
+  try {
+    await open(first, name);
+    await populate(first, 4000);
+    const [, run] = await first.call('needed');
+    for (let step = 0; step < 40; step++) {
+      same(await first.call('maintain'), true, 'rewrite still in progress');
+    }
+    same((await first.call('needed'))[0], run, 'replacement still unpublished');
+    same(await first.call('finished'), [], 'unpublished rewrite retains its input');
+    first.stop();
+    await retryOpen(second, name, 2n);
+    same(await get(second, keyFor(3999)), contents(41), 'abort recovered the strict batch');
+    await settle(second, 'aborted rewrite never republished');
+    same(await get(second, keyFor(3999)), contents(41), 'republished run retained the strict batch');
+    await second.call('close');
+  } finally { first.stop(); second.stop(); }
 }
 
 function assertCommitLaw(counts) {
@@ -553,7 +579,6 @@ export async function workLaw() {
 }
 
 export async function readings() {
-  const threshold = {sliceBytes: 65536, rewriteFloor: 65536n, rewriteRatio: 8n, backpressureBytes: 256n << 20n};
   const store = worker(), reopened = worker();
   const samples = 128;
   async function sample(call) {
@@ -567,7 +592,7 @@ export async function readings() {
     return {p50: (times[63] + times[64]) / 2, p99: times[Math.ceil(samples * .99) - 1]};
   }
   try {
-    await open(store, 'readings', 1n, threshold);
+    await open(store, 'readings', 1n);
     await populate(store, 64000);
     const coldRun = await settle(store, 'reading run never published');
     if (coldRun.steps < 2) throw Error('reading did not reach a run');
@@ -588,7 +613,7 @@ export async function readings() {
     if (churn.steps < 2) throw Error('reading did not enter a churn cycle');
     await store.call('close');
     const start = performance.now();
-    await open(reopened, 'readings', 1n, threshold);
+    await open(reopened, 'readings', 1n);
     const openMs = performance.now() - start;
     same(await get(reopened, keyFor(0)), contents(18), 'reading reopened retained state');
     await reopened.call('close');

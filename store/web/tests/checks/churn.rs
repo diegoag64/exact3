@@ -7,6 +7,13 @@ pub(super) struct Volume {
     pub(super) bytes: Rc<RefCell<BTreeMap<FileNumber, Vec<u8>>>>,
     pub(super) counts: Rc<Cell<Calls>>,
     pub(super) read_trace: ReadCalls,
+    flush_trace: Option<Rc<RefCell<FlushTrace>>>,
+}
+
+#[derive(Default)]
+struct FlushTrace {
+    pending: BTreeMap<FileNumber, u64>,
+    last: Option<(FileNumber, u64)>,
 }
 
 impl Volume {
@@ -79,13 +86,16 @@ impl FileLayer for Volume {
             calls.written_bytes += data.len() as u64;
         });
         let mut bytes = self.bytes.borrow_mut();
-        let file = bytes.get_mut(&file).ok_or(FileRefusal::NotFound)?;
+        let contents = bytes.get_mut(&file).ok_or(FileRefusal::NotFound)?;
         let at = usize::try_from(at).map_err(|_| FileRefusal::NoSpace)?;
         let end = at.checked_add(data.len()).ok_or(FileRefusal::NoSpace)?;
-        if end > file.len() {
-            file.resize(end, 0);
+        if end > contents.len() {
+            contents.resize(end, 0);
         }
-        file[at..end].copy_from_slice(data);
+        contents[at..end].copy_from_slice(data);
+        if let Some(trace) = &self.flush_trace {
+            *trace.borrow_mut().pending.entry(file).or_default() += data.len() as u64;
+        }
         Ok(())
     }
 
@@ -102,11 +112,14 @@ impl FileLayer for Volume {
 
     fn flush(&mut self, file: FileNumber) -> Result<(), FileRefusal> {
         self.count(|calls| calls.flushes += 1);
-        self.bytes
-            .borrow()
-            .get(&file)
-            .map(|_| ())
-            .ok_or(FileRefusal::NotFound)
+        if !self.bytes.borrow().contains_key(&file) {
+            return Err(FileRefusal::NotFound);
+        }
+        if let Some(trace) = &self.flush_trace {
+            let mut trace = trace.borrow_mut();
+            trace.last = Some((file, trace.pending.remove(&file).unwrap_or(0)));
+        }
+        Ok(())
     }
 }
 
@@ -146,7 +159,7 @@ fn settle(store: &mut WebStore<Volume>, volume: &Volume) {
     }
 }
 
-fn strict_churn(rows: u32, key_len: usize, value_len: usize) {
+fn settled_run(rows: u32, key_len: usize, value_len: usize) -> (WebStore<Volume>, Volume) {
     let volume = Volume::new();
     let initial = Options {
         rewrite_floor: 0,
@@ -165,8 +178,13 @@ fn strict_churn(rows: u32, key_len: usize, value_len: usize) {
     }
     store.commit(&Batch::default(), Durability::Strict).unwrap();
     settle(&mut store, &volume);
-    let run_len = store.state.run.unwrap().length;
     store.options = Options::default();
+    (store, volume)
+}
+
+fn strict_churn(rows: u32, key_len: usize, value_len: usize) {
+    let (mut store, volume) = settled_run(rows, key_len, value_len);
+    let run_len = store.state.run.unwrap().length;
 
     let record = (key_len + value_len + 38) as u64;
     let record_bound = store
@@ -174,7 +192,7 @@ fn strict_churn(rows: u32, key_len: usize, value_len: usize) {
         .rewrite_floor
         .max(run_len / store.options.rewrite_ratio.get());
     let record_rows = record_bound / record + 1;
-    let extent_rows = store.options.backpressure_bytes / format::UNIT + 1;
+    let extent_rows = (16 << 20) / format::UNIT + 1;
     let cycle_rows = record_rows.min(extent_rows);
     let mut cycles = 0;
     let mut forced = 0;
@@ -216,6 +234,7 @@ fn strict_churn(rows: u32, key_len: usize, value_len: usize) {
         store.get(&key(rows - 1, key_len)).unwrap(),
         Some(vec![42; value_len])
     );
+    disk_reading(&volume, rows, key_len, value_len);
     // New run and log files occupy new extents. The manifest writes reuse its slots.
     let charged = extent + cycles * (run_len + format::UNIT);
     let logical = u64::from(rows) * (key_len + value_len) as u64;
@@ -233,6 +252,7 @@ fn single_strict_commit_churn() {
     for (key, value) in [(4, 16), (40, 300)] {
         strict_churn(1_000, key, value);
     }
+    grouped_churn(1_000);
 }
 
 #[test]
@@ -242,5 +262,249 @@ fn hourly_single_strict_commit_churn() {
         for (key, value) in [(4, 16), (40, 300)] {
             strict_churn(rows, key, value);
         }
+        grouped_churn(rows);
     }
+}
+
+// Eight slices at 5 ms leave room for 25 arrivals per second before commit time.
+fn scheduled(rows: u32, width: u32, defect: Defect) -> Result<(), (u32, Refusal)> {
+    let (mut store, volume) = settled_run(rows, 40, 300);
+    if rows == 512_000 {
+        assert!(store.state.run.unwrap().length / 8 > 16 << 20);
+    }
+    store.defect = defect;
+    if defect == Defect::LateExtentRewrite {
+        store.options.backpressure_bytes = 16 << 20;
+    }
+    let mut peak_extent = 0;
+    let mut cycles = 0;
+    let start = Instant::now();
+    for commit in 1..=30_000 {
+        let strict = width == 1 || commit % 20 == 0;
+        let batch = Batch::new((0..width).map(|i| {
+            let row = ((commit - 1) * width + i) % rows;
+            Operation::Put(key(row, 40), vec![42; 300])
+        }))
+        .unwrap();
+        let before = volume.counts.get();
+        store
+            .commit(
+                &batch,
+                if strict {
+                    Durability::Strict
+                } else {
+                    Durability::Relaxed
+                },
+            )
+            .map_err(|refusal| (commit, refusal))?;
+        let after = volume.counts.get();
+        assert_eq!(
+            (
+                after.lengths - before.lengths,
+                after.reads - before.reads,
+                after.writes - before.writes,
+                after.flushes - before.flushes,
+                after.trims - before.trims
+            ),
+            (2, 2, 1, u64::from(strict), 0),
+            "{rows} rows, width {width}, commit {commit}"
+        );
+        assert_eq!(store.backpressure_count(), 0);
+        peak_extent = peak_extent.max(store.uncompacted());
+        let prior = store.state.run;
+        for _ in 0..8 {
+            volume.serve(&store);
+            store.maintain().unwrap();
+        }
+        cycles += u32::from(store.state.run != prior);
+        if cycles == 3 {
+            assert_eq!(store.get(&key(0, 40)).unwrap(), Some(vec![42; 300]));
+            println!(
+                "scheduled: {rows} rows, width {width}, {commit} commits, {cycles} rewrites, peak extent {peak_extent} B, {:?}",
+                start.elapsed()
+            );
+            return Ok(());
+        }
+    }
+    panic!("{rows} rows, width {width}: only {cycles} rewrites in 30,000 commits");
+}
+
+#[test]
+fn scheduled_commits_at_1000_and_64000_rows() {
+    assert_eq!(Options::default().slice_bytes, 32 << 10);
+    let mut failures = Vec::new();
+    for rows in [1_000, 64_000] {
+        for width in [1, 100] {
+            if let Err(error) = scheduled(rows, width, Defect::None) {
+                failures.push((rows, width, error));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+    assert_eq!(
+        scheduled(64_000, 1, Defect::LateExtentRewrite),
+        Err((4098, Refusal::Busy))
+    );
+}
+
+#[test]
+#[ignore = "three host-paced rewrites at 512,000 rows"]
+fn hourly_scheduled_commits_at_512000_rows() {
+    let results = [
+        scheduled(512_000, 1, Defect::None),
+        scheduled(512_000, 100, Defect::None),
+    ];
+    assert_eq!(results, [Ok(()), Ok(())]);
+    assert_eq!(
+        scheduled(512_000, 100, Defect::LateExtentRewrite),
+        Err((483, Refusal::Busy))
+    );
+}
+
+fn disk_reading(volume: &Volume, rows: u32, key_len: usize, value_len: usize) {
+    let disk = volume.bytes.borrow().values().map(Vec::len).sum::<usize>();
+    let live = rows as usize * (key_len + value_len);
+    println!(
+        "settled: {disk} B on disk / {live} B live = {:.3}",
+        disk as f64 / live as f64
+    );
+}
+
+fn grouped_churn(rows: u32) {
+    let (mut store, volume) = settled_run(rows, 40, 300);
+    let mut cycles = 0;
+    let mut padding = 0;
+    volume.counts.set(Calls::default());
+    let start = Instant::now();
+    for (i, first) in (0..rows).step_by(100).enumerate() {
+        let batch = Batch::new(
+            (first..rows.min(first + 100)).map(|row| Operation::Put(key(row, 40), vec![42; 300])),
+        )
+        .unwrap();
+        let durability = if i % 20 == 19 {
+            Durability::Strict
+        } else {
+            Durability::Relaxed
+        };
+        let before = volume.counts.get().written_bytes;
+        let end = store.log.end;
+        store.commit(&batch, durability).unwrap();
+        padding += store.log.end - end - (volume.counts.get().written_bytes - before);
+        let prior = store.state.run;
+        settle(&mut store, &volume);
+        cycles += u32::from(store.state.run != prior);
+    }
+    let writes = volume.counts.get().written_bytes;
+    let live = u64::from(rows) * 340;
+    assert!(writes + padding <= 16 * live);
+    println!("grouped churn: {rows} rows | writes {writes} B ({:.3} B/B), {padding} B padding, {cycles} cycles | {:?}", writes as f64 / live as f64, start.elapsed());
+    disk_reading(&volume, rows, 40, 300);
+}
+
+const RUN_FLUSH_LIMIT: u64 = 1 << 20;
+const FLUSH_COVERAGE: &str = "one maintenance call flushed more than 1 MiB of run writes";
+
+#[derive(Debug, Default)]
+struct PhaseWork {
+    calls: u64,
+    peak_calls: u64,
+    peak_write: u64,
+    peak_flush: u64,
+    peak_time: std::time::Duration,
+}
+
+fn rewrite_flush_law(rows: u32, defect: Defect) -> Result<(), &'static str> {
+    let (mut store, volume) = settled_run(rows, 40, 300);
+    let old = store.state.run.unwrap();
+    let trace = Rc::new(RefCell::new(FlushTrace::default()));
+    store.files.get_mut().flush_trace = Some(trace.clone());
+    store.options.rewrite_floor = 1;
+    store.options.rewrite_ratio = NonZeroU64::new(u64::MAX).unwrap();
+    store.defect = defect;
+    let batch =
+        Batch::new((0..100).map(|row| Operation::Put(key(row, 40), vec![42; 300]))).unwrap();
+    store.commit(&batch, Durability::Relaxed).unwrap();
+    let mut phases = BTreeMap::<_, PhaseWork>::new();
+    let mut run_flushes = 0;
+    let mut run_covered = 0;
+    let mut peak_run_flush = 0;
+    let before_rewrite = volume.counts.get();
+    for _ in 0..30_000 {
+        volume.serve(&store);
+        let run_file = store.rewrite.as_ref().map(|run| run.file);
+        let phase = if store.retired.is_some() {
+            "reclaim"
+        } else if let Some(run) = &store.rewrite {
+            if run.ready().is_some() {
+                "publish"
+            } else {
+                "rewrite"
+            }
+        } else {
+            "freeze"
+        };
+        let before = volume.counts.get();
+        let start = Instant::now();
+        let more = store.maintain().unwrap();
+        let elapsed = start.elapsed();
+        let after = volume.counts.get();
+        let calls = after.total() - before.total();
+        let written = after.written_bytes - before.written_bytes;
+        let flushes = after.flushes - before.flushes;
+        let flush = trace.borrow_mut().last.take();
+        assert_eq!(flushes, u64::from(flush.is_some()));
+        assert!(calls <= 43 && written <= 32 * 1024);
+        let work = phases.entry(phase).or_default();
+        work.calls += calls;
+        work.peak_calls = work.peak_calls.max(calls);
+        work.peak_time = work.peak_time.max(elapsed);
+        work.peak_write = work.peak_write.max(written);
+        if let Some((file, covered)) = flush {
+            work.peak_flush = work.peak_flush.max(covered);
+            if Some(file) == run_file {
+                peak_run_flush = peak_run_flush.max(covered);
+                run_flushes += 1;
+                run_covered += covered;
+            }
+        }
+        if !more {
+            break;
+        }
+    }
+    let file = store.state.run.unwrap();
+    assert_ne!(old.number, file.number);
+    assert!(!store.owes_work());
+    assert_eq!(run_covered, file.length);
+    let after_rewrite = volume.counts.get();
+    assert_eq!(store.get(&key(99, 40)).unwrap(), Some(vec![42; 300]));
+    println!("flush law: {rows} rows, {run_covered} B run, {run_flushes} run flushes, peak {peak_run_flush} B per run flush, {} file calls, phases {phases:?}",
+        phases.values().map(|work| work.calls).sum::<u64>());
+    assert_eq!(
+        after_rewrite.total() - before_rewrite.total(),
+        phases.values().map(|work| work.calls).sum::<u64>()
+    );
+    if peak_run_flush > RUN_FLUSH_LIMIT {
+        return Err(FLUSH_COVERAGE);
+    }
+    assert_eq!(run_flushes, file.length.div_ceil(RUN_FLUSH_LIMIT));
+    Ok(())
+}
+
+#[test]
+fn rewrite_flush_coverage() {
+    rewrite_flush_law(64_000, Defect::None).unwrap();
+}
+
+#[test]
+#[ignore = "file-call census on a 217 MB rewrite"]
+fn hourly_rewrite_flush_coverage() {
+    rewrite_flush_law(617_000, Defect::None).unwrap();
+}
+
+#[test]
+fn seeded_run_flushes_only_at_publication() {
+    assert_eq!(
+        rewrite_flush_law(64_000, Defect::FlushRunAtEnd),
+        Err(FLUSH_COVERAGE)
+    );
 }

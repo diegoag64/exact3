@@ -48,10 +48,10 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
-            slice_bytes: 64 * 1024,
+            slice_bytes: 32 * 1024,
             rewrite_floor: 256 * 1024,
             rewrite_ratio: NonZeroU64::new(8).unwrap(),
-            backpressure_bytes: 16 * 1024 * 1024,
+            backpressure_bytes: 64 * 1024 * 1024,
         }
     }
 }
@@ -673,8 +673,6 @@ impl<F: FileLayer + FileInventory> Store for WebStore<F> {
             self.stopped = Some(error.clone());
             return Err(error);
         }
-        let reservation = self.reservation(batch, durability);
-        self.reserve(reservation)?;
         let mut waited = false;
         #[cfg(test)]
         if self.defect == checks::Defect::BelowBoundMaintenance && self.owes_work() {
@@ -683,6 +681,14 @@ impl<F: FileLayer + FileInventory> Store for WebStore<F> {
         let flush_only = durability == Durability::Strict && batch.entries().next().is_none();
         #[cfg(test)]
         let flush_only = flush_only && self.defect != checks::Defect::BlockFlushOnly;
+        let already_flushed = self.log.through == self.log.number;
+        #[cfg(test)]
+        let already_flushed = already_flushed && self.defect != checks::Defect::RepeatPressureFlush;
+        if flush_only && already_flushed && self.uncompacted() > self.options.backpressure_bytes {
+            return Ok(());
+        }
+        let reservation = self.reservation(batch, durability);
+        self.reserve(reservation)?;
         if !flush_only {
             let limit = self.commit_slice_limit;
             #[cfg(test)]
