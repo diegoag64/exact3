@@ -6,6 +6,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Instant;
 
+/// Without `--color never`, rustfmt colours its diff whenever `TERM` names a colour terminal, even
+/// into a file, and no hunk line then starts with `-` or `+`.
+pub(super) const SCRIPT: &str = r#"exec rustfmt "+$0" --color never --edition "$1" --check < "$2""#;
+
 /// Each (file, line, category, fix): added conflict markers and overlapping rustfmt hunks.
 /// A file in no local package is not formatted, as `cargo fmt --all` leaves it.
 pub(crate) fn refusals(
@@ -46,9 +50,8 @@ pub(crate) fn refusals(
         let Some(package) = units.owner(file).map(|name| &units.packages[name]) else { continue };
         let (edition, path) = (package.edition.as_str(), root.join(file));
         // From the file's directory, rustfmt reads the configuration that applies to it.
-        let script = r#"exec rustfmt "+$0" --edition "$1" --check < "$2""#;
         let name = path.file_name().unwrap().to_str().ok_or("non UTF-8 file name")?;
-        let args = ["sh", "-c", script, channel, edition, name];
+        let args = ["sh", "-c", SCRIPT, channel, edition, name];
         let text = match capture(path.parent().unwrap(), &args, tools, deadline) {
             Ok(text) => text,
             Err(e) if crate::process::stopped(&e) => return Err(e),

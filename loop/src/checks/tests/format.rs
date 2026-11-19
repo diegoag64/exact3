@@ -185,3 +185,15 @@ fn a_formatter_in_the_source_directory_uses_the_explicit_fixture_toolchain() {
         }
     }
 }
+
+#[test]
+fn the_formatter_writes_plain_hunks_under_a_colour_terminal() {
+    // Seed: without `--color never` each hunk line starts with an escape sequence and none is read.
+    let directory = tempfile::tempdir().unwrap();
+    fs::write(directory.path().join("a.rs"), "fn added( ) {}\n").unwrap();
+    let mut rustfmt = command("sh");
+    rustfmt.args(["-c", super::super::format::SCRIPT, &channel(), "2021", "a.rs"]);
+    let output = rustfmt.env("TERM", "xterm").current_dir(directory.path()).output().unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.lines().any(|line| line == "-fn added( ) {}"), "{text:?}");
+}
