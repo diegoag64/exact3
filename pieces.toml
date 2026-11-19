@@ -768,6 +768,7 @@ grow = [
   [-2, "Replace per-record merge checks with line preservation and keep each unit tied to its owners, inputs, and measured command."],
   [20, "Match a declared awaited diagnostic against the check output and keep preparation failures distinct."],
   [174, "Audit grouped hourly jobs and timing identity collisions, retain base records, and print verbatim repairs."],
+  [39, "Record the hourly processor class and judge quiet readings against budgets only on the calibrated class."],
 ]
 
 [[piece]]

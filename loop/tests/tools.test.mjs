@@ -1,8 +1,40 @@
 import { test, expect } from 'bun:test';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
+
+test('Bun discovers only the source test when target contains copies', () => {
+  const root = mkdtempSync(join(tmpdir(), 'loop-bun-'));
+  try {
+    expect(spawnSync('git', ['init', '--quiet'], { cwd: root }).status).toBe(0);
+    writeFileSync(join(root, '.gitignore'), 'target/\n');
+    const file = 'web/tests/fixture.test.mjs';
+    const paths = [file, `target/toolchain-seeds/src/${file}`, `target/hourly/row/checkout/${file}`];
+    for (const path of paths) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(
+        join(root, path),
+        `import { test } from 'bun:test';
+import { relative } from 'node:path';
+test('fixture', () => console.log('fixture ran: ' + relative(process.cwd(), import.meta.path)));
+`,
+      );
+    }
+    const run = () => {
+      const result = spawnSync(process.execPath, ['test', file], { cwd: root, encoding: 'utf8' });
+      expect(result.status, result.stderr).toBe(0);
+      const marker = 'fixture ran: ';
+      return result.stdout.split('\n').filter(line => line.startsWith(marker))
+        .map(line => line.slice(marker.length)).sort();
+    };
+    expect(run()).toEqual([...paths].sort());
+    writeFileSync(join(root, 'bunfig.toml'), readFileSync(join(import.meta.dir, '../../bunfig.toml')));
+    expect(run()).toEqual([file]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test('tool paths name real Cargo artifacts and refuse stale declared tools', () => {
   const root = mkdtempSync(join(tmpdir(), 'loop-tools-'));

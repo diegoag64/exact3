@@ -157,6 +157,10 @@ path = "loop"
 owner = "loop"
 
 [[owner]]
+path = "bunfig.toml"
+owner = "loop"
+
+[[owner]]
 path = "scripts"
 owner = "loop"
 

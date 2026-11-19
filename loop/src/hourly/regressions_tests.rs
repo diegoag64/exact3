@@ -208,8 +208,8 @@ exclusive = ["build-directory", "cache:held"]
         "removing the shared resource must admit an overlap"
     );
     let (record, _) =
-        super::hourly_run(root, repo.cache.path(), 3, 1, |root, units, commands, start| {
-            super::parallel(root, units, commands, start, 3, 1)
+        super::hourly_run(root, repo.cache.path(), 3, 1, |root, units, commands, start, class| {
+            super::parallel(root, units, commands, start, 3, 1, class)
         })
         .unwrap();
     assert!(record.passed, "{record:?}");
@@ -293,7 +293,9 @@ fn nested_explicit_target_directory_fallback_keeps_shared_ownership() {
             repo.cache.path(),
             2,
             1,
-            |root, units, commands, start| super::parallel(root, units, commands, start, 2, 1),
+            |root, units, commands, start, class| {
+                super::parallel(root, units, commands, start, 2, 1, class)
+            },
         )
         .unwrap();
         let row = record.commands.iter().find(|c| c.command == "sh nested.sh").unwrap();
@@ -334,7 +336,9 @@ fn selected_doctest_row(selection: &str) -> super::Command {
         repo.cache.path(),
         2,
         1,
-        |root, units, commands, start| super::parallel(root, units, commands, start, 2, 1),
+        |root, units, commands, start, class| {
+            super::parallel(root, units, commands, start, 2, 1, class)
+        },
     )
     .unwrap();
     record.commands.into_iter().find(|c| c.command.ends_with(selection)).unwrap()
@@ -384,7 +388,9 @@ paths = ["leaf"]
         repo.cache.path(),
         2,
         1,
-        |root, units, commands, start| super::parallel(root, units, commands, start, 2, 1),
+        |root, units, commands, start, class| {
+            super::parallel(root, units, commands, start, 2, 1, class)
+        },
     )
     .unwrap();
     let row = record.commands.iter().find(|c| c.command.contains("shell-ran")).unwrap();
@@ -465,7 +471,9 @@ paths = ["leaf"]
             repo.cache.path(),
             2,
             1,
-            |root, units, commands, start| super::parallel(root, units, commands, start, 2, 1),
+            |root, units, commands, start, class| {
+                super::parallel(root, units, commands, start, 2, 1, class)
+            },
         )
         .unwrap();
         let row = record.commands.iter().find(|c| c.command.ends_with("--test tool")).unwrap();
@@ -564,8 +572,8 @@ paths = ["leaf"]
     repo.command(&["cargo", "fmt", "--all"]);
     repo.commit();
     let (record, _) =
-        super::hourly_run(repo.directory.path(), repo.cache.path(), 2, 1, |r, u, c, s| {
-            super::parallel(r, u, c, s, 2, 1)
+        super::hourly_run(repo.directory.path(), repo.cache.path(), 2, 1, |r, u, c, s, class| {
+            super::parallel(r, u, c, s, 2, 1, class)
         })
         .unwrap();
     let row = record.commands.iter().find(|c| c.command.ends_with("--test prepared")).unwrap();
@@ -755,7 +763,15 @@ fn dispatch_named_rows(names: &[&str]) -> Vec<super::Command> {
     for command in &mut commands {
         command.status = "not_started".into();
     }
-    assert!(!parallel(root, &units, &mut commands, Instant::now(), 3, 1));
+    assert!(!parallel(
+        root,
+        &units,
+        &mut commands,
+        Instant::now(),
+        3,
+        1,
+        super::ProcessorClass::detect(root)
+    ));
     for command in &commands {
         println!("{}", serde_json::to_string(command).unwrap());
     }

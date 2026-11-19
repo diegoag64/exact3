@@ -230,12 +230,22 @@ fn dispatcher_law(tools: bool, published: bool, size: u64) {
 }
 
 #[test]
-fn parallel_processor_readings_are_recorded_without_judgment() {
+fn processor_budgets_require_quiet_readings_on_the_calibrated_class() {
     let repo = fixture();
-    repo.write_units("---\ncheck = 'true'\ngate = true\npackage = 'leaf'\nbudget_ms = 100\n");
+    repo.write_units(
+        "---\ncheck = 'true'\ngate = true\npackage = 'leaf'\nmeasured_ms = 211\nbudget_ms = 500\n",
+    );
     let units = crate::units::Units::load(repo.directory.path(), None).unwrap();
     let unit = units.units.iter().find(|u| u.package.as_deref() == Some("leaf")).unwrap();
-    for quiet in [false, true] {
+    for (topology, quiet, judged, succeeds) in [
+        ("8\n12", false, false, true),
+        ("8\n12", true, true, true),
+        ("6\n18", true, false, true),
+        ("6\n12", true, false, true),
+        ("19\n18", true, false, true),
+        ("", true, false, true),
+        ("6\n18", true, false, false),
+    ] {
         let mut row = hourly::Command { command: "true".into(), ..Default::default() };
         let mut calls = 0;
         let interrupted = hourly::run_one(
@@ -243,25 +253,32 @@ fn parallel_processor_readings_are_recorded_without_judgment() {
             &mut row,
             Some(unit),
             std::time::Instant::now() + std::time::Duration::from_secs(10),
-            quiet,
+            quiet.then(|| hourly::ProcessorClass::from_counts(topology)),
             true,
             |_, _, _| {
                 calls += 1;
                 Ok(crate::process::Output {
-                    success: true,
+                    success: succeeds,
                     timed_out: false,
-                    code: Some(0),
-                    log: String::new(),
+                    code: Some(if succeeds { 0 } else { 7 }),
+                    log: if succeeds { String::new() } else { "fixture failure".into() },
                     elapsed_ms: 1,
-                    cpu_ms: 1000,
+                    cpu_ms: 712,
                 })
             },
         );
         assert!(!interrupted);
-        assert_eq!(row.budget_judged, quiet);
-        assert_eq!(row.readings_ms, vec![1000; if quiet { 3 } else { 1 }]);
+        assert_eq!(row.budget_judged, judged, "{topology:?}");
+        assert_eq!(row.readings_ms, vec![712; if quiet { 3 } else { 1 }]);
         assert_eq!(calls, if quiet { 3 } else { 1 });
-        assert_eq!(row.status, if quiet { "failed" } else { "passed" });
+        assert_eq!(row.status, if judged || !succeeds { "failed" } else { "passed" });
+        if judged {
+            assert!(row.log_tail.unwrap().contains(
+                "unit-budget-exceeded: smallest of three 712 ms; measured 211 ms; budget 500 ms"
+            ));
+        } else if !succeeds {
+            assert_eq!(row.log_tail.as_deref(), Some("fixture failure"));
+        }
     }
     let mut row = hourly::Command { command: "true".into(), ..Default::default() };
     hourly::run_one(
@@ -269,11 +286,12 @@ fn parallel_processor_readings_are_recorded_without_judgment() {
         &mut row,
         Some(unit),
         std::time::Instant::now() + std::time::Duration::from_secs(10),
-        false,
+        Some(hourly::ProcessorClass::detect(repo.directory.path())),
         true,
         crate::process::shell,
     );
     assert_eq!(row.status, "passed");
+    assert_eq!(row.readings_ms.len(), 3);
     assert!(row.processor_seconds > 0.0);
 }
 
@@ -281,10 +299,22 @@ fn parallel_processor_readings_are_recorded_without_judgment() {
 fn worker_and_test_thread_settings_reach_the_real_record() {
     if std::env::var_os("EXACT_LOOP_WORKER_SETTING_CHILD").is_some() {
         let repo = fixture();
+        repo.write_units(
+            "---\ncheck = 'true'\ngate = true\npackage = 'leaf'\nbudget_ms = 100\nquiet = true\n",
+        );
         repo.command(&["cargo", "fmt", "--all"]);
-        let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
+        repo.commit();
+        let (_, path) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
+        let record: hourly::Record = crate::read_json(&path).unwrap().unwrap();
         assert_eq!((record.workers, record.test_threads), (2, 1));
         assert_eq!(record.simulator_limit, 2);
+        let quiet = record.commands.iter().find(|c| c.command == "true").unwrap();
+        assert_eq!(quiet.status, "passed", "{quiet:?}");
+        assert_eq!(quiet.readings_ms.len(), 3, "{quiet:?}");
+        if cfg!(target_os = "linux") {
+            assert_eq!(record.processor_class, hourly::ProcessorClass::Uncalibrated);
+            assert!(!quiet.budget_judged, "Linux has no calibrated blocking budget");
+        }
         return;
     }
     let output = crate::test_environment::command(std::env::current_exe().unwrap())
@@ -416,7 +446,9 @@ fn run_artifact_fixture(repo: &Repo) -> hourly::Record {
         repo.cache.path(),
         2,
         1,
-        |root, units, commands, start| hourly::parallel(root, units, commands, start, 2, 1),
+        |root, units, commands, start, class| {
+            hourly::parallel(root, units, commands, start, 2, 1, class)
+        },
     )
     .unwrap()
     .0

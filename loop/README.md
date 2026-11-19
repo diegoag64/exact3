@@ -491,12 +491,17 @@ files with drift; added lines are still checked by the gate, and old drift may
 shrink. A formatting error or an increased file count fails. The gate's revision checks
 refuse a hunk of the pinned toolchain's rustfmt, run with the crate's edition on each Rust file the
 change touches, that overlaps a line the change adds; the hourly whole-tree check still reports the
-drift on every other line. A blocking command admitted quiet or with one worker takes three fresh processor
-readings; its row fails growth when the smallest exceeds `budget_ms`. Other parallel
-commands retain one reading and judge no processor budget. The smallest
-is least affected by the scheduler placing work on slower cores. All three
-readings appear in `readings_ms`; any failed check fails its row even when a
-later reading passes. Hourly-only commands run once. It uses the same process-group executor as the gate: `prepare` and
+drift on every other line. A blocking command admitted alone takes three processor
+readings when preparation and execution costs are comparable. The record's
+`processor_class` identifies the calibration class using the OS and architecture
+also used in receipt keys, plus the physical core counts from macOS `sysctl`.
+The blocking budgets were measured on Apple silicon with a majority of performance
+cores (`hw.perflevel0.physicalcpu_max` greater than half of `hw.physicalcpu_max`).
+Only there can the smallest of three exceed `budget_ms` and fail the row.
+Other hosts, including those whose topology could not be read, retain the readings
+with `budget_judged = false`. Parallel blocking commands retain one reading.
+Any failed check fails its row even when a later reading passes. Hourly-only
+commands run once. The hourly runner uses the gate's process-group executor. `prepare` and
 `check` run separately, unchanged, and both must exit 0 to pass. It writes one JSON record to the cache's `hourly/<revision>.json`
 and stdout: per command its units, status (`passed`, `failed` or `skipped`),
 exit code, seconds and a log tail on failure or skip, with the revision and tree id.
@@ -630,13 +635,9 @@ The record names the command in `build_preparation`, its starting offset in
 `hourly_seconds` overrides the recorded scheduling estimate without setting a processor
 budget. Existing `prepare` stays attached to its check when it selects generated inputs.
 
-Blocking rows run three times and judge their process-tree CPU budget only with one
-worker or declared quiet admission. Other parallel rows run once, retain their own CPU
-reading and set `budget_judged = false`. The hourly tier still checks declared budget
-shape and selection sums, and sustained growth on comparable quiet rows. Doctests
-run during preparation; those artifact rows retain their total CPU reading without
-judging a run-phase budget against a preparation-inclusive reference. It never judges a
-parallel reading against a blocking processor budget.
+The hourly tier still checks declared budget shape and selection sums. Doctests run
+during preparation. Those artifact rows retain their total CPU reading and leave
+`budget_judged` false because the budget includes preparation.
 
 `EXACT_HOURLY_WORKERS` sets the dispatcher worker count; `EXACT_HOURLY_TEST_THREADS`
 sets each test executable's default libtest thread count (including declared builders). Both accept positive integers

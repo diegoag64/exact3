@@ -311,7 +311,9 @@ prebuilt = ["cache:fixture"]
                 repo.cache.path(),
                 3,
                 1,
-                |root, units, commands, start| hourly::parallel(root, units, commands, start, 3, 1),
+                |root, units, commands, start, class| {
+                    hourly::parallel(root, units, commands, start, 3, 1, class)
+                },
             )
             .unwrap()
             .0
@@ -416,7 +418,9 @@ exclusive = ["independent-product"]
             repo.cache.path(),
             2,
             1,
-            |root, units, commands, start| hourly::parallel(root, units, commands, start, 2, 1),
+            |root, units, commands, start, class| {
+                hourly::parallel(root, units, commands, start, 2, 1, class)
+            },
         )
         .unwrap();
         assert!(record.passed, "{record:?}");

@@ -15,14 +15,15 @@ fn compare_real_rows() {
         ("parallel-1", 4, false),
         ("parallel-2", 4, false),
     ] {
-        let (record, _) = hourly_run(root, &cache, workers, 1, |root, units, commands, start| {
-            if legacy {
-                previous(root, units, commands, start, workers)
-            } else {
-                parallel(root, units, commands, start, workers, 1)
-            }
-        })
-        .unwrap();
+        let (record, _) =
+            hourly_run(root, &cache, workers, 1, |root, units, commands, start, class| {
+                if legacy {
+                    previous(root, units, commands, start, workers)
+                } else {
+                    parallel(root, units, commands, start, workers, 1, class)
+                }
+            })
+            .unwrap();
         crate::write_json(&directory.join(format!("{name}.json")), &record).unwrap();
         if record.status != "complete" || !record.not_started.is_empty() {
             incomplete.push(name);
@@ -129,7 +130,7 @@ fn previous(
             command,
             unit_for(units, command),
             deadline,
-            true,
+            Some(ProcessorClass::PerformanceMajority),
             false,
             |_, text, deadline| guard.shell(text, deadline),
         );
@@ -214,7 +215,7 @@ fn selected_real_rows() {
     for c in &mut commands {
         c.status = "not_started".into();
     }
-    parallel(root, &units, &mut commands, Instant::now(), 2, 6);
+    parallel(root, &units, &mut commands, Instant::now(), 2, 6, ProcessorClass::detect(root));
     crate::write_json(&directory.join("selected.json"), &commands).unwrap();
     for row in commands {
         println!(

@@ -37,6 +37,8 @@ pub struct Record {
     pub tree: String,
     pub host_os: String,
     pub host_arch: String,
+    #[serde(default)]
+    pub processor_class: ProcessorClass,
     pub passed_count: usize,
     pub failed_count: usize,
     pub skipped_count: usize,
@@ -66,6 +68,35 @@ pub struct Record {
     pub test_threads: usize,
     #[serde(default = "schedule::default_simulators")]
     pub simulator_limit: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProcessorClass {
+    PerformanceMajority,
+    #[default]
+    Uncalibrated,
+}
+
+impl ProcessorClass {
+    fn detect(root: &std::path::Path) -> Self {
+        if !(cfg!(target_os = "macos") && cfg!(target_arch = "aarch64")) {
+            return Self::Uncalibrated;
+        }
+        let keys = ["sysctl", "-n", "hw.perflevel0.physicalcpu_max", "hw.physicalcpu_max"];
+        capture(root, &keys, &[], Some(Instant::now() + Duration::from_secs(5)))
+            .map_or(Self::Uncalibrated, |counts| Self::from_counts(&counts))
+    }
+
+    fn from_counts(counts: &str) -> Self {
+        let mut cores = counts.split_whitespace().map(str::parse::<u32>);
+        match (cores.next(), cores.next(), cores.next()) {
+            (Some(Ok(fast)), Some(Ok(total)), None) if fast > total / 2 && fast <= total => {
+                Self::PerformanceMajority
+            }
+            _ => Self::Uncalibrated,
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -133,8 +164,8 @@ pub fn hourly(
     let test_threads = setting("EXACT_HOURLY_TEST_THREADS", || {
         setting("RUST_TEST_THREADS", || worker_count(std::thread::available_parallelism()))
     })?;
-    hourly_run(root, cache, workers, test_threads, |root, units, commands, start| {
-        parallel(root, units, commands, start, workers, test_threads)
+    hourly_run(root, cache, workers, test_threads, |root, units, commands, start, class| {
+        parallel(root, units, commands, start, workers, test_threads, class)
     })
 }
 
@@ -150,12 +181,20 @@ pub(crate) fn hourly_with(
     cache: &std::path::Path,
     mut execute: impl FnMut(&std::path::Path, &str, Instant) -> Result<Output, String>,
 ) -> Result<(Record, PathBuf), String> {
-    hourly_run(root, cache, 1, 1, |root, units, commands, start| {
+    hourly_run(root, cache, 1, 1, |root, units, commands, start, _| {
         let deadline = start + Duration::from_secs(365 * 24 * 3600);
         for command in commands {
             command.start_offset_seconds = start.elapsed().as_secs_f64();
             let unit = unit_for(units, command);
-            if run_one(root, command, unit, deadline, true, false, &mut execute) {
+            if run_one(
+                root,
+                command,
+                unit,
+                deadline,
+                Some(ProcessorClass::PerformanceMajority),
+                false,
+                &mut execute,
+            ) {
                 return true;
             }
         }
@@ -168,7 +207,7 @@ fn hourly_run(
     cache: &std::path::Path,
     workers: usize,
     test_threads: usize,
-    run: impl FnOnce(&std::path::Path, &Units, &mut [Command], Instant) -> bool,
+    run: impl FnOnce(&std::path::Path, &Units, &mut [Command], Instant, ProcessorClass) -> bool,
 ) -> Result<(Record, PathBuf), String> {
     let root = root.canonicalize().map_err(|e| e.to_string())?;
     let revision = capture(&root, &["git", "rev-parse", "HEAD"], &[], None)?.trim().to_string();
@@ -185,7 +224,8 @@ fn hourly_run(
     for command in &mut commands {
         command.status = "not_started".into();
     }
-    let interrupted = run(&root, &units, &mut commands, start);
+    let processor_class = ProcessorClass::detect(&root);
+    let interrupted = run(&root, &units, &mut commands, start, processor_class);
     for log in commands.iter_mut().filter_map(|c| c.log_tail.as_mut()) {
         if let Some((end, _)) = log.char_indices().nth(LOG_LIMIT) {
             log.truncate(end);
@@ -248,6 +288,7 @@ fn hourly_run(
         tree,
         host_os: std::env::consts::OS.into(),
         host_arch: std::env::consts::ARCH.into(),
+        processor_class,
         commands,
     };
     let directory = cache.join("hourly");
@@ -348,7 +389,7 @@ fn run_one(
     command: &mut Command,
     unit: Option<&crate::units::Unit>,
     unbounded: Instant,
-    quiet: bool,
+    quiet_class: Option<ProcessorClass>,
     prepared: bool,
     mut execute: impl FnMut(&std::path::Path, &str, Instant) -> Result<Output, String>,
 ) -> bool {
@@ -358,6 +399,7 @@ fn run_one(
     }
     let before = source_key(root);
     let mut interrupted = false;
+    let check = unit.map_or(command.command.as_str(), |u| u.check.as_str());
     let awaited = unit.and_then(|u| u.awaited.as_ref());
     let diagnostic = awaited.and_then(|a| a.diagnostic.as_deref());
     let mut matched_diagnostic = false;
@@ -371,14 +413,14 @@ fn run_one(
             .map_or(Ok(()), Err)?;
         }
         let mut readings = Vec::new();
-        command.budget_judged = quiet && unit.is_some_and(|u| u.gate());
-        for _ in 0..if command.budget_judged { 3 } else { 1 } {
+        let sampled_quiet = quiet_class.is_some() && unit.is_some_and(|u| u.gate());
+        command.budget_judged =
+            sampled_quiet && quiet_class == Some(ProcessorClass::PerformanceMajority);
+        for _ in 0..if sampled_quiet { 3 } else { 1 } {
             let mut execute = |step: &str| {
                 let output = execute(root, step, unbounded)?;
                 command.processor_seconds += output.cpu_ms as f64 / 1000.0;
-                if step == unit.map_or(command.command.as_str(), |u| u.check.as_str())
-                    && unit.and_then(|u| u.prepare.as_deref()) != Some(step)
-                {
+                if step == check && unit.and_then(|u| u.prepare.as_deref()) != Some(step) {
                     matched_diagnostic = diagnostic.is_some_and(|line| {
                         !output.success
                             && !output.timed_out
@@ -393,7 +435,6 @@ fn run_one(
                 None => crate::process::command_output(execute(&command.command)),
             }?;
             if prepared {
-                let check = unit.map_or(command.command.as_str(), |u| u.check.as_str());
                 artifacts::refuse_empty_tests(check, &mut output);
                 if let Some(ceiling) = unit.and_then(|u| u.max_format_files) {
                     crate::measure::format_drift(&mut output, ceiling);
@@ -697,6 +738,7 @@ fn parallel(
     start: Instant,
     workers: usize,
     test_threads: usize,
+    processor_class: ProcessorClass,
 ) -> bool {
     let deadline = start + Duration::from_secs(365 * 24 * 3600);
     let target = root.join("target");
@@ -906,7 +948,7 @@ fn parallel(
                                 &mut command,
                                 unit,
                                 deadline,
-                                alone && comparable,
+                                (alone && comparable).then_some(processor_class),
                                 prepared,
                                 |_, step, deadline| { if let Some(reason) = &preparation_error { return Err(reason.clone()); } match &plan {
                                     Some(plan) => {
