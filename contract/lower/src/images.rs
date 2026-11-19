@@ -35,6 +35,37 @@ pub(crate) fn check_tag(tag: &str, attrs: &[Attr]) -> Result<(), LowerError> {
     Ok(())
 }
 
+pub(crate) fn check_value(prop: PropId, value: &Expr, span: Span) -> Result<(), LowerError> {
+    let Some((allowed, _)) = prop.image_hint() else {
+        return Ok(());
+    };
+    fn valid(e: &Expr, allowed: &[&str]) -> bool {
+        match e {
+            Expr::Str(s, _) => allowed.iter().any(|v| s.eq_ignore_ascii_case(v)),
+            Expr::Ternary(_, yes, no, _)
+            | Expr::Match {
+                some: yes,
+                none: no,
+                ..
+            } => valid(yes, allowed) && valid(no, allowed),
+            Expr::Typed(e, _, _) | Expr::Let { body: e, .. } => valid(e, allowed),
+            _ => false,
+        }
+    }
+    if !valid(value, allowed) {
+        return err(
+            "lower-attr-value",
+            format!(
+                "`{}` takes {}; author one of these image hints or a choice of them",
+                prop.name(),
+                allowed.join(", ")
+            ),
+            span,
+        );
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -164,35 +195,4 @@ pub(crate) mod tests {
             }
         }
     }
-}
-
-pub(crate) fn check_value(prop: PropId, value: &Expr, span: Span) -> Result<(), LowerError> {
-    let Some((allowed, _)) = prop.image_hint() else {
-        return Ok(());
-    };
-    fn valid(e: &Expr, allowed: &[&str]) -> bool {
-        match e {
-            Expr::Str(s, _) => allowed.iter().any(|v| s.eq_ignore_ascii_case(v)),
-            Expr::Ternary(_, yes, no, _)
-            | Expr::Match {
-                some: yes,
-                none: no,
-                ..
-            } => valid(yes, allowed) && valid(no, allowed),
-            Expr::Typed(e, _, _) | Expr::Let { body: e, .. } => valid(e, allowed),
-            _ => false,
-        }
-    }
-    if !valid(value, allowed) {
-        return err(
-            "lower-attr-value",
-            format!(
-                "`{}` takes {}; author one of these image hints or a choice of them",
-                prop.name(),
-                allowed.join(", ")
-            ),
-            span,
-        );
-    }
-    Ok(())
 }

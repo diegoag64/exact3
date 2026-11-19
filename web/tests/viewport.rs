@@ -343,26 +343,20 @@ fn unread_viewport_beside_fetch_costs_nothing_before_admission() {
                 if development {
                     continue;
                 }
-                let files = if snapshot {
-                    vec!["index.html"]
-                } else {
-                    vec!["index.html"]
-                };
-                for file in files {
-                    let expected = std::fs::read_to_string(a.path().join(name).join(file)).unwrap();
-                    let actual = std::fs::read_to_string(b.path().join(name).join(file)).unwrap();
-                    let at = expected
-                        .bytes()
-                        .zip(actual.bytes())
-                        .position(|(a, b)| a != b)
-                        .unwrap_or(0);
-                    assert!(
-                        actual == expected,
-                        "snapshot={snapshot} dev={development} position={position}: {} != {}",
-                        &actual[at.saturating_sub(50)..(at + 180).min(actual.len())],
-                        &expected[at.saturating_sub(50)..(at + 180).min(expected.len())]
-                    );
-                }
+                let page = Path::new(name).join("index.html");
+                let expected = std::fs::read_to_string(a.path().join(&page)).unwrap();
+                let actual = std::fs::read_to_string(b.path().join(page)).unwrap();
+                let at = expected
+                    .bytes()
+                    .zip(actual.bytes())
+                    .position(|(a, b)| a != b)
+                    .unwrap_or(0);
+                assert!(
+                    actual == expected,
+                    "snapshot={snapshot} dev={development} position={position}: {} != {}",
+                    &actual[at.saturating_sub(50)..(at + 180).min(actual.len())],
+                    &expected[at.saturating_sub(50)..(at + 180).min(expected.len())]
+                );
             }
         }
     }

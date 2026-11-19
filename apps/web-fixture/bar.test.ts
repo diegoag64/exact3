@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { posix } from "node:path";
+import { driverVerbs } from "../../web/tests/bar-driver.mjs";
 
 const base = process.env.FIXTURE_ROOT ? new URL(`file://${process.env.FIXTURE_ROOT}/apps/web-fixture/`) : new URL("./", import.meta.url);
 const read = (name: string) => readFileSync(new URL(name, base), "utf8");
@@ -9,6 +10,8 @@ const messages = messagesFrom(read("app.contract"));
 const app = read("app.contract");
 const article = read("article.contract");
 const bar = Bun.TOML.parse(read("bar.toml")) as any;
+const routeBytes = Bun.TOML.parse(read("../../web/ratchets/fixture_root_routes.toml"))
+  .fixture_root_routes as Record<string, { script: number; script_brotli: number }>;
 
 function exists(target: string, source = app + "\n" + article) {
   if (source.includes(`testId="${target}"`)) return true;
@@ -63,7 +66,7 @@ test("the web workload covers every route, URL section and driver target", () =>
     for (const name of row.measures) expect(bar.measures[name]).toBeDefined();
     expect(row.cls_max).toBe(row.client_structural_branch ? 0.1 : 0);
     for (const step of [...row.interaction, ...bar.measures.repeat.steps]) {
-      expect(["tap", "type", "wait-for", "navigate", "back"]).toContain(step.op);
+      expect(driverVerbs).toContain(step.op);
       if (step.op === "wait-for") expect(step.timeout_ms).toBeGreaterThan(0);
     }
   }
@@ -76,8 +79,13 @@ test("the web workload covers every route, URL section and driver target", () =>
   expect(prose.split(/\s+/).length).toBeGreaterThanOrEqual(bar.article_min_words);
   expect(article).toContain('markup="markdown"');
   expect(article).toContain('table testId="article-table"');
-  for (const row of bar.route.filter((r: any) => !r.stateful_regions.length)) {
-    expect(row.script_ceiling_brotli_bytes).toBe(0);
+  for (const row of bar.route) {
+    const ceiling = routeBytes[row.ratchet_document];
+    expect(ceiling, row.ratchet_document).toBeDefined();
+    if (!row.stateful_regions.length) {
+      expect(ceiling.script).toBe(0);
+      expect(ceiling.script_brotli).toBe(bar.measures.script.static_max);
+    }
   }
   expect(app).not.toMatch(/^\s*(resource|mutation) /m);
   expect(app + article).not.toMatch(/https?:\/\//);

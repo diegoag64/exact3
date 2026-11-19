@@ -8,6 +8,7 @@ use crate::{
 };
 use exact_plan::{Code, RegionKind};
 
+#[allow(clippy::too_many_arguments, reason = "Grouping adds a one-use type.")]
 pub(super) fn emit(
     plan: &Plan,
     census: &mut Census,
@@ -22,10 +23,7 @@ pub(super) fn emit(
 ) -> Result<String, String> {
     let joined = crate::routes::joined(plan);
     let env = environment(plan, scope);
-    let params = env
-        .iter()
-        .map(|name| format!(",{name}"))
-        .collect::<String>();
+    let params: String = env.iter().map(|name| format!(",{name}")).collect();
     let frame = |value: &str, row_index: &str| {
         if joined {
             let indices = index.map_or_else(String::new, |_| format!(",[{row_index},...indices]"));

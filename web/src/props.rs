@@ -638,6 +638,7 @@ pub(crate) fn target_site(
 }
 /// Per-site attributes share the same declaration and value printer. References
 /// select a lifetime before emission; a repeated target follows its row's key.
+#[allow(clippy::too_many_arguments, reason = "Grouping adds a one-use type.")]
 pub(crate) fn expression_scoped(
     plan: &crate::plan::Plan,
     site: usize,

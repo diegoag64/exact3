@@ -23,7 +23,7 @@ pub(crate) mod plan;
 pub(crate) mod projection;
 pub(crate) mod provenance;
 #[cfg(test)]
-#[path = "../tests/support/records.rs"]
+#[path = "../tests/support/record-index.rs"]
 pub(crate) mod recorded;
 pub(crate) mod regions;
 pub(crate) mod resource;

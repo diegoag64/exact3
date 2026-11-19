@@ -555,7 +555,10 @@ fn shadow_bytes_and_helpers() {
                     "shadow_{name}.{key}: {} > {}",
                     changed[index], counts[index]
                 );
-                assert_eq!(byte_failures(name, changed, ceiling), [refusal.clone()]);
+                assert_eq!(
+                    byte_failures(name, changed, ceiling),
+                    std::slice::from_ref(&refusal)
+                );
                 println!("SHADOW_BYTE_SEED {refusal}");
             }
         }

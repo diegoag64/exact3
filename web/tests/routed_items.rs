@@ -1,7 +1,4 @@
 const _: &str = include_str!("../ratchets/navigation_container_boot.toml");
-#[allow(dead_code)]
-#[path = "support/records.rs"]
-mod recorded;
 use exact_static_web::{build, Build};
 #[test]
 #[ignore = "hourly: routed item resource fixture publishes"]
@@ -50,7 +47,7 @@ fn navigation_only_shell_fixture_publishes() {
         }
         (text.len(), compressed.len())
     }
-    let limits: toml::Value = recorded::ratchets();
+    let limits: toml::Value = crate::recorded::ratchets();
     let accepts = |text: &str| {
         let (raw, br) = bytes(text);
         raw <= limits["navigation_container_boot"]["raw"]

@@ -1,7 +1,4 @@
 const _: &str = include_str!("../ratchets/activation_initializers.toml");
-#[allow(dead_code)]
-#[path = "support/records.rs"]
-mod recorded;
 use exact_static_web::{build, Build};
 #[test]
 #[ignore = "hourly: activation initializers publish in runner order"]
@@ -59,7 +56,7 @@ fn initializer_helper_bytes_are_selected_only_with_activation_inputs() {
         actual.len() as isize - old.len() as isize,
         compressed(&actual) as isize - compressed(old) as isize
     );
-    let limits: toml::Value = recorded::ratchets();
+    let limits: toml::Value = crate::recorded::ratchets();
     let accepts = |text: &str| {
         text.len()
             <= limits["activation_initializers"]["raw"]

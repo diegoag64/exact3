@@ -44,7 +44,8 @@ component App
         plan.slots
             .iter()
             .zip(excluded(&plan).unwrap())
-            .filter_map(|(slot, private)| private.then(|| plan.str(slot.name).to_owned()))
+            .filter(|(_, private)| *private)
+            .map(|(slot, _)| plan.str(slot.name).to_owned())
             .collect::<Vec<_>>()
     };
     let expected = [

@@ -6,7 +6,7 @@ const _: &str = include_str!("../ratchets/native_controls.toml");
 const _: &str = include_str!("../ratchets/native_observation.toml");
 const _: &str = include_str!("../ratchets/native_range.toml");
 const _: &str = include_str!("../ratchets/native_snapshot.toml");
-#[path = "support/records.rs"]
+#[path = "support/ratchets.rs"]
 mod recorded;
 use exact_static_web::{build, Build};
 use std::{fs, path::Path};

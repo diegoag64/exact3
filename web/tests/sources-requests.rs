@@ -1,9 +1,6 @@
 const _: &str = include_str!("../ratchets/requests_branches.toml");
 const _: &str = include_str!("../ratchets/requests_index.toml");
 const _: &str = include_str!("../ratchets/requests_resource.toml");
-#[allow(dead_code)]
-#[path = "support/records.rs"]
-mod recorded;
 use exact_engine_api::*;
 use exact_engine_interim::{Interim, Links};
 use serde_json::{json, Value};
@@ -184,7 +181,7 @@ fn document_cost(result: &exact_op::Envelope, name: &str) {
         )
         .unwrap();
     } else {
-        let limits: toml::Value = recorded::ratchets();
+        let limits: toml::Value = crate::recorded::ratchets();
         for key in ["raw", "brotli"] {
             assert!(
                 document[key].as_u64().unwrap() <= limits[name][key].as_integer().unwrap() as u64,

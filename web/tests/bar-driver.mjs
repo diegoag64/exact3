@@ -236,19 +236,34 @@ function predicate(step) {
   for(const kind of ['contains','excludes'])if(text.includes(kind+' '))for(const part of text.split(kind+' ')[1].split(';')[0].split(' and '))conditions.push(`${kind==='excludes'?'!':''}${el}.textContent.includes(${JSON.stringify(part)})`);
   return conditions.join('&&');
 }
-async function declaredLeg(p,route,base) {
-  let checks=0;
-  for(const step of route.interaction){
-    if(step.op==='navigate')await navigate(p,new URL(step.url,base).href);
-    else if(step.op==='back')await p.evaluate('history.back();true');
-    else if(step.op==='forward')await p.evaluate('history.forward();true');
-    else if(step.op==='reload')await navigate(p,await p.evaluate('location.href'));
-    else if(step.op==='tap'||step.op==='type')await input(p,step.target,false,step.op==='type'?step.value:undefined);
-    else if(step.op==='wait-for'){
-      await until(p,predicate(step),step.timeout_ms);checks++;
-      if(step.predicate.includes('HTTP 404')){const status=await p.evaluate("performance.getEntriesByType('navigation')[0].responseStatus");if(status!==404)throw Error(`Expected HTTP 404, received ${status}`);}
-      if(step.predicate.includes('five rows in declared order')){const rows=await p.evaluate("[...document.querySelectorAll('[data-testid^=live-item-]')].map(e=>e.textContent)");if(JSON.stringify(rows)!==JSON.stringify(route.feed.messages))throw Error('Feed order differs from the workload');}
-    }else throw Error(`Unknown bar operation ${step.op}`);
+const driverSteps = new Map([
+  ['navigate', (p, step, base) => navigate(p, new URL(step.url, base).href)],
+  ['back', p => p.evaluate('history.back();true')],
+  ['forward', p => p.evaluate('history.forward();true')],
+  ['reload', async p => navigate(p, await p.evaluate('location.href'))],
+  ['tap', (p, step) => input(p, step.target, false)],
+  ['type', (p, step) => input(p, step.target, false, step.value)],
+  ['wait-for', async (p, step, _base, route) => {
+    await until(p, predicate(step), step.timeout_ms);
+    if (step.predicate.includes('HTTP 404')) {
+      const status = await p.evaluate("performance.getEntriesByType('navigation')[0].responseStatus");
+      if (status !== 404) throw Error(`Expected HTTP 404, received ${status}`);
+    }
+    if (step.predicate.includes('five rows in declared order')) {
+      const rows = await p.evaluate("[...document.querySelectorAll('[data-testid^=live-item-]')].map(e=>e.textContent)");
+      if (JSON.stringify(rows) !== JSON.stringify(route.feed.messages)) throw Error('Feed order differs from the workload');
+    }
+  }],
+]);
+export const driverVerbs = Object.freeze([...driverSteps.keys()]);
+
+async function declaredLeg(p, route, base) {
+  let checks = 0;
+  for (const step of route.interaction) {
+    const drive = driverSteps.get(step.op);
+    if (!drive) throw Error(`Unknown bar operation ${step.op}`);
+    await drive(p, step, base, route);
+    if (step.op === 'wait-for') checks++;
   }
   return checks;
 }

@@ -1,9 +1,6 @@
 const _: &str = include_str!("../ratchets/src3_items.toml");
 const _: &str = include_str!("../ratchets/src3_members.toml");
 const _: &str = include_str!("../ratchets/src3_constructors.toml");
-#[allow(dead_code)]
-#[path = "support/records.rs"]
-mod recorded;
 use exact_engine_api::*;
 use exact_engine_interim::{Interim, Links};
 use serde_json::{json, Value};
@@ -183,7 +180,7 @@ fn src3_items_match_runner() {
 }
 
 fn document_cost(result: &exact_op::Envelope, name: &str) {
-    let limits: toml::Value = recorded::ratchets();
+    let limits: toml::Value = crate::recorded::ratchets();
     let document = result.result["files"]
         .as_array()
         .unwrap()
@@ -206,7 +203,7 @@ fn src3_helper_bytes_stay_under_their_rows() {
         let mut writer = brotli::CompressorWriter::new(&mut compressed, 4096, 11, 22);
         writer.write_all(helper.as_bytes()).unwrap();
     }
-    let limits: toml::Value = recorded::ratchets();
+    let limits: toml::Value = crate::recorded::ratchets();
     for (key, seen) in [("raw", helper.len()), ("brotli", compressed.len())] {
         assert!(seen <= limits["src3_members"][key].as_integer().unwrap() as usize);
     }

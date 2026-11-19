@@ -3,10 +3,8 @@ const _: &str = include_str!("../../ratchets/requests_arguments.toml");
 const _: &str = include_str!("../../ratchets/requests_state.toml");
 const _: &str = include_str!("../../ratchets/requests_status.toml");
 const _: &str = include_str!("../../ratchets/source_turn.toml");
-#[allow(dead_code)]
-#[path = "../support/records.rs"]
-mod recorded;
 use super::*;
+use crate::recorded;
 use std::io::Write;
 #[test]
 #[ignore = "hourly: requests number product matches declared engine requests"]

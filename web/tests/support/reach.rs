@@ -1,7 +1,4 @@
 const _: &str = include_str!("../../ratchets/reach_helper.toml");
-#[allow(dead_code)]
-#[path = "records.rs"]
-mod recorded;
 use super::*;
 use exact_runner::{CollectionFeedback, RowMeasurement, Runner};
 use serde_json::json;
