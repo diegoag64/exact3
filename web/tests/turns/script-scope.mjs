@@ -64,11 +64,22 @@ function noMutationWrite(test, current) {
 export function inspect(html, readRegion) {
   const root = scope(null, true);
   const failed = new Set(), parsed = new Map(), loaded = new WeakMap();
-  let references, mutationWrites, editQueues, otherCacheTag;
+  const functions = new WeakMap();
+  let references, mutationWrites, editQueues, otherCacheTag, eagerCalls;
+  let activeCalls = [];
   let scripts = 0, asset;
 
   function diagnostic(message, file = asset) {
     failed.add(file ? file + ': ' + message : message);
+  }
+
+  function orderAt(current, stop) {
+    const order = new Map(current.evalOrder);
+    for (let owner = current; owner; owner = owner.parent) {
+      if (!order.has(owner)) order.set(owner, new Set(owner.names.keys()));
+      if (owner === stop) break;
+    }
+    return order;
   }
 
   function delivered(path, current, kind, deferred, invoke = false) {
@@ -87,12 +98,8 @@ export function inspect(html, readRegion) {
       }
       const child = scope(current, true);
       child.regionDepth = (lookup(current, 'regionDepth') ?? 0) + 1;
-      child.evalOrder = new Map(current.evalOrder);
-      for (let owner = current; owner; owner = owner.parent) {
-        if (!child.evalOrder.has(owner)) child.evalOrder.set(owner, new Set(owner.names.keys()));
-        // A fetch callback runs after the code that installed it.
-        if (deferred && owner === current.variable) break;
-      }
+      // A fetch callback runs after the code that installed it.
+      child.evalOrder = orderAt(current, deferred ? current.variable : undefined);
       const program = parsed.get(path), statement = program.body[0];
       if (invoke && program.body.length === 1 && statement.type === 'ExpressionStatement')
         visit(statement.expression, child, false, true);
@@ -176,6 +183,50 @@ export function inspect(html, readRegion) {
     }
   }
 
+  function remember(current, name, node) {
+    let bindings = functions.get(current);
+    if (!bindings) functions.set(current, bindings = new Map());
+    bindings.set(name, node);
+  }
+
+  function functionBody(node, current, order) {
+    const fn = scope(current, true);
+    fn.evalOrder = order;
+    fn.regionMembers = node.type === 'FunctionDeclaration' && node.id.name === 'region' &&
+      node.params[5]?.name === 'members';
+    fn.writeIndex = node.type === 'FunctionDeclaration' && node.id.name === 'applyWrite' &&
+      node.params[0]?.name === 'i';
+    fn.editWriter = node.type === 'FunctionDeclaration' && node.id.name === 'write' &&
+      node.params[0]?.name === 'i' && node.params[1]?.name === 'v';
+    if (node.type === 'FunctionExpression' && node.id) fn.names.set(node.id.name, 'self');
+    if (node.type !== 'ArrowFunctionExpression') fn.names.set('arguments', 'implicit');
+    for (const param of node.params) pattern(param, fn, fn, 'parameter');
+    visit(node.body, fn);
+  }
+
+  function followEagerCalls() {
+    // Resolve after collecting lexical declarations so a hoisted function is
+    // visible. Its body starts with the caller's snapshot, even across helpers.
+    for (const {name, current, order, file, callers} of eagerCalls) {
+      const owner = lookupBinding(current, name);
+      const fn = functions.get(owner)?.get(name);
+      if (!fn || fn.async || fn.generator || callers.includes(fn)) continue;
+      if (owner.names.get(name) === 'const' && !order.get(owner)?.has(name)) {
+        diagnostic(name + ' before initialization', file);
+        continue;
+      }
+      const previous = asset;
+      asset = file;
+      activeCalls = [...callers, fn];
+      try {
+        functionBody(fn, owner, order);
+      } finally {
+        activeCalls = [];
+        asset = previous;
+      }
+    }
+  }
+
   function visit(node, current, target = false, immediate = false) {
     if (!node?.type) return;
     switch (node.type) {
@@ -221,6 +272,10 @@ export function inspect(html, readRegion) {
         return;
       }
       case 'CallExpression':
+        if (node.callee.type === 'Identifier' && current.evalOrder &&
+            (lookup(current, 'regionDepth') === 2 || activeCalls.length)) {
+          eagerCalls.push({name:node.callee.name, current, order:orderAt(current), file:asset, callers:activeCalls});
+        }
         if (node.callee.name === 'scopeUse' && !['b', 'r'].includes(node.arguments[0]?.value)) otherCacheTag = true;
         if (node.callee.name === 'eval') linkedEval(node.arguments[0], current, immediate);
         if (node.callee.name === 'region') {
@@ -252,27 +307,21 @@ export function inspect(html, readRegion) {
         return;
       case 'PrivateIdentifier': return;
       case 'FunctionDeclaration':
-      case 'FunctionExpression':
-      case 'ArrowFunctionExpression': {
-        if (node.type === 'FunctionDeclaration') declare(current, node.id.name, 'function');
-        const fn = scope(current, true);
-        if (!immediate) fn.evalOrder = undefined;
-        fn.regionMembers = node.type === 'FunctionDeclaration' && node.id.name === 'region' &&
-          node.params[5]?.name === 'members';
-        fn.writeIndex = node.type === 'FunctionDeclaration' && node.id.name === 'applyWrite' &&
-          node.params[0]?.name === 'i';
-        fn.editWriter = node.type === 'FunctionDeclaration' && node.id.name === 'write' &&
-          node.params[0]?.name === 'i' && node.params[1]?.name === 'v';
-        if (node.type === 'FunctionExpression' && node.id) fn.names.set(node.id.name, 'self');
-        if (node.type !== 'ArrowFunctionExpression') fn.names.set('arguments', 'implicit');
-        for (const param of node.params) pattern(param, fn, fn, 'parameter');
-        visit(node.body, fn);
+        declare(current, node.id.name, 'function');
+        remember(current, node.id.name, node);
+        functionBody(node, current);
         return;
-      }
+      case 'FunctionExpression':
+      case 'ArrowFunctionExpression':
+        functionBody(node, current, immediate ? current.evalOrder : undefined);
+        return;
       case 'VariableDeclaration':
         for (const {id, init} of node.declarations) {
           visit(init, current);
           pattern(id, node.kind === 'var' ? current.variable : current, current, node.kind);
+          if (node.kind === 'const' && id.type === 'Identifier' &&
+              ['FunctionExpression', 'ArrowFunctionExpression'].includes(init?.type))
+            remember(current, id.name, init);
           if (readRegion) regionBindings(id, init, current);
           if (id.name === 'edits' && node.kind !== 'var' && emptyArray(init)) editQueues.add(current);
           if (id.name === 'writes' && node.kind === 'const' && init?.type === 'ArrayExpression' &&
@@ -345,9 +394,11 @@ export function inspect(html, readRegion) {
     mutationWrites = new Set();
     editQueues = new Set();
     otherCacheTag = false;
+    eagerCalls = [];
     try {
       const module = /\btype\s*=\s*["']?module\b/i.test(attributes);
       visit(parseAst(source), module ? scope(root, true) : root);
+      followEagerCalls();
     } catch (error) {
       failed.add(`script ${scripts}: ${error.message}`);
     }

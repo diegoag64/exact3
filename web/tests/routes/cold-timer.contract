@@ -1,0 +1,24 @@
+routes nav
+  home "/" render=build
+    detail "/detail" render=request
+    other "/other" render=request
+component ColdTimer
+  state armed = false
+  state answer = "waiting"
+  action arm
+    armed = true
+  action tick
+    answer = "fired"
+  task turnOn when armed
+    after(40, tick)
+  action follow(url: string)
+    nav = go(nav, url)
+  view
+    main navigationKey=`${top(nav).id}` navigate=follow
+      if top(nav).name == "home"
+        button press=arm testId="arm"
+          text "Arm"
+        link href="/detail" testId="detail"
+          text "Detail"
+      else
+        text answer testId="answer"

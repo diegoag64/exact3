@@ -159,6 +159,70 @@ component Stack
     };
     let saved_push = saved_move("push");
     let saved_replace = saved_move("replace");
+    let cold_visit = include_str!("cold-visit.contract");
+    let cold_visit_graph = cold_visit
+        .replace(
+            "  action edit",
+            "  state copied = \"declared copy\"\n  derive model = draft\n  action copy\n    copied = model\n  action edit",
+        )
+        .replace(
+            "        link href=",
+            "        button press=copy testId=\"copy\"\n          text \"Copy\"\n        link href=",
+        )
+        .replace(
+            "        text draft testId=\"live\"",
+            "        text draft testId=\"live\"\n        text copied testId=\"copy-model\"",
+        );
+    let cold_computed_route = cold_visit.replace(
+        "      if top(nav).name",
+        "      text top(push(nav, \"/detail\")).name testId=\"computed\"\n      if top(nav).name",
+    );
+    let cold_validation = include_str!("cold-validation.contract");
+    let whole_validation = cold_validation.replace("render=request", "render=build");
+    let cold_fragment = include_str!("cold-fragment.contract");
+    let encoded_fragment = cold_fragment.replace(
+        "href=destination",
+        r#"href=("/docs?q=" + encodeURIComponent(searchParam(top(nav), "q")))"#,
+    );
+    let raw_fragment = cold_fragment.replace(
+        r#"destination = "/docs""#,
+        r#"destination = "/docs#heading""#,
+    );
+    let local_fragment = cold_fragment.replace(
+        r#"    destination = "/docs""#,
+        "    let path = \"/docs\"\n    destination = label == \"Ready\" ? path : \"/docs\"",
+    );
+    let cold_controls = [
+        ("split-visit-password", r#"type="password""#),
+        ("split-visit-off", r#"autocomplete="off""#),
+        (
+            "split-visit-code",
+            r#"autocomplete="section-login ONE-TIME-CODE""#,
+        ),
+        (
+            "split-visit-current",
+            r#"autocomplete="current-password webauthn""#,
+        ),
+        ("split-visit-new", r#"autocomplete="new-password""#),
+        (
+            "split-visit-card",
+            r#"autocomplete="section-checkout billing cc-number""#,
+        ),
+        (
+            "split-visit-currency",
+            r#"autocomplete="transaction-currency""#,
+        ),
+        ("split-visit-amount", r#"autocomplete="transaction-amount""#),
+        (
+            "split-visit-computed-type",
+            r#"type=(draft == "declared private" ? "text" : "password")"#,
+        ),
+        (
+            "split-visit-computed-autocomplete",
+            r#"autocomplete=(draft == "declared private" ? "name" : "off")"#,
+        ),
+    ]
+    .map(|(name, property)| (name, cold_visit.replace(r#"type="password""#, property)));
     for (name, source) in [
         ("ready", ready),
         ("ready-double", &double),
@@ -168,6 +232,15 @@ component Stack
         ("split", split),
         ("split-scroll", &cold),
         ("split-marker", &split_marker),
+        ("split-visit-derived", &cold_visit_graph),
+        ("cold-computed-route", &cold_computed_route),
+        ("cold-fragment-unrelated", cold_fragment),
+        ("cold-fragment-encoded", &encoded_fragment),
+        ("cold-fragment-raw", &raw_fragment),
+        ("cold-fragment-local", &local_fragment),
+        ("split-cold-validation", cold_validation),
+        ("split-cold-timer", include_str!("cold-timer.contract")),
+        ("cold-whole-validation", &whole_validation),
         ("window", &window),
         ("window-many", &window_many),
         ("recreated", &recreated),
@@ -206,7 +279,13 @@ component Stack
             "expanded-password",
             include_str!("history-commits-expanded-password.contract"),
         ),
-    ] {
+    ]
+    .into_iter()
+    .chain(
+        cold_controls
+            .iter()
+            .map(|(name, source)| (*name, source.as_str())),
+    ) {
         fs::write(app.join("app.contract"), source).unwrap();
         for (mode, development) in [("dev", true), ("release", false)] {
             let publication = out.join(mode).join(name);

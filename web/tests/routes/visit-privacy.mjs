@@ -315,7 +315,84 @@ async function expanded({page, origin, frame, toolbar, wait}) {
   assert.deepEqual(page.errors(), [], 'the browser reports no page errors');
 }
 
+async function coldHandoff({page, frame, wait, server}, derived = false) {
+  const value = 'typed-handoff-value';
+  assert.equal(await inputValue(page, 'draft'), 'declared private');
+  await type(page, 'draft', value);
+  if (derived) {
+    await click(page, 'copy');
+    const records = () => page.evaluate('matrix.records()');
+    const before = await records();
+    server.hold = true;
+    await page.evaluate(`(() => {
+      const held = new Promise((_, reject) => {
+        matrix.cancelCold = () => reject(new DOMException('aborted cold navigation', 'AbortError'));
+      });
+      navigation.addEventListener('navigate', event => {
+        event.intercept({precommitHandler:()=>held});
+      }, {once:true});
+      const result = navigation.navigate('/detail');
+      result.committed.catch(()=>{});
+      matrix.coldAttempt = result.finished.then(()=>'finished', error=>error.name);
+    })()`);
+    for (let i=0; i<100 && !server.requests.length; i++) await Bun.sleep(10);
+    assert.ok(server.requests.length > 0, 'the browser requested the held cold continuation');
+    await page.evaluate('void matrix.cancelCold()');
+    assert.equal(await page.evaluate('matrix.coldAttempt'), 'AbortError');
+    server.release();
+    assert.deepEqual(await records(), before, 'an aborted cold handoff preserves each entry record');
+    assert.equal(await inputValue(page, 'draft'), value, 'the source edit survives the abort');
+  }
+  await click(page, 'detail');
+  assert.equal(await wait(page, "matrix.text('live')!==null"), true, 'the continuation mounts the detail');
+  assert.equal(await page.evaluate('navigation.currentEntry.sameDocument'), true, 'the link stays in the same document');
+  assert.equal(await page.evaluate("matrix.text('live')"), value, 'the continuation receives the live edit');
+  if (derived) assert.equal(await page.evaluate("matrix.text('copy-model')"), value, 'the continuation receives the derived copy');
+  const check = async phase => {
+    assert.equal(await contains(page, value), false, `cold handoff excludes the typed value ${phase}`);
+    assert.deepEqual(await page.evaluate('navigation.currentEntry.getState()?.visitState'),
+      [phase === 'on arrival' ? 'declared public' : 'updated public', 'declared private',
+        ...(derived ? ['declared copy'] : [])],
+      `the visit record holds declared private state ${phase}`);
+  };
+  await check('on arrival');
+  await click(page, 'update');
+  assert.equal(await page.evaluate("matrix.text('ordinary')"), 'updated public');
+  await check('on a later stamp');
+  await page.reload();
+  await frame(page);
+  assert.equal(await page.evaluate("matrix.text('live')"), 'declared private');
+  if (derived) assert.equal(await page.evaluate("matrix.text('copy-model')"), 'declared copy');
+  await check('after reload');
+  assert.deepEqual(page.errors(), []);
+}
+
 export function visitPrivacyTests(test, run, record, attachProbe, deadline) {
+  for (const kind of ['password','off','code','current','new','card','currency','amount','computed-type','computed-autocomplete']) {
+    const fixture = 'split-visit-'+kind;
+    record(coldHandoff, 'release', {fixture}, `cold handoff excludes ${kind}/release`);
+  }
+  record(context=>coldHandoff(context, true), 'release', {fixture:'split-visit-derived'},
+    'cold handoff excludes a transitive copy/release');
+  test('history commits cold handoff rejects a live-value stamp seed', async () => {
+    const seed = async context => {
+      await context.page.evaluate(`(() => {
+        const fetchNative = window.fetch;
+        window.fetch = async (url, options) => {
+          const response = await fetchNative(url, options);
+          const source = await response.text();
+          if (!source.startsWith('(function(r,regionState,destination,regionInitial)')) return new Response(source);
+          const anchor = 'return v;}function restoreVisit(v){';
+          const parts = source.split(anchor);
+          if (parts.length !== 2) throw Error('cold history seed needs one record projection');
+          return new Response(parts.join('v[1]=read()[1];'+anchor));
+        };
+      })()`);
+      return coldHandoff(context);
+    };
+    await assert.rejects(() => run(seed, 'release', {fixture:'split-visit-password'}),
+      error => error.code==='ERR_ASSERTION' && error.message.split('\n',1)[0]==='cold handoff excludes the typed value on arrival');
+  }, deadline);
   const stamp = (html, code) => attachProbe(html, 'return v;}function restoreVisit(v){', code, true);
   for (const mode of ['dev','release']) {
     for (const [field, slot, initial, index] of fields.map((row, i) => [...row, Math.max(0,i-1)])) {

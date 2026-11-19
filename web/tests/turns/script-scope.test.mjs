@@ -67,6 +67,47 @@ test('region files use their actual eval scopes', () => {
   expect(check()).toContain(`${template}: missing region file`);
 });
 
+test('evaluated templates check named synchronous calls against initialization order', async () => {
+  const template = '/regions/' + 'a'.repeat(64) + '.js';
+  const continuation = '/regions/' + 'b'.repeat(64) + '.js';
+  const html = `<!doctype html><body><script>
+    async function load(){
+      const regionPaths={home:"${template}"};
+      const [kernel,...initial]=await Promise.all([get("${continuation}"),get(regionPaths.home)]);
+      return eval(kernel)(initial);
+    }
+    const get=path=>fetch(path).then(response=>response.text());
+    globalThis.regionResult=load().catch(error=>error.message);
+  </script>`;
+  const assets = new Map([[continuation, '(function(regionInitial){const view=eval(regionInitial[0]);const late=1;return typeof view==="function"?view():view;})']]);
+  const server = Bun.serve({hostname:'127.0.0.1', port:0, fetch(request) {
+    const path = new URL(request.url).pathname;
+    if (path === '/') return new Response(html, {headers:{'content-type':'text/html'}});
+    return new Response(assets.get(path), {headers:{'cache-control':'no-store'}});
+  }});
+  const { suiteBrowser } = await import('../../../tools/browser/launch.mjs');
+  let browser;
+  try {
+    browser = await suiteBrowser('chromium');
+    const page = await browser.newPage();
+    for (const [source, eager] of [
+      ['(()=>{const read=()=>late;return read()})()', true],
+      ['(()=>{return read();function read(){return late}})()', true],
+      ['(()=>{const value=()=>late;const read=()=>value();return read()})()', true],
+      ['(()=>{const read=()=>late;return read})()', false],
+    ]) {
+      assets.set(template, source);
+      await page.goto(server.url.href);
+      const value = await page.evaluate(() => globalThis.regionResult);
+      expect(value).toBe(eager ? "Cannot access 'late' before initialization" : 1);
+      expect(inspect(html, path=>assets.get(path)).errors).toEqual(eager ? [template+': late before initialization'] : []);
+    }
+  } finally {
+    await browser?.close();
+    server.stop(true);
+  }
+}, 30000);
+
 test('indirect region calls and mutated write tables still need their helpers', () => {
   const cases = [
     ['function region(a,b,c,d,e,members){return members?scopeCovered():null}const call=region;call(1,2,3,4,5,()=>[]);', 'scopeCovered'],

@@ -380,6 +380,11 @@ fn routes_check_stays_under_its_line_ceiling() {
         "web/tests/routes/history-commits-scalar-password.contract",
         "web/tests/routes/history-commits-expanded-password.contract",
         "web/tests/routes/visit-privacy.mjs",
+        "web/tests/routes/cold-entry.mjs",
+        "web/tests/routes/cold-visit.contract",
+        "web/tests/routes/cold-validation.contract",
+        "web/tests/routes/cold-timer.contract",
+        "web/tests/routes/cold-fragment.contract",
         "web/tests/routes/visit-resource.contract",
         "web/tests/routes/visit-write-graph.contract",
         "web/tests/routes/history-commits-split.contract",
@@ -460,7 +465,7 @@ fn seeded_routes_ceiling_refuses_growth() {
 // The released Notes page checks the absent PATCH and the titles sent after a load or an edit.
 // Rollback, write-graph seeds and awaited destinations extend the browser matrix.
 // Tab keyboard journeys check native reachability in cold HTML and both publication modes.
-const ROUTES_CHECK_CEILING: usize = 11225; // The URL helper split and its selection witness.
+const ROUTES_CHECK_CEILING: usize = 11587; // Cold handoff, validation, timers and href witnesses.
 fn ceiling(lines: usize) {
     assert!(
         lines <= ROUTES_CHECK_CEILING,

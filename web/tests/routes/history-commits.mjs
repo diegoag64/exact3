@@ -7,8 +7,8 @@ import awaited from './history-commits-awaited.json';
 import {awaitedPopTests} from './awaited-pop.mjs';
 import {requestLifecycleTests} from './request-lifecycle.mjs';
 import {visitPrivacyTests} from './visit-privacy.mjs';
+import {coldEntryTests} from './cold-entry.mjs';
 import {assertStackPublication, countResetRows, mountedCases, mountedFallback, mountedFinding, mountedVisit, recoveryNames, retainedScrollAndFocus, scrollRecovery} from './scroll-recovery.mjs';
-
 const deadline = 120_000;
 const outside = '<!doctype html><title>Outside</title><p>Outside</p>';
 const frame = page => page.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
@@ -1241,7 +1241,6 @@ function assertOutcome(key, failure, reason) {
   assert.equal(failure.code,'ERR_ASSERTION', key+' must reach its behavioural assertion');
   assert.equal(failure.message.split('\n',1)[0],reason,key+' fails for its recorded assertion');
 }
-
 export function historyCommitTests({test, tab, afterAll}) {
   let directory, ready;
   afterAll(() => {
@@ -1314,6 +1313,7 @@ export function historyCommitTests({test, tab, afterAll}) {
       assertOutcome(key, failure, awaited[key]);
     },deadline);
   }
+  coldEntryTests(test, run, deadline);
   const keys = new Set();
   visitPrivacyTests(test, run, (name,mode,options,key)=>{ keys.add(key); record(name,mode,options,key); }, attachProbe, deadline);
   mountedCases(test,run,(name,mode,options,key)=>{

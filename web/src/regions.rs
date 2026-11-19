@@ -39,6 +39,18 @@ pub(crate) fn eligible(plan: &Plan) -> bool {
             .routes
             .iter()
             .any(|r| r.render == exact_plan::RenderPolicy::Request)
+        // A cold entry has the current route projection only. Expressions
+        // that inspect or compute a router value need the routed session.
+        && !active::walk(plan, codes_for(plan, true)).iter().any(|op| {
+            op.op == Opcode::Call
+                && matches!(
+                    Stdlib::from_wire(op.args[0] as u8),
+                    Some(
+                        Stdlib::Stack | Stdlib::Push | Stdlib::Replace | Stdlib::Go
+                            | Stdlib::Open | Stdlib::Select | Stdlib::Back
+                    )
+                )
+        })
         && plan.handlers.iter().all(|h| {
             h.event == exact_plan::EventKind::Navigate
                 || !active::access(plan, plan.action(h.action).body, Opcode::StoreSlot)
@@ -138,24 +150,40 @@ pub(crate) fn split(
     } else {
         shared
     };
-    let shared = hook(&shared, "adopt(r,view());turn(()=>{});", "/*region.start*/")?;
     let body = shared
         .strip_prefix("(()=>{")
         .and_then(|s| s.strip_suffix("})();"))
         .ok_or("region session wrapper")?;
     let body = hook(body, "const r=document.currentScript.parentElement;", "")?;
     let mut shared = format!("(function(r,regionState,destination,regionInitial){{{body}}})");
-    // Only declared root state crosses this boundary; no store or history value is added.
-    for (index, id) in resource::slots(plan).iter().enumerate() {
-        let init = resource::sources::initial(plan, *id, census);
-        shared = hook(&shared, &format!("let s{index}={init};"), &format!("let s{index}=Object.hasOwn(regionState.slots,{index})?regionState.slots[{index}]:{init};"))?;
+    let slots = resource::slots(plan);
+    let excluded = if crate::routes::visit_state(plan) {
+        crate::visit_writes::indices(plan, slots, &census.visit_excluded)?
+    } else {
+        Vec::new()
+    };
+    let mut live = String::new();
+    for (index, id) in slots.iter().enumerate() {
+        let handoff = format!("regionState.slots[{index}]");
+        if excluded.binary_search(&index).is_ok() {
+            // The visit snapshot must still see the declaration. Apply the live
+            // edit after that snapshot and before the continuation's first view.
+            live.push_str(&format!("s{index}={handoff}??s{index};"));
+        } else {
+            let init = resource::sources::initial(plan, *id, census);
+            shared = hook(
+                &shared,
+                &format!("let s{index}={init};"),
+                &format!("let s{index}=Object.hasOwn(regionState.slots,{index})?{handoff}:{init};"),
+            )?;
+        }
     }
     let shared = hook(
         &shared,
         "routeURL(location.pathname+location.search+location.hash,true)",
         "routeURL(regionState.entry||location.pathname+location.search+location.hash,true)",
     )?;
-    let continuation = hook(&shared,"/*region.start*/", "regionViews.set(routeURL(regionState.entry).row.name,eval(regionInitial[1]));regionViews.set(routeURL(destination).row.name,eval(regionInitial[0]));prepared=view();patch(r,prepared);published=nav;stamp();const regionActivate=()=>{traversing='link';try{routeInput(destination,r.querySelector('[data-route-navigate]'));}finally{traversing=false;}};")?;
+    let continuation = hook(&shared,"adopt(r,view());turn(()=>{});", &format!("{live}{}", "regionViews.set(routeURL(regionState.entry).row.name,eval(regionInitial[1]));regionViews.set(routeURL(destination).row.name,eval(regionInitial[0]));prepared=view();patch(r,prepared);published=nav;stamp();const regionActivate=()=>{traversing='link';try{routeInput(destination,r.querySelector('[data-route-navigate]'));}finally{traversing=false;}};"))?;
     let continuation = format!(
         "{}return regionActivate;}})",
         continuation
@@ -329,6 +357,15 @@ pub(crate) fn selection(plan: &Plan, runner: &Runner<()>) -> BTreeMap<u32, usize
     selected
 }
 fn evaluate(plan: &Plan, runner: &Runner<()>, code: Code) -> Result<Value, String> {
+    evaluate_with(plan, runner, code, None).map(|v| v.value)
+}
+
+fn evaluate_with(
+    plan: &Plan,
+    runner: &Runner<()>,
+    code: Code,
+    demand: Option<&dyn vm::Demand>,
+) -> Result<vm::Outcome, String> {
     let slots = plan
         .slots
         .iter()
@@ -347,7 +384,7 @@ fn evaluate(plan: &Plan, runner: &Runner<()>, code: Code) -> Result<Value, Strin
         .collect::<Vec<_>>();
     let routing = exact_runner::runner::routing(plan).map_err(|e| format!("{e:?}"))?;
     let env = vm::Env {
-        demand: None,
+        demand,
         plan,
         strings: &strings,
         router: routing.as_deref(),
@@ -369,9 +406,116 @@ fn evaluate(plan: &Plan, runner: &Runner<()>, code: Code) -> Result<Value, Strin
         store_dependent_derives: &[],
         store_dependent_resources: (&[][..]).into(),
     };
-    vm::eval(plan.code(code), &env, &[])
-        .map(|v| v.value)
-        .map_err(|e| format!("Region evaluation: {e:?}"))
+    vm::eval(plan.code(code), &env, &[]).map_err(|e| format!("Region evaluation: {e:?}"))
+}
+
+struct TimerReads;
+
+impl vm::Demand for TimerReads {
+    fn read(&self, _: vm::Read, _: &vm::Env<'_>) {}
+
+    fn derive(&self, id: u32, env: &vm::Env<'_>, pc: usize) -> Result<vm::Outcome, vm::Trap> {
+        let value = env.derives[id as usize]
+            .clone()
+            .ok_or(vm::Trap::Malformed { pc })?;
+        Ok(vm::Outcome {
+            value,
+            ..Default::default()
+        })
+    }
+}
+
+// A pattern document knows its route name even when its parameters and query
+// are supplied by the URL that opens it.
+fn only_route_names(plan: &Plan, gate: Code, router: u64) -> bool {
+    let is_top = |op: vm::Instruction| op.op == Opcode::Call && op.args[0] == Stdlib::Top as u64;
+    let is_router = |op: vm::Instruction| op.op == Opcode::LoadSlot && op.args[0] == router;
+    let is_name = |op: vm::Instruction| op.op == Opcode::Field && op.args[0] == 1;
+    let instructions = |code| vm::instructions(plan.code(code)).map(Result::unwrap);
+    let mut pending = vec![gate];
+    let mut seen = BTreeSet::new();
+    while let Some(body) = pending.pop() {
+        if !seen.insert((body.offset, body.len)) {
+            continue;
+        }
+        let mut ops = instructions(body).peekable();
+        while let Some(op) = ops.next() {
+            if is_router(op) && !(ops.next().is_some_and(is_top) && ops.next().is_some_and(is_name))
+            {
+                return false;
+            }
+            if op.op == Opcode::LoadDerive {
+                let body = plan.derives[op.args[0] as usize].body;
+                let mut derive = instructions(body);
+                let projects_name = ops.peek().copied().is_some_and(is_name)
+                    && derive.next().is_some_and(is_router)
+                    && derive.next().is_some_and(is_top)
+                    && derive.next().is_some_and(|op| op.op == Opcode::Return);
+                if !projects_name {
+                    pending.push(body);
+                }
+            }
+        }
+    }
+    true
+}
+
+fn cold_timers<'a>(
+    plan: &'a Plan,
+    runner: &'a Runner<()>,
+    dynamic_url: bool,
+) -> impl Iterator<Item = &'a exact_plan::TimersRow> {
+    let writers = std::cell::OnceCell::new();
+    plan.timers
+        .iter()
+        .filter(move |t| !inactive_timer(plan, runner, t.gate, dynamic_url, &writers))
+}
+
+fn inactive_timer(
+    plan: &Plan,
+    runner: &Runner<()>,
+    gate: Code,
+    dynamic_url: bool,
+    writers: &std::cell::OnceCell<BTreeSet<u64>>,
+) -> bool {
+    let Ok(result) = evaluate_with(plan, runner, gate, Some(&TimerReads)) else {
+        return false;
+    };
+    if result.value != Value::Bool(false) {
+        return false;
+    }
+    let router = plan.router.map(|id| u64::from(id.0));
+    let stable_route = !dynamic_url || router.is_some_and(|id| only_route_names(plan, gate, id));
+    let fixed_slot = |id| {
+        if Some(id) == router {
+            return stable_route;
+        }
+        !writers
+            .get_or_init(|| {
+                active::walk(plan, codes_for(plan, true))
+                    .iter()
+                    .filter(|op| op.op == Opcode::StoreSlot)
+                    .map(|op| op.args[0])
+                    .collect()
+            })
+            .contains(&id)
+    };
+    // Follow the loads the VM actually took through the guard. Settled derives
+    // supply their values as usual and contribute their transitive dependencies.
+    result.reads.iter().all(|&(op, id)| match op {
+        Opcode::LoadSlot => fixed_slot(id),
+        Opcode::LoadDerive => active::walk(plan, vec![plan.derives[id as usize].body])
+            .iter()
+            .all(|op| match op.op {
+                Opcode::LoadSlot => fixed_slot(op.args[0]),
+                Opcode::LoadItem | Opcode::LoadIndex | Opcode::LoadBound | Opcode::LoadParam => {
+                    false
+                }
+                Opcode::Call => op.args[0] != Stdlib::PerformanceNow as u64,
+                _ => true,
+            }),
+        _ => false,
+    })
 }
 
 const LOADER: &str = include_str!("region-loader.js");
@@ -391,9 +535,7 @@ fn dynamic(
     title: &str,
 ) -> Result<String, String> {
     let mut cold_plan = exact_plan::Plan::clone(plan);
-    cold_plan
-        .timers
-        .retain(|t| !matches!(evaluate(plan, runner, t.gate), Ok(Value::Bool(false))));
+    cold_plan.timers = cold_timers(plan, runner, dynamic_url).cloned().collect();
     let mut cold_plan = Plan::new(&cold_plan);
     cold_plan.facts.route_arms = plan.facts.route_arms.clone();
     cold_plan
@@ -514,7 +656,10 @@ pub(crate) fn handler_count(plan: &Plan) -> usize {
     *count.get_or_init(|| handlers(plan).len())
 }
 pub(crate) fn codes(plan: &Plan) -> Vec<Code> {
-    let cold = plan.facts.cold_region.is_some();
+    codes_for(plan, plan.facts.cold_region.is_some())
+}
+
+fn codes_for(plan: &Plan, cold: bool) -> Vec<Code> {
     let mut codes = Vec::new();
     for n in plan
         .nodes

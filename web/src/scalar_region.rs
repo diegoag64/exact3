@@ -16,11 +16,7 @@ fn visible(runner: &Runner<()>) -> Vec<ViewId> {
     nodes
 }
 pub(super) fn script(plan: &Plan, runner: &Runner<()>) -> Result<Option<String>, String> {
-    if plan
-        .timers
-        .iter()
-        .any(|t| !matches!(evaluate(plan, runner, t.gate), Ok(Value::Bool(false))))
-    {
+    if cold_timers(plan, runner, false).next().is_some() {
         return Ok(None);
     }
     let mut handlers = vec![];
@@ -58,6 +54,12 @@ pub(super) fn script(plan: &Plan, runner: &Runner<()>) -> Result<Option<String>,
     }
     if handlers.is_empty() {
         return Ok(native_navigation(plan, runner)?.then(String::new));
+    }
+    if plan.derives.iter().enumerate().any(|(id, derive)| {
+        crate::derive::validates(plan, id as u32)
+            && !active::access(plan, derive.body, Opcode::LoadSlot).is_disjoint(&written)
+    }) {
+        return Ok(None);
     }
     let mut sites = BTreeSet::new();
     for view in visible(runner) {

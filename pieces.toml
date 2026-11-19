@@ -302,6 +302,14 @@ grow = [
   [20, "Prove short-circuit guards for cold entries and emit href, scalar and stateless pattern helpers from the lowered view."],
   [230, "Check and bake a pure app data export, preserve its argument identity and lower the settled resource before document projection."],
   [150, "Share cold slot numbering and validation inputs, keep unproved guards, select URL encoding at its call, and follow fragment-capable slot writers. The formatted web piece is 17906 counted source lines."],
+  [11, "Keep excluded cold handoff values live while preserving declared visit placeholders. The web piece is 17917 counted source lines."],
+  [12, "Keep router-valued operations on the routed runtime, where their helpers and inputs exist."],
+  [6, "Use the validating transaction when a scalar cold turn can change a root validation input."],
+  [77, "Prove which false cold timer gates stay false through their executed reads and the document route projection."],
+  [175, "Follow href value operands through lexical locals and branches, visit only reachable store values, and cut raw fragment inputs at encoders."],
+  [16, "Use the cold entry’s selected writers to keep a disabled timer out of documents that cannot arm it."],
+  [-4, "Keep the fragment operand analysis with its only route caller."],
+  [10, "Format the cold handoff and timer proof at the pinned Rust edition."],
 ]
 
 [[piece]]
