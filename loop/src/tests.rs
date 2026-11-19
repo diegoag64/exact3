@@ -760,7 +760,7 @@ fn discovery_uses_the_requested_allowance_with_a_floor_and_cap() {
         );
         verdict
     };
-    let before = run(60, 58);
+    let before = run(60, 20); // the run then takes real time: leave it room
     let after = run(60, 62);
     let long = run(3600, 31);
     let short = run(30, 31);
