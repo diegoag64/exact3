@@ -17,6 +17,7 @@ mod crash_schedules;
 #[path = "../../web/tests/checks/full_schedule.rs"]
 mod full_schedule;
 mod host_tests;
+mod pool_tests;
 mod scenarios_tests;
 #[allow(dead_code)]
 #[path = "../../web/tests/checks/upgrade_fixture.rs"]

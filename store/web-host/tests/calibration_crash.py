@@ -154,6 +154,8 @@ def install_profiles(recording, output):
     image = Image()
     cases = []
     seen = set()
+    # The browser's name index as the first open left it. The host makes no name after.
+    aged = None
 
     def save(model, variant, state):
         key = label, model, tuple(sorted(state.items()))
@@ -180,12 +182,19 @@ def install_profiles(recording, output):
         save("strict", "drop-unsynced", strict)
         save("journal", "drop-unsynced", journal)
         save("journal", "keep-index", indexed)
+        if label == "first-open":
+            aged = {path: bytes(file.live) for path, file in image.live.items() if not backing_path(path)}
+        # The first open's names taken as durable: every backing file with its synced bytes
+        # alone, under the index of that moment.
+        save("aged", "first-open-names",
+             {**{path: file.stable for path, file in image.live.items() if backing_path(path)}, **aged})
         if label in {"strict-1", "maintain-12", "maintain-20", "close-recovered"}:
             live = {path: bytes(file.live) for path, file in image.live.items()}
             save("control", "keep-live", live)
             if label == "strict-1":
+                # Raw file 2 is pool file `p0`, which holds the first log after the host's unit.
                 log = next(path for path, file in number.items() if file == 2)
-                save("seed", "drop-acknowledged-record", {**live, log: live[log][:UNIT]})
+                save("seed", "drop-acknowledged-record", {**live, log: live[log][:2 * UNIT]})
         pending = [(path, file) for path, file in image.live.items()
                    if path in number and path in indexed and file.pending]
         if pending:
@@ -226,12 +235,12 @@ def run(recording, output):
         raise ValueError(f"recovery oracle missed the deleted acknowledged record: {seeds}")
     print("seed: deleted acknowledged record yielded zero rows, refused by recovery oracle")
     clean = True
-    for model in ("strict", "journal", "control"):
+    for model in ("strict", "journal", "control", "aged"):
         counts = Counter(case["status"] for case in outcomes if case["model"] == model)
         print(f"{model}: {dict(counts)}")
         first = next((case for case in outcomes if case["model"] == model and
                       (case["status"] not in {"whole", "missing-file"} or
-                       model == "control" and case["status"] != "whole")), None)
+                       model in {"control", "aged"} and case["status"] != "whole")), None)
         if first:
             print(f"{model} first failure: {json.dumps(first)}")
             clean = False

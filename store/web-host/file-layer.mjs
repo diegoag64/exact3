@@ -54,14 +54,16 @@ function memoryFile() {
   };
 }
 
-async function inventoryOf(directory) {
+// Raw file 0 and 1 are the manifest's slots, and the pool's files follow. These names are
+// made once, at the first open: the module then holds each numbered file in a pool file.
+const fixed = index => index < 2 ? String(index) : `p${index - 2}`;
+
+async function namesOf(directory) {
   const found = new Map();
   for await (const [name, file] of directory.entries()) {
-    const number = Number(name);
-    if (file.kind !== 'file' || number !== (number >>> 0) || String(number) !== name) {
-      refuse('NotAByteStore');
-    }
-    found.set(number, file);
+    const index = name[0] === 'p' ? Number(name.slice(1)) + 2 : Number(name);
+    if (file.kind !== 'file' || index !== (index >>> 0) || fixed(index) !== name) refuse('NotAByteStore');
+    found.set(index, file);
   }
   return found;
 }
@@ -81,12 +83,14 @@ export function fileSystem(scope) {
     const handles = new Map();
     const files = {
       handles,
+      // The names this worker made. After a first open that completed it makes none.
+      made: 0,
       info: {storage: opfs ? 'opfs' : 'memory', allowance: null, persisted: false, durable: false},
-      async acquire(number, entry) {
-        if (handles.has(number)) return;
+      async acquire(index, entry) {
+        if (handles.has(index)) return;
         if (!opfs) {
-          if (!saved.has(number)) saved.set(number, memoryFile());
-          handles.set(number, saved.get(number));
+          if (!saved.has(index)) saved.set(index, memoryFile());
+          handles.set(index, saved.get(index));
           return;
         }
         if (!entry) {
@@ -94,45 +98,41 @@ export function fileSystem(scope) {
           // entry and a content flush, without a crash guarantee for the name.
           // Await creation and look the name up before use. Report durability
           // as unverified even on a persisted origin.
-          await directory.getFileHandle(String(number), {create: true});
-          entry = await directory.getFileHandle(String(number));
+          await directory.getFileHandle(fixed(index), {create: true});
+          entry = await directory.getFileHandle(fixed(index));
+          files.made++;
         }
-        try { handles.set(number, await entry.createSyncAccessHandle()); }
+        try { handles.set(index, await entry.createSyncAccessHandle()); }
         catch (error) {
           // WebKit reports contention as InvalidStateError on a bucket file.
           if (error.name === 'InvalidStateError' || error.name === 'NoModificationAllowedError') refuse('Busy');
           throw error;
         }
       },
-      async remove(number) {
-        if (number < 2 || !handles.has(number)) return;
-        handles.get(number).close();
-        await existing(() => directory?.removeEntry(String(number)));
-        saved?.delete(number);
-        handles.delete(number);
-      },
+      // The pool was too small: one more name, which later opens find.
+      grow: () => files.acquire(handles.size),
       release() {
-        for (const [number, handle] of handles) if (number !== 0) handle.close();
+        for (const [index, handle] of handles) if (index !== 0) handle.close();
         handles.get(0)?.close();
         handles.clear();
       },
-      async load() {
-        if (!opfs) {
-          for (const number of saved.keys()) await files.acquire(number);
-          await files.acquire(0);
-          await files.acquire(1);
-          return;
+      async load(pool) {
+        let found = saved;
+        if (opfs) {
+          const lease = await existing(() => directory.getFileHandle('0'));
+          const initial = lease ? null : await namesOf(directory);
+          if (initial?.size && !initial.has(0)) refuse('CannotRecover', {reason: 'manifest file 0 is missing'});
+          await files.acquire(0, lease ?? initial?.get(0));
+          found = await namesOf(directory);
+          if (!found.has(1) && (found.size !== 1 || handles.get(0).getSize() !== 0)) {
+            refuse('CannotRecover', {reason: 'manifest file 1 is missing'});
+          }
         }
-        const lease = await existing(() => directory.getFileHandle('0'));
-        const initial = lease ? null : await inventoryOf(directory);
-        if (initial?.size && !initial.has(0)) refuse('CannotRecover', {reason: 'manifest file 0 is missing'});
-        await files.acquire(0, lease ?? initial?.get(0));
-        const found = await inventoryOf(directory);
-        if (!found.has(1) && (found.size !== 1 || handles.get(0).getSize() !== 0)) {
-          refuse('CannotRecover', {reason: 'manifest file 1 is missing'});
-        }
-        await files.acquire(1, found.get(1));
-        for (const [number, entry] of found) await files.acquire(number, entry);
+        // A name that is missing is made again, empty: a file the manifest names is then
+        // missing from the pool, and the store refuses to open.
+        const count = Math.max(2 + pool, ...[...found.keys()].map(index => index + 1));
+        for (let index = 0; index < count; index++) await files.acquire(index, opfs && found.get(index));
+        if (!opfs) return;
         const [estimate, persisted] = await Promise.all([storage.estimate?.(), storage.persisted?.()]);
         const {quota, usage} = estimate ?? {};
         files.info.persisted = persisted ?? null;
@@ -147,10 +147,11 @@ export function fileSystem(scope) {
   };
 }
 
-export function fileImports(files, view, words) {
-  function call(number, operation) {
-    const handle = files().handles.get(number >>> 0);
-    if (!handle) return -1;
+export function fileImports(files, view) {
+  function call(index, operation) {
+    const handle = files().handles.get(index >>> 0);
+    // A worker whose handles are gone cannot read the store. It says so, not that a file is missing.
+    if (!handle) return -4;
     try { return operation(handle); }
     catch (error) { return error.name === 'QuotaExceededError' ? -3 : -4; }
   }
@@ -169,15 +170,7 @@ export function fileImports(files, view, words) {
       handle.write(view(ptr, count), {at: offset(at)}) === (count >>> 0) ? 0 : -3),
     truncate: (file, length) => call(file, handle => { handle.truncate(offset(length)); return 0; }),
     flush: file => call(file, handle => { handle.flush(); return 0; }),
-    inventory(ptr, capacity) {
-      const {handles} = files();
-      if (capacity >= handles.size && handles.size) {
-        const out = words(ptr, handles.size);
-        let index = 0;
-        for (const number of handles.keys()) out[index++] = number;
-      }
-      return handles.size;
-    },
+    files: () => files().handles.size - 2,
     allowance: () => files().info.allowance ?? -1n,
   };
 }

@@ -1,7 +1,7 @@
 check = "cargo test --release -p exact-store-reader hourly_recovered_images_agree -- --ignored --nocapture"
-measured_ms = 96592
-budget_ms = 193200
-readings_ms = [94956, 96534, 96592, 96148, 95404]
+measured_ms = 100824
+budget_ms = 201700
+readings_ms = [100824, 100443, 100103, 97733, 97621]
 
 gate = false
 

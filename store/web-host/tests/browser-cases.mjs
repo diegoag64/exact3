@@ -14,8 +14,13 @@ const base = new URL('../', import.meta.url);
 const development = base.pathname === '/dev/';
 const storeName = name => `${development ? 'development' : 'release'}-${name}`;
 
+// Each name a worker asked its directory to make or remove, as the worker reported it
+// before it called. `late` holds those made after an open of that directory was answered.
+const names = {made: 0, removed: [], late: [], handed: 0, emptied: 0, opened: new Set()};
+
 function worker(seed) {
-  const path = seed === undefined ? 'worker.mjs' : `tests/seed-worker.mjs?seed=${seed}`;
+  // The shipped worker with its name operations counted, or the seeded worker, which counts too.
+  const path = seed === undefined ? 'tests/counting-worker.mjs' : `tests/seed-worker.mjs?seed=${seed}`;
   const port = new Worker(new URL(path, base), {type: 'module'});
   const pending = new Map();
   let serial = 0;
@@ -24,17 +29,26 @@ function worker(seed) {
     pending.clear();
   };
   port.onmessage = ({data}) => {
-    const {resolve} = pending.get(data.id);
+    if (data.names) {
+      const {made, removed, directory, handed, emptied} = data.names;
+      if (handed || emptied) names[handed ? 'handed' : 'emptied']++;
+      else if (removed !== undefined) names.removed.push(`${directory}/${removed}`);
+      else if (names.opened.has(directory)) names.late.push(`${directory}/${made}`);
+      else names.made++;
+      return;
+    }
+    const {resolve, opening} = pending.get(data.id);
     pending.delete(data.id);
+    if (opening && data.ok) names.opened.add(opening);
     resolve(data);
   };
   return {
     send(op, fields = {}) {
       const id = ++serial;
       return new Promise((resolve, reject) => {
-        pending.set(id, {resolve, reject});
         const message = {id, op, ...fields};
         if (fields.name !== undefined) message.name = storeName(fields.name);
+        pending.set(id, {resolve, reject, opening: op === 'open' && message.name});
         port.postMessage(message, message.bytes ? [message.bytes.buffer] : []);
       });
     },
@@ -111,20 +125,45 @@ const row = (key, value = key) => [[key], [value]];
 async function dir(name) {
   return (await navigator.storage.getDirectory()).getDirectoryHandle(storeName(name));
 }
+const UNIT = 4096;
+const unitHead = [0x45, 0x78, 0x50, 0x46, 0x0d, 0x0a, 0x1a, 0, 1, 0, 0, 0];
+
+// A pool file's unit, written out from LLP 1172.026.004.000 §1.
+function unit(number) {
+  const bytes = new Uint8Array(UNIT);
+  bytes.set(unitHead);
+  const view = new DataView(bytes.buffer);
+  view.setUint32(12, number, true);
+  view.setUint32(16, crc32c(bytes.subarray(0, 16)), true);
+  return bytes;
+}
+
+// The directory as the text lays it out: the two slots and each numbered file a pool file
+// holds, as [number, bytes, name] in number order, and the names of the free pool files.
+async function pool(name) {
+  const held = [], free = [];
+  for await (const [file, entry] of (await dir(name)).entries()) {
+    const bytes = new Uint8Array(await (await entry.getFile()).arrayBuffer());
+    const number = bytes.length >= UNIT ? new DataView(bytes.buffer).getUint32(12, true) : 0;
+    if (file[0] !== 'p') held.push([Number(file), [...bytes], file]);
+    else if (bytes.length >= UNIT && unit(number).every((byte, i) => bytes[i] === byte)) held.push([number, [...bytes.subarray(UNIT)], file]);
+    else free.push(file);
+  }
+  return {held: held.sort((a, b) => a[0] - b[0]), free: free.sort()};
+}
 async function listing(name) {
-  const out = [];
-  for await (const entry of (await dir(name)).keys()) out.push(Number(entry));
-  return out.sort((a, b) => a - b);
+  return (await pool(name)).held.map(([number]) => number);
 }
 async function image(name) {
-  const directory = await dir(name);
-  const files = [];
-  for (const number of await listing(name)) {
-    const entry = await directory.getFileHandle(String(number));
-    const bytes = await (await entry.getFile()).arrayBuffer();
-    files.push([number, [...new Uint8Array(bytes)]]);
-  }
-  return files;
+  return (await pool(name)).held.map(([number, bytes]) => [number, bytes]);
+}
+// A numbered file no store wrote, in a free pool file, while no worker holds the directory.
+async function plant(name, number, bytes) {
+  const entry = await (await dir(name)).getFileHandle((await pool(name)).free[0]);
+  const output = await entry.createWritable();
+  await output.write(unit(number));
+  await output.write(bytes);
+  await output.close();
 }
 
 async function named(store, name, expected, storage) {
@@ -173,18 +212,10 @@ async function refusalImages(name, store) {
   same(refusal.refusal, {kind: 'KeyOutOfBounds', bytes: 0}, 'invalid commit refusal fields');
   same(await image(name), before, 'refused batch changed numbered files');
   await store.call('close');
-  const other = await dir(name);
-  const debris = await other.getFileHandle('40', {create: true});
-  const output = await debris.createWritable();
-  await output.write(Uint8Array.of(7));
-  await output.close();
-  try {
-    same((await store.send('open', {name, epoch: 0n})).refusal,
-      {kind: 'Superseded', duringRepair: false, requested: 0n, recorded: 1n}, 'lower epoch refusal');
-    same(await listing(name), [...before.map(([number]) => number), 40], 'lower epoch removed debris');
-  } finally {
-    await other.removeEntry('40');
-  }
+  await plant(name, 40, Uint8Array.of(7));
+  same((await store.send('open', {name, epoch: 0n})).refusal,
+    {kind: 'Superseded', duringRepair: false, requested: 0n, recorded: 1n}, 'lower epoch refusal');
+  same(await listing(name), [...before.map(([number]) => number), 40], 'lower epoch removed debris');
 }
 
 async function reopen(name, seed, kill) {
@@ -287,10 +318,7 @@ async function inventory(name, seed) {
     await open(store, name);
     await commit(store, [row(1)]);
     await store.call('close');
-    const external = await (await dir(name)).getFileHandle('20', {create: true});
-    const output = await external.createWritable();
-    await output.write(Uint8Array.of(31));
-    await output.close();
+    await plant(name, 20, Uint8Array.of(31));
     await open(store, name);
     await store.call('maintain');
     if ((await listing(name)).includes(20)) throw Error('inventory omitted a numbered file');
@@ -356,23 +384,19 @@ async function superseded(name, seed, resume) {
       await first.call('unpark', {name});
     }
     const before = await image(name);
-    // Without handles the first writer cannot read the recorded epoch: any refusal stands.
+    // Without handles the first writer cannot read the recorded epoch. Its host says that
+    // it could not read, and a refused commit prepares no file.
     const refusals = [];
-    let created = [];
     for (const attempt of ['next', 'later']) {
       const reply = await first.send('commit', {bytes: batch(lost), strict: true});
       if (reply.ok) throw Error('a superseded writer was acknowledged');
       if (returned || twoHandles) {
         same(reply.refusal, {kind: 'Superseded', requested: 1n, recorded: 2n}, `the superseded writer's ${attempt} strict commit`);
+      } else {
+        same(reply.refusal.kind, 'HostFailure', `the ${attempt} strict commit of a writer without handles`);
       }
       refusals.push(reply.refusal.kind);
-      // After its first refusal the worker asks again for the files its session still
-      // needs, so the later attempt may bring back their names. They must hold no byte.
-      const after = await image(name);
-      created = after.filter(([number]) => !before.some(([held]) => held === number));
-      if (attempt === 'next') same(created, [], 'the superseded writer created a file');
-      same(created.filter(([, bytes]) => bytes.length), [], 'the superseded writer wrote a new file');
-      same(after.filter(entry => !created.includes(entry)), before, `the superseded writer's ${attempt} commit changed a file`);
+      same(await image(name), before, `the superseded writer's ${attempt} commit changed or prepared a file`);
       claims++;
     }
     same([await get(first, [1]), await get(first, [9])], [[1], null], 'the refused batch reached the first writer');
@@ -396,7 +420,7 @@ async function superseded(name, seed, resume) {
     await open(third, name, 3n);
     await rows(third, 5, 'the third writer returning');
     await third.call('close');
-    return {twoHandles, refusals, created: created.map(([number]) => number), claims};
+    return {twoHandles, refusals, claims};
   } finally { first.stop(); second.stop(); third.stop(); }
 }
 
@@ -449,10 +473,14 @@ async function rejections(name, store) {
   same((await store.send('open', {name, epoch: 1n})).refusal, {kind: 'NotAByteStore', duringRepair: false}, 'foreign file');
   same((await unknown.getFile()).size, 0, 'foreign file unchanged');
   await directory.removeEntry('foreign');
+  // A numbered name is the layout before the pool, which no release wrote. It is not read.
+  await directory.getFileHandle('2', {create: true});
+  same((await store.send('open', {name, epoch: 1n})).refusal, {kind: 'NotAByteStore', duringRepair: false}, 'a numbered name');
+  await directory.removeEntry('2');
   await open(store, name);
   await commit(store, [row(1)]);
   await store.call('close');
-  await directory.removeEntry('2');
+  await directory.removeEntry((await pool(name)).held.find(([number]) => number === 2)[2]);
   const result = await store.send('open', {name, epoch: 1n});
   same(result.refusal.kind, 'CannotRecover', 'missing live file refuses');
   same((await listing(name)).includes(2), false, 'refused open created a replacement live file');
@@ -467,13 +495,13 @@ function crc32c(bytes) {
   return ~crc >>> 0;
 }
 
-async function changeFile(directory, number, change) {
-  const handle = await directory.getFileHandle(String(number));
-  const bytes = new Uint8Array(await (await handle.getFile()).arrayBuffer());
+async function changeFile(name, number, change) {
+  const [, held, file] = (await pool(name)).held.find(([held]) => held === number);
+  const bytes = Uint8Array.from(held);
   const next = change(bytes, new DataView(bytes.buffer));
-  const output = await handle.createWritable();
+  const output = await (await (await dir(name)).getFileHandle(file)).createWritable();
+  if (file[0] === 'p') await output.write(unit(number));
   await output.write(next);
-  await output.truncate(next.byteLength);
   await output.close();
 }
 
@@ -482,11 +510,10 @@ async function formatRefusal(store, name, shortSlots) {
   await commit(store, Array.from({length: 40}, (_, i) => row(i + 1)));
   if (!shortSlots) await settle(store, 'format case never published its run');
   await store.call('close');
-  const directory = await dir(name);
   const end = view => 64 + view.getUint32(52, true) * 4;
   if (shortSlots) {
     for (const slot of [0, 1]) {
-      await changeFile(directory, slot, (bytes, view) => bytes.slice(0, end(view) + 4));
+      await changeFile(name, slot, (bytes, view) => bytes.slice(0, end(view) + 4));
     }
   } else {
     const slots = (await image(name)).slice(0, 2).map(([slot, bytes]) =>
@@ -495,14 +522,14 @@ async function formatRefusal(store, name, shortSlots) {
     const run = selected.getUint32(36, true);
     if (run <= 1) throw Error('format case has no run to damage');
     let footerCrc;
-    await changeFile(directory, run, (bytes, view) => {
+    await changeFile(name, run, (bytes, view) => {
       const footer = bytes.length - 32;
       view.setUint16(footer + 18, 0, true);
       footerCrc = crc32c(bytes.subarray(footer, footer + 28));
       view.setUint32(footer + 28, footerCrc, true);
       return bytes;
     });
-    await changeFile(directory, slot, (bytes, view) => {
+    await changeFile(name, slot, (bytes, view) => {
       view.setUint32(48, footerCrc, true);
       view.setUint32(end(view), crc32c(bytes.subarray(0, end(view))), true);
       return bytes;
@@ -522,6 +549,37 @@ async function batchViews(name, seed) {
     await commit(store, [[[2], []]]);
     same(await store.call('get_many', {bytes: keyPacket([[1], [2]])}), [null, []], 'batch missing and empty answers');
     await store.call('close');
+  } finally { store.stop(); }
+}
+
+// A pool too small for the store. The worker makes one more name after each call that
+// lacked a file and says so in that reply, and the store goes on with what it is given.
+async function grown(name, seed) {
+  const store = worker(seed);
+  try {
+    const opened = await store.send('open', {name, epoch: 1n, options: small});
+    same([opened.ok, opened.made], [true, 4], 'a first open with one pool file makes its three names and one more');
+    let made = 0;
+    const send = async (op, fields) => {
+      const reply = await store.send(op, fields);
+      if (!reply.ok) throw Error(`${op} refused: ${reply.refusal.kind}`);
+      made += reply.made ?? 0;
+      return reply.value;
+    };
+    for (let i = 1; i <= 25; i++) await send('commit', {bytes: batch([row(i)]), strict: true});
+    for (let steps = 0; await send('maintain'); steps++) {
+      if (steps > 200) throw Error('the small pool never gave the store its files');
+    }
+    same(await range(store), Array.from({length: 25}, (_, i) => row(i + 1)), 'rows over a pool that grew');
+    const late = names.late.filter(made => made.startsWith(`${storeName(name)}/`));
+    if (!made || late.length !== made) throw Error(`replies said ${made} names and the worker made ${late}`);
+    await store.call('close');
+    const {held, free} = await pool(name);
+    same(held.length - 2 + free.length, 2 + made, 'the pool files after it grew');
+    await open(store, name, 1n, small);
+    same(await range(store), Array.from({length: 25}, (_, i) => row(i + 1)), 'rows reopened over a pool that grew');
+    await store.call('close');
+    return made;
   } finally { store.stop(); }
 }
 
@@ -558,6 +616,8 @@ export async function browserCases(expected) {
   };
   await interruptedDestroy();
   const maintenance = await cycle('cycle-real');
+  const grew = await grown('small-pool', 'small');
+  faults.push(await seeded(() => grown('small-pool-seed', 'small-stuck'), 'the small pool never gave the store its files'));
   await interruptedRewrite();
   await reopen('reopen-close', undefined, false);
   await reopen('reopen-kill', undefined, true);
@@ -575,7 +635,13 @@ export async function browserCases(expected) {
     await formatRefusal(store, 'run-missing-longest-key', false);
     const batches = [];
     for (const size of [1000, 8000]) batches.push(await countMany(size, 'none'));
-    return {faults, maintenance, writers, opfs, fallback, batches};
+    // After an open of a directory was answered, no worker asked for a name to be made in it
+    // or removed from it. The one exception is the pool name this page removed itself.
+    const late = names.late.filter(made => !made.includes('small-pool'));
+    same(late, [`${storeName('recovery-refusals')}/p0`], 'a name was made after the first open');
+    same(names.removed, [], 'a name was removed');
+    if (names.made < 300) throw Error(`name floor: ${names.made} names made at first opens`);
+    return {faults, maintenance, writers, opfs, fallback, batches, names: {made: names.made, late: late.length, grew, removed: 0, handed: names.handed, emptied: names.emptied}};
   } finally { store.stop(); memory.stop(); }
 }
 
@@ -658,6 +724,46 @@ async function countMany(size, seed) {
     same(reply.counts.calls, {read: 2}, 'batched lookup crossed the host for something besides distinct blocks');
     same(reply.counts.readBytes, 2 * (11 * (40 + 300 + 6) + 4), 'batched lookup read the distinct block bytes');
     return {retained: size, ...reply.counts, ms};
+  } finally { store.stop(); }
+}
+
+// What the pool costs in host imports and milliseconds: a first open, which makes the fixed
+// names, a later open, the maintenance call that freezes and the ones whose publish takes
+// one file back and two.
+export async function poolCosts() {
+  const store = worker('none');
+  const timed = async (op, fields) => {
+    const start = performance.now();
+    const reply = await store.send(op, {...fields, count: true});
+    if (!reply.ok) throw Error(`${op} refused: ${reply.refusal.kind}`);
+    return {value: reply.value, calls: reply.counts.calls, made: reply.made ?? 0, ms: performance.now() - start};
+  };
+  try {
+    const opening = {name: 'pool-costs', epoch: 1n, options: small};
+    const firstOpen = await timed('open', opening);
+    // The first cycle's publish takes back the frozen log. The second's takes back the
+    // frozen log and the run it replaced.
+    const cycle = async first => {
+      for (let i = 0; i < 25; i++) await commit(store, [row(first + i)]);
+      const freeze = await timed('maintain');
+      let reclaim = freeze;
+      for (let steps = 0; reclaim.value && !(reclaim !== freeze && reclaim.calls.truncate); steps++) {
+        reclaim = await timed('maintain');
+        if (steps > 200) throw Error('pool cost cycle never reclaimed');
+      }
+      for (let more = reclaim.value; more;) more = (await timed('maintain')).value;
+      return [freeze, reclaim];
+    };
+    const [freeze, reclaim] = await cycle(1);
+    const [, reclaimTwo] = await cycle(26);
+    same([freeze.calls.truncate, reclaim.calls.truncate, reclaimTwo.calls.truncate], [undefined, 1, 2],
+      'a freeze takes nothing back, the first publish one file and the next two');
+    await store.call('close');
+    const laterOpen = await timed('open', opening);
+    same([firstOpen.made, laterOpen.made], [10, 0], 'names made at a first open and at a later one');
+    await store.call('close');
+    const strip = ({calls, made, ms}) => ({calls, made, ms});
+    return {firstOpen: strip(firstOpen), laterOpen: strip(laterOpen), freeze: strip(freeze), reclaim: strip(reclaim), reclaimTwo: strip(reclaimTwo)};
   } finally { store.stop(); }
 }
 

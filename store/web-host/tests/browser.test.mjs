@@ -11,8 +11,8 @@ const root = fileURLToPath(new URL('../../..', import.meta.url));
 const target = resolve(root, process.env.CARGO_TARGET_DIR ?? 'target');
 const product = profile => join(target, 'wasm32-unknown-unknown', profile, 'exact_store_web_host.wasm');
 const shipped = ['worker.mjs', 'session.mjs', 'file-layer.mjs'];
-const scripts = new Set(['/worker.mjs', '/session.mjs', '/file-layer.mjs',
-  '/tests/seed-worker.mjs', '/tests/browser-cases.mjs']);
+const scripts = new Set(['/worker.mjs', '/session.mjs', '/file-layer.mjs', '/tests/seed-worker.mjs',
+  '/tests/counting-worker.mjs', '/tests/name-counts.mjs', '/tests/browser-cases.mjs']);
 
 function server() {
   return Bun.serve({hostname: '127.0.0.1', port: 0, fetch({url}) {
@@ -77,7 +77,7 @@ for (const engine of ['chromium', 'firefox', 'webkit']) {
         const dev = await import('/dev/tests/browser-cases.mjs');
         const checks = {release: await release.browserCases(expected), development: await dev.browserCases(expected)};
         const law = await dev.workLaw();
-        return {checks, law, ...(measure ? {readings: await release.readings()} : {})};
+        return {checks, law, ...(measure ? {costs: await release.poolCosts(), readings: await release.readings()} : {})};
       }, {expected: reference(), measure: process.env.EXACT_STORE_READINGS === '1'});
       // The superseded writer is refused over the origin's files on both builds: six claims
       // with its handles gone, five with them returned, and the seeded worker is caught.
@@ -85,6 +85,13 @@ for (const engine of ['chromium', 'firefox', 'webkit']) {
         const {gone, returned} = result.checks[build].writers;
         expect([gone.claims, returned.claims]).toEqual([6, 5]);
         expect(result.checks[build].faults).toContain('a superseded writer was acknowledged');
+        // Without handles the writer's host could not read. With them it reads the epoch.
+        expect(gone.twoHandles ? [] : gone.refusals).toEqual(gone.twoHandles ? [] : ['HostFailure', 'HostFailure']);
+        expect(returned.refusals).toEqual(['Superseded', 'Superseded']);
+        // A pool of one file grew by three names, each said in a reply, and a worker that
+        // cannot grow it is refused.
+        expect(result.checks[build].names).toMatchObject({late: 1, removed: 0, grew: 3});
+        expect(result.checks[build].faults).toContain('the small pool never gave the store its files');
       }
       console.log(`${engine} browser checks ${JSON.stringify(result)} ${(performance.now() - started).toFixed(1)} ms`);
     } finally {
@@ -114,11 +121,13 @@ test('the optional store fits its source and shipped byte ceilings, including se
   };
   expect(() => check({...size, lines: 401})).toThrow('JavaScript exceeds 400 lines');
   expect(() => check({...size, wasmBrotli: 65537 - size.jsBrotli})).toThrow('store publication exceeds 64 KiB Brotli');
+  // The working budget, under the ceiling. The pool of files and its unit cost 2,711 bytes
+  // against the build before them, which was 40,808.
   const lean = ({wasmBrotli, jsBrotli}) => {
-    if (wasmBrotli + jsBrotli > 40960) throw Error('store publication exceeds its 40 KiB share');
+    if (wasmBrotli + jsBrotli > 44032) throw Error('store publication exceeds its 43 KiB share');
   };
-  expect(() => lean({...size, wasmBrotli: 40961 - size.jsBrotli})).toThrow('40 KiB share');
+  expect(() => lean({...size, wasmBrotli: 44033 - size.jsBrotli})).toThrow('43 KiB share');
+  console.log(`store publication ${JSON.stringify(size)}`);
   check(size);
   lean(size);
-  console.log(`store publication ${JSON.stringify(size)}`);
 });

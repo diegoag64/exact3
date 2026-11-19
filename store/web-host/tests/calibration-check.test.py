@@ -57,6 +57,14 @@ class CalibrationSeeds(unittest.TestCase):
                 self.assertIn(f"write 2 split inside a 4096-byte unit at {split}",
                               failures(ops, entries, pieces, calls))
 
+    def test_name_made_after_the_first_open(self):
+        ops, entries, writes, calls = fixture()
+        for name in ["create", "remove"]:
+            late = Operation("commit", name, 5, 26, 27, (), 0)
+            self.assertEqual(failures(ops + [late], entries, writes, calls),
+                             [f"{name} of file 5 in commit, after the first open"])
+            self.assertEqual(failures(ops + [replace(late, request="first-open")], entries, writes, calls), [])
+
     def test_name_needs_both_layers(self):
         ops, entries, writes, calls = fixture()
         self.assertIn("name 2 lacks a backing-directory sync", failures(ops, entries, writes, calls[::2]))

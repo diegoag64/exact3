@@ -1,20 +1,24 @@
 use crate::{
-    files::{visit, WorkerFiles},
+    files::{pool_files, visit, WorkerFiles},
     packet::{invalid, Packet},
+    pool::{Pool, FILES, PIECE},
 };
 use exact_store_api::{Durability, Refusal, Store, StoreDirectory, Value};
 use exact_store_files::FileRequests;
-use exact_store_web::{Options, Requests, WebDirectory, WebStore};
-use std::{num::NonZeroU64, path::Path};
+use exact_store_web::{Options, WebDirectory, WebStore};
+use std::num::NonZeroU64;
 
-type Directory = WebDirectory<WorkerFiles>;
-type Handle = WebStore<WorkerFiles>;
+type Files = Pool<WorkerFiles>;
+type Directory = WebDirectory<Files>;
+type Handle = WebStore<Files>;
 const MAX_INPUT: usize = 64 * 1024 * 1024;
 
 pub struct Session {
+    pool: Files,
     dir: Directory,
     store: Option<Handle>,
-    destroyed: Option<Requests>,
+    /// How serving the store's file requests went in the last call the store accepted.
+    served: Result<u32, Refusal>,
     input: Vec<u8>,
     answers: Vec<Option<Value>>,
     fields: [u64; 3],
@@ -74,13 +78,10 @@ impl Session {
         self.store.as_ref().ok_or_else(closed)
     }
 
-    fn requests(&self) -> Option<&dyn FileRequests> {
+    fn serve<T>(&mut self, result: &Result<T, Refusal>) {
         if let Some(store) = &self.store {
-            return Some(store);
+            self.served = self.pool.after(result, store.finished(), store.needed());
         }
-        self.destroyed
-            .as_ref()
-            .map(|requests| requests as &dyn FileRequests)
     }
 }
 
@@ -90,10 +91,12 @@ fn closed() -> Refusal {
 
 #[no_mangle]
 pub extern "C" fn session_new() -> Box<Session> {
+    let pool = Pool::new(WorkerFiles, PIECE);
     Box::new(Session {
-        dir: Directory::new(WorkerFiles),
+        dir: Directory::new(pool.clone()),
+        pool,
         store: None,
-        destroyed: None,
+        served: Ok(0),
         input: Vec::new(),
         answers: Vec::new(),
         fields: [0; 3],
@@ -134,7 +137,7 @@ pub extern "C" fn options(
         }
         let rewrite_ratio = NonZeroU64::new(rewrite_ratio).ok_or_else(invalid)?;
         session.dir = Directory::with_options(
-            WorkerFiles,
+            session.pool.clone(),
             Options {
                 slice_bytes,
                 rewrite_floor,
@@ -147,13 +150,25 @@ pub extern "C" fn options(
     session.status(result)
 }
 
+/// The pool files a worker makes at a first open.
 #[no_mangle]
-pub extern "C" fn bootstrap(session: &mut Session) -> u32 {
-    let result = session
-        .dir
-        .bootstrap_file(Path::new(""))
-        .map(|file| [file.map_or(u64::MAX, u64::from), 0, 0]);
-    session.report(result)
+pub extern "C" fn pool() -> usize {
+    FILES
+}
+
+/// Reads the pool file the worker made because the pool was too small.
+#[no_mangle]
+pub extern "C" fn grow(session: &mut Session) -> u32 {
+    let result = session.pool.scan(pool_files());
+    session.status(result)
+}
+
+/// Reports how serving the file requests went in the last accepted call, with the count of
+/// pool files it lacked.
+#[no_mangle]
+pub extern "C" fn served(session: &mut Session) -> u32 {
+    let result = std::mem::replace(&mut session.served, Ok(0));
+    session.report(result.map(|short| [short.into(), 0, 0]))
 }
 
 #[no_mangle]
@@ -161,10 +176,10 @@ pub extern "C" fn open(session: &mut Session, epoch: u64) -> u32 {
     if session.store.is_some() {
         return session.status(Err(Refusal::Busy));
     }
-    match session.dir.open_checked(Path::new(""), epoch) {
-        Ok(store) => {
+    match session.pool.open(&session.dir, pool_files(), epoch) {
+        Ok((store, served)) => {
             session.store = Some(store);
-            session.destroyed = None;
+            session.served = served;
             session.status(Ok(()))
         }
         Err(failure) => {
@@ -247,6 +262,7 @@ pub extern "C" fn commit(session: &mut Session, strict: u32) -> u32 {
             .ok_or_else(closed)?
             .commit(&batch, durability)
     })();
+    session.serve(&result);
     session.status(result)
 }
 
@@ -258,6 +274,7 @@ pub extern "C" fn maintain(session: &mut Session) -> u32 {
         .ok_or_else(closed)
         .and_then(Store::maintain)
         .map(|more| [more.into(), 0, 0]);
+    session.serve(&result);
     session.report(result)
 }
 
@@ -279,12 +296,12 @@ fn descriptor(files: &[u32]) -> u64 {
 
 #[no_mangle]
 pub extern "C" fn needed(session: &Session) -> u64 {
-    descriptor(session.requests().map_or(&[], FileRequests::needed))
+    descriptor(session.store.as_ref().map_or(&[], FileRequests::needed))
 }
 
 #[no_mangle]
 pub extern "C" fn finished(session: &Session) -> u64 {
-    descriptor(session.requests().map_or(&[], FileRequests::finished))
+    descriptor(session.store.as_ref().map_or(&[], FileRequests::finished))
 }
 
 #[no_mangle]
@@ -311,9 +328,9 @@ pub extern "C" fn destroy(session: &mut Session) -> u32 {
         Err(Refusal::Busy)
     } else {
         session
-            .dir
-            .destroy_checked(Path::new(""))
-            .map(|requests| session.destroyed = Some(requests))
+            .pool
+            .destroy(&session.dir, pool_files())
+            .map(|served| session.served = served)
     };
     session.status(result)
 }

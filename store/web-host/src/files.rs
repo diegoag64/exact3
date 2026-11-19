@@ -1,5 +1,6 @@
+use crate::pool::Pool;
 use exact_store_api::{Epoch, Refusal};
-use exact_store_files::{FileInventory, FileLayer, FileNumber, Refusal as FileRefusal};
+use exact_store_files::{FileLayer, FileNumber, Refusal as FileRefusal};
 use exact_store_web::Host;
 use std::path::Path;
 
@@ -10,20 +11,26 @@ extern "C" {
     fn write(file: FileNumber, at: u64, bytes: *const u8, count: usize) -> i32;
     fn truncate(file: FileNumber, length: u64) -> i32;
     fn flush(file: FileNumber) -> i32;
-    fn inventory(out: *mut FileNumber, capacity: usize) -> usize;
+    fn files() -> usize;
     fn allowance() -> i64;
     pub(crate) fn visit(key: *const u8, key_len: usize, value: *const u8, value_len: usize) -> i32;
 }
 
-// The worker holds file 0 exclusively from before inventory until after the
-// last file operation or removal. Each module instance has that worker's files.
+// The worker holds raw file 0 exclusively from before it loads the others until after the
+// last file operation. Raw files 0 and 1 are the manifest's slots and the pool follows. Each
+// module instance has that worker's files.
 pub(crate) struct WorkerFiles;
 
-impl Host for WorkerFiles {
+/// The pool files the worker holds.
+pub(crate) fn pool_files() -> usize {
+    unsafe { files() }
+}
+
+impl Host for Pool<WorkerFiles> {
     type Files = Self;
 
     fn files(&self, _: &Path) -> Result<Self, Refusal> {
-        Ok(Self)
+        Ok(self.clone())
     }
 
     fn claim_writer(&self, _: &mut Self, _: Epoch) -> Result<(), Refusal> {
@@ -36,16 +43,6 @@ impl Host for WorkerFiles {
 
     fn allowance(&self, _: &Self) -> Option<u64> {
         u64::try_from(unsafe { allowance() }).ok()
-    }
-}
-
-impl FileInventory for WorkerFiles {
-    fn present(&self) -> Vec<FileNumber> {
-        // The worker cannot change the inventory between these two synchronous calls.
-        let count = unsafe { inventory(std::ptr::null_mut(), 0) };
-        let mut files = vec![0; count];
-        unsafe { inventory(files.as_mut_ptr(), count) };
-        files
     }
 }
 

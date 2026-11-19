@@ -9,12 +9,12 @@ function uint(value, max = absent) {
 }
 export function serve(scope, makeFiles = fileSystem, imports = fileImports) {
   const directory = makeFiles(scope);
-  let files, wasm, handle, rows, remaining, preparation, dirty = false, pressure = 0n;
+  let files, wasm, handle, rows, remaining, preparation, made = 0;
   const view = (ptr, count) => new Uint8Array(wasm.memory.buffer, ptr >>> 0, count >>> 0);
   const words = (ptr, count) => new Uint32Array(wasm.memory.buffer, ptr >>> 0, count);
   const fields = () => new BigUint64Array(wasm.memory.buffer, wasm.details(handle) >>> 0, 3);
   const host = {
-    ...imports(() => files, view, words),
+    ...imports(() => files, view),
     visit(key, keyLen, value, valueLen) {
       const answer = value ? view(value, valueLen).slice() : null;
       rows.push(keyLen ? [view(key, keyLen).slice(), answer] : answer);
@@ -52,21 +52,18 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports) {
     wasm = undefined;
     files?.release();
     files = undefined;
-    dirty = false;
-    pressure = 0n;
   }
-  async function removeFinished() {
-    for (const number of requests('finished')) await files.remove(number);
-  }
-  async function prepare() {
-    if (!dirty) return;
-    await removeFinished();
-    for (const number of requests('needed')) await files.acquire(number);
-    dirty = false;
-  }
-  async function follow(action) {
-    try { await action(); }
-    catch (error) { preparation = refusal(error); }
+  // The module serves the store's file requests inside each call the store accepts, from
+  // its pool. This reads how that went. A pool that was too small gets one more name here,
+  // and the next accepted call uses it.
+  async function served() {
+    try {
+      check(wasm.served(handle));
+      if (fields()[0] === 0n) return;
+      await files.grow();
+      made++;
+      check(wasm.grow(handle));
+    } catch (error) { preparation = refusal(error); }
   }
   async function open({name, epoch, options}, destroy) {
     if (files) refuse('Busy', destroy ? {} : {duringRepair: false});
@@ -88,20 +85,13 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports) {
         release();
         return null;
       }
-      await files.load();
-      if (destroy) {
-        check(wasm.destroy(handle));
-        await follow(removeFinished);
-        release();
-        return null;
-      }
-      check(wasm.bootstrap(handle), true);
-      const first = fields()[0];
-      if (first !== absent) await files.acquire(Number(first));
-      check(wasm.open(handle, epoch), true);
-      dirty = true;
-      await follow(prepare);
-      return files.info;
+      await files.load(wasm.pool());
+      made = files.made;
+      check(destroy ? wasm.destroy(handle) : wasm.open(handle, epoch), !destroy);
+      await served();
+      if (!destroy) return files.info;
+      release();
+      return null;
     } catch (error) {
       release();
       const detail = refusal(error);
@@ -150,27 +140,15 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports) {
       }
       case 'commit': {
         if (typeof strict !== 'boolean') throw TypeError('commit needs a durability');
-        await prepare();
         packet(bytes);
-        const status = wasm.commit(handle, Number(strict));
-        if (status) {
-          dirty = true;
-          check(status);
-        }
-        check(wasm.backpressure_count(handle));
-        const count = fields()[0];
-        dirty = count !== pressure;
-        pressure = count;
-        if (dirty) await follow(prepare);
+        check(wasm.commit(handle, Number(strict)));
+        await served();
         return null;
       }
       case 'maintain': {
-        await prepare();
-        const status = wasm.maintain(handle);
-        check(status);
+        check(wasm.maintain(handle));
         const more = fields()[0] !== 0n;
-        dirty = true;
-        await follow(prepare);
+        await served();
         return more;
       }
       case 'space': {
@@ -203,10 +181,13 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports) {
     queue = queue.then(async () => {
       try {
         const value = await dispatch(data);
-        scope.postMessage({id, ok: true, value, ...(preparation && {preparation})}, transfers(value));
+        scope.postMessage({id, ok: true, value, ...(preparation && {preparation}), ...(made && {made})}, transfers(value));
       } catch (error) {
         scope.postMessage({id, ok: false, refusal: refusal(error)});
-      } finally { preparation = undefined; }
+      } finally {
+        preparation = undefined;
+        made = 0;
+      }
     });
   };
 }

@@ -1,3 +1,4 @@
+import './name-counts.mjs';
 import {fileImports, fileSystem} from '../file-layer.mjs';
 import {serve} from '../session.mjs';
 
@@ -27,21 +28,21 @@ function makeFiles() {
     const files = await browserFiles(name, create);
     if (!files) return null;
     current = files;
-    if (defect === 'needed') {
-      const acquire = files.acquire;
-      files.acquire = (number, entry) => number < 3 ? acquire(number, entry) : undefined;
+    if (defect === 'small' || defect === 'small-stuck') {
+      // A pool of one file, which the store outgrows at its first open.
+      const load = files.load;
+      files.load = () => load(1);
+      if (defect === 'small-stuck') files.grow = async () => {};
     }
-    if (defect === 'finished') files.remove = () => {};
-    if (defect === 'cleanup') files.remove = () => { throw Error('removal was interrupted'); };
     if (defect === 'second') {
       const load = files.load;
-      files.load = async () => {
-        try { await load(); }
+      files.load = async pool => {
+        try { await load(pool); }
         catch (error) {
           if (error.kind !== 'Busy') throw error;
           files.release();
           const shadow = await volatileFiles(name, true);
-          await shadow.load();
+          await shadow.load(pool);
           Object.assign(files, shadow);
         }
       };
@@ -50,9 +51,14 @@ function makeFiles() {
   };
 }
 
-function imports(files, view, words) {
-  const host = fileImports(files, view, words);
-  const write = host.write;
+function imports(files, view) {
+  const host = fileImports(files, view);
+  const {write, truncate, read: readFile} = host;
+  // The pool hands out a file by writing its unit at offset 0, and takes one back by
+  // truncating it to nothing. Raw file 2 holds the first log.
+  if (defect === 'needed') host.write = (file, at, ptr, count) => file > 2 && at === 0n ? -4 : write(file, at, ptr, count);
+  if (defect === 'finished') host.truncate = (file, length) => file > 1 && length === 0n ? 0 : truncate(file, length);
+  if (defect === 'cleanup') host.truncate = (file, length) => file > 1 && length === 0n ? -4 : truncate(file, length);
   if (defect === 'unfenced') {
     // The writer check reads both slots. Answer it from the copies this writer last saw.
     const {len, read} = host;
@@ -65,14 +71,15 @@ function imports(files, view, words) {
       return 0;
     };
   }
-  if (defect === 'offset') host.write = (file, at, ptr, count) => write(file, file > 1 && at > 0n ? at + 1n : at, ptr, count);
+  // A pool file's first unit is the pool's and its second begins the numbered file.
+  if (defect === 'offset') host.write = (file, at, ptr, count) => write(file, file > 1 && at > 4096n ? at + 1n : at, ptr, count);
   if (defect === 'inventory') {
-    const inventory = host.inventory;
-    host.inventory = (ptr, cap) => {
-      const omitted = files().handles.get(20);
-      files().handles.delete(20);
-      try { return inventory(ptr, cap); }
-      finally { if (omitted) files().handles.set(20, omitted); }
+    // The inventory reads each pool file's unit. Hide the one that names file 20.
+    host.read = (file, at, ptr, count) => {
+      const code = readFile(file, at, ptr, count);
+      const unit = view(ptr, count);
+      if (file > 1 && at === 0n && count === 4096 && unit[12] === 20) unit.fill(0);
+      return code;
     };
   }
   const counted = Object.fromEntries(Object.entries(host).map(([name, call]) => [name, (...args) => {
@@ -145,10 +152,9 @@ self.onmessage = async event => {
   if (data.op === 'probe') {
     const files = await browserFiles(data.name, true);
     try {
-      await files.load();
-      await files.acquire(9);
+      await files.load(8);
       const buffer = Uint8Array.of(11, 22, 33, 44, 55, 66);
-      const host = fileImports(() => files, (ptr, count) => buffer.subarray(ptr, ptr + count), () => {});
+      const host = fileImports(() => files, (ptr, count) => buffer.subarray(ptr, ptr + count));
       const wrote = host.write(9, 4n, 0, 2);
       const read = host.read(9, 4n, 2, 2);
       let eof = host.read(9, 5n, 4, 2);
@@ -177,13 +183,13 @@ self.onmessage = async event => {
     current.handles.clear();
     self.postMessage({id: data.id, ok: true, value: null});
   } else if (data.op === 'unpark') {
-    // Take the lease, then a handle on every numbered file the directory holds now.
+    // Take the lease, then a handle on every fixed name, as raw files in order.
     try {
       const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle(data.name);
       const numbers = [];
-      for await (const name of directory.keys()) numbers.push(Number(name));
+      for await (const name of directory.keys()) numbers.push(name[0] === 'p' ? Number(name.slice(1)) + 2 : Number(name));
       for (const number of numbers.sort((a, b) => a - b)) {
-        await current.acquire(number, await directory.getFileHandle(String(number)));
+        await current.acquire(number, await directory.getFileHandle(number < 2 ? String(number) : `p${number - 2}`));
       }
       self.postMessage({id: data.id, ok: true, value: numbers});
     } catch (error) {

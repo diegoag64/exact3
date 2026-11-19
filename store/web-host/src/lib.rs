@@ -2,8 +2,14 @@
 
 #[cfg(any(target_arch = "wasm32", test))]
 mod packet;
+#[cfg(any(target_arch = "wasm32", test))]
+mod pool;
 
 #[cfg(target_arch = "wasm32")]
 mod files;
 #[cfg(target_arch = "wasm32")]
 mod session;
+
+#[cfg(test)]
+#[path = "../tests/pool/mod.rs"]
+mod pool_tests;
