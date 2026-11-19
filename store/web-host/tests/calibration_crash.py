@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -134,14 +135,27 @@ def checkpoints(ops, replies):
         ("first-open", 0, 0), ("strict-1", 1, 1),
         ("relaxed-1", 1, 2), ("strict-100", 102, 102),
         ("relaxed-100", 102, 202), ("strict-large", 204, 204),
-        ("relaxed-tail", 204, 205), ("maintain-3", 204, 205),
-        ("maintain-12", 204, 205), ("maintain-19", 204, 205),
-        ("maintain-20", 204, 205), ("maintain-26", 204, 205),
+        ("relaxed-tail", 204, 205), *((label, 204, 205) for label in rewrite(ops, replies).values()),
         ("strict-after-publish", 206, 206), ("close-recovered", 206, 206),
     ]
     before = next(op.stop for op in ops if op.request == "strict-large" and op.name == "write")
     return sorted([(replies[label], label, minimum, maximum) for label, minimum, maximum in points]
                   + [(before, "strict-large-before-flush", 102, 204)])
+
+
+def rewrite(ops, replies):
+    """Name the maintenance steps to cut at by what each did, since their numbers follow the layout."""
+    steps = [label for label in replies if label.startswith("maintain-")]
+    did = {label: {(op.name, op.file < 2) for op in ops if op.request == label and op.name not in {"len", "read"}}
+           for label in steps}
+    slices = [label for label in steps[1:] if did[label] == {("write", False)}]
+    flushed = [label for label in steps[1:] if did[label] == {("flush", False)}]
+    published = [label for label in steps[1:] if ("write", True) in did[label]]
+    reclaimed = [label for label in steps[1:] if ("truncate", False) in did[label]]
+    if len(slices) < 2 or [len(flushed), len(published), len(reclaimed)] != [1, 1, 1]:
+        raise ValueError(f"the recording's maintenance is not one freeze, rewrite, publish and reclaim: {did}")
+    return {"early": slices[1], "middle": slices[len(slices) // 2], "flushed": flushed[0],
+            "published": published[0], "reclaimed": reclaimed[0]}
 
 
 def install_profiles(recording, output):
@@ -172,6 +186,8 @@ def install_profiles(recording, output):
             file.write_bytes(data)
         cases.append({"point": label, "model": model, "variant": variant, "minimum": minimum, "maximum": maximum})
 
+    steps = rewrite(operations, replies)
+    created = {op.file: op.stop for op in operations if op.name == "create"}
     for time, label, minimum, maximum in checkpoints(operations, replies):
         while next_call and next_call.exit <= time:
             image.apply(next_call)
@@ -188,13 +204,23 @@ def install_profiles(recording, output):
         # alone, under the index of that moment.
         save("aged", "first-open-names",
              {**{path: file.stable for path, file in image.live.items() if backing_path(path)}, **aged})
-        if label in {"strict-1", "maintain-12", "maintain-20", "close-recovered"}:
+        if label in {"strict-1", steps["middle"], steps["published"], "close-recovered"}:
             live = {path: bytes(file.live) for path, file in image.live.items()}
             save("control", "keep-live", live)
             if label == "strict-1":
                 # Raw file 2 is pool file `p0`, which holds the first log after the host's unit.
                 log = next(path for path, file in number.items() if file == 2)
                 save("seed", "drop-acknowledged-record", {**live, log: live[log][:2 * UNIT]})
+        if label in {steps["middle"], "close-recovered"}:
+            # The first open's names reaching the disk in the order they were made, and only
+            # some of them: the path log up to one name, and the backing files it then maps.
+            for last, made in sorted(created.items())[:-1]:
+                state = {path: data for path, data in live.items() if number.get(path, 0) <= last}
+                for path in state:
+                    if re.search(r"/Paths/\d+\.log$", path):
+                        state[path] = image.live[path].stable + b"".join(
+                            data for exit, at, data in image.live[path].pending if exit <= made)
+                save("names", f"first-{last + 1}", state)
         pending = [(path, file) for path, file in image.live.items()
                    if path in number and path in indexed and file.pending]
         if pending:
@@ -235,7 +261,7 @@ def run(recording, output):
         raise ValueError(f"recovery oracle missed the deleted acknowledged record: {seeds}")
     print("seed: deleted acknowledged record yielded zero rows, refused by recovery oracle")
     clean = True
-    for model in ("strict", "journal", "control", "aged"):
+    for model in ("strict", "journal", "names", "control", "aged"):
         counts = Counter(case["status"] for case in outcomes if case["model"] == model)
         print(f"{model}: {dict(counts)}")
         first = next((case for case in outcomes if case["model"] == model and

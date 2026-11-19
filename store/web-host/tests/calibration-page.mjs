@@ -124,8 +124,9 @@ export async function recover({minimum, maximum}) {
     const opened = await store.call('restore', 'open', openFields);
     if (!opened.ok) {
       const {kind, reason = ''} = opened.refusal;
+      // A lost name is made again, empty, so a file the manifest names is absent from the pool.
       const missing = kind === 'CannotRecover' &&
-        /^(manifest file [01] is missing|missing frozen log)$/.test(reason);
+        /^(manifest file [01] is missing|missing frozen log|required file bytes are missing)$/.test(reason);
       return {status: missing ? 'missing-file' : 'refused', kind, reason};
     }
     if (opened.value.storage !== 'opfs') throw Error('profile reopened without OPFS');

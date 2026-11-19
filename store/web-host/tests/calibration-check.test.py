@@ -4,6 +4,7 @@ from dataclasses import replace
 import unittest
 
 from calibration_check import Entry, Write, failures
+from calibration_crash import rewrite
 from calibration_trace import Call, Operation
 
 
@@ -71,6 +72,32 @@ class CalibrationSeeds(unittest.TestCase):
         self.assertIn("name 2 lacks a name-index sync", failures(ops, entries, writes, calls[1:]))
         self.assertIn("name 2 lacks a backing-directory sync",
                       failures(ops, entries, writes, [calls[0], replace(calls[1], enter=2), calls[2]]))
+
+
+class ReplaySteps(unittest.TestCase):
+    STEPS = [
+        [("flush", 2), ("write", 3), ("flush", 3), ("write", 0), ("flush", 0)],
+        [("write", 4)], [], [("write", 4)], [("write", 4)], [("flush", 4)],
+        [("write", 1), ("flush", 1)], [], [("truncate", 2), ("flush", 2)],
+    ]
+
+    def named(self, steps):
+        labels = [f"maintain-{i + 1}" for i in range(len(steps))]
+        ops = [Operation(label, name, file, 0, 0, (), 0) for label, step in zip(labels, steps) for name, file in step]
+        return rewrite(ops, dict.fromkeys(["first-open", *labels], 0))
+
+    def test_steps_are_named_by_what_they_did(self):
+        self.assertEqual(self.named(self.STEPS), {
+            "early": "maintain-4", "middle": "maintain-4", "flushed": "maintain-6",
+            "published": "maintain-7", "reclaimed": "maintain-9",
+        })
+
+    def test_another_shape_of_maintenance_is_refused(self):
+        for gone in [5, 6, 8]:
+            with self.subTest(gone=gone), self.assertRaises(ValueError):
+                self.named(self.STEPS[:gone] + [[]] + self.STEPS[gone + 1:])
+        with self.assertRaises(ValueError):
+            self.named(self.STEPS + [[("write", 0), ("flush", 0)]])
 
 
 if __name__ == "__main__":

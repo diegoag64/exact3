@@ -192,8 +192,9 @@ def hourly():
                 print(message, flush=True)
                 errors.append((engine, message))
     if errors:
+        # Every name the fixture flushes is made at the first open; a later one is its own failure.
         if all(error.startswith("name ") for _, error in errors):
-            print("error: recorded OPFS name or write-boundary limitation", flush=True)
+            print("error: the recorded syncs leave the first open's names unverified", flush=True)
         return 1
     return 0 if ran else 77
 

@@ -2,11 +2,11 @@ prepare = "bun install --frozen-lockfile && cargo build -p exact-store-web-host 
 check = "python3 -B store/web-host/tests/calibration-check.test.py && python3 -B store/web-host/tests/calibration_check.py"
 
 gate = false
-platform = "macos"
-hourly_seconds = 20
+platform = "linux"
+hourly_seconds = 22
 requires = ["test \"$(uname -s)\" = Linux", "command -v strace", "command -v python3", "command -v bun"]
 unavailable_exit = 77
-awaited = { reason = "The recorded file syncs leave numbered OPFS names unverified, and Firefox splits a large append inside one unit.", until = "The browser persists numbered names before the first file flush returns and large writes satisfy the tear model.", diagnostic = "error: recorded OPFS name or write-boundary limitation" }
+awaited = { reason = "The recorded syncs leave the names made at the first open unverified: neither browser syncs the directory that holds a backing file, and Chromium does not sync the path log that maps the names.", until = "Each browser syncs a first-open name's backing directory and name index before that file's first flush returns.", diagnostic = "error: the recorded syncs leave the first open's names unverified" }
 
 paths = ["store/web-host", "store/api", "store/files", "store/web", "tools/browser/launch.mjs", "tools/browser/agent-playwright.mjs", "bun.lock"]
 builds = "Builds the release Wasm publication for the real worker."
