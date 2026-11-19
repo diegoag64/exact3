@@ -391,11 +391,15 @@ grow = [
   [23, "Typing and scrolling check the native hit at dispatch, and typing checks it again after acquiring focus."],
   [9, "Distinguish absent iOS input targets from present targets of the wrong kind."],
   [29, "Native tabs select their catalogue, scope dialogs and sibling order, and carry an excess-work seed only in development."],
+  [152, "UIKit projects changed field values, settles each posted edit against its own turn, and posts one close when a presented visit dialog retires."],
   [9, "Use the row-owned staging directory unless the row names a shared product"],
   [172, "Publish immutable native archive snapshots keyed by resolved inputs and refuse stale readers"],
   [13, "Format the changed catalogue recipes and transport compiler call"],
   [-6, "Move the measured transport formatting lines to the separately counted transport piece"],
   [-2, "The native constructors pass the plan pointer and length as one argument."],
+  [-15, "The keyboard and platform callbacks share the engine queue, and field values follow the changed-row pass."],
+  [-14, "Remove the queue reader and reconcile dirty fields after the host completes its scheduled inputs."],
+  [41, "Track delivered UIKit text, settle disabled composition commits, and post retired dialog closes once the pending dismissal answer is consumed."],
 ]
 # +21 buys shared Swift source/debug/object remapping and a strict generated-path ledger; Rust catalogue paths use the release wrapper.
 # +318 buys the accessibility presenter, linked only by use: Accessibility.swift and its

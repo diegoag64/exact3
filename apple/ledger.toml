@@ -96,15 +96,15 @@
 
 [notes]
 "build-source-paths" = 78
-"headers-alignment-and-linkedit" = 75720 # Compact unwind uses eight bytes of section padding.
-"linker-synthesized" = 39070 # A reordered byte-slice copy adds a four-byte compact-unwind entry and four alignment bytes.
+"headers-alignment-and-linkedit" = 69927 # The field records use 948 bytes of text alignment and link-edit allowance.
+"linker-synthesized" = 39513 # The field settlement changes compact unwind data.
 "resource:Info.plist" = 1312
 "resource:fixtures.json" = 2
 "resource:hello.plan" = 4669 # The save guard checks resource status, note identity and draft ownership before sending a rename.
-"rust-unnamed-data" = 560512
+"rust-unnamed-data" = 560529 # The new Swift layout changes the alignment of the shared Rust data.
 "rust:___rust" = 464
 "rust:addr2line" = 10620
-"rust:alloc" = 316284
+"rust:alloc" = 315888 # The linker folds an identical allocation routine.
 "rust:arcstr" = 196
 "rust:compiler_builtins" = 1324
 "rust:core" = 539385
@@ -151,8 +151,8 @@
 "rust:utf8_iter" = 792
 "rust:zerovec" = 188
 "rust:zmij" = 1460
-"swift:ExactHello" = 122841
-"system-imports" = 5648
+"swift:ExactHello" = 129250 # The optional field adapter tracks delivered text and postponed composition writes.
+"system-imports" = 5768 # UIKit editing delegates add text input imports.
 [images]
 "build-source-paths" = 126
 "headers-alignment-and-linkedit" = 77326

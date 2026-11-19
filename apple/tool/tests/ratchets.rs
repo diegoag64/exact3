@@ -74,23 +74,25 @@ fn current_device_products_stay_within_their_ceilings() -> Result<()> {
         })?;
         evidence[name] = serde_json::to_value(product).unwrap();
     }
-    evidence["notes"] = serde_json::to_value(build::build_app(
-        Options {
-            reference: false,
-            simulator: false,
-            development: false,
-        },
-        "notes",
-    )?)
-    .unwrap();
-    assert!(["hello", "reference", "notes"]
+    for (name, app) in [("notes", "notes"), ("images", "apple-images")] {
+        evidence[name] = serde_json::to_value(build::build_app(
+            Options {
+                reference: false,
+                simulator: false,
+                development: false,
+            },
+            app,
+        )?)
+        .unwrap();
+    }
+    assert!(["hello", "reference", "notes", "images"]
         .iter()
         .all(|name| evidence.get(name).is_some()));
     let mut main_ledgers = std::collections::BTreeMap::new();
     let mut failures = Vec::new();
     let recorded: std::collections::BTreeMap<String, exact_apple_tool::ledger::Ledger> =
         toml::from_str(include_str!("../../ledger.toml")).unwrap();
-    for app in ["hello", "notes"] {
+    for app in ["hello", "notes", "images"] {
         let product: build::Product = serde_json::from_value(evidence[app].clone()).unwrap();
         let swift = product.ledger.get("swift:ExactHello").copied().unwrap_or(0);
         let was = recorded[app].get("swift:ExactHello").copied().unwrap_or(0);
@@ -153,16 +155,28 @@ fn unchanged_feature_free_product(
     product: &build::Product,
 ) -> Result<Option<exact_apple_tool::ledger::Ledger>> {
     use sha2::{Digest, Sha256};
-    let baseline_text = match std::env::var_os("EXACT_IMAGE_MAIN_PRODUCTS") {
-        Some(path) => std::fs::read_to_string(path).map_err(|e| e.to_string())?,
-        None => include_str!("images/main-products.json").to_string(),
-    };
-    let baseline: serde_json::Value =
-        serde_json::from_str(&baseline_text).map_err(|e| e.to_string())?;
+    let stored: serde_json::Value = serde_json::from_str(include_str!("images/main-products.json"))
+        .map_err(|error| error.to_string())?;
+    let control = std::env::var_os("EXACT_IMAGE_MAIN_PRODUCTS")
+        .map(std::fs::read_to_string)
+        .transpose()
+        .map_err(|error| error.to_string())?
+        .map(|text| serde_json::from_str::<serde_json::Value>(&text))
+        .transpose()
+        .map_err(|error| error.to_string())?;
+    let baseline = control
+        .as_ref()
+        .and_then(|products| products.get(app))
+        .or_else(|| stored.get(app))
+        .ok_or_else(|| format!("{app} has no device baseline; record its product"))?;
     let bytes = std::fs::read(&product.executable).map_err(|e| e.to_string())?;
     let digest = identity::digest(&bytes)?;
-    let recorded_bytes = baseline[app]["executable_bytes"].as_u64().unwrap();
-    let recorded_digest = baseline[app]["content_sha256"].as_str().unwrap();
+    let recorded_bytes = baseline["executable_bytes"]
+        .as_u64()
+        .ok_or_else(|| format!("{app} baseline needs executable_bytes"))?;
+    let recorded_digest = baseline["content_sha256"]
+        .as_str()
+        .ok_or_else(|| format!("{app} baseline needs content_sha256"))?;
     eprintln!(
         "{app}: executable {} bytes, bundle {} bytes; content sha256 {digest}, baseline {recorded_digest}; raw sha256 {:x}",
         product.executable_bytes, product.bundle_bytes, Sha256::digest(&bytes)
@@ -177,7 +191,7 @@ fn unchanged_feature_free_product(
     eprintln!("{app}: content-identical to the device baseline (LC_UUID excluded)");
     // A byte-identical current-main product also supplies its pre-strip symbol attribution.
     // Local symbol folding may differ from a recorded ledger without changing shipped bytes.
-    baseline[app]["link_map"]
+    baseline["link_map"]
         .as_str()
         .map(|path| {
             let map = std::fs::read(path).map_err(|e| e.to_string())?;

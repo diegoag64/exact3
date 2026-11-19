@@ -12,7 +12,11 @@ func measureText(_ bytes: UnsafePointer<UInt8>?, _ count: Int, _ size: Float,
 final class SessionView: UIView {
     let identity: UInt64
     private(set) var session: UnsafeMutableRawPointer?
+#if ALERTS && NAVIGATION && OBSERVATION && !RESIDENT
+    var snapshot: Snapshot? = Snapshot()
+#else
     private(set) var snapshot: Snapshot? = Snapshot()
+#endif
     private(set) var views: [UInt32: UIView] = [:]
 #if APPEARANCE
     var layers: [UInt32: CALayer] = [:]
@@ -27,6 +31,12 @@ final class SessionView: UIView {
 #endif
 #endif
     var acknowledgement: CFRunLoopObserver?
+#if FIELD
+    var fieldValues: [UInt32: String] = [:]
+    var dirtyFields: [UInt32: String] = [:]
+    var postponedFields: Set<UInt32> = []
+    var postedRuns = 0
+#endif
 #if REPORTS
     let reports = ScrollReports()
 #endif
@@ -156,8 +166,9 @@ final class SessionView: UIView {
     lazy var dialogues = DialogHost(self)
 #if FIELD
     func adoptPromptField(_ id: UInt32,_ field:UITextField) {
+        if let replaced = views[id] as? UITextField { retireField(id, replaced) }
         views[id]?.removeFromSuperview();views[id]=field;field.tag=Int(id)
-        field.addTarget(self,action:#selector(edit(_:)),for:.editingChanged);fieldFace(id)
+        installField(field); fieldFace(id)
     }
 #endif
 #endif
@@ -248,6 +259,9 @@ final class SessionView: UIView {
     var fieldAcceptance: FieldChecks?
 #endif
     func take() {
+#if FIELD && DEVELOPMENT
+        worked("publication-attempt", 0)
+#endif
 #if TABS_ACCEPTANCE
         if tabAcceptance == nil && CommandLine.arguments.contains("--tabs-suite") { tabAcceptance = TabChecks(self) }
 #endif
@@ -290,6 +304,9 @@ final class SessionView: UIView {
             let error = sessionError(); if !error.isEmpty { refuse(error) }
 #if RESIDENT
             opening?.finish(error.isEmpty ? .presented : .refused(error))
+#endif
+#if FIELD
+            settleFields()
 #endif
             return
         }
@@ -587,7 +604,7 @@ final class SessionView: UIView {
         announceModal()
 #endif
 #if ALERTS
-        dialogues.refresh()
+        dialogues.refresh(replaced: Set(generations))
 #endif
 #if ROUTED_PAINT && OBSERVATION && DEVELOPMENT && !RESIDENT
         observePaintCommit()
@@ -650,6 +667,7 @@ final class SessionView: UIView {
 #endif
 #if FIELD
         if seeded("field-keeps-destroyed"), let field = views[id] as? UITextField { addSubview(field); field.becomeFirstResponder(); return }
+        if let field = views[id] as? UITextField { retireField(id, field) }
 #endif
 #if ACCESSIBILITY
         accessObjects.removeValue(forKey: id); presentedStates.removeValue(forKey: id)
@@ -692,7 +710,7 @@ final class SessionView: UIView {
             if n.kind == SceneKind.svg.rawValue { type = SceneVectorView.self }
 #endif
 #if FIELD
-            if n.kind == SceneKind.field.rawValue { type = UITextField.self }
+            if n.kind == SceneKind.field.rawValue { type = (views[id] as? UITextField).map { Swift.type(of: $0) } ?? UITextField.self }
 #endif
 #if BUTTON
             if n.kind == SceneKind.button.rawValue { type = SceneButton.self }
@@ -718,7 +736,7 @@ final class SessionView: UIView {
 #endif
                 if n.flags & SceneFlag.pressable != 0 { (view as? UIControl)?.addTarget(self, action: #selector(press(_:)), for: .touchUpInside) }
 #if FIELD
-                (view as? UITextField)?.addTarget(self, action: #selector(edit(_:)), for: .editingChanged)
+                if let field = view as? UITextField { installField(field) }
 #endif
 #if APPEARANCE
                 (view as? SceneScroll)?.host = self; (view as? SceneBox)?.host = self
@@ -817,15 +835,22 @@ final class SessionView: UIView {
         runPosted()
     }
     func runPosted() {
+#if FIELD
+        postedRuns += 1
+#endif
         DispatchQueue.main.async { [weak self] in
             guard let self = self, let session = self.session else { return }
             if !exact_session_run(session) { self.refuse(self.sessionError()) }
+#if FIELD && DEVELOPMENT
+            self.worked("input-turn", 0)
+#endif
             self.take()
 #if ALERTS
             self.dialogues.completeRequest()
 #endif
 #if FIELD
-            if self.acknowledgement == nil && !self.seeded("field-keeps-rejected") { for id in self.views.keys { self.fieldFace(id) } }
+            self.postedRuns -= 1
+            self.settleFields()
 #endif
 #if DEVELOPMENT
             if self.acknowledgement == nil { self.afterPresentation?() }
@@ -857,8 +882,15 @@ final class SessionView: UIView {
         for view in views.values { (view as? SceneImageView)?.cancelImage() }
         pendingImageSizes.removeAll()
 #endif
+#if ALERTS
+        dialogues.resetRequests()
+#endif
         snapshot = nil
         if let session = session { exact_session_free(session); self.session = nil }
+#if FIELD
+        for (id, view) in views { if let field = view as? UITextField { retireField(id, field) } }
+        postedRuns = 0
+#endif
         views.values.forEach { $0.removeFromSuperview() }; views.removeAll()
 #if APPEARANCE
         layers.values.forEach { $0.removeFromSuperlayer() }; layers.removeAll()

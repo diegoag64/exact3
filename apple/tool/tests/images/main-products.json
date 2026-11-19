@@ -7,16 +7,16 @@
     "why": "Omitted style-site lowering changes fat LTO ordering in the session catalogue. The 20-byte boolean iterator drop moves ahead of three shared drops of 204, 112 and 64 bytes. Branch targets and compact unwind offsets follow the moves within the existing executable and bundle sizes."
   },
   "notes": {
-    "executable_bytes": 4575928,
-    "sha256": "dfca48fd7a3fc5802558b81af0087568bd92c63ff1d657463cfc32ca2e98fa32",
-    "content_sha256": "24f9373e81ed05c5932598651cf69077f67092b2a4beaac8572c9dc6768bcdf8",
-    "why": "Mapped style-site capture changes fat LTO ordering in the transport catalogue. The linker emits a four-byte compact-unwind entry for the reordered 48-byte byte-slice copy helper and adds four alignment bytes. This uses eight bytes of section padding within the existing executable and bundle sizes."
+    "executable_bytes": 4576728,
+    "sha256": "3e3fc984cefc65dbf6080552772a40bdb9ee8a88de0f9e44ffbf7acb5f6ba6a2",
+    "content_sha256": "b6bc68e4b520e5297b4ad1ccb6afba17ac114eb3dbb22fc76535d43885f75558",
+    "why": "Delivered UIKit text and postponed composition writes add 956 Swift bytes within the existing text pages. Alignment and link-edit fall by 948 bytes and linker synthesis by eight bytes. The executable and bundle totals hold."
   },
   "images": {
     "executable_bytes": 4596408,
-    "sha256": "ecc55ec4e400eb2268b6821545322909000dd77ffee18e1f8952f7ed4f2d5bd1",
-    "content_sha256": "2a7e5dfd9627bd4fb7db609d554ac018e223b744003eddbf2d09a243a023778e",
-    "why": "The image catalogue builds the shared view report, converted request append, module retirement and let-go paths. Its linked runner group falls 244 bytes and unnamed Rust data falls 184 bytes. Headers, alignment and link-edit grow 432 bytes. Executable and bundle totals are unchanged."
+    "sha256": "21c68e635415df19c2ba562e26445db9ec7e074c324046e0dc777193422344c4",
+    "content_sha256": "5ec25b6bb23d3beb0e00c88f86160ea19553415b04137ecd9c1dc31e78c2118e",
+    "why": "The release image callback omits the resident refusal result. The image host drops 44 Swift bytes from the previous image executable, and the complete product matches the current main build."
   },
   "text-line-height": {
     "executable_bytes": 4391104,

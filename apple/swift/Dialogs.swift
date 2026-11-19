@@ -11,6 +11,9 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
     var actionShapes: [UInt32: [String]] = [:]
     var pending: (UInt64, UInt32)?
     var request: UInt64 = 0
+    private var deferredRetirements: [ExactSceneTarget] = []
+    private var presented: [UInt32: (target: ExactSceneTarget, order: Int)] = [:]
+    private var presentationOrder = 0
     private var sheetInvokers: [UInt32: (UInt32, UInt32)] = [:]
     var moving: Bool {controllers.values.contains {$0.isBeingPresented || $0.isBeingDismissed}}
     init(_ host: SessionView) { self.host = host }
@@ -58,7 +61,7 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
 #endif
                     guard host.snapshot?.node(target.node)?.generation == target.generation else {deliver(target);return}
                     if !host.seeded("alert-loses-action") {deliver(target)}
-                    self.close(part.owner,action:true)
+                    self.close(part.owner)
                 }
                 handlers[part.node]=handler
                 let action=UIAlertAction(title:s.name(part.node),style:style) { [weak host] _ in
@@ -94,7 +97,7 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
         controller.preferredContentSize=s.node(id).map {CGSize(width:CGFloat($0.width),height:CGFloat($0.height))} ?? .zero
         return controller
     }
-    func refresh() {
+    func refresh(replaced: Set<UInt32>) {
         guard let host=host,let s=host.snapshot else {return}
 #if NAVIGATION
         let ids=s.all.filter {row($0) != nil && (host.seeded("keeps-inactive-dialog") || !s.inert($0))}
@@ -102,17 +105,29 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
         let ids=s.all.filter {row($0) != nil}
 #endif
         handlers=handlers.filter {key,_ in let part:ExactSceneDialogPart?=s.row(key,.dialogpart);return part?.part == 4}
-        for id in Array(controllers.keys) where !ids.contains(id) {
-#if NAVIGATION
-            if pending?.1 == id {pending=nil}
+#if NAVIGATION && DEVELOPMENT
+        if host.seeded("dialog-retirement-extra-work") {
+            for id in controllers.keys { _ = s.inert(id); host.worked("dialog-retirement", id) }
+        }
 #endif
-            if let retired = controllers.removeValue(forKey: id) {
+        let active = Set(ids).subtracting(replaced)
+        let retired = controllers.keys.filter { !active.contains($0) }
+        let closing = Dictionary(uniqueKeysWithValues: retired.compactMap { id -> (UInt32, ExactSceneTarget)? in
+            guard let controller = controllers[id], let target = presented[id]?.target,
+                  controller.presentingViewController != nil, !controller.isBeingDismissed else { return nil }
+            return (id, target)
+        })
+        for id in retired.sorted(by: { (presented[$0]?.order ?? 0) > (presented[$1]?.order ?? 0) }) {
+            if pending?.1 == id { pending = nil }
+            let controller = controllers.removeValue(forKey: id)!
+            presented[id] = nil
+            host.worked("dialog-retirement", id)
 #if DIALOG_ACCESS_FIXTURE
-                if retired.presentingViewController != nil { auditDialogTree("detached", host) }
+            if closing[id] != nil { auditDialogTree("detached", host) }
 #endif
-                dismiss(id, retired)
-            }
-            actionShapes.removeValue(forKey:id)
+            dismiss(id, controller, throughPresenter: true)
+            if let target = closing[id], !host.seeded("dialog-skips-retired-close") { retire(target) }
+            actionShapes[id] = nil
         }
         for id in ids {
             let shape=(row(id)?.kind == 0 || row(id)?.kind == 2 ? parts(id) : []).filter {$0.part == 4}.map {"\($0.node):\(s.node($0.node)?.generation ?? 0):\(s.node($0.node)?.flags ?? 0):\($0.style):\(s.name($0.node))"}
@@ -140,7 +155,9 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
         }
     }
     func show(_ id: UInt32, invoker: UInt32? = nil) {
-        guard let controller=controllers[id],controller.presentingViewController == nil,let owner=owner() else {return}
+        guard let controller = controllers[id], controller.presentingViewController == nil,
+              let owner = owner(), let snapshot = host?.snapshot, let node = snapshot.node(id) else { return }
+        let presentedTarget = ExactSceneTarget(revision: snapshot.header.revision, node: id, generation: node.generation)
         controller.view.tag = Int(id)
         if row(id)?.kind == 1 {
             let target = invoker.flatMap { node in host?.snapshot?.node(node).map { (node, $0.generation) } }
@@ -154,6 +171,10 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
 #endif
             }
         } else { owner.present(controller, animated: false) }
+        if controller.presentingViewController != nil {
+            presentationOrder += 1
+            presented[id] = (presentedTarget, presentationOrder)
+        }
         if !(controller is UIAlertController) {controller.presentationController?.delegate=self}
     }
     private func focusSheet(_ phase: String, _ target: UIView?) {
@@ -163,12 +184,13 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
         dialogAccessAudit(phase, target?.accessibilityLabel.map { [$0] } ?? [])
 #endif
     }
-    private func dismiss(_ id: UInt32, _ controller: UIViewController) {
+    private func dismiss(_ id: UInt32, _ controller: UIViewController, throughPresenter: Bool = false) {
         let invoker = sheetInvokers.removeValue(forKey: id)
-        guard !controller.isBeingDismissed else { return }
+        guard !controller.isBeingDismissed,
+              let dismisser = throughPresenter ? controller.presentingViewController : controller else { return }
         if controller.viewIfLoaded is SceneContent, controller.viewIfLoaded?.accessibilityViewIsModal == true,
            controller.presentingViewController != nil {
-            controller.dismiss(animated: false) { [weak self] in
+            dismisser.dismiss(animated: false) { [weak self] in
                 let target = invoker.flatMap { (node, generation) -> UIView? in
                     guard let host = self?.host, host.snapshot?.node(node)?.generation == generation,
                           let view = host.views[node], view.window != nil else { return nil }
@@ -176,14 +198,17 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
                 }
                 self?.focusSheet("close", target)
             }
-        } else { controller.dismiss(animated: false) }
+        } else { dismisser.dismiss(animated: false) }
     }
-    func close(_ id: UInt32,action: Bool=false) {
+    func close(_ id: UInt32) {
         guard let host=host,let controller=controllers[id] else {return}
         if host.seeded("alert-keeps-open") {return}
-        let wasOpen=controller.presentingViewController != nil
+        let target = presented.removeValue(forKey: id)?.target
         dismiss(id, controller)
-        if wasOpen || action {host.nativeInput(id,.close)}
+        if let target {
+            if host.seeded("dialog-reuses-current-generation") { host.nativeInput(id, .close) }
+            else { host.nativeInput(target, .close) }
+        }
     }
     @discardableResult func activate(_ id: UInt32) -> Bool {
         guard let host=host,let s=host.snapshot else {return false}
@@ -191,7 +216,7 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
         if let part=part,row(part.owner) == nil,invocation == nil {return false}
         guard part?.part == 4 || invocation != nil else {return false}
         if !host.seeded("alert-loses-action") {host.nativeInput(id,.activate)}
-        if let part=part,part.part == 4 {close(part.owner,action:true);return true}
+        if let part=part,part.part == 4 {close(part.owner);return true}
         if let i=invocation {
             switch i.command {
             case 1,4:show(i.target, invoker:id)
@@ -205,9 +230,44 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
     }
     func requestClose(_ id: UInt32) {
         guard pending == nil,row(id)?.closedby != 0 else {return}
-        request += 1;pending=(request,id);host?.nativeInput(id,.requestclose,request:request)
+        let next = request + 1
+        if host?.nativeInput(id, .requestclose, request: next) == true { request = next; pending = (next, id) }
+    }
+    private func retire(_ target: ExactSceneTarget) {
+        if pending != nil && host?.seeded("dialog-clobbers-pending-dismissal") != true {
+            host?.worked("dialog-retirement-deferred", target.node)
+            deferredRetirements.append(target)
+        } else {
+            postRetirement(target)
+        }
+    }
+    private func postRetirement(_ captured: ExactSceneTarget) {
+        guard let host, let session = host.session else { return }
+        var target = captured
+        host.worked("dialog-retirement-post", target.node)
+        if exact_session_native(session, &target, SceneNativeEvent.close.rawValue, 0, nil, 0) {
+#if RESIDENT
+            host.hostWitness.delivered()
+#endif
+            host.runPosted()
+        } else if host.seeded("dialog-labels-retirement-refusal") {
+            host.refuse(host.sessionError())
+        }
+    }
+    private func flushRetirements() {
+        guard pending == nil, !deferredRetirements.isEmpty else { return }
+        for target in deferredRetirements where presented[target.node]?.target.generation != target.generation {
+            postRetirement(target)
+            if host?.seeded("dialog-repeats-retirement-post") == true { postRetirement(target) }
+        }
+        deferredRetirements.removeAll()
+    }
+    func resetRequests() {
+        pending = nil
+        deferredRetirements.removeAll()
     }
     func completeRequest() {
+        defer { flushRetirements() }
         guard let host=host,let session=host.session,let pending=pending else {return}
         var answer=ExactSceneNativeDecision()
         guard exact_session_native_decision(session,&answer),answer.request == pending.0,answer.node == pending.1 else {return}

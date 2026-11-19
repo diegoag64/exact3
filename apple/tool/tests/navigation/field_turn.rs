@@ -1,0 +1,588 @@
+use super::*;
+
+fn shown_label(state: &Value, text: &str) -> bool {
+    state["labels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|label| label["shown"] == true && label["text"].as_str() == Some(text))
+}
+
+#[test]
+#[ignore = "exercises live editing and app writes on an owned iOS simulator"]
+fn field_turns_touch_only_changed_values() -> Result<()> {
+    prepare_native()?;
+    let parent = root().join("target/actl1");
+    fs::create_dir_all(&parent).unwrap();
+    let source = parent.join("field-turn.contract");
+    let mut device = Simulator::named(&format!("field-turn-{}", std::process::id()))?;
+    let result = (|| -> Result<()> {
+        let mut findings = Vec::new();
+        for (tabs, count, development) in [true, false].into_iter().flat_map(|tabs| {
+            [(8, true), (64, true), (8, false), (64, false)]
+                .map(|(count, development)| (tabs, count, development))
+        }) {
+            let mut contract = "routes nav\n  tab home \"/\"\n".to_owned();
+            if tabs {
+                contract.push_str("  tab away \"/away\"\n");
+            }
+            contract.push_str("  notfound\n");
+            contract.push_str(include_str!("field_turn.contract"));
+            if tabs {
+                contract.push_str(concat!(
+                    "              image \"symbol:sf/star.fill\" width=16 height=16\n",
+                    "              list virtualized=true width=96 height=40 estimated-item-height=44\n",
+                    "                for row in [1, 2] key=row\n",
+                    "                  text `Row ${row}` height=44\n",
+                ));
+            }
+            for index in 1..count {
+                contract.push_str(&format!(
+                    "              input value=\"Retained\" aria-label=\"Field {index}\"\n"
+                ));
+            }
+            fs::write(&source, contract).unwrap();
+            let plan = contract::compile_path(&source).unwrap();
+            assert_eq!(exact_apple_tool::selection::native_hints(&plan), tabs);
+            assert_eq!(exact_apple_tool::selection::native(&plan, "Image"), tabs);
+            assert_eq!(exact_apple_tool::selection::reports(&plan), tabs);
+            assert_eq!(Interim::required_inputs(&plan.encode())?, tabs);
+            let product = build::build_app_from(
+                Options {
+                    simulator: true,
+                    development,
+                    reference: false,
+                },
+                "phase-field-turn",
+                &source,
+            )?;
+            let steps = [
+                json!({"undelivered":"Dictated", "press":"Other"}),
+                json!({"undelivered":"Filled", "press":"Other"}),
+                json!({"undelivered":"Corrected", "press":"Other"}),
+                json!({"press":"Replace"}),
+                json!({"edit":"Rejected"}),
+                json!({"edit":"mixed", "rewrite-reference":"MIXED"}),
+                json!({"compose-undelivered":"marked", "press":"Replace"}),
+                json!({"unmark":"yes"}),
+                json!({"press":"Other"}),
+                json!({"edits":"a", "buffer-before-ack":"ab"}),
+                json!({"edits":"ab"}),
+                json!({"compose-undelivered":"marked", "press":"Disable editor"}),
+                json!({"commit-marked":"yes"}),
+                json!({"undelivered":"Pending"}),
+                json!({"open":"/#invalid", "expect-refusal":"fragment"}),
+            ];
+            let seeds: &[&str] = match (tabs, development, count) {
+                (true, true, 8) => &[
+                    "",
+                    "field-extra-work",
+                    "field-erases-undelivered",
+                    "field-skips-bound-change",
+                    "field-drops-postponed",
+                    "field-keeps-rejected",
+                ],
+                (_, true, _) => &["", "field-extra-work"],
+                (_, false, _) => &[""],
+            };
+            for &seed in seeds {
+                let record = walk_capturing(&mut device, &product, "/", &steps, seed, |_| false)?;
+                let states = record["walk"].as_array().unwrap();
+                let text: Vec<_> = states
+                    .iter()
+                    .map(|state| state["edit"]["text"].as_str())
+                    .collect();
+                let counts = |key: &str| {
+                    states[1..]
+                        .iter()
+                        .map(|s| s["work"][key].as_u64().unwrap_or(0))
+                        .collect::<Vec<_>>()
+                };
+                let reads = counts("field-read");
+                let writes = counts("field-write");
+                let edit_reads = counts("field-edit-read");
+                let settles = counts("field-settle");
+                let turns = counts("input-turn");
+                let publications = counts("publication-attempt");
+                let times: Vec<_> = states[1..].iter().map(|s| &s["milliseconds"]).collect();
+                eprintln!("{count} fields tabs={tabs} development={development} seed={seed:?}: {text:?}; reads {reads:?}; edit reads {edit_reads:?}; writes {writes:?}; dirty visits {settles:?}; turns {turns:?}; publication attempts {publications:?}; ms {times:?}");
+                if !seed.is_empty() {
+                    let rejected = match seed {
+                        "field-extra-work" => {
+                            reads[..3].iter().all(|&reads| reads >= count as u64)
+                                && text[1] == Some("Dictated")
+                        }
+                        "field-erases-undelivered" => text[1] == Some("Start"),
+                        "field-skips-bound-change" => text[4] == Some("Corrected"),
+                        "field-drops-postponed" => {
+                            states[7]["edit"]["marked"] == true
+                                && states[8]["edit"]["marked"] == false
+                                && text[8] == text[7]
+                        }
+                        "field-keeps-rejected" => text[5] == Some("Rejected"),
+                        _ => unreachable!(),
+                    };
+                    if rejected {
+                        eprintln!("{seed} refused in the {count}-field walk");
+                    } else {
+                        findings.push(format!("{seed} escaped the {count}-field walk"));
+                    }
+                    continue;
+                }
+                for (index, tick) in [0, 1, 2, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4]
+                    .into_iter()
+                    .enumerate()
+                {
+                    if !shown_label(&states[index], &format!("Tick: {tick}")) {
+                        findings.push(format!("{count} fields development={development}: checkpoint {index} did not render tick {tick}"));
+                    }
+                }
+                if states[1..4]
+                    .iter()
+                    .any(|state| !shown_label(state, "Model: Start"))
+                {
+                    findings
+                        .push("undelivered UIKit text changed the unchanged model value".into());
+                }
+                if !shown_label(&states[6], "Model: MIXED") {
+                    findings.push(format!("{count} fields development={development}: UIKit replacement did not reach the model"));
+                }
+                let expected = [
+                    "Start",
+                    "Dictated",
+                    "Filled",
+                    "Corrected",
+                    "App",
+                    "App",
+                    "MIXED",
+                ];
+                if text[..7].iter().copied().ne(expected.into_iter().map(Some))
+                    || states[7]["edit"]["marked"] != true
+                    || text[7] == Some("After composition")
+                    || states[8]["edit"]["marked"] != false
+                    || text[8..10] != [Some("After composition"); 2]
+                    || states[9]["ackBeforeBuffer"] != true
+                    || states[9]["textBeforeBuffer"] != "a"
+                    || !shown_label(&states[10], "Model: a")
+                    || !shown_label(&states[11], "Model: ab")
+                    || text[10..12] != [Some("ab"); 2]
+                    || states[12]["edit"]["marked"] != true
+                    || states[12]["edit"]["enabled"] != false
+                    || !states[12]["committedBuffer"]
+                        .as_str()
+                        .is_some_and(|text| text.contains("marked"))
+                    || states[13]["edit"]["marked"] != false
+                    || text[13] != Some("ab")
+                    || !shown_label(&states[13], "Model: ab")
+                    || text[14..] != [Some("Pending"); 2]
+                {
+                    findings.push(format!("{count} fields development={development}: wrong settled editor text {text:?}"));
+                }
+                if states[5]["rewriteSelection"].as_array().map(Vec::len) != Some(2)
+                    || states[6]["edit"]["selection"] != states[5]["rewriteSelection"]
+                {
+                    findings.push(format!(
+                        "{count} fields development={development}: rewrite caret {:?}",
+                        states[6]["edit"]
+                    ));
+                }
+                if development {
+                    // One turn per delivered input. Each turn may take a revision and check once
+                    // after its acknowledgement. Allow two further takes for UIKit viewport changes.
+                    let turn_limit = [1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 0, 0, 0];
+                    let publication_limits = turns.iter().map(|turns| 2 * turns + 2);
+                    if turns[..6] != turn_limit[..6]
+                        || turns
+                            .iter()
+                            .zip(turn_limit)
+                            .any(|(&actual, limit)| actual > limit)
+                        || publications
+                            .iter()
+                            .zip(publication_limits)
+                            .any(|(&actual, limit)| actual > limit)
+                    {
+                        findings.push(format!("{count} fields exceeded the turn or publication bounds: {turns:?}, {publications:?}"));
+                    }
+                }
+                if development {
+                    // A changed publication and idle settlement each read at most once per field.
+                    // A marked field can stay dirty through two publication attempts in this walk.
+                    let read_limit = [0, 0, 0, 1, 1, 2, 0, 1, 0, 5, 2, 0, 1, 0, 0];
+                    let write_limit = [0, 0, 0, 1, 1, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0];
+                    let settle_limit = [0, 0, 0, 0, 1, 1, 2, 1, 0, 4, 1, 0, 1, 0, 0];
+                    for (key, measured, limit) in [
+                        ("reads", reads, read_limit),
+                        (
+                            "edit reads",
+                            edit_reads,
+                            [0, 0, 0, 0, 1, 1, 0, 0, 0, 1, 1, 0, 1, 0, 0],
+                        ),
+                        ("writes", writes, write_limit),
+                        ("dirty visits", settles, settle_limit),
+                    ] {
+                        if measured
+                            .iter()
+                            .zip(limit)
+                            .any(|(&read, limit)| read > limit)
+                        {
+                            findings.push(format!(
+                                "{count} fields exceeded {key}: {measured:?}, limit {limit:?}"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(findings.is_empty(), "{}", findings.join("\n"));
+        Ok(())
+    })();
+    let deleted = device.delete();
+    result?;
+    deleted
+}
+
+#[test]
+#[ignore = "compares queued UIKit input and field settlement in development and release"]
+fn field_queue_settles_editor() -> Result<()> {
+    prepare_native()?;
+    let source = source_with(
+        include_str!("field_queue.contract"),
+        "field-queue",
+        "",
+        false,
+        false,
+    );
+    let mut device = Simulator::named(&format!("field-queue-{}", std::process::id()))?;
+    let result = (|| -> Result<()> {
+        let mut findings = Vec::new();
+        for development in [true, false] {
+            let product = build::build_app_from(
+                Options {
+                    simulator: true,
+                    development,
+                    reference: false,
+                },
+                "phase-field-queue",
+                &source,
+            )?;
+            for (case, steps, value) in [
+                ("a", vec![json!({"edits":"ignored,ab"})], "ab"),
+                (
+                    "b",
+                    vec![
+                        json!({"compose-undelivered":"marked", "press":"Assign"}),
+                        json!({"candidate":"candidate"}),
+                    ],
+                    "hellocandidate",
+                ),
+                (
+                    "c",
+                    vec![
+                        json!({"compose":"marked", "deliver-marked":"yes"}),
+                        json!({"candidate":"candidate"}),
+                    ],
+                    "hellocandidate",
+                ),
+                (
+                    "d",
+                    vec![
+                        json!({"focus":"Edit"}),
+                        json!({"fill":"16", "edit":"Refused", "allow-refusal":"QueueFull"}),
+                    ],
+                    "hello",
+                ),
+                (
+                    "e",
+                    vec![
+                        json!({"press":"Arm clock"}),
+                        json!({"edit":"hello!", "wake":"now"}),
+                    ],
+                    "hello!",
+                ),
+                (
+                    "real-clock",
+                    vec![json!({"press":"Arm live clock", "wait-for-clock":"yes"})],
+                    "CANCEL",
+                ),
+                (
+                    "f",
+                    vec![json!({"animated-edits":"17", "allow-refusal":"QueueFull"})],
+                    "Moving 17",
+                ),
+            ] {
+                let result = walk_capturing(&mut device, &product, "/", &steps, "", |_| false);
+                let record = match result {
+                    Ok(record) => record,
+                    Err(error) => {
+                        findings.push(format!("{case} development={development}: {error}"));
+                        continue;
+                    }
+                };
+                let state = &record["walk"][steps.len()];
+                let prior = &record["walk"][steps.len() - 1];
+                let extra = match case {
+                    "b" | "c" => {
+                        prior["edit"]["marked"] == true && state["edit"]["marked"] == false
+                    }
+                    "d" => {
+                        shown_label(state, "Fills: 16")
+                            && prior["fillTarget"]["button"] == true
+                            && prior["fillTarget"]["accepted"] == 16
+                            && prior["afterRefusedEdit"] == "Refused"
+                            && prior["editRefusal"]
+                                .as_str()
+                                .is_some_and(|s| s.contains("QueueFull"))
+                    }
+                    // Posted edits wait for runPosted. The explicit clock wake runs immediately.
+                    "e" => shown_label(state, "Order: Clock, edit"),
+                    "real-clock" => shown_label(state, "Order: Clock"),
+                    "f" => {
+                        prior["editsDuringBar"].as_u64().unwrap_or(0) > 0
+                            && prior["barRefusal"].is_null()
+                    }
+                    _ => true,
+                };
+                let correct = shown_label(state, &format!("Model: {value}"))
+                    && state["edit"]["text"] == value
+                    && state["mirroredEdit"] == value
+                    && extra;
+                eprintln!("case {case} development={development} correct={correct}; editor {}, model/mirror {}, ms {}; previous {}, labels {}",
+                    state["edit"]["text"], state["mirroredEdit"], state["milliseconds"],
+                    json!({"marked":prior["edit"]["marked"],"refused":prior["editRefusal"],"afterRefused":prior["afterRefusedEdit"],"moving":prior["editsDuringBar"],"barRefusal":prior["barRefusal"],"fillTarget":prior["fillTarget"]}),
+                    state["labels"].as_array().unwrap().iter().filter_map(|entry| entry["text"].as_str()).collect::<Vec<_>>().join(", "));
+                if !correct {
+                    findings.push(format!("{case} development={development}: expected settled editor and model {value}"));
+                }
+                if development && case == "d" {
+                    let label = walk_capturing(
+                        &mut device,
+                        &product,
+                        "/",
+                        &steps,
+                        "field-fills-label",
+                        |_| false,
+                    )?;
+                    let prior = &label["walk"][steps.len() - 1];
+                    assert_eq!(prior["fillTarget"]["accepted"], 16, "{label}");
+                    assert_eq!(prior["fillTarget"]["button"], false, "{label}");
+                    assert!(
+                        shown_label(&label["walk"][steps.len()], "Fills: 0"),
+                        "{label}"
+                    );
+                    eprintln!("field-fills-label refused: 16 accepted posts targeted the label and ran no fill action");
+                }
+                let seed = match case {
+                    "a" => Some(("field-skips-bound-change", "hello", "ab")),
+                    "b" => Some(("field-writes-during-selection", "Assigned", "Assigned")),
+                    "d" => Some(("field-keeps-rejected", "Refused", "hello")),
+                    _ => None,
+                };
+                if let Some((seed, stale, model)) = seed.filter(|_| development) {
+                    let seeded =
+                        walk_capturing(&mut device, &product, "/", &steps, seed, |_| false)?;
+                    if case == "b" {
+                        assert_eq!(seeded["walk"][1]["edit"]["marked"], true);
+                    }
+                    let lost = &seeded["walk"][steps.len()];
+                    assert_eq!(lost["edit"]["text"], stale, "{seeded}");
+                    assert!(shown_label(lost, &format!("Model: {model}")), "{seeded}");
+                    eprintln!(
+                        "case {case}: {seed} refused with editor {stale:?} and model {model:?}"
+                    );
+                }
+            }
+        }
+        for value in ["ab", "hellocandidate", "CANCEL"] {
+            let template = include_str!("field_queue.contract");
+            let anchor = "state value = \"hello\"";
+            assert_eq!(template.matches(anchor).count(), 1);
+            let fixture = template.replacen(anchor, &format!("state value = {value:?}"), 1);
+            let source = source_with(&fixture, "field-cold", "", false, false);
+            let product = build::build_app_from(
+                Options {
+                    simulator: true,
+                    development: false,
+                    reference: false,
+                },
+                "phase-field-cold",
+                &source,
+            )?;
+            let record = walk_capturing(&mut device, &product, "/", &[], "", |_| false)?;
+            let state = &record["walk"][0];
+            assert_eq!(state["edit"]["text"], value, "{record}");
+            assert_eq!(state["mirroredEdit"], value, "{record}");
+            assert!(shown_label(state, &format!("Model: {value}")), "{record}");
+            eprintln!("cold release editor and model show {value}");
+        }
+        assert!(findings.is_empty(), "{}", findings.join("\n"));
+        Ok(())
+    })();
+    let deleted = device.delete();
+    result?;
+    deleted
+}
+
+#[test]
+#[ignore = "holds an iOS edit across acknowledgement and commits a disabled composition"]
+fn field_settle_respects_delivered_text() -> Result<()> {
+    prepare_native()?;
+    let source = source_with(
+        include_str!("field_queue.contract"),
+        "field-delivered",
+        "",
+        false,
+        false,
+    );
+    let mut device = Simulator::named(&format!("field-delivered-{}", std::process::id()))?;
+    let result = (|| -> Result<()> {
+        let mut failures = Vec::new();
+        for development in [true, false] {
+            let product = build::build_app_from(
+                Options {
+                    simulator: true,
+                    development,
+                    reference: false,
+                },
+                "phase-field-delivered",
+                &source,
+            )?;
+            let newer = [
+                json!({"edits":"a", "buffer-before-ack":"ab"}),
+                json!({"edits":"ab"}),
+            ];
+            let disabled = [
+                json!({"compose-undelivered":"marked", "press":"Disable editor"}),
+                json!({"commit-marked":"yes"}),
+            ];
+            let composition = [
+                json!({"compose":"marked"}),
+                json!({"unmark":"yes", "undelivered":"newer", "press":"Arm clock"}),
+                json!({"edits":"newer"}),
+            ];
+            for (name, steps, seeds) in [
+                ("newer", &newer[..], ["field-erases-newer", ""]),
+                ("disabled", &disabled, ["field-ignores-disabled", ""]),
+                ("composition", &composition, ["field-erases-newer", ""]),
+            ] {
+                for seed in seeds {
+                    if !seed.is_empty() && !development {
+                        continue;
+                    }
+                    let record =
+                        walk_capturing(&mut device, &product, "/", steps, seed, |_| false)?;
+                    let before = &record["walk"][0];
+                    let during = &record["walk"][1];
+                    let after = &record["walk"][2];
+                    let (setup, text, expected, seeded) = match name {
+                        "newer" => (
+                            before["ackBeforeBuffer"] == true
+                                && before["textBeforeBuffer"] == "a"
+                                && shown_label(during, "Model: a")
+                                && shown_label(after, "Model: ab"),
+                            &during["edit"]["text"],
+                            "ab",
+                            "a",
+                        ),
+                        "disabled" => (
+                            during["edit"]["marked"] == true
+                                && during["edit"]["enabled"] == false
+                                && during["committedBuffer"] == "hellomarked"
+                                && after["edit"]["marked"] == false
+                                && shown_label(after, "Model: hello"),
+                            &after["edit"]["text"],
+                            "hello",
+                            "hellomarked",
+                        ),
+                        _ => (
+                            during["edit"]["marked"] == true
+                                && shown_label(during, "Model: hellomarked")
+                                && after["edit"]["marked"] == false
+                                && shown_label(after, "Model: hellomarked")
+                                && shown_label(&record["walk"][3], "Model: newer"),
+                            &after["edit"]["text"],
+                            "newer",
+                            "hellomarked",
+                        ),
+                    };
+                    eprintln!("{name} development={development} seed={seed:?}: setup={setup}; editor={text}");
+                    if !setup || text != if seed.is_empty() { expected } else { seeded } {
+                        failures.push(format!(
+                            "{name} development={development} seed={seed:?}: {record}"
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+        Ok(())
+    })();
+    let deleted = device.delete();
+    result?;
+    deleted
+}
+
+#[test]
+#[ignore = "compares UIKit text and exact publications in both iOS builds"]
+fn field_publication_keeps_canonical_equivalent_text() -> Result<()> {
+    prepare_native()?;
+    let source = source_with(
+        include_str!("field_queue.contract"),
+        "field-canonical",
+        "",
+        false,
+        false,
+    );
+    let mut device = Simulator::named(&format!("field-canonical-{}", std::process::id()))?;
+    let result = (|| -> Result<()> {
+        let mut failures = Vec::new();
+        let (decomposed, composed) = ("e\u{301}", "\u{e9}");
+        let steps = [
+            json!({"undelivered":decomposed, "press":"Publish accent"}),
+            json!({"undelivered":"Pending", "press":"Publish accent"}),
+        ];
+        for development in [true, false] {
+            let product = build::build_app_from(
+                Options {
+                    simulator: true,
+                    development,
+                    reference: false,
+                },
+                "phase-field-canonical",
+                &source,
+            )?;
+            for seed in ["", "field-compares-live-bytes"] {
+                if !seed.is_empty() && !development {
+                    continue;
+                }
+                let record = walk_capturing(&mut device, &product, "/", &steps, seed, |_| false)?;
+                let first = &record["walk"][1];
+                let second = &record["walk"][2];
+                let expected = if seed.is_empty() {
+                    decomposed
+                } else {
+                    composed
+                };
+                eprintln!(
+                    "canonical development={development} seed={seed:?}: first {:?}, second {:?}, writes {}",
+                    first["edit"]["text"].as_str(),
+                    second["edit"]["text"].as_str(),
+                    first["work"]["field-write"],
+                );
+                if !shown_label(first, &format!("Model: {composed}"))
+                    || first["edit"]["text"] != expected
+                    || !shown_label(second, &format!("Model: {decomposed}"))
+                    || second["edit"]["text"] != decomposed
+                    || (development
+                        && first["work"]["field-write"] != if seed.is_empty() { 1 } else { 2 })
+                {
+                    failures.push(format!("development={development} seed={seed:?}: {record}"));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+        Ok(())
+    })();
+    let deleted = device.delete();
+    result?;
+    deleted
+}

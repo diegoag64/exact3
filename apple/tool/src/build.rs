@@ -773,7 +773,12 @@ fn build_at(
             args.push(out.join("Clock.o").display().to_string());
         }
     }
-    args.extend(sources.iter().map(|path| path.display().to_string()));
+    args.extend(
+        sources
+            .iter()
+            .filter(|path| !compile_only || path.extension().is_none_or(|extension| extension != "a"))
+            .map(|path| path.display().to_string()),
+    );
     if compile_only {
         args.extend(strings(&["-emit-object", "-o"]));
         args.push(out.join("ExactHello.o").display().to_string());

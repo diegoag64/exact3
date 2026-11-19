@@ -1,5 +1,56 @@
 import UIKit
-extension SessionView {
+
+extension SessionView: UITextFieldDelegate {
+    func installField(_ field: UITextField) {
+        field.delegate = self
+        field.addTarget(self, action: #selector(edit(_:)), for: .editingChanged)
+    }
+    func retireField(_ id: UInt32, _ field: UITextField) {
+        fieldValues[id] = nil; dirtyFields[id] = nil; postponedFields.remove(id)
+        if field.isSecureTextEntry { field.text = nil }
+    }
+    private func readField(_ id: UInt32, _ field: UITextField) -> String {
+        worked("field-read", id)
+        return field.text ?? ""
+    }
+    @discardableResult private func writeField(_ id: UInt32, _ field: UITextField, _ live: String, _ value: String) -> Bool {
+        guard live != value || (seeded("field-compares-live-bytes") && !live.utf8.elementsEqual(value.utf8)) else { return false }
+        worked("field-write", id)
+        field.text = value
+        return true
+    }
+    func settleFields() {
+        guard postedRuns == 0, acknowledgement == nil else { return }
+#if DEVELOPMENT
+        if seeded("field-extra-work") || seeded("field-erases-undelivered") {
+            for (id, value) in fieldValues {
+                guard let field = views[id] as? UITextField else { continue }
+                if seeded("field-extra-work") { _ = readField(id, field) }
+                else if field.markedTextRange == nil { writeField(id, field, readField(id, field), value) }
+            }
+        }
+#endif
+        for (id, delivered) in dirtyFields { settleField(id, delivered) }
+        for id in postponedFields where dirtyFields[id] == nil { settleField(id, nil) }
+    }
+    private func settleField(_ id: UInt32, _ delivered: String?) {
+        if seeded("field-keeps-rejected") { return }
+        worked("field-settle", id)
+        guard let field = views[id] as? UITextField, field.markedTextRange == nil,
+              let value = fieldValues[id] else { return }
+        let live = readField(id, field)
+        guard delivered?.utf8.elementsEqual(live.utf8) != false
+                || seeded("field-erases-newer") else { return }
+        dirtyFields[id] = nil; postponedFields.remove(id)
+        writeField(id, field, live, value)
+    }
+    func textFieldDidChangeSelection(_ field: UITextField) {
+        let id = UInt32(clamping: field.tag)
+        guard dirtyFields[id] != nil || postponedFields.contains(id), views[id] === field, field.markedTextRange == nil else { return }
+        // UIKit can send editingChanged after updating the selection for the committed candidate.
+        if seeded("field-writes-during-selection") { settleFields(); return }
+        DispatchQueue.main.async { [weak self] in self?.settleFields() }
+    }
     func fieldFace(_ id: UInt32) {
         guard let snapshot = snapshot, snapshot.node(id) != nil, let field = views[id] as? UITextField else { return }
 #if NATIVE_HINTS
@@ -33,13 +84,31 @@ extension SessionView {
         let ink: ExactSceneTextColour? = snapshot.row(id, .textcolour)
         field.textColor = ink.map { packedControlColour($0.light, $0.dark) } ?? .label
         if seeded("field-drops-marked") { field.unmarkText() }
-        if field.markedTextRange == nil && field.text != snapshot.text(id) { field.text = snapshot.text(id) }
+        let value = snapshot.text(id), previous = fieldValues[id]
+        if previous?.utf8.elementsEqual(value.utf8) != true && !(previous != nil && seeded("field-skips-bound-change")) {
+            fieldValues[id] = value
+            if field.markedTextRange == nil {
+                postponedFields.remove(id)
+                if writeField(id, field, readField(id, field), value) { dirtyFields[id] = nil }
+            } else if !seeded("field-drops-postponed") {
+                postponedFields.insert(id)
+            }
+        }
         if seeded("field-resets-selection") { field.selectedTextRange = field.textRange(from: field.beginningOfDocument, to: field.beginningOfDocument) }
         if seeded("field-loses-responder") { field.resignFirstResponder() }
     }
     @objc func edit(_ field: UITextField) {
         let id = UInt32(clamping: field.tag)
-        guard let snapshot = snapshot, views[id] === field, let n = snapshot.node(id), !snapshot.inert(id), n.flags & SceneFlag.disabled == 0, n.flags & SceneFlag.editable != 0 else { return }
+        guard let session = session, let snapshot = snapshot, views[id] === field, let n = snapshot.node(id) else { return }
+        let allowed = !snapshot.inert(id) && n.flags & SceneFlag.disabled == 0 && n.flags & SceneFlag.editable != 0
+        if !allowed && seeded("field-ignores-disabled") { return }
+        worked("field-edit-read", id)
+        let delivered = field.text ?? ""
+        dirtyFields[id] = delivered
+        guard allowed else {
+            if postedRuns == 0, acknowledgement == nil { settleField(id, delivered) }
+            return
+        }
         var target = ExactSceneTarget(revision: snapshot.header.revision, node: id, generation: n.generation)
 #if DEVELOPMENT
         textSink?(&target)
@@ -47,8 +116,7 @@ extension SessionView {
         hostWitness.delivered()
 #endif
 #endif
-        guard let session = session else { return }
-        let bytes = Array((field.text ?? "").utf8)
+        let bytes = Array(delivered.utf8)
         if !bytes.withUnsafeBufferPointer({ exact_session_text(session, &target, $0.baseAddress, $0.count) }) { refuse(sessionError()) }
         runPosted()
     }
