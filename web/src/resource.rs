@@ -29,13 +29,13 @@ fn scheme_color(css: String, themed: bool, boundary: bool) -> Checked<String> {
         .ok_or("a scheme boundary needs a colour declaration")?;
     if matches!(value, "inherit;" | "unset;") {
         return Ok(if boundary {
-            "color:var(--exact-inherited-ink,inherit);".into()
+            "color:var(--ei,inherit);".into()
         } else {
             css
         });
     }
     let inherited = if themed { value } else { "initial;" };
-    Ok(format!("{css}--exact-inherited-ink:{inherited}"))
+    Ok(format!("{css}--ei:{inherited}"))
 }
 
 pub(crate) fn live(plan: &Plan, snapshot: bool) -> bool {
@@ -310,18 +310,28 @@ fn nested(
         if node.node_type == NodeType::Head as u8 {
             attrs.push("'data-head':true".into());
         }
-        if pressable {
-            attrs.push("type:\"button\"".into());
-            styles.push(quote(crate::projection::RESET));
-        }
         let scheme_boundary = scheme_ink
             && node
                 .bindings
                 .iter()
                 .map(|id| plan.binding(id))
                 .any(|b| sets_scheme(&b));
+        if pressable {
+            attrs.push("type:\"button\"".into());
+        }
+        let reset = crate::projection::RESET;
         if scheme_boundary {
-            styles.push(quote("color:var(--exact-inherited-ink,revert);"));
+            let css = if pressable {
+                format!(
+                    "{}color:var(--ei,inherit);",
+                    reset.strip_suffix("color:inherit;").unwrap()
+                )
+            } else {
+                "color:var(--ei,revert-layer);".into()
+            };
+            styles.push(quote(&css));
+        } else if pressable {
+            styles.push(quote(reset));
         }
         let mut declared = exact_kernel::StyleMask::EMPTY;
         for id in node.bindings.iter() {
@@ -369,7 +379,7 @@ fn nested(
                             color
                         };
                         let inherit = if scheme_boundary {
-                            "color:var(--exact-inherited-ink,inherit);"
+                            "color:var(--ei,inherit);"
                         } else {
                             "color:inherit;"
                         };

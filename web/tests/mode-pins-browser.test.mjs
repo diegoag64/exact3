@@ -63,7 +63,7 @@ test('the inherited colour crosses a scheme boundary before and after activation
           if (development && javaScriptEnabled) {
             const seed = await page.locator('[data-testid=inherited]').evaluate(node => {
               const owner = node.parentElement.parentElement;
-              const was = owner.style.removeProperty('--exact-inherited-ink');
+              const was = owner.style.removeProperty('--ei');
               return { was, color: getComputedStyle(node).color };
             });
             expect(seed.was).toContain('light-dark(');
@@ -299,4 +299,46 @@ test('the mode fixture and its nested readers match the engine through cold and 
     expect(css[0]).toBeGreaterThan(0);
     if (!dev) expect(script[1] - literal[1]).toBeLessThanOrEqual(80);
   }
+}, 120000);
+
+test('scheme boundaries preserve the pressable reset and the native cascade', async () => {
+  await publish('pressable_boundary_publications');
+  const expected = await Bun.file(join(directory, 'pressable.json')).json();
+  await inBrowsers(async (browser, name) => {
+    const failures = [];
+    for (const dev of [false, true]) {
+      const url = new URL(`pressable-${dev}/`, server.url).href;
+      const cold = await browser.newPage({ javaScriptEnabled: false });
+      const page = await browser.newPage();
+      try {
+        const errors = [];
+        page.on('pageerror', error => errors.push(error.message));
+        await cold.goto(url);
+        await page.goto(url);
+        await page.getByTestId('flip').click();
+        expect(await page.getByRole('checkbox').isChecked()).toBe(true);
+        for (const [id, engine] of expected) {
+          const reading = node => '#' + getComputedStyle(node).color.match(/\d+/g).slice(0, 3)
+            .map(value => Number(value).toString(16).padStart(2, '0')).join('');
+          const before = await cold.getByTestId(id).evaluate(reading);
+          const after = await page.getByTestId(id).evaluate(reading);
+          // Native elements keep the browser cascade when the engine sets no local row.
+          const want = ['literal', 'themed', 'disabled'].includes(id) ? engine : before;
+          console.log(name, dev, id, JSON.stringify({ engine, before, after, want }));
+          if (before !== want || after !== want) failures.push({ dev, id, before, after, want });
+          if (id === 'literal') {
+            await page.getByTestId(id).evaluate(node => node.style.color = 'var(--ei,revert)');
+            const seeded = await page.getByTestId(id).evaluate(reading);
+            expect(seeded).not.toBe(want);
+            expect(() => expect(seeded).toBe(want)).toThrow();
+          }
+        }
+        expect(errors).toEqual([]);
+      } finally {
+        await page.close();
+        await cold.close();
+      }
+    }
+    expect(failures).toEqual([]);
+  });
 }, 120000);

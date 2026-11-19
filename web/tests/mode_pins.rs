@@ -223,7 +223,7 @@ fn resolved_ink(engine: &mut Interim, target: &str) -> Option<String> {
                 let exact_kernel::RowValue::ColorValue(color) = node.computed(row) else {
                     panic!("expected themed colour");
                 };
-                let color = color.resolve(node.color_scheme_dark().expect("authored scheme"));
+                let color = color.resolve(node.color_scheme_dark().unwrap_or(false));
                 let mut rendered = String::new();
                 exact_runner::agent::row_json(
                     row,
@@ -488,4 +488,66 @@ fn changing_modes_refuse_incompatible_binding_shapes_by_name() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+#[ignore = "browser publication matrix"]
+fn pressable_boundary_publications() {
+    let out = std::path::PathBuf::from(
+        std::env::var_os("EXACT_MODE_PINS_OUT").expect("browser publication directory"),
+    );
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("scheme");
+    let source = r##"component App
+  state dark = false
+  action flip
+    dark = not dark
+  view
+    column color-scheme="light"
+      button "Flip" press=flip testId="flip"
+      input type="checkbox" checked=dark aria-label="Dark"
+      column color="#123456"
+        button "Literal" appearance="none" color-scheme="dark" testId="literal"
+        button "Disabled" appearance="none" color-scheme="dark" disabled=true testId="disabled"
+        link href="#target" color-scheme="dark" testId="link"
+          text "Link"
+        select value="one" aria-label="Choice" color-scheme="dark" testId="select"
+          option "One" value="one"
+        input value="Sample" aria-label="Sample" color-scheme="dark" testId="field"
+      button "Unset" appearance="none" color-scheme="dark" testId="unset"
+      column color="ink"
+        button "Themed" appearance="none" color-scheme="dark" testId="themed"
+      text "Target" id="target"
+"##;
+    fixture(&app, source);
+    std::fs::write(
+        app.join("app.forma"),
+        "forma scheme
+
+theme
+  ink = light-dark(#111111, #eeeeee)
+",
+    )
+    .unwrap();
+    let mut engine = Interim::new(&app.join("app.contract"), 1).unwrap();
+    engine.open("/").unwrap();
+    let ids = [
+        "literal", "unset", "themed", "disabled", "link", "select", "field",
+    ];
+    let rows = ids.map(|id| (id, resolved_ink(&mut engine, id)));
+    drop(engine);
+    assert_eq!(rows[0].1.as_deref(), Some("#123456"));
+    assert_eq!(rows[2].1.as_deref(), Some("#eeeeee"));
+    std::fs::write(
+        out.join("pressable.json"),
+        serde_json::to_vec(&rows).unwrap(),
+    )
+    .unwrap();
+    for development in [false, true] {
+        build(
+            &app,
+            &out.join(format!("pressable-{development}")),
+            development,
+        );
+    }
 }
