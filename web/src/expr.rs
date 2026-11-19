@@ -350,6 +350,13 @@ impl Scope {
     pub(crate) fn frame_region(&self, depth: u64) -> Option<exact_plan::RegionsId> {
         self.frame(depth)?.3.map(exact_plan::RegionsId)
     }
+    pub(crate) fn item(&self, depth: u64, joined: bool) -> Option<String> {
+        if joined {
+            Some(format!("items[{}]", depth + u64::from(self.shift)))
+        } else {
+            self.frame(depth)?.0.clone()
+        }
+    }
 }
 
 /// A printed value: its script, whether it is a number, string or bool,
@@ -822,11 +829,7 @@ fn lower_checked(
                     })
                 }
                 Opcode::LoadItem => {
-                    let js = if joined {
-                        format!("items[{}]", id + scope.shift)
-                    } else {
-                        frame.and_then(|f| f.0.clone()).ok_or_else(unlowered)?
-                    };
+                    let js = scope.item(u64::from(id), joined).ok_or_else(unlowered)?;
                     let item = entry(js, false);
                     Some(if scope.finite_items {
                         item_alternatives(plan, scope, i.args[0], &item).unwrap_or(item)

@@ -31,6 +31,12 @@ pub(crate) struct ViewFunctions {
 }
 
 impl ViewFunctions {
+    pub fn constant(&mut self, value: &str) -> String {
+        let name = format!("j{}", self.bodies.len());
+        self.bodies.push(format!("const {name}={value};"));
+        name
+    }
+
     pub fn declare(&mut self, params: &str, body: &str) -> String {
         let name = format!("j{}", self.bodies.len());
         self.bodies
@@ -56,22 +62,7 @@ impl ViewFunctions {
         self.read_with(plan, scope, "", expr)
     }
 
-    pub fn read_member_version(
-        &mut self,
-        plan: &Plan,
-        scope: &crate::expr::Scope,
-        full: &str,
-        members: &str,
-    ) -> String {
-        let branch = if crate::viewport_list::enabled(plan) {
-            "m?"
-        } else {
-            "m ?"
-        };
-        self.read_with(plan, scope, ",m", &format!("{branch}{members}:{full}"))
-    }
-
-    fn read_with(
+    pub fn read_with(
         &mut self,
         plan: &Plan,
         scope: &crate::expr::Scope,

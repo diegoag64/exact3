@@ -265,10 +265,16 @@ grow = [
   [142, "Covered collections use the plan's membership dependencies to skip row walks on unrelated inputs while reusing the accepted scope and retirement path."],
   [47, "Covered membership reuses visible dependency reads and invalidates viewport caches when their retained scope is pruned."],
   [-6, "Restore route focus landing for all routed plans. The web piece has 15609 counted source lines."],
+  [57, "Select covered membership inputs by route arm, retain whole-view checks for instance-owned guards, and omit empty pure branches from the partitioned collector."],
   [55, "Authored tab lists select the stateless arrow focus handler and preserve native Tab order. The web piece has 15667 counted source lines."],
   [237, "Finite role and route selection, authored key ownership and fragment-local registration hold the tab focus helper to one eligible focus attempt. The web piece has 16093 counted source lines."],
   [71, "Compose literal Forma pins through plan ancestry and fold their style leaves into published CSS."],
+  [30, "Resolve route membership guards against the visit's lexical frame and use the selected arm's reads and local slot versions."],
+  [-1, "Share item lowering with the finite tab role projection after merging."],
+  [4, "Flatten node-only arrays in partitioned membership collectors before emission."],
+  [-4, "Read the visit key's instructions directly within the existing route source ceiling."],
   [245, "Use 200 lines for retained Forma tuple attributes, varying token rules and development provenance, and 45 for inherited themed colour across a colour-scheme boundary."],
+  [29, "Prove router entry sources and lexical scope, and share one selector test per distinct set of covered membership inputs in route-name order."],
   [10, "Keep the pressable reset and the native cascade when a scheme boundary has no inherited themed colour."],
 ]
 

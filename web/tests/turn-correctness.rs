@@ -1,6 +1,6 @@
 use std::path::Path;
 
-fn publish(name: &str, source: &str, development: bool) {
+fn publish(name: &str, source: &str, development: bool) -> exact_op::Envelope {
     let temp = tempfile::tempdir().unwrap();
     std::fs::write(
         temp.path().join("app.json"),
@@ -24,6 +24,7 @@ fn publish(name: &str, source: &str, development: bool) {
         )
         .unwrap();
     }
+    result
 }
 
 #[test]
@@ -185,12 +186,162 @@ fn covered_members_fixture_publishes() {
     };
     let resource_editor = editor(source, "                    ");
     let window_editor = editor(&viewport, "                  ");
+    let shared = include_str!("fixtures/covered-shared.contract");
+    let routed = include_str!("fixtures/covered-routed.contract");
+    let routed_counts = replace_fixture(
+        routed,
+        "  state detailGate = true\n",
+        "  state detailGate = true\n  state homeKey = \"\"\n  action homeRekey\n    homeKey = \"changed\"\n",
+    );
+    let routed_counts = replace_fixture(
+        &routed_counts,
+        "      button press=gate testId=\"gate\"\n",
+        "      button press=homeRekey testId=\"home-rekey\"\n        text \"Change Home keys\"\n      button press=gate testId=\"gate\"\n",
+    );
+    let routed_counts = replace_fixture(
+        &replace_fixture(
+            &routed_counts,
+            "for label in [\"Browse\", \"Recent\"] key=label",
+            "for label in [\"Browse\", \"Recent\"] key=(label + homeKey)",
+        ),
+        "for label in [\"Saved\"] key=label",
+        "for label in [\"Saved\"] key=(label + homeKey)",
+    );
+    let deep = |source: &str, layers: &[&str]| {
+        let lines = source.lines().collect::<Vec<_>>();
+        let start = lines
+            .iter()
+            .position(|line| *line == "              if visit.name == \"collection\"")
+            .unwrap();
+        let end = start
+            + lines[start + 1..]
+                .iter()
+                .take_while(|line| line.starts_with("                "))
+                .count()
+            + 1;
+        let mut result = lines[..start].join("\n") + "\n";
+        for (depth, layer) in layers.iter().enumerate() {
+            result.push_str(&format!("{}{layer}\n", " ".repeat(14 + 2 * depth)));
+        }
+        for line in &lines[start..end] {
+            result.push_str(&format!("{}{line}\n", " ".repeat(2 * layers.len())));
+        }
+        result + &lines[end..].join("\n") + "\n"
+    };
+    let stack = window_members(&stack_visit_loop(&deep(
+        &replace_fixture(
+            &replace_fixture(
+                routed,
+                "  tab home \"/\"\n  tab collection \"/collection\"\n  tab detail \"/detail\"\n  notfound",
+                "  home \"/\" render=build\n    collection \"/collection\" render=build\n    detail \"/detail\" render=build\n  notfound render=build",
+            ),
+            "    nav = select(nav, name)",
+            "    nav = name == \"home\" ? back(nav) : name == \"detail\" ? push(nav, \"/detail\") : push(nav, \"/collection\")",
+        ),
+        &["if shown"],
+    )));
+    let panels = replace_fixture(
+        &replace_fixture(
+            routed,
+            "component App\n",
+            "shape Panel\n  id: number\n  name: string\n\ncomponent App\n  state panels = [Panel(id=1, name=\"home\"), Panel(id=2, name=\"collection\"), Panel(id=3, name=\"detail\")]\n",
+        ),
+        "      for tab in nav.tabs key=tab.name\n        for visit in tab.stack key=visit.id",
+        "      if shown\n        for visit in panels key=visit.id",
+    );
+    let shared_stack = replace_fixture(
+        shared,
+        "  tab home \"/\"\n  tab collection \"/collection\"\n  tab detail \"/detail\"",
+        "  home \"/\" render=build\n    collection \"/collection\" render=build\n    detail \"/detail\" render=build",
+    );
+    let shared_stack = replace_fixture(
+        &shared_stack,
+        "    nav = select(nav, name)",
+        "    nav = name == \"detail\" ? push(nav, \"/detail\") : top(nav).name == \"detail\" ? back(nav) : push(nav, \"/collection\")",
+    );
+    let shared_window = window_members(&stack_visit_loop(&shared_stack));
+    let shared_scroller = replace_fixture(
+        shared,
+        "column testId=\"rows\"",
+        "column height=240 overflow-y=\"auto\" testId=\"rows\"",
+    );
+    let shared_equal = replace_fixture(
+        shared,
+        "for row in members key=",
+        "for row in rows.slice(0, 1) key=",
+    );
+    let shared_equal = shared_equal.replace(
+        "              text draft\n",
+        "              text draft\n              text `${pending(rows)}`\n",
+    );
+    let mut failures = Vec::new();
+    let small_selector = member_selector(3);
+    let large_selector = member_selector(12);
     for development in [false, true] {
         let mode = if development { "dev" } else { "release" };
+        for (name, fixture) in [
+            ("deep-tab", deep(routed, &["if shown"])),
+            ("deep-stack", stack.clone()),
+            (
+                "deep-tabs-twice",
+                deep(routed, &["for copy in [0] key=copy", "if shown"]),
+            ),
+            (
+                "deep-second-test",
+                deep(routed, &["if visit.name == \"collection\"", "if shown"]),
+            ),
+        ] {
+            failures.extend(covered_fallback_publication(
+                &format!("member-{name}-{mode}"),
+                &fixture,
+                development,
+            ));
+        }
+        failures.extend(covered_fallback_publication(
+            &format!("member-ordinary-panels-{mode}"),
+            &panels,
+            development,
+        ));
+        // Main's Brotli document measurements in release and development.
+        for (name, source, release, dev) in [
+            ("member-shared", shared, 11274, 18944),
+            ("member-shared-window", &shared_window, 13330, 21139),
+            ("member-shared-scroller", &shared_scroller, 12271, 19983),
+            ("member-shared-equal", &shared_equal, 11248, 18941),
+            (
+                "member-routed",
+                include_str!("fixtures/covered-routed.contract"),
+                11380,
+                19126,
+            ),
+            ("member-selector-3", &small_selector, 9805, 16880),
+            ("member-selector-12", &large_selector, 10538, 18228),
+        ] {
+            let site = publish(&format!("{name}-{mode}"), source, development);
+            let actual = site.result["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|file| file["file"] == "index.html")
+                .unwrap()["brotli"]
+                .as_u64()
+                .unwrap();
+            let baseline = if development { dev } else { release };
+            if actual > baseline + 60 {
+                failures.push(format!(
+                    "{name}-{mode}: {actual} B Brotli exceeds {baseline} + 60 B"
+                ));
+            }
+        }
         publish(&format!("members-{mode}"), source, development);
         publish(&format!("member-window-{mode}"), &viewport, development);
         publish(&format!("member-scroller-{mode}"), &scroller, development);
         publish(&format!("member-equal-{mode}"), &equal, development);
+        publish(
+            &format!("member-routed-count-{mode}"),
+            &routed_counts,
+            development,
+        );
         publish(
             &format!("member-retire-window-{mode}"),
             &window_editor,
@@ -210,6 +361,90 @@ fn covered_members_fixture_publishes() {
             );
         }
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+fn covered_fallback_publication(name: &str, source: &str, development: bool) -> Option<String> {
+    let filename = format!("{name}.html");
+    let expected = include_str!("fixtures/covered-fallback.sha256")
+        .lines()
+        .filter_map(|line| line.split_once("  "))
+        .find_map(|(digest, file)| (file == filename).then_some(digest))
+        .unwrap();
+    let site = publish(name, source, development);
+    let artifact = site
+        .artifacts
+        .iter()
+        .filter(|file| {
+            Path::new(&file.path)
+                .file_name()
+                .is_some_and(|name| name == "index.html")
+        })
+        .min_by_key(|file| file.path.len())
+        .unwrap();
+    (artifact.revision != expected).then(|| {
+        format!(
+            "{name}: digest {} differs from the ordinary membership publication {expected}",
+            artifact.revision
+        )
+    })
+}
+
+fn member_selector(arms: usize) -> String {
+    use std::fmt::Write;
+    let mut source = String::from("routes nav\n  tab zhome \"/\"\n");
+    for arm in 1..arms {
+        writeln!(source, "    arm{arm:02} \"/arm{arm:02}\"").unwrap();
+    }
+    source.push_str(
+        r#"  tab away "/away"
+  notfound
+
+component App
+  state count = 0
+  state enabled = true
+  action visit(path: string)
+    nav = push(nav, path)
+  action cover
+    nav = select(nav, "away")
+  action increment
+    count = count + 1
+  action toggle
+    enabled = not enabled
+  view
+    main navigationKey=`${top(nav).id}`
+      button press=cover testId="away"
+        text "Cover"
+      button press=increment testId="increment"
+        text "Increment"
+      button press=toggle testId="toggle"
+        text "Toggle"
+      text `${count}` testId="count"
+"#,
+    );
+    for arm in 1..arms {
+        writeln!(
+            source,
+            "      button press=visit(\"/arm{arm:02}\") testId=\"go-{arm}\"\n        text \"Open\""
+        )
+        .unwrap();
+    }
+    source.push_str("      for tab in nav.tabs key=tab.name\n        for visit in tab.stack key=visit.id\n          column navigationKey=`${visit.id}`\n");
+    for name in (1..arms)
+        .map(|arm| format!("arm{arm:02}"))
+        .chain(["zhome".into()])
+    {
+        writeln!(
+            source,
+            r#"            if visit.name == "{name}"
+              text `${{count}}`
+              if enabled
+                for row in [0] key=row
+                  text "{name}" testId=`visit-${{visit.id}}`"#
+        )
+        .unwrap();
+    }
+    source
 }
 
 fn stack_members(source: &str) -> String {
@@ -223,16 +458,26 @@ fn stack_members(source: &str) -> String {
         "    nav = select(nav, name)",
         "    nav = name == \"home\" ? back(nav) : push(nav, \"/search\")",
     );
+    stack_visit_loop(&stack)
+}
+
+fn stack_visit_loop(source: &str) -> String {
     let tabs =
         "      for tab in nav.tabs key=tab.name\n        for visit in tab.stack key=visit.id\n";
-    assert_eq!(stack.matches(tabs).count(), 1);
-    let (root, visits) = stack.split_once(tabs).unwrap();
+    assert_eq!(source.matches(tabs).count(), 1);
+    let (root, views) = source.split_once(tabs).unwrap();
+    let end = views
+        .lines()
+        .take_while(|line| line.starts_with("          "))
+        .map(|line| line.len() + 1)
+        .sum();
+    let (visits, rest) = views.split_at(end);
     let visits = visits
         .lines()
         .map(|line| &line[2..])
         .collect::<Vec<_>>()
         .join("\n");
-    format!("{root}      for visit in stack(nav) key=visit.id\n{visits}\n")
+    format!("{root}      for visit in stack(nav) key=visit.id\n{visits}\n{rest}")
 }
 
 fn window_members(source: &str) -> String {

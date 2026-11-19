@@ -2,40 +2,38 @@ use crate::{active::events::replace_once, expr::Scope, plan::Plan};
 use exact_plan::{Code, Opcode, RegionKind, RegionsId, Stdlib};
 use exact_runner::{machine::Instruction, vm::instructions};
 
-fn field(plan: &Plan, code: Code, name: u64) -> Option<Instruction> {
+fn projection(plan: &Plan, code: Code, op: Opcode, arg: u64) -> Option<Instruction> {
     let mut ops = instructions(plan.code(code));
     let base = ops.next()?.ok()?;
-    let field = ops.next()?.ok()?;
-    let end = ops.next()?.ok()?;
-    (field.op == Opcode::Field
-        && field.args[0] == name
-        && end.op == Opcode::Return
-        && ops.next().is_none())
-    .then_some(base)
+    let project = ops.next()?.ok()?;
+    let returned = ops.next()?.ok()?.op == Opcode::Return && ops.next().is_none();
+    (project.op == op && project.args[0] == arg && returned).then_some(base)
 }
 
-// An entry row iterates the stack of a row from the declared router's tabs.
-fn tab_stack(plan: &Plan, id: RegionsId) -> Option<()> {
+// An entry row comes from the router's stack or the stack of one of its tabs.
+pub(crate) fn entries(plan: &Plan, id: RegionsId, tabs_only: bool) -> Option<()> {
     let stack = plan.region(id);
-    let tab = field(plan, stack.subject, 1)?;
-    let entry_key = field(plan, stack.key, 0)?;
-    if stack.kind != RegionKind::Each
-        || tab.op != Opcode::LoadItem
-        || entry_key.op != Opcode::LoadItem
-        || entry_key.args[0] != 0
-    {
+    let keyed = |code| {
+        projection(plan, code, Opcode::Field, 0)
+            .is_some_and(|i| i.op == Opcode::LoadItem && i.args[0] == 0)
+    };
+    if stack.kind != RegionKind::Each || !keyed(stack.key) {
         return None;
     }
+    let router = u64::from(plan.router?.0);
+    let is_router = |load: Instruction| load.op == Opcode::LoadSlot && load.args[0] == router;
+    if !tabs_only
+        && projection(plan, stack.subject, Opcode::Call, Stdlib::Stack as u64)
+            .is_some_and(is_router)
+    {
+        return Some(());
+    }
+    let tab =
+        projection(plan, stack.subject, Opcode::Field, 1).filter(|i| i.op == Opcode::LoadItem)?;
     let scope = Scope::at_arm(plan, stack.arm?);
     let tabs = plan.region(scope.frame_region(tab.args[0])?);
-    let router = field(plan, tabs.subject, 1)?;
-    let tab_key = field(plan, tabs.key, 0)?;
-    (tabs.kind == RegionKind::Each
-        && router.op == Opcode::LoadSlot
-        && router.args[0] == u64::from(plan.router?.0)
-        && tab_key.op == Opcode::LoadItem
-        && tab_key.args[0] == 0)
-        .then_some(())
+    let tab_source = projection(plan, tabs.subject, Opcode::Field, 1)?;
+    (tabs.kind == RegionKind::Each && is_router(tab_source) && keyed(tabs.key)).then_some(())
 }
 
 pub(crate) fn enabled(plan: &Plan) -> bool {
@@ -50,7 +48,7 @@ pub(crate) fn enabled(plan: &Plan) -> bool {
                 .count()
                 > 1
             && !crate::routes::scroll_kinds(plan).is_empty()
-            && (0..plan.regions.len()).any(|i| tab_stack(plan, RegionsId(i as u32)).is_some())
+            && (0..plan.regions.len()).any(|i| entries(plan, RegionsId(i as u32), true).is_some())
     })
 }
 
@@ -58,24 +56,25 @@ pub(crate) fn frame(plan: &Plan, code: Code, scope: &Scope) -> Option<u64> {
     if !enabled(plan) {
         return None;
     }
-    let ops = instructions(plan.code(code))
-        .collect::<Result<Vec<_>, _>>()
-        .ok()?;
-    let [entry, id, stringify, end] = ops.as_slice() else {
-        return None;
-    };
-    if entry.op != Opcode::LoadItem
-        || id.op != Opcode::Field
-        || id.args[0] != 0
-        || stringify.op != Opcode::Call
-        || stringify.args[0] != Stdlib::ToString as u64
-        || end.op != Opcode::Return
-    {
-        return None;
-    }
-    let depth = entry.args[0];
-    tab_stack(plan, scope.frame_region(depth)?)?;
+    let depth = entry_depth(plan, code)?;
+    entries(plan, scope.frame_region(depth)?, true)?;
     Some(depth + u64::from(scope.shift()))
+}
+
+pub(crate) fn entry_depth(plan: &Plan, code: Code) -> Option<u64> {
+    let mut ops = instructions(plan.code(code));
+    let entry = ops.next()?.ok()?;
+    let id = ops.next()?.ok()?;
+    let stringify = ops.next()?.ok()?;
+    let end = ops.next()?.ok()?;
+    (entry.op == Opcode::LoadItem
+        && id.op == Opcode::Field
+        && id.args[0] == 0
+        && stringify.op == Opcode::Call
+        && stringify.args[0] == Stdlib::ToString as u64
+        && end.op == Opcode::Return
+        && ops.next().is_none())
+    .then_some(entry.args[0])
 }
 
 const DOM_HOOKS: &[(&str, &str)] = &[

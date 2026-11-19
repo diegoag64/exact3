@@ -1,7 +1,7 @@
 //! Build-time input sets bound the walk before it enters a retained subtree.
 use crate::{expr::Scope, plan::Plan};
 use exact_plan::{ArmsId, Code, NodesId, Opcode};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 #[path = "binding-members.rs"]
 mod members;
 pub(crate) fn selection(plan: &Plan) -> (bool, bool) {
@@ -322,41 +322,103 @@ pub(crate) fn hidden(
     let inert = inert
         .strip_prefix(",inert:")
         .ok_or("hidden region needs its declared inert expression")?;
-    let mut membership = members::Membership::default();
-    let members = (scoped(plan) && plan.router.is_some())
-        .then(|| {
-            members::tree(
-                plan,
-                Some(NodesId(id as u32)),
-                node.arm,
-                scope,
-                &mut membership,
-            )
-        })
+    let visit = members::visit(plan, &node, scope);
+    let mut membership = members::Membership {
+        visit,
+        ..Default::default()
+    };
+    let collect = |membership: &mut members::Membership| {
+        members::tree(plan, Some(NodesId(id as u32)), node.arm, scope, membership)
+            .map(|(rows, _)| members::array(&rows))
+    };
+    let mut members = (scoped(plan) && plan.router.is_some())
+        .then(|| collect(&mut membership))
         .transpose()?;
     if membership.collection {
         plan.facts.member_collection.set(true);
     }
-    // A slot owned below this visit can have many live values. Its plan id
-    // alone cannot name the member's value without visiting the instances.
-    let named_inputs = membership.collection
-        && !crate::active::walk(plan, membership.codes.clone())
+    // A proven arm can depend on an owned slot's version. Unclassified local
+    // membership reads keep the whole-view reader.
+    let local = |codes| {
+        crate::active::walk(plan, codes)
             .iter()
-            .any(|i| i.op == Opcode::LoadSlot && plan.slots[i.args[0] as usize].owner.is_some());
-    let narrow = if named_inputs {
-        let inputs = version_inputs(plan, membership.codes, scope, true)?;
-        (inputs != deps).then(|| {
-            // Membership inputs form a suffix of the visible snapshot. Flat
-            // readers append the same lexical captures to both versions.
-            deps.retain(|dep| !inputs.contains(dep));
-            deps.extend(inputs.iter().cloned());
-            crate::shapes::inputs(plan, scope, inputs)
-        })
+            .any(|i| i.op == Opcode::LoadSlot && plan.slots[i.args[0] as usize].owner.is_some())
+    };
+    let mut all = membership.codes.clone();
+    all.extend(membership.arms.values().flatten().copied());
+    let print = |inputs| crate::shapes::inputs(plan, scope, inputs);
+    let full = print(deps.clone());
+    let pair = |mut inputs: Vec<String>, common: &[String]| {
+        // Keep the common suffix at the end of every arm's visible snapshot.
+        inputs.extend_from_slice(common);
+        let mut ordered = deps.clone();
+        ordered.retain(|dep| !inputs.contains(dep));
+        ordered.extend(inputs.iter().cloned());
+        (print(inputs), print(ordered))
+    };
+    let wide = membership.collection && local(all.clone());
+    let partitioned = membership.collection
+        && !membership.deeper
+        && (membership.arms.len() > 1 || wide && !membership.arms.is_empty())
+        && !local(membership.codes.clone());
+    let version = if !membership.collection {
+        None
+    } else if !partitioned && !wide {
+        let (narrow, ordered) = pair(version_inputs(plan, all, scope, true)?, &[]);
+        let flag = if scope.flat && !crate::viewport_list::enabled(plan) {
+            "m ?"
+        } else {
+            "m?"
+        };
+        (narrow != full).then(|| format!("{flag}{narrow}:{ordered}"))
+    } else if partitioned {
+        let (_, depth) = visit.expect("partitioned membership has a visit");
+        let item = scope
+            .item(depth, crate::routes::joined(plan))
+            .ok_or("membership visit is outside its shell scope")?;
+        let common = version_inputs(plan, membership.codes, scope, true)?;
+        let mut groups = BTreeMap::<_, Vec<_>>::new();
+        for (name, codes) in membership.arms {
+            let mut inputs = version_inputs(plan, codes, scope, true)?;
+            inputs.retain(|dep| !common.contains(dep));
+            if !inputs.is_empty() {
+                groups.entry(inputs).or_default().push(name);
+            }
+        }
+        let mut groups = groups.into_iter().collect::<Vec<_>>();
+        groups.sort_by(|(_, left), (_, right)| left[0].cmp(&right[0]));
+        let mut choices = String::new();
+        for (inputs, names) in groups {
+            let guard = if let [name] = names.as_slice() {
+                format!("{item}[1]==={name}")
+            } else {
+                let entries = names
+                    .iter()
+                    .map(|name| format!("[{name}]:0"))
+                    .collect::<Vec<_>>();
+                let table = census
+                    .view_functions
+                    .constant(&format!("{{__proto__:null,{}}}", entries.join(",")));
+                format!("{item}[1] in {table}")
+            };
+            let (narrow, ordered) = pair(inputs, &common);
+            choices.push_str(&format!("{guard}?m?{narrow}:{ordered}:"));
+        }
+        let (common, ordered) = pair(common, &[]);
+        Some(format!("{choices}m?{common}:{ordered}"))
     } else {
         None
     };
-    if narrow.is_some() {
+    if version.is_some() {
         plan.facts.member_version.set(true);
+    }
+    if partitioned {
+        let mut compact = members::Membership {
+            visit,
+            omit_empty: true,
+            ..Default::default()
+        };
+        members = Some(collect(&mut compact)?);
     }
     let region = if plan.facts.development {
         let runtime = crate::viewport_list::retained(plan)?;
@@ -368,27 +430,21 @@ pub(crate) fn hidden(
     } else {
         "region".into()
     };
-    let deps = crate::shapes::inputs(plan, scope, deps);
     Ok(if scope.flat {
-        let version = match narrow {
-            Some(narrow) => census
-                .view_functions
-                .read_member_version(plan, scope, &deps, &narrow),
-            None => census.view_functions.read(plan, scope, &deps),
+        let version = match version {
+            Some(version) => census.view_functions.read_with(plan, scope, ",m", &version),
+            None => census.view_functions.read(plan, scope, &full),
         };
         let compute = census.view_functions.callback(plan, scope, &body);
         let members = members.map_or_else(
             || "null".into(),
-            |(body, _)| census.view_functions.read(plan, scope, &body),
+            |body| census.view_functions.read(plan, scope, &body),
         );
         let env = crate::shapes::capture(plan, scope);
         format!("{region}({id},k,!({inert}),{version},{compute},{members}{env})")
     } else {
-        let members = members.map_or_else(String::new, |(body, _)| format!(",()=>{body}"));
-        let version = narrow.map_or_else(
-            || format!("()=>{deps}"),
-            |narrow| format!("m=>m?{narrow}:{deps}"),
-        );
+        let members = members.map_or_else(String::new, |body| format!(",()=>{body}"));
+        let version = version.map_or_else(|| format!("()=>{full}"), |expr| format!("m=>{expr}"));
         format!("{region}({id},k,!({inert}),{version},()=>{body}{members})")
     })
 }
