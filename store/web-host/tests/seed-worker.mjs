@@ -63,10 +63,26 @@ function imports(files, view, words) {
     if (counts) counts.calls[name] = (counts.calls[name] ?? 0) + 1;
     return call(...args);
   }]));
+  const read = counted.read;
+  counted.read = (...args) => {
+    if (counts) counts.readBytes += args[3];
+    if (defect === 'batch-reads' && counts) read(...args);
+    return read(...args);
+  };
   const flush = counted.flush;
   if (defect === 'calls') counted.flush = file => { counted.len(file); return flush(file); };
   return counted;
 }
+
+const instantiate = WebAssembly.instantiateStreaming;
+WebAssembly.instantiateStreaming = (response, {host}) => {
+  const visit = host.visit;
+  host.visit = (...args) => {
+    if (counts) counts.calls.visit = (counts.calls.visit ?? 0) + 1;
+    return visit(...args);
+  };
+  return instantiate(response, {host});
+};
 
 let dispatch;
 const set = Uint8Array.prototype.set;
@@ -120,7 +136,7 @@ self.onmessage = async event => {
   } else if (data.hold) {
     self.postMessage({id: data.id, held: true});
   } else {
-    if (data.count) counts = {calls: {}, copies: 0, bytes: 0};
+    if (data.count) counts = {calls: {}, copies: 0, bytes: 0, readBytes: 0};
     dispatch(event);
   }
 };

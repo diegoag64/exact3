@@ -201,7 +201,7 @@ fn seeded_reader_that_takes_the_lower_generation_opens_the_reservation() {
         Seed::TakesLowerGeneration,
         "one strict commit",
         Outcome::Store(reservation),
-        "a slot of the initial log format, without padding",
+        "the valid manifest in slot 1 beside no file",
     );
 }
 

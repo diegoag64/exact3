@@ -80,6 +80,15 @@ fn read_layers(defect: Defect) -> Result<(), &'static str> {
         }
         assert_eq!(store.get(&[2]), Ok(None), "{stage}");
         assert_eq!(store.get(&[4]), Ok(None), "{stage}");
+        assert_eq!(
+            store.get_many(&[&[6], &[2], &[5], &[1], &[4], &[3], &[6]]),
+            Ok(
+                [Some(60), None, Some(50), Some(10), None, Some(31), Some(60)]
+                    .map(|value| value.map(|byte| vec![byte; 30]))
+                    .to_vec()
+            ),
+            "{stage}"
+        );
         let lo = [1];
         let hi = [5];
         for lower in [

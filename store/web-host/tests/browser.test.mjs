@@ -107,6 +107,11 @@ test('the optional store fits its source and shipped byte ceilings, including se
   };
   expect(() => check({...size, lines: 401})).toThrow('JavaScript exceeds 400 lines');
   expect(() => check({...size, wasmBrotli: 65537 - size.jsBrotli})).toThrow('store publication exceeds 64 KiB Brotli');
+  const lean = ({wasmBrotli, jsBrotli}) => {
+    if (wasmBrotli + jsBrotli > 40960) throw Error('store publication exceeds its 40 KiB share');
+  };
+  expect(() => lean({...size, wasmBrotli: 40961 - size.jsBrotli})).toThrow('40 KiB share');
   check(size);
+  lean(size);
   console.log(`store publication ${JSON.stringify(size)}`);
 });

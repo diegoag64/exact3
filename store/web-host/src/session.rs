@@ -2,7 +2,7 @@ use crate::{
     files::{visit, WorkerFiles},
     packet::{invalid, Packet},
 };
-use exact_store_api::{Durability, Refusal, Store, StoreDirectory};
+use exact_store_api::{Durability, Refusal, Store, StoreDirectory, Value};
 use exact_store_files::FileRequests;
 use exact_store_web::{Options, Requests, WebDirectory, WebStore};
 use std::{num::NonZeroU64, path::Path};
@@ -16,6 +16,7 @@ pub struct Session {
     store: Option<Handle>,
     destroyed: Option<Requests>,
     input: Vec<u8>,
+    answers: Vec<Option<Value>>,
     fields: [u64; 3],
     reason: String,
 }
@@ -74,12 +75,12 @@ impl Session {
     }
 
     fn requests(&self) -> Option<&dyn FileRequests> {
-        let store = self.store.as_ref().map(|store| store as &dyn FileRequests);
-        let destroy = self
-            .destroyed
+        if let Some(store) = &self.store {
+            return Some(store);
+        }
+        self.destroyed
             .as_ref()
-            .map(|requests| requests as &dyn FileRequests);
-        store.or(destroy)
+            .map(|requests| requests as &dyn FileRequests)
     }
 }
 
@@ -94,6 +95,7 @@ pub extern "C" fn session_new() -> Box<Session> {
         store: None,
         destroyed: None,
         input: Vec::new(),
+        answers: Vec::new(),
         fields: [0; 3],
         reason: String::new(),
     })
@@ -104,6 +106,7 @@ pub extern "C" fn session_drop(_: Box<Session>) {}
 
 #[no_mangle]
 pub extern "C" fn input(session: &mut Session, length: usize) -> *mut u8 {
+    session.answers.clear();
     session.input.clear();
     if length > MAX_INPUT || session.input.try_reserve_exact(length).is_err() {
         return std::ptr::null_mut();
@@ -193,12 +196,27 @@ pub extern "C" fn get(session: &mut Session) -> u32 {
 pub extern "C" fn get_many(session: &mut Session) -> u32 {
     let result = (|| {
         let keys = Packet::new(&session.input).keys()?;
-        for value in session.store()?.get_many(&keys)? {
-            emit(&[], value.as_deref());
+        let answers = session.store()?.get_many(&keys)?;
+        session.input.clear();
+        session
+            .input
+            .try_reserve_exact(answers.len() * 8)
+            .map_err(|_| Refusal::Full)?;
+        for value in &answers {
+            let (ptr, len) = value
+                .as_ref()
+                .map_or((0, 0), |value| (value.as_ptr() as u32, value.len() as u32));
+            session.input.extend(ptr.to_le_bytes());
+            session.input.extend(len.to_le_bytes());
         }
-        Ok(())
+        session.answers = answers;
+        Ok([
+            session.input.as_ptr() as u64,
+            session.answers.len() as u64,
+            0,
+        ])
     })();
-    session.status(result)
+    session.report(result)
 }
 
 #[no_mangle]

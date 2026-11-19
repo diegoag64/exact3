@@ -1,9 +1,9 @@
 use crate::format::{boundary, file_error, ENTRY_HEADER, UNIT};
 use crate::manifest::MAX_BYTES;
-use crate::WebStore;
+use crate::{Host, WebStore};
 use exact_store_api::{Batch, Durability, Refusal, Space};
 use exact_store_files::{FileInventory, FileLayer, FileNumber, Refusal as FileRefusal};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, rc::Rc};
 
 pub(crate) fn present_length(
     files: &mut impl FileLayer,
@@ -16,11 +16,19 @@ pub(crate) fn present_length(
     }
 }
 
-type Allowance<F> = Box<dyn Fn(&F) -> Option<u64>>;
+trait Allowance<F> {
+    fn read(&self, files: &F) -> Option<u64>;
+}
+
+impl<H: Host> Allowance<H::Files> for H {
+    fn read(&self, files: &H::Files) -> Option<u64> {
+        self.allowance(files)
+    }
+}
 
 pub(crate) struct Quota<F> {
     allowance: Option<u64>,
-    ask: Option<Allowance<F>>,
+    ask: Option<Rc<dyn Allowance<F>>>,
     retired: BTreeMap<FileNumber, u64>,
     retired_bytes: u64,
 }
@@ -28,13 +36,13 @@ pub(crate) struct Quota<F> {
 impl<F: FileLayer> Quota<F> {
     pub(crate) fn open(
         files: &mut F,
-        ask: impl Fn(&F) -> Option<u64> + 'static,
+        host: &Rc<impl Host<Files = F> + 'static>,
         finished: &[FileNumber],
     ) -> Result<Self, Refusal> {
-        let allowance = ask(files);
+        let allowance = host.allowance(files);
         let mut quota = Self {
             allowance,
-            ask: allowance.map(|_| Box::new(ask) as Allowance<F>),
+            ask: allowance.map(|_| Rc::clone(host) as Rc<dyn Allowance<F>>),
             retired: BTreeMap::new(),
             retired_bytes: 0,
         };
@@ -82,7 +90,7 @@ pub(crate) fn put_bytes(key: &[u8], value: Option<&[u8]>) -> u64 {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Reservation {
-    record: u64,
+    record: usize,
     puts: u64,
     max_key: usize,
     strict: bool,
@@ -91,13 +99,13 @@ pub(crate) struct Reservation {
 impl Reservation {
     fn new(batch: &Batch, durability: Durability) -> Self {
         let mut reservation = Self {
-            record: 32,
+            record: crate::log::RECORD_OVERHEAD,
             puts: 0,
             max_key: 0,
             strict: durability == Durability::Strict,
         };
         for (key, value) in batch.entries() {
-            reservation.record += (ENTRY_HEADER + key.len() + value.map_or(0, <[u8]>::len)) as u64;
+            reservation.record += ENTRY_HEADER + key.len() + value.map_or(0, <[u8]>::len);
             reservation.puts += put_bytes(key, value);
             if value.is_some() {
                 reservation.max_key = reservation.max_key.max(key.len());
@@ -107,10 +115,8 @@ impl Reservation {
     }
 
     fn end(self, start: u64) -> Result<u64, Refusal> {
-        let first = UNIT - start % UNIT;
-        let frames = self.record.saturating_sub(first).div_ceil(UNIT - 8);
         start
-            .checked_add(self.record + 8 * frames)
+            .checked_add(crate::log::framed_length(start, self.record) as u64)
             .ok_or(Refusal::Full)
     }
 }
@@ -157,7 +163,7 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
                 .quota
                 .ask
                 .as_ref()
-                .and_then(|ask| ask(self.files.get_mut()));
+                .and_then(|ask| ask.read(self.files.get_mut()));
         }
         let Some(allowance) = self.quota.allowance else {
             return Ok(());
@@ -221,21 +227,27 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
             allowance: self.quota.allowance,
             ..Space::default()
         };
-        let mut numbers = files.present();
-        numbers.extend([0, 1, self.live()]);
-        numbers.extend(self.state.frozen);
-        numbers.extend(self.state.run.map(|run| run.number));
-        numbers.extend(self.requests.needed.iter().copied());
-        numbers.extend(self.requests.finished.iter().copied());
-        numbers.extend(
-            self.retired
-                .iter()
-                .flat_map(|retired| retired.files)
-                .flatten(),
-        );
-        numbers.sort_unstable();
-        numbers.dedup();
-        for number in numbers {
+        let mut numbers = BTreeMap::<FileNumber, u64>::new();
+        for number in files
+            .present()
+            .into_iter()
+            .chain([0, 1, self.live()])
+            .chain(self.state.frozen)
+            .chain(self.state.run.map(|run| run.number))
+            .chain(self.requests.needed.iter().copied())
+            .chain(
+                self.retired
+                    .iter()
+                    .flat_map(|retired| retired.files)
+                    .flatten(),
+            )
+        {
+            numbers.insert(number, 0);
+        }
+        for &number in &self.requests.finished {
+            numbers.insert(number, 1);
+        }
+        for (&number, &reclaimable) in &numbers {
             #[cfg(test)]
             if self.defect == crate::checks::Defect::StaleSpace {
                 files.len(number).map_err(file_error)?;
@@ -244,7 +256,7 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
                 continue;
             };
             space.disk = space.disk.checked_add(length).ok_or(Refusal::Full)?;
-            if self.requests.finished.contains(&number) {
+            if reclaimable != 0 {
                 space.reclaimable = space.reclaimable.checked_add(length).ok_or(Refusal::Full)?;
             }
         }

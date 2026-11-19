@@ -374,17 +374,10 @@ fn probe(crash: &Crash, exhaustive: usize, samples: usize) -> usize {
 fn format_cases_agree_except_where_the_store_accepts_an_invalid_run() {
     use crate::cases_tests::cases;
 
-    // Each exception requires the reader's text outcome and the store's exact answer.
+    // The store opens a run without loading a block (§7), so it cannot refuse what
+    // only the blocks show: it answers these two with the rows it reads. Each
+    // exception requires the reader's text outcome and the store's exact answer.
     let mut exceptions = [
-        (
-            "a run that holds two entries in a block above 4,096 bytes",
-            Rule::RunBlock,
-            vec![
-                (b"a".to_vec(), crate::cases_tests::fill(4090, 1)),
-                (b"b".to_vec(), b"2".to_vec()),
-            ],
-            false,
-        ),
         (
             "a run that holds a row count that is not its rows",
             Rule::RunFooter,
@@ -403,6 +396,7 @@ fn format_cases_agree_except_where_the_store_accepts_an_invalid_run() {
     ];
     let exception_count = exceptions.len();
     let mut failures = Vec::new();
+    let mut oversized_refused_on_read = false;
     for case in cases() {
         let image: Image = case
             .files()
@@ -410,6 +404,12 @@ fn format_cases_agree_except_where_the_store_accepts_an_invalid_run() {
             .map(|(number, bytes)| (number, bytes.into()))
             .collect();
         let result = compare_inputs(&image, &image, &image, read);
+        if case.name == "a run that holds two entries in a block above 4,096 bytes" {
+            // Both refuse it: the reader by the block rule, the store when it reads the block.
+            assert_eq!(case.want, Outcome::CannotRecover(Rule::RunBlock));
+            assert_eq!(observe(&image, &image), Ok(Observed::RunReadRefused));
+            oversized_refused_on_read = true;
+        }
         if let Some((_, rule, rows, found)) =
             exceptions.iter_mut().find(|(name, ..)| *name == case.name)
         {
@@ -438,10 +438,31 @@ fn format_cases_agree_except_where_the_store_accepts_an_invalid_run() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert!(
+        oversized_refused_on_read,
+        "the oversized block case is gone"
+    );
     println!(
         "format cases: {} agreements, {exception_count} listed differences",
         cases().len() - exception_count
     );
+}
+
+/// §5 and §7: the reader gives each 4 MiB bound the text's outcome and the store agrees.
+#[test]
+fn entries_are_bounded_at_4_mib_with_their_headers() {
+    let bounds = crate::cases_tests::bounds();
+    for case in &bounds {
+        let files = case.files();
+        assert!(read(&files) == case.want, "the reader: {}", case.name);
+        let image: Image = files
+            .into_iter()
+            .map(|(number, bytes)| (number, bytes.into()))
+            .collect();
+        assert!(compare(&image).is_ok(), "the store: {}", case.name);
+    }
+    assert_eq!(bounds.len(), 4);
+    println!("4 MiB bounds: {} cases agree", bounds.len());
 }
 
 fn actual_log(write_log: impl FnOnce(&Rig, &mut exact_store_web::WebStore<Handles>)) -> Rig {

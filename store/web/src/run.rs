@@ -21,12 +21,12 @@ pub(crate) struct File {
 
 pub(crate) struct Run {
     pub(crate) file: File,
-    pub(crate) blocks: Vec<Block>,
+    pub(crate) index: Index,
     pub(crate) max_key: usize,
 }
 
-pub(crate) struct Block {
-    pub(crate) first: Vec<u8>,
+pub(crate) struct Block<'a> {
+    pub(crate) first: &'a [u8],
     offset: u64,
     length: u32,
 }
@@ -71,59 +71,59 @@ impl Run {
             Some((index_at, index_length, u64_at(&footer, 12)?))
         })()
         .ok_or_else(|| damage("run footer failed validation"))?;
-        let mut index = Vec::new();
-        index
-            .try_reserve_exact(index_length as usize)
-            .map_err(|_| Refusal::Full)?;
-        index.resize(index_length as usize, 0);
-        files
-            .read(file.number, index_at, &mut index)
-            .map_err(file_error)?;
-        let index = payload(&index, true).ok_or_else(|| damage("run index checksum failed"))?;
         let rows = shape & ((1 << ROW_BITS) - 1);
         let max_key = (shape >> ROW_BITS) as usize;
-        let blocks = decode_index(index, index_at, rows)
-            .ok_or_else(|| damage("run index failed validation"))?;
-        let max_key = if rows != 0 && max_key == 0 {
-            MAX_KEY_BYTES
-        } else {
-            max_key
-        };
-        if max_key > MAX_KEY_BYTES || blocks.iter().any(|block| block.first.len() > max_key) {
-            return Err(damage("run maximum key length is invalid"));
-        }
+        let mut index = Index::for_read(index_length as usize)?;
+        files
+            .read(file.number, index_at, &mut index.bytes[..index.end])
+            .map_err(file_error)?;
+        index.validate(index_at, rows, max_key)?;
         Ok(Self {
             file,
-            blocks,
+            index,
             max_key,
         })
     }
 
     pub(crate) fn data_bytes(&self) -> u64 {
-        self.blocks
-            .last()
-            .map_or(0, |block| block.offset + u64::from(block.length) - HEADER)
+        self.index.len().checked_sub(1).map_or(0, |last| {
+            let block = self.index.block(last);
+            block.offset + u64::from(block.length) - HEADER
+        })
     }
 
-    pub(crate) fn block_for(&self, key: &[u8]) -> Option<usize> {
-        self.blocks
-            .partition_point(|block| block.first.as_slice() <= key)
-            .checked_sub(1)
+    fn partition(&self, key: &[u8], inclusive: bool) -> usize {
+        let mut lo = 0;
+        let mut hi = self.index.len();
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let first = self.index.block(mid).first;
+            if first < key || (inclusive && first == key) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        lo
+    }
+
+    pub(crate) fn point_block(&self, key: &[u8]) -> Option<usize> {
+        let index = self.partition(key, true).checked_sub(1)?;
+        let block = self.index.block(index);
+        (block.length as usize <= BLOCK_BYTES || block.first == key).then_some(index)
     }
 
     pub(crate) fn cursor(&self, range: Range<'_>) -> Cursor {
         let low = match range.lo {
-            Bound::Included(key) | Bound::Excluded(key) => self.block_for(key).unwrap_or(0),
+            Bound::Included(key) | Bound::Excluded(key) => {
+                self.partition(key, true).saturating_sub(1)
+            }
             Bound::Unbounded => 0,
         };
         let high = match range.hi {
-            Bound::Included(key) => self
-                .blocks
-                .partition_point(|block| block.first.as_slice() <= key),
-            Bound::Excluded(key) => self
-                .blocks
-                .partition_point(|block| block.first.as_slice() < key),
-            Bound::Unbounded => self.blocks.len(),
+            Bound::Included(key) => self.partition(key, true),
+            Bound::Excluded(key) => self.partition(key, false),
+            Bound::Unbounded => self.index.len(),
         };
         Cursor::new(low..high, range.reverse)
     }
@@ -134,40 +134,101 @@ impl Run {
         index: usize,
         #[cfg(test)] defect: crate::checks::Defect,
     ) -> Result<DataBlock, Refusal> {
-        let block = &self.blocks[index];
-        let mut bytes = vec![0; block.length as usize];
+        let mut bytes = vec![0; self.index.block(index).length as usize];
+        let mut entries = Vec::new();
+        self.read_entries(
+            files,
+            index,
+            &mut bytes,
+            &mut |at, key, value| {
+                entries.push((at, key.len(), value.len()));
+            },
+            #[cfg(test)]
+            defect,
+        )?;
+        Ok(DataBlock { bytes, entries })
+    }
+
+    pub(crate) fn read_point(
+        &self,
+        files: &mut impl FileLayer,
+        index: usize,
+        key: &[u8],
+        #[cfg(test)] defect: crate::checks::Defect,
+    ) -> Result<Option<Vec<u8>>, Refusal> {
+        let length = self.index.block(index).length as usize;
+        let mut small = [0; BLOCK_BYTES];
+        let mut large = Vec::new();
+        let bytes = if length <= BLOCK_BYTES {
+            &mut small[..length]
+        } else {
+            large.resize(length, 0);
+            &mut large
+        };
+        let mut found = None;
+        self.read_entries(
+            files,
+            index,
+            bytes,
+            &mut |at, candidate, value| {
+                if candidate == key {
+                    let start = at + candidate.len();
+                    found = Some(start..start + value.len());
+                }
+            },
+            #[cfg(test)]
+            defect,
+        )?;
+        Ok(found.map(|range| {
+            if length <= BLOCK_BYTES {
+                small[range].to_vec()
+            } else {
+                let length = range.len();
+                large.copy_within(range, 0);
+                large.truncate(length);
+                large
+            }
+        }))
+    }
+
+    fn read_entries(
+        &self,
+        files: &mut impl FileLayer,
+        index: usize,
+        bytes: &mut [u8],
+        visit: &mut dyn FnMut(usize, &[u8], &[u8]),
+        #[cfg(test)] defect: crate::checks::Defect,
+    ) -> Result<(), Refusal> {
+        let block = self.index.block(index);
         files
-            .read(self.file.number, block.offset, &mut bytes)
+            .read(self.file.number, block.offset, bytes)
             .map_err(file_error)?;
         let verify = true;
         #[cfg(test)]
         let verify = verify && defect != crate::checks::Defect::UncheckedRunBlock;
-        let mut left =
-            payload(&bytes, verify).ok_or_else(|| damage("run block checksum failed"))?;
-        let mut entries = Vec::new();
+        let mut left = payload(bytes, verify).ok_or_else(|| damage("run block checksum failed"))?;
+        let next = (index + 1 < self.index.len()).then(|| self.index.block(index + 1).first);
         let mut previous = None;
         while !left.is_empty() {
-            let at = bytes.len() - CHECKSUM - left.len();
+            let at = bytes.len() - CHECKSUM - left.len() + ENTRY_HEADER;
             let (key, value) = decode_entry(&mut left)
                 .and_then(|(key, value)| Some((key, value?)))
                 .ok_or_else(|| damage("run block has an invalid entry"))?;
             if previous.is_none() && key != block.first
                 || previous.is_some_and(|prev| prev >= key)
-                || self
-                    .blocks
-                    .get(index + 1)
-                    .is_some_and(|next| key >= next.first.as_slice())
-                || key.len() + value.len() > MAX_BATCH_BYTES
+                || next.is_some_and(|next| key >= next)
+                || ENTRY_HEADER + key.len() + value.len() > MAX_BATCH_BYTES
+                || (bytes.len() > BLOCK_BYTES && !left.is_empty())
             {
                 return Err(damage("run block entries are out of bounds"));
             }
-            entries.push((at + ENTRY_HEADER, key.len(), value.len()));
+            visit(at, key, value);
             previous = Some(key);
         }
-        if entries.is_empty() {
+        if previous.is_none() {
             return Err(damage("run block is empty"));
         }
-        Ok(DataBlock { bytes, entries })
+        Ok(())
     }
 }
 
@@ -177,33 +238,135 @@ fn payload(bytes: &[u8], verify: bool) -> Option<&[u8]> {
     (!verify || checksum(&[data]) == u32_at(bytes, end)?).then_some(data)
 }
 
-fn decode_index(mut bytes: &[u8], index_at: u64, rows: u64) -> Option<Vec<Block>> {
-    let mut blocks: Vec<Block> = Vec::new();
-    let mut end = HEADER;
-    while !bytes.is_empty() {
-        let key_length = u16::from_le_bytes(word(bytes, 0)?) as usize;
-        let offset = u64_at(bytes, 2)?;
-        let length = u32_at(bytes, 10)?;
-        let (first, rest) = bytes.get(INDEX_HEADER..)?.split_at_checked(key_length)?;
-        validate_key(first).ok()?;
-        if offset != end
-            || !(11..=(ENTRY_HEADER + MAX_BATCH_BYTES + CHECKSUM) as u32).contains(&length)
-            || blocks
-                .last()
-                .is_some_and(|block| block.first.as_slice() >= first)
-        {
-            return None;
-        }
-        end = offset.checked_add(length.into())?;
-        blocks.push(Block {
-            first: first.to_vec(),
-            offset,
-            length,
-        });
-        bytes = rest;
+// The file bytes grow from the front and their in-memory entry offsets grow from the back.
+#[derive(Default)]
+pub(crate) struct Index {
+    bytes: Vec<u8>,
+    end: usize,
+    count: usize,
+}
+
+impl Index {
+    fn for_read(length: usize) -> Result<Self, Refusal> {
+        let offsets = (length - CHECKSUM) / (INDEX_HEADER + 1);
+        let capacity = length.checked_add(offsets * 4).ok_or(Refusal::Full)?;
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(capacity)
+            .map_err(|_| Refusal::Full)?;
+        bytes.resize(capacity, 0);
+        Ok(Self {
+            bytes,
+            end: length,
+            count: 0,
+        })
     }
-    (end == index_at && (rows == 0) == blocks.is_empty() && rows >= blocks.len() as u64)
-        .then_some(blocks)
+
+    fn validate(&mut self, data_end: u64, rows: u64, max_key: usize) -> Result<(), Refusal> {
+        let invalid = || damage("run index failed validation");
+        payload(self.encoded(), true).ok_or_else(|| damage("run index checksum failed"))?;
+        let mut at = 0;
+        let mut end = HEADER;
+        let mut longest = 0;
+        while at < self.end - CHECKSUM {
+            let entries = &self.bytes[..self.end - CHECKSUM];
+            let block = Self::decode(entries, at).ok_or_else(invalid)?;
+            if block.offset != end
+                || !(11..=(MAX_BATCH_BYTES + CHECKSUM) as u32).contains(&block.length)
+                || validate_key(block.first).is_err()
+                || self.count != 0 && self.block(self.count - 1).first >= block.first
+            {
+                return Err(invalid());
+            }
+            end = block
+                .offset
+                .checked_add(block.length.into())
+                .ok_or_else(invalid)?;
+            let next = at + INDEX_HEADER + block.first.len();
+            longest = longest.max(block.first.len());
+            self.record(at as u32);
+            at = next;
+        }
+        if end != data_end || (rows == 0) != (self.count == 0) || rows < self.count as u64 {
+            return Err(invalid());
+        }
+        if max_key > MAX_KEY_BYTES || max_key < longest {
+            return Err(damage("run maximum key length is invalid"));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.count
+    }
+
+    #[cfg(test)]
+    pub(crate) fn capacity(&self) -> usize {
+        self.bytes.capacity()
+    }
+
+    pub(crate) fn encoded(&self) -> &[u8] {
+        &self.bytes[..self.end]
+    }
+
+    pub(crate) fn block(&self, index: usize) -> Block<'_> {
+        let at = self.bytes.len() - (index + 1) * 4;
+        Self::decode(self.encoded(), u32_at(&self.bytes, at).unwrap() as usize).unwrap()
+    }
+
+    fn decode(bytes: &[u8], at: usize) -> Option<Block<'_>> {
+        let length = u16::from_le_bytes(word(bytes, at)?) as usize;
+        Some(Block {
+            offset: u64_at(bytes, at + 2)?,
+            length: u32_at(bytes, at + 10)?,
+            first: bytes.get(at + INDEX_HEADER..)?.get(..length)?,
+        })
+    }
+
+    fn room(&mut self, extra: usize) -> Result<(), Refusal> {
+        let offsets = self.count * 4;
+        let old = self.bytes.len();
+        let needed = self.end.checked_add(offsets + extra).ok_or(Refusal::Full)?;
+        if needed > old {
+            let new = needed.checked_next_power_of_two().ok_or(Refusal::Full)?;
+            self.bytes
+                .try_reserve_exact(new - old)
+                .map_err(|_| Refusal::Full)?;
+            self.bytes.resize(new, 0);
+            self.bytes.copy_within(old - offsets..old, new - offsets);
+        }
+        Ok(())
+    }
+
+    fn record(&mut self, offset: u32) {
+        self.count += 1;
+        let at = self.bytes.len() - self.count * 4;
+        self.bytes[at..at + 4].copy_from_slice(&offset.to_le_bytes());
+    }
+
+    fn extend(&mut self, field: &[u8]) {
+        let end = self.end + field.len();
+        self.bytes[self.end..end].copy_from_slice(field);
+        self.end = end;
+    }
+
+    fn push(&mut self, part: Block<'_>) -> Result<(), Refusal> {
+        let offset = u32::try_from(self.end).map_err(|_| Refusal::Full)?;
+        self.room(INDEX_HEADER + part.first.len() + 4)?;
+        self.record(offset);
+        self.extend(&(part.first.len() as u16).to_le_bytes());
+        self.extend(&part.offset.to_le_bytes());
+        self.extend(&part.length.to_le_bytes());
+        self.extend(part.first);
+        Ok(())
+    }
+
+    pub(crate) fn seal(&mut self, crc: u32) -> Result<u32, Refusal> {
+        let length = u32::try_from(self.end + CHECKSUM).map_err(|_| Refusal::Full)?;
+        self.room(CHECKSUM)?;
+        self.extend(&crc.to_le_bytes());
+        Ok(length)
+    }
 }
 
 pub(crate) struct DataBlock {
@@ -233,7 +396,6 @@ impl DataBlock {
 // Used by the bounded writer to enqueue one complete block at a time.
 #[derive(Default)]
 pub(crate) struct BlockBuilder {
-    pub(crate) first: Vec<u8>,
     pub(crate) bytes: Vec<u8>,
 }
 
@@ -244,29 +406,19 @@ impl BlockBuilder {
     }
 
     pub(crate) fn push(&mut self, key: &[u8], value: &[u8]) {
-        if self.bytes.is_empty() {
-            self.first.extend(key);
-        }
-        encode_entry(&mut self.bytes, key, Some(value));
+        encode_entry(&mut self.bytes, key, value);
     }
 
-    pub(crate) fn finish(mut self, offset: u64) -> (Vec<u8>, Block) {
+    pub(crate) fn finish(mut self, offset: u64, index: &mut Index) -> Result<Vec<u8>, Refusal> {
         append_checksum(&mut self.bytes);
-        let block = Block {
-            first: self.first,
+        let (first, _) = decode_entry(&mut self.bytes.as_slice())
+            .ok_or_else(|| damage("missing first run block entry"))?;
+        index.push(Block {
+            first,
             offset,
             length: self.bytes.len() as u32,
-        };
-        (self.bytes, block)
-    }
-}
-
-impl Block {
-    pub(crate) fn encode(&self, index: &mut Vec<u8>) {
-        index.extend((self.first.len() as u16).to_le_bytes());
-        index.extend(self.offset.to_le_bytes());
-        index.extend(self.length.to_le_bytes());
-        index.extend(&self.first);
+        })?;
+        Ok(self.bytes)
     }
 }
 
@@ -324,7 +476,7 @@ impl Cursor {
         if self.current.is_none() {
             if let Some(index) = self
                 .next
-                .filter(|&index| index < run.blocks.len() && self.bounds.contains(&index))
+                .filter(|&index| index < run.index.len() && self.bounds.contains(&index))
             {
                 let block = read(index)?;
                 self.next = if self.reverse {

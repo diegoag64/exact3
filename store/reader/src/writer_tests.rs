@@ -55,7 +55,7 @@ pub(crate) struct Manifest {
 }
 
 impl Manifest {
-    /// The manifest alone, as the initial log format wrote a slot.
+    /// The manifest alone, shorter than the slot a publish writes.
     pub fn unpadded(&self) -> Vec<u8> {
         let mut bytes = header(1, 0);
         bytes.extend(self.generation.to_le_bytes());
@@ -217,8 +217,13 @@ impl Run {
     }
 }
 
-/// A run of the given blocks, with the footer's row count and last commit as stated.
-pub(crate) fn run_of(blocks: &[Vec<Entry>], count: u64, last: u64) -> Run {
+/// §7: the footer's row count in its low 48 bits and maximum key length above them.
+pub(crate) fn shape(count: u64, max_key: u64) -> u64 {
+    count | (max_key << 48)
+}
+
+/// A run of the given blocks, with the footer's shape and last commit as stated.
+pub(crate) fn run_of(blocks: &[Vec<Entry>], shape: u64, last: u64) -> Run {
     let mut bytes = header(3, 0);
     let (mut index, mut spans) = (Vec::new(), Vec::new());
     for block in blocks {
@@ -240,7 +245,7 @@ pub(crate) fn run_of(blocks: &[Vec<Entry>], count: u64, last: u64) -> Run {
     let footer_at = bytes.len();
     bytes.extend((index_at as u64).to_le_bytes());
     bytes.extend((index_span.len() as u32).to_le_bytes());
-    bytes.extend(count.to_le_bytes());
+    bytes.extend(shape.to_le_bytes());
     bytes.extend(last.to_le_bytes());
     let sum = crc(&bytes[footer_at..]);
     bytes.extend(sum.to_le_bytes());
@@ -252,7 +257,8 @@ pub(crate) fn run_of(blocks: &[Vec<Entry>], count: u64, last: u64) -> Run {
 }
 
 /// A run of rows in key order: a block ends before the next entry would take it
-/// above 4,096 bytes with its checksum, and a larger entry has its own block.
+/// above 4,096 bytes with its checksum, and a larger entry has its own block. The
+/// footer counts the rows and records the length of their longest key.
 pub(crate) fn run(rows: &[(Vec<u8>, Vec<u8>)], last: u64) -> Run {
     let mut blocks: Vec<Vec<Entry>> = Vec::new();
     let mut size = 0;
@@ -268,5 +274,6 @@ pub(crate) fn run(rows: &[(Vec<u8>, Vec<u8>)], last: u64) -> Run {
             .unwrap()
             .push((key.clone(), Some(value.clone())));
     }
-    run_of(&blocks, rows.len() as u64, last)
+    let longest = rows.iter().map(|(key, _)| key.len()).max().unwrap_or(0);
+    run_of(&blocks, shape(rows.len() as u64, longest as u64), last)
 }

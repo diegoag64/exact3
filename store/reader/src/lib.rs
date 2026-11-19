@@ -111,12 +111,13 @@ const FORMAT: u16 = 1;
 const MANIFEST: u8 = 1;
 const LOG: u8 = 2;
 const RUN: u8 = 3;
-/// §6: the largest manifest, and the length a publish writes.
+/// §6: the length of a slot, which a publish writes whole.
 const SLOT: usize = 132;
 /// §7: a block of more than one entry ends at or under this, checksum included.
 const BLOCK: usize = 4096;
 /// LLP 1172.026.004 §2: a key is 1 to 1,024 bytes.
 const MAX_KEY: usize = 1024;
+/// §5 and §7: a record's entries, and one run entry, with their entry headers.
 const MAX_BATCH: usize = 4 * 1024 * 1024;
 /// §6: a reserved first log that is zeros of at most this length is not yet written.
 const UNIT: usize = 4096;
@@ -258,7 +259,7 @@ fn slot(bytes: &[u8], _seed: Seed) -> Slot {
     match head(bytes) {
         Head::Foreign => return Slot::Foreign,
         Head::Unsupported(format) => return Slot::Refused(Outcome::Unsupported { format }),
-        Head::Good(MANIFEST) if bytes.len() <= SLOT => {}
+        Head::Good(MANIFEST) if bytes.len() == SLOT => {}
         _ => return Slot::Torn,
     }
     let Some(count) = u32_at(bytes, 52).filter(|&count| count <= 16) else {
@@ -266,7 +267,7 @@ fn slot(bytes: &[u8], _seed: Seed) -> Slot {
     };
     let count = count as usize;
     let end = 68 + 4 * count;
-    // The manifest checksum covers the header and fields. A full slot has zero padding.
+    // The manifest checksum covers the header and fields. Zeros fill the slot after it.
     let start = 0;
     #[cfg(test)]
     let start = if _seed == Seed::ManifestChecksumAfterHeader
@@ -277,7 +278,7 @@ fn slot(bytes: &[u8], _seed: Seed) -> Slot {
         start
     };
     if bytes.get(start..end).and_then(sealed).is_none()
-        || (bytes.len() == SLOT && bytes[end..].iter().any(|&byte| byte != 0))
+        || bytes[end..].iter().any(|&byte| byte != 0)
     {
         return Slot::Torn;
     }
@@ -467,7 +468,7 @@ fn record(bytes: &[u8], at: usize, unit: usize, seed: Seed) -> Option<Record> {
     let (lengths, _) = gather(bytes, at, 8, unit, seed)?;
     let length = u32_at(&lengths, 0)? as usize;
     if Some(!(length as u32)) != u32_at(&lengths, 4)
-        || length > MAX_BATCH * 7
+        || length > MAX_BATCH
         || length + 32 > bytes.len().checked_sub(at)?
     {
         return None;
@@ -534,13 +535,7 @@ fn log(
             .filter(|r| chains(r) && (boundary == at || r.flushed >= last))
             .or_else(|| record(bytes, at, unit, seed).filter(|r| boundary != at && chains(r)));
         let Some(record) = successor else { break };
-        let Some(batch) = entries(&record.entries).filter(|batch| {
-            batch
-                .iter()
-                .map(|(key, value)| key.len() + value.map_or(0, <[u8]>::len))
-                .sum::<usize>()
-                <= MAX_BATCH
-        }) else {
+        let Some(batch) = entries(&record.entries) else {
             break;
         };
         for (key, value) in batch {
@@ -605,7 +600,8 @@ fn run(bytes: &[u8], manifest: &Manifest, rows: &mut Rows, seed: Seed) -> Result
             let length = usize::try_from(u32_at(index, 10)?).ok()?;
             let end = at.checked_add(length).filter(|end| *end <= index_at)?;
             let key = index.get(14..key_end)?;
-            ((11..=MAX_BATCH + 10).contains(&length)
+            // One entry of a one-byte key, to the largest entry, each with a checksum.
+            ((11..=MAX_BATCH + 4).contains(&length)
                 && u64_at(index, 2)? == u64::try_from(at).ok()?
                 && valid_key(key)
                 && blocks.last().is_none_or(|(last, _)| *last < key))
@@ -621,7 +617,7 @@ fn run(bytes: &[u8], manifest: &Manifest, rows: &mut Rows, seed: Seed) -> Result
     if at != index_at || (count == 0) != blocks.is_empty() || count < blocks.len() as u64 {
         return refuse(Rule::RunIndex);
     }
-    if max_key > MAX_KEY || (max_key != 0 && blocks.iter().any(|(key, _)| key.len() > max_key)) {
+    if max_key > MAX_KEY || blocks.iter().any(|(key, _)| key.len() > max_key) {
         return refuse(Rule::RunFooter);
     }
     let (mut found, mut greatest, mut longest) = (0u64, None, 0);
@@ -638,9 +634,8 @@ fn run(bytes: &[u8], manifest: &Manifest, rows: &mut Rows, seed: Seed) -> Result
             return refuse(Rule::RunBlock);
         };
         for (key, value) in body {
-            let Some(value) = value.filter(|value| {
-                greatest.is_none_or(|last| last < key) && key.len() + value.len() <= MAX_BATCH
-            }) else {
+            // The index bounded the block, and so each entry, at 4 MiB.
+            let Some(value) = value.filter(|_| greatest.is_none_or(|last| last < key)) else {
                 return refuse(Rule::RunBlock);
             };
             rows.insert(key.to_vec(), value.to_vec());
@@ -649,7 +644,7 @@ fn run(bytes: &[u8], manifest: &Manifest, rows: &mut Rows, seed: Seed) -> Result
             found += 1;
         }
     }
-    if found != count || (max_key != 0 && max_key != longest) {
+    if found != count || max_key != longest {
         return refuse(Rule::RunFooter);
     }
     Ok(())

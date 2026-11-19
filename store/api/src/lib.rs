@@ -8,6 +8,7 @@ pub use std::ops::Bound;
 use std::path::Path;
 
 pub const MAX_KEY_BYTES: usize = 1_024;
+pub const ENTRY_HEADER_BYTES: usize = 6;
 pub const MAX_BATCH_BYTES: usize = 4 * 1_024 * 1_024;
 
 /// Keys beginning with this prefix belong to the store's metadata.
@@ -99,7 +100,7 @@ pub enum Operation {
 pub struct Batch(BTreeMap<Vec<u8>, Option<Value>>);
 
 impl Batch {
-    /// Charges all submitted keys and values, including overwritten operations.
+    /// Charges each submitted entry's header, key and value, including overwritten operations.
     pub fn new(operations: impl IntoIterator<Item = Operation>) -> Result<Self, Refusal> {
         let mut batch = Self::default();
         let mut remaining = MAX_BATCH_BYTES;
@@ -110,7 +111,7 @@ impl Batch {
             };
             validate_key(&key)?;
             remaining = remaining
-                .checked_sub(key.len())
+                .checked_sub(ENTRY_HEADER_BYTES + key.len())
                 .and_then(|bytes| bytes.checked_sub(value.as_ref().map_or(0, Vec::len)))
                 .ok_or(Refusal::BatchOutOfBounds)?;
             batch.0.insert(key, value);

@@ -1,11 +1,20 @@
 use super::*;
 use crate::format::{checksum, header};
 
+#[test]
+fn crc32c_matches_the_check_value_in_every_split() {
+    let bytes = b"123456789";
+    for split in 0..=bytes.len() {
+        let (left, right) = bytes.split_at(split);
+        assert_eq!(checksum(&[left, right]), 0xe3069283);
+    }
+}
+
 fn checked(bytes: &mut Vec<u8>) {
     bytes.extend(checksum(&[bytes]).to_le_bytes());
 }
 
-fn image_with_run() -> exact_store_faults::Image {
+fn image_with_run_shape(max_key: u64) -> exact_store_faults::Image {
     let mut files = Files::default();
     for number in [0, 1, 2, 3] {
         files.create(number).unwrap();
@@ -24,7 +33,7 @@ fn image_with_run() -> exact_store_faults::Image {
     run.extend(&index);
     let mut footer = index_at.to_le_bytes().to_vec();
     footer.extend((index.len() as u32).to_le_bytes());
-    footer.extend(1u64.to_le_bytes());
+    footer.extend((1 | (max_key << 48)).to_le_bytes());
     footer.extend(1u64.to_le_bytes());
     checked(&mut footer);
     run.extend(&footer);
@@ -46,6 +55,22 @@ fn image_with_run() -> exact_store_faults::Image {
     files.write(0, 0, &manifest).unwrap();
     files.flush(0).unwrap();
     files.crash().resolve("-").unwrap()
+}
+
+fn image_with_run() -> exact_store_faults::Image {
+    image_with_run_shape(1)
+}
+
+#[test]
+fn refuses_nonempty_run_without_maximum_key_without_writing() {
+    let image = image_with_run_shape(0);
+    let disk = Files::from_image(image.clone());
+    let driver = Driver::new(TestHost::with_disk(disk.clone()));
+    assert!(matches!(
+        driver.open(Path::new(""), 1),
+        Err(Refusal::CannotRecover(reason)) if reason == "run maximum key length is invalid"
+    ));
+    assert_eq!(disk.crash().resolve("-").unwrap(), image);
 }
 
 #[test]
@@ -76,14 +101,12 @@ fn run_writer_matches_the_format() {
     assert!(block.fits(&[7], &[42]));
     block.push(&[7], &[42]);
     let mut bytes = header(3);
-    let mut index = Vec::new();
-    let (data, block) = block.finish(16);
-    bytes.extend(data);
-    block.encode(&mut index);
+    let mut index = crate::run::Index::default();
+    bytes.extend(block.finish(16, &mut index).unwrap());
     let offset = bytes.len() as u64;
-    crate::run::append_checksum(&mut index);
-    bytes.extend(&index);
-    bytes.extend(crate::run::footer(offset, index.len() as u32, 1, 0, 1).0);
+    let length = index.seal(checksum(&[index.encoded()])).unwrap();
+    bytes.extend(index.encoded());
+    bytes.extend(crate::run::footer(offset, length, 1, 1, 1).0);
     assert_eq!(bytes, *image_with_run()[&3]);
 }
 

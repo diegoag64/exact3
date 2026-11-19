@@ -1,6 +1,6 @@
 use super::format::{
-    boundary, checksum, damage, decode_entry, encode_entry, file_error, header, kind, u32_at,
-    u64_at, UNIT,
+    boundary, checksum, damage, decode_entry, entry_header, file_error, header, kind, u32_at,
+    u64_at, Checksum, ENTRY_HEADER, UNIT,
 };
 use super::{OpenFailure, Rows};
 use exact_store_api::{Batch, Epoch, Refusal, MAX_BATCH_BYTES};
@@ -8,7 +8,8 @@ use exact_store_files::{FileLayer, FileNumber, Refusal as FileRefusal};
 
 const PAGE: usize = UNIT as usize;
 const PREFIX: usize = 28;
-const MAX_ENTRIES: usize = MAX_BATCH_BYTES * 7;
+const CONTINUATION: usize = 8;
+pub(crate) const RECORD_OVERHEAD: usize = PREFIX + 4;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Log {
@@ -83,36 +84,67 @@ pub(crate) fn initialize(
     })
 }
 
+pub(crate) fn framed_length(start: u64, bytes: usize) -> usize {
+    let first = (UNIT - start % UNIT) as usize;
+    bytes + CONTINUATION * bytes.saturating_sub(first).div_ceil(PAGE - CONTINUATION)
+}
+
 pub(crate) fn encode(batch: &Batch, log: &Log, number: u64) -> (Vec<u8>, u32, u64) {
-    let length: usize = batch
+    let length = batch
         .entries()
-        .map(|(key, value)| 6 + key.len() + value.map_or(0, <[u8]>::len))
-        .sum();
-    let mut bytes = Vec::with_capacity(length + PREFIX + 4);
+        .map(|(key, value)| ENTRY_HEADER + key.len() + value.map_or(0, <[u8]>::len))
+        .sum::<usize>();
+    let record_bytes = length + RECORD_OVERHEAD;
+    let mut record = Frame {
+        bytes: Vec::with_capacity(framed_length(log.end, record_bytes)),
+        left: (UNIT - log.end % UNIT) as usize,
+        checksum: Checksum::default(),
+    };
     let length = length as u32;
-    bytes.extend(length.to_le_bytes());
-    bytes.extend((!length).to_le_bytes());
-    bytes.extend(number.to_le_bytes());
-    bytes.extend(log.through.to_le_bytes());
-    bytes.extend(log.previous.to_le_bytes());
+    for field in [
+        &length.to_le_bytes()[..],
+        &(!length).to_le_bytes(),
+        &number.to_le_bytes(),
+        &log.through.to_le_bytes(),
+        &log.previous.to_le_bytes(),
+    ] {
+        record.write(field, true);
+    }
     for (key, value) in batch.entries() {
-        encode_entry(&mut bytes, key, value);
+        record.write(&entry_header(key, value), true);
+        record.write(key, true);
+        if let Some(value) = value {
+            record.write(value, true);
+        }
     }
-    let crc = checksum(&[&bytes]);
-    bytes.extend(crc.to_le_bytes());
-    let record_bytes = bytes.len() as u64;
-    let first = (UNIT - log.end % UNIT) as usize;
-    if bytes.len() <= first {
-        return (bytes, crc, record_bytes);
+    let crc = record.checksum.finish();
+    record.write(&crc.to_le_bytes(), false);
+    (record.bytes, crc, record_bytes as u64)
+}
+
+struct Frame {
+    bytes: Vec<u8>,
+    left: usize,
+    checksum: Checksum,
+}
+
+impl Frame {
+    fn write(&mut self, mut bytes: &[u8], checksummed: bool) {
+        while !bytes.is_empty() {
+            if self.left == 0 {
+                self.bytes.extend([0; CONTINUATION]);
+                self.left = PAGE - CONTINUATION;
+            }
+            let (part, rest) = bytes.split_at(bytes.len().min(self.left));
+            if checksummed {
+                self.checksum.extend(&mut self.bytes, part);
+            } else {
+                self.bytes.extend(part);
+            }
+            self.left -= part.len();
+            bytes = rest;
+        }
     }
-    let extra = (bytes.len() - first).div_ceil(PAGE - 8) * 8;
-    let mut framed = Vec::with_capacity(bytes.len() + extra);
-    framed.extend(&bytes[..first]);
-    for part in bytes[first..].chunks(PAGE - 8) {
-        framed.extend([0; 8]);
-        framed.extend(part);
-    }
-    (framed, crc, record_bytes)
 }
 
 struct Reader<'a, F> {
@@ -141,11 +173,11 @@ impl<F: FileLayer> Reader<'_, F> {
             }
             let mut local = (*pos - base) as usize;
             if local == 0 && *pos != start {
-                if available < 8 || contents[..8] != [0; 8] {
+                if available < CONTINUATION || contents[..CONTINUATION] != [0; CONTINUATION] {
                     return Ok(false);
                 }
-                local = 8;
-                *pos += 8;
+                local = CONTINUATION;
+                *pos += CONTINUATION as u64;
             }
             let count = out.len().min(available - local);
             out[..count].copy_from_slice(&contents[local..local + count]);
@@ -158,7 +190,8 @@ impl<F: FileLayer> Reader<'_, F> {
     fn record(
         &mut self,
         start: u64,
-        wanted: impl FnOnce(u64, u64, u32) -> bool,
+        wanted: Wanted,
+        scratch: &mut Vec<u8>,
     ) -> Result<Option<Record>, Refusal> {
         let mut end = start;
         let mut prefix = [0; PREFIX];
@@ -171,25 +204,36 @@ impl<F: FileLayer> Reader<'_, F> {
         if (record.length as u64 + 4) > self.extent - end {
             return Ok(None);
         }
-        let mut body = vec![0; record.length + 4];
-        if !self.packet(start, &mut end, &mut body)? {
+        let length = record.length + 4;
+        if scratch.len() < length {
+            scratch
+                .try_reserve(length - scratch.len())
+                .map_err(|_| Refusal::Full)?;
+            scratch.resize(length, 0);
+        }
+        let body = &mut scratch[..length];
+        if !self.packet(start, &mut end, body)? {
             return Ok(None);
         }
         let crc = checksum(&[&prefix, &body[..record.length]]);
-        let valid = u32_at(&body, record.length) == Some(crc);
+        let valid = u32_at(body, record.length) == Some(crc);
         #[cfg(test)]
         let valid = valid || self.ignore_checksum;
         if !valid {
             return Ok(None);
         }
-        body.truncate(record.length);
         Ok(Some(Record {
             end,
-            body,
             crc,
             prefix: record,
         }))
     }
+}
+
+#[derive(Clone, Copy)]
+struct Wanted {
+    through: u64,
+    chain: Option<(u64, u32)>,
 }
 
 struct Prefix {
@@ -198,14 +242,17 @@ struct Prefix {
     through: u64,
 }
 
-fn parse_prefix(bytes: &[u8], wanted: impl FnOnce(u64, u64, u32) -> bool) -> Option<Prefix> {
+fn parse_prefix(bytes: &[u8], wanted: Wanted) -> Option<Prefix> {
     let length = u32_at(bytes, 0)?;
     let number = u64_at(bytes, 8)?;
     let through = u64_at(bytes, 16)?;
     if !length != u32_at(bytes, 4)?
-        || length as usize > MAX_ENTRIES
+        || length as usize > MAX_BATCH_BYTES
         || through >= number
-        || !wanted(number, through, u32_at(bytes, 24)?)
+        || through < wanted.through
+        || wanted
+            .chain
+            .is_some_and(|(next, previous)| next != number || u32_at(bytes, 24) != Some(previous))
     {
         return None;
     }
@@ -218,25 +265,13 @@ fn parse_prefix(bytes: &[u8], wanted: impl FnOnce(u64, u64, u32) -> bool) -> Opt
 
 struct Record {
     end: u64,
-    body: Vec<u8>,
     crc: u32,
     prefix: Prefix,
 }
 
-type Entry<'a> = (&'a [u8], Option<&'a [u8]>);
-
-fn entries(mut bytes: &[u8]) -> Option<Vec<Entry<'_>>> {
-    let mut logical = 0;
-    let mut entries = Vec::new();
-    while !bytes.is_empty() {
-        let (key, value) = decode_entry(&mut bytes)?;
-        logical += key.len() + value.map_or(0, <[u8]>::len);
-        if logical > MAX_BATCH_BYTES {
-            return None;
-        }
-        entries.push((key, value));
-    }
-    Some(entries)
+fn valid_entries(mut bytes: &[u8]) -> bool {
+    while decode_entry(&mut bytes).is_some() {}
+    bytes.is_empty()
 }
 
 pub(crate) fn validate(
@@ -261,36 +296,45 @@ pub(crate) fn validate(
         previous: head.previous,
     };
     let mut rows = Rows::default();
+    let mut scratch = Vec::new();
     loop {
         let aligned = boundary(log.end)?;
-        let chains = |number, previous| {
-            Some(number) == log.number.checked_add(1) && previous == log.previous
+        let Some(next) = log.number.checked_add(1) else {
+            break;
+        };
+        let mut wanted = Wanted {
+            through: 0,
+            chain: Some((next, log.previous)),
         };
         let mut found = None;
         if aligned != log.end {
-            found = reader.record(aligned, |number, through, previous| {
-                chains(number, previous) && through >= log.number
-            })?;
+            wanted.through = log.number;
+            found = reader.record(aligned, wanted, &mut scratch)?;
         }
         if found.is_none() {
-            found = reader.record(log.end, |number, _, previous| chains(number, previous))?;
+            wanted.through = 0;
+            found = reader.record(log.end, wanted, &mut scratch)?;
         }
         let Some(record) = found else { break };
-        let Some(edits) = entries(&record.body) else {
+        let mut edits = &scratch[..record.prefix.length];
+        if !valid_entries(edits) {
             break;
-        };
+        }
         #[cfg(test)]
-        let edits = {
-            let mut edits = edits;
-            if defect == super::checks::Defect::DropLastEdit && edits.len() > 1 {
-                edits.pop();
+        let mut seen = false;
+        while let Some((key, value)) = decode_entry(&mut edits) {
+            #[cfg(test)]
+            {
+                if defect == super::checks::Defect::DropLastEdit && seen && edits.is_empty() {
+                    break;
+                }
+                seen = true;
             }
-            edits
-        };
-        super::apply(&mut rows, edits);
+            rows.apply(key, value);
+        }
         log = Log {
             end: record.end,
-            record_bytes: log.record_bytes + (PREFIX + record.prefix.length + 4) as u64,
+            record_bytes: log.record_bytes + (RECORD_OVERHEAD + record.prefix.length) as u64,
             number: record.prefix.number,
             through: record.prefix.through,
             previous: record.crc,
@@ -313,8 +357,18 @@ pub(crate) fn validate(
     }
     let mut probe = aligned;
     while probe < head.extent {
+        let Some(through) = log.number.checked_add(1) else {
+            break;
+        };
         if reader
-            .record(probe, |_, through, _| through > log.number)?
+            .record(
+                probe,
+                Wanted {
+                    through,
+                    chain: None,
+                },
+                &mut scratch,
+            )?
             .is_some()
         {
             return Err(damage(

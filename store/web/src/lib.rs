@@ -1,6 +1,7 @@
 //! The log and memtable of LLP 1172.026.004 and LLP 1172.026.004.000.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
+#![cfg_attr(not(test), forbid(unsafe_code))]
 
 mod format;
 mod log;
@@ -117,14 +118,14 @@ impl From<Refusal> for OpenFailure {
 struct Rows {
     map: BTreeMap<Vec<u8>, Option<Value>>,
     put_bytes: u64,
-    key_lengths: BTreeMap<usize, usize>,
+    key_lengths: BTreeMap<u32, u64>,
 }
 
 impl Rows {
     fn max_key(&self) -> usize {
         self.key_lengths
             .last_key_value()
-            .map_or(0, |(&length, _)| length)
+            .map_or(0, |(&length, _)| length as usize)
     }
 }
 
@@ -270,8 +271,7 @@ impl<H: Host> WebDirectory<H> {
             .copied()
             .filter(|&file| file > 1 && file != live && !state.names(file))
             .collect();
-        let host = Rc::clone(&self.host);
-        let quota = space::Quota::open(&mut files, move |files| host.allowance(files), &finished)?;
+        let quota = space::Quota::open(&mut files, &self.host, &finished)?;
         let run = state
             .run
             .map(|file| run::Run::open(&mut files, file, state.first - 1))
@@ -279,7 +279,7 @@ impl<H: Host> WebDirectory<H> {
 
         #[cfg(test)]
         if self.defect == checks::Defect::ExtraRunReadOnOpen {
-            if let Some(run) = run.as_ref().filter(|run| !run.blocks.is_empty()) {
+            if let Some(run) = run.as_ref().filter(|run| run.index.len() != 0) {
                 run.read_block(&mut files, 0, self.defect)?;
             }
         }
@@ -517,24 +517,25 @@ fn check_empty(files: &mut impl FileLayer, present: &[FileNumber]) -> Result<(),
     Ok(())
 }
 
-fn apply<'a>(rows: &mut Rows, entries: impl IntoIterator<Item = (&'a [u8], Option<&'a [u8]>)>) {
-    for (key, value) in entries {
-        let prior = rows
-            .map
-            .insert(key.to_vec(), value.map(<[u8]>::to_vec))
-            .flatten();
-        rows.put_bytes -= space::put_bytes(key, prior.as_deref());
-        rows.put_bytes += space::put_bytes(key, value);
+impl Rows {
+    fn apply(&mut self, key: &[u8], value: Option<&[u8]>) {
+        let replacement = value.map(<[u8]>::to_vec);
+        let prior = if let Some(entry) = self.map.get_mut(key) {
+            std::mem::replace(entry, replacement)
+        } else {
+            self.map.insert(key.to_vec(), replacement);
+            None
+        };
+        self.put_bytes -= space::put_bytes(key, prior.as_deref());
+        self.put_bytes += space::put_bytes(key, value);
+        let length = key.len() as u32;
         match (prior.is_some(), value.is_some()) {
-            (false, true) => *rows.key_lengths.entry(key.len()).or_default() += 1,
+            (false, true) => *self.key_lengths.entry(length).or_default() += 1,
             (true, false) => {
-                let count = rows
-                    .key_lengths
-                    .get_mut(&key.len())
-                    .expect("counted key length");
+                let count = self.key_lengths.get_mut(&length).unwrap();
                 *count -= 1;
                 if *count == 0 {
-                    rows.key_lengths.remove(&key.len());
+                    self.key_lengths.remove(&length);
                 }
             }
             _ => {}
@@ -613,7 +614,9 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         };
         #[cfg(test)]
         if self.defect == checks::Defect::ApplyBeforeWrite {
-            apply(&mut self.rows, batch.entries());
+            for (key, value) in batch.entries() {
+                self.rows.apply(key, value);
+            }
         }
         files
             .write(live, self.log.end, &bytes)
@@ -631,7 +634,9 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
             through,
             previous: crc,
         };
-        apply(&mut self.rows, batch.entries());
+        for (key, value) in batch.entries() {
+            self.rows.apply(key, value);
+        }
         Ok(())
     }
 }
@@ -643,7 +648,7 @@ impl<F: FileLayer + FileInventory> Store for WebStore<F> {
     }
 
     fn get_many(&self, keys: &[&[u8]]) -> Result<Vec<Option<Value>>, Refusal> {
-        keys.iter().map(|key| self.get(key)).collect()
+        self.get_rows(keys)
     }
 
     fn range(
@@ -729,6 +734,11 @@ impl<F: FileLayer + FileInventory> Store for WebStore<F> {
         self.file_space()
     }
 }
+
+#[cfg(test)]
+#[allow(unsafe_code)]
+#[path = "../tests/measure/mod.rs"]
+mod measure;
 
 #[cfg(test)]
 #[path = "../tests/checks/mod.rs"]

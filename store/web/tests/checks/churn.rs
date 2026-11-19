@@ -3,19 +3,31 @@ use exact_store_api::Operation;
 use std::time::Instant;
 
 #[derive(Clone, Default)]
-struct Volume {
-    bytes: Rc<RefCell<BTreeMap<FileNumber, Vec<u8>>>>,
-    counts: Rc<Cell<Calls>>,
+pub(super) struct Volume {
+    pub(super) bytes: Rc<RefCell<BTreeMap<FileNumber, Vec<u8>>>>,
+    pub(super) counts: Rc<Cell<Calls>>,
+    pub(super) read_trace: ReadCalls,
 }
 
 impl Volume {
+    pub(super) fn new() -> Self {
+        Self::from_files([0, 1, 2].map(|file| (file, Vec::new())).into())
+    }
+
+    pub(super) fn from_files(bytes: BTreeMap<FileNumber, Vec<u8>>) -> Self {
+        Self {
+            bytes: Rc::new(RefCell::new(bytes)),
+            ..Self::default()
+        }
+    }
+
     fn count(&self, update: impl FnOnce(&mut Calls)) {
         let mut counts = self.counts.get();
         update(&mut counts);
         self.counts.set(counts);
     }
 
-    fn serve(&self, requests: &impl FileRequests) {
+    pub(super) fn serve(&self, requests: &impl FileRequests) {
         let mut bytes = self.bytes.borrow_mut();
         for file in requests.finished() {
             bytes.remove(file);
@@ -43,6 +55,9 @@ impl FileLayer for Volume {
     }
 
     fn read(&mut self, file: FileNumber, at: u64, out: &mut [u8]) -> Result<(), FileRefusal> {
+        if let Some(trace) = self.read_trace.borrow_mut().as_mut() {
+            trace.push((file, at, out.len()));
+        }
         self.count(|calls| {
             calls.reads += 1;
             calls.read_bytes += out.len() as u64;
@@ -132,10 +147,7 @@ fn settle(store: &mut WebStore<Volume>, volume: &Volume) {
 }
 
 fn strict_churn(rows: u32, key_len: usize, value_len: usize) {
-    let volume = Volume::default();
-    for file in 0..3 {
-        volume.bytes.borrow_mut().insert(file, Vec::new());
-    }
+    let volume = Volume::new();
     let initial = Options {
         rewrite_floor: 0,
         backpressure_bytes: u64::MAX,
@@ -218,17 +230,17 @@ fn strict_churn(rows: u32, key_len: usize, value_len: usize) {
 
 #[test]
 fn single_strict_commit_churn() {
-    for rows in [1_000, 64_000] {
-        for (key, value) in [(4, 16), (40, 300)] {
-            strict_churn(rows, key, value);
-        }
+    for (key, value) in [(4, 16), (40, 300)] {
+        strict_churn(1_000, key, value);
     }
 }
 
 #[test]
 #[ignore = "large one-row strict churn on both retained shapes"]
 fn hourly_single_strict_commit_churn() {
-    for (key, value) in [(4, 16), (40, 300)] {
-        strict_churn(512_000, key, value);
+    for rows in [64_000, 512_000] {
+        for (key, value) in [(4, 16), (40, 300)] {
+            strict_churn(rows, key, value);
+        }
     }
 }

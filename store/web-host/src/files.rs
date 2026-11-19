@@ -49,46 +49,41 @@ impl FileInventory for WorkerFiles {
     }
 }
 
-fn status(code: i64, operation: &str, file: FileNumber) -> Result<u64, FileRefusal> {
+fn status(code: i64, reason: &str) -> Result<u64, FileRefusal> {
     match code {
         0.. => Ok(code as u64),
         -1 => Err(FileRefusal::NotFound),
         -2 => Err(FileRefusal::ShortRead),
         -3 => Err(FileRefusal::NoSpace),
-        _ => Err(FileRefusal::Host(format!(
-            "could not {operation} file {file}"
-        ))),
+        _ => Err(FileRefusal::Host(reason.into())),
     }
 }
 
 impl FileLayer for WorkerFiles {
     fn len(&mut self, file: FileNumber) -> Result<u64, FileRefusal> {
-        status(unsafe { len(file) }, "size", file)
+        status(unsafe { len(file) }, "could not read the store file length")
     }
 
     fn read(&mut self, file: FileNumber, at: u64, out: &mut [u8]) -> Result<(), FileRefusal> {
-        status(
-            unsafe { read(file, at, out.as_mut_ptr(), out.len()) }.into(),
-            "read",
-            file,
-        )
-        .map(drop)
+        let code = unsafe { read(file, at, out.as_mut_ptr(), out.len()) };
+        status(code.into(), "could not read a store file").map(drop)
     }
 
     fn write(&mut self, file: FileNumber, at: u64, bytes: &[u8]) -> Result<(), FileRefusal> {
-        status(
-            unsafe { write(file, at, bytes.as_ptr(), bytes.len()) }.into(),
-            "write",
-            file,
-        )
-        .map(drop)
+        let code = unsafe { write(file, at, bytes.as_ptr(), bytes.len()) };
+        status(code.into(), "could not write a store file").map(drop)
     }
 
     fn truncate(&mut self, file: FileNumber, length: u64) -> Result<(), FileRefusal> {
-        status(unsafe { truncate(file, length) }.into(), "truncate", file).map(drop)
+        let code = unsafe { truncate(file, length) };
+        status(code.into(), "could not truncate a store file").map(drop)
     }
 
     fn flush(&mut self, file: FileNumber) -> Result<(), FileRefusal> {
-        status(unsafe { flush(file) }.into(), "flush", file).map(drop)
+        status(
+            unsafe { flush(file) }.into(),
+            "could not flush a store file",
+        )
+        .map(drop)
     }
 }

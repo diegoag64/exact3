@@ -4,6 +4,7 @@ budget_ms = 263700
 readings_ms = [129801, 130871, 131825, 130224, 131140]
 
 gate = false
+hourly_seconds = 98.37
 
 paths = ["store/web", "llp/1172.026.004-the-byte-store.spec.md", "llp/1172.026.004.000-the-byte-stores-files.spec.md"]
 
@@ -11,4 +12,4 @@ package = "exact-store-web"
 
 block_on_dependency_change = true
 
-reason = "The explorer runs 64 generated scripts with higher search limits. The reference checks 200 scripts and 24 pressure scripts. The grouped law and both one-row strict churn shapes reach 512,000 rows."
+reason = "The explorer runs 64 generated scripts with higher search limits. The reference checks 200 scripts and 24 pressure scripts. The grouped law and both one-row strict churn shapes reach 512,000 rows. The larger run-work seeds run here."

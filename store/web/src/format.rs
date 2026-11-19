@@ -1,6 +1,6 @@
 use exact_store_api::{validate_key, Refusal};
 
-pub(crate) const ENTRY_HEADER: usize = 6;
+pub(crate) use exact_store_api::ENTRY_HEADER_BYTES as ENTRY_HEADER;
 use exact_store_files::Refusal as FileRefusal;
 
 pub(crate) const UNIT: u64 = 4096;
@@ -46,6 +46,11 @@ const fn crc_table() -> [u32; 256] {
     table
 }
 
+fn crc_byte(crc: u32, byte: u8) -> u32 {
+    const TABLE: [u32; 256] = crc_table();
+    (crc >> 8) ^ TABLE[(crc as u8 ^ byte) as usize]
+}
+
 pub(crate) struct Checksum(u32);
 
 impl Default for Checksum {
@@ -56,10 +61,16 @@ impl Default for Checksum {
 
 impl Checksum {
     pub(crate) fn update(&mut self, bytes: &[u8]) {
-        const TABLE: [u32; 256] = crc_table();
         for &byte in bytes {
-            self.0 = (self.0 >> 8) ^ TABLE[(self.0 as u8 ^ byte) as usize];
+            self.0 = crc_byte(self.0, byte);
         }
+    }
+
+    pub(crate) fn extend(&mut self, out: &mut Vec<u8>, bytes: &[u8]) {
+        out.extend(bytes.iter().map(|&byte| {
+            self.0 = crc_byte(self.0, byte);
+            byte
+        }));
     }
 
     pub(crate) fn finish(&self) -> u32 {
@@ -121,15 +132,16 @@ pub(crate) fn decode_entry<'a>(bytes: &mut &'a [u8]) -> Option<(&'a [u8], Option
     Some((key, value))
 }
 
-pub(crate) fn encode_entry(out: &mut Vec<u8>, key: &[u8], value: Option<&[u8]>) {
-    out.extend((key.len() as u16).to_le_bytes());
-    out.extend(
-        value
-            .map_or(u32::MAX, |value| value.len() as u32)
-            .to_le_bytes(),
-    );
+pub(crate) fn entry_header(key: &[u8], value: Option<&[u8]>) -> [u8; ENTRY_HEADER] {
+    let mut header = [0; ENTRY_HEADER];
+    header[..2].copy_from_slice(&(key.len() as u16).to_le_bytes());
+    let length = value.map_or(u32::MAX, |value| value.len() as u32);
+    header[2..].copy_from_slice(&length.to_le_bytes());
+    header
+}
+
+pub(crate) fn encode_entry(out: &mut Vec<u8>, key: &[u8], value: &[u8]) {
+    out.extend(entry_header(key, Some(value)));
     out.extend(key);
-    if let Some(value) = value {
-        out.extend(value);
-    }
+    out.extend(value);
 }

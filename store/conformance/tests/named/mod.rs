@@ -107,6 +107,14 @@ pub fn named_answers(directory: &impl StoreDirectory, partition: &Path) {
         ]
     );
     assert_eq!(store.get_many(&[]).unwrap(), []);
+    let edge = exact_store_api::MAX_BATCH_BYTES - 14;
+    let boundary = |bytes| Batch::new([Operation::Put(a.to_vec(), vec![55; bytes]), delete(a)]);
+    assert_eq!(boundary(edge + 1), Err(Refusal::BatchOutOfBounds));
+    assert_eq!(store.get(a), Ok(Some(vec![11])));
+    store
+        .commit(&boundary(edge).unwrap(), Durability::Strict)
+        .unwrap();
+    assert_eq!(store.get(a), Ok(None));
     store
         .commit(&Batch::new([delete(b)]).unwrap(), Durability::Relaxed)
         .unwrap();

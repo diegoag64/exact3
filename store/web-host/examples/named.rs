@@ -89,13 +89,8 @@ fn main() {
         );
     }
 
-    for key in [
-        prefix,
-        absent,
-        &[100],
-        &[],
-        exact_store_api::RESERVED_PREFIX,
-    ] {
+    let reserved = exact_store_api::RESERVED_PREFIX;
+    for key in [prefix, absent, &[100], &[], reserved] {
         let mut row = json!({"op": "get", "key": key});
         match store.get(key) {
             Ok(value) => row["value"] = json!(value),
@@ -111,16 +106,26 @@ fn main() {
         }
         cases.push(row);
     }
-    for key in [&[][..], exact_store_api::RESERVED_PREFIX, &[1; 1025][..]] {
+    for key in [&[][..], reserved, &[1; 1025][..]] {
         let edits = [(a, Some(&[77][..])), (key, None)];
         cases.push(json!({"op": "commit", "strict": true, "edits": edits,
             "refusal": refused(batch(&edits).unwrap_err())}));
         cases.push(json!({"op": "get", "key": a, "value": store.get(a).unwrap()}));
     }
-    let large = vec![55; exact_store_api::MAX_BATCH_BYTES];
-    let error = batch(&[(a, Some(&large)), (a, None)]).unwrap_err();
-    cases.push(json!({"op": "commit", "strict": true, "oversize": large.len(), "key": a, "refusal": refused(error)}));
-    cases.push(json!({"op": "get", "key": a, "value": store.get(a).unwrap()}));
+    let edge = exact_store_api::MAX_BATCH_BYTES - 14;
+    for length in [edge + 1, edge] {
+        let large = vec![55; length];
+        let mut row = json!({"op": "commit", "strict": true, "largeValue": length, "key": a});
+        match batch(&[(a, Some(&large)), (a, None)]) {
+            Ok(batch) => {
+                store.commit(&batch, Strict).unwrap();
+                row["value"] = Value::Null;
+            }
+            Err(error) => row["refusal"] = refused(error),
+        }
+        cases.push(row);
+        cases.push(json!({"op": "get", "key": a, "value": store.get(a).unwrap()}));
+    }
     store
         .commit(&batch(&[(b, None)]).unwrap(), Relaxed)
         .unwrap();

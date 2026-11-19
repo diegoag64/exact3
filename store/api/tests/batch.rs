@@ -16,11 +16,18 @@ fn seeded_key_bounds_are_refused() {
 }
 
 #[test]
-fn seeded_batch_bounds_count_even_overwritten_bytes() {
-    let put = Operation::Put(vec![1], vec![0; MAX_BATCH_BYTES - 1]);
-    assert!(Batch::new([put.clone()]).is_ok());
+fn seeded_batch_bounds_charge_six_bytes_for_every_submitted_entry() {
+    let put = |length| Operation::Put(vec![1], vec![0; length]);
+    let delete = || Operation::Delete(vec![1]);
+    assert!(Batch::new([put(MAX_BATCH_BYTES - 7)]).is_ok());
+    assert!(matches!(
+        Batch::new([put(MAX_BATCH_BYTES - 6)]),
+        Err(Refusal::BatchOutOfBounds)
+    ));
+    let batch = Batch::new([put(MAX_BATCH_BYTES - 14), delete()]).unwrap();
+    assert_eq!(batch.entries().collect::<Vec<_>>(), [(&[1][..], None)]);
     assert_eq!(
-        Batch::new([put, Operation::Delete(vec![1])]),
+        Batch::new([put(MAX_BATCH_BYTES - 13), delete()]),
         Err(Refusal::BatchOutOfBounds)
     );
 }

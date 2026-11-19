@@ -432,7 +432,7 @@ fn seeded_stale_flushed_through_after_open() {
 }
 
 #[test]
-fn opens_and_republishes_short_initial_format_slots() {
+fn refuses_short_manifest_slots_without_writing() {
     let dir = Path::new("");
     let driver = Driver::new(TestHost::default());
     let mut store = driver.open(dir, 1).unwrap();
@@ -445,10 +445,12 @@ fn opens_and_republishes_short_initial_format_slots() {
     disk.truncate(1, 72).unwrap();
     disk.flush(1).unwrap();
 
-    let store = driver.open(dir, 2).unwrap();
-    assert_eq!(store.get(&[1]), Ok(Some(vec![7])));
-    assert_eq!(disk.len(0), Ok(132));
-    assert_eq!(disk.len(1), Ok(72));
+    let before = disk.crash().resolve("-").unwrap();
+    assert!(matches!(
+        driver.open(dir, 2),
+        Err(Refusal::CannotRecover(_))
+    ));
+    assert_eq!(disk.crash().resolve("-").unwrap(), before);
 }
 
 fn first_writer_cut(defect: Defect) -> Result<(), Refusal> {

@@ -1,7 +1,7 @@
-check = "cargo test --release -p exact-store-web -- --nocapture"
-measured_ms = 6411
-budget_ms = 12900
-readings_ms = [6392, 6364, 6411, 6394, 6331]
+check = "cargo test -p exact-store-web --config profile.dev.package.exact-store-web.opt-level=2 -- --nocapture"
+measured_ms = 6526
+budget_ms = 13100
+readings_ms = [6526, 6499, 6493, 6499, 6469]
 
 gate = true
 
@@ -11,4 +11,4 @@ package = "exact-store-web"
 
 block_on_dependency_change = true
 
-reason = "The reference comparison exercises maintenance and backpressure, the crash search covers each maintenance call, and counted laws reach 64,000 rows."
+reason = "The development build uses local optimization and checks the reference, crash recovery, backpressure and run reads through 64,000 rows."

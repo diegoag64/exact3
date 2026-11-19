@@ -3,15 +3,13 @@ import {fileImports, fileSystem, refusal, refuse} from './file-layer.mjs';
 const absent = 0xffffffffffffffffn;
 const kinds = [null, 'KeyOutOfBounds', 'ReservedKey', 'BatchOutOfBounds', 'Superseded', 'Busy',
   'Full', 'HostFailure', 'NotAByteStore', 'UnsupportedFormat', 'CannotRecover'];
-
 function uint(value, max = absent) {
   if (typeof value !== 'bigint' || value < 0n || value > max) throw TypeError('expected an unsigned store integer');
   return value;
 }
-
 export function serve(scope, makeFiles = fileSystem, imports = fileImports) {
   const directory = makeFiles(scope);
-  let files, wasm, handle, rows, remaining, pair, preparation, dirty = false, pressure = 0n;
+  let files, wasm, handle, rows, remaining, preparation, dirty = false, pressure = 0n;
   const view = (ptr, count) => new Uint8Array(wasm.memory.buffer, ptr >>> 0, count >>> 0);
   const words = (ptr, count) => new Uint32Array(wasm.memory.buffer, ptr >>> 0, count);
   const fields = () => new BigUint64Array(wasm.memory.buffer, wasm.details(handle) >>> 0, 3);
@@ -19,11 +17,10 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports) {
     ...imports(() => files, view, words),
     visit(key, keyLen, value, valueLen) {
       const answer = value ? view(value, valueLen).slice() : null;
-      rows.push(pair ? [view(key, keyLen).slice(), answer] : answer);
+      rows.push(keyLen ? [view(key, keyLen).slice(), answer] : answer);
       return --remaining > 0 ? 1 : 0;
     },
   };
-
   async function start() {
     const reply = await fetch(new URL('./store.wasm', import.meta.url));
     if (!reply.ok) throw Error(`could not load byte store module (${reply.status})`);
@@ -31,7 +28,6 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports) {
     wasm = instance.exports;
     handle = wasm.session_new();
   }
-
   function check(code, opening = false) {
     if (!code) return;
     const [first, second, repair] = fields();
@@ -46,12 +42,10 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports) {
     }
     refuse(kind, detail);
   }
-
   function requests(which) {
     const descriptor = BigInt.asUintN(64, wasm[which](handle));
     return words(Number(descriptor & 0xffffffffn), Number(descriptor >> 32n));
   }
-
   function release() {
     if (handle) wasm.session_drop(handle);
     handle = 0;
@@ -61,23 +55,19 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports) {
     dirty = false;
     pressure = 0n;
   }
-
   async function removeFinished() {
     for (const number of requests('finished')) await files.remove(number);
   }
-
   async function prepare() {
     if (!dirty) return;
     await removeFinished();
     for (const number of requests('needed')) await files.acquire(number);
     dirty = false;
   }
-
   async function follow(action) {
     try { await action(); }
     catch (error) { preparation = refusal(error); }
   }
-
   async function open({name, epoch, options}, destroy) {
     if (files) refuse('Busy', destroy ? {} : {duringRepair: false});
     try {
@@ -132,8 +122,19 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports) {
     if (op === 'open' || op === 'destroy') return open(message, op === 'destroy');
     if (!files) refuse('HostFailure', {reason: 'open the byte store first'});
     switch (op) {
+      case 'get_many': {
+        packet(bytes);
+        check(wasm.get_many(handle));
+        const [ptr, count] = fields(), length = Number(count);
+        const entries = new DataView(wasm.memory.buffer, Number(ptr), length * 8);
+        try {
+          return Array.from({length}, (_, i) => {
+            const value = entries.getUint32(i * 8, true), size = entries.getUint32(i * 8 + 4, true);
+            return value ? view(value, size).slice() : null;
+          });
+        } finally { wasm.input(handle, 0); }
+      }
       case 'get':
-      case 'get_many':
       case 'range': {
         if (op === 'range' && (typeof reverse !== 'boolean' ||
           (stopAfter !== undefined && !(Number.isSafeInteger(stopAfter) && stopAfter >= 1)))) {
@@ -141,7 +142,6 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports) {
         }
         packet(bytes);
         rows = [];
-        pair = op === 'range';
         remaining = stopAfter ?? Infinity;
         try {
           check(wasm[op](handle, Number(reverse)));

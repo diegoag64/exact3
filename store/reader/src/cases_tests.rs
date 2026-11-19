@@ -11,7 +11,7 @@ use std::{
 };
 
 use crate::writer_tests::{
-    entries, put_record, reseal, run, run_of, Entry, Files, Log, Manifest, Run, MAGIC, SLOT,
+    entries, put_record, reseal, run, run_of, shape, Entry, Files, Log, Manifest, Run, MAGIC, SLOT,
 };
 use crate::{Outcome, Rule, Store};
 
@@ -596,9 +596,9 @@ fn slots(c: &mut Cases) {
         }),
     );
     c.add(
-        "a slot of the initial log format, without padding",
+        "a manifest shorter than its slot beside a log",
         dir([(1, live(7).unpadded()), (2, log.clone())]),
-        one.clone(),
+        cannot(Rule::NoManifest),
     );
     c.add(
         "two slots at one generation that differ",
@@ -838,7 +838,7 @@ fn runs(c: &mut Cases) {
         with_run(&large, merged(&large, &[5]), &[&idle]),
         over(&many(), 9, &[5]),
     );
-    let packed = run_of(&[vec![put("a", "1"), put("bbbb", "2")]], 2 | (4 << 48), 9);
+    let packed = run_of(&[vec![put("a", "1"), put("bbbb", "2")]], shape(2, 4), 9);
     c.add(
         "a run records a maximum key that is not a block's first key",
         with_run(&packed, merged(&packed, &[5]), &[&idle]),
@@ -950,47 +950,67 @@ fn runs(c: &mut Cases) {
         Rule::Missing,
     );
 
-    // Runs no writer writes, with every checksum right.
+    // Runs no writer writes, with every checksum right. Each footer states the row
+    // count and the longest key of its rows unless the case names the field it damages.
     let block = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| put(k, v)).collect::<Vec<_>>();
     for (name, shaped, rule) in [
         (
             "a delete",
-            run_of(&[vec![put("a", "1"), del("b")]], 2, 9),
+            run_of(&[vec![put("a", "1"), del("b")]], shape(2, 1), 9),
             Rule::RunBlock,
         ),
         (
             "keys out of order",
-            run_of(&[block(&[("b", "1"), ("a", "2")])], 2, 9),
+            run_of(&[block(&[("b", "1"), ("a", "2")])], shape(2, 1), 9),
             Rule::RunBlock,
         ),
         (
             "a key repeated across blocks",
-            run_of(&[block(&[("a", "1")]), block(&[("a", "2")])], 2, 9),
+            run_of(
+                &[block(&[("a", "1")]), block(&[("a", "2")])],
+                shape(2, 1),
+                9,
+            ),
             Rule::RunIndex,
         ),
         (
             "two entries in a block above 4,096 bytes",
             run_of(
                 &[vec![(b"a".to_vec(), Some(fill(4090, 1))), put("b", "2")]],
-                2,
+                shape(2, 1),
                 9,
             ),
             Rule::RunBlock,
         ),
         (
             "a maximum key length that is shorter than a key in the block",
-            run_of(&[block(&[("a", "1"), ("bbbb", "2")])], 2 | (1 << 48), 9),
+            run_of(&[block(&[("a", "1"), ("bbbb", "2")])], shape(2, 1), 9),
             Rule::RunFooter,
         ),
         (
             "a row count that is not its rows",
-            run_of(&[block(&[("a", "1")])], 2, 9),
+            run_of(&[block(&[("a", "1")])], shape(2, 1), 9),
+            Rule::RunFooter,
+        ),
+        (
+            "rows and a maximum key length of zero",
+            run_of(&[block(&[("a", "1")])], shape(1, 0), 9),
+            Rule::RunFooter,
+        ),
+        (
+            "a maximum key length above 1,024",
+            run_of(&[block(&[("a", "1")])], shape(1, 1025), 9),
             Rule::RunFooter,
         ),
         (
             // Open reads the footer and the index, so it refuses before any block is read.
             "a maximum key length that is shorter than the first key of a block with a delete",
-            run_of(&[vec![put("bbbb", "1"), del("c")]], 2 | (1 << 48), 9),
+            run_of(&[vec![put("bbbb", "1"), del("c")]], shape(2, 1), 9),
+            Rule::RunFooter,
+        ),
+        (
+            "a maximum key length of zero and a block with a delete",
+            run_of(&[vec![put("a", "1"), del("b")]], shape(2, 0), 9),
             Rule::RunFooter,
         ),
     ] {
@@ -1027,6 +1047,48 @@ fn runs(c: &mut Cases) {
             rule,
         );
     }
+}
+
+/// §5 and §7: each 4 MiB bound met exactly and passed by one byte. They are apart
+/// from `cases` because each holds 4 MiB, so the comparison reads each once.
+pub(crate) fn bounds() -> Vec<Case> {
+    let mut c = Cases::default();
+    for (name, excess) in [
+        ("a record whose entries occupy 4 MiB with their headers", 0),
+        (
+            "a record whose entries occupy a byte more than 4 MiB is not a record",
+            1,
+        ),
+    ] {
+        let value = fill((4 << 20) - 7 + excess, 3);
+        let mut log = Log::new(0, 1);
+        log.strict(&[(b"a".to_vec(), Some(value.clone()))]);
+        let mut want = store(&[], 1 - excess as u64);
+        want.rows
+            .extend((excess == 0).then_some((b"a".to_vec(), value)));
+        c.add(name, started(&log.bytes), Outcome::Store(want));
+    }
+    let idle = Log::new(7, 10);
+    let widest = |excess: usize| vec![(b"a".to_vec(), fill((4 << 20) - 7 + excess, 3))];
+    let exact = run(&widest(0), 9);
+    c.add(
+        "a run that holds an entry of 4 MiB with its header",
+        with_run(&exact, merged(&exact, &[5]), &[&idle]),
+        Outcome::Store(Store {
+            rows: widest(0),
+            last_commit: 9,
+            run: Some(3),
+            logs: vec![5],
+            ..store(&[], 0)
+        }),
+    );
+    let wider = run(&widest(1), 9);
+    c.add(
+        "a run that holds an entry a byte larger than 4 MiB",
+        with_run(&wider, merged(&wider, &[5]), &[&idle]),
+        cannot(Rule::RunIndex),
+    );
+    c.0
 }
 
 /// A store with a run, a frozen log and a live log whose second record crosses a unit.

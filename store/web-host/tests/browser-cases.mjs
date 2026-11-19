@@ -145,8 +145,8 @@ async function named(store, name, expected, storage) {
   let accepted = 0;
   let refused = 0;
   for (const entry of expected) {
-    const {op, strict, reverse, lo, hi, limit, stopAfter, keys, key, oversize} = entry;
-    const edits = oversize === undefined ? entry.edits : [[key, new Uint8Array(oversize).fill(55)], [key, null]];
+    const {op, strict, reverse, lo, hi, limit, stopAfter, keys, key, largeValue} = entry;
+    const edits = largeValue === undefined ? entry.edits : [[key, new Uint8Array(largeValue).fill(55)], [key, null]];
     const bytes = op === 'commit' ? batch(edits) : op === 'range' ? rangePacket(lo, hi, limit)
       : op === 'get' ? Uint8Array.from(key) : keyPacket(keys);
     const reply = await store.send(op, {bytes, strict, reverse, stopAfter: stopAfter ?? undefined});
@@ -270,6 +270,8 @@ async function cycle(name, seed) {
     await store.call('close');
     await open(store, name, 1n, small);
     same(await range(store), Array.from({length: 25}, (_, i) => row(i + 1)), 'reopened run rows');
+    same(await store.call('get_many', {bytes: keyPacket([[4], [1], [26], [4]])}),
+      [[4], [1], null, [4]], 'reopened batch answers in query order');
     await store.call('close');
     return result.steps;
   } finally { store.stop(); }
@@ -376,6 +378,63 @@ async function rejections(name, store) {
   same((await listing(name)).includes(2), false, 'refused open created a replacement live file');
 }
 
+function crc32c(bytes) {
+  let crc = -1;
+  for (const byte of bytes) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (0x82f63b78 & -(crc & 1));
+  }
+  return ~crc >>> 0;
+}
+
+async function changeFile(directory, number, change) {
+  const handle = await directory.getFileHandle(String(number));
+  const bytes = new Uint8Array(await (await handle.getFile()).arrayBuffer());
+  const next = change(bytes, new DataView(bytes.buffer));
+  const output = await handle.createWritable();
+  await output.write(next);
+  await output.truncate(next.byteLength);
+  await output.close();
+}
+
+async function formatRefusal(store, name, shortSlots) {
+  await open(store, name, 1n, small);
+  await commit(store, Array.from({length: 40}, (_, i) => row(i + 1)));
+  if (!shortSlots) await settle(store, 'format case never published its run');
+  await store.call('close');
+  const directory = await dir(name);
+  const end = view => 64 + view.getUint32(52, true) * 4;
+  if (shortSlots) {
+    for (const slot of [0, 1]) {
+      await changeFile(directory, slot, (bytes, view) => bytes.slice(0, end(view) + 4));
+    }
+  } else {
+    const slots = (await image(name)).slice(0, 2).map(([slot, bytes]) =>
+      [slot, new DataView(Uint8Array.from(bytes).buffer)]);
+    const [slot, selected] = slots[Number(slots[1][1].getBigUint64(16, true) > slots[0][1].getBigUint64(16, true))];
+    const run = selected.getUint32(36, true);
+    if (run <= 1) throw Error('format case has no run to damage');
+    let footerCrc;
+    await changeFile(directory, run, (bytes, view) => {
+      const footer = bytes.length - 32;
+      view.setUint16(footer + 18, 0, true);
+      footerCrc = crc32c(bytes.subarray(footer, footer + 28));
+      view.setUint32(footer + 28, footerCrc, true);
+      return bytes;
+    });
+    await changeFile(directory, slot, (bytes, view) => {
+      view.setUint32(48, footerCrc, true);
+      view.setUint32(end(view), crc32c(bytes.subarray(0, end(view))), true);
+      return bytes;
+    });
+  }
+  const before = await image(name);
+  const result = await store.send('open', {name, epoch: 2n});
+  same(result.refusal?.kind, 'CannotRecover', `${name} format fixture refused`);
+  same(result.refusal.duringRepair, false, 'obsolete format refused before repair');
+  same(await image(name), before, 'refused format left its files unchanged');
+}
+
 async function seeded(action, reason) {
   try { await action(); }
   catch (error) {
@@ -409,11 +468,15 @@ export async function browserCases(expected) {
     const opfs = await named(store, 'named', expected, 'opfs');
     const fallback = await named(memory, 'named-memory', expected, 'memory');
     await open(memory, 'named-memory');
-    same(await get(memory, [0]), [11], 'memory survives same-worker close');
+    same(await get(memory, [255]), [33], 'memory survives same-worker close');
     await memory.call('close');
     await refusalImages('refusal-files', store);
     await rejections('recovery-refusals', store);
-    return {faults, maintenance, opfs, fallback};
+    await formatRefusal(store, 'short-slots', true);
+    await formatRefusal(store, 'run-missing-longest-key', false);
+    const batches = [];
+    for (const size of [1000, 8000]) batches.push(await countMany(size, 'none'));
+    return {faults, maintenance, opfs, fallback, batches};
   } finally { store.stop(); memory.stop(); }
 }
 
@@ -459,12 +522,32 @@ async function countCommit(name, size, seed) {
   } finally { store.stop(); }
 }
 
+async function countMany(size, seed) {
+  const store = worker(seed);
+  try {
+    await open(store, `batch-law-${seed}-${size}`);
+    await populate(store, size);
+    await settle(store, 'batch law never published its run');
+    const keys = Array.from({length: 100}, (_, i) => keyFor((i * 17) % 22));
+    const bytes = keyPacket([...keys, [0]]);
+    const start = performance.now();
+    const reply = await store.send('get_many', {bytes, count: true});
+    const ms = performance.now() - start;
+    if (!reply.ok) throw Error(`batched lookup refused: ${reply.refusal.kind}`);
+    same(reply.value, [...keys.map(() => contents(41)), null], 'counted batch answers');
+    same(reply.counts.calls, {read: 2}, 'batched lookup crossed the host for something besides distinct blocks');
+    same(reply.counts.readBytes, 2 * (11 * (40 + 300 + 6) + 4), 'batched lookup read the distinct block bytes');
+    return {retained: size, ...reply.counts, ms};
+  } finally { store.stop(); }
+}
+
 export async function workLaw() {
   const rows = [];
   for (const size of [1000, 8000]) {
     await seeded(() => countCommit(`law-calls-${size}`, size, 'calls'), 'strict commit exceeded its import bound');
     await seeded(() => countCommit(`law-copies-${size}`, size, 'copies'), 'strict commit exceeded its transfer copy bound');
     rows.push(await countCommit(`law-real-${size}`, size, 'none'));
+    await seeded(() => countMany(size, 'batch-reads'), 'batched lookup crossed the host for something besides distinct blocks');
   }
   return rows;
 }

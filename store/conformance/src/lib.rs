@@ -188,7 +188,7 @@ fn drive_with_batch(
             Refusal::ReservedKey,
         ),
         (
-            Operation::Put(vec![0], vec![0; MAX_BATCH_BYTES]),
+            Operation::Put(vec![0], vec![0; MAX_BATCH_BYTES - 6]),
             Refusal::BatchOutOfBounds,
         ),
     ] {

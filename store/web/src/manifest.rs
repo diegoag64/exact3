@@ -33,7 +33,7 @@ fn payload_end(bytes: &[u8]) -> Option<usize> {
     let end = 64 + count.min(16) * 4;
     (count <= 16
         && checksum(&[bytes.get(..end)?]) == u32_at(bytes, end)?
-        && (bytes.len() != MAX_BYTES || bytes[end + 4..].iter().all(|&byte| byte == 0)))
+        && bytes[end + 4..].iter().all(|&byte| byte == 0))
     .then_some(end)
 }
 
@@ -112,7 +112,7 @@ fn read(files: &mut impl FileLayer, slot: FileNumber) -> Result<Slot, Refusal> {
         Ok(_) | Err(Refusal::CannotRecover(_)) => return Ok(Slot::Torn),
         Err(error) => return Err(error),
     }
-    let Some(end) = payload_end(bytes).filter(|_| extent <= MAX_BYTES as u64) else {
+    let Some(end) = payload_end(bytes).filter(|_| extent == MAX_BYTES as u64) else {
         return Ok(Slot::Torn);
     };
     if end > 64 + 2 * 4 {

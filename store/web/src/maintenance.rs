@@ -1,5 +1,5 @@
 use super::format::{boundary, damage, file_error, header, Checksum, ENTRY_HEADER, UNIT};
-use super::run::{self, Block, BlockBuilder, Cursor, Run};
+use super::run::{self, BlockBuilder, Cursor, Index, Run};
 use super::{advance, log, publish, required_writer, Rows, WebStore};
 use exact_store_api::Refusal;
 use exact_store_files::{FileInventory, FileLayer, FileNumber};
@@ -22,9 +22,8 @@ pub(crate) struct Rewrite {
     stage: Stage,
     after: Vec<u8>,
     cursor: Cursor,
-    blocks: Vec<Block>,
     block: BlockBuilder,
-    index: Vec<u8>,
+    index: Index,
     index_checksum: Checksum,
     pending: Vec<u8>,
     written: usize,
@@ -42,22 +41,20 @@ impl Rewrite {
             stage: Stage::Rows,
             after: Vec::new(),
             cursor: Cursor::new(0..usize::MAX, false),
-            blocks: Vec::new(),
             block: BlockBuilder::default(),
-            index: Vec::new(),
+            index: Index::default(),
             index_checksum: Checksum::default(),
             pending: header(3),
             written: 0,
         }
     }
 
-    fn queue_block(&mut self) {
-        let (bytes, block) = std::mem::take(&mut self.block).finish(self.offset);
-        let previous = self.index.len();
-        block.encode(&mut self.index);
-        self.index_checksum.update(&self.index[previous..]);
-        self.blocks.push(block);
-        self.pending = bytes;
+    fn queue_block(&mut self) -> Result<(), Refusal> {
+        let previous = self.index.encoded().len();
+        self.pending = std::mem::take(&mut self.block).finish(self.offset, &mut self.index)?;
+        self.index_checksum
+            .update(&self.index.encoded()[previous..]);
+        Ok(())
     }
 
     fn slice(
@@ -89,8 +86,12 @@ impl Rewrite {
             .range::<[u8], _>((Excluded(after.as_slice()), Unbounded))
             .peekable();
         while output > 0 {
-            if self.written < self.pending.len() {
-                let left = &self.pending[self.written..];
+            let pending = match self.stage {
+                Stage::Footer { .. } => self.index.encoded(),
+                _ => &self.pending,
+            };
+            if self.written < pending.len() {
+                let left = &pending[self.written..];
                 let count = output.min(left.len());
                 let next = self.offset.checked_add(count as u64).ok_or(Refusal::Full)?;
                 files
@@ -127,7 +128,7 @@ impl Rewrite {
                         (Some(key), None) | (None, Some(key)) => key,
                         (None, None) => {
                             if !self.block.bytes.is_empty() {
-                                self.queue_block();
+                                self.queue_block()?;
                             }
                             self.stage = Stage::Index;
                             continue;
@@ -149,7 +150,7 @@ impl Rewrite {
                     };
                     if let Some(value) = value {
                         if !self.block.fits(key, value) {
-                            self.queue_block();
+                            self.queue_block()?;
                             continue;
                         }
                         self.block.push(key, value);
@@ -173,14 +174,11 @@ impl Rewrite {
                     }
                 }
                 Stage::Index => {
-                    self.index
-                        .extend(self.index_checksum.finish().to_le_bytes());
-                    let index_len = u32::try_from(self.index.len()).map_err(|_| Refusal::Full)?;
+                    let index_len = self.index.seal(self.index_checksum.finish())?;
                     self.stage = Stage::Footer {
                         index_at: self.offset,
                         index_len,
                     };
-                    self.pending = std::mem::take(&mut self.index);
                 }
                 Stage::Footer {
                     index_at,
@@ -212,7 +210,6 @@ impl Rewrite {
 pub(crate) struct Retired {
     pub(crate) files: [Option<FileNumber>; 2],
     rows: Rows,
-    blocks: Vec<Block>,
 }
 
 impl Retired {
@@ -221,13 +218,11 @@ impl Retired {
             if let Some((key, value)) = self.rows.map.pop_first() {
                 budget =
                     budget.saturating_sub(ENTRY_HEADER + key.len() + value.map_or(0, |v| v.len()));
-            } else if let Some(block) = self.blocks.pop() {
-                budget = budget.saturating_sub(14 + block.first.len());
             } else {
                 break;
             }
         }
-        self.rows.map.is_empty() && self.blocks.is_empty()
+        self.rows.map.is_empty()
     }
 }
 
@@ -304,7 +299,10 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         if self.rewrite.is_none() {
             return self.freeze_step();
         }
-        let rewrite = self.rewrite.as_mut().expect("rewrite present");
+        let rewrite = self
+            .rewrite
+            .as_mut()
+            .ok_or_else(|| damage("missing rewrite"))?;
         let files = self.files.get_mut();
         if let Some(file) = rewrite.ready() {
             self.publish_run(file)?;
@@ -355,7 +353,9 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
                 *missing = Some(index);
             }
         }
-        absent.sort_unstable();
+        if absent[0] > absent[1] {
+            absent.swap(0, 1);
+        }
         for index in absent.into_iter().flatten().rev() {
             self.quota.forget_removed(finished.swap_remove(index));
         }
@@ -446,7 +446,10 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
     }
 
     fn publish_run(&mut self, file: run::File) -> Result<(), Refusal> {
-        let rewrite = self.rewrite.as_mut().expect("rewrite ready");
+        let rewrite = self
+            .rewrite
+            .as_mut()
+            .ok_or_else(|| damage("missing rewrite"))?;
         let next = self
             .state
             .next
@@ -487,15 +490,14 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
             .rewrite
             .take()
             .ok_or_else(|| damage("published run lost its index"))?;
-        let run = self.run.replace(Run {
+        self.run = Some(Run {
             file,
-            blocks: rewrite.blocks,
+            index: rewrite.index,
             max_key: rewrite.max_key,
         });
         self.retired = Some(Retired {
             files: [self.state.frozen, self.state.run.map(|run| run.number)],
             rows: std::mem::take(&mut self.frozen),
-            blocks: run.map_or_else(Vec::new, |run| run.blocks),
         });
         if let Some(file) = self.state.frozen {
             self.quota.retire(file, self.frozen_extent);
