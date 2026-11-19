@@ -85,22 +85,39 @@ before it moves the directory origin's signed head (LLP 1172.025.001).
 
 ```text
 exact-toolchain-publish PACK QUALIFICATIONS ORIGIN COMMIT HEAD_SHA256_OR_ABSENT PRIVATE_KEY_DER
+exact-toolchain-publish --withdraw QUALIFICATIONS ORIGIN COMMIT HEAD_SHA256 PRIVATE_KEY_DER
+exact-toolchain-publish --repair-head ORIGIN PRIVATE_KEY_DER [PACK]
 exact update --check
 exact update
 ```
 
 Create the directory origin before publishing. Pass the SHA-256 of its current
 `head.json`, or `absent` for the first publication. Keep the PKCS#8 signing
-key outside the checkout. Build the bootstrap, CLI and publisher with
+key in a directory of its own, outside the checkout: the publisher writes
+the ledger and a copy of each signed commit record beside it. Back them
+up together. The origin, pack, qualification and signer directories must be
+separate, none inside another; so must the origin, the cache and the app,
+except a cache under its app. Build the bootstrap, CLI and publisher with
 `EXACT_TOOLCHAIN_PUBLIC_KEY_HEX` set to the 32-byte Ed25519 public key in hex.
 A debug build without a compiled pin can use `EXACT_TOOLCHAIN_DEV_PUBLIC_KEY_HEX`
 for a development origin. Set `EXACT_TOOLCHAIN_ORIGIN` to the directory for
 `exact update`. The bootstrap takes that directory as its existing `ORIGIN`
 argument and accepts `-- update [--check]` even for a pack predating the verb.
+The CLI uses `EXACT_TOOLCHAIN_CACHE` if set, or `.exact/toolchain` under the app.
 
 An exact repeat reports current. A signed move to an older pack at a higher
-sequence is applied as a withdrawal. To republish a retained release, pass
-the publication origin as PACK and supply the original qualification. An
+sequence is applied as a withdrawal. To republish a retained release, use
+`--withdraw` with its original qualification; it restores a missing or
+changed commit record from the signer's copy. Use `--repair-head` to
+restore the last ledger entry after an interrupted publication. Both verify
+each archive first and name one that is missing or changed; pass the pack
+again to restore it. An origin object replaced over other bytes is printed
+as `Replaced <name>: the origin held other bytes`. Repair replaces whatever
+is at `head.json`, except a directory, which it refuses with the action to
+take. The hourly unit `toolchain-seeds` runs
+`python3 toolchain/tests/seeds.py SCRATCH`, which applies
+each patch in `tests/seeds/` to a copy of the source, builds it and
+requires the attack test it names to fail. An
 app staying on its existing pin can
 still run the verified cache, and the bootstrap names the cached pin.
 

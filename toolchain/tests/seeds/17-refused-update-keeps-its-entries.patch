@@ -1,0 +1,14 @@
+# closes: A refused update removes the cache entries it created.
+# test: test_refused_update_leaves_no_cache_entry
+# expect: .tar.gz
+--- a/toolchain/src/cache_update.rs
++++ b/toolchain/src/cache_update.rs
+@@ -120,7 +120,7 @@
+ 
+ impl Drop for CacheUpdate {
+     fn drop(&mut self) {
+-        if !self.committed {
++        if !self.committed && self.archives.is_empty() {
+             for tree in self.installed.iter().rev() {
+                 let _ = fs::remove_dir_all(tree);
+             }

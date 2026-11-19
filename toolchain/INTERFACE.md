@@ -26,7 +26,8 @@ admission for the bootstrap and CLI with the compiled public key.
 
 Source ceilings are recorded in `pieces.toml` and LLP 1172.025.001.
 Acceptance: `cargo test -p exact-toolchain`; retained mutations are in
-`tests/archive.rs`. Packing and fifteen-run readings are hourly; manifest,
+`tests/archive.rs`, and for the publisher and updater in `tests/seeds/`,
+one patch per closing check, run by `tests/seeds.py`. Packing and fifteen-run readings are hourly; manifest,
 part and cache checks block. `pack.py` builds only a clean commit under a local
 origin in the home directory. The blocking directory publication check runs
 from `loop/tables/units/toolchain-publish.toml`.

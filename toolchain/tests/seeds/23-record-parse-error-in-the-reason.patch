@@ -1,0 +1,15 @@
+# closes: A commit record's parse refusal is a fixed reason.
+# test: test_nothing_unsigned_reaches_a_terminal
+# expect: unsigned bytes reached the terminal
+--- a/toolchain/src/release.rs
++++ b/toolchain/src/release.rs
+@@ -237,7 +237,8 @@
+                 "repair the pack's commit, target or archive pins",
+             )
+         };
+-        let row: Self = serde_json::from_slice(bytes).map_err(|_| invalid())?;
++        let row: Self = serde_json::from_slice(bytes)
++            .map_err(|error| refuse("toolchain.record-invalid", error))?;
+         if row.commit != commit
+             || row.target != TARGET
+             || row

@@ -3308,6 +3308,15 @@ Its result, when it passes:
     "commit": {
       "type": "string"
     },
+    "head_age_seconds": {
+      "type": "integer"
+    },
+    "head_age_warning": {
+      "type": "boolean"
+    },
+    "head_future_seconds": {
+      "type": "integer"
+    },
     "previous": {
       "type": "string"
     },
@@ -3330,7 +3339,10 @@ Its result, when it passes:
     "previous",
     "toolchain",
     "commit",
-    "sequence"
+    "sequence",
+    "head_age_seconds",
+    "head_future_seconds",
+    "head_age_warning"
   ],
   "type": "object"
 }

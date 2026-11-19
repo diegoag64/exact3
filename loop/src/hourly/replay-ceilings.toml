@@ -12,6 +12,7 @@ ceiling = 100
 grow = [
   [4, "The current web control and route rows add four shared writers."],
   [2, "The integrated store and toolchain rows add shared writers."],
+  [2, "The toolchain seed row and the whole publish file as its own hourly row each build what they run."],
 ]
 
 [measured_seconds]

@@ -1,0 +1,22 @@
+# closes: A retained cache entry's files have a real fsync before the pin's rename.
+# test: test_retained_entry_is_synced_before_the_pin
+# expect: the pin was renamed before
+# platform: linux
+--- a/toolchain/src/cache_update.rs
++++ b/toolchain/src/cache_update.rs
+@@ -90,7 +90,6 @@
+                         "repair the retained cache archive",
+                     ));
+                 }
+-                sync_dir(&blob)?;
+             } else {
+                 fs::hard_link(self.stage.path().join(name), &blob).map_err(io)?;
+                 self.linked.push(blob);
+@@ -98,7 +97,6 @@
+             let tree = self.cache.join(hash);
+             if exists(&tree)? {
+                 cache::check(&tree, hash)?;
+-                sync_tree(&tree)?;
+             } else {
+                 fs::rename(self.stage.path().join(hash), &tree).map_err(io)?;
+                 self.installed.push(tree);

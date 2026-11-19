@@ -1,0 +1,24 @@
+# closes: The head is staged under the origin only after its ledger row is durable.
+# test: test_no_signed_head_before_its_ledger_row
+# expect: signed head(s) under the origin for a sequence the ledger did not
+# platform: linux
+--- a/toolchain/src/publish.rs
++++ b/toolchain/src/publish.rs
+@@ -398,6 +398,7 @@
+             "keep the signed head within 512 bytes",
+         ));
+     }
++    let stage = Staged::new(&lock, &bytes)?;
+     signer.keep(&head.record_sha256, &record)?;
+     objects.install()?;
+     places.confirm()?;
+@@ -405,7 +406,8 @@
+     let durable = signer
+         .ledger
+         .append(&signer.path, &signer.directory, &bytes)?;
+-    expose(&lock, &bytes, durable)?;
++    let _ = (durable, expose);
++    stage.replace(Path::new(HEAD_FILE))?;
+     Ok(head)
+ }
+ 

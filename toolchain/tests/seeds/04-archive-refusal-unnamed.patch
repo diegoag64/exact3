@@ -1,0 +1,17 @@
+# closes: An archive's refusal names the archive.
+# test: test_enlarged_origin_archive
+# expect: the size refusal does not name the archive
+--- a/toolchain/src/release.rs
++++ b/toolchain/src/release.rs
+@@ -274,8 +274,9 @@
+             let named =
+                 |e: Refusal| refuse(e.code, format!("{}.tar.gz: {}", archive.hash, e.reason));
+             let bytes =
+-                read_blob(root, &archive.hash, Some(archive.archive_bytes)).map_err(named)?;
+-            let (manifest, files) = unpack(&bytes, &archive.hash, TARGET).map_err(named)?;
++                read_blob(root, &archive.hash, Some(archive.archive_bytes))?;
++            let (manifest, files) = unpack(&bytes, &archive.hash, TARGET)?;
++            let _ = named;
+             self.check_manifest(name, &manifest)?;
+             accept(VerifiedArchive {
+                 hash: archive.hash.clone(),

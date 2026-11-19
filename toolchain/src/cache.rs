@@ -1,7 +1,43 @@
 //! Completion is published last; warm admission reads metadata, never payload bytes.
-use crate::{io, refuse, Result};
+use crate::{io, refuse, Files, Manifest, Result};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, fs, os::unix::fs::MetadataExt, path::Path};
+use std::{
+    collections::BTreeMap,
+    fs::{self, File, Permissions},
+    os::unix::fs::{MetadataExt, PermissionsExt},
+    path::Path,
+};
+
+pub fn lock(cache: &Path) -> Result<File> {
+    let lock = File::open(cache).map_err(io)?;
+    lock.lock().map_err(io)?;
+    Ok(lock)
+}
+
+pub fn write_tree(
+    root: &Path,
+    hash: &str,
+    archive_bytes: u64,
+    manifest: &Manifest,
+    files: Files,
+) -> Result<()> {
+    for (name, (content, exec)) in files {
+        let path = root.join(name);
+        fs::create_dir_all(path.parent().expect("a payload has a parent")).map_err(io)?;
+        fs::write(&path, content).map_err(io)?;
+        fs::set_permissions(
+            path,
+            Permissions::from_mode(if exec { 0o755 } else { 0o644 }),
+        )
+        .map_err(io)?;
+    }
+    fs::write(
+        root.join("manifest.json"),
+        serde_json::to_vec(manifest).map_err(io)?,
+    )
+    .map_err(io)?;
+    complete(root, hash, archive_bytes)
+}
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 struct Stamp {

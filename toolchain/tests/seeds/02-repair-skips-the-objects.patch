@@ -1,0 +1,14 @@
+# closes: Repair authenticates the record and each archive before restoring the head.
+# test: test_repair_verifies_what_it_restores
+# expect: ('toolchain.hash-mismatch', 'Published
+--- a/toolchain/src/publish.rs
++++ b/toolchain/src/publish.rs
+@@ -423,7 +423,7 @@
+     // The row may be one whose rename a stopped publisher never made durable.
+     let durable = signer.settle(&signer.path)?;
+     let pack = pack.map(|_| directory(CWD, places.path(2))).transpose()?;
+-    prepare(&lock, pack.as_ref(), &head.commit, &record)?.install()?;
++    let _ = (&record, &pack);
+     places.confirm()?;
+     let bytes = serde_json::to_vec(head).map_err(io)?;
+     expose(&lock, &bytes, durable)?;

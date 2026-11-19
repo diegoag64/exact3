@@ -1,12 +1,15 @@
+use crate::cache_update::CacheUpdate;
+use crate::local::{directory, read_app, separate};
 use crate::release::{
-    commit_path, read, read_record, staged_file, trusted_key, verify_head, CommitRecord,
-    ReleaseReceipt, HEAD_FILE, HEAD_LIMIT,
+    commit_path, read_at, read_record, signed_message, staged_file, sync_after_replace,
+    trusted_key, unix_time, verify_head, CommitRecord, ReleaseReceipt, HEAD_FILE, HEAD_LIMIT,
 };
 use crate::{digest, io, pin_from, refuse, Result};
-use serde::Serialize;
+use rustix::fs::CWD;
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::{
-    fs::{self, File},
+    fs::{File, Metadata},
     path::Path,
 };
 
@@ -25,23 +28,77 @@ pub struct Update {
     pub toolchain: String,
     pub commit: String,
     pub sequence: u64,
+    pub head_age_seconds: u64,
+    pub head_future_seconds: u64,
+    pub head_age_warning: bool,
+}
+
+const HEAD_WARNING_SECONDS: u64 = 3 * 24 * 60 * 60;
+const FUTURE_ALLOWANCE_SECONDS: u64 = 5 * 60;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedReceipt {
+    sequence: u64,
+    head_sha256: String,
+    signed_at: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct SavedRelease {
+    #[serde(
+        default,
+        rename = "toolchainRelease",
+        deserialize_with = "present_receipt"
+    )]
+    receipt: Option<SavedReceipt>,
+}
+
+fn present_receipt<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<SavedReceipt>, D::Error> {
+    SavedReceipt::deserialize(deserializer).map(Some)
 }
 
 impl Update {
     pub fn text(&self) -> String {
-        match self.status {
+        let status = match self.status {
             Status::Current => format!("Toolchain {} is current", self.toolchain),
             Status::Available => format!(
                 "Toolchain {} is available; retaining {}",
                 self.toolchain, self.previous
             ),
             Status::Updated => format!("Updated toolchain to {}", self.toolchain),
+        };
+        let warning = if self.head_age_warning {
+            "\nWarning: the origin head is older than three days and may be stale."
+        } else {
+            ""
+        };
+        if self.head_future_seconds > FUTURE_ALLOWANCE_SECONDS {
+            return format!(
+                "{status}\nHead signed in the future by {} s; check this clock and the signer's.",
+                self.head_future_seconds
+            );
         }
+        format!(
+            "{status}\nHead signed {} seconds ago.{warning}",
+            self.head_age_seconds
+        )
     }
 }
 
 pub fn update(app: &Path, origin: &Path, check: bool) -> Result<Update> {
-    let _lock = if check {
+    let cache = std::env::var_os("EXACT_TOOLCHAIN_CACHE")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| app.join(".exact/toolchain"));
+    update_in_cache(app, origin, &cache, check)
+}
+
+pub fn update_in_cache(app: &Path, origin: &Path, cache: &Path, check: bool) -> Result<Update> {
+    let places = separate(&[origin, cache, app], Some((2, 1)))?;
+    let (origin, cache, app) = (places.path(0), places.path(1).to_owned(), places.path(2));
+    let lock = if check {
         None
     } else {
         let lock = File::open(app).map_err(io)?;
@@ -52,11 +109,17 @@ pub fn update(app: &Path, origin: &Path, check: bool) -> Result<Update> {
         Some(lock)
     };
     let path = app.join("app.json");
-    let original = fs::read(&path).map_err(io)?;
-    let mut config: Value = serde_json::from_slice(&original).map_err(io)?;
+    let (original, _) = read_app(&path)?;
+    let invalid = || refuse("toolchain.receipt-invalid", "repair the saved head receipt");
+    let mut config: Value = serde_json::from_slice(&original)
+        .map_err(|_| refuse("toolchain.app-invalid", "repair app.json: it is not JSON"))?;
     let previous = pin_from(&config)?;
-    let bytes = read(
-        &origin.join(HEAD_FILE),
+    let saved: SavedRelease = serde_json::from_slice(&original).map_err(|_| invalid())?;
+    let origin =
+        directory(CWD, origin).map_err(|error| refuse("toolchain.offline", error.reason))?;
+    let bytes = read_at(
+        &origin,
+        Path::new(HEAD_FILE),
         HEAD_LIMIT,
         "head",
         "toolchain.offline",
@@ -64,30 +127,31 @@ pub fn update(app: &Path, origin: &Path, check: bool) -> Result<Update> {
     let head = verify_head(&bytes, &trusted_key()?)?;
     let receipt = ReleaseReceipt {
         sequence: head.sequence,
-        head_sha256: digest(&bytes),
+        head_sha256: digest(signed_message(&head).as_bytes()),
+        signed_at: head.signed_at,
     };
-    let current = if let Some(known) = config.get("toolchainRelease") {
-        let known: ReleaseReceipt = serde_json::from_value(known.clone())
-            .map_err(|e| refuse("toolchain.receipt-invalid", e))?;
+    let current = if let Some(known) = saved.receipt {
         if known.sequence == 0 || !crate::hex(&known.head_sha256, 64) {
-            return Err(refuse(
-                "toolchain.receipt-invalid",
-                "repair the saved head receipt",
-            ));
+            return Err(invalid());
         }
+        // A receipt without a signing time is still a floor: only a head above it is accepted.
+        let same = known.signed_at == Some(receipt.signed_at)
+            && known.sequence == receipt.sequence
+            && known.head_sha256 == receipt.head_sha256;
         if head.sequence < known.sequence
-            || (head.sequence == known.sequence
-                && (known != receipt || previous != head.core_sha256))
+            || (head.sequence == known.sequence && !(same && previous == head.core_sha256))
         {
             return Err(refuse(
                 "toolchain.head-stale",
                 format!("expected a head above sequence {}", known.sequence),
             ));
         }
-        known == receipt
+        same
     } else {
         false
     };
+    let now = unix_time()?;
+    let head_age_seconds = now.saturating_sub(head.signed_at);
     let mut result = Update {
         status: if current {
             Status::Current
@@ -98,11 +162,14 @@ pub fn update(app: &Path, origin: &Path, check: bool) -> Result<Update> {
         toolchain: format!("sha256:{}", head.core_sha256),
         commit: head.commit,
         sequence: head.sequence,
+        head_age_seconds,
+        head_future_seconds: head.signed_at.saturating_sub(now),
+        head_age_warning: head_age_seconds > HEAD_WARNING_SECONDS,
     };
     if check || current {
         return Ok(result);
     }
-    let record = read_record(origin, &commit_path(&result.commit)?)?;
+    let record = read_record(&origin, &commit_path(&result.commit)?)?;
     if digest(&record) != head.record_sha256 {
         return Err(refuse(
             "toolchain.hash-mismatch",
@@ -116,20 +183,35 @@ pub fn update(app: &Path, origin: &Path, check: bool) -> Result<Update> {
             "core pin differs from the signed head",
         ));
     }
-    record.verify_archives(origin, |_, _| Ok(()))?;
-    let metadata = fs::symlink_metadata(&path).map_err(io)?;
-    if !metadata.is_file() || fs::read(&path).map_err(io)? != original {
-        return Err(refuse(
-            "toolchain.app-changed",
-            "retry from an unchanged regular app.json",
-        ));
-    }
+    let mut cache = CacheUpdate::new(cache)?;
+    record.verify_archives(&origin, |archive| cache.stage(archive))?;
+    let metadata = confirm_app(&path, &original)?;
     config["toolchain"] = Value::from(result.toolchain.clone());
     config["toolchainRelease"] = serde_json::to_value(receipt).map_err(io)?;
     let mut next = serde_json::to_vec_pretty(&config).map_err(io)?;
     next.push(b'\n');
     let stage = staged_file(app, &next, metadata.permissions())?;
+    cache.publish()?;
+    confirm_app(&path, &original)?;
+    places.confirm()?;
     stage.persist(&path).map_err(io)?;
+    cache.commit();
+    sync_after_replace(
+        lock.as_ref().expect("applying holds the app lock"),
+        "app.json",
+    )?;
     result.status = Status::Updated;
     Ok(result)
+}
+
+fn confirm_app(path: &Path, original: &[u8]) -> Result<Metadata> {
+    let (current, metadata) =
+        read_app(path).map_err(|e| refuse("toolchain.app-changed", e.reason))?;
+    if current != original {
+        return Err(refuse(
+            "toolchain.app-changed",
+            "retry from an unchanged regular app.json",
+        ));
+    }
+    Ok(metadata)
 }

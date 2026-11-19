@@ -1,0 +1,14 @@
+# closes: A pack that disagrees with the qualification's record hash is refused.
+# test: test_qualification_names_the_record
+# expect: ('toolchain.qualification-record', 'Published
+--- a/toolchain/src/publish.rs
++++ b/toolchain/src/publish.rs
+@@ -367,7 +367,7 @@
+             "this commit already has a signed record with other bytes",
+         ));
+     }
+-    if qualified.is_some_and(|hash| hash != record_hash) {
++    if qualified.is_some_and(|hash| hash != record_hash && hash.is_empty()) {
+         return Err(refusal(
+             "toolchain.qualification-record",
+             "supply the pack whose commit record the qualification names",

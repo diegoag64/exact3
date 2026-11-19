@@ -81,13 +81,22 @@ fn run() -> Result<i32> {
                 })
             }
         };
-        println!("{}", update(&app, Path::new(&origin), check)?.text());
+        println!(
+            "{}",
+            update_in_cache(&app, Path::new(&origin), Path::new(&args[2]), check)?.text()
+        );
         return Ok(0);
+    }
+    if !origin.contains("://") {
+        local::separate(&[origin.as_ref(), args[2].as_ref(), &app], Some((2, 1)))?;
     }
     let f = Fetch {
         hash: pin(&app)?,
         origin,
-        cache: PathBuf::from(&args[2]),
+        cache: std::path::absolute(&args[2]).map_err(|e| Refusal {
+            code: "toolchain.cache-invalid",
+            reason: e.to_string(),
+        })?,
         target: TARGET.into(),
     };
     let installed = if verify_requested {
@@ -145,6 +154,7 @@ fn run() -> Result<i32> {
         .current_dir(app)
         .env("PATH", path)
         .env("EXACT_TOOLCHAIN_ROOT", &directory)
+        .env("EXACT_TOOLCHAIN_CACHE", &f.cache)
         .env("EXACT_TOOLCHAIN_ORIGIN", &f.origin)
         .exec();
     Err(Refusal {

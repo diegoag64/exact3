@@ -1,0 +1,13 @@
+# closes: A reused cache entry is synced once, not more (the counted bound).
+# test: test_reused_cache_entry_is_synced
+# expect: synced [1, 2] times before the pin moved
+--- a/toolchain/src/cache_update.rs
++++ b/toolchain/src/cache_update.rs
+@@ -99,6 +99,7 @@
+             if exists(&tree)? {
+                 cache::check(&tree, hash)?;
+                 sync_tree(&tree)?;
++                sync_tree(&tree)?;
+             } else {
+                 fs::rename(self.stage.path().join(hash), &tree).map_err(io)?;
+                 self.installed.push(tree);

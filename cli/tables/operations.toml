@@ -1718,13 +1718,16 @@ output = '''
 {
   "type": "object",
   "additionalProperties": false,
-  "required": ["status", "previous", "toolchain", "commit", "sequence"],
+  "required": ["status", "previous", "toolchain", "commit", "sequence", "head_age_seconds", "head_future_seconds", "head_age_warning"],
   "properties": {
     "status": {"enum": ["available", "current", "updated"]},
     "previous": {"type": "string"},
     "toolchain": {"type": "string"},
     "commit": {"type": "string"},
-    "sequence": {"type": "integer"}
+    "sequence": {"type": "integer"},
+    "head_age_seconds": {"type": "integer"},
+    "head_future_seconds": {"type": "integer"},
+    "head_age_warning": {"type": "boolean"}
   }
 }
 '''

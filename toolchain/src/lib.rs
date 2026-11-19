@@ -1,6 +1,8 @@
 //! Local toolchain archive and verified cache (LLP 1172.025 A1).
 pub use exact_toolchain_api::*;
 mod cache;
+mod cache_update;
+pub mod local;
 mod parts;
 pub mod release;
 mod update;
@@ -13,7 +15,7 @@ use std::{
     io::{Read, Write},
     path::Path,
 };
-pub use update::{update, Status, Update};
+pub use update::{update, update_in_cache, Status, Update};
 
 const LIMIT: u64 = 512 * 1024 * 1024;
 pub const TARGET: &str = "x86_64-unknown-linux-gnu";
@@ -276,9 +278,19 @@ pub fn install(f: &Fetch) -> Result<Installed> {
             "expected sha256: followed by 64 lowercase hex digits",
         ));
     }
-    fs::create_dir_all(&f.cache).map_err(io)?;
-    let directory = f.cache.join(&f.hash);
-    let archive = f.cache.join(format!("{}.tar.gz", f.hash));
+    let origin = Path::new(&f.origin);
+    let places = if f.origin.contains("://") {
+        None
+    } else {
+        Some(local::separate(&[origin, &f.cache], None)?)
+    };
+    let (origin, cache) = match &places {
+        Some(places) => (places.path(0), places.path(1).to_owned()),
+        None => (origin, f.cache.clone()),
+    };
+    fs::create_dir_all(&cache).map_err(io)?;
+    let directory = cache.join(&f.hash);
+    let archive = cache.join(format!("{}.tar.gz", f.hash));
     if directory.try_exists().map_err(io)? {
         cache::check(&directory, &f.hash)?;
         return Ok(Installed {
@@ -287,7 +299,7 @@ pub fn install(f: &Fetch) -> Result<Installed> {
         });
     }
     let bytes = if !f.origin.contains("://") {
-        release::read_blob(Path::new(&f.origin), &f.hash)?
+        release::read_blob(&local::directory(rustix::fs::CWD, origin)?, &f.hash, None)?
     } else {
         if !f.origin.starts_with("http://127.0.0.1:") {
             return Err(refuse(
@@ -324,26 +336,11 @@ pub fn install(f: &Fetch) -> Result<Installed> {
         bytes
     };
     let (manifest, files) = unpack(&bytes, &f.hash, &f.target)?;
-    cache::sweep(&f.cache)?;
-    let stage = cache::stage(&f.cache, &f.hash)?;
+    let _lock = cache::lock(&cache)?;
+    cache::sweep(&cache)?;
+    let stage = cache::stage(&cache, &f.hash)?;
     let result = (|| {
-        for (name, (content, exec)) in files {
-            let path = stage.join(name);
-            fs::create_dir_all(path.parent().unwrap()).map_err(io)?;
-            fs::write(&path, content).map_err(io)?;
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(
-                path,
-                fs::Permissions::from_mode(if exec { 0o755 } else { 0o644 }),
-            )
-            .map_err(io)?;
-        }
-        fs::write(
-            stage.join("manifest.json"),
-            serde_json::to_vec(&manifest).map_err(io)?,
-        )
-        .map_err(io)?;
-        cache::complete(&stage, &f.hash, bytes.len() as u64)?;
+        cache::write_tree(&stage, &f.hash, bytes.len() as u64, &manifest, files)?;
         let temp_archive = stage.join(".archive");
         fs::write(&temp_archive, &bytes).map_err(io)?;
         fs::rename(temp_archive, archive).map_err(io)?;
@@ -360,7 +357,7 @@ pub fn install(f: &Fetch) -> Result<Installed> {
 }
 pub fn pin(app: &Path) -> Result<String> {
     let manifest: serde_json::Value =
-        serde_json::from_slice(&fs::read(app.join("app.json")).map_err(io)?).map_err(io)?;
+        serde_json::from_slice(&local::read_app(&app.join("app.json"))?.0).map_err(io)?;
     pin_from(&manifest)
 }
 fn pin_from(manifest: &serde_json::Value) -> Result<String> {

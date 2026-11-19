@@ -1,0 +1,31 @@
+# closes: The qualification's record hash is compared before anything is staged or signed.
+# test: test_qualification_names_the_record
+# expect: the pack was refused after
+--- a/toolchain/src/publish.rs
++++ b/toolchain/src/publish.rs
+@@ -365,12 +365,6 @@
+         return Err(refusal(
+             "toolchain.immutable-conflict",
+             "this commit already has a signed record with other bytes",
+-        ));
+-    }
+-    if qualified.is_some_and(|hash| hash != record_hash) {
+-        return Err(refusal(
+-            "toolchain.qualification-record",
+-            "supply the pack whose commit record the qualification names",
+         ));
+     }
+     let objects = prepare(&lock, pack.as_ref(), commit, &record)?;
+@@ -392,6 +386,12 @@
+     head.signature = signature_hex(signer.key.sign(signed_message(&head).as_bytes()).as_ref());
+     let bytes = serde_json::to_vec(&head).map_err(io)?;
+     verify_head(&bytes, &signer.trusted)?;
++    if qualified.is_some_and(|hash| hash != head.record_sha256) {
++        return Err(refusal(
++            "toolchain.qualification-record",
++            "supply the pack whose commit record the qualification names",
++        ));
++    }
+     if bytes.len() as u64 > HEAD_LIMIT {
+         return Err(refusal(
+             "toolchain.head-invalid",

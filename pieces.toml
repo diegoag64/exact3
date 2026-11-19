@@ -311,6 +311,7 @@ ceiling = 5788 # +13 routes explicit sessions through their alias for release ch
 grow = [
   [47, "The CLI encodes typed counterexamples as runnable arguments and qualifies positional targets against its operation table."],
   [23, "Dispatch the signed directory-origin update and report the proposed or accepted toolchain."],
+  [13, "Report uncertainty after a sync error and preserve the exact toolchain refusal in the envelope."],
 ]
 # +29: table-driven board commands and shared carrier registration; measured below the +220 budget.
 
@@ -1088,6 +1089,9 @@ interface = "toolchain/api/src/lib.rs"
 ceiling = 826 # Lowered to the measured manifest, parts, cache and bootstrap source.
 grow = [
   [656, "Authenticate the qualified head, publish immutable packs conditionally, and update the app pin and sequence together."],
+  [729, "Authenticate and restore the signer stream, bound reads, stage runnable updates, and name each refusal and durable boundary."],
+  [79, "Keep each signed record beside the ledger and restore the origin from it, verify what repair and withdrawal re-serve, separate directories by identity, and report earlier-form and future-dated heads."],
+  [15, "Open every directory through the path the separation resolved and compare its identity again before the ledger append and the pin write; settle the ledger before repair exposes a head; name each replaced origin object; give a stray head or a lost ledger its one action."],
 ]
 [[piece]]
 path = "vector"

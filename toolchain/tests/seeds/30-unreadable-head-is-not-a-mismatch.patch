@@ -1,0 +1,15 @@
+# closes: Whatever is at head.json and is not the ledger's last head is a mismatch whose fix is repair.
+# test: test_nothing_at_the_head_wedges_the_signer
+# expect: ('toolchain.head-ledger-mismatch', 'toolchain.head-invalid: use a regular file
+--- a/toolchain/src/publish.rs
++++ b/toolchain/src/publish.rs
+@@ -109,7 +109,8 @@
+     let path = Path::new(HEAD_FILE);
+     // Whatever is at the name and is not a readable head differs from the ledger: repair it.
+     let current = exists(origin, path)?
+-        .then(|| read_at(origin, path, HEAD_LIMIT, "head", "toolchain.io").unwrap_or_default());
++        .then(|| read_at(origin, path, HEAD_LIMIT, "head", "toolchain.io"))
++        .transpose()?;
+     let matches = match (current.as_deref(), last) {
+         (None, None) => true,
+         (Some(bytes), Some(last)) => verify_head(bytes, key).is_ok_and(|head| head == *last),

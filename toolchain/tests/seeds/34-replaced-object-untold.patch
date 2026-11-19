@@ -1,0 +1,14 @@
+# closes: Each origin object replaced over other bytes is one line of normal output.
+# test: test_replaced_objects_are_named
+# expect: the operator was told
+--- a/toolchain/src/publish.rs
++++ b/toolchain/src/publish.rs
+@@ -166,7 +166,7 @@
+         let Self(path, staged, size, differed) = self;
+         observe("write", "immutable", size);
+         staged.install(directory, &path)?;
+-        if differed {
++        if differed && shown == "-" {
+             println!(
+                 "Replaced {shown}{}: the origin held other bytes",
+                 path.display()

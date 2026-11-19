@@ -1,0 +1,14 @@
+# closes: A head this key signed over an empty ledger is a lost ledger, never a head to remove.
+# test: test_stray_head_before_the_first_publication
+# expect: a lost ledger was not named
+--- a/toolchain/src/publish.rs
++++ b/toolchain/src/publish.rs
+@@ -115,7 +115,7 @@
+         (Some(bytes), Some(last)) => verify_head(bytes, key).is_ok_and(|head| head == *last),
+         // With no row to repair from, the fix is the stray head's removal or the lost ledger's return.
+         (Some(bytes), None) => {
+-            let ours = verify_head(bytes, key).is_ok();
++            let ours = bytes.is_empty();
+             let fix = if ours { LEDGER_LOST } else { STRAY_HEAD };
+             return Err(refusal("toolchain.head-ledger-mismatch", fix));
+         }

@@ -1,17 +1,24 @@
-use super::{hex, io, refuse, unpack, Component, Manifest, Result, LIMIT, TARGET};
+use super::{hex, io, refuse, unpack, Component, Files, Manifest, Refusal, Result, LIMIT, TARGET};
+use crate::local::{directory, regular};
 pub use exact_toolchain_api::{ReleaseHead, ReleaseReceipt};
 use ring::signature::{UnparsedPublicKey, ED25519};
+use rustix::fs::CWD;
 use serde::Deserialize;
 use std::{
     collections::BTreeMap,
     fs::{self, File},
     io::{Read, Write},
     path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 pub const HEAD_FILE: &str = "head.json";
 pub const HEAD_LIMIT: u64 = 512;
-const RECORD_LIMIT: u64 = 64 * 1024;
+pub const RECORD_LIMIT: u64 = 64 * 1024;
+/// What the origin served is not a signed head of this form. No bytes of it choose another
+/// refusal, and none asks for the app's receipt (LLP 1172.025.001).
+const HEAD_SIGNATURE: &str = "repair the origin or use its signing key: the head's signature does not verify; the app's saved receipt stays as it is";
+const HEAD_INVALID: &str = "repair the origin: its head is not a signed head of the current form; the app's saved receipt stays as it is";
 pub const QUALIFICATION_LIMIT: u64 = 4 * 1024 * 1024;
 
 #[derive(Deserialize)]
@@ -29,17 +36,50 @@ pub struct CommitRecord {
     parts: BTreeMap<String, Archive>,
 }
 
+pub struct VerifiedArchive {
+    pub hash: String,
+    pub bytes: Vec<u8>,
+    pub(crate) manifest: Manifest,
+    pub(crate) files: Files,
+}
+
 pub fn read(path: &Path, limit: u64, kind: &str, code: &'static str) -> Result<Vec<u8>> {
+    read_at(CWD, path, limit, kind, code)
+}
+
+pub fn read_at(
+    parent: impl rustix::fd::AsFd,
+    path: &Path,
+    limit: u64,
+    kind: &str,
+    code: &'static str,
+) -> Result<Vec<u8>> {
+    read_object(parent, path, limit, false, kind, code)
+}
+
+fn read_object(
+    parent: impl rustix::fd::AsFd,
+    path: &Path,
+    limit: u64,
+    exact: bool,
+    kind: &str,
+    code: &'static str,
+) -> Result<Vec<u8>> {
     let reading = |e| refuse(code, format!("{kind}: {e}"));
-    let file = File::open(path).map_err(reading)?;
-    let metadata = file.metadata().map_err(reading)?;
-    let size = metadata.len();
     let invalid = if kind == "head" {
         "toolchain.head-invalid"
     } else {
         code
     };
-    if !metadata.is_file() || size > limit {
+    let (file, metadata) = regular(parent, path, code, invalid)?;
+    let size = metadata.len();
+    if exact && size != limit {
+        return Err(refuse(
+            "toolchain.archive-size",
+            format!("restore the archive with the recorded size of {limit} bytes"),
+        ));
+    }
+    if size > limit {
         return Err(refuse(
             invalid,
             format!("{kind} must be a regular file within {limit} bytes"),
@@ -73,12 +113,14 @@ pub fn commit_path(commit: &str) -> Result<PathBuf> {
             "use a 40-digit commit hash",
         ));
     }
-    Ok(Path::new("commits").join(format!("{commit}.json")))
+    Ok(PathBuf::from(format!("{commit}.json")))
 }
 
-pub fn read_record(root: &Path, path: &Path) -> Result<Vec<u8>> {
-    read(
-        &root.join(path),
+pub fn read_record(root: &File, path: &Path) -> Result<Vec<u8>> {
+    let commits = directory(root, Path::new("commits"))?;
+    read_at(
+        &commits,
+        path,
         RECORD_LIMIT,
         "record",
         "toolchain.record-invalid",
@@ -89,16 +131,18 @@ pub fn blob_path(hash: &str) -> PathBuf {
     PathBuf::from(format!("{hash}.tar.gz"))
 }
 
-pub fn read_blob(root: &Path, hash: &str) -> Result<Vec<u8>> {
+pub fn read_blob(root: &File, hash: &str, size: Option<u64>) -> Result<Vec<u8>> {
     if !hex(hash, 64) {
         return Err(refuse(
             "toolchain.hash-mismatch",
             "expected a lowercase SHA-256 hash",
         ));
     }
-    read(
-        &root.join(blob_path(hash)),
-        LIMIT,
+    read_object(
+        root,
+        &blob_path(hash),
+        size.unwrap_or(LIMIT),
+        size.is_some(),
         "archive",
         "toolchain.archive-unavailable",
     )
@@ -133,14 +177,32 @@ pub fn trusted_key() -> Result<[u8; 32]> {
 
 pub fn signed_message(head: &ReleaseHead) -> String {
     format!(
-        "exact-toolchain-head-v1\n{}\n{}\n{}\n{}\n{}\n",
-        head.sequence, head.target, head.commit, head.record_sha256, head.core_sha256
+        "exact-toolchain-head-v2\n{}\n{}\n{}\n{}\n{}\n{}\n",
+        head.sequence,
+        head.signed_at,
+        head.target,
+        head.commit,
+        head.record_sha256,
+        head.core_sha256
     )
 }
 
+pub fn unix_time() -> Result<u64> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|time| time.as_secs())
+        .map_err(|_| {
+            refuse(
+                "toolchain.clock-invalid",
+                "set the system clock after the Unix epoch",
+            )
+        })
+}
+
 pub fn verify_head(bytes: &[u8], key: &[u8; 32]) -> Result<ReleaseHead> {
-    let head: ReleaseHead =
-        serde_json::from_slice(bytes).map_err(|e| refuse("toolchain.head-invalid", e))?;
+    observe("verify", "head", 1);
+    let invalid = || refuse("toolchain.head-invalid", HEAD_INVALID);
+    let head: ReleaseHead = serde_json::from_slice(bytes).map_err(|_| invalid())?;
     if head.sequence == 0
         || commit_path(&head.commit).is_err()
         || !hex(&head.record_sha256, 64)
@@ -151,17 +213,9 @@ pub fn verify_head(bytes: &[u8], key: &[u8; 32]) -> Result<ReleaseHead> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
     {
-        return Err(refuse(
-            "toolchain.head-invalid",
-            "repair the signed head fields",
-        ));
+        return Err(invalid());
     }
-    let bad_signature = || {
-        refuse(
-            "toolchain.head-signature",
-            "verify the origin and its signing key",
-        )
-    };
+    let bad_signature = || refuse("toolchain.head-signature", HEAD_SIGNATURE);
     let signature = decode::<64>(&head.signature).ok_or_else(bad_signature)?;
     UnparsedPublicKey::new(&ED25519, key)
         .verify(signed_message(&head).as_bytes(), &signature)
@@ -177,8 +231,13 @@ pub fn verify_head(bytes: &[u8], key: &[u8; 32]) -> Result<ReleaseHead> {
 
 impl CommitRecord {
     pub fn parse(bytes: &[u8], commit: &str) -> Result<Self> {
-        let invalid = |reason| refuse("toolchain.record-invalid", reason);
-        let row: Self = serde_json::from_slice(bytes).map_err(|e| invalid(e.to_string()))?;
+        let invalid = || {
+            refuse(
+                "toolchain.record-invalid",
+                "repair the pack's commit, target or archive pins",
+            )
+        };
+        let row: Self = serde_json::from_slice(bytes).map_err(|_| invalid())?;
         if row.commit != commit
             || row.target != TARGET
             || row
@@ -189,9 +248,7 @@ impl CommitRecord {
                 .keys()
                 .any(|name| !["javascript", "browser"].contains(&name.as_str()))
         {
-            return Err(invalid(
-                "repair the pack's commit, target or archive pins".into(),
-            ));
+            return Err(invalid());
         }
         Ok(row)
     }
@@ -210,20 +267,22 @@ impl CommitRecord {
 
     pub fn verify_archives(
         &self,
-        root: &Path,
-        mut accept: impl FnMut(PathBuf, Vec<u8>) -> Result<()>,
+        root: &File,
+        mut accept: impl FnMut(VerifiedArchive) -> Result<()>,
     ) -> Result<()> {
         for (name, archive) in self.archives() {
-            let bytes = read_blob(root, &archive.hash)?;
-            if bytes.len() as u64 != archive.archive_bytes {
-                return Err(refuse(
-                    "toolchain.hash-mismatch",
-                    format!("{name} archive size differs"),
-                ));
-            }
-            let (manifest, _) = unpack(&bytes, &archive.hash, TARGET)?;
+            let named =
+                |e: Refusal| refuse(e.code, format!("{}.tar.gz: {}", archive.hash, e.reason));
+            let bytes =
+                read_blob(root, &archive.hash, Some(archive.archive_bytes)).map_err(named)?;
+            let (manifest, files) = unpack(&bytes, &archive.hash, TARGET).map_err(named)?;
             self.check_manifest(name, &manifest)?;
-            accept(blob_path(&archive.hash), bytes)?;
+            accept(VerifiedArchive {
+                hash: archive.hash.clone(),
+                bytes,
+                manifest,
+                files,
+            })?;
         }
         Ok(())
     }
@@ -265,4 +324,13 @@ pub fn staged_file(
     stage.as_file().set_permissions(mode).map_err(io)?;
     stage.as_file().sync_all().map_err(io)?;
     Ok(stage)
+}
+
+pub fn sync_after_replace(directory: &File, object: &str) -> Result<()> {
+    directory.sync_all().map_err(|error| {
+        refuse(
+            "toolchain.durability-uncertain",
+            format!("{object} was replaced but its directory could not be synced: {error}; inspect it before retrying"),
+        )
+    })
 }

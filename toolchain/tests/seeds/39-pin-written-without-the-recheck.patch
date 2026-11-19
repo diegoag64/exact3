@@ -1,0 +1,13 @@
+# closes: Each resolved directory's identity is compared again immediately before the pin is written.
+# test: test_update_uses_the_directories_it_checked
+# expect: never checked (directory replaced)
+--- a/toolchain/src/update.rs
++++ b/toolchain/src/update.rs
+@@ -193,7 +193,6 @@
+     let stage = staged_file(app, &next, metadata.permissions())?;
+     cache.publish()?;
+     confirm_app(&path, &original)?;
+-    places.confirm()?;
+     stage.persist(&path).map_err(io)?;
+     cache.commit();
+     sync_after_replace(

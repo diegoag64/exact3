@@ -1,0 +1,162 @@
+use crate::{
+    cache, digest, io, local, refuse,
+    release::{blob_path, read, VerifiedArchive},
+    Result,
+};
+use std::{
+    fs::{self, File},
+    io::ErrorKind,
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+};
+
+pub(crate) struct CacheUpdate {
+    cache: PathBuf,
+    anchor: PathBuf,
+    stage: tempfile::TempDir,
+    archives: Vec<(String, u64)>,
+    created: Vec<PathBuf>,
+    linked: Vec<PathBuf>,
+    installed: Vec<PathBuf>,
+    _lock: Option<File>,
+    committed: bool,
+}
+
+impl CacheUpdate {
+    pub(crate) fn new(cache: PathBuf) -> Result<Self> {
+        let (_, anchor) = local::resolve_cache(&cache)?;
+        let mut staging_parent = anchor.as_path();
+        if anchor == cache {
+            if let Some(parent) = cache.parent() {
+                if fs::metadata(parent).map_err(io)?.dev()
+                    == fs::metadata(&anchor).map_err(io)?.dev()
+                {
+                    staging_parent = parent;
+                }
+            }
+        }
+        let stage = tempfile::Builder::new()
+            .prefix(".update-")
+            .suffix(".stage")
+            .tempdir_in(staging_parent)
+            .map_err(io)?;
+        Ok(Self {
+            cache,
+            anchor,
+            stage,
+            archives: Vec::new(),
+            created: Vec::new(),
+            linked: Vec::new(),
+            installed: Vec::new(),
+            _lock: None,
+            committed: false,
+        })
+    }
+
+    pub(crate) fn stage(&mut self, archive: VerifiedArchive) -> Result<()> {
+        let size = archive.bytes.len() as u64;
+        let tree = self.stage.path().join(&archive.hash);
+        fs::create_dir(&tree).map_err(io)?;
+        cache::write_tree(&tree, &archive.hash, size, &archive.manifest, archive.files)?;
+        let blob = self.stage.path().join(blob_path(&archive.hash));
+        fs::write(blob, archive.bytes).map_err(io)?;
+        self.archives.push((archive.hash, size));
+        Ok(())
+    }
+
+    pub(crate) fn publish(&mut self) -> Result<()> {
+        sync_tree(self.stage.path())?;
+        let mut missing = Vec::new();
+        for directory in self.cache.ancestors().take_while(|dir| *dir != self.anchor) {
+            missing.push(directory);
+        }
+        for directory in missing.into_iter().rev() {
+            match fs::create_dir(directory) {
+                Ok(()) => self.created.push(directory.to_owned()),
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(io(e)),
+            }
+        }
+        let lock = cache::lock(&self.cache)?;
+        self._lock = Some(lock);
+        for (hash, size) in &self.archives {
+            let name = blob_path(hash);
+            let blob = self.cache.join(&name);
+            if exists(&blob)? {
+                let retained = read(&blob, *size, "cached archive", "toolchain.hash-mismatch")?;
+                if digest(&retained) != *hash {
+                    return Err(refuse(
+                        "toolchain.hash-mismatch",
+                        "repair the retained cache archive",
+                    ));
+                }
+                sync_dir(&blob)?;
+            } else {
+                fs::hard_link(self.stage.path().join(name), &blob).map_err(io)?;
+                self.linked.push(blob);
+            }
+            let tree = self.cache.join(hash);
+            if exists(&tree)? {
+                cache::check(&tree, hash)?;
+                sync_tree(&tree)?;
+            } else {
+                fs::rename(self.stage.path().join(hash), &tree).map_err(io)?;
+                self.installed.push(tree);
+            }
+        }
+        sync_dir(&self.cache)?;
+        // The cache's own name is synced once, whether this update made it or found it.
+        let found = (self.created.last() != Some(&self.cache)).then_some(&self.cache);
+        for dir in found.into_iter().chain(self.created.iter().rev()) {
+            sync_dir(dir.parent().expect("cache directories have parents"))?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn commit(&mut self) {
+        self.committed = true;
+    }
+}
+
+impl Drop for CacheUpdate {
+    fn drop(&mut self) {
+        if !self.committed {
+            for tree in self.installed.iter().rev() {
+                let _ = fs::remove_dir_all(tree);
+            }
+            for blob in self.linked.iter().rev() {
+                let _ = fs::remove_file(blob);
+            }
+            for dir in self.created.iter().rev() {
+                let _ = fs::remove_dir(dir);
+            }
+        }
+    }
+}
+
+fn exists(path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(io(e)),
+    }
+}
+
+fn sync_tree(path: &Path) -> Result<()> {
+    for child in fs::read_dir(path).map_err(io)? {
+        let child = child.map_err(io)?;
+        if child.file_type().map_err(io)?.is_dir() {
+            sync_tree(&child.path())?;
+        } else {
+            sync_dir(&child.path())?;
+        }
+    }
+    sync_dir(path)
+}
+
+fn sync_dir(path: &Path) -> Result<()> {
+    crate::release::observe("sync", &path.to_string_lossy(), 1);
+    File::open(path)
+        .and_then(|file| file.sync_all())
+        .map_err(io)
+}

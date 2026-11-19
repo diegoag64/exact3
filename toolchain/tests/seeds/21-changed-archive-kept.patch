@@ -1,0 +1,14 @@
+# closes: An origin archive that differs from its name's hash is replaced from the pack.
+# test: test_withdrawal_the_origin_cannot_veto
+# expect: the pack restores the archive once it matches
+--- a/toolchain/src/publish.rs
++++ b/toolchain/src/publish.rs
+@@ -188,7 +188,7 @@
+     let mut archives = Vec::new();
+     parsed.verify_archives(pack.unwrap_or(origin), |archive| {
+         let name = blob_path(&archive.hash);
+-        if pack.is_some() {
++        if pack.is_some() && !exists(origin, &name)? {
+             archives.extend(Pending::new(origin, origin, name, &archive.bytes)?);
+         }
+         Ok(())

@@ -1,0 +1,14 @@
+# closes: A receipt without a signing time is still a sequence floor.
+# test: test_no_refusal_asks_for_the_receipt
+# expect: ('toolchain.head-stale', 
+--- a/toolchain/src/update.rs
++++ b/toolchain/src/update.rs
+@@ -130,7 +130,7 @@
+         head_sha256: digest(signed_message(&head).as_bytes()),
+         signed_at: head.signed_at,
+     };
+-    let current = if let Some(known) = saved.receipt {
++    let current = if let Some(known) = saved.receipt.filter(|known| known.signed_at.is_some()) {
+         if known.sequence == 0 || !crate::hex(&known.head_sha256, 64) {
+             return Err(invalid());
+         }

@@ -1,0 +1,14 @@
+# closes: The client opens the origin through the path the separation resolved.
+# test: test_update_uses_the_directories_it_checked
+# expect: never checked (link retargeted)
+--- a/toolchain/src/update.rs
++++ b/toolchain/src/update.rs
+@@ -97,7 +97,7 @@
+ 
+ pub fn update_in_cache(app: &Path, origin: &Path, cache: &Path, check: bool) -> Result<Update> {
+     let places = separate(&[origin, cache, app], Some((2, 1)))?;
+-    let (origin, cache, app) = (places.path(0), places.path(1).to_owned(), places.path(2));
++    let (cache, app) = (places.path(1).to_owned(), places.path(2));
+     let lock = if check {
+         None
+     } else {

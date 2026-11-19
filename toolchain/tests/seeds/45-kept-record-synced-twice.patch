@@ -1,0 +1,13 @@
+# closes: A kept record copy and its directories are synced once per publication (the counted bound).
+# test: test_kept_record_is_synced_again
+# expect: was synced 2 times before the ledger append
+--- a/toolchain/src/publish.rs
++++ b/toolchain/src/publish.rs
+@@ -268,6 +268,7 @@
+                 .persist(&path)
+                 .map_err(io)?;
+         }
++        self.settle(&path)?;
+         self.settle(&path).map(|_| ())
+     }
+ 
