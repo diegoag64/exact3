@@ -49,6 +49,7 @@ fn seeded(name: &str, seed: Seed) -> Option<String> {
 }
 
 #[test]
+#[ignore = "hourly: full Notes CLI walk"]
 fn seeded_a_style_read_answered_from_the_last_edit_sent() {
     let step = seeded("lastedit", Seed::AnswersLastEdit);
     let read = "reopen before the edit: the colour as it was";
@@ -56,6 +57,7 @@ fn seeded_a_style_read_answered_from_the_last_edit_sent() {
 }
 
 #[test]
+#[ignore = "hourly: full Notes CLI walk"]
 fn seeded_a_close_that_answers_and_leaves_the_session_running() {
     let step = seeded("answers", Seed::AnswersClose);
     let gone = "close removes the session's socket and directory";
@@ -63,6 +65,7 @@ fn seeded_a_close_that_answers_and_leaves_the_session_running() {
 }
 
 #[test]
+#[ignore = "hourly: full Notes CLI walk"]
 fn seeded_a_reply_whose_checkpoint_names_the_wrong_turn() {
     assert_eq!(
         seeded("turn", Seed::NamesTheWrongTurn).as_deref(),
@@ -71,6 +74,7 @@ fn seeded_a_reply_whose_checkpoint_names_the_wrong_turn() {
 }
 
 #[test]
+#[ignore = "hourly: full Notes CLI walk"]
 fn seeded_a_reopen_that_replays_one_event_short() {
     assert_eq!(
         seeded("short", Seed::ReopensOneShort).as_deref(),
@@ -79,36 +83,42 @@ fn seeded_a_reopen_that_replays_one_event_short() {
 }
 
 #[test]
+#[ignore = "hourly: full Notes CLI walk"]
 fn seeded_an_answered_request_left_outstanding() {
     let step = seeded("kept", Seed::KeepsAnswered);
     assert_eq!(step.as_deref(), Some("nothing outstanding after Back"));
 }
 
 #[test]
+#[ignore = "hourly: full Notes CLI walk"]
 fn seeded_a_wait_that_reports_its_condition_held_when_it_did_not() {
     let step = seeded("false", Seed::WaitsFalsely);
     assert_eq!(step.as_deref(), Some("a wait that misses"));
 }
 
 #[test]
+#[ignore = "hourly: full Notes CLI walk"]
 fn seeded_a_back_that_does_not_report_the_cancelled_request() {
     let step = seeded("drops", Seed::DropsCancelled);
     assert_eq!(step.as_deref(), Some("Back cancels the detail request"));
 }
 
 #[test]
+#[ignore = "hourly: full Notes CLI walk"]
 fn seeded_an_open_of_the_cached_list_that_releases_a_request() {
     let step = seeded("cached", Seed::ReleasesOnOpen);
     assert_eq!(step.as_deref(), Some("open / : the cached list"));
 }
 
 #[test]
+#[ignore = "hourly: full Notes CLI walk"]
 fn seeded_a_token_edit_that_leaves_the_checkpoint_where_it_was() {
     let step = seeded("edit", Seed::EditKeepsCheckpoint);
     assert_eq!(step.as_deref(), Some("set the token: the checkpoint moves"));
 }
 
 #[test]
+#[ignore = "hourly: full Notes CLI walk"]
 fn seeded_a_reopen_that_replays_against_the_current_file() {
     let step = seeded("file", Seed::ReplaysCurrentFile);
     assert_eq!(

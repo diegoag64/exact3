@@ -441,6 +441,7 @@ fn seeded_a_wait_that_reads_the_engine_when_a_host_was_named() {
 }
 
 #[test]
+#[ignore = "hourly: full named-host CLI walk"]
 fn seeded_a_close_of_one_host_that_closes_the_session() {
     if !support::isolated() {
         return;
@@ -450,6 +451,7 @@ fn seeded_a_close_of_one_host_that_closes_the_session() {
 }
 
 #[test]
+#[ignore = "hourly: full named-host CLI walk"]
 fn seeded_a_style_read_on_a_host_answered_from_the_last_edit_sent() {
     if !support::isolated() {
         return;
@@ -460,6 +462,7 @@ fn seeded_a_style_read_on_a_host_answered_from_the_last_edit_sent() {
 
 /// A close that answers and leaves a host running.
 #[test]
+#[ignore = "hourly: full named-host CLI walk"]
 fn seeded_a_closed_host_that_still_answers() {
     if !support::isolated() {
         return;
@@ -470,6 +473,7 @@ fn seeded_a_closed_host_that_still_answers() {
 
 /// The session's close, when `ios` answers a close and keeps running and `web` does not.
 #[test]
+#[ignore = "hourly: full named-host CLI walk"]
 fn seeded_a_session_close_that_leaves_a_host_running() {
     if !support::isolated() {
         return;
@@ -498,6 +502,7 @@ fn seeded_walk(name: &str, seed: Seed) -> Option<String> {
 }
 
 #[test]
+#[ignore = "hourly: full named-host CLI walk"]
 fn seeded_a_host_token_edit_that_leaves_the_checkpoint_where_it_was() {
     if !support::isolated() {
         return;
@@ -508,6 +513,7 @@ fn seeded_a_host_token_edit_that_leaves_the_checkpoint_where_it_was() {
 }
 
 #[test]
+#[ignore = "hourly: full named-host CLI walk"]
 fn seeded_a_host_token_edit_made_on_the_engine() {
     if !support::isolated() {
         return;
@@ -518,6 +524,7 @@ fn seeded_a_host_token_edit_made_on_the_engine() {
 }
 
 #[test]
+#[ignore = "hourly: full named-host CLI walk"]
 fn seeded_a_reopen_that_replays_without_relaunching() {
     if !support::isolated() {
         return;
@@ -546,6 +553,7 @@ fn edit_seed(name: &str, mutation: Mutation, expected: &str) -> Wrong {
 }
 
 #[test]
+#[ignore = "hourly: full named-host CLI walk"]
 fn seeded_a_replayed_edit_that_drops_the_typed_draft() {
     if !support::isolated() {
         return;
@@ -556,6 +564,7 @@ fn seeded_a_replayed_edit_that_drops_the_typed_draft() {
 }
 
 #[test]
+#[ignore = "hourly: full named-host CLI walk"]
 fn seeded_a_host_edit_answer_that_differs_from_its_declared_answer() {
     if !support::isolated() {
         return;
@@ -595,6 +604,7 @@ fn refused_edit_writes_nothing(name: &str, host: Option<&str>, seed: Option<Seed
 /// A typed edit refused, by the session's check or by a host by name, writes nothing: a
 /// session that writes the source although the edit was refused is seen.
 #[test]
+#[ignore = "hourly: full named-host CLI walk"]
 fn seeded_a_session_that_writes_the_source_although_the_edit_was_refused() {
     if !support::isolated() {
         return;

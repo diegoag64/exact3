@@ -9,6 +9,7 @@ use support::walk::interfaces::{
 use support::{exact, Scratch};
 
 #[test]
+#[ignore = "hourly: full feed CLI walk"]
 fn feed_four_rows_engine() {
     let scratch = Scratch::new("feed-rows");
     let app = scratch.0.join("app");
@@ -126,18 +127,22 @@ fn seeded(seed: Seed) -> String {
 use serde_json::json;
 
 #[test]
+#[ignore = "hourly: full feed CLI walk"]
 fn seeded_lookup_returns_the_enclosing_node_for_an_inner_line() {
     assert_eq!(seeded(Seed::Enclosing), "lookup inner line");
 }
 #[test]
+#[ignore = "hourly: full feed CLI walk"]
 fn seeded_token_shows_but_is_lost_on_reopen() {
     assert_eq!(seeded(Seed::LostToken), "token kept on reopen");
 }
 #[test]
+#[ignore = "hourly: full feed CLI walk"]
 fn seeded_typed_edit_changes_the_page_but_not_the_source() {
     assert_eq!(seeded(Seed::NoSource), "typed source diff");
 }
 #[test]
+#[ignore = "hourly: full feed CLI walk"]
 fn seeded_inspect_reports_a_tokens_value_with_a_literal_origin() {
     assert_eq!(seeded(Seed::LiteralToken), "inspect origins");
 }
@@ -185,24 +190,29 @@ fn seeded_inspection_surfaces_refuse_missing_and_repeated_text_anchors() {
 }
 
 #[test]
+#[ignore = "hourly: full feed CLI walk"]
 fn seeded_style_origin_at_another_declaration_is_refused() {
     assert_eq!(seeded(Seed::WrongStyleRange), "why row-1 opacity");
 }
 #[test]
+#[ignore = "hourly: full feed CLI walk"]
 fn seeded_inheritance_reported_as_authored_is_refused() {
     assert_eq!(seeded(Seed::InheritedAuthored), "why row-1 direction");
 }
 #[test]
+#[ignore = "hourly: full feed CLI walk"]
 fn seeded_token_chain_without_a_link_is_refused() {
     assert_eq!(seeded(Seed::MissingLink), "why row-1 background_color");
 }
 
 #[test]
+#[ignore = "hourly: full feed CLI walk"]
 fn seeded_token_chain_with_the_outer_name_twice_is_refused() {
     assert_eq!(seeded(Seed::WrongLinkName), "why row-1 background_color");
 }
 
 #[test]
+#[ignore = "hourly: full feed CLI walk"]
 fn seeded_numeric_node_at_another_node_is_refused() {
     assert_eq!(
         seeded(Seed::WrongNumericNode),

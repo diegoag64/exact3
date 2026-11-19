@@ -87,7 +87,17 @@ fn state_and_presented_cli() {
 }
 
 #[test]
-fn record_array_waits_read_the_engine_and_the_page() {
+fn record_array_waits_read_the_engine() {
+    check_record_array_waits(&[None]);
+}
+
+#[test]
+#[ignore = "hourly: starts a browser for each wait fixture"]
+fn hourly_web_record_array_waits_read_both_hosts() {
+    check_record_array_waits(&[None, Some("web")]);
+}
+
+fn check_record_array_waits(hosts: &[Option<&str>]) {
     let scratch = Scratch::new("wait-record-array");
     let app = scratch.0.join("app");
     std::fs::create_dir(&app).unwrap();
@@ -102,7 +112,7 @@ fn record_array_waits_read_the_engine_and_the_page() {
     )
     .unwrap();
     let mut failures = vec![];
-    for host in [None, Some("web")] {
+    for &host in hosts {
         let run = |verb, tail: &[&str]| {
             let mut words = vec![verb];
             words.extend(host);
@@ -136,6 +146,12 @@ fn record_array_waits_read_the_engine_and_the_page() {
 
 #[test]
 fn wait_refuses_a_running_plan_with_reordered_fields() {
+    check_reordered_fields(&[None]);
+}
+
+#[test]
+#[ignore = "hourly: presents the original schema in a browser"]
+fn hourly_web_wait_refuses_a_running_plan_with_reordered_fields() {
     check_reordered_fields(&[None, Some("web")]);
 }
 

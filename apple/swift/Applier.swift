@@ -225,7 +225,7 @@ final class SessionView: UIView {
 #if ROUTED_PAINT
         if changed { navigationAncestors.removeAll() }
 #endif
-        layoutEntries()
+        if !navigation.isEmpty { layoutEntries() }
 #endif
 #if RESIDENT
         guard hostStarted && (snapshot?.header.revision ?? 0) > 0 else { return changed } // The listener sized the first scene.

@@ -190,7 +190,13 @@ fn typed_replay_work_reports_awaited_binding_bound() {
             ] {
                 assert_eq!(work[kind], 1, "{kind}");
             }
-            for kind in ["created", "framed", "parented", "updated"] {
+            for kind in [
+                "created",
+                "framed",
+                "parented",
+                "publication-attempt",
+                "updated",
+            ] {
                 assert!(work[kind] > 0, "{kind}");
             }
             assert_eq!(work["open-publication-attempts"], open_attempts);
@@ -201,6 +207,9 @@ fn typed_replay_work_reports_awaited_binding_bound() {
                     "replies-bytes" => 8192 + 2048 * count,
                     // This journal contains one cold open, whose whole frame has no retry.
                     "open-publication-attempts" => 1,
+                    // Poll before and after each of eight records, once at open and once
+                    // after acknowledging its frame. Polls can find no revision to publish.
+                    "publication-attempt" => 2 * 8 + 2,
                     "publications"
                     | "publication-attempts"
                     | "builds"
@@ -225,9 +234,10 @@ fn typed_replay_work_reports_awaited_binding_bound() {
             } else {
                 assert_eq!(
                     exceeded,
-                    ["open-publication-attempts", "records"],
-                    "the seed reopens the same URL, adding one attempt and one wire record"
+                    ["open-publication-attempts", "publication-attempt", "records"],
+                    "the seed reopens the same URL, adding polls, an open attempt and a wire record"
                 );
+                eprintln!("{count} rows: refused excess replay work {exceeded:?}");
             }
         }
         assert!(host.send(Record::Close).result.is_ok());
