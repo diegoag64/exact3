@@ -519,6 +519,7 @@ pub(super) struct Guard {
     pub publishes: Option<String>,
     pub shared_products: Vec<String>,
     pub simulator: bool,
+    pub simctl_trace: Option<PathBuf>,
     #[cfg(debug_assertions)]
     audit: PathBuf,
 }
@@ -581,6 +582,9 @@ case "${{1-}}:${{2-}}" in
    exit 125
   fi ;;
 esac
+if [ "${{1-}}" = simctl ] && [ -n "${{EXACT_HOURLY_TRACE_SIMCTL-}}" ]; then
+ printf '%s %s\n' "${{2-}}" "${{3-}}" >> "$EXACT_HOURLY_TRACE_SIMCTL" || exit 125
+fi
 export PATH={path}
 exec xcrun "$@"
 "#
@@ -607,6 +611,7 @@ exec xcrun "$@"
             publishes: None,
             shared_products: vec![],
             simulator: false,
+            simctl_trace: None,
             #[cfg(debug_assertions)]
             audit,
         })
@@ -632,6 +637,10 @@ exec xcrun "$@"
         }
     }
     fn environment(&self, command: &mut Command) {
+        command.env_remove("EXACT_HOURLY_TRACE_SIMCTL");
+        if let Some(path) = &self.simctl_trace {
+            command.env("EXACT_HOURLY_TRACE_SIMCTL", path);
+        }
         command.env("EXACT_HOURLY_GUARD_ROOT", &self.root);
         if self.target.is_none() && std::env::var_os("EXACT_HOURLY_PRIVATE_TARGET").is_some() {
             command.env_remove("CARGO_TARGET_DIR").env_remove("EXACT_HOURLY_PRIVATE_TARGET");
@@ -653,6 +662,9 @@ exec xcrun "$@"
             .env("PATH", &self.path)
             .env("CARGO", self.directory.path().join("cargo"))
             .env("EXACT_HOURLY_BUILD_DECLARED", if self.declared { "1" } else { "0" });
+    }
+    pub fn directory(&self) -> &Path {
+        self.directory.path()
     }
     #[cfg(debug_assertions)]
     pub fn counts(&self) -> (u64, u64) {

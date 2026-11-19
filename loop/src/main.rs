@@ -13,6 +13,13 @@ fn execute() -> Result<serde_json::Value, String> {
     if operation == "locks" && args.peek().is_none() {
         return exact_loop::lockfiles::check(&std::env::current_dir().map_err(|e| e.to_string())?);
     }
+    if operation == "hourly" && args.peek().is_some_and(|arg| arg == "refresh-apple-trace") {
+        args.next();
+        return exact_loop::hourly::refresh_apple_trace(
+            &std::env::current_dir().map_err(|e| e.to_string())?,
+            &args.collect::<Vec<_>>(),
+        );
+    }
     if operation == "gate"
         && args.peek().is_some_and(|a| a == "check" || a == "measure" || a == "selections")
     {

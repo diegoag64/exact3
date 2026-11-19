@@ -1,6 +1,7 @@
 use super::*;
 use crate::tests::Repo;
 
+mod apple_trace;
 mod conflicts;
 mod format;
 mod hourly_timings;

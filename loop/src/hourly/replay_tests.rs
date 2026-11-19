@@ -227,7 +227,7 @@ fn check_replay(
     let rows: Vec<_> = commands
         .iter()
         .map(|c| {
-            let identity = hourly::timings::identity(c, hourly::unit_for(units, c));
+            let identity = hourly::timings::identity(c.command.as_str(), hourly::unit_for(units, c));
             timings.get(identity).unwrap_or_else(|| {
                 panic!("missing replay timing for {identity:?}; run scripts/gate against the revision that changed the declaration")
             })

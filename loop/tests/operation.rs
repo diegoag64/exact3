@@ -1,4 +1,5 @@
 mod support;
+
 #[test]
 fn operation_errors_start_with_their_kind() {
     for args in [

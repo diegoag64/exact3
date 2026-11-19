@@ -199,7 +199,7 @@ pub(crate) fn for_gate(
             if let Some(units) = units {
                 report.declare(units, &inputs, Some(cache))?;
                 let command = format!("scripts/gate --base {}", change.0);
-                use crate::hourly::timings;
+                use crate::hourly::{apple_trace, timings};
                 for refusal in
                     timings::refusals(units, &inputs, changed, || previous(timings::FILE), &work)?
                 {
@@ -207,6 +207,16 @@ pub(crate) fn for_gate(
                     let finding = report.findings.last_mut().unwrap();
                     finding.fix = Some(refusal.reason);
                     finding.append = refusal.append;
+                }
+                for reason in apple_trace::refusals(
+                    units,
+                    &inputs,
+                    changed,
+                    || previous(apple_trace::FILE),
+                    &work,
+                )? {
+                    report.finding(apple_trace::FILE, 1, "apple-trace", &command);
+                    report.findings.last_mut().unwrap().fix = Some(reason);
                 }
                 for (file, line, category, fix) in
                     format::refusals(root, change, units, &inputs, deadline, &work, &[])?

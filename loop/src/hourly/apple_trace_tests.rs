@@ -1,50 +1,51 @@
-use super::{commands_for, jobs_for, schedule, unit_for};
-use crate::units::Units;
+use super::{apple_trace, commands_for, jobs_for, schedule, unit_for};
+use crate::units::{Platform, Units};
 use std::{collections::BTreeMap, path::Path};
 
-#[derive(serde::Deserialize)]
-struct Observation {
-    command: String,
-    writes: Vec<String>,
-    #[serde(default)]
-    simctl: Vec<String>,
-    #[serde(default)]
-    slots: Option<usize>,
-}
+type Observed = (usize, apple_trace::Observation);
 
-fn jobs(root: &Path) -> Vec<schedule::Job> {
+fn schedule_and_trace(root: &Path) -> (Vec<schedule::Job>, Vec<Observed>, Vec<String>) {
     let units = Units::load(root, None).unwrap();
-    let commands = commands_for(&units, crate::units::Platform::Macos);
+    let commands = commands_for(&units, Platform::Macos);
     let mut jobs = jobs_for(&units, &commands);
+    let mut indices = BTreeMap::new();
     for (job, command) in jobs.iter_mut().zip(&commands) {
         if let Some(unit) = unit_for(&units, command) {
             job.command.clone_from(&unit.check);
         }
     }
-    jobs
-}
-
-fn observations() -> Vec<Observation> {
-    serde_json::from_str(include_str!("apple-trace.json")).unwrap()
+    for (i, command) in commands.iter().enumerate() {
+        indices.extend(command.units.iter().map(|id| (id.as_str(), i)));
+    }
+    let rows = apple_trace::parse(&std::fs::read(root.join(apple_trace::FILE)).unwrap()).unwrap();
+    let hourly = apple_trace::macos_identities(&units);
+    let mut stale = Vec::new();
+    let mut observations = Vec::new();
+    for row in rows {
+        if row.provisional {
+            stale.push(format!("provisional: {}", apple_trace::stale(&row.id)));
+        } else if let Some(identity) = hourly.get(row.id.as_str()) {
+            if row.recorded_for(identity) {
+                observations.push((indices[row.id.as_str()], row));
+            } else {
+                stale.push(apple_trace::stale(&row.id));
+            }
+        } else {
+            stale.push(apple_trace::orphan(&row.id));
+        }
+    }
+    (jobs, observations, stale)
 }
 
 fn follows(jobs: &[schedule::Job], reader: usize, writer: usize) -> bool {
     jobs[reader].after.iter().any(|&parent| parent == writer || follows(jobs, parent, writer))
 }
 
-fn conflicts(jobs: &[schedule::Job], observations: &[Observation]) -> Vec<String> {
+fn conflicts(jobs: &[schedule::Job], observations: &[Observed]) -> Vec<String> {
     let mut errors = Vec::new();
     let mut writers = BTreeMap::<&str, Vec<usize>>::new();
-    for row in observations {
-        let matches: Vec<_> = jobs
-            .iter()
-            .enumerate()
-            .filter_map(|(i, job)| (job.command == row.command).then_some(i))
-            .collect();
-        let [i] = matches[..] else {
-            errors.push(format!("refresh Apple trace for {:?}", row.command));
-            continue;
-        };
+    for (i, row) in observations {
+        let i = *i;
         for path in &row.writes {
             let previous = writers.entry(path).or_default();
             for &j in previous.iter() {
@@ -67,10 +68,9 @@ fn conflicts(jobs: &[schedule::Job], observations: &[Observation]) -> Vec<String
 }
 
 pub(crate) fn shared_products(root: &Path) {
-    let mut jobs = jobs(root);
-    let observations = observations();
-    let failures = conflicts(&jobs, &observations);
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    let (mut jobs, observations, mut problems) = schedule_and_trace(root);
+    problems.extend(conflicts(&jobs, &observations));
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
     for row in &mut jobs {
         if row.command.contains("--test accessibility") {
             row.exclusive.retain(|r| r != "target/skelios/device-hello-release");
@@ -85,64 +85,104 @@ pub(crate) fn shared_products(root: &Path) {
     );
 }
 
-fn unreserved_devices(
-    jobs: &[schedule::Job],
-    commands: impl IntoIterator<Item = String>,
-) -> Vec<String> {
-    commands
-        .into_iter()
-        .filter(|command| {
-            !jobs.iter().any(|job| {
-                job.command == *command && job.exclusive.iter().any(|r| r == "simulator")
-            })
-        })
+fn unreserved_devices(jobs: &[schedule::Job], rows: &[usize]) -> Vec<String> {
+    rows.iter()
+        .map(|&i| &jobs[i])
+        .filter(|job| job.reserved_simulator_slots().is_none())
+        .map(|job| job.command.clone())
         .collect()
 }
 
-fn undersized_slots(jobs: &[schedule::Job], observations: &[Observation]) -> Vec<String> {
+fn undersized_slots(jobs: &[schedule::Job], observations: &[Observed]) -> Vec<String> {
     observations
         .iter()
-        .filter_map(|row| Some((&row.command, row.slots?)))
-        .filter(|(command, slots)| {
-            !jobs.iter().any(|job| job.command == **command && job.simulator_slots >= *slots)
-        })
-        .map(|(command, slots)| format!("{command} needs {slots} simulator slots"))
+        .filter_map(|(i, row)| Some((&jobs[*i], row.slots?)))
+        .filter(|(job, slots)| job.reserved_simulator_slots().unwrap_or(0) < *slots)
+        .map(|(job, slots)| format!("{} needs {slots} simulator slots", job.command))
         .collect()
+}
+
+#[test]
+fn an_already_booted_simulator_still_needs_a_reservation() {
+    let mut jobs = [schedule::Job {
+        command: "test using an already booted simulator".into(),
+        exclusive: vec!["simulator".into()],
+        ..schedule::Job::default()
+    }];
+    let row = serde_json::from_value(serde_json::json!({
+        "id": "simulator-fixture", "command": jobs[0].command, "writes": [],
+        "simctl": ["list"], "slots": 1,
+    }))
+    .unwrap();
+    let observed = [(0, row)];
+    assert!(undersized_slots(&jobs, &observed).is_empty());
+
+    jobs[0].exclusive.clear();
+    assert_eq!(
+        undersized_slots(&jobs, &observed),
+        [format!("{} needs 1 simulator slots", jobs[0].command)],
+    );
 }
 
 pub(crate) fn simulator_resources(root: &Path) {
-    let mut jobs = jobs(root);
-    let image = jobs
+    let (mut jobs, observed, mut problems) = schedule_and_trace(root);
+    problems.extend(undersized_slots(&jobs, &observed));
+    let devices: Vec<_> = observed
         .iter()
-        .find(|job| job.command.contains("--test images image_product_compares"))
-        .unwrap()
-        .command
-        .clone();
-    let observed = observations();
-    let unsafe_rows = undersized_slots(&jobs, &observed);
-    assert!(unsafe_rows.is_empty(), "{}", unsafe_rows.join("\n"));
-    for (row, slots) in observed.iter().filter_map(|row| Some((row, row.slots?))) {
+        .filter(|(_, row)| {
+            row.simctl.iter().flatten().any(|call| matches!(call.as_str(), "create" | "boot"))
+        })
+        .map(|(i, _)| *i)
+        .collect();
+    let unreserved = unreserved_devices(&jobs, &devices);
+    problems.extend(
+        unreserved
+            .into_iter()
+            .map(|check| format!("{check}: simctl create or boot without simulator")),
+    );
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    for (i, slots) in observed.iter().filter_map(|(i, row)| Some((*i, row.slots?))) {
         let mut seed = jobs.clone();
-        seed.iter_mut().find(|job| job.command == row.command).unwrap().simulator_slots = slots - 1;
+        seed[i].simulator_slots = slots - 1;
         assert_eq!(
             undersized_slots(&seed, &observed),
-            [format!("{} needs {slots} simulator slots", row.command)]
+            [format!("{} needs {slots} simulator slots", jobs[i].command)]
         );
     }
-    let commands: Vec<_> = observed
-        .into_iter()
-        .filter(|row| row.simctl.iter().any(|call| matches!(call.as_str(), "create" | "boot")))
-        .map(|row| row.command)
-        .collect();
-    assert!(commands.contains(&image), "the trace must include the image product's simulator");
-    let unreserved = unreserved_devices(&jobs, commands.clone());
-    assert!(unreserved.is_empty(), "simctl create or boot without simulator: {unreserved:?}");
-    jobs.iter_mut()
-        .find(|job| job.command == image)
-        .unwrap()
-        .exclusive
-        .retain(|r| r != "simulator");
-    assert_eq!(unreserved_devices(&jobs, commands), [image]);
+    let seed = observed
+        .iter()
+        .find(|(_, row)| row.id == "apple-tool-images-resident")
+        .map(|(i, _)| *i)
+        .unwrap_or(devices[0]);
+    jobs[seed].exclusive.retain(|r| r != "simulator");
+    assert_eq!(unreserved_devices(&jobs, &devices), [jobs[seed].command.clone()]);
+}
+
+#[test]
+fn both_table_checks_name_every_provisional_row() {
+    let repo = crate::tests::Repo::new();
+    let rows = ["apple-first", "apple-second"];
+    for id in rows {
+        repo.write(
+            &format!("loop/tables/units/{id}.toml"),
+            &format!("check = 'true # {id}'\ngate = false\npaths = ['leaf']\n"),
+        );
+    }
+    let entries = rows.map(|id| {
+        serde_json::json!({
+            "id": id, "command": format!("true # {id}"), "provisional": true, "writes": [],
+        })
+    });
+    repo.write(apple_trace::FILE, &serde_json::to_string(&entries).unwrap());
+    let problems = [shared_products as fn(&Path), simulator_resources].map(|check| {
+        let failure = std::panic::catch_unwind(|| check(repo.directory.path())).unwrap_err();
+        failure.downcast::<String>().unwrap()
+    });
+    for problem in problems {
+        for id in rows {
+            assert!(problem.contains(&apple_trace::refresh_command(id)), "{problem}");
+        }
+    }
 }
 
 #[test]

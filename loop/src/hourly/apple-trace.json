@@ -1,6 +1,8 @@
 [
   {
+    "id": "apple-tool-accessibility-ignored",
     "command": "cargo test -p exact-apple-tool --test accessibility -- --ignored",
+    "recording": "39531562c59b7d4fcae477dfb97684d38aa2636abdf6d81fea5b28eabd61b028",
     "writes": [
       "target/skelios/device-hello-release/Bridge.h",
       "target/skelios/device-hello-release/Hello.app/hello.plan",
@@ -11,7 +13,9 @@
     ]
   },
   {
+    "id": "apple-tool-carrier-ignored",
     "command": "cargo test -p exact-apple-tool --test carrier -- --ignored",
+    "recording": "15b35e4d23ed56d4dcf3f17ba4e48e554d4851c04973ae3e75eb04a58f170181",
     "writes": [
       "target/skelios/byte-build.lock",
       "target/skelios/device-hello-release/Bridge.h",
@@ -23,7 +27,9 @@
     ]
   },
   {
+    "id": "apple-tool-product-paths-ignored",
     "command": "cargo test -p exact-apple-tool --test product_paths device_products_ignore_checkout_path -- --ignored --exact --nocapture",
+    "recording": "d8ad51c5bb1cbe2074b56dae1edcac47d64ba4656764c548fbb7f6703a69a052",
     "writes": [
       "target/skelios/device-hello-release/Bridge.h",
       "target/skelios/device-hello-release/Hello.app/hello.plan",
@@ -34,7 +40,9 @@
     ]
   },
   {
-    "command": "cargo test -p exact-apple-tool --test ratchets -- --ignored",
+    "id": "apple-tool-ratchets-ignored",
+    "command": "prepare: cargo build -p exact-apple-tool --release --examples --config apple/tool/release.toml && cargo rustc -p exact-apple-session --release --lib --crate-type staticlib --config apple/tool/release.toml && cargo rustc -p exact-apple-development --release --lib --crate-type staticlib --config apple/tool/release.toml && cargo run -p exact-apple-tool -- prebuild device\ncheck: cargo test -p exact-apple-tool --test ratchets -- --ignored",
+    "recording": "88f5982883970f0393f370fc97e45bdbb5ca732873e457154ca03dbb5ef80032",
     "writes": [
       "target/skelios/device-hello-release/Bridge.h",
       "target/skelios/device-hello-release/Hello.app/hello.plan",
@@ -45,7 +53,9 @@
     ]
   },
   {
+    "id": "apple-tool-images-native",
     "command": "cargo test -p exact-apple-tool --test images -- --ignored --nocapture --test-threads=1 image_loader_presented_and_six_native_mutations image_decode_flights_keep_live_interests_and_key_by_scale",
+    "recording": "a0a184be0b0b759a595f2822d1cb32c5825d9aebc201300e07ff5c4497676f6a",
     "writes": [],
     "simctl": [
       "create",
@@ -53,7 +63,10 @@
     ]
   },
   {
+    "id": "apple-tool-painted-sheet",
     "command": "cargo test -p exact-apple-tool --test navigation_phase -- --ignored --nocapture --test-threads=1 --exact painted_repairs::painted_sheet::a_painted_stack_stays_inside_its_sheet painted_repairs::painted_updates::a_refused_route_preserves_the_painted_outlet painted_repairs::painted_updates::live_and_cold_paint_states_have_the_same_native_result painted_repairs::painted_updates::paint_only_changes_reconcile_the_affected_outlet visit_dialog_follows_its_tab_and_session_dialog_stays_presented nested_dialog_retirements_deliver_each_close_once dialog_close_delivers_to_the_presented_generation field_turn::field_turns_touch_only_changed_values field_turn::field_queue_settles_editor field_turn::field_settle_respects_delivered_text field_turn::field_publication_keeps_canonical_equivalent_text dismissal::retirement_preserves_pending_dismissal",
+    "recording": "892d976b770deb8dbeca06f7002bcdb6edfef68d6e8876a6af2065192ddb8861",
+    "provisional": true,
     "writes": [
       "target/actl1/field-turn.contract",
       "target/aphase1/cold-paint-off/app.contract",
@@ -560,12 +573,16 @@
     "slots": 1
   },
   {
+    "id": "session-ios-notes-ignored",
     "command": "cargo test -p exact-session-ios --test notes -- --ignored",
+    "recording": "db960d9e81dec46f7206286cefdf2249658854e301da9c51b4c4d991b59cacf8",
     "writes": [],
     "simctl": []
   },
   {
+    "id": "apple-tool-tab-observation-ignored",
     "command": "cargo test -p exact-apple-tool --test tab_observation -- --ignored --nocapture",
+    "recording": "614c18d35420f24f9b2dc24f1491423063e20b38f44d2a7823d264b970efd229",
     "writes": [],
     "simctl": [
       "create"
@@ -573,12 +590,16 @@
     "slots": 2
   },
   {
+    "id": "apple-tool-publish-device",
     "command": "cargo test -p exact-apple-tool --test hourly_prebuild -- --ignored --exact device_catalogue",
+    "recording": "9bd70c9ebd95904c5dc8c5117138dc77fb13b3a4c227917dd4b673ba5460cd34",
     "writes": [],
     "simctl": []
   },
   {
+    "id": "session-ios-typed-ignored",
     "command": "cargo test -p exact-session-ios --test typed -- --ignored --test-threads=1",
+    "recording": "c1c1b63f9df77c4b2ea328e81983e58c129f18cb99d1c8afffe3925ac0fac6b7",
     "writes": [],
     "simctl": [
       "boot",
@@ -586,7 +607,9 @@
     ]
   },
   {
+    "id": "apple-tool-resident-sources-lib-ignored",
     "command": "cargo test -p exact-apple-tool --lib --test resident_sources prebuilt -- --ignored --test-threads=1",
+    "recording": "a344d44182664635b65616d30f95ed9378f992044e9f4d3a0d941a2098fd1393",
     "writes": [
       "target/hourly/row-8395069140a8/resident-build/Bridge.h",
       "target/hourly/row-8395069140a8/resident-build/Clock.o",
@@ -628,7 +651,9 @@
     "simctl": []
   },
   {
+    "id": "apple-tool-publish-resident",
     "command": "cargo test -p exact-apple-tool --test hourly_prebuild -- --ignored --exact resident_host",
+    "recording": "3e273246ab4db4e7f3ce2711e8d84b75769af02ab7c99ff65e6dc48ca110812f",
     "writes": [
       "target/hourly/row-cc3e033d7f46/resident-build/Bridge.h",
       "target/hourly/row-cc3e033d7f46/resident-build/Clock.o",
@@ -671,7 +696,9 @@
     "simctl": []
   },
   {
+    "id": "session-ios-resident-launch",
     "command": "cargo test -p exact-session-ios --lib -- --ignored --test-threads=1 --exact resident_tests::failed_launch_releases_device_and_lease resident_tests::resident_apps_and_three_launcher_seeds resident_tests::resident_routed_fixture_and_three_launcher_seeds resident_tests::seeded_failed_reset_leaves_the_live_app_and_journal",
+    "recording": "4ec7b514e4b5092ca17cdfdebdbcf046cc297019f9806aa521fc6afbaf537bd5",
     "writes": [],
     "simctl": [
       "boot",
@@ -680,7 +707,9 @@
     "slots": 2
   },
   {
+    "id": "session-ios-dead-holder",
     "command": "cargo test -p exact-session-ios --lib -- --ignored --test-threads=1 --exact resident_tests::dead_holder_reopens_the_same_session resident_tests::dead_test_holder_deletes_only_its_device",
+    "recording": "a5ac9c964c8166905082ec2c339e21f8da0b930d394fe5794fc5eae1595702e4",
     "writes": [],
     "simctl": [
       "boot",
@@ -689,7 +718,9 @@
     "slots": 2
   },
   {
+    "id": "session-ios-pool-ignored",
     "command": "cargo test -p exact-session-ios --test pool -- --ignored --test-threads=1",
+    "recording": "6084809e27134648b490127a201a9d4714e3cf31df9d1153d745ec64c2295ac9",
     "writes": [],
     "simctl": [
       "boot",
@@ -697,7 +728,9 @@
     ]
   },
   {
+    "id": "session-ios-typed-replay",
     "command": "cargo test -p exact-session-ios --lib -- --ignored --test-threads=1 --exact typed_tests::seeded_horizontal_children_do_not_supply_a_vertical_gap typed_tests::seeded_replay_refuses_changed_reply_request_url_and_work typed_tests::seeded_typed_replay_abort_preserves_the_live_session typed_tests::seeded_typed_replay_does_not_restore_an_unreachable_handle typed_tests::seeded_unrecorded_field_value_refuses_replacement typed_tests::typed_replay_work_reports_awaited_binding_bound",
+    "recording": "d46c7d14fd6b7a3ae12057c0ee79fd168e9aa0df2c2b0ddd40f1efe56e8031f0",
     "writes": [],
     "simctl": [
       "boot",
@@ -705,12 +738,16 @@
     ]
   },
   {
+    "id": "apple-tool-publish-simulator",
     "command": "cargo test -p exact-apple-tool --test hourly_prebuild -- --ignored --exact simulator_catalogue",
+    "recording": "0aa0c9b103ea979b6a2e4ce4a5c8d3ce6e6bbdb52c4def0004b9078dc8bf2563",
     "writes": [],
     "simctl": []
   },
   {
+    "id": "session-ios-lib-ignored-subset",
     "command": "cargo test -p exact-session-ios --lib -- --ignored --test-threads=1 --exact list_tests::the_list_walk_agrees_on_the_engine_and_ios_and_a_live_development_clock_is_refused tests::carrier_lifecycle_control_and_four_seeds tests::tokens::token_product_round_trip_and_three_seeds",
+    "recording": "60ff7e83dc6c99f3344877e444a7473c0df39b7b14e4ab74ace3be8c0ab2df4e",
     "writes": [],
     "simctl": [
       "boot",
@@ -718,14 +755,18 @@
     ]
   },
   {
-    "command": "cd trials/vectors && bun simulator.mjs",
+    "id": "cd-trials-vectors-bun-simulator-mjs",
+    "command": "prepare: bun install --frozen-lockfile\ncheck: cd trials/vectors && bun simulator.mjs",
+    "recording": "6f7e47c9a29d04fe3ba3670d84b71f36a6f52611b7b415c7da0aeac93985884a",
     "writes": [],
     "simctl": [
       "create"
     ]
   },
   {
+    "id": "apple-tool-navigation-navigation-phase-ignored",
     "command": "cargo test -p exact-apple-tool --test navigation -- --ignored --nocapture --test-threads=1",
+    "recording": "3d4ad8ad101ba650b806c37e8c8041bec0b8a4c8cae12ca1e83d30aae63179c4",
     "writes": [
       "target/hourly/row-5df443b0615d/products/simulator-apple-navigation-development/Bridge.h",
       "target/hourly/row-5df443b0615d/products/simulator-apple-navigation-development/Clock.o",
@@ -771,7 +812,9 @@
     ]
   },
   {
+    "id": "apple-tool-images-resident",
     "command": "cargo test -p exact-apple-tool --test images image_product_compares -- --ignored --nocapture",
+    "recording": "4fba1dd3b8a3e7635b4aae1ca905f85b07734ef1a8154892833e34df0b72409b",
     "writes": [
       "target/hourly/row-f18665713322/products/simulator-apple-images-development/Bridge.h",
       "target/hourly/row-f18665713322/products/simulator-apple-images-development/Clock.o",
@@ -796,5 +839,117 @@
       "boot",
       "create"
     ]
+  },
+  {
+    "id": "apple-tool-simulator-schema-applier",
+    "command": "cargo test -p exact-apple-tool --test simulator -- --ignored --test-threads=1 applier_schema",
+    "recording": "a8a6b3995ac9efd29aa8e75eda55e586706a9ec69e36ecc726ea0b10d69b4496",
+    "writes": [
+      "target/schema-comparison.json",
+      "target/skelios/evidence/field-receipt-needs-session.json",
+      "target/skelios/evidence/field-target-generation-zero.json",
+      "target/skelios/evidence/projection-probe.json",
+      "target/skelios/evidence/schema-0.json",
+      "target/skelios/evidence/schema-1.json",
+      "target/skelios/evidence/schema-10.json",
+      "target/skelios/evidence/schema-11.json",
+      "target/skelios/evidence/schema-12.json",
+      "target/skelios/evidence/schema-13.json",
+      "target/skelios/evidence/schema-14.json",
+      "target/skelios/evidence/schema-15.json",
+      "target/skelios/evidence/schema-16.json",
+      "target/skelios/evidence/schema-17.json",
+      "target/skelios/evidence/schema-18.json",
+      "target/skelios/evidence/schema-19.json",
+      "target/skelios/evidence/schema-2.json",
+      "target/skelios/evidence/schema-20.json",
+      "target/skelios/evidence/schema-21.json",
+      "target/skelios/evidence/schema-22.json",
+      "target/skelios/evidence/schema-23.json",
+      "target/skelios/evidence/schema-24.json",
+      "target/skelios/evidence/schema-25.json",
+      "target/skelios/evidence/schema-26.json",
+      "target/skelios/evidence/schema-27.json",
+      "target/skelios/evidence/schema-28.json",
+      "target/skelios/evidence/schema-29.json",
+      "target/skelios/evidence/schema-3.json",
+      "target/skelios/evidence/schema-30.json",
+      "target/skelios/evidence/schema-31.json",
+      "target/skelios/evidence/schema-32.json",
+      "target/skelios/evidence/schema-33.json",
+      "target/skelios/evidence/schema-34.json",
+      "target/skelios/evidence/schema-35.json",
+      "target/skelios/evidence/schema-36.json",
+      "target/skelios/evidence/schema-37.json",
+      "target/skelios/evidence/schema-38.json",
+      "target/skelios/evidence/schema-39.json",
+      "target/skelios/evidence/schema-4.json",
+      "target/skelios/evidence/schema-40.json",
+      "target/skelios/evidence/schema-41.json",
+      "target/skelios/evidence/schema-42.json",
+      "target/skelios/evidence/schema-43.json",
+      "target/skelios/evidence/schema-44.json",
+      "target/skelios/evidence/schema-45.json",
+      "target/skelios/evidence/schema-46.json",
+      "target/skelios/evidence/schema-47.json",
+      "target/skelios/evidence/schema-48.json",
+      "target/skelios/evidence/schema-49.json",
+      "target/skelios/evidence/schema-5.json",
+      "target/skelios/evidence/schema-50.json",
+      "target/skelios/evidence/schema-51.json",
+      "target/skelios/evidence/schema-52.json",
+      "target/skelios/evidence/schema-53.json",
+      "target/skelios/evidence/schema-54.json",
+      "target/skelios/evidence/schema-55.json",
+      "target/skelios/evidence/schema-56.json",
+      "target/skelios/evidence/schema-57.json",
+      "target/skelios/evidence/schema-58.json",
+      "target/skelios/evidence/schema-59.json",
+      "target/skelios/evidence/schema-6.json",
+      "target/skelios/evidence/schema-60.json",
+      "target/skelios/evidence/schema-61.json",
+      "target/skelios/evidence/schema-62.json",
+      "target/skelios/evidence/schema-63.json",
+      "target/skelios/evidence/schema-64.json",
+      "target/skelios/evidence/schema-65.json",
+      "target/skelios/evidence/schema-66.json",
+      "target/skelios/evidence/schema-7.json",
+      "target/skelios/evidence/schema-8.json",
+      "target/skelios/evidence/schema-9.json",
+      "target/skelios/simulator-notes-development/Bridge.h",
+      "target/skelios/simulator-notes-development/Carrier.h",
+      "target/skelios/simulator-notes-development/Clock.o",
+      "target/skelios/simulator-notes-development/ExactTransport.abi.json",
+      "target/skelios/simulator-notes-development/ExactTransport.swiftdoc",
+      "target/skelios/simulator-notes-development/ExactTransport.swiftmodule",
+      "target/skelios/simulator-notes-development/ExactTransport.swiftsourceinfo",
+      "target/skelios/simulator-notes-development/Hello.app/Hello",
+      "target/skelios/simulator-notes-development/Hello.app/Info.plist",
+      "target/skelios/simulator-notes-development/Hello.app/_CodeSignature/CodeResources",
+      "target/skelios/simulator-notes-development/Hello.app/fixtures-scenes.json",
+      "target/skelios/simulator-notes-development/Hello.app/fixtures.json",
+      "target/skelios/simulator-notes-development/Hello.app/hello.plan",
+      "target/skelios/simulator-notes-development/Hello.app/hello.sites",
+      "target/skelios/simulator-notes-development/Links.h",
+      "target/skelios/simulator-notes-development/Links.swift",
+      "target/skelios/simulator-notes-development/Scene.h",
+      "target/skelios/simulator-notes-development/Scene.swift",
+      "target/skelios/simulator-notes-development/libExactTransport.a",
+      "target/skelios/simulator-notes-development/link.map",
+      "target/skelios/simulator-notes-development/product.json",
+      "target/skelios/simulator-notes-development/symbols.txt"
+    ],
+    "simctl": [
+      "boot",
+      "bootstatus",
+      "create",
+      "delete",
+      "get_app_container",
+      "install",
+      "launch",
+      "list",
+      "shutdown"
+    ],
+    "slots": 1
   }
 ]

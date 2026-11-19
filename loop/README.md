@@ -741,10 +741,53 @@ name the catalogue to rebuild.
 
 Each row has a private product staging directory and Swift module cache. A row
 that stages a product under a fixed shared path declares that exact directory as
-an exclusive resource. The recorded Apple writes check runs against the current
-table and refuses overlapping writers admitted by the scheduler. Refresh the
-record when a row adds a fixed write. The hourly simulator guard refuses
-`simctl create` and `simctl boot` without a simulator reservation.
+an exclusive resource. The recorded Apple writes check refuses overlapping
+writers admitted by the scheduler. From the repository root on macOS, run
+`scripts/hourly refresh-apple-trace ROW...` with the affected unit ids.
+The hourly dispatcher runs those rows and their catalogue prerequisites
+serially. Keep other commands out of this checkout's build directory during
+the refresh. Before and after each row, the recorder lists files under
+`target/` and compares modification times and sizes. A same-size rewrite
+appears in the trace when its modification time changes. A rewrite that
+preserves both values is invisible to the recorder. It records staged
+products under the row's id and skips private compiler scratch in the
+hourly guard directory. Files created and removed between listings are
+outside the comparison. The hourly `xcrun` guard records `simctl` verbs and
+refuses `create` or `boot` without a simulator reservation. Slot counts use
+the greater of the reservation and the peak inferred from attempted
+`boot`, `shutdown` and `delete` commands. A warm pool retains its
+reservation. The table test counts zero slots without a reservation.
+The recorder rewrites the requested entries together once every requested row passes
+and finishes its capture. A warm build that finishes in shared preparation
+produces no capture and fails the refresh.
+
+Limits of the trace. An entry carried over from the command-keyed format has
+no slot count, so the capacity comparison covers a row only once it has been
+re-recorded. A doctest runs while Cargo prepares the row, before the capture
+begins, and its writes are not recorded. The guard reads the verb alone: a
+device booted by `simctl bootstatus -b`, or a call that puts `--set` before
+its verb, is not counted as a boot. A unit moved into the blocking tier
+leaves this audit. The entry's digest covers the entry's own fields; it shows
+which identity a recording was made for, and it does not prove a recording
+was made.
+If a row cannot be recorded yet, leave its recording intact and set
+`"provisional": true`. Both hourly table tests fail on each provisional
+entry and print its refresh command. A successful refresh clears the marker.
+
+The gate checks the trace when a unit declaration or the trace changes.
+It compares each retained macOS hourly row's timing identity by id and
+checks the digest binding that identity to its footprint. The identity
+includes the check, its `prepare`, and any separate `build_prepare` or
+`tool_build` step. Provisional entries allow a landing while the recording
+is pending. A trace edit also checks the base trace for dropped entries
+whose rows still run. If an id disappears and its timing identity survives
+under another id, move the trace entry with it. Any live row without
+an existing trace may run without an entry. The hourly summary counts
+macOS hourly simulator rows with no trace entry. The audit reads one
+current trace and at most one base trace, without running a unit. A
+row's digest reads its recorded footprint once. Rename detection
+indexes each macOS hourly declaration once and looks up one identity
+per orphaned entry in the traces read.
 
 An hourly row may declare `build_prepare` for compilation that produces no source
 inputs for its check. Preparation and the check hold the row's resources through one

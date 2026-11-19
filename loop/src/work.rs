@@ -12,6 +12,9 @@ pub struct Counts {
     pub changed_input_projections: u64,
     pub replay_admission_visits: u64,
     pub replay_timing_lines: u64,
+    pub apple_trace_files: u64,
+    pub apple_trace_rows: u64,
+    pub apple_trace_rename_visits: u64,
 }
 
 #[cfg(test)]
@@ -40,6 +43,8 @@ pub(crate) struct Work {
     pub(crate) replay_workers: Option<usize>,
     #[cfg(test)]
     pub(crate) seed_replay_scans: bool,
+    #[cfg(test)]
+    pub(crate) seed_apple_trace_scans: bool,
     listings: std::cell::RefCell<std::collections::BTreeMap<String, String>>,
     #[cfg(debug_assertions)]
     counts: std::cell::RefCell<Counts>,

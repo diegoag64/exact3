@@ -1,4 +1,5 @@
 //! Workspace and unit checks run in place, after warming, under declared resources.
+pub(crate) mod apple_trace;
 pub(crate) mod artifacts;
 pub(crate) mod schedule;
 #[cfg(unix)]
@@ -7,6 +8,7 @@ use crate::gate::tree_id;
 use crate::process::{capture, shell, tail, Output};
 use crate::units::{Platform, Units};
 use crate::write_json;
+pub use apple_trace::refresh_apple_trace;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -53,6 +55,8 @@ pub struct Record {
     pub awaited_count: usize,
     #[serde(default)]
     pub awaited: Vec<AwaitedRow>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub provisional_apple_traces: Vec<String>,
     pub commands: Vec<Command>,
     #[serde(default)]
     pub makespan_seconds: f64,
@@ -110,6 +114,10 @@ pub struct AwaitedRow {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Command {
+    #[serde(skip)]
+    apple_trace_request: Option<String>,
+    #[serde(skip)]
+    apple_trace: Option<apple_trace::Observation>,
     #[cfg(debug_assertions)]
     #[serde(default)]
     pub dispatch_work: DispatchWork,
@@ -163,13 +171,17 @@ fn shared_products(root: &std::path::Path) -> PathBuf {
 }
 
 fn row_directory(command: &Command, unit: Option<&crate::units::Unit>) -> String {
-    let (check, build_prepare) = timings::identity(command, unit);
+    let build_prepare = unit.and_then(|u| u.build_prepare.as_deref());
     let tool_build = unit.and_then(|u| u.tool_build.as_deref());
     crate::tree::digest(
-        [check, build_prepare.unwrap_or_default(), tool_build.unwrap_or_default()]
-            .into_iter()
-            .chain(command.units.iter().map(String::as_str))
-            .map(str::as_bytes),
+        [
+            command.command.as_str(),
+            build_prepare.unwrap_or_default(),
+            tool_build.unwrap_or_default(),
+        ]
+        .into_iter()
+        .chain(command.units.iter().map(String::as_str))
+        .map(str::as_bytes),
     )
 }
 
@@ -337,6 +349,7 @@ fn record_run(
 ) -> Result<(Record, PathBuf), String> {
     let revision = capture(root, &["git", "rev-parse", "HEAD"], &[], None)?.trim().to_string();
     let (tree, _) = tree_id(root, None)?;
+    let (provisional_apple_traces, untraced) = apple_trace::coverage(root, units)?;
     crate::gate::deps_files(
         &units.build,
         crate::BUILD_FILES,
@@ -407,6 +420,7 @@ fn record_run(
         refused_by_publisher,
         awaited_count: awaited_rows.len(),
         awaited: awaited_rows,
+        provisional_apple_traces,
         revision,
         tree,
         host_os: std::env::consts::OS.into(),
@@ -420,6 +434,13 @@ fn record_run(
     eprintln!("hourly: {} passed, {} failed, {} refused, {} skipped; makespan {:.3} s; processor {:.3} s; quiet {:.3} s", record.passed_count, record.failed_count, record.refused_count, record.skipped_count, record.makespan_seconds, record.processor_seconds, record.quiet_seconds);
     for (publisher, count) in &record.refused_by_publisher {
         eprintln!("hourly: {count} readers refused by publisher {publisher}");
+    }
+    eprintln!("hourly: {untraced} Apple simulator rows have no trace entry");
+    for id in &record.provisional_apple_traces {
+        eprintln!(
+            "hourly: provisional Apple trace for {id}; run {}",
+            apple_trace::refresh_command(id)
+        );
     }
     Ok((record, path))
 }
@@ -817,7 +838,7 @@ fn jobs_with_timings(
                     if unit.is_some_and(|u| u.hourly_host() == Platform::Linux) {
                         unit.and_then(|u| u.linux_budget_ms).unwrap_or(0) as f64 / 1000.0
                     } else {
-                        recorded.get(timings::identity(c, unit)).map_or_else(
+                        recorded.get(timings::identity(c.command.as_str(), unit)).map_or_else(
                             || unit.and_then(|u| u.measured_ms).unwrap_or(0) as f64 / 1000.0,
                             |j| j.seconds,
                         )
@@ -984,8 +1005,7 @@ fn dispatch(
     for (command, job) in commands.iter_mut().zip(&jobs) {
         command.resources = job.exclusive.clone();
         command.shared_resources = job.reads.clone();
-        command.simulator_slots =
-            job.exclusive.iter().any(|r| r == "simulator").then_some(job.simulator_slots);
+        command.simulator_slots = job.reserved_simulator_slots();
     }
     let compilation = jobs.len();
     jobs.push(compilation_job(units, commands, &jobs, &early));
@@ -1083,7 +1103,7 @@ fn dispatch(
                 let mut plan = plans[i].clone();
                 let is_early = early[i];
                 let target = targets[i].as_ref().map(|name| hourly.join(name));
-                let simulator = jobs[i].exclusive.iter().any(|r| r == "simulator");
+                let simulator = command.simulator_slots.is_some();
                 let test_threads = if simulator { 1 } else { test_threads };
                 let shared_products = jobs[i]
                     .exclusive
@@ -1110,9 +1130,19 @@ fn dispatch(
                         storage_path,
                         unit.is_some_and(|u| u.builds.is_some() && !artifacts::undeclared(u)),
                         test_threads,
-                    );
+                    ).and_then(|mut guard| {
+                        let trace = command
+                            .apple_trace_request
+                            .as_ref()
+                            .map(|id| {
+                                let identity = timings::identity(command.command.clone(), unit);
+                                apple_trace::Capture::begin(root, &mut guard, id.clone(), identity)
+                            })
+                            .transpose()?;
+                        Ok((guard, trace))
+                    });
                     let interrupted = match result {
-                        Ok(mut guard) => {
+                        Ok((mut guard, trace)) => {
                             guard.shared_products = shared_products;
                             guard.simulator = simulator;
                             guard.native_cache = unit.is_some_and(|u| u.exclusive.iter().any(|r| r.starts_with("cache:apple-") || r == "cache:carrier"));
@@ -1124,8 +1154,8 @@ fn dispatch(
                             let mut preparation_error = None;
                             if unit.is_some_and(|u| u.build_prepare.is_some() || u.tool_build.is_some()) || is_early && unit.is_some_and(|u| artifact_key(Some(u), &u.check).is_some()) {
                                 let unit = unit.unwrap();
-                                let prefix = unit.build_prepare.as_ref().or(unit.tool_build.as_ref());
-                                command.build_preparation = prefix.cloned();
+                                let (_, prefix) = timings::identity(command.command.as_str(), Some(unit));
+                                command.build_preparation = prefix.map(str::to_owned);
                                 command.build_start_offset_seconds = begun.duration_since(start).as_secs_f64();
                                 #[cfg(debug_assertions)] { command.dispatch_work.source_inventories += 2; command.dispatch_work.build_requests += 1; }
                                 let before = source_key(root);
@@ -1181,6 +1211,14 @@ fn dispatch(
                                     ),
                                 } },
                             );
+                            if let Some(trace) = trace.filter(|_| command.status == "passed") {
+                                match trace.finish(root, command.simulator_slots) {
+                                    Ok(row) => command.apple_trace = Some(row),
+                                    Err(reason) => {
+                                        record_error(&mut command, reason);
+                                    }
+                                }
+                            }
                             #[cfg(debug_assertions)]
                             {
                                 command.dispatch_work.artifact_runs += artifact_runs;

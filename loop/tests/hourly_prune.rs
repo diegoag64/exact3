@@ -476,6 +476,42 @@ fn hourly_no_prune_keeps_entries_and_records_match_main() {
 }
 
 #[test]
+fn hourly_summary_counts_untraced_apple_simulator_rows() {
+    let fixture = Fixture::with_cargo();
+    let simulator = |id| {
+        fixture.row(
+            id,
+            &format!("check = 'true # {id}'\nplatform = 'macos'\nexclusive = ['simulator']"),
+        );
+    };
+    simulator("untraced-existing");
+    fixture.cargo_row("cargo test -p hourly-fixture -- first");
+    simulator("untraced-new");
+    simulator("traced");
+    fixture.row("non-simulator", "check = 'true # non-simulator'");
+    fixture.row("linux", "check = 'true # linux'\nplatform = 'linux'\nexclusive = ['simulator']");
+    let trace = fixture.root.path().join("loop/src/hourly/apple-trace.json");
+    fs::create_dir_all(trace.parent().unwrap()).unwrap();
+    fs::write(
+        trace,
+        r#"[{"id":"traced","command":"true # traced","provisional":true,"writes":[]}]"#,
+    )
+    .unwrap();
+    fixture.commit();
+
+    let output = fixture.run(&["--no-prune"]);
+    result(&output);
+    let summary = stderr(&output);
+    assert!(summary.contains("hourly: 2 Apple simulator rows have no trace entry"), "{summary}");
+    assert!(
+        summary.contains(
+            "provisional Apple trace for traced; run scripts/hourly refresh-apple-trace traced"
+        ),
+        "{summary}"
+    );
+}
+
+#[test]
 fn hourly_refuses_pruning_from_a_subdirectory_of_the_worktree() {
     let fixture = Fixture::new();
     let subdirectory = fixture.root.path().join("nested");

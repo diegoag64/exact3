@@ -47,11 +47,8 @@ impl Readings {
     }
 }
 
-pub(super) fn identity<'a>(
-    command: &'a Command,
-    unit: Option<&'a Unit>,
-) -> (&'a str, Option<&'a str>) {
-    (&command.command, unit.and_then(|u| u.build_prepare.as_deref()))
+pub(super) fn identity<T>(command: T, unit: Option<&Unit>) -> (T, Option<&str>) {
+    (command, unit.and_then(|u| u.build_prepare.as_deref().or(u.tool_build.as_deref())))
 }
 
 pub(super) fn collisions(units: &Units, commands: &[Command]) -> Vec<String> {
@@ -72,7 +69,7 @@ pub(super) fn collisions(units: &Units, commands: &[Command]) -> Vec<String> {
     let mut first: BTreeMap<_, &Command> = BTreeMap::new();
     let mut failures = Vec::new();
     for command in commands {
-        let id = identity(command, unit_for(units, command));
+        let id = identity(command.command.as_str(), unit_for(units, command));
         if let Some(prior) = first.get(&id) {
             failures.push(format!(
                 "{} and {} share hourly timing identity {id:?}; distinguish their commands or group the declarations",
@@ -86,11 +83,18 @@ pub(super) fn collisions(units: &Units, commands: &[Command]) -> Vec<String> {
     failures
 }
 
+pub(super) fn unit_file(path: &str) -> bool {
+    path == crate::units::SETTINGS
+        || crate::units::file_unit(path).is_some()
+        || path
+            .strip_prefix("copied/")
+            .is_some_and(|file| file.ends_with(".toml") && !file.contains('/'))
+}
+
 fn changes_replay_input(path: &str) -> bool {
     matches!(
         path,
         FILE | REPLAY
-            | crate::units::SETTINGS
             | "loop/src/hourly.rs"
             | "loop/src/hourly/artifacts.rs"
             | "loop/src/hourly/replay.rs"
@@ -99,10 +103,7 @@ fn changes_replay_input(path: &str) -> bool {
             | "loop/src/gate.rs"
             | "loop/src/units.rs"
     ) || matches!(path.rsplit('/').next(), Some("Cargo.toml" | "Cargo.lock"))
-        || crate::units::file_unit(path).is_some()
-        || path
-            .strip_prefix("copied/")
-            .is_some_and(|file| file.ends_with(".toml") && !file.contains('/'))
+        || unit_file(path)
 }
 
 pub(crate) struct Refusal<'a> {
@@ -156,7 +157,7 @@ pub(crate) fn refusals<'a>(
     let mut rows = Vec::new();
     for scheduled in &commands {
         let unit = unit_for(units, scheduled);
-        let id = identity(scheduled, unit);
+        let id = identity(scheduled.command.as_str(), unit);
         if let Some(timing) = timings.get(id) {
             if replay {
                 rows.push(timing);

@@ -13,6 +13,12 @@ pub(super) struct Job {
     pub simulator_limit: usize,
 }
 
+impl Job {
+    pub(super) fn reserved_simulator_slots(&self) -> Option<usize> {
+        self.exclusive.iter().any(|r| r == "simulator").then_some(self.simulator_slots)
+    }
+}
+
 impl Default for Job {
     fn default() -> Self {
         Self {
