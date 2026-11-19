@@ -1,0 +1,269 @@
+//! Run an authored hostless test against an isolated session.
+use crate::api::{Answer, Op};
+use crate::client::Client;
+use crate::test_faults::Faults;
+use crate::{Carrying, Hosts, Started};
+use contract_syntax::{Step, TapForm, TestDecl};
+use exact_engine_api::{Answered, Event, Question, Verdict};
+use std::path::{Path, PathBuf};
+
+pub use crate::test_faults::{Failure, Hit};
+
+pub fn parse(app: &Path, source: &str) -> Result<Vec<TestDecl>, String> {
+    let tests = contract::tests(source).map_err(|error| error.to_string())?;
+    if tests
+        .iter()
+        .flat_map(|test| &test.steps)
+        .any(|s| matches!(s, Step::FailCall { .. }))
+    {
+        let declared = crate::interim(app)?.own_app_sources();
+        for step in tests.iter().flat_map(|test| &test.steps) {
+            if let Step::FailCall { source, span, .. } = step {
+                if !declared.contains(source) {
+                    let allowed = if declared.is_empty() {
+                        "none".into()
+                    } else {
+                        declared.join(", ")
+                    };
+                    return Err(format!(
+                        "{span}: fail call names undeclared app source {source:?}; declared app sources: {allowed}"
+                    ));
+                }
+            }
+        }
+    }
+    Ok(tests)
+}
+
+#[derive(Debug)]
+pub struct TestResult {
+    pub assertions: Vec<String>,
+    pub failures: Vec<String>,
+    pub hits: Vec<Hit>,
+    pub carrier_asks: usize,
+}
+
+pub fn run<T>(
+    app: &Path,
+    carrying: Carrying,
+    test: &TestDecl,
+    read: impl FnOnce(&mut Client, TestResult) -> Result<T, String>,
+) -> Result<T, String> {
+    if !test.hosts.is_empty() {
+        return Err(format!(
+            "{:?} names hosts; exact test drives a hostless session",
+            test.name
+        ));
+    }
+    let dir = Dir::fresh()?;
+    let faults = Faults::default();
+    let started = crate::start_chosen(
+        &dir.0,
+        app,
+        (Hosts::default(), None, Some(faults.clone())),
+        carrying,
+        |engine, _| !engine.own_app_sources().is_empty(),
+    )?;
+    let Started::New(handle) = started else {
+        return Err("a session already answered at a fresh test directory".into());
+    };
+    let result = (|| {
+        let mut client = Client::connect(&dir.0).map_err(|error| error.to_string())?;
+        let result = drive(&mut client, test, faults);
+        read(&mut client, result)
+    })();
+    let closing = crate::close(&dir.0).map_err(|refusal| refusal.message);
+    if closing.is_ok() {
+        handle.join();
+    }
+    let value = result?;
+    closing.map(|()| value)
+}
+
+fn drive(client: &mut Client, test: &TestDecl, faults: Faults) -> TestResult {
+    let mut assertions = Vec::new();
+    let refused = run_lines(client, test, &faults, &mut assertions).err();
+    let mut table = faults.lock();
+    let mut failures = table.unmet();
+    failures.append(&mut table.errors);
+    failures.extend(refused);
+    TestResult {
+        assertions,
+        failures,
+        hits: std::mem::take(&mut table.hits),
+        carrier_asks: table.carrier_asks,
+    }
+}
+fn run_lines(
+    client: &mut Client,
+    test: &TestDecl,
+    faults: &Faults,
+    assertions: &mut Vec<String>,
+) -> Result<(), String> {
+    let (launch, steps) = test.steps.split_at(
+        test.steps
+            .iter()
+            .take_while(|step| contract_syntax::is_launch(step))
+            .count(),
+    );
+    let mut location = "/";
+    for step in launch {
+        match step {
+            Step::At { location: at, .. } => location = at,
+            Step::BeforeData { .. } => {}
+            _ if faults.lock().arm(step) => {}
+            _ => {
+                return Err(format!(
+                    "the hostless test cannot launch with {}",
+                    step.kind()
+                ))
+            }
+        }
+    }
+    run_step(
+        client,
+        &Step::At {
+            location: location.into(),
+            span: test.span,
+        },
+    )?;
+    for step in steps {
+        if faults.lock().arm(step) {
+            continue;
+        }
+        match step {
+            Step::ExpectTree {
+                target, present, ..
+            } => {
+                let node = find(client, target)?;
+                if *present != node.is_some() {
+                    let verb = if *present { "have" } else { "omit" };
+                    assertions.push(format!("expected tree to {verb} {target:?}"));
+                }
+            }
+            Step::ExpectText { target, value, .. } => {
+                let actual = match find(client, target)? {
+                    Some(node) => match call(client, Op::Sync(Question::Text { node }))? {
+                        Answer::Answered(Answered::Texts(text)) => Some(text.join(" ")),
+                        _ => return Err(format!("could not read text for {target:?}")),
+                    },
+                    None => None,
+                };
+                if actual.as_deref() != Some(value) {
+                    assertions.push(format!(
+                        "expected text {target:?} to be {value:?}, got {actual:?}"
+                    ));
+                }
+            }
+            _ => run_step(client, step)?,
+        }
+    }
+    Ok(())
+}
+
+fn call(client: &Client, op: Op) -> Result<Answer, String> {
+    client.call(op).map_err(|refusal| refusal.message)
+}
+
+fn find(client: &Client, target: &str) -> Result<Option<u32>, String> {
+    let question = Question::Find {
+        test_id: target.into(),
+    };
+    match call(client, Op::Sync(question))? {
+        Answer::Answered(Answered::Node(node)) => Ok(node),
+        _ => Err(format!("could not read the test witness {target:?}")),
+    }
+}
+
+/// The steps shared by the authored test runner and the verifier's replays.
+pub fn run_step(client: &Client, step: &Step) -> Result<(), String> {
+    let event = match step {
+        Step::At { location, .. } => {
+            if !matches!(
+                call(client, Op::Open(location.clone()))?,
+                Answer::Opened(Ok(_))
+            ) {
+                return Err(format!("the Contract test could not open {location}"));
+            }
+            return settle(client);
+        }
+        Step::Tap {
+            form: TapForm::Press,
+            target,
+            modifiers,
+            ..
+        } if modifiers.is_empty() => {
+            let node = find(client, target)?
+                .ok_or_else(|| format!("the Contract test found no control {target:?}"))?;
+            Event::Press { node }
+        }
+        Step::Back { .. } => Event::Back,
+        Step::Clock { arg, .. } if arg == "settle" => return settle(client),
+        Step::Clock { arg, .. } => {
+            let by_ms = arg
+                .strip_prefix('+')
+                .and_then(|ms| ms.parse::<f64>().ok())
+                .filter(|ms| ms.is_finite() && *ms >= 0.)
+                .ok_or("the test needs a finite nonnegative clock advance")?;
+            Event::Clock { by_ms: Some(by_ms) }
+        }
+        Step::BeforeData { .. } => return Ok(()),
+        _ => return Err(format!("the hostless test cannot run {}", step.kind())),
+    };
+    if !matches!(
+        call(client, Op::Input(event))?,
+        Answer::Verdict(Verdict::Accepted)
+    ) {
+        return Err(format!("the Contract test's {} was refused", step.kind()));
+    }
+    settle(client)
+}
+
+pub fn settle(client: &Client) -> Result<(), String> {
+    loop {
+        let Answer::Calls(calls) = call(client, Op::Calls)? else {
+            return Err("the session did not list its calls".into());
+        };
+        let Some(call) = calls.iter().find(|c| c.settled == "outstanding") else {
+            return Ok(());
+        };
+        client
+            .call(Op::Wait {
+                until: crate::api::Until::Settled(call.ticket),
+                within_ms: 30_000,
+                host: None,
+            })
+            .map_err(|refusal| refusal.message)?;
+    }
+}
+
+struct Dir(PathBuf);
+
+impl Dir {
+    fn fresh() -> Result<Self, String> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|error| error.to_string())?
+            .as_nanos();
+        let process = std::process::id();
+        for attempt in 0..100u32 {
+            let dir = std::env::temp_dir().join(format!("exact-test-{process}-{now}-{attempt}"));
+            match std::fs::create_dir(&dir) {
+                Ok(()) => return Ok(Self(dir)),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+        Err("no free directory for a test session".into())
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(test)]
+#[path = "test_driver_tests.rs"]
+mod tests;

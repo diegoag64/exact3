@@ -1,5 +1,6 @@
 use super::*;
-use crate::{child::Journal, urls::Projection, Options};
+use crate::{child::Journal, replay, urls::Projection, Options};
+use exact_engine_api::Reply;
 use exact_engine_interim::{Compiled, Interim};
 use std::time::Instant;
 
@@ -34,7 +35,7 @@ fn failure_law(seed: Option<Seed>) -> Result<(), String> {
             "HTTP releases, forks, replayed inputs and deliveries {actual:?}, {:?} elapsed",
             start.elapsed()
         );
-        if actual != expected || !w.network.is_empty() || w.gap.is_some() {
+        if actual != expected || !w.candidates.is_empty() || w.gap.is_some() {
             errors.push(format!("expected {expected:?}, counted {actual:?}"));
         }
     }
@@ -161,7 +162,7 @@ fn seeded_skipping_live_calls_cancelled_by_later_replies_is_refused() {
     println!("{why}");
 }
 
-// At most one prefix replay per admitted Network candidate, followed by
+// At most one prefix replay per admitted failure candidate, followed by
 // at most one fresh test replay if that prefix reaches the expected state.
 fn witness_work(seed: Option<Seed>) -> Result<(), String> {
     let mut errors = vec![];
@@ -196,8 +197,8 @@ fn witness_work(seed: Option<Seed>) -> Result<(), String> {
         };
         let claim =
             checks.claim(&walked, &prefix, &dir.0, exact_session::built_carrier(), &ctx, false);
-        let actual = (checks.outcomes, checks.network.len() as u64, attempts.get());
-        let expected = (5 * releases, releases, releases);
+        let actual = (checks.outcomes, checks.candidates.len() as u64, attempts.get());
+        let expected = (5 * releases, 5 * releases, 5 * releases);
         println!(
             "{releases} releases: {actual:?} (deliveries, candidates, prefix replays), {:?}",
             timer.elapsed()
@@ -224,7 +225,7 @@ fn failure_witness_work_is_bounded_by_candidates() {
 #[test]
 fn seeded_a_second_replay_of_the_same_failure_witness_is_refused() {
     let why = witness_work(Some(Seed::RequestExtraWitness)).unwrap_err();
-    assert!(why.contains("expected (5, 1, 1); counted (5, 1, 2)"), "{why}");
-    assert!(why.contains("expected (40, 8, 8); counted (40, 8, 16)"), "{why}");
+    assert!(why.contains("expected (5, 5, 5); counted (5, 5, 10)"), "{why}");
+    assert!(why.contains("expected (40, 40, 40); counted (40, 40, 80)"), "{why}");
     println!("{why}");
 }

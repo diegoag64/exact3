@@ -56,6 +56,94 @@ fn app(request: &Request) -> Result<PathBuf, Diagnostic> {
     found.then(|| request.cwd.clone()).ok_or_else(missing)
 }
 
+/// Runs an authored Contract test in its own hostless session.
+pub fn authored_test(request: &Request) -> Outcome {
+    let app = match app(request) {
+        Ok(app) => app,
+        Err(refused) => return Outcome::refused(vec![refused]),
+    };
+    let file = request.target.as_deref().unwrap_or("app.test.contract");
+    let tests = std::fs::read_to_string(app.join(file))
+        .map_err(|error| error.to_string())
+        .and_then(|text| crate::test_driver::parse(&app, &text))
+        .and_then(|tests| {
+            if tests.is_empty() {
+                Err("declare at least one test".into())
+            } else {
+                Ok(tests)
+            }
+        });
+    let tests = match tests {
+        Ok(tests) => tests,
+        Err(why) => {
+            return Outcome::refused(vec![explained(
+                ids::SESSION_REFUSED,
+                format!("{file}: {why}"),
+            )])
+        }
+    };
+    let mut rows = Vec::new();
+    let mut findings = Vec::new();
+    for test in tests {
+        let result =
+            crate::test_driver::run(&app, crate::built_carrier(), &test, |client, result| {
+                let Answer::Record(record) = client
+                    .call(Op::Record(Range::Since(None)))
+                    .map_err(|refusal| refusal.message)?
+                else {
+                    return Err("the session did not return the test record".into());
+                };
+                let inputs: Vec<_> = record
+                    .into_iter()
+                    .map(|turn| turn.input.to_string())
+                    .collect();
+                Ok((result, inputs, client.checkpoint()))
+            });
+        let (failures, hits, carrier_asks, inputs, checkpoint) = match result {
+            Ok((result, inputs, checkpoint)) => {
+                let hits: Vec<_> = result
+                    .hits
+                    .into_iter()
+                    .map(|hit| json!({"ticket": hit.work.capability.ticket, "reply": hit.reply}))
+                    .collect();
+                let failures = result
+                    .failures
+                    .into_iter()
+                    .chain(result.assertions)
+                    .collect::<Vec<_>>();
+                (
+                    failures,
+                    hits,
+                    result.carrier_asks,
+                    inputs,
+                    Some(checkpoint),
+                )
+            }
+            Err(why) => (vec![why], vec![], 0, vec![], None),
+        };
+        for why in &failures {
+            findings.push(explained(
+                ids::VERIFY_FALSE,
+                format!("{}: {why}", test.name),
+            ));
+        }
+        rows.push(json!({
+            "name": test.name, "failures": failures, "injected": hits,
+            "carrier_asks": carrier_asks, "inputs": inputs, "checkpoint": checkpoint,
+        }));
+    }
+    let failed = rows
+        .iter()
+        .filter(|row| row["failures"].as_array().is_some_and(|f| !f.is_empty()))
+        .count();
+    let mut result = Outcome::new(
+        json!({ "tests": rows }),
+        format!("{} tests, {failed} failed", rows.len()),
+    );
+    result.findings = findings;
+    result
+}
+
 fn attach(app: &Path) -> Result<Client, Diagnostic> {
     let dir = crate::default_dir(app).map_err(|e| internal(&e.to_string()))?;
     attached(Client::connect(&dir).map_err(|_| not_running())?)

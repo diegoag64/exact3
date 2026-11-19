@@ -46,6 +46,7 @@ Verbs:
   checkpoint       Read the session checkpoint.
   leases           List machine leases across sessions and worktrees.
   handles          List this session's long work and its verdicts.
+  test             Run authored Contract tests in fresh hostless sessions.
   verify           Check the facts every app gets, hostless, and print a receipt of their evidence.
   update           Move the app's toolchain pin to the qualified release.
 
@@ -3039,6 +3040,85 @@ Its result, when it passes:
   "required": [
     "checkpoint",
     "handles"
+  ],
+  "type": "object"
+}
+```
+
+## `test`
+
+```text
+exact test: Run authored Contract tests in fresh hostless sessions.
+
+Usage: exact test [file]
+
+Run the selected test file, or app.test.contract, one fresh session per test. Reports failures, injected replies and the journal checkpoint.
+
+Hosts: none; it takes no host.
+Target: <file>, optional. Contract test file relative to the app.
+Global flags: --json, --strict, --help.
+Side effects: writes-files, spawns.
+Progress: none. Cancellation: instant.
+Refusals: session.no-app, session.refused, verify.false, and the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "tests": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "carrier_asks": {
+            "type": "integer"
+          },
+          "checkpoint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "failures": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "injected": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "inputs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "failures",
+          "injected",
+          "carrier_asks",
+          "inputs",
+          "checkpoint"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "tests"
   ],
   "type": "object"
 }

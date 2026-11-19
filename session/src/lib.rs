@@ -31,6 +31,8 @@ mod handles;
 mod hosts;
 mod observed;
 mod state;
+pub mod test_driver;
+mod test_faults;
 
 pub use carried::{built as built_carrier, CarrierChannel, CarrierStarts, Carrying, Starts};
 pub use hosts::Hosts;
@@ -400,20 +402,21 @@ pub fn start_app_verifying(
     verifier: Option<Verifier>,
 ) -> Result<Started, String> {
     let calls = |plain: &Interim, _: &Path| !plain.own_app_sources().is_empty();
-    start_chosen(dir, app, (hosts, verifier), carrying, calls)
+    start_chosen(dir, app, (hosts, verifier, None), carrying, calls)
 }
 
 /// [`start_app`], building the calling engine where `calls` says.
 fn start_chosen(
     dir: &Path,
     app: &Path,
-    (hosts, verifier): (Hosts, Option<Verifier>),
+    (hosts, verifier, faults): (Hosts, Option<Verifier>, Option<test_faults::Faults>),
     carrying: Carrying,
     calls: fn(&Interim, &Path) -> bool,
 ) -> Result<Started, String> {
     let (app, from) = (app.to_path_buf(), app.to_path_buf());
     begin(Some(&from.clone()), dir, hosts, move |mut begun, ready| {
         begun.verifier = verifier;
+        begun.test_faults = faults;
         let plain = match interim(&app) {
             Ok(engine) => engine,
             Err(e) => return ready.send(Err(e)).unwrap_or(()),
@@ -438,6 +441,7 @@ fn start_chosen(
 struct Begun {
     app: Option<PathBuf>,
     verifier: Option<Verifier>,
+    test_faults: Option<test_faults::Faults>,
     dir: PathBuf,
     hosts: Hosts,
     inbox: mpsc::Receiver<Msg>,
@@ -456,6 +460,7 @@ impl Begun {
         let Begun {
             app,
             verifier,
+            test_faults,
             dir,
             hosts,
             inbox,
@@ -468,8 +473,11 @@ impl Begun {
         let name = dir.file_name().map(|n| n.to_string_lossy().into_owned());
         let mut state = state::State::new(engine, make, app, name.unwrap_or_default());
         state.hosted_replay = hosted_replay;
+        if test_faults.is_some() {
+            state.enable_test_work();
+        }
         state.board_config = Some(board_config);
-        let closing = serve(state, (hosts, verifier), inbox, tell, carried);
+        let closing = serve(state, (hosts, verifier), inbox, tell, carried, test_faults);
         drop(ending);
         // A close leaves nothing of the session's: its hosts' directories went as each
         // closed, and the socket with `ending`. Anything else here is not the session's.
@@ -505,6 +513,7 @@ fn begin(
     let begun = Begun {
         app,
         verifier: None,
+        test_faults: None,
         dir: dir.to_path_buf(),
         hosts,
         inbox,
@@ -665,6 +674,7 @@ fn serve<E: Carries + Resolved + Provenance>(
     inbox: mpsc::Receiver<Msg>,
     calls: mpsc::Sender<Msg>,
     mut carried: Option<carried::Hostless>,
+    test_faults: Option<test_faults::Faults>,
 ) -> Option<(mpsc::Sender<Reply>, Reply)> {
     let (mut waiting, mut streams, mut closing) = (Vec::<Waiting>::new(), BTreeMap::new(), None);
     let mut handles = handles::Handles::default();
@@ -799,7 +809,12 @@ fn serve<E: Carries + Resolved + Provenance>(
                     }
                     op => (op.and_then(|op| state.handle(op)), None),
                 };
-                ask(&mut state, &mut carried, &mut carrier_key);
+                ask(
+                    &mut state,
+                    &mut carried,
+                    &mut carrier_key,
+                    test_faults.as_ref(),
+                );
                 if host.is_none() && state.calling() {
                     let by = Instant::now() + HOLD;
                     held.push(Held {
@@ -817,7 +832,12 @@ fn serve<E: Carries + Resolved + Provenance>(
             Err(Woke::Timeout) => {}
             Err(Woke::Disconnected) => break,
         }
-        ask(&mut state, &mut carried, &mut carrier_key);
+        ask(
+            &mut state,
+            &mut carried,
+            &mut carrier_key,
+            test_faults.as_ref(),
+        );
         let quiet = !state.calling();
         let now = Instant::now();
         for h in held.extract_if(.., |h| quiet || h.by <= now) {
@@ -892,16 +912,46 @@ fn ask<E: Carries + Resolved + Provenance>(
     state: &mut state::State<E>,
     carried: &mut Option<carried::Hostless>,
     key: &mut u64,
+    faults: Option<&test_faults::Faults>,
 ) {
     loop {
+        let mut fetched = false;
+        if let Some(faults) = faults {
+            for work in state.take_test_work() {
+                let ticket = work.capability.ticket;
+                if !state.test_live(ticket) {
+                    continue;
+                }
+                if faults
+                    .lock()
+                    .deliver(&work.url, false, |reply| state.test_delivery(ticket, reply))
+                {
+                    fetched = true;
+                } else {
+                    state.release_test_work(work);
+                }
+            }
+        }
         let asked = state.take_asked();
-        if asked.is_empty() {
+        if asked.is_empty() && !fetched {
             return;
         }
         let replies: Vec<_> = asked
             .into_iter()
             .flat_map(|asked| {
                 let capability = (asked.epoch, asked.ticket);
+                if let Some(faults) = faults {
+                    if !state.test_live(asked.ticket) {
+                        return vec![];
+                    }
+                    let mut table = faults.lock();
+                    if table.deliver(&asked.source, true, |reply| {
+                        state.test_delivery(asked.ticket, reply)
+                    }) {
+                        return vec![];
+                    }
+                    table.carrier_asks += usize::from(carried.is_some());
+                }
                 let Some(carrier) = carried.as_mut() else {
                     let why = "no app carrier is configured; start the session with the app's data carrier";
                     return vec![(capability, carried::failed(&asked.source, why))];

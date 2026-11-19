@@ -162,6 +162,7 @@ pub(crate) struct State<E: Engine> {
     authorization_counts: std::cell::Cell<[usize; 4]>,
     /// Released and cancelled since an engine client's last take.
     work: Vec<Seen>,
+    test_work: Option<Vec<Seen>>,
     cancelled: Vec<Ticket>,
     /// The session's name, which qualifies its tickets for `why`.
     name: String,
@@ -214,6 +215,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             #[cfg(test)]
             authorization_counts: std::cell::Cell::new([0; 4]),
             work,
+            test_work: None,
             cancelled,
             name,
             revisions: vec![],
@@ -431,7 +433,10 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         }
         let (released, cancelled, calls) =
             self.books.take(&mut self.engine, self.restore_generation);
-        self.work.extend(released);
+        self.test_work
+            .as_mut()
+            .unwrap_or(&mut self.work)
+            .extend(released);
         self.cancelled.extend(cancelled);
         self.asked.extend(calls);
     }
@@ -477,6 +482,35 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         self.engine.deliver(&capability, reply.clone());
         self.absorb(Some(reply));
         true
+    }
+    pub fn enable_test_work(&mut self) {
+        self.test_work = Some(std::mem::take(&mut self.work));
+    }
+
+    pub fn take_test_work(&mut self) -> Vec<Seen> {
+        std::mem::take(self.test_work.as_mut().expect("test session"))
+    }
+
+    pub fn release_test_work(&mut self, work: Seen) {
+        self.work.push(work);
+    }
+
+    pub fn test_live(&self, ticket: Ticket) -> bool {
+        self.books.outstanding.contains(&ticket)
+    }
+
+    pub fn test_delivery(&mut self, ticket: Ticket, reply: Reply) -> Result<Seen, String> {
+        let work = self.books.held[&ticket].1.clone();
+        let answer = self
+            .handle(Op::Answer {
+                capability: work.capability.clone(),
+                reply,
+            })
+            .map_err(|refusal| refusal.message)?;
+        match answer {
+            Answer::Verdict(Verdict::Accepted) => Ok(work),
+            other => Err(format!("the door refused the test failure: {other:?}")),
+        }
     }
     /// Every call released, by ticket, with how it settled, read from the journal.
     fn calls(&self) -> Vec<api::Called> {

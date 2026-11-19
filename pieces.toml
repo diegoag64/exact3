@@ -563,6 +563,7 @@ grow = [
   [248, "Keep embedded replay authority and explain replies discarded when the session restores a checkpoint."],
   [16, "Resolve mounted test ids before generation-qualified requests, select embedded replay explicitly, and count restore authorization lookups."],
   [37, "Read why targets from the mounted scene and give a shadowed abandoned request a reachable reference."],
+  [662, "Run authored tests in isolated sessions, index typed faults by URL prefix and source, and deliver them through the journaled door before transport."],
 ]
 # +4 (alist1) buys `scroll --to <px>` (session/src/cli.rs).
 ceiling = 5202 # 3897: +15 records the app once for engine edits, hosts and board copies; +5 retains the named refusal for an unregistered host. Includes the qualified 516 lines for handles and stages.
@@ -618,6 +619,7 @@ grow = [
   [26, "Probe calls live at release and reuse the turn cursor and the previous unchanged projection during replay."],
   [3, "Record the named refusal when a held reply crosses a session restore."],
   [196, "Read the plan’s image scene, retain unread record kinds in the claims, and count visits in development tests."],
+  [-51, "Use the authored test driver for HTTP and app-call witnesses and remove the network-only replay and missing-word paths."],
 ]
 
 [[piece]]

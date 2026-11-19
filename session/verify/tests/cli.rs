@@ -564,16 +564,13 @@ fn call_app(fixture: &str, name: &str) -> Copy {
 }
 
 fn failure_world(held: &Value, hidden: &Value) -> Result<(), String> {
-    let obligation = hidden["obligation"].as_str().unwrap_or_default();
+    let script = hidden["counterexample"]["test_contract"].as_str().unwrap_or_default();
     if held["verdict"] == "held"
         && held["evidence"]["kind"] == "tested"
         && held["detail"].as_str().unwrap_or_default().contains("3 app-call failure outcomes")
-        && hidden["verdict"] == "unknown"
+        && hidden["verdict"] == "false"
         && hidden["detail"].as_str().unwrap_or_default().contains("no active failure presentation")
-        && obligation.contains("fail call")
-        && ["UnknownSource", "BadArguments", "Unavailable"]
-            .iter()
-            .all(|kind| obligation.contains(kind))
+        && script.contains("fail call \"load\" as unknown-source times 1")
     {
         Ok(())
     } else {
@@ -606,7 +603,7 @@ fn hourly_seeded_app_call_without_a_presentation_check_is_refused() {
         run_seeded(&bad.0, &["verify", "--depth", "0"], Some("request-skips-presentation"));
     let (normal, seeded) = (fact(&normal, "requests"), fact(&seeded, "requests"));
     let why = failure_world(seeded, seeded).unwrap_err();
-    assert_eq!(normal["verdict"], "unknown", "{normal}");
+    assert_eq!(normal["verdict"], "false", "{normal}");
     assert_eq!(seeded["verdict"], "held", "{why}");
     assert!(why.contains("3 app-call failure outcomes delivered"), "{why}");
     println!("{why}");
@@ -677,7 +674,7 @@ fn failure_witness(held: &Value, unresolved: &Value, reproduced: &Value) -> Resu
     if held["verdict"] == "held"
         && held["evidence"]["kind"] == "tested"
         && unresolved["verdict"] == "unknown"
-        && ["Timeout", "Refused", "Status", "Decode"].iter().all(|kind| obligation.contains(kind))
+        && obligation.contains("declare a named failure view")
         && reproduced["verdict"] == "false"
         && reproduced["evidence"]["kind"] == "tested"
         && reproduced["counterexample"]["checkpoint"].is_string()
@@ -695,7 +692,7 @@ fn failure_witness(held: &Value, unresolved: &Value, reproduced: &Value) -> Resu
 }
 
 #[test]
-fn failure_witness_tries_a_replay_even_after_an_outcome_with_no_test_word() {
+fn failure_witness_tries_a_replay_even_after_an_outcome_with_no_named_view() {
     let good = Copy::of("tests/apps/request-shown", "witness-shown");
     let bad = Copy::of("tests/apps/request-outcomes", "witness-hidden");
     let held = run(&good.0, &["verify", "--depth", "0"]);
@@ -708,7 +705,7 @@ fn failure_witness_tries_a_replay_even_after_an_outcome_with_no_test_word() {
 }
 
 #[test]
-fn seeded_an_unexpressible_failure_cannot_mask_a_replayable_witness() {
+fn seeded_an_unnamed_failure_cannot_mask_a_replayable_witness() {
     if !cfg!(debug_assertions) || std::env::var_os("EXACT_VERIFY_TEST_BINARY").is_some() {
         return;
     }
@@ -783,3 +780,6 @@ fn verify_reads_image_routes_and_names_unread_records_without_moving_the_session
         assert_eq!(after["result"]["checkpoint"], before);
     }
 }
+
+#[path = "support/typed_failures.rs"]
+mod typed_failures;

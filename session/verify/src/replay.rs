@@ -7,9 +7,8 @@ use crate::child::Journal;
 use crate::key::{self, Work};
 use crate::walk::Input;
 use crate::Seed;
-use contract_syntax::{Step, TapForm};
-use exact_engine_api::{Answered, Engine, Event, Question, Verdict, Viewport};
-use exact_session::api::{Answer, Code, Op, Range, Refused, Until};
+use exact_engine_api::{Engine, Viewport};
+use exact_session::api::{Answer, Code, Op, Range, Refused};
 use exact_session::client::Client;
 use exact_session::{Carrying, Hosts, Started};
 use std::path::{Path, PathBuf};
@@ -187,39 +186,7 @@ pub(crate) fn quote(text: &str) -> String {
     serde_json::to_string(text).expect("a string serializes")
 }
 
-pub(crate) fn test_step(client: &Client, step: &Step) -> Result<(), String> {
-    let call = |op| client.call(op).map_err(|r| r.message);
-    let event = match step {
-        Step::At { location, .. } => {
-            if !matches!(call(Op::Open(location.clone()))?, Answer::Opened(Ok(_))) {
-                return Err(format!("the Contract test could not open {location}"));
-            }
-            return settle(client);
-        }
-        Step::Tap { form: TapForm::Press, target, modifiers, .. } if modifiers.is_empty() => {
-            let find = Question::Find { test_id: target.clone() };
-            let Answer::Answered(Answered::Node(Some(node))) = call(Op::Sync(find))? else {
-                return Err(format!("the Contract test found no control {target:?}"));
-            };
-            Event::Press { node }
-        }
-        Step::Back { .. } => Event::Back,
-        Step::Clock { arg, .. } => {
-            let by_ms = arg
-                .strip_prefix('+')
-                .and_then(|ms| ms.parse::<f64>().ok())
-                .filter(|ms| ms.is_finite() && *ms >= 0.)
-                .ok_or("the replay needs a finite nonnegative clock advance")?;
-            Event::Clock { by_ms: Some(by_ms) }
-        }
-        Step::BeforeData { .. } => return Ok(()),
-        _ => return Err(format!("the Contract test cannot replay {}", step.kind())),
-    };
-    if !matches!(call(Op::Input(event))?, Answer::Verdict(Verdict::Accepted)) {
-        return Err(format!("the Contract test's {} was refused", step.kind()));
-    }
-    settle(client)
-}
+pub(crate) use exact_session::test_driver::{run_step as test_step, settle};
 
 fn send(client: &mut Client, input: &Input) -> Result<(), Refused> {
     let refused = |r: exact_engine_api::Refusal| Refused::new(Code::Malformed, r.detail);
@@ -231,20 +198,5 @@ fn send(client: &mut Client, input: &Input) -> Result<(), Refused> {
                 .ok_or_else(|| Refused::new(Code::Malformed, "an open after launch"))?;
             client.call(Op::Input(event)).map(drop)
         }
-    }
-}
-
-/// Wait until no app call is outstanding: the carrier answers off the session's thread.
-pub(crate) fn settle(client: &Client) -> Result<(), String> {
-    loop {
-        let Ok(Answer::Calls(calls)) = client.call(Op::Calls) else {
-            return Err("the session did not list its calls".into());
-        };
-        let Some(call) = calls.iter().find(|c| c.settled == "outstanding") else {
-            return Ok(());
-        };
-        let until = Until::Settled(call.ticket);
-        let wait = Op::Wait { until, within_ms: 30_000, host: None };
-        client.call(wait).map_err(|r| r.message)?;
     }
 }

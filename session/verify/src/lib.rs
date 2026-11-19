@@ -11,6 +11,7 @@ mod call_failures;
 mod call_ordering;
 mod child;
 mod facts;
+mod failure_replay;
 mod failure_view;
 mod key;
 mod replay;
@@ -98,6 +99,8 @@ pub enum Seed {
     CallSkipsLaterCancelled,
     /// Lets the first missing failure hide a replayable one.
     RequestStopsAtFirstFailure,
+    /// Writes a different failure word into the test.
+    RequestWrongFailureWord,
     /// A duplicate uses another release's live capability.
     ResultRedirectsDuplicate,
     /// Omits render work from the missing compiler obligation.

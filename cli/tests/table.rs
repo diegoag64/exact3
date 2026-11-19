@@ -91,6 +91,24 @@ fn every_verb_passes_with_an_envelope_its_schema_accepts() {
         ("exact fix records.json --dry-run", fix_files),
         ("exact fix records.json", fix_files),
         ("exact governs src", governed),
+        (
+            "exact test",
+            &[
+                (
+                    "app.contract",
+                    b"component Example
+  view
+    text \"Hello\" testId=\"greeting\"
+",
+                ),
+                (
+                    "app.test.contract",
+                    b"test \"greeting\"
+  expect tree has \"greeting\"
+",
+                ),
+            ],
+        ),
     ];
     let mut covered = std::collections::BTreeSet::new();
     let mut failures = Vec::new();

@@ -19,7 +19,7 @@ component Requests
       text second.title testId="second"
       if failed(first)
         if offline
-          text "Offline" testId="offline"
+          text "Offline"
       if second.title == "Loaded"
         if failed(second)
           text "Could not load the second item" testId="second-failure"

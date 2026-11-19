@@ -31,6 +31,10 @@ test "a repeat is refused and keeps its text; the list survives a relaunch"
 | `request POST "/items" {…} as grace expect 409` | Writes as another person through [the app's server](rest-backend.md#where-the-server-lives), empty per test; a status not 2xx fails, or with `expect 409` any other. |
 | `size 390x844`, `at "/item/7#moves"`, `epoch`, `time-zone`, `locale`, `seed`, `before data` | Launch lines, first in a test or atop the file. |
 
+Run a typed failure test with `exact test`. Use `fail fetch "<prefix>" as <kind> times N`
+with `timeout`, `refused`, `status` or `decode`. Use `fail call "<source>" as <kind> times N`
+with `unknown-source`, `bad-arguments` or `unavailable` for a declared app source.
+
 Every other form (drags, `perf`, `on web`): [the grammar](../contract-grammar.md#authored-tests).
 
 `expect state` takes `==`, `>=`, `<=` or `in 0 1`. `clock data` after an

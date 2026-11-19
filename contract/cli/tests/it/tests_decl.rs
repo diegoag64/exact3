@@ -1120,3 +1120,56 @@ fn state_steps_compare_numeric_bounds_and_literal_membership() {
         );
     }
 }
+
+#[test]
+fn typed_failure_words_parse_and_print_by_name() {
+    let mut rejected = Vec::new();
+    for (family, name, word) in [
+        ("fetch", "https://fixture.example/item", "timeout"),
+        ("fetch", "https://fixture.example/item", "refused"),
+        ("fetch", "https://fixture.example/item", "status"),
+        ("fetch", "https://fixture.example/item", "decode"),
+        ("call", "load", "unknown-source"),
+        ("call", "load", "bad-arguments"),
+        ("call", "load", "unavailable"),
+    ] {
+        let line = format!("fail {family} {name:?} as {word} times 1");
+        let source = format!("test \"fault\"\n  {line}\n");
+        match contract::tests(&source) {
+            Ok(tests) => {
+                let json = contract::tests_json(&tests);
+                assert!(
+                    json.contains(&format!("\"kind\":{word:?}")),
+                    "{line}: {json}"
+                );
+                assert_eq!(
+                    tests[0].steps[0].failure_line().as_deref(),
+                    Some(line.as_str())
+                );
+            }
+            Err(err) => rejected.push(format!("{line}: {err}")),
+        }
+    }
+    assert!(rejected.is_empty(), "{}", rejected.join("\n"));
+}
+
+#[test]
+fn failure_kind_refusals_list_the_words_of_the_requested_family() {
+    for (family, allowed) in [
+        ("fetch", "timeout, refused, status, decode"),
+        ("call", "unknown-source, bad-arguments, unavailable"),
+    ] {
+        let src = format!("test \"fault\"\n  fail {family} \"target\" as wrong times 1\n");
+        let why = contract::tests(&src).unwrap_err().to_string();
+        assert!(
+            why.contains("unknown failure kind `wrong`") && why.contains(allowed),
+            "{why}"
+        );
+    }
+    assert!(
+        contract::tests("test \"fault\"\n  fail fetch \"url\" as status 503 times 1\n").is_err()
+    );
+    assert!(
+        contract::tests("test \"fault\"\n  fail call \"load\" as unavailable times 0\n").is_err()
+    );
+}

@@ -210,13 +210,34 @@ fn step_json(step: &Step, s: &mut String) {
         Step::Close { .. } => s.push_str("{\"op\":\"close\""),
         Step::Back { .. } => s.push_str("{\"op\":\"back\""),
         Step::BeforeData { .. } => s.push_str("{\"op\":\"before-data\""),
-        Step::FailFetch { prefix, times, .. } => {
+        Step::FailFetch {
+            prefix,
+            kind,
+            times,
+            ..
+        } => {
             s.push_str("{\"op\":\"fail-fetch\",\"prefix\":");
             q(prefix, s);
+            if let Some(kind) = kind {
+                s.push_str(",\"kind\":");
+                q(kind.word(), s);
+            }
             match times {
                 Some(n) => s.push_str(&format!(",\"times\":{n}")),
                 None => s.push_str(",\"times\":null"),
             }
+        }
+        Step::FailCall {
+            source,
+            kind,
+            times,
+            ..
+        } => {
+            s.push_str("{\"op\":\"fail-call\",\"source\":");
+            q(source, s);
+            s.push_str(",\"kind\":");
+            q(kind.word(), s);
+            s.push_str(&format!(",\"times\":{times}"));
         }
         Step::PassFetch { prefix, .. } => {
             s.push_str("{\"op\":\"pass-fetch\",\"prefix\":");

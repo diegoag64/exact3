@@ -1,10 +1,12 @@
 //! Probe the app-call reply family's failures through the same door as the carrier.
+use crate::failure_replay::Candidate;
 use crate::requests::Target;
 use crate::walk::{self, Context, Inspect, Seen};
 use crate::world::{same_call, CallReleases, World};
 use crate::{facts, Seed};
-use exact_engine_api::{CallFailure, CallFailureKind, Engine, Reply, Verdict};
-use exact_session::{Carries, Provenance};
+use exact_engine_api::{Call, CallFailureKind, Engine, Verdict};
+use exact_session::test_driver::Failure;
+use exact_session::{Carries, Provenance, Resolved};
 
 const OUTCOMES: [CallFailureKind; 3] =
     [CallFailureKind::UnknownSource, CallFailureKind::BadArguments, CallFailureKind::Unavailable];
@@ -14,7 +16,7 @@ pub struct Checks {
     pub releases: u64,
     pub outcomes: u64,
     pub cancelled: u64,
-    pub missing: Vec<(CallFailureKind, String)>,
+    pub candidates: Vec<Candidate>,
     pub gap: Option<String>,
     #[cfg(test)]
     pub work: (u64, u64, u64),
@@ -30,7 +32,7 @@ impl Checks {
         ctx: &Context<'_>,
         seed: Option<Seed>,
     ) where
-        E: Engine + Carries + Provenance + Inspect,
+        E: Engine + Carries + Provenance + Resolved + Inspect,
         M: Fn() -> Result<E, String>,
     {
         let cancelled = if seed == Some(Seed::CallSkipsLaterCancelled) {
@@ -66,7 +68,7 @@ impl Checks {
                     call.target,
                     facts::joined(&seen.path)
                 );
-                let run = || -> Result<bool, String> {
+                let run = || -> Result<Option<u64>, String> {
                     let mut engine = make()?;
                     let mut released = walk::drive_calls(
                         &mut engine,
@@ -84,35 +86,49 @@ impl Checks {
                         self.work.0 += 1;
                         self.work.1 += seen.path.len() as u64;
                     }
-                    let failure = CallFailure {
-                        kind,
-                        message: format!(
-                            "{}: the verification world returned {kind:?}",
-                            call.source
-                        ),
-                    };
-                    let verdict = engine.deliver(&actual.capability, Reply::Called(Err(failure)));
+                    let before = engine.turns(0).len() as u64;
+                    let verdict =
+                        engine.deliver(&actual.capability, Failure::Call(kind).reply(&call.source));
                     world.settle(&mut engine, &mut released)?;
                     #[cfg(test)]
                     {
                         self.work.2 += released.calls.answered;
                     }
-                    if verdict != Verdict::Accepted {
+                    if verdict != Verdict::Accepted
+                        || engine.turns(before).iter().any(|t| t.verdict != Verdict::Accepted)
+                    {
                         return Err(format!("failure delivery was {verdict:?}"));
                     }
                     self.outcomes += 1;
-                    Ok(seed == Some(Seed::RequestSkipsPresentation)
-                        || engine.failure_read(target, ctx.schema)?)
+                    if seed == Some(Seed::RequestSkipsPresentation)
+                        || engine.failure_read(target, ctx.schema)?
+                    {
+                        Ok(None)
+                    } else {
+                        Ok(Some(walk::observe(&mut engine, released.key(), ctx)?.key))
+                    }
                 };
                 match ctx.probe(&at, run).and_then(|result| result) {
-                    Ok(true) => {}
-                    Ok(false) if !self.missing.iter().any(|(recorded, _)| *recorded == kind) => {
-                        self.missing.push((kind, at));
+                    Ok(None) => {}
+                    Ok(Some(key)) => {
+                        let Call { capability, source, target, args } = call.clone();
+                        let work = Candidate::call(&Call {
+                            capability: E::info(&capability),
+                            source,
+                            target,
+                            args,
+                        });
+                        self.candidates.push(Candidate {
+                            path: seen.path.clone(),
+                            base: seen.observed.key,
+                            key,
+                            kind: Failure::Call(kind),
+                            work,
+                        });
                     }
                     Err(why) => {
                         self.gap.get_or_insert_with(|| format!("{at}: {why}"));
                     }
-                    _ => {}
                 }
             }
         }

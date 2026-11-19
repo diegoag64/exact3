@@ -201,6 +201,7 @@ fn caltrain_reaches_home_through_its_answers() {
     let app = tree().join("apps/caltrain");
     let r =
         verify(&app, &Options::default(), exact_session::built_carrier(), Some(answers)).unwrap();
+    println!("{r}");
     caltrain_claims(&r);
 }
 
@@ -258,6 +259,7 @@ fn hourly_caltrain_through_its_built_carrier() {
     caltrain_copy(&copy);
     let r = receipt(&copy, &Options::default());
     let _ = std::fs::remove_dir_all(&copy);
+    println!("{r}");
     caltrain_claims(&r);
 }
 

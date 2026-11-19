@@ -49,6 +49,9 @@ fn seeded() -> Option<crate::Seed> {
         "request-stops-at-first-failure" if cfg!(debug_assertions) => {
             Some(crate::Seed::RequestStopsAtFirstFailure)
         }
+        "request-wrong-failure-word" if cfg!(debug_assertions) => {
+            Some(crate::Seed::RequestWrongFailureWord)
+        }
         "result-redirects-duplicate" if cfg!(debug_assertions) => {
             Some(crate::Seed::ResultRedirectsDuplicate)
         }

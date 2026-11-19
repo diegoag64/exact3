@@ -14,6 +14,37 @@ pub enum StateComparison {
     In,
 }
 
+// Each family has one vocabulary for parsing, diagnostics and printing.
+macro_rules! failure_words {
+    ($name:ident { $($kind:ident => $word:literal),+ $(,)? }) => {
+        /// A typed failure the test driver can deliver at the engine's door.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum $name { $(#[doc = $word] $kind),+ }
+
+        impl $name {
+            /// The choices named in a refusal.
+            pub const WORDS: &'static str = concat_words!($($word),+);
+
+            /// The spelling in a test.
+            pub fn word(self) -> &'static str {
+                match self { $(Self::$kind => $word),+ }
+            }
+
+            /// Read a word from this family's vocabulary.
+            pub fn named(word: &str) -> Option<Self> {
+                match word { $($word => Some(Self::$kind),)+ _ => None }
+            }
+        }
+    };
+}
+
+macro_rules! concat_words {
+    ($first:literal $(, $rest:literal)*) => { concat!($first $(, ", ", $rest)*) };
+}
+
+failure_words!(FetchFailure { Timeout => "timeout", Refused => "refused", Status => "status", Decode => "decode" });
+failure_words!(CallFailure { UnknownSource => "unknown-source", BadArguments => "bad-arguments", Unavailable => "unavailable" });
+
 /// `test "name"` with steps: the agent API's own operations (LLP 1012) and
 /// `expect` lines that read their replies — compiled to a script the agent
 /// driver runs against the real hosts; never a second evaluator (LLP 1017 P7).
@@ -156,8 +187,21 @@ pub enum Step {
     FailFetch {
         /// What a matching fetch's URL starts with.
         prefix: String,
+        /// The failure at the door; omission keeps the network failure.
+        kind: Option<FetchFailure>,
         /// How many matching fetches fail; `None`, every one until `pass`.
         times: Option<u32>,
+        /// Where.
+        span: Span,
+    },
+    /// Fail the next calls to a declared app source at the delivery door.
+    FailCall {
+        /// The declared app source's name.
+        source: String,
+        /// Which typed failure the source receives.
+        kind: CallFailure,
+        /// How many matching calls fail.
+        times: u32,
         /// Where.
         span: Span,
     },
@@ -468,4 +512,53 @@ pub enum Step {
     },
 }
 
+}
+
+impl Step {
+    /// Print a failure injection in the test language.
+    pub fn failure_line(&self) -> Option<String> {
+        let quote = |text: &str| {
+            let mut quoted = String::from("\"");
+            for c in text.chars() {
+                match c {
+                    '"' => quoted.push_str("\\\""),
+                    '\\' => quoted.push_str("\\\\"),
+                    '\n' => quoted.push_str("\\n"),
+                    '\t' => quoted.push_str("\\t"),
+                    c if c.is_control() => quoted.push_str(&format!("\\u{{{:x}}}", c as u32)),
+                    c => quoted.push(c),
+                }
+            }
+            quoted.push('"');
+            quoted
+        };
+        match self {
+            Self::FailFetch {
+                prefix,
+                kind,
+                times,
+                ..
+            } => {
+                let mut line = format!("fail fetch {}", quote(prefix));
+                if let Some(kind) = kind {
+                    line.push_str(&format!(" as {}", kind.word()));
+                }
+                if let Some(times) = times {
+                    line.push_str(&format!(" times {times}"));
+                }
+                Some(line)
+            }
+            Self::FailCall {
+                source,
+                kind,
+                times,
+                ..
+            } => Some(format!(
+                "fail call {} as {} times {times}",
+                quote(source),
+                kind.word()
+            )),
+            _ => None,
+        }
+    }
 }

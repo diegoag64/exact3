@@ -61,6 +61,7 @@ pub use parser::{
 pub use sequence::Sequence;
 pub use share::share_calls;
 pub use spans::VisitSpans;
+pub use test_steps::{CallFailure, FetchFailure};
 pub use walk::{Binds, Walk};
 
 /// A token range in one source file. Lines and byte columns are 1-based.

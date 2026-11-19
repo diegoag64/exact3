@@ -601,6 +601,14 @@ export async function runTests({ host = 'web', browser, file, plan, app, size, e
     const n = t.index;
     if (done) break;
     if (t.hosts && !t.hosts.includes(scope)) { landed({ name: t.name, index: n, failures: [], notes: [], skipped: `on ${t.hosts.join(', ')}` }); continue; }
+    const typedFault = t.steps.flatMap(step => [step, ...(step.steps ?? [])]).find(
+      step => step.op === 'fail-call' || (step.op === 'fail-fetch' && step.kind != null));
+    if (typedFault) {
+      landed({ name: t.name, index: n, notes: [], failures: [
+        `line ${typedFault.line}: use exact test for the typed ${typedFault.kind} failure`,
+      ] });
+      continue;
+    }
     const failures = [], expectedRefusals = [], index = n;
     const refusalCursors = new Map();
     let end = null;
