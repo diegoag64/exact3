@@ -3,10 +3,10 @@
 # expect: the record was written through
 --- a/toolchain/src/local.rs
 +++ b/toolchain/src/local.rs
-@@ -207,7 +207,7 @@ pub(crate) fn keep(origin: impl AsRef<Path>, cache: &Path, app: &Path) {
-         let own = fs::symlink_metadata(app.join(".exact")).is_ok_and(|m| m.is_dir());
-         let rule = own.then(|| File::create_new(app.join(".exact/.gitignore")));
-         let _ = rule.map(|made| made.and_then(|mut f| f.write_all(b"*\n")));
+@@ -212,7 +212,7 @@
+             let _ = whole.and_then(|_| fs::hard_link(&rule, app.join(".exact/.gitignore")));
+             let _ = fs::remove_file(rule);
+         }
 -        if let Ok(mut file) = File::create_new(&new) {
 +        if let Ok(mut file) = File::create(app.join(RECORD)) {
              let kept = file.write_all(record.as_bytes());

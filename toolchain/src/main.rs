@@ -94,7 +94,9 @@ fn run() -> Result<i32> {
         })?,
         target: TARGET.into(),
     };
-    let installed = install(&f, spelt)?;
+    // Under `--verify` the one call compares the bytes, whatever the marker says.
+    let admitted = if verify_requested { verify } else { install };
+    let installed = admitted(&f, spelt)?;
     // The directories that were checked are the ones run from: the cache is named from
     // here on by the resolved path the entry was found or installed under.
     let directory = installed.directory;
@@ -102,9 +104,6 @@ fn run() -> Result<i32> {
         cache: directory.parent().expect("an entry is in its cache").into(),
         ..f
     };
-    if verify_requested {
-        verify(&f, spelt)?;
-    }
     eprintln!("toolchain: fetched_bytes={}", installed.fetched_bytes);
     if installed.fetched_bytes == 0 && !local::located(&f.origin) {
         eprintln!("toolchain: using cached pin sha256:{}", f.hash);
@@ -131,7 +130,7 @@ fn run() -> Result<i32> {
                     hash: part.sha256.clone(),
                     ..f.clone()
                 };
-                verify(&part, spelt)?;
+                verify_part(&part, spelt)?;
             }
         }
     }

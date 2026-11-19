@@ -1,0 +1,14 @@
+# closes: The cache lock is taken only to replace a marker.
+# test: Launch.test_verify_leaves_a_marker_that_agrees_and_takes_no_lock
+# expect: --verify waited for the cache lock over a marker that agrees
+--- a/toolchain/src/cache.rs
++++ b/toolchain/src/cache.rs
+@@ -122,6 +122,8 @@
+         root.parent().expect("in a cache"),
+         root.join(".complete.json"),
+     );
++    let _first = (!held).then(|| lock(cache)).transpose()?;
++    let held = true;
+     let marker = marker(root, hash, archive_bytes)?;
+     if fs::read(&at).is_ok_and(|written| written == marker) {
+         return Ok(());

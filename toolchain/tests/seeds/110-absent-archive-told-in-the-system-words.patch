@@ -1,0 +1,14 @@
+# closes: A settle whose kept archive cannot be read names the archive and what clears it.
+# test: Launch.test_settle_refusals_name_the_file_and_what_clears_it
+# expect: No such file or directory (os error 2); remove this cache entry
+--- a/toolchain/src/lib.rs
++++ b/toolchain/src/lib.rs
+@@ -427,7 +427,7 @@
+ /// here names an origin; each refusal names the file and what clears it.
+ fn settle(directory: &Path, hash: &str, target: &str) -> Result<u64> {
+     let kept = directory.with_extension("tar.gz");
+-    let bytes = fs::read(&kept).map_err(|e| cache::unread(&kept, e))?;
++    let bytes = fs::read(&kept).map_err(io)?;
+     let (pinned, files) = unpack(&bytes, hash, target).map_err(|e| {
+         let what = format!("is not the pinned archive ({})", e.reason);
+         refuse(

@@ -1,0 +1,14 @@
+# closes: A marker that is already the one to write is left as it is.
+# test: Launch.test_verify_leaves_a_marker_that_agrees_and_takes_no_lock
+# expect: --verify replaced a marker that already was what it would write
+--- a/toolchain/src/cache.rs
++++ b/toolchain/src/cache.rs
+@@ -123,7 +123,7 @@
+         root.join(".complete.json"),
+     );
+     let marker = marker(root, hash, archive_bytes)?;
+-    if fs::read(&at).is_ok_and(|written| written == marker) {
++    if false && fs::read(&at).is_ok_and(|written| written == marker) {
+         return Ok(());
+     }
+     let _lock = (!held).then(|| lock(cache)).transpose()?;

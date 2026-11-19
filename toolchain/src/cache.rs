@@ -1,6 +1,6 @@
 //! Completion is published last; warm admission reads metadata, never payload bytes, unless
 //! the metadata disagrees: then the bytes settle it (`crate::install`).
-use crate::{io, refuse, Files, Manifest, Result};
+use crate::{io, refuse, Files, Result};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -15,17 +15,9 @@ pub fn lock(cache: &Path) -> Result<File> {
     Ok(lock)
 }
 
-pub fn write_tree(
-    root: &Path,
-    hash: &str,
-    archive_bytes: u64,
-    manifest: &Manifest,
-    files: Files,
-) -> Result<()> {
-    let listed = serde_json::to_vec(manifest).map_err(io)?;
-    let listed = ("manifest.json".to_string(), (listed, false));
+pub fn write_tree(root: &Path, hash: &str, archive_bytes: u64, files: Files) -> Result<()> {
     // Every mode is set, the manifest's too, so none is left to the umask.
-    for (name, (content, exec)) in files.into_iter().chain([listed]) {
+    for (name, (content, exec)) in files {
         let path = root.join(name);
         fs::create_dir_all(path.parent().expect("a payload has a parent")).map_err(io)?;
         fs::write(&path, content).map_err(io)?;
@@ -35,7 +27,8 @@ pub fn write_tree(
         )
         .map_err(io)?;
     }
-    complete(root, root, hash, archive_bytes)
+    let marker = marker(root, hash, archive_bytes)?;
+    fs::write(root.join(".complete.json"), marker).map_err(io)
 }
 
 /// A file as its installer saw it. Every field is written with its true value, because a
@@ -58,12 +51,12 @@ struct Complete {
     files: BTreeMap<String, Stamp>,
 }
 fn stamps(root: &Path, dir: &Path, files: &mut BTreeMap<String, Stamp>) -> Result<()> {
-    for entry in fs::read_dir(dir).map_err(io)? {
-        let path = entry.map_err(io)?.path();
+    for entry in fs::read_dir(dir).map_err(|e| unread(dir, e))? {
+        let path = entry.map_err(|e| unread(dir, e))?.path();
         if path == root.join(".complete.json") {
             continue;
         }
-        let m = fs::symlink_metadata(&path).map_err(io)?;
+        let m = fs::symlink_metadata(&path).map_err(|e| unread(&path, e))?;
         if m.is_dir() {
             stamps(root, &path, files)?;
             continue;
@@ -91,25 +84,25 @@ fn stamps(root: &Path, dir: &Path, files: &mut BTreeMap<String, Stamp>) -> Resul
     }
     Ok(())
 }
-/// The marker of the files under `root`, written in the directory `at`.
-fn complete(root: &Path, at: &Path, hash: &str, archive_bytes: u64) -> Result<()> {
-    let mut files = BTreeMap::new();
+/// The marker of the files under `root`.
+fn marker(root: &Path, hash: &str, archive_bytes: u64) -> Result<Vec<u8>> {
+    let (hash, mut files) = (hash.into(), BTreeMap::new());
     stamps(root, root, &mut files)?;
-    fs::write(
-        at.join(".complete.json"),
-        serde_json::to_vec(&Complete {
-            hash: hash.into(),
-            archive_bytes,
-            files,
-        })
-        .map_err(io)?,
-    )
-    .map_err(io)
+    let marker = Complete {
+        hash,
+        archive_bytes,
+        files,
+    };
+    serde_json::to_vec(&marker).map_err(io)
 }
-/// A refusal that names the file, what differed and the remedy.
+/// A refusal that names the file and what differed; `crate::admit` names the entry and the
+/// remedy.
 pub fn differs(name: &str, what: &str) -> crate::Refusal {
-    let reason = format!("{name} {what}; remove this cache entry and launch again");
-    refuse("toolchain.manifest-mismatch", reason)
+    refuse("toolchain.manifest-mismatch", format!("{name} {what}"))
+}
+pub fn unread(path: &Path, e: impl ToString) -> crate::Refusal {
+    let what = format!("cannot be read ({})", e.to_string());
+    differs(&path.to_string_lossy(), &what)
 }
 /// Refuses the first name the entry holds and its pin lacks, or else the first it lacks.
 fn names<A, B>(held: &BTreeMap<String, A>, pinned: &BTreeMap<String, B>) -> Result<()> {
@@ -120,43 +113,42 @@ fn names<A, B>(held: &BTreeMap<String, A>, pinned: &BTreeMap<String, B>) -> Resu
     first.map_or(Ok(()), |(name, what)| Err(differs(name, what)))
 }
 /// A copy whose bytes were found as pinned is given a marker of its own files: written in a
-/// stage and renamed into the entry, under the cache lock. A caller whose cache cannot be
-/// written ignores the failure, and the entry is hashed again at its next launch.
-pub fn restamp(root: &Path, hash: &str, archive_bytes: u64) -> Result<()> {
-    let cache = root.parent().expect("an entry is in its cache");
-    let (_lock, stage) = (lock(cache)?, stage(cache, hash)?);
-    let made = complete(root, &stage, hash, archive_bytes);
+/// stage and renamed into the entry, under the cache lock: the caller's where it is `held`,
+/// since a second opening of the lock would wait on the first. A caller whose cache cannot
+/// be written ignores the failure, and the entry is hashed again at its next launch. A
+/// marker that is already the one to write is left, and then no lock is taken.
+pub fn restamp(root: &Path, hash: &str, archive_bytes: u64, held: bool) -> Result<()> {
+    let (cache, at) = (
+        root.parent().expect("in a cache"),
+        root.join(".complete.json"),
+    );
+    let marker = marker(root, hash, archive_bytes)?;
+    if fs::read(&at).is_ok_and(|written| written == marker) {
+        return Ok(());
+    }
+    let _lock = (!held).then(|| lock(cache)).transpose()?;
+    let stage = stage(cache, hash)?;
     let from = stage.join(".complete.json");
-    let moved = made.and_then(|()| fs::rename(from, root.join(".complete.json")).map_err(io));
+    let moved = fs::write(&from, marker).and_then(|()| fs::rename(from, at));
     let _ = fs::remove_dir_all(stage);
-    moved
-}
-/// The two callers that hold the cache lock admit an entry by its marker alone.
-pub fn check(root: &Path, hash: &str) -> Result<()> {
-    let changed = || differs("metadata", "changed");
-    fast(root, hash)?.then_some(()).ok_or_else(changed)
+    moved.map_err(io)
 }
 /// The fast path: whether the marker is of this pin and every file is as the marker has it.
-/// A marker that is not whole, a link or special file, and a name the marker lacks or the
-/// entry lacks are refused here, before anything is hashed.
+/// A marker that is no regular file, a link or special file, and a name the marker lacks or
+/// the entry lacks are refused here, before anything is hashed. A marker that does not parse
+/// (one cut short by a power loss) disagrees, and the bytes settle it.
 pub fn fast(root: &Path, hash: &str) -> Result<bool> {
-    if !fs::symlink_metadata(root).map_err(io)?.is_dir()
-        || !fs::symlink_metadata(root.join(".complete.json"))
-            .is_ok_and(|m| m.is_file() && m.len() < 8 * 1024 * 1024)
-    {
-        return Err(refuse(
-            "toolchain.incomplete-cache",
-            "expected a regular completion marker in a directory; remove this entry and retry",
-        ));
-    }
-    let bytes = fs::read(root.join(".complete.json")).map_err(|_| {
-        refuse(
-            "toolchain.incomplete-cache",
-            "missing completion marker; remove this cache entry and retry",
-        )
+    let at = root.join(".complete.json");
+    let regular = |m: fs::Metadata| m.is_file() && m.len() < 8 * 1024 * 1024;
+    let whole = fs::symlink_metadata(root).is_ok_and(|m| m.is_dir())
+        && fs::symlink_metadata(&at).is_ok_and(regular);
+    let bytes = whole.then(|| fs::read(at).ok()).flatten().ok_or_else(|| {
+        let what = ".complete.json is not a regular file that can be read";
+        refuse("toolchain.incomplete-cache", what)
     })?;
-    let marker: Complete =
-        serde_json::from_slice(&bytes).map_err(|e| refuse("toolchain.incomplete-cache", e))?;
+    let Ok(marker) = serde_json::from_slice::<Complete>(&bytes) else {
+        return Ok(false);
+    };
     let mut files = BTreeMap::new();
     stamps(root, root, &mut files)?;
     names(&files, &marker.files)?;
@@ -201,13 +193,13 @@ pub fn stage(cache: &Path, hash: &str) -> Result<std::path::PathBuf> {
     }
 }
 /// The rename publishes a complete directory at once. An installer that loses the race to
-/// another installer of the same pin succeeds once the winner's directory passes its check.
-pub fn publish(stage: &Path, directory: &Path, hash: &str) -> Result<()> {
+/// another installer of the same pin is told so (`false`), and admits the winner's directory.
+pub fn publish(stage: &Path, directory: &Path) -> Result<bool> {
     match fs::rename(stage, directory) {
-        Ok(()) => Ok(()),
+        Ok(()) => Ok(true),
         Err(_) if directory.try_exists().map_err(io)? => {
             let _ = fs::remove_dir_all(stage);
-            check(directory, hash)
+            Ok(false)
         }
         Err(e) => Err(io(e)),
     }

@@ -1,0 +1,14 @@
+# closes: An optional part refused under --verify names the command that fetches it.
+# test: Launch.test_part_refused_under_verify_names_the_command_that_fetches_it
+# expect: the refusal lacks '; remove this cache entry and its archive and open the app
+--- a/toolchain/src/lib.rs
++++ b/toolchain/src/lib.rs
+@@ -420,7 +420,7 @@
+ /// As `verify`, for an optional part: a launch fetches none, the command that uses it does.
+ pub fn verify_part(f: &Fetch, app: &Path) -> Result<Installed> {
+     let open = "open the app on the web host with the origin reachable, which fetches both";
+-    install_as(f, app, true, open)
++    install_as(f, app, true, [LAUNCH, open][0])
+ }
+ /// The entry against the archive kept beside it, whose own hash is the pin: the file set,
+ /// then every byte, the manifest's as any other file's. Returns the archive's size. Nothing

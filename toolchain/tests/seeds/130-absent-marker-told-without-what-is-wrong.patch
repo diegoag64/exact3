@@ -1,0 +1,14 @@
+# closes: An entry without a regular marker is refused saying what is wrong with its marker.
+# test: Launch.test_settle_refusals_name_the_file_and_what_clears_it
+# expect: the refusal lacks '.complete.json is not a regular file that can be read'
+--- a/toolchain/src/cache.rs
++++ b/toolchain/src/cache.rs
+@@ -144,7 +144,7 @@
+         && fs::symlink_metadata(&at).is_ok_and(regular);
+     let bytes = whole.then(|| fs::read(at).ok()).flatten().ok_or_else(|| {
+         let what = ".complete.json is not a regular file that can be read";
+-        refuse("toolchain.incomplete-cache", what)
++        refuse("toolchain.incomplete-cache", &what[..0])
+     })?;
+     let Ok(marker) = serde_json::from_slice::<Complete>(&bytes) else {
+         return Ok(false);

@@ -3,12 +3,12 @@
 # expect: a settled copy was hashed again
 --- a/toolchain/src/lib.rs
 +++ b/toolchain/src/lib.rs
-@@ -292,7 +292,7 @@ pub fn install(f: &Fetch, app: &Path) -> Result<Installed> {
-         }
-         if !cache::fast(&directory, &f.hash)? {
-             let archive_bytes = settle(&directory, &f.hash, &f.target)?;
--            let _ = cache::restamp(&directory, &f.hash, archive_bytes);
-+            let _ = archive_bytes;
-         }
-         return Ok(Installed {
-             directory,
+@@ -300,7 +300,7 @@
+     let named = |e: Refusal| refuse(e.code, format!("in {at}: {}{CLEARS}{again}", e.reason));
+     if verify | !cache::fast(entry, hash).map_err(named)? {
+         let archive_bytes = settle(entry, hash, target).map_err(named)?;
+-        let _ = cache::restamp(entry, hash, archive_bytes, held);
++        let _ = (archive_bytes, held);
+     }
+     Ok(())
+ }

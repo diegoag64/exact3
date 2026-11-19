@@ -164,6 +164,8 @@ const UNSEEN: &str = "run `exact update` with the origin reachable, or name a ca
 const UNWALKED: &str = "spell the directory through fewer links: its spelling passes 4096 lookups";
 const LOCATION: &str = "use a directory, not a location with a scheme";
 const RECORD: &str = ".exact/toolchain-checked.json";
+/// Development builds make no hard link while this is set, as a volume without them.
+const NO_LINKS: &str = "EXACT_TOOLCHAIN_NO_LINKS";
 
 /// The one reading of an origin's spelling. A location begins with a scheme (a letter, then
 /// letters, digits, `+`, `-` or `.`) and `://`; every other spelling is a directory path.
@@ -205,8 +207,20 @@ pub(crate) fn keep(origin: impl AsRef<Path>, cache: &Path, app: &Path) {
     if let Some(record) = record(origin.as_ref(), cache) {
         let _ = fs::create_dir_all(app.join(".exact"));
         let own = fs::symlink_metadata(app.join(".exact")).is_ok_and(|m| m.is_dir());
-        let rule = own.then(|| File::create_new(app.join(".exact/.gitignore")));
-        let _ = rule.map(|made| made.and_then(|mut f| f.write_all(b"*\n")));
+        // Whole or not at all: written beside its name and linked there only if no name is.
+        let (ignore, id) = (app.join(".exact/.gitignore"), std::process::id());
+        let rule = app.join(format!(".exact/.gitignore.{id}.{now}"));
+        let absent = own && fs::symlink_metadata(&ignore).is_err();
+        let links = !cfg!(debug_assertions) || std::env::var_os(NO_LINKS).is_none();
+        if let Some(mut file) = absent.then(|| File::create_new(&rule).ok()).flatten() {
+            let whole = file.write_all(b"*\n");
+            let linked = whole.map(|_| links.then(|| fs::hard_link(&rule, &ignore)));
+            let _ = fs::remove_file(rule);
+            // No link can be made here: made in place, where a kill at the write leaves it empty.
+            if matches!(linked, Ok(None | Some(Err(_)))) {
+                let _ = File::create_new(ignore).and_then(|mut file| file.write_all(b"*\n"));
+            }
+        }
         if let Ok(mut file) = File::create_new(&new) {
             let kept = file.write_all(record.as_bytes());
             let moved = kept.and_then(|_| fs::rename(&new, app.join(RECORD)));

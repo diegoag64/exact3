@@ -210,13 +210,16 @@ fn unpack(bytes: &[u8], expected: &str, target: &str) -> Result<(Manifest, Files
             ));
         }
     }
+    // The archive's own manifest bytes stay among the files: an entry holds them as they are.
     let (manifest, _) = files
-        .remove("manifest.json")
+        .remove_entry("manifest.json")
+        .map(|(_, listed)| listed)
         .ok_or_else(|| refuse("toolchain.manifest-mismatch", "missing manifest"))?;
     let m: Manifest =
         serde_json::from_slice(&manifest).map_err(|e| refuse("toolchain.manifest-mismatch", e))?;
     validate_manifest(&m, target)?;
-    if m.files.len() != files.len() {
+    files.insert("manifest.json".into(), (manifest, false));
+    if m.files.len() + 1 != files.len() {
         return Err(refuse(
             "toolchain.manifest-mismatch",
             "version, commit, target or file set differs",
@@ -277,6 +280,31 @@ pub fn manifest(root: &Path) -> Result<Manifest> {
 /// separation resolved are the ones an archive is read from, installed in and returned
 /// under. Every caller names its app.
 pub fn install(f: &Fetch, app: &Path) -> Result<Installed> {
+    install_as(f, app, false, LAUNCH)
+}
+const LAUNCH: &str = "launch again with the origin reachable, which fetches both";
+/// Every path that meets a marker admits its entry here: by the marker, or else by the
+/// bytes, and an entry found as pinned is then given a marker of its own files. `verify`
+/// compares the bytes whatever the marker says, once. `held` says the caller has the
+/// cache lock. Each refusal names the entry and its one remedy: to remove the entry and its
+/// archive, and what the caller then does `again`, which fetches them.
+pub(crate) fn admit(
+    entry: &Path,
+    hash: &str,
+    target: &str,
+    held: bool,
+    verify: bool,
+    again: &str,
+) -> Result<()> {
+    let at = entry.display();
+    let named = |e: Refusal| refuse(e.code, format!("in {at}: {}{CLEARS}{again}", e.reason));
+    if verify | !cache::fast(entry, hash).map_err(named)? {
+        let archive_bytes = settle(entry, hash, target).map_err(named)?;
+        let _ = cache::restamp(entry, hash, archive_bytes, held);
+    }
+    Ok(())
+}
+fn install_as(f: &Fetch, app: &Path, verify: bool, again: &str) -> Result<Installed> {
     if !hex(&f.hash, 64) {
         return Err(refuse(
             "toolchain.pin-invalid",
@@ -290,10 +318,7 @@ pub fn install(f: &Fetch, app: &Path) -> Result<Installed> {
             local::apart(&f.origin, [&f.cache, &found], app, true)?;
             local::keep(&f.origin, &found, app);
         }
-        if !cache::fast(&directory, &f.hash)? {
-            let archive_bytes = settle(&directory, &f.hash, &f.target)?;
-            let _ = cache::restamp(&directory, &f.hash, archive_bytes);
-        }
+        admit(&directory, &f.hash, &f.target, false, verify, again)?;
         return Ok(Installed {
             directory,
             fetched_bytes: 0,
@@ -341,16 +366,20 @@ pub fn install(f: &Fetch, app: &Path) -> Result<Installed> {
         }
         bytes
     };
-    let (manifest, files) = unpack(&bytes, &f.hash, &f.target)?;
+    let (_, files) = unpack(&bytes, &f.hash, &f.target)?;
     let _lock = cache::lock(&cache)?;
     cache::sweep(&cache)?;
     let stage = cache::stage(&cache, &f.hash)?;
     let result = (|| {
-        cache::write_tree(&stage, &f.hash, bytes.len() as u64, &manifest, files)?;
+        cache::write_tree(&stage, &f.hash, bytes.len() as u64, files)?;
         let temp_archive = stage.join(".archive");
         fs::write(&temp_archive, &bytes).map_err(io)?;
         fs::rename(temp_archive, archive).map_err(io)?;
-        cache::publish(&stage, &directory, &f.hash)
+        // The loser of a race settles the entry the winner published, never a stage.
+        if !cache::publish(&stage, &directory)? || verify {
+            admit(&directory, &f.hash, &f.target, true, verify, again)?;
+        }
+        Ok(())
     })();
     // Until its rename succeeds the stage is this attempt's; after it, the name may be another's.
     if result.is_err() {
@@ -386,22 +415,31 @@ fn pin_from(manifest: &serde_json::Value) -> Result<String> {
 /// Full archive and payload hashing is an explicit operation, and what settles an entry
 /// whose metadata is not as its marker has it.
 pub fn verify(f: &Fetch, app: &Path) -> Result<Installed> {
-    let installed = install(f, app)?;
-    settle(&installed.directory, &f.hash, &f.target)?;
-    Ok(installed)
+    install_as(f, app, true, LAUNCH)
 }
-/// The entry against the archive kept beside it, whose own hash is the pin: the manifest,
-/// the file set, then every byte. Returns the archive's size. Nothing here names an origin.
+/// As `verify`, for an optional part: a launch fetches none, the command that uses it does.
+pub fn verify_part(f: &Fetch, app: &Path) -> Result<Installed> {
+    let open = "open the app on the web host with the origin reachable, which fetches both";
+    install_as(f, app, true, open)
+}
+/// The entry against the archive kept beside it, whose own hash is the pin: the file set,
+/// then every byte, the manifest's as any other file's. Returns the archive's size. Nothing
+/// here names an origin; each refusal names the file and what clears it.
 fn settle(directory: &Path, hash: &str, target: &str) -> Result<u64> {
-    let bytes = fs::read(directory.with_extension("tar.gz")).map_err(io)?;
-    let (expected_manifest, files) = unpack(&bytes, hash, target)?;
-    if manifest(directory)? != expected_manifest {
-        return Err(cache::differs("manifest.json", "differs in bytes"));
-    }
-    cache::check_manifest(directory, &expected_manifest)?;
+    let kept = directory.with_extension("tar.gz");
+    let bytes = fs::read(&kept).map_err(|e| cache::unread(&kept, e))?;
+    let (pinned, files) = unpack(&bytes, hash, target).map_err(|e| {
+        let what = format!("is not the pinned archive ({})", e.reason);
+        refuse(
+            e.code,
+            cache::differs(&kept.to_string_lossy(), &what).reason,
+        )
+    })?;
+    cache::check_manifest(directory, &pinned)?;
     for (name, (expected, _)) in files {
         release::observe("hash", "installed", expected.len());
-        if fs::read(directory.join(&name)).map_err(io)? != expected {
+        if fs::read(directory.join(&name)).map_err(|e| cache::unread(name.as_ref(), e))? != expected
+        {
             return Err(cache::differs(&name, "differs in bytes"));
         }
     }

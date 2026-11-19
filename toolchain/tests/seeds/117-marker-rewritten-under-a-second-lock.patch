@@ -1,0 +1,14 @@
+# closes: A caller that holds the cache lock rewrites the marker under it, without opening the lock again.
+# test: Launch.test_update_that_reuses_an_entry_settles_it_as_a_launch_does
+# expect: timed out after
+--- a/toolchain/src/cache.rs
++++ b/toolchain/src/cache.rs
+@@ -126,7 +126,7 @@
+     if fs::read(&at).is_ok_and(|written| written == marker) {
+         return Ok(());
+     }
+-    let _lock = (!held).then(|| lock(cache)).transpose()?;
++    let _lock = (held || !held).then(|| lock(cache)).transpose()?;
+     let stage = stage(cache, hash)?;
+     let from = stage.join(".complete.json");
+     let moved = fs::write(&from, marker).and_then(|()| fs::rename(from, at));

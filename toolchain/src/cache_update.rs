@@ -57,7 +57,7 @@ impl CacheUpdate {
         let size = archive.bytes.len() as u64;
         let tree = self.stage.path().join(&archive.hash);
         fs::create_dir(&tree).map_err(io)?;
-        cache::write_tree(&tree, &archive.hash, size, &archive.manifest, archive.files)?;
+        cache::write_tree(&tree, &archive.hash, size, archive.files)?;
         let blob = self.stage.path().join(blob_path(&archive.hash));
         fs::write(blob, archive.bytes).map_err(io)?;
         self.archives.push((archive.hash, size));
@@ -97,7 +97,8 @@ impl CacheUpdate {
             }
             let tree = self.cache.join(hash);
             if exists(&tree)? {
-                cache::check(&tree, hash)?;
+                let again = "run the update again with the origin reachable, which fetches both";
+                crate::admit(&tree, hash, crate::TARGET, true, false, again)?;
                 sync_tree(&tree)?;
             } else {
                 fs::rename(self.stage.path().join(hash), &tree).map_err(io)?;

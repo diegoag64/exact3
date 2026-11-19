@@ -3,12 +3,12 @@
 # expect: a launch fetched for an app spelt through its origin
 --- a/toolchain/src/main.rs
 +++ b/toolchain/src/main.rs
-@@ -94,7 +94,7 @@
-         })?,
-         target: TARGET.into(),
+@@ -96,7 +96,7 @@
      };
--    let installed = install(&f, spelt)?;
-+    let installed = install(&f, &app)?;
+     // Under `--verify` the one call compares the bytes, whatever the marker says.
+     let admitted = if verify_requested { verify } else { install };
+-    let installed = admitted(&f, spelt)?;
++    let installed = admitted(&f, &app)?;
      // The directories that were checked are the ones run from: the cache is named from
      // here on by the resolved path the entry was found or installed under.
      let directory = installed.directory;

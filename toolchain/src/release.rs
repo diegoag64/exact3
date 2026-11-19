@@ -39,7 +39,6 @@ pub struct CommitRecord {
 pub struct VerifiedArchive {
     pub hash: String,
     pub bytes: Vec<u8>,
-    pub(crate) manifest: Manifest,
     pub(crate) files: Files,
 }
 
@@ -280,7 +279,6 @@ impl CommitRecord {
             accept(VerifiedArchive {
                 hash: archive.hash.clone(),
                 bytes,
-                manifest,
                 files,
             })?;
         }

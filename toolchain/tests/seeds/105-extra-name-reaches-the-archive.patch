@@ -1,10 +1,10 @@
 # closes: A name the marker lacks is refused before anything is hashed or read.
 # test: Launch.test_copy_that_resets_times_is_settled_by_its_bytes
-# expect: toolchain.io
+# expect: tar.gz cannot be read
 --- a/toolchain/src/cache.rs
 +++ b/toolchain/src/cache.rs
-@@ -159,7 +159,6 @@ pub fn fast(root: &Path, hash: &str) -> Result<bool> {
-         serde_json::from_slice(&bytes).map_err(|e| refuse("toolchain.incomplete-cache", e))?;
+@@ -151,7 +151,6 @@
+     };
      let mut files = BTreeMap::new();
      stamps(root, root, &mut files)?;
 -    names(&files, &marker.files)?;

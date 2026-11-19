@@ -1,0 +1,14 @@
+# closes: Each refusal of the comparison names the entry's directory.
+# test: Launch.test_settle_refusals_name_the_file_and_what_clears_it
+# expect: the refusal lacks 'in 
+--- a/toolchain/src/lib.rs
++++ b/toolchain/src/lib.rs
+@@ -297,7 +297,7 @@
+     again: &str,
+ ) -> Result<()> {
+     let at = entry.display();
+-    let named = |e: Refusal| refuse(e.code, format!("in {at}: {}{CLEARS}{again}", e.reason));
++    let named = |e: Refusal| refuse(e.code, format!("{}{}{CLEARS}{again}", &at.to_string()[..0], e.reason));
+     if verify | !cache::fast(entry, hash).map_err(named)? {
+         let archive_bytes = settle(entry, hash, target).map_err(named)?;
+         let _ = cache::restamp(entry, hash, archive_bytes, held);

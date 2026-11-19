@@ -3,12 +3,17 @@
 # expect: an ignore file already there was rewritten
 --- a/toolchain/src/local.rs
 +++ b/toolchain/src/local.rs
-@@ -205,7 +205,7 @@ pub(crate) fn keep(origin: impl AsRef<Path>, cache: &Path, app: &Path) {
-     if let Some(record) = record(origin.as_ref(), cache) {
-         let _ = fs::create_dir_all(app.join(".exact"));
-         let own = fs::symlink_metadata(app.join(".exact")).is_ok_and(|m| m.is_dir());
--        let rule = own.then(|| File::create_new(app.join(".exact/.gitignore")));
-+        let rule = own.then(|| File::create(app.join(".exact/.gitignore")));
-         let _ = rule.map(|made| made.and_then(|mut f| f.write_all(b"*\n")));
-         if let Ok(mut file) = File::create_new(&new) {
-             let kept = file.write_all(record.as_bytes());
+@@ -210,11 +210,11 @@
+         // Whole or not at all: written beside its name and linked there only if no name is.
+         let (ignore, id) = (app.join(".exact/.gitignore"), std::process::id());
+         let rule = app.join(format!(".exact/.gitignore.{id}.{now}"));
+-        let absent = own && fs::symlink_metadata(&ignore).is_err();
++        let absent = own;
+         let links = !cfg!(debug_assertions) || std::env::var_os(NO_LINKS).is_none();
+         if let Some(mut file) = absent.then(|| File::create_new(&rule).ok()).flatten() {
+             let whole = file.write_all(b"*\n");
+-            let linked = whole.map(|_| links.then(|| fs::hard_link(&rule, &ignore)));
++            let linked = whole.map(|_| links.then(|| fs::rename(&rule, &ignore)));
+             let _ = fs::remove_file(rule);
+             // No link can be made here: made in place, where a kill at the write leaves it empty.
+             if matches!(linked, Ok(None | Some(Err(_)))) {

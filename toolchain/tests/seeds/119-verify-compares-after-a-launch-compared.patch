@@ -1,0 +1,15 @@
+# closes: --verify compares an entry's bytes once.
+# test: Launch.test_read_only_copy_is_hashed_at_each_launch
+# expect: more than one pass
+--- a/toolchain/src/main.rs
++++ b/toolchain/src/main.rs
+@@ -96,7 +96,8 @@
+     };
+     // Under `--verify` the one call compares the bytes, whatever the marker says.
+     let admitted = if verify_requested { verify } else { install };
+-    let installed = admitted(&f, spelt)?;
++    let installed = install(&f, spelt)?;
++    let installed = if verify_requested { admitted(&f, spelt)? } else { installed };
+     // The directories that were checked are the ones run from: the cache is named from
+     // here on by the resolved path the entry was found or installed under.
+     let directory = installed.directory;

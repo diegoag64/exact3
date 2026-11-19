@@ -1,0 +1,14 @@
+# closes: A refusal that carries its own remedy is given no other.
+# test: Launch.test_settle_refusals_name_the_file_and_what_clears_it
+# expect: the refusal gives a second remedy
+--- a/toolchain/api/src/lib.rs
++++ b/toolchain/api/src/lib.rs
+@@ -74,7 +74,7 @@
+ pub const CLEARS: &str = "; remove this cache entry and its archive and ";
+ impl std::fmt::Display for Refusal {
+     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+-        let own = self.reason.contains(CLEARS);
++        let own = false && self.reason.contains(CLEARS);
+         let other = "; repair the input or refetch the pinned archive";
+         let other = if own { "" } else { other };
+         write!(f, "{}: {}{other}", self.code, self.reason)
