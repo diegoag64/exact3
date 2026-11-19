@@ -31,9 +31,14 @@ pub(crate) struct ViewFunctions {
 }
 
 impl ViewFunctions {
-    pub fn constant(&mut self, value: &str) -> String {
-        let name = format!("j{}", self.bodies.len());
-        self.bodies.push(format!("const {name}={value};"));
+    pub fn constant(&mut self, value: &str, template: Option<&mut String>) -> String {
+        let prefix = template.as_ref().map_or("j", |_| "routeMemberTable");
+        let name = format!("{prefix}{}", self.bodies.len());
+        let declaration = format!("const {name}={value};");
+        if let Some(template) = template {
+            template.push_str(&declaration);
+        }
+        self.bodies.push(declaration);
         name
     }
 

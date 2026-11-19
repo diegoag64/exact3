@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { cdpBrowser } from '../../tools/browser/launch.mjs';
+import { documentFor } from './routes-publication.mjs';
 import { fixtureReady } from './support/browser.mjs';
 
 function once(source, from, to) {
@@ -10,7 +11,8 @@ function once(source, from, to) {
   return source.replace(from, to);
 }
 
-function instrument(source, eager, detail) {
+function instrument(source, eager, detail, perVisit) {
+  const flat = source.includes(scopeCovered);
   if (eager === 'full-version') {
     source = once(source, 'const inputs=version(site,key,true);if(',
       'const inputs=version(site,key);if(');
@@ -20,15 +22,19 @@ function instrument(source, eager, detail) {
     const check = 'if(shapeSameInputs(inputs,old.memberInputs.slice(old.memberInputs.length-inputs.length))){old.memberInputs=inputs;return old;}';
     source = once(source, check, '');
   }
-  const visit = 'const id=JSON.stringify(key(v,site)),ordinal=';
+  const visit = flat ? 'const id=JSON.stringify(key(v,site)),ordinal=' : 'const id=JSON.stringify(key(v)),ordinal=';
   source = once(source, visit, 'if(covered)coveredVisits++;' + visit);
   if (detail) {
     const emit = "return emit(v,id+':'+ordinal";
     source = once(source, emit, "if(covered&&id==='-1')coveredDetail++;" + emit);
   }
-  const collect = 'const next=members(site,key),live=';
+  const read = flat ? 'members(site,key)' : 'members()';
+  const collect = 'const next=' + read + ',live=';
+  const start = perVisit ? 'const start=coveredVisits;' : '';
+  const key = flat ? "key" : "identity.slice(identity.indexOf('|')+1)";
+  const record = perVisit ? `memberWalks.push([JSON.parse(${key}).at(-1)[1].split(':',1)[0],coveredVisits-start]);` : '';
   return once(source, collect,
-    'const next=(()=>{covered=true;try{return members(site,key)}finally{covered=false}})(),live=');
+    'const next=(()=>{' + start + 'covered=true;try{return ' + read + '}finally{covered=false;' + record + '}})(),live=');
 }
 
 const frames = 'new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)))';
@@ -48,7 +54,7 @@ function excessVisits(readings) {
 }
 
 describe('covered collection membership', () => {
-  let temp, browser, server, served, rows, requests, delayed;
+  let temp, browser, server, served, rows, requests, delayed, requestSite;
   beforeAll(async () => {
     if (!process.env.EXACT_TURN_CASES) {
       temp = mkdtempSync(join(tmpdir(), 'exact-covered-'));
@@ -60,6 +66,16 @@ describe('covered collection membership', () => {
     }
     server = Bun.serve({ port: 0, async fetch(req) {
       const path = new URL(req.url).pathname;
+      if (requestSite) {
+        const { root, seed, probe } = requestSite;
+        if (path.startsWith('/regions/')) {
+          const js = await Bun.file(join(root, path)).text();
+          return new Response(js.startsWith('(function(r,regionState,') ? probe(js) : seed ? seed(js) : js);
+        }
+        const table = await Bun.file(join(root, 'routes.json')).json();
+        return new Response(probe(await Bun.file(join(root, documentFor(table, path).document)).text()),
+          { headers: { 'content-type': 'text/html' } });
+      }
       if (path.startsWith('/rows/')) {
         requests++;
         if (delayed && path === '/rows/1') {
@@ -78,16 +94,20 @@ describe('covered collection membership', () => {
     if (temp) rmSync(temp, { recursive: true, force: true });
   });
 
-  async function page(mode, size, run, { fixture = 'members', counted = false, eager = false, first = 0, mutate = s => s } = {}) {
+  async function page(mode, size, run, { fixture = 'members', counted = false, eager = false, first = 0, mutate = s => s, requestSeed, perVisit = false } = {}) {
     rows = Array.from({ length: size }, (_, id) => first + id);
     requests = 0;
     const name = fixture + '-' + mode;
     const selector = fixture.startsWith('member-selector-');
-    const hasResource = !selector && !fixture.startsWith('member-gates');
+    const owned = fixture.startsWith('member-owned-version-');
+    const withChunks = fixture.startsWith('member-request');
+    const replacing = fixture === 'member-replace';
+    const hasResource = fixture === 'member-selector-array' || !selector && !owned && !withChunks && !replacing && !fixture.startsWith('member-gates');
+    requestSite = withChunks ? { root: join(temp ?? process.env.EXACT_TURN_CASES, name), seed: requestSeed, probe: source => counted && source.includes('function scopeCovered(') ? instrument(source, eager, false, perVisit) : source } : null;
     served = readFileSync(join(temp ?? process.env.EXACT_TURN_CASES, name + '.html'), 'utf8');
     if (hasResource) served = once(served, 'https://covered.example/rows/', new URL('/rows/', server.url).href);
     const shared = /^member-(shared|routed|deep-)/.test(fixture);
-    if (counted) served = instrument(served, eager, shared);
+    if (counted && !withChunks) served = instrument(served, eager, shared, perVisit);
     served = mutate(served);
     const { targetId, sessionId } = await browser.page();
     const send = (method, params = {}) => browser.cdp.send(method, params, sessionId);
@@ -107,8 +127,14 @@ describe('covered collection membership', () => {
       await send('Page.enable');
       await send('Network.enable');
       await send('Page.addScriptToEvaluateOnNewDocument', {
-        source: `globalThis.errors=[];addEventListener('error',event=>errors.push(event.message));
+        source: `globalThis.errors=[];addEventListener('error',event=>errors.push(event.message === 'Uncaught ' ? String(event.error) : event.message));
+          if (${withChunks}) {
+            addEventListener('unhandledrejection',event=>errors.push(String(event.reason)));
+            navigation.addEventListener('navigateerror',event=>errors.push(event.message === 'Uncaught ' ? String(event.error) : event.message));
+          }
           let covered=false,coveredVisits=0,coveredDetail=0,payloadReads=0,gateReads=0,comparingMembers=false;
+          let memberWalks=[],visibleComparisons=0,comparingVisible=false;
+          function compareVisible(read){comparingVisible=true;try{return read()}finally{comparingVisible=false}}
           let nameTests=0,selectingMembers=false;
           function compareNames(read){selectingMembers=true;try{return read()}finally{selectingMembers=false}}
           function compareMembers(read){comparingMembers=true;try{return read()}finally{comparingMembers=false}}
@@ -118,7 +144,8 @@ describe('covered collection membership', () => {
       if (fixture.endsWith('window') || fixture === 'member-deep-stack') await resize(send, 700);
       await send('Page.navigate', { url: server.url.href });
       const loaded = hasResource ? `get('loaded')?.textContent==='${size}'` : 'true';
-      const ready = selector ? "get('increment')?.onclick" : shared ? "get('collection')?.onclick" : `get('row-${first}')?.onclick`;
+      const ready = replacing ? "get('open')?.onclick" : withChunks ? "get('detail')" : selector ? "get('increment')?.onclick" : owned ? "get('first')?.onclick"
+        : shared ? "get('collection')?.onclick" : `get('row-${first}')?.onclick`;
       await fixtureReady({ evaluate }, name, `${loaded} && !!(${ready})`);
       if (shared) {
         const selector = '[data-testid="home-list"]';
@@ -128,7 +155,7 @@ describe('covered collection membership', () => {
       }
       expect(requests).toBe(hasResource ? 1 : 0);
       const result = await run(evaluate, send, aborted);
-      expect(await evaluate('errors')).toEqual([]);
+      expect(await evaluate('errors')).toEqual(requestSeed ? ['Uncaught ReferenceError: routeMemberTable0 is not defined'] : []);
       return result;
     } finally {
       delayed?.reply.resolve();
@@ -136,6 +163,220 @@ describe('covered collection membership', () => {
       browser.cdp.listeners.splice(browser.cdp.listeners.indexOf(observe), 1);
       await browser.cdp.send('Target.closeTarget', { targetId });
     }
+  }
+
+  for (const mode of modes) for (const fixture of ['member-request', 'member-request-group']) {
+    test(mode + ' request chunks keep covered rows current across a gate flip (' + fixture + ')', async () => {
+      await page(mode, 0, async (evaluate, send) => {
+        const goto = async (id, path) => {
+          await evaluate(`click('${id}')`);
+          await fixtureReady({ evaluate }, path, `errors.length>0 ||
+            (location.pathname==='${path}' && get('route')?.textContent==='${id}')`);
+          expect(await evaluate('errors')).toEqual([]);
+        };
+        await evaluate("click('increment')");
+        expect(await evaluate("get('count').textContent")).toBe('1');
+        await goto('home', '/home');
+        if (mode === 'release') {
+          expect(await evaluate("performance.getEntriesByType('resource').filter(entry=>new URL(entry.name).pathname.startsWith('/regions/')).length"))
+            .toBeGreaterThanOrEqual(2);
+        }
+        await goto('detail', '/detail');
+        expect(await evaluate("get('detail-row').textContent")).toBe('Detail row');
+        await goto('away', '/away');
+        expect(await evaluate("!!get('detail-row')?.closest('[inert]')")).toBe(true);
+        await evaluate("get('draft').focus()");
+        await send('Input.insertText', { text: 'k' });
+        await fixtureReady({ evaluate }, 'draft', "get('edited').textContent==='k'");
+        await evaluate("click('toggle')");
+        await goto('detail', '/detail');
+        expect(await evaluate("[!!get('detail-row'),get('nested-row').textContent]"))
+          .toEqual([false, 'Nested row']);
+        await goto('away', '/away');
+        expect(await evaluate("get('draft').value")).toBe('k');
+      }, { fixture });
+    }, 30000);
+  }
+
+  test('release request chunks refuse a missing local name table seed', async () => {
+    const declaration = 'const routeMemberTable0={__proto__:null,["detail"]:0,["home"]:0};';
+    let removed = 0;
+    await page('release', 0, async evaluate => {
+      await evaluate("click('home')");
+      await fixtureReady({ evaluate }, 'missing local name table', "errors.length>0 || location.pathname==='/home'");
+      expect(await evaluate('location.pathname')).toBe('/');
+    }, {
+      fixture: 'member-request-group',
+      requestSeed: js => {
+        if (!js.includes(declaration)) return js;
+        removed++;
+        return once(js, declaration, '');
+      },
+    });
+    expect(removed).toBeGreaterThan(0);
+  }, 30000);
+
+  for (const mode of modes) {
+    test(mode + ' member vectors replace a visible visit in place', async () => {
+      await page(mode, 0, async evaluate => {
+        await evaluate("click('open')");
+        const id = await evaluate("get('current').textContent");
+        expect(id).not.toBe('0');
+        expect(await evaluate("[location.pathname,!!get('first-row'),!!get('second-row')]"))
+          .toEqual(['/first', true, false]);
+        await evaluate("click('swap')");
+        const replaced = await evaluate("[location.pathname,get('current').textContent,!!get('first-row'),!!get('second-row')]");
+        await evaluate("click('cover')");
+        expect(await evaluate("location.pathname")).toBe('/away');
+        await evaluate("click('uncover')");
+        const uncovered = await evaluate("[location.pathname,get('current').textContent,!!get('first-row'),!!get('second-row')]");
+        console.info('REPLACE_VECTORS=' + JSON.stringify({ mode, replaced, uncovered }));
+        expect(replaced).toEqual(['/second', id, false, true]);
+        expect(uncovered).toEqual(replaced);
+      }, { fixture: 'member-replace' });
+    });
+
+    for (const [kind, action] of [['distinct', 'toggle'], ['extra', 'flip-extra']]) {
+      test(mode + ' member vectors in request publication select covered Home rows (' + kind + ')', async () => {
+        await page(mode, 0, async evaluate => {
+          for (const route of ['home', 'detail', 'away']) {
+            await evaluate(`click('${route}')`);
+            await fixtureReady({ evaluate }, route, `errors.length || (location.pathname==='/${route}' && get('route')?.textContent==='${route}')`);
+            expect(await evaluate('errors')).toEqual([]);
+            await evaluate(frames);
+          }
+          expect(await evaluate("!!get('home-row')?.closest('[inert]') && !!get('detail-row')?.closest('[inert]')")).toBe(true);
+          const [home, detail] = await evaluate("[get('home-id').textContent,get('detail-id').textContent]");
+          const reading = await evaluate(`(()=>{memberWalks=[];const start=performance.now();click('${action}');
+            return {walks:memberWalks,ms:performance.now()-start};})()`);
+          console.info('REQUEST_VECTORS=' + JSON.stringify({ mode, kind, ...reading }));
+          // Development runs the unspecialized view, which still contains the nested arm.
+          expect(reading.walks.filter(([id]) => id === home)).toEqual(mode === 'release' ? [] : [[home, 1]]);
+          if (kind === 'distinct') expect(reading.walks).toContainEqual([detail, 0]);
+          await evaluate("click('detail')");
+          await fixtureReady({ evaluate }, 'uncovered detail', "get('route')?.textContent==='detail' && location.pathname==='/detail'");
+          expect(await evaluate("[!!get('detail-row'),!!get('nested-row'),!!get('home-row')]"))
+            .toEqual(kind === 'distinct' ? [false, true, true] : [true, false, true]);
+        }, { fixture: 'member-request-' + kind, counted: true, perVisit: true });
+      });
+    }
+  }
+
+  function countVisibleComparisons(source) {
+    const read = 'const inputs=version(site,key);';
+    source = once(source, read, read + `if(members&&JSON.parse(key).at(-1)[1].split(':',1)[0]==='0')
+      globalThis.readVisible=fresh=>{
+        const resource=fresh&&resources[0],original=resource?.value;
+        if(resource)resource.value=original.slice();
+        try{return compareVisible(()=>shapeSameInputs(version(site,key),inputs))}
+        finally{if(resource)resource.value=original}
+      };`);
+    const compare = 'for(let i=0;i<a.length;i++)if(!cacheEqual(a[i],b[i]))return false;';
+    return once(source, compare, `for(let i=0;i<a.length;i++){
+      if(comparingVisible){if(a[i]===true)visibleComparisons++;if(a===resources[0]?.value)payloadReads++}
+      if(!cacheEqual(a[i],b[i]))return false;
+    }`);
+  }
+
+  async function visibleGroupReadings(mode, seed = source => source) {
+    const readings = [];
+    for (const [gates, rows] of [[2, 0], [16, 0], [2, 8], [2, 64]]) {
+      const fixture = rows ? 'member-selector-array' : 'member-selector-distinct-' + gates;
+      readings.push(await page(mode, rows, async evaluate => {
+        const reading = await evaluate(`(()=>{visibleComparisons=payloadReads=0;const start=performance.now();const hit=readVisible(${rows > 0});
+          return {hit,count:visibleComparisons,payload:payloadReads,ms:performance.now()-start};})()`);
+        expect(reading.hit).toBe(true);
+        console.info('VISIBLE_COMPARISONS=' + JSON.stringify({ mode, gates, rows, ...reading }));
+        return reading;
+      }, { fixture, mutate: source => countVisibleComparisons(seed(source)) }));
+    }
+    return readings.map(({ count, payload }) => [count, payload]);
+  }
+
+  for (const mode of modes) {
+    test(mode + ' member vectors compare each gate and resource element once on an unchanged visible read', async () => {
+      expect(await visibleGroupReadings(mode)).toEqual([[2, 0], [16, 0], [2, 8], [2, 64]]);
+    });
+
+    test(mode + ' member vectors count duplicate values in a visible read', async () => {
+      const seed = source => {
+        const reader = source.match(/(function j\d+\([^)]*,m(?:,w,n,t)?\)\{return )([^}]+)}/);
+        expect(reader).not.toBeNull();
+        return once(source, reader[0], reader[1] +
+          `(values=>m?values:[true,...(values.includes(resources[0]?.value)?[resources[0].value]:[]),...values])(${reader[2]})}`);
+      };
+      expect(await visibleGroupReadings(mode, seed)).toEqual([[3, 0], [17, 0], [3, 16], [3, 128]]);
+    });
+
+  }
+
+  function seedGroupInputs(source, seed, lastGate) {
+    const root = /"zhome"\?m\?\[(s\d+)(?=[,\]])/.exec(source);
+    const other = new RegExp(`"arm${String(lastGate).padStart(2, '0')}"\\?m\\?\\[(s\\d+)(?=[,\\]])`).exec(source);
+    expect(root).not.toBeNull();
+    expect(other).not.toBeNull();
+    expect(root[1]).not.toBe(other[1]);
+    if (seed === 'shared') {
+      const arms = [...source.matchAll(/"arm\d+"\?m\?\[(s\d+)(?=[,\]])/g)];
+      expect(arms).toHaveLength(lastGate);
+      for (const [arm, input] of arms) source = once(source, arm, arm.replace(input, root[1]));
+      return source;
+    }
+    const delimiter = source[other.index + other[0].length];
+    return once(source, other[0] + delimiter, other[0].slice(0, -other[1].length) + (delimiter === ',' ? '' : ']'));
+  }
+
+  async function distinctGroupReadings(mode, seed) {
+    const readings = [];
+    for (const gates of [2, 16]) {
+      const lastGate = gates - 1;
+      readings.push(await page(mode, 0, async evaluate => {
+        const home = await evaluate("get('visit-0').dataset.testid.slice(6)");
+        await evaluate(`click('go-${lastGate}')`);
+        const other = await evaluate("document.querySelector('[data-testid^=visit-]:not([data-testid=visit-0])').dataset.testid.slice(6)");
+        await evaluate("click('away')");
+        const mounted = await evaluate(`Array.from(document.querySelectorAll('[data-testid^="visit-"]'))
+          .filter(node=>node.closest('[inert]')).map(node=>node.dataset.testid.slice(6)).sort()`);
+        expect(mounted).toEqual([home, other].sort());
+        const steps = [];
+        for (const [gate, selected, rows] of [['toggle', home, 0], ['toggle-' + lastGate, other, 0],
+          ['toggle', home, 1], ['toggle-' + lastGate, other, 1]]) {
+          const reading = await evaluate(`(()=>{memberWalks=[];const start=performance.now();click('${gate}');
+            return {walks:memberWalks.sort(),ms:performance.now()-start};})()`);
+          steps.push({ gate, selected, rows, ...reading });
+        }
+        console.info('DISTINCT_GROUPS=' + JSON.stringify({ mode, gates, seed, home, other, steps }));
+        return { home, other, steps };
+      }, {
+        fixture: 'member-selector-distinct-' + gates, counted: true, perVisit: true,
+        mutate: source => seed ? seedGroupInputs(source, seed, lastGate) : source,
+      }));
+    }
+    return readings;
+  }
+
+  function assertDistinctGroups({ steps }) {
+    for (const { selected, rows, walks } of steps) expect(walks).toEqual([[selected, rows]]);
+  }
+
+  for (const mode of modes) {
+    test(mode + ' member vectors enumerate only the visits of the changed group', async () => {
+      (await distinctGroupReadings(mode)).forEach(assertDistinctGroups);
+    });
+    test(mode + ' member vectors refuse a shared covered input across distinct groups', async () => {
+      for (const reading of await distinctGroupReadings(mode, 'shared')) {
+        expect(() => assertDistinctGroups(reading)).toThrow();
+        expect(reading.steps[0].walks).toEqual([[reading.home, 0], [reading.other, 1]].sort());
+        expect(reading.steps[1].walks).toEqual([]);
+      }
+    });
+    test(mode + ' member vectors refuse a missing covered input', async () => {
+      for (const reading of await distinctGroupReadings(mode, 'dropped')) {
+        expect(() => assertDistinctGroups(reading)).toThrow();
+        expect(reading.steps[0].walks).toEqual([[reading.home, 0]]);
+        expect(reading.steps[1].walks).toEqual([]);
+      }
+    });
   }
 
   function resize(send, height) {
@@ -524,6 +765,98 @@ describe('covered collection membership', () => {
     console.info('MEMBER_SELECTOR_SEED=' + JSON.stringify(readings));
     expect(selectorViolations(readings)).toEqual(readings);
     expect(readings.every(({ tests, visits }) => tests > visits)).toBe(true);
+  }, 30000);
+
+  async function groupedGateReadings(seed = false) {
+    const readings = [];
+    for (const mode of modes) for (const arms of [3, 12]) for (const visits of [1, 8]) {
+      readings.push(await page(mode, 0, async evaluate => {
+        for (let i = 1; i < visits; i++) await evaluate(`click('go-${1 + i % 2}')`);
+        await evaluate("click('away')");
+        const mounted = await evaluate(`Array.from(document.querySelectorAll('[data-testid^="visit-"]'))
+          .filter(node=>node.closest('[inert]')).map(node=>node.dataset.testid.slice(6)).sort()`);
+        expect(mounted).toHaveLength(visits);
+        const flip = () => evaluate(`(()=>{memberWalks=[];const start=performance.now();click('toggle');
+          return {walks:memberWalks.sort(),ms:performance.now()-start};})()`);
+        return { mode, arms, mounted, removed: await flip(), restored: await flip() };
+      }, {
+        fixture: 'member-selector-' + arms, counted: true, perVisit: true,
+        mutate: source => seed ? once(source, '["zhome"]:0', '["wrong-name"]:0') : source,
+      }));
+    }
+    return readings;
+  }
+
+  function groupWalks({ mounted, removed, restored }) {
+    expect(removed.walks).toEqual(mounted.map(id => [id, 0]));
+    expect(restored.walks).toEqual(mounted.map(id => [id, 1]));
+  }
+
+  test('each covered visit in a name group enumerates exactly its mounted rows on a changed gate', async () => {
+    const readings = await groupedGateReadings();
+    console.info('GROUPED_GATE=' + JSON.stringify(readings));
+    readings.forEach(groupWalks);
+  }, 30000);
+
+  test('a wrong name in the group table misses the covered visit on a gate flip', async () => {
+    const readings = await groupedGateReadings(true);
+    console.info('GROUPED_GATE_SEED=' + JSON.stringify(readings));
+    for (const reading of readings) {
+      expect(() => groupWalks(reading)).toThrow();
+      expect(reading.removed.walks).toEqual(reading.mounted.filter(id => id !== '0').map(id => [id, 0]));
+      expect(reading.restored.walks).toEqual(reading.mounted.filter(id => id !== '0').map(id => [id, 1]));
+    }
+  }, 30000);
+
+  async function ownedSlotReadings(seed = false) {
+    const readings = [];
+    for (const mode of modes) for (const size of [8, 64]) {
+      readings.push(await page(mode, 0, async evaluate => {
+        await evaluate("click('first');globalThis.firstRow=get('member-one-0');click('second')");
+        expect(await evaluate(`[location.pathname,!!get('panel-one').closest('[inert]'),
+          get('panel-one').querySelectorAll('[data-testid^=member-]').length,
+          get('panel-two').querySelectorAll('[data-testid^=member-]').length]`))
+          .toEqual(['/detail/two', true, size, size]);
+        const reading = await evaluate(`(()=>{coveredVisits=0;memberWalks=[];const start=performance.now();
+          click('toggle-two');return {visits:coveredVisits,walks:memberWalks,ms:performance.now()-start};})()`);
+        expect(await evaluate("[location.pathname,!!get('member-two-0'),get('member-one-0')===firstRow]"))
+          .toEqual(['/detail/two', false, true]);
+        await evaluate("click('back')");
+        expect(await evaluate(`[location.pathname,!!get('panel-one').closest('[inert]'),
+          get('panel-one').querySelectorAll('[data-testid^=member-]').length]`))
+          .toEqual(['/detail/one', false, size]);
+        return { mode, size, ...reading };
+      }, {
+        fixture: 'member-owned-version-' + size, counted: true, perVisit: true,
+        mutate: source => {
+          if (!seed) return source;
+          const read = source.match(/m\?\[bindingVersions\[\d+\](?=[,\]])/);
+          expect(read).not.toBeNull();
+          return once(source, read[0], 'm?[0');
+        },
+      }));
+    }
+    return readings;
+  }
+
+  function ownedWalk({ size, visits, walks }) {
+    expect(visits).toBe(size);
+    expect(walks).toEqual([['2', size]]);
+  }
+
+  test('an owned-slot write advances its declaration version for the other visit', async () => {
+    const readings = await ownedSlotReadings();
+    console.info('OWNED_DECLARATION=' + JSON.stringify(readings));
+    readings.forEach(ownedWalk);
+  }, 30000);
+
+  test('omitting the owned-slot version from the covered reader misses its walk', async () => {
+    const readings = await ownedSlotReadings(true);
+    console.info('OWNED_DECLARATION_SEED=' + JSON.stringify(readings));
+    for (const reading of readings) {
+      expect(() => ownedWalk(reading)).toThrow();
+      expect([reading.visits, reading.walks]).toEqual([0, []]);
+    }
   }, 30000);
 
   test('a shared collection reads zero payload elements on ten turns after an equal reply', async () => {

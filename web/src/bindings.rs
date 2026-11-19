@@ -324,14 +324,13 @@ pub(crate) fn hidden(
     let inert = inert
         .strip_prefix(",inert:")
         .ok_or("hidden region needs its declared inert expression")?;
-    let visit = members::visit(plan, &node, scope);
     let mut membership = members::Membership {
-        visit,
+        visit: members::visit(plan, &node, scope),
         ..Default::default()
     };
     let collect = |membership: &mut members::Membership| {
         members::tree(plan, Some(NodesId(id as u32)), node.arm, scope, membership)
-            .map(|(rows, _)| members::array(&rows))
+            .map(|(rows, _)| format!("[{}]", rows.join(",")))
     };
     let mut members = (scoped(plan) && plan.router.is_some())
         .then(|| collect(&mut membership))
@@ -350,64 +349,89 @@ pub(crate) fn hidden(
     all.extend(membership.arms.values().flatten().copied());
     let print = |inputs| crate::shapes::inputs(plan, scope, inputs);
     let full = print(deps.clone());
-    let pair = |mut inputs: Vec<String>, common: &[String]| {
-        // Keep the common suffix at the end of every arm's visible snapshot.
-        inputs.extend_from_slice(common);
-        let mut ordered = deps.clone();
-        ordered.retain(|dep| !inputs.contains(dep));
-        ordered.extend(inputs.iter().cloned());
-        (print(inputs), print(ordered))
-    };
     let wide = membership.collection && local(all.clone());
     let partitioned = membership.collection
         && !membership.deeper
         && (membership.arms.len() > 1 || wide && !membership.arms.is_empty())
         && !local(membership.codes.clone());
+    let mut flags = ",m";
     let version = if !membership.collection {
         None
     } else if !partitioned && !wide {
-        let (narrow, ordered) = pair(version_inputs(plan, all, scope, true)?, &[]);
+        let narrow = version_inputs(plan, all, scope, true)?;
+        deps.retain(|dep| !narrow.contains(dep));
+        deps.extend(narrow.iter().cloned());
+        let narrow = print(narrow);
         let flag = if scope.flat && !crate::viewport_list::enabled(plan) {
             "m ?"
         } else {
             "m?"
         };
-        (narrow != full).then(|| format!("{flag}{narrow}:{ordered}"))
+        (narrow != full).then(|| format!("{flag}{narrow}:{}", print(deps)))
     } else if partitioned {
-        let (_, depth) = visit.expect("partitioned membership has a visit");
+        let depth = membership
+            .visit
+            .ok_or("Partitioned membership needs a visit")?
+            .1;
         let item = scope
             .item(depth, crate::routes::joined(plan))
             .ok_or("membership visit is outside its shell scope")?;
-        let common = version_inputs(plan, membership.codes, scope, true)?;
+        let common = version_inputs(plan, std::mem::take(&mut membership.codes), scope, true)?;
         let mut groups = BTreeMap::<_, Vec<_>>::new();
-        for (name, codes) in membership.arms {
+        for (name, codes) in std::mem::take(&mut membership.arms) {
             let mut inputs = version_inputs(plan, codes, scope, true)?;
-            inputs.retain(|dep| !common.contains(dep));
+            inputs.retain(|dep| common.binary_search(dep).is_err());
             if !inputs.is_empty() {
                 groups.entry(inputs).or_default().push(name);
             }
         }
         let mut groups = groups.into_iter().collect::<Vec<_>>();
         groups.sort_by(|(_, left), (_, right)| left[0].cmp(&right[0]));
+        deps.retain(|dep| common.binary_search(dep).is_err());
+        deps.sort_unstable();
+        deps.dedup();
+        // At most two groups can print their ordered branches directly.
+        let compact = groups.len() > 2;
+        let pair = |inputs: &[String]| {
+            let mut ordered = deps.clone();
+            ordered.retain(|dep| inputs.binary_search(dep).is_err());
+            let narrow = [inputs, &common].concat();
+            ordered.extend(narrow.iter().cloned());
+            format!("m?{}:{}", print(narrow), print(ordered))
+        };
+        let capture = |dep: &String| match deps.binary_search(dep) {
+            Ok(i) => format!("t({i})"),
+            Err(_) => dep.clone(),
+        };
         let mut choices = String::new();
-        for (inputs, names) in groups {
+        for (mut inputs, names) in groups {
             let guard = if let [name] = names.as_slice() {
                 format!("{item}[1]==={name}")
             } else {
-                let entries = names
-                    .iter()
-                    .map(|name| format!("[{name}]:0"))
-                    .collect::<Vec<_>>();
-                let table = census
+                let table = format!("{{__proto__:null,[{}]:0}}", names.join("]:0,["));
+                let selector = census
                     .view_functions
-                    .constant(&format!("{{__proto__:null,{}}}", entries.join(",")));
-                format!("{item}[1] in {table}")
+                    .constant(&table, census.member_tables.as_mut());
+                format!("{item}[1] in {selector}")
             };
-            let (narrow, ordered) = pair(inputs, &common);
-            choices.push_str(&format!("{guard}?m?{narrow}:{ordered}:"));
+            let branch = if compact {
+                // Moving the highest remaining index first keeps the other indices valid.
+                inputs.reverse();
+                let captured: Vec<_> = inputs.iter().map(capture).collect();
+                format!("m?[{}]:[{}]", inputs.join(","), captured.join(","))
+            } else {
+                pair(&inputs)
+            };
+            choices.push_str(&format!("{guard}?{branch}:"));
         }
-        let (common, ordered) = pair(common, &[]);
-        Some(format!("{choices}m?{common}:{ordered}"))
+        Some(if compact {
+            flags = ",m,w,n,t";
+            let reads = deps.join(",");
+            let vector = format!("...(w=m?[]:[{reads}],t=m||((i,v=w[i])=>(w[i]=w.at(-1),w.pop(),v)),n={choices}[],w),...n");
+            print(std::iter::once(vector).chain(common).collect())
+        } else {
+            format!("{choices}{}", pair(&[]))
+        })
     } else {
         None
     };
@@ -415,12 +439,8 @@ pub(crate) fn hidden(
         plan.facts.member_version.set(true);
     }
     if partitioned {
-        let mut compact = members::Membership {
-            visit,
-            omit_empty: true,
-            ..Default::default()
-        };
-        members = Some(collect(&mut compact)?);
+        membership.omit_empty = true;
+        members = Some(collect(&mut membership)?);
     }
     let region = if plan.facts.development {
         let runtime = crate::viewport_list::retained(plan)?;
@@ -434,7 +454,9 @@ pub(crate) fn hidden(
     };
     Ok(if scope.flat {
         let version = match version {
-            Some(version) => census.view_functions.read_with(plan, scope, ",m", &version),
+            Some(version) => census
+                .view_functions
+                .read_with(plan, scope, flags, &version),
             None => census.view_functions.read(plan, scope, &full),
         };
         let compute = census.view_functions.callback(plan, scope, &body);
@@ -446,7 +468,11 @@ pub(crate) fn hidden(
         format!("{region}({id},k,!({inert}),{version},{compute},{members}{env})")
     } else {
         let members = members.map_or_else(String::new, |body| format!(",()=>{body}"));
-        let version = version.map_or_else(|| format!("()=>{full}"), |expr| format!("m=>{expr}"));
+        let parameter = if flags == ",m" { "m" } else { "(m,w,n,t)" };
+        let version = match version {
+            Some(expr) => format!("{parameter}=>{expr}"),
+            None => format!("()=>{full}"),
+        };
         format!("{region}({id},k,!({inert}),{version},()=>{body}{members})")
     })
 }
@@ -704,7 +730,7 @@ fn scoped_runtime(source: &str) -> Result<String, String> {
         ("{inputs,value}","{inputs,value,scope:captured.scope}",2),
         ("if(!visible)return old?.value||[];","if(!visible){const covered=members?scopeCovered(identity,old,version,members):old;scopeKeep(identity,covered?.scope);return covered?.value||[];}",1),
     ]{if runtime.matches(from).count()!=count{return Err(format!("binding scope hook needs {count} copies: {from}"))}runtime=runtime.replace(from,to);}
-    for (from, to) in [
+    hooks(&runtime, &[
         (
             "const identity=id+'|'+key,old=bindingCache.get(identity);",
             "const identity=id+'|'+key;scopeUse('b',identity);const old=bindingCache.get(identity);",
@@ -713,20 +739,12 @@ fn scoped_runtime(source: &str) -> Result<String, String> {
             "const identity=id+'|'+key,old=regionCache.get(identity);",
             "const identity=id+'|'+key;scopeUse('r',identity);const old=regionCache.get(identity);",
         ),
-    ] {
-        runtime = crate::active::events::replace_once(&runtime, from, to)?;
-    }
-    runtime = crate::active::events::replace_once(
-        &runtime,
-        "regionCache.set(identity,{inputs,value,scope:captured.scope});",
-        &region_store(false),
-    )?;
-    runtime = crate::active::events::replace_once(
-        &runtime,
-        "const inputs=version();if(old&&",
-        "const inputs=version();if(old&&!old.invalid&&",
-    )?;
-    Ok(runtime)
+        (
+            "regionCache.set(identity,{inputs,value,scope:captured.scope});",
+            &region_store(false),
+        ),
+        ("const inputs=version();if(old&&", "const inputs=version();if(old&&!old.invalid&&"),
+    ])
 }
 
 const SCOPE_INSTANCE_HOOKS:&[(&str,&str)]=&[
@@ -763,32 +781,47 @@ fn hooks(source: &str, rows: &[(&str, &str)]) -> Result<String, String> {
 const MEMBER_EQUAL: &str = "inputs.length===old.memberInputs.length&&inputs.every((v,i)=>cacheEqual(v,old.memberInputs[i]))";
 const MEMBER_EQUAL_FLAT: &str = "shapeSameInputs(inputs,old.memberInputs)";
 
-fn membership_version(source: &str, flat: bool) -> Result<String, String> {
-    let (read, narrow) = if flat {
-        ("version(site,key)", "version(site,key,true)")
-    } else {
-        ("version()", "version(true)")
+fn membership_reader(source: &str, flat: bool, narrow: bool) -> Result<String, String> {
+    let version = match (flat, narrow) {
+        (true, true) => "version(site,key,true)",
+        (true, false) => "version(site,key)",
+        (false, true) => "version(true)",
+        (false, false) => return Ok(source.into()),
     };
-    let equal = if flat {
-        MEMBER_EQUAL_FLAT
-    } else {
-        MEMBER_EQUAL
+    let equal = match (flat, narrow) {
+        (true, true) => "shapeSameInputs(inputs,old.memberInputs.slice(old.memberInputs.length-inputs.length))",
+        (true, false) => MEMBER_EQUAL_FLAT,
+        _ => "inputs.every((v,i)=>cacheEqual(v,old.memberInputs[old.memberInputs.length-inputs.length+i]))",
     };
-    let compare = if flat {
-        "shapeSameInputs(inputs,old.memberInputs.slice(old.memberInputs.length-inputs.length))"
+    let accept = if narrow {
+        "{old.memberInputs=inputs;return old;}"
     } else {
-        "inputs.every((v,i)=>cacheEqual(v,old.memberInputs[old.memberInputs.length-inputs.length+i]))"
+        "return old;"
     };
-    hooks(
+    let source = hooks(
         source,
         &[
-            (read, narrow),
+            ("version()", version),
             (
-                &format!("if({equal})return old;"),
-                &format!("if({compare}){{old.memberInputs=inputs;return old;}}"),
+                &format!("if({MEMBER_EQUAL})return old;"),
+                &format!("if({equal}){accept}"),
             ),
         ],
-    )
+    )?;
+    if flat {
+        hooks(
+            &source,
+            &[
+                (
+                    "scopeCovered(identity,old,version,members)",
+                    "scopeCovered(identity,old,version,members,site,key)",
+                ),
+                ("members()", "members(site,key)"),
+            ],
+        )
+    } else {
+        Ok(source)
+    }
 }
 
 pub(crate) fn scope_runtime(
@@ -797,35 +830,17 @@ pub(crate) fn scope_runtime(
     slots: usize,
     covered: bool,
 ) -> Result<String, String> {
-    let membership = if !covered {
-        String::new()
-    } else if plan.facts.flat_view.get() {
-        hooks(
+    let mut membership = String::new();
+    if covered {
+        membership = membership_reader(
             include_str!("binding-members.js"),
-            &[
-                (
-                    "scopeCovered(identity,old,version,members)",
-                    "scopeCovered(identity,old,version,members,site,key)",
-                ),
-                ("version()", "version(site,key)"),
-                ("members()", "members(site,key)"),
-                (MEMBER_EQUAL, MEMBER_EQUAL_FLAT),
-            ],
-        )?
-    } else {
-        include_str!("binding-members.js").into()
-    };
-    let membership = if plan.facts.member_version.get() {
-        membership_version(&membership, plan.facts.flat_view.get())?
-    } else {
-        membership
-    };
-    let membership =
-        if covered && plan.facts.member_collection.get() && crate::viewport_list::enabled(plan) {
-            viewport_members(&membership)?
-        } else {
-            membership
-        };
+            plan.facts.flat_view.get(),
+            plan.facts.member_version.get(),
+        )?;
+        if plan.facts.member_collection.get() && crate::viewport_list::enabled(plan) {
+            membership = viewport_members(&membership)?;
+        }
+    }
     Ok(format!(
         "{}{}let bindingVersions=Array({slots}).fill(0);{}",
         crate::shapes::arguments(
@@ -851,56 +866,6 @@ fn viewport_members(source: &str) -> Result<String, String> {
     )
 }
 
-#[test]
-fn seeded_viewport_members_refuse_missing_or_duplicate_hook() {
-    assert!(viewport_members(include_str!("binding-members.js")).is_ok());
-    assert!(viewport_members("").is_err());
-    assert!(viewport_members(&PRUNED_CHILD.repeat(2)).is_err());
-}
-
-#[test]
-fn seeded_membership_hooks_require_one_read_and_comparison() {
-    for (flat, read) in [(false, "version()"), (true, "version(site,key)")] {
-        let equal = if flat {
-            MEMBER_EQUAL_FLAT
-        } else {
-            MEMBER_EQUAL
-        };
-        let check = format!("if({equal})return old;");
-        let source = format!("{read};{check}");
-        assert!(membership_version(&source, flat).is_ok());
-        for anchor in [read, &check] {
-            assert!(membership_version(&source.replace(anchor, ""), flat).is_err());
-            assert!(membership_version(&source.replace(anchor, &anchor.repeat(2)), flat).is_err());
-        }
-    }
-}
-
-#[test]
-fn seeded_scope_hooks_refuse_missing_and_duplicate_anchors() {
-    for rows in [SCOPE_INSTANCE_HOOKS, SCOPE_COMMIT_HOOKS] {
-        let source = rows
-            .iter()
-            .map(|(from, _)| *from)
-            .collect::<Vec<_>>()
-            .join(";");
-        assert!(hooks(&source, rows).is_ok());
-        for (from, _) in rows {
-            for to in [String::new(), from.repeat(2)] {
-                assert!(hooks(&source.replace(from, &to), rows).is_err());
-            }
-        }
-    }
-    for marker in [
-        "return old.value;",
-        "const value=compute();",
-        "{inputs,value}",
-        "if(!visible)return old?.value||[];",
-    ] {
-        let mut missing = RUNTIME.replacen(marker, "", 1);
-        assert!(scoped_runtime(&missing).is_err());
-        missing.push_str(marker);
-        missing.push_str(marker);
-        assert!(scoped_runtime(&missing).is_err());
-    }
-}
+#[cfg(test)]
+#[path = "binding_members_tests.rs"]
+mod membership_tests;

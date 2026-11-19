@@ -1,6 +1,15 @@
 use std::path::Path;
 
 fn publish(name: &str, source: &str, development: bool) -> exact_op::Envelope {
+    publish_with(name, source, development, |_| {})
+}
+
+fn publish_with(
+    name: &str,
+    source: &str,
+    development: bool,
+    inspect: impl FnOnce(&Path),
+) -> exact_op::Envelope {
     let temp = tempfile::tempdir().unwrap();
     std::fs::write(
         temp.path().join("app.json"),
@@ -16,6 +25,7 @@ fn publish(name: &str, source: &str, development: bool) -> exact_op::Envelope {
         fragment: None,
     });
     assert_eq!(result.exit_code, 0, "{name}: {:?}", result.findings);
+    inspect(&out);
     if let Some(dest) = std::env::var_os("EXACT_TURN_CASES") {
         std::fs::create_dir_all(&dest).unwrap();
         std::fs::copy(
@@ -23,6 +33,9 @@ fn publish(name: &str, source: &str, development: bool) -> exact_op::Envelope {
             Path::new(&dest).join(format!("{name}.html")),
         )
         .unwrap();
+        if name.starts_with("member-request-") {
+            std::fs::rename(&out, Path::new(&dest).join(name)).unwrap();
+        }
     }
     result
 }
@@ -275,10 +288,30 @@ fn covered_members_fixture_publishes() {
         "              text draft\n              text `${pending(rows)}`\n",
     );
     let mut failures = Vec::new();
-    let small_selector = member_selector(3);
-    let large_selector = member_selector(12);
+    let small_selector = member_selector(3, false);
+    let large_selector = member_selector(12, false);
+    let request = include_str!("fixtures/covered-request.contract");
+    let request_group = replace_fixture(
+        request,
+        "                if visit.name == \"detail\"",
+        "                if copy == 0",
+    );
     for development in [false, true] {
         let mode = if development { "dev" } else { "release" };
+        publish(&format!("member-request-{mode}"), request, development);
+        publish(
+            &format!("member-request-group-{mode}"),
+            &request_group,
+            development,
+        );
+        let owned = include_str!("fixtures/covered-owned-version.contract");
+        for rows in [8, 64] {
+            publish(
+                &format!("member-owned-version-{rows}-{mode}"),
+                &replace_fixture(owned, "range(8)", &format!("range({rows})")),
+                development,
+            );
+        }
         for (name, fixture) in [
             ("deep-tab", deep(routed, &["if shown"])),
             ("deep-stack", stack.clone()),
@@ -361,7 +394,74 @@ fn covered_members_fixture_publishes() {
             );
         }
     }
+    member_vector_fixtures_publish();
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+fn member_vector_fixtures_publish() {
+    let request = include_str!("fixtures/covered-request.contract");
+    let request = replace_fixture(
+        request,
+        "  state enabled = true",
+        "  state enabled = true\n  state detailGate = true\n  state extra = true",
+    );
+    let request = replace_fixture(
+        &request,
+        "    enabled = not enabled",
+        "    detailGate = not detailGate\n  action flipExtra\n    extra = not extra",
+    );
+    let request = replace_fixture(
+        &request,
+        "          column navigationKey=`${visit.id}`",
+        "          column navigationKey=`${visit.id}`\n            text `${extra}`",
+    );
+    let request = replace_fixture(
+        &request,
+        "            if visit.name == \"detail\"\n              if enabled",
+        "            if visit.name == \"detail\"\n              if detailGate",
+    );
+    let request = replace_fixture(
+        &request,
+        "              if enabled",
+        "              text `${visit.id}` testId=\"home-id\"\n              if enabled",
+    );
+    let request = replace_fixture(
+        &request,
+        "              if detailGate",
+        "              text `${visit.id}` testId=\"detail-id\"\n              if detailGate",
+    );
+    let extra = replace_fixture(&request,
+        "            if top(nav).name == \"detail\"\n              for copy in [0] key=copy\n                if visit.name == \"detail\"",
+        "            if visit.name == \"home\"\n              if top(nav).name == \"detail\"\n                if extra");
+    let extra = replace_fixture(&extra, "              input input=edit", "              button press=flipExtra testId=\"flip-extra\"\n                text \"Flip extra\"\n              input input=edit");
+    let array = replace_fixture(&member_selector(2, true), "component App\n",
+        "source feed(request: number) as shape number[]\n  url \"https://covered.example/rows/{request}\"\n\ncomponent App\n  resource rows = feed(0) as shape number[] else empty()\n");
+    let array = replace_fixture(
+        &array,
+        "    main navigationKey=`${top(nav).id}`\n",
+        "    main navigationKey=`${top(nav).id}`\n      text `${rows.length}` testId=\"loaded\"\n",
+    );
+    let array = replace_fixture(
+        &array,
+        "              if enabled\n                for row in [0] key=row",
+        "              if enabled\n                for row in rows key=row",
+    );
+    for development in [false, true] {
+        let mode = if development { "dev" } else { "release" };
+        for (fixture, source) in [
+            (
+                "member-replace",
+                include_str!("fixtures/covered-replace.contract"),
+            ),
+            ("member-request-distinct", &request),
+            ("member-request-extra", &extra),
+            ("member-selector-distinct-2", &member_selector(2, true)),
+            ("member-selector-distinct-16", &member_selector(16, true)),
+            ("member-selector-array", &array),
+        ] {
+            publish(&format!("{fixture}-{mode}"), source, development);
+        }
+    }
 }
 
 fn covered_fallback_publication(name: &str, source: &str, development: bool) -> Option<String> {
@@ -390,7 +490,108 @@ fn covered_fallback_publication(name: &str, source: &str, development: bool) -> 
     })
 }
 
-fn member_selector(arms: usize) -> String {
+#[test]
+fn distinct_member_version_references_are_linear() {
+    let mut failures = Vec::new();
+    for development in [false, true] {
+        for gates in [1, 3, 4, 5, 6, 12] {
+            let start = std::time::Instant::now();
+            publish_with(
+                &format!("distinct-member-version-{gates}-{development}"),
+                &member_selector(gates, true),
+                development,
+                |out| {
+                    let html = std::fs::read_to_string(out.join("index.html")).unwrap();
+                    let readers: Vec<_> = html
+                        .match_indices("function j")
+                        .filter_map(|(start, tail)| {
+                            let body = &html[start + tail.len()..];
+                            let (reader, _) = body.split_once('}')?;
+                            let params = reader.split_once("){")?.0;
+                            (params.ends_with(",m") || params.ends_with(",m,w,n,t"))
+                                .then_some(&html[start..start + tail.len() + reader.len() + 1])
+                        })
+                        .collect();
+                    let [reader] = readers.as_slice() else {
+                        panic!("expected one member reader")
+                    };
+                    let count = gate_references(reader);
+                    let bound = 2 * gates;
+                    let brotli = brotlic::BrotliEncoderOptions::new()
+                        .quality(brotlic::Quality::best())
+                        .build()
+                        .unwrap();
+                    let br = std::io::copy(
+                        &mut brotlic::CompressorReader::with_encoder(brotli, reader.as_bytes()),
+                        &mut std::io::sink(),
+                    )
+                    .unwrap();
+                    eprintln!("READER dev={development} gates={gates} raw={} br={br} refs={count} ms={:.2}",
+                    reader.len(), start.elapsed().as_secs_f64() * 1000.);
+                    let selectors = reader.matches("[1]===").count();
+                    let expected_selectors = if gates > 1 { gates } else { 0 };
+                    if count > bound || count < gates || selectors != expected_selectors {
+                        failures.push(format!(
+                            "dev={development} gates={gates} has {count} references and {selectors} selectors, expected {gates}..={bound} references and {expected_selectors} selectors"
+                        ));
+                    }
+                    if gates > 1 && !distinct_narrow_gates(reader, gates) {
+                        failures.push(format!(
+                            "dev={development} gates={gates} has the wrong covered inputs"
+                        ));
+                    }
+                    if gates == 12 {
+                        // Seed the old excess work by reading the whole gate vector once per arm.
+                        let vector = (1..=gates)
+                            .map(|i| format!("s{i}"))
+                            .collect::<Vec<_>>()
+                            .join(",");
+                        let (head, body) = reader.split_once("return ").unwrap();
+                        let body = body.strip_suffix('}').unwrap();
+                        let quadratic = format!(
+                            "{head}return ({}{body})}}",
+                            format!("[{vector}],").repeat(gates)
+                        );
+                        assert_eq!(gate_references(&quadratic) - count, gates * gates);
+                        assert!(gate_references(&quadratic) > bound);
+                        let mut repeated = reader.to_string();
+                        for gate in 1..gates {
+                            let from = format!("[1]===\"arm{gate:02}\"?m?[s{}", gate + 1);
+                            let to = format!("[1]===\"arm{gate:02}\"?m?[s1");
+                            assert_eq!(repeated.matches(&from).count(), 1);
+                            repeated = repeated.replace(&from, &to);
+                        }
+                        assert_eq!(gate_references(&repeated), count);
+                        assert!(distinct_narrow_gates(reader, gates));
+                        assert!(!distinct_narrow_gates(&repeated, gates));
+                        eprintln!("READER_SEED dev={development}: repeated covered slots refused with {count} references");
+                    }
+                },
+            );
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+fn distinct_narrow_gates(reader: &str, gates: usize) -> bool {
+    let matches = |name: &str, gate: usize| {
+        let arm = format!("[1]===\"{name}\"?m?[s{gate}");
+        reader
+            .match_indices(&arm)
+            .any(|(at, _)| matches!(reader.as_bytes().get(at + arm.len()), Some(b',' | b']')))
+    };
+    matches("zhome", 1) && (1..gates).all(|gate| matches(&format!("arm{gate:02}"), gate + 1))
+}
+
+fn gate_references(reader: &str) -> usize {
+    reader
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter_map(|word| word.strip_prefix('s')?.parse::<usize>().ok())
+        .filter(|&slot| slot != 0)
+        .count()
+}
+
+fn member_selector(arms: usize, distinct: bool) -> String {
     use std::fmt::Write;
     let mut source = String::from("routes nav\n  tab zhome \"/\"\n");
     for arm in 1..arms {
@@ -403,7 +604,15 @@ fn member_selector(arms: usize) -> String {
 component App
   state count = 0
   state enabled = true
-  action visit(path: string)
+"#,
+    );
+    if distinct {
+        for gate in 1..arms {
+            writeln!(source, "  state enabled{gate} = true").unwrap();
+        }
+    }
+    source.push_str(
+        r#"  action visit(path: string)
     nav = push(nav, path)
   action cover
     nav = select(nav, "away")
@@ -411,7 +620,19 @@ component App
     count = count + 1
   action toggle
     enabled = not enabled
-  view
+"#,
+    );
+    if distinct {
+        for gate in 1..arms {
+            writeln!(
+                source,
+                "  action toggle{gate}\n    enabled{gate} = not enabled{gate}"
+            )
+            .unwrap();
+        }
+    }
+    source.push_str(
+        r#"  view
     main navigationKey=`${top(nav).id}`
       button press=cover testId="away"
         text "Cover"
@@ -428,17 +649,31 @@ component App
             "      button press=visit(\"/arm{arm:02}\") testId=\"go-{arm}\"\n        text \"Open\""
         )
         .unwrap();
+        if distinct {
+            writeln!(
+                source,
+                "      button press=toggle{arm} testId=\"toggle-{arm}\"\n        text \"Toggle {arm}\""
+            )
+            .unwrap();
+        }
     }
     source.push_str("      for tab in nav.tabs key=tab.name\n        for visit in tab.stack key=visit.id\n          column navigationKey=`${visit.id}`\n");
-    for name in (1..arms)
-        .map(|arm| format!("arm{arm:02}"))
-        .chain(["zhome".into()])
-    {
+    for arm in (1..arms).chain([0]) {
+        let name = if arm == 0 {
+            "zhome".into()
+        } else {
+            format!("arm{arm:02}")
+        };
+        let gate = if distinct && arm != 0 {
+            format!("enabled{arm}")
+        } else {
+            "enabled".into()
+        };
         writeln!(
             source,
             r#"            if visit.name == "{name}"
               text `${{count}}`
-              if enabled
+              if {gate}
                 for row in [0] key=row
                   text "{name}" testId=`visit-${{visit.id}}`"#
         )

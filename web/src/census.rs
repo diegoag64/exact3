@@ -11,6 +11,7 @@ pub(crate) struct Census {
     pub layout_defaults: crate::projection::styles::LayoutDefaults,
     pub input: bool,
     pub(crate) view_functions: crate::shapes::ViewFunctions,
+    pub(crate) member_tables: Option<String>,
     pub events_multiple: bool,
     pub regions: Option<serde_json::Value>,
     pub split_regions: bool,

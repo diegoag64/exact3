@@ -22,8 +22,7 @@ pub(super) fn visit(plan: &Plan, node: &NodesRow, scope: &Scope) -> Option<(Regi
     })?;
     let depth = crate::route_scroll::entry_depth(plan, key.expr)?;
     let region = scope.frame_region(depth)?;
-    crate::route_scroll::entries(plan, region, false)?;
-    Some((region, depth))
+    crate::route_scroll::entries(plan, region, false).map(|_| (region, depth))
 }
 
 fn visit_name(plan: &Plan, code: Code, scope: &Scope, visit: RegionsId) -> Option<(u64, String)> {
@@ -68,10 +67,6 @@ fn simple_guard(plan: &Plan, code: Code) -> bool {
     })
 }
 
-pub(super) fn array(rows: &[String]) -> String {
-    format!("[{}]", rows.join(","))
-}
-
 pub(super) fn tree(
     plan: &Plan,
     parent: Option<NodesId>,
@@ -104,7 +99,7 @@ pub(super) fn tree(
         if membership.omit_empty {
             rows.extend(child);
         } else {
-            rows.push(format!("...{}", array(&child)));
+            rows.push(format!("...[{}]", child.join(",")));
         }
         observes |= observed;
     }
@@ -165,7 +160,7 @@ pub(super) fn tree(
                 let branch = membership.arms.entry(guard.clone()).or_default();
                 branch.extend(membership.codes.drain(start..));
             }
-            arms.push((child || !membership.omit_empty).then(|| array(&body)));
+            arms.push((child || !membership.omit_empty).then(|| format!("[{}]", body.join(","))));
             observed |= child;
         }
         let empty = !observed && region.kind != RegionKind::Each;
@@ -182,12 +177,8 @@ pub(super) fn tree(
             membership.codes.push(region.key);
             membership.collection = true;
         }
-        let body = |n| {
-            arms.get(n).map_or_else(
-                || (!membership.omit_empty).then_some("[]"),
-                Option::as_deref,
-            )
-        };
+        let fallback = (!membership.omit_empty).then_some("[]");
+        let body = |n| arms.get(n).and_then(Option::as_deref).or(fallback);
         let (a, b) = (body(0), body(1));
         let value = match region.kind {
             RegionKind::When => format!(

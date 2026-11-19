@@ -95,6 +95,7 @@ pub(crate) fn split(
             .authored_tab_keys
             .clone_from(&plan.facts.authored_tab_keys);
         let mut local = Census::default();
+        local.member_tables = Some(String::new());
         local.mixed = true;
         let mut page = projection::Page::default();
         crate::routes::script(&selected_plan, &mut page, &mut local)?;
@@ -110,7 +111,8 @@ pub(crate) fn split(
             .ok_or("selected route view end")?
             .0;
         let helpers = page.view_helpers.definitions(false, false)?;
-        let view = format!("(()=>{{{helpers}return ({view});}})()");
+        let tables = local.member_tables.as_deref().unwrap_or_default();
+        let view = format!("(()=>{{{tables}{helpers}return ({view});}})()");
         templates.insert(name.clone(), chunk(files, &view));
         selections.insert(name, selected);
     }
