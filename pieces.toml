@@ -1204,3 +1204,11 @@ check = "cargo test -p exact-store-web"
 seeded = "cargo test -p exact-store-web seeded_"
 ceiling = 3000
 grow = []
+
+[[piece]]
+path = "store/web-host"
+interface = "store/web-host/INTERFACE.md"
+check = "cargo test -p exact-store-web-host"
+seeded = "cargo test -p exact-store-web-host seeded_truncated_edit"
+ceiling = 1000
+grow = []

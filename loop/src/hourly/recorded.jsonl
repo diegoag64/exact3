@@ -327,4 +327,6 @@
 {"command":"cargo test --release -p exact-store-web -- --ignored --nocapture","seconds":34.29,"build_seconds":0.06,"evidence":"measured"}
 {"command":"python3 toolchain/tests/seeds.py target/toolchain-seeds","seconds":98.209,"build_seconds":0.0,"evidence":"measured"}
 {"command":"prepare: cargo build -p exact-cli -p exact-toolchain --bins\ncheck: python3 toolchain/tests/publish_test.py target/debug --stream","seconds":2.271,"build_seconds":0.0,"evidence":"measured"}
+{"command":"cargo test -p exact-store-web-host","seconds":0.07,"build_seconds":0.0,"evidence":"measured"}
+{"command":"prepare: bun install --frozen-lockfile && cargo build -p exact-store-web-host --profile web --target wasm32-unknown-unknown && cargo build -p exact-store-web-host --target wasm32-unknown-unknown && cargo build -p exact-store-web-host --example named\ncheck: EXACT_STORE_READINGS=1 bun test store/web-host/tests/browser.test.mjs","seconds":12.44,"build_seconds":0.22,"evidence":"measured"}
 {"command":"cargo test -p exact-store-reader","seconds":1.108,"build_seconds":0.0,"evidence":"apportioned"}

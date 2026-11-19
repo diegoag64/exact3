@@ -1,0 +1,112 @@
+import { expect, test } from 'bun:test';
+import { brotliCompressSync, constants } from 'node:zlib';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { suiteBrowser } from '../../../tools/browser/launch.mjs';
+import { browserMissing } from '../../../tools/browser/agent-playwright.mjs';
+
+const root = fileURLToPath(new URL('../../..', import.meta.url));
+const target = resolve(root, process.env.CARGO_TARGET_DIR ?? 'target');
+const product = profile => join(target, 'wasm32-unknown-unknown', profile, 'exact_store_web_host.wasm');
+const shipped = ['worker.mjs', 'session.mjs', 'file-layer.mjs'];
+const scripts = new Set(['/worker.mjs', '/session.mjs', '/file-layer.mjs',
+  '/tests/seed-worker.mjs', '/tests/browser-cases.mjs']);
+
+function server() {
+  return Bun.serve({hostname: '127.0.0.1', port: 0, fetch({url}) {
+    const path = new URL(url).pathname;
+    if (path === '/') return new Response('<!doctype html><title>Byte store</title>', {headers: {'Content-Type': 'text/html'}});
+    const dev = path.startsWith('/dev/');
+    const file = dev ? path.slice(4) : path;
+    if (file === '/store.wasm') return new Response(Bun.file(product(dev ? 'debug' : 'web')), {headers: {'Content-Type': 'application/wasm'}});
+    if (scripts.has(file)) {
+      return new Response(Bun.file(new URL(`..${file}`, import.meta.url)), {headers: {'Content-Type': 'text/javascript'}});
+    }
+    return new Response(null, {status: 404});
+  }});
+}
+
+// WebKit's ephemeral Playwright contexts expose the API but cannot open OPFS.
+async function openBrowser(engine) {
+  if (engine !== 'webkit') return suiteBrowser(engine);
+  const {webkit} = await import('playwright-core');
+  const profile = await mkdtemp(join(tmpdir(), 'exact-store-webkit-'));
+  let context;
+  try {
+    context = await webkit.launchPersistentContext(profile, {headless: true});
+  } catch (error) {
+    await rm(profile, {recursive: true, force: true});
+    throw error;
+  }
+  return {
+    newPage: () => context.newPage(),
+    async close() {
+      await context.close();
+      await rm(profile, {recursive: true, force: true});
+    },
+  };
+}
+
+function reference() {
+  const fixture = Bun.spawnSync([join(target, 'debug', 'examples', process.platform === 'win32' ? 'named.exe' : 'named')]);
+  if (fixture.exitCode !== 0) throw Error(`build the named byte store reference: ${fixture.stderr.toString()}`);
+  return JSON.parse(fixture.stdout.toString());
+}
+
+for (const engine of ['chromium', 'firefox', 'webkit']) {
+  test(`${engine} browser byte store and seeded file faults`, async () => {
+    const missing = await browserMissing(engine);
+    if (missing) {
+      console.log(`${engine}: ${missing}`);
+      return;
+    }
+    for (const profile of ['web', 'debug']) if (!await Bun.file(product(profile)).exists()) {
+      throw Error(`build the ${profile} store WebAssembly publication first`);
+    }
+    const site = server();
+    let browser;
+    try {
+      browser = await openBrowser(engine);
+      const page = await browser.newPage();
+      await page.goto(site.url.href);
+      const started = performance.now();
+      const result = await page.evaluate(async ({expected, measure}) => {
+        const release = await import('/tests/browser-cases.mjs');
+        const dev = await import('/dev/tests/browser-cases.mjs');
+        const checks = {release: await release.browserCases(expected), development: await dev.browserCases(expected)};
+        const law = await dev.workLaw();
+        return {checks, law, ...(measure ? {readings: await release.readings()} : {})};
+      }, {expected: reference(), measure: process.env.EXACT_STORE_READINGS === '1'});
+      console.log(`${engine} browser checks ${JSON.stringify(result)} ${(performance.now() - started).toFixed(1)} ms`);
+    } finally {
+      await browser?.close();
+      site.stop(true);
+    }
+  }, 60_000);
+}
+
+test('the optional store fits its source and shipped byte ceilings, including seeded growth', async () => {
+  const texts = await Promise.all(shipped.map(name => Bun.file(new URL(`../${name}`, import.meta.url)).text()));
+  const wasm = Buffer.from(await Bun.file(product('web')).arrayBuffer());
+  const brotli = bytes => brotliCompressSync(bytes, {params: {
+    [constants.BROTLI_PARAM_QUALITY]: 11,
+    [constants.BROTLI_PARAM_LGWIN]: 22,
+  }}).byteLength;
+  const js = texts.map(text => Buffer.from(text));
+  const lines = texts.reduce((count, text) => count + (text.match(/\n/g)?.length ?? 0) + Number(text.length > 0 && !text.endsWith('\n')), 0);
+  const size = {
+    lines, wasmRaw: wasm.byteLength, wasmBrotli: brotli(wasm),
+    jsRaw: js.reduce((count, file) => count + file.byteLength, 0),
+    jsBrotli: js.reduce((count, file) => count + brotli(file), 0),
+  };
+  const check = ({lines, wasmBrotli, jsBrotli}) => {
+    if (lines > 400) throw Error('JavaScript exceeds 400 lines');
+    if (wasmBrotli + jsBrotli > 65536) throw Error('store publication exceeds 64 KiB Brotli');
+  };
+  expect(() => check({...size, lines: 401})).toThrow('JavaScript exceeds 400 lines');
+  expect(() => check({...size, wasmBrotli: 65537 - size.jsBrotli})).toThrow('store publication exceeds 64 KiB Brotli');
+  check(size);
+  console.log(`store publication ${JSON.stringify(size)}`);
+});

@@ -1,0 +1,17 @@
+[package]
+name = "exact-store-web-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+exact-store-api = { path = "../api" }
+exact-store-files = { path = "../files" }
+exact-store-web = { path = "../web" }
+
+[dev-dependencies]
+exact-store-memory = { path = "../memory" }
+serde_json = "1"

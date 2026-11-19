@@ -1409,6 +1409,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-store-web-host"
+version = "0.1.0"
+dependencies = [
+ "exact-store-api",
+ "exact-store-files",
+ "exact-store-memory",
+ "exact-store-web",
+ "serde_json",
+]
+
+[[package]]
 name = "exact-studio"
 version = "0.1.0"
 dependencies = [

@@ -83,6 +83,7 @@ members = [
     "store/reader",
     "store/sqlite",
     "store/web",
+    "store/web-host",
     "studio",
     "studio/api",
     "studio/server",

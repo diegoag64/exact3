@@ -1,0 +1,299 @@
+use crate::{
+    files::{visit, WorkerFiles},
+    packet::{invalid, Packet},
+};
+use exact_store_api::{Durability, Refusal, Store, StoreDirectory};
+use exact_store_files::FileRequests;
+use exact_store_web::{Options, Requests, WebDirectory, WebStore};
+use std::{num::NonZeroU64, path::Path};
+
+type Directory = WebDirectory<WorkerFiles>;
+type Handle = WebStore<WorkerFiles>;
+const MAX_INPUT: usize = 64 * 1024 * 1024;
+
+pub struct Session {
+    dir: Directory,
+    store: Option<Handle>,
+    destroyed: Option<Requests>,
+    input: Vec<u8>,
+    fields: [u64; 3],
+    reason: String,
+}
+
+impl Session {
+    fn status(&mut self, result: Result<(), Refusal>) -> u32 {
+        self.fields = [0; 3];
+        result.err().map_or(0, |error| self.refuse(error))
+    }
+
+    fn refuse(&mut self, refusal: Refusal) -> u32 {
+        match refusal {
+            Refusal::KeyOutOfBounds { bytes } => {
+                self.fields[0] = bytes as u64;
+                1
+            }
+            Refusal::ReservedKey => 2,
+            Refusal::BatchOutOfBounds => 3,
+            Refusal::Superseded {
+                requested,
+                recorded,
+            } => {
+                self.fields[..2].copy_from_slice(&[requested, recorded]);
+                4
+            }
+            Refusal::Busy => 5,
+            Refusal::Full => 6,
+            Refusal::HostFailure(reason) => self.explain(reason, 7),
+            Refusal::NotAByteStore => 8,
+            Refusal::UnsupportedFormat { version } => {
+                self.fields[0] = version.into();
+                9
+            }
+            Refusal::CannotRecover(reason) => self.explain(reason, 10),
+        }
+    }
+
+    fn explain(&mut self, reason: String, tag: u32) -> u32 {
+        self.reason = reason;
+        self.fields[..2].copy_from_slice(&[self.reason.as_ptr() as u64, self.reason.len() as u64]);
+        tag
+    }
+
+    fn report(&mut self, result: Result<[u64; 3], Refusal>) -> u32 {
+        match result {
+            Ok(fields) => {
+                self.fields = fields;
+                0
+            }
+            Err(error) => self.status(Err(error)),
+        }
+    }
+
+    fn store(&self) -> Result<&Handle, Refusal> {
+        self.store.as_ref().ok_or_else(closed)
+    }
+
+    fn requests(&self) -> Option<&dyn FileRequests> {
+        let store = self.store.as_ref().map(|store| store as &dyn FileRequests);
+        let destroy = self
+            .destroyed
+            .as_ref()
+            .map(|requests| requests as &dyn FileRequests);
+        store.or(destroy)
+    }
+}
+
+fn closed() -> Refusal {
+    Refusal::HostFailure("open the byte store first".into())
+}
+
+#[no_mangle]
+pub extern "C" fn session_new() -> Box<Session> {
+    Box::new(Session {
+        dir: Directory::new(WorkerFiles),
+        store: None,
+        destroyed: None,
+        input: Vec::new(),
+        fields: [0; 3],
+        reason: String::new(),
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn session_drop(_: Box<Session>) {}
+
+#[no_mangle]
+pub extern "C" fn input(session: &mut Session, length: usize) -> *mut u8 {
+    session.input.clear();
+    if length > MAX_INPUT || session.input.try_reserve_exact(length).is_err() {
+        return std::ptr::null_mut();
+    }
+    session.input.resize(length, 0);
+    session.input.as_mut_ptr()
+}
+
+#[no_mangle]
+pub extern "C" fn details(session: &Session) -> *const u64 {
+    session.fields.as_ptr()
+}
+
+#[no_mangle]
+pub extern "C" fn options(
+    session: &mut Session,
+    slice_bytes: usize,
+    rewrite_floor: u64,
+    rewrite_ratio: u64,
+    backpressure_bytes: u64,
+) -> u32 {
+    let result = (|| {
+        if session.store.is_some() {
+            return Err(Refusal::Busy);
+        }
+        let rewrite_ratio = NonZeroU64::new(rewrite_ratio).ok_or_else(invalid)?;
+        session.dir = Directory::with_options(
+            WorkerFiles,
+            Options {
+                slice_bytes,
+                rewrite_floor,
+                rewrite_ratio,
+                backpressure_bytes,
+            },
+        )?;
+        Ok(())
+    })();
+    session.status(result)
+}
+
+#[no_mangle]
+pub extern "C" fn bootstrap(session: &mut Session) -> u32 {
+    let result = session
+        .dir
+        .bootstrap_file(Path::new(""))
+        .map(|file| [file.map_or(u64::MAX, u64::from), 0, 0]);
+    session.report(result)
+}
+
+#[no_mangle]
+pub extern "C" fn open(session: &mut Session, epoch: u64) -> u32 {
+    if session.store.is_some() {
+        return session.status(Err(Refusal::Busy));
+    }
+    match session.dir.open_checked(Path::new(""), epoch) {
+        Ok(store) => {
+            session.store = Some(store);
+            session.destroyed = None;
+            session.status(Ok(()))
+        }
+        Err(failure) => {
+            let tag = session.status(Err(failure.refusal));
+            session.fields[2] = failure.during_repair.into();
+            tag
+        }
+    }
+}
+
+fn emit(key: &[u8], value: Option<&[u8]>) -> bool {
+    let (ptr, len) = value.map_or((std::ptr::null(), 0), |value| (value.as_ptr(), value.len()));
+    // The import consumes these borrowed views synchronously and never reenters Wasm.
+    unsafe { visit(key.as_ptr(), key.len(), ptr, len) != 0 }
+}
+
+#[no_mangle]
+pub extern "C" fn get(session: &mut Session) -> u32 {
+    let result = session
+        .store()
+        .and_then(|store| store.get(&session.input))
+        .map(|value| {
+            emit(&[], value.as_deref());
+        });
+    session.status(result)
+}
+
+#[no_mangle]
+pub extern "C" fn get_many(session: &mut Session) -> u32 {
+    let result = (|| {
+        let keys = Packet::new(&session.input).keys()?;
+        for value in session.store()?.get_many(&keys)? {
+            emit(&[], value.as_deref());
+        }
+        Ok(())
+    })();
+    session.status(result)
+}
+
+#[no_mangle]
+pub extern "C" fn range(session: &mut Session, reverse: u32) -> u32 {
+    let result = (|| {
+        let range = Packet::new(&session.input).range(reverse != 0)?;
+        session
+            .store()?
+            .range(range, &mut |key, value| emit(key, Some(value)))
+    })();
+    session.status(result)
+}
+
+#[no_mangle]
+pub extern "C" fn commit(session: &mut Session, strict: u32) -> u32 {
+    let result = (|| {
+        let durability = if strict != 0 {
+            Durability::Strict
+        } else {
+            Durability::Relaxed
+        };
+        let batch = Packet::new(&session.input).batch()?;
+        session
+            .store
+            .as_mut()
+            .ok_or_else(closed)?
+            .commit(&batch, durability)
+    })();
+    session.status(result)
+}
+
+#[no_mangle]
+pub extern "C" fn maintain(session: &mut Session) -> u32 {
+    let result = session
+        .store
+        .as_mut()
+        .ok_or_else(closed)
+        .and_then(Store::maintain)
+        .map(|more| [more.into(), 0, 0]);
+    session.report(result)
+}
+
+#[no_mangle]
+pub extern "C" fn space(session: &mut Session) -> u32 {
+    let result = session.store().and_then(Store::space).map(|space| {
+        [
+            space.disk,
+            space.reclaimable,
+            space.allowance.unwrap_or(u64::MAX),
+        ]
+    });
+    session.report(result)
+}
+
+fn descriptor(files: &[u32]) -> u64 {
+    ((files.len() as u64) << 32) | files.as_ptr() as u64
+}
+
+#[no_mangle]
+pub extern "C" fn needed(session: &Session) -> u64 {
+    descriptor(session.requests().map_or(&[], FileRequests::needed))
+}
+
+#[no_mangle]
+pub extern "C" fn finished(session: &Session) -> u64 {
+    descriptor(session.requests().map_or(&[], FileRequests::finished))
+}
+
+#[no_mangle]
+pub extern "C" fn backpressure_count(session: &mut Session) -> u32 {
+    let result = session
+        .store()
+        .map(|store| [store.backpressure_count(), 0, 0]);
+    session.report(result)
+}
+
+#[no_mangle]
+pub extern "C" fn close(session: &mut Session) -> u32 {
+    let result = session
+        .store
+        .take()
+        .ok_or_else(closed)
+        .and_then(|store| session.dir.close(store));
+    session.status(result)
+}
+
+#[no_mangle]
+pub extern "C" fn destroy(session: &mut Session) -> u32 {
+    let result = if session.store.is_some() {
+        Err(Refusal::Busy)
+    } else {
+        session
+            .dir
+            .destroy_checked(Path::new(""))
+            .map(|requests| session.destroyed = Some(requests))
+    };
+    session.status(result)
+}
