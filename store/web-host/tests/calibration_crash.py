@@ -161,7 +161,11 @@ def rewrite(ops, replies):
 def install_profiles(recording, output):
     calls = read_calls(recording)
     operations, replies = read_operations(recording, calls)
-    number = {call.paths[-1]: file for file, call in backing_files(calls, operations, replies).items()}
+    openings = backing_files(calls, operations)
+    number = {call.paths[-1]: file for file, call in openings.items()}
+    # The names in the order the browser made their backing files, whichever the worker asked for first.
+    order = sorted(openings.values(), key=lambda call: call.enter)
+    rank = {call.paths[-1]: position for position, call in enumerate(order)}
     mutations = iter(sorted((call for call in calls if call.result >= 0 and call.paths[-1].startswith(ROOT + "/")),
                             key=lambda call: call.exit))
     next_call = next(mutations, None)
@@ -187,7 +191,6 @@ def install_profiles(recording, output):
         cases.append({"point": label, "model": model, "variant": variant, "minimum": minimum, "maximum": maximum})
 
     steps = rewrite(operations, replies)
-    created = {op.file: op.stop for op in operations if op.name == "create"}
     for time, label, minimum, maximum in checkpoints(operations, replies):
         while next_call and next_call.exit <= time:
             image.apply(next_call)
@@ -213,13 +216,14 @@ def install_profiles(recording, output):
                 save("seed", "drop-acknowledged-record", {**live, log: live[log][:2 * UNIT]})
         if label in {steps["middle"], "close-recovered"}:
             # The first open's names reaching the disk in the order they were made, and only
-            # some of them: the path log up to one name, and the backing files it then maps.
-            for last, made in sorted(created.items())[:-1]:
-                state = {path: data for path, data in live.items() if number.get(path, 0) <= last}
+            # some of them: the path log as it stood when the next backing file was made, and
+            # the backing files made by then.
+            for last, following in enumerate(order[1:]):
+                state = {path: data for path, data in live.items() if rank.get(path, 0) <= last}
                 for path in state:
                     if re.search(r"/Paths/\d+\.log$", path):
                         state[path] = image.live[path].stable + b"".join(
-                            data for exit, at, data in image.live[path].pending if exit <= made)
+                            data for exit, at, data in image.live[path].pending if exit <= following.enter)
                 save("names", f"first-{last + 1}", state)
         pending = [(path, file) for path, file in image.live.items()
                    if path in number and path in indexed and file.pending]

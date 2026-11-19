@@ -128,23 +128,36 @@ def read_calls(directory):
     return sorted(calls, key=lambda call: call.enter)
 
 
+# A name is made asynchronously, and the worker makes several together. A file call is
+# synchronous: nothing else the worker does falls between its markers.
+NAMING = {"create", "remove"}
+
+
 def read_operations(directory, calls):
     markers = [call for call in calls if call.name == "write" and call.paths == ("markers",)]
     events = [json.loads(call.payload()) for call in markers]
     if events != [json.loads(line) for line in (directory / "markers").read_text().splitlines()]:
         raise ValueError("strace missed worker markers")
-    request, begin = None, None
+    return pair(markers, events)
+
+
+def pair(markers, events):
+    request, begin, naming = None, None, {}
     operations, replies = [], {}
     for call, (kind, *event) in zip(markers, events, strict=True):
-        if kind == "request" and request is None and begin is None:
+        key = tuple(event[:2])
+        if kind == "request" and request is None and begin is None and not naming:
             request = event[0]
-        elif kind == "begin" and request is not None and begin is None:
-            begin = (call, event)
-        elif kind == "end" and begin and begin[1][:2] == event[:2]:
-            start, (name, file, *args) = begin
+        elif kind == "begin" and request is not None and begin is None and key not in naming:
+            if event[0] in NAMING:
+                naming[key] = (call, event)
+            else:
+                begin = (call, event)
+        elif kind == "end" and (begin and tuple(begin[1][:2]) == key or begin is None and key in naming):
+            start, (name, file, *args) = naming.pop(key) if begin is None else begin
             operations.append(Operation(request, name, file, start.exit, call.enter, tuple(args), event[2]))
             begin = None
-        elif kind == "reply" and request == event[0] and begin is None and event[1]:
+        elif kind == "reply" and request == event[0] and begin is None and not naming and event[1]:
             replies[request] = call.enter
             request = None
         else:
@@ -163,20 +176,36 @@ def within(calls, start, stop):
     return [call for call in calls if start <= call.enter and call.exit <= stop]
 
 
-def backing_files(calls, operations, replies):
-    """Locate each O_EXCL backing open between a create request and the next import."""
+def backing_files(calls, operations):
+    """Pair each numbered create with its backing file's one O_EXCL open, by the file's identity.
+
+    The worker opens its handles together, so the order of the kernel's opens says nothing
+    about which name each is for. A file call is synchronous and on one handle: the kernel
+    calls inside it name that handle's backing file through its descriptor.
+    """
+    touched, first = {}, {}
+    for operation in operations:
+        if operation.name in NAMING:
+            continue
+        first.setdefault(operation.file, operation.start)
+        touched.setdefault(operation.file, set()).update(
+            call.paths[-1] for call in within(calls, operation.start, operation.stop)
+            if call.name != "close" and backing_path(call.paths[-1]))
     files = {}
-    for i, operation in enumerate(operations):
+    for operation in operations:
         if operation.name != "create":
             continue
-        after = operations[i + 1].start if i + 1 < len(operations) else replies[operation.request]
-        after = min(after, replies[operation.request])
+        paths = sorted(touched.get(operation.file, ()))
+        shared = sorted(file for file, other in touched.items() if file != operation.file and other & set(paths))
+        if len(paths) != 1 or shared or operation.file in files:
+            raise ValueError(f"cannot pair numbered create {operation.file} with one backing file: "
+                             f"its file calls reach {paths}, shared with files {shared}")
         openings = [
-            call for call in within(calls, operation.start, after)
+            call for call in calls
             if call.name in {"open", "openat", "openat2"} and call.result >= 0 and
-            O_EXCL in call.args and backing_path(call.paths[-1])
+            O_EXCL in call.args and call.paths[-1] == paths[0]
         ]
-        if len(openings) != 1 or operation.file in files:
+        if len(openings) != 1 or not operation.start <= openings[0].enter or openings[0].exit > first[operation.file]:
             raise ValueError(f"cannot pair numbered create {operation.file} with one backing open")
         files[operation.file] = openings[0]
     return files
@@ -185,7 +214,7 @@ def backing_files(calls, operations, replies):
 def describe(directory):
     calls = read_calls(directory)
     operations, replies = read_operations(directory, calls)
-    files = backing_files(calls, operations, replies)
+    files = backing_files(calls, operations)
     indexed = Counter((call.name, call.paths[-1].rsplit("/", 1)[-1])
                       for call in calls if call.name in SYNCS and call.result == 0)
     print(f"{len(operations)} file imports and name operations; {len(replies)} worker replies")

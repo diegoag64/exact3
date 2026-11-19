@@ -152,13 +152,15 @@ def failures(operations, entries, writes, calls):
 def check(directory, engine):
     calls = read_calls(directory)
     operations, replies = read_operations(directory, calls)
-    openings = backing_files(calls, operations, replies)
+    openings = backing_files(calls, operations)
     entries = index_entries(engine, calls, operations, openings)
     writes = issued_writes(calls, {entry.path for entry in entries.values()})
     flushed = {op.file for op in operations if op.name == "flush" and op.result == 0}
-    split_probe = [op.args for op in operations if op.request == "split-large" and op.name == "write"]
     # The store's one write of 1,050,664 bytes at 8,240 is a pool file's bytes from 12,336,
-    # which the host issues as a piece ending on a unit boundary and the rest.
+    # which the host issues as a piece ending on a unit boundary and the rest. A write in a
+    # pool file's first 4,096 bytes is the pool's own, the unit of the reply's one step.
+    split_probe = [op.args for op in operations
+                   if op.request == "split-large" and op.name == "write" and op.args[0] >= 4096]
     if (flushed != FLUSHED or not any(op.name == "truncate" for op in operations) or
             split_probe != [(12336, 1048528), (1060864, 2136)]):
         raise ValueError(f"incomplete fixture coverage: flushed files {sorted(flushed)}, large write {split_probe}")

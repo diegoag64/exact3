@@ -5,7 +5,7 @@ import unittest
 
 from calibration_check import Entry, Write, failures
 from calibration_crash import rewrite
-from calibration_trace import Call, Operation
+from calibration_trace import Call, Operation, backing_files, pair
 
 
 PATH = "profile/Default/File System/000/t/00/00000002"
@@ -72,6 +72,58 @@ class CalibrationSeeds(unittest.TestCase):
         self.assertIn("name 2 lacks a name-index sync", failures(ops, entries, writes, calls[1:]))
         self.assertIn("name 2 lacks a backing-directory sync",
                       failures(ops, entries, writes, [calls[0], replace(calls[1], enter=2), calls[2]]))
+
+
+class NamesMadeTogether(unittest.TestCase):
+    OTHER = PATH[:-1] + "3"
+    # The worker asks for 2 and then 3, and the browser makes the backing file of 3 first.
+    EVENTS = [
+        ["request", "first-open"], ["begin", "create", 2], ["begin", "create", 3],
+        ["end", "create", 3, 0], ["end", "create", 2, 0],
+        ["begin", "len", 2, None, None], ["end", "len", 2, 0],
+        ["begin", "len", 3, None, None], ["end", "len", 3, 0], ["reply", "first-open", True],
+        ["request", "close-recovered"], ["reply", "close-recovered", True],
+    ]
+
+    def read(self, events):
+        return pair([call(10 * i, 10 * i + 1, "write", "markers") for i in range(len(events))], events)
+
+    def calls(self):
+        excl = "AT_FDCWD, O_RDONLY|O_CREAT|O_EXCL, 0600"
+        return [call(22, 23, "openat", self.OTHER, 8, excl), call(24, 25, "openat", PATH, 9, excl),
+                call(52, 53, "fstat", PATH), call(72, 73, "fstat", self.OTHER)]
+
+    def test_overlapping_creates_are_paired_by_file_identity(self):
+        operations, replies = self.read(self.EVENTS)
+        self.assertEqual([(op.name, op.file, op.start, op.stop) for op in operations[:2]],
+                         [("create", 3, 21, 30), ("create", 2, 11, 40)])
+        self.assertEqual(list(replies), ["first-open", "close-recovered"])
+        files = backing_files(self.calls(), operations)
+        self.assertEqual({file: opening.paths for file, opening in files.items()}, {2: (PATH,), 3: (self.OTHER,)})
+
+    def test_markers_out_of_shape_are_refused(self):
+        events = self.EVENTS
+        for wrong in [
+            events[:2] + [events[1]] + events[2:],            # a name begun twice
+            events[:3] + [events[5]] + events[3:5] + events[6:],  # a file call while a name is being made
+            events[:6] + [events[7], events[6]] + events[8:],  # a file call inside a file call
+            events[:4] + events[5:],                           # a name still being made at the reply
+        ]:
+            with self.subTest(wrong=wrong), self.assertRaises(ValueError):
+                self.read(wrong)
+
+    def test_an_ambiguous_backing_file_is_refused(self):
+        operations, _ = self.read(self.EVENTS)
+        opened, other, length, last = self.calls()
+        for calls in [
+            [opened, other, length, replace(last, paths=(PATH,))],        # two names reach one file
+            [opened, other, length, replace(length, enter=54, exit=55, paths=(self.OTHER,)), last],  # one name reaches two
+            [opened, other, length],                                      # a name no file call reaches
+            [opened, replace(other, enter=56, exit=57), length, last],    # a file made after its first file call
+            [opened, other, replace(other, enter=26, exit=27), length, last],  # a file made twice
+        ]:
+            with self.subTest(calls=calls), self.assertRaises(ValueError):
+                backing_files(calls, operations)
 
 
 class ReplaySteps(unittest.TestCase):
