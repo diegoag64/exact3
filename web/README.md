@@ -3,8 +3,9 @@
 `exact-static-web` compiles Contract with the compiler library, boots each
 literal build route in the runner, and projects its settled nodes to HTML.
 The browser owns layout. No kernel geometry enters the output. Static routes
-ship no script. The element table admits views, text and buttons; unsupported
-properties and styles are refused before publication. The counter entry adds
+ship no script except for the focus helper on applicable tab lists (LLP 1172.011
+E6). The element, property and style tables state what can publish and name
+unsupported rows before publication. The counter entry adds
 only its reachable scalar state, action parameters and text/value bindings.
 
 ```sh
@@ -84,16 +85,15 @@ its page bytes equal the development page bytes.
 
 | Id | What must change |
 |---|---|
-| `web.static-required`: active lowering | Use numeric or string literal state, scalar action parameters, addition, string concatenation and number-to-text conversion, with scalar assignments per press or text input; add lowering for other expressions. Persisted state and mutable region structure need their own lowering. |
-| `web.static-required`: effects | Declare the resource snapshot in app.json with arguments, gates and collection inputs independent of every handler-written slot, including transitive derives and resources; or remove the named timer, sequence clock, module event, drawing surface, interactive look, external font or animation, or add its lowering. |
-| `web.static-required`: URL inputs | Declare finite web.url_states for query bindings; fragment reads remain refused. Direct location fields are conservatively refused by their plan field positions in routed plans, including aliases and list items. |
+| `web.static-required`: active lowering | Use a supported operation or add a lowering for the expression named in the diagnostic (LLP 1172.011 step 3). |
+| `web.static-required`: effects | For a build-time resource snapshot, declare its answers in app.json and keep its inputs independent of handler-written state. Use a supported live resource or deadline when the inputs can change. For an unsupported effect, use the alternative named in the diagnostic. |
+| `web.static-required`: URL inputs | Declare finite `web.url_states` for build-time query snapshots. Live URL bindings can read queries and fragments at activation. |
 | `web.static-required`: inline runs | Remove nested text runs or add inline run projection. |
-| `web.static-required`: percentage-height roots | Use a definite or automatic root height, or add a containing-block chain for the document or mount. |
-| `web.static-required`: element projection | Use a view, text node, document link, button, pressable or text input. Text, test ids, accessibility labels, a constant `disabled` and the button's type and role are projected. Add a row for every other node kind or property. |
-| `web.static-required`: style projection | Use display, flex-direction, box-sizing, appearance, width, height, padding sides, font-size, font-weight or line-height. Relative values support em, rem and viewport units; dimensions support auto, points and percentages. Other styles, relative units, dimension forms and value kinds need projection rows. |
+| `web.static-required`: element projection | Use an admitted element or property, or add a disposition to its projection table (LLP 1172.011 step 3). |
+| `web.static-required`: style projection | Use an admitted style and value form, or add a disposition to the style table (LLP 1172.011 step 3). |
 | `web.static-required`: settlement and provenance | Repair a runner settlement failure or restore a node's plan site and compiler source range before projection. |
-| `web.static-required`: route enumeration | Declare literal paths with render=build and no pages source. An authored not-found route also needs render=build and no pages source. |
-| `web.repeated-active-site` | Outside live resource projection, move the named active site outside its loop or add per-instance lowering. Live resource rows admit press handlers and scalar arguments. The refusal carries the active node's source range; static loops remain admitted. |
+| `web.static-required`: route enumeration | Declare supported build routes. A parameterized route can publish to a host configured to match patterns (LLP 1172.011 E14). |
+| `web.repeated-active-site` | For a repeated active site without per-instance lowering, move the named site outside its loop. Routed and live-resource rows can use keyed instances. The refusal carries the active site’s source range. |
 | `web.input-invalid` | Give every declared snapshot URL a matching route pattern besides notfound. Repair malformed JSON, a missing name, invalid lang, Contract source, unresolved source graph, an input outside the app tree or duplicate route output. Restore source text needed for development provenance. |
 | `web.environment`: inputs | Supply an existing readable app, manifest and source inputs. |
 | `web.environment`: output | Choose a new destination; restore parent-directory write access or disk space for staging, artifact writes and publication. Correct a system clock before the Unix epoch. |
@@ -128,8 +128,8 @@ The font measurement is a separate browser-native probe. Its metrics feed
 the copied kernel's text-measurer seam; the kernel lays out the same plan
 at 390 × 844 and 1200 × 800. No output-page box feeds the oracle.
 
-`ratchets.toml` holds delivered byte ceilings, including the document's
-inline CSS. A count above its recorded value fails and names the new number;
+`ratchets/` holds delivered byte ceilings, including inline CSS.
+`ratchets/hello.toml` holds the static hello ceiling. A count above its recorded value fails and names the new number;
 shrinkage passes. Script tags, event attributes and module preloads fail, and the
 browser independently checks that no script runs. The dependency closure
 and the reason for each direct dependency are in `DEPENDENCIES.md`.
@@ -137,9 +137,9 @@ and the reason for each direct dependency are in `DEPENDENCIES.md`.
 ## Active regions
 
 `apps/web-fixture/counter` is the counter-only entry. Its `/` is static and
-`/counter` activates in place. The complete fixture entry still needs compiler
-admission for its image attributes before it can qualify through this emitter.
-The full fixture's other routes are outside this entry's measurement.
+`/counter` activates in place. The complete fixture publishes its other routes,
+including the marketing page and its hero image. Its closure has separate
+ceilings in `ratchets/fixture_root_routes.toml`.
 
 `src/lowering.rs` rewrites the reached plan bytecode to the literal, variable
 and call representation of LLP 1177.009. A single JavaScript printer reads that
@@ -155,12 +155,12 @@ Each mount's script captures its own slots and its parent root; selectors stay
 inside that root. A press writes the existing text node's data. Activation
 creates no replacement DOM and does not rewrite initial text.
 
-The counter ships 973 raw / 356 Brotli bytes in one document. Its script payload
-is 224 raw / 127 Brotli bytes. Each press stops propagation at its innermost
-handler, matching the engine. This costs one raw script byte and five Brotli
-bytes; the complete document grows by one raw byte and eight Brotli bytes. Brotli uses
-quality 11, window 22. Hello stays at 286 / 118 and two static copies at 466 / 170,
-with zero script bytes. These are ceilings in `ratchets.toml`.
+The counter's one document is held at 1,009 raw and 375 Brotli bytes. Its script
+payload is held at 260 raw and 150 Brotli bytes (`ratchets/counter.toml`). Each
+press stops propagation at its innermost handler, matching the engine. Hello
+is held at 286 raw and 118 Brotli bytes, and two static copies at 466 raw and
+170 Brotli bytes, both with zero script (`ratchets/hello.toml` and
+`ratchets/two_copies.toml`). Brotli uses quality 11, window 22.
 
 The same `counter/slice.toml` runs through `exact_engine_slice` over
 `exact_engine_interim` and through Chrome. A variant changes the initial count
@@ -184,8 +184,7 @@ and detail. It uses E3's build-time mode: `app.json` declares the finite
 `web.url_states` and `web.snapshots`, mapping request URLs to response files.
 The runner boots each URL, consumes the declared GET replies and evaluates the
 plan's filter and keyed loop. Invalid, missing or repeated requests refuse the
-build. Snapshot bytes participate in the receipt's input hash. Client fragment
-reads remain refused, because a server cannot observe them.
+build. Snapshot bytes participate in the receipt's input hash. The browser supplies fragments to live URL bindings after the build-time snapshot.
 
 `routes.json` maps each complete URL, including its query, to its emitted file.
 A static host must use this mapping when selecting a document and serve the
@@ -277,10 +276,10 @@ assignment, pass a wrong parameter or omit a derive update. The same browser
 acceptance refuses each. The no-op check observes both text mutations and the
 input value setter. Size seeds exceed either raw ceiling by one byte.
 
-Draft shares composition glue across its four inputs. Its script is 1,588 raw
-and 416 Brotli bytes, down from 2,356/435. Its document is 2,696/703, down from
-3,464/718. A single input keeps its inline glue. Hello, counter and the four
-products documents retain their bytes.
+Draft shares composition glue across its four inputs. A single input uses
+inline glue. Both release variants accept native typing, Backspace and
+clipboard paste. The browser checks the field and the accepted text after
+each edit. Draft’s document and script ceilings are in `ratchets/draft.toml`.
 
 ## Asynchronous list resources
 
@@ -388,13 +387,7 @@ The listener comparison measures both complete scripts, including the
 selection display, and retains per-row listeners when they cost fewer bytes.
 The repeated-handler path keeps its existing emitted bytes.
 
-## Next slice
-
-Navigation needs URL state, visit-owned capabilities and generation retirement,
-so Back cancels work before its visit can commit again. Request ordering, durability and retained source answers belong to the shared
-definition and loader policy. The saves slice below covers declared mutation
-sends and refresh intents through the capability door. Complete node/binding compiler ranges and per-instance state in
-repeated active components still need their owning interfaces.
+## Generated resource cases
 
 The widened resource product crosses four key patterns (distinct, adjacent
 repeat, separated repeat, all equal), five gate forms (slot, not-pending,
@@ -605,9 +598,9 @@ checks separately. Default mutation delivery lands its continuation before
 returning its verdict. The development control that explicitly defers landing
 still permits clock-driven comparisons.
 
-Release document sizes are measured with Brotli quality 11, window 22. Each
-entry below is raw/Brotli bytes before → after. Script ceilings move separately
-in `ratchets.toml`.
+The finite-write measurement below uses raw and Brotli bytes at quality 11,
+window 22. Current script and document ceilings are in the fixture records
+under `ratchets/`, including `ratchets/counter.toml` and `ratchets/saves.toml`.
 
 | Fixture | Document bytes |
 |---|---|

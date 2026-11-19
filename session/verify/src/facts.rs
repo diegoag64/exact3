@@ -1,5 +1,5 @@
-//! The receipt's claims: two facts of LLP 1172.024 V4 decided over the walk's states, and
-//! the other five stated unknown, each with the obligation that would decide it.
+//! The walk checks three facts of LLP 1172.024 V4. The receipt states the other four
+//! as unknown, each with the obligation that would decide it.
 use crate::replay::Reached;
 use crate::walk::{Input, Walk};
 use crate::{Options, Seed};

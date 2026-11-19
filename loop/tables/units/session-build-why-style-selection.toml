@@ -10,4 +10,4 @@ gate = false
 
 paths = ["session", "engine/style", "web", "cli", "tools/browser/launch.mjs"]
 
-reason = "The real browser reads publication causes and unchanged keys, refuses a wrong-input seed, and retains the missing declaration-selection cases; the session transport and source-range checks block in its ordinary suite."
+reason = "The real browser reads publication causes and unchanged keys, refuses a wrong-input seed, and checks the chosen declaration and its range for conditional classes, folded state and mode-selected aliases. The session transport and source-range checks block in its ordinary suite."

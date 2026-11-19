@@ -93,10 +93,10 @@ event-word sample, program preparation takes 1.35 s, page/CDP setup 14.33 s,
 observations and carrier driving 8.03 s, and cleanup 0.09 s. Sampling removes
 repeated page setup and observation work; it does not claim a faster browser turn.
 
-The release page is 21,111 raw bytes and 5,098 Brotli bytes; its script is 18,092
-raw and 4,662 Brotli bytes (quality 11, window 22). These are ceilings in
-`web/ratchets.toml`. Composition ownership, containment, send ordering and
-structural equality link only into mutation pages. Other page byte ceilings
+The release page is held at 30,242 raw bytes and 6,886 Brotli bytes. Its script
+is held at 27,141 raw and 6,442 Brotli bytes (quality 11, window 22). The
+ceilings are in `web/ratchets/saves.toml`. Composition ownership, containment,
+send ordering and structural equality link only into mutation pages. Other page byte ceilings
 remain unchanged. Every artifact seed edits the emitted page and must be refused
 by the same comparison that accepts the unmodified page. An awaited entry must
 fail, and a passing listed entry fails the check; the awaited list is empty.

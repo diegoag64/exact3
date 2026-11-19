@@ -2,9 +2,10 @@
 //! session already takes, and a receipt whose every claim states its evidence (LLP 1172.024
 //! V4, V13). The walk opens the app's declared routes from launch and, in each state it
 //! reaches, presses each control that takes a press, scrolls each list and scroll view to its
-//! end and goes Back, each a fresh engine replayed from launch. Two facts are decided over the states it reaches, controls and
-//! reachability; the other five are unknown, each naming what would decide it. A false
-//! claim's counterexample is replayed by a fresh session before it is reported.
+//! end and goes Back, each a fresh engine replayed from launch. The three facts it
+//! checks are absence of runtime errors, controls and reachability. It reports four
+//! other facts as unknown, each naming what would decide it. A fresh session replays a
+//! false claim's counterexample before the claim is reported.
 #![forbid(unsafe_code)]
 mod authored;
 mod child;

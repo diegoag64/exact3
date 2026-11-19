@@ -1,6 +1,1176 @@
 {
-  "commit": "1c33eeda5d8b502837d940825ba8b86b11425a5e",
+  "commit": "42301f6a8a649b43ea22e2585e7c35d7983d8cf5",
   "entries": [
+    {
+      "now": {
+        "app": "apps/apple-alerts",
+        "audit": {
+          "web": {
+            "Handler census: 4 emitted, 4 recorded, 8 planned": {
+              "count": 1,
+              "example": "plan",
+              "sites": [
+                {
+                  "evidence": "emitter refusal",
+                  "location": "plan",
+                  "site": "plan:script"
+                }
+              ]
+            },
+            "browser Command preventDefault needs its declared web lowering; use a supported browser command": {
+              "count": 1,
+              "example": "apple-alerts/app.contract:46:7",
+              "sites": [
+                {
+                  "evidence": "emitter refusal",
+                  "location": "apple-alerts/app.contract:46:7",
+                  "site": "handler:5"
+                }
+              ]
+            },
+            "cancel needs its own web delivery mechanism": {
+              "count": 1,
+              "example": "apple-alerts/app.contract:46:7",
+              "sites": [
+                {
+                  "evidence": "emitter refusal",
+                  "location": "apple-alerts/app.contract:46:7",
+                  "site": "handler:5"
+                }
+              ]
+            },
+            "close needs its own web delivery mechanism": {
+              "count": 3,
+              "example": "apple-alerts/app.contract:38:7",
+              "sites": [
+                {
+                  "evidence": "emitter refusal",
+                  "location": "apple-alerts/app.contract:38:7",
+                  "site": "handler:2"
+                },
+                {
+                  "evidence": "emitter refusal",
+                  "location": "apple-alerts/app.contract:46:7",
+                  "site": "handler:6"
+                },
+                {
+                  "evidence": "emitter refusal",
+                  "location": "apple-alerts/app.contract:50:7",
+                  "site": "handler:7"
+                }
+              ]
+            },
+            "property destructive projection: destructive needs menu or grouped-action styling; use an authored button color": {
+              "count": 1,
+              "example": "apple-alerts/app.contract:44:9",
+              "sites": [
+                {
+                  "evidence": "emitter refusal",
+                  "location": "apple-alerts/app.contract:44:9",
+                  "site": "binding:94"
+                }
+              ]
+            }
+          }
+        },
+        "compiler": {
+          "bytes": 5416,
+          "counts": {},
+          "method": "compile_path_all",
+          "nodes": 37
+        },
+        "engine": {},
+        "session-web": {
+          "class": "development publication refused",
+          "location": "session/web/src/lib.rs:91"
+        },
+        "web": {
+          "exit": 1,
+          "first_findings": [
+            {
+              "actual": "plan:script",
+              "class": "finding",
+              "consequences": [],
+              "doc": "web/README.md#refusals",
+              "expected": null,
+              "fixes": [
+                {
+                  "action": {
+                    "argv": [
+                      "exact",
+                      "build",
+                      "web",
+                      "<app>"
+                    ],
+                    "kind": "command"
+                  },
+                  "applicability": "none",
+                  "title": "Remove the named requirement or add its web lowering"
+                }
+              ],
+              "host_fact": {
+                "fact": "This emitter supports static elements, declared URL/resource snapshots, document links, scalar action parameters, text input and declared asynchronous list resources.",
+                "host": "web"
+              },
+              "id": "web.static-required",
+              "lost": "No site is published.",
+              "message": "Handler census: 4 emitted, 4 recorded, 8 planned",
+              "range": null,
+              "related": [],
+              "severity": "error"
+            },
+            {
+              "actual": "handler:5",
+              "class": "finding",
+              "consequences": [],
+              "doc": "web/README.md#refusals",
+              "expected": null,
+              "fixes": [
+                {
+                  "action": {
+                    "argv": [
+                      "exact",
+                      "build",
+                      "web",
+                      "<app>"
+                    ],
+                    "kind": "command"
+                  },
+                  "applicability": "none",
+                  "title": "Remove the named requirement or add its web lowering"
+                }
+              ],
+              "host_fact": {
+                "fact": "This emitter supports static elements, declared URL/resource snapshots, document links, scalar action parameters, text input and declared asynchronous list resources.",
+                "host": "web"
+              },
+              "id": "web.static-required",
+              "lost": "No site is published.",
+              "message": "browser Command preventDefault needs its declared web lowering; use a supported browser command",
+              "range": {
+                "column": 7,
+                "end": 1799,
+                "file": "apple-alerts/app.contract",
+                "line": 46,
+                "start": 1573
+              },
+              "related": [],
+              "severity": "error"
+            },
+            {
+              "actual": "handler:5",
+              "class": "finding",
+              "consequences": [],
+              "doc": "web/README.md#refusals",
+              "expected": null,
+              "fixes": [
+                {
+                  "action": {
+                    "argv": [
+                      "exact",
+                      "build",
+                      "web",
+                      "<app>"
+                    ],
+                    "kind": "command"
+                  },
+                  "applicability": "none",
+                  "title": "Remove the named requirement or add its web lowering"
+                }
+              ],
+              "host_fact": {
+                "fact": "This emitter supports static elements, declared URL/resource snapshots, document links, scalar action parameters, text input and declared asynchronous list resources.",
+                "host": "web"
+              },
+              "id": "web.static-required",
+              "lost": "No site is published.",
+              "message": "cancel needs its own web delivery mechanism",
+              "range": {
+                "column": 7,
+                "end": 1799,
+                "file": "apple-alerts/app.contract",
+                "line": 46,
+                "start": 1573
+              },
+              "related": [],
+              "severity": "error"
+            },
+            {
+              "actual": "handler:2",
+              "class": "finding",
+              "consequences": [],
+              "doc": "web/README.md#refusals",
+              "expected": null,
+              "fixes": [
+                {
+                  "action": {
+                    "argv": [
+                      "exact",
+                      "build",
+                      "web",
+                      "<app>"
+                    ],
+                    "kind": "command"
+                  },
+                  "applicability": "none",
+                  "title": "Remove the named requirement or add its web lowering"
+                }
+              ],
+              "host_fact": {
+                "fact": "This emitter supports static elements, declared URL/resource snapshots, document links, scalar action parameters, text input and declared asynchronous list resources.",
+                "host": "web"
+              },
+              "id": "web.static-required",
+              "lost": "No site is published.",
+              "message": "close needs its own web delivery mechanism",
+              "range": {
+                "column": 7,
+                "end": 1566,
+                "file": "apple-alerts/app.contract",
+                "line": 38,
+                "start": 1094
+              },
+              "related": [],
+              "severity": "error"
+            },
+            {
+              "actual": "handler:6",
+              "class": "finding",
+              "consequences": [],
+              "doc": "web/README.md#refusals",
+              "expected": null,
+              "fixes": [
+                {
+                  "action": {
+                    "argv": [
+                      "exact",
+                      "build",
+                      "web",
+                      "<app>"
+                    ],
+                    "kind": "command"
+                  },
+                  "applicability": "none",
+                  "title": "Remove the named requirement or add its web lowering"
+                }
+              ],
+              "host_fact": {
+                "fact": "This emitter supports static elements, declared URL/resource snapshots, document links, scalar action parameters, text input and declared asynchronous list resources.",
+                "host": "web"
+              },
+              "id": "web.static-required",
+              "lost": "No site is published.",
+              "message": "close needs its own web delivery mechanism",
+              "range": {
+                "column": 7,
+                "end": 1799,
+                "file": "apple-alerts/app.contract",
+                "line": 46,
+                "start": 1573
+              },
+              "related": [],
+              "severity": "error"
+            },
+            {
+              "actual": "handler:7",
+              "class": "finding",
+              "consequences": [],
+              "doc": "web/README.md#refusals",
+              "expected": null,
+              "fixes": [
+                {
+                  "action": {
+                    "argv": [
+                      "exact",
+                      "build",
+                      "web",
+                      "<app>"
+                    ],
+                    "kind": "command"
+                  },
+                  "applicability": "none",
+                  "title": "Remove the named requirement or add its web lowering"
+                }
+              ],
+              "host_fact": {
+                "fact": "This emitter supports static elements, declared URL/resource snapshots, document links, scalar action parameters, text input and declared asynchronous list resources.",
+                "host": "web"
+              },
+              "id": "web.static-required",
+              "lost": "No site is published.",
+              "message": "close needs its own web delivery mechanism",
+              "range": {
+                "column": 7,
+                "end": 2078,
+                "file": "apple-alerts/app.contract",
+                "line": 50,
+                "start": 1806
+              },
+              "related": [],
+              "severity": "error"
+            },
+            {
+              "actual": "binding:94",
+              "class": "finding",
+              "consequences": [],
+              "doc": "web/README.md#refusals",
+              "expected": null,
+              "fixes": [
+                {
+                  "action": {
+                    "argv": [
+                      "exact",
+                      "build",
+                      "web",
+                      "<app>"
+                    ],
+                    "kind": "command"
+                  },
+                  "applicability": "none",
+                  "title": "Remove the named requirement or add its web lowering"
+                }
+              ],
+              "host_fact": {
+                "fact": "This emitter supports static elements, declared URL/resource snapshots, document links, scalar action parameters, text input and declared asynchronous list resources.",
+                "host": "web"
+              },
+              "id": "web.static-required",
+              "lost": "No site is published.",
+              "message": "property destructive projection: destructive needs menu or grouped-action styling; use an authored button color",
+              "range": {
+                "column": 9,
+                "end": 1566,
+                "file": "apple-alerts/app.contract",
+                "line": 44,
+                "start": 1429
+              },
+              "related": [],
+              "severity": "error"
+            }
+          ],
+          "session_surface": false
+        }
+      },
+      "stored": {
+        "app": "apps/apple-alerts",
+        "apple-builds": {
+          "development": {
+            "built": true,
+            "bytes": 4877712
+          },
+          "release": {
+            "built": true,
+            "bytes": 4540912
+          }
+        },
+        "apple-prebuild": {
+          "Ok": null
+        },
+        "audit": {
+          "web": {
+            "Handler census: 4 emitted, 4 recorded, 8 planned": {
+              "count": 1,
+              "example": "plan",
+              "sites": [
+                {
+                  "evidence": "emitter refusal",
+                  "location": "plan",
+                  "site": "plan:script"
+                }
+              ]
+            },
+            "browser Command preventDefault needs its declared web lowering; use a supported browser command": {
+              "count": 1,
+              "example": "apple-alerts/app.contract:46:7",
+              "sites": [
+                {
+                  "evidence": "emitter refusal",
+                  "location": "apple-alerts/app.contract:46:7",
+                  "site": "handler:5"
+                }
+              ]
+            },
+            "cancel needs its own web delivery mechanism": {
+              "count": 1,
+              "example": "apple-alerts/app.contract:46:7",
+              "sites": [
+                {
+                  "evidence": "emitter refusal",
+                  "location": "apple-alerts/app.contract:46:7",
+                  "site": "handler:5"
+                }
+              ]
+            },
+            "close needs its own web delivery mechanism": {
+              "count": 3,
+              "example": "apple-alerts/app.contract:38:7",
+              "sites": [
+                {
+                  "evidence": "emitter refusal",
+                  "location": "apple-alerts/app.contract:38:7",
+                  "site": "handler:2"
+                },
+                {
+                  "evidence": "emitter refusal",
+                  "location": "apple-alerts/app.contract:46:7",
+                  "site": "handler:6"
+                },
+                {
+                  "evidence": "emitter refusal",
+                  "location": "apple-alerts/app.contract:50:7",
+                  "site": "handler:7"
+                }
+              ]
+            },
+            "property destructive projection: this property needs host behaviour beyond an HTML attribute": {
+              "count": 1,
+              "example": "apple-alerts/app.contract:44:9",
+              "sites": [
+                {
+                  "evidence": "emitter refusal",
+                  "location": "apple-alerts/app.contract:44:9",
+                  "site": "binding:94"
+                }
+              ]
+            }
+          }
+        },
+        "compiler": {
+          "bytes": 5416,
+          "counts": {},
+          "method": "compile_path_all",
+          "nodes": 37
+        },
+        "coverage": {
+          "apple": "real simulator development/release builds to first refusal; scene kinds and carried fields audited across the plan",
+          "compiler": "compile_path_all, all diagnostics; blocked plans have no downstream table counts",
+          "engine": "open and first scene; named link roster and resource carriers audited across the plan",
+          "session": "launch prerequisites read from host implementations; no session or browser launched",
+          "simulator": "Caltrain development product launches once if built; result and cleanup are recorded under apple-builds",
+          "web": "real development publication; refusals collected by the emitter"
+        },
+        "engine": {
+          "capabilities": [
+            {
+              "available": true,
+              "implementation": "copied runner; selected by required_links",
+              "name": "router"
+            }
+          ],
+          "first_scene": {
+            "Ok": "Header { session: 1, revision: 1, base: 0, schema: 8, generation: 1, whole: 1, tables: 8271, roots: 1 }"
+          },
+          "links": [
+            "router"
+          ],
+          "raw_boot": {
+            "Ok": "opened"
+          },
+          "sources": []
+        },
+        "session-assumptions": [
+          {
+            "class": "resident identity comes from manifest",
+            "location": "apple/tool/src/build/prebuilt.rs:228"
+          },
+          {
+            "class": "app sources are selected from the plan",
+            "location": "engine/interim/src/lib.rs:303"
+          },
+          {
+            "class": "web needs index.html",
+            "location": "session/web/helper.mjs:10"
+          },
+          {
+            "class": "web needs sessionHost",
+            "location": "session/web/helper.mjs:21"
+          },
+          {
+            "class": "web fetches wait for session replies",
+            "location": "session/web/helper.mjs:32"
+          }
+        ],
+        "session-web": {
+          "class": "development publication refused",
+          "location": "session/web/src/lib.rs:91"
+        },
+        "web": {
+          "exit": 1,
+          "first_findings": [
+            {
+              "actual": "plan:script",
+              "class": "finding",
+              "consequences": [],
+              "doc": "web/README.md#refusals",
+              "expected": null,
+              "fixes": [
+                {
+                  "action": {
+                    "argv": [
+                      "exact",
+                      "build",
+                      "web",
+                      "<app>"
+                    ],
+                    "kind": "command"
+                  },
+                  "applicability": "none",
+                  "title": "Remove the named requirement or add its web lowering"
+                }
+              ],
+              "host_fact": {
+                "fact": "This emitter supports static elements, declared URL/resource snapshots, document links, scalar action parameters, text input and declared asynchronous list resources.",
+                "host": "web"
+              },
+              "id": "web.static-required",
+              "lost": "No site is published.",
+              "message": "Handler census: 4 emitted, 4 recorded, 8 planned",
+              "range": null,
+              "related": [],
+              "severity": "error"
+            },
+            {
+              "actual": "handler:5",
+              "class": "finding",
+              "consequences": [],
+              "doc": "web/README.md#refusals",
+              "expected": null,
+              "fixes": [
+                {
+                  "action": {
+                    "argv": [
+                      "exact",
+                      "build",
+                      "web",
+                      "<app>"
+                    ],
+                    "kind": "command"
+                  },
+                  "applicability": "none",
+                  "title": "Remove the named requirement or add its web lowering"
+                }
+              ],
+              "host_fact": {
+                "fact": "This emitter supports static elements, declared URL/resource snapshots, document links, scalar action parameters, text input and declared asynchronous list resources.",
+                "host": "web"
+              },
+              "id": "web.static-required",
+              "lost": "No site is published.",
+              "message": "browser Command preventDefault needs its declared web lowering; use a supported browser command",
+              "range": {
+                "column": 7,
+                "end": 1799,
+                "file": "apple-alerts/app.contract",
+                "line": 46,
+                "start": 1573
+              },
+              "related": [],
+              "severity": "error"
+            },
+            {
+              "actual": "handler:5",
+              "class": "finding",
+              "consequences": [],
+              "doc": "web/README.md#refusals",
+              "expected": null,
+              "fixes": [
+                {
+                  "action": {
+                    "argv": [
+                      "exact",
+                      "build",
+                      "web",
+                      "<app>"
+                    ],
+                    "kind": "command"
+                  },
+                  "applicability": "none",
+                  "title": "Remove the named requirement or add its web lowering"
+                }
+              ],
+              "host_fact": {
+                "fact": "This emitter supports static elements, declared URL/resource snapshots, document links, scalar action parameters, text input and declared asynchronous list resources.",
+                "host": "web"
+              },
+              "id": "web.static-required",
+              "lost": "No site is published.",
+              "message": "cancel needs its own web delivery mechanism",
+              "range": {
+                "column": 7,
+                "end": 1799,
+                "file": "apple-alerts/app.contract",
+                "line": 46,
+                "start": 1573
+              },
+              "related": [],
+              "severity": "error"
+            },
+            {
+              "actual": "handler:2",
+              "class": "finding",
+              "consequences": [],
+              "doc": "web/README.md#refusals",
+              "expected": null,
+              "fixes": [
+                {
+                  "action": {
+                    "argv": [
+                      "exact",
+                      "build",
+                      "web",
+                      "<app>"
+                    ],
+                    "kind": "command"
+                  },
+                  "applicability": "none",
+                  "title": "Remove the named requirement or add its web lowering"
+                }
+              ],
+              "host_fact": {
+                "fact": "This emitter supports static elements, declared URL/resource snapshots, document links, scalar action parameters, text input and declared asynchronous list resources.",
+                "host": "web"
+              },
+              "id": "web.static-required",
+              "lost": "No site is published.",
+              "message": "close needs its own web delivery mechanism",
+              "range": {
+                "column": 7,
+                "end": 1566,
+                "file": "apple-alerts/app.contract",
+                "line": 38,
+                "start": 1094
+              },
+              "related": [],
+              "severity": "error"
+            },
+            {
+              "actual": "handler:6",
+              "class": "finding",
+              "consequences": [],
+              "doc": "web/README.md#refusals",
+              "expected": null,
+              "fixes": [
+                {
+                  "action": {
+                    "argv": [
+                      "exact",
+                      "build",
+                      "web",
+                      "<app>"
+                    ],
+                    "kind": "command"
+                  },
+                  "applicability": "none",
+                  "title": "Remove the named requirement or add its web lowering"
+                }
+              ],
+              "host_fact": {
+                "fact": "This emitter supports static elements, declared URL/resource snapshots, document links, scalar action parameters, text input and declared asynchronous list resources.",
+                "host": "web"
+              },
+              "id": "web.static-required",
+              "lost": "No site is published.",
+              "message": "close needs its own web delivery mechanism",
+              "range": {
+                "column": 7,
+                "end": 1799,
+                "file": "apple-alerts/app.contract",
+                "line": 46,
+                "start": 1573
+              },
+              "related": [],
+              "severity": "error"
+            },
+            {
+              "actual": "handler:7",
+              "class": "finding",
+              "consequences": [],
+              "doc": "web/README.md#refusals",
+              "expected": null,
+              "fixes": [
+                {
+                  "action": {
+                    "argv": [
+                      "exact",
+                      "build",
+                      "web",
+                      "<app>"
+                    ],
+                    "kind": "command"
+                  },
+                  "applicability": "none",
+                  "title": "Remove the named requirement or add its web lowering"
+                }
+              ],
+              "host_fact": {
+                "fact": "This emitter supports static elements, declared URL/resource snapshots, document links, scalar action parameters, text input and declared asynchronous list resources.",
+                "host": "web"
+              },
+              "id": "web.static-required",
+              "lost": "No site is published.",
+              "message": "close needs its own web delivery mechanism",
+              "range": {
+                "column": 7,
+                "end": 2078,
+                "file": "apple-alerts/app.contract",
+                "line": 50,
+                "start": 1806
+              },
+              "related": [],
+              "severity": "error"
+            },
+            {
+              "actual": "binding:94",
+              "class": "finding",
+              "consequences": [],
+              "doc": "web/README.md#refusals",
+              "expected": null,
+              "fixes": [
+                {
+                  "action": {
+                    "argv": [
+                      "exact",
+                      "build",
+                      "web",
+                      "<app>"
+                    ],
+                    "kind": "command"
+                  },
+                  "applicability": "none",
+                  "title": "Remove the named requirement or add its web lowering"
+                }
+              ],
+              "host_fact": {
+                "fact": "This emitter supports static elements, declared URL/resource snapshots, document links, scalar action parameters, text input and declared asynchronous list resources.",
+                "host": "web"
+              },
+              "id": "web.static-required",
+              "lost": "No site is published.",
+              "message": "property destructive projection: this property needs host behaviour beyond an HTML attribute",
+              "range": {
+                "column": 9,
+                "end": 1566,
+                "file": "apple-alerts/app.contract",
+                "line": 44,
+                "start": 1429
+              },
+              "related": [],
+              "severity": "error"
+            }
+          ],
+          "session_surface": false
+        }
+      },
+      "stored_commit": "6eef8ce8937407d1e3a5a5a2837b01b9e910174c"
+    },
+    {
+      "now": {
+        "app": "apps/apple-appearance",
+        "audit": {
+          "web": {}
+        },
+        "compiler": {
+          "bytes": 4096,
+          "counts": {},
+          "method": "compile_path_all",
+          "nodes": 24
+        },
+        "engine": {},
+        "web": {
+          "exit": 0,
+          "first_findings": [],
+          "session_surface": true
+        }
+      },
+      "stored": {
+        "app": "apps/apple-appearance",
+        "apple-builds": {
+          "development": {
+            "built": true,
+            "bytes": 5020224
+          },
+          "release": {
+            "built": true,
+            "bytes": 4880592
+          }
+        },
+        "apple-prebuild": {
+          "Ok": null
+        },
+        "audit": {
+          "web": {}
+        },
+        "compiler": {
+          "bytes": 4144,
+          "counts": {},
+          "method": "compile_path_all",
+          "nodes": 24
+        },
+        "coverage": {
+          "apple": "real simulator development/release builds to first refusal; scene kinds and carried fields audited across the plan",
+          "compiler": "compile_path_all, all diagnostics; blocked plans have no downstream table counts",
+          "engine": "open and first scene; named link roster and resource carriers audited across the plan",
+          "session": "launch prerequisites read from host implementations; no session or browser launched",
+          "simulator": "Caltrain development product launches once if built; result and cleanup are recorded under apple-builds",
+          "web": "real development publication; refusals collected by the emitter"
+        },
+        "engine": {
+          "capabilities": [
+            {
+              "available": true,
+              "implementation": "copied runner; selected by required_links",
+              "name": "router"
+            }
+          ],
+          "first_scene": {
+            "Ok": "Header { session: 1, revision: 1, base: 0, schema: 8, generation: 1, whole: 1, tables: 3663, roots: 1 }"
+          },
+          "links": [
+            "router"
+          ],
+          "raw_boot": {
+            "Ok": "opened"
+          },
+          "sources": []
+        },
+        "session-assumptions": [
+          {
+            "class": "resident identity comes from manifest",
+            "location": "apple/tool/src/build/prebuilt.rs:228"
+          },
+          {
+            "class": "app sources are selected from the plan",
+            "location": "engine/interim/src/lib.rs:303"
+          },
+          {
+            "class": "web needs index.html",
+            "location": "session/web/helper.mjs:10"
+          },
+          {
+            "class": "web needs sessionHost",
+            "location": "session/web/helper.mjs:21"
+          },
+          {
+            "class": "web fetches wait for session replies",
+            "location": "session/web/helper.mjs:32"
+          }
+        ],
+        "web": {
+          "exit": 0,
+          "first_findings": [],
+          "session_surface": true
+        }
+      },
+      "stored_commit": "6eef8ce8937407d1e3a5a5a2837b01b9e910174c"
+    },
+    {
+      "now": {
+        "app": "apps/apple-fields",
+        "audit": {
+          "web": {
+            "resource style 205 projection": {
+              "count": 1,
+              "example": "apple-fields/app.contract:12:7",
+              "sites": [
+                {
+                  "evidence": "emitter refusal",
+                  "location": "apple-fields/app.contract:12:7",
+                  "site": "binding:21"
+                }
+              ]
+            },
+            "style placeholder_color projection": {
+              "count": 1,
+              "example": "apple-fields/app.contract:12:7",
+              "sites": [
+                {
+                  "evidence": "emitter refusal",
+                  "location": "apple-fields/app.contract:12:7",
+                  "site": "node:4"
+                }
+              ]
+            }
+          }
+        },
+        "compiler": {
+          "bytes": 2092,
+          "counts": {},
+          "method": "compile_path_all",
+          "nodes": 5
+        },
+        "engine": {},
+        "session-web": {
+          "class": "development publication refused",
+          "location": "session/web/src/lib.rs:91"
+        },
+        "web": {
+          "exit": 1,
+          "first_findings": [
+            {
+              "actual": "binding:21",
+              "class": "finding",
+              "consequences": [],
+              "doc": "web/README.md#refusals",
+              "expected": null,
+              "fixes": [
+                {
+                  "action": {
+                    "argv": [
+                      "exact",
+                      "build",
+                      "web",
+                      "<app>"
+                    ],
+                    "kind": "command"
+                  },
+                  "applicability": "none",
+                  "title": "Remove the named requirement or add its web lowering"
+                }
+              ],
+              "host_fact": {
+                "fact": "This emitter supports static elements, declared URL/resource snapshots, document links, scalar action parameters, text input and declared asynchronous list resources.",
+                "host": "web"
+              },
+              "id": "web.static-required",
+              "lost": "No site is published.",
+              "message": "resource style 205 projection",
+              "range": {
+                "column": 7,
+                "end": 771,
+                "file": "apple-fields/app.contract",
+                "line": 12,
+                "start": 603
+              },
+              "related": [],
+              "severity": "error"
+            },
+            {
+              "actual": "node:4",
+              "class": "finding",
+              "consequences": [],
+              "doc": "web/README.md#refusals",
+              "expected": null,
+              "fixes": [
+                {
+                  "action": {
+                    "argv": [
+                      "exact",
+                      "build",
+                      "web",
+                      "<app>"
+                    ],
+                    "kind": "command"
+                  },
+                  "applicability": "none",
+                  "title": "Remove the named requirement or add its web lowering"
+                }
+              ],
+              "host_fact": {
+                "fact": "This emitter supports static elements, declared URL/resource snapshots, document links, scalar action parameters, text input and declared asynchronous list resources.",
+                "host": "web"
+              },
+              "id": "web.static-required",
+              "lost": "No site is published.",
+              "message": "style placeholder_color projection",
+              "range": {
+                "column": 7,
+                "end": 771,
+                "file": "apple-fields/app.contract",
+                "line": 12,
+                "start": 603
+              },
+              "related": [],
+              "severity": "error"
+            }
+          ],
+          "session_surface": false
+        }
+      },
+      "stored": {
+        "app": "apps/apple-fields",
+        "apple-builds": {
+          "development": {
+            "built": true,
+            "bytes": 4825856
+          },
+          "release": {
+            "built": true,
+            "bytes": 4506112
+          }
+        },
+        "apple-prebuild": {
+          "Ok": null
+        },
+        "audit": {
+          "web": {
+            "resource style 205 projection": {
+              "count": 1,
+              "example": "apple-fields/app.contract:12:7",
+              "sites": [
+                {
+                  "evidence": "emitter refusal",
+                  "location": "apple-fields/app.contract:12:7",
+                  "site": "binding:21"
+                }
+              ]
+            },
+            "style placeholder_color projection": {
+              "count": 1,
+              "example": "apple-fields/app.contract:12:7",
+              "sites": [
+                {
+                  "evidence": "emitter refusal",
+                  "location": "apple-fields/app.contract:12:7",
+                  "site": "node:4"
+                }
+              ]
+            }
+          }
+        },
+        "compiler": {
+          "bytes": 2092,
+          "counts": {},
+          "method": "compile_path_all",
+          "nodes": 5
+        },
+        "coverage": {
+          "apple": "real simulator development/release builds to first refusal; scene kinds and carried fields audited across the plan",
+          "compiler": "compile_path_all, all diagnostics; blocked plans have no downstream table counts",
+          "engine": "open and first scene; named link roster and resource carriers audited across the plan",
+          "session": "launch prerequisites read from host implementations; no session or browser launched",
+          "simulator": "Caltrain development product launches once if built; result and cleanup are recorded under apple-builds",
+          "web": "real development publication; refusals collected by the emitter"
+        },
+        "engine": {
+          "capabilities": [
+            {
+              "available": true,
+              "implementation": "copied runner; selected by required_links",
+              "name": "router"
+            }
+          ],
+          "first_scene": {
+            "Ok": "Header { session: 1, revision: 1, base: 0, schema: 8, generation: 1, whole: 1, tables: 71, roots: 1 }"
+          },
+          "links": [
+            "router"
+          ],
+          "raw_boot": {
+            "Ok": "opened"
+          },
+          "sources": []
+        },
+        "session-assumptions": [
+          {
+            "class": "resident identity comes from manifest",
+            "location": "apple/tool/src/build/prebuilt.rs:228"
+          },
+          {
+            "class": "app sources are selected from the plan",
+            "location": "engine/interim/src/lib.rs:303"
+          },
+          {
+            "class": "web needs index.html",
+            "location": "session/web/helper.mjs:10"
+          },
+          {
+            "class": "web needs sessionHost",
+            "location": "session/web/helper.mjs:21"
+          },
+          {
+            "class": "web fetches wait for session replies",
+            "location": "session/web/helper.mjs:32"
+          }
+        ],
+        "session-web": {
+          "class": "development publication refused",
+          "location": "session/web/src/lib.rs:91"
+        },
+        "web": {
+          "exit": 1,
+          "first_findings": [
+            {
+              "actual": "binding:21",
+              "class": "finding",
+              "consequences": [],
+              "doc": "web/README.md#refusals",
+              "expected": null,
+              "fixes": [
+                {
+                  "action": {
+                    "argv": [
+                      "exact",
+                      "build",
+                      "web",
+                      "<app>"
+                    ],
+                    "kind": "command"
+                  },
+                  "applicability": "none",
+                  "title": "Remove the named requirement or add its web lowering"
+                }
+              ],
+              "host_fact": {
+                "fact": "This emitter supports static elements, declared URL/resource snapshots, document links, scalar action parameters, text input and declared asynchronous list resources.",
+                "host": "web"
+              },
+              "id": "web.static-required",
+              "lost": "No site is published.",
+              "message": "resource style 205 projection",
+              "range": {
+                "column": 7,
+                "end": 771,
+                "file": "apple-fields/app.contract",
+                "line": 12,
+                "start": 603
+              },
+              "related": [],
+              "severity": "error"
+            },
+            {
+              "actual": "node:4",
+              "class": "finding",
+              "consequences": [],
+              "doc": "web/README.md#refusals",
+              "expected": null,
+              "fixes": [
+                {
+                  "action": {
+                    "argv": [
+                      "exact",
+                      "build",
+                      "web",
+                      "<app>"
+                    ],
+                    "kind": "command"
+                  },
+                  "applicability": "none",
+                  "title": "Remove the named requirement or add its web lowering"
+                }
+              ],
+              "host_fact": {
+                "fact": "This emitter supports static elements, declared URL/resource snapshots, document links, scalar action parameters, text input and declared asynchronous list resources.",
+                "host": "web"
+              },
+              "id": "web.static-required",
+              "lost": "No site is published.",
+              "message": "style placeholder_color projection",
+              "range": {
+                "column": 7,
+                "end": 771,
+                "file": "apple-fields/app.contract",
+                "line": 12,
+                "start": 603
+              },
+              "related": [],
+              "severity": "error"
+            }
+          ],
+          "session_surface": false
+        }
+      },
+      "stored_commit": "6eef8ce8937407d1e3a5a5a2837b01b9e910174c"
+    },
     {
       "now": {
         "app": "apps/apple-images",
@@ -28,7 +1198,7 @@
         "engine": {},
         "session-web": {
           "class": "development publication refused",
-          "location": "session/web/src/lib.rs:87"
+          "location": "session/web/src/lib.rs:91"
         },
         "web": {
           "exit": 1,
@@ -82,19 +1252,7 @@
       "now": {
         "app": "apps/apple-list",
         "audit": {
-          "web": {
-            "a percentage-height root containing block": {
-              "count": 1,
-              "example": "apple-list/app.contract:55:5",
-              "sites": [
-                {
-                  "evidence": "emitter refusal",
-                  "location": "apple-list/app.contract:55:5",
-                  "site": "node:0"
-                }
-              ]
-            }
-          }
+          "web": {}
         },
         "compiler": {
           "bytes": 3117,
@@ -103,15 +1261,49 @@
           "nodes": 7
         },
         "engine": {},
+        "web": {
+          "exit": 0,
+          "first_findings": [],
+          "session_surface": true
+        }
+      },
+      "stored": null,
+      "stored_commit": ""
+    },
+    {
+      "now": {
+        "app": "apps/apple-navigation",
+        "audit": {
+          "web": {
+            "Authored notfound route needs build-time rendering": {
+              "count": 1,
+              "example": "plan",
+              "sites": [
+                {
+                  "evidence": "emitter refusal",
+                  "location": "plan",
+                  "site": "plan"
+                }
+              ]
+            }
+          }
+        },
+        "compiler": {
+          "bytes": 5753,
+          "counts": {},
+          "method": "compile_path_all",
+          "nodes": 32
+        },
+        "engine": {},
         "session-web": {
           "class": "development publication refused",
-          "location": "session/web/src/lib.rs:87"
+          "location": "session/web/src/lib.rs:91"
         },
         "web": {
           "exit": 1,
           "first_findings": [
             {
-              "actual": "node:0",
+              "actual": null,
               "class": "finding",
               "consequences": [],
               "doc": "web/README.md#refusals",
@@ -128,7 +1320,7 @@
                     "kind": "command"
                   },
                   "applicability": "none",
-                  "title": "Remove the named requirement or add its web lowering"
+                  "title": "Declare notfound with render=build and a static view"
                 }
               ],
               "host_fact": {
@@ -137,19 +1329,162 @@
               },
               "id": "web.static-required",
               "lost": "No site is published.",
-              "message": "a percentage-height root containing block",
-              "range": {
-                "column": 5,
-                "end": 1993,
-                "file": "apple-list/app.contract",
-                "line": 55,
-                "start": 1503
-              },
+              "message": "Authored notfound route needs build-time rendering",
+              "range": null,
               "related": [],
               "severity": "error"
             }
           ],
           "session_surface": false
+        }
+      },
+      "stored": {
+        "app": "apps/apple-navigation",
+        "apple-builds": {
+          "development": {
+            "built": true,
+            "bytes": 5226768
+          },
+          "release": {
+            "built": true,
+            "bytes": 5054112
+          }
+        },
+        "apple-prebuild": {
+          "Ok": null
+        },
+        "audit": {
+          "web": {
+            "Authored notfound route needs build-time rendering": {
+              "count": 1,
+              "example": "plan",
+              "sites": [
+                {
+                  "evidence": "emitter refusal",
+                  "location": "plan",
+                  "site": "plan"
+                }
+              ]
+            }
+          }
+        },
+        "compiler": {
+          "bytes": 5753,
+          "counts": {},
+          "method": "compile_path_all",
+          "nodes": 32
+        },
+        "coverage": {
+          "apple": "real simulator development/release builds to first refusal; scene kinds and carried fields audited across the plan",
+          "compiler": "compile_path_all, all diagnostics; blocked plans have no downstream table counts",
+          "engine": "open and first scene; named link roster and resource carriers audited across the plan",
+          "session": "launch prerequisites read from host implementations; no session or browser launched",
+          "simulator": "Caltrain development product launches once if built; result and cleanup are recorded under apple-builds",
+          "web": "real development publication; refusals collected by the emitter"
+        },
+        "engine": {
+          "capabilities": [
+            {
+              "available": true,
+              "implementation": "copied runner; selected by required_links",
+              "name": "router"
+            }
+          ],
+          "first_scene": {
+            "Ok": "Header { session: 1, revision: 1, base: 0, schema: 9, generation: 1, whole: 1, tables: 8011, roots: 1 }"
+          },
+          "links": [
+            "router"
+          ],
+          "raw_boot": {
+            "Ok": "opened"
+          },
+          "sources": []
+        },
+        "session-assumptions": [
+          {
+            "class": "resident identity comes from manifest",
+            "location": "apple/tool/src/build/prebuilt.rs:228"
+          },
+          {
+            "class": "app sources are selected from the plan",
+            "location": "engine/interim/src/lib.rs:303"
+          },
+          {
+            "class": "web needs index.html",
+            "location": "session/web/helper.mjs:10"
+          },
+          {
+            "class": "web needs sessionHost",
+            "location": "session/web/helper.mjs:21"
+          },
+          {
+            "class": "web fetches wait for session replies",
+            "location": "session/web/helper.mjs:32"
+          }
+        ],
+        "session-web": {
+          "class": "development publication refused",
+          "location": "session/web/src/lib.rs:91"
+        },
+        "web": {
+          "exit": 1,
+          "first_findings": [
+            {
+              "actual": null,
+              "class": "finding",
+              "consequences": [],
+              "doc": "web/README.md#refusals",
+              "expected": null,
+              "fixes": [
+                {
+                  "action": {
+                    "argv": [
+                      "exact",
+                      "build",
+                      "web",
+                      "<app>"
+                    ],
+                    "kind": "command"
+                  },
+                  "applicability": "none",
+                  "title": "Declare notfound with render=build and a static view"
+                }
+              ],
+              "host_fact": {
+                "fact": "This emitter supports static elements, declared URL/resource snapshots, document links, scalar action parameters, text input and declared asynchronous list resources.",
+                "host": "web"
+              },
+              "id": "web.static-required",
+              "lost": "No site is published.",
+              "message": "Authored notfound route needs build-time rendering",
+              "range": null,
+              "related": [],
+              "severity": "error"
+            }
+          ],
+          "session_surface": false
+        }
+      },
+      "stored_commit": "6eef8ce8937407d1e3a5a5a2837b01b9e910174c"
+    },
+    {
+      "now": {
+        "app": "apps/apple-tabs",
+        "audit": {
+          "web": {}
+        },
+        "compiler": {
+          "bytes": 4938,
+          "counts": {},
+          "method": "compile_path_all",
+          "nodes": 23
+        },
+        "engine": {},
+        "web": {
+          "exit": 0,
+          "first_findings": [],
+          "session_surface": true
         }
       },
       "stored": null,
@@ -159,62 +1494,6 @@
       "now": {
         "app": "apps/apple-text",
         "audit": {
-          "apple": {
-            "style not carried:opacity": {
-              "count": 2,
-              "example": "apps/apple-text/app.contract:18:7",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/apple-text/app.contract:18:7",
-                  "site": "binding:52"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/apple-text/app.contract:20:7",
-                  "site": "binding:64"
-                }
-              ]
-            },
-            "style not carried:pointer_events": {
-              "count": 1,
-              "example": "apps/apple-text/app.contract:19:7",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/apple-text/app.contract:19:7",
-                  "site": "binding:55"
-                }
-              ]
-            },
-            "style not carried:scroll_snap_align": {
-              "count": 2,
-              "example": "apps/apple-text/app.contract:24:11",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/apple-text/app.contract:24:11",
-                  "site": "binding:81"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/apple-text/app.contract:25:11",
-                  "site": "binding:85"
-                }
-              ]
-            },
-            "style not carried:scroll_snap_type": {
-              "count": 1,
-              "example": "apps/apple-text/app.contract:22:7",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/apple-text/app.contract:22:7",
-                  "site": "binding:72"
-                }
-              ]
-            }
-          },
           "web": {
             "Route / needs request-time route enumeration": {
               "count": 1,
@@ -230,7 +1509,7 @@
           }
         },
         "compiler": {
-          "bytes": 3836,
+          "bytes": 3794,
           "counts": {},
           "method": "compile_path_all",
           "nodes": 21
@@ -238,7 +1517,7 @@
         "engine": {},
         "session-web": {
           "class": "development publication refused",
-          "location": "session/web/src/lib.rs:87"
+          "location": "session/web/src/lib.rs:91"
         },
         "web": {
           "exit": 1,
@@ -272,6 +1551,169 @@
               "lost": "No site is published.",
               "message": "Route / needs request-time route enumeration",
               "range": null,
+              "related": [],
+              "severity": "error"
+            }
+          ],
+          "session_surface": false
+        }
+      },
+      "stored": null,
+      "stored_commit": ""
+    },
+    {
+      "now": {
+        "app": "apps/apple-vectors",
+        "audit": {
+          "web": {
+            "resource text needs a scalar projection": {
+              "count": 3,
+              "example": "apple-vectors/app.contract:25:9",
+              "sites": [
+                {
+                  "evidence": "emitter refusal",
+                  "location": "apple-vectors/app.contract:25:9",
+                  "site": "binding:49"
+                },
+                {
+                  "evidence": "emitter refusal",
+                  "location": "apple-vectors/app.contract:26:11",
+                  "site": "binding:60"
+                },
+                {
+                  "evidence": "emitter refusal",
+                  "location": "apple-vectors/app.contract:28:11",
+                  "site": "binding:62"
+                }
+              ]
+            }
+          }
+        },
+        "compiler": {
+          "bytes": 3809,
+          "counts": {},
+          "method": "compile_path_all",
+          "nodes": 22
+        },
+        "engine": {},
+        "session-web": {
+          "class": "development publication refused",
+          "location": "session/web/src/lib.rs:91"
+        },
+        "web": {
+          "exit": 1,
+          "first_findings": [
+            {
+              "actual": "binding:49",
+              "class": "finding",
+              "consequences": [],
+              "doc": "web/README.md#refusals",
+              "expected": null,
+              "fixes": [
+                {
+                  "action": {
+                    "argv": [
+                      "exact",
+                      "build",
+                      "web",
+                      "<app>"
+                    ],
+                    "kind": "command"
+                  },
+                  "applicability": "none",
+                  "title": "Remove the named requirement or add its web lowering"
+                }
+              ],
+              "host_fact": {
+                "fact": "This emitter supports static elements, declared URL/resource snapshots, document links, scalar action parameters, text input and declared asynchronous list resources.",
+                "host": "web"
+              },
+              "id": "web.static-required",
+              "lost": "No site is published.",
+              "message": "resource text needs a scalar projection",
+              "range": {
+                "column": 9,
+                "end": 1372,
+                "file": "apple-vectors/app.contract",
+                "line": 25,
+                "start": 1115
+              },
+              "related": [],
+              "severity": "error"
+            },
+            {
+              "actual": "binding:60",
+              "class": "finding",
+              "consequences": [],
+              "doc": "web/README.md#refusals",
+              "expected": null,
+              "fixes": [
+                {
+                  "action": {
+                    "argv": [
+                      "exact",
+                      "build",
+                      "web",
+                      "<app>"
+                    ],
+                    "kind": "command"
+                  },
+                  "applicability": "none",
+                  "title": "Remove the named requirement or add its web lowering"
+                }
+              ],
+              "host_fact": {
+                "fact": "This emitter supports static elements, declared URL/resource snapshots, document links, scalar action parameters, text input and declared asynchronous list resources.",
+                "host": "web"
+              },
+              "id": "web.static-required",
+              "lost": "No site is published.",
+              "message": "resource text needs a scalar projection",
+              "range": {
+                "column": 11,
+                "end": 1346,
+                "file": "apple-vectors/app.contract",
+                "line": 26,
+                "start": 1152
+              },
+              "related": [],
+              "severity": "error"
+            },
+            {
+              "actual": "binding:62",
+              "class": "finding",
+              "consequences": [],
+              "doc": "web/README.md#refusals",
+              "expected": null,
+              "fixes": [
+                {
+                  "action": {
+                    "argv": [
+                      "exact",
+                      "build",
+                      "web",
+                      "<app>"
+                    ],
+                    "kind": "command"
+                  },
+                  "applicability": "none",
+                  "title": "Remove the named requirement or add its web lowering"
+                }
+              ],
+              "host_fact": {
+                "fact": "This emitter supports static elements, declared URL/resource snapshots, document links, scalar action parameters, text input and declared asynchronous list resources.",
+                "host": "web"
+              },
+              "id": "web.static-required",
+              "lost": "No site is published.",
+              "message": "resource text needs a scalar projection",
+              "range": {
+                "column": 11,
+                "end": 1372,
+                "file": "apple-vectors/app.contract",
+                "line": 28,
+                "start": 1357
+              },
               "related": [],
               "severity": "error"
             }
@@ -525,17 +1967,6 @@
                 }
               ]
             },
-            "gesture/event not carried:Navigate": {
-              "count": 1,
-              "example": "apps/caltrain/app.contract:216:5",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:216:5",
-                  "site": "handler:0"
-                }
-              ]
-            },
             "manifest not carried:live_activities": {
               "count": 1,
               "example": "apps/caltrain/app.json",
@@ -755,36 +2186,14 @@
             }
           },
           "web": {
-            "Declaration activities needs a resource answer or refresh": {
+            "viewport.pointer is not provided on the web yet; use width and height or remove this field until its web slice is provided": {
               "count": 1,
-              "example": "caltrain/app.contract:106:3",
+              "example": "caltrain/app.contract:151:3",
               "sites": [
                 {
                   "evidence": "emitter refusal",
-                  "location": "caltrain/app.contract:106:3",
-                  "site": "a resource answer or refresh"
-                }
-              ]
-            },
-            "Node 29 needs a drawing surface": {
-              "count": 1,
-              "example": "caltrain/app.contract:255:7",
-              "sites": [
-                {
-                  "evidence": "emitter refusal",
-                  "location": "caltrain/app.contract:255:7",
-                  "site": "a drawing surface"
-                }
-              ]
-            },
-            "Static settlement failed: Data { resource: \"location\", error: UnknownSource(\"defaultLocation\") }": {
-              "count": 1,
-              "example": "plan",
-              "sites": [
-                {
-                  "evidence": "emitter refusal",
-                  "location": "plan",
-                  "site": "plan"
+                  "location": "caltrain/app.contract:151:3",
+                  "site": "viewport.pointer is not provided on the web yet; use width and height or remove this field until its web slice is provided"
                 }
               ]
             }
@@ -799,7 +2208,7 @@
         "engine": {},
         "session-web": {
           "class": "development publication refused",
-          "location": "session/web/src/lib.rs:87"
+          "location": "session/web/src/lib.rs:91"
         },
         "watch-compiler": {
           "bytes": 8486,
@@ -810,7 +2219,7 @@
           "exit": 1,
           "first_findings": [
             {
-              "actual": "a resource answer or refresh",
+              "actual": "viewport.pointer is not provided on the web yet; use width and height or remove this field until its web slice is provided",
               "class": "finding",
               "consequences": [],
               "doc": "web/README.md#refusals",
@@ -836,84 +2245,14 @@
               },
               "id": "web.static-required",
               "lost": "No site is published.",
-              "message": "Declaration activities needs a resource answer or refresh",
+              "message": "viewport.pointer is not provided on the web yet; use width and height or remove this field until its web slice is provided",
               "range": {
                 "column": 3,
-                "end": 3774,
+                "end": 6763,
                 "file": "caltrain/app.contract",
-                "line": 106,
-                "start": 3766
+                "line": 151,
+                "start": 6755
               },
-              "related": [],
-              "severity": "error"
-            },
-            {
-              "actual": "a drawing surface",
-              "class": "finding",
-              "consequences": [],
-              "doc": "web/README.md#refusals",
-              "expected": "A route whose complete state settles at build time",
-              "fixes": [
-                {
-                  "action": {
-                    "argv": [
-                      "exact",
-                      "build",
-                      "web",
-                      "<app>"
-                    ],
-                    "kind": "command"
-                  },
-                  "applicability": "none",
-                  "title": "Remove the named requirement, or build this route with an emitter that supports active regions"
-                }
-              ],
-              "host_fact": {
-                "fact": "This emitter supports static elements, declared URL/resource snapshots, document links, scalar action parameters, text input and declared asynchronous list resources.",
-                "host": "web"
-              },
-              "id": "web.static-required",
-              "lost": "No site is published.",
-              "message": "Node 29 needs a drawing surface",
-              "range": {
-                "column": 7,
-                "end": 12837,
-                "file": "caltrain/app.contract",
-                "line": 255,
-                "start": 12451
-              },
-              "related": [],
-              "severity": "error"
-            },
-            {
-              "actual": null,
-              "class": "finding",
-              "consequences": [],
-              "doc": "web/README.md#refusals",
-              "expected": null,
-              "fixes": [
-                {
-                  "action": {
-                    "argv": [
-                      "exact",
-                      "build",
-                      "web",
-                      "<app>"
-                    ],
-                    "kind": "command"
-                  },
-                  "applicability": "none",
-                  "title": "Provide a finite cold URL closure"
-                }
-              ],
-              "host_fact": {
-                "fact": "This emitter supports static elements, declared URL/resource snapshots, document links, scalar action parameters, text input and declared asynchronous list resources.",
-                "host": "web"
-              },
-              "id": "web.static-required",
-              "lost": "No site is published.",
-              "message": "Static settlement failed: Data { resource: \"location\", error: UnknownSource(\"defaultLocation\") }",
-              "range": null,
               "related": [],
               "severity": "error"
             }
@@ -2585,17 +3924,6 @@
                 }
               ]
             },
-            "gesture/event not carried:Navigate": {
-              "count": 1,
-              "example": "apps/duo-lab/app.contract:195:5",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:195:5",
-                  "site": "handler:0"
-                }
-              ]
-            },
             "resource needs a declared source": {
               "count": 6,
               "example": "apps/duo-lab/app.contract:103:3",
@@ -3009,25 +4337,14 @@
             }
           },
           "web": {
-            "Declaration paneSupport needs a resource answer or refresh": {
+            "viewport.devicePosture is not provided on the web yet; use width and height or remove this field until its web slice is provided": {
               "count": 1,
-              "example": "duo-lab/app.contract:103:3",
+              "example": "duo-lab/app.contract:104:3",
               "sites": [
                 {
                   "evidence": "emitter refusal",
-                  "location": "duo-lab/app.contract:103:3",
-                  "site": "a resource answer or refresh"
-                }
-              ]
-            },
-            "Static settlement failed: Data { resource: \"paneSupport\", error: UnknownSource(\"arrangementSupport\") }": {
-              "count": 1,
-              "example": "plan",
-              "sites": [
-                {
-                  "evidence": "emitter refusal",
-                  "location": "plan",
-                  "site": "plan"
+                  "location": "duo-lab/app.contract:104:3",
+                  "site": "viewport.devicePosture is not provided on the web yet; use width and height or remove this field until its web slice is provided"
                 }
               ]
             }
@@ -3042,13 +4359,13 @@
         "engine": {},
         "session-web": {
           "class": "development publication refused",
-          "location": "session/web/src/lib.rs:87"
+          "location": "session/web/src/lib.rs:91"
         },
         "web": {
           "exit": 1,
           "first_findings": [
             {
-              "actual": "a resource answer or refresh",
+              "actual": "viewport.devicePosture is not provided on the web yet; use width and height or remove this field until its web slice is provided",
               "class": "finding",
               "consequences": [],
               "doc": "web/README.md#refusals",
@@ -3074,46 +4391,14 @@
               },
               "id": "web.static-required",
               "lost": "No site is published.",
-              "message": "Declaration paneSupport needs a resource answer or refresh",
+              "message": "viewport.devicePosture is not provided on the web yet; use width and height or remove this field until its web slice is provided",
               "range": {
                 "column": 3,
-                "end": 2768,
+                "end": 2842,
                 "file": "duo-lab/app.contract",
-                "line": 103,
-                "start": 2760
+                "line": 104,
+                "start": 2834
               },
-              "related": [],
-              "severity": "error"
-            },
-            {
-              "actual": null,
-              "class": "finding",
-              "consequences": [],
-              "doc": "web/README.md#refusals",
-              "expected": null,
-              "fixes": [
-                {
-                  "action": {
-                    "argv": [
-                      "exact",
-                      "build",
-                      "web",
-                      "<app>"
-                    ],
-                    "kind": "command"
-                  },
-                  "applicability": "none",
-                  "title": "Remove the named feature, or add its static projection to the element table"
-                }
-              ],
-              "host_fact": {
-                "fact": "This emitter supports static elements, declared URL/resource snapshots, document links, scalar action parameters, text input and declared asynchronous list resources.",
-                "host": "web"
-              },
-              "id": "web.static-required",
-              "lost": "No site is published.",
-              "message": "Static settlement failed: Data { resource: \"paneSupport\", error: UnknownSource(\"arrangementSupport\") }",
-              "range": null,
               "related": [],
               "severity": "error"
             }
@@ -4966,7 +6251,7 @@
           "web": {}
         },
         "compiler": {
-          "bytes": 4527,
+          "bytes": 4669,
           "counts": {},
           "method": "compile_path_all",
           "nodes": 14
@@ -5116,7 +6401,7 @@
         "engine": {},
         "session-web": {
           "class": "development publication refused",
-          "location": "session/web/src/lib.rs:87"
+          "location": "session/web/src/lib.rs:91"
         },
         "web": {
           "exit": 1,
@@ -5225,17 +6510,6 @@
         "app": "apps/web-fixture",
         "audit": {
           "apple": {
-            "gesture/event not carried:Navigate": {
-              "count": 1,
-              "example": "apps/web-fixture/app.contract:59:5",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/web-fixture/app.contract:59:5",
-                  "site": "handler:0"
-                }
-              ]
-            },
             "gesture/event not carried:Submit": {
               "count": 1,
               "example": "apps/web-fixture/app.contract:145:11",
@@ -6233,6 +7507,28 @@
     },
     {
       "now": {
+        "app": "apps/web-fixture/layout-defaults",
+        "audit": {
+          "web": {}
+        },
+        "compiler": {
+          "bytes": 3432,
+          "counts": {},
+          "method": "compile_path_all",
+          "nodes": 16
+        },
+        "engine": {},
+        "web": {
+          "exit": 0,
+          "first_findings": [],
+          "session_surface": true
+        }
+      },
+      "stored": null,
+      "stored_commit": ""
+    },
+    {
+      "now": {
         "app": "apps/web-fixture/list-default",
         "audit": {
           "web": {}
@@ -6279,41 +7575,6 @@
       "now": {
         "app": "apps/web-fixture/nodes",
         "audit": {
-          "apple": {
-            "scene.kind:Svg": {
-              "count": 1,
-              "example": "apps/web-fixture/nodes/app.contract:4:7",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/web-fixture/nodes/app.contract:4:7",
-                  "site": "node:1"
-                }
-              ]
-            },
-            "scene.kind:SvgCircle": {
-              "count": 1,
-              "example": "apps/web-fixture/nodes/app.contract:6:9",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/web-fixture/nodes/app.contract:6:9",
-                  "site": "node:3"
-                }
-              ]
-            },
-            "scene.kind:SvgPath": {
-              "count": 1,
-              "example": "apps/web-fixture/nodes/app.contract:5:9",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/web-fixture/nodes/app.contract:5:9",
-                  "site": "node:2"
-                }
-              ]
-            }
-          },
           "web": {}
         },
         "compiler": {
@@ -6777,7 +8038,7 @@
         "engine": {},
         "session-web": {
           "class": "development publication refused",
-          "location": "session/web/src/lib.rs:87"
+          "location": "session/web/src/lib.rs:91"
         },
         "web": {
           "exit": 1,
@@ -7314,19 +8575,6 @@
       "now": {
         "app": "apps/web-fixture/routes/navigate",
         "audit": {
-          "apple": {
-            "gesture/event not carried:Navigate": {
-              "count": 1,
-              "example": "apps/web-fixture/routes/navigate/app.contract:11:5",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/web-fixture/routes/navigate/app.contract:11:5",
-                  "site": "handler:0"
-                }
-              ]
-            }
-          },
           "web": {}
         },
         "compiler": {
@@ -7453,6 +8701,41 @@
         }
       },
       "stored_commit": "39a095395b8a5138c0a96c83a6c3b553e11fec62"
+    },
+    {
+      "now": {
+        "app": "apps/web-fixture/shadow",
+        "audit": {
+          "apple": {
+            "style not carried:box_shadow": {
+              "count": 1,
+              "example": "apps/web-fixture/shadow/app.contract:6:5",
+              "sites": [
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/shadow/app.contract:6:5",
+                  "site": "binding:2"
+                }
+              ]
+            }
+          },
+          "web": {}
+        },
+        "compiler": {
+          "bytes": 843,
+          "counts": {},
+          "method": "compile_path_all",
+          "nodes": 2
+        },
+        "engine": {},
+        "web": {
+          "exit": 0,
+          "first_findings": [],
+          "session_surface": true
+        }
+      },
+      "stored": null,
+      "stored_commit": ""
     },
     {
       "now": {
@@ -7758,6 +9041,257 @@
     },
     {
       "now": {
+        "app": "apps/web-fixture/turn",
+        "audit": {
+          "web": {}
+        },
+        "compiler": {
+          "bytes": 5311,
+          "counts": {},
+          "method": "compile_path_all",
+          "nodes": 31
+        },
+        "engine": {},
+        "web": {
+          "exit": 0,
+          "first_findings": [],
+          "session_surface": true
+        }
+      },
+      "stored": null,
+      "stored_commit": ""
+    },
+    {
+      "now": {
+        "app": "apps/web-fixture/turn-shop",
+        "audit": {
+          "web": {}
+        },
+        "compiler": {
+          "bytes": 5081,
+          "counts": {},
+          "method": "compile_path_all",
+          "nodes": 26
+        },
+        "engine": {},
+        "web": {
+          "exit": 0,
+          "first_findings": [],
+          "session_surface": true
+        }
+      },
+      "stored": null,
+      "stored_commit": ""
+    },
+    {
+      "now": {
+        "app": "apps/web-fixture/turn-shop/back-members",
+        "audit": {
+          "apple": {
+            "manifest unavailable: No such file or directory (os error 2)": {
+              "count": 1,
+              "example": "apps/web-fixture/turn-shop/back-members/app.json",
+              "sites": [
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/turn-shop/back-members/app.json",
+                  "site": "app.json"
+                }
+              ]
+            }
+          },
+          "web": {
+            "Cannot read app.json: No such file or directory (os error 2)": {
+              "count": 1,
+              "example": "plan",
+              "sites": [
+                {
+                  "evidence": "emitter refusal",
+                  "location": "plan",
+                  "site": "plan"
+                }
+              ]
+            }
+          }
+        },
+        "compiler": {
+          "bytes": 2439,
+          "counts": {},
+          "method": "compile_path_all",
+          "nodes": 6
+        },
+        "engine": {},
+        "session-web": {
+          "class": "development publication refused",
+          "location": "session/web/src/lib.rs:91"
+        },
+        "web": {
+          "exit": 3,
+          "first_findings": [
+            {
+              "actual": null,
+              "class": "environment",
+              "consequences": [],
+              "doc": "web/README.md#refusals",
+              "expected": null,
+              "fixes": [
+                {
+                  "action": {
+                    "argv": [
+                      "exact",
+                      "build",
+                      "web",
+                      "<app>"
+                    ],
+                    "kind": "command"
+                  },
+                  "applicability": "none",
+                  "title": "Provide the app manifest with its name"
+                }
+              ],
+              "host_fact": {
+                "fact": "This emitter supports static elements, declared URL/resource snapshots, document links, scalar action parameters, text input and declared asynchronous list resources.",
+                "host": "web"
+              },
+              "id": "web.environment",
+              "lost": "No site is published.",
+              "message": "Cannot read app.json: No such file or directory (os error 2)",
+              "range": null,
+              "related": [],
+              "severity": "error"
+            }
+          ],
+          "session_surface": false
+        }
+      },
+      "stored": null,
+      "stored_commit": ""
+    },
+    {
+      "now": {
+        "app": "apps/web-fixture/turn-startup/64",
+        "audit": {
+          "web": {}
+        },
+        "compiler": {
+          "bytes": 21195,
+          "counts": {},
+          "method": "compile_path_all",
+          "nodes": 225
+        },
+        "engine": {},
+        "web": {
+          "exit": 0,
+          "first_findings": [],
+          "session_surface": true
+        }
+      },
+      "stored": null,
+      "stored_commit": ""
+    },
+    {
+      "now": {
+        "app": "apps/web-fixture/turn-startup/8",
+        "audit": {
+          "web": {}
+        },
+        "compiler": {
+          "bytes": 7588,
+          "counts": {},
+          "method": "compile_path_all",
+          "nodes": 57
+        },
+        "engine": {},
+        "web": {
+          "exit": 0,
+          "first_findings": [],
+          "session_surface": true
+        }
+      },
+      "stored": null,
+      "stored_commit": ""
+    },
+    {
+      "now": {
+        "app": "apps/web-fixture/turn-startup/independent",
+        "audit": {
+          "web": {}
+        },
+        "compiler": {
+          "bytes": 4892,
+          "counts": {},
+          "method": "compile_path_all",
+          "nodes": 35
+        },
+        "engine": {},
+        "web": {
+          "exit": 0,
+          "first_findings": [],
+          "session_surface": true
+        }
+      },
+      "stored": null,
+      "stored_commit": ""
+    },
+    {
+      "now": {
+        "app": "apps/web-fixture/turn-startup/owned-visit",
+        "audit": {
+          "web": {}
+        },
+        "compiler": {
+          "bytes": 3008,
+          "counts": {},
+          "method": "compile_path_all",
+          "nodes": 15
+        },
+        "engine": {},
+        "web": {
+          "exit": 0,
+          "first_findings": [],
+          "session_surface": true
+        }
+      },
+      "stored": null,
+      "stored_commit": ""
+    },
+    {
+      "now": {
+        "app": "apps/web-fixture/turn-startup/slots",
+        "audit": {
+          "apple": {
+            "gesture/event not carried:Change": {
+              "count": 1,
+              "example": "apps/web-fixture/turn-startup/slots/app.contract:12:7",
+              "sites": [
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/turn-startup/slots/app.contract:12:7",
+                  "site": "handler:1"
+                }
+              ]
+            }
+          },
+          "web": {}
+        },
+        "compiler": {
+          "bytes": 1723,
+          "counts": {},
+          "method": "compile_path_all",
+          "nodes": 11
+        },
+        "engine": {},
+        "web": {
+          "exit": 0,
+          "first_findings": [],
+          "session_surface": true
+        }
+      },
+      "stored": null,
+      "stored_commit": ""
+    },
+    {
+      "now": {
         "app": "apps/web-fixture/value-projections",
         "audit": {
           "web": {}
@@ -7782,19 +9316,6 @@
       "now": {
         "app": "apps/web-fixture/wprops",
         "audit": {
-          "apple": {
-            "style not carried:opacity": {
-              "count": 1,
-              "example": "apps/web-fixture/wprops/app.contract:23:9",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/web-fixture/wprops/app.contract:23:9",
-                  "site": "binding:30"
-                }
-              ]
-            }
-          },
           "web": {}
         },
         "compiler": {

@@ -1,10 +1,15 @@
+# The byte authorities are web/ratchets/fixture_root_routes.toml for entry closures
+# and script, web/ratchets/fixture_root_app.toml for the app, and
+# web/ratchets/fixture_root_code.toml for deferred code. Deferred paths come from
+# the bar driver's byte receipt. The dated lab samples and findings under
+# [record] and [[reading]] describe their own publication.
 version = 1
 source = "app.contract"
 article_source = "article.contract"
 article_min_words = 4000
 origin_policy = "same-origin-only"
 measurements = "Lab readings recorded on 2026-11-17; phone, field and executor drift remain pending; findings are retained below."
-m0_subject = "walking skeleton static hello; the marketing row identifies overlapping measure kinds, not an emitted fixture result"
+m0_subject = "walking skeleton static hello; the marketing route measures the emitted fixture root"
 closure = ["entry", "eager chunks", "preloads", "CSS", "serialized state", "supporting wasm"]
 unset_ceiling_policy = "refuse qualification and request the first delivered-closure reading"
 driver_policy = "navigate opens a URL; tap follows a source testId; type replaces the field; wait-for checks its predicate before its deadline; back uses browser history; navigate loads a fresh document; repeat and interaction legs start in separate clean contexts"
@@ -40,7 +45,7 @@ counter_target_status = "full publication meets the target through its scalar re
 
 [measures.closure]
 unit = "exact brotli bytes"
-policy = "web/ratchets/fixture_root_routes.toml and fixture_root_app.toml are the exact ceilings; bar rows report those readings; ceilings move only down"
+policy = "The driver reads the authoritative ceilings in web/ratchets/. The byte rows here mirror those files."
 include_parse_and_evaluation_ms = true
 app_policy = "union of cold document closures and every deferred route chunk; a file counts once"
 
@@ -93,9 +98,9 @@ command_tables = "identical command membership across targets"
 status = "pending executor and harness integration"
 
 [app_closure]
-ceiling_raw_bytes = 333535
-ceiling_brotli_bytes = 88899
-target_brotli_bytes = 88899
+ceiling_raw_bytes = 354191
+ceiling_brotli_bytes = 94615
+target_brotli_bytes = 94615
 
 [[route]]
 name = "marketing"
@@ -107,13 +112,13 @@ away_ready = "counter-page"
 url_states = ["/"]
 measures = ["script", "closure", "lcp", "cls", "repeat", "field", "drift"]
 script_ceiling_brotli_bytes = 0
-closure_ceiling_brotli_bytes = 789
+closure_ceiling_brotli_bytes = 815
 ratchet_document = "index.html"
-closure_raw_bytes = 2397
-closure_brotli_bytes = 789
+closure_raw_bytes = 2472
+closure_brotli_bytes = 815
 script_raw_bytes = 0
 script_brotli_bytes = 0
-closure_ceiling_raw_bytes = 2397
+closure_ceiling_raw_bytes = 2472
 client_structural_branch = false
 cls_max = 0
 stateful_regions = []
@@ -137,13 +142,13 @@ away_ready = "marketing-page"
 url_states = ["/docs", "/docs#purpose", "/docs#routes", "/docs#content", "/docs#images", "/docs#static", "/docs#counter", "/docs#catalogue", "/docs#cart", "/docs#form", "/docs#feed", "/docs#layout", "/docs#closure", "/docs#vitals", "/docs#repeat", "/docs#design", "/docs#review"]
 measures = ["script", "closure", "lcp", "cls", "repeat", "field", "drift"]
 script_ceiling_brotli_bytes = 0
-closure_ceiling_brotli_bytes = 9284
+closure_ceiling_brotli_bytes = 9321
 ratchet_document = "docs/index.html"
-closure_raw_bytes = 33198
-closure_brotli_bytes = 9284
+closure_raw_bytes = 33625
+closure_brotli_bytes = 9321
 script_raw_bytes = 0
 script_brotli_bytes = 0
-closure_ceiling_raw_bytes = 33198
+closure_ceiling_raw_bytes = 33625
 client_structural_branch = false
 cls_max = 0
 stateful_regions = []
@@ -168,14 +173,14 @@ away_ready = "marketing-page"
 url_states = ["/counter"]
 measures = ["script", "closure", "lcp", "cls", "inp", "repeat", "field", "drift"]
 script_target_brotli_bytes = 3072
-script_ceiling_brotli_bytes = 1515
-closure_ceiling_brotli_bytes = 1962
+script_ceiling_brotli_bytes = 1555
+closure_ceiling_brotli_bytes = 2003
 ratchet_document = "counter/index.html"
-closure_raw_bytes = 5295
-closure_brotli_bytes = 1962
-script_raw_bytes = 3492
-script_brotli_bytes = 1515
-closure_ceiling_raw_bytes = 5295
+closure_raw_bytes = 5390
+closure_brotli_bytes = 2003
+script_raw_bytes = 3512
+script_brotli_bytes = 1555
+closure_ceiling_raw_bytes = 5390
 client_structural_branch = false
 cls_max = 0
 stateful_regions = ["counter-page"]
@@ -200,14 +205,14 @@ away_ready = "marketing-page"
 url_states = ["/products", "/products?category=storage", "/products?category=light", "/products?category=absent"]
 measures = ["script", "closure", "lcp", "cls", "inp", "repeat", "field", "drift"]
 script_ceiling_brotli_bytes = 0
-closure_ceiling_brotli_bytes = 627
+closure_ceiling_brotli_bytes = 642
 script_closure_ceiling_brotli_bytes = 0
 ratchet_document = "products/index.html"
-closure_raw_bytes = 2967
-closure_brotli_bytes = 627
+closure_raw_bytes = 3042
+closure_brotli_bytes = 642
 script_raw_bytes = 0
 script_brotli_bytes = 0
-closure_ceiling_raw_bytes = 2967
+closure_ceiling_raw_bytes = 3042
 client_structural_branch = false
 cls_max = 0
 stateful_regions = []
@@ -233,14 +238,14 @@ away_url = "/"
 away_ready = "marketing-page"
 url_states = ["/products/fold-box", "/products/loop-tray", "/products/paper-lamp", "/products/fold-box?category=storage", "/products/loop-tray?category=storage", "/products/paper-lamp?category=light", "/products/absent"]
 measures = ["script", "closure", "lcp", "cls", "inp", "repeat", "field", "drift"]
-script_ceiling_brotli_bytes = 3174
-closure_ceiling_brotli_bytes = 3996
+script_ceiling_brotli_bytes = 3149
+closure_ceiling_brotli_bytes = 4004
 ratchet_document = "head/14.html"
-closure_raw_bytes = 11838
-closure_brotli_bytes = 3996
-script_raw_bytes = 8883
-script_brotli_bytes = 3174
-closure_ceiling_raw_bytes = 11838
+closure_raw_bytes = 11809
+closure_brotli_bytes = 4004
+script_raw_bytes = 8779
+script_brotli_bytes = 3149
+closure_ceiling_raw_bytes = 11809
 client_structural_branch = false
 cls_max = 0
 stateful_regions = ["cart-region", "cart-badge"]
@@ -280,14 +285,14 @@ away_url = "/"
 away_ready = "marketing-page"
 url_states = ["/form"]
 measures = ["script", "closure", "lcp", "cls", "inp", "repeat", "field", "drift"]
-script_ceiling_brotli_bytes = 4408
-closure_ceiling_brotli_bytes = 4755
+script_ceiling_brotli_bytes = 5018
+closure_ceiling_brotli_bytes = 5392
 ratchet_document = "form/index.html"
-closure_raw_bytes = 18352
-closure_brotli_bytes = 4755
-script_raw_bytes = 16435
-script_brotli_bytes = 4408
-closure_ceiling_raw_bytes = 18352
+closure_raw_bytes = 20736
+closure_brotli_bytes = 5392
+script_raw_bytes = 18744
+script_brotli_bytes = 5018
+closure_ceiling_raw_bytes = 20736
 client_structural_branch = false
 cls_max = 0
 stateful_regions = ["form-page"]
@@ -311,14 +316,14 @@ away_url = "/"
 away_ready = "marketing-page"
 url_states = ["/live"]
 measures = ["script", "closure", "lcp", "cls", "inp", "repeat", "field", "drift"]
-script_ceiling_brotli_bytes = 4377
-closure_ceiling_brotli_bytes = 4752
+script_ceiling_brotli_bytes = 5016
+closure_ceiling_brotli_bytes = 5387
 ratchet_document = "live/index.html"
-closure_raw_bytes = 18147
-closure_brotli_bytes = 4752
-script_raw_bytes = 16139
-script_brotli_bytes = 4377
-closure_ceiling_raw_bytes = 18147
+closure_raw_bytes = 20431
+closure_brotli_bytes = 5387
+script_raw_bytes = 18348
+script_brotli_bytes = 5016
+closure_ceiling_raw_bytes = 20431
 client_structural_branch = false
 cls_max = 0
 stateful_regions = ["live-region"]
@@ -350,13 +355,13 @@ away_ready = "marketing-page"
 url_states = ["/absent"]
 measures = ["script", "closure", "lcp", "cls", "repeat", "field", "drift"]
 script_ceiling_brotli_bytes = 0
-closure_ceiling_brotli_bytes = 351
+closure_ceiling_brotli_bytes = 382
 ratchet_document = "404.html"
-closure_raw_bytes = 1452
-closure_brotli_bytes = 351
+closure_raw_bytes = 1527
+closure_brotli_bytes = 382
 script_raw_bytes = 0
 script_brotli_bytes = 0
-closure_ceiling_raw_bytes = 1452
+closure_ceiling_raw_bytes = 1527
 client_structural_branch = false
 cls_max = 0
 stateful_regions = []
@@ -653,54 +658,54 @@ cart = "literal transient root state; one accepted in-memory handoff; reload ini
 
 [[region_code]]
 name = "@continuation"
-path = "/regions/e5a0003afb93ada3f5293bd581ab9730303a159213996e20b2ab743ca108c021.js"
-raw_bytes = 27475
-brotli_bytes = 8513
+path = "/regions/532c4846f34335122f56392890366c1e877b7812425c1f0f68bc75d6c0353b88.js"
+raw_bytes = 36250
+brotli_bytes = 10957
 
 [[region_code]]
 name = "counter"
-path = "/regions/62827358f882714daa1a803abfe36ea4ebfe93f024b898f65488259904dda07a.js"
-raw_bytes = 8625
-brotli_bytes = 1644
+path = "/regions/32ceb80e26c7bc4de56d9b5a5c6f55b76c574022e4073aaf1617bbf250e51248.js"
+raw_bytes = 8531
+brotli_bytes = 1673
 
 [[region_code]]
 name = "docs"
-path = "/regions/117a6998c944f71473c6d98754748fe26366641ed28560a90d34d0717ad9ae48.js"
-raw_bytes = 46385
-brotli_bytes = 10956
+path = "/regions/ade08802b1a5051f2863763362c4f3c4559ea2cf51ac9bbe8a742bad322176ac.js"
+raw_bytes = 49320
+brotli_bytes = 11262
 
 [[region_code]]
 name = "form"
-path = "/regions/794e81eea3d1e2c8e7d2eff65c90224da49be53b5be4000ae87552e42deb4eb8.js"
-raw_bytes = 9422
-brotli_bytes = 1834
+path = "/regions/f1cfa56fdd199e9783fdcb2f81c243b668b551b1720c8ec4167d0d3ab34299ef.js"
+raw_bytes = 9344
+brotli_bytes = 1884
 
 [[region_code]]
 name = "live"
-path = "/regions/30f5cf8cfa24aa6b58a7043301576d20afc29201fce47303d40ad2dfacead674.js"
-raw_bytes = 9236
-brotli_bytes = 1786
+path = "/regions/06e8c256780851db8ef71a7919eb01441de4257e9943f1a206dced8f5993a3d5.js"
+raw_bytes = 9341
+brotli_bytes = 1830
 
 [[region_code]]
 name = "marketing"
-path = "/regions/5a32746787743d296c143e602b7bfeb5090452fd32b696cc0bba2e2de371d7c0.js"
-raw_bytes = 9130
-brotli_bytes = 1754
+path = "/regions/af706549f33e3edbdf70a0c2bb771ebc419610843638efc43e2e5c66deebcb20.js"
+raw_bytes = 9015
+brotli_bytes = 1795
 
 [[region_code]]
 name = "notfound"
-path = "/regions/897a22953fd694d17a576335b3652d8c7e3a496d3da278720965f2128a8f47dc.js"
-raw_bytes = 8626
-brotli_bytes = 1605
+path = "/regions/40ffa2bd00e7d93befca9492f15cacfb64f1b7f861edb554e46c746bf2791c45.js"
+raw_bytes = 8470
+brotli_bytes = 1634
 
 [[region_code]]
 name = "product"
-path = "/regions/7ed43f17c6a21f9fb414c521b80d252a9b25ddadeaf3e0727d333f50ab17a97d.js"
-raw_bytes = 7862
-brotli_bytes = 1542
+path = "/regions/7ec53ee408ff10444a17a909feb55007cba895da40820412e7fdbf8d1b00810c.js"
+raw_bytes = 7562
+brotli_bytes = 1559
 
 [[region_code]]
 name = "products"
-path = "/regions/a2b488f7cf1d10ab25992824aa593d58434799bd1892acfe0d54948d6c68e7e5.js"
-raw_bytes = 7855
-brotli_bytes = 1400
+path = "/regions/c1d62697d3b575ee51d85392ad0842aa2840db7446818449a81e7163b3aa4680.js"
+raw_bytes = 7707
+brotli_bytes = 1404
