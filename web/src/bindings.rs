@@ -160,6 +160,14 @@ fn version_inputs(
     }
     Ok(values.into_iter().collect())
 }
+fn node_inputs<'a>(plan: &'a Plan<'_>, site: NodesId) -> impl Iterator<Item = Code> + 'a {
+    let bindings = plan.node(site).bindings;
+    bindings
+        .iter()
+        .map(|id| plan.binding(id).expr)
+        .chain(crate::mode::inputs(plan, site))
+}
+
 pub(crate) fn codes(
     plan: &Plan,
     parent: Option<NodesId>,
@@ -171,7 +179,7 @@ pub(crate) fn codes(
         .nodes_at(parent, arm)
         .filter(|(_, n)| crate::regions::included(plan, n.parent, n.arm))
     {
-        all.extend(node.bindings.iter().map(|b| plan.binding(b).expr));
+        all.extend(node_inputs(plan, NodesId(id as u32)));
         navigation |= node.bindings.iter().any(|b| {
             let b = plan.binding(b);
             b.kind == exact_plan::BindingKind::Prop
@@ -226,7 +234,7 @@ pub(crate) fn row(
     }
     let node = plan.node(NodesId(id as u32));
     let (mut all, navigation) = codes(plan, Some(NodesId(id as u32)), node.arm);
-    all.extend(node.bindings.iter().map(|b| plan.binding(b).expr));
+    all.extend(node_inputs(plan, NodesId(id as u32)));
     // Selection reads option values and implicit labels as well as its own model.
     let own = node
         .bindings

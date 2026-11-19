@@ -122,6 +122,9 @@ fn rebuilt(app: &Path, design: &str, source: &str) -> Result<(serde_json::Value,
         .take()
         .expect("design emission records shadow schemes");
     let mut shape = format!("Paired shadow documents {:?}\n", shadow.paired_documents);
+    if !census.edit_mode_css.is_empty() {
+        shape.push_str(&format!("Mode rules {:?}\n", census.edit_mode_css));
+    }
     for (name, bytes) in prepared.files.iter().filter(|(n, _)| n.ends_with(".html")) {
         // The script renders the live page from its tables; the markup is the first paint.
         let text = String::from_utf8_lossy(bytes);

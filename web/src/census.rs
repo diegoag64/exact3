@@ -23,6 +23,11 @@ pub(crate) struct Census {
     pub title: String,
     pub sites: Vec<serde_json::Value>,
     pub styles: BTreeMap<usize, String>,
+    pub root_height: bool,
+    pub paired_shadow: bool,
+    pub mounted_shadows: BTreeSet<usize>,
+    pub mode_css: BTreeMap<(String, usize), String>,
+    pub edit_mode_css: BTreeMap<String, String>,
     pub shadow_edit: Option<ShadowEdit>,
     /// Some documents of this publication are static and others live, so an item may be markup in one and script in another.
     pub mixed: bool,

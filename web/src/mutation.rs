@@ -16,7 +16,9 @@ pub(crate) fn script(
     authored: Option<&Plan>,
 ) -> Checked<()> {
     let local = !development
-        && (crate::projection::nodes::controlled(plan) || plan.facts.live_shadow)
+        && (crate::projection::nodes::controlled(plan)
+            || plan.facts.live_shadow
+            || crate::mode::changing(plan))
         && plan.fetches.is_empty()
         && plan.resources.is_empty()
         && plan.mutations.is_empty()
@@ -54,7 +56,7 @@ pub(crate) fn script(
     plan.facts.derive_cache.set(derives);
     plan.facts
         .binding_graph
-        .set(bindings || crate::resource::sources::platforms(plan));
+        .set(bindings || crate::resource::sources::platforms(plan) || crate::mode::changing(plan));
     let instances = crate::bindings::scoped(plan)
         || authored.map_or_else(
             || {
@@ -609,7 +611,25 @@ fn seeded_routed_turn_disallows_absent_and_duplicate_template_points() {
 
 const MEMBER_TARGET: &str = "hostTargets[0][e.resource]";
 fn host_runtime(plan: &Plan, visit: bool, omitted_styles: bool) -> Checked<String> {
-    let mut runtime = include_str!("host-dev.js").to_owned();
+    let modes = crate::mode::changing(plan);
+    let (stamp, selection) = if modes {
+        ("  const clean=typeof leafPaint==='undefined'||!leafPaint.size;\n  hostCommit();\n  const stamp=hostModeStamp(prepared,hostStamp,clean);\n",
+         "      const entry=hostSites[n.dataset.site],css=hostProperties[property],selection=n._row?.selection?JSON.parse(n._row.selection())[property]:undefined;\n")
+    } else {
+        ("  const stamp=JSON.stringify(prepared);\n  hostCommit();\n",
+         "      const entry=hostSites[n.dataset.site],css=hostProperties[property],selection=n.dataset.selection?JSON.parse(n.dataset.selection)[property]:undefined;\n")
+    };
+    let mut runtime = [
+        include_str!("host-dev-start.js"),
+        stamp,
+        include_str!("host-dev.js"),
+        selection,
+        include_str!("host-dev-style.js"),
+    ]
+    .concat();
+    if modes {
+        runtime.push_str(include_str!("host-mode.js"));
+    }
     if crate::resource::sources::keyed(plan) {
         runtime = crate::active::events::replace_once(
             &runtime,

@@ -47,6 +47,8 @@ pub(crate) struct Facts {
     /// Whether any reachable code does arithmetic (`resource::guarded`).
     pub(crate) guarded: OnceCell<bool>,
     pub(crate) commands: OnceCell<bool>,
+    pub(crate) changing_mode: OnceCell<bool>,
+    pub(crate) scheme_ink: OnceCell<bool>,
     pub(crate) live_shadow: bool,
     pub(crate) transactional: OnceCell<bool>,
     pub(crate) joined: OnceCell<bool>,

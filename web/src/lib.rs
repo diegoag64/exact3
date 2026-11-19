@@ -401,6 +401,7 @@ fn prepare_inner(
     let split_regions =
         options.fragment.is_none() && snapshot.is_none() && regions::eligible(&plan);
     for (url, file) in &routes {
+        census.mode_css.clear();
         let previous = census
             .refusals
             .keys()
@@ -495,7 +496,11 @@ fn prepare_inner(
                 _ => "light dark",
             }
         });
-        let layout_css = census.layout_defaults.css();
+        let mode_css = census.mode_css.values().cloned().collect::<String>();
+        if census.shadow_edit.is_some() && !mode_css.is_empty() {
+            census.edit_mode_css.insert(file.clone(), mode_css.clone());
+        }
+        let layout_css = census.layout_defaults.css() + &mode_css;
         let html = match &options.fragment {
             None => {
                 let root_css = scheme.map_or_else(

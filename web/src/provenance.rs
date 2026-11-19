@@ -67,6 +67,23 @@ pub(crate) fn sites(
     let encoded = plan.encode();
     let bytes = map.selection_table(&encoded, app)?;
     let table = exact_style::SelectionTable::read(&bytes, &encoded)?;
+    let mut modes = serde_json::Map::new();
+    if crate::mode::changing(plan) {
+        let count = exact_runner::bridge::tuples(plan);
+        for (id, token) in plan.theme.iter().enumerate() {
+            let tuples = (0..count)
+                .filter_map(|n| {
+                    let light = table.token_selection(id, n as usize, false)?;
+                    let dark = table.token_selection(id, n as usize, true)?;
+                    let words = crate::mode::words(plan, n).join(" ");
+                    Some((words, serde_json::json!([light, dark])))
+                })
+                .collect::<serde_json::Map<_, _>>();
+            if !tuples.is_empty() {
+                modes.insert(plan.str(token.name).into(), tuples.into());
+            }
+        }
+    }
     (0..plan.nodes.len())
         .map(|id| {
             let at = table
@@ -75,6 +92,9 @@ pub(crate) fn sites(
             let mut site = serde_json::json!({"file":at.path,"position":at.position,
             "origins":style_origins(&table,plan,id as u64),
             "site":{"source":{"file":0,"start":at.range[0],"end":at.range[1]},"tokens":[]}});
+            if id == 0 && !modes.is_empty() {
+                site["modes"] = std::mem::take(&mut modes).into();
+            }
             let mut selections = serde_json::Map::new();
             for row in exact_kernel::StyleId::ALL {
                 if let Some(record) = table.selection(((id as u64) << 32) | row as u64) {

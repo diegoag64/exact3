@@ -72,78 +72,9 @@ pub(crate) fn root_value(style: &StyleProps) -> bool {
         .any(|id| matches!(style.get(*id), RowValue::Dimension(d) if d.has_percent()))
 }
 
-/// Inspect every finite alternative, including roots in initially hidden regions.
-/// An embedded fragment instead reads its host-supplied containing block (LLP 1172.011 E14).
-pub(crate) fn root_height(plan: &crate::plan::Plan) -> bool {
-    let mut needed = false;
-    for (site, node) in plan
-        .nodes
-        .iter()
-        .enumerate()
-        .filter(|(_, node)| node.parent.is_none())
-    {
-        let tuple = crate::mode::folded(plan, exact_plan::NodesId(site as u32));
-        let scope = node.arm.map_or_else(crate::expr::Scope::default, |arm| {
-            crate::expr::Scope::at_arm(plan, arm)
-        });
-        for b in node.bindings.iter().map(|id| plan.binding(id)).filter(|b| {
-            b.kind == exact_plan::BindingKind::Style
-                && ROOT_HEIGHT_ROWS.iter().any(|id| *id as u16 == b.id)
-        }) {
-            // Projection reports any invalid value through the normal style acceptance path.
-            let _ = crate::expr::finite(plan, b.expr, &scope, &mut |value| {
-                let mut style = StyleProps::default();
-                if !exact_runner::bridge::unsets(b.id, value) {
-                    crate::mode::with_tuple(tuple, || {
-                        exact_runner::bridge::set_binding_style(&mut style, &b, value, plan)
-                    })
-                    .map_err(|e| format!("{e:?}"))?;
-                    needed |= root_value(&style);
-                }
-                Ok(String::new())
-            });
-        }
-    }
-    needed
-}
-
 pub(crate) fn paired_shadow(style: &StyleProps) -> bool {
     matches!(style.get(StyleId::BoxShadow), RowValue::BoxShadow(shadows)
         if shadows.shadows().iter().any(|s| matches!(s.color, exact_kernel::ColorValue::LightDark(..))))
-}
-
-pub(crate) fn paired_shadow_alternative(
-    plan: &crate::plan::Plan,
-    site: exact_plan::NodesId,
-) -> bool {
-    let node = plan.node(site);
-    let Some(binding) = node
-        .bindings
-        .iter()
-        .map(|id| plan.binding(id))
-        .find(crate::resource::shadow_binding)
-    else {
-        return false;
-    };
-    let mut scope = node.arm.map_or_else(crate::expr::Scope::default, |arm| {
-        crate::expr::Scope::at_arm(plan, arm)
-    });
-    scope.turns = true;
-    let mut paired = false;
-    let tuple = crate::mode::folded(plan, site);
-    // The live style emitter reports invalid alternatives through its usual diagnostic.
-    let _ = crate::expr::finite(plan, binding.expr, &scope, &mut |value| {
-        let mut style = StyleProps::default();
-        if !exact_runner::bridge::unsets(binding.id, value) {
-            crate::mode::with_tuple(tuple, || {
-                exact_runner::bridge::set_binding_style(&mut style, &binding, value, plan)
-            })
-            .map_err(|e| format!("{e:?}"))?;
-            paired |= paired_shadow(&style);
-        }
-        Ok(String::new())
-    });
-    paired
 }
 
 /// How a printed row's value becomes CSS text.
@@ -280,7 +211,7 @@ const fn printed() -> usize {
 
 /// The CSS name declared by Contract, except legacy clamp and rows authored
 /// through a shorthand. Their output names belong to this projection.
-const fn css_name(id: StyleId) -> &'static str {
+pub(crate) const fn css_name(id: StyleId) -> &'static str {
     match id {
         StyleId::TintColor => return "color",
         StyleId::LineClamp => return "-webkit-line-clamp",

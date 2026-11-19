@@ -172,16 +172,6 @@ fn cli_selection(web: bool) {
         "selection-cli"
     });
     fixture(&scratch.0);
-    if web {
-        // The emitter refuses mode projection before a page exists. Keep the
-        // accepted class and state leg separate from that pending projection.
-        let source = include_str!("style_origins/selection.contract");
-        std::fs::write(
-            scratch.0.join("app.contract"),
-            source.lines().take(17).collect::<Vec<_>>().join("\n") + "\n",
-        )
-        .unwrap();
-    }
     let app = scratch.0.clone();
     let dir = exact_session::default_dir(&app).unwrap();
     let hosts = exact_session::Hosts::default().carrier(
@@ -197,11 +187,8 @@ fn cli_selection(web: bool) {
         };
         let opened = words("open", &["/"]);
         assert_eq!(opened["verdict"], "pass", "{opened}");
-        for revision in 0..2 {
+        for (step, revision) in [0, 1, 0].into_iter().enumerate() {
             for (id, property, lines, reason) in CASES {
-                if web && id == "mode" {
-                    continue;
-                }
                 let named = words("why", &[id, property]);
                 assert_eq!(named["verdict"], "pass", "{named}");
                 let trace = &named["result"]["why"]["style"];
@@ -214,7 +201,7 @@ fn cli_selection(web: bool) {
                     assert_eq!(&numbered["result"]["why"]["style"], trace, "{numbered}");
                 }
             }
-            if revision == 0 {
+            if step < 2 {
                 assert_eq!(words("press", &["flip"])["verdict"], "pass");
             }
         }
@@ -232,46 +219,6 @@ fn selected_declarations_reach_cli_by_id_and_number() {
 #[ignore = "real browser selection acceptance runs hourly"]
 fn hourly_selected_declarations_reach_web_by_id_and_number() {
     cli_selection(true);
-}
-
-#[test]
-#[ignore = "mode publication acceptance runs hourly"]
-fn hourly_mode_projection_gap_is_named_at_both_initial_states() {
-    use std::sync::Arc;
-    for on in [false, true] {
-        let scratch = support::Scratch::new(if on { "mode-true" } else { "mode-false" });
-        fixture(&scratch.0);
-        let source = include_str!("style_origins/selection.contract");
-        assert_eq!(source.matches("state on = false").count(), 1);
-        std::fs::write(
-            scratch.0.join("app.contract"),
-            source.replace("state on = false", &format!("state on = {on}")),
-        )
-        .unwrap();
-        let dir = exact_session::default_dir(&scratch.0).unwrap();
-        let hosts = exact_session::Hosts::default().carrier(
-            "web",
-            Arc::new(|app, dir| Ok(Box::new(exact_session_web::Web::launch_at(app, dir)?))),
-        );
-        exact_session::start_for(
-            Some(&scratch.0),
-            &dir,
-            exact_session::interim_for(&scratch.0, &dir),
-            hosts,
-        )
-        .unwrap();
-        let result = support::exact(&scratch.0, &["open", "web", "/"]);
-        exact_session::close(&dir).unwrap();
-        let result = result.unwrap();
-        assert_ne!(result["verdict"], "pass");
-        assert!(
-            result["findings"][0]["message"]
-                .as_str()
-                .unwrap()
-                .contains("style mode projection"),
-            "{result}"
-        );
-    }
 }
 
 #[test]

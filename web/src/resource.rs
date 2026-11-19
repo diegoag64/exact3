@@ -3,7 +3,7 @@ pub(crate) use crate::expr::expr;
 use crate::expr::{lower, Scope};
 use crate::projection::props;
 use crate::{active, census::Census, plan::Plan, projection::Page};
-use exact_kernel::{NodeType, PropId};
+use exact_kernel::{NodeType, PropId, StyleId};
 use exact_plan::{ArmsId, BindingKind, Code, NodesId, Opcode, RegionKind};
 type Checked<T> = Result<T, String>;
 #[path = "view-arms.rs"]
@@ -19,9 +19,29 @@ pub(crate) fn link_color(plan: &Plan, b: &exact_plan::BindingsRow, tag: &str) ->
             Ok(crate::lowering::Expr::Text(_))
         )
 }
+fn sets_scheme(binding: &exact_plan::BindingsRow) -> bool {
+    binding.kind == BindingKind::Style && binding.id == StyleId::ColorScheme as u16
+}
+
+fn scheme_color(css: String, themed: bool, boundary: bool) -> Checked<String> {
+    let value = css
+        .strip_prefix("color:")
+        .ok_or("a scheme boundary needs a colour declaration")?;
+    if matches!(value, "inherit;" | "unset;") {
+        return Ok(if boundary {
+            "color:var(--exact-inherited-ink,inherit);".into()
+        } else {
+            css
+        });
+    }
+    let inherited = if themed { value } else { "initial;" };
+    Ok(format!("{css}--exact-inherited-ink:{inherited}"))
+}
+
 pub(crate) fn live(plan: &Plan, snapshot: bool) -> bool {
     !snapshot
-        && (props::live(plan)
+        && (crate::mode::changing(plan)
+            || props::live(plan)
             || crate::projection::nodes::controlled(plan)
             || crate::commands::enabled(plan)
             || crate::active::events::multiple(plan)
@@ -54,6 +74,7 @@ pub(crate) fn has_live_shadow(plan: &Plan) -> bool {
 }
 fn transactional_fact(plan: &Plan) -> bool {
     plan.facts.live_shadow
+        || crate::mode::changing(plan)
         || sources::platforms(plan)
         || props::live(plan)
         || crate::projection::nodes::controlled(plan)
@@ -208,6 +229,9 @@ fn nested(
     scope: &Scope,
 ) -> Checked<String> {
     let mut rows = vec![];
+    let scheme_ink = *plan.facts.scheme_ink.get_or_init(|| {
+        !plan.theme.is_empty() && plan.bindings.iter().any(|binding| sets_scheme(&binding))
+    });
     // A covered entry is inert, as the scene reads it: its navigation key is not its outlet's.
     let key = |n: &exact_plan::NodesRow, id: PropId| {
         n.bindings
@@ -228,7 +252,13 @@ fn nested(
             .get()
             .and_then(|shapes| shapes.site(id).map(|site| (shapes, site)));
         let node_site = id;
-        let tuple = crate::mode::folded(plan, NodesId(id as u32));
+        let node_id = NodesId(id as u32);
+        let folded = crate::mode::folded(plan, node_id);
+        let boundary = folded.is_none() && crate::mode::has_pin(plan, node_id);
+        let (mode, tuples) = match folded {
+            Some(tuple) => (String::new(), [tuple].into()),
+            None => crate::mode::compose(plan, node_id, scope)?,
+        };
         census.take(
             format!("node:{id}"),
             crate::active::events::reach::admit(plan, id),
@@ -255,6 +285,9 @@ fn nested(
         let pressable = node.node_type == NodeType::Pressable as u8 && tag == "button";
         let (mut attrs, mut styles, mut text, mut press, mut inert) =
             (vec![], vec![], None, "null".to_string(), String::new());
+        if boundary {
+            attrs.push(format!("'data-exact-mode':{mode}"));
+        }
         if plan.facts.authored_tab_keys.contains(&(id as u32)) {
             attrs.push("'data-exact-key':''".into());
         }
@@ -281,6 +314,15 @@ fn nested(
             attrs.push("type:\"button\"".into());
             styles.push(quote(crate::projection::RESET));
         }
+        let scheme_boundary = scheme_ink
+            && node
+                .bindings
+                .iter()
+                .map(|id| plan.binding(id))
+                .any(|b| sets_scheme(&b));
+        if scheme_boundary {
+            styles.push(quote("color:var(--exact-inherited-ink,revert);"));
+        }
         let mut declared = exact_kernel::StyleMask::EMPTY;
         for id in node.bindings.iter() {
             let b = plan.binding(id);
@@ -299,7 +341,7 @@ fn nested(
                     }
                 };
                 if b.kind == BindingKind::Style {
-                    if b.id == exact_kernel::StyleId::Mode as u16 && tuple.is_some() {
+                    if crate::mode::pin(&b) {
                         return Ok(());
                     }
                     if !crate::projection::nodes::keep_style(tag, b.id, b.written) {
@@ -321,34 +363,39 @@ fn nested(
                         )
                         .map_err(|e| format!("{e:?}"))?;
                         let color = crate::projection::styles::declaration(&style, style_id, plan)?;
+                        let color = if scheme_ink {
+                            scheme_color(color, false, scheme_boundary)?
+                        } else {
+                            color
+                        };
+                        let inherit = if scheme_boundary {
+                            "color:var(--exact-inherited-ink,inherit);"
+                        } else {
+                            "color:inherit;"
+                        };
                         let value = read(census);
                         let value = keep(census, value)?;
-                        let ink = format!("((v)=>{{if(v==='inherit')return 'color:inherit;';if(v==='LinkText')return {};throw Error('A live routed link tint needs LinkText or inherit')}})({value})",quote(&color));
+                        let ink = format!("((v)=>{{if(v==='inherit')return '{inherit}';if(v==='LinkText')return {};throw Error('A live routed link tint needs LinkText or inherit')}})({value})",quote(&color));
                         link_ink = Some(ink.clone());
                         styles.push(ink);
                         census.record(format!("binding {}", id.0), "script");
                         return Ok(());
                     }
                     let css = crate::expr::finite(plan, b.expr, scope, &mut |value| {
-                        let mut style = exact_kernel::StyleProps::default();
-                        let (result, names) = exact_kernel::style::theme::recorded(|| {
-                            if exact_runner::bridge::unsets(b.id, value) {
-                                Ok(exact_kernel::StyleId::from_bit(b.id as u32)
-                                    .expect("validated style"))
-                            } else {
-                                crate::mode::with_tuple(tuple, || {
-                                    exact_runner::bridge::set_binding_style(
-                                        &mut style, &b, value, plan,
-                                    )
-                                })
-                            }
-                        });
-                        let id = result.map_err(|e| format!("{e:?}"))?;
-                        if !names.is_empty() {
-                            tokens.insert(id.name(), value.text().to_string());
+                        let (css, themed) = crate::mode::leaf(plan, &b, value, &tuples, census)?;
+                        census.root_height |= parent.is_none() && css.root_height;
+                        census.paired_shadow |=
+                            census.mounted_shadows.contains(&node_site) && css.paired_shadow;
+                        if themed {
+                            let name = exact_kernel::StyleId::from_bit(b.id as u32).unwrap().name();
+                            tokens.insert(name, value.text().to_string());
                         }
-                        crate::projection::styles::declaration(&style, id, plan)
-                            .map(|css| quote(&css))
+                        let css = if scheme_ink && b.id == StyleId::TextColor as u16 {
+                            scheme_color(css.text, themed, scheme_boundary)?
+                        } else {
+                            css.text
+                        };
+                        Ok(quote(&css))
                     })?;
                     if heading.is_some() || pressable {
                         declared.set(
@@ -480,9 +527,14 @@ fn nested(
         if kind.as_deref() == Some("range") {
             attrs.sort_by_key(|a| usize::from(a.starts_with("value:")));
         }
+        let mut choice = String::new();
         if let Some(site) = census.sites.get_mut(id) {
             if let Some(selection) = crate::provenance::selection_expression(site, scope)? {
-                attrs.push(format!("'data-selection':{selection}"));
+                if crate::mode::changing(plan) {
+                    choice = format!(",selection:()=>{selection}");
+                } else {
+                    attrs.push(format!("'data-selection':{selection}"));
+                }
             }
             site["site"]["tokens"] = serde_json::json!(tokens.into_iter().collect::<Vec<_>>());
             let id_expr =
@@ -633,7 +685,11 @@ fn nested(
             format!("children:{}", {
                 let children = nested(plan, Some(NodesId(id as u32)), node.arm, census, scope)?;
                 let children = if tag == "select" {
-                    let children = format!("[{{tag:'option',key:'b{id}'+k,attrs:{{'data-control-blank':'',role:'none',hidden:'',disabled:''}},text:''}},...{children}]");
+                    format!("[{{tag:'option',key:'b{id}'+k,attrs:{{'data-control-blank':'',role:'none',hidden:'',disabled:''}},text:''}},...{children}]")
+                } else {
+                    children
+                };
+                let children = if tag == "select" || boundary {
                     crate::bindings::options(plan, id, scope, children, census)?
                 } else {
                     children
@@ -708,7 +764,7 @@ fn nested(
             |(_, site)| format!("'n'+s[{}]+k", site.level),
         );
         let row = format!(
-            "{{tag:'{tag}'{}{},key:{key},attrs:{{{}}},{content}{interaction}{event}{inert}{scroll_frame}}}",
+            "{{tag:'{tag}'{}{},key:{key},attrs:{{{}}},{content}{interaction}{event}{inert}{scroll_frame}{choice}}}",
             if namespace == crate::projection::nodes::SVG {
                 format!(",ns:{}", quote(namespace))
             } else {

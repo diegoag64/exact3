@@ -93,11 +93,13 @@ pub(crate) fn project(
         census.sites = provenance::sites(plan, map, app).map_err(unsupported)?;
     }
     let mut page = Page {
-        root_height: live && styles::root_height(plan),
         head: runner.head(),
         ..Page::default()
     };
     census.layout_defaults = styles::LayoutDefaults::default();
+    census.root_height = false;
+    census.paired_shadow = false;
+    census.mounted_shadows.clear();
     if crate::resource::sources::platforms(plan) {
         let mut selected = crate::plan::Plan::new(plan);
         selected.facts.route_arms =
@@ -150,6 +152,8 @@ pub(crate) fn project(
             let result = crate::resource::script(plan, &mut page, context.census);
             context.census.take("plan:script", result, ());
         }
+        page.root_height |= context.census.root_height;
+        page.paired_shadow |= context.census.paired_shadow;
         page.activation =
             crate::head::wire(plan, page.activation, context.census).map_err(unsupported)?;
         if context.census.refusals.is_empty() {
@@ -296,15 +300,19 @@ fn emit_checked(
     let css = styles(&node, site.0, plan, census)
         .map(|css| format!("{reset}{css}"))
         .map_err(|e| unsupported(format!("Node {} needs {e}", site.0)).range(range.clone()))?;
-    if !page.paired_shadow {
-        page.paired_shadow = styles::paired_shadow(node.style)
-            || *live && styles::paired_shadow_alternative(plan, site);
+    page.paired_shadow |= styles::paired_shadow(node.style);
+    if *live && !page.paired_shadow {
+        census.mounted_shadows.insert(site.0 as usize);
     }
     let mut attrs = if *live {
         format!(" data-k=\"n{}\"", site.0)
     } else {
         String::new()
     } + if pressable { " type=\"button\"" } else { "" };
+    if *live && crate::mode::has_pin(plan, site) && crate::mode::folded(plan, site).is_none() {
+        let tuple = crate::mode::words(plan, runner.tuple_at(node.id)).join(" ");
+        attrs.push_str(&format!(" data-exact-mode=\"{}\"", escape(&tuple)));
+    }
     if plan.facts.authored_tab_keys.contains(&site.0) {
         attrs.push_str(" data-exact-key=\"\"");
     }
@@ -517,7 +525,7 @@ fn styles(
     let mut css =
         nodes::default_css(node.node_type, node.style.mask.has(StyleId::OverflowY)).to_owned();
     for id in node.style.mask.union(node.style.written).iter() {
-        if id == StyleId::Mode && crate::mode::folded(plan, exact_plan::NodesId(site)).is_some() {
+        if id == StyleId::Mode {
             continue;
         }
         if !nodes::keep_style(
