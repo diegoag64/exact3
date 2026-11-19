@@ -77,17 +77,8 @@ pub(crate) fn entry_depth(plan: &Plan, code: Code) -> Option<u64> {
     .then_some(entry.args[0])
 }
 
-const DOM_HOOKS: &[(&str, &str)] = &[
-    ("if(!node._door){", "routeScrollAdd(node);"),
-    (
-        "node._press=row.press;",
-        "if(row.scrollFrame!==undefined)routeScrollFrames.set(node,row.scrollFrame);",
-    ),
-    (
-        "for(const node of old.values())node.remove();",
-        "if(parent===r)routeScrollMounted();",
-    ),
-];
+const MOUNT: &str = "if(!node._door){";
+const ROW: &str = "node._press=row.press;";
 
 const RESTORE_HOOKS: &[(&str, &str)] = &[
     (
@@ -108,25 +99,33 @@ pub(crate) fn runtime(mut source: String) -> Result<String, String> {
     Ok(source)
 }
 
-pub(crate) fn dom(mut source: String) -> Result<String, String> {
-    for (anchor, after) in DOM_HOOKS {
-        source = replace_once(&source, anchor, &format!("{anchor}{after}"))?;
-    }
-    let remove = DOM_HOOKS[2].0;
+pub(crate) fn dom(source: String, remove: &str, inert: &str) -> Result<String, String> {
+    let source = replace_once(&source, MOUNT, &format!("{MOUNT}routeScrollAdd(node);"))?;
+    let row = format!("{ROW}{inert}");
+    let source = replace_once(
+        &source,
+        &row,
+        &format!(
+            "{row}if(row.scrollFrame!==undefined)routeScrollFrames.set(node,row.scrollFrame);"
+        ),
+    )?;
     replace_once(
         &source,
         remove,
-        &format!("if(old.size)routeScrollDrop(old.values());{remove}"),
+        &format!(
+            "if(old.size)routeScrollDrop(old.values());{remove}if(parent===r)routeScrollMounted();"
+        ),
     )
 }
 
 #[test]
 fn seeded_scroller_lifecycle_hooks_require_one_anchor() {
     let source = &crate::control_emission::row_runtime();
-    assert!(dom(source.into()).is_ok());
-    for (anchor, _) in DOM_HOOKS {
+    let remove = "for(const node of old.values())node.remove();";
+    assert!(dom(source.into(), remove, "").is_ok());
+    for anchor in [MOUNT, ROW, remove] {
         for seed in [String::new(), anchor.repeat(2)] {
-            assert!(dom(source.replace(anchor, &seed))
+            assert!(dom(source.replace(anchor, &seed), remove, "")
                 .unwrap_err()
                 .contains(anchor));
         }

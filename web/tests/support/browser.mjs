@@ -26,9 +26,12 @@ export async function selectByTyping(evaluate, send, letter, value, label) {
   await evaluate(`{
     const select = document.querySelector('select');
     globalThis.selectInput = null;
-    select.addEventListener('input', event => {
+    const capture = event => {
+      if (event.target !== select) return;
+      document.removeEventListener('input', capture, true);
       selectInput = [event.isTrusted, select.value, select.selectedOptions[0]?.text];
-    }, {capture: true, once: true});
+    };
+    document.addEventListener('input', capture, true);
     select.focus();
   }`);
   const upper = letter.toUpperCase();

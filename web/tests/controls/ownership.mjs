@@ -78,7 +78,8 @@ function publish(app, output, sequence, development, beside, prelude = '') {
 function modelPlan(q, beside) {
   const controls = Object.values(q.world.controls).map(c => ({
     kind: c.kind,
-    bound: c.literal === undefined,
+    bound: c.literal === undefined && !c.unbound,
+    editable: c.editable,
     on: Object.keys(c.on ?? {}),
     // The driver associates reset controls with a form after publication.
   }));
@@ -120,7 +121,8 @@ try {
       failures.push(`${label}: publisher selects ${JSON.stringify([reported, reportedControls])}, model selects ${JSON.stringify([expected, expectedControls])}`);
     }
   }
-  if (fixtures !== 400) failures.push(`accepted ${fixtures} fixture pages, expected 400`);
+  const expectedPages = sequences.filter(q => !q.emitted).length * 4;
+  if (fixtures !== expectedPages) failures.push(`accepted ${fixtures} fixture pages, expected ${expectedPages}`);
   const routed = { world: { slots: { field: 'Cold' }, controls: { field: {} } }, events: [['activate']] };
   const routes = 'routes nav\n  home "/" render=build\n  away "/away" render=build\n  notfound render=build\n';
   for (const development of [false, true]) {

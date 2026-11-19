@@ -508,7 +508,10 @@ fn nested(
                 census.record(key, "script");
             }
         }
-        let controlled = crate::projection::nodes::needs_control(plan, id, &node);
+        let control = crate::control::row_kind(plan, id, &node);
+        if crate::control::readonly(plan, id, &node) {
+            attrs.push("readonly:''".into());
+        }
         if let Some(marker) = census
             .layout_defaults
             .mark(heading.is_some(), pressable, declared)
@@ -516,7 +519,7 @@ fn nested(
             attrs.push(format!("'data-exact-layout':'{marker}'"));
         }
         let kind = props::literal(plan, id, PropId::Type);
-        if controlled
+        if control == 1
             && kind.as_deref() == Some("checkbox")
             && !props::has_prop(plan, id, PropId::Checked)
         {
@@ -775,7 +778,7 @@ fn nested(
             } else {
                 String::new()
             },
-            if controlled { ",control:1" } else { "" },
+            ["", ",control:1", ",control:2"][control as usize],
             attrs.join(",")
         );
         let row = match shell_children {

@@ -362,6 +362,9 @@ fn emit_checked(
     ) {
         attrs.push_str(&format!(" data-exact-layout=\"{marker}\""));
     }
+    if *live && crate::control::readonly(plan, site.0 as usize, &plan.node(site)) {
+        attrs.push_str(" readonly");
+    }
     let stepped_range = props::stepped_range(plan, site.0 as usize);
     if stepped_range {
         attrs.push_str(&format!(

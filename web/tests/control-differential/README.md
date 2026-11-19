@@ -46,10 +46,12 @@ Rust publishes and replays in bounded batches and keeps the report order.
 | Route and Back | Check the runner's accepted location and projection. Chromium owns its history and the browser carrier may enter a turn for a repeated navigation attempt that creates no runner delivery. The control-turn count excludes navigation steps. The read count still includes them. [History](https://html.spec.whatwg.org/multipage/nav-history-apis.html#the-history-interface) |
 | Range projection | Replay validates accepted numbers through the runner. The displayed number comes from assigning the runner's bound value to a separate native range with the fixture's authored attributes. The range-state algorithm constrains the native property to its bounds and step. The runner's nine-decimal calculation and the browser's property can differ even when the native element is correct. [Range state](https://html.spec.whatwg.org/dev/input.html#range-state-(type=range)) |
 
-An unread control may retain a native edit until an accepted turn. A change
-reader retains its pending browser value across an unrelated turn when the
-accepted value stays equal. The rebuilt comparison covers settled projections
-and skips temporary browser state.
+The hook writer settles an unread discrete edit at its input notification.
+Its change reader keeps an offer across unrelated turns and retires it when
+the platform cancels the edit. The differential records those decisions
+where the runner's observation differs (LLP 1172.011.000 D5 and D7).
+The rebuilt comparison covers settled projections and skips temporary
+browser state.
 Values sent by a reader pass through the runner's control validation and the
 kernel's range or select rules.
 
@@ -80,7 +82,7 @@ at the last step.
 | Case | Prefix | Clean → seeded |
 | --- | --- | --- |
 | Range final clamp | Home | Accepted number `1e-10` → `0` |
-| Cancellation mark on a fresh gesture | input, cancel, Home | Seen choice `a` → `b` |
+| Cancellation mark on a fresh gesture | input, Escape, Home | Seen choice `a` → `b` |
 | Unread checkbox repair | input, bump | Checked `false` → `true` |
 | Range with hexadecimal step | ArrowRight | Accepted number `1` → `0` |
 | Closed select Escape | Escape, change | Accepted choice `c` → `b` |

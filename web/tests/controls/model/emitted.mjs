@@ -41,6 +41,24 @@ import { pageWalk } from './walks.mjs';
 const here = import.meta.dirname, repo = resolve(here, '../../../..');
 const exact = process.env.EXACT_BIN ?? join(repo, 'target/debug/exact');
 const candidate = process.env.EXACT_CONTROL_SUBJECT === 'candidate', tracing = !!process.env.EXACT_CONTROL_TRACE;
+const sliceTwo = process.argv.includes('--slice-2');
+const workCases = sequences.filter(q => /^work-(unrelated|owed)-(8|512)$/.test(q.id));
+const sliceCases = /^(own|turn|ime|end)-/;
+const inputOnly = {...sequences.find(q => q.id === 'ime-held-input'), id: 'ime-input-only'};
+const extraCases = ['end-token', 'end-unread-editable', 'end-unread-editable-turn', inputOnly.id];
+const workSeed = process.argv.includes('--seed-control-work');
+const scanSeed = process.argv.includes('--seed-control-scan');
+const tokenSeed = process.argv.includes('--seed-control-token');
+const controlSeeds = [
+  ['--seed-control-ime', 'ime-update-heard', 'if(input&&n.composing){', 'if(input&&n.composing){return;'],
+  ['--seed-control-return', 'return-restored-no-reader', "if(hidden||e.persisted||performance", "if(true||e.persisted||performance"],
+  ['--seed-control-input-only', inputOnly.id, "if(n.composing){", "if(n.composing){if(n.composing)return;"],
+];
+
+function once(source, anchor, replace) {
+  if (source.split(anchor).length !== 2) throw Error('seed needs exactly one ' + anchor);
+  return source.replace(anchor, replace);
+}
 
 // ---- A fixture for a sequence's world: one state per slot, one node per control, one button per
 // turn the sequence runs, and one text per slot to read it back.
@@ -67,12 +85,13 @@ export function contract(q, ballast = false) {
   for (const name of lock) state['lock_' + name] = controls[name].disabled === true;
   for (const name of max) state['max_' + name] = controls[name].max;
   for (const [name, c] of Object.entries(controls)) {
-    const kind = c.kind ?? 'text', slot = c.literal !== undefined || c.derive ? null : c.bind ?? name, props = [];
+    const kind = c.kind ?? 'text', slot = c.unbound || c.literal !== undefined || c.derive ? null : c.bind ?? name, props = [];
     for (const [event, h] of Object.entries(c.on ?? {})) {
       const payload = event === 'input' || event === 'change', word = Array.isArray(h) ? h[0] : h, body = [];
       const take = () => { if (payload && slot) body.push(`${slot} = v`); };
       if (word === 'refuse' || word === 'throw') { take(); body.push('boom = 1 / zero'); } // the assignment shows the turn was refused, not kept
       else if (word === 'set') body.push(`${slot} = ${lit(h[1])}`);
+      else if (word === 'store') body.push(`${h[1]} = v`);
       else if (word === 'cap') body.push(`${slot} = v > ${h[1]} ? ${h[1]} : v`);
       else if (word === 'also') { take(); body.push(`${h[1]} = ${lit(h[2])}`); }
       else if (word === 'gone') { take(); body.push(`show_${name} = false`); }
@@ -88,11 +107,12 @@ export function contract(q, ballast = false) {
       actions.push(`  action ${name}_${event}${params}`, ...body.map((l) => '    ' + l));
       props.push(`${PROP[event]}=${name}_${event}`);
     }
+    if (c.editable) props.push("readonly=false");
     if (lock.has(name)) props.push(`disabled=lock_${name}`);
     props.push(`aria-label="${name}" testId="${name}"`);
     const value = c.literal !== undefined ? lit(c.literal) : c.derive ? `\`\${${c.derive[1]} > ${c.derive[2]} ? ${c.derive[2]} : ${c.derive[1]}}\`` : slot;
     const pad = show.has(name) ? '        ' : '      ', lines = [];
-    if (kind === 'text') lines.push(`input value=${value} ${props.join(' ')}`);
+    if (kind === 'text') lines.push(`input ${c.unbound ? '' : `value=${value} `}${props.join(' ')}`);
     else if (kind === 'checkbox') lines.push(`input type="checkbox" checked=${value} ${props.join(' ')}`);
     else if (kind === 'range') lines.push(`input type="range" value=${value} min=${c.min} max=${max.has(name) ? 'max_' + name : c.max} step=${c.step} ${props.join(' ')}`);
     else lines.push(`select value=${value} ${props.join(' ')}`, ...(c.options ?? ['a', 'b', 'c']).map((o) => `  option "${o}" value="${o}"`));
@@ -114,7 +134,10 @@ export function contract(q, ballast = false) {
   }
   // The direct writers publish no conditional, no boolean and no comparison; one handled checkbox
   // selects the writer that does.
-  if (ballast) {
+  if (ballast === 'select') {
+    state.ballast = 'a';
+    view.push('      select value=ballast aria-label="ballast"', '        option "a" value="a"');
+  } else if (ballast) {
     state.ballast = false;
     actions.push('  action ballast_input(v: bool)', '    ballast = v');
     view.push('      input type="checkbox" checked=ballast input=ballast_input aria-label="ballast"');
@@ -141,15 +164,18 @@ function publish(source, development) {
 }
 
 // The writers a page's script carries, by the text only each one has.
-const WRITERS = { direct: ".querySelector('[data-x=", rows: 'function input(', hooks: 'function controlRun(', editor: 'function editValue(', resource: "setAttribute('value'" };
+const WRITERS = { direct: ".querySelector('[data-x=", rows: 'function input(', hooks: 'function controlPublish(', editor: 'function editValue(', resource: "setAttribute('value'" };
 const writers = (script) => Object.entries(WRITERS).filter(([, mark]) => script.includes(mark)).map(([name]) => name).join('+') || 'none';
 
 // ---- The driver: one event as the browser's input, or as a dispatched event over a set value.
 // The driver's own reads of a control are not the page's: `controlWork.own` says whose they are.
 const PROBE = `globalThis.pageErrors=[];globalThis.pageEvents=[];addEventListener('error',e=>pageErrors.push(e.message));
-  globalThis.controlWork={touches:0,own:0};for(const [type,name] of [[HTMLSelectElement,'selectedIndex'],[HTMLSelectElement,'value'],[HTMLInputElement,'checked'],[HTMLInputElement,'value']]){
-    const d=Object.getOwnPropertyDescriptor(type.prototype,name);Object.defineProperty(type.prototype,name,{...d,get(){if(!controlWork.own)controlWork.touches++;return d.get.call(this)},set(v){if(!controlWork.own)controlWork.touches++;return d.set.call(this,v)}})}`;
-const READ = `(() => { controlWork.own++; try { const out = { host: {}, slots: {}, ran: {}, errors: globalThis.pageErrors, touches: controlWork.touches };
+  globalThis.controlWork={touches:0,reads:0,writes:0,scans:0,own:0};
+  const query=Element.prototype.querySelectorAll;
+  Element.prototype.querySelectorAll=function(selector){if(!controlWork.own&&/^(?:input|select)(?:, *(?:input|select))*$/.test(selector))controlWork.scans++;return query.call(this,selector);};
+  for(const [type,name] of [[HTMLSelectElement,'selectedIndex'],[HTMLSelectElement,'value'],[HTMLInputElement,'checked'],[HTMLInputElement,'value']]){
+    const d=Object.getOwnPropertyDescriptor(type.prototype,name);Object.defineProperty(type.prototype,name,{...d,get(){if(!controlWork.own){controlWork.touches++;controlWork.reads++;}return d.get.call(this)},set(v){if(!controlWork.own){controlWork.touches++;controlWork.writes++;}return d.set.call(this,v)}})}`;
+const READ = `(() => { controlWork.own++; try { const out = { host: {}, slots: {}, ran: {}, errors: globalThis.pageErrors, touches: controlWork.touches, reads: controlWork.reads, writes: controlWork.writes, scans:controlWork.scans, visits: document.body.turnWork?.controlVisits ?? globalThis.controlWork.visits ?? 0 };
   for (const n of document.querySelectorAll('[data-testid]')) { const id = n.dataset.testid;
     if (id.startsWith('slot-')) out.slots[id.slice(5)] = n.textContent;
     else if (id.startsWith('ran-')) out.ran[id.slice(4)] = n.textContent;
@@ -160,10 +186,20 @@ async function drive(browser, server, q, development, ballast, walkModel) {
   if (page.refused && !ballast) { ballast = true; ({ source, buttons } = contract(q, true)); page = publish(source, development); }
   if (page.refused) return { refused: page.refused };
   // A page that ships no script has nothing to activate.
-  const [cold, rest] = page.html.split('<script>'), [script, tail] = rest?.split('</script>') ?? ['', ''];
+  const [cold, rest] = page.html.split('<script>');
+  let [script, tail] = rest?.split('</script>') ?? ['', ''];
+  if (scanSeed && workCases.includes(q))
+    script = once(script, 'function turn(body){', "function turn(body){r.querySelectorAll('input,select');");
+  if (workSeed && workCases.includes(q)) {
+    script = once(script, 'function turn(body){', "function turn(body){for(const n of r.querySelectorAll('input'))void n.value;");
+  }
+  if (tokenSeed && q.id === 'end-token') script = once(script, '&&n._edit===edit', '');
   // The page activates itself as it loads unless the sequence acts before activation.
   const self = q.events[0]?.[0] === 'activate';
-  server.html = self ? page.html : cold + tail;
+  const seed = ballast && controlSeeds.find(([flag, id]) => id === q.id && process.argv.includes(flag));
+  if (seed) script = once(script, seed[2], seed[3]);
+  const seeded = seed || (workSeed || scanSeed) && workCases.includes(q) || tokenSeed && q.id === 'end-token';
+  server.html = self ? seeded ? cold + '<script>' + script + '</script>' + tail : page.html : cold + tail;
   const { targetId, sessionId } = await browser.page(), send = (m, p = {}) => browser.cdp.send(m, p, sessionId);
   const evaluate = async (expression) => {
     const r = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
@@ -185,7 +221,8 @@ async function drive(browser, server, q, development, ballast, walkModel) {
   const loaded = async () => { for (let i = 0; i < 400 && !(await e("document.readyState==='complete'").catch(() => false)); i++) await new Promise((r) => setTimeout(r, 10)); };
   const mouse = async (type, name, value) => send('Input.dispatchMouseEvent', { type, ...(last = value === undefined ? last : await at(name, value)), button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1 });
   let last = null;
-  let typing = 'lands', touched = 0;
+  let typing = 'lands', previous = { touches: 0, reads: 0, writes: 0, visits: 0, scans: 0 };
+  let started;
   const steps = [];
   // The page's text as the world's values.
   const read = (seen) => {
@@ -197,20 +234,21 @@ async function drive(browser, server, q, development, ballast, walkModel) {
       (ran[`${name}.${event}`] ??= {})[what] = what === 'n' ? Number(v) : k === 'checkbox' ? v === 'true' : k === 'range' ? Number(v) : v;
     }
     for (const [id, r] of Object.entries(ran)) if (!r.n) delete ran[id]; // A handler that has not run has no payload.
-    return { host, slots, ran, errors: seen.errors, touches: seen.touches };
+    return { ...seen, host, slots, ran };
   };
   // After each event the page settles and is read.
   const settle = async () => {
     await evaluate('new Promise((done) => setTimeout(done, 5))');
     const now = read(await evaluate(READ));
-    steps.push({ ...now, touches: now.touches - touched, ...(tracing ? { events: await evaluate('pageEvents.splice(0)') } : {}) });
-    touched = now.touches;
+    const counts = Object.fromEntries(Object.keys(previous).map((key) => [key, now[key] - previous[key]]));
+    steps.push({ ...now, ...counts, ms: performance.now() - started, ...(tracing ? { events: await evaluate('pageEvents.splice(0)') } : {}) });
+    for (const key of Object.keys(previous)) previous[key] = now[key];
   };
   try {
     await send('Page.enable');
     await send('Page.addScriptToEvaluateOnNewDocument', { source: `${PROBE}
       if(${tracing})for(const t of ['beforeinput','input','change','compositionstart','compositionend','focusout','pointercancel','touchcancel','reset','click'])
-        addEventListener(t,e=>pageEvents.push(t+' '+(e.target.dataset?.testid??'')+' '+JSON.stringify(e.target.type==='checkbox'?e.target.checked:e.target.value)),true);` });
+        addEventListener(t,e=>{controlWork.own++;try{pageEvents.push(t+' '+(e.target.dataset?.testid??'')+' '+JSON.stringify(e.target.type==='checkbox'?e.target.checked:e.target.value))}finally{controlWork.own--}},true);` });
     if (touch) await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
     await send('Page.navigate', { url: server.url.href });
     await loaded();
@@ -218,6 +256,7 @@ async function drive(browser, server, q, development, ballast, walkModel) {
       await act(`${el('t')}.addEventListener('beforeinput', e => e.preventDefault())`);
     }
     for (const event of q.events) {
+      started = performance.now();
       const [kind, name, a, b] = event;
       if (buttons.has(JSON.stringify(event))) {
         if (kind === 'bounds') limits[name] = a.max;
@@ -236,7 +275,12 @@ async function drive(browser, server, q, development, ballast, walkModel) {
       else if (kind === 'autofill') { if (await usable(name)) await fire(name, a, ['input', 'change']); }
       else if (kind === 'silent' || kind === 'restore') await e(`(() => { const n = ${el(name)}; if (n) ${set(name, a)}; })()`);
       else if (kind === 'key') { if (await e(`document.activeElement === ${el(name)}`)) await key('Shift', 'ShiftLeft', 16); }
-      else if (kind === 'click') await act(`${el(name)}?.click()`);
+      else if (kind === 'click') {
+        if (a === 'stopped') {
+          await e(`{const n=${el(name)};n.parentElement.addEventListener('input',e=>e.stopPropagation(),{once:true});n.focus();}`);
+          await key(' ', 'Space', 32);
+        } else await act(`${el(name)}?.click()`);
+      }
       else if (kind === 'pick') { if (await usable(name) && String(await e(`${el(name)}.value`)) !== String(a)) await fire(name, a, ['input', 'change']); }
       else if (kind === 'offer') {
         // The platform reverts an offered choice on Escape; the fixture's select is closed, so the driver does it.
@@ -246,7 +290,7 @@ async function drive(browser, server, q, development, ballast, walkModel) {
       else if (kind === 'change') await fire(name, undefined, ['change']);
       else if ((kind === 'down' || kind === 'move') && !(await usable(name))) { await settle(); continue; }
       else if (kind === 'down' || kind === 'move') {
-        await e(`(() => { const n = ${el(name)}; n.addEventListener('input', () => { globalThis.offered = n.value; }, { capture: true, once: true }); globalThis.offered = null; })()`);
+        await e(`(() => { const n = ${el(name)}, offer = e => { if(e.target!==n)return; document.removeEventListener('input',offer,true);globalThis.offered=n.value; }; document.addEventListener('input',offer,true);globalThis.offered=null; })()`);
         // A mouse drag; a sequence that cancels its drag uses a touch, which the platform can cancel.
         const from = Number(await e(`${el(name)}.value`));
         if (touch) {
@@ -257,13 +301,21 @@ async function drive(browser, server, q, development, ballast, walkModel) {
           await mouse('mouseMoved', name, a);
         }
         const offered = await e('globalThis.offered');
-        if (from !== a && (offered === null || Number(offered) !== a)) {
+        if (from !== a && (offered === null || Number(offered) !== a) && !(walkModel && offered === null && !q.world.controls[name].on?.input && !q.world.controls[name].on?.change)) {
           // A walk may reach a browser whose pointer or control has already diverged.
           if (walkModel && against(q, walkModel, { steps, typing }, steps.length).miss) break;
           throw Error(`the drag offered ${offered}, not ${a}`);
         }
-      } else if (kind === 'up') { if (touch) await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); else if (last) { await mouse('mouseReleased'); last = null; } }
-      else if (kind === 'cancel') await send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] });
+      } else if (kind === 'task' && q.id === 'end-token') await act('queuedCancel.forEach(run=>run())');
+      else if (kind === 'up') { if (touch) await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); else if (last) { await mouse('mouseReleased'); last = null; } }
+      else if (kind === 'cancel') {
+        if (q.id === 'end-token') await act(`{
+          const later = window.setTimeout;
+          window.queuedCancel = [];
+          window.setTimeout = (run, delay, ...args) => delay === 0 ? queuedCancel.push(run) : later(run, delay, ...args);
+        }`);
+        await send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] });
+      }
       else if (kind === 'compose') {
         if (!(await e(`document.activeElement === ${el(name)}`))) { await settle(); continue; }
         if (!composing[name]) await e(`(() => { const n = ${el(name)}, i = ${b ? `n.value.indexOf(${JSON.stringify(b)})` : 'n.value.length'}; n.setSelectionRange(i, i + ${b ? b.length : 0}); })()`);
@@ -291,7 +343,7 @@ async function drive(browser, server, q, development, ballast, walkModel) {
         await send('Page.navigateToHistoryEntry', { entryId: h.entries[h.currentIndex - 1].id });
         await new Promise((r) => setTimeout(r, 200));
         await loaded();
-        touched = 0; // A new document counts from nothing.
+        for (const key of Object.keys(previous)) previous[key] = 0;
       }
       else if (kind !== 'task') throw Error('no driven form of ' + kind);
       await settle();
@@ -307,11 +359,16 @@ const PAGES = [['release', false, false], ['development', true, false], ['beside
 // What the sequence states for the published runtime on a page: the model's values, with the
 // keys `main` names replaced. `main.beside` speaks for both builds beside a checkbox.
 const pick = (o) => ({ host: { ...(o.host ?? {}) }, slots: { ...(o.slots ?? {}) } });
-export function stated(q, page, model) {
-  const out = pick(model);
-  if (q.main === 'same') return out;
+function statement(q, page, hooks) {
+  if (q.main === 'same') return 'same';
+  if (hooks && q.main.hooks !== undefined) return q.main.hooks;
   const keyed = ['release', 'development', 'beside'].some((k) => k in q.main);
-  const m = !keyed ? q.main : q.main[page.startsWith('beside') ? 'beside' : page] ?? {};
+  return !keyed ? q.main : q.main[page.startsWith('beside') ? 'beside' : page] ?? {};
+}
+export function stated(q, page, model, hooks) {
+  const out = pick(model);
+  const m = statement(q, page, hooks);
+  if (m === 'same') return out;
   Object.assign(out.host, m.host ?? {});
   Object.assign(out.slots, m.slots ?? {});
   if (m.typing) out.typing = m.typing;
@@ -327,7 +384,8 @@ export function against(q, model, seen, through = q.events.length) {
   for (let i = 0; i < through; i++) {
     const m = model.steps[i], p = seen.steps[i], at = `after ${i + 1} ${JSON.stringify(q.events[i])}: `;
     if (!p) return { miss: at + 'the page was not read' };
-    if (TURNS.includes(q.events[i][0]) && m.touches === 0) { if (p.touches) touched++; else quiet++; }
+    if (p.errors.length) return { miss: at + p.errors[0] };
+    if (TURNS.includes(q.events[i][0]) && m.touches === 0) { if (p.touches || p.scans) touched++; else quiet++; }
     if (q.events[i + 1]?.[0] === 'task') continue; // The page's queued write may have run already.
     const extra = Object.keys(p.host).find((k) => !(k in m.host));
     const ids = [...new Set([...Object.keys(m.ran), ...Object.keys(p.ran)])];
@@ -336,7 +394,7 @@ export function against(q, model, seen, through = q.events.length) {
       ?? (ran ? `${ran} ran ${JSON.stringify(p.ran[ran] ?? { n: 0 })}, the model ${JSON.stringify(m.ran[ran] ?? { n: 0 })}` : null);
     if (miss) return { miss: at + miss, quiet, touched };
   }
-  const idle = q.model.work && q.model.work.reads === 0 && q.model.work.writes === 0 && seen.steps.at(-1).touches;
+  const idle = q.model.work && q.model.work.reads === 0 && q.model.work.writes === 0 && (seen.steps.at(-1).touches || seen.steps.at(-1).visits || seen.steps.at(-1).scans);
   return { miss: seen.typing === 'cancelled' ? 'the page cancels typing' : idle ? `the last event touched controls ${idle} times, the model none` : null, quiet, touched };
 }
 
@@ -351,31 +409,43 @@ if (import.meta.main) {
   const walks = only && !only.includes('walks') ? [] : Array.from({ length: Number(process.env.EXACT_CONTROL_WALKS ?? 4) }, (_, seed) => pageWalk(seed));
   let ran = 0, skipped = 0, cancelled = 0, pages = 0, emulated = 0, quiet = 0, touched = 0, walkPairs = 0, walkAgree = 0;
   try {
-    for (const q of [...sequences, ...walks]) {
+    for (const q of [...sequences, ...(sliceTwo ? [inputOnly] : []), ...walks]) {
       const walk = q.id.startsWith('walk-');
       if (only && !only.includes(q.id) && !(walk && only.includes('walks'))) continue;
-      if (typeof q.emitted === 'string') { skipped++; record.push({ id: q.id, skipped: q.emitted }); continue; }
+      const work = sliceTwo && workCases.includes(q);
+      const extra = sliceTwo && extraCases.includes(q.id);
+      if (typeof q.emitted === 'string' && !work && !extra) { skipped++; record.push({ id: q.id, skipped: q.emitted }); continue; }
       const model = outcome(q, rule, rule === RULE), row = { id: q.id, name: q.name, model: pick(model), events: q.events };
       if (!walk) { ran++; if (q.events.some(([kind]) => EMULATED.includes(kind))) { emulated++; row.emulated = true; } }
-      for (const [page, development, ballast] of walk ? PAGES.slice(0, 2) : PAGES) {
-        const seen = await drive(browser, server, q, development, ballast, walk ? model : undefined);
+      for (const [page, development, ballast] of walk ? PAGES.slice(0, 2) : work || extra ? PAGES.slice(2) : PAGES) {
+        const seen = await drive(browser, server, q, development, q === inputOnly ? 'select' : ballast, walk ? model : undefined);
         row[page] = seen;
         pages++;
-        if (seen.refused || seen.error) { failures.push({ id: q.id, page, problem: seen.refused ?? seen.error }); continue; }
-        const verdict = against(q, model, seen), pair = `${q.id}@${page}`;
+        if (seen.refused || seen.error || seen.errors?.length) { failures.push({ id: q.id, page, problem: seen.refused ?? seen.error ?? seen.errors[0] }); continue; }
+        const hooks = seen.writer.split('+').includes('hooks');
+        const pageModel = q.legacy && !hooks ? outcome(q, rules({...rule,...q.legacy}), false) : model;
+        const verdict = against(q, pageModel, seen), pair = `${q.id}@${page}`;
         row[page].model = verdict.miss ?? 'agrees';
+        if (work) {
+          const { reads, writes, visits, scans, ms } = seen.steps.at(-1);
+          console.info('CONTROL_WORK ' + JSON.stringify({ id: q.id, page, reads, writes, visits, scans, ms }));
+        }
         quiet += verdict.quiet ?? 0; touched += verdict.touched ?? 0;
         driven.push(pair);
         if (!verdict.miss) agreeing.push(pair);
         if (walk) { walkPairs++; if (!verdict.miss) walkAgree++; continue; }
+        if (sliceTwo && ballast && (work || sliceCases.test(q.id) && !q.id.startsWith('end-reset'))) {
+          if (verdict.miss) failures.push({ id: q.id, page, problem: verdict.miss });
+          continue;
+        }
         if (seen.typing === 'cancelled') cancelled++;
         if (candidate) continue;
-        const expected = stated(q, page, model);
+        const expected = stated(q, page, pageModel, hooks);
         const miss = unmet(pick(expected), seen) ?? (seen.typing !== (expected.typing ?? 'lands') ? `typing is ${seen.typing}` : null);
         if (miss) failures.push({ id: q.id, page, problem: `the published page: ${miss}` });
-        else if (q.main === 'same' && verdict.miss) failures.push({ id: q.id, page, problem: `the sequence says the published page is the model: ${verdict.miss}` });
+        else if (statement(q, page, hooks) === 'same' && verdict.miss) failures.push({ id: q.id, page, problem: `the sequence says the published page is the model: ${verdict.miss}` });
       }
-      if (!candidate && !walk && q.main !== 'same' && PAGES.every(([page]) => row[page].model === 'agrees')) failures.push({ id: q.id, page: 'every page', problem: 'the sequence states a difference and every page agrees with the model at every event' });
+      if (!candidate && !walk && !sliceTwo && q.main !== 'same' && PAGES.every(([page]) => row[page].model === 'agrees')) failures.push({ id: q.id, page: 'every page', problem: 'the sequence states a difference and every page agrees with the model at every event' });
       record.push(row);
     }
   } finally { await browser.close(); server.stop(true); }

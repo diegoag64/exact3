@@ -5,20 +5,18 @@ import { isMark, keys } from './generate.mjs';
 
 import { attach, once } from '../support/differential.mjs';
 
-const observe = 'n._cancelled=false;n._observed=controlRead(n)}const event=';
+const observe = 'if(input){n._shown=p;';
+const ended = 'if(change&&n._ended!==undefined&&n._ended===n._edit)';
 export const mutations = {
   'final clamp': [['return Math.min(hi,Math.max(lo,tidy));', 'return tidy;']],
-  'cancel mark': [
-    ['const start=()=>n._cancelled=false;', 'const start=()=>{};'],
-    [observe, 'n._observed=controlRead(n)}const event='],
-  ],
-  'unread repair': [['function controlFlush(){', 'function controlFlush(){return;']],
-  'extra reads': [[observe, 'n._cancelled=false;n._observed=controlRead(n);controlRead(n)}const event=']],
+  'cancel mark': [[ended, 'if(change&&n._ended!==undefined)']],
+  'unread repair': [["r.addEventListener('input',controlObserve,true);", '']],
+  'extra reads': [[observe, observe + 'controlRead(n);']],
   'hexadecimal step': [[
     /const number=\(s,f\)=>\/[^\n]+\/i\.test\(s\)&&Number\.isFinite\(\+s\)\?\+s:f;/,
     'const number=(s,f)=>s&&Number.isFinite(+s)?+s:f;',
   ]],
-  'closed select Escape': [['n._cancelled=change&&!!(n._observed||n._activation);', 'n._cancelled=change;']],
+  'closed select Escape': [["if(e.key==='Escape'&&n._offer)controlCancel(n)", "if(e.key==='Escape'){n._ended=n._edit??=0;controlCancel(n)}"]],
   // With count treated as a copied scalar leaf, ordinary reconciliation
   // no longer sees its writes and the attached copy stays at its initial text.
   'copied list count': [
@@ -141,7 +139,7 @@ function capture() {
   }
   addEventListener('error', e => diff.errors.push(e.message));
   addEventListener('unhandledrejection', e => diff.errors.push(String(e.reason)));
-  for (const kind of ['input', 'change', 'keydown', 'pointercancel', 'blur', 'click']) {
+  for (const kind of ['input', 'change', 'keydown', 'pointerdown', 'pointercancel', 'blur', 'click']) {
     addEventListener(kind, e => {
       const n = e.target;
       if (kind === 'click') {
@@ -151,7 +149,8 @@ function capture() {
         if (kind === 'input' || kind === 'change') {
           diff.events.push({kind, value:n.value, checked:n.type === 'checkbox' ? n.checked : null});
         } else if (kind === 'blur') diff.events.push({kind});
-        else if (kind === 'pointercancel' || (n.localName === 'select' && e.key === 'Escape')) {
+        else if (kind === 'pointerdown' && n.type === 'range') diff.events.push({kind:'gesture'});
+        else if ((kind === 'pointercancel' && n.type === 'range') || (n.localName === 'select' && e.key === 'Escape')) {
           diff.events.push({kind:'abort'});
         }
       }

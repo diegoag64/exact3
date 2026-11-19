@@ -232,15 +232,19 @@ pub(crate) fn bound_value(plan: &crate::plan::Plan, node: &NodesRow) -> bool {
 }
 
 pub(crate) fn controlled(plan: &crate::plan::Plan) -> bool {
-    plan.nodes
-        .iter()
-        .enumerate()
-        .any(|(site, node)| needs_control(plan, site, &node))
+    *plan.facts.controlled.get_or_init(|| {
+        plan.nodes
+            .iter()
+            .enumerate()
+            .any(|(site, node)| needs_control(plan, site, &node))
+    })
 }
 
 pub(crate) fn reads_control(plan: &crate::plan::Plan, node: &NodesRow) -> bool {
-    let reads = |id| matches!(plan.handler(id).event, EventKind::Input | EventKind::Change);
-    node.handlers.iter().any(reads)
+    node.handlers.iter().any(|id| {
+        matches!(plan.handler(id).event, EventKind::Input | EventKind::Change)
+            || plan.facts.route_inputs.contains(&(id.0 as usize))
+    })
 }
 
 pub(crate) fn unread_control(plan: &crate::plan::Plan, site: usize, node: &NodesRow) -> bool {

@@ -25,7 +25,12 @@ pub(crate) fn wire(
         return Ok(html);
     }
     let html = if patch_row {
-        patch(plan, html, census)?
+        patch(
+            plan,
+            html,
+            census,
+            "for(const node of old.values())node.remove();",
+        )?
     } else {
         html
     };
@@ -45,14 +50,15 @@ pub(crate) fn patch(
     plan: &Plan,
     dom: String,
     census: &crate::census::Census,
+    removal: &str,
 ) -> Result<String, String> {
     if !enabled(plan) || census.fragment.is_some() {
         return Ok(dom);
     }
     crate::active::events::replace_once(
         &dom,
-        "for(const node of old.values())node.remove();}",
-        "for(const node of old.values())node.remove();if(parent===r)documentHead();}",
+        &format!("{removal}}}"),
+        &format!("{removal}if(parent===r)documentHead();}}"),
     )
 }
 fn query_independent(plan: &Plan) -> bool {

@@ -137,6 +137,7 @@ struct Model<'a> {
     fixture: &'a Fixture,
     runner: Runner<()>,
     observation: Option<ControlValue>,
+    ended: bool,
     native: Option<ControlValue>,
     turns: usize,
     reads: usize,
@@ -166,6 +167,7 @@ impl<'a> Model<'a> {
             fixture,
             runner,
             observation: None,
+            ended: false,
             native: None,
             turns: 0,
             reads: 0,
@@ -184,17 +186,16 @@ impl<'a> Model<'a> {
     }
 
     fn step(&mut self, step: &Step) {
-        let mut cancelled = false;
         for e in &step.events {
             match e.kind.as_str() {
                 "blur" => self.observation = None,
-                "abort" => {
-                    cancelled = self.observation.take().is_some() || step.op == "cancel";
-                    if self.fixture.reader != "none" {
-                        self.native = None;
-                    }
+                "gesture" => self.ended = false,
+                "abort" if matches!(self.fixture.reader.as_str(), "change" | "both") => {
+                    self.ended |= self.observation.take().is_some();
+                    self.native = None;
                 }
-                "input" | "change" => self.observe(e, cancelled),
+                "abort" => {}
+                "input" | "change" => self.observe(e),
                 "write" | "bump" | "refuse" | "toggle" if e.kind != step.op => self.press(&e.kind),
                 "write" | "bump" | "refuse" | "toggle" | "away" => {}
                 other => panic!("unknown observation {other}"),
@@ -217,6 +218,7 @@ impl<'a> Model<'a> {
     fn route_commit(&mut self) {
         self.read_route();
         self.observation = None;
+        self.ended = false;
         self.native = None;
     }
 
@@ -233,18 +235,22 @@ impl<'a> Model<'a> {
         }
         if node(self.runner.kernel(), "target").is_none() {
             self.observation = None;
+            self.ended = false;
             self.native = None;
         }
     }
 
-    fn observe(&mut self, e: &Observation, cancelled: bool) {
+    fn observe(&mut self, e: &Observation) {
         let input = e.kind == "input";
         let f = self.fixture;
         let Some(target) = node(self.runner.kernel(), "target") else {
             return;
         };
-        if f.gate != "open" || (!input && cancelled) {
+        if f.gate != "open" || (!input && self.ended) {
             return;
+        }
+        if input {
+            self.ended = false;
         }
         let raw = if let Some(checked) = e.checked {
             ControlValue::Checked(checked)
@@ -252,9 +258,8 @@ impl<'a> Model<'a> {
             ControlValue::Text(e.value.clone().unwrap())
         };
         if f.reader == "none" {
-            // Without a reader the platform owns the edit until the next
-            // accepted turn reconciles it. An action refusal preserves it.
-            if input {
+            // Hook pages settle unread discrete edits at input (D5).
+            if input && f.kind == "text" {
                 self.native = Some(raw);
             }
             return;

@@ -17,6 +17,7 @@ export const RULE = {
   unread: 'atOnce',       // D5 an edit to a bound discrete control nothing reads: 'atOnce' | 'nextTurn' | 'keep'
   unreadText: 'readonly', // D5 the same for text: 'readonly' | 'atOnce' | 'nextTurn' | 'keep' (the native draft, until the binding changes)
   reset: 'adopt',         // D6 after a form's native reset: 'adopt' (the slots take the defaults, in one turn) | 'write' | 'leave'
+  freezeDraft: 'end',     // A kept document ends its open offers at pagehide.
   late: 'drop',           // D7 a change whose edit was cancelled or written over: 'drop' | 'deliver'
   gate: 'door',           // D8 a text notification on a disabled or covered field: 'door' | 'open'
   draft: 'retire',        // D10 a turn writes over a typed draft: its offer is 'retire'd | 'keep't for the blur's change
@@ -47,6 +48,7 @@ export const read = (c) => has(c, 'input') || has(c, 'change');
 export const usable = (c) => c.mounted && c.enabled && c.shown;
 // The app's value for a control: a slot, a literal, or a value derived from slots.
 export function bound(w, c) {
+  if (c.unbound) return undefined;
   if (typeof c.derive === 'function') return c.derive(w.slots);
   if (c.derive) return String(Math.min(w.slots[c.derive[1]], c.derive[2])); // ['cap', slot, n]
   return c.literal !== undefined ? c.literal : w.slots[c.bind];
@@ -86,7 +88,7 @@ function mount(w, c) {
     offer: undefined, ended: null,
     silent: false, before: undefined, edit: 0,
   });
-  c.host = c.cold = c.cold0 = norm(c, bound(w, c));
+  c.host = c.cold = c.cold0 = c.unbound ? '' : norm(c, bound(w, c));
 }
 
 // `touch` says the world's drags are touches, which take no focus and which the platform can cancel.
@@ -99,9 +101,10 @@ export function world({ slots = {}, controls = {}, rules: words = RULE, touch = 
   for (const [name, spec] of Object.entries(controls)) {
     const c = w.controls[name] = { name, kind: 'text', on: {}, ...spec };
     if (c.kind === 'select') c.options ??= ['a', 'b', 'c'];
-    if (c.bind === undefined && c.literal === undefined && !c.derive) c.bind = name;
+    if (!c.unbound && c.bind === undefined && c.literal === undefined && !c.derive) c.bind = name;
     if (c.absent) Object.assign(c, { mounted: false, enabled: true, shown: true, focus: false, pending: false, commit: false, owed: false, hold: false, composing: null, gesture: null });
     else mount(w, c);
+    if (c.unbound) continue;
     // A binding edge: the slots a control's value is computed from name the control.
     for (const slot of c.derive ? (typeof c.derive === 'function' ? c.reads ?? [] : [c.derive[1]]) : c.literal !== undefined ? [] : [c.bind]) (w.edges[slot] ??= []).push(c);
   }
@@ -113,7 +116,7 @@ export function world({ slots = {}, controls = {}, rules: words = RULE, touch = 
 // The page writes the host value from the bound value and records what it published. An open
 // composition, or a field that may hold one, postpones the write to its end.
 function write(w, c, moment) {
-  if (!c.mounted) return;
+  if (!c.mounted || c.unbound) return;
   if (c.composing || c.hold) {
     // The accepted binding is recorded now; only the write to the control waits.
     if (w.rules.postpone) { Object.assign(c, { owed: true, published: bound(w, c), shape: shape(c) }); return; }
@@ -162,7 +165,7 @@ function turn(w, writes, origin) {
 
 // Moment 2: the origin shows the accepted value again, unless its edit is still to be delivered.
 function settle(w, c) {
-  if (!c.mounted || awaited(c)) return;
+  if (!c.mounted || c.unbound || awaited(c)) return;
   w.work.visits++; w.work.reads++;
   if (c.owed || c.host !== norm(c, bound(w, c))) write(w, c, 2);
 }
@@ -184,6 +187,7 @@ function result(w, c, kind, value) {
   if (typeof h === 'function') { try { return h(value, w.slots) ?? null; } catch { return null; } }
   if (h === 'refuse' || h === 'throw') return null;
   const [word, a, b] = Array.isArray(h) ? h : [h];
+  if (word === 'store') return { [a]: value };
   if (word === 'also') return { ...(payload && slot ? { [slot]: value } : {}), [a]: b };
   if (h === 'keep' || !slot) return {};
   if (h === 'accept') return payload ? { [slot]: value } : {};
@@ -281,11 +285,13 @@ function endComposition(w, c, committed) {
     composed(w, c); // What the platform left is an edit if the reader has not heard it.
     if (changed) typed(c, k.before);
     Object.assign(c, { composing: null, hold: false });
+    if (c.host === norm(c, bound(w, c))) c.owed = false;
     settle(w, c); // Moment 2, for the whole composition.
     if (c.owed) write(w, c, 1);
     return;
   }
   Object.assign(c, { composing: null, hold: false });
+  if (!read(c) && c.owed && live(w)) { write(w, c, 1); return; }
   if (!changed) {
     // Cancelling marked text ends the composition, not an earlier draft.
     c.pending = k.pending;
@@ -317,7 +323,7 @@ function activate(w) {
     action(w, c, kinds, value, false, false);
   };
   for (const c of all(w)) {
-    if (!c.mounted) continue;
+    if (!c.mounted || c.unbound) continue;
     const b = bound(w, c), value = c.host;
     w.work.reads++; w.work.visits++;
     Object.assign(c, { published: b, shape: shape(c) });
@@ -347,12 +353,13 @@ function shown(w) {
   if (w.rules.returned === 'leave') { for (const c of all(w)) if (c.mounted && c.host !== norm(c, bound(w, c))) c.silent = true; return; }
   const deliveries = [];
   for (const c of all(w)) {
-    if (!c.mounted) continue;
+    if (!c.mounted || c.unbound) continue;
     w.work.reads++; w.work.visits++;
     if (c.host === norm(c, bound(w, c)) || c.pending || c.hold || c.composing || c.gesture) continue;
     if (w.rules.returned === 'write' || !read(c)) { write(w, c, 3); continue; }
     deliveries.push([c, c.kind !== 'text' || (has(c, 'input') && has(c, 'change')) ? ['input', 'change'] : has(c, 'input') ? ['input'] : ['change'], c.host]);
   }
+  if (w.rules.order === 'focus') deliveries.sort(([a], [b]) => Number(a.focus) - Number(b.focus));
   for (const [c, kinds, value] of deliveries) { offered(w, c); c.offer = value; action(w, c, kinds, value, false, false); }
 }
 
@@ -372,8 +379,11 @@ export function apply(w, [kind, name, a, b]) {
   if (kind === 'activate') { if (w.phase === 'cold') activate(w); return; }
   if (kind === 'freeze') {
     if (!live(w)) return;
-    // Entering the back-forward cache ends every gesture; a text draft stays with its field.
-    for (const each of all(w)) if (each.mounted && each.gesture) { each.gesture = null; w.work.visits++; write(w, each, 3); }
+    // A kept document ends its outstanding offers before it is frozen.
+    for (const each of all(w)) {
+      const offer = each.commit && has(each, 'change') && (each.kind !== 'text' || w.rules.freezeDraft === 'end');
+      if (each.mounted && (each.gesture || offer)) { each.gesture = null; w.work.visits++; write(w, each, 3); }
+    }
     w.tasks = [];
     w.phase = 'frozen';
     return;
@@ -396,6 +406,7 @@ export function apply(w, [kind, name, a, b]) {
     w.navigation = 'back_forward';
     if (active) activate(w);
     for (const [each, value] of held) if (each.mounted) each.host = norm(each, value);
+    if (w.controls[a]?.mounted) w.controls[a].focus = true;
     if (active) shown(w);
     return;
   }
@@ -456,6 +467,7 @@ export function apply(w, [kind, name, a, b]) {
       if (!usable(c) || c.focus) return;
       for (const each of all(w)) if (each.focus) apply(w, ['blur', each.name]);
       Object.assign(c, { focus: true, dirty: false });
+      if (c.kind === 'text') Object.assign(c, { edit: ++w.edits, ended: null });
       return;
     case 'blur': {
       if (!c.focus) return;
@@ -578,6 +590,7 @@ export function broken(w) {
       if (c.pending || c.composing || c.owed || c.gesture || c.hold || queued) out.push(`C9 the removed ${c.name} keeps state`);
       continue;
     }
+    if (c.unbound) continue;
     const b = bound(w, c);
     const draft = c.editable === true && !read(c); // A field its author made editable keeps its native draft.
     const excused = c.composing || c.hold || awaited(c) || queued || c.silent || !c.shown || c.gesture || c.stale || draft;

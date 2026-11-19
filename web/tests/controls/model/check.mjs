@@ -21,9 +21,10 @@ export function needs(c, turns) {
   const out = [];
   if (bound && turns) out.push('writer');                   // the record and moment 1
   if (on.size) out.push('settle');                          // moment 2
-  if (TEXT(c) && turns && reader) out.push('composition', 'hold');
+  if (TEXT(c) && turns && (reader || bound && c.editable)) out.push('composition');
+  if (TEXT(c) && turns && reader) out.push('hold');
   if (reader) out.push('early');                            // activation's read
-  if (bound && !reader) out.push(TEXT(c) ? 'readonly' : 'unread'); // D5: markup, or the one delegated listener
+  if (bound && !reader && !c.editable) out.push(TEXT(c) ? 'readonly' : 'unread'); // D5: markup, or the one delegated listener
   if (on.has('change')) out.push('offer');                  // the offered value and the edit number
   if (!TEXT(c) && c.kind !== 'checkbox' && on.has('change')) out.push('cancel');
   if (c.form && bound) out.push('reset');                   // D6

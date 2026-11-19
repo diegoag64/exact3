@@ -80,9 +80,9 @@ const editorSchedules = [
     expected:frames => [{pointer:true, value:'0.27'}, {value:frames[0].value, count:'1'}, {accepted:frames[0].value}]},
   {id:'editor-cold-route', name:'a cold route with only navigation ships no editor runtime',
     steps:['letter'], expected:() => [{value:'g'}]},
-  {id:'editor-checkbox', name:'a checkbox returned to the model performs no setter write',
+  {id:'editor-checkbox', name:'an unread checkbox settles each gesture before an unrelated turn',
     steps:['click target','click target','bump'],
-    expected:() => [{checked:true}, {checked:false}, {checked:false, count:'1', sets:0}]},
+    expected:() => [{checked:false, sets:1}, {checked:false, sets:2}, {checked:false, count:'1', sets:2}]},
   {id:'editor-select', name:'an input-reader-only select changes selection',
     steps:['ArrowDown'], expected:() => [{value:'c', accepted:'c', input:true}]},
   {id:'editor-checkbox-input', name:'an input-reader-only checkbox changes selection',
@@ -152,7 +152,7 @@ test('native editor findings at activation, delivery and publication', async () 
         differences.push(...editorDifferences(scenario, mode, frames));
         const seed = {
           'editor-change-rewrite': ['skip change write', 'Tab', 'value', 'Beta', 'Begta'],
-          'editor-checkbox': ['extra checked write', 'bump', 'sets', 0, 1],
+          'editor-checkbox': ['extra checked write', 'bump', 'sets', 2, 3],
         }[id];
         if (seed) {
           const [mutation, step, property, expected, actual] = seed;
@@ -203,7 +203,7 @@ test('accepted app publications keep the main bytes in both modes', async () => 
 
 const regressions = [
   ['final clamp', 'range-plain-open-input-tiny', ['Home'], 'accepted', 1e-10, 0],
-  ['cancel mark', 'select-plain-open-both', ['input', 'cancel', 'Home'], 'seen text', 'a', 'b'],
+  ['cancel mark', 'select-plain-open-both', ['input', 'Escape', 'Home'], 'seen text', 'a', 'b'],
   ['unread repair', 'checkbox-plain-open-none-8', ['input', 'bump'], 'checked', false, true],
   ...[8,64].map(n => ['extra reads', `select-plain-open-both-${n}`, ['ArrowLeft'], 'reads', 1, 2]),
   ['hexadecimal step', 'range-plain-open-input-hex', ['ArrowRight'], 'accepted', 1, 0],

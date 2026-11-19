@@ -23,7 +23,7 @@ pub(crate) const CONTROL: &str = if AUDIT {
     "e.target.type==='checkbox'?e.target.checked:e.target.type==='range'?Number(e.target.value):e.target.value"
 };
 
-pub(crate) fn owned(template: &'static str) -> Cow<'static, str> {
+pub(crate) fn owned(template: &str) -> Cow<'_, str> {
     if !AUDIT {
         return template.into();
     }
@@ -51,22 +51,81 @@ pub(crate) fn binding_changed(node: u32, value: &str) -> String {
 }
 
 pub(crate) fn event_ended() -> Cow<'static, str> {
-    owned("function repair(node){if(node.model!==undefined&&!node.composing&&!node._eventComposing&&node.value!==node.model)node.value=node.model;}")
+    owned(
+        "function repair(node){if(node.model!==undefined&&!node.composing&&!node._eventComposing&&node.value!==node.model)node.value=node.model;}",
+    )
 }
 
 pub(crate) fn platform_ended() -> Cow<'static, str> {
     owned(include_str!("row-input.js"))
 }
 
+pub(crate) fn row_binding() -> String {
+    format!(
+        "if(name==='value'){{node.model=String(value);if(!node.composing&&node.{VALUE}!==node.model)node.{VALUE}=node.model;}}else "
+    )
+}
+
+pub(crate) struct RowHooks {
+    pub attrs: String,
+    pub record: String,
+    pub listeners: String,
+    pub retire: String,
+    pub press: &'static str,
+    pub click: &'static str,
+}
+
+impl Default for RowHooks {
+    fn default() -> Self {
+        Self {
+            attrs: row_binding(),
+            record: String::new(),
+            listeners: String::new(),
+            retire: String::new(),
+            press: "node._press(e)",
+            click: "if(row.tag!=='input')",
+        }
+    }
+}
+
+impl RowHooks {
+    pub(crate) fn remove(&self) -> String {
+        if self.retire.is_empty() {
+            "for(const node of old.values())node.remove();".into()
+        } else {
+            format!(
+                "for(const node of old.values()){{{}node.remove();}}",
+                self.retire
+            )
+        }
+    }
+
+    pub(crate) fn runtime(&self, input: &str, click: &str, inert: &str) -> Result<String, String> {
+        parts(
+            include_str!("../mutation-dom.js"),
+            &[
+                ("press", self.press),
+                ("input", input),
+                ("attrs", &self.attrs),
+                ("record", &self.record),
+                ("inert", inert),
+                ("click", click),
+                ("remove", &self.remove()),
+            ],
+        )
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn row_runtime() -> String {
-    let binding = format!("if(name==='value'){{node.model=String(value);if(!node.composing&&node.{VALUE}!==node.model)node.{VALUE}=node.model;}}else ");
-    [
-        platform_ended().as_ref(),
-        include_str!("../mutation-dom.js").trim_end(),
-        &binding,
-        include_str!("../mutation-dom-tail.js"),
-    ]
-    .concat()
+    platform_ended().into_owned()
+        + &RowHooks::default()
+            .runtime(
+                "if(row.tag==='input'){input(node);}",
+                "if(row.tag!=='input')node.onclick=row.press?node._door:null;",
+                "",
+            )
+            .unwrap()
 }
 
 pub(crate) fn activate_direct(node: Option<u32>) -> Cow<'static, str> {
@@ -74,4 +133,12 @@ pub(crate) fn activate_direct(node: Option<u32>) -> Cow<'static, str> {
         Some(node) => format!("n{node}.onbeforeinput=()=>{{n{node}.ending=false}};n{node}.addEventListener('compositionstart',()=>{{n{node}.ending=false;n{node}.composing=true}});n{node}.addEventListener('compositionend',e=>{{n{node}.composing=false;n{node}.oninput(e);n{node}.ending=true}});n{node}.oninput=e=>{{if(e.isComposing||n{node}.composing)return;e.stopPropagation();").into(),
         None => "function input(n,run){n.onbeforeinput=()=>{n.ending=false};n.addEventListener('compositionstart',()=>{n.ending=false;n.composing=true});n.addEventListener('compositionend',e=>{n.composing=false;n.oninput(e);n.ending=true});n.oninput=e=>{if(e.isComposing||n.composing)return;e.stopPropagation();run(e)}}".into(),
     }
+}
+
+pub(crate) fn parts(template: &str, values: &[(&str, &str)]) -> Result<String, String> {
+    let mut text = template.to_owned();
+    for (name, body) in values {
+        text = crate::events::replace_once(&text, &format!("/*control.{name}*/"), body)?;
+    }
+    Ok(text)
 }

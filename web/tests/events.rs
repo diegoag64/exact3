@@ -95,39 +95,29 @@ fn seeded_missing_or_duplicate_event_hook_is_refused() {
     );
     let plan =
         contract::compile_path(&root().join("apps/web-fixture/events/app.contract")).unwrap();
-    for (runtime, anchor) in [
-        (
-            include_str!("../src/resource.js"),
-            "node.onclick=row.press||null;",
-        ),
-        (
-            control_emission::row_runtime().as_str(),
-            "if(row.tag!=='input')node.onclick=row.press?node._door:null;",
-        ),
-    ] {
-        assert!(events::wire(&plan, runtime, anchor).is_ok());
-        for replacement in [String::new(), anchor.repeat(2)] {
-            let seeded = events::replace_once(runtime, anchor, &replacement).unwrap();
-            assert!(events::wire(&plan, &seeded, anchor).is_err());
-        }
-    }
-    let dom = control_emission::row_runtime();
-    assert!(events::without_input(&dom).is_ok());
-    for anchor in [dom.split_once("function patch(").unwrap().0, "input(node);"] {
-        for replacement in [String::new(), anchor.repeat(2)] {
-            assert!(events::without_input(&dom.replace(anchor, &replacement)).is_err());
-        }
-    }
-    let anchor = "if(row.tag!=='input')node.onclick=row.press?node._door:null;";
-    let guard = "if(row.tag==='input'){input(node);}";
-    for replacement in [String::new(), guard.repeat(2)] {
-        let seeded = events::replace_once(
-            control_emission::row_runtime().as_str(),
-            guard,
-            &replacement,
-        )
-        .unwrap();
+    let runtime = include_str!("../src/resource.js");
+    let anchor = "node.onclick=row.press||null;";
+    assert!(events::wire(&plan, runtime, anchor).is_ok());
+    for replacement in [String::new(), anchor.repeat(2)] {
+        let seeded = events::replace_once(runtime, anchor, &replacement).unwrap();
         assert!(events::wire(&plan, &seeded, anchor).is_err());
+    }
+}
+
+#[test]
+fn editor_and_key_attachment_are_selected_together() {
+    let hooks = control_emission::RowHooks::default();
+    for (input, controlled, legacy) in [
+        (false, None, false),
+        (true, None, true),
+        (true, Some(true), false),
+    ] {
+        let (helper, rows) =
+            events::row_wire(&[E::Keyup], true, false, input, &hooks, controlled, "").unwrap();
+        assert!(helper.contains("function attachEvent("));
+        assert!(rows.contains("if(row.event)attachEvent(node,row);"));
+        assert_eq!(rows.contains("input(node);"), legacy);
+        assert_eq!(helper.contains("function input(node)"), legacy);
     }
 }
 

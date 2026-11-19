@@ -147,7 +147,7 @@ fn authored_text_can_contain_a_control_hook() {
     publish(
         "authored-hook-text",
         r#"component App
-  state draft = "if(!node.composing&&node.value!==node.model)"
+  state draft = "node._press=row.press;"
   state enabled = false
   action edit(v: string)
     draft = v
@@ -308,11 +308,11 @@ fn helper_selection_is_per_live_control() {
     let source="component App\n  state checked = false\n  action edit(v: bool)\n    checked = v\n  view\n    column\n      input type=\"checkbox\" checked=checked input=edit aria-label=\"Control\"\n      select value=\"b\" aria-label=\"Choice\"\n        option \"B\" value=\"b\"\n";
     for html in publish("mixed-helper", source) {
         assert!(!html.contains("function controlSelect"));
-        assert!(html.contains("node.checkedModel="));
+        assert!(html.contains("function controlPublish("));
     }
     let source="component App\n  state checked = true\n  action clear\n    checked = false\n  task once mount\n    after(100,clear)\n  view\n    input type=\"checkbox\" checked=checked aria-label=\"Control\"\n";
     for html in publish("property-helper", source) {
-        assert!(html.contains("node.checkedModel="));
+        assert!(html.contains("function controlPublish("));
         assert!(!html.contains("function controlRun"));
     }
 }
@@ -380,7 +380,10 @@ fn timer_after_cancel_and_change_only_reading_publish() {
 }
 #[test]
 fn removal_drops_the_kept_observation() {
-    publish("observation-retire", "component App\n  state shown = true\n  state choice = \"b\"\n  action edit(v: string)\n    choice = \"a\"\n  action hide\n    shown = false\n  view\n    column\n      if shown\n        column\n          select value=choice input=edit aria-label=\"Control\"\n            option \"Alpha\" value=\"a\"\n            option \"Beta\" value=\"b\"\n            option \"Gamma\" value=\"c\"\n      button press=hide\n        text \"Hide\"\n");
+    publish(
+        "observation-retire",
+        "component App\n  state shown = true\n  state choice = \"b\"\n  action edit(v: string)\n    choice = \"a\"\n  action hide\n    shown = false\n  view\n    column\n      if shown\n        column\n          select value=choice input=edit change=edit aria-label=\"Control\"\n            option \"Alpha\" value=\"a\"\n            option \"Beta\" value=\"b\"\n            option \"Gamma\" value=\"c\"\n      button press=hide\n        text \"Hide\"\n",
+    );
 }
 #[test]
 fn a_covered_route_closes_its_control_reader() {

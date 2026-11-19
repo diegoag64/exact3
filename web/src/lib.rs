@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub(crate) mod active;
+pub(crate) use active::events;
 pub(crate) mod admission;
 pub(crate) mod assets;
 pub(crate) mod bindings;
@@ -90,6 +91,7 @@ pub(crate) struct Prepared {
     inputs_sha256: String,
     closure: serde_json::Value,
     control_needs: BTreeMap<String, control::Needs>,
+    warnings: Vec<Diagnostic>,
 }
 
 /// Run publication preparation, collecting its refusals without writing output.
@@ -103,6 +105,7 @@ pub fn build(options: &Build) -> Envelope {
         Ok(prepared) => match output::publish(&options.out, prepared.files) {
             Ok(mut outcome) => {
                 outcome.result["closure"] = prepared.closure;
+                outcome.findings = prepared.warnings;
                 if !prepared.control_needs.is_empty() {
                     outcome.result["control_needs"] = json!(prepared.control_needs);
                 }
@@ -116,7 +119,11 @@ pub fn build(options: &Build) -> Envelope {
         Err(d) => (Outcome::refused(d), None),
     };
     let mut outcome = outcome;
-    if !outcome.findings.is_empty() {
+    if outcome
+        .findings
+        .iter()
+        .any(|d| d.severity == exact_diag::Severity::Error)
+    {
         let mut counts = BTreeMap::<&str, usize>::new();
         for finding in &outcome.findings {
             *counts.entry(&finding.id).or_default() += 1;
@@ -413,6 +420,7 @@ fn prepare_inner(
         options.fragment.is_none() && snapshot.is_none() && regions::eligible(&plan);
     census.split_regions = !options.development && split_regions;
     let mut control_needs = BTreeMap::new();
+    let mut readonly_sites = std::collections::BTreeSet::new();
     for (url, file) in &routes {
         census.mode_css.clear();
         census.ink_order = "";
@@ -569,6 +577,13 @@ fn prepare_inner(
             }
         };
 
+        if page
+            .control_hooks
+            .as_ref()
+            .is_some_and(|h| h.event_dispatch().is_some())
+        {
+            readonly_sites.extend(page.control_needs.readonly_sites());
+        }
         if !page.control_needs.union.is_empty() {
             control_needs.insert(file.clone(), page.control_needs);
         }
@@ -653,6 +668,10 @@ fn prepare_inner(
         regions: census.regions.clone(),
         closure: json!(census.emitted),
         control_needs,
+        warnings: readonly_sites
+            .into_iter()
+            .map(|site| control::readonly_diagnostic(site, &map, &app))
+            .collect(),
         files,
         inputs_sha256: hash,
     })

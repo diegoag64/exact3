@@ -495,7 +495,6 @@ pub(crate) fn dom(source: &str, sheet: bool, pins: &str, scans: bool) -> Result<
     };
     let old = format!("const old=new Map();for(const n of parent.children){open}{guard}old.set(old.has(n.dataset.k)?Symbol():n.dataset.k,n);{close}");
     for (from,to) in [
-        ("node._door=e=>r.contains(node)&&node._press?node._press(e):'Dropped';",if has_input {"node._door=e=>{const result=r.contains(node)&&node._press?node._press(e):'Dropped';if(result!=='Dropped')repair(node);return result;};"}else{"node._door=e=>r.contains(node)&&node._press?node._press(e):'Dropped';"}),
         ("const old=new Map(Array.from(parent.children,n=>[n.dataset.k,n]));",old.as_str()),
         ("for(const row of rows){let node=",if sheet {"for(const row of rows){if(cursor===modeSheet)cursor=cursor.nextElementSibling;let node="}else{"for(const row of rows){let node="}),
         ("function patch(parent,rows){","function patch(parent,rows){if(parent._rows===rows)return;parent._rows=rows;"),
@@ -504,6 +503,9 @@ pub(crate) fn dom(source: &str, sheet: bool, pins: &str, scans: bool) -> Result<
         ("if(row.text!==undefined){if(node.textContent!==String(row.text))node.textContent=String(row.text);}","if(row.text!==undefined){const value=String(row.text);node._text??=node.firstChild;if(node._text){if(node._text.data!==value)node._text.data=value;}else if(node.textContent!==value){node.textContent=value;node._text=node.firstChild;}}"),
     ] {source=crate::active::events::replace_once(&source,from,to)?;}
     if has_input {
+        source = crate::active::events::replace_once(&source,
+            "node._door=e=>r.contains(node)&&node._press?node._press(e):'Dropped';",
+            "node._door=e=>{const result=r.contains(node)&&node._press?node._press(e):'Dropped';if(result!=='Dropped')repair(node);return result;};")?;
         if source.contains("function attachEvent(") {
             let call = if source.contains("const id=row.event.join(':');") {
                 "n._events[id](e)"

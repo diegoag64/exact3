@@ -201,14 +201,20 @@ pub(crate) fn form(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
 pub(crate) fn multiple(plan: &Plan) -> bool {
     plan.nodes.iter().any(|n| n.handlers.len > 1)
 }
-fn kinds(plan: &Plan) -> Vec<EventKind> {
+pub(crate) fn kinds(plan: &Plan) -> Vec<EventKind> {
     plan.handlers.iter().map(|h| h.event).collect()
 }
 pub(crate) fn runtime(plan: &Plan, input: bool) -> String {
-    runtime_for(&kinds(plan), multiple(plan), input, false)
+    runtime_for(&kinds(plan), multiple(plan), input, false, None)
 }
-pub(crate) const INPUT_RUNTIME: &str = "if(row.event[0]==='input'){n.onbeforeinput=()=>{n._eventEnding=false};n.addEventListener('compositionstart',()=>{n._eventEnding=false;n._eventComposing=true});n.addEventListener('compositionend',e=>{n._eventComposing=false;run(e);n._eventEnding=true});n.addEventListener('input',e=>{if(e.isComposing||n._eventComposing)return;if(n._eventEnding){n._eventEnding=false;return}run(e)});return;}";
-fn runtime_for(kinds: &[EventKind], multi: bool, input: bool, owned: bool) -> String {
+const INPUT_RUNTIME: &str = "if(row.event[0]==='input'){n.onbeforeinput=()=>{n._eventEnding=false};n.addEventListener('compositionstart',()=>{n._eventEnding=false;n._eventComposing=true});n.addEventListener('compositionend',e=>{n._eventComposing=false;run(e);n._eventEnding=true});n.addEventListener('input',e=>{if(e.isComposing||n._eventComposing)return;if(n._eventEnding){n._eventEnding=false;return}run(e)});return;}";
+fn runtime_for(
+    kinds: &[EventKind],
+    multi: bool,
+    input: bool,
+    owned: bool,
+    controls: Option<bool>,
+) -> String {
     let rows: Vec<_> = kinds
         .iter()
         .copied()
@@ -243,10 +249,28 @@ fn runtime_for(kinds: &[EventKind], multi: bool, input: bool, owned: bool) -> St
             "if(row.event[1]==='Edge'){listEdge(n,row);return;}"
         });
     }
-    out.push_str(if multi {
-        "if((n._eventAttached??=new Set()).has(id))return;n._eventAttached.add(id);const run=e=>{if(r.isConnected&&r.contains(n)&&n._events[id])n._events[id](e)};"
-    } else { "if(n._eventAttached)return;n._eventAttached=true;const run=e=>{if(r.isConnected&&r.contains(n)&&n._eventRun)n._eventRun(e)};" });
-    if (input || multi) && kinds.contains(&EventKind::Input) {
+    let (attach, call) = if multi {
+        (
+            "if((n._eventAttached??=new Set()).has(id))return;n._eventAttached.add(id);",
+            "n._events[id]",
+        )
+    } else {
+        (
+            "if(n._eventAttached)return;n._eventAttached=true;",
+            "n._eventRun",
+        )
+    };
+    let dispatch = if controls == Some(true) {
+        format!("controlRun(n,e,e=>{call}(e))")
+    } else {
+        format!("{call}(e)")
+    };
+    out.push_str(&format!(
+        "{attach}const run=e=>{{if(r.isConnected&&r.contains(n)&&{call}){dispatch}}};"
+    ));
+    if controls.is_some() {
+        out.push_str("if(n._control&&(row.event[0]==='input'||row.event[0]==='change'))return;");
+    } else if (input || multi) && kinds.contains(&EventKind::Input) {
         out.push_str(INPUT_RUNTIME);
     }
     if rows.iter().any(|r| r.attachment == Attachment::Frame) {
@@ -257,45 +281,57 @@ fn runtime_for(kinds: &[EventKind], multi: bool, input: bool, owned: bool) -> St
 }
 /// Keep press/input output byte-identical when a plan reaches no new mechanism.
 pub(crate) fn wire(plan: &Plan, runtime: &str, anchor: &str) -> Result<String, String> {
-    wire_for(&kinds(plan), multiple(plan), runtime, anchor, false)
-}
-pub(crate) fn wire_for(
-    kinds: &[EventKind],
-    multi: bool,
-    runtime: &str,
-    anchor: &str,
-    owned: bool,
-) -> Result<String, String> {
-    let helper = runtime_for(
-        kinds,
-        multi,
-        anchor == "node.onclick=row.press||null;",
-        owned,
-    );
+    let multi = multiple(plan);
+    let helper = runtime_for(&kinds(plan), multi, true, false, None);
     if helper.is_empty() {
         return Ok(runtime.into());
     }
-    let replacement = if multi {
-        format!("if(row.events){{for(const event of row.events)attachEvent(node,event);node.onclick=null;node._press=null;}}else if(row.event)attachEvent(node,row);else{{{anchor}}}")
-    } else {
-        format!("if(row.event)attachEvent(node,row);else{{{anchor}}}")
-    };
-    let mut runtime = replace_once(runtime, anchor, &replacement)?;
-    if anchor == "if(row.tag!=='input')node.onclick=row.press?node._door:null;" {
-        runtime = replace_once(
-            &runtime,
-            "if(row.tag==='input'){input(node);}",
-            if multi {
-                "if(row.tag==='input'&&!row.event&&!row.events){input(node);}"
-            } else {
-                "if(row.tag==='input'&&!row.event){input(node);}"
-            },
-        )?;
-    }
-    Ok(helper + &runtime)
+    Ok(helper + &replace_once(runtime, anchor, &attachment(multi, anchor))?)
 }
 
-pub(crate) fn without_input(runtime: &str) -> Result<String, String> {
-    let helper = crate::control_emission::platform_ended();
-    replace_once(&replace_once(runtime, &helper, "")?, "input(node);", "")
+fn attachment(multi: bool, click: &str) -> String {
+    if multi {
+        format!("if(row.events){{for(const event of row.events)attachEvent(node,event);node.onclick=null;node._press=null;}}else if(row.event)attachEvent(node,row);else{{{click}}}")
+    } else {
+        format!("if(row.event)attachEvent(node,row);else{{{click}}}")
+    }
+}
+
+pub(crate) fn row_wire(
+    kinds: &[EventKind],
+    cold: bool,
+    multi: bool,
+    input: bool,
+    rows: &crate::control_emission::RowHooks,
+    controls: Option<bool>,
+    inert: &str,
+) -> Result<(String, String), String> {
+    let helper = runtime_for(kinds, multi, false, cold, controls);
+    let click = format!("{}node.onclick=row.press?node._door:null;", rows.click);
+    let (click, guard) = if helper.is_empty() {
+        (click, "")
+    } else {
+        (
+            attachment(multi, &click),
+            if multi {
+                "&&!row.event&&!row.events"
+            } else {
+                "&&!row.event"
+            },
+        )
+    };
+    let (editor, attach) = if controls.is_some() {
+        (String::new(), String::new())
+    } else {
+        let call = if input { "input(node);" } else { "" };
+        (
+            if input {
+                crate::control_emission::platform_ended().into_owned()
+            } else {
+                String::new()
+            },
+            format!("if(row.tag==='input'{guard}){{{call}}}"),
+        )
+    };
+    Ok((helper + &editor, rows.runtime(&attach, &click, inert)?))
 }

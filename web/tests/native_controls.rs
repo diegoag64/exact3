@@ -1,11 +1,9 @@
-const _: &str = include_str!("../ratchets/native_dirty.toml");
+const _: &str = include_str!("../ratchets/control_checkbox.toml");
+const _: &str = include_str!("../ratchets/control_mixed.toml");
+const _: &str = include_str!("../ratchets/control_range.toml");
+const _: &str = include_str!("../ratchets/control_select.toml");
 const _: &str = include_str!("../ratchets/native_checkbox_page.toml");
-const _: &str = include_str!("../ratchets/native_checkbox.toml");
-const _: &str = include_str!("../ratchets/native_choices.toml");
-const _: &str = include_str!("../ratchets/native_controls.toml");
-const _: &str = include_str!("../ratchets/native_observation.toml");
 const _: &str = include_str!("../ratchets/native_range.toml");
-const _: &str = include_str!("../ratchets/native_snapshot.toml");
 #[path = "support/ratchets.rs"]
 mod recorded;
 use exact_static_web::{build, Build};
@@ -154,39 +152,6 @@ fn select_input_and_multiple_event_paths_publish() {
 }
 
 #[test]
-fn native_control_helper_bytes_are_selected_and_bounded() {
-    let html = publish(
-        "select-bytes",
-        include_str!("fixtures/native-select.contract"),
-        false,
-    );
-    let helper = html
-        .split_once("function controlRepair(n){")
-        .unwrap()
-        .1
-        .split_once("const r=")
-        .unwrap()
-        .0;
-    let helper = format!("function controlRepair(n){{{helper}");
-    let select = "if(n.localName==='select'){if(n._control)controlSelect(n);return;}";
-    assert_eq!(helper.matches(select).count(), 1);
-    check_helper("native_controls", helper.replacen(select, "", 1).as_bytes());
-    let selected = include_str!("../src/select.js");
-    assert_eq!(html.matches(selected).count(), 1);
-    check_helper("native_choices", format!("{selected}{select}").as_bytes());
-    let observation = include_str!("../src/controls.js");
-    assert_eq!(html.matches(observation).count(), 1);
-    check_helper("native_observation", observation.as_bytes());
-    check_helper(
-        "native_dirty",
-        include_str!("../src/control-dirty.js").as_bytes(),
-    );
-    let snapshot = include_str!("../src/control-snapshot.js");
-    assert_eq!(html.matches(snapshot).count(), 1);
-    check_helper("native_snapshot", snapshot.as_bytes());
-}
-
-#[test]
 fn checkbox_native_and_controlled_event_paths_publish() {
     for event in ["input", "change", "multiple"] {
         for accepted in [false, true] {
@@ -274,7 +239,11 @@ fn checkbox_semantics_from_the_copied_runner() {
 }
 #[test]
 fn checkbox_static_uses_the_native_checked_property() {
-    let html=publish("checkbox-static","component App\n  view\n    input type=\"checkbox\" checked=true aria-label=\"Check\" testId=\"check\"\n",false);
+    let html = publish(
+        "checkbox-static",
+        "component App\n  view\n    input type=\"checkbox\" checked=true aria-label=\"Check\" testId=\"check\"\n",
+        false,
+    );
     assert!(html.contains("type=\"checkbox\""));
     assert!(!html.contains("<script"));
     assert!(html.contains(" checked"));
@@ -295,34 +264,6 @@ fn checkbox_retained_workloads_publish() {
             true,
         );
     }
-}
-
-#[test]
-fn checkbox_helper_bytes_are_selected_and_bounded() {
-    let html = publish(
-        "checkbox-bytes",
-        include_str!("fixtures/native-checkbox.contract"),
-        false,
-    );
-    let repair = format!(
-        "function controlRepair(n){{{}",
-        html.split_once("function controlRepair(n){")
-            .unwrap()
-            .1
-            .split_once("const r=")
-            .unwrap()
-            .0
-    );
-    let marker = "if(name==='checked'&&row.control){";
-    let writer = html
-        .split_once(marker)
-        .unwrap()
-        .1
-        .split_once("if(name==='value'){")
-        .unwrap()
-        .0;
-    let helper = format!("{repair}{marker}{writer}");
-    check_helper("native_checkbox", helper.as_bytes());
 }
 
 #[test]
@@ -356,7 +297,11 @@ fn switch_native_checked_paths_publish() {
 
 #[test]
 fn switch_static_keeps_native_keyboard_and_semantics() {
-    let html=publish("switch-static","component App\n  view\n    input type=\"checkbox\" role=\"switch\" checked=true aria-label=\"Check\" testId=\"check\"\n",false);
+    let html = publish(
+        "switch-static",
+        "component App\n  view\n    input type=\"checkbox\" role=\"switch\" checked=true aria-label=\"Check\" testId=\"check\"\n",
+        false,
+    );
     assert!(html.contains("type=\"checkbox\""));
     assert!(html.contains("role=\"switch\""));
     assert!(!html.contains("<script"));
@@ -459,7 +404,13 @@ fn range_platform_defaults_and_sanitization_publish() {
             "value=\"bad\" min=\"bad\" max=\"bad\" step=\"bad\"",
         ),
     ] {
-        publish(&format!("range-static-{name}"),&format!("component App\n  view\n    input type=\"range\" {attrs} aria-label=\"Amount\" testId=\"amount\"\n"),false);
+        publish(
+            &format!("range-static-{name}"),
+            &format!(
+                "component App\n  view\n    input type=\"range\" {attrs} aria-label=\"Amount\" testId=\"amount\"\n"
+            ),
+            false,
+        );
     }
     publish(
         "range-keyboard",
@@ -482,13 +433,8 @@ fn range_numeric_helper_is_selected_and_bounded() {
         include_str!("fixtures/native-range.contract"),
         false,
     );
-    let helper = html
-        .split_once("<script>(()=>{")
-        .unwrap()
-        .1
-        .split_once("function controlRead(n){")
-        .unwrap()
-        .0;
+    let helper = include_str!("../src/range-number.js");
+    assert_eq!(html.matches(helper).count(), 1);
     check_helper("native_range", helper.as_bytes());
 }
 
@@ -531,7 +477,11 @@ fn formatted_time_keeps_a_named_clock_refusal() {
 
 #[test]
 fn native_separator_live_css_keeps_authored_values() {
-    publish("elements-live", "component App\n  state thick = false\n  action toggle\n    thick = not thick\n  view\n    column\n      hr border-top-width=(thick ? 3 : 1) testId=\"separator\"\n      input submit=toggle aria-label=\"Toggle\"\n",true);
+    publish(
+        "elements-live",
+        "component App\n  state thick = false\n  action toggle\n    thick = not thick\n  view\n    column\n      hr border-top-width=(thick ? 3 : 1) testId=\"separator\"\n      input submit=toggle aria-label=\"Toggle\"\n",
+        true,
+    );
 }
 
 #[test]
@@ -554,7 +504,13 @@ fn readonly_retained_workloads_and_rebuilt_state_publish() {
         true,
     );
     for n in [8, 64] {
-        publish(&format!("readonly-{n}"),&format!("{source}      column\n        for i in range({n}) key=i\n          text \"Retained\" testId=\"retained\"\n"),true);
+        publish(
+            &format!("readonly-{n}"),
+            &format!(
+                "{source}      column\n        for i in range({n}) key=i\n          text \"Retained\" testId=\"retained\"\n"
+            ),
+            true,
+        );
     }
     {
         let tag = "input";
@@ -569,7 +525,7 @@ fn readonly_retained_workloads_and_rebuilt_state_publish() {
 }
 #[test]
 fn desktop_menu_hint_preserves_the_ordinary_web_button() {
-    let source="component App\n  state count = 0\n  action edit\n    count = count + 1\n  view\n    button press=edit -exact-menu=\"file\" testId=\"ordinary\"\n      text `${count}` testId=\"count\"\n";
+    let source = "component App\n  state count = 0\n  action edit\n    count = count + 1\n  view\n    button press=edit -exact-menu=\"file\" testId=\"ordinary\"\n      text `${count}` testId=\"count\"\n";
     let html = publish("menu-hint", source, false);
     let plain = publish(
         "menu-plain",
@@ -650,7 +606,7 @@ fn readonly_on_nontext_controls_refuses_instead_of_emitting_an_inert_attribute()
 fn select_option_projection_carries_implicit_values_and_disabled_state() {
     use exact_kernel::{Kernel, PropId};
     use serde_json::json;
-    let source="component App\n  view\n    select value=\"b\" autocomplete=\"off\" aria-label=\"Choices\"\n      option \" Alpha \"\n      option \"Beta\" value=\"b\" disabled=true\n      option \"Gamma\" value=\"g\"\n";
+    let source = "component App\n  view\n    select value=\"b\" autocomplete=\"off\" aria-label=\"Choices\"\n      option \" Alpha \"\n      option \"Beta\" value=\"b\" disabled=true\n      option \"Gamma\" value=\"g\"\n";
     let html = publish("select-options", source, false);
     assert!(!html.contains("<script"));
     let runner = exact_runner::Runner::boot(
@@ -721,6 +677,11 @@ fn unbuilt_native_control_kinds_keep_actionable_refusals() {
 fn compiler_form_boundaries_remain_explicit() {
     for (node, word) in [
         ("form", "form"),
+        ("input type=\"reset\" aria-label=\"Reset\"", "reset"),
+        (
+            "form\n      button type=\"reset\"\n        text \"Reset\"",
+            "form",
+        ),
         ("label", "label"),
         (
             "select name=\"choice\" aria-label=\"Choice\"\n      option \"Alpha\"",
@@ -799,13 +760,17 @@ fn native_control_rebuilds_publish_the_accepted_state() {
 
 #[test]
 fn cold_route_select_retains_its_input_producer() {
-    let source="routes nav\n  home \"/\"\n    away \"/away\"\n  notfound render=build\ncomponent App\n  state draft = \"b\"\n  state count = 0\n  action edit(value: string)\n    draft = \"b\"\n  action wake\n    count = count + 1\n  view\n    column\n      select value=draft input=edit aria-label=\"Draft\"\n        option \"Alpha\" value=\"a\"\n        option \"Beta\" value=\"b\"\n      text draft testId=\"accepted\"\n      button press=wake testId=\"wake\"\n        text \"Wake\"\n      link href=\"/away\"\n        text \"Away\"\n";
+    let source = "routes nav\n  home \"/\"\n    away \"/away\"\n  notfound render=build\ncomponent App\n  state draft = \"b\"\n  state count = 0\n  action edit(value: string)\n    draft = \"b\"\n  action wake\n    count = count + 1\n  view\n    column\n      select value=draft input=edit aria-label=\"Draft\"\n        option \"Alpha\" value=\"a\"\n        option \"Beta\" value=\"b\"\n      text draft testId=\"accepted\"\n      button press=wake testId=\"wake\"\n        text \"Wake\"\n      link href=\"/away\"\n        text \"Away\"\n";
     publish("cold-select", source, false);
 }
 
 #[test]
 fn activation_boolean_observation_publishes() {
-    publish("checkbox-activation", "component App\n  state kept = false\n  state seen = false\n  action reject(v: bool)\n    kept = false\n  action observe(v: bool)\n    seen = v\n  view\n    column\n      input type=\"checkbox\" checked=kept input=reject change=observe aria-label=\"Check\"\n      text `${seen}` testId=\"seen\"\n", false);
+    publish(
+        "checkbox-activation",
+        "component App\n  state kept = false\n  state seen = false\n  action reject(v: bool)\n    kept = false\n  action observe(v: bool)\n    seen = v\n  view\n    column\n      input type=\"checkbox\" checked=kept input=reject change=observe aria-label=\"Check\"\n      text `${seen}` testId=\"seen\"\n",
+        false,
+    );
 }
 
 #[test]
@@ -816,7 +781,11 @@ fn duplicate_select_projects_the_runner_identity() {
 }
 #[test]
 fn duplicate_live_select_publishes() {
-    publish("select-duplicate-live", "component App\n  state choice = \"x\"\n  action edit(v: string)\n    choice = v\n  view\n    select value=choice input=edit aria-label=\"Choice\"\n      option \"First\" value=\"x\"\n      option \"Second\" value=\"x\"\n", false);
+    publish(
+        "select-duplicate-live",
+        "component App\n  state choice = \"x\"\n  action edit(v: string)\n    choice = v\n  view\n    select value=choice input=edit aria-label=\"Choice\"\n      option \"First\" value=\"x\"\n      option \"Second\" value=\"x\"\n",
+        false,
+    );
 }
 
 #[test]
@@ -825,7 +794,9 @@ fn option_leaf_updates_publish() {
         ("text", "option label"),
         ("value", "option \"First\" value=label"),
     ] {
-        let source = format!("component App\n  state label = \"other\"\n  action update\n    label = \"b\"\n  view\n    column\n      for i in [0] key=i\n        select value=\"b\" aria-label=\"Choice\"\n          {option}\n          option \"Beta\" value=\"b\"\n      button press=update\n        text \"Update\"\n");
+        let source = format!(
+            "component App\n  state label = \"other\"\n  action update\n    label = \"b\"\n  view\n    column\n      for i in [0] key=i\n        select value=\"b\" aria-label=\"Choice\"\n          {option}\n          option \"Beta\" value=\"b\"\n      button press=update\n        text \"Update\"\n"
+        );
         publish(&format!("select-leaf-{mode}"), &source, true);
         publish(
             &format!("select-leaf-{mode}-rebuilt"),
@@ -837,8 +808,16 @@ fn option_leaf_updates_publish() {
 
 #[test]
 fn helper_selection_release_publications() {
-    publish("constant-select-button", "component App\n  state n = 0\n  action bump\n    n = n + 1\n  view\n    column\n      button press=bump\n        text \"Bump\"\n      text `${n}` testId=\"count\"\n      select value=\"b\" aria-label=\"Choice\"\n        option \"Alpha\" value=\"a\"\n        option \"Beta\" value=\"b\"\n", false);
-    publish("checkbox-timer", "component App\n  state checked = true\n  action clear\n    checked = false\n  task once mount\n    after(500, clear)\n  view\n    column\n      input type=\"checkbox\" checked=checked aria-label=\"Check\"\n      text `${checked}` testId=\"accepted\"\n", false);
+    publish(
+        "constant-select-button",
+        "component App\n  state n = 0\n  action bump\n    n = n + 1\n  view\n    column\n      button press=bump\n        text \"Bump\"\n      text `${n}` testId=\"count\"\n      select value=\"b\" aria-label=\"Choice\"\n        option \"Alpha\" value=\"a\"\n        option \"Beta\" value=\"b\"\n",
+        false,
+    );
+    publish(
+        "checkbox-timer",
+        "component App\n  state checked = true\n  action clear\n    checked = false\n  task once mount\n    after(500, clear)\n  view\n    column\n      input type=\"checkbox\" checked=checked aria-label=\"Check\"\n      text `${checked}` testId=\"accepted\"\n",
+        false,
+    );
 }
 
 #[test]
@@ -887,7 +866,9 @@ fn lone_control_press_publications() {
         } else {
             ""
         };
-        let source = format!("component App\n  state value = \"b\"\n  state count = 0\n  action activate\n    count = count + 1\n  view\n    column\n      {tag} value=value press=activate aria-label=\"Control\"{children}\n      text `${{count}}` testId=\"count\"\n");
+        let source = format!(
+            "component App\n  state value = \"b\"\n  state count = 0\n  action activate\n    count = count + 1\n  view\n    column\n      {tag} value=value press=activate aria-label=\"Control\"{children}\n      text `${{count}}` testId=\"count\"\n"
+        );
         for dev in [false, true] {
             publish(&format!("press-{tag}-{dev}"), &source, dev);
         }
@@ -910,7 +891,11 @@ fn unused_helper_failures(html: &str) -> Vec<&'static str> {
 }
 #[test]
 fn unused_helper_seed_is_refused() {
-    let html = publish("controls-absent", "component App\n  state n = 0\n  action bump\n    n = n + 1\n  view\n    column\n      button press=bump\n        text \"Bump\"\n      text `${n}` testId=\"count\"\n", false);
+    let html = publish(
+        "controls-absent",
+        "component App\n  state n = 0\n  action bump\n    n = n + 1\n  view\n    column\n      button press=bump\n        text \"Bump\"\n      text `${n}` testId=\"count\"\n",
+        false,
+    );
     assert!(unused_helper_failures(&html).is_empty());
     let seeded = format!("{html}<script>function controlRepair(n){{return n}}</script>");
     assert!(!unused_helper_failures(&seeded).is_empty());
@@ -976,14 +961,20 @@ fn option_workloads_publish() {
         let options = (0..n)
             .map(|i| format!("        option \"{i}\" value=\"{i}\"\n"))
             .collect::<String>();
-        let source = format!("component App\n  state choice = \"0\"\n  action reject(v: string)\n    choice = \"0\"\n  view\n    column\n      select value=choice input=reject change=reject aria-label=\"Choice\"\n{options}      column\n        for i in range({n}) key=i\n          text \"Retained\" testId=\"retained\"\n");
+        let source = format!(
+            "component App\n  state choice = \"0\"\n  action reject(v: string)\n    choice = \"0\"\n  view\n    column\n      select value=choice input=reject change=reject aria-label=\"Choice\"\n{options}      column\n        for i in range({n}) key=i\n          text \"Retained\" testId=\"retained\"\n"
+        );
         publish(&format!("select-option-work-{n}"), &source, true);
     }
 }
 
 #[test]
 fn constant_select_membership_publications() {
-    publish("select-mounted", "component App\n  state shown = false\n  action show\n    shown = true\n  view\n    column\n      if shown\n        select value=\"b\" aria-label=\"Choice\"\n          option \"Alpha\" value=\"a\"\n          option \"Beta\" value=\"b\"\n      button press=show\n        text \"Show\"\n", false);
+    publish(
+        "select-mounted",
+        "component App\n  state shown = false\n  action show\n    shown = true\n  view\n    column\n      if shown\n        select value=\"b\" aria-label=\"Choice\"\n          option \"Alpha\" value=\"a\"\n          option \"Beta\" value=\"b\"\n      button press=show\n        text \"Show\"\n",
+        false,
+    );
 }
 
 #[test]
@@ -999,14 +990,20 @@ fn constant_checked_reader_publishes() {
 #[test]
 fn timer_property_workloads_publish() {
     for n in [8, 64] {
-        let source = format!("component App\n  state checked = true\n  action clear\n    checked = false\n  task once mount\n    after(500, clear)\n  view\n    column\n      input type=\"checkbox\" checked=checked aria-label=\"Check\"\n      column\n        for i in range({n}) key=i\n          text \"Retained\" testId=\"retained\"\n");
+        let source = format!(
+            "component App\n  state checked = true\n  action clear\n    checked = false\n  task once mount\n    after(500, clear)\n  view\n    column\n      input type=\"checkbox\" checked=checked aria-label=\"Check\"\n      column\n        for i in range({n}) key=i\n          text \"Retained\" testId=\"retained\"\n"
+        );
         publish(&format!("checkbox-timer-work-{n}"), &source, true);
     }
 }
 
 #[test]
 fn range_activation_changes_its_bounds() {
-    publish("range-changing-bounds", "component App\n  state lower = 0\n  state amount = 2\n  state seen = 0\n  action edit(v: number)\n    lower = 9\n    amount = 2\n  action observe(v: number)\n    seen = v\n  view\n    column\n      input type=\"range\" value=amount min=lower max=10 step=0.5 input=edit change=observe aria-label=\"Amount\"\n      text `${seen}` testId=\"seen\"\n", false);
+    publish(
+        "range-changing-bounds",
+        "component App\n  state lower = 0\n  state amount = 2\n  state seen = 0\n  action edit(v: number)\n    lower = 9\n    amount = 2\n  action observe(v: number)\n    seen = v\n  view\n    column\n      input type=\"range\" value=amount min=lower max=10 step=0.5 input=edit change=observe aria-label=\"Amount\"\n      text `${seen}` testId=\"seen\"\n",
+        false,
+    );
 }
 
 #[test]
@@ -1034,46 +1031,36 @@ fn textarea_submit_remains_a_named_platform_refusal() {
     );
 }
 #[test]
-fn native_model_writer_variants_stay_under_their_byte_rows() {
-    for checked in [false, true] {
-        let checkbox = if checked {
-            "      input type=\"checkbox\" checked=flag input=keep aria-label=\"Check\"\n"
-        } else {
-            ""
-        };
-        let source=format!("component App\n  state amount = 2\n  state flag = false\n  action edit(v: number)\n    amount = v\n  action keep(v: bool)\n    flag = v\n  view\n    column\n      input type=\"range\" value=amount min=0 max=12 step=3 input=edit aria-label=\"Amount\"\n{checkbox}");
-        let html = publish("range-writer-variant", &source, false);
-        let repair = format!(
-            "function controlRepair(n){{{}",
-            html.split_once("function controlRepair(n){")
-                .unwrap()
-                .1
-                .split_once("const r=")
-                .unwrap()
-                .0
-        );
-        let helper = if checked {
-            let marker = "if(name==='checked'&&row.control){";
-            let writer = html
-                .split_once(marker)
-                .unwrap()
-                .1
-                .split_once("if(name==='value'){")
-                .unwrap()
-                .0;
-            format!("{repair}{marker}{writer}")
-        } else {
-            repair
-        };
-        check_helper(
-            if checked {
-                "native_checkbox"
-            } else {
-                "native_controls"
-            },
-            helper.as_bytes(),
-        );
+fn native_control_publications_stay_under_their_byte_rows() {
+    for (name, source) in [
+        (
+            "control_checkbox",
+            include_str!("fixtures/native-checkbox.contract"),
+        ),
+        (
+            "control_range",
+            include_str!("fixtures/native-range.contract"),
+        ),
+        (
+            "control_select",
+            include_str!("fixtures/native-select.contract"),
+        ),
+        ("control_mixed", CONTROL_MIXED),
+    ] {
+        let html = publish(name, source, false);
+        check_helper(name, script(&html).as_bytes());
     }
+}
+
+const CONTROL_MIXED: &str = include_str!("fixtures/control-mixed-bytes.contract");
+
+fn script(html: &str) -> &str {
+    html.split_once("<script>")
+        .unwrap()
+        .1
+        .split_once("</script>")
+        .unwrap()
+        .0
 }
 
 #[test]

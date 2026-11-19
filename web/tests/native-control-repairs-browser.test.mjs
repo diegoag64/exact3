@@ -5,7 +5,11 @@ import {resolve} from 'node:path';
 import {cdpBrowser} from '../../tools/browser/launch.mjs';
 import {fixtureReady,selectByTyping} from './support/browser.mjs';
 let browser,server,temp,html,ranges,site,holdRegion;
-const freshSnapshot='n._cancelled=false;n._observed=controlRead(n)}});',staleSnapshot='n._observed=controlRead(n)}});';
+const fallback='if(r.contains(n)&&edit===n._edit)controlRepair(n)';
+const settlement = s => s.includes('if(r.contains(n)&&!(n._offer&&!run))controlRepair(n)')
+ ? 'if(r.contains(n)&&!(n._offer&&!run))controlRepair(n)' : 'if(r.contains(n))controlRepair(n)';
+const ended = "if(change&&n._ended!==undefined&&n._ended===n._edit){if(n._cancel!==n._edit)controlRepair(n);return 'Dropped'}";
+const stale = 'if(change&&n._ended!==undefined)';
 const seedFailures=[];
 function once(s,a,b){const count=s.split(a).length-1;if(count!==1){seedFailures.push({anchor:a,count});throw Error('seed needs one anchor: '+a)}return s.replace(a,b)}
 beforeAll(async()=>{
@@ -37,27 +41,27 @@ async function click(e,send,selector='input'){const p=await point(e,selector);fo
 async function pressReader(e,send){await click(e,send);expect(await e(`({checked:document.querySelector('input').checked,model:document.querySelector('[data-testid=accepted]').textContent,count:document.querySelector('[data-testid=count]').textContent})`)).toEqual({checked:true,model:'true',count:'1'});await e(`document.querySelector('input').focus()`);await key(send,' ','Space',32);expect(await e(`({checked:document.querySelector('input').checked,model:document.querySelector('[data-testid=accepted]').textContent,count:document.querySelector('[data-testid=count]').textContent})`)).toEqual({checked:false,model:'false',count:'2'})}
 for(const mode of ['release','development'])for(const kind of ['checkbox','switch'])for(const reader of ['input','change'])test(`${mode} press beside ${reader} on ${kind} retains the native toggle`,()=>page(`press-${kind}-${reader}`,mode,pressReader));
 
-for(const mode of ['release','development'])test(`${mode} premature click repair fails the native toggle check`,async()=>{await expect(page('press-checkbox-input',mode,pressReader,s=>once(s,"const pending=kind==='click'&&n._controlReader;",'const pending=false;'))).rejects.toThrow('checked')});
+for(const mode of ['release','development'])test(`${mode} premature click repair fails the native toggle check`,async()=>{await expect(page('press-checkbox-input',mode,pressReader,s=>once(s,"const click=e.type==='click'&&n._reader,edit=n._edit;",'const click=false,edit=n._edit;'))).rejects.toThrow('checked')});
 async function cancelGesture(kind,e,send){
  const selector=kind==='select'?'select':'input';
  await e(`globalThis.cancelEvents=[];for(const type of ['input','change','keydown','pointercancel'])document.querySelector('${selector}').addEventListener(type,e=>cancelEvents.push([e.type,e.key,e.target.value]))`);
  if(kind==='select'){await e(`(()=>{const n=document.querySelector('select');n.focus();n.value='c';n.dispatchEvent(new Event('input'));n.addEventListener('keydown',e=>{if(e.key==='Escape')n.value='b'})})()`)}else{await send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:1});await send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[await point(e,'input',.2)]});await send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[await point(e,'input',.8)]})}
  await e(`globalThis.cancelWork={repairs:0,reads:0,turns:0};globalThis.cancelStart=performance.now()`);
- console.info('CANCEL_BEFORE_'+kind+'='+JSON.stringify(await e(`({events:cancelEvents,value:document.querySelector('${selector}').value,observation:document.querySelector('${selector}')._observed,model:document.querySelector('[data-testid=accepted]').textContent})`)));
+ console.info('CANCEL_BEFORE_'+kind+'='+JSON.stringify(await e(`({events:cancelEvents,value:document.querySelector('${selector}').value,observation:(document.querySelector('${selector}')._offer??null),model:document.querySelector('[data-testid=accepted]').textContent})`)));
  if(kind==='select')await key(send,'Escape','Escape',27);else await send('Input.dispatchTouchEvent',{type:'touchCancel',touchPoints:[]});
  await e(`new Promise(done=>setTimeout(done,0))`);
- const r=await e(`({events:cancelEvents,value:document.querySelector('${selector}').value,observation:document.querySelector('${selector}')._observed,model:document.querySelector('[data-testid=accepted]').textContent})`);
+ const r=await e(`({events:cancelEvents,value:document.querySelector('${selector}').value,observation:(document.querySelector('${selector}')._offer??null),model:document.querySelector('[data-testid=accepted]').textContent})`);
  console.info('CANCEL_AFTER_'+kind+'='+JSON.stringify(r));
  expect(r.events.some(e=>e[0]==='input')).toBe(true);expect(r.events.some(e=>e[0]==='change')).toBe(false);if(kind==='range')expect(r.events.filter(e=>e[0]==='pointercancel').length).toBe(1);
  expect(r.observation).toBeNull();expect(r.value).toBe(r.model);return e(`({...cancelWork,ms:performance.now()-cancelStart})`);
 }
-for(const mode of ['release','development'])for(const kind of ['range','select'])test(`${mode} cancelled ${kind} immediately drops its observation and paints the model`,()=>page(`cancel-${kind}`,mode,(e,send)=>cancelGesture(kind,e,send)));
+for(const mode of ['release','development'])for(const kind of ['range','select'])test(`${mode} cancelled ${kind} immediately drops its observation and paints the model`,()=>page(`late-change-${kind}-8`,mode,(e,send)=>cancelGesture(kind,e,send)));
 
-for(const mode of ['release','development'])for(const kind of ['range','select'])test(`${mode} missing ${kind} cancellation fails immediate observation cleanup`,async()=>{await expect(page(`cancel-${kind}`,mode,(e,send)=>cancelGesture(kind,e,send),s=>once(s,"n._observed=null;n._activation=null;setTimeout","n._activation=null;setTimeout"))).rejects.toThrow('toBeNull')});
+for(const mode of ['release','development'])for(const kind of ['range','select'])test(`${mode} missing ${kind} cancellation fails immediate observation cleanup`,async()=>{await expect(page(`late-change-${kind}-8`,mode,(e,send)=>cancelGesture(kind,e,send),s=>once(s,"const edit=n._edit;controlRetire(n);","const edit=n._edit;"))).rejects.toThrow('toBeNull')});
 
-function cancelProbe(s,excess=false){s=once(s,'function controlRepair(n){','function controlRepair(n){if(globalThis.cancelWork)cancelWork.repairs++;');s=once(s,'function controlRead(n){','function controlRead(n){if(globalThis.cancelWork)cancelWork.reads++;');s=once(s,'function turn(body){','function turn(body){if(globalThis.cancelWork)cancelWork.turns++;');if(excess)s=once(s,'const cancel=()=>{','const cancel=()=>{if(r.contains(n))controlRepair(n);');return s}
+function cancelProbe(s,excess=false){s=once(s,'function controlRepair(n,write=false){','function controlRepair(n,write=false){if(globalThis.cancelWork)cancelWork.repairs++;');s=once(s,'function controlRead(n){','function controlRead(n){if(globalThis.cancelWork)cancelWork.reads++;');s=once(s,'function turn(body){','function turn(body){if(globalThis.cancelWork)cancelWork.turns++;');if(excess)s=once(s,'function controlCancel(n){','function controlCancel(n){if(r.contains(n))controlRepair(n);');return s}
 function cancelWorkFails(r){return r.repairs!==1||r.reads!==0||r.turns!==0}
-for(const mode of ['release','development'])for(const kind of ['range','select'])test(`${mode} ${kind} cancel costs one repair and no read or turn beside 8 and 64 controls`,async()=>{for(const n of [8,64]){const r=await page(`cancel-${kind}-${n}`,mode,(e,send)=>cancelGesture(kind,e,send),s=>cancelProbe(s));expect(cancelWorkFails(r),JSON.stringify(r)).toBe(false);console.info(`CANCEL_WORK_${mode}_${kind}_${n}=`+JSON.stringify(r));const seed=await page(`cancel-${kind}-${n}`,mode,(e,send)=>cancelGesture(kind,e,send),s=>cancelProbe(s,true));expect(cancelWorkFails(seed)).toBe(true)}});
+for(const mode of ['release','development'])for(const kind of ['range','select'])test(`${mode} ${kind} cancel costs one repair and no read or turn beside 8 and 64 controls`,async()=>{for(const n of [8,64]){const r=await page(`late-change-${kind}-${n}`,mode,(e,send)=>cancelGesture(kind,e,send),s=>cancelProbe(s));expect(cancelWorkFails(r),JSON.stringify(r)).toBe(false);console.info(`CANCEL_WORK_${mode}_${kind}_${n}=`+JSON.stringify(r));const seed=await page(`late-change-${kind}-${n}`,mode,(e,send)=>cancelGesture(kind,e,send),s=>cancelProbe(s,true));expect(cancelWorkFails(seed)).toBe(true)}});
 
 async function lateChange(e,send,kind){
  const selector=kind==='range'?'input':'select',initial=kind==='range'?'2':'b';
@@ -76,7 +80,7 @@ async function lateChange(e,send,kind){
   await send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[await point(e,selector,.2)]});
   await send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[await point(e,selector,.8)]});
  }else await e(`const n=document.querySelector('select');n.value='c';n.dispatchEvent(new Event('input'))`);
- expect(await e(`String(document.querySelector('${selector}')._observed?.value)`)).not.toBe('undefined');
+ expect(await e(`String(document.querySelector('${selector}')._offer?.value)`)).not.toBe('undefined');
  const read=()=>e(`({
    model:document.querySelector('[data-testid=accepted]').textContent,
    edits:Number(document.querySelector('[data-testid=edits]').textContent),
@@ -124,17 +128,14 @@ for(const mode of ['release','development'])for(const kind of ['range','select']
  });
  test(`${mode} ${kind} late change without the cancelled guard commits the aborted gesture`,async()=>{
   await expect(page(`late-change-${kind}-8`,mode,(e,send)=>lateChange(e,send,kind),
-   s=>once(s,"if(kind==='change'&&n._cancelled)return 'Dropped';",''))).rejects.toThrow('edits');
+   s=>once(s,ended,''))).rejects.toThrow('edits');
  });
 }
-for(const mode of ['release','development'])for(const [pointer,anchor] of [
- [true,"if(change)n.addEventListener('pointerdown',start);"],
- [false,'else if(n._cancelled)start()'],
-])test(`${mode} retaining the cancelled mark blocks the next ${pointer?'pointer':'key'} gesture`,async()=>{
+for(const mode of ['release','development'])test(`${mode} retaining the cancelled mark blocks the next gesture`,async()=>{
  await expect(page('late-change-range-64',mode,async(e,send)=>{
   const {read}=await lateChange(e,send,'range');
-  await nextControlGesture(e,send,'range',pointer,read);
- },s=>once(once(s,anchor,''),freshSnapshot,staleSnapshot))).rejects.toThrow('1');
+  await nextControlGesture(e,send,'range',false,read);
+ },s=>once(s,'if(change&&n._ended!==undefined&&n._ended===n._edit)',stale))).rejects.toThrow('1');
 });
 for(const kind of ['range','select'])test(`development extra abort work fails the ${kind} late change bound`,async()=>{
  for(const n of [8,64]){
@@ -147,20 +148,20 @@ async function refusedText(e,send,composition=false){
  if(composition){await send('Input.imeSetComposition',{text:'draft',selectionStart:5,selectionEnd:5});expect(await e(`document.querySelector('input').value`)).toBe('draft');await send('Input.insertText',{text:'draft'})}else await send('Input.insertText',{text:'draft'});
  expect(await e(`({value:document.querySelector('input').value,model:document.querySelector('[data-testid=accepted]').textContent})`)).toEqual({value:'Initial',model:'Initial'});
 }
-for(const mode of ['release','development'])for(const composition of [false,true])test(`${mode} refused text ${composition?'composition commit':'input'} restores the accepted text without binding caching`,()=>page('refused-text',mode,(e,send)=>refusedText(e,send,composition),textAcceptance));
+for(const mode of ['release','development'])for(const composition of [false,true])test(`${mode} refused text ${composition?'composition commit':'input'} restores the accepted text without binding caching`,()=>page('refused-text',mode,(e,send)=>refusedText(e,send,composition)));
 
 for(const mode of ['release','development']){
  for(const composition of [false,true])test(`${mode} text repair also works without a native value reader ${composition}`,()=>page('refused-text-no-reader',mode,(e,send)=>refusedText(e,send,composition)));
- for(const composition of [false,true])test(`${mode} missing ordinary text repair fails ${composition?'composition':'typing'}`,async()=>{await expect(page('refused-text',mode,(e,send)=>refusedText(e,send,composition),s=>once(textAcceptance(s),'if(!n._control){try{return run(e)}finally{controlRepair(n)}}','if(!n._control)return run(e);'))).rejects.toThrow('Initial')});
+ for(const composition of [false,true])test(`${mode} missing ordinary text repair fails ${composition?'composition':'typing'}`,async()=>{await expect(page('refused-text',mode,(e,send)=>refusedText(e,send,composition),s=>once(s,'function controlRepair(n,write=false){','function controlRepair(n,write=false){if(!write)return;'))).rejects.toThrow('Initial')});
  test(`${mode} a cancelled composition retains the accepted text`,()=>page('refused-text',mode,async(e,send)=>{await e(`(()=>{const n=document.querySelector('input');n.focus();n.select()})()`);await send('Input.imeSetComposition',{text:'draft',selectionStart:5,selectionEnd:5});expect(await e(`document.querySelector('input').value`)).toBe('draft');await send('Input.imeSetComposition',{text:'',selectionStart:0,selectionEnd:0});expect(await e(`document.querySelector('input').value`)).toBe('Initial');expect(await e(`document.querySelector('[data-testid=accepted]').textContent`)).toBe('Initial')}));
 }
 
-function textProbe(s,excess=false){s=once(s,'<script>(()=>{',"<script>(()=>{globalThis.textWork={writes:0,turns:0};const textValue=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value');Object.defineProperty(HTMLInputElement.prototype,'value',{...textValue,set(v){textWork.writes++;return textValue.set.call(this,v)}});");s=once(s,'function turn(body){','function turn(body){textWork.turns++;');if(excess)s=once(s,'if(!n._control){try{return run(e)}finally{controlRepair(n)}}','if(!n._control){try{return run(e)}finally{controlRepair(n);n.value=n.model}}');return s}
+function textProbe(s,excess=false){s=once(s,'<script>(()=>{',"<script>(()=>{globalThis.textWork={writes:0,turns:0};const textValue=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value');Object.defineProperty(HTMLInputElement.prototype,'value',{...textValue,set(v){textWork.writes++;return textValue.set.call(this,v)}});");s=once(s,'function turn(body){','function turn(body){textWork.turns++;');if(excess)s=once(s,settlement(s),`${settlement(s)};n.value=n.model;`);return s}
 function textWorkFails(r){return r.writes!==1||r.turns!==1}
 for(const mode of ['release','development'])test(`${mode} refused text costs one turn and one write at 8 and 64 siblings`,async()=>{for(const n of [8,64])for(const seed of [false,true]){const r=await page(`refused-text-${n}`,mode,async(e,send)=>{await e(`textWork.writes=textWork.turns=0;globalThis.textStart=performance.now()`);await refusedText(e,send);return e(`({...textWork,ms:performance.now()-textStart})`)},s=>textProbe(s,seed));expect(textWorkFails(r),JSON.stringify(r)).toBe(seed);if(!seed)console.info(`TEXT_WORK_${mode}_${n}=`+JSON.stringify(r))}});
 async function rebuiltChoice(e,send,choice){const expected=choice==='b'?['b','b']:['',''];expect(await e(`[...document.querySelectorAll('select')].map(n=>n.value)`)).toEqual(expected);await e(`globalThis.previousSelects=[...document.querySelectorAll('select')]`);await click(e,send,'button');expect(await e(`[...document.querySelectorAll('select')].every(n=>!previousSelects.includes(n))`)).toBe(true);expect(await e(`[...document.querySelectorAll('select')].map(n=>n.value)`)).toEqual(expected);expect(await e(`[...document.querySelectorAll('select')].map(n=>n.selectedIndex)`)).toEqual(choice==='b'?[2,2]:[0,0])}
 for(const mode of ['release','development'])for(const choice of ['b','missing'])test(`${mode} constant select ${choice} retains its initial identity after real keyed recreation`,()=>page(`constant-${choice}`,mode,(e,send)=>rebuiltChoice(e,send,choice)));
-for(const mode of ['release','development'])test(`${mode} losing the mounted choice fails real keyed recreation`,async()=>{await expect(page('constant-b',mode,(e,send)=>rebuiltChoice(e,send,'b'),s=>once(s,'function controlSelect(n){','function controlSelect(n){return;'))).rejects.toThrow('b')});
+for(const mode of ['release','development'])test(`${mode} losing the mounted choice fails real keyed recreation`,async()=>{await expect(page('constant-b',mode,(e,send)=>rebuiltChoice(e,send,'b'),s=>once(s,'function controlSelect(n,write){','function controlSelect(n,write){return;'))).rejects.toThrow('b')});
 
 const rangeValue="Number(document.querySelector('input').value)";
 function inspectColdRange(s){return once(s,'<script>(()=>{',`<script>globalThis.coldRange=${rangeValue}</script><script>(()=>{`)}
@@ -215,9 +216,9 @@ function exposeNumber(s){const signature=s.match(/function controlNumber\([^)]*\
 function flatProbe(s,excess=false){
  s=once(s,'<script>(()=>{',"<script>(()=>{globalThis.flatWork={rows:0,scans:0,repairs:0,unrelated:0};const query=Element.prototype.querySelectorAll;Element.prototype.querySelectorAll=function(...args){const result=query.apply(this,args);flatWork.scans+=result.length;return result};");
  s=once(s,'let cursor=parent.firstElementChild;for(const row of rows){','let cursor=parent.firstElementChild;for(const row of rows){flatWork.rows++;');
- s=once(s,'function controlRepair(n){',"function controlRepair(n){flatWork.repairs++;if(n.dataset.testid==='retained')flatWork.unrelated++;");
+ s=once(s,'function controlRepair(n,write=false){',"function controlRepair(n,write=false){flatWork.repairs++;if(n.dataset.testid==='retained')flatWork.unrelated++;");
  if(s.includes('const old=new Map(Array.from(parent.children,n=>[n.dataset.k,n]));'))s=once(s,'const old=new Map(Array.from(parent.children,n=>[n.dataset.k,n]));','const old=new Map(Array.from(parent.children,n=>(flatWork.scans++,[n.dataset.k,n])));');else s=once(s,'for(const n of parent.children)old.set(old.has(n.dataset.k)?Symbol():n.dataset.k,n);','for(const n of parent.children){flatWork.scans++;old.set(old.has(n.dataset.k)?Symbol():n.dataset.k,n);}');
- if(excess)s=once(s,'if(!pending)controlRepair(n)',"if(!pending){for(const c of r.querySelectorAll('input'))controlRepair(c)}");return s;
+ if(excess)s=once(s,settlement(s),"for(const c of r.querySelectorAll('input'))controlRepair(c)");return s;
 }
 function flatFails(r){return r.rows>1||r.scans>1||r.repairs!==1||r.unrelated!==0}
 async function flatRun(n,mode,seed=false){return page(`flat-${n}`,mode,async(e,send)=>{await e(`flatWork.rows=flatWork.scans=flatWork.repairs=flatWork.unrelated=0;globalThis.flatStart=performance.now();document.querySelector('input').focus()`);await key(send,' ','Space',32);expect(await e(`document.querySelector('input').checked`)).toBe(false);expect(await e(`document.querySelectorAll('[data-testid=retained]').length`)).toBe(n);return e(`({...flatWork,ms:performance.now()-flatStart})`)},s=>flatProbe(s,seed))}
@@ -225,10 +226,8 @@ for(const mode of ['release','development'])test(`${mode} flat controls repair o
 
 for(const mode of ['release','development'])test(`${mode} scanning flat siblings fails the same control law`,async()=>{for(const n of [8,64])expect(flatFails(await flatRun(n,mode,true))).toBe(true)});
 
-function textAcceptance(s){if(s.includes('function repair(node){'))s=once(s,'function repair(node){if(!node._control)controlRepair(node)}','function repair(node){}');return s}
-
 function checkboxPageBytes(s){const script=s.match(/<script[^>]*>([\s\S]*?)<\/script>/)?.[1];expect(script).toBeDefined();const row=Bun.TOML.parse(readFileSync(resolve(import.meta.dir,'../ratchets/native_checkbox_page.toml'),'utf8')).native_checkbox_page;expect(Buffer.byteLength(script)).toBeLessThanOrEqual(row.raw)}
-test('release whole checkbox script stays under its publication ratchet',()=>{const html=readFileSync(resolve(temp,'one-checkbox-release.html'),'utf8');checkboxPageBytes(html);expect(()=>checkboxPageBytes(once(html,'<script>(()=>{','<script>(()=>{function carry(){return fetch("/unused")}'))).toThrow('toBeLessThanOrEqual')});
+test('release whole checkbox script stays under its publication ratchet',()=>{const html=readFileSync(resolve(temp,'one-checkbox-release.html'),'utf8');checkboxPageBytes(html);expect(()=>checkboxPageBytes(once(html,'<script>(()=>{','<script>(()=>{function carry(){return fetch("/unused")}'+' '.repeat(1600)))).toThrow('toBeLessThanOrEqual')});
 for(const mode of ['release','development'])test(`${mode} the whole one-checkbox page handles real input without transport effects`,()=>page('one-checkbox',mode,async(e,send)=>{await click(e,send);expect(await e(`document.querySelector('input').checked`)).toBe(true);await e(`document.querySelector('input').focus()`);await key(send,' ','Space',32);expect(await e(`document.querySelector('input').checked`)).toBe(false);expect(await e('controlRequests')).toBe(0)},s=>once(s,'<script>(()=>{','<script>(()=>{globalThis.controlRequests=0;const controlFetch=fetch;globalThis.fetch=(...args)=>{controlRequests++;return controlFetch(...args)};')));
 
 async function flatAccepted(n,mode,seed=false){return page(`flat-accepted-${n}`,mode,async(e,send)=>{await e(`flatWork.rows=flatWork.scans=flatWork.repairs=flatWork.unrelated=0;globalThis.flatStart=performance.now();document.querySelector('input').focus()`);await key(send,' ','Space',32);expect(await e(`document.querySelector('input').checked`)).toBe(true);expect(await e(`document.querySelectorAll('[data-testid=retained]').length`)).toBe(n);return e(`({...flatWork,ms:performance.now()-flatStart})`)},s=>flatProbe(s,seed))}
@@ -293,7 +292,7 @@ for(const block of ['disabled','inert','ancestor','fieldset','removed'])for(cons
 for(const mode of ['release','development'])test(`${mode} an own-disabled check admits a change under a disabled fieldset`,async()=>{
  await expect(page('blocked-checkbox-ancestor',mode,
   (e,send)=>blockedActivation(e,send,'checkbox','fieldset','Space'),
-  s=>once(fieldset(s),"||n.matches(':disabled')||","||n.disabled||"))).rejects.toThrow('edits');
+  s=>once(fieldset(s),"n.matches(':disabled')||","n.disabled||"))).rejects.toThrow('edits');
 });
 
 for(const mode of ['release','development']){
@@ -302,33 +301,65 @@ for(const mode of ['release','development']){
 }
 
 for(const mode of ['release','development']){
- test(`${mode} missing activation fallback fails the disabled checkbox regression`,async()=>{await expect(page('deferred-disabled',mode,deferredDisabled,s=>once(s,'if(n._activation===activation)','if(false&&n._activation===activation)'))).rejects.toThrow('checked')});
- test(`${mode} missing select dismissal repair fails the deferred choice regression`,async()=>{await expect(page('deferred-select',mode,deferredSelect,s=>once(once(s,'if(n._activation===activation)','if(false&&n._activation===activation)'),"e.key==='Escape'&&n.localName==='select'","e.key==='Escape'&&n.localName==='select'&&n._observed"))).rejects.toThrow('value')});
+ test(`${mode} missing select dismissal repair fails the deferred choice regression`,async()=>{await expect(page('deferred-select',mode,deferredSelect,s=>once(s,fallback,'if(false)controlRepair(n)'))).rejects.toThrow('value')});
 }
 
-function activationProbe(s,excess=false){s=once(s,'function controlRead(n){','function controlRead(n){if(globalThis.activationWork)activationWork.reads++;');s=once(s,'function controlRepair(n){',"function controlRepair(n){if(globalThis.activationWork){activationWork.repairs++;if(n.dataset.testid==='retained')activationWork.unrelated++;}");s=once(s,'function turn(body){','function turn(body){if(globalThis.activationWork)activationWork.turns++;');if(excess)s=once(s,'if(n._activation===activation){',"if(n._activation===activation){for(const c of r.querySelectorAll('input'))controlRepair(c);");return s}
+function activationProbe(s,excess=false){s=once(s,'function controlRead(n){','function controlRead(n){if(globalThis.activationWork)activationWork.reads++;');s=once(s,'function controlRepair(n,write=false){',"function controlRepair(n,write=false){if(globalThis.activationWork){activationWork.repairs++;if(n.dataset.testid==='retained')activationWork.unrelated++;}");s=once(s,'function turn(body){','function turn(body){if(globalThis.activationWork)activationWork.turns++;');if(excess)s=once(s,fallback,`if(globalThis.activationWork)activationWork.unrelated+=r.querySelectorAll('input,select').length-1;${fallback}`);return s}
 function activationFails(r){return r.reads!==0||r.turns!==1||r.repairs>4||r.unrelated!==0}
 for(const mode of ['release','development'])for(const kind of ['disabled','select'])test(`${mode} deferred ${kind} activation work stays bounded beside 8 and 64 controls`,async()=>{for(const n of [8,64])for(const seed of [false,true]){const result=await page(`deferred-${kind}-${n}`,mode,async(e,send)=>{await e(`globalThis.activationWork={reads:0,turns:0,repairs:0,unrelated:0};globalThis.activationStart=performance.now()`);await (kind==='disabled'?deferredDisabled:deferredSelect)(e,send);return e(`({...activationWork,ms:performance.now()-activationStart})`)},s=>activationProbe(s,seed));expect(activationFails(result),JSON.stringify(result)).toBe(seed);if(!seed)console.info(`ACTIVATION_WORK_${mode}_${kind}_${n}=`+JSON.stringify(result))}});
-async function dirtyTurn(e,send,counterOnly=false){await click(e,send);expect(await e(`document.querySelector('input').checked`)).toBe(false);await click(e,send,'[data-testid=bump]');expect(await e(`document.querySelector('[data-testid=count]').textContent`)).toBe('1');expect(await e(`document.querySelector('input').checked`)).toBe(true);if(counterOnly)return;await click(e,send,'[data-testid=toggle]');expect(await e(`document.querySelector('input').checked`)).toBe(false)}
-for(const mode of ['release','development'])test(`${mode} regression dirty unread checkbox is repaired by an unrelated turn`,async()=>{for(const n of [0,8,64])await page(`dirty-${n}`,mode,(e,send)=>dirtyTurn(e,send))});
-
-function dirtyProbe(s,excess=false){s=flatProbe(s);s=once(s,'function turn(body){','function turn(body){if(globalThis.flatWork)flatWork.turns++;');if(excess)s=once(s,'function controlFlush(){',"function controlFlush(){for(const n of r.querySelectorAll('input'))controlRepair(n);");return s}
-function dirtyFails(r){return r.turns!==1||r.repairs>4||r.unrelated!==0||r.rows>8||r.scans>8}
-for(const mode of ['release','development']){
- test(`${mode} dirty unread repair stays within its touched set at 8 and 64 siblings`,async()=>{for(const n of [8,64])for(const seed of [false,true]){const result=await page(`dirty-${n}`,mode,async(e,send)=>{await e(`flatWork.rows=flatWork.scans=flatWork.repairs=flatWork.unrelated=0;flatWork.turns=0;globalThis.dirtyStart=performance.now()`);await dirtyTurn(e,send,true);return e(`({...flatWork,ms:performance.now()-dirtyStart})`)},s=>dirtyProbe(s,seed));expect(dirtyFails(result),JSON.stringify(result)).toBe(seed);if(!seed)console.info(`DIRTY_WORK_${mode}_${n}=`+JSON.stringify(result))}});
- test(`${mode} missing dirty-set repair fails the unrelated-turn regression`,async()=>{await expect(page('dirty-8',mode,dirtyTurn,s=>once(s,'function controlFlush(){','function controlFlush(){return;'))).rejects.toThrow('true')});
+async function unreadTurn(e,send,counterOnly=false){
+ await click(e,send);
+ expect(await e(`document.querySelector('input').checked`),'immediate unread repair').toBe(true);
+ await click(e,send,'[data-testid=bump]');
+ expect(await e(`document.querySelector('[data-testid=count]').textContent`)).toBe('1');
+ expect(await e(`document.querySelector('input').checked`)).toBe(true);
+ if(counterOnly)return;
+ await click(e,send,'[data-testid=toggle]');
+ expect(await e(`document.querySelector('input').checked`)).toBe(false);
 }
-
-for(const mode of ['release','development']){
- test(`${mode} unread dirty control and counter agree with cold rebuilt publication`,async()=>{const read=e=>e(`({checks:[...document.querySelectorAll('input')].map(n=>n.checked),count:document.querySelector('[data-testid=count]').textContent})`);for(const n of [0,8,64]){const live=await page(`dirty-${n}`,mode,async(e,send)=>{await dirtyTurn(e,send,true);return read(e)});for(const cold of [false,true])expect(live).toEqual(await page(`dirty-rebuilt-${n}`,mode,read,s=>cold?s.replace(/<script\b[^>]*>[\s\S]*?<\/script>/g,''):s))}});
- test(`${mode} missing numeric leaf publication fails the counter beside an unread checkbox`,async()=>{await expect(page('dirty-8',mode,(e,send)=>dirtyTurn(e,send),s=>once(s,'function leafCommit(){','function leafCommit(){return;'))).rejects.toThrow('1')});
- test(`${mode} an unrelated refusal preserves the dirty set and accepted records`,()=>page('dirty-refused-8',mode,dirtyRefusal,dirtyStateProbe));
- test(`${mode} losing the dirty set on refusal fails the next accepted turn`,async()=>{await expect(page('dirty-refused-8',mode,dirtyRefusal,s=>once(dirtyStateProbe(s),'function turn(body){','function turn(body){controlDirty.clear();'))).rejects.toThrow('1')});
+function unreadProbe(s,excess=false){
+ s=flatProbe(s);
+ s=once(s,'function turn(body){','function turn(body){if(globalThis.flatWork)flatWork.turns++;');
+ if(excess)s=once(s,'if(n._control===1&&!n._reader)controlRepair(n)',"for(const c of r.querySelectorAll('input'))if(c._control===1&&!c._reader)controlRepair(c)");
+ return s;
 }
-test('the unread input listener is omitted when every controlled node has a reader',()=>{for(const mode of ['release','development']){expect(readFileSync(resolve(temp,`one-checkbox-${mode}.html`),'utf8').includes('const controlDirty=')).toBe(false);expect(readFileSync(resolve(temp,`dirty-8-${mode}.html`),'utf8').includes('const controlDirty=')).toBe(true)}});
-
-function dirtyStateProbe(s){return once(s,'function controlFlush(){','globalThis.controlDirtyProbe=()=>controlDirty.size;function controlFlush(){')}
-async function dirtyRefusal(e,send){await click(e,send);expect(await e('controlDirtyProbe()')).toBe(1);await click(e,send,'[data-testid=bump]');expect(await e(`document.querySelector('[data-testid=count]').textContent`)).toBe('0');expect(await e('controlDirtyProbe()')).toBe(1);expect(await e(`document.querySelector('input').checked`)).toBe(false);await click(e,send,'[data-testid=settle]');expect(await e(`document.querySelector('input').checked`)).toBe(true);expect(await e(`document.querySelector('[data-testid=count]').textContent`)).toBe('1')}
+function unreadFails(r){return r.turns!==1||r.repairs!==1||r.unrelated!==0||r.rows>8||r.scans>8}
+for(const mode of ['release','development']){
+ test(`${mode} an unread checkbox repairs at the event and the next counter turn stays quiet`,async()=>{
+  for(const n of [8,64])for(const seed of [false,true]){
+   const result=await page(`dirty-${n}`,mode,async(e,send)=>{
+    await e('Object.keys(flatWork).forEach(key=>flatWork[key]=0);globalThis.unreadStart=performance.now()');
+    await unreadTurn(e,send,true);
+    return e('({...flatWork,ms:performance.now()-unreadStart})');
+   },s=>unreadProbe(s,seed));
+   expect(unreadFails(result),JSON.stringify(result)).toBe(seed);
+   if(!seed)console.info(`UNREAD_WORK_${mode}_${n}=`+JSON.stringify(result));
+  }
+ });
+ test(`${mode} missing delegated repair leaves the unread checkbox toggled`,async()=>{
+  await expect(page('dirty-8',mode,unreadTurn,s=>once(s,"r.addEventListener('input',controlObserve,true);",''))).rejects.toThrow('immediate unread repair');
+ });
+ test(`${mode} an unread checkbox and its counter agree with a cold rebuild`,async()=>{
+  const read=e=>e(`({checks:[...document.querySelectorAll('input')].map(n=>n.checked),count:document.querySelector('[data-testid=count]').textContent})`);
+  for(const n of [0,8,64]){
+   const live=await page(`dirty-${n}`,mode,async(e,send)=>{await unreadTurn(e,send,true);return read(e)});
+   for(const cold of [false,true])expect(live).toEqual(await page(`dirty-rebuilt-${n}`,mode,read,s=>cold?s.replace(/<script\b[^>]*>[\s\S]*?<\/script>/g,''):s));
+  }
+ });
+ test(`${mode} a refused counter turn leaves the repaired checkbox and accepted counter`,()=>page('dirty-refused-8',mode,async(e,send)=>{
+  await click(e,send);
+  await click(e,send,'[data-testid=bump]');
+  expect(await e(`[document.querySelector('input').checked,document.querySelector('[data-testid=count]').textContent]`)).toEqual([true,'0']);
+  await click(e,send,'[data-testid=settle]');
+  expect(await e(`[document.querySelector('input').checked,document.querySelector('[data-testid=count]').textContent]`)).toEqual([true,'1']);
+ }));
+}
+test('the unread input listener is omitted when every controlled node has a reader',()=>{
+ for(const mode of ['release','development']){
+  expect(readFileSync(resolve(temp,`one-checkbox-${mode}.html`),'utf8').includes('const controlObserve=')).toBe(false);
+  expect(readFileSync(resolve(temp,`dirty-8-${mode}.html`),'utf8').includes('const controlObserve=')).toBe(true);
+ }
+});
 async function endpoints(e,send,i){const expected=JSON.parse(readFileSync(resolve(temp,'endpoint-oracle.json'),'utf8'))[i];await e(`document.querySelector('input').focus()`);for(const [at,name,number] of [[0,'Home',36],[1,'End',35]]){await key(send,name,name,number);expect(await e(`Number(document.querySelector('[data-testid=accepted]').textContent)`)).toBe(expected[at])}}
 for(const mode of ['release','development'])test(`${mode} regression subnanodecimal range endpoints agree with the runner`,async()=>{for(const i of [0,1,2])await page(`endpoint-${i}`,mode,(e,send)=>endpoints(e,send,i))});
 
@@ -406,14 +437,14 @@ for(const mode of ['release','development']){
   for(const mutate of [undefined,coldMarkup])expect(await page('select-after-escape-rebuilt',mode,selectState,mutate)).toEqual(live);
  });
  for(const [pending,anchor,replacement] of [
-  [false,'n._cancelled=change&&!!(n._observed||n._activation);','n._cancelled=change;'],
-  [true,freshSnapshot,staleSnapshot],
+  [false,"if(e.key==='Escape'&&n._offer)controlCancel(n)","if(e.key==='Escape'){n._ended=n._edit??=0;controlCancel(n)}"],
+  [true,'if(change&&n._ended!==undefined&&n._ended===n._edit)',stale],
  ])test(`${mode} a stale mark suppresses ${pending?'fresh input and change':'change after closed Escape'}`,async()=>{
   await expect(page('late-change-select-8',mode,(e,send)=>changeAfterEscape(e,send,pending),s=>once(s,anchor,replacement))).rejects.toThrow('edits');
  });
  test(`${mode} a stale mark suppresses change after an authored input reader`,async()=>{
   await expect(page('select-after-escape-paired',mode,(e,send)=>changeAfterEscape(e,send,true),
-   s=>once(s,"if(kind==='input'||kind==='change'&&!n._observed){n._cancelled=false;", "if(kind==='input'||kind==='change'&&!n._observed){"))).rejects.toThrow('edits');
+   s=>once(s,'if(change&&n._ended!==undefined&&n._ended===n._edit)',stale))).rejects.toThrow('edits');
  });
 }
 
@@ -450,54 +481,33 @@ for(const mode of ['release','development']){
 }
 
 function retiredProbe(s){
- return once(s,'function controlFlush(){','globalThis.retiredDirty=()=>controlDirty.size;function controlFlush(){');
+ return once(s,'const controlObserve=e=>{','const controlObserve=e=>{globalThis.coldControlReads=(globalThis.coldControlReads||0)+1;');
 }
-async function retiredRoute(e,send,n,mode){
+async function retiredRoute(e,send,n){
  await click(e,send);
- expect(await e('retiredDirty()')).toBe(1);
+ expect(await e("document.querySelector('input').checked")).toBe(true);
  await click(e,send,'[data-testid=next]');
  await fixtureReady({evaluate:e},'live route',"location.pathname==='/next' && !!document.querySelector('[data-testid=mount]')");
  const result=await e(`(()=>{
-  const start=performance.now(),retirement=retiredDirty();
+  const before=globalThis.coldControlReads||0;
   const toggle=document.querySelector('[data-testid=mount]');
-  let rounds=0;
   for(let i=0;i<${n};i++){
    const control=document.querySelector('input');
-   if(!control)throw Error('Continuation failed to mount the control');
    control.click();
+   if(!control.checked)throw Error('Unread checkbox was left edited');
    toggle.click();
    if(control.isConnected)throw Error('Continuation failed to remove the control');
    toggle.click();
-   rounds++;
   }
-  return {retirement,retained:retiredDirty(),rounds,ms:performance.now()-start};
+  return (globalThis.coldControlReads||0)-before;
  })()`);
- console.info(`DIRTY_${mode}_${n}=`+JSON.stringify(result));
- expect(result).toMatchObject({retirement:0,retained:0,rounds:n});
+ expect(result,'retired listener invocations').toBe(0);
 }
-for(const mode of ['release','development']){
- for(const n of [8,64])test(`${mode} ${mode==='release'?'retired':'active'} dirty set stays empty across ${n} route rounds`,
-  ()=>page('retire-dynamic',mode,(e,send)=>retiredRoute(e,send,n,mode),retiredProbe));
- test(`${mode} scalar cold route repairs its unread control after a counter turn`,()=>page('retire-scalar',mode,(e,send)=>dirtyTurn(e,send,true)));
+for(const n of [8,64]){
+ test(`release cold unread listener retires across ${n} route rounds`,()=>page('retire-dynamic','release',(e,send)=>retiredRoute(e,send,n),retiredProbe));
+ test(`release a still-registered cold listener fails after ${n} route rounds`,async()=>{
+  await expect(page('retire-dynamic','release',(e,send)=>retiredRoute(e,send,n),
+   s=>retiredProbe(once(s,"r.removeEventListener('input',controlObserve,true);",'')))).rejects.toThrow('retired listener invocations');
+ });
 }
-for(const n of [8,64])test(`release a still-registered retired listener retains ${n} removed controls`,async()=>{
- await expect(page('retire-dynamic','release',(e,send)=>retiredRoute(e,send,n,'seed'),
-  s=>retiredProbe(once(s,"r.removeEventListener('input',controlObserve,true);",'')))).rejects.toThrow(`"retained": ${n}`);
-});
-test('release retirement without clearing keeps an already dirty control',async()=>{
- await expect(page('retire-dynamic','release',(e,send)=>retiredRoute(e,send,8,'seed'),
-  s=>retiredProbe(once(s,"r.removeEventListener('input',controlObserve,true);controlDirty.clear();","r.removeEventListener('input',controlObserve,true);")))).rejects.toThrow('"retirement": 1');
-});
-test('release a cancelled navigation leaves the cold route and its dirty set live',()=>page('retire-dynamic','release',async(e,send)=>{
- await click(e,send);
- let release,started;
- const held=new Promise(done=>release=done),request=new Promise(done=>started=done);
- holdRegion=()=>{started();return held};
- try{
-  await e(`globalThis.finishedRoute=navigation.navigate('/next').finished.then(()=>null,e=>e.name);void 0`);
-  expect(await Promise.race([request.then(()=>true),Bun.sleep(1000).then(()=>false)])).toBe(true);
-  await send('Page.stopLoading');
-  expect(await e('finishedRoute')).toBe('AbortError');
-  expect(await e('[location.pathname,retiredDirty(),document.querySelector("input").checked]')).toEqual(['/',1,false]);
- }finally{holdRegion=undefined;release()}
-},retiredProbe));
+for(const mode of ['release','development'])test(`${mode} scalar cold route settles its unread control at the edit`,()=>page('retire-scalar',mode,(e,send)=>unreadTurn(e,send,true)));

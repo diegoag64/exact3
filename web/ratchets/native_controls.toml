@@ -1,4 +1,0 @@
-[native_controls]
-why = "The shared repair helper carries the click-reading guard that preserves the browser's pending value until the reader takes it."
-raw = 227
-brotli = 112

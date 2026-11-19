@@ -80,7 +80,7 @@ pub(crate) fn script(
     let controls = crate::control::Hooks::for_plan(authored.unwrap_or(plan));
     let mut js = crate::expr::SCRIPT_START.to_owned();
     js.push_str("const r=document.currentScript.parentElement;");
-    js.push_str(controls.mount());
+    js.push_str(&controls.bootstrap()?);
     let shape_start = js.len();
     let shapes = plan
         .facts
@@ -356,7 +356,7 @@ pub(crate) fn script(
     } else {
         runtime
     };
-    js.push_str(&controls.platform_ended(runtime)?);
+    js.push_str(&runtime);
     if plan.facts.cold_region.is_none() || plan.facts.view_each.get() {
         let each = crate::resource::RUNTIME
             .lines()
@@ -366,24 +366,6 @@ pub(crate) fn script(
         js.push_str(&crate::resource::each_runtime(plan, each, named)?);
         js.push('\n');
     }
-    let anchor = "if(row.tag!=='input')node.onclick=row.press?node._door:null;";
-    let dom = if plan.facts.cold_region.is_some() {
-        let kinds = crate::regions::handlers(plan);
-        let dom = crate::active::events::wire_for(
-            &kinds,
-            census.events_multiple,
-            &crate::control_emission::row_runtime(),
-            anchor,
-            true,
-        )?;
-        if census.input {
-            dom
-        } else {
-            crate::active::events::without_input(&dom)?
-        }
-    } else {
-        crate::active::events::wire(plan, &crate::control_emission::row_runtime(), anchor)?
-    };
     let viewport_lists = crate::viewport_list::enabled(plan);
     let mode_sheet = census.fragment.is_some() && !census.mode_css.is_empty() && !viewport_lists;
     if mode_sheet {
@@ -397,6 +379,37 @@ pub(crate) fn script(
         (true, true) => "if(row.pins||row.mode)pinChildren(node,row);",
         (true, false) => "if(row.pins)pinChildren(node,row);",
     };
+    let cold = plan.facts.cold_region.is_some();
+    let retire = if window_pins { "dropPins(node);" } else { "" };
+    let row_hooks = controls.rows(retire);
+    let removal = row_hooks.remove();
+    let inert = if crate::routes::joined(plan) {
+        if controls.change {
+            "if(node.inert!==!!row.inert){node.inert=!!row.inert;if(node.inert)controlInside(node,controlEnd);}"
+        } else if plan.facts.binding_graph.get() {
+            "if(node.inert!==!!row.inert)node.inert=!!row.inert;"
+        } else {
+            "node.inert=!!row.inert;"
+        }
+    } else {
+        ""
+    };
+    use crate::active::events;
+    let (kinds, multi) = if cold {
+        (crate::regions::handlers(plan), census.events_multiple)
+    } else {
+        (events::kinds(plan), events::multiple(plan))
+    };
+    let (event_helpers, dom) = events::row_wire(
+        &kinds,
+        cold,
+        multi,
+        !cold || census.input,
+        &row_hooks,
+        controls.event_dispatch(),
+        inert,
+    )?;
+    let dom = event_helpers + &dom;
     let dom = if plan.facts.binding_graph.get() || mode_sheet {
         crate::bindings::dom(&dom, mode_sheet, pins, count_scans)?
     } else {
@@ -405,7 +418,7 @@ pub(crate) fn script(
     let dom = crate::viewport_list::dom(plan, dom)?;
     let dom = crate::viewport_list::preserve(plan, dom)?;
     let mut dom = if routed && crate::route_scroll::enabled(plan) {
-        crate::route_scroll::dom(dom)?
+        crate::route_scroll::dom(dom, &removal, inert)?
     } else {
         dom
     };
@@ -414,26 +427,14 @@ pub(crate) fn script(
         let hook = crate::active::events::replace_once;
         dom = hook(&dom, ROWS, &format!("{ROWS}$work.patchRows++;"))?;
     }
-    let dom = crate::head::patch(authored.unwrap_or(plan), dom, census)?;
+    let dom = crate::head::patch(authored.unwrap_or(plan), dom, census, &removal)?;
     let dom = if window_pins {
         crate::window_mode::dom(plan, dom)?
     } else {
         dom
     };
-    let retire = if window_pins { "dropPins(node);" } else { "" };
-    let dom = controls.binding_changed(dom, retire)?;
-    js.push_str(&dom.replace(
-        "node._press=row.press;",
-        if crate::routes::joined(plan) {
-            if plan.facts.binding_graph.get() {
-                "node._press=row.press;if(node.inert!==!!row.inert)node.inert=!!row.inert;"
-            } else {
-                "node._press=row.press;node.inert=!!row.inert;"
-            }
-        } else {
-            "node._press=row.press;"
-        },
-    ));
+    js.push_str(&dom);
+    js.push_str(&row_hooks.listeners);
 
     js = crate::viewport_list::adopt(plan, js)?;
     js = crate::leaf_updates::wire(plan, js)?;
@@ -563,15 +564,8 @@ pub(crate) fn script(
     page.viewport_activation = platform;
     census.handler_count(plan, census.emitted_handlers - emitted_start)?;
     if census.refusals.is_empty() && instances {
-        view = crate::routes::instances(
-            plan,
-            authored.unwrap_or(plan),
-            &mut head,
-            view,
-            &mut js,
-            census,
-            controls.flush(),
-        )?;
+        let authored = authored.unwrap_or(plan);
+        view = crate::routes::instances(plan, authored, &mut head, view, &mut js, census)?;
     }
     head.insert_str(
         shape_start,

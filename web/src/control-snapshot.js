@@ -1,1 +1,9 @@
-if(event.persisted){for(const n of r.querySelectorAll('input,select'))if(n._control){controlRepair(n);n._observed=null;}}
+addEventListener('pageshow',e=>{
+  if(hidden||e.persisted||performance.getEntriesByType('navigation')[0]?.type!=='back_forward')return;
+  /*control.snapshot-start*/
+  for(const n of r.querySelectorAll('input,select'))if(n._control){
+    /*control.snapshot-read*/
+    controlRepair(n);
+  }
+  /*control.snapshot-deliver*/
+});

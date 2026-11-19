@@ -415,10 +415,6 @@ fn dynamic(
     )?;
     crate::control::activate(&cold_plan, &mut page)?;
     projection::nodes::runtime(&cold_plan, &mut page.activation, false)?;
-    let observe_unread = page
-        .control_hooks
-        .as_ref()
-        .is_some_and(|hooks| hooks.unread);
     let body = page
         .activation
         .strip_prefix("<script>(()=>{")
@@ -438,8 +434,8 @@ fn dynamic(
     if !cold_plan.timers.is_empty() {
         retire.push_str("c.clear(h);");
     }
-    if observe_unread {
-        retire.push_str("r.removeEventListener('input',controlObserve,true);controlDirty.clear();");
+    if let Some(hooks) = &page.control_hooks {
+        retire.push_str(hooks.retire());
     }
     let loader = loader_from(LOADER, kernel, paths, manifest)?;
     Ok(format!(

@@ -2,31 +2,31 @@
   "stack-0 release /detail/a/more": {
     "style": "06d4948a86503ed69216319abc92db80dbddecb25325aee5fd6b8b7744604abb",
     "script": [
-      48801,
-      12624
+      49188,
+      12742
     ]
   },
-  "stack-0 release /": "0ecbf7037a6d1126534404a42b7496ba81fbeaeeacccc0fa82bfb1eb58aff5fc",
+  "stack-0 release /": "de8b421c74f1758869860e2ad75b5388e8445d72e77e09b6297c74b3f4a73bb0",
   "stack-2 release /detail/a/more": {
     "style": "189019b06303b5bf0343cc46aff7bae395dfd63a9817b5a6016d4f16c2418494",
     "script": [
-      52730,
-      13306
+      53117,
+      13436
     ]
   },
   "stack-0 development /detail/a/more": {
     "style": "dc05e44f924bd70dfc78a571f9c0ebb67b4d1fda3bb9cd851411b4c944abfdf8",
     "script": [
-      93487,
-      20287
+      93921,
+      20429
     ]
   },
-  "stack-0 development /": "b5f5d5c43aff0bc395dd9763b1d60ff4ae74ab31d9e61c901dce5c66204a37fc",
+  "stack-0 development /": "e4cfae1f6a9f475a84e43707bde91f3f6b5e14c7f939923ed4b4b100a5eee1b1",
   "stack-2 development /detail/a/more": {
     "style": "9d62e01acf1a1d914fd8cd184a24261ea0273cbfbf070c92d1b26acd0a8e31c1",
     "script": [
-      99122,
-      21068
+      99556,
+      21198
     ]
   },
   "literal release /detail": "1581701c4e4dd0a0a710e7408b5d6e68f71085da3c59293d404e121a2e844b87",

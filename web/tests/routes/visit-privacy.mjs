@@ -306,7 +306,7 @@ async function expanded({page, origin, frame, toolbar, wait}) {
   await toolbar(page, -1);
   assert.equal(await wait(page, 'matrix.returns.includes(true)'), true, 'the form returns from the back-forward cache');
   assert.equal(await page.evaluate('matrix.token'), token, 'the same form returns');
-  assert.equal(await page.evaluate("matrix.node('choice').checked"), true, 'the control snapshot repairs the live checkbox');
+  assert.deepEqual(await page.evaluate("[matrix.node('choice').checked,matrix.text('choice-model')]"), [false,'true'], 'a kept checkbox retains its live and accepted values');
   assert.equal(await model(page, 'draft'), value, 'the frozen form carried its live draft in memory');
   assert.equal(await contains(page, value), false, 'cache return keeps the live draft out of browser history');
   assert.deepEqual(page.errors(), [], 'the browser reports no page errors');
