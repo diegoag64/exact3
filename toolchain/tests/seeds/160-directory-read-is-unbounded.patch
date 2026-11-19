@@ -1,0 +1,13 @@
+# closes: the directory read outlived its deadline.
+# test: Hardening.test_directory_origin_read_has_a_deadline
+# expect: the directory read outlived its deadline
+# platform: linux
+--- a/toolchain/src/fetch.rs
++++ b/toolchain/src/fetch.rs
+@@ -120,5 +120,5 @@
+     ) -> Result<Vec<u8>> {
+         let root = self.root.clone();
+-        self.deadline.run(object, move || read(&root))
++        read(&root)
+     }
+ }

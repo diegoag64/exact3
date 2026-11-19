@@ -278,7 +278,7 @@ pub fn manifest(root: &Path) -> Result<Manifest> {
 /// separation resolved are the ones an archive is read from, installed in and returned
 /// under. Every caller names its app.
 pub fn install(f: &Fetch, app: &Path) -> Result<Installed> {
-    install_as(f, app, false, LAUNCH, None)
+    install_as(f, app, false, LAUNCH, None, &mut None)
 }
 const LAUNCH: &str = "launch again with the origin reachable, which fetches both";
 const OPEN: &str = "open the app on the web host with the origin reachable, which fetches both";
@@ -308,12 +308,24 @@ pub(crate) fn admit(
     verify: bool,
     again: &str,
 ) -> Result<()> {
-    let named = |e| of_entry(entry, again, e);
-    if verify | !cache::fast(entry, hash).map_err(named)? {
-        let archive_bytes = settle(entry, hash, target).map_err(named)?;
-        let _ = cache::restamp(entry, hash, archive_bytes, held);
+    if let Some(archive_bytes) = check_entry(entry, hash, target, verify, again)? {
+        let _ = cache::restamp(entry, hash, archive_bytes, held, false);
     }
     Ok(())
+}
+
+pub(crate) fn check_entry(
+    entry: &Path,
+    hash: &str,
+    target: &str,
+    verify: bool,
+    again: &str,
+) -> Result<Option<u64>> {
+    let named = |e| of_entry(entry, again, e);
+    if verify | !cache::fast(entry, hash).map_err(named)? {
+        return settle(entry, hash, target).map(Some).map_err(named);
+    }
+    Ok(None)
 }
 fn install_as(
     f: &Fetch,
@@ -321,6 +333,7 @@ fn install_as(
     verify: bool,
     again: &str,
     size: Option<u64>,
+    deadline: &mut Option<fetch::Deadline>,
 ) -> Result<Installed> {
     if !hex(&f.hash, 64) {
         return Err(refuse(
@@ -332,7 +345,7 @@ fn install_as(
     let directory = found.join(&f.hash);
     if directory.try_exists().map_err(io)? {
         if !local::checked(&f.origin, &found, app) {
-            local::apart(&f.origin, [&f.cache, &found], app, true)?;
+            install_places(f, &found, app, true, deadline)?;
             local::keep(&f.origin, &found, app);
         }
         admit(&directory, &f.hash, &f.target, false, verify, again)?;
@@ -342,8 +355,12 @@ fn install_as(
         });
     }
     hold("cache");
-    let [origin, cache] = local::apart(&f.origin, [&f.cache, &found], app, false)?;
-    let source = fetch::Origin::open(&origin, "toolchain.origin-invalid")?;
+    let [origin, cache] = install_places(f, &found, app, false, deadline)?;
+    let source = fetch::Origin::open(
+        &origin,
+        "toolchain.origin-invalid",
+        deadline.expect("a fetch has a deadline"),
+    )?;
     let bytes = source.archive(&f.hash, size)?;
     let (_, files) = unpack(&bytes, &f.hash, &f.target)?;
     fs::create_dir_all(&cache).map_err(io)?;
@@ -355,7 +372,7 @@ fn install_as(
     let result = (|| {
         cache::write_tree(&stage, &f.hash, bytes.len() as u64, files)?;
         let temp_archive = stage.join(".archive");
-        fs::write(&temp_archive, &bytes).map_err(io)?;
+        cache::write_private(&temp_archive, &bytes)?;
         fs::rename(temp_archive, archive).map_err(io)?;
         // The loser of a race settles the entry the winner published, never a stage.
         if !cache::publish(&stage, &directory)? || verify {
@@ -373,6 +390,32 @@ fn install_as(
         directory,
         fetched_bytes: bytes.len() as u64,
     })
+}
+
+fn install_places(
+    f: &Fetch,
+    found: &Path,
+    app: &Path,
+    warm: bool,
+    deadline: &mut Option<fetch::Deadline>,
+) -> Result<[std::path::PathBuf; 2]> {
+    if deadline.is_none() {
+        *deadline = Some(fetch::Deadline::new()?);
+    }
+    if local::located(&f.origin) {
+        return local::apart(&f.origin, [&f.cache, found], app, warm);
+    }
+    let (origin, cache, found, app) = (
+        f.origin.clone(),
+        f.cache.clone(),
+        found.to_owned(),
+        app.to_owned(),
+    );
+    deadline
+        .expect("separation has a deadline")
+        .run("origin directory", move || {
+            local::apart(&origin, [&cache, &found], &app, warm)
+        })
 }
 pub fn pin(app: &Path) -> Result<String> {
     let manifest: serde_json::Value =
@@ -397,11 +440,11 @@ fn pin_from(manifest: &serde_json::Value) -> Result<String> {
 /// Full archive and payload hashing is an explicit operation, and what settles an entry
 /// whose metadata is not as its marker has it.
 pub fn verify(f: &Fetch, app: &Path) -> Result<Installed> {
-    install_as(f, app, true, LAUNCH, None)
+    install_as(f, app, true, LAUNCH, None, &mut None)
 }
 /// As `verify`, for an optional part: a launch fetches none, the command that uses it does.
 pub fn verify_part(f: &Fetch, app: &Path) -> Result<Installed> {
-    install_as(f, app, true, OPEN, None)
+    install_as(f, app, true, OPEN, None, &mut None)
 }
 /// The entry against the archive kept beside it, whose own hash is the pin: the file set,
 /// then every byte, the manifest's as any other file's. Returns the archive's size. Nothing

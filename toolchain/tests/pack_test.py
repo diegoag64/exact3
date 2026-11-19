@@ -3,8 +3,11 @@ import hashlib
 import importlib.util
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
+
+sys.dont_write_bytecode = True
 
 spec = importlib.util.spec_from_file_location("pack", Path(__file__).parents[1] / "pack.py")
 pack = importlib.util.module_from_spec(spec)

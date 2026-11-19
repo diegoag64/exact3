@@ -2,23 +2,13 @@
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import socket
-import ssl
 import threading
+from ssl import SSLEOFError
+from tls_fixture import configure_tls
 
 from publish_test import *
 
 PARTS = (("javascript", "bin/bun"), ("browser", "session/web/helper.mjs"))
-
-
-def tls_material(root):
-    key, cert = root / "tls-key.pem", root / "tls-cert.pem"
-    if not key.exists():
-        passed(command(
-            "openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
-            "-nodes", "-keyout", key, "-out", cert, "-days", "1", "-subj", "/CN=fixture",
-            "-addext", "subjectAltName=IP:127.0.0.1",
-        ))
-    return key, cert
 
 
 def normal(handler, content):
@@ -39,7 +29,7 @@ def reply(handler, status, size, body, **headers):
     if body:
         try:
             handler.wfile.write(body)
-        except (BrokenPipeError, ConnectionResetError, ssl.SSLEOFError):
+        except (BrokenPipeError, ConnectionResetError, SSLEOFError):
             pass  # A refusal can close before the server finishes its body.
 
 
@@ -72,10 +62,7 @@ def hosted(s, tls=True):
     address = f"127.0.0.1:{server.server_port}/stream"
     server.url = f"http://{address}"
     if tls:
-        key, cert = tls_material(s.signer.parent)
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        context.load_cert_chain(cert, key)
-        server.socket = context.wrap_socket(server.socket, server_side=True)
+        cert = configure_tls(server, s.signer.parent)
         server.url = f"https://{address}"
         s.env["CURL_CA_BUNDLE"] = str(cert)
     s.env["EXACT_TOOLCHAIN_ORIGIN"] = server.url
@@ -94,6 +81,86 @@ def bootstrap(s, url, *args):
 
 
 class HttpsOrigin(unittest.TestCase):
+    def test_downloader_pins_http_version_and_redirect_protocol(self):
+        with tempfile.TemporaryDirectory() as folder:
+            s, _ = fresh(folder, (FIRST,))
+            passed(s.publish(FIRST))
+            real = shutil.which("curl")
+            downloader, log = (Path(folder) / name for name in ("curl", "arguments"))
+            downloader.write_text(f"#!{sys.executable}\n" + f"""
+import json, os, sys
+with open({str(log)!r}, "w") as file:
+    json.dump(sys.argv[1:], file)
+os.execv({real!r}, [{real!r}, *sys.argv[1:]])
+""")
+            downloader.chmod(0o700)
+            with hosted(s) as server:
+                s.env["PATH"] = folder + os.pathsep + s.env["PATH"]
+                passed(s.update("--check"))
+                assert server.requests == ["/stream/head.json"]
+                args = json.loads(log.read_text())
+                assert "--http1.1" in args, "the downloader did not pin HTTP/1.1"
+                assert "--proto-redir" in args, "the downloader omitted the redirect protocol restriction"
+                assert args[args.index("--proto-redir") + 1] == args[args.index("--proto") + 1] == "=https"
+
+    def test_process_bounds_a_stuck_lookup(self):
+        with tempfile.TemporaryDirectory() as folder:
+            s, _ = fresh(folder, (FIRST,))
+            passed(s.publish(FIRST))
+            with hosted(s) as server:
+                downloader = Path(folder) / "curl"
+                downloader.write_text(f"#!{sys.executable}\nimport time\ntime.sleep(1)\n")
+                downloader.chmod(0o700)
+                before = snapshot(s.app), snapshot(s.cache)
+                path = s.env["PATH"]
+                s.env.update(PATH=folder, EXACT_TOOLCHAIN_FETCH_TIMEOUT_MS="250")
+                started = time.monotonic()
+                result = s.update()
+                assert time.monotonic() - started < 0.9, "the updater waited for a stuck downloader"
+                refused(result, "toolchain.origin-timeout")
+                assert server.requests == [] and before == (snapshot(s.app), snapshot(s.cache))
+                s.env.update(PATH=path, EXACT_TOOLCHAIN_FETCH_TIMEOUT_MS="1500")
+                passed(s.update("--check"))
+                assert server.requests == ["/stream/head.json"]
+
+    def test_silent_and_dripping_tls_leave_the_app_unlocked(self):
+        for drip in (False, True):
+            with self.subTest(drip=drip), tempfile.TemporaryDirectory() as folder:
+                s, _ = fresh(folder, (FIRST,))
+                passed(s.publish(FIRST))
+                with hosted(s) as server:
+                    s.env["EXACT_TOOLCHAIN_FETCH_TIMEOUT_MS"] = "1500"
+                    started, release = threading.Event(), threading.Event()
+
+                    def stalled(handler, content):
+                        if drip:
+                            reply(handler, 200, len(content), content[:1])
+                        started.set()
+                        if drip and not release.wait(1):
+                            try:
+                                handler.wfile.write(content[1:2])
+                            except OSError:
+                                pass
+                        release.wait(3)
+
+                    server.response = stalled
+                    before = snapshot(s.app), snapshot(s.cache)
+                    with ThreadPoolExecutor(max_workers=1) as worker:
+                        pending = worker.submit(s.update)
+                        try:
+                            assert started.wait(1), "the fixture received no request"
+                            app = os.open(s.app, os.O_RDONLY)
+                            try:
+                                fcntl.flock(app, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            except BlockingIOError:
+                                self.fail("the updater held the app lock during an origin read")
+                            finally:
+                                os.close(app)
+                            refused(pending.result(timeout=2.5), "toolchain.origin-timeout")
+                        finally:
+                            release.set()
+                    assert len(server.requests) == 1 and before == (snapshot(s.app), snapshot(s.cache))
+
     def test_https_checks_and_applies_with_shared_verifier(self):
         for names in ((), PARTS[:1], PARTS[1:], PARTS):
             for size in (128, 8192):
@@ -125,7 +192,8 @@ class HttpsOrigin(unittest.TestCase):
                         assert server.requests == ["/stream/head.json"], server.requests
                         assert server.responses[-1] <= 512
                         s.reads(check, {"head": [s.head.stat().st_size]})
-                        assert before == (snapshot(s.app), snapshot(s.cache))
+                        check_kept_pin_and_files(before[0], snapshot(s.app))
+                        assert before[1] == snapshot(s.cache)
                         elapsed = (time.monotonic() - start) * 1000
                         print(f"HTTPS check at {size} payload bytes and {len(names)} parts: 1 request, {server.responses[-1]} bytes, {elapsed:.1f} ms")
 
@@ -160,7 +228,7 @@ class HttpsOrigin(unittest.TestCase):
             passed(s.publish(FIRST))
             passed(s.update())
             passed(s.publish(SECOND))
-            keep = lambda: (snapshot(s.app), snapshot(s.cache), snapshot(s.origin))
+            keep = lambda: (snapshot(s.app), cache_digest(s.cache), snapshot(s.origin))
             before = keep()
             last = f"{packs[SECOND]['parts']['javascript']['hash']}.tar.gz"
             with hosted(s) as server, hosted(s) as other:
@@ -245,8 +313,12 @@ class HttpsOrigin(unittest.TestCase):
                     refused(s.update("--check"), "toolchain.origin-invalid")
                     assert server.requests == []
                 s.env["EXACT_TOOLCHAIN_TEST_LOOPBACK_HTTP"] = "1"
-                assert update_result(s.update("--check"), s.schema)["status"] == "available"
-                s.env["EXACT_TOOLCHAIN_ORIGIN"] = server.url.replace("127.0.0.1", "localhost")
+                if COUNTS:
+                    assert update_result(s.update("--check"), s.schema)["status"] == "available"
+                else:
+                    refused(s.update("--check"), "toolchain.origin-invalid")
+                    assert server.requests == []
+                s.env["EXACT_TOOLCHAIN_ORIGIN"] = server.url.replace("127.0.0.1", "192.0.2.1")
                 refused(s.update("--check"), "toolchain.origin-invalid")
                 s.env["EXACT_TOOLCHAIN_ORIGIN"] = ""
                 refused(s.update("--check"), "toolchain.offline")

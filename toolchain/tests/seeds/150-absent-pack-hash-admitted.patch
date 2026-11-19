@@ -3,22 +3,27 @@
 # expect: admitted qualification-record
 --- a/toolchain/src/publish.rs
 +++ b/toolchain/src/publish.rs
-@@ -343,3 +343,3 @@
+@@ -339,5 +339,5 @@
+         ));
      }
--    if qualified != record_hash {
-+    if !qualified.is_empty() && qualified != record_hash {
+-    if qualified.record_sha256 != record_hash {
++    if !qualified.record_sha256.is_empty() && qualified.record_sha256 != record_hash {
          return Err(refusal(
+             "toolchain.qualification-record",
 --- a/toolchain/src/qualification.rs
 +++ b/toolchain/src/qualification.rs
-@@ -124,10 +124,3 @@
+@@ -128,13 +128,5 @@
+         return Err(unqualified());
      }
--    row.record_sha256
+-    let record_sha256 = row
+-        .record_sha256
 -        .filter(|digest| hex(digest, 64))
 -        .ok_or_else(|| {
 -            fail(
 -                "toolchain.qualification-record",
 -                "use hourly evidence that records the pack's record_sha256",
 -            )
--        })
-+    Ok(row.record_sha256.filter(|digest| hex(digest, 64)).unwrap_or_default())
- }
+-        })?;
++    let record_sha256 = row.record_sha256.filter(|digest| hex(digest, 64)).unwrap_or_default();
+     Ok(Qualification {
+         tree: row.tree,

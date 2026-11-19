@@ -1,0 +1,19 @@
+# closes: Release binaries have no cleartext test switch.
+# test: Hardening.test_release_has_no_test_switches
+# expect: release binaries retained test switches
+# profile: release
+--- a/toolchain/src/fetch.rs
++++ b/toolchain/src/fetch.rs
+@@ -231,9 +231,8 @@
+         let protocol = match scheme {
+             "https" => "=https",
+-            #[cfg(debug_assertions)]
+             "http"
+-                if authority
+-                    .parse::<SocketAddr>()
+-                    .is_ok_and(|addr| addr.ip().is_loopback()) =>
++                if (cfg!(debug_assertions)
++                    || std::env::var_os("EXACT_TOOLCHAIN_TEST_LOOPBACK_HTTP").is_some_and(|v| v == "1"))
++                    && authority.parse::<std::net::SocketAddr>().is_ok_and(|addr| addr.ip().is_loopback()) =>
+             {
+                 "=http"

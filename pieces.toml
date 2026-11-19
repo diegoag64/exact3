@@ -338,6 +338,7 @@ grow = [
   [23, "Dispatch the signed directory-origin update and report the proposed or accepted toolchain."],
   [13, "Report uncertainty after a sync error and preserve the exact toolchain refusal in the envelope."],
   [2, "Name the command's own app to the part fetch, for a bootstrap that names none."],
+  [19, "Report a verified old head as a distinct check finding while retaining the update result."],
 ]
 # +29: table-driven board commands and shared carrier registration; measured below the +220 budget.
 
@@ -1200,6 +1201,7 @@ grow = [
   [11, "Make the ignore file in place where no hard link can be made, and no temporary beside one already there; leave a marker that is already the one to write, and take the cache lock only to replace one; settle a marker that does not parse; name an unreadable directory and an absent marker in the admission's form; give each refusal of an entry the one remedy that is true where it is given; 2476 counted lines, 11 more than the 2465 before."],
   [-2, "Carry a refusal's remedy as a field the constructor leaves empty, and print that or the general one; remove an ignore file made in place whose write fails and fill one of no length; name the entry and its remedy for a part whose marker does not parse where the cache cannot be written, and say an entry that is no directory is that; 2474 counted lines, 2 fewer than the 2476 before."],
   [412, "Require a readable signer ledger, a durable backup and hourly pack qualification before signing. Share directory and bounded HTTPS reads between both clients, and include age in the old-head warning."],
+  [296, "Keep staging private, bind backups and qualification to their complete inputs, retain verified heads, enforce one origin deadline, and defer retained cache markers until commit."],
 ]
 [[piece]]
 path = "vector"

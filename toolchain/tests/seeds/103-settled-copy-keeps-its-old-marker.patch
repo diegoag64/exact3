@@ -3,12 +3,10 @@
 # expect: a settled copy was hashed again
 --- a/toolchain/src/lib.rs
 +++ b/toolchain/src/lib.rs
-@@ -300,7 +300,7 @@
-     let named = |e: Refusal| refuse(e.code, format!("in {at}: {}{CLEARS}{again}", e.reason));
-     if verify | !cache::fast(entry, hash).map_err(named)? {
-         let archive_bytes = settle(entry, hash, target).map_err(named)?;
--        let _ = cache::restamp(entry, hash, archive_bytes, held);
-+        let _ = (archive_bytes, held);
+@@ -310,5 +310,5 @@
+ ) -> Result<()> {
+     if let Some(archive_bytes) = check_entry(entry, hash, target, verify, again)? {
+-        let _ = cache::restamp(entry, hash, archive_bytes, held, false);
++        let _ = (entry, hash, archive_bytes, held);
      }
      Ok(())
- }

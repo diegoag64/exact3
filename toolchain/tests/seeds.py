@@ -36,28 +36,41 @@ def main():
     # By content and without the source's times: a file that differs is new to the build.
     copied = run("rsync", "-rlpc", "--delete", "--exclude", "/target", "--exclude", "/.git", "--exclude", "/node_modules", f"{ROOT}/", f"{source}/")
     assert copied.returncode == 0, copied.stderr
-    bins = scratch / "target" / "debug"
+    def profile(patch):
+        selected = header(patch, "profile") or "debug"
+        assert selected in ("debug", "release"), f"invalid profile for {patch.name}"
+        return selected
 
-    def build():
-        return run("cargo", "build", "--target-dir", scratch / "target", "-p", "exact-cli",
+    def build(selected):
+        flags = ["--release"] if selected == "release" else []
+        return run("cargo", "build", *flags, "--target-dir", scratch / "target", "-p", "exact-cli",
                    "-p", "exact-toolchain", "--bins", cwd=source)
 
-    def test(name):
+    def test(name, selected):
+        if name.startswith("cargo:"):
+            _, target, test = name.split(":")
+            flags = ["--release"] if selected == "release" else []
+            result = run("cargo", "test", *flags, "--target-dir", scratch / "target", "-p", "exact-toolchain",
+                         "--test", target, "--", "--exact", test, "--nocapture", cwd=source)
+            assert "running 1 test" in result.stdout, result.stderr
+            return result
+        bins = scratch / "target" / selected
         return run(sys.executable, ROOT / "toolchain/tests/publish_test.py", bins, name if "." in name else f"Attacks.{name}")
 
     patches = [patch for patch in sorted(SEEDS.glob("*.patch"))
                if not wanted or any(name in patch.name for name in wanted)]
     assert patches, "no seed matches"
     rows, failed = [], False
-    control = build()
-    assert control.returncode == 0, control.stderr[-2000:]
     here = [patch for patch in patches
             if not (header(patch, "platform") and not sys.platform.startswith(header(patch, "platform")))]
     rows += [(patch.stem, f"skipped: needs {header(patch, 'platform')}") for patch in patches if patch not in here]
-    unpatched = {name: test(name) for name in sorted({header(patch, "test") for patch in here})}
-    for name, clean in unpatched.items():
-        ran = clean.returncode == 0 and "skipped" not in clean.stderr.splitlines()[-1]
-        assert ran, f"{name} does not pass and run on the unpatched copy:\n{clean.stderr[-2000:]}"
+    for selected in sorted({profile(patch) for patch in here}):
+        control = build(selected)
+        assert control.returncode == 0, control.stderr[-2000:]
+        for name in sorted({header(patch, "test") for patch in here if profile(patch) == selected}):
+            clean = test(name, selected)
+            ran = clean.returncode == 0 and "skipped" not in clean.stderr.splitlines()[-1]
+            assert ran, f"{name} does not pass and run on the unpatched copy:\n{clean.stderr[-2000:]}"
     for patch in here:
         name, expect = header(patch, "test"), header(patch, "expect")
         with patch.open() as text:
@@ -66,8 +79,8 @@ def main():
             rows.append((patch.stem, "DID NOT APPLY: " + applied.stdout.strip().splitlines()[-1]))
             failed = True
         else:
-            built = build()
-            seeded = test(name) if built.returncode == 0 else None
+            built = build(profile(patch))
+            seeded = test(name, profile(patch)) if built.returncode == 0 else None
             output = (seeded.stdout + seeded.stderr) if seeded else ""
             reasons = [line for line in output.splitlines() if expect in line]
             reasons.sort(key=lambda line: not line.startswith("AssertionError"))

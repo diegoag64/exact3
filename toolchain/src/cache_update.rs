@@ -4,9 +4,9 @@ use crate::{
     Result,
 };
 use std::{
-    fs::{self, File},
+    fs::{self, File, Permissions},
     io::ErrorKind,
-    os::unix::fs::MetadataExt,
+    os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 
@@ -18,6 +18,7 @@ pub(crate) struct CacheUpdate {
     created: Vec<PathBuf>,
     linked: Vec<PathBuf>,
     installed: Vec<PathBuf>,
+    restamp: Vec<(PathBuf, String, u64)>,
     _lock: Option<File>,
     committed: bool,
 }
@@ -38,6 +39,7 @@ impl CacheUpdate {
         let stage = tempfile::Builder::new()
             .prefix(".update-")
             .suffix(".stage")
+            .permissions(Permissions::from_mode(0o700))
             .tempdir_in(staging_parent)
             .map_err(io)?;
         Ok(Self {
@@ -48,6 +50,7 @@ impl CacheUpdate {
             created: Vec::new(),
             linked: Vec::new(),
             installed: Vec::new(),
+            restamp: Vec::new(),
             _lock: None,
             committed: false,
         })
@@ -56,10 +59,10 @@ impl CacheUpdate {
     pub(crate) fn stage(&mut self, archive: VerifiedArchive) -> Result<()> {
         let size = archive.bytes.len() as u64;
         let tree = self.stage.path().join(&archive.hash);
-        fs::create_dir(&tree).map_err(io)?;
+        cache::private_dir().create(&tree).map_err(io)?;
         cache::write_tree(&tree, &archive.hash, size, archive.files)?;
         let blob = self.stage.path().join(blob_path(&archive.hash));
-        fs::write(blob, archive.bytes).map_err(io)?;
+        cache::write_private(&blob, &archive.bytes)?;
         self.archives.push((archive.hash, size));
         Ok(())
     }
@@ -98,7 +101,9 @@ impl CacheUpdate {
             let tree = self.cache.join(hash);
             if exists(&tree)? {
                 let again = "run the update again with the origin reachable, which fetches both";
-                crate::admit(&tree, hash, crate::TARGET, true, false, again)?;
+                if let Some(bytes) = crate::check_entry(&tree, hash, crate::TARGET, false, again)? {
+                    self.restamp.push((tree.clone(), hash.clone(), bytes));
+                }
                 sync_tree(&tree)?;
             } else {
                 fs::rename(self.stage.path().join(hash), &tree).map_err(io)?;
@@ -128,6 +133,9 @@ impl CacheUpdate {
 
     pub(crate) fn commit(&mut self) {
         self.committed = true;
+        for (tree, hash, bytes) in self.restamp.drain(..) {
+            let _ = cache::restamp(&tree, &hash, bytes, true, true);
+        }
     }
 }
 

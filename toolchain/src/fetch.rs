@@ -1,35 +1,49 @@
 use crate::{hex, io, local, refuse, release, Result, LIMIT};
 use release::{blob_path, observe, HEAD_FILE, HEAD_LIMIT, RECORD_LIMIT};
 use rustix::fs::CWD;
+#[cfg(debug_assertions)]
+use std::net::SocketAddr;
 use std::{
     fs::File,
     io::Read,
-    net::SocketAddr,
     path::Path,
-    process::{Command, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
+    sync::{mpsc, Arc},
+    thread,
     time::{Duration, Instant},
 };
 
 pub(crate) enum Origin<'a> {
-    Directory(File),
+    Directory(Directory),
     Url(Download<'a>),
 }
 
 impl<'a> Origin<'a> {
-    pub(crate) fn open(path: &'a Path, directory_code: &'static str) -> Result<Self> {
+    pub(crate) fn open(
+        path: &'a Path,
+        directory_code: &'static str,
+        deadline: Deadline,
+    ) -> Result<Self> {
         if let Some(url) = path.to_str().filter(|url| local::located(url)) {
-            return Download::new(url).map(Self::Url);
+            return Download::new(url, deadline).map(Self::Url);
         }
-        local::directory(CWD, path)
-            .map(Self::Directory)
-            .map_err(|error| refuse(directory_code, error.reason))
+        let path = path.to_owned();
+        let root = deadline.run("origin directory", move || {
+            local::directory(CWD, &path).map_err(|error| refuse(directory_code, error.reason))
+        })?;
+        Ok(Self::Directory(Directory {
+            root: Arc::new(root),
+            deadline,
+        }))
     }
 
     pub(crate) fn head(&self) -> Result<Vec<u8>> {
         let path = Path::new(HEAD_FILE);
         let unavailable = "toolchain.offline";
         match self {
-            Self::Directory(root) => release::read_at(root, path, HEAD_LIMIT, "head", unavailable),
+            Self::Directory(directory) => directory.read(HEAD_FILE, move |root| {
+                release::read_at(root, path, HEAD_LIMIT, "head", unavailable)
+            }),
             Self::Url(url) => url.get(
                 path,
                 HEAD_LIMIT,
@@ -42,7 +56,11 @@ impl<'a> Origin<'a> {
 
     pub(crate) fn record(&self, path: &Path) -> Result<Vec<u8>> {
         match self {
-            Self::Directory(root) => release::read_record(root, path),
+            Self::Directory(directory) => {
+                let object = format!("commits/{}", path.display());
+                let path = path.to_owned();
+                directory.read(&object, move |root| release::read_record(root, &path))
+            }
             Self::Url(url) => url.get(
                 &Path::new("commits").join(path),
                 RECORD_LIMIT,
@@ -54,21 +72,26 @@ impl<'a> Origin<'a> {
     }
 
     pub(crate) fn archive(&self, hash: &str, size: Option<u64>) -> Result<Vec<u8>> {
+        if !hex(hash, 64) {
+            return Err(refuse(
+                "toolchain.hash-mismatch",
+                "expected a lowercase SHA-256 hash",
+            ));
+        }
+        let path = blob_path(hash);
         match self {
-            Self::Directory(root) => release::read_blob(root, hash, size),
+            Self::Directory(directory) => {
+                let hash = hash.to_owned();
+                directory.read(&path.to_string_lossy(), move |root| {
+                    release::read_blob(root, &hash, size)
+                })
+            }
             Self::Url(url) => {
-                if !hex(hash, 64) {
-                    return Err(refuse(
-                        "toolchain.hash-mismatch",
-                        "expected a lowercase SHA-256 hash",
-                    ));
-                }
                 let bounds = if size.is_some() {
                     "toolchain.archive-size"
                 } else {
                     "toolchain.archive-truncated"
                 };
-                let path = blob_path(hash);
                 let bytes = url.get(
                     &path,
                     size.unwrap_or(LIMIT),
@@ -85,16 +108,111 @@ impl<'a> Origin<'a> {
     }
 }
 
+pub(crate) struct Directory {
+    root: Arc<File>,
+    deadline: Deadline,
+}
+
+impl Directory {
+    fn read(
+        &self,
+        object: &str,
+        read: impl FnOnce(&File) -> Result<Vec<u8>> + Send + 'static,
+    ) -> Result<Vec<u8>> {
+        let root = self.root.clone();
+        self.deadline.run(object, move || read(&root))
+    }
+}
+
 pub(crate) struct Download<'a> {
     base: &'a str,
     protocol: &'static str,
-    deadline: Instant,
+    deadline: Deadline,
 }
 
 const MAX_TIME_MS: u64 = 60_000;
 
+#[derive(Clone, Copy)]
+pub(crate) struct Deadline(Instant);
+
+impl Deadline {
+    pub(crate) fn new() -> Result<Self> {
+        let timeout = std::env::var_os("EXACT_TOOLCHAIN_FETCH_TIMEOUT_MS");
+        let millis = match timeout {
+            None => MAX_TIME_MS,
+            Some(value) => value
+                .to_str()
+                .and_then(|v| v.parse().ok())
+                .filter(|n| (1..=MAX_TIME_MS).contains(n))
+                .ok_or_else(|| {
+                    refuse(
+                        "toolchain.origin-timeout-config",
+                        "set EXACT_TOOLCHAIN_FETCH_TIMEOUT_MS to 1 through 60000, or unset it",
+                    )
+                })?,
+        };
+        Ok(Self(Instant::now() + Duration::from_millis(millis)))
+    }
+
+    fn expired(object: &str) -> crate::Refusal {
+        refuse("toolchain.origin-timeout", format!(
+            "{object}: retry with an origin that can serve the requested object within the fetch deadline"
+        ))
+    }
+
+    fn remaining(self, object: &str) -> Result<Duration> {
+        self.0
+            .checked_duration_since(Instant::now())
+            .ok_or_else(|| Self::expired(object))
+    }
+
+    // A filesystem syscall can wait even on a regular file opened with O_NONBLOCK.
+    // A timed-out reader owns only read handles and can finish without the operation.
+    pub(crate) fn run<T: Send + 'static>(
+        self,
+        object: &str,
+        read: impl FnOnce() -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        self.remaining(object)?;
+        let (send, receive) = mpsc::sync_channel(1);
+        thread::Builder::new()
+            .spawn(move || {
+                let _ = send.send(read());
+            })
+            .map_err(io)?;
+        let read = receive
+            .recv_timeout(self.remaining(object)?)
+            .map_err(|error| match error {
+                mpsc::RecvTimeoutError::Timeout => Self::expired(object),
+                mpsc::RecvTimeoutError::Disconnected => {
+                    io("the origin reader stopped before returning a result")
+                }
+            })?;
+        self.remaining(object)?;
+        read
+    }
+
+    fn wait(self, object: &str, child: &mut Child) -> Result<ExitStatus> {
+        loop {
+            let left = self.remaining(object)?;
+            if let Some(status) = child.try_wait().map_err(io)? {
+                return Ok(status);
+            }
+            thread::sleep(left.min(Duration::from_millis(5)));
+        }
+    }
+}
+
+fn cancel(mut child: Child) {
+    let _ = child.kill();
+    // Reap an interrupted child without waiting on a kernel call past the deadline.
+    if !matches!(child.try_wait(), Ok(Some(_))) {
+        let _ = thread::Builder::new().spawn(move || child.wait());
+    }
+}
+
 impl<'a> Download<'a> {
-    fn new(base: &'a str) -> Result<Self> {
+    fn new(base: &'a str, deadline: Deadline) -> Result<Self> {
         let invalid = || {
             refuse(
                 "toolchain.origin-invalid",
@@ -112,36 +230,20 @@ impl<'a> Download<'a> {
         }
         let protocol = match scheme {
             "https" => "=https",
+            #[cfg(debug_assertions)]
             "http"
-                if (cfg!(debug_assertions)
-                    || std::env::var_os("EXACT_TOOLCHAIN_TEST_LOOPBACK_HTTP")
-                        .is_some_and(|v| v == "1"))
-                    && authority
-                        .parse::<SocketAddr>()
-                        .is_ok_and(|addr| addr.ip().is_loopback()) =>
+                if authority
+                    .parse::<SocketAddr>()
+                    .is_ok_and(|addr| addr.ip().is_loopback()) =>
             {
                 "=http"
             }
             _ => return Err(invalid()),
         };
-        let timeout = std::env::var_os("EXACT_TOOLCHAIN_FETCH_TIMEOUT_MS");
-        let millis = match timeout {
-            None => MAX_TIME_MS,
-            Some(value) => value
-                .to_str()
-                .and_then(|v| v.parse().ok())
-                .filter(|n| (1..=MAX_TIME_MS).contains(n))
-                .ok_or_else(|| {
-                    refuse(
-                        "toolchain.origin-timeout-config",
-                        "set EXACT_TOOLCHAIN_FETCH_TIMEOUT_MS to 1 through 60000, or unset it",
-                    )
-                })?,
-        };
         Ok(Self {
             base: base.trim_end_matches('/'),
             protocol,
-            deadline: Instant::now() + Duration::from_millis(millis),
+            deadline,
         })
     }
 
@@ -154,38 +256,31 @@ impl<'a> Download<'a> {
         bounds: &'static str,
     ) -> Result<Vec<u8>> {
         let named = |code, message| refuse(code, format!("{}: {message}", path.display()));
-        let timeout = || {
-            named(
-                "toolchain.origin-timeout",
-                "retry with an origin that can serve the update within the fetch deadline",
-            )
-        };
+        let object = path.to_string_lossy();
+        let timeout = || Deadline::expired(&object);
         let too_big = || {
             refuse(
                 bounds,
                 format!("{}: serve at most {limit} bytes", path.display()),
             )
         };
-        let left = self
-            .deadline
-            .saturating_duration_since(Instant::now())
-            .as_millis();
-        if left == 0 {
-            return Err(timeout());
-        }
+        let left = self.deadline.remaining(&object)?.as_millis().max(1);
         let seconds = format!("{}.{:03}", left / 1000, left % 1000);
         let url = format!("{}/{}", self.base, path.display());
-        // Disable curlrc, redirects, URL globs and proxy routing. Curl owns TLS and network
-        // timeouts. The pipe has its own bound even with curl versions that trust length headers.
+        // Disable curlrc, redirects, URL globs and proxy routing. The pipe has its own
+        // bound even with curl versions that trust length headers.
         let mut child = Command::new("curl")
             .args([
                 "-q",
                 "--silent",
                 "--fail",
+                "--http1.1",
                 "--globoff",
                 "--noproxy",
                 "*",
                 "--proto",
+                self.protocol,
+                "--proto-redir",
                 self.protocol,
             ])
             .args(["--max-time", &seconds, "--max-filesize", &limit.to_string()])
@@ -201,29 +296,52 @@ impl<'a> Download<'a> {
                 )
             })?;
         let stdout = child.stdout.take().expect("curl stdout is piped");
-        let mut bytes = Vec::new();
-        let read = stdout.take(limit + 1).read_to_end(&mut bytes);
-        if read.is_err() || bytes.len() as u64 > limit {
-            let _ = child.kill();
-        }
-        let output = child.wait_with_output().map_err(io)?;
-        read.map_err(|_| {
-            named(
-                "toolchain.origin-truncated",
-                "retry with an origin serving the complete object",
-            )
-        })?;
-        if output.stderr.len() == 3 && output.stderr[0] == b'3' {
+        let stderr = child.stderr.take().expect("curl stderr is piped");
+        let captured = self.deadline.run(&object, move || {
+            let mut body = Vec::new();
+            let mut code = Vec::new();
+            stdout.take(limit + 1).read_to_end(&mut body).map_err(io)?;
+            if body.len() as u64 <= limit {
+                stderr.take(4).read_to_end(&mut code).map_err(io)?;
+            }
+            Ok((body, code))
+        });
+        let (bytes, code) = match captured {
+            Ok((bytes, code)) if bytes.len() as u64 <= limit => (bytes, code),
+            Ok(_) => {
+                cancel(child);
+                return Err(too_big());
+            }
+            Err(error) => {
+                cancel(child);
+                return Err(if error.code == "toolchain.io" {
+                    named(
+                        "toolchain.origin-truncated",
+                        "retry with an origin serving the complete object",
+                    )
+                } else {
+                    error
+                });
+            }
+        };
+        let status = match self.deadline.wait(&object, &mut child) {
+            Ok(status) => status,
+            Err(error) => {
+                cancel(child);
+                return Err(error);
+            }
+        };
+        if code.len() == 3 && code[0] == b'3' {
             return Err(named(
                 "toolchain.origin-redirect",
                 "configure the final origin URL directly",
             ));
         }
-        if bytes.len() as u64 > limit || output.status.code() == Some(63) {
+        if status.code() == Some(63) {
             return Err(too_big());
         }
-        match output.status.code() {
-            Some(0) if output.stderr == b"200" => {
+        match status.code() {
+            Some(0) if code == b"200" => {
                 observe("read", kind, bytes.len());
                 Ok(bytes)
             }

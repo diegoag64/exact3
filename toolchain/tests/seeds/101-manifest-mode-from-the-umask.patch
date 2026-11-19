@@ -3,17 +3,16 @@
 # expect: the installed manifest's mode came from the umask
 --- a/toolchain/src/cache.rs
 +++ b/toolchain/src/cache.rs
-@@ -18,9 +18,12 @@
- pub fn write_tree(root: &Path, hash: &str, archive_bytes: u64, files: Files) -> Result<()> {
+@@ -36,5 +36,5 @@
      // Every mode is set, the manifest's too, so none is left to the umask.
      for (name, (content, exec)) in files {
 -        let path = root.join(name);
 +        let (path, listed) = (root.join(&name), name == "manifest.json");
-         fs::create_dir_all(path.parent().expect("a payload has a parent")).map_err(io)?;
-         fs::write(&path, content).map_err(io)?;
-+        if listed {
-+            continue;
-+        }
+         private_dir()
+             .recursive(true)
+@@ -42,4 +42,5 @@
+             .map_err(io)?;
+         write_private(&path, &content)?;
++        if listed { continue; }
          fs::set_permissions(
              path,
-             Permissions::from_mode(if exec { 0o755 } else { 0o644 }),

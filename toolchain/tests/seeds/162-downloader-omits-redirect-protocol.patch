@@ -1,0 +1,12 @@
+# closes: the downloader omitted the redirect protocol restriction.
+# test: HttpsOrigin.test_downloader_pins_http_version_and_redirect_protocol
+# expect: the downloader omitted the redirect protocol restriction
+--- a/toolchain/src/fetch.rs
++++ b/toolchain/src/fetch.rs
+@@ -282,6 +282,4 @@
+                 "--proto",
+                 self.protocol,
+-                "--proto-redir",
+-                self.protocol,
+             ])
+             .args(["--max-time", &seconds, "--max-filesize", &limit.to_string()])

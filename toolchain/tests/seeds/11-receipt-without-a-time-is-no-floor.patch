@@ -3,12 +3,10 @@
 # expect: ('toolchain.head-stale', 
 --- a/toolchain/src/update.rs
 +++ b/toolchain/src/update.rs
-@@ -130,7 +130,7 @@
-         head_sha256: digest(signed_message(&head).as_bytes()),
-         signed_at: head.signed_at,
-     };
--    let current = if let Some(known) = saved.receipt {
-+    let current = if let Some(known) = saved.receipt.filter(|known| known.signed_at.is_some()) {
-         if known.sequence == 0 || !crate::hex(&known.head_sha256, 64) {
-             return Err(invalid());
-         }
+@@ -208,5 +208,5 @@
+     let same = |saved: Option<SavedReceipt>| saved.map_or(Ok(false), |row| row.matches(&receipt));
+     let verified = same(saved.verified)?;
+-    let current = same(saved.applied)?;
++    let current = same(saved.applied.filter(|known| known.signed_at.is_some()))?;
+     if current && previous != head.core_sha256 {
+         return Err(stale(head.sequence));

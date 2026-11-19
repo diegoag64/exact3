@@ -1,17 +1,42 @@
-use exact_diag::{catalog, ids, Applicability, Diagnostic, Fix};
+use exact_diag::{catalog, ids, Applicability, Class, Diagnostic, Fix, Id, Severity};
 use exact_op::{Outcome, Request};
 use exact_toolchain::Refusal;
 use std::path::PathBuf;
 
+const OLD_HEAD: Id = Id {
+    name: "toolchain.head-old",
+    class: Class::Finding,
+    severity: Severity::Error,
+    title: "The signed head is older than three days",
+};
+
 pub fn run(request: &Request) -> Outcome {
     let unset = "set EXACT_TOOLCHAIN_ORIGIN to a directory or HTTPS origin URL";
+    let check = request.flag("check");
     let result = std::env::var_os("EXACT_TOOLCHAIN_ORIGIN")
         .filter(|origin| !origin.is_empty())
         .map(PathBuf::from)
         .ok_or_else(|| Refusal::new("toolchain.offline", unset))
-        .and_then(|origin| exact_toolchain::update(&request.cwd, &origin, request.flag("check")));
+        .and_then(|origin| exact_toolchain::update(&request.cwd, &origin, check));
     match result {
-        Ok(update) => Outcome::new(serde_json::json!(update), update.text()),
+        Ok(update) => {
+            let mut outcome = Outcome::new(serde_json::json!(update), update.text());
+            if check && update.head_age_warning {
+                let mut age = Diagnostic::new(
+                    OLD_HEAD,
+                    "Confirm the current head with the release operator.",
+                )
+                .lost("The toolchain pin is unchanged.")
+                .fix(Fix::command(
+                    "Recheck after confirming the current head",
+                    Applicability::None,
+                    ["exact", "update", "--check"],
+                ));
+                age.doc = "LLP 1172.025.001".into();
+                outcome.findings.push(age);
+            }
+            outcome
+        }
         Err(error) => Outcome::refused(vec![finding(error)]),
     }
 }

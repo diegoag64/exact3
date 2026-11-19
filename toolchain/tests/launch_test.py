@@ -1024,8 +1024,8 @@ class Launch(unittest.TestCase):
                     assert "use a directory, not a location" in result.stderr, (
                         f"the publisher read {location} as a path: {result.stderr.strip()}")
                     refused(result, "toolchain.origin-invalid")
-                env = dict(s.env, EXACT_TOOLCHAIN_TEST_LOOPBACK_HTTP="1")
-                result = command(BINS / "exact-bootstrap", s.app, loopback, s.cache, "--", "update", "--check", env=env)
+                https = loopback.replace("http:", "https:", 1)
+                result = command(BINS / "exact-bootstrap", s.app, https, s.cache, "--", "update", "--check", env=s.env)
                 refused(result, "toolchain.origin-connection")
                 refused(updater(unsupported), "toolchain.origin-invalid")
 

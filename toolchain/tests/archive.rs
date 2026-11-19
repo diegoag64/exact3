@@ -106,6 +106,12 @@ fn serve(bytes: Vec<u8>, expected: String) -> (String, std::thread::JoinHandle<(
     serve_all(vec![(bytes, expected)])
 }
 fn serve_all(replies: Vec<(Vec<u8>, String)>) -> (String, std::thread::JoinHandle<()>) {
+    serve_delayed(replies, std::time::Duration::ZERO)
+}
+fn serve_delayed(
+    replies: Vec<(Vec<u8>, String)>,
+    delay: std::time::Duration,
+) -> (String, std::thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let thread = std::thread::spawn(move || {
@@ -128,13 +134,18 @@ fn serve_all(replies: Vec<(Vec<u8>, String)>) -> (String, std::thread::JoinHandl
             let n = socket.read(&mut request).unwrap();
             assert!(String::from_utf8_lossy(&request[..n])
                 .starts_with(&format!("GET /{expected}.tar.gz ")));
-            write!(
+            if !delay.is_zero() {
+                std::thread::sleep(delay);
+            }
+            let response = write!(
                 socket,
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 bytes.len()
             )
-            .unwrap();
-            socket.write_all(&bytes).unwrap();
+            .and_then(|()| socket.write_all(&bytes));
+            if delay.is_zero() {
+                response.unwrap();
+            }
         }
     });
     (url, thread)
@@ -395,27 +406,15 @@ fn core_with_part(p: &Packed) -> Manifest {
     );
     core
 }
-#[test]
-fn only_a_used_part_is_fetched_from_the_real_origin() {
-    let tree = Tree::new();
-    let javascript = javascript(&tree);
+
+fn two_parts(tree: &Tree) -> (Manifest, [Packed; 2]) {
+    let javascript = javascript(tree);
     let helper = tree.0.join("browser/session/web");
     std::fs::create_dir_all(&helper).unwrap();
     std::fs::write(helper.join("helper.mjs"), "browser driver").unwrap();
     let mut p = tree.pack();
     p.directory = tree.0.join("browser");
     let browser = pack_component(&p, Component::Browser, BTreeMap::new()).unwrap();
-    let replies = [&javascript, &browser]
-        .iter()
-        .map(|p| {
-            (
-                std::fs::read(tree.pack().origin.join(format!("{}.tar.gz", p.hash))).unwrap(),
-                p.hash.clone(),
-            )
-        })
-        .collect();
-    let (url, server) = serve_all(replies);
-    let fetch = tree.fetch(&"a".repeat(64), url);
     let mut core = core_with_part(&javascript);
     core.parts.insert(
         "browser".into(),
@@ -424,6 +423,27 @@ fn only_a_used_part_is_fetched_from_the_real_origin() {
             archive_bytes: browser.archive_bytes,
         },
     );
+    (core, [javascript, browser])
+}
+
+fn replies(tree: &Tree, parts: &[Packed]) -> Vec<(Vec<u8>, String)> {
+    parts
+        .iter()
+        .map(|p| {
+            (
+                std::fs::read(tree.pack().origin.join(format!("{}.tar.gz", p.hash))).unwrap(),
+                p.hash.clone(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn only_a_used_part_is_fetched_from_the_real_origin() {
+    let tree = Tree::new();
+    let (core, parts) = two_parts(&tree);
+    let (url, server) = serve_all(replies(&tree, &parts));
+    let fetch = tree.fetch(&"a".repeat(64), url);
     for usage in [Use::Hostless, Use::WebBuild] {
         assert!(install_parts(&fetch, &core, usage, &[], &beside(&fetch))
             .unwrap()
@@ -447,9 +467,9 @@ fn only_a_used_part_is_fetched_from_the_real_origin() {
         .is_file());
     assert_eq!(
         installed["javascript"].fetched_bytes,
-        javascript.archive_bytes
+        parts[0].archive_bytes
     );
-    assert_eq!(installed["browser"].fetched_bytes, browser.archive_bytes);
+    assert_eq!(installed["browser"].fetched_bytes, parts[1].archive_bytes);
     assert!(install_parts(
         &fetch,
         &core,
@@ -460,6 +480,52 @@ fn only_a_used_part_is_fetched_from_the_real_origin() {
     .unwrap()
     .values()
     .all(|p| p.fetched_bytes == 0));
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_optional_parts_share_the_origin_deadline() {
+    const CHILD: &str = "EXACT_PART_DEADLINE_TEST_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "seeded_optional_parts_share_the_origin_deadline",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("EXACT_TOOLCHAIN_FETCH_TIMEOUT_MS", "800")
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        return;
+    }
+    let tree = Tree::new();
+    let (core, parts) = two_parts(&tree);
+    let (url, server) = serve_delayed(
+        replies(&tree, &parts),
+        std::time::Duration::from_millis(480),
+    );
+    let fetch = tree.fetch(&"a".repeat(64), url);
+    let result = install_parts(
+        &fetch,
+        &core,
+        Use::Browser,
+        parts_for(Use::Browser),
+        &beside(&fetch),
+    );
+    assert!(
+        matches!(result, Err(ref e) if e.code == "toolchain.origin-timeout"),
+        "optional parts started fresh deadlines: {result:?}"
+    );
+    assert!(fetch.cache.join(&parts[0].hash).is_dir());
+    assert!(!fetch.cache.join(&parts[1].hash).exists());
+    server.join().unwrap();
 }
 #[test]
 fn seeded_unused_and_unpinned_parts_are_refused_before_fetch() {

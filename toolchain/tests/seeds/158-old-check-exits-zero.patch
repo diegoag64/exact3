@@ -1,0 +1,12 @@
+# closes: old head check did not exit 1.
+# test: Hardening.test_old_head_has_a_distinct_check_status
+# expect: old head check did not exit 1
+--- a/toolchain/src/main.rs
++++ b/toolchain/src/main.rs
+@@ -69,5 +69,5 @@
+         let update = update_in_cache(spelt, Path::new(&origin), Path::new(&args[2]), check)?;
+         println!("{}", update.text());
+-        return Ok(i32::from(check && update.head_age_warning));
++        return Ok(0);
+     }
+     let f = Fetch {

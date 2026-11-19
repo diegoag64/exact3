@@ -3,16 +3,10 @@
 # expect: an earlier toolchain refuses this marker
 --- a/toolchain/src/lib.rs
 +++ b/toolchain/src/lib.rs
-@@ -308,9 +308,10 @@
-     again: &str,
+@@ -310,5 +310,5 @@
  ) -> Result<()> {
-     let named = |e| of_entry(entry, again, e);
--    if verify | !cache::fast(entry, hash).map_err(named)? {
-+    let fast = !cache::fast(entry, hash).map_err(named)?;
-+    if verify | fast {
-         let archive_bytes = settle(entry, hash, target).map_err(named)?;
--        let _ = cache::restamp(entry, hash, archive_bytes, held);
-+        let _ = fast && cache::restamp(entry, hash, archive_bytes, held).is_ok();
+     if let Some(archive_bytes) = check_entry(entry, hash, target, verify, again)? {
+-        let _ = cache::restamp(entry, hash, archive_bytes, held, false);
++        if !verify { let _ = cache::restamp(entry, hash, archive_bytes, held, false); }
      }
      Ok(())
- }

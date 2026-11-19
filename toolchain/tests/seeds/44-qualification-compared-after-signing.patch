@@ -3,21 +3,25 @@
 # expect: the pack was refused after
 --- a/toolchain/src/publish.rs
 +++ b/toolchain/src/publish.rs
-@@ -342,8 +342,2 @@
+@@ -339,10 +339,4 @@
+         ));
      }
--    if qualified != record_hash {
+-    if qualified.record_sha256 != record_hash {
 -        return Err(refusal(
 -            "toolchain.qualification-record",
 -            format!("{commit}: supply the pack whose commit record the hourly qualification names"),
 -        ));
 -    }
-     let objects = prepare(&lock, pack.as_ref(), commit, &record)?;
-@@ -367,2 +361,8 @@
+     let parsed = CommitRecord::parse(&record, commit)?;
+     if parsed.tree() != Some(qualified.tree.as_str()) {
+@@ -371,4 +365,10 @@
+     let bytes = serde_json::to_vec(&head).map_err(io)?;
      verify_head(&bytes, &signer.trusted)?;
-+    if qualified != head.record_sha256 {
++    if qualified.record_sha256 != head.record_sha256 {
 +        return Err(refusal(
 +            "toolchain.qualification-record",
 +            format!("{commit}: supply the pack whose commit record the hourly qualification names"),
 +        ));
 +    }
      if bytes.len() as u64 > HEAD_LIMIT {
+         return Err(refusal(

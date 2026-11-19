@@ -15,6 +15,10 @@ import threading
 import time
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().with_name("tests")))
+from tls_fixture import configure_tls
+
 REPEATS = 15
 MODES = ("hostless_cold", "hostless_warm", "browser_cold", "browser_warm")
 
@@ -133,11 +137,13 @@ def main():
     if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
         raise SystemExit("toolchain.pin-invalid: pass the archive's lowercase SHA-256 hash")
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Origin, directory=str(origin)))
+    with tempfile.TemporaryDirectory() as tls:
+        certificate = configure_tls(server, Path(tls)).read_bytes()
     server.transferred = 0
     server.requests = 0
     thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
-    url = f"http://127.0.0.1:{server.server_port}"
-    output = {"browser_example": "notes" if control else "hello", "runs": {mode: [] for mode in MODES}, "origin": "loopback HTTP", "strace": True,
+    url = f"https://127.0.0.1:{server.server_port}"
+    output = {"browser_example": "notes" if control else "hello", "runs": {mode: [] for mode in MODES}, "origin": "loopback HTTPS", "strace": True,
               "checkout_denied": True, "compiler_execs": 0, "stage_failures": {}}
     # Session socket claims append a PID and nanoseconds; keep their parent short.
     working = Path.home() / ".etr"
@@ -149,8 +155,10 @@ def main():
                 root = Path(tmp)
                 for directory in ("home", "minimal-bin", "tmp"):
                     (root / directory).mkdir()
+                ca = root / "tls-cert.pem"
+                ca.write_bytes(certificate)
                 env = {"HOME": str(root / "home"), "PATH": str(root / "minimal-bin"),
-                       "TMPDIR": str(root / "tmp"), "LANG": "C.UTF-8", "EXACT_TOOLCHAIN_TEST_LOOPBACK_HTTP": "1"}
+                       "TMPDIR": str(root / "tmp"), "LANG": "C.UTF-8", "CURL_CA_BUNDLE": str(ca)}
                 if os.environ.get("CHROME"):
                     env["CHROME"] = str(Path(os.environ["CHROME"]).resolve())
                 assert all(shutil.which(name, path=env["PATH"]) is None for name in ("rustc", "cargo", "cc"))

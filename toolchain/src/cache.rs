@@ -4,8 +4,9 @@ use crate::{io, refuse, Files, Result};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
-    fs::{self, File, Permissions},
-    os::unix::fs::{MetadataExt, PermissionsExt},
+    fs::{self, DirBuilder, File, OpenOptions, Permissions},
+    io::Write,
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::Path,
 };
 
@@ -15,12 +16,31 @@ pub fn lock(cache: &Path) -> Result<File> {
     Ok(lock)
 }
 
+pub(crate) fn private_dir() -> DirBuilder {
+    let mut builder = DirBuilder::new();
+    builder.mode(0o700);
+    builder
+}
+
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .and_then(|mut file| file.write_all(bytes))
+        .map_err(io)
+}
+
 pub fn write_tree(root: &Path, hash: &str, archive_bytes: u64, files: Files) -> Result<()> {
     // Every mode is set, the manifest's too, so none is left to the umask.
     for (name, (content, exec)) in files {
         let path = root.join(name);
-        fs::create_dir_all(path.parent().expect("a payload has a parent")).map_err(io)?;
-        fs::write(&path, content).map_err(io)?;
+        private_dir()
+            .recursive(true)
+            .create(path.parent().expect("a payload has a parent"))
+            .map_err(io)?;
+        write_private(&path, &content)?;
         fs::set_permissions(
             path,
             Permissions::from_mode(if exec { 0o755 } else { 0o644 }),
@@ -28,7 +48,7 @@ pub fn write_tree(root: &Path, hash: &str, archive_bytes: u64, files: Files) -> 
         .map_err(io)?;
     }
     let marker = marker(root, hash, archive_bytes)?;
-    fs::write(root.join(".complete.json"), marker).map_err(io)
+    write_private(&root.join(".complete.json"), &marker)
 }
 
 /// A file as its installer saw it. Every field is written with its true value, because a
@@ -117,7 +137,13 @@ fn names<A, B>(held: &BTreeMap<String, A>, pinned: &BTreeMap<String, B>) -> Resu
 /// since a second opening of the lock would wait on the first. A caller whose cache cannot
 /// be written ignores the failure, and the entry is hashed again at its next launch. A
 /// marker that is already the one to write is left, and then no lock is taken.
-pub fn restamp(root: &Path, hash: &str, archive_bytes: u64, held: bool) -> Result<()> {
+pub fn restamp(
+    root: &Path,
+    hash: &str,
+    archive_bytes: u64,
+    held: bool,
+    durable: bool,
+) -> Result<()> {
     let (cache, at) = (
         root.parent().expect("in a cache"),
         root.join(".complete.json"),
@@ -129,9 +155,19 @@ pub fn restamp(root: &Path, hash: &str, archive_bytes: u64, held: bool) -> Resul
     let _lock = (!held).then(|| lock(cache)).transpose()?;
     let stage = stage(cache, hash)?;
     let from = stage.join(".complete.json");
-    let moved = fs::write(&from, marker).and_then(|()| fs::rename(from, at));
+    let moved = (|| {
+        write_private(&from, &marker)?;
+        if durable {
+            File::open(&from).and_then(|f| f.sync_all()).map_err(io)?;
+        }
+        fs::rename(from, at).map_err(io)?;
+        if durable {
+            File::open(root).and_then(|f| f.sync_all()).map_err(io)?;
+        }
+        Ok(())
+    })();
     let _ = fs::remove_dir_all(stage);
-    moved.map_err(io)
+    moved
 }
 /// The fast path: whether the marker is of this pin and every file is as the marker has it.
 /// A marker that is no regular file, a link or special file, and a name the marker lacks or
@@ -192,7 +228,7 @@ pub fn stage(cache: &Path, hash: &str) -> Result<std::path::PathBuf> {
     let mut n = 0;
     loop {
         let stage = cache.join(format!(".{hash}.{}.{n}{STAGE}", std::process::id()));
-        match fs::create_dir(&stage) {
+        match private_dir().create(&stage) {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
             created => return created.map(|()| stage).map_err(io),
         }

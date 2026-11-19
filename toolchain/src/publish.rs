@@ -79,7 +79,7 @@ fn precondition(
     let current = served(origin)?;
     let (held, last) = (|bytes| agrees(bytes, key, ledger), ledger.last());
     let matches = current.as_deref().map_or(Ok(last.is_none()), held)?;
-    backup.confirm(last)?;
+    backup.confirm(ledger)?;
     if !matches {
         let fix = if last.is_some() { REPAIR } else { STRAY_HEAD };
         return Err(refusal("toolchain.head-ledger-mismatch", fix));
@@ -99,7 +99,6 @@ struct Objects<'a> {
     origin: &'a File,
     path: PathBuf,
     record: &'a [u8],
-    parsed: CommitRecord,
     archives: Vec<Pending<'a>>,
 }
 
@@ -144,10 +143,9 @@ impl<'a> Pending<'a> {
 fn prepare<'a>(
     origin: &'a File,
     pack: Option<&File>,
-    commit: &str,
     record: &'a [u8],
+    parsed: &CommitRecord,
 ) -> Result<Objects<'a>> {
-    let parsed = CommitRecord::parse(record, commit)?;
     let mut archives = Vec::new();
     let fetch = |hash: &str, size| read_blob(pack.unwrap_or(origin), hash, Some(size));
     parsed.verify_archives(fetch, |archive| {
@@ -159,9 +157,8 @@ fn prepare<'a>(
     })?;
     Ok(Objects {
         origin,
-        path: commit_path(commit)?,
+        path: commit_path(&parsed.commit)?,
         record,
-        parsed,
         archives,
     })
 }
@@ -341,13 +338,20 @@ fn publish(
             "this commit already has a signed record with other bytes",
         ));
     }
-    if qualified != record_hash {
+    if qualified.record_sha256 != record_hash {
         return Err(refusal(
             "toolchain.qualification-record",
             format!("{commit}: supply the pack whose commit record the hourly qualification names"),
         ));
     }
-    let objects = prepare(&lock, pack.as_ref(), commit, &record)?;
+    let parsed = CommitRecord::parse(&record, commit)?;
+    if parsed.tree() != Some(qualified.tree.as_str()) {
+        return Err(refusal(
+            "toolchain.qualification-revision",
+            format!("{commit}: supply hourly evidence for the Git tree recorded in the pack"),
+        ));
+    }
+    let objects = prepare(&lock, pack.as_ref(), &record, &parsed)?;
     // A clock that once ran ahead does not lock the signer out: time repeats, never goes back.
     let now = unix_time()?;
     let signed_at = last.map_or(now, |last| now.max(last.signed_at));
@@ -360,7 +364,7 @@ fn publish(
         target: TARGET.into(),
         commit: commit.into(),
         record_sha256: record_hash,
-        core_sha256: objects.parsed.core_hash().into(),
+        core_sha256: parsed.core_hash().into(),
         signature: String::new(),
     };
     head.signature = signature_hex(signer.key.sign(signed_message(&head).as_bytes()).as_ref());
@@ -379,7 +383,7 @@ fn publish(
     let durable = signer
         .ledger
         .append(&signer.path, &signer.directory, &bytes)?;
-    backup.run(&signer, &head)?;
+    backup.run(&signer)?;
     expose(&lock, &bytes, durable)?;
     Ok(head)
 }
@@ -398,11 +402,13 @@ fn repair(origin: &Path, key: &Path, pack: Option<&Path>) -> Result<ReleaseHead>
             "publish a trusted pack before repairing the head",
         )
     })?;
+    Backup::configured(&signer)?.confirm(&signer.ledger)?;
     let record = signer.record(head)?;
     // The row may be one whose rename a stopped publisher never made durable.
     let durable = signer.settle(&signer.path)?;
     let pack = pack.map(|_| directory(CWD, places.path(2))).transpose()?;
-    prepare(&lock, pack.as_ref(), &head.commit, &record)?.install()?;
+    let parsed = CommitRecord::parse(&record, &head.commit)?;
+    prepare(&lock, pack.as_ref(), &record, &parsed)?.install()?;
     hold("head");
     places.confirm()?;
     let bytes = serde_json::to_vec(head).map_err(io)?;
@@ -420,9 +426,11 @@ fn run() -> Result<String> {
             let head = signer.ledger.last().ok_or_else(|| {
                 refusal("toolchain.ledger-empty", "publish a trusted pack before retrying its backup")
             })?;
+            let backup = Backup::configured(&signer)?;
+            backup.covered(&signer.ledger)?;
             signer.record(head)?;
             signer.settle(&signer.path)?;
-            Backup::configured(&signer)?.run(&signer, head)?;
+            backup.run(&signer)?;
             Ok(format!("Backed up the signer ledger at sequence {}", head.sequence))
         }
         [flag, origin, key, pack @ ..] if flag == "--repair-head" && pack.len() <= 1 => {

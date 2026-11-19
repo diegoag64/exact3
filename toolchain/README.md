@@ -55,9 +55,8 @@ preserve metadata, or detect storage corruption invisible to metadata.
 `--verify` before `--` explicitly rehashes the core and any already-installed
 parts, fetching no unused parts. Authentication of the bootstrap and initial pin
 belongs to the eventual distributor. URL reads use a TLS-enabled `curl` on
-PATH. Development and measurement can use literal loopback HTTP.
-For a release build of a measurement fixture, set
-`EXACT_TOOLCHAIN_TEST_LOOPBACK_HTTP=1`.
+PATH. Debug builds can use literal loopback HTTP. Release measurements
+use a loopback TLS fixture.
 
 `python3 toolchain/reading.py DIRECTORY HASH` measures fifteen cold and fifteen
 warm hostless and browser starts. A second app uses the same pin. It denies checkout reads

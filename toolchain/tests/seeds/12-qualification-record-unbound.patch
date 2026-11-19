@@ -3,8 +3,10 @@
 # expect: ('toolchain.qualification-record', 'Published
 --- a/toolchain/src/publish.rs
 +++ b/toolchain/src/publish.rs
-@@ -342,3 +342,3 @@
+@@ -339,5 +339,5 @@
+         ));
      }
--    if qualified != record_hash {
-+    if qualified != record_hash && qualified.is_empty() {
+-    if qualified.record_sha256 != record_hash {
++    if qualified.record_sha256 != record_hash && qualified.record_sha256.is_empty() {
          return Err(refusal(
+             "toolchain.qualification-record",

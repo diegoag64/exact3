@@ -3,11 +3,9 @@
 # expect: never checked (directory replaced)
 --- a/toolchain/src/update.rs
 +++ b/toolchain/src/update.rs
-@@ -204,7 +204,6 @@
-     cache.publish()?;
+@@ -277,5 +277,4 @@
      hold("pin");
      confirm_app(&path, &original)?;
--    places.confirm()?;
+-    confirm_places()?;
      cache.confirm()?;
      stage.persist(&path).map_err(io)?;
-     cache.commit();

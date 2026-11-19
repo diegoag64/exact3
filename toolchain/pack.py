@@ -96,7 +96,8 @@ def pack(origin, hourly=False):
     parts = {name: component(root, name, {}) for name, root in (("javascript", javascript), ("browser", browser))}
     pins = {name: {"sha256": p["hash"], "archive_bytes": p["archive_bytes"]} for name, p in parts.items()}
     packed = component(core, "core", pins)
-    packed.update(commit=commit, committed_at=int(command("git", "show", "-s", "--format=%ct", commit)),
+    packed.update(commit=commit, tree=command("git", "rev-parse", commit + "^{tree}"),
+                  committed_at=int(command("git", "show", "-s", "--format=%ct", commit)),
                   target=TARGET, bootstrap_bytes=bootstrap.stat().st_size, parts=parts,
                   reproducible=True, rust=command("rustc", "--version"), bun=command(bun, "--version"))
     old = records(origin)

@@ -43,6 +43,7 @@ pub fn install_parts(
     let named = std::env::var_os("EXACT_TOOLCHAIN_APP").map(PathBuf::from);
     let app = named.as_deref().unwrap_or(app);
     let mut installed = BTreeMap::new();
+    let mut deadline = None;
     for name in requested {
         let part = &core.parts[*name];
         let f = Fetch {
@@ -50,17 +51,24 @@ pub fn install_parts(
             ..f.clone()
         };
         let started = std::time::Instant::now();
-        let result =
-            install_as(&f, app, false, OPEN, Some(part.archive_bytes)).map_err(|error| {
-                if error.code == "toolchain.archive-size" {
-                    refuse(
-                        "toolchain.part-mismatch",
-                        format!("{name} differs from its core declaration"),
-                    )
-                } else {
-                    error
-                }
-            })?;
+        let result = install_as(
+            &f,
+            app,
+            false,
+            OPEN,
+            Some(part.archive_bytes),
+            &mut deadline,
+        )
+        .map_err(|error| {
+            if error.code == "toolchain.archive-size" {
+                refuse(
+                    "toolchain.part-mismatch",
+                    format!("{name} differs from its core declaration"),
+                )
+            } else {
+                error
+            }
+        })?;
         let m = manifest(&result.directory)?;
         let component = if *name == "javascript" {
             Component::Javascript

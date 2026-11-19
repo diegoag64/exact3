@@ -3,12 +3,10 @@
 # expect: a warm launch ran from a cache it must refuse (cache at the origin)
 --- a/toolchain/src/lib.rs
 +++ b/toolchain/src/lib.rs
-@@ -287,7 +287,7 @@
-     let directory = found.join(&f.hash);
+@@ -346,5 +346,5 @@
      if directory.try_exists().map_err(io)? {
          if !local::checked(&f.origin, &found, app) {
--            local::apart(&f.origin, [&f.cache, &found], app, true)?;
-+            let _ = local::apart(&f.origin, [&f.cache, &found], app, true);
+-            install_places(f, &found, app, true, deadline)?;
++            let _ = install_places(f, &found, app, true, deadline);
              local::keep(&f.origin, &found, app);
          }
-         cache::check(&directory, &f.hash)?;

@@ -4,19 +4,15 @@
 # platform: linux
 --- a/toolchain/src/cache_update.rs
 +++ b/toolchain/src/cache_update.rs
-@@ -90,7 +90,6 @@
-                         "repair the retained cache archive",
+@@ -94,5 +94,4 @@
                      ));
                  }
 -                sync_dir(&blob)?;
              } else {
                  fs::hard_link(self.stage.path().join(name), &blob).map_err(io)?;
-                 self.linked.push(blob);
-@@ -99,7 +98,6 @@
-             if exists(&tree)? {
-                 let again = "run the update again with the origin reachable, which fetches both";
-                 crate::admit(&tree, hash, crate::TARGET, true, false, again)?;
+@@ -105,5 +104,4 @@
+                     self.restamp.push((tree.clone(), hash.clone(), bytes));
+                 }
 -                sync_tree(&tree)?;
              } else {
                  fs::rename(self.stage.path().join(hash), &tree).map_err(io)?;
-                 self.installed.push(tree);

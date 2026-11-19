@@ -1,9 +1,11 @@
 # closes: The client opens the origin through the path the separation resolved.
-# test: test_update_uses_the_directories_it_checked
-# expect: never checked (link retargeted)
+# test: Hardening.test_directory_source_is_opened_by_resolved_path
+# expect: the client opened the operator's spelling
+# platform: linux
 --- a/toolchain/src/update.rs
 +++ b/toolchain/src/update.rs
-@@ -135,7 +135,3 @@
+@@ -182,9 +182,5 @@
+         places.path(cache_index + 1),
      );
 -    let source = if cache_index == 0 {
 -        origin
@@ -11,4 +13,5 @@
 -        places.path(0)
 -    };
 +    let source = origin;
-     let lock = if check {
+     let source = Origin::open(source, "toolchain.offline", deadline)?;
+     let bytes = source.head()?;

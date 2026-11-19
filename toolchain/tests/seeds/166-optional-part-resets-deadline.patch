@@ -1,0 +1,18 @@
+# closes: Optional parts share one operation deadline.
+# test: cargo:archive:seeded_optional_parts_share_the_origin_deadline
+# expect: optional parts started fresh deadlines
+--- a/toolchain/src/parts.rs
++++ b/toolchain/src/parts.rs
+@@ -44,5 +44,4 @@
+     let app = named.as_deref().unwrap_or(app);
+     let mut installed = BTreeMap::new();
+-    let mut deadline = None;
+     for name in requested {
+         let part = &core.parts[*name];
+@@ -58,5 +57,5 @@
+             OPEN,
+             Some(part.archive_bytes),
+-            &mut deadline,
++            &mut None,
+         )
+         .map_err(|error| {

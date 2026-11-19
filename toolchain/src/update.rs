@@ -1,5 +1,5 @@
 use crate::cache_update::CacheUpdate;
-use crate::fetch::Origin;
+use crate::fetch::{Deadline, Origin};
 use crate::local::{keep, located, read_app, separate};
 use crate::release::{
     commit_path, signed_message, staged_file, sync_after_replace, trusted_key, unix_time,
@@ -11,6 +11,7 @@ use serde_json::Value;
 use std::{
     fs::{File, Metadata},
     path::Path,
+    sync::Arc,
 };
 
 #[derive(Clone, Copy, Serialize)]
@@ -44,6 +45,21 @@ struct SavedReceipt {
     signed_at: Option<u64>,
 }
 
+impl SavedReceipt {
+    fn matches(&self, receipt: &ReleaseReceipt) -> Result<bool> {
+        if self.sequence == 0 || !crate::hex(&self.head_sha256, 64) {
+            return Err(invalid_receipt());
+        }
+        let same = self.sequence == receipt.sequence
+            && self.signed_at == Some(receipt.signed_at)
+            && self.head_sha256 == receipt.head_sha256;
+        if receipt.sequence < self.sequence || receipt.sequence == self.sequence && !same {
+            return Err(stale(self.sequence));
+        }
+        Ok(same)
+    }
+}
+
 #[derive(Deserialize)]
 struct SavedRelease {
     #[serde(
@@ -51,7 +67,13 @@ struct SavedRelease {
         rename = "toolchainRelease",
         deserialize_with = "present_receipt"
     )]
-    receipt: Option<SavedReceipt>,
+    applied: Option<SavedReceipt>,
+    #[serde(
+        default,
+        rename = "toolchainVerifiedRelease",
+        deserialize_with = "present_receipt"
+    )]
+    verified: Option<SavedReceipt>,
 }
 
 fn present_receipt<'de, D: Deserializer<'de>>(
@@ -83,11 +105,22 @@ impl Update {
         }
         let age = self.head_age_seconds;
         if self.head_age_warning {
-            format!("{status}\nWARNING: the origin head's signed time is {age} s old (older than three days) and may be stale.")
+            format!("{status}\nWARNING: the origin head's signed time is {age} s old (older than three days). The origin may be withholding newer releases. Contact the release operator to confirm the current head.")
         } else {
             format!("{status}\nThe head's signed time is {age} s old.")
         }
     }
+}
+
+fn invalid_receipt() -> crate::Refusal {
+    refuse("toolchain.receipt-invalid", "repair the saved head receipt")
+}
+
+fn stale(sequence: u64) -> crate::Refusal {
+    refuse(
+        "toolchain.head-stale",
+        format!("expected a head above sequence {sequence} or the same verified head"),
+    )
 }
 
 /// Development only: announces a point and waits there until the FIFO named by
@@ -113,14 +146,29 @@ pub fn update(app: &Path, origin: &Path, check: bool) -> Result<Update> {
 }
 
 pub fn update_in_cache(app: &Path, origin: &Path, cache: &Path, check: bool) -> Result<Update> {
-    let (places, cache_index, spelt) = if origin.to_str().is_some_and(located) {
+    let deadline = Deadline::new()?;
+    let url = origin.to_str().is_some_and(located);
+    let (places, cache_index, spelt) = if url {
         (separate(&[cache, app], Some((1, 0)))?, 0, origin.to_owned())
     } else {
+        let spelt = std::path::absolute(origin).map_err(io)?;
+        let (origin, cache, app) = (origin.to_owned(), cache.to_owned(), app.to_owned());
         (
-            separate(&[origin, cache, app], Some((2, 1)))?,
+            deadline.run("origin directory", move || {
+                separate(&[&origin, &cache, &app], Some((2, 1)))
+            })?,
             1,
-            std::path::absolute(origin).map_err(io)?,
+            spelt,
         )
+    };
+    let places = Arc::new(places);
+    let confirm_places = || {
+        if url {
+            places.confirm()
+        } else {
+            let places = places.clone();
+            deadline.run("origin directory", move || places.confirm())
+        }
     };
     let keep = || {
         keep(
@@ -138,51 +186,31 @@ pub fn update_in_cache(app: &Path, origin: &Path, cache: &Path, check: bool) -> 
     } else {
         places.path(0)
     };
-    let lock = if check {
-        None
-    } else {
-        let lock = File::open(app).map_err(io)?;
-        if cfg!(debug_assertions) && std::env::var_os("EXACT_TOOLCHAIN_WORK_COUNTS").is_some() {
-            eprintln!("toolchain-app-lock");
-        }
-        lock.lock().map_err(io)?;
-        Some(lock)
-    };
+    let source = Origin::open(source, "toolchain.offline", deadline)?;
+    let bytes = source.head()?;
+    let head = verify_head(&bytes, &trusted_key()?)?;
+    let lock = File::open(app).map_err(io)?;
+    if cfg!(debug_assertions) && std::env::var_os("EXACT_TOOLCHAIN_WORK_COUNTS").is_some() {
+        eprintln!("toolchain-app-lock");
+    }
+    lock.lock().map_err(io)?;
     let path = app.join("app.json");
     let (original, _) = read_app(&path)?;
-    let invalid = || refuse("toolchain.receipt-invalid", "repair the saved head receipt");
     let mut config: Value = serde_json::from_slice(&original)
         .map_err(|_| refuse("toolchain.app-invalid", "repair app.json: it is not JSON"))?;
     let previous = pin_from(&config)?;
-    let saved: SavedRelease = serde_json::from_slice(&original).map_err(|_| invalid())?;
-    let origin = Origin::open(source, "toolchain.offline")?;
-    let bytes = origin.head()?;
-    let head = verify_head(&bytes, &trusted_key()?)?;
+    let saved: SavedRelease = serde_json::from_slice(&original).map_err(|_| invalid_receipt())?;
     let receipt = ReleaseReceipt {
         sequence: head.sequence,
         head_sha256: digest(signed_message(&head).as_bytes()),
         signed_at: head.signed_at,
     };
-    let current = if let Some(known) = saved.receipt {
-        if known.sequence == 0 || !crate::hex(&known.head_sha256, 64) {
-            return Err(invalid());
-        }
-        // A receipt without a signing time is still a floor: only a head above it is accepted.
-        let same = known.signed_at == Some(receipt.signed_at)
-            && known.sequence == receipt.sequence
-            && known.head_sha256 == receipt.head_sha256;
-        if head.sequence < known.sequence
-            || (head.sequence == known.sequence && !(same && previous == head.core_sha256))
-        {
-            return Err(refuse(
-                "toolchain.head-stale",
-                format!("expected a head above sequence {}", known.sequence),
-            ));
-        }
-        same
-    } else {
-        false
-    };
+    let same = |saved: Option<SavedReceipt>| saved.map_or(Ok(false), |row| row.matches(&receipt));
+    let verified = same(saved.verified)?;
+    let current = same(saved.applied)?;
+    if current && previous != head.core_sha256 {
+        return Err(stale(head.sequence));
+    }
     let now = unix_time()?;
     let head_age_seconds = now.saturating_sub(head.signed_at);
     let mut result = Update {
@@ -199,11 +227,24 @@ pub fn update_in_cache(app: &Path, origin: &Path, cache: &Path, check: bool) -> 
         head_future_seconds: head.signed_at.saturating_sub(now),
         head_age_warning: head_age_seconds > HEAD_WARNING_SECONDS,
     };
-    if check || current {
-        (!check).then(keep);
+    if check {
+        if !current && !verified {
+            config["toolchainVerifiedRelease"] = serde_json::to_value(&receipt).map_err(io)?;
+            let metadata = confirm_app(&path, &original)?;
+            let stage = stage_app(app, &config, metadata)?;
+            confirm_app(&path, &original)?;
+            confirm_places()?;
+            stage.persist(&path).map_err(io)?;
+            sync_after_replace(&lock, "app.json")?;
+        }
         return Ok(result);
     }
-    let record = origin.record(&commit_path(&result.commit)?)?;
+    if current {
+        keep();
+        return Ok(result);
+    }
+    drop(lock);
+    let record = source.record(&commit_path(&result.commit)?)?;
     if digest(&record) != head.record_sha256 {
         return Err(refuse(
             "toolchain.hash-mismatch",
@@ -219,29 +260,36 @@ pub fn update_in_cache(app: &Path, origin: &Path, cache: &Path, check: bool) -> 
     }
     let mut cache = CacheUpdate::new(cache)?;
     record.verify_archives(
-        |hash, size| origin.archive(hash, Some(size)),
+        |hash, size| source.archive(hash, Some(size)),
         |archive| cache.stage(archive),
     )?;
+    let lock = File::open(app).map_err(io)?;
+    lock.lock().map_err(io)?;
     let metadata = confirm_app(&path, &original)?;
     config["toolchain"] = Value::from(result.toolchain.clone());
     config["toolchainRelease"] = serde_json::to_value(receipt).map_err(io)?;
-    let mut next = serde_json::to_vec_pretty(&config).map_err(io)?;
-    next.push(b'\n');
-    let stage = staged_file(app, &next, metadata.permissions())?;
+    config
+        .as_object_mut()
+        .expect("a pin is an object")
+        .remove("toolchainVerifiedRelease");
+    let stage = stage_app(app, &config, metadata)?;
     cache.publish()?;
     hold("pin");
     confirm_app(&path, &original)?;
-    places.confirm()?;
+    confirm_places()?;
     cache.confirm()?;
     stage.persist(&path).map_err(io)?;
     cache.commit();
     keep();
-    sync_after_replace(
-        lock.as_ref().expect("applying holds the app lock"),
-        "app.json",
-    )?;
+    sync_after_replace(&lock, "app.json")?;
     result.status = Status::Updated;
     Ok(result)
+}
+
+fn stage_app(app: &Path, config: &Value, metadata: Metadata) -> Result<tempfile::NamedTempFile> {
+    let mut next = serde_json::to_vec_pretty(config).map_err(io)?;
+    next.push(b'\n');
+    staged_file(app, &next, metadata.permissions())
 }
 
 fn confirm_app(path: &Path, original: &[u8]) -> Result<Metadata> {

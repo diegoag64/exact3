@@ -3,7 +3,9 @@
 # expect: the downloader followed a redirect to another origin
 --- a/toolchain/src/fetch.rs
 +++ b/toolchain/src/fetch.rs
-@@ -184,2 +184,3 @@
+@@ -276,4 +276,5 @@
                  "--fail",
+                 "--http1.1",
 +                "--location",
                  "--globoff",
+                 "--noproxy",

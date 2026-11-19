@@ -30,6 +30,7 @@ struct Archive {
 #[derive(Deserialize)]
 pub struct CommitRecord {
     pub commit: String,
+    tree: Option<String>,
     target: String,
     #[serde(flatten)]
     core: Archive,
@@ -254,6 +255,10 @@ impl CommitRecord {
 
     pub fn core_hash(&self) -> &str {
         &self.core.hash
+    }
+
+    pub fn tree(&self) -> Option<&str> {
+        self.tree.as_deref()
     }
 
     fn archives(&self) -> impl Iterator<Item = (&str, &Archive)> {

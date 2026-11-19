@@ -66,11 +66,9 @@ fn run() -> Result<i32> {
                 ))
             }
         };
-        println!(
-            "{}",
-            update_in_cache(spelt, Path::new(&origin), Path::new(&args[2]), check)?.text()
-        );
-        return Ok(0);
+        let update = update_in_cache(spelt, Path::new(&origin), Path::new(&args[2]), check)?;
+        println!("{}", update.text());
+        return Ok(i32::from(check && update.head_age_warning));
     }
     let f = Fetch {
         hash: pin(&app)?,

@@ -3,18 +3,29 @@
 # expect: admitted qualification-gate-only
 --- a/toolchain/src/publish.rs
 +++ b/toolchain/src/publish.rs
-@@ -343,3 +343,3 @@
+@@ -339,5 +339,5 @@
+         ));
      }
--    if qualified != record_hash {
-+    if !qualified.is_empty() && qualified != record_hash {
+-    if qualified.record_sha256 != record_hash {
++    if !qualified.record_sha256.is_empty() && qualified.record_sha256 != record_hash {
          return Err(refusal(
+             "toolchain.qualification-record",
+@@ -346,5 +346,5 @@
+     }
+     let parsed = CommitRecord::parse(&record, commit)?;
+-    if parsed.tree() != Some(qualified.tree.as_str()) {
++    if !qualified.tree.is_empty() && parsed.tree() != Some(qualified.tree.as_str()) {
+         return Err(refusal(
+             "toolchain.qualification-revision",
 --- a/toolchain/src/qualification.rs
 +++ b/toolchain/src/qualification.rs
-@@ -95,6 +95,3 @@
+@@ -99,8 +99,5 @@
+     let record = serde_json::from_slice(&bytes).map_err(|_| unqualified())?;
      let Evidence::Hourly(row) = record else {
 -        return Err(fail(
 -            "toolchain.qualification-gate-only",
 -            "supply the hourly revision record; the blocking gate alone cannot qualify a release",
 -        ));
-+        return Ok(String::new());
++        return Ok(Qualification { tree: String::new(), record_sha256: String::new() });
      };
+     for (valid, code, fix) in [

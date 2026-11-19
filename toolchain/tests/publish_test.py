@@ -5,7 +5,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-from select import select
 import random
 import re
 import shutil
@@ -15,6 +14,8 @@ import sys
 import tempfile
 import time
 import unittest
+
+sys.dont_write_bytecode = True
 
 TARGET = "x86_64-unknown-linux-gnu"
 FIRST, SECOND, THIRD = "1" * 40, "2" * 40, "3" * 40
@@ -100,10 +101,12 @@ def update_schema():
     return row["output_schema"]["properties"]["result"]["anyOf"][1]
 
 
-def update_result(output, schema):
-    envelope = json.loads(passed(output))
-    assert envelope["verdict"] == "pass" and envelope["verb"] == "update"
-    assert envelope["findings"] == []
+def update_result(output, schema, old=False):
+    envelope = json.loads(output.stdout if old else passed(output))
+    assert envelope["verb"] == "update"
+    assert envelope["verdict"] == ("findings" if old else "pass")
+    assert output.returncode == envelope["exit_code"] == int(old)
+    assert [row["id"] for row in envelope["findings"]] == (["toolchain.head-old"] if old else [])
     result = envelope["result"]
     assert set(result) == set(schema["required"]), result
     for name, property_ in schema["properties"].items():
@@ -133,10 +136,9 @@ def abort_waiting(argv, directory, env):
                                    stderr=subprocess.PIPE, text=True)
         try:
             if COUNTS:
-                assert select([pending.stderr], [], [], 10)[0], "no pre-lock stage was reached"
                 marker = ("toolchain-app-lock" if Path(argv[0]).name == "exact"
                           else "toolchain-read qualification ")
-                assert pending.stderr.readline().startswith(marker)
+                lock_marker(pending, marker)
             else:
                 waits_for_lock(pending)
         finally:
@@ -196,7 +198,7 @@ class Slice:
             )))
             if name != "core":
                 parts[name] = packed
-        row = dict(packed, commit=commit, target=TARGET, parts=parts, packed_sequence=int(commit[0]))
+        row = dict(packed, commit=commit, tree="a" * 40, target=TARGET, parts=parts, packed_sequence=int(commit[0]))
         write(self.pack / "commits" / f"{commit}.json", row)
         return row
 
@@ -292,7 +294,7 @@ class Slice:
         assert result["status"] in ("available", "current"), result
         assert elapsed <= 250, elapsed
         self.reads(output, {"head": [head_bytes]})
-        assert snapshot(self.app) == before
+        check_kept_pin_and_files(before, snapshot(self.app))
         print(f"check {head_bytes} bytes, {elapsed:.1f} ms")
         return result
 
@@ -303,10 +305,10 @@ class Slice:
         write(self.head, dict(values, signature=signature))
 
     def client_refuses(self, code):
-        before = snapshot(self.app), snapshot(self.cache), snapshot(self.origin)
+        before = snapshot(self.app), cache_digest(self.cache), snapshot(self.origin)
         refused(self.update(), code)
         refused(self.bootstrap("update"), code)
-        assert before == (snapshot(self.app), snapshot(self.cache), snapshot(self.origin))
+        assert before == (snapshot(self.app), cache_digest(self.cache), snapshot(self.origin))
 
 
 def assert_reads(log, expected):
@@ -365,9 +367,9 @@ def held(argv, directory, env, act, cwd=None):
         first = ""
         if COUNTS:
             # Development prints one stage line after the separation and before the lock.
-            assert select([pending.stderr], [], [], 10)[0], "no pre-lock stage was reached"
-            first = pending.stderr.readline()
-            assert first.startswith(("toolchain-app-lock", "toolchain-read qualification ")), first
+            marker = ("toolchain-app-lock" if Path(argv[0]).name == "exact"
+                      else "toolchain-read qualification ")
+            first = lock_marker(pending, marker)
         else:
             waits_for_lock(pending)
         act()
@@ -819,9 +821,12 @@ class Attacks(unittest.TestCase):
     def test_signing_time(self):
         with tempfile.TemporaryDirectory() as folder:
             s, _ = fresh(folder)
-            passed(s.publish(FIRST))
-            published = s.head.read_bytes()
-            head = json.loads(published)
+            backup = Path(s.env["EXACT_TOOLCHAIN_BACKUP_COMMAND"])
+            script = backup.read_bytes()
+            backup.write_text("#!/bin/sh\nexit 1\n")
+            refused(s.publish(FIRST), "toolchain.backup-failed")
+            backup.write_bytes(script)
+            head, = s.rows()
             now = int(time.time())
             s.sign_head(dict(head, signed_at=now + 10_000))
             ahead = update_result(s.update("--check"), s.schema)
@@ -847,6 +852,7 @@ class Attacks(unittest.TestCase):
                     ledger.write(s.head.read_bytes())
                 passed(command(BINS / "exact-toolchain-publish", "--backup", s.key, env=s.env))
             s.sign_head(dict(head, signed_at=now + 120))
+            write(s.app_file, {"toolchain": s.pin()})
             for text in (passed(s.bootstrap("update", "--check")), passed(s.update("--check", json=False))):
                 ahead = re.search(r"The head's signed time is (\d+) s ahead of this clock\.", text)
                 assert ahead and 60 < int(ahead[1]) <= 120 and "s old" not in text and "check this clock" not in text, (
@@ -961,17 +967,21 @@ class Attacks(unittest.TestCase):
             before = snapshot(s.app), snapshot(s.cache)
             for args, status in ((("--check",), "is available"), ((), "Updated toolchain"),
                                  (("--check",), "is current")):
-                text = passed(s.update(*args, json=False))
+                result = s.update(*args, json=False)
+                text = result.stdout + result.stderr
                 assert status in text, text
                 age = re.search(r"^WARNING: the origin head's signed time is (\d+) s old", text, re.M)
                 assert age and int(time.time()) - 30 <= int(age[1]) <= int(time.time()), (
                     f"no old-head warning with its age: {text.strip()}")
+                assert result.returncode == int(bool(args)), result
                 if status == "is available":
-                    assert before == (snapshot(s.app), snapshot(s.cache))
-            again = update_result(s.update("--check"), s.schema)
+                    check_kept_pin_and_files(before[0], snapshot(s.app))
+                    assert before[1] == snapshot(s.cache)
+            again = update_result(s.update("--check"), s.schema, old=True)
             assert again["status"] == "current" and again["head_age_warning"], again
             assert again["head_age_seconds"] >= int(time.time()) - 30, again
-            assert "WARNING:" in passed(s.bootstrap("update", "--check"))
+            old = s.bootstrap("update", "--check")
+            assert old.returncode == 1 and "WARNING:" in old.stdout
     def test_enlarged_origin_archive(self):
         with tempfile.TemporaryDirectory() as folder:
             s, packs = fresh(folder)
@@ -1050,6 +1060,8 @@ class Attacks(unittest.TestCase):
             s, _ = fresh(folder)
             root = s.app.parent
             old_head = stop_after_the_ledger_rename(s, root)
+            refused(s.repair(), "toolchain.backup-pending")
+            passed(command(BINS / "exact-toolchain-publish", "--backup", s.key, env=s.env))
             output, trace = traced(root, s.repair_argv(), s.env, calls=",openat")
             passed(output)
             exposed = next(i for i, line in enumerate(trace)
@@ -1077,6 +1089,11 @@ class Attacks(unittest.TestCase):
             s, _ = fresh(folder)
             passed(s.publish(FIRST))
             head = s.head.read_bytes()
+            s.ledger.write_bytes(b"")
+            s.ledger.with_suffix(".ledger.backup").unlink()
+            lost = s.publish(SECOND)
+            assert "contains the origin head's sequence" in lost.stderr, f"a lost ledger was not named: {lost.stderr}"
+            refused(lost, "toolchain.ledger-behind")
             s.ledger.unlink()
             result = s.publish(SECOND)
             assert "restore a signer ledger" in result.stderr, f"a lost ledger was not named: {result.stderr}"
@@ -1256,7 +1273,7 @@ class Attacks(unittest.TestCase):
                     applied = update_result(result, s.schema)["sequence"]
                     assert applied == 2, (
                         f"update applied sequence {applied} from a directory it never checked ({change})")
-                    assert change == "link retargeted"
+                    assert change == "link retargeted", "the update used a directory it never checked (directory replaced)"
                 else:
                     refused(result, "toolchain.directory-changed")
                     assert change == "directory replaced" and s.app_file.read_bytes() == pinned
@@ -1281,6 +1298,7 @@ class Attacks(unittest.TestCase):
             s, _ = fresh(folder)
             passed(s.publish(FIRST))
             other = self.other_pack(s, FIRST, s.app.parent / "second") / "pack"
+            s.qualify(FIRST, True, record_sha256=sha((other / "commits" / f"{FIRST}.json").read_bytes()))
             before = snapshot(s.origin), snapshot(s.signer)
             refused(s.publish(FIRST, pack=other), "toolchain.immutable-conflict")
             assert before == (snapshot(s.origin), snapshot(s.signer))
@@ -1307,7 +1325,10 @@ class Publication(unittest.TestCase):
                     written = [int(line.split()[-1]) for line in output.stderr.splitlines()
                                if line.startswith("toolchain-write ledger ")]
                     assert written == [size + s.head.stat().st_size + 1]
-                    assert output.stderr.splitlines().count("toolchain-read backup-receipt 128") == 1
+                    assert output.stderr.splitlines().count("toolchain-read backup-receipt 72") == 1
+                    hashes = [line for line in output.stderr.splitlines() if line.startswith("toolchain-hash ")]
+                    assert hashes == [f"toolchain-hash backed-ledger {size}",
+                                      f"toolchain-hash backup-ledger {written[0]}"], hashes
                     assert output.stderr.splitlines().count("toolchain-backup completed 1") == 1
                     work = output.stderr.splitlines()
                     append = next(i for i, line in enumerate(work) if line.startswith("toolchain-write ledger "))
@@ -1370,9 +1391,10 @@ class Publication(unittest.TestCase):
             s.app_file.write_bytes(app_config)
             s.sign_head(dict(json.loads(s.head.read_bytes()), signed_at=1))
             for args in (("--check",), ()):
-                aged = update_result(s.update(*args), s.schema)
+                aged = update_result(s.update(*args), s.schema, old=bool(args))
                 assert aged["head_age_warning"] and aged["head_age_seconds"] > 3 * 24 * 3600, aged
-            assert "older than three days" in passed(s.bootstrap("update", "--check"))
+            old = s.bootstrap("update", "--check")
+            assert old.returncode == 1 and "older than three days" in old.stdout
 
     def test_distinct_publishers_leave_only_the_winner(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -1460,34 +1482,13 @@ class Publication(unittest.TestCase):
                     slice_check(Path(folder), size, names, schema)
 
 
-def stream_failures(result, codes):
-    """What the selected stream did not do: run as one test, unskipped, meeting each family."""
-    failures = []
-    if result.testsRun != 1 or result.skipped:
-        failures.append(f"the stream ran {result.testsRun} tests and skipped {len(result.skipped)}")
-    return failures + [f"the stream met no {code} refusal" for code in STREAM_REFUSALS if code not in codes]
-
-
-class Selection(unittest.TestCase):
-    def test_stream_selection_refuses_a_missing_run_or_family(self):
-        ran = unittest.TestResult()
-        ran.testsRun = 1
-        assert stream_failures(ran, STREAM_REFUSALS) == []
-        assert stream_failures(unittest.TestResult(), STREAM_REFUSALS) == ["the stream ran 0 tests and skipped 0"]
-        ran.skipped.append((self, "seeded"))
-        assert stream_failures(ran, STREAM_REFUSALS) == ["the stream ran 1 tests and skipped 1"]
-        ran.skipped.clear()
-        for code in STREAM_REFUSALS:
-            met = [other for other in STREAM_REFUSALS if other != code]
-            assert stream_failures(ran, met) == [f"the stream met no {code} refusal"]
-
-
 if __name__ == "__main__":
     # The launch and recovery tests are in their own file and use this one's fixture.
     sys.modules["publish_test"] = sys.modules[__name__]
     from launch_test import Launch
     from recovery_test import Recovery
     from hourly_test import HourlyPublication, HourlyQualification, HourlySigner, fixture_backup, fixture_qualification
+    from hardening_test import Hardening, Selection, cache_digest, check_kept_pin_and_files, lock_marker, stream_failures
     from https_test import HttpsOrigin
     names = [arg for arg in sys.argv[2:] if arg != "--stream"]
     if not STREAM:

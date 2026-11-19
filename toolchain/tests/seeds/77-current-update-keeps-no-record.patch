@@ -3,11 +3,9 @@
 # expect: an update (is current) that separated in full kept no record
 --- a/toolchain/src/update.rs
 +++ b/toolchain/src/update.rs
-@@ -188,7 +188,6 @@ pub fn update_in_cache(app: &Path, origin: &Path, cache: &Path, check: bool) ->
-         head_age_warning: head_age_seconds > HEAD_WARNING_SECONDS,
-     };
-     if check || current {
--        (!check).then(keep);
+@@ -241,5 +241,4 @@
+     }
+     if current {
+-        keep();
          return Ok(result);
      }
-     let record = read_record(&origin, &commit_path(&result.commit)?)?;

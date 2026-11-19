@@ -3,11 +3,9 @@
 # expect: an update (Updated toolchain) that separated in full kept no record
 --- a/toolchain/src/update.rs
 +++ b/toolchain/src/update.rs
-@@ -220,7 +220,6 @@ pub fn update_in_cache(app: &Path, origin: &Path, cache: &Path, check: bool) ->
-     cache.confirm()?;
+@@ -281,5 +281,4 @@
      stage.persist(&path).map_err(io)?;
      cache.commit();
 -    keep();
-     sync_after_replace(
-         lock.as_ref().expect("applying holds the app lock"),
-         "app.json",
+     sync_after_replace(&lock, "app.json")?;
+     result.status = Status::Updated;

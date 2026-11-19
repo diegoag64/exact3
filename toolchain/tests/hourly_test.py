@@ -69,6 +69,10 @@ class HourlySigner(unittest.TestCase):
             script.write_text(saved)
 
             before = tuple(snapshot(p) for p in (s.signer, s.origin, backup))
+            repair = s.repair()
+            assert repair.returncode != 0, "repair served a row whose backup failed"
+            refused(repair, "toolchain.backup-pending")
+            assert before == tuple(snapshot(p) for p in (s.signer, s.origin, backup))
             result = s.publish(THIRD)
             assert result.returncode != 0, "signed after the previous backup failed"
             assert "toolchain.backup-pending:" in result.stderr, (
@@ -82,8 +86,43 @@ class HourlySigner(unittest.TestCase):
             passed(s.publish(THIRD))
             assert (backup / s.ledger.name).read_bytes() == s.ledger.read_bytes()
 
+    def test_backup_refuses_a_short_restored_ledger(self):
+        with tempfile.TemporaryDirectory() as folder:
+            s, _ = fresh(folder)
+            passed(s.publish(FIRST))
+            old = s.ledger.read_bytes()
+            passed(s.publish(SECOND))
+            full = s.ledger.read_bytes()
+            s.ledger.write_bytes(old)
+            before = snapshot(s.signer), snapshot(s.origin)
+            result = command(BINS / "exact-toolchain-publish", "--backup", s.key, env=s.env)
+            assert result.returncode != 0, "backup accepted a ledger shorter than its receipt"
+            refused(result, "toolchain.ledger-behind")
+            refused(s.publish(FIRST), "toolchain.ledger-behind")
+            refused(s.repair(), "toolchain.ledger-behind")
+            assert before == (snapshot(s.signer), snapshot(s.origin))
+            s.ledger.write_bytes(b" " + full)
+            result = command(BINS / "exact-toolchain-publish", "--backup", s.key, env=s.env)
+            assert result.returncode != 0, "backup accepted a different ledger prefix"
+            refused(result, "toolchain.ledger-behind")
+
 
 class HourlyQualification(unittest.TestCase):
+    def test_hourly_tree_must_match_the_pack(self):
+        with tempfile.TemporaryDirectory() as folder:
+            s, _ = fresh(folder, (FIRST,))
+            record = s.pack / "commits" / f"{FIRST}.json"
+            pack = json.loads(record.read_bytes())
+            write(record, dict(pack, tree="a" * 40))
+            s.qualify(FIRST, True, tree="b" * 40)
+            before = snapshot(s.origin), snapshot(s.signer)
+            result = s.publish(FIRST)
+            assert result.returncode != 0, "the signer qualified a different tree"
+            refused(result, "toolchain.qualification-revision")
+            assert before == (snapshot(s.origin), snapshot(s.signer))
+            s.qualify(FIRST, True, tree="a" * 40)
+            passed(s.publish(FIRST))
+
     def test_only_a_complete_hourly_run_can_qualify_the_pack(self):
         with tempfile.TemporaryDirectory() as folder:
             s, _ = fresh(folder)
@@ -125,11 +164,12 @@ class HourlyQualification(unittest.TestCase):
 
 def fixture_qualification(s, commit, green):
     host = os.uname()
+    packed = (s.pack / "commits" / f"{commit}.json").read_bytes()
     return {
-        "schema": 1, "revision": commit, "tree": "a" * 40,
+        "schema": 1, "revision": commit, "tree": json.loads(packed)["tree"],
         "host_os": "macos" if host.sysname == "Darwin" else host.sysname.lower(),
         "host_arch": "aarch64" if host.machine == "arm64" else host.machine,
-        "record_sha256": sha((s.pack / "commits" / f"{commit}.json").read_bytes()),
+        "record_sha256": sha(packed),
         "status": "complete", "passed": green, "not_started": [],
         "passed_count": int(green), "failed_count": int(not green),
         "skipped_count": 0, "awaited_count": 0, "refused_count": 0,

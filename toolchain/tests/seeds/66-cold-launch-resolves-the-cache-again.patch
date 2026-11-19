@@ -3,8 +3,10 @@
 # expect: the launch installed under ['other']
 --- a/toolchain/src/lib.rs
 +++ b/toolchain/src/lib.rs
-@@ -344,3 +344,3 @@
+@@ -356,5 +356,5 @@
+     }
      hold("cache");
--    let [origin, cache] = local::apart(&f.origin, [&f.cache, &found], app, false)?;
-+    let [origin, cache] = local::apart(&f.origin, [&f.cache, &f.cache], app, false)?;
-     let source = fetch::Origin::open(&origin, "toolchain.origin-invalid")?;
+-    let [origin, cache] = install_places(f, &found, app, false, deadline)?;
++    let [origin, cache] = install_places(f, &f.cache, app, false, deadline)?;
+     let source = fetch::Origin::open(
+         &origin,

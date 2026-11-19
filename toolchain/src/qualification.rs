@@ -76,7 +76,12 @@ impl Hourly {
     }
 }
 
-pub(super) fn qualify(root: &Path, file: &Path, commit: &str) -> Result<String> {
+pub(super) struct Qualification {
+    pub(super) tree: String,
+    pub(super) record_sha256: String,
+}
+
+pub(super) fn qualify(root: &Path, file: &Path, commit: &str) -> Result<Qualification> {
     let fail = |code, fix| refusal(code, format!("{commit}: {fix}"));
     let unqualified = || {
         fail(
@@ -122,12 +127,17 @@ pub(super) fn qualify(root: &Path, file: &Path, commit: &str) -> Result<String> 
     if !row.complete() {
         return Err(unqualified());
     }
-    row.record_sha256
+    let record_sha256 = row
+        .record_sha256
         .filter(|digest| hex(digest, 64))
         .ok_or_else(|| {
             fail(
                 "toolchain.qualification-record",
                 "use hourly evidence that records the pack's record_sha256",
             )
-        })
+        })?;
+    Ok(Qualification {
+        tree: row.tree,
+        record_sha256,
+    })
 }

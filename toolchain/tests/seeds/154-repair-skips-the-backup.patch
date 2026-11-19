@@ -1,0 +1,11 @@
+# closes: repair served a row whose backup failed.
+# test: HourlySigner.test_incomplete_backup_stops_the_next_signature
+# expect: repair served a row whose backup failed
+--- a/toolchain/src/publish.rs
++++ b/toolchain/src/publish.rs
+@@ -399,5 +399,4 @@
+         )
+     })?;
+-    Backup::configured(&signer)?.confirm(&signer.ledger)?;
+     let record = signer.record(head)?;
+     // The row may be one whose rename a stopped publisher never made durable.

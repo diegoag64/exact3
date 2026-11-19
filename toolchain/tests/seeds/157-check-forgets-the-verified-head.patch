@@ -1,0 +1,12 @@
+# closes: check did not durably record the verified head.
+# test: Hardening.test_check_keeps_the_verified_head
+# expect: check did not durably record the verified head
+--- a/toolchain/src/update.rs
++++ b/toolchain/src/update.rs
+@@ -213,5 +213,5 @@
+     };
+     if check {
+-        if !current && !verified {
++        if false && !current && !verified {
+             config["toolchainVerifiedRelease"] = serde_json::to_value(&receipt).map_err(io)?;
+             let metadata = confirm_app(&path, &original)?;

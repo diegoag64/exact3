@@ -3,9 +3,10 @@
 # expect: unsigned bytes reached the terminal
 --- a/toolchain/src/update.rs
 +++ b/toolchain/src/update.rs
-@@ -156,3 +156,4 @@
+@@ -200,5 +200,5 @@
+         .map_err(|_| refuse("toolchain.app-invalid", "repair app.json: it is not JSON"))?;
      let previous = pin_from(&config)?;
--    let saved: SavedRelease = serde_json::from_slice(&original).map_err(|_| invalid())?;
-+    let saved: SavedRelease = serde_json::from_slice(&original)
-+        .map_err(|error| refuse("toolchain.receipt-invalid", error))?;
-     let origin = Origin::open(source, "toolchain.offline")?;
+-    let saved: SavedRelease = serde_json::from_slice(&original).map_err(|_| invalid_receipt())?;
++    let saved: SavedRelease = serde_json::from_slice(&original).map_err(|error| refuse("toolchain.receipt-invalid", error))?;
+     let receipt = ReleaseReceipt {
+         sequence: head.sequence,

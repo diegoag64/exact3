@@ -3,7 +3,9 @@
 # expect: '/stream/head.json', '/stream/head.json'
 --- a/toolchain/src/update.rs
 +++ b/toolchain/src/update.rs
-@@ -205,2 +205,3 @@
+@@ -245,4 +245,5 @@
      }
-+    let _ = origin.head()?;
-     let record = origin.record(&commit_path(&result.commit)?)?;
+     drop(lock);
++    let _ = source.head()?;
+     let record = source.record(&commit_path(&result.commit)?)?;
+     if digest(&record) != head.record_sha256 {

@@ -16,6 +16,10 @@ pub(super) struct Ledger {
 }
 
 impl Ledger {
+    pub(super) fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
     pub(super) fn load(path: &Path, key: &[u8; 32]) -> Result<Self> {
         let invalid = || {
             refusal(
