@@ -6,7 +6,11 @@ use exact_store_api::{
 };
 use exact_store_memory::Directories;
 use generate::{Generator, Step};
+#[path = "../tests/named/mod.rs"]
+mod answers;
 mod generate;
+
+pub use answers::{named_answers, same_epoch_answers};
 
 use std::fmt::{self, Debug};
 use std::path::Path;
@@ -120,8 +124,9 @@ fn drive_with_batch(
             }
             Step::Takeover(operations) => {
                 let recorded = epoch + 1;
-                let actual = check.accept("new writer", factory.open(dir, recorded))?;
-                let model = check.accept("reference new writer", reference.open(dir, recorded))?;
+                let mut actual = check.accept("new writer", factory.open(dir, recorded))?;
+                let mut model =
+                    check.accept("reference new writer", reference.open(dir, recorded))?;
                 let stale = check.accept("stale batch", build(operations))?;
                 let refusal = Refusal::Superseded {
                     requested: epoch,
@@ -134,6 +139,11 @@ fn drive_with_batch(
                 )?;
                 check.equal(
                     "superseded commit",
+                    Err(refusal.clone()),
+                    found.commit(&stale, Durability::Strict),
+                )?;
+                check.equal(
+                    "repeated superseded commit",
                     Err(refusal),
                     found.commit(&stale, Durability::Strict),
                 )?;
@@ -143,6 +153,9 @@ fn drive_with_batch(
                     model.get_many(&keys),
                     actual.get_many(&keys),
                 )?;
+                if takeovers == 0 {
+                    check.stale_reads(&found, &mut actual, &mut model, &keys, &stale)?;
+                }
                 check.accept("close stale writer", factory.close(found))?;
                 check.accept("close reference writer", reference.close(expected))?;
                 found = actual;
@@ -293,6 +306,53 @@ struct Check {
 }
 
 impl Check {
+    fn stale_reads(
+        &self,
+        stale: &impl Store,
+        current: &mut impl Store,
+        model: &mut impl Store,
+        keys: &[&[u8]],
+        batch: &Batch,
+    ) -> Result<(), Difference> {
+        let before = self.accept("read before successor commit", model.get_many(keys))?;
+        self.accept(
+            "reference successor commit",
+            model.commit(batch, Durability::Strict),
+        )?;
+        self.accept(
+            "successor commit",
+            current.commit(batch, Durability::Strict),
+        )?;
+        let after = self.accept("reference successor read", model.get_many(keys))?;
+        self.equal("successor changes the probe keys", true, before != after)?;
+        let found = self.accept("stale get_many", stale.get_many(keys))?;
+        let sees_latest = found == after;
+        self.equal(
+            "stale read sees one committed state",
+            true,
+            found == before || sees_latest,
+        )?;
+        for (key, value) in keys.iter().zip(&found) {
+            self.equal("stale get", Ok(value.clone()), stale.get(key))?;
+        }
+        let range = Range {
+            lo: Bound::Included(keys[0]),
+            hi: Bound::Included(keys[1]),
+            ..ALL
+        };
+        let wanted = keys
+            .iter()
+            .zip(found)
+            .filter_map(|(key, value)| value.map(|value| (key.to_vec(), value)))
+            .collect();
+        self.equal("stale range", Ok(wanted), rows(stale, range, usize::MAX))?;
+        if self.seed == 0 {
+            let view = if sees_latest { "live" } else { "retained" };
+            println!("stale get, get_many and range see the {view} committed state");
+        }
+        Ok(())
+    }
+
     fn maintain(&self, store: &mut impl Store) -> Result<(), Difference> {
         const SLICES: usize = 8;
         let mut before = self

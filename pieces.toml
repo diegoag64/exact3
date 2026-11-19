@@ -1171,3 +1171,11 @@ grow = [
     [50, "Publish new databases atomically, identify files before opening, and bound maintenance and disk accounting"],
     [40, "Recover interrupted directory changes under the lease, admit epoch writes under the WAL bound, and stop failed handles"],
 ]
+
+[[piece]]
+path = "store/web"
+interface = "store/api/src/lib.rs"
+check = "cargo test -p exact-store-web"
+seeded = "cargo test -p exact-store-web seeded_"
+ceiling = 3000
+grow = []

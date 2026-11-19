@@ -81,6 +81,7 @@ members = [
     "store/files",
     "store/memory",
     "store/sqlite",
+    "store/web",
     "studio",
     "studio/api",
     "studio/server",

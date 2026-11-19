@@ -297,3 +297,8 @@ owner = "store"
 path = "llp/1172.026.004-the-byte-store.spec.md"
 owner = "store"
 prose = true
+
+[[owner]]
+path = "llp/1172.026.004.000-the-byte-stores-files.spec.md"
+owner = "store"
+prose = true

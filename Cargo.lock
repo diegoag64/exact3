@@ -1391,6 +1391,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-store-web"
+version = "0.1.0"
+dependencies = [
+ "exact-store-api",
+ "exact-store-conformance",
+ "exact-store-faults",
+ "exact-store-files",
+]
+
+[[package]]
 name = "exact-studio"
 version = "0.1.0"
 dependencies = [

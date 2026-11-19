@@ -1,0 +1,14 @@
+check = "cargo test -p exact-store-web -- --ignored --nocapture"
+measured_ms = 50389
+budget_ms = 100800
+readings_ms = [48394, 50013, 50389, 50101, 49530]
+
+gate = false
+
+paths = ["store/web", "llp/1172.026.004-the-byte-store.spec.md", "llp/1172.026.004.000-the-byte-stores-files.spec.md"]
+
+package = "exact-store-web"
+
+block_on_dependency_change = true
+
+reason = "The same explorer runs 64 generated scripts with higher search limits, and the reference comparison runs 200 seeds."

@@ -1,7 +1,7 @@
 check = "cargo test -p exact-store-api -p exact-store-memory -p exact-store-sqlite -p exact-store-conformance --no-fail-fast"
-measured_ms = 1946
-budget_ms = 3900
-readings_ms = [1946, 1923, 1876, 1920, 1942]
+measured_ms = 2625
+budget_ms = 5300
+readings_ms = [2375, 2100, 2380, 2625, 2283]
 
 gate = true
 
