@@ -122,6 +122,7 @@ fn compatibility_digest(receipts: &str, gate: &str, units: &str) -> String {
             (gate, "\npub(crate) fn build_command("),
             (gate, "\n    pub(crate) fn read("),
             (gate, "\n        // receipt compatibility: command limits"),
+            (gate, "\n        // receipt compatibility: processor confirmation"),
             (gate, "\n        // receipt compatibility: receipt admission"),
             (units, "\n    pub(crate) fn hard_over("),
             (MEASURE, "\npub(crate) fn reading("),

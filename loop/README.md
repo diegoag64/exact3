@@ -192,13 +192,21 @@ within twice its bound plus twice the ordinary bound. A larger caller allowance 
 A processor reading over `budget_ms` is a recorded miss, not a failure. The
 verdict's `budget_misses` carries one row per executed overrun: `unit`,
 `observed_ms`, `measured_ms`, `budget_ms` and `deps_files`, the entry count of
-the fullest dependency directory after the reading; a hard-bound refusal names
-the same count. A passing unit earns its receipt. The unit runs once and the
-run changes no budget. On a Linux host, even a hard processor overrun is a miss
-for every blocking unit, regardless of its hourly assignment. On a Mac,
-processor time greater than ten times `measured_ms` and greater than 5 s fails
-the unit. Both hosts enforce the 120 s wall limit, the run deadline and the
-command's exit status. Separately charged
+the fullest dependency directory after the reading. On Linux even a hard
+processor overrun is a miss. On a Mac a successful check that takes more than
+ten times `measured_ms` and more than 5 s of processor time gets one confirmation
+after the other units finish. The miss records the confirmation's processor time
+and dependency count. If the second reading exceeds the hard processor bound,
+the refusal names both readings. A pass on confirmation earns the same receipt
+as a first pass. More than three first overruns produce a machine-load diagnostic
+and each still needs its own confirmation.
+
+With U distinct commands to execute and R first hard processor overruns, the
+gate executes at most U + R attempts, including at most one repeat of each
+overrunning command. Confirmations share the remaining run allowance, charge
+up to 120 s of test wall time each, and draw any preparation from the remaining
+shared build allowance. Both hosts enforce the wall limit, the run deadline and
+the command's exit status on every attempt. Separately charged
 Cargo preparation retains its build allowance and sets `build_budget_exceeded`
 when a build overruns it. A natural compiler failure reports its compile diagnostic.
 Prepare/check execution shares
@@ -215,6 +223,8 @@ Each copied declaration bounds the commands reading its projection, including
 ancestor copy rows and whole-table validators. Owners and pieces are control
 tables, priced by their selected readers rather than a package-path bound.
 Unit readings use `wait4`'s user plus system time for the reaped process tree.
+For a Cargo test this includes Cargo's work before and between test binaries
+and any doctests. The derived `--no-run` preparation has a separate charge.
 Sleep and waits also consume the whole-run wall allowance.
 A wall-bound refusal includes the tail of the command's output. Its processor
 figure excludes children still running at the bound.
@@ -346,7 +356,7 @@ A direct gate reports revision checks and units independently. An integrated
 run can mark units as not run when admission, discovery or revision checks
 refuse. The verdict carries `passed_units` (run or reused), `failures`,
 `not_started`, `hourly`, `skipped`, the changed paths, the tree id and the check report.
-`unit_times` reports charged processor `measured_ms` and actual build and test seconds for executed units, including
+`unit_times` reports charged processor `measured_ms` and actual build and test seconds for each attempt, including
 failures. `cost` totals build seconds, test seconds (charged preparation and checks only),
 commands run and unit rows reused; reused receipts cost no command time.
 `wall_ms` includes commands and overhead.
@@ -449,8 +459,11 @@ qualification record and advance main.
 `queue check --admission` runs admission and the gate's static revision checks
 on the integrated tree. It reports `"admission only"` in `gate.not_run`. The
 exit status and `passed` reflect those checks. Unit and generator commands
-wait for qualification, and the preview writes no unit receipts. Run each
-step from the branch's warm checkout with current `main` merged in.
+wait for qualification, and the preview writes no unit receipts. When there is
+a qualification for the same base and tree, the preview displays its recorded
+processor confirmations in `budget_misses`. Queue qualification preserves the
+same readings when it reuses their receipts. Run each step from the branch's
+warm checkout with current `main` merged in.
 
 ```sh
 scripts/queue check "$branch" --owner "$owner" --message-file "$message" --admission &&

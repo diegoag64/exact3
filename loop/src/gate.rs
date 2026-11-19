@@ -9,7 +9,7 @@ use crate::receipt::{
 use crate::units::{Selection, Unit, Units};
 use crate::{read_json, write_json};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -33,6 +33,7 @@ pub struct GateOptions {
 /// Every compiler a check starts lists its whole dependency directory, about 2 µs of
 /// processor per entry; past this, a fresh build's 10,000 grows the doctest rows past budget.
 pub const BUILD_FILES: usize = 40_000;
+const PROCESSOR_LOAD: &str = "machine-load: more than three commands exceeded the hard processor bound on the first reading; each needs a reading in isolation";
 
 fn discovery_allowance(budget: Duration) -> Duration {
     budget.clamp(Duration::from_secs(30), Duration::from_secs(300))
@@ -109,6 +110,15 @@ pub struct BudgetMiss {
     pub budget_ms: u64,
     #[serde(default)]
     pub deps_files: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmation: Option<ProcessorConfirmation>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProcessorConfirmation {
+    pub observed_ms: u64,
+    pub deps_files: usize,
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -234,7 +244,7 @@ fn remember_qualification(
     base: String,
     tree: String,
     tools: ToolDigests,
-    passes: &[Pass],
+    verdict: &Verdict,
 ) -> Result<(), String> {
     let deadline = Some(Instant::now() + discovery_allowance(options.budget));
     let head_and_tree = git(&options.root, &["rev-parse", "HEAD", "HEAD^{tree}"], deadline)?;
@@ -244,8 +254,11 @@ fn remember_qualification(
     }
     let path = qualification_path(&options.cache, head);
     fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
-    let keys = passes.iter().map(|pass| (pass.unit.clone(), pass.key.clone())).collect();
-    write_json(&path, &Qualification { base, tree, keys, tools })
+    let keys =
+        verdict.passed_units.iter().map(|pass| (pass.unit.clone(), pass.key.clone())).collect();
+    let processor_confirmations =
+        verdict.budget_misses.iter().filter(|miss| miss.confirmation.is_some()).cloned().collect();
+    write_json(&path, &Qualification { base, tree, keys, tools, processor_confirmations })
 }
 
 fn relative_diagnostic(text: &str, paths: &regex::Regex) -> String {
@@ -491,8 +504,19 @@ fn run(
     let units = units?;
     let verify = |verdict| unchanged(&snapshot, &root, &before, "scripts/gate", verdict, allowance);
     if verdict.not_run.is_some() {
-        if admission {
-            verify(verdict)?;
+        if let Invocation::Integration { revision, admission: true, .. } = invocation {
+            if verify(verdict)? {
+                if let Ok(Some(qualified)) =
+                    read_json::<Qualification>(&qualification_path(&options.cache, revision))
+                {
+                    if qualified.base == base && qualified.tree == before.0 {
+                        verdict.budget_misses = qualified.processor_confirmations;
+                        if verdict.budget_misses.len() > 3 {
+                            report.diagnostics.push(PROCESSOR_LOAD.into());
+                        }
+                    }
+                }
+            }
             report.index = before.1;
         }
         return Ok(());
@@ -558,11 +582,24 @@ fn run(
     };
     let changed_tools =
         prior.as_ref().map_or_else(Vec::new, |q| changed_tools(&q.tools, &tool_digests));
+    let retained: BTreeMap<_, _> = prior
+        .iter()
+        .filter(|q| q.base == base && q.tree == before.0)
+        .flat_map(|q| {
+            q.processor_confirmations
+                .iter()
+                .filter_map(|miss| q.keys.get(&miss.unit).map(|key| (&miss.unit, (key, miss))))
+        })
+        .collect();
+    let mut retained_count = 0;
     let mut outcomes = BTreeMap::<String, Result<(), (String, String)>>::new();
     let mut stopped: Option<String> = None;
     let mut changed = false;
     let mut history = None;
-    for unit in selected {
+    let mut initial = selected.into_iter().map(|unit| (unit, None));
+    let mut confirmations = VecDeque::new();
+    let mut awaiting = BTreeMap::<String, usize>::new();
+    while let Some((unit, confirmation)) = initial.next().or_else(|| confirmations.pop_front()) {
         let command = text(unit);
         let key = inputs.key(units, unit, &command, &tools, &prose);
         let receipt_path = receipts.join(format!("{}.json", key.hash));
@@ -572,16 +609,26 @@ fn run(
             verdict.not_started.push(finding(unit, reason.into()));
             continue;
         }
-        if let Some(receipt) = read_json::<Receipt>(&receipt_path)?.filter(|_| {
-            !options.remeasure.as_ref().is_some_and(|r| {
-                r == "all" || unit.id == *r || units.command_packages(unit).contains(r.as_str())
-            })
-        }) {
-            if receipt.key != key.hash {
-                return Err(format!("{receipt_path:?}: receipt does not match its key; remove it"));
+        if confirmation.is_none() {
+            if let Some(receipt) = read_json::<Receipt>(&receipt_path)?.filter(|_| {
+                !options.remeasure.as_ref().is_some_and(|r| {
+                    r == "all" || unit.id == *r || units.command_packages(unit).contains(r.as_str())
+                })
+            }) {
+                if receipt.key != key.hash {
+                    return Err(format!(
+                        "{receipt_path:?}: receipt does not match its key; remove it"
+                    ));
+                }
+                if let Some((qualified, miss)) = retained.get(&unit.id) {
+                    if **qualified == key {
+                        verdict.budget_misses.push((*miss).clone());
+                        retained_count += 1;
+                    }
+                }
+                pass(verdict, unit, true, key);
+                continue;
             }
-            pass(verdict, unit, true, key);
-            continue;
         }
         if let Some(outcome) = outcomes.get(&command) {
             match outcome {
@@ -590,6 +637,10 @@ fn run(
                     .failures
                     .push(Finding { command: command.clone(), ..finding(unit, reason.clone()) }),
             }
+            continue;
+        }
+        if let Some(&miss) = awaiting.get(&command).filter(|_| confirmation.is_none()) {
+            confirmations.push_back((unit, Some(miss)));
             continue;
         }
         if verdict.cost.units_run == 0 {
@@ -604,7 +655,7 @@ fn run(
                 });
             }
         }
-        if matches!(invocation, Invocation::Integration { .. }) {
+        if confirmation.is_none() && matches!(invocation, Invocation::Integration { .. }) {
             let mut rerun = crate::receipt::rerun(prior.as_ref(), unit, &key, &changed_tools);
             if let Some(prior) = prior.as_ref().filter(|q| {
                 q.base != base && q.tree != before.0 && key.inputs_changed(rerun.qualified.as_ref())
@@ -637,10 +688,6 @@ fn run(
         let mut step = unit.check.clone();
         let mut build_stop = None;
         // receipt compatibility: command limits
-        let judge_processor = !cfg!(target_os = "linux");
-        #[cfg(test)]
-        let judge_processor = judge_processor || matches!(invocation, Invocation::Fixture);
-        let hard_over = |cpu, wall| unit.hard_over(if judge_processor { cpu } else { 0 }, wall);
         let mut ran_step = false;
         let mut phase = "test";
         let output = crate::measure::reading(unit, |command, building| {
@@ -678,7 +725,7 @@ fn run(
                 unit_wall_ms += output.elapsed_ms;
                 output.timed_out |= verdict.cost.test_seconds >= budget.as_secs_f64();
             }
-            output.success &= !hard_over(unit_ms, unit_wall_ms) && !output.timed_out;
+            output.success &= !unit.hard_over(0, unit_wall_ms) && !output.timed_out;
             Ok(output)
         });
         // end receipt compatibility: command limits
@@ -715,23 +762,24 @@ fn run(
                 continue;
             }
         };
-        if unit_ms > unit.budget_ms.unwrap() {
-            verdict.budget_misses.push(BudgetMiss {
-                unit: unit.id.clone(),
-                observed_ms: unit_ms,
-                measured_ms: unit.measured_ms.unwrap_or(unit.budget_ms.unwrap()),
-                budget_ms: unit.budget_ms.unwrap(),
-                deps_files: deps_files(&units.build, usize::MAX, deadline)?,
-            });
-        }
-        let failure = if hard_over(unit_ms, unit_wall_ms) {
-            let files = deps_files(&units.build, usize::MAX, deadline)?;
-            let bound = if judge_processor {
-                "ten times measured and over 5000 ms processor, or over 120000 ms wall"
-            } else {
-                "over 120000 ms wall"
-            };
-            Some(format!("unit-budget-exceeded: observed {unit_ms} ms processor, {unit_wall_ms} ms wall, beside {files} files in the fullest dependency directory; hard bound is {bound}; reduce this unit"))
+        // receipt compatibility: processor confirmation
+        let judge_processor = !cfg!(target_os = "linux");
+        #[cfg(test)]
+        let judge_processor = judge_processor
+            || work.fixture_processor_bounds
+            || matches!(invocation, Invocation::Fixture);
+        let over = judge_processor && unit.hard_over(unit_ms, 0);
+        #[cfg(test)]
+        let over = over || (work.seed_extra_confirmations && confirmation.is_none());
+        let over_wall = unit.hard_over(0, unit_wall_ms);
+        let budget_ms = unit.budget_ms.unwrap();
+        let files = if confirmation.is_some() || over || over_wall || unit_ms > budget_ms {
+            deps_files(&units.build, usize::MAX, deadline)?
+        } else {
+            0
+        };
+        let mut failure = if over_wall {
+            Some(format!("unit-budget-exceeded: observed {unit_ms} ms processor, {unit_wall_ms} ms wall, beside {files} files in the fullest dependency directory; hard bound is over 120000 ms wall; reduce this unit"))
         } else if output.timed_out {
             let reason = if let Some(activity) = build_stop {
                 let allowance = options.build_budget.as_millis();
@@ -746,6 +794,42 @@ fn run(
         } else {
             None
         };
+        let mut defer = None;
+        if let Some(index) = confirmation {
+            let miss = &mut verdict.budget_misses[index];
+            let status = if failure.is_some() {
+                "the confirmation failed"
+            } else if over {
+                "both readings exceed the hard processor bound"
+            } else {
+                "the confirmation is within the hard processor bound"
+            };
+            let reason = format!(
+                "first reading: {} ms processor beside {} files; confirmation: {unit_ms} ms processor beside {files} files; {status}",
+                miss.observed_ms, miss.deps_files
+            );
+            if let Some(failure) = failure.as_mut() {
+                failure.push_str("\n");
+                failure.push_str(&reason);
+            } else if over {
+                failure = Some(format!("unit-budget-exceeded: {reason}; hard bound is ten times measured and over 5000 ms processor; reduce this unit"));
+            }
+            miss.confirmation =
+                Some(ProcessorConfirmation { observed_ms: unit_ms, deps_files: files, reason });
+        } else if unit_ms > budget_ms || over {
+            if over && failure.is_none() {
+                defer = Some(verdict.budget_misses.len());
+            }
+            verdict.budget_misses.push(BudgetMiss {
+                unit: unit.id.clone(),
+                observed_ms: unit_ms,
+                measured_ms: unit.measured_ms.unwrap_or(budget_ms),
+                budget_ms,
+                deps_files: files,
+                confirmation: None,
+            });
+        }
+        // end receipt compatibility: processor confirmation
         let failure = failure.map(|mut reason| {
             if unit_wall_ms > 120000 || (output.timed_out && build_stop.is_none()) {
                 reason.push_str(
@@ -774,22 +858,33 @@ fn run(
         if changed {
             continue;
         }
-        if failure.is_none() {
+        if let Some(miss) = defer {
+            awaiting.insert(command, miss);
+            confirmations.push_back((unit, Some(miss)));
+            if awaiting.len() == 4 {
+                report.diagnostics.push(PROCESSOR_LOAD.into());
+            }
+        } else if failure.is_none() {
             outcomes.insert(command, Ok(()));
             record_pass(verdict, unit, &receipt_path, key, false);
         }
         // end receipt compatibility: receipt admission
     }
+    if retained_count > 3 && awaiting.len() <= 3 {
+        report.diagnostics.push(PROCESSOR_LOAD.into());
+    }
     if !changed {
-        verify(verdict)?;
+        changed = !verify(verdict)?;
     }
     report.index = before.1;
     if matches!(invocation, Invocation::Qualification)
-        && verdict.failures.is_empty()
+        && !changed
+        && stopped.is_none()
         && before.0 == report.index
+        && (verdict.failures.is_empty()
+            || verdict.budget_misses.iter().any(|miss| miss.confirmation.is_some()))
     {
-        let saved =
-            remember_qualification(options, base, before.0, tool_digests, &verdict.passed_units);
+        let saved = remember_qualification(options, base, before.0, tool_digests, verdict);
         report.diagnostics.extend(saved.err().map(|reason| {
             if reason.starts_with("budget-exceeded:") {
                 return format!("qualification-provenance-timeout: HEAD read exceeded its {} s allowance; qualify again", allowance.as_secs_f64());

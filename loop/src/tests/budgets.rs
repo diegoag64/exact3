@@ -232,13 +232,205 @@ fn a_wall_bound_stop_retains_the_childs_last_line() {
 }
 
 #[test]
+fn hard_processor_miss_passes_on_confirmation_and_writes_a_receipt() {
+    processor_confirmation((50, 3), true);
+}
+
+#[test]
+fn two_hard_processor_readings_refuse_with_both_dependency_counts() {
+    processor_confirmation((6_226, 3), false);
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "uses just over five seconds of processor time on one core"]
+fn real_processor_overrun_is_retried_after_the_other_units() {
+    const CHILD: &str = "EXACT_LOOP_FIXTURE_CONFIRMATION_CPU";
+    if std::env::var_os(CHILD).is_some() {
+        let cpu = || {
+            let mut reading = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+            assert_eq!(
+                unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut reading) },
+                0
+            );
+            reading.tv_sec as u64 * 1_000_000_000 + reading.tv_nsec as u64
+        };
+        let end = cpu() + 5_100_000_000;
+        while cpu() < end {
+            std::hint::spin_loop();
+        }
+        return;
+    }
+
+    let repo = Repo::new();
+    let target = repo.directory.path().join("target");
+    fs::create_dir_all(&target).unwrap();
+    std::os::unix::fs::symlink(std::env::current_exe().unwrap(), target.join("runner")).unwrap();
+    let check = format!(
+        "printf x >> target/runs; if test ! -f target/later; then {CHILD}=1 target/runner --ignored --exact tests::budgets::real_processor_overrun_is_retried_after_the_other_units; fi"
+    );
+    table(&repo, &[(&check, 200), ("touch target/later", 300)]);
+    let verdict = crate::gate::gate_with(&repo.options(), |root, command, allowance| {
+        process::shell(root, command, Instant::now() + allowance)
+    });
+    assert!(verdict.passed, "{verdict:?}");
+    assert_eq!(fs::read(repo.directory.path().join("target/runs")).unwrap(), b"xx");
+    assert_eq!(repo.receipts(), 2);
+    let miss = &verdict.budget_misses[0];
+    let confirmation = miss.confirmation.as_ref().unwrap();
+    assert!(miss.observed_ms > 5000 && confirmation.observed_ms <= 5000, "{miss:?}");
+    println!("{}", confirmation.reason);
+}
+
+#[test]
+fn identical_commands_share_one_confirmation_and_a_verdict() {
+    for second_ms in [50, 6000] {
+        let repo = Repo::new();
+        let check = "printf x >> target/runs";
+        let rows = ["leaf", "app"]
+            .map(|package| format!("---\ncheck = {check:?}\ngate = true\npackage = {package:?}\npaths = ['leaf/edit.txt']\nbudget_ms = 100\n"))
+            .concat();
+        repo.write_units(&rows);
+        repo.commit();
+        repo.write("leaf/edit.txt", "changed\n");
+        fs::create_dir_all(repo.directory.path().join("target")).unwrap();
+        let mut calls = 0;
+        let verdict = crate::gate::gate_with(&repo.options(), |root, command, allowance| {
+            let mut output = process::shell(root, command, Instant::now() + allowance)?;
+            calls += 1;
+            output.cpu_ms = if calls == 1 { 6000 } else { second_ms };
+            Ok(output)
+        });
+        assert_eq!(calls, 2, "{verdict:?}");
+        assert_eq!(verdict.budget_misses.len(), 1);
+        if second_ms == 50 {
+            assert!(verdict.passed, "{verdict:?}");
+            assert_eq!(verdict.passed_units.len(), 2);
+            assert_eq!(repo.receipts(), 2);
+        } else {
+            assert!(!verdict.passed, "{verdict:?}");
+            assert_eq!(verdict.failures.len(), 2);
+            assert_eq!(verdict.failures[0].reason, verdict.failures[1].reason);
+            assert_eq!(repo.receipts(), 0);
+        }
+    }
+}
+
+fn processor_confirmation((second_ms, second_files): (u64, usize), passes: bool) {
+    let repo = Repo::new();
+    let check = "mkdir -p target/fixture/deps; if test -f target/later; then touch target/fixture/deps/b target/fixture/deps/c; else touch target/fixture/deps/a; fi; printf x >> target/runs";
+    let later = "touch target/later";
+    table(&repo, &[(check, 200), (later, 300)]);
+    let mut options = repo.options();
+    options.budget = Duration::from_secs(300);
+    let start = Instant::now();
+    let verdict = crate::gate::gate_with(&options, |root, command, allowance| {
+        let confirming = root.join("target/later").is_file();
+        let mut output = process::shell(root, command, Instant::now() + allowance)?;
+        if command == check {
+            output.cpu_ms = if confirming { second_ms } else { 5_125 };
+        }
+        Ok(output)
+    });
+    println!("overruns=1 executions={} wall={:?}", verdict.cost.units_run, start.elapsed());
+    assert_eq!(fs::read(repo.directory.path().join("target/runs")).unwrap(), b"xx");
+    assert_eq!(verdict.passed, passes, "{verdict:?}");
+    assert_eq!(verdict.cost.units_run, 3);
+    assert_eq!(repo.receipts(), 1 + usize::from(passes));
+    let json = serde_json::to_value(&verdict).unwrap();
+    let misses = json["budget_misses"].as_array().unwrap();
+    assert_eq!(misses.len(), 1, "{json}");
+    let miss = &misses[0];
+    assert_eq!(miss["observed_ms"], 5_125);
+    assert_eq!(miss["deps_files"], 1);
+    assert_eq!(miss["confirmation"]["observed_ms"], second_ms);
+    assert_eq!(miss["confirmation"]["deps_files"], second_files);
+    if passes {
+        assert_eq!(repo.gate().cost.units_reused, 2);
+    } else {
+        let reason = &verdict.failures[0].reason;
+        assert!(reason.starts_with("unit-budget-exceeded:"), "{reason}");
+        for text in ["5125 ms", "1 files", "6226 ms", "3 files"] {
+            assert!(reason.contains(text), "{reason}");
+        }
+        println!("{reason}");
+    }
+}
+
+// The blocking unit skips `hourly::`; this fixture runs 296 commands.
+mod hourly {
+    use super::*;
+
+    #[test]
+    fn processor_confirmation_work_counts_only_commands_over_the_hard_bound() {
+        for size in [8, 64] {
+            let repo = Repo::new();
+            let checks: Vec<_> =
+                (0..size).map(|i| format!("printf '{i}\\n' >> target/runs")).collect();
+            let rows: Vec<_> = checks.iter().map(|check| (check.as_str(), 100)).collect();
+            table(&repo, &rows);
+            let marker = repo.directory.path().join("target/runs");
+            for (hard, seed) in [(0, false), (4, false), (0, true)] {
+                let mut options = repo.options();
+                options.remeasure = Some("all".into());
+                if marker.exists() {
+                    fs::remove_file(&marker).unwrap();
+                }
+                fs::create_dir_all(marker.parent().unwrap()).unwrap();
+                let start = Instant::now();
+                let mut work = crate::work::Work::default();
+                work.seed_extra_confirmations = seed;
+                let report = crate::gate::run_gate(
+                    &options,
+                    |root, command, allowance| {
+                        let mut output = process::shell(root, command, Instant::now() + allowance)?;
+                        if checks[..hard].iter().any(|check| check == command) {
+                            output.cpu_ms = 6_000;
+                        }
+                        Ok(output)
+                    },
+                    std::rc::Rc::new(work),
+                    crate::gate::Invocation::Fixture,
+                );
+                let executions = fs::read_to_string(&marker).unwrap();
+                let count = executions.lines().count();
+                println!(
+                    "units={size} overruns={hard} seed={seed} executions={count} wall={:?}",
+                    start.elapsed()
+                );
+                assert_eq!(count == size + hard, !seed);
+                if seed {
+                    assert_eq!(count, 2 * size);
+                    continue;
+                }
+                for i in 0..size {
+                    assert_eq!(
+                        executions.lines().filter(|line| *line == i.to_string()).count(),
+                        1 + usize::from(i < hard)
+                    );
+                }
+                assert_eq!(
+                    report.diagnostics.iter().any(|text| text.starts_with("machine-load:")),
+                    hard > 3
+                );
+                let verdict = report.verdict;
+                assert_eq!(verdict.passed, hard == 0, "{verdict:?}");
+                assert_eq!(verdict.failures.len(), hard, "{verdict:?}");
+                assert_eq!(verdict.budget_misses.len(), hard, "{verdict:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn busy_budget_misses_pass_once_and_hard_bounds_and_test_failures_refuse_receipts() {
     for (cpu, wall, success, passes) in [
         (201, 201, true, true),
         (1000, 5000, true, true),
-        (5001, 5001, true, false),
+        (6000, 120001, true, false),
         (100, 120001, true, false),
         (201, 201, false, false),
+        (6000, 201, false, false),
     ] {
         let repo = Repo::new();
         table(&repo, &[("true # measured", 200)]);
@@ -262,6 +454,9 @@ fn busy_budget_misses_pass_once_and_hard_bounds_and_test_failures_refuse_receipt
         let json = serde_json::to_value(&verdict).unwrap();
         let misses = json["budget_misses"].as_array().expect("budget misses are recorded");
         assert_eq!(misses.len(), usize::from(cpu > 200));
+        if !success {
+            assert!(verdict.failures[0].reason.starts_with("unit-failed:"), "{verdict:?}");
+        }
         if cpu > 200 {
             assert_eq!(misses[0]["observed_ms"], cpu);
             assert_eq!(misses[0]["measured_ms"], 200);

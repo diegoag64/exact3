@@ -38,6 +38,67 @@ pub(super) fn setup() -> (Repo, SubmitOptions, String) {
 }
 
 #[test]
+fn admission_preview_shows_the_qualified_processor_verdict_for_the_same_tree() {
+    let (repo, queue_options, _) = setup();
+    let fixture_command = "mkdir -p target; printf x >> target/runs";
+    repo.write_units(&format!(
+        "---\ncheck = {fixture_command:?}\ngate = true\npackage = 'leaf'\nbudget_ms = 100\n"
+    ));
+    repo.commit();
+    let mut options = repo.options();
+    options.remeasure = Some("all".into());
+    assert!(check_admission(&queue_options, false).budget_misses.is_empty());
+    for (second_ms, passes) in [(6_500, false), (50, true)] {
+        let mut calls = 0;
+        let mut work = crate::work::Work::default();
+        work.fixture_processor_bounds = true;
+        let qualified = crate::gate::run_gate(
+            &options,
+            |root, command, allowance| {
+                let mut output = crate::process::shell(root, command, Instant::now() + allowance)?;
+                if command == fixture_command {
+                    calls += 1;
+                    output.cpu_ms = if calls == 1 { 6_000 } else { second_ms };
+                }
+                Ok(output)
+            },
+            std::rc::Rc::new(work),
+            crate::gate::Invocation::Qualification,
+        );
+        let admission = check_admission(&queue_options, false);
+        let gate = admission.gate.as_ref().unwrap();
+        let preview = serde_json::to_value(&admission.budget_misses).unwrap();
+        let recorded = serde_json::to_value(&qualified.verdict.budget_misses).unwrap();
+        assert_eq!(preview, recorded, "{admission:?}");
+        assert_eq!(recorded[0]["confirmation"]["observed_ms"], second_ms);
+        assert!(recorded[0]["confirmation"]["reason"].as_str().unwrap().contains("6000 ms"));
+        assert_eq!(qualified.verdict.passed, passes, "{qualified:?}");
+        assert_eq!(gate.verdict.tree, qualified.verdict.tree);
+        assert!(admission.passed, "{admission:?}");
+        assert_eq!(gate.verdict.not_run.as_deref(), Some("admission only"));
+        assert_eq!(gate.verdict.cost.units_run, 0);
+        assert_eq!(calls, 2);
+        if passes {
+            let preview = check(&queue_options, false);
+            assert!(preview.passed, "{preview:?}");
+            assert_eq!(preview.cost.units_run, 0);
+            assert_eq!(preview.cost.units_reused, 1);
+            assert_eq!(serde_json::to_value(&preview.budget_misses).unwrap(), recorded);
+            let landing = submit(&queue_options);
+            assert!(landing.passed, "{landing:?}");
+            assert_eq!(landing.cost.units_run, 0);
+            let path = landing.qualification.unwrap();
+            let landed: serde_json::Value = crate::read_json(Path::new(&path)).unwrap().unwrap();
+            assert_eq!(landed["budget_misses"], recorded);
+            assert_eq!(landed["gate"]["budget_misses"], recorded);
+        }
+    }
+    repo.write("leaf/src/lib.rs", "pub fn value() -> u8 { 3 }\n");
+    repo.commit();
+    assert!(check_admission(&queue_options, false).budget_misses.is_empty());
+}
+
+#[test]
 fn blank_separated_own_row_appends_without_override() {
     shared_rows("append");
 }

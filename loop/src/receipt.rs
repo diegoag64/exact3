@@ -12,7 +12,7 @@ pub(crate) mod history;
 // Bump when a passing receipt could mean something different under the new
 // input projection or execution rules. Revision checks use their own cache.
 const GATE_VERSION: &str = "unit-inputs-v12";
-// Receipt compatibility unit-inputs-v12 f736d662221b538d8a23db8a763c0c51ef6e893b3241c564a6cc907b9764017d
+// Receipt compatibility unit-inputs-v12 e0c52b590b14df925051e344b2a944ff272f82ed4f0cd90f9522550064b04c9a
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Key {
@@ -64,6 +64,8 @@ pub(crate) struct Qualification {
     pub(crate) tree: String,
     pub(crate) keys: BTreeMap<String, Key>,
     pub(crate) tools: ToolDigests,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) processor_confirmations: Vec<crate::gate::BudgetMiss>,
 }
 
 pub(crate) fn qualification_path(cache: &Path, revision: &str) -> PathBuf {
