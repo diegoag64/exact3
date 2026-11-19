@@ -4,12 +4,13 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseAst } from 'rolldown/parseAst';
+import { tool } from '../../../tools/browser/paths.mjs';
 import { contract } from './model/emitted.mjs';
 import { needs, selects } from './model/check.mjs';
 import { sequences } from './model/sequences.mjs';
 
 const repo = resolve(import.meta.dirname, '../../..');
-const exact = process.env.EXACT_BIN ?? join(repo, 'target/debug/exact');
+const exact = tool(repo, 'exact', ['-p', 'exact-cli', '--bin', 'exact']);
 const marker = '/*control*/';
 const seed = process.argv.find(word => word.startsWith('--seed='))?.slice('--seed='.length);
 const properties = new Set(['value', 'checked', 'selectedIndex']);

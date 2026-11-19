@@ -1,9 +1,13 @@
-prepare = "bun install --frozen-lockfile"
-check = "CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=16 CARGO_TARGET_DIR=target/control-audit EXACT_CONTROL_AUDIT=1 cargo build -p exact-cli --bin exact && CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=16 CARGO_TARGET_DIR=target/control-audit EXACT_CONTROL_AUDIT=1 EXACT_MATRIX_OUTPUT=\"$PWD/target/control-audit/matrix\" cargo test -p exact-static-web --test mechanism_matrix every_mechanism_and_pair_publishes -- --exact && EXACT_BIN=target/control-audit/debug/exact bun web/tests/controls/ownership.mjs target/control-audit/matrix"
+prepare = "bun install --frozen-lockfile && EXACT_CONTROL_AUDIT=1 cargo build -p exact-cli --bin exact"
+check = "TMPDIR=\"$PWD/target\" EXACT_CONTROL_AUDIT=1 EXACT_MATRIX_OUTPUT=\"$PWD/target/control-audit/matrix\" cargo test -p exact-static-web --test mechanism_matrix every_mechanism_and_pair_publishes -- --exact && bun web/tests/controls/ownership.mjs target/control-audit/matrix"
+
+tool_build = "cargo build -p exact-cli --bin exact"
+
+builds = "The preparation rebuilds the declared CLI in place with control ownership marks, and the check builds the mechanism matrix with the same marks."
 
 gate = false
 
-paths = ["web", "apps/hello/app.json", "contract", "cli", "plan", "runner", "kernel", "package.json", "bun.lock"]
+paths = ["web", "apps/hello/app.json", "contract", "cli", "plan", "runner", "kernel", "tools/browser", "package.json", "bun.lock"]
 
 requires = ["command -v bun"]
 

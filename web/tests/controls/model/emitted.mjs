@@ -13,7 +13,7 @@
 // seeded walks (default 4; the hourly run sets 200) are driven through a page of sixteen controls
 // in each build beside the model, and their agreeing pairs join the same list.
 //
-// `EXACT_BIN` names the built `exact` (default: this checkout's development build). With
+// The browser test tool helper locates the built `exact`. With
 // `EXACT_CONTROL_SUBJECT=candidate` nothing is asserted: each pair is reported as agreeing with
 // the model or not, and the list as kept, lost or gained, which is how another build of the
 // publisher is read against it. `EXACT_CONTROL_RULE=early=keep,reset=leave` compares a candidate
@@ -33,13 +33,14 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { cdpBrowser } from '../../../../tools/browser/launch.mjs';
+import { tool } from '../../../../tools/browser/paths.mjs';
 import { RULE, rules } from './session.mjs';
 import { sequences } from './sequences.mjs';
 import { outcome, unmet } from './check.mjs';
 import { pageWalk } from './walks.mjs';
 
 const here = import.meta.dirname, repo = resolve(here, '../../../..');
-const exact = process.env.EXACT_BIN ?? join(repo, 'target/debug/exact');
+const exact = import.meta.main ? tool(repo, 'exact', ['-p', 'exact-cli', '--bin', 'exact']) : undefined;
 const candidate = process.env.EXACT_CONTROL_SUBJECT === 'candidate', tracing = !!process.env.EXACT_CONTROL_TRACE;
 const sliceTwo = process.argv.includes('--slice-2');
 const workCases = sequences.filter(q => /^work-(unrelated|owed)-(8|512)$/.test(q.id));

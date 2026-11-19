@@ -520,7 +520,7 @@ export function tabStopTests({test,tab,afterAll}) {
       [constants.BROTLI_PARAM_QUALITY]:11,[constants.BROTLI_PARAM_LGWIN]:22,
     }}).length;
     for(const kind of ['routed-history','local-static','local-live']){
-      const page=readFileSync(join(output,kind,'release','index.html'),'utf8');
+      const site=join(output,kind,'release'), page=readFileSync(join(site,'index.html'),'utf8');
       const scripts=[...page.matchAll(/<script(?: data-exact-tabs)?>document\.addEventListener\((?:'keydown'|"keydown"),[\s\S]*?<\/script>/g)];
       assert.equal(scripts.length,1,`${kind} emits one arrow helper`);
       const [script]=scripts[0];
