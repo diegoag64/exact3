@@ -15,6 +15,7 @@ pub(crate) type Tuples = BTreeSet<u32>;
 type Pin = (Option<ArmsId>, Code);
 type Lowered<T> = Result<T, String>;
 type ResolvedStyle = (StyleProps, Vec<Box<str>>);
+type InkOwner<'a> = (&'a BindingsRow, &'a Value);
 
 pub(crate) fn pin(b: &BindingsRow) -> bool {
     b.kind == BindingKind::Style && b.id == StyleId::Mode as u16
@@ -36,35 +37,41 @@ pub(crate) fn changing(plan: &Plan) -> bool {
     })
 }
 
+fn parent(plan: &Plan, node: &exact_plan::NodesRow) -> Option<NodesId> {
+    let (mut at, mut arm) = (node.parent, node.arm);
+    while let (None, Some(id)) = (at, arm) {
+        let region = plan.region(plan.arm(id).region);
+        (at, arm) = (region.parent, region.arm);
+    }
+    at
+}
+
 /// Walk plan parents, crossing an arm through its region's parent.
+fn ancestry<'a>(plan: &'a Plan, site: Option<NodesId>) -> impl Iterator<Item = NodesId> + 'a {
+    std::iter::successors(site, |id| parent(plan, &plan.node(*id)))
+}
+
 fn chain(plan: &Plan, site: NodesId) -> Vec<Pin> {
-    let mut at = Some(site);
     let mut pins = Vec::new();
-    while let Some(site) = at {
+    for site in ancestry(plan, Some(site)) {
         let node = plan.node(site);
         let bindings = node.bindings.iter().map(|id| plan.binding(id));
         pins.extend(bindings.filter(pin).map(|b| (node.arm, b.expr)));
-        let mut arm = node.arm;
-        at = node.parent;
-        while let (None, Some(id)) = (at, arm) {
-            let region = plan.region(plan.arm(id).region);
-            (at, arm) = (region.parent, region.arm);
-        }
     }
     pins.reverse();
     pins
 }
 
 pub(crate) fn folded(plan: &Plan, site: NodesId) -> Option<u32> {
-    let pins = chain(plan, site);
-    pins.into_iter().try_fold(0, |base, (_, code)| {
-        bridge::pinned(plan, &literal(plan, code)?, base)
-    })
+    chain(plan, site)
+        .into_iter()
+        .try_fold(0, |base, (_, code)| {
+            bridge::pinned(plan, &literal(plan, code)?, base)
+        })
 }
 
 pub(crate) fn has_pin(plan: &Plan, site: NodesId) -> bool {
-    let bindings = plan.node(site).bindings;
-    bindings.iter().map(|id| plan.binding(id)).any(|b| pin(&b))
+    style(plan, &plan.node(site), StyleId::Mode).is_some()
 }
 
 pub(crate) fn inputs(plan: &Plan, site: NodesId) -> impl Iterator<Item = Code> {
@@ -108,21 +115,158 @@ fn compose_at(
 
 pub(crate) fn compose(plan: &Plan, site: NodesId, scope: &Scope) -> Lowered<(String, Tuples)> {
     let mut tuples = Tuples::new();
-    let js = compose_at(plan, scope, &chain(plan, site), 0, &mut tuples)?;
-    Ok((js, tuples))
+    compose_at(plan, scope, &chain(plan, site), 0, &mut tuples).map(|js| (js, tuples))
 }
 
 fn read(plan: &Plan, b: &BindingsRow, value: &Value, tuple: u32) -> Lowered<ResolvedStyle> {
     let mut style = StyleProps::default();
+    if bridge::unsets(b.id, value) {
+        return Ok((style, Vec::new()));
+    }
     let previous = bridge::set_tuple(tuple);
     let (result, names) = exact_kernel::style::theme::recorded(|| {
-        let written = !bridge::unsets(b.id, value);
-        written
-            .then(|| bridge::set_binding_style(&mut style, b, value, plan))
-            .transpose()
+        bridge::set_binding_style(&mut style, b, value, plan)
     });
     bridge::set_tuple(previous);
     result.map(|_| (style, names)).map_err(|e| format!("{e:?}"))
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct Ink {
+    pub reads: bool,
+    pub pin: bool,
+    pub carries: bool,
+    pub resets: bool,
+    pub slots: Tuples,
+}
+
+pub(crate) fn style(plan: &Plan, node: &exact_plan::NodesRow, id: StyleId) -> Option<BindingsRow> {
+    node.bindings
+        .iter()
+        .map(|b| plan.binding(b))
+        .filter(|b| b.kind == BindingKind::Style && b.id == id as u16)
+        .last()
+}
+
+fn token_index(plan: &Plan, name: &str) -> Option<usize> {
+    plan.theme.iter().position(|t| plan.str(t.name) == name)
+}
+
+fn ink_token(plan: &Plan, binding: &BindingsRow, scope: &Scope) -> Option<bool> {
+    let mut kind = None;
+    let _ = finite(plan, binding.expr, scope, &mut |value| {
+        for name in read(plan, binding, value, 0)?.1 {
+            kind = kind.max(token_index(plan, &name).map(|i| plan.theme[i].slices.len != 0));
+        }
+        Ok(String::new())
+    });
+    kind
+}
+
+pub(crate) fn ink_reach(plan: &Plan) -> Lowered<Vec<Ink>> {
+    let mut reach = vec![Ink::default(); plan.nodes.len()];
+    if plan.theme.is_empty() {
+        return Ok(reach);
+    }
+    let mut colors = vec![None; plan.nodes.len()];
+    let scope = |arm: Option<ArmsId>| arm.map_or_else(Scope::default, |id| Scope::at_arm(plan, id));
+    for (site, node) in plan.nodes.iter().enumerate() {
+        let pin = style(plan, &node, StyleId::Mode).is_some();
+        let scheme = style(plan, &node, StyleId::ColorScheme).is_some();
+        if !pin && !scheme || !crate::regions::included(plan, node.parent, node.arm) {
+            continue;
+        }
+        let path: Vec<_> = ancestry(plan, parent(plan, &node))
+            .filter_map(|id| {
+                let ancestor = plan.node(id);
+                let binding = style(plan, &ancestor, StyleId::TextColor)?;
+                let index = id.0 as usize;
+                let token = colors[index]
+                    .get_or_insert_with(|| ink_token(plan, &binding, &scope(ancestor.arm)));
+                Some((index, *token))
+            })
+            .collect();
+        let varies = pin && path.iter().any(|(_, token)| *token == Some(true));
+        if !scheme && !varies {
+            continue;
+        }
+        let mut themed = false;
+        let tuples = varies
+            .then(|| compose(plan, NodesId(site as u32), &scope(node.arm)))
+            .transpose()?
+            .map_or_else(Tuples::new, |(_, set)| set);
+        for (ancestor, token) in path.into_iter().rev() {
+            let demand = &mut reach[ancestor];
+            demand.resets |= themed;
+            demand.carries |= token.is_some();
+            themed |= token.is_some();
+            if themed {
+                demand.slots.extend(&tuples);
+            }
+        }
+        reach[site].reads = themed;
+        reach[site].pin = varies;
+    }
+    Ok(reach)
+}
+
+impl Ink {
+    // Preserve the unevaluated colour for the tuples used below this declaration.
+    pub(crate) fn color(
+        &self,
+        plan: &Plan,
+        ink: &str,
+        css: String,
+        owner: Option<InkOwner>,
+    ) -> Lowered<String> {
+        let mut css = match (css.as_str(), owner) {
+            ("color:inherit;" | "color:unset;", _) if self.reads => {
+                return Ok(format!("color:var({ink},inherit);"))
+            }
+            ("color:inherit;" | "color:unset;", _) => return Ok(css),
+            (_, Some(_)) if self.carries => {
+                let value = css
+                    .strip_prefix("color:")
+                    .ok_or("expected a colour declaration")?;
+                format!("{ink}:{value}color:var({ink});")
+            }
+            (_, None) if self.resets => format!("{css}{ink}:initial;"),
+            _ => return Ok(css),
+        };
+        for &tuple in &self.slots {
+            let value = if let Some((binding, value)) = owner {
+                let (style, _) = read(plan, binding, value, tuple)?;
+                styles::value(&style, StyleId::TextColor, styles::Printer::Color, plan)?
+            } else {
+                "initial".into()
+            };
+            css.push_str(&format!("{ink}-{tuple}:{value};"));
+        }
+        Ok(css)
+    }
+}
+
+pub(crate) fn boundary_ink(
+    plan: &Plan,
+    tuples: &Tuples,
+    ink: &str,
+    fallback: &str,
+    census: &mut Census,
+) -> String {
+    let selector = format!("[data-exact-ink={fallback}]");
+    let rule = format!("@layer exact-host{{{selector}{{color:var({ink},{fallback})}}}}");
+    census.mode_css.insert((selector, plan.theme.len()), rule);
+    let alias = |tuple| format!("{ink}:var({ink}-{tuple})");
+    if tuples.len() == 1 {
+        return alias(*tuples.first().unwrap()) + ";";
+    }
+    for &tuple in tuples {
+        let word = quote(&words(plan, tuple).join(" "));
+        let selector = format!("[data-exact-ink][data-exact-mode={word}]");
+        let rule = format!("{selector}{{{}}}", alias(tuple));
+        census.mode_css.insert((selector, plan.theme.len()), rule);
+    }
+    String::new()
 }
 
 pub(crate) struct Declaration {
@@ -173,11 +317,7 @@ pub(crate) fn leaf(
     if arms.iter().all(|(_, css)| *css == first.text) {
         return Ok((first, true));
     }
-    let token = plan
-        .theme
-        .iter()
-        .position(|t| plan.str(t.name) == name.as_ref())
-        .ok_or_else(refuse)?;
+    let token = token_index(plan, name).ok_or_else(refuse)?;
     let row = &plan.theme[token];
     let property = styles::css_name(id);
     let prefix = format!("{property}:");
@@ -193,7 +333,8 @@ pub(crate) fn leaf(
         }
         stride *= count;
     }
-    let var = format!("--e{token}");
+    let namespace = census.fragment_mode.as_deref().unwrap_or("--exact-mode-");
+    let var = format!("{namespace}{token}");
     for (tuple, css) in arms {
         let css = css.strip_prefix(&prefix).ok_or_else(refuse)?;
         let value = css.strip_suffix(';').ok_or_else(refuse)?;

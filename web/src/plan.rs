@@ -48,7 +48,7 @@ pub(crate) struct Facts {
     pub(crate) guarded: OnceCell<bool>,
     pub(crate) commands: OnceCell<bool>,
     pub(crate) changing_mode: OnceCell<bool>,
-    pub(crate) scheme_ink: OnceCell<bool>,
+    pub(crate) ink_boundaries: OnceCell<Result<Vec<crate::mode::Ink>, String>>,
     pub(crate) live_shadow: bool,
     pub(crate) transactional: OnceCell<bool>,
     pub(crate) joined: OnceCell<bool>,

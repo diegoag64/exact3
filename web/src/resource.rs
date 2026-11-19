@@ -1,6 +1,7 @@
 //! The asynchronous slice is held to Engine::deliver until LLP 1172.011 step 3a.
 pub(crate) use crate::expr::expr;
 use crate::expr::{lower, Scope};
+use crate::mode;
 use crate::projection::props;
 use crate::{active, census::Census, plan::Plan, projection::Page};
 use exact_kernel::{NodeType, PropId, StyleId};
@@ -19,25 +20,6 @@ pub(crate) fn link_color(plan: &Plan, b: &exact_plan::BindingsRow, tag: &str) ->
             Ok(crate::lowering::Expr::Text(_))
         )
 }
-fn sets_scheme(binding: &exact_plan::BindingsRow) -> bool {
-    binding.kind == BindingKind::Style && binding.id == StyleId::ColorScheme as u16
-}
-
-fn scheme_color(css: String, themed: bool, boundary: bool) -> Checked<String> {
-    let value = css
-        .strip_prefix("color:")
-        .ok_or("a scheme boundary needs a colour declaration")?;
-    if matches!(value, "inherit;" | "unset;") {
-        return Ok(if boundary {
-            "color:var(--ei,inherit);".into()
-        } else {
-            css
-        });
-    }
-    let inherited = if themed { value } else { "initial;" };
-    Ok(format!("{css}--ei:{inherited}"))
-}
-
 pub(crate) fn live(plan: &Plan, snapshot: bool) -> bool {
     !snapshot
         && (crate::mode::changing(plan)
@@ -229,9 +211,14 @@ fn nested(
     scope: &Scope,
 ) -> Checked<String> {
     let mut rows = vec![];
-    let scheme_ink = *plan.facts.scheme_ink.get_or_init(|| {
-        !plan.theme.is_empty() && plan.bindings.iter().any(|binding| sets_scheme(&binding))
-    });
+    let ink_reach = plan
+        .facts
+        .ink_boundaries
+        .get_or_init(|| mode::ink_reach(plan))
+        .as_ref()
+        .map_err(Clone::clone)?;
+    let prefix = census.fragment_mode.as_deref().unwrap_or("--exact-mode-");
+    let ink = &format!("{prefix}c");
     // A covered entry is inert, as the scene reads it: its navigation key is not its outlet's.
     let key = |n: &exact_plan::NodesRow, id: PropId| {
         n.bindings
@@ -254,7 +241,7 @@ fn nested(
         let node_site = id;
         let node_id = NodesId(id as u32);
         let folded = crate::mode::folded(plan, node_id);
-        let boundary = folded.is_none() && crate::mode::has_pin(plan, node_id);
+        let boundary = folded.is_none() && mode::has_pin(plan, node_id);
         let (mode, tuples) = match folded {
             Some(tuple) => (String::new(), [tuple].into()),
             None => crate::mode::compose(plan, node_id, scope)?,
@@ -299,10 +286,7 @@ fn nested(
         let mut live_styles = Vec::new();
         let default_css = crate::projection::nodes::default_css(
             NodeType::from_wire(node.node_type).ok_or("node kind beyond the schema")?,
-            node.bindings.iter().any(|b| {
-                plan.binding(b).kind == BindingKind::Style
-                    && plan.binding(b).id == exact_kernel::StyleId::OverflowY as u16
-            }),
+            mode::style(plan, &node, StyleId::OverflowY).is_some(),
         );
         if !default_css.is_empty() {
             styles.push(quote(default_css));
@@ -310,28 +294,29 @@ fn nested(
         if node.node_type == NodeType::Head as u8 {
             attrs.push("'data-head':true".into());
         }
-        let scheme_boundary = scheme_ink
-            && node
-                .bindings
-                .iter()
-                .map(|id| plan.binding(id))
-                .any(|b| sets_scheme(&b));
+        let demand = &ink_reach[id];
+        let has_color = mode::style(plan, &node, StyleId::TextColor)
+            .is_some_and(|b| crate::projection::nodes::keep_style(tag, b.id, b.written));
+        let implied = demand.reads && !has_color;
+        let fallback = if pressable { "unset" } else { "revert-layer" };
+        let mut base = String::new();
         if pressable {
             attrs.push("type:\"button\"".into());
-        }
-        let reset = crate::projection::RESET;
-        if scheme_boundary {
-            let css = if pressable {
-                format!(
-                    "{}color:var(--ei,inherit);",
-                    reset.strip_suffix("color:inherit;").unwrap()
-                )
+            let reset = crate::projection::RESET;
+            base.push_str(if implied {
+                reset.strip_suffix("color:inherit;").unwrap()
             } else {
-                "color:var(--ei,revert-layer);".into()
-            };
-            styles.push(quote(&css));
-        } else if pressable {
-            styles.push(quote(reset));
+                reset
+            });
+        }
+        if demand.pin {
+            attrs.push(format!("'data-exact-ink':{}", quote(fallback)));
+            base.push_str(&mode::boundary_ink(plan, &tuples, ink, fallback, census));
+        } else if implied {
+            base.push_str(&format!("color:var({ink},{fallback});"));
+        }
+        if !base.is_empty() {
+            styles.push(quote(&base));
         }
         let mut declared = exact_kernel::StyleMask::EMPTY;
         for id in node.bindings.iter() {
@@ -364,25 +349,10 @@ fn nested(
                         return Err(format!("resource style {} projection", b.id));
                     }
                     if link_color(plan, &b, tag) {
-                        let mut style = exact_kernel::StyleProps::default();
-                        let style_id = exact_runner::bridge::set_binding_style(
-                            &mut style,
-                            &b,
-                            &exact_plan::Value::str("LinkText"),
-                            plan,
-                        )
-                        .map_err(|e| format!("{e:?}"))?;
-                        let color = crate::projection::styles::declaration(&style, style_id, plan)?;
-                        let color = if scheme_ink {
-                            scheme_color(color, false, scheme_boundary)?
-                        } else {
-                            color
-                        };
-                        let inherit = if scheme_boundary {
-                            "color:var(--ei,inherit);"
-                        } else {
-                            "color:inherit;"
-                        };
+                        let native = exact_plan::Value::str("LinkText");
+                        let (color, _) = mode::leaf(plan, &b, &native, &[0].into(), census)?;
+                        let color = demand.color(plan, ink, color.text, None)?;
+                        let inherit = demand.color(plan, ink, "color:inherit;".into(), None)?;
                         let value = read(census);
                         let value = keep(census, value)?;
                         let ink = format!("((v)=>{{if(v==='inherit')return '{inherit}';if(v==='LinkText')return {};throw Error('A live routed link tint needs LinkText or inherit')}})({value})",quote(&color));
@@ -400,8 +370,8 @@ fn nested(
                             let name = exact_kernel::StyleId::from_bit(b.id as u32).unwrap().name();
                             tokens.insert(name, value.text().to_string());
                         }
-                        let css = if scheme_ink && b.id == StyleId::TextColor as u16 {
-                            scheme_color(css.text, themed, scheme_boundary)?
+                        let css = if b.id == StyleId::TextColor as u16 {
+                            demand.color(plan, ink, css.text, themed.then_some((&b, value)))?
                         } else {
                             css.text
                         };
@@ -901,6 +871,10 @@ fn nested(
         ));
     }
     rows.sort_by_key(|r| r.0);
+    let root = parent.is_none() && arm.is_none();
+    if root && census.fragment_mode.is_some() && !census.mode_css.is_empty() {
+        rows.insert(0, (0, "{tag:'style',key:'m',attrs:{},children:[]}".into()));
+    }
     let rows = rows.into_iter().map(|r| r.1).collect::<Vec<_>>().join(",");
     let mut initializers = Vec::new();
     if let Some(owner) = arm.filter(|_| parent.is_none()) {
@@ -922,7 +896,7 @@ fn nested(
                 }
             }
         }
-    } else if parent.is_none()
+    } else if root
         && plan
             .slots
             .iter()

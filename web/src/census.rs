@@ -20,6 +20,7 @@ pub(crate) struct Census {
     pub refusals: BTreeMap<(String, String), exact_diag::Diagnostic>,
     pub native: bool,
     pub document: bool,
+    pub fragment_mode: Option<String>,
     pub title: String,
     pub sites: Vec<serde_json::Value>,
     pub styles: BTreeMap<usize, String>,

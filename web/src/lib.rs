@@ -202,6 +202,7 @@ fn prepare_inner(
             )
             .into());
         }
+        census.fragment_mode = Some(format!("--exact-mode-{root}--"));
     }
     let manifest_bytes = std::fs::read(app.join("app.json")).map_err(|e| {
         refusal(
@@ -524,8 +525,9 @@ fn prepare_inner(
                 let scheme = scheme
                     .map(|scheme| format!(";color-scheme:{scheme}"))
                     .unwrap_or_default();
+                let key = if mode_css.is_empty() { "" } else { " data-k=m" };
                 format!(
-                    "<style>@scope (#{root}){{:scope{{font:1rem system-ui,sans-serif{scheme}}}{layout_css}}}</style>{}",
+                    "<style{key}>@scope (#{root}){{:scope{{font:1rem system-ui,sans-serif{scheme}}}{layout_css}}}</style>{}",
                     page.html
                 )
             }

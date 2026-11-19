@@ -277,7 +277,7 @@ pub(crate) fn declaration(
     Ok(format!("{}:{text};", css_name(id)))
 }
 
-fn value(
+pub(crate) fn value(
     style: &StyleProps,
     id: StyleId,
     printer: Printer,

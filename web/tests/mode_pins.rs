@@ -39,6 +39,13 @@ fn build(app: &Path, out: &Path, development: bool) -> String {
         fragment: None,
     });
     assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    if std::env::var_os("EXACT_MODE_PINS_BYTES").is_some() {
+        println!(
+            "{} {}",
+            out.file_name().unwrap().to_string_lossy(),
+            result.result["files"]
+        );
+    }
     std::fs::read_to_string(out.join("index.html")).unwrap()
 }
 
@@ -116,13 +123,17 @@ fn changing_mode_count_fixtures_publish() {
     let output = std::env::var_os("EXACT_MODE_PINS_OUT")
         .map_or_else(|| temp.path().join("sites"), std::path::PathBuf::from);
     let mut refusals = Vec::new();
-    for placement in ["alone", "nested", "keyed", "scroller", "routed"] {
+    for placement in ["alone", "ink", "nested", "keyed", "scroller", "routed"] {
         for size in [8, 512] {
             for development in [false, true] {
                 let mut source = String::from("component App\n  state on = false\n  state quiet = false\n  action flip\n    on = not on\n  action idle\n    quiet = not quiet\n  view\n    column\n");
                 source.push_str(FLIP);
                 source.push_str("      button \"Idle\" press=idle testId=\"idle\"\n");
                 let mut prefix = "      ".to_owned();
+                if placement != "alone" && placement != "routed" {
+                    source.push_str("      column color=\"ink\"\n");
+                    prefix.push_str("  ");
+                }
                 if placement == "nested" {
                     source.push_str(&format!("{prefix}column {PIN} testId=\"outer\"\n"));
                     prefix.push_str("  ");
@@ -144,7 +155,7 @@ fn changing_mode_count_fixtures_publish() {
                     assert_eq!(source.matches(root).count(), 1);
                     source = source.replacen(
                         root,
-                        "  view\n    main navigationKey=`${top(nav).id}` navigationBack=\"back\"\n",
+                        "  view\n    main navigationKey=`${top(nav).id}` navigationBack=\"back\" color=\"ink\"\n",
                         1,
                     );
                     source.push_str("      button \"Home\" press=home testId=\"show-home\"\n      button \"Other\" press=other testId=\"show-other\"\n      for tab in nav.tabs key=tab.name\n        for entry in tab.stack key=entry.id\n          column navigationKey=`${entry.id}`\n            if entry.name == \"home\"\n");
@@ -180,7 +191,7 @@ fn changing_mode_count_fixtures_publish() {
                     DESIGN.replace(
                         "compact | roomy\n",
                         "compact | roomy\n  tone = soft | strong\n",
-                    ),
+                    ) + "  ink = #112233 scheme=fixed\n    when density=roomy: #aabbcc\n    when density=roomy tone=strong: #bbccdd\n",
                 )
                 .unwrap();
                 let result = exact_static_web::build(&exact_static_web::Build {
@@ -198,6 +209,19 @@ fn changing_mode_count_fixtures_publish() {
                             .map(|finding| &finding.message)
                             .collect::<Vec<_>>()
                     ));
+                } else if size == 8 && matches!(placement, "nested" | "keyed" | "routed") {
+                    let state = "state on = false";
+                    assert_eq!(source.matches(state).count(), 1);
+                    std::fs::write(
+                        app.join("app.contract"),
+                        source.replacen(state, "state on = true", 1),
+                    )
+                    .unwrap();
+                    build(
+                        &app,
+                        &output.join(format!("{placement}-{size}-{development}-on")),
+                        development,
+                    );
                 }
             }
         }
@@ -408,8 +432,13 @@ fn changing_modes_publish_engine_readings() {
         }
     }
 
-    let source = format!("component App\n  state on = false\n  state amount = 1\n  state zero = 0\n  action flip\n    on = not on\n  action refuse\n    on = not on\n    amount = amount / zero\n  view\n    column\n{FLIP}      button \"Refuse\" press=refuse testId=\"refuse\"\n      text `${{amount}}` testId=\"amount\"\n      column {PIN} gap=\"space\" testId=\"boundary\"\n        text \"Leaf\"\n");
+    let source = format!("component App\n  state on = false\n  state amount = 1\n  state zero = 0\n  action flip\n    on = not on\n  action refuse\n    on = not on\n    amount = amount / zero\n  view\n    column color=\"ink\"\n{FLIP}      button \"Refuse\" press=refuse testId=\"refuse\"\n      text `${{amount}}` testId=\"amount\"\n      column {PIN} gap=\"space\" testId=\"boundary\"\n        text \"Leaf\"\n");
     fixture(&app, &source);
+    std::fs::write(
+        app.join("app.forma"),
+        design + "  ink = #112233 scheme=fixed\n    when density=roomy: #aabbcc\n",
+    )
+    .unwrap();
     for development in [false, true] {
         build(
             &app,
@@ -549,5 +578,372 @@ theme
             &out.join(format!("pressable-{development}")),
             development,
         );
+    }
+}
+
+#[test]
+#[ignore = "browser publication matrix"]
+fn pinned_ink_publications() {
+    use exact_engine_api::{Event, Verdict};
+    let out = std::path::PathBuf::from(
+        std::env::var_os("EXACT_MODE_PINS_OUT").expect("browser publication directory"),
+    );
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("pin");
+    let design = "forma pins\n\naxes\n  density = compact | roomy\n\ntheme\n  aaa = 8px\n  ink = #112233 scheme=fixed\n    when density=roomy: #aabbcc\n  own = #ee2200\n    when density=roomy: #ffee00\n";
+    let view = |pin, literal_color| {
+        format!(
+            r##"  view
+    column color="ink" gap="aaa"
+      column {pin} testId="ink"
+        text "Inherited"
+      column color={literal_color}
+        column {pin} testId="literal-parent"
+          text "Literal parent"
+      column {pin} color="own" testId="own"
+        text "--exact-mode-c-1:initial;"
+"##
+        )
+    };
+    let ids = ["ink", "literal-parent", "own"];
+    for starting in ["off", "on", "literal"] {
+        let source = if starting == "literal" {
+            format!(
+                "component App\n{}",
+                view("-exact-mode=\"density=roomy\"", "\"#123456\"")
+            )
+        } else {
+            let on = starting == "on";
+            format!(
+                "component App\n  state on = {on}\n  action flip\n    on = not on\n{}{FLIP}",
+                view(PIN, "(on ? \"#123456\" : \"#456789\")")
+            )
+        };
+        fixture(&app, &source);
+        std::fs::write(app.join("app.forma"), design).unwrap();
+        let mut engine = Interim::new(&app.join("app.contract"), 1).unwrap();
+        engine.open("/").unwrap();
+        let mut rows = vec![ids.map(|id| resolved_ink(&mut engine, id).unwrap())];
+        if starting != "literal" {
+            let Answered::Node(Some(node)) = engine
+                .sync(Question::Find {
+                    test_id: "flip".into(),
+                })
+                .unwrap()
+            else {
+                panic!("missing flip");
+            };
+            assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+            assert_eq!(engine.run(), Verdict::Accepted);
+            rows.push(ids.map(|id| resolved_ink(&mut engine, id).unwrap()));
+        }
+        assert_eq!(
+            rows[0][0],
+            if starting == "off" {
+                "#112233"
+            } else {
+                "#aabbcc"
+            }
+        );
+        drop(engine);
+        std::fs::write(
+            out.join(format!("pin-ink-{starting}.json")),
+            serde_json::to_vec(&rows).unwrap(),
+        )
+        .unwrap();
+        for development in [false, true] {
+            let html = build(
+                &app,
+                &out.join(format!("pin-ink-{starting}-{development}")),
+                development,
+            );
+            if starting == "literal" && !development {
+                assert!(!html.contains("<script"));
+            }
+        }
+    }
+}
+
+#[test]
+fn inherited_rows_awaiting_live_pin_projection_are_named() {
+    use exact_kernel::StyleId;
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("app");
+    let design = "forma pins\n\naxes\n  density = compact | roomy\n\ntheme\n  ink = #112233 scheme=fixed\n    when density=roomy: #aabbcc\n";
+    for (index, (row, name, value, printed)) in [
+        (StyleId::CaretColor, "caret-color", "ink", true),
+        (StyleId::Fill, "fill", "ink", true),
+        (StyleId::Stroke, "stroke", "ink", true),
+        (StyleId::AccentColor, "accent-color", "ink", true),
+        (StyleId::TextShadow, "text-shadow", "0px 0px 1px ink", false),
+        (
+            StyleId::TextStrokeColor,
+            "-webkit-text-stroke-color",
+            "ink",
+            true,
+        ),
+        (
+            StyleId::SymbolPalette,
+            "-exact-symbol-palette",
+            "ink #000",
+            false,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let source = format!(
+            "component App\n  state on = true\n  view\n    column {name}=\"{value}\" testId=\"owner\"\n      column {PIN} testId=\"boundary\"\n        text \"Inherited\"\n"
+        );
+        fixture(&app, &source);
+        std::fs::write(app.join("app.forma"), design).unwrap();
+        let mut engine = Interim::new(&app.join("app.contract"), 1).unwrap();
+        engine.open("/").unwrap();
+        let read = |engine: &mut Interim, target| {
+            let Answered::Node(Some(node)) =
+                engine.sync(Question::Find { test_id: target }).unwrap()
+            else {
+                panic!("missing engine node");
+            };
+            engine
+                .read_development(|runner, _, _| {
+                    let node = runner.kernel().node(node).unwrap();
+                    let mut css = String::new();
+                    exact_runner::agent::row_json(row, node.computed(row), &mut css);
+                    Ok(css)
+                })
+                .unwrap()
+        };
+        let owner = read(&mut engine, "owner".into());
+        let implied = read(&mut engine, "boundary".into());
+        assert_ne!(owner, implied, "{name}: the engine re-reads the token");
+        drop(engine);
+        for development in [false, true] {
+            let out = temp.path().join(format!("{index}-{development}"));
+            let result = exact_static_web::build(&exact_static_web::Build {
+                app: app.clone(),
+                out: out.clone(),
+                development,
+                fragment: None,
+            });
+            if printed {
+                assert_eq!(result.exit_code, 0, "{name}: {:?}", result.findings);
+                let html = std::fs::read_to_string(out.join("index.html")).unwrap();
+                assert!(
+                    html.contains(&format!("{name}:#aabbcc")),
+                    "{name}: the cold engine row should be printed"
+                );
+                assert!(
+                    !html.contains(&format!("\\\"{name}:#aabbcc")),
+                    "{name}: live pin projection is awaited"
+                );
+            } else {
+                assert_ne!(result.exit_code, 0, "{name}");
+                assert!(
+                    result
+                        .findings
+                        .iter()
+                        .any(|finding| finding.message.contains(row.name())),
+                    "{name}: {:?}",
+                    result.findings
+                );
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "browser publication matrix"]
+fn fragment_ink_publications() {
+    let out = std::path::PathBuf::from(
+        std::env::var_os("EXACT_MODE_PINS_OUT").expect("browser publication directory"),
+    );
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("fragment");
+    let header = "component App\n  state dark = true\n  action flip\n    dark = not dark\n  view\n";
+    for (name, mount, next, light, dark) in [
+        ("host", None, "slice-a", "#232323", "#dddddd"),
+        ("a", Some("slice-a"), "slice-b", "#334455", "#aabbcc"),
+        ("b", Some("slice-b"), "tail", "#556677", "#ccddee"),
+    ] {
+        let mut source = format!(
+            "{header}    column color-scheme=\"light\"\n      button \"Flip\" press=flip testId=\"{name}-flip\"\n      input type=\"checkbox\" checked=dark aria-label=\"{name} dark\"\n      column color-scheme=\"dark\" testId=\"{name}-bare\"\n        text \"Bare\"\n      column color=\"ink\" testId=\"{name}-owner\"\n        column color-scheme=(dark ? \"dark\" : \"light\") testId=\"{name}-themed\"\n          text \"Themed\"\n        column id=\"{next}\"\n"
+        );
+        let (axes, variants) = match name {
+            "a" => (
+                "axes\n  density = compact | roomy\n  tone = soft | strong\n\n",
+                "    when density=roomy tone=strong: #cc2244\n",
+            ),
+            "b" => (
+                "axes\n  density = compact | roomy\n  tone = soft | strong\n\n",
+                "    when density=roomy: #228844\n",
+            ),
+            _ => ("", ""),
+        };
+        if !axes.is_empty() {
+            source.push_str(&format!(
+                "      column -exact-mode=(dark ? \"density=roomy tone=strong\" : \"density=compact tone=soft\") color=\"ink\" gap=4 testId=\"{name}-pin\"\n"
+            ));
+            for index in 0..7 {
+                source.push_str(&format!(
+                    "        text \"Own {index}\" testId=\"retained-{index}\"\n"
+                ));
+            }
+        }
+        fixture(&app, &source);
+        std::fs::write(
+            app.join("app.json"),
+            format!(r#"{{"name":"Embedded ink","app":{{"name":"Embedded ink","id":"dev.exact.ink.{name}"}}}}"#),
+        )
+        .unwrap();
+        std::fs::write(
+            app.join("app.forma"),
+            format!("forma ink\n\n{axes}theme\n  ink = light-dark({light}, {dark})\n{variants}"),
+        )
+        .unwrap();
+        let mut engine = Interim::new(&app.join("app.contract"), 1).unwrap();
+        engine.open("/").unwrap();
+        assert_eq!(
+            resolved_ink(&mut engine, &format!("{name}-themed")).as_deref(),
+            Some(dark)
+        );
+        if name == "b" {
+            assert_eq!(
+                resolved_ink(&mut engine, "b-pin").as_deref(),
+                Some("#228844")
+            );
+        }
+        drop(engine);
+        let variants = if name == "b" {
+            let state = "state dark = true";
+            assert_eq!(source.matches(state).count(), 1);
+            let off = source.replacen(state, "state dark = false", 1);
+            let mut large = source.clone();
+            for index in 7..511 {
+                large.push_str(&format!(
+                    "        text \"Own {index}\" testId=\"retained-{index}\"\n"
+                ));
+            }
+            vec![("b", source), ("b-off", off), ("b-large", large)]
+        } else {
+            vec![(name, source)]
+        };
+        for (variant, source) in variants {
+            std::fs::write(app.join("app.contract"), source).unwrap();
+            for development in [false, true] {
+                let result = exact_static_web::build(&exact_static_web::Build {
+                    app: app.clone(),
+                    out: out.join(format!("fragment-ink-{variant}-{development}")),
+                    development,
+                    fragment: mount.map(str::to_owned),
+                });
+                assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "browser publication matrix"]
+fn pin_cascade_publications() {
+    let out = std::path::PathBuf::from(std::env::var_os("EXACT_MODE_PINS_OUT").unwrap());
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("app");
+    for (name, pin, labels) in [
+        ("sibling", PIN, "color=\"#aa5522\""),
+        (
+            "literal-sibling",
+            "-exact-mode=\"density=roomy\"",
+            "color=\"#aa5522\"",
+        ),
+        ("no-boundary", "", "color=\"ink\""),
+    ] {
+        fixture(&app, &format!(
+            "component App\n  state on = false\n  action flip\n    on = not on\n  view\n    column\n{FLIP}      input type=\"checkbox\" checked=on aria-label=\"On\"\n      column {pin} gap=\"space\" testId=\"space\"\n      column\n        text \"Label\" {labels} testId=\"label\"\n"
+        ));
+        std::fs::write(app.join("app.forma"), format!("{DESIGN}  ink = #aa5522\n")).unwrap();
+        for dev in [false, true] {
+            build(&app, &out.join(format!("cascade-{name}-{dev}")), dev);
+        }
+    }
+    for (case, rule) in [("pin", PIN), ("vary", PIN), ("scheme", "")] {
+        let source = format!(
+            r##"component App
+  state on = false
+  action flip
+    on = not on
+  view
+    column color-scheme="light"
+      button "Flip" press=flip testId="flip"
+      input type="checkbox" checked=on aria-label="On"
+      column id="bare-owner"
+        column color-scheme="dark" testId="bare"
+      column color="ink"
+        column {rule} id="pin" testId="direct"
+          column color-scheme=(on ? "light" : "dark") testId="below"
+          column {rule} color-scheme=(on ? "light" : "dark") testId="both"
+          link color-scheme=(on ? "light" : "dark") href="#pin" color="inherit" testId="link"
+            text "Link"
+          select {rule} color-scheme=(on ? "light" : "dark") color="inherit" value="a" aria-label="Shade" testId="select"
+            option "Alpha" value="a"
+        column id="wrapper"
+          column {rule} testId="under-pin"
+            text "Under pin"
+          column color-scheme="dark" testId="under-scheme"
+            text "Under scheme"
+"##
+        );
+        fixture(&app, &source);
+        std::fs::write(
+            app.join("app.forma"),
+            format!(
+                "forma cascade\n\naxes\n  density = compact | roomy\n\ntheme\n  ink = light-dark(#112233, #aabbcc)\n{}",
+                if case == "vary" { "    when density=roomy: light-dark(#112233, #bbccdd)\n" } else { "" }
+            ),
+        )
+        .unwrap();
+        for dev in [false, true] {
+            build(&app, &out.join(format!("cascade-{case}-{dev}")), dev);
+        }
+        let mut engine = Interim::new(&app.join("app.contract"), 1).unwrap();
+        engine.open("/").unwrap();
+        let readers = ["below", "both", "link", "select", "under-scheme"];
+        for id in readers {
+            assert_eq!(
+                resolved_ink(&mut engine, id).as_deref(),
+                Some("#aabbcc"),
+                "{id}"
+            );
+        }
+        let Answered::Node(Some(flip)) = engine
+            .sync(Question::Find {
+                test_id: "flip".into(),
+            })
+            .unwrap()
+        else {
+            panic!("missing flip");
+        };
+        use exact_engine_api::{Event, Verdict};
+        assert_eq!(engine.post(Event::Press { node: flip }), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted);
+        for id in readers {
+            let want = if id == "under-scheme" {
+                "#aabbcc"
+            } else {
+                "#112233"
+            };
+            assert_eq!(resolved_ink(&mut engine, id).as_deref(), Some(want), "{id}");
+        }
+        drop(engine);
+        let state = "state on = false";
+        assert_eq!(source.matches(state).count(), 1);
+        std::fs::write(
+            app.join("app.contract"),
+            source.replacen(state, "state on = true", 1),
+        )
+        .unwrap();
+        for dev in [false, true] {
+            build(&app, &out.join(format!("cascade-{case}-{dev}-on")), dev);
+        }
     }
 }
