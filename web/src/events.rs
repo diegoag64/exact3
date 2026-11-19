@@ -164,12 +164,10 @@ pub(crate) fn arguments(row: Lowered, count: usize) -> Result<Vec<&'static str>,
     let values: &[&str] = match row.carried {
         Carried::None => &[],
         Carried::Location => &["e.location"],
-        Carried::Text => &["e.target.value"],
-        Carried::Checked => &["e.target.checked"],
-        Carried::Number => &["controlNumber(e.target.value,e.target.step,e.target.min,e.target.max)"],
-        Carried::Control => &[
-            "e.target.type==='checkbox'?e.target.checked:e.target.type==='range'?Number(e.target.value):e.target.value",
-        ],
+        Carried::Text => &[crate::control_emission::PAYLOAD],
+        Carried::Checked => &[crate::control_emission::CHECKED],
+        Carried::Number => &[crate::control_emission::NUMBER],
+        Carried::Control => &[crate::control_emission::CONTROL],
         Carried::Key => &["e.key"],
         Carried::Scroll => &[
             "e.target.scrollLeft",
@@ -298,9 +296,6 @@ pub(crate) fn wire_for(
 }
 
 pub(crate) fn without_input(runtime: &str) -> Result<String, String> {
-    let helper = include_str!("mutation-dom.js")
-        .split_once("function patch(")
-        .unwrap()
-        .0;
-    replace_once(&replace_once(runtime, helper, "")?, "input(node);", "")
+    let helper = crate::control_emission::platform_ended();
+    replace_once(&replace_once(runtime, &helper, "")?, "input(node);", "")
 }

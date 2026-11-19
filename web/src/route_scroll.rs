@@ -122,7 +122,7 @@ pub(crate) fn dom(mut source: String) -> Result<String, String> {
 
 #[test]
 fn seeded_scroller_lifecycle_hooks_require_one_anchor() {
-    let source = include_str!("mutation-dom.js");
+    let source = &crate::control_emission::row_runtime();
     assert!(dom(source.into()).is_ok());
     for (anchor, _) in DOM_HOOKS {
         for seed in [String::new(), anchor.repeat(2)] {

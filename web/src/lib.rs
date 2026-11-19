@@ -7,6 +7,9 @@ pub(crate) mod assets;
 pub(crate) mod bindings;
 pub(crate) mod census;
 pub(crate) mod commands;
+mod control;
+#[path = "control/emission.rs"]
+mod control_emission;
 pub(crate) mod derive;
 pub(crate) mod diagnostic;
 pub(crate) mod expr;
@@ -85,6 +88,7 @@ pub(crate) struct Prepared {
     files: BTreeMap<String, Vec<u8>>,
     inputs_sha256: String,
     closure: serde_json::Value,
+    control_needs: BTreeMap<String, control::Needs>,
 }
 
 /// Run publication preparation, collecting its refusals without writing output.
@@ -98,6 +102,9 @@ pub fn build(options: &Build) -> Envelope {
         Ok(prepared) => match output::publish(&options.out, prepared.files) {
             Ok(mut outcome) => {
                 outcome.result["closure"] = prepared.closure;
+                if !prepared.control_needs.is_empty() {
+                    outcome.result["control_needs"] = json!(prepared.control_needs);
+                }
                 if let Some(regions) = prepared.regions {
                     outcome.result["regions"] = regions;
                 }
@@ -401,6 +408,7 @@ fn prepare_inner(
     let mut document_files = std::collections::BTreeSet::new();
     let split_regions =
         options.fragment.is_none() && snapshot.is_none() && regions::eligible(&plan);
+    let mut control_needs = BTreeMap::new();
     for (url, file) in &routes {
         census.mode_css.clear();
         let previous = census
@@ -497,6 +505,9 @@ fn prepare_inner(
                 _ => "light dark",
             }
         });
+        if !page.control_needs.union.is_empty() {
+            control_needs.insert(file.clone(), page.control_needs);
+        }
         let mode_css = census.mode_css.values().cloned().collect::<String>();
         if census.shadow_edit.is_some() && !mode_css.is_empty() {
             census.edit_mode_css.insert(file.clone(), mode_css.clone());
@@ -623,6 +634,7 @@ fn prepare_inner(
     Ok(Prepared {
         regions: census.regions.clone(),
         closure: json!(census.emitted),
+        control_needs,
         files,
         inputs_sha256: hash,
     })

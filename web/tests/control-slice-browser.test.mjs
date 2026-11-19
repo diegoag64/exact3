@@ -22,6 +22,17 @@ async function page(name,mode,check,mutate=s=>s,ready=`document.readyState==='co
  try{await send('Page.enable');await send('Accessibility.enable');await send('Page.addScriptToEvaluateOnNewDocument',{source:"globalThis.pageErrors=[];globalThis.pageShows=[];addEventListener('pageshow',e=>pageShows.push(e.persisted));addEventListener('error',e=>pageErrors.push(e.message));"});await send('Page.navigate',{url:server.url.href});await fixtureReady({evaluate:e},name,ready);const result=await check(e,send);expect(await e('pageErrors')).toEqual([]);return result;}finally{const errors=await e('pageErrors');if(errors?.length)seedFailures.push({name,mode,errors});await browser.cdp.send('Target.closeTarget',{targetId})}
 }
 async function key(send,key,code,number){await send('Input.dispatchKeyEvent',{type:'keyDown',key,code,windowsVirtualKeyCode:number});await send('Input.dispatchKeyEvent',{type:'keyUp',key,code,windowsVirtualKeyCode:number})}
+for (const mode of ['release', 'development']) {
+  test(`${mode} authored hook text publishes and remains editable`, () => page('authored-hook-text', mode, async (e, send) => {
+    const field = "document.querySelector('[data-testid=typed]')";
+    const read = () => e(`[${field}.value,document.querySelector('[data-testid=accepted]').textContent]`);
+    const authored = 'if(!node.composing&&node.value!==node.model)';
+    expect(await read()).toEqual([authored, authored]);
+    await e(`${field}.select()`);
+    await send('Input.insertText', { text: 'Changed' });
+    expect(await read()).toEqual(['Changed', 'Changed']);
+  }));
+}
 async function typing(e, send, {paste = false} = {}) {
  const field = 'document.querySelector("[data-testid=typed]")';
  const read = () => e(`[${field}.value,document.querySelector('[data-testid=accepted]').textContent]`);

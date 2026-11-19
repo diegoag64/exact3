@@ -143,6 +143,25 @@ fn text_writer_typing_publications() {
     }
 }
 #[test]
+fn authored_text_can_contain_a_control_hook() {
+    publish(
+        "authored-hook-text",
+        r#"component App
+  state draft = "if(!node.composing&&node.value!==node.model)"
+  state enabled = false
+  action edit(v: string)
+    draft = v
+  action toggle(v: bool)
+    enabled = v
+  view
+    column
+      input value=draft input=edit aria-label="Control" testId="typed"
+      input type="checkbox" checked=enabled input=toggle aria-label="Toggle"
+      text draft testId="accepted"
+"#,
+    );
+}
+#[test]
 fn observation_and_repair_publications() {
     let source = "component App\n  state choice = \"b\"\n  state seen = \"none\"\n  action edit(v: string)\n    choice = \"a\"\n  action observe(v: string)\n    seen = v\n  view\n    column\n      select value=choice input=edit change=observe aria-label=\"Control\"\n        option \"Alpha\" value=\"a\"\n        option \"Beta\" value=\"b\"\n        option \"Gamma\" value=\"c\"\n      text choice testId=\"accepted\"\n      text seen testId=\"seen\"\n";
     publish("observation", source);

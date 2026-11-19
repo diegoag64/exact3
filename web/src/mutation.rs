@@ -77,8 +77,10 @@ pub(crate) fn script(
     plan.facts.flat_view.set(flat);
     let reached = slots(plan);
     let emitted_start = census.emitted_handlers;
+    let controls = crate::control::Hooks::for_plan(authored.unwrap_or(plan));
     let mut js = crate::expr::SCRIPT_START.to_owned();
     js.push_str("const r=document.currentScript.parentElement;");
+    js.push_str(controls.mount());
     let shape_start = js.len();
     let shapes = plan
         .facts
@@ -348,11 +350,12 @@ pub(crate) fn script(
         let bindings = crate::shapes::kept(plan, crate::bindings::runtime(scoped)?, scoped)?;
         js.push_str(&bindings);
     }
-    js.push_str(&if plan.facts.binding_graph.get() {
+    let runtime = if plan.facts.binding_graph.get() {
         crate::bindings::rollback(&runtime, plan.facts.cold_region.is_some())?
     } else {
         runtime
-    });
+    };
+    js.push_str(&controls.platform_ended(runtime)?);
     if plan.facts.cold_region.is_none() || plan.facts.view_each.get() {
         let each = crate::resource::RUNTIME
             .lines()
@@ -368,7 +371,7 @@ pub(crate) fn script(
         let dom = crate::active::events::wire_for(
             &kinds,
             census.events_multiple,
-            include_str!("mutation-dom.js"),
+            &crate::control_emission::row_runtime(),
             anchor,
             true,
         )?;
@@ -378,7 +381,7 @@ pub(crate) fn script(
             crate::active::events::without_input(&dom)?
         }
     } else {
-        crate::active::events::wire(plan, include_str!("mutation-dom.js"), anchor)?
+        crate::active::events::wire(plan, &crate::control_emission::row_runtime(), anchor)?
     };
     let dom = if plan.facts.binding_graph.get() {
         crate::bindings::dom(&dom)?
@@ -392,6 +395,8 @@ pub(crate) fn script(
     } else {
         dom
     };
+    let dom = crate::head::patch(authored.unwrap_or(plan), dom, census)?;
+    let dom = controls.binding_changed(dom)?;
     js.push_str(&dom.replace(
         "node._press=row.press;",
         if crate::routes::joined(plan) {
@@ -527,6 +532,7 @@ pub(crate) fn script(
             view,
             &mut js,
             census,
+            controls.flush(),
         )?;
     }
     head.insert_str(
@@ -541,6 +547,7 @@ pub(crate) fn script(
         plan.facts.cold_region.is_none() || !plan.facts.derive_functions.borrow().is_empty();
     page.activation =
         crate::resource::sources::before_paint(plan, crate::expr::script(plan, head, equality)?)?;
+    page.control_hooks = Some(controls);
     page.shape_data = shapes.data();
     Ok(())
 }

@@ -480,7 +480,7 @@ pub(crate) fn dom(source: &str) -> Result<String, String> {
                 &format!("({call}!=='Dropped'&&repair(n))"),
             )?;
         }
-        source = format!("function repair(node){{if(node.model!==undefined&&!node.composing&&!node._eventComposing&&node.value!==node.model)node.value=node.model;}}{source}");
+        source = format!("{}{source}", crate::control_emission::event_ended());
     }
     Ok(source)
 }
@@ -646,7 +646,7 @@ for(n of [8,64]){{bindingCache.clear();regionCache.clear();covered=false;s0=0;vi
     #[test]
     fn event_repair_requires_its_dispatch_anchor_once() {
         let source = "function attachEvent(n,row){n._eventRun(e)}";
-        let source = format!("{source}{}", include_str!("mutation-dom.js"));
+        let source = format!("{source}{}", &crate::control_emission::row_runtime());
         assert!(dom(&source).is_ok());
         for replacement in ["", "n._eventRun(e);n._eventRun(e)"] {
             assert!(dom(&source.replace("n._eventRun(e)", replacement)).is_err());
@@ -654,7 +654,7 @@ for(n of [8,64]){{bindingCache.clear();regionCache.clear();covered=false;s0=0;vi
     }
     #[test]
     fn seeded_binding_hooks_require_each_anchor_once() {
-        let source = include_str!("mutation-dom.js");
+        let source = &crate::control_emission::row_runtime();
         assert!(dom(source).is_ok());
         for from in [
             "node._door=e=>r.contains(node)&&node._press?node._press(e):'Dropped';",

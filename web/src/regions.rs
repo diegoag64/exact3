@@ -409,8 +409,18 @@ fn dynamic(
     local.title = title.to_string();
     let mut page = projection::Page::default();
     crate::routes::script(&cold_plan, &mut page, &mut local)?;
-    page.activation = crate::head::wire(&cold_plan, page.activation, &local)?;
-    let observe_unread = projection::nodes::runtime(&cold_plan, &mut page.activation, false)?;
+    page.activation = crate::head::wire(
+        &cold_plan,
+        page.activation,
+        &local,
+        page.control_hooks.is_none(),
+    )?;
+    crate::control::activate(&cold_plan, &mut page)?;
+    projection::nodes::runtime(&cold_plan, &mut page.activation, false)?;
+    let observe_unread = page
+        .control_hooks
+        .as_ref()
+        .is_some_and(|hooks| hooks.unread);
     let body = page
         .activation
         .strip_prefix("<script>(()=>{")

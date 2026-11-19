@@ -45,16 +45,16 @@ pub(crate) fn wire(
     plan: &Plan,
     html: String,
     census: &crate::census::Census,
+    patch_row: bool,
 ) -> Result<String, String> {
     if !enabled(plan) || !census.document {
         return Ok(html);
     }
-    let anchor = "for(const node of old.values())node.remove();}";
-    let html = crate::active::events::replace_once(
-        &html,
-        anchor,
-        "for(const node of old.values())node.remove();if(parent===r)documentHead();}",
-    )?;
+    let html = if patch_row {
+        patch(plan, html, census)?
+    } else {
+        html
+    };
     let helper = format!(
         "const headDefault={};{}",
         crate::resource::quote(&census.title),
@@ -64,6 +64,21 @@ pub(crate) fn wire(
         &html,
         "<script>(()=>{",
         &format!("<script>(()=>{{{helper}"),
+    )
+}
+
+pub(crate) fn patch(
+    plan: &Plan,
+    dom: String,
+    census: &crate::census::Census,
+) -> Result<String, String> {
+    if !enabled(plan) || !census.document {
+        return Ok(dom);
+    }
+    crate::active::events::replace_once(
+        &dom,
+        "for(const node of old.values())node.remove();}",
+        "for(const node of old.values())node.remove();if(parent===r)documentHead();}",
     )
 }
 fn query_independent(plan: &Plan) -> bool {
@@ -216,13 +231,13 @@ mod tests {
         let mut census = crate::census::Census::default();
         census.document = true;
         let source = "<script>(()=>{for(const node of old.values())node.remove();}";
-        assert!(wire(&plan, source.into(), &census).is_ok());
+        assert!(wire(&plan, source.into(), &census, true).is_ok());
         for anchor in [
             "<script>(()=>{",
             "for(const node of old.values())node.remove();}",
         ] {
             for replacement in [String::new(), anchor.repeat(2)] {
-                assert!(wire(&plan, source.replace(anchor, &replacement), &census).is_err());
+                assert!(wire(&plan, source.replace(anchor, &replacement), &census, true).is_err());
             }
         }
     }

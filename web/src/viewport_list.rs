@@ -184,7 +184,7 @@ mod tests {
         let compiled =
             contract::compile(include_str!("../tests/fixtures/viewport/paged.contract")).unwrap();
         let plan = Plan::new(&compiled);
-        let source = crate::bindings::dom(include_str!("mutation-dom.js")).unwrap();
+        let source = crate::bindings::dom(&crate::control_emission::row_runtime()).unwrap();
         assert!(dom(&plan, source.clone()).is_ok());
         for &(anchor, _) in DOM_HOOKS {
             for value in [String::new(), anchor.repeat(2)] {

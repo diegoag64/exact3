@@ -31,6 +31,8 @@ pub(crate) struct Page {
     pub html: String,
     pub activation: String,
     pub shape_data: String,
+    pub control_needs: crate::control::Needs,
+    pub control_hooks: Option<crate::control::Hooks>,
     pub(crate) view_helpers: crate::expr::Helpers,
     pub viewport_reads: Option<exact_runner::viewport_reads::Reads>,
     pub root_height: bool,
@@ -154,12 +156,18 @@ pub(crate) fn project(
         }
         page.root_height |= context.census.root_height;
         page.paired_shadow |= context.census.paired_shadow;
-        page.activation =
-            crate::head::wire(plan, page.activation, context.census).map_err(unsupported)?;
+        page.activation = crate::head::wire(
+            plan,
+            page.activation,
+            context.census,
+            page.control_hooks.is_none(),
+        )
+        .map_err(unsupported)?;
         if context.census.refusals.is_empty() {
             page.activation =
                 crate::viewport_list::finish(plan, std::mem::take(&mut page.activation))
                     .map_err(unsupported)?;
+            crate::control::activate(plan, &mut page).map_err(unsupported)?;
             nodes::runtime(plan, &mut page.activation, context.census.development)
                 .map_err(unsupported)?;
             if plan.facts.development && crate::resource::sources::platforms(plan) {
@@ -173,6 +181,7 @@ pub(crate) fn project(
         page.html.push_str(&page.shape_data);
     }
     page.html.push_str(&page.activation);
+    page.control_needs = crate::control::needs(plan);
     Ok(page)
 }
 

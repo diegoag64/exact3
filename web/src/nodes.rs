@@ -209,15 +209,8 @@ pub(crate) fn needs_control(
                 | exact_plan::EventKind::Change
                 | exact_plan::EventKind::Press
         )
-    }) || node.bindings.iter().any(|id| {
-        let b = plan.binding(id);
-        b.kind == exact_plan::BindingKind::Prop
-            && matches!(
-                PropId::from_wire(b.id),
-                Some(PropId::Value | PropId::Checked)
-            )
-            && !exact_runner::vm::is_literal(plan, plan.code(b.expr))
-    }) {
+    }) || bound_value(plan, node)
+    {
         return true;
     }
     tag == "select"
@@ -228,6 +221,16 @@ pub(crate) fn needs_control(
             ))
 }
 
+pub(crate) fn bound_value(plan: &crate::plan::Plan, node: &NodesRow) -> bool {
+    node.bindings.iter().any(|id| {
+        let binding = plan.binding(id);
+        let property = PropId::from_wire(binding.id);
+        binding.kind == exact_plan::BindingKind::Prop
+            && matches!(property, Some(PropId::Value | PropId::Checked))
+            && !exact_runner::vm::is_literal(plan, plan.code(binding.expr))
+    })
+}
+
 pub(crate) fn controlled(plan: &crate::plan::Plan) -> bool {
     plan.nodes
         .iter()
@@ -235,7 +238,7 @@ pub(crate) fn controlled(plan: &crate::plan::Plan) -> bool {
         .any(|(site, node)| needs_control(plan, site, &node))
 }
 
-fn reads_control(plan: &crate::plan::Plan, node: &NodesRow) -> bool {
+pub(crate) fn reads_control(plan: &crate::plan::Plan, node: &NodesRow) -> bool {
     let reads = |id| matches!(plan.handler(id).event, EventKind::Input | EventKind::Change);
     node.handlers.iter().any(reads)
 }
@@ -257,97 +260,12 @@ pub(crate) fn scoped_ids(plan: &crate::plan::Plan) -> bool {
     })
 }
 
-const CONTROL_MOUNT: &str = "const r=document.currentScript.parentElement;";
-const DIRTY_CONTROL_HOOKS: [(&str, &str); 2] = [
-    (CONTROL_MOUNT, "unread controlled input observation"),
-    ("patch(r,prepared);", "dirty controlled input publication"),
-];
-
-/// Specialise only pages that use a new DOM operation. The existing live row
-/// writers share this seam; unused operations add no shipped bytes (P9).
-/// The return value tells a cold publication whether it must retire the observer.
+/// Specialise the live DOM projection from the plan's selected operations.
 pub(crate) fn runtime(
     plan: &crate::plan::Plan,
     html: &mut String,
     development: bool,
-) -> Result<bool, String> {
-    let controls: Vec<_> = plan
-        .nodes
-        .iter()
-        .enumerate()
-        .filter(|(site, n)| needs_control(plan, *site, n))
-        .collect();
-    let observe_unread = controls.iter().any(|(_, n)| !reads_control(plan, n));
-    if !controls.is_empty() {
-        let uses = |kind| {
-            controls.iter().any(|(site, _)| {
-                super::props::literal(plan, *site, PropId::Type).as_deref() == Some(kind)
-            })
-        };
-        let (checked, range) = (uses("checkbox"), uses("range"));
-        let readers = controls.iter().any(|(_, n)| !n.handlers.is_empty());
-        let text = plan
-            .nodes
-            .iter()
-            .any(|n| n.node_type == NodeType::TextInput as u8);
-        control_runtime(html, checked, readers, range, text)?;
-        if observe_unread {
-            let [(mount, observe), (patch, flush)] = DIRTY_CONTROL_HOOKS;
-            hook(
-                html,
-                mount,
-                &format!("{mount}{}", include_str!("control-dirty.js")),
-                observe,
-            )?;
-            hook(html, patch, &format!("{patch}controlFlush();"), flush)?;
-        }
-
-        if uses("select") {
-            hook(
-                html,
-                "node.model=String(value);",
-                "node.model=String(value);if(row.tag==='select')continue;",
-                "select value after options",
-            )?;
-            hook(html, "let node=old.get(row.key);", "let node=old.get(row.key);const select=parent.localName==='select'?parent:node?.parentElement?.localName==='select'?node.parentElement:null;if(select&&(!node||node._row?.attrs.value!==row.attrs.value||node._row?.text!==row.text||node._row?.attrs.disabled!==row.attrs.disabled||node!==cursor))select._choices=null;", "option value invalidation")?;
-            let removal = if readers {
-                "for(const node of old.values()){controlDrop(node);node.remove();}"
-            } else {
-                "for(const node of old.values())node.remove();"
-            };
-            let drop = if readers { "controlDrop(node);" } else { "" };
-            hook(html, removal, &format!("for(const node of old.values()){{if(parent.localName==='select')parent._choices=null;{drop}node.remove();}}"), "option removal invalidation")?;
-            hook(html, "function controlRepair(n){if(n._clickReading)return;", &format!("{}function controlRepair(n){{if(n._clickReading)return;if(n.localName==='select'){{if(n._control)controlSelect(n);return;}}", include_str!("select.js")), "selected identity helper")?;
-        }
-        hook(
-            html,
-            "addEventListener('pagehide',event=>{",
-            &format!(
-                "addEventListener('pagehide',event=>{{{}",
-                include_str!("control-snapshot.js")
-            ),
-            "controlled document snapshot",
-        )?;
-        let numeric = plan.nodes.iter().enumerate().any(|(site, n)| {
-            super::props::literal(plan, site, PropId::Type).as_deref() == Some("range")
-                && reads_control(plan, &n)
-        });
-        if numeric {
-            hook(
-                html,
-                "step:n.step",
-                "step:n.step,min:n.min,max:n.max",
-                "range observation bounds",
-            )?;
-            let anchor = "<script>(()=>{";
-            hook(
-                html,
-                anchor,
-                &format!("{anchor}{}", include_str!("range-number.js")),
-                "range numeric input",
-            )?;
-        }
-    }
+) -> Result<(), String> {
     let image_values = plan.bindings.iter().any(|b| {
         b.kind == exact_plan::BindingKind::Prop
             && b.id == PropId::ImageSource as u16
@@ -416,7 +334,7 @@ pub(crate) fn runtime(
         let from = "if(node.getAttribute(name)!==String(value))node.setAttribute(name,value);";
         hook(html,from,"if(value===null)node.removeAttribute(name);else if(node.getAttribute(name)!==String(value))node.setAttribute(name,value);","boolean projection")?;
     }
-    Ok(observe_unread)
+    Ok(())
 }
 
 /// Element selection is fixed at build. An authored link still selects an
@@ -496,140 +414,6 @@ fn hook(text: &mut String, from: &str, to: &str, name: &str) -> Result<(), Strin
     Ok(())
 }
 
-// A select takes its value after its options exist. Repair also runs when a
-// rejected or equal model write causes no binding or subtree to be visited.
-fn control_runtime(
-    html: &mut String,
-    checked: bool,
-    readers: bool,
-    range: bool,
-    text: bool,
-) -> Result<(), String> {
-    if checked {
-        hook(html, "if(name==='value'){", "if(name==='checked'&&row.control){node.checkedModel=value!==null;if(!node._clickReading&&node.checked!==node.checkedModel)node.checked=node.checkedModel;}else if(name==='value'){", "controlled checked property")?;
-    }
-    hook(
-        html,
-        "if(!node.composing&&node.value!==node.model)",
-        "if(!node.composing&&!node._eventComposing&&node.value!==node.model)",
-        "control composition ownership",
-    )?;
-    if range {
-        hook(html,"if(!node.composing&&!node._eventComposing&&node.value!==node.model)node.value=node.model;","if(!node.composing&&!node._eventComposing&&node.value!==node.model)node.value=node.model;if(node.type==='range')node._painted=node.value;","native range normalization")?;
-    }
-    if html.contains("repair(node);") || html.contains("&&repair(n)") {
-        hook(html,"function repair(node){if(node.model!==undefined&&!node.composing&&!node._eventComposing&&node.value!==node.model)node.value=node.model;}","function repair(node){if(!node._control)controlRepair(node)}","cached control repair")?;
-    }
-    if html.contains("function input(node){") || html.contains("input(node);") {
-        hook(
-            html,
-            "input(node);",
-            if text {
-                "if(row.control){if(row.press)node.oninput=e=>{node._door(e)};}else input(node);"
-            } else {
-                "if(row.control&&row.press)node.oninput=e=>{node._door(e)};"
-            },
-            "native input listener",
-        )?;
-    }
-    if !text {
-        let legacy = include_str!("mutation-dom.js")
-            .split_once("function patch(")
-            .unwrap()
-            .0;
-        if html.contains("function input(node){") {
-            hook(html, legacy, "", "unused editor input")?;
-        }
-    }
-    if html.contains(crate::active::events::INPUT_RUNTIME) {
-        let input = if text {
-            crate::active::events::replace_once(crate::active::events::INPUT_RUNTIME,"if(row.event[0]==='input'){","if(row.event[0]==='input'){if(n._control){n.addEventListener('input',run);return;}")?
-        } else {
-            "if(row.event[0]==='input'){n.addEventListener('input',run);return;}".into()
-        };
-        hook(
-            html,
-            crate::active::events::INPUT_RUNTIME,
-            &input,
-            "native event listener",
-        )?;
-    }
-    hook(
-        html,
-        "if(row.tag==='input'",
-        "if((row.tag==='input'||row.tag==='select')&&!row.event&&!row.events",
-        "control input attachment",
-    )?;
-    hook(
-        html,
-        "if(row.tag!=='input')",
-        "if(row.tag!=='input'&&row.tag!=='select'||row.event?.[0]==='click')",
-        "control click attachment",
-    )?;
-    if readers {
-        hook(
-            html,
-            "for(const node of old.values())node.remove();",
-            "for(const node of old.values()){controlDrop(node);node.remove();}",
-            "control observation retirement",
-        )?;
-    }
-    if readers || text {
-        hook(
-            html,
-            "node._press(e)",
-            "controlRun(node,e,e=>node._press(e))",
-            "control activation door",
-        )?;
-    }
-    let children = if readers {
-        "node._control=row.control;controlRepair(node);controlListen(node,row);node._press=row.press;"
-    } else {
-        "node._control=row.control;controlRepair(node);node._press=row.press;"
-    };
-    hook(html, "node._press=row.press;", children, "control children")?;
-    let call = if html.contains("n._events[id](e)") {
-        "n._events[id](e)"
-    } else {
-        "n._eventRun(e)"
-    };
-    if (readers || text) && html.contains("function attachEvent(") {
-        hook(
-            html,
-            call,
-            &format!("controlRun(n,e,e=>{call})"),
-            "control event",
-        )?;
-    }
-    let anchor = "<script>(()=>{";
-    let checked = if checked {
-        "if(n.checkedModel!==undefined&&n.checked!==n.checkedModel)n.checked=n.checkedModel;"
-    } else {
-        ""
-    };
-    let value = if range {
-        "(n.type==='range'?(n._painted??n.model):n.model)"
-    } else {
-        "n.model"
-    };
-    let observation = if readers {
-        include_str!("controls.js")
-    } else if text {
-        "function controlRun(n,e,run){try{return run(e)}finally{controlRepair(n)}}"
-    } else {
-        ""
-    };
-    hook(
-        html,
-        anchor,
-        &format!(
-            "{anchor}{observation}function controlRepair(n){{if(n._clickReading)return;{checked}if(n.model!==undefined&&!n.composing&&!n._eventComposing&&n.value!=={value})n.value={value};}}"
-        ),
-        "control repair",
-    )?;
-    Ok(())
-}
-
 pub(crate) fn extra_attributes(
     node: exact_kernel::NodeRef<'_>,
     kernel: &exact_kernel::Kernel,
@@ -638,74 +422,4 @@ pub(crate) fn extra_attributes(
         .and_then(|id| kernel.select_chosen(id))
         .filter(|c| c.view == node.id)
         .map_or(String::new(), |_| " selected".into())
-}
-
-#[test]
-fn seeded_control_hooks_require_each_anchor_exactly_once() {
-    let checkbox = include_str!("../tests/fixtures/native-checkbox.contract");
-    for source in [
-        checkbox.to_owned(),
-        checkbox.replace("input=keep", "change=keep"),
-        checkbox.replace("input=keep", "input=keep change=keep"),
-        include_str!("../tests/fixtures/native-range.contract").to_owned(),
-        include_str!("../tests/fixtures/native-select.contract").to_owned(),
-    ] {
-        let compiled = contract::compile(&source).unwrap();
-        let plan = crate::plan::Plan::new(&compiled);
-        let dom = crate::active::events::wire(
-            &plan,
-            include_str!("mutation-dom.js"),
-            "if(row.tag!=='input')node.onclick=row.press?node._door:null;",
-        )
-        .unwrap();
-        let dom = crate::bindings::dom(&dom).unwrap();
-        let base = format!("<script>(()=>{{{}{dom}", include_str!("mutation.js"));
-        runtime(&plan, &mut base.clone(), false).unwrap();
-        let mut anchors=vec!["<script>(()=>{","if(!node.composing&&node.value!==node.model)","if(row.tag==='input'","if(row.tag!=='input')","node._press=row.press;","node._press(e)","for(const node of old.values())node.remove();","input(node);","addEventListener('pagehide',event=>{","function repair(node){if(node.model!==undefined&&!node.composing&&!node._eventComposing&&node.value!==node.model)node.value=node.model;}"];
-        if source.contains("type=\"checkbox\"") {
-            anchors.push("if(name==='value'){");
-        }
-        if !source.contains("select value") {
-            anchors.push("if(fresh&&row.tag==='input')node.setSelectionRange");
-        }
-        for call in ["n._eventRun(e)", "n._events[id](e)"] {
-            if base.contains(call) {
-                anchors.push(call);
-            }
-        }
-        for anchor in anchors {
-            assert_eq!(base.matches(anchor).count(), 1, "{anchor}");
-            for replacement in [String::new(), format!("{anchor}{anchor}")] {
-                assert!(
-                    runtime(&plan, &mut base.replacen(anchor, &replacement, 1), false).is_err(),
-                    "{anchor}"
-                );
-            }
-        }
-    }
-}
-
-#[test]
-fn seeded_dirty_control_hooks_require_each_anchor_once() {
-    let checkbox = include_str!("../tests/fixtures/native-checkbox.contract");
-    let compiled = contract::compile(&checkbox.replace("input=keep", "")).unwrap();
-    let plan = crate::plan::Plan::new(&compiled);
-    let dom = crate::active::events::wire(
-        &plan,
-        include_str!("mutation-dom.js"),
-        "if(row.tag!=='input')node.onclick=row.press?node._door:null;",
-    )
-    .unwrap();
-    let dom = crate::bindings::dom(&dom).unwrap();
-    let [(mount, _), _] = DIRTY_CONTROL_HOOKS;
-    let base = format!("<script>(()=>{{{mount}{}{dom}", include_str!("mutation.js"));
-    runtime(&plan, &mut base.clone(), false).unwrap();
-    for (anchor, diagnostic) in DIRTY_CONTROL_HOOKS {
-        for replacement in [String::new(), format!("{anchor}{anchor}")] {
-            assert_eq!(
-                runtime(&plan, &mut base.replacen(anchor, &replacement, 1), false).unwrap_err(),
-                format!("{diagnostic} needs exactly one hook; restore its runtime anchor"),
-            );
-        }
-    }
 }

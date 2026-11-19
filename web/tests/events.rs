@@ -12,6 +12,9 @@ const _: &str = include_str!("../ratchets/events_input.toml");
 const _: &str = include_str!("../ratchets/events_scroll.toml");
 const _: &str = include_str!("../ratchets/events.toml");
 #[allow(dead_code)]
+#[path = "../src/control/emission.rs"]
+mod control_emission;
+#[allow(dead_code)]
 #[path = "../src/events.rs"]
 mod events;
 #[allow(dead_code)]
@@ -98,7 +101,7 @@ fn seeded_missing_or_duplicate_event_hook_is_refused() {
             "node.onclick=row.press||null;",
         ),
         (
-            include_str!("../src/mutation-dom.js"),
+            control_emission::row_runtime().as_str(),
             "if(row.tag!=='input')node.onclick=row.press?node._door:null;",
         ),
     ] {
@@ -108,8 +111,8 @@ fn seeded_missing_or_duplicate_event_hook_is_refused() {
             assert!(events::wire(&plan, &seeded, anchor).is_err());
         }
     }
-    let dom = include_str!("../src/mutation-dom.js");
-    assert!(events::without_input(dom).is_ok());
+    let dom = control_emission::row_runtime();
+    assert!(events::without_input(&dom).is_ok());
     for anchor in [dom.split_once("function patch(").unwrap().0, "input(node);"] {
         for replacement in [String::new(), anchor.repeat(2)] {
             assert!(events::without_input(&dom.replace(anchor, &replacement)).is_err());
@@ -118,9 +121,12 @@ fn seeded_missing_or_duplicate_event_hook_is_refused() {
     let anchor = "if(row.tag!=='input')node.onclick=row.press?node._door:null;";
     let guard = "if(row.tag==='input'){input(node);}";
     for replacement in [String::new(), guard.repeat(2)] {
-        let seeded =
-            events::replace_once(include_str!("../src/mutation-dom.js"), guard, &replacement)
-                .unwrap();
+        let seeded = events::replace_once(
+            control_emission::row_runtime().as_str(),
+            guard,
+            &replacement,
+        )
+        .unwrap();
         assert!(events::wire(&plan, &seeded, anchor).is_err());
     }
 }

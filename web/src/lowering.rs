@@ -41,7 +41,7 @@ impl Expr {
             Self::Number(n) => n.to_string(),
             Self::Text(s) => serde_json::to_string(s).unwrap().replace('<', "\\u003c"),
             Self::Slot(id) => format!("{}{id}", if proposed.contains(id) { "v" } else { "s" }),
-            Self::Input => "e.target.value".into(),
+            Self::Input => crate::control_emission::PAYLOAD.into(),
             Self::Unit => "undefined".into(),
             Self::Call("neg", args) => format!("(-{})", js(&args[0])),
             Self::Call("text", args) => format!("String({})", js(&args[0])),

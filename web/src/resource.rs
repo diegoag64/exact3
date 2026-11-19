@@ -601,7 +601,7 @@ fn nested(
                 body = prefix + &body;
             }
             if scope.instances && plan.facts.route_inputs.contains(&(id.0 as usize)) {
-                body = format!("{{const p{}=e.target.value;{body}}}", h.args.len);
+                body = crate::control_emission::routed_payload(h.args.len, &body);
             }
             press = if let Some((shapes, _)) = shape {
                 mounted_action = Some(shapes.action(h, &body));

@@ -722,6 +722,7 @@ pub(crate) fn instances(
     mut view: String,
     tail: &mut String,
     census: &Census,
+    control_flush: &str,
 ) -> Result<String, String> {
     let reached = crate::resource::slots(plan);
     let mut depths = vec![0; reached.len()];
@@ -766,7 +767,7 @@ pub(crate) fn instances(
                 view = code_replace(
                     &view,
                     &body,
-                    &format!("{{const p{}=e.target.value;{body}}}", h.args.len),
+                    &crate::control_emission::routed_payload(h.args.len, &body),
                 );
             }
         }
@@ -822,7 +823,7 @@ pub(crate) fn instances(
     head.push_str(&format!("const routeDepth={};{runtime}", json!(depths)));
     let routed = plan.router.is_some() && (census.development || enabled(plan));
     let commit = format!(
-        "patch(r,prepared);{}",
+        "patch(r,prepared);{control_flush}{}",
         commit_call(routed, visit_state(plan))
     );
     *tail = checked_route_hooks(std::mem::take(tail), &[
