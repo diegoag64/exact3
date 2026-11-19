@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 #[test]
-fn blocking_queue_check_reports_independent_refusals_in_one_verdict() {
+fn queue_check_reports_independent_refusals_in_one_verdict() {
     let fixture = LandingFixture::with_inputs(COUNTED_ROW, |_| {});
     fixture.add_owner(".gitattributes", "fixture");
     fixture.write(".gitattributes", "growth merge=union\n");
@@ -382,7 +382,7 @@ fn queue_reasons(verdict: &serde_json::Value) -> Vec<&str> {
 }
 
 #[test]
-fn blocking_queue_preview_preserves_state_on_success_and_refusal() {
+fn queue_preview_preserves_state_on_success_and_refusal() {
     let fixture = LandingFixture::with_inputs(COUNTED_ROW, |_| {});
     fixture.write("app/src/lib.rs", "pub fn value() -> u8 { 2 }\n");
     fixture.commit(fixture.root());
@@ -414,7 +414,7 @@ fn blocking_queue_preview_preserves_state_on_success_and_refusal() {
 }
 
 #[test]
-fn blocking_queue_admission_and_full_preview_at_one_and_eight_units() {
+fn queue_admission_and_full_preview_at_one_and_eight_units() {
     for count in [1, 8] {
         let fixture = LandingFixture::with_inputs(COUNTED_ROW, |fixture| {
             fixture.write(

@@ -7,19 +7,31 @@ const MAIN_WORKSPACE: [&str; 3] = [
 ];
 
 #[test]
-fn macos_keeps_the_real_hourly_command_list() {
+fn only_rows_that_declare_linux_leave_the_real_macos_command_list() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let units = Units::load(root, None).unwrap();
     let linux = commands_for(&units, Platform::Linux);
     let macos = commands_for(&units, Platform::Macos);
-    assert!(linux.is_empty(), "{} commands moved to Linux", linux.len());
-    assert_eq!(ordered(&macos), ordered(&super::commands(&units)));
+    let mut expected = super::commands(&units);
+    let scheduled: Vec<&str> = expected.iter().flat_map(|c| &c.units).map(String::as_str).collect();
+    let declared: std::collections::BTreeSet<&str> = units
+        .units
+        .iter()
+        .filter(|u| u.platform == Some(Platform::Linux) && scheduled.contains(&u.id.as_str()))
+        .map(|u| u.id.as_str())
+        .collect();
+    let moved: std::collections::BTreeSet<&str> =
+        linux.iter().flat_map(|c| &c.units).map(String::as_str).collect();
+    assert_eq!(moved, declared);
+    let mut index = 0;
+    expected.retain_mut(|command| {
+        command.units.retain(|id| !declared.contains(id.as_str()));
+        index += 1;
+        index <= MAIN_WORKSPACE.len() || !command.units.is_empty()
+    });
+    assert_eq!(ordered(&macos), ordered(&expected));
     let rows: usize = macos.iter().map(|command| command.units.len()).sum();
-    let pinned = units.units.iter().filter(|u| u.platform == Some(Platform::Macos)).count();
-    println!(
-        "macOS: {} commands, {rows} declared rows, {pinned} marked macOS; Linux: 0",
-        macos.len()
-    );
+    println!("macOS: {} commands, {rows} declared rows; Linux: {} rows", macos.len(), moved.len());
 }
 
 #[test]
