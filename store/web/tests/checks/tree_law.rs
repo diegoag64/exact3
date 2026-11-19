@@ -27,7 +27,7 @@ fn written(
     let mut slices = Slices::default();
     slices.drain(&volume, &mut store)?;
     assert_eq!(slices.publications, 1);
-    let run = store.state.run.unwrap().number;
+    let run = store.state.runs[0].unwrap().number;
     Ok((volume, run))
 }
 
@@ -116,9 +116,9 @@ fn traced(
 }
 
 /// The pages below the root of a run of `blocks` blocks under these 40-byte keys, and its
-/// depth: 75 leaf entries of 54 bytes to a page, and 70 entries of 58 bytes above.
+/// depth: 58 leaf entries of 70 bytes to a page, and 70 entries of 58 bytes above.
 fn shape(blocks: u64) -> (u64, usize) {
-    let (mut level, mut pages, mut depth) = (blocks.div_ceil(75), 0, 1);
+    let (mut level, mut pages, mut depth) = (blocks.div_ceil(58), 0, 1);
     while level > 1 {
         pages += level;
         level = level.div_ceil(70);
@@ -143,7 +143,7 @@ fn read_law(
     let mut directory = WebDirectory::with_options(volume.clone(), options).unwrap();
     directory.defect = defect;
     let store = directory.open(Path::new(""), 1).unwrap();
-    let held = store.run.as_ref().unwrap();
+    let held = store.runs.first().unwrap();
     let index_at = 16 + held.data_bytes();
     let blocks = u64::from(rows).div_ceil(11);
     let (pages, depth) = shape(blocks);
@@ -170,7 +170,7 @@ fn read_law(
     // A batched get reads each block and each page its keys reach once: here six blocks
     // under one leaf page, and then keys across the whole run.
     let near: Vec<_> = (0..64u32)
-        .map(|i| key_bytes(rows / 4 * 3 / 825 * 825 + i * 31 % 66))
+        .map(|i| key_bytes(rows / 4 * 3 / 638 * 638 + i * 31 % 66))
         .collect();
     let near: Vec<_> = near.iter().map(|key| key.as_slice()).collect();
     let together =
@@ -247,7 +247,7 @@ fn read_law(
     // After 10,000 scattered gets a run holds its root and at most the bound in pages.
     let root = held.held().0;
     let store = directory.open(Path::new(""), 2).unwrap();
-    let held = store.run.as_ref().unwrap();
+    let held = store.runs.first().unwrap();
     let ((), grown, _) = crate::measure::measured(0, || {
         for index in 0..10_000u32 {
             let row = index.wrapping_mul(2_654_435_761) % rows;
@@ -317,11 +317,11 @@ fn deep_law(defect: Defect) -> Result<(), &'static str> {
     }
     store.commit(&Batch::default(), Durability::Strict).unwrap();
     Slices::default().drain(&volume, &mut store)?;
-    let run = store.state.run.unwrap().number;
+    let run = store.state.runs[0].unwrap().number;
     drop(store);
     directory.defect = defect;
     let store = directory.open(Path::new(""), 2).unwrap();
-    let held = store.run.as_ref().unwrap();
+    let held = store.runs.first().unwrap();
     let index_at = held.data_bytes() + 16;
     assert_eq!(held.depth(), 6);
     let pages = 223 + 75 + 25 + 9 + 3;
@@ -356,7 +356,8 @@ fn deep_law(defect: Defect) -> Result<(), &'static str> {
     });
     println!("2000 rows of 1,024-byte keys, depth 6, no cache | two gets: {get:?} | ranges: {ranges:?} | 64 keys: {many:?}");
     let whole = (pages, 667, false);
-    if get != (10, 2, false)
+    // The second get's key is above every key: its block's filter answers, and no block is read.
+    if get != (10, 1, false)
         || ranges != [whole, whole]
         || many.0 > 64 * 5
         || many.1 != 64
@@ -399,7 +400,7 @@ fn shaped(seal: bool, edit: impl FnOnce(&mut [u8], &mut [u8])) -> Volume {
     let (volume, run) = settled(1_000, options());
     let mut files = volume.bytes.borrow().clone();
     let mut bytes = files[&run].clone();
-    let footer = bytes.len() - 32;
+    let footer = bytes.len() - 40;
     let root = footer - u16::from_le_bytes([bytes[footer + 4], bytes[footer + 5]]) as usize;
     // The root's two entries: a key length, an offset, a length, a checksum and a 40-byte key.
     assert_eq!(footer - root, 2 * 58 + 4);
@@ -422,12 +423,13 @@ fn shaped(seal: bool, edit: impl FnOnce(&mut [u8], &mut [u8])) -> Volume {
         }
         let sum = put(&mut bytes, footer - 4, root..footer - 4);
         bytes[footer + 8..footer + 12].copy_from_slice(&sum);
-        let sum = put(&mut bytes, footer + 28, footer..footer + 28);
+        let sum = put(&mut bytes, footer + 36, footer..footer + 36);
         for slot in [0, 1] {
             let slot = files.get_mut(&slot).unwrap();
-            if u32_at(slot, 36) == Some(run) {
-                slot[48..52].copy_from_slice(&sum);
-                let end = 64 + 4 * u32_at(slot, 52).unwrap() as usize;
+            // The slot lists this one run: its number, length and footer checksum from 40.
+            if (u32_at(slot, 36), u32_at(slot, 40)) == (Some(1), Some(run)) {
+                slot[52..56].copy_from_slice(&sum);
+                let end = 68 + 4 * u32_at(slot, 56).unwrap() as usize;
                 let sum = checksum(&[&slot[..end]]).to_le_bytes();
                 slot[end..end + 4].copy_from_slice(&sum);
             }
@@ -448,16 +450,16 @@ fn answer(volume: &Volume, defect: Defect, row: u32) -> Result<bool, Refusal> {
 /// A page is refused by the reads that reach it and by no other, for a wrong checksum, a
 /// first key that is not its parent's separator and a key outside its parent's bracket.
 fn page_law(defect: Defect) -> Result<(), &'static str> {
-    // The first page names blocks 0 to 74, whose rows are 0 to 824, and the second the rest.
+    // The first page names blocks 0 to 57, whose rows are 0 to 637, and the second the rest.
     let cases = [
         // One bit of the first page's last key, under checksums that no longer hold.
         (
             shaped(false, |first, _| *first.last_mut().unwrap() ^= 1),
-            813,
+            630,
             999,
             "run index page checksum failed",
         ),
-        // The second page names the first page's first sixteen blocks.
+        // The second page names the first page's first blocks.
         (
             shaped(true, |first, second| {
                 second.copy_from_slice(&first[..second.len()])
@@ -469,10 +471,10 @@ fn page_law(defect: Defect) -> Result<(), &'static str> {
         // The first page's last key is at the second page's separator.
         (
             shaped(true, |first, second| {
-                let (at, key) = (first.len() - 40, &second[14..54]);
+                let (at, key) = (first.len() - 40, &second[30..70]);
                 first[at..].copy_from_slice(key);
             }),
-            820,
+            633,
             999,
             "run index page failed validation",
         ),
@@ -523,14 +525,14 @@ fn shape_written(rows: u32, key: usize, value: usize) -> (usize, usize, u64) {
     let value = vec![0; value];
     for row in 0..rows {
         name[..4].copy_from_slice(&row.to_be_bytes());
-        if !block.fits(&name, &value) {
+        if !block.fits(&name, Some(&value)) {
             at += std::mem::take(&mut block)
                 .finish(at, &mut tree)
                 .unwrap()
                 .len() as u64;
             blocks += 1;
         }
-        block.push(&name, &value);
+        block.push(&name, Some(&value));
     }
     at += block.finish(at, &mut tree).unwrap().len() as u64;
     while let Some(page) = tree.page(at) {
@@ -540,7 +542,7 @@ fn shape_written(rows: u32, key: usize, value: usize) -> (usize, usize, u64) {
         );
         at += page.len() as u64;
     }
-    let (footer, _) = tree.footer(at, rows.into(), key, 1).unwrap();
+    let (footer, _) = tree.footer(at, (rows.into(), 0), key, 1).unwrap();
     let word = |at: usize| usize::from(u16::from_le_bytes([footer[at], footer[at + 1]]));
     (word(6), word(4), blocks + 1)
 }
@@ -558,8 +560,8 @@ fn the_writer_makes_the_shapes_the_text_states() {
 #[ignore = "large retained byte-store run"]
 fn hourly_the_writer_makes_the_shapes_the_text_states() {
     for (rows, key, value, want) in [
-        (512_000, 40, 300, (3, 526, 46_546)),
-        (1_000_000, 40, 300, (3, 1_048, 90_910)),
+        (512_000, 40, 300, (3, 700, 46_546)),
+        (1_000_000, 40, 300, (3, 1_338, 90_910)),
         (1_000_000, 1_024, 300, (12, 2_088, 333_334)),
     ] {
         let found = shape_written(rows, key, value);
@@ -588,7 +590,7 @@ fn reading_of_run_costs() {
         let time = Instant::now();
         Slices::default().drain(&volume, &mut store).unwrap();
         let rewrite = volume.counts.get();
-        let run = store.state.run.unwrap();
+        let run = store.state.runs[0].unwrap();
         println!(
             "{rows} rows | rewrite: {} B written in {} writes, {} file calls, {} flushes, run {} B, {:?}",
             rewrite.written_bytes,

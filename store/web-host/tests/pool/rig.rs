@@ -97,7 +97,9 @@ impl FileLayer for Raw {
         let call = trace.calls.total();
         trace.writes.push((call, file, at, bytes.len()));
         if file < 2 {
-            trace.manifest_logs = u32::from_le_bytes(bytes[52..56].try_into().unwrap());
+            // The count of logs follows the list of runs.
+            let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+            trace.manifest_logs = word(40 + 16 * word(36) as usize);
         }
         if let Some(limit) = trace.limit {
             let mut disk = self.disk.clone();

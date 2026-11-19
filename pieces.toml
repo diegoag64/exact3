@@ -1286,6 +1286,7 @@ interface = "store/reader/src/lib.rs"
 ceiling = 600
 grow = [
     [55, "A run's index is a tree of pages (LLP 1172.026.004.000 §7), and the reader verifies every page of every level against the entry that names it, with the footer's root and depth, where it verified one list of entries"],
+    [46, "A manifest lists up to four runs, a run holds deletes its footer counts, and a leaf entry holds its block's filter (LLP 1172.026.004.000 §6 and §7): the reader reads the list and its order, lets the newest entry of a key decide it, and rebuilds each block's filter"],
 ]
 
 [[piece]]
@@ -1299,6 +1300,7 @@ grow = [
     [157, "An open's law (LLP 1172.026.004 §5): the memtable as buffers and ordered 16-byte handles (211 lines), a replay that reads the log 256 KiB a call and verifies and copies from that window (110), and the eight-table checksum a replay builds (23). The map of owned keys and values, the reader of a unit a call, the replay's scratch buffer and the sliced drop of a frozen memtable are deleted (63)."],
     [12, "The writer check before a rewrite slice's write, and `claim`, the check alone, which a host makes before it serves a file request after a maintenance call that wrote nothing (LLP 1172.026.004.000 §1)."],
     [446, "A run's index is a tree of pages read on demand (LLP 1172.026.004.000 §7): the page rule, the path a read holds from the root, the cache of pages bounded in bytes, a cursor that walks the tree, and a writer that makes the levels in slices. The flat index, its positions and its partition are deleted. The tree is 446 lines over the 2,870 it began from; 124 of them are the room under 2,994 that an open's law was also counted against"],
+    [197, "A store reads through a list of up to four runs (LLP 1172.026.004.000 §6 and §7): the list in the manifest and its order at open, deletes in a run and their count, the filter in each leaf entry and the point read that consults it, a range and a job that merge every listed run, and one job over a contiguous stretch of the list. The single run of the manifest, of the reads and of the rewrite is deleted."],
 ]
 
 [[piece]]

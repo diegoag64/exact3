@@ -1,4 +1,5 @@
 use super::format::{boundary, damage, file_error, header, ENTRY_HEADER, UNIT};
+use super::manifest::MAX_RUNS;
 use super::run::{self, BlockBuilder, Cursor, Run, Tree};
 use super::{advance, log, publish, required_writer, Rows, WebStore};
 use exact_store_api::{Bound, Refusal};
@@ -13,16 +14,41 @@ enum Stage {
     Ready { checksum: u32 },
 }
 
+/// What a job takes: the frozen memtable or not, and the runs from `from` up to `to` in
+/// the list. Its one output takes their place. With the frozen memtable the stretch
+/// begins at the newest run, and without it the stretch is two runs or more.
+#[derive(Clone, Copy)]
+pub(crate) struct Job {
+    pub(crate) frozen: bool,
+    pub(crate) from: usize,
+    pub(crate) to: usize,
+}
+
+impl Job {
+    /// The frozen memtable and every run of a list of `runs`.
+    pub(crate) fn all(runs: usize) -> Self {
+        Self {
+            frozen: true,
+            from: 0,
+            to: runs,
+        }
+    }
+}
+
 pub(crate) struct Rewrite {
     pub(crate) file: FileNumber,
     pub(crate) offset: u64,
+    pub(crate) job: Job,
+    /// The output is the oldest run of the list it leaves, so it keeps no delete.
+    oldest: bool,
     last: u64,
     rows: u64,
+    deletes: u64,
     max_key: usize,
     flushed: u64,
     stage: Stage,
     after: Vec<u8>,
-    cursor: Cursor,
+    cursors: [Cursor; MAX_RUNS],
     block: BlockBuilder,
     tree: Tree,
     pending: Vec<u8>,
@@ -30,17 +56,20 @@ pub(crate) struct Rewrite {
 }
 
 impl Rewrite {
-    pub(crate) fn new(file: FileNumber, last: u64) -> Self {
+    pub(crate) fn new(file: FileNumber, last: u64, job: Job, oldest: bool) -> Self {
         Self {
             file,
+            job,
+            oldest,
             last,
             rows: 0,
+            deletes: 0,
             max_key: 0,
             flushed: 0,
             offset: 0,
             stage: Stage::Rows,
             after: Vec::new(),
-            cursor: Cursor::new(false, false),
+            cursors: std::array::from_fn(|_| Cursor::new(false, false)),
             block: BlockBuilder::default(),
             tree: Tree::default(),
             pending: header(3),
@@ -56,7 +85,7 @@ impl Rewrite {
     fn slice(
         &mut self,
         files: &mut impl FileLayer,
-        run: Option<&Run>,
+        runs: &[Run],
         frozen: &Rows,
         budget: usize,
         #[cfg(test)] defect: super::checks::Defect,
@@ -72,7 +101,7 @@ impl Rewrite {
             && self.written > 0
             && self.written < self.pending.len()
         {
-            self.cursor.advance();
+            self.cursors[0].advance();
         }
         let flush_bytes = RUN_FLUSH_BYTES;
         #[cfg(test)]
@@ -112,8 +141,8 @@ impl Rewrite {
                     if input == 0 {
                         break;
                     }
-                    if let Some(run) = run {
-                        self.cursor.load(
+                    for (cursor, run) in self.cursors.iter_mut().zip(runs) {
+                        cursor.load(
                             run,
                             files,
                             (Bound::Unbounded, Bound::Unbounded),
@@ -121,34 +150,47 @@ impl Rewrite {
                             defect,
                         )?;
                     }
-                    let old = self.cursor.entry();
+                    let held = || self.cursors.iter().filter_map(Cursor::entry);
                     let frozen = edits.peek().copied();
-                    let key = match (old.map(|(key, _)| key), frozen.map(|(key, _)| key)) {
-                        (Some(a), Some(b)) => a.min(b),
-                        (Some(key), None) | (None, Some(key)) => key,
-                        (None, None) => {
-                            if !self.block.bytes.is_empty() {
-                                self.queue_block()?;
-                            }
-                            self.stage = Stage::Index;
-                            continue;
+                    let Some(key) = held().chain(frozen).map(|(key, _)| key).min() else {
+                        if !self.block.bytes.is_empty() {
+                            self.queue_block()?;
                         }
+                        self.stage = Stage::Index;
+                        continue;
                     };
-                    let old = old.filter(|(candidate, _)| *candidate == key);
+                    // The newest input that holds the key decides: the frozen memtable,
+                    // then the runs newest first. `dead` is what the others hold for it.
                     let frozen = frozen.filter(|(candidate, _)| *candidate == key);
-                    let value = match frozen {
-                        Some((_, value)) => value,
-                        None => old.map(|(_, value)| value),
+                    let mut old = held().filter(|(candidate, _)| *candidate == key);
+                    let older = old.next();
+                    let (value, mut dead) = match frozen {
+                        Some((_, value)) => (
+                            value,
+                            older.map_or(0, |(_, value)| value.map_or(0, <[u8]>::len)),
+                        ),
+                        None => (older.and_then(|(_, value)| value), 0),
                     };
+                    dead += old
+                        .map(|(_, value)| value.map_or(0, <[u8]>::len))
+                        .sum::<usize>();
                     #[cfg(test)]
-                    let value = match (defect, frozen, old) {
+                    let value = match (defect, frozen, older) {
                         (super::checks::Defect::KeepDeleted, Some((_, None)), Some((_, old))) => {
-                            Some(old)
+                            old
                         }
                         (super::checks::Defect::DropFrozen, Some((_, Some(_))), None) => None,
                         _ => value,
                     };
-                    if let Some(value) = value {
+                    // A delete is kept while an older run may hold its key.
+                    let kept = value.is_some() || !self.oldest;
+                    #[cfg(test)]
+                    let kept = match defect {
+                        super::checks::Defect::DropFrozen => value.is_some() || frozen.is_none(),
+                        super::checks::Defect::MergeDropsDelete => value.is_some(),
+                        _ => kept,
+                    };
+                    if kept {
                         if !self.block.fits(key, value) {
                             self.queue_block()?;
                             continue;
@@ -156,18 +198,20 @@ impl Rewrite {
                         self.block.push(key, value);
                         self.max_key = self.max_key.max(key.len());
                         self.rows = self.rows.checked_add(1).ok_or(Refusal::Full)?;
+                        self.deletes += u64::from(value.is_none());
                     }
-                    let charge = ENTRY_HEADER
-                        + key.len()
-                        + value.map_or(0, <[u8]>::len)
-                        + old
-                            .filter(|_| frozen.is_some())
-                            .map_or(0, |(_, value)| value.len());
+                    let charge = ENTRY_HEADER + key.len() + value.map_or(0, <[u8]>::len) + dead;
                     input = input.saturating_sub(charge);
                     self.after.clear();
                     self.after.extend(key);
-                    if old.is_some() {
-                        self.cursor.advance();
+                    let after = &self.after[..];
+                    let matched: [bool; MAX_RUNS] = std::array::from_fn(
+                        |at| matches!(self.cursors[at].entry(), Some((key, _)) if key == after),
+                    );
+                    for (cursor, matched) in self.cursors.iter_mut().zip(matched) {
+                        if matched {
+                            cursor.advance();
+                        }
                     }
                     if frozen.is_some() {
                         edits.next();
@@ -180,7 +224,12 @@ impl Rewrite {
                     None => {
                         let (footer, checksum) = self
                             .tree
-                            .footer(self.offset, self.rows, self.max_key, self.last)
+                            .footer(
+                                self.offset,
+                                (self.rows, self.deletes),
+                                self.max_key,
+                                self.last,
+                            )
                             .ok_or(Refusal::Full)?;
                         self.stage = Stage::Ready { checksum };
                         self.pending = footer;
@@ -230,6 +279,10 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         } else {
             extent_trigger
         };
+        #[cfg(test)]
+        if self.plan.is_some() {
+            return true;
+        }
         self.rewrite.is_some()
             || self.retired.is_some()
             || self.uncompacted() > extent_trigger
@@ -238,7 +291,7 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
     }
 
     pub(crate) fn record_rewrite_due(&self) -> bool {
-        let run = self.run.as_ref().map_or(0, |run| run.file.length);
+        let run: u64 = self.runs.iter().map(|run| run.file.length).sum();
         let record_bytes = self.log.record_bytes;
         #[cfg(test)]
         let record_bytes = if self.defect == super::checks::Defect::PaddedTrigger {
@@ -296,7 +349,16 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
             });
         }
         if self.rewrite.is_none() {
-            return self.freeze_step();
+            let job = self.choose();
+            if job.frozen {
+                return self.freeze_step(job);
+            }
+            // A job of runs alone freezes nothing: it takes the first file asked for ahead.
+            let [output, ..] = self.requests.needed[..] else {
+                return Err(Refusal::Full);
+            };
+            self.begin(output, self.runs[job.from].last, job);
+            return Ok(Slice::More);
         }
         let rewrite = self
             .rewrite
@@ -326,7 +388,7 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         )?;
         rewrite.slice(
             files,
-            self.run.as_ref(),
+            &self.runs[rewrite.job.from..rewrite.job.to],
             &self.frozen,
             self.options.slice_bytes,
             #[cfg(test)]
@@ -335,9 +397,7 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         #[cfg(test)]
         if self.defect == super::checks::Defect::EarlyReclaim && rewrite.ready().is_some() {
             self.requests.finished.extend(
-                [self.state.frozen, self.state.run.map(|run| run.number)]
-                    .into_iter()
-                    .flatten(),
+                (self.state.frozen.into_iter()).chain(self.state.runs().map(|run| run.number)),
             );
         }
         Ok(Slice::More)
@@ -369,7 +429,26 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         Ok(())
     }
 
-    fn freeze_step(&mut self) -> Result<Slice, Refusal> {
+    /// The job maintenance starts next: the frozen memtable and every run, so the store
+    /// it alone maintains keeps one run. A policy of levels replaces this choice.
+    fn choose(&self) -> Job {
+        #[cfg(test)]
+        if let Some(job) = self.plan {
+            return job;
+        }
+        Job::all(self.runs.len())
+    }
+
+    fn begin(&mut self, output: FileNumber, last: u64, job: Job) {
+        let oldest = job.to == self.runs.len();
+        self.rewrite = Some(Rewrite::new(output, last, job, oldest));
+        #[cfg(test)]
+        {
+            self.plan = None;
+        }
+    }
+
+    fn freeze_step(&mut self, job: Job) -> Result<Slice, Refusal> {
         let [file, output] = self.requests.needed[..] else {
             return Err(Refusal::Full);
         };
@@ -439,7 +518,7 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         } else {
             self.slot
         };
-        self.rewrite = Some(Rewrite::new(output, self.log.number));
+        self.begin(output, self.log.number, job);
         self.pressed = false;
         self.frozen = std::mem::take(&mut self.rows);
         self.frozen_extent = end;
@@ -460,11 +539,25 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
             .state
             .next
             .max(file.number.checked_add(1).ok_or(Refusal::Full)?);
+        // The output takes its inputs' place in the list, in one publish.
+        let job = rewrite.job;
+        let old = self.state.runs;
+        let mut runs = [None; MAX_RUNS];
+        let output = [Some(file)];
+        let list = old[..job.from].iter().chain(&output);
+        for (place, run) in runs.iter_mut().zip(list.chain(&old[job.to..])) {
+            *place = *run;
+        }
+        let (first, frozen) = if job.frozen {
+            (rewrite.last.checked_add(1).ok_or(Refusal::Full)?, None)
+        } else {
+            (self.state.first, self.state.frozen)
+        };
         let state = super::Manifest {
             next,
-            first: rewrite.last.checked_add(1).ok_or(Refusal::Full)?,
-            run: Some(file),
-            frozen: None,
+            first,
+            runs,
+            frozen,
             ..advance(self.state, self.state.epoch, self.state.log)?
         };
         let files = self.files.get_mut();
@@ -500,21 +593,28 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
             .rewrite
             .take()
             .ok_or_else(|| damage("published run lost its index"))?;
-        self.run = Some(
-            rewrite
-                .tree
-                .run(file, rewrite.max_key, self.options.index_cache_bytes),
-        );
-        // The frozen memtable is a few buffers, so it is dropped here in one step.
-        self.retired = Some([self.state.frozen, self.state.run.map(|run| run.number)]);
-        self.frozen = Rows::default();
-        if let Some(file) = self.state.frozen {
-            self.quota.retire(file, self.frozen_extent);
+        let shape = (rewrite.max_key, rewrite.last, rewrite.deletes);
+        let run = rewrite
+            .tree
+            .run(file, shape, self.options.index_cache_bytes);
+        let mut retired = [None; MAX_RUNS + 1];
+        if job.frozen {
+            // The frozen memtable is a few buffers, so it is dropped here in one step.
+            retired[MAX_RUNS] = self.state.frozen;
+            self.frozen = Rows::default();
+            if let Some(file) = self.state.frozen {
+                self.quota.retire(file, self.frozen_extent);
+            }
+            self.frozen_extent = 0;
         }
-        if let Some(old_run) = self.state.run {
-            self.quota.retire(old_run.number, old_run.length);
+        for (place, old) in retired
+            .iter_mut()
+            .zip(self.runs.splice(job.from..job.to, [run]))
+        {
+            *place = Some(old.file.number);
+            self.quota.retire(old.file.number, old.file.length);
         }
-        self.frozen_extent = 0;
+        self.retired = Some(retired);
         self.state = state;
         self.slot = slot;
         Ok(())

@@ -183,7 +183,9 @@ impl FileLayer for Handles {
         self.mutation(result)?;
         let mut trace = self.rig.trace.borrow_mut();
         if file < 2 {
-            trace.manifest_logs = u32::from_le_bytes(data[52..56].try_into().unwrap());
+            // The count of logs follows the list of runs.
+            let word = |at: usize| u32::from_le_bytes(data[at..at + 4].try_into().unwrap());
+            trace.manifest_logs = word(40 + 16 * word(36) as usize);
             trace
                 .manifests
                 .push(u64::from_le_bytes(data[16..24].try_into().unwrap()));

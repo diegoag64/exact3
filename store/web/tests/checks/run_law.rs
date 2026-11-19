@@ -50,7 +50,7 @@ impl Slices {
     ) -> Result<(), &'static str> {
         for _ in 0..65_536 {
             volume.serve(store);
-            let prior = store.state.run;
+            let prior = store.state.runs[0];
             let freeze = store.owes_work() && store.rewrite.is_none() && store.retired.is_none();
             let budget = store.options.slice_bytes as u64;
             let (flush_limit, write_limit, call_limit) = if freeze {
@@ -84,7 +84,7 @@ impl Slices {
             if calls > call_limit {
                 return Err(SLICE_CALLS);
             }
-            if prior != store.state.run {
+            if prior != store.state.runs[0] {
                 self.publications += 1;
             }
             if !more {
@@ -119,8 +119,8 @@ fn law(rows: u32, defect: Defect, churn_all: bool) -> Result<(), &'static str> {
     let mut initial = Slices::default();
     initial.drain(&volume, &mut store)?;
     assert_eq!(initial.publications, 1);
-    let file = store.state.run.unwrap();
-    let actual_run = store.run.as_ref().unwrap();
+    let file = store.state.runs[0].unwrap();
+    let actual_run = store.runs.first().unwrap();
     let blocks = u64::from(rows).div_ceil(PER_BLOCK);
     assert_eq!(
         actual_run.data_bytes(),
@@ -228,7 +228,7 @@ fn law(rows: u32, defect: Defect, churn_all: bool) -> Result<(), &'static str> {
 
     println!(
         "{rows} rows | index: {blocks} blocks, depth {depth}, {:?} B held in the root and the cache",
-        store.run.as_ref().unwrap().held()
+        store.runs.first().unwrap().held()
     );
     for reverse in [false, true] {
         for (limit, visited, reads) in [(1, 1, 1), (usize::MAX, (2 * PER_BLOCK) as usize, 2)] {
@@ -317,7 +317,7 @@ fn law(rows: u32, defect: Defect, churn_all: bool) -> Result<(), &'static str> {
     // Read near the ordinary rewrite threshold without starting another rewrite.
     let trigger = options
         .rewrite_floor
-        .max(store.state.run.unwrap().length / options.rewrite_ratio.get());
+        .max(store.state.runs[0].unwrap().length / options.rewrite_ratio.get());
     let extra = (trigger
         .saturating_sub(store.log.record_bytes)
         .saturating_sub(4096)
@@ -332,14 +332,14 @@ fn law(rows: u32, defect: Defect, churn_all: bool) -> Result<(), &'static str> {
             .unwrap();
     }
     let live = store.live();
-    let run = store.state.run.unwrap();
+    let run = store.state.runs[0].unwrap();
     directory.close(store).unwrap();
     // Both writer epochs open the same image, including the relaxed appends.
     let run_image = std::mem::take(&mut *volume.bytes.borrow_mut());
     let log_bytes = run_image[&live].len() as u64;
-    let footer = &run_image[&run.number][run.length as usize - 32..];
+    let footer = &run_image[&run.number][run.length as usize - 40..];
     let root_len = u16::from_le_bytes([footer[4], footer[5]]) as usize;
-    let root_at = run.length - 32 - root_len as u64;
+    let root_at = run.length - 40 - root_len as u64;
     println!("{rows} rows | get: {} block, {point_time:?} | range: {range_reads} blocks, {range_time:?} | strict: {} calls, {strict_time:?} | slices: {} calls to maintain, peak {} file calls, {} B, {} flush, {:?} | churn: {} cycles, {churn_bytes} B + {charged_padding} B padding, {amplification:.3} B/B, {churn_wall:?}",
         point.reads, strict.total(), churn.slices + initial.slices,
         churn.peak_calls.max(initial.peak_calls), churn.peak_bytes.max(initial.peak_bytes),
@@ -368,11 +368,11 @@ fn law(rows: u32, defect: Defect, churn_all: bool) -> Result<(), &'static str> {
             }
         }
         let publish = u64::from(epoch == 2);
-        if run_reads != [(0, 16), (run.length - 32, 32), (root_at, root_len)]
+        if run_reads != [(0, 16), (run.length - 40, 40), (root_at, root_len)]
             || replay_bytes > 2 * log_bytes
             || (open.lengths, open.writes, open.flushes) != (4, publish, 1 + publish)
             || open.written_bytes != publish * manifest::MAX_BYTES as u64
-            || open.read_bytes > 264 + 48 + root_len as u64 + 2 * log_bytes
+            || open.read_bytes > 2 * 184 + 56 + root_len as u64 + 2 * log_bytes
             || open.trims > 2
         {
             return Err(OPEN);
@@ -395,7 +395,7 @@ fn law(rows: u32, defect: Defect, churn_all: bool) -> Result<(), &'static str> {
             assert!(freed.bytes <= 0);
             freed.bytes.unsigned_abs()
         });
-        let index = store.run.as_ref().unwrap().held();
+        let index = store.runs.first().unwrap().held();
         println!("{rows} rows | open epoch {epoch}: {} file calls, {} B read, {} B written, {} flushes, {open_wall:?} | logs: {log_bytes} B, index: {index:?} B, live memtable: {live_held} B ({memtable} B payload), frozen: {frozen_held} B ({frozen} B payload)",
             open.total(), open.read_bytes, open.written_bytes, open.flushes);
         assert_eq!(frozen, 0);

@@ -128,7 +128,7 @@ fn agree(
     let reader = read(&reader_files(&numbered));
     census.images += 1;
     if let Outcome::Store(store) = &reader {
-        census.runs += usize::from(store.run.is_some());
+        census.runs += usize::from(!store.runs.is_empty());
         census.debris += usize::from(!store.debris.is_empty());
     }
     let wanted = match reader {

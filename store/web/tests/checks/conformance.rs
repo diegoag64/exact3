@@ -64,9 +64,9 @@ impl Store for Maintained {
     }
 
     fn maintain(&mut self) -> Result<bool, Refusal> {
-        let previous = self.store.state.run;
+        let previous = self.store.state.runs[0];
         let owes = self.store.maintain()?;
-        if self.store.state.run != previous {
+        if self.store.state.runs[0] != previous {
             self.published.set(self.published.get() + 1);
         }
         self.serve();
@@ -627,7 +627,7 @@ fn compare_small_slices(rows: u8, defect: Defect) -> Result<usize, &'static str>
             break;
         }
     }
-    let previous = store.state.run.unwrap();
+    let previous = store.state.runs[0].unwrap();
     commit(
         &mut store,
         &mut expected,
@@ -671,7 +671,7 @@ fn compare_small_slices(rows: u8, defect: Defect) -> Result<usize, &'static str>
         }
     }
     assert!(settled, "rewrite still owes work at the slice limit");
-    assert_ne!(store.state.run, Some(previous));
+    assert_ne!(store.state.runs[0], Some(previous));
     assert!(
         resume_steps >= 32 && edits == 3,
         "{resume_steps} resumed, {edits} interleaved"
@@ -680,7 +680,7 @@ fn compare_small_slices(rows: u8, defect: Defect) -> Result<usize, &'static str>
     let store = driver.open(path, 2).unwrap();
     compare(&store, &expected)?;
     comparisons += 1;
-    println!("{rows} rows at a 132-byte slice: {comparisons} comparisons, {resume_steps} resumed slices, {edits} interleaved commits");
+    println!("{rows} rows at a 184-byte slice: {comparisons} comparisons, {resume_steps} resumed slices, {edits} interleaved commits");
     Ok(comparisons)
 }
 
@@ -699,5 +699,206 @@ fn seeded_partial_rewrite_loses_a_resumed_row() {
             Err(RESUMED_ROWS)
         );
         println!("{rows} rows: {RESUMED_ROWS}");
+    }
+}
+
+/// What the hook's jobs did under the reference's script. The kinds are a flush on top,
+/// a flush with the newest run, a flush with every run of two or more, the two newest
+/// runs and the two oldest.
+#[derive(Debug, Default)]
+struct JobCensus {
+    started: [usize; 5],
+    published: [usize; 5],
+    /// Reads by the count of runs listed, and by each place above the oldest whose run
+    /// held a delete.
+    reads: [usize; 5],
+    deletes: [usize; 3],
+    /// Reads made while a job was under way.
+    inside: usize,
+}
+
+struct WithJobs {
+    driver: Driver,
+    census: Rc<RefCell<JobCensus>>,
+    word: Rc<Cell<u64>>,
+}
+
+struct Hooked {
+    store: WebStore<CountedFiles>,
+    census: Rc<RefCell<JobCensus>>,
+    word: Rc<Cell<u64>>,
+    /// The kind of the chosen job that has not published.
+    pending: Option<usize>,
+}
+
+impl Hooked {
+    fn pick(&self, below: u64) -> u64 {
+        let mut word = self.word.get();
+        word ^= word << 13;
+        word ^= word >> 7;
+        word ^= word << 17;
+        self.word.set(word);
+        word % below
+    }
+
+    fn serve(&self) {
+        let files = self.store.files.borrow();
+        serve(&files.disk, &self.store, files.writers.borrow().len() == 1);
+    }
+
+    fn read(&self) {
+        let mut census = self.census.borrow_mut();
+        let runs = &self.store.runs;
+        census.reads[runs.len()] += 1;
+        census.inside += usize::from(self.store.rewrite.is_some());
+        for (place, run) in runs.iter().enumerate() {
+            census.deletes[place.min(2)] += usize::from(run.deletes != 0);
+        }
+    }
+
+    /// Up to `slices` slices of maintenance, and whether work is still owed.
+    fn advance(&mut self, slices: u64) -> Result<bool, Refusal> {
+        let mut owes = true;
+        for _ in 0..slices {
+            let listed = self.store.listed();
+            owes = self.store.maintain()?;
+            if self.store.listed() != listed {
+                if let Some(kind) = self.pending.take() {
+                    self.census.borrow_mut().published[kind] += 1;
+                }
+            }
+            self.serve();
+            if !owes {
+                break;
+            }
+        }
+        Ok(owes)
+    }
+}
+
+impl StoreDirectory for WithJobs {
+    type Handle = Hooked;
+
+    fn open(&self, dir: &Path, epoch: Epoch) -> Result<Hooked, Refusal> {
+        let store = Hooked {
+            store: self.driver.open(dir, epoch)?,
+            census: self.census.clone(),
+            word: self.word.clone(),
+            pending: None,
+        };
+        store.serve();
+        Ok(store)
+    }
+
+    fn close(&self, store: Hooked) -> Result<(), Refusal> {
+        self.driver.close(store.store)
+    }
+
+    fn destroy(&self, dir: &Path) -> Result<(), Refusal> {
+        self.driver.destroy(dir)
+    }
+}
+
+impl Store for Hooked {
+    fn get(&self, key: &[u8]) -> Result<Option<Value>, Refusal> {
+        self.read();
+        self.store.get(key)
+    }
+
+    fn get_many(&self, keys: &[&[u8]]) -> Result<Vec<Option<Value>>, Refusal> {
+        self.read();
+        self.store.get_many(keys)
+    }
+
+    fn range(
+        &self,
+        range: Range<'_>,
+        visit: &mut dyn FnMut(&[u8], &[u8]) -> bool,
+    ) -> Result<(), Refusal> {
+        self.read();
+        self.store.range(range, visit)
+    }
+
+    /// After a commit the hook chooses a job of a drawn kind where one can start, and a
+    /// drawn count of slices runs, so the script's next reads fall at any point of a job.
+    fn commit(&mut self, batch: &Batch, mode: Durability) -> Result<(), Refusal> {
+        self.store.commit(batch, mode)?;
+        self.serve();
+        let runs = self.store.runs.len();
+        let kind = [0, 0, 0, 0, 1, 2, 3, 4, 5, 5][self.pick(10) as usize];
+        let chosen = match kind {
+            0 => Some(Chosen::Flush(0)),
+            1 => Some(Chosen::Flush(1)),
+            2 if runs >= 2 => Some(Chosen::Flush(runs)),
+            3 => Some(Chosen::Newest),
+            4 => Some(Chosen::Oldest),
+            _ => None,
+        };
+        if self.pending.is_none() && chosen.is_some_and(|chosen| self.store.choose_job(chosen)) {
+            self.census.borrow_mut().started[kind] += 1;
+            self.pending = Some(kind);
+        }
+        let slices = self.pick(4);
+        self.advance(slices).map(drop)
+    }
+
+    fn maintain(&mut self) -> Result<bool, Refusal> {
+        self.advance(64)
+    }
+
+    fn space(&self) -> Result<Space, Refusal> {
+        self.store.space()
+    }
+}
+
+/// The reference's script with a job of a drawn kind chosen after its commits, in slices
+/// small enough that reads fall inside the jobs.
+fn hooked(seeds: u64, defect: Defect) -> Result<JobCensus, exact_store_conformance::Difference> {
+    let census = Rc::new(RefCell::new(JobCensus::default()));
+    for seed in 0..seeds {
+        let mut driver = directory(TestHost::default(), defect);
+        driver.inner.options.slice_bytes = 1024;
+        let factory = WithJobs {
+            driver,
+            census: census.clone(),
+            word: Rc::new(Cell::new(0x9e37_79b9_7f4a_7c15 ^ seed)),
+        };
+        drive(&factory, Path::new("web"), seed, 400)?;
+    }
+    Ok(census.take())
+}
+
+#[test]
+fn jobs_chosen_at_random_points_match_the_reference() {
+    let start = std::time::Instant::now();
+    let census = hooked(32, Defect::None).unwrap_or_else(|difference| panic!("{difference}"));
+    println!(
+        "jobs against the reference: {census:?}, {:?} wall",
+        start.elapsed()
+    );
+    assert!(
+        census.published.iter().all(|&jobs| jobs >= 16)
+            && census.reads[1..].iter().all(|&reads| reads >= 1_000)
+            && census.deletes.iter().all(|&reads| reads >= 1_000)
+            && census.inside >= 1_000,
+        "{census:?}"
+    );
+}
+
+/// Each seed is a difference from the reference in the reads the script makes.
+#[test]
+fn seeded_jobs_differ_from_the_reference() {
+    for (defect, name, operation) in [
+        (
+            Defect::MergeDropsDelete,
+            "a merge drops a delete",
+            "get_many",
+        ),
+        (Defect::ReadPastDelete, "a get passes a delete", "get_many"),
+        (Defect::RangePastDelete, "a range passes a delete", "range"),
+    ] {
+        let failure = hooked(32, defect).expect_err("a seeded job matched the reference");
+        println!("{name}: {failure}");
+        assert!(failure.operation.starts_with(operation), "{name}");
     }
 }

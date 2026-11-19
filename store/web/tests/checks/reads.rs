@@ -40,7 +40,7 @@ fn read_layers(defect: Defect) -> Result<(), &'static str> {
     let dir = Path::new("");
     let mut directory = directory(TestHost::default(), defect);
     directory.inner.options.rewrite_floor = 80;
-    directory.inner.options.slice_bytes = 132;
+    directory.inner.options.slice_bytes = 184;
     let disk = directory.prepare(dir);
     let mut store = directory.inner.open(dir, 1).unwrap();
     strict(&mut store, [put(1, 10), put(2, 20), put(3, 30), put(4, 40)]);
@@ -61,7 +61,7 @@ fn read_layers(defect: Defect) -> Result<(), &'static str> {
             break;
         }
     }
-    assert!(store.state.frozen.is_some() && store.state.run.is_some());
+    assert!(store.state.frozen.is_some() && store.state.runs[0].is_some());
     strict(
         &mut store,
         [put(3, 31), Operation::Delete(vec![4]), put(6, 60)],

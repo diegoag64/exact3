@@ -3,7 +3,11 @@ use super::run;
 use exact_store_api::{Epoch, Refusal};
 use exact_store_files::{FileLayer, FileNumber, Refusal as FileRefusal};
 
-pub(crate) const MAX_BYTES: usize = 68 + 16 * 4;
+/// The most runs a manifest lists.
+pub(crate) const MAX_RUNS: usize = 4;
+/// A slot: 40 bytes to the list of runs, 16 for each run, the count of logs, 16 logs,
+/// the first commit and the checksum.
+pub(crate) const MAX_BYTES: usize = 40 + MAX_RUNS * 16 + 4 + 16 * 4 + 12;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Manifest {
@@ -12,7 +16,8 @@ pub(crate) struct Manifest {
     pub(crate) next: FileNumber,
     pub(crate) log: Option<FileNumber>,
     pub(crate) frozen: Option<FileNumber>,
-    pub(crate) run: Option<run::File>,
+    /// The runs, newest first, with no gap before the last.
+    pub(crate) runs: [Option<run::File>; MAX_RUNS],
     pub(crate) first: u64,
 }
 
@@ -21,64 +26,79 @@ impl Manifest {
         self.first == 0
     }
 
+    pub(crate) fn runs(self) -> impl Iterator<Item = run::File> {
+        self.runs.into_iter().flatten()
+    }
+
     pub(crate) fn names(self, file: FileNumber) -> bool {
         self.log == Some(file)
             || self.frozen == Some(file)
-            || self.run.is_some_and(|run| run.number == file)
+            || self.runs().any(|run| run.number == file)
     }
 }
 
-fn payload_end(bytes: &[u8]) -> Option<usize> {
-    let count = u32_at(bytes, 52)? as usize;
-    let end = 64 + count.min(16) * 4;
-    (count <= 16
+/// Where a slot's checksum is and how many runs and logs it counts, once the counts are
+/// in bounds, the checksum holds and zeros follow it.
+fn payload_end(bytes: &[u8]) -> Option<(usize, usize, usize)> {
+    let runs = u32_at(bytes, 36)? as usize;
+    let logs_at = 40 + runs.min(MAX_RUNS) * 16;
+    let logs = u32_at(bytes, logs_at)? as usize;
+    let end = logs_at + 12 + logs.min(16) * 4;
+    (runs <= MAX_RUNS
+        && logs <= 16
         && checksum(&[bytes.get(..end)?]) == u32_at(bytes, end)?
         && bytes[end + 4..].iter().all(|&byte| byte == 0))
-    .then_some(end)
+    .then_some((end, runs, logs))
 }
 
-fn decode(bytes: &[u8], end: usize) -> Option<Manifest> {
-    let count = (end - 64) / 4;
-    let run_number = u32_at(bytes, 36)?;
-    let run_length = u64_at(bytes, 40)?;
-    let run_checksum = u32_at(bytes, 48)?;
-    let run = (run_number != 0).then_some(run::File {
-        number: run_number,
-        length: run_length,
-        checksum: run_checksum,
-    });
+fn decode(bytes: &[u8], end: usize, count: usize, logs: usize) -> Option<Manifest> {
+    let mut runs = [None; MAX_RUNS];
+    for (at, run) in runs.iter_mut().take(count).enumerate() {
+        let at = 40 + at * 16;
+        *run = Some(run::File {
+            number: u32_at(bytes, at)?,
+            length: u64_at(bytes, at + 4)?,
+            checksum: u32_at(bytes, at + 12)?,
+        });
+    }
+    let logs_at = 44 + count * 16;
     let state = Manifest {
         generation: u64_at(bytes, 16)?,
         epoch: u64_at(bytes, 24)?,
         next: u32_at(bytes, 32)?,
-        log: match count {
-            1 => Some(u32_at(bytes, 56)?),
-            2 => Some(u32_at(bytes, 60)?),
-            _ => None,
+        log: match logs {
+            0 => None,
+            _ => Some(u32_at(bytes, logs_at + (logs - 1) * 4)?),
         },
-        frozen: if count == 2 {
-            Some(u32_at(bytes, 56)?)
+        frozen: if logs == 2 {
+            Some(u32_at(bytes, logs_at)?)
         } else {
             None
         },
-        run,
+        runs,
         first: u64_at(bytes, end - 8)?,
+    };
+    let named = |file: FileNumber| (2..state.next).contains(&file);
+    let twice = |at: usize, run: run::File| {
+        Some(run.number) == state.log
+            || Some(run.number) == state.frozen
+            || state
+                .runs()
+                .take(at)
+                .any(|other| other.number == run.number)
     };
     if state.generation == 0
         || state.next < 3
-        || state.log.is_some_and(|file| file < 2 || file >= state.next)
+        || state.log.is_some_and(|file| !named(file))
         || state
             .frozen
             .is_some_and(|file| file < 2 || Some(file) >= state.log)
-        || run.is_some_and(|run| {
-            run.number < 2
-                || run.number >= state.next
-                || Some(run.number) == state.log
-                || Some(run.number) == state.frozen
-                || run.length < 52
-        })
-        || (run.is_none() && (run_length != 0 || run_checksum != 0 || state.first > 1))
-        || (state.log.is_none() && run.is_some())
+        || state
+            .runs()
+            .enumerate()
+            .any(|(at, run)| !named(run.number) || twice(at, run) || run.length < run::EMPTY)
+        || (count == 0 && state.first > 1)
+        || (state.log.is_none() && count != 0)
         || (state.destroyed() && (state.epoch != 0 || state.log.is_some()))
     {
         return None;
@@ -112,13 +132,13 @@ fn read(files: &mut impl FileLayer, slot: FileNumber) -> Result<Slot, Refusal> {
         Ok(_) | Err(Refusal::CannotRecover(_)) => return Ok(Slot::Torn),
         Err(error) => return Err(error),
     }
-    let Some(end) = payload_end(bytes).filter(|_| extent == MAX_BYTES as u64) else {
+    let Some((end, runs, logs)) = payload_end(bytes).filter(|_| extent == MAX_BYTES as u64) else {
         return Ok(Slot::Torn);
     };
-    if end > 64 + 2 * 4 {
+    if logs > 2 {
         return Err(Refusal::UnsupportedFormat { version: 1 });
     }
-    Ok(decode(bytes, end).map_or(Slot::Torn, Slot::Valid))
+    Ok(decode(bytes, end, runs, logs).map_or(Slot::Torn, Slot::Valid))
 }
 
 pub(crate) fn latest(
@@ -147,12 +167,12 @@ pub(crate) fn write(
     bytes.extend(manifest.generation.to_le_bytes());
     bytes.extend(manifest.epoch.to_le_bytes());
     bytes.extend(manifest.next.to_le_bytes());
-    let (run, length, footer) = manifest
-        .run
-        .map_or((0, 0, 0), |run| (run.number, run.length, run.checksum));
-    bytes.extend(run.to_le_bytes());
-    bytes.extend(length.to_le_bytes());
-    bytes.extend(footer.to_le_bytes());
+    bytes.extend((manifest.runs().count() as u32).to_le_bytes());
+    for run in manifest.runs() {
+        bytes.extend(run.number.to_le_bytes());
+        bytes.extend(run.length.to_le_bytes());
+        bytes.extend(run.checksum.to_le_bytes());
+    }
     let count = u32::from(manifest.log.is_some()) + u32::from(manifest.frozen.is_some());
     bytes.extend(count.to_le_bytes());
     for log in [manifest.frozen, manifest.log].into_iter().flatten() {

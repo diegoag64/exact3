@@ -196,75 +196,123 @@ fn points(store: &impl Store, wanted: &Rows) -> Option<Difference> {
     })
 }
 
+/// LLP 1172.026.004.000 §7, "The filter": the 128 bits a block's keys set.
+fn filter_of<'a>(keys: impl Iterator<Item = &'a [u8]>) -> [u8; 16] {
+    let mut filter = [0; 16];
+    for key in keys {
+        let hash = crate::crc(key);
+        for probe in 0..6 {
+            let bit = ((hash & 0xFFFF) + probe * (hash >> 16 | 1)) as usize % 128;
+            filter[bit / 8] |= 1 << (bit % 8);
+        }
+    }
+    filter
+}
+
 /// LLP 1172.026.004.000 §7, "What reading a block verifies", judged from the text over
-/// one block with the reader's decoders.
-fn block_is_refused(first: &[u8], next: Option<&[u8]>, max_key: usize, block: &[u8]) -> bool {
+/// one block with the reader's decoders. `shape` is the run's maximum key length and
+/// whether its footer counts a delete.
+fn block_is_refused(
+    (first, filter): (&[u8], &[u8]),
+    next: Option<&[u8]>,
+    (max_key, deletes): (usize, bool),
+    block: &[u8],
+) -> bool {
     let Some(entries) = crate::sealed(block).and_then(crate::entries) else {
         return true;
     };
     entries.first().is_none_or(|(key, _)| *key != first)
-        || entries.iter().any(|(_, value)| value.is_none())
+        || (!deletes && entries.iter().any(|(_, value)| value.is_none()))
         || entries.windows(2).any(|pair| pair[0].0 >= pair[1].0)
         || next.is_some_and(|next| entries.iter().any(|(key, _)| *key >= next))
         || entries.iter().any(|(key, _)| key.len() > max_key)
         || (block.len() > 4096 && entries.len() > 1)
+        || filter_of(entries.iter().map(|(key, _)| *key)) != filter
 }
 
 /// Where the range refused a block: a point read of a key in each block the text refuses
-/// is refused too. The store reaches a block of at most 4,096 bytes by any key from its
-/// first key up to the next block's, so the probe there is the key just after the first,
-/// which no log of these images names. It reaches a larger block only by its first key.
-fn refused_block_reads(store: &impl Store, run: &[u8]) -> Option<Difference> {
-    let footer = run.len() - 32;
-    let word = |at| usize::from(crate::u16_at(run, footer + at).unwrap());
-    let shape = crate::u64_at(run, footer + 12).unwrap();
-    let fields = (
-        footer - crate::u32_at(run, footer).unwrap() as usize,
-        word(4),
-        word(6),
-        crate::u32_at(run, footer + 8).unwrap(),
-        shape,
-    );
-    // The footer's maximum key length, above its 48 bits of row count.
-    let max_key = (shape >> 48) as usize;
-    // The range refused a block, so every page of the index holds by the text.
-    let Ok(named) = crate::index(run, fields, Seed::Sound) else {
-        return Some(Difference::NoRefusedBlock);
-    };
-    let blocks: Vec<(&[u8], &[u8])> = named
-        .iter()
-        .map(|&(first, at, length, _)| (first.unwrap(), &run[at..at + length]))
-        .collect();
+/// is refused too. A read reaches a block by a key its filter admits that nothing above
+/// the block's run names, from its first key up to the next block's when the block is at
+/// most 4,096 bytes and by its first key alone when it is larger. The probe is the key
+/// just after the first when the filter admits it and the first key otherwise. `above`
+/// arrives as the keys the logs name.
+fn refused_block_reads(
+    store: &impl Store,
+    image: &Image,
+    runs: &[u32],
+    mut above: std::collections::BTreeSet<Vec<u8>>,
+) -> Option<Difference> {
     let mut census = POINTS.get();
     let mut refused = 0;
     let mut difference = None;
-    for (at, (first, block)) in blocks.iter().enumerate() {
-        let next = blocks.get(at + 1).map(|(next, _)| *next);
-        if !block_is_refused(first, next, max_key, block) {
-            continue;
+    for (place, number) in runs.iter().enumerate() {
+        let run = &image[number];
+        let stated = crate::u32_at(run, run.len() - 4).unwrap();
+        // The open verified each footer, and the range every page it read.
+        let Some((fields, deletes, _)) = crate::footer(run, stated, place + 1 == runs.len()) else {
+            return Some(Difference::NoRefusedBlock);
+        };
+        let max_key = (fields.4 >> 48) as usize;
+        let Ok(named) = crate::index(run, fields, Seed::Sound) else {
+            return Some(Difference::NoRefusedBlock);
+        };
+        let blocks: Vec<(&[u8], &[u8], &[u8])> = named
+            .iter()
+            .map(|&(first, at, length, filter)| (first.unwrap(), filter, &run[at..at + length]))
+            .collect();
+        for (at, &(first, filter, block)) in blocks.iter().enumerate() {
+            let next = blocks.get(at + 1).map(|(next, ..)| *next);
+            if !block_is_refused((first, filter), next, (max_key, deletes != 0), block) {
+                continue;
+            }
+            refused += 1;
+            let after = [first, &[0]].concat();
+            let reached = |key: &&Vec<u8>| {
+                validate_key(key).is_ok()
+                    && next.is_none_or(|next| key.as_slice() < next)
+                    && !above.contains(*key)
+                    && filter_of([key.as_slice()].into_iter())
+                        .iter()
+                        .zip(filter)
+                        .all(|(key, block)| key & !block == 0)
+            };
+            let first = first.to_vec();
+            let probes = [(block.len() <= 4096).then_some(&after), Some(&first)];
+            let Some(key) = probes.into_iter().flatten().find(reached).cloned() else {
+                census.unprobed_blocks += 1;
+                continue;
+            };
+            census.refused_blocks += 1;
+            let block_refusal = |error| refusal(error) == Outcome::CannotRecover(Rule::RunBlock);
+            if !store.get(&key).is_err_and(block_refusal) {
+                difference = Some(Difference::Point { key, many: false });
+            } else if !store.get_many(&[&key]).is_err_and(block_refusal) {
+                difference = Some(Difference::Point { key, many: true });
+            }
+            if difference.is_some() {
+                break;
+            }
         }
-        refused += 1;
-        let mut key = first.to_vec();
-        if block.len() <= 4096 {
-            key.push(0);
-        }
-        if validate_key(&key).is_err() || next.is_some_and(|next| key.as_slice() >= next) {
-            census.unprobed_blocks += 1;
-            continue;
-        }
-        census.refused_blocks += 1;
-        let block_refusal = |error| refusal(error) == Outcome::CannotRecover(Rule::RunBlock);
-        if !store.get(&key).is_err_and(block_refusal) {
-            difference = Some(Difference::Point { key, many: false });
-        } else if !store.get_many(&[&key]).is_err_and(block_refusal) {
-            difference = Some(Difference::Point { key, many: true });
-        }
-        if difference.is_some() {
-            break;
+        // What this run names hides the same keys of the runs listed after it.
+        for &(_, _, block) in &blocks {
+            let entries = crate::sealed(block).and_then(crate::entries);
+            above.extend(entries.into_iter().flatten().map(|(key, _)| key.to_vec()));
         }
     }
     POINTS.set(census);
     difference.or((refused == 0).then_some(Difference::NoRefusedBlock))
+}
+
+/// The keys the logs of an opened image name, by the reader's own log rule.
+fn log_keys(image: &Image, logs: &[u32], reserved: bool) -> std::collections::BTreeSet<Vec<u8>> {
+    let mut rows = crate::Rows::new();
+    for (index, number) in logs.iter().enumerate() {
+        let bytes = &image[number];
+        let first = crate::u64_at(bytes, 24).unwrap_or(0);
+        let frozen = index + 1 < logs.len();
+        let _ = crate::log(bytes, first, reserved, frozen, &mut rows, Seed::Sound);
+    }
+    rows.into_keys().collect()
 }
 
 fn refusal(refused: Refusal) -> Outcome {
@@ -294,12 +342,16 @@ fn refusal(refused: Refusal) -> Outcome {
             "run footer failed validation"
             | "run length differs from its manifest"
             | "run footer is missing"
+            | "run footer counts more deletes than rows"
+            | "the oldest run holds deletes"
+            | "run footer disagrees with its manifest's first commit"
             | "run maximum key length is invalid" => Rule::RunFooter,
+            "runs are out of order" => Rule::Sequence,
             "run index page checksum failed" | "run index page failed validation" => Rule::RunIndex,
             "run block checksum failed"
             | "run block has an invalid entry"
             | "run block entries are out of bounds"
-            | "run block is empty" => Rule::RunBlock,
+            | "run block is empty or its filter is not its keys'" => Rule::RunBlock,
             _ => panic!("unmapped store damage: {reason}"),
         },
         other => panic!("unexpected store refusal for an image: {other:?}"),
@@ -345,18 +397,16 @@ fn observe_points(
                 return Ok((Observed::Open(refusal(error)), None));
             }
         };
-        let (run, logs, new) = {
+        let (runs, logs, new): (Vec<u32>, Vec<u32>, bool) = {
             let trace = rig.trace.borrow();
-            let run = trace
-                .heads
-                .iter()
-                .find_map(|&(file, kind)| (kind == 3).then_some(file));
+            let kind = |&(file, kind): &(u32, u8)| (kind == 3).then_some(file);
+            let runs = trace.heads.iter().filter_map(kind).collect();
             let logs = trace
                 .heads
                 .iter()
                 .filter_map(|&(file, kind)| (kind == 2 && reserved.is_none()).then_some(file))
                 .collect();
-            (run, logs, trace.manifests.first() == Some(&1))
+            (runs, logs, trace.manifests.first() == Some(&1))
         };
         let mut debris = store.finished().to_vec();
         debris.sort_unstable();
@@ -369,7 +419,11 @@ fn observe_points(
                     other => panic!("a range was refused by {other:?}"),
                 };
                 let point = (rule == Rule::RunBlock)
-                    .then(|| refused_block_reads(&store, &image[&run.unwrap()]))
+                    .then(|| {
+                        let named: Vec<u32> = logs.iter().copied().chain(reserved).collect();
+                        let above = log_keys(image, &named, reserved.is_some());
+                        refused_block_reads(&store, image, &runs, above)
+                    })
                     .flatten();
                 assert_eq!(rig.disk.crash(), before_range);
                 return Ok((Observed::RunReadRefused(rule), point));
@@ -383,8 +437,8 @@ fn observe_points(
             let empty_debris: Vec<_> = original.keys().copied().filter(|&file| file > 2).collect();
             assert_eq!(debris, empty_debris);
             assert_eq!(
-                (epoch, last_commit, run, logs, rows),
-                (0, 0, None, vec![], vec![])
+                (epoch, last_commit, runs, logs, rows),
+                (0, 0, vec![], vec![], vec![])
             );
             Outcome::New
         } else {
@@ -392,7 +446,7 @@ fn observe_points(
                 rows,
                 epoch,
                 last_commit,
-                run,
+                runs,
                 logs,
                 reserved,
                 debris,
@@ -634,19 +688,38 @@ fn probe(crash: &Crash, exhaustive: usize, samples: usize) -> usize {
 fn format_cases_agree_except_where_the_store_accepts_an_invalid_run() {
     use crate::cases_tests::cases;
 
-    // Only a count of every row can check the footer's total, and only a reading of every
+    // Only a count of every row can check the footer's totals, and only a reading of every
     // page can find bytes that no page holds between two levels below the root.
+    // A count of deletes that is not zero and not the run's deletes is the row count's kind.
+    let row = |key: &[u8], value: &[u8]| (key.to_vec(), value.to_vec());
+    let (one, two) = (vec![3], vec![4, 3]);
     let mut exceptions = [
         (
             "a run that holds a row count that is not its rows",
             Rule::RunFooter,
-            vec![(b"a".to_vec(), b"1".to_vec())],
+            (vec![row(b"a", b"1")], one.clone(), 5),
             false,
         ),
         (
             "a run of depth 3 that holds bytes between its two lowest levels",
             Rule::RunIndex,
-            crate::cases_tests::deep(),
+            (crate::cases_tests::deep(), one, 5),
+            false,
+        ),
+        (
+            "a list whose newer run counts two deletes and holds one",
+            Rule::RunFooter,
+            (
+                vec![row(b"a", b"1"), row(b"c", b"3"), row(b"d", b"4")],
+                two.clone(),
+                8,
+            ),
+            false,
+        ),
+        (
+            "a list whose newer run counts one delete and holds two",
+            Rule::RunFooter,
+            (vec![row(b"c", b"3"), row(b"d", b"4")], two, 8),
             false,
         ),
     ];
@@ -691,7 +764,7 @@ fn format_cases_agree_except_where_the_store_accepts_an_invalid_run() {
                 assert_eq!(store.get(b"b"), Ok(None));
                 assert_eq!(store.get_many(&[b"b"]), Ok(vec![None]));
                 let run = &image[&3];
-                let footer = run.len() - 32;
+                let footer = run.len() - 40;
                 let index_at = footer - crate::u32_at(run, footer).unwrap() as usize;
                 let held = crate::entries(&run[16..index_at - 4]).unwrap();
                 assert_eq!(held[1], (&b"b"[..], Some(&b"2"[..])));
@@ -725,14 +798,14 @@ fn format_cases_agree_except_where_the_store_accepts_an_invalid_run() {
             }
             page_refusals += 1;
         }
-        if let Some((_, rule, rows, found)) =
+        if let Some((_, rule, (rows, runs, log), found)) =
             exceptions.iter_mut().find(|(name, ..)| *name == case.name)
         {
             let want = Outcome::Store(Recovered {
                 rows: rows.clone(),
                 last_commit: 9,
-                run: Some(3),
-                logs: vec![5],
+                runs: runs.clone(),
+                logs: vec![*log],
                 reserved: None,
                 epoch: 7,
                 debris: vec![],

@@ -12,3 +12,4 @@ exact-store-files = { path = "../files" }
 exact-store-conformance = { path = "../conformance" }
 exact-store-faults = { path = "../faults" }
 exact-store-memory = { path = "../memory" }
+exact-store-reader = { path = "../reader" }

@@ -59,7 +59,7 @@ impl FileLayer for TestFiles {
         match self.seed {
             // The root, which is the read that ends where the footer begins.
             Seed::IndexCopies
-                if file > 2 && at + out.len() as u64 + 32 == self.disk.len(file)? =>
+                if file > 2 && at + out.len() as u64 + 40 == self.disk.len(file)? =>
             {
                 for entry in out.chunks(8) {
                     black_box(entry.to_vec());

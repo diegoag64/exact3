@@ -108,9 +108,19 @@ fn census(name: &str, image: &Image, rows: &Wanted) {
     let store = directory(&volume, Defect::None)
         .open(Path::new(""), EPOCH)
         .unwrap();
-    let run = store.run.as_ref().unwrap();
+    let run = store.runs.last().unwrap();
     let blocks = run.blocks(&mut *store.files.borrow_mut()).len();
     assert!(blocks >= 3, "a run of several blocks");
+    let merging = name == "merging";
+    let deletes: Vec<_> = store.runs.iter().map(|run| run.deletes).collect();
+    if merging {
+        assert!(
+            deletes.len() == 3 && deletes[0] * deletes[1] > 0 && deletes[2] == 0,
+            "three runs: {deletes:?}"
+        );
+    } else {
+        assert_eq!(deletes, [0], "one run");
+    }
     let in_run = |key: &[u8]| store.rows.get(key).is_none() && store.frozen.get(key).is_none();
     let large = |row: &&(Vec<u8>, Vec<u8>)| row.1.len() > crate::run::BLOCK_BYTES;
     assert!(
@@ -129,7 +139,7 @@ fn census(name: &str, image: &Image, rows: &Wanted) {
     assert!(crossing(&store.frozen), "a record that crosses a unit");
     let deleted = |rows: &Rows| all(rows).any(|(_, value)| value.is_none());
     assert!(
-        deleted(&store.frozen) && deleted(&store.rows),
+        merging || (deleted(&store.frozen) && deleted(&store.rows)),
         "deletes of keys the run holds"
     );
     // The replacement run of an unfinished rewrite is an unnamed file with a run's header.
@@ -137,7 +147,7 @@ fn census(name: &str, image: &Image, rows: &Wanted) {
         .finished()
         .iter()
         .any(|file| image[file].get(10) == Some(&3));
-    assert_eq!(replacement, name == "rewriting", "{name}");
+    assert_eq!(replacement, name != "frozen", "{name}");
 }
 
 #[test]
@@ -155,7 +165,7 @@ fn format_1_fixture_opens_reads_commits_and_maintains() {
             rows.len()
         );
     }
-    assert!(bytes < 64 * 1024, "the fixture is {bytes} bytes");
+    assert!(bytes < 96 * 1024, "the fixture is {bytes} bytes");
     println!("format 1 fixture: {bytes} bytes in all");
 }
 
@@ -187,8 +197,8 @@ fn delete(key: &str) -> Operation {
 }
 
 /// How the fixture is written: one writer at epoch 3, a rewrite owed after any record and
-/// slices of 1,200 bytes. Returns both images and the rows they hold.
-fn written() -> ([Image; 2], Wanted) {
+/// slices of 1,200 bytes. Returns the images and the rows they hold.
+fn written() -> ([Image; 3], Wanted) {
     let volume = Volume::new();
     let options = Options {
         slice_bytes: 1_200,
@@ -236,7 +246,41 @@ fn written() -> ([Image; 2], Wanted) {
     let rewrite = store.rewrite.as_ref().unwrap();
     assert!(rewrite.offset > 2_000 && rewrite.ready().is_none());
     let rewriting = volume.bytes.borrow().clone();
-    ([frozen, rewriting], all(&store).unwrap())
+    let rows = all(&store).unwrap();
+    // Two more runs above the one this rewrite leaves, each with a delete. The frozen log
+    // and the live log then put the rows back as they were, so every layer decides a row.
+    settle(&mut store, &volume).unwrap();
+    for edits in [
+        vec![put("kiwi", 0x6b, 40), delete("elder")],
+        vec![delete("fig"), put("iris", 0x49, 10)],
+    ] {
+        commit(&mut store, Durability::Strict, edits);
+        assert!(store.choose_job(Chosen::Flush(0)));
+        settle(&mut store, &volume).unwrap();
+    }
+    assert_eq!(store.runs.len(), 3);
+    // A job that takes the frozen log and the two newest runs, caught part written.
+    let edits = vec![
+        delete("kiwi"),
+        put("elder", 0x65, 100),
+        put("fig", 0x66, 50),
+        put("grape", 0x67, 4_300),
+    ];
+    commit(&mut store, Durability::Strict, edits);
+    assert!(store.choose_job(Chosen::Flush(2)));
+    while store.state.frozen.is_none() {
+        volume.serve(&store);
+        assert_eq!(store.maintain(), Ok(true));
+    }
+    commit(&mut store, Durability::Strict, vec![put("iris", 0x69, 30)]);
+    while store.rewrite.as_ref().unwrap().offset <= 2_000 {
+        volume.serve(&store);
+        assert_eq!(store.maintain(), Ok(true));
+    }
+    assert!(store.rewrite.as_ref().unwrap().ready().is_none());
+    let merging = volume.bytes.borrow().clone();
+    assert_eq!(all(&store).unwrap(), rows);
+    ([frozen, rewriting, merging], rows)
 }
 
 /// Writes the fixture where `EXACT_STORE_WRITE_FIXTURE` is set, and otherwise only says so.

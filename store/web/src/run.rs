@@ -10,16 +10,22 @@ use std::rc::Rc;
 /// The most bytes of a block of several entries, and of a page of the index.
 pub(crate) const BLOCK_BYTES: usize = 4096;
 const HEADER: u64 = 16;
-const FOOTER: usize = 32;
+const FOOTER: usize = 40;
 const CHECKSUM: usize = 4;
-/// What a leaf page's entry holds before its key: the key's length, a block's offset and
-/// the block's length.
-const LEAF: usize = 14;
+/// A run with no entry: the header, a root that is its checksum, and the footer.
+pub(crate) const EMPTY: u64 = HEADER + (CHECKSUM + FOOTER) as u64;
+/// A block's filter, 128 bits.
+const FILTER: usize = 16;
+/// What a leaf page's entry holds before its key: the key's length, a block's offset,
+/// the block's length and its filter.
+const LEAF: usize = 14 + FILTER;
 /// An entry of a page above the leaves also holds its child's checksum.
 const UPPER: usize = 18;
 const ROW_BITS: u32 = 48;
 /// A page holds three entries at any key length, so 32 levels index any run.
 const MAX_DEPTH: usize = 32;
+/// The position of a request whose key a run held, as a put or a delete.
+pub(crate) const HELD: usize = usize::MAX;
 
 #[cfg(test)]
 use crate::checks::Defect;
@@ -34,6 +40,9 @@ pub(crate) struct File {
 pub(crate) struct Run {
     pub(crate) file: File,
     pub(crate) max_key: usize,
+    /// The last commit the run holds, and how many of its entries are deletes.
+    pub(crate) last: u64,
+    pub(crate) deletes: u64,
     /// Where the data blocks end and the index's pages begin.
     index_at: u64,
     root: Page,
@@ -56,6 +65,22 @@ pub(crate) struct Entry<'a> {
     offset: u64,
     pub(crate) length: u32,
     sum: u32,
+    filter: &'a [u8],
+}
+
+/// The six bits a key sets in its block's filter (LLP 1172.026.004.000 §7).
+fn bits(key: &[u8]) -> impl Iterator<Item = usize> {
+    let hash = checksum(&[key]);
+    (0..6).map(move |probe| ((hash & 0xffff) + probe * (hash >> 16 | 1)) as usize % 128)
+}
+
+/// Whether a filter has every bit of a key.
+fn admits(filter: &[u8], key: &[u8]) -> bool {
+    bits(key).all(|bit| {
+        filter
+            .get(bit / 8)
+            .is_some_and(|byte| byte >> (bit % 8) & 1 != 0)
+    })
 }
 
 /// The entry at `at` of a page's entries, and where the next begins.
@@ -70,6 +95,7 @@ fn entry(entries: &[u8], at: usize, level: usize) -> Option<(Entry<'_>, usize)> 
         } else {
             0
         },
+        filter: entries.get(at + 14..at + head)?,
         first: entries.get(at + head..end)?,
     };
     Some((found, end))
@@ -105,8 +131,10 @@ fn verify(
     let entries = payload(page, checked)
         .filter(|entries| !checked || u32_at(page, entries.len()) == Some(sum))
         .ok_or_else(|| damage("run index page checksum failed"))?;
+    // A page of one entry under a one-byte key: a leaf page below level 2, or a page above.
     let (span, sizes) = if level > 1 {
-        (index_at..=at, LEAF + 1 + CHECKSUM..=BLOCK_BYTES)
+        let entry = if level > 2 { UPPER } else { LEAF };
+        (index_at..=at, entry + 1 + CHECKSUM..=BLOCK_BYTES)
     } else {
         (HEADER..=index_at, 11..=MAX_BATCH_BYTES + CHECKSUM)
     };
@@ -267,7 +295,13 @@ impl Cache {
 }
 
 impl Run {
-    fn new(file: File, max_key: usize, index_at: u64, root: Page, cache: usize) -> Self {
+    fn new(
+        file: File,
+        (max_key, last, deletes): (usize, u64, u64),
+        index_at: u64,
+        root: Page,
+        cache: usize,
+    ) -> Self {
         let cache = Cache {
             limit: cache,
             held: 0,
@@ -277,6 +311,8 @@ impl Run {
         Self {
             file,
             max_key,
+            last,
+            deletes,
             index_at,
             root,
             cache: RefCell::new(cache),
@@ -287,7 +323,7 @@ impl Run {
     pub(crate) fn open(
         files: &mut impl FileLayer,
         file: File,
-        last: u64,
+        (newer, oldest): (Result<u64, u64>, bool),
         cache: usize,
         #[cfg(test)] defect: Defect,
     ) -> Result<Self, Refusal> {
@@ -314,13 +350,12 @@ impl Run {
         files
             .read(file.number, footer_at, &mut footer)
             .map_err(file_error)?;
-        let (index_at, root, depth, sum, shape) = (|| {
+        let (index_at, root, depth, sum, shape, deletes, last) = (|| {
             let index_at = footer_at.checked_sub(u32_at(&footer, 0)?.into())?;
             let root = u16::from_le_bytes(word(&footer, 4)?) as usize;
             let depth = u16::from_le_bytes(word(&footer, 6)?) as usize;
-            if u32_at(&footer, 28)? != file.checksum
-                || checksum(&[&footer[..28]]) != file.checksum
-                || u64_at(&footer, 20)? != last
+            if u32_at(&footer, 36)? != file.checksum
+                || checksum(&[&footer[..36]]) != file.checksum
                 || index_at < HEADER
                 || !(CHECKSUM..=BLOCK_BYTES).contains(&root)
                 || root as u64 > footer_at - index_at
@@ -334,11 +369,34 @@ impl Run {
                 depth,
                 u32_at(&footer, 8)?,
                 u64_at(&footer, 12)?,
+                u64_at(&footer, 20)?,
+                u64_at(&footer, 28)?,
             ))
         })()
         .ok_or_else(|| damage("run footer failed validation"))?;
         let rows = shape & ((1 << ROW_BITS) - 1);
         let max_key = (shape >> ROW_BITS) as usize;
+        #[cfg(test)]
+        let oldest = oldest && defect != Defect::UnorderedList;
+        if deletes > rows {
+            return Err(damage("run footer counts more deletes than rows"));
+        } else if oldest && deletes != 0 {
+            return Err(damage("the oldest run holds deletes"));
+        }
+        // The newest run ends where the logs begin, and each other below the run before it.
+        let ordered = match newer {
+            Err(first) => last.checked_add(1) == Some(first),
+            Ok(newer) => last < newer,
+        };
+        #[cfg(test)]
+        let ordered = ordered || defect == Defect::UnorderedList;
+        if !ordered && newer.is_err() {
+            return Err(damage(
+                "run footer disagrees with its manifest's first commit",
+            ));
+        } else if !ordered {
+            return Err(damage("runs are out of order"));
+        }
         let root_at = footer_at - root as u64;
         let mut buffer = [0; BLOCK_BYTES];
         let page = &mut buffer[..root];
@@ -372,7 +430,13 @@ impl Run {
             offset: root_at,
             level: depth,
         };
-        Ok(Self::new(file, max_key, index_at, root, cache))
+        Ok(Self::new(
+            file,
+            (max_key, last, deletes),
+            index_at,
+            root,
+            cache,
+        ))
     }
 
     /// The bytes of the run's data blocks with their checksums.
@@ -538,12 +602,13 @@ impl Run {
         )
     }
 
-    /// Answers requests in key order, each a key and the position of its answer. Each
-    /// page and block the requests reach is read once.
+    /// Answers requests in key order, each a key and the position of its answer, and
+    /// marks each request whose key the run holds, as a put or a delete, with `HELD`. Each
+    /// page the requests reach is read once, and each block whose filter admits one.
     pub(crate) fn points(
         &self,
         files: &mut impl FileLayer,
-        mut requests: &[(&[u8], usize)],
+        mut requests: &mut [(&[u8], usize)],
         answers: &mut [Option<Vec<u8>>],
         #[cfg(test)] defect: Defect,
     ) -> Result<(), Refusal> {
@@ -569,17 +634,23 @@ impl Run {
                 } else {
                     count
                 };
-                self.read_points(
-                    files,
-                    &block,
-                    next,
-                    &requests[..reached],
-                    answers,
-                    #[cfg(test)]
-                    defect,
-                )?;
+                let group = &mut requests[..reached];
+                let admitted = group.iter().any(|(key, _)| admits(block.filter, key));
+                #[cfg(test)]
+                let admitted = admitted || (defect == Defect::NoFilter && reached != 0);
+                if admitted {
+                    self.read_points(
+                        files,
+                        &block,
+                        next,
+                        group,
+                        answers,
+                        #[cfg(test)]
+                        defect,
+                    )?;
+                }
             }
-            requests = &requests[count..];
+            requests = &mut std::mem::take(&mut requests)[count..];
         }
         Ok(())
     }
@@ -599,7 +670,7 @@ impl Run {
             next,
             &mut bytes,
             &mut |at, key, value| {
-                entries.push((at, key.len(), value.len()));
+                entries.push((at, key.len(), value.map(<[u8]>::len)));
             },
             #[cfg(test)]
             defect,
@@ -607,19 +678,16 @@ impl Run {
         Ok(DataBlock { bytes, entries })
     }
 
-    /// Answers the requests of one block, in key order.
+    /// Answers the requests of one block, in key order, and marks those it holds.
     fn read_points(
         &self,
         files: &mut impl FileLayer,
         block: &Entry<'_>,
         next: Option<&[u8]>,
-        mut group: &[(&[u8], usize)],
+        group: &mut [(&[u8], usize)],
         answers: &mut [Option<Vec<u8>>],
         #[cfg(test)] defect: Defect,
     ) -> Result<(), Refusal> {
-        let Some((&(_, last), others)) = group.split_last() else {
-            return Ok(());
-        };
         let length = block.length as usize;
         let mut small = [0; BLOCK_BYTES];
         let mut large = Vec::new();
@@ -629,24 +697,37 @@ impl Run {
             large.resize(length, 0);
             &mut large[..]
         };
-        let mut whole = None;
+        let (mut asked, mut whole) = (0, None);
         self.read_entries(
             files,
             block,
             next,
             bytes,
             &mut |at, candidate, value| {
-                while let Some((&(key, position), rest)) = group.split_first() {
-                    if key > candidate {
+                while let Some((key, position)) = group.get_mut(asked) {
+                    if *key > candidate {
                         break;
                     }
-                    if key == candidate && length <= BLOCK_BYTES {
-                        answers[position] = Some(value.to_vec());
-                    } else if key == candidate {
-                        let start = at + candidate.len();
-                        whole = Some(start..start + value.len());
+                    asked += 1;
+                    if *key != candidate {
+                        continue;
                     }
-                    group = rest;
+                    // A delete is held as a put is: no older run is asked for the key.
+                    #[cfg(not(test))]
+                    let held = true;
+                    #[cfg(test)]
+                    let held = value.is_some() || defect != Defect::ReadPastDelete;
+                    match value {
+                        Some(value) if length > BLOCK_BYTES => {
+                            let start = at + candidate.len();
+                            whole = Some(start..start + value.len());
+                        }
+                        Some(value) => answers[*position] = Some(value.to_vec()),
+                        None => {}
+                    }
+                    if held && length <= BLOCK_BYTES {
+                        *position = HELD;
+                    }
                 }
             },
             #[cfg(test)]
@@ -654,14 +735,16 @@ impl Run {
         )?;
         // A block above 4,096 bytes has one entry, so every query names it and the
         // block's buffer becomes one of the answers.
-        if let Some(range) = whole {
+        if let (Some(range), Some(((_, last), others))) = (whole, group.split_last_mut()) {
             let size = range.len();
             large.copy_within(range, 0);
             large.truncate(size);
-            for &(_, position) in others {
-                answers[position] = Some(large.clone());
+            for (_, position) in others {
+                answers[*position] = Some(large.clone());
+                *position = HELD;
             }
-            answers[last] = Some(large);
+            answers[*last] = Some(large);
+            *last = HELD;
         }
         Ok(())
     }
@@ -672,7 +755,7 @@ impl Run {
         block: &Entry<'_>,
         next: Option<&[u8]>,
         bytes: &mut [u8],
-        visit: &mut dyn FnMut(usize, &[u8], &[u8]),
+        visit: &mut dyn FnMut(usize, &[u8], Option<&[u8]>),
         #[cfg(test)] defect: Defect,
     ) -> Result<(), Refusal> {
         files
@@ -682,26 +765,31 @@ impl Run {
         #[cfg(test)]
         let verify = verify && defect != Defect::UncheckedRunBlock;
         let mut left = payload(bytes, verify).ok_or_else(|| damage("run block checksum failed"))?;
-        let mut previous = None;
+        let (mut previous, mut filter) = (None, [0; FILTER]);
         while !left.is_empty() {
             let at = bytes.len() - CHECKSUM - left.len() + ENTRY_HEADER;
-            let (key, value) = decode_entry(&mut left)
-                .and_then(|(key, value)| Some((key, value?)))
-                .ok_or_else(|| damage("run block has an invalid entry"))?;
+            let (key, value) =
+                decode_entry(&mut left).ok_or_else(|| damage("run block has an invalid entry"))?;
+            // A run whose footer counts no delete holds none: the oldest run of a list.
             if previous.is_none() && key != block.first
                 || previous.is_some_and(|prev| prev >= key)
                 || next.is_some_and(|next| key >= next)
                 || key.len() > self.max_key
-                || ENTRY_HEADER + key.len() + value.len() > MAX_BATCH_BYTES
+                || (value.is_none() && self.deletes == 0)
+                || ENTRY_HEADER + key.len() + value.map_or(0, <[u8]>::len) > MAX_BATCH_BYTES
                 || (bytes.len() > BLOCK_BYTES && !left.is_empty())
             {
                 return Err(damage("run block entries are out of bounds"));
             }
+            bits(key).for_each(|bit| filter[bit / 8] |= 1 << (bit % 8));
             visit(at, key, value);
             previous = Some(key);
         }
-        if previous.is_none() {
-            return Err(damage("run block is empty"));
+        let same = filter == block.filter;
+        #[cfg(test)]
+        let same = same || defect == Defect::UncheckedFilter;
+        if previous.is_none() || !same {
+            return Err(damage("run block is empty or its filter is not its keys'"));
         }
         Ok(())
     }
@@ -738,11 +826,13 @@ fn payload(bytes: &[u8], verify: bool) -> Option<&[u8]> {
     (!verify || checksum(&[data]) == u32_at(bytes, end)?).then_some(data)
 }
 
-fn put(out: &mut Vec<u8>, first: &[u8], offset: u64, length: usize, sum: Option<u32>) {
+/// An entry of a page: a leaf's with its block's filter, or one above with its page's
+/// checksum.
+fn put(out: &mut Vec<u8>, first: &[u8], offset: u64, length: usize, named: &[u8]) {
     out.extend((first.len() as u16).to_le_bytes());
     out.extend(offset.to_le_bytes());
     out.extend((length as u32).to_le_bytes());
-    out.extend(sum.iter().flat_map(|sum| sum.to_le_bytes()));
+    out.extend(named);
     out.extend(first);
 }
 
@@ -771,11 +861,11 @@ pub(crate) struct Tree {
 }
 
 impl Tree {
-    fn push(&mut self, first: &[u8], offset: u64, length: usize) {
+    fn push(&mut self, first: &[u8], offset: u64, length: usize, filter: &[u8]) {
         if self.leaves.len() - self.open + LEAF + first.len() + CHECKSUM > BLOCK_BYTES {
             self.seal();
         }
-        put(&mut self.leaves, first, offset, length, None);
+        put(&mut self.leaves, first, offset, length, filter);
     }
 
     fn seal(&mut self) {
@@ -783,7 +873,8 @@ impl Tree {
         let first = entry(page, 0, 1).map_or(&[][..], |(first, _)| first.first);
         let sum = checksum(&[page]);
         let length = page.len() + CHECKSUM;
-        put(&mut self.above, first, self.open as u64, length, Some(sum));
+        let named = sum.to_le_bytes();
+        put(&mut self.above, first, self.open as u64, length, &named);
         self.root.clear();
         self.root.extend(page);
         self.leaves.extend(sum.to_le_bytes());
@@ -818,25 +909,21 @@ impl Tree {
                 break;
             }
             let offset = self.base + child.offset;
+            let named = child.sum.to_le_bytes();
             put(
                 &mut page,
                 child.first,
                 offset,
                 child.length as usize,
-                Some(child.sum),
+                &named,
             );
             self.paged = after;
         }
         let sum = checksum(&[&page]);
         let first = entry(&page, 0, 2)?.0.first;
         let length = page.len() + CHECKSUM;
-        put(
-            &mut self.above,
-            first,
-            offset - self.start,
-            length,
-            Some(sum),
-        );
+        let named = sum.to_le_bytes();
+        put(&mut self.above, first, offset - self.start, length, &named);
         self.made += 1;
         self.root.clear();
         self.root.extend(&page);
@@ -848,7 +935,7 @@ impl Tree {
     pub(crate) fn footer(
         &self,
         end: u64,
-        rows: u64,
+        (rows, deletes): (u64, u64),
         max_key: usize,
         last: u64,
     ) -> Option<(Vec<u8>, u32)> {
@@ -861,19 +948,20 @@ impl Tree {
         // The index has a 32-bit byte length, so 48 bits suffice for the row count.
         let shape = rows | ((max_key as u64) << ROW_BITS);
         bytes.extend(shape.to_le_bytes());
+        bytes.extend(deletes.to_le_bytes());
         bytes.extend(last.to_le_bytes());
         let crc = append_checksum(&mut bytes);
         Some((bytes, crc))
     }
 
     /// The run this tree indexes, once its footer is written. It holds the root.
-    pub(crate) fn run(&self, file: File, max_key: usize, cache: usize) -> Run {
+    pub(crate) fn run(&self, file: File, shape: (usize, u64, u64), cache: usize) -> Run {
         let root = Page {
             entries: Rc::from(&self.root[..]),
             offset: file.length - (FOOTER + self.root.len() + CHECKSUM) as u64,
             level: self.depth,
         };
-        Run::new(file, max_key, self.index_at, root, cache)
+        Run::new(file, shape, self.index_at, root, cache)
     }
 }
 
@@ -895,7 +983,8 @@ pub(crate) fn index_bound(blocks: u64, key: u64) -> u64 {
 
 pub(crate) struct DataBlock {
     bytes: Vec<u8>,
-    entries: Vec<(usize, usize, usize)>,
+    /// Where each key begins, its length, and its value's length or none for a delete.
+    entries: Vec<(usize, usize, Option<usize>)>,
 }
 
 impl DataBlock {
@@ -903,10 +992,11 @@ impl DataBlock {
         self.entries.len()
     }
 
-    pub(crate) fn entry(&self, index: usize) -> (&[u8], &[u8]) {
+    pub(crate) fn entry(&self, index: usize) -> (&[u8], Option<&[u8]>) {
         let (start, key, value) = self.entries[index];
         let end = start + key;
-        (&self.bytes[start..end], &self.bytes[end..end + value])
+        let value = value.map(|value| &self.bytes[end..end + value]);
+        (&self.bytes[start..end], value)
     }
 }
 
@@ -914,23 +1004,25 @@ impl DataBlock {
 #[derive(Default)]
 pub(crate) struct BlockBuilder {
     pub(crate) bytes: Vec<u8>,
+    filter: [u8; FILTER],
 }
 
 impl BlockBuilder {
-    pub(crate) fn fits(&self, key: &[u8], value: &[u8]) -> bool {
-        self.bytes.is_empty()
-            || self.bytes.len() + ENTRY_HEADER + key.len() + value.len() + CHECKSUM <= BLOCK_BYTES
+    pub(crate) fn fits(&self, key: &[u8], value: Option<&[u8]>) -> bool {
+        let entry = ENTRY_HEADER + key.len() + value.map_or(0, <[u8]>::len);
+        self.bytes.is_empty() || self.bytes.len() + entry + CHECKSUM <= BLOCK_BYTES
     }
 
-    pub(crate) fn push(&mut self, key: &[u8], value: &[u8]) {
+    pub(crate) fn push(&mut self, key: &[u8], value: Option<&[u8]>) {
         encode_entry(&mut self.bytes, key, value);
+        bits(key).for_each(|bit| self.filter[bit / 8] |= 1 << (bit % 8));
     }
 
     pub(crate) fn finish(mut self, offset: u64, tree: &mut Tree) -> Result<Vec<u8>, Refusal> {
         append_checksum(&mut self.bytes);
         let (first, _) = decode_entry(&mut self.bytes.as_slice())
             .ok_or_else(|| damage("missing first run block entry"))?;
-        tree.push(first, offset, self.bytes.len());
+        tree.push(first, offset, self.bytes.len(), &self.filter);
         Ok(self.bytes)
     }
 }
@@ -1047,7 +1139,7 @@ impl Cursor {
         Ok(())
     }
 
-    pub(crate) fn entry(&self) -> Option<(&[u8], &[u8])> {
+    pub(crate) fn entry(&self) -> Option<(&[u8], Option<&[u8]>)> {
         self.current
             .as_ref()
             .map(|(block, index)| block.entry(*index))

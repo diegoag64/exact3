@@ -6,6 +6,7 @@ mod emptied;
 mod explorer;
 mod full;
 mod full_schedule;
+mod jobs;
 mod law;
 mod maintenance;
 mod open_law;
@@ -92,6 +93,12 @@ pub(super) enum Defect {
     ReplayPerEntry,
     ReplayByUnit,
     ReplayKeepsLog,
+    NoFilter,
+    UncheckedFilter,
+    ReadPastDelete,
+    RangePastDelete,
+    MergeDropsDelete,
+    UnorderedList,
 }
 
 type Writers = Rc<RefCell<BTreeSet<Epoch>>>;
@@ -343,6 +350,54 @@ fn directory(host: TestHost, defect: Defect) -> Driver {
             options: Options::default(),
             commit_slice_limit: 1,
         },
+    }
+}
+
+/// A job a check chooses in place of maintenance's own (LLP 1172.026.004.000 §6): the
+/// frozen memtable over this many of the newest runs, or the two newest or the two oldest
+/// runs alone.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Chosen {
+    Flush(usize),
+    Newest,
+    Oldest,
+}
+
+impl<F: FileLayer + FileInventory> WebStore<F> {
+    /// Makes `chosen` the next job, or answers false where a job is under way, the list
+    /// does not hold its runs, its output would be a fifth, or the log has no commit.
+    pub(super) fn choose_job(&mut self, chosen: Chosen) -> bool {
+        let runs = self.runs.len();
+        let job = match chosen {
+            Chosen::Flush(count) if count <= runs && (count > 0 || runs < manifest::MAX_RUNS) => {
+                Job {
+                    frozen: true,
+                    from: 0,
+                    to: count,
+                }
+            }
+            Chosen::Newest | Chosen::Oldest if runs >= 2 => Job {
+                frozen: false,
+                from: if chosen == Chosen::Newest {
+                    0
+                } else {
+                    runs - 2
+                },
+                to: if chosen == Chosen::Newest { 2 } else { runs },
+            },
+            _ => return false,
+        };
+        let idle = self.rewrite.is_none() && self.retired.is_none() && self.stopped.is_none();
+        if !idle || (job.frozen && self.log.end == format::UNIT) {
+            return false;
+        }
+        self.plan = Some(job);
+        true
+    }
+
+    /// The numbers of the runs, newest first.
+    pub(super) fn listed(&self) -> Vec<FileNumber> {
+        self.runs.iter().map(|run| run.file.number).collect()
     }
 }
 

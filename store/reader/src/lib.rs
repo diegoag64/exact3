@@ -14,6 +14,8 @@ mod cases_tests;
 #[cfg(test)]
 mod compare_tests;
 #[cfg(test)]
+mod list_cases_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod writer_tests;
@@ -35,14 +37,14 @@ pub enum Outcome {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Store {
-    /// The rows in key order, after the logs are merged over the run.
+    /// The rows in key order, after the logs are merged over the runs.
     pub rows: Vec<(Vec<u8>, Vec<u8>)>,
     /// The highest epoch recorded in the manifest or in a named log's first unit.
     pub epoch: u64,
     /// The number of the last commit recovered, or zero when there is none.
     pub last_commit: u64,
-    /// The run the manifest names.
-    pub run: Option<FileNumber>,
+    /// The runs the manifest names, newest first.
+    pub runs: Vec<FileNumber>,
     /// The logs the manifest names, oldest first.
     pub logs: Vec<FileNumber>,
     /// The first log a manifest with no run or log reserves (§6).
@@ -70,9 +72,9 @@ pub enum Rule {
     Entries,
     /// §6 and §7: a complete record or a named file breaks the commit sequence.
     Sequence,
-    /// §7: the run's length or footer disagrees with the manifest or itself.
+    /// §7: a run's length or footer disagrees with the manifest or itself.
     RunFooter,
-    /// §7: the run's index is damaged or does not tile the data blocks.
+    /// §7: a run's index is damaged or does not tile the data blocks.
     RunIndex,
     /// §7: a data block is damaged.
     RunBlock,
@@ -88,6 +90,9 @@ pub(crate) enum Seed {
     AcceptsNonzeroContinuations,
     TakesLowerGeneration,
     AcceptsWrongPredecessor,
+    IgnoresRunDeletes,
+    OldestRunWins,
+    SkipsFilter,
     #[cfg(test)]
     ManifestChecksumAfterHeader,
     #[cfg(test)]
@@ -110,7 +115,8 @@ pub fn read(files: &BTreeMap<FileNumber, Vec<u8>>) -> Outcome {
 }
 
 type Files = BTreeMap<FileNumber, Vec<u8>>;
-type Rows = BTreeMap<Vec<u8>, Vec<u8>>;
+/// Each key's newest entry: its value, or `None` for a delete.
+type Rows = BTreeMap<Vec<u8>, Option<Vec<u8>>>;
 
 const MAGIC: [u8; 8] = [0x45, 0x78, 0x42, 0x53, 0x0D, 0x0A, 0x1A, 0x00];
 const FORMAT: u16 = 1;
@@ -118,7 +124,9 @@ const MANIFEST: u8 = 1;
 const LOG: u8 = 2;
 const RUN: u8 = 3;
 /// §6: the length of a slot, which a publish writes whole.
-const SLOT: usize = 132;
+const SLOT: usize = 184;
+/// §7: the length of a run's footer.
+const FOOTER: usize = 40;
 /// §7: a block of more than one entry ends at or under this, checksum included.
 const BLOCK: usize = 4096;
 /// LLP 1172.026.004 §2: a key is 1 to 1,024 bytes.
@@ -213,41 +221,47 @@ struct Manifest {
     generation: u64,
     epoch: u64,
     next: u32,
-    run: u32,
-    run_len: u64,
-    run_footer: u32,
+    /// Each run's file number, length and footer checksum, newest first.
+    runs: Vec<(u32, u64, u32)>,
     logs: Vec<u32>,
     first: u64,
 }
 
-fn manifest(bytes: &[u8], count: usize) -> Option<Manifest> {
+fn manifest(bytes: &[u8], runs: usize, logs: usize) -> Option<Manifest> {
+    let run = |at| {
+        Some((
+            u32_at(bytes, at)?,
+            u64_at(bytes, at + 4)?,
+            u32_at(bytes, at + 12)?,
+        ))
+    };
+    let logs_at = 44 + 16 * runs;
     let manifest = Manifest {
         generation: u64_at(bytes, 16)?,
         epoch: u64_at(bytes, 24)?,
         next: u32_at(bytes, 32)?,
-        run: u32_at(bytes, 36)?,
-        run_len: u64_at(bytes, 40)?,
-        run_footer: u32_at(bytes, 48)?,
-        logs: (0..count)
-            .map(|i| u32_at(bytes, 56 + 4 * i))
+        runs: (0..runs).map(|i| run(40 + 16 * i)).collect::<Option<_>>()?,
+        logs: (0..logs)
+            .map(|i| u32_at(bytes, logs_at + 4 * i))
             .collect::<Option<_>>()?,
-        first: u64_at(bytes, 56 + 4 * count)?,
+        first: u64_at(bytes, logs_at + 4 * logs)?,
     };
-    let handed_out = |number: &u32| (2..manifest.next).contains(number);
-    let valid_run = if manifest.run == 0 {
-        manifest.run_len == 0 && manifest.run_footer == 0 && manifest.first <= 1
+    let (runs, logs) = (&manifest.runs, &manifest.logs);
+    let named: Vec<u32> = runs.iter().map(|run| run.0).chain(logs.clone()).collect();
+    let once = |(at, number): (usize, &u32)| {
+        (2..manifest.next).contains(number) && !named[..at].contains(number)
+    };
+    let valid_runs = if runs.is_empty() {
+        manifest.first <= 1
     } else {
-        handed_out(&manifest.run)
-            && !manifest.logs.is_empty()
-            && !manifest.logs.contains(&manifest.run)
-            && manifest.run_len >= 52
+        !logs.is_empty() && runs.iter().all(|run| run.1 >= 60)
     };
     (manifest.generation != 0
         && manifest.next >= 3
-        && valid_run
-        && manifest.logs.iter().all(handed_out)
-        && manifest.logs.windows(2).all(|pair| pair[0] < pair[1])
-        && (manifest.first != 0 || (manifest.epoch == 0 && manifest.logs.is_empty())))
+        && valid_runs
+        && named.iter().enumerate().all(once)
+        && logs.windows(2).all(|pair| pair[0] < pair[1])
+        && (manifest.first != 0 || (manifest.epoch == 0 && logs.is_empty())))
     .then_some(manifest)
 }
 
@@ -271,20 +285,25 @@ fn slot(bytes: &[u8], _seed: Seed) -> Slot {
     } else {
         bytes
     };
-    let count_at = 52;
-    #[cfg(test)]
-    let count_at = count_at + 4 * usize::from(_seed == Seed::MovedLogCount);
     match head(bytes) {
         Head::Foreign => return Slot::Foreign,
         Head::Unsupported(format) => return Slot::Refused(Outcome::Unsupported { format }),
         Head::Good(MANIFEST) if bytes.len() == SLOT => {}
         _ => return Slot::Torn,
     }
+    // The count of logs is read where the stated count of runs puts it.
+    let Some(runs) = u32_at(bytes, 36).filter(|&runs| runs <= 4) else {
+        return Slot::Torn;
+    };
+    let runs = runs as usize;
+    let count_at = 40 + 16 * runs;
+    #[cfg(test)]
+    let count_at = count_at + 4 * usize::from(_seed == Seed::MovedLogCount);
     let Some(count) = u32_at(bytes, count_at).filter(|&count| count <= 16) else {
         return Slot::Torn;
     };
     let count = count as usize;
-    let end = 68 + 4 * count;
+    let end = 56 + 16 * runs + 4 * count;
     // The manifest checksum covers the header and fields. Zeros fill the slot after it.
     let start = 0;
     #[cfg(test)]
@@ -303,7 +322,7 @@ fn slot(bytes: &[u8], _seed: Seed) -> Slot {
     if count > 2 {
         return Slot::Refused(Outcome::Unsupported { format: 1 });
     }
-    manifest(bytes, count).map_or(Slot::Torn, Slot::Valid)
+    manifest(bytes, runs, count).map_or(Slot::Torn, Slot::Valid)
 }
 
 fn file(files: &Files, number: FileNumber) -> &[u8] {
@@ -367,15 +386,14 @@ fn recover(files: &Files, manifest: &Manifest, seed: Seed) -> Result<Store, Outc
     let mut rows = Rows::new();
     let mut epoch = manifest.epoch;
     let mut last_commit = manifest.first.saturating_sub(1);
-    let run_number = (manifest.run != 0).then_some(manifest.run);
+    let runs: Vec<FileNumber> = manifest.runs.iter().map(|run| run.0).collect();
     let reserved = manifest.logs.is_empty().then_some(manifest.next - 1);
-    let mut block_damage = None;
-    if let Some(number) = run_number {
-        let bytes = files
-            .get(&number)
-            .ok_or(Outcome::CannotRecover(Rule::Missing))?;
-        match run(bytes, manifest, &mut rows, seed) {
-            Err(error @ Outcome::CannotRecover(Rule::RunBlock)) => block_damage = Some(error),
+    // Newest first, so a key keeps the entry of the newest run that holds one. A damaged
+    // block refuses only after every run's footer and index and every log are verified.
+    let (mut damage, mut bound) = (None, manifest.first);
+    for place in 0..runs.len() {
+        match run(files, manifest, place, &mut bound, &mut rows, seed) {
+            Err(error @ Outcome::CannotRecover(Rule::RunBlock)) => damage = damage.or(Some(error)),
             result => result?,
         }
     }
@@ -403,19 +421,22 @@ fn recover(files: &Files, manifest: &Manifest, seed: Seed) -> Result<Store, Outc
         )?;
         (epoch, last_commit) = (epoch.max(log_epoch), last);
     }
-    if let Some(error) = block_damage {
+    if let Some(error) = damage {
         return Err(error);
     }
     let debris = files
         .keys()
         .copied()
-        .filter(|number| *number > 1 && !logs.contains(number) && Some(*number) != run_number)
+        .filter(|number| *number > 1 && !logs.contains(number) && !runs.contains(number))
         .collect();
+    let rows = rows
+        .into_iter()
+        .filter_map(|(key, value)| Some((key, value?)));
     Ok(Store {
-        rows: rows.into_iter().collect(),
+        rows: rows.collect(),
         epoch,
         last_commit,
-        run: run_number,
+        runs,
         logs: manifest.logs.clone(),
         reserved,
         debris,
@@ -574,10 +595,7 @@ fn log(
         }
         let batch = entries(&record.entries).ok_or(Outcome::CannotRecover(Rule::Entries))?;
         for (key, value) in batch {
-            match value {
-                Some(value) => rows.insert(key.to_vec(), value.to_vec()),
-                None => rows.remove(key),
-            };
+            rows.insert(key.to_vec(), value.map(<[u8]>::to_vec));
         }
         last = record.number;
         (before, at) = (record.sum, record.end);
@@ -606,30 +624,33 @@ fn log(
 }
 
 /// A block or a page as an entry of the index names it: the first key, the offset, the
-/// length and, for a page, the checksum that ends it.
-type Named<'a> = (Option<&'a [u8]>, usize, usize, u32);
+/// length and, for a page, the checksum that ends it or, for a block, its filter.
+type Named<'a> = (Option<&'a [u8]>, usize, usize, &'a [u8]);
+/// A footer's index offset, root length, depth, root checksum and shape.
+type Fields<'a> = (usize, usize, usize, &'a [u8], u64);
 
-/// §7: the footer's index offset, root length, depth, root checksum and shape, once the
-/// footer agrees with the manifest and with itself.
-fn footer(bytes: &[u8], manifest: &Manifest) -> Option<(usize, usize, usize, u32, u64)> {
-    let footer_at = bytes.len().checked_sub(32)?;
+/// §7: the footer's fields, its count of deletes and its last commit, once the footer
+/// agrees with the manifest's checksum for it and with itself.
+fn footer(bytes: &[u8], stated: u32, oldest: bool) -> Option<(Fields<'_>, u64, u64)> {
+    let footer_at = bytes.len().checked_sub(FOOTER)?;
     let footer = sealed(&bytes[footer_at..])?;
     let index_at = footer_at.checked_sub(usize::try_from(u32_at(footer, 0)?).ok()?)?;
     let (root, depth) = (
         usize::from(u16_at(footer, 4)?),
         usize::from(u16_at(footer, 6)?),
     );
-    (u32_at(bytes, footer_at + 28) == Some(manifest.run_footer)
-        && u64_at(footer, 20)?.checked_add(1) == Some(manifest.first)
+    let (shape, deletes) = (u64_at(footer, 12)?, u64_at(footer, 20)?);
+    // The oldest run of a list counts no delete, and no run more than its rows.
+    let most = if oldest { 0 } else { shape & (u64::MAX >> 16) };
+    (u32_at(bytes, footer_at + 36) == Some(stated)
+        && deletes <= most
         && index_at >= 16
         && (4..=BLOCK.min(footer_at - index_at)).contains(&root)
         && (1..=32).contains(&depth))
     .then_some((
-        index_at,
-        root,
-        depth,
-        u32_at(footer, 8)?,
-        u64_at(footer, 12)?,
+        (index_at, root, depth, footer.get(8..12)?, shape),
+        deletes,
+        u64_at(footer, 28)?,
     ))
 }
 
@@ -637,11 +658,11 @@ fn footer(bytes: &[u8], manifest: &Manifest) -> Option<(usize, usize, usize, u32
 /// leaf pages name, in order.
 fn index<'a>(
     bytes: &'a [u8],
-    (index_at, root, depth, sum, shape): (usize, usize, usize, u32, u64),
+    (index_at, root, depth, sum, shape): Fields<'a>,
     seed: Seed,
 ) -> Result<Vec<Named<'a>>, Outcome> {
     let (count, max_key) = (shape & (u64::MAX >> 16), (shape >> 48) as usize);
-    let footer_at = bytes.len() - 32;
+    let footer_at = bytes.len() - FOOTER;
     let mut level: Vec<Named> = alloc::vec![(None, footer_at - root, root, sum)];
     for height in (1..=depth).rev() {
         let Some(&(_, start, ..)) = level.first() else {
@@ -651,7 +672,7 @@ fn index<'a>(
             (Vec::new(), None, 0);
         for (mut first, at, length, sum) in level {
             let page = at.checked_add(length).and_then(|end| bytes.get(at..end));
-            let stated = |page: &&[u8]| u32_at(page, length.wrapping_sub(4)) == Some(sum);
+            let stated = |page: &&[u8]| page.get(length.wrapping_sub(4)..) == Some(sum);
             let entries = match seed {
                 #[cfg(test)]
                 Seed::SkipsPageChecksum => page.and_then(|page| page.get(..length.checked_sub(4)?)),
@@ -662,8 +683,8 @@ fn index<'a>(
             else {
                 return refuse(Rule::RunIndex);
             };
-            // An entry above the leaves holds its page's checksum before the key.
-            let head = if height > 1 { 18 } else { 14 };
+            // Before the key an entry holds its page's checksum or its block's filter.
+            let head = if height > 1 { 18 } else { 30 };
             while !entries.is_empty() {
                 let entry = (|| {
                     let key_end = head + usize::from(u16_at(entries, 0)?);
@@ -672,7 +693,7 @@ fn index<'a>(
                         Some(key),
                         usize::try_from(u64_at(entries, 2)?).ok()?,
                         usize::try_from(u32_at(entries, 10)?).ok()?,
-                        u32_at(entries, 14).filter(|_| height > 1).unwrap_or(0),
+                        entries.get(14..head)?,
                     );
                     (valid_key(key)
                         && first.is_none_or(|first| first == key)
@@ -696,9 +717,16 @@ fn index<'a>(
             (16, index_at)
         };
         let mut at = below.first().map_or(low, |named| named.1.max(low));
+        // With its checksum, a block is from one entry of a one-byte key to the largest
+        // entry, and a page named from above from one entry of a one-byte key, which is
+        // 35 bytes in a leaf page and 23 in a page above the leaves, to a whole page.
+        let sizes = match height {
+            1 => 11..=MAX_BATCH + 4,
+            2 => 35..=BLOCK,
+            _ => 23..=BLOCK,
+        };
         for &(_, offset, length, _) in &below {
-            // One entry of a one-byte key, to the largest entry, each with a checksum.
-            if offset != at || (height == 1 && !(11..=MAX_BATCH + 4).contains(&length)) {
+            if offset != at || !sizes.contains(&length) {
                 return refuse(Rule::RunIndex);
             }
             at = at.saturating_add(length);
@@ -715,22 +743,42 @@ fn index<'a>(
     Ok(level)
 }
 
-/// §7: validate the footer and the whole index before checking the blocks themselves.
-fn run(bytes: &[u8], manifest: &Manifest, rows: &mut Rows, seed: Seed) -> Result<(), Outcome> {
-    if u64::try_from(bytes.len()) != Ok(manifest.run_len) {
+/// §6 and §7: the run `place` places down the list: its footer and whole index, then its
+/// blocks. `bound` arrives as the manifest's first commit for the newest run and as the
+/// last commit of the run listed before for each other, and leaves as this run's last.
+fn run(
+    files: &Files,
+    manifest: &Manifest,
+    place: usize,
+    bound: &mut u64,
+    rows: &mut Rows,
+    seed: Seed,
+) -> Result<(), Outcome> {
+    let (number, length, sum) = manifest.runs[place];
+    let bytes = files
+        .get(&number)
+        .ok_or(Outcome::CannotRecover(Rule::Missing))?;
+    if u64::try_from(bytes.len()) != Ok(length) {
         return refuse(Rule::RunFooter);
     }
     check_header(bytes, RUN)?;
-    let Some(fields) = footer(bytes, manifest) else {
+    let oldest = place + 1 == manifest.runs.len();
+    let Some((fields, deletes, last)) = footer(bytes, sum, oldest) else {
         return refuse(Rule::RunFooter);
     };
+    if place == 0 && last.checked_add(1) != Some(*bound) {
+        return refuse(Rule::RunFooter);
+    } else if place > 0 && last >= *bound {
+        return refuse(Rule::Sequence);
+    }
+    *bound = last;
     let (count, max_key) = (fields.4 & (u64::MAX >> 16), (fields.4 >> 48) as usize);
     let blocks = index(bytes, fields, seed)?;
-    let (mut found, mut greatest, mut longest) = (0u64, None, 0);
+    let (mut found, mut dead, mut greatest, mut longest) = (0u64, 0u64, None, 0);
     let limit = BLOCK;
     #[cfg(test)]
     let limit = limit >> (4 * usize::from(seed == Seed::SmallerBlock));
-    for (first_key, at, length, _) in blocks {
+    for (first_key, at, length, stated) in blocks {
         let block = &bytes[at..at + length];
         let body = match sealed(block) {
             Some(body) => Some(body),
@@ -743,20 +791,33 @@ fn run(bytes: &[u8], manifest: &Manifest, rows: &mut Rows, seed: Seed) -> Result
         }) else {
             return refuse(Rule::RunBlock);
         };
+        let mut filter = [0u8; 16];
         for (key, value) in body {
-            // The index bounded the block, and so each entry, at 4 MiB.
-            let Some(value) =
-                value.filter(|_| key.len() <= max_key && greatest.is_none_or(|last| last < key))
-            else {
+            // The index bounded the block, and so each entry, at 4 MiB. A delete is an
+            // entry only of a run whose footer counts one.
+            let ordered = key.len() <= max_key && greatest.is_none_or(|last| last < key);
+            if !ordered || (value.is_none() && deletes == 0) {
                 return refuse(Rule::RunBlock);
-            };
-            rows.insert(key.to_vec(), value.to_vec());
+            }
+            // "The filter": six bits for each key, a delete's included.
+            let hash = crc(key);
+            for i in 0..6 {
+                let bit = ((hash & 0xFFFF) + i * (hash >> 16 | 1)) as usize % 128;
+                filter[bit / 8] |= 1 << (bit % 8);
+            }
+            let kept = value.is_some() || seed != Seed::IgnoresRunDeletes;
+            if kept && (seed == Seed::OldestRunWins || !rows.contains_key(key)) {
+                rows.insert(key.to_vec(), value.map(<[u8]>::to_vec));
+            }
             greatest = Some(key);
             longest = longest.max(key.len());
-            found += 1;
+            (found, dead) = (found + 1, dead + u64::from(value.is_none()));
+        }
+        if stated != filter && seed != Seed::SkipsFilter {
+            return refuse(Rule::RunBlock);
         }
     }
-    if found != count || max_key != longest {
+    if (found, dead, longest) != (count, deletes, max_key) {
         return refuse(Rule::RunFooter);
     }
     Ok(())

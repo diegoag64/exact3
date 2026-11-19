@@ -161,16 +161,16 @@ fn seeded_ignored_rewrite_allowance() {
 fn constructor_accepts_a_byte_budget_and_checks_its_limits() {
     let host = || TestHost::default();
     let mut options = Options {
-        slice_bytes: 132,
+        slice_bytes: 184,
         ..Options::default()
     };
     assert!(WebDirectory::with_options(host(), options).is_ok());
-    options.slice_bytes = 131;
+    options.slice_bytes = 183;
     assert!(matches!(
         WebDirectory::with_options(host(), options),
         Err(Refusal::HostFailure(_))
     ));
-    options.slice_bytes = 132;
+    options.slice_bytes = 184;
     options.backpressure_bytes = exact_store_api::MAX_BATCH_BYTES as u64;
     assert!(matches!(
         WebDirectory::with_options(host(), options),
@@ -269,7 +269,7 @@ fn reservation_with_a_run(defect: Defect) -> Result<(), &'static str> {
             break;
         }
     }
-    let run = store.state.run.unwrap();
+    let run = store.state.runs[0].unwrap();
     driver.close(store).unwrap();
     driver.host.allowance.set(Some(2 * run.length + 125_000));
     let mut store = driver.inner.open(dir, 2).unwrap();
@@ -302,8 +302,8 @@ fn delete_with_only_log_space(defect: Defect) -> Result<(), &'static str> {
     // With it the allowance holds both manifests, the next log's first unit and a
     // rewrite of the 30,007 put bytes in at most 16 blocks under a one-byte key.
     let held = store.space().unwrap().disk;
-    assert_eq!(held, 2 * 132 + 36_864);
-    let figure = 2 * 132 + 4_096 + 40_960 + (30_007 + 16 * 19 + 52);
+    assert_eq!(held, 2 * 184 + 36_864);
+    let figure = 2 * 184 + 4_096 + 40_960 + (30_007 + 16 * 35 + 60);
     driver.host.allowance.set(Some(figure - 1));
     let before = disk.crash();
     assert_eq!(store.commit(&batch, Durability::Strict), Err(Refusal::Busy));
@@ -313,7 +313,7 @@ fn delete_with_only_log_space(defect: Defect) -> Result<(), &'static str> {
     if store.commit(&batch, Durability::Strict) != Ok(()) {
         return Err(DELETE_RESERVATION);
     }
-    assert_eq!(store.space().unwrap().disk, 2 * 132 + 36_864 + 39);
+    assert_eq!(store.space().unwrap().disk, 2 * 184 + 36_864 + 39);
     assert_eq!(store.get(&[7]), Ok(None));
     driver.close(store).unwrap();
     assert_eq!(driver.open(dir, 1).unwrap().get(&[7]), Ok(None));
@@ -400,7 +400,7 @@ fn log_record_trigger(defect: Defect) -> Result<(), &'static str> {
             break;
         }
     }
-    assert!(store.state.run.is_some());
+    assert!(store.state.runs[0].is_some());
     assert_eq!(store.get(&[7; 4]), Ok(Some(vec![42; 16])));
     Ok(())
 }

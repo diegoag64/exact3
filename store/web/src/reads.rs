@@ -1,5 +1,6 @@
+use crate::manifest::MAX_RUNS;
 use crate::rows::Rows;
-use crate::run::Cursor;
+use crate::run::{Cursor, HELD};
 use crate::WebStore;
 use exact_store_api::{validate_key, Range, Refusal, Value};
 use exact_store_files::FileLayer;
@@ -22,31 +23,44 @@ impl<F: FileLayer> WebStore<F> {
             return Ok(value.map(<[u8]>::to_vec));
         }
         let mut answer = [None];
-        self.run_points(&[(key, 0)], &mut answer)?;
+        self.run_points(&mut [(key, 0)], &mut answer)?;
         #[cfg(test)]
         if self.defect == crate::checks::Defect::ExtraPointBlock {
-            self.run_points(&[(key, 0)], &mut [None])?;
+            self.run_points(&mut [(key, 0)], &mut [None])?;
         }
         let [answer] = answer;
         Ok(answer)
     }
 
+    /// Asks each run, newest first, for the keys no newer run held.
     fn run_points(
         &self,
-        requests: &[(&[u8], usize)],
+        requests: &mut [(&[u8], usize)],
         answers: &mut [Option<Value>],
     ) -> Result<(), Refusal> {
-        let Some(run) = self.run.as_ref().filter(|_| !requests.is_empty()) else {
-            return Ok(());
-        };
-        let mut files = self.files.try_borrow_mut().map_err(|_| Refusal::Busy)?;
-        run.points(
-            &mut *files,
-            requests,
-            answers,
-            #[cfg(test)]
-            self.defect,
-        )
+        let mut left = requests.len();
+        for run in &self.runs {
+            if left == 0 {
+                break;
+            }
+            let mut files = self.files.try_borrow_mut().map_err(|_| Refusal::Busy)?;
+            run.points(
+                &mut *files,
+                &mut requests[..left],
+                answers,
+                #[cfg(test)]
+                self.defect,
+            )?;
+            let mut kept = 0;
+            for at in 0..left {
+                if requests[at].1 != HELD {
+                    requests[kept] = requests[at];
+                    kept += 1;
+                }
+            }
+            left = kept;
+        }
+        Ok(())
     }
 
     pub(crate) fn get_rows(&self, keys: &[&[u8]]) -> Result<Vec<Option<Value>>, Refusal> {
@@ -58,7 +72,7 @@ impl<F: FileLayer> WebStore<F> {
             validate_key(key)?;
         }
         let mut answers = vec![None; keys.len()];
-        let room = self.run.as_ref().map_or(0, |_| keys.len());
+        let room = if self.runs.is_empty() { 0 } else { keys.len() };
         let mut requests = Vec::with_capacity(room);
         for (position, &key) in keys.iter().enumerate() {
             if let Some(value) = self.memory_row(key) {
@@ -68,7 +82,7 @@ impl<F: FileLayer> WebStore<F> {
             }
         }
         sort(&mut requests);
-        self.run_points(&requests, &mut answers)?;
+        self.run_points(&mut requests, &mut answers)?;
         Ok(answers)
     }
 
@@ -86,13 +100,12 @@ impl<F: FileLayer> WebStore<F> {
         }
         let mut live = edits(&self.rows, range).peekable();
         let mut frozen = edits(&self.frozen, range).peekable();
-        let mut disk = self
-            .run
-            .as_ref()
-            .map(|run| (run, Cursor::new(range.reverse, true)));
+        let mut disk: [Option<Cursor>; MAX_RUNS] = std::array::from_fn(|at| {
+            Some(Cursor::new(range.reverse, true)).filter(|_| at < self.runs.len())
+        });
         let bounds = (range.lo, range.hi);
         while range.limit > 0 {
-            if let Some((run, cursor)) = &mut disk {
+            for (run, cursor) in self.runs.iter().zip(disk.iter_mut().flatten()) {
                 loop {
                     {
                         let mut files = self.files.try_borrow_mut().map_err(|_| Refusal::Busy)?;
@@ -113,13 +126,12 @@ impl<F: FileLayer> WebStore<F> {
                     cursor.advance();
                 }
             }
-            let entries = [
-                live.peek().copied(),
-                frozen.peek().copied(),
-                disk.as_ref()
-                    .and_then(|(_, cursor)| cursor.entry())
-                    .map(|(key, value)| (key, Some(value))),
-            ];
+            // Sources are in precedence order: the memtables, then the runs newest first.
+            let mut entries = [None; 2 + MAX_RUNS];
+            (entries[0], entries[1]) = (live.peek().copied(), frozen.peek().copied());
+            for (entry, cursor) in entries[2..].iter_mut().zip(disk.iter().flatten()) {
+                *entry = cursor.entry();
+            }
             let keys = entries.map(|entry| entry.map(|(key, _)| key));
             let key = if range.reverse {
                 keys.into_iter().flatten().max()
@@ -127,26 +139,30 @@ impl<F: FileLayer> WebStore<F> {
                 keys.into_iter().flatten().min()
             };
             let Some(key) = key else { break };
-            let [live_matches, frozen_matches, disk_matches] = keys.map(|found| found == Some(key));
-            // Sources are in precedence order, including a winning delete.
-            if let Some((_, Some(value))) = entries
-                .into_iter()
-                .flatten()
-                .find(|(found, _)| *found == key)
-            {
+            let matches = keys.map(|found| found == Some(key));
+            // The first source that holds the key decides, and a delete there hides the rest.
+            let held = |skip: bool| {
+                let mut found = entries.into_iter().flatten();
+                found.find(|(found, value)| *found == key && (value.is_some() || !skip))
+            };
+            #[cfg(not(test))]
+            let winner = held(false);
+            #[cfg(test)]
+            let winner = held(self.defect == crate::checks::Defect::RangePastDelete);
+            if let Some((_, Some(value))) = winner {
                 if !visit(key, value) {
                     break;
                 }
                 range.limit -= 1;
             }
-            if live_matches {
+            if matches[0] {
                 live.next();
             }
-            if frozen_matches {
+            if matches[1] {
                 frozen.next();
             }
-            if disk_matches {
-                if let Some((_, cursor)) = &mut disk {
+            for (cursor, matched) in disk.iter_mut().flatten().zip(&matches[2..]) {
+                if *matched {
                     cursor.advance();
                 }
             }

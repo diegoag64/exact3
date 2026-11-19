@@ -185,7 +185,7 @@ fn settled_run(rows: u32, key_len: usize, value_len: usize) -> (WebStore<Volume>
 
 fn strict_churn(rows: u32, key_len: usize, value_len: usize) {
     let (mut store, volume) = settled_run(rows, key_len, value_len);
-    let run_len = store.state.run.unwrap().length;
+    let run_len = store.state.runs[0].unwrap().length;
 
     let record = (key_len + value_len + 38) as u64;
     let record_bound = store
@@ -211,10 +211,10 @@ fn strict_churn(rows: u32, key_len: usize, value_len: usize) {
         assert_eq!(store.log.end - at, format::UNIT);
         extent += store.log.end - at;
         if store.owes_work() {
-            let prior = store.state.run;
+            let prior = store.state.runs[0];
             forced += u64::from(store.log.record_bytes <= record_bound);
             settle(&mut store, &volume);
-            assert_ne!(prior, store.state.run);
+            assert_ne!(prior, store.state.runs[0]);
             cycles += 1;
         }
     }
@@ -271,7 +271,7 @@ fn hourly_single_strict_commit_churn() {
 fn scheduled(rows: u32, width: u32, defect: Defect) -> Result<(), (u32, Refusal)> {
     let (mut store, volume) = settled_run(rows, 40, 300);
     if rows == 512_000 {
-        assert!(store.state.run.unwrap().length / 8 > 16 << 20);
+        assert!(store.state.runs[0].unwrap().length / 8 > 16 << 20);
     }
     store.defect = defect;
     if defect == Defect::LateExtentRewrite {
@@ -312,12 +312,12 @@ fn scheduled(rows: u32, width: u32, defect: Defect) -> Result<(), (u32, Refusal)
         );
         assert_eq!(store.backpressure_count(), 0);
         peak_extent = peak_extent.max(store.uncompacted());
-        let prior = store.state.run;
+        let prior = store.state.runs[0];
         for _ in 0..8 {
             volume.serve(&store);
             store.maintain().unwrap();
         }
-        cycles += u32::from(store.state.run != prior);
+        cycles += u32::from(store.state.runs[0] != prior);
         if cycles == 3 {
             assert_eq!(store.get(&key(0, 40)).unwrap(), Some(vec![42; 300]));
             println!(
@@ -379,7 +379,7 @@ fn interleaved_freeze(
     let mut peak = 0;
     let mut first_busy = None;
     let mut busy = 0;
-    let mut run = store.state.run.unwrap();
+    let mut run = store.state.runs[0].unwrap();
     let run_bytes = run.length;
     let mut freezes = 0;
     let mut rewrites = 0;
@@ -472,8 +472,8 @@ fn interleaved_freeze(
                 }
             }
         }
-        if store.state.run != Some(run) {
-            run = store.state.run.unwrap();
+        if store.state.runs[0] != Some(run) {
+            run = store.state.runs[0].unwrap();
             rewrites += 1;
         }
         if (strict_every != 1 && rewrites > 0)
@@ -564,9 +564,9 @@ fn grouped_churn(rows: u32) {
         let end = store.log.end;
         store.commit(&batch, durability).unwrap();
         padding += store.log.end - end - (volume.counts.get().written_bytes - before);
-        let prior = store.state.run;
+        let prior = store.state.runs[0];
         settle(&mut store, &volume);
-        cycles += u32::from(store.state.run != prior);
+        cycles += u32::from(store.state.runs[0] != prior);
     }
     let writes = volume.counts.get().written_bytes;
     let live = u64::from(rows) * 340;
@@ -589,7 +589,7 @@ struct PhaseWork {
 
 fn rewrite_flush_law(rows: u32, defect: Defect) -> Result<(), &'static str> {
     let (mut store, volume) = settled_run(rows, 40, 300);
-    let old = store.state.run.unwrap();
+    let old = store.state.runs[0].unwrap();
     let trace = Rc::new(RefCell::new(FlushTrace::default()));
     store.files.get_mut().flush_trace = Some(trace.clone());
     store.options.rewrite_floor = 1;
@@ -646,7 +646,7 @@ fn rewrite_flush_law(rows: u32, defect: Defect) -> Result<(), &'static str> {
             break;
         }
     }
-    let file = store.state.run.unwrap();
+    let file = store.state.runs[0].unwrap();
     assert_ne!(old.number, file.number);
     assert!(!store.owes_work());
     assert_eq!(run_covered, file.length);

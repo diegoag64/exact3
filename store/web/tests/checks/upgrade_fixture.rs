@@ -7,7 +7,10 @@ pub type Files = BTreeMap<u32, Vec<u8>>;
 
 /// `frozen` names a run, a frozen log and a live log. `rewriting` is the same store a few
 /// maintenance slices later, with part of an unpublished replacement run beside them.
-pub const IMAGES: [&str; 2] = ["frozen", "rewriting"];
+/// `merging` is that store later still: three runs, the newer two with deletes, a frozen
+/// log and a live log, and part of the unpublished run of a job that takes the frozen log
+/// and the two newest runs.
+pub const IMAGES: [&str; 3] = ["frozen", "rewriting", "merging"];
 
 pub fn directory() -> PathBuf {
     let crates = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
@@ -72,7 +75,7 @@ pub fn render(rows: &Rows) -> String {
     text
 }
 
-/// The rows both images must read as, in key order.
+/// The rows every image must read as, in key order.
 pub fn rows() -> Rows {
     let text = fs::read_to_string(directory().join("rows.txt")).unwrap();
     let rows: Rows = text

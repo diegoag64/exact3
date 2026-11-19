@@ -169,8 +169,8 @@ pub(crate) fn entry_header(key: &[u8], value: Option<&[u8]>) -> [u8; ENTRY_HEADE
     header
 }
 
-pub(crate) fn encode_entry(out: &mut Vec<u8>, key: &[u8], value: &[u8]) {
-    out.extend(entry_header(key, Some(value)));
+pub(crate) fn encode_entry(out: &mut Vec<u8>, key: &[u8], value: Option<&[u8]>) {
+    out.extend(entry_header(key, value));
     out.extend(key);
-    out.extend(value);
+    out.extend(value.unwrap_or_default());
 }

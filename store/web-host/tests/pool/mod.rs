@@ -173,21 +173,23 @@ fn seeded_pool_that_reuses_a_held_file_is_refused() {
 }
 
 /// Each manifest slot of an image, read as LLP 1172.026.004.000 §6 lays it out: the files
-/// the newer one names, and the log it reserves when it names none.
+/// the newer one names and its newest run, and the log it reserves when it names none.
 fn named(image: &Image) -> (BTreeSet<u32>, u32) {
     let word = |bytes: &[u8], at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
     let slot = [0, 1]
         .into_iter()
-        .filter_map(|slot| image.get(&slot).filter(|bytes| bytes.len() == 132))
+        .filter_map(|slot| image.get(&slot).filter(|bytes| bytes.len() == 184))
         .max_by_key(|bytes| u64::from_le_bytes(bytes[16..24].try_into().unwrap()))
         .expect("an open store has a manifest");
-    let logs = word(slot, 52) as usize;
-    let mut files: BTreeSet<u32> = (0..logs).map(|log| word(slot, 56 + 4 * log)).collect();
-    files.extend((word(slot, 36) != 0).then(|| word(slot, 36)));
+    let runs = word(slot, 36) as usize;
+    let at = 40 + 16 * runs;
+    let logs = word(slot, at) as usize;
+    let mut files: BTreeSet<u32> = (0..logs).map(|log| word(slot, at + 4 + 4 * log)).collect();
+    files.extend((0..runs).map(|run| word(slot, 40 + 16 * run)));
     if logs == 0 {
         files.insert(word(slot, 32) - 1);
     }
-    (files, word(slot, 36))
+    (files, if runs == 0 { 0 } else { word(slot, 40) })
 }
 
 /// Opens a crash image as a new worker would and returns its rows. The inventory after
@@ -1222,8 +1224,8 @@ fn the_least_host_that_admits_a_put_holds_the_engines_figure_and_eight_units() {
         let result = store.commit(&row, Durability::Strict);
         (rig, store, result)
     };
-    assert_eq!(put(17_162 + units - 1).2, Err(Refusal::Full));
-    let (rig, mut store, result) = put(17_162 + units);
+    assert_eq!(put(17_306 + units - 1).2, Err(Refusal::Full));
+    let (rig, mut store, result) = put(17_306 + units);
     assert_eq!(result, Ok(()));
     let delete = Batch::new([Operation::Delete(vec![7; 40])]).unwrap();
     assert_eq!(store.commit(&delete, Durability::Strict), Ok(()));
@@ -1236,6 +1238,6 @@ fn the_least_host_that_admits_a_put_holds_the_engines_figure_and_eight_units() {
         .sum();
     assert_eq!(
         (rig.trace.borrow().over, held),
-        (0, 4_412 + 4 * UNIT as u64)
+        (0, 4_524 + 4 * UNIT as u64)
     );
 }

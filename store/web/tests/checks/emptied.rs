@@ -274,7 +274,7 @@ fn emptied(shape: Shape, defect: Defect) -> Result<Emptied, (Stuck, String)> {
     }
     assert!(rows > 0, "{shape:?} admits no put");
     let full = store.space().unwrap().disk;
-    let run = store.state.run.map_or(0, |run| run.length);
+    let run = store.state.runs[0].map_or(0, |run| run.length);
     let (generation, written) = (store.state.generation, volume.written.get());
     let said = |store: &WebStore<Tight>, what: String| {
         let space = store.space().unwrap();
@@ -368,12 +368,12 @@ const ABOUT_1_MIB: Shape = shape(2_500_000, 100, 300, FLOOR);
 const ABOUT_16_MIB: Shape = shape(32 << 20, 1_000, 300, FLOOR);
 
 /// The shapes the law is checked on in every build. The least allowance that admits a
-/// put is 16,384 bytes and the put's own rewrite, so a strict 300-byte row needs 17,162
-/// in a new store, and 52 more in one that has been emptied and keeps its empty run.
+/// put is 16,384 bytes and the put's own rewrite, so a strict 300-byte row needs 17,306
+/// in a new store, and 60 more in one that has been emptied and keeps its empty run.
 const SHAPES: [Shape; 6] = [
     // With nothing owed by the byte thresholds, only pressure frees a deleted row.
-    relaxed(shape(18_000, 1, 300, FLOOR)),
-    shape(17_162 + 52, 1, 300, FLOOR),
+    relaxed(shape(18_200, 1, 300, FLOOR)),
+    shape(17_306 + 60, 1, 300, FLOOR),
     shape(24_000, 1, 300, FLOOR),
     // With a rewrite owed after any record.
     shape(24_000, 1, 300, 1),
@@ -518,7 +518,7 @@ fn first_delete(allowance: u64, defect: Defect) -> Result<u32, &'static str> {
 
 #[test]
 fn a_put_leaves_a_unit_for_the_first_delete() {
-    for allowance in [17_162, 24_000, 200_000] {
+    for allowance in [17_306, 24_000, 200_000] {
         let rows = first_delete(allowance, Defect::None).unwrap();
         println!("a unit left: allowance {allowance} B, {rows} relaxed rows");
     }
@@ -527,7 +527,7 @@ fn a_put_leaves_a_unit_for_the_first_delete() {
 #[test]
 fn seeded_put_that_leaves_no_unit_and_delete_that_takes_two() {
     for defect in [Defect::NoUnit, Defect::DeleteReservation] {
-        for allowance in [17_162, 24_000, 200_000] {
+        for allowance in [17_306, 24_000, 200_000] {
             assert_eq!(first_delete(allowance, defect), Err(NO_UNIT));
         }
     }
@@ -613,21 +613,21 @@ fn a_put_a_delete_and_a_rewrite_reserve_the_texts_figures() {
         // A new handle counts no file the host has since removed.
         drop(store);
         let store = directory.open(Path::new(""), 1).unwrap();
-        let run = store.state.run.map_or(0, |run| run.length);
-        let data = store.run.as_ref().map_or(0, |run| run.data_bytes());
+        let run = store.state.runs[0].map_or(0, |run| run.length);
+        let data = store.runs.first().map_or(0, |run| run.data_bytes());
         assert!(data >= u64::from(rows) * 346 && data <= u64::from(rows) * 348);
         // A store with no row has no key to bound an index entry by.
         let held = if rows == 0 { 0 } else { 40 };
         let bound = |data: u64, key| {
             let blocks = 2 * (data / 4_092) + 2;
-            data + 4 * blocks + index(blocks, key) + 48
+            data + 4 * blocks + index(blocks, key) + 56
         };
         assert_eq!(store.log.end, 4_096);
         // A strict record of one row ends at 8,192, and a unit after it at 12,288.
         let put = store.charge(8_192, 346, 40, true);
         let delete = store.charge(8_192, 0, 0, false);
         let rewrite = store.charge(4_096, 0, 0, false)[0];
-        let fixed = 2 * 132 + 4_096;
+        let fixed = 2 * 184 + 4_096;
         assert_eq!(
             put,
             [
@@ -816,7 +816,7 @@ fn walk(allowance: u64, seed: u64, steps: u32, defect: Defect) -> Result<Walked,
         }
     }
     unit_delete(&mut store, &volume, &[0], Durability::Strict, &mut walked).map_err(said)?;
-    // An emptied store's run of 52 bytes stands in the room of a new store's largest put.
+    // An emptied store's run of 60 bytes stands in the room of a new store's largest put.
     let value = largest_put(allowance) - 64;
     let mut live = 0;
     for row in 0.. {
@@ -829,9 +829,9 @@ fn walk(allowance: u64, seed: u64, steps: u32, defect: Defect) -> Result<Walked,
                 let run = if live == 0 {
                     0
                 } else {
-                    live + (live / 2_046 + 2) * 58
+                    live + (live / 2_046 + 2) * 74
                 };
-                if walked.ended > 4_412 + run {
+                if walked.ended > 4_524 + run {
                     let what = format!("{} bytes around {live} bytes of rows", walked.ended);
                     return Err(said(what));
                 }
@@ -851,9 +851,9 @@ fn walk(allowance: u64, seed: u64, steps: u32, defect: Defect) -> Result<Walked,
 }
 
 /// Ten allowances from the least that holds a strict 300-byte row in an emptied store to
-/// 32 MiB. Below 17,162 bytes no such row is admitted at all.
+/// 32 MiB. Below 17,306 bytes no such row is admitted at all.
 const ALLOWANCES: [u64; 10] = [
-    17_214,
+    17_366,
     20_000,
     24_000,
     48_000,
@@ -948,7 +948,7 @@ fn worst_case(backpressure: u64, defect: Defect) -> Result<(u64, u64, u64), &'st
         .commit(&puts(0..MIB_OF_ROWS, 300), Durability::Strict)
         .unwrap();
     settle(&mut store, &volume).unwrap();
-    let old = store.state.run.unwrap().length;
+    let old = store.state.runs[0].unwrap().length;
     // The host calls no maintenance while commits take the log to the bound.
     let mut next = MIB_OF_ROWS;
     while store.uncompacted() + (2 << 20) <= backpressure {
@@ -967,10 +967,10 @@ fn worst_case(backpressure: u64, defect: Defect) -> Result<(u64, u64, u64), &'st
     // with an index entry for each block at the longest key, beside the larger of two
     // sums. Now: the next log's first unit, the log through this record and its padding,
     // and the old run.
-    let run = store.run.as_ref().unwrap();
+    let run = store.runs.first().unwrap();
     let data = run.data_bytes() + store.rows.put_bytes + MAX_BATCH_BYTES as u64;
     let blocks = 2 * (data / 4_092) + 2;
-    let replacement = data + 4 * blocks + index(blocks, 40) + 48;
+    let replacement = data + 4 * blocks + index(blocks, 40) + 56;
     let record = log::RECORD_OVERHEAD + MAX_BATCH_BYTES;
     let end = boundary(store.log.end + log::framed_length(store.log.end, record) as u64).unwrap();
     // Now, one more unit of log follows the record. Later, the replacement stands beside
@@ -979,7 +979,7 @@ fn worst_case(backpressure: u64, defect: Defect) -> Result<(u64, u64, u64), &'st
     let now = 4_096 + end + 4_096 + old;
     let later = 3 * 4_096 + replacement;
     assert!(later > now);
-    let figure = 2 * 132 + replacement + later;
+    let figure = 2 * 184 + replacement + later;
 
     volume.reported.set(figure - 1);
     let before = volume.used();
@@ -999,8 +999,8 @@ fn worst_case(backpressure: u64, defect: Defect) -> Result<(u64, u64, u64), &'st
     volume.peak.set(0);
     settle(&mut store, &volume).expect("the reserved rewrite ran out of room");
     assert_eq!(volume.refused.get(), 0);
-    let new = store.state.run.unwrap().length;
-    let text = old + new + 2 * 132 + 2 * 4_096 + backpressure + (4 << 20) + (24 << 10);
+    let new = store.state.runs[0].unwrap().length;
+    let text = old + new + 2 * 184 + 2 * 4_096 + backpressure + (4 << 20) + (24 << 10);
     Ok((figure, volume.peak.get(), text))
 }
 
@@ -1042,8 +1042,8 @@ fn seeded_reservation_at_the_interface_key_limit() {
 /// one page a checksum and an entry of 18 bytes and the key for each page, at the fewest
 /// entries a page of that key holds, and the root's checksum.
 fn index(blocks: u64, key: u64) -> u64 {
-    let mut bytes = blocks * (14 + key);
-    let mut pages = blocks.div_ceil(4_092 / (14 + key));
+    let mut bytes = blocks * (30 + key);
+    let mut pages = blocks.div_ceil(4_092 / (30 + key));
     while pages > 1 {
         bytes += pages * (4 + 18 + key);
         pages = pages.div_ceil(4_092 / (18 + key));

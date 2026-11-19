@@ -508,7 +508,11 @@ async function formatRefusal(store, name, shortSlots) {
   await commit(store, Array.from({length: 40}, (_, i) => row(i + 1)));
   if (!shortSlots) await settle(store, 'format case never published its run');
   await store.call('close');
-  const end = view => 64 + view.getUint32(52, true) * 4;
+  // The count of logs follows the list of runs, and the first commit follows the logs.
+  const end = view => {
+    const logs = 40 + 16 * view.getUint32(36, true);
+    return logs + 12 + view.getUint32(logs, true) * 4;
+  };
   if (shortSlots) {
     for (const slot of [0, 1]) {
       await changeFile(name, slot, (bytes, view) => bytes.slice(0, end(view) + 4));
@@ -517,18 +521,18 @@ async function formatRefusal(store, name, shortSlots) {
     const slots = (await image(name)).slice(0, 2).map(([slot, bytes]) =>
       [slot, new DataView(Uint8Array.from(bytes).buffer)]);
     const [slot, selected] = slots[Number(slots[1][1].getBigUint64(16, true) > slots[0][1].getBigUint64(16, true))];
-    const run = selected.getUint32(36, true);
-    if (run <= 1) throw Error('format case has no run to damage');
+    if (selected.getUint32(36, true) === 0) throw Error('format case has no run to damage');
+    const run = selected.getUint32(40, true);
     let footerCrc;
     await changeFile(name, run, (bytes, view) => {
-      const footer = bytes.length - 32;
+      const footer = bytes.length - 40;
       view.setUint16(footer + 18, 0, true);
-      footerCrc = crc32c(bytes.subarray(footer, footer + 28));
-      view.setUint32(footer + 28, footerCrc, true);
+      footerCrc = crc32c(bytes.subarray(footer, footer + 36));
+      view.setUint32(footer + 36, footerCrc, true);
       return bytes;
     });
     await changeFile(name, slot, (bytes, view) => {
-      view.setUint32(48, footerCrc, true);
+      view.setUint32(52, footerCrc, true);
       view.setUint32(end(view), crc32c(bytes.subarray(0, end(view))), true);
       return bytes;
     });

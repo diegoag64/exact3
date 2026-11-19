@@ -14,6 +14,20 @@ fn checked(bytes: &mut Vec<u8>) {
     bytes.extend(checksum(&[bytes]).to_le_bytes());
 }
 
+/// A block's filter as LLP 1172.026.004.000 §7 states it, apart from the store's own.
+pub(super) fn filter_of(keys: &[&[u8]]) -> [u8; 16] {
+    let mut filter = [0; 16];
+    for key in keys {
+        let hash = checksum(&[key]);
+        let (start, step) = (hash % 65_536, hash / 65_536 | 1);
+        for probe in 0..6 {
+            let bit = (start + probe * step) % 128;
+            filter[bit as usize / 8] |= 1 << (bit % 8);
+        }
+    }
+    filter
+}
+
 fn image_with_run_shape(max_key: u64) -> exact_store_faults::Image {
     let mut files = Files::default();
     for number in [0, 1, 2, 3] {
@@ -28,6 +42,7 @@ fn image_with_run_shape(max_key: u64) -> exact_store_faults::Image {
     let mut index = 1u16.to_le_bytes().to_vec();
     index.extend(16u64.to_le_bytes());
     index.extend((block.len() as u32).to_le_bytes());
+    index.extend(filter_of(&[&[7]]));
     index.push(7);
     checked(&mut index);
     run.extend(&index);
@@ -38,6 +53,7 @@ fn image_with_run_shape(max_key: u64) -> exact_store_faults::Image {
     footer.extend(1u16.to_le_bytes());
     footer.extend(&index[index.len() - 4..]);
     footer.extend((1 | (max_key << 48)).to_le_bytes());
+    footer.extend(0u64.to_le_bytes());
     footer.extend(1u64.to_le_bytes());
     checked(&mut footer);
     run.extend(&footer);
@@ -48,14 +64,15 @@ fn image_with_run_shape(max_key: u64) -> exact_store_faults::Image {
     manifest.extend(1u64.to_le_bytes());
     manifest.extend(1u64.to_le_bytes());
     manifest.extend(4u32.to_le_bytes());
+    manifest.extend(1u32.to_le_bytes());
     manifest.extend(3u32.to_le_bytes());
     manifest.extend((run.len() as u64).to_le_bytes());
-    manifest.extend(&footer[28..]);
+    manifest.extend(&footer[36..]);
     manifest.extend(1u32.to_le_bytes());
     manifest.extend(2u32.to_le_bytes());
     manifest.extend(2u64.to_le_bytes());
     checked(&mut manifest);
-    manifest.resize(132, 0);
+    manifest.resize(184, 0);
     files.write(0, 0, &manifest).unwrap();
     files.flush(0).unwrap();
     files.crash().resolve("-").unwrap()
@@ -102,14 +119,14 @@ fn opens_a_run_from_the_format_and_checks_each_region() {
 #[test]
 fn run_writer_matches_the_format() {
     let mut block = crate::run::BlockBuilder::default();
-    assert!(block.fits(&[7], &[42]));
-    block.push(&[7], &[42]);
+    assert!(block.fits(&[7], Some(&[42])));
+    block.push(&[7], Some(&[42]));
     let mut bytes = header(3);
     let mut tree = crate::run::Tree::default();
     bytes.extend(block.finish(16, &mut tree).unwrap());
     bytes.extend(tree.page(bytes.len() as u64).unwrap());
     assert!(tree.page(bytes.len() as u64).is_none());
-    bytes.extend(tree.footer(bytes.len() as u64, 1, 1, 1).unwrap().0);
+    bytes.extend(tree.footer(bytes.len() as u64, (1, 0), 1, 1).unwrap().0);
     assert_eq!(bytes, *image_with_run()[&3]);
 }
 

@@ -48,10 +48,10 @@ impl Case {
 }
 
 #[derive(Default)]
-struct Cases(Vec<Case>);
+pub(crate) struct Cases(Vec<Case>);
 
 impl Cases {
-    fn add(&mut self, name: &str, files: Files, want: Outcome) {
+    pub(crate) fn add(&mut self, name: &str, files: Files, want: Outcome) {
         self.push(name, Arc::new(files), None, want);
     }
 
@@ -92,7 +92,7 @@ pub(crate) fn fill(len: usize, salt: u8) -> Vec<u8> {
         .collect()
 }
 
-fn dir<const N: usize>(files: [(u32, Vec<u8>); N]) -> Files {
+pub(crate) fn dir<const N: usize>(files: [(u32, Vec<u8>); N]) -> Files {
     BTreeMap::from(files)
 }
 
@@ -106,9 +106,7 @@ fn reservation() -> Manifest {
         generation: 1,
         epoch: 0,
         next: 3,
-        run: 0,
-        run_len: 0,
-        run_footer: 0,
+        runs: vec![],
         logs: vec![],
         first: 1,
     }
@@ -139,7 +137,7 @@ pub(crate) fn store(pairs: &[(&str, &str)], last_commit: u64) -> Store {
         rows: rows(pairs),
         epoch: 7,
         last_commit,
-        run: None,
+        runs: vec![],
         logs: vec![2],
         reserved: None,
         debris: vec![],
@@ -752,7 +750,7 @@ fn slots(c: &mut Cases) {
         (
             "a run and no log",
             Manifest {
-                run: 2,
+                runs: vec![(2, 60, 0)],
                 logs: vec![],
                 ..live(7)
             },
@@ -831,9 +829,7 @@ fn merged(run: &Run, logs: &[u32]) -> Manifest {
         generation: 6,
         epoch: 7,
         next: 6,
-        run: 3,
-        run_len: run.bytes.len() as u64,
-        run_footer: run.footer_sum(),
+        runs: vec![run.named(3)],
         logs: logs.to_vec(),
         first: 10,
     }
@@ -852,7 +848,7 @@ fn with_run(run: &Run, manifest: Manifest, logs: &[&Log]) -> Files {
 }
 
 /// Rows that fill several blocks, one of them larger than a block.
-fn many() -> Vec<(Vec<u8>, Vec<u8>)> {
+pub(crate) fn many() -> Vec<(Vec<u8>, Vec<u8>)> {
     let mut rows: Vec<_> = (0..24u8)
         .map(|i| (format!("k{i:02}").into_bytes(), fill(200, i)))
         .collect();
@@ -866,7 +862,7 @@ fn runs(c: &mut Cases) {
         Outcome::Store(Store {
             rows: rows.to_vec(),
             last_commit,
-            run: Some(3),
+            runs: vec![3],
             logs: logs.to_vec(),
             ..store(&[], 0)
         })
@@ -886,7 +882,7 @@ fn runs(c: &mut Cases) {
         over(&rows(&[("a", "1"), ("bbbb", "2")]), 9, &[5]),
     );
     let empty = run(&[], 9);
-    assert_eq!(empty.bytes.len(), 52);
+    assert_eq!(empty.bytes.len(), 60);
     let mut log = Log::new(7, 10);
     log.strict(&[put("a", "1")]);
     c.add(
@@ -962,7 +958,7 @@ fn runs(c: &mut Cases) {
         with_run(
             &small,
             Manifest {
-                run_len: 60,
+                runs: vec![(3, 60, small.footer_sum())],
                 ..merged(&small, &[5])
             },
             &[&idle],
@@ -975,7 +971,7 @@ fn runs(c: &mut Cases) {
         with_run(
             &small,
             Manifest {
-                run_footer: 7,
+                runs: vec![(3, small.bytes.len() as u64, 7)],
                 ..merged(&small, &[5])
             },
             &[&idle],
@@ -1070,7 +1066,7 @@ fn runs(c: &mut Cases) {
         ),
         (
             "an index entry whose first key is not the block's",
-            14,
+            30,
             Rule::RunBlock,
         ),
     ] {
@@ -1116,7 +1112,7 @@ pub(crate) fn bounds() -> Vec<Case> {
         Outcome::Store(Store {
             rows: widest(0),
             last_commit: 9,
-            run: Some(3),
+            runs: vec![3],
             logs: vec![5],
             ..store(&[], 0)
         }),
@@ -1152,7 +1148,7 @@ pub(crate) fn reference() -> (Files, Run, Log, Log, Store) {
     let whole = Store {
         rows: kept.into_iter().collect(),
         last_commit: 14,
-        run: Some(3),
+        runs: vec![3],
         logs: vec![4, 5],
         ..store(&[], 0)
     };
@@ -1190,7 +1186,7 @@ fn pages(c: &mut Cases) {
     assert_eq!(sound.blocks.len(), 10);
     assert_eq!(
         (sound.depth, sizes[0], sizes[4], sizes[6]),
-        (3, 3118, 3130, 2088)
+        (3, 3166, 3130, 2088)
     );
     assert_eq!(sizes.len(), 7);
     let files = |run: &Run| with_run(run, merged(run, &[5]), &[&idle]);
@@ -1198,7 +1194,7 @@ fn pages(c: &mut Cases) {
         Outcome::Store(Store {
             rows: rows.to_vec(),
             last_commit: 9,
-            run: Some(3),
+            runs: vec![3],
             logs: vec![5],
             ..store(&[], 0)
         })
@@ -1237,7 +1233,7 @@ fn pages(c: &mut Cases) {
         // key `18kk…` that names the next leaf page.
         (
             "a page with a key at or above the key that names the next page",
-            page(1) + 2 * 1038 + 14 + 1,
+            page(1) + 2 * 1054 + 30 + 1,
             b'5',
             b'9',
         ),
@@ -1280,7 +1276,7 @@ fn flips(c: &mut Cases) {
         let (region, want) = match at {
             0..8 => ("the manifest's magic", Outcome::NotAByteStore),
             8..16 => ("the manifest's header", cannot(Rule::NoManifest)),
-            16..76 => ("the manifest", cannot(Rule::NoManifest)),
+            16..80 => ("the manifest", cannot(Rule::NoManifest)),
             _ => ("the manifest's padding", cannot(Rule::NoManifest)),
         };
         flip(region, 1, at, want);
@@ -1358,6 +1354,7 @@ pub(crate) fn cases() -> &'static [Case] {
         slots(&mut c);
         runs(&mut c);
         pages(&mut c);
+        crate::list_cases_tests::lists(&mut c);
         flips(&mut c);
         c.0
     })

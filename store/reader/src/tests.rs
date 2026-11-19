@@ -6,6 +6,7 @@ use std::{format, string::String, vec::Vec};
 use crate::cases_tests::{
     cannot, case, cases, fill, holds, reference, rows, store, unclaimed, STRIDE,
 };
+use crate::list_cases_tests::over;
 use crate::writer_tests::{crc, header, Files};
 use crate::{read, read_seeded, Outcome, Rule, Seed, Store};
 
@@ -13,13 +14,13 @@ use crate::{read, read_seeded, Outcome, Rule, Seed, Store};
 fn brief(outcome: &Outcome) -> String {
     match outcome {
         Outcome::Store(s) => format!(
-            "a store of {} rows ({} bytes, checksum {:08x}), epoch {}, last commit {}, run {:?}, logs {:?}, reserved {:?}, debris {:?}",
+            "a store of {} rows ({} bytes, checksum {:08x}), epoch {}, last commit {}, runs {:?}, logs {:?}, reserved {:?}, debris {:?}",
             s.rows.len(),
             s.rows.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>(),
             crc(&s.rows.concat_pairs()),
             s.epoch,
             s.last_commit,
-            s.run,
+            s.runs,
             s.logs,
             s.reserved,
             s.debris
@@ -233,6 +234,53 @@ fn seeded_reader_that_ignores_the_predecessor_checksum_applies_the_record() {
         "a record whose number is not the next is refused",
     );
     assert_eq!(failed.len(), 1, "{failed:?}");
+}
+
+/// The list of two runs that the seeds of a list are shown on: the older holds `a` to
+/// `d`, and the newer deletes `b` and `f`, replaces `c` and puts an empty `e`.
+const TWO_RUNS: &str = "a list of two runs: a delete hides an older put beside an empty value";
+
+#[test]
+fn seeded_reader_that_ignores_a_delete_in_a_run_shows_the_entry_it_hides() {
+    let shown = [("a", "1"), ("b", "2"), ("c", "5"), ("d", "4"), ("e", "")];
+    let failed = refuses(
+        Seed::IgnoresRunDeletes,
+        TWO_RUNS,
+        over(&shown, 9, &[4, 3], &[8]),
+        "a delete in a log hides a run's value",
+    );
+    // A log's put over the deleted key hides the difference, and a list with no delete
+    // has none.
+    assert!(!failed.contains(&"a list of three runs in order"));
+    assert!(failed.contains(&"a list of four runs with deletes at every level but the oldest"));
+    assert_eq!(failed.len(), 7, "{failed:?}");
+    assert!(failed.iter().all(|name| name.starts_with("a list of")));
+}
+
+#[test]
+fn seeded_reader_that_lets_the_oldest_run_win_answers_the_older_value() {
+    let older = [("a", "1"), ("b", "2"), ("c", "3"), ("d", "4"), ("e", "")];
+    let failed = refuses(
+        Seed::OldestRunWins,
+        TWO_RUNS,
+        over(&older, 9, &[4, 3], &[8]),
+        "a delete in a log hides a run's value",
+    );
+    assert!(failed.contains(&"a list of four runs under a frozen log and a live one"));
+    assert_eq!(failed.len(), 9, "{failed:?}");
+    assert!(failed.iter().all(|name| name.starts_with("a list of")));
+}
+
+#[test]
+fn seeded_reader_that_does_not_check_a_filter_opens_a_run_with_a_wrong_one() {
+    let failed = refuses(
+        Seed::SkipsFilter,
+        "a filter that omits the key of a delete in its block",
+        over(&[("a", "5"), ("c", "3"), ("d", "4")], 9, &[4, 3], &[8]),
+        "a run that holds keys out of order",
+    );
+    assert_eq!(failed.len(), 5, "{failed:?}");
+    assert!(failed.iter().all(|name| name.starts_with("a filter")));
 }
 
 /// No input panics: every case's directory, cut, overwritten and spliced at random.

@@ -17,8 +17,8 @@ use exact_store_api::{
 };
 use exact_store_files::{FileInventory, FileLayer, FileNumber, FileRequests};
 use format::{boundary, damage, file_error};
-use maintenance::{upcoming, Rewrite, Slice};
-use manifest::Manifest;
+use maintenance::{upcoming, Job, Rewrite, Slice};
+use manifest::{Manifest, MAX_RUNS};
 use rows::Rows;
 use std::cell::RefCell;
 use std::num::NonZeroU64;
@@ -55,7 +55,7 @@ impl Default for Options {
             rewrite_floor: 256 * 1024,
             rewrite_ratio: NonZeroU64::new(8).unwrap(),
             backpressure_bytes: 64 * 1024 * 1024,
-            index_cache_bytes: 512 * 1024,
+            index_cache_bytes: 4 * 1024 * 1024,
         }
     }
 }
@@ -82,7 +82,7 @@ impl<H> WebDirectory<H> {
     pub fn with_options(host: H, options: Options) -> Result<Self, Refusal> {
         if options.slice_bytes < manifest::MAX_BYTES {
             return Err(Refusal::HostFailure(
-                "maintenance slice must be at least 132 bytes".into(),
+                "maintenance slice must be at least 184 bytes".into(),
             ));
         }
         if options.backpressure_bytes <= exact_store_api::MAX_BATCH_BYTES as u64 {
@@ -124,14 +124,18 @@ pub struct WebStore<F> {
     slot: FileNumber,
     log: log::Log,
     rows: Rows,
-    run: Option<run::Run>,
+    /// The runs the manifest lists, newest first.
+    runs: Vec<run::Run>,
     frozen: Rows,
     frozen_extent: u64,
     #[cfg(test)]
     prepared_cut: Option<u64>,
     rewrite: Option<Rewrite>,
+    /// The job a check has chosen in place of maintenance's own.
+    #[cfg(test)]
+    plan: Option<Job>,
     /// The files a published run replaced, to hand back in the next maintenance call.
-    retired: Option<[Option<FileNumber>; 2]>,
+    retired: Option<[Option<FileNumber>; MAX_RUNS + 1]>,
     options: Options,
     commit_slice_limit: usize,
     stopped: Option<Refusal>,
@@ -207,7 +211,7 @@ impl<H: Host> WebDirectory<H> {
         let live = next_number(&present, state.next)?;
         let state = Manifest {
             first: 0,
-            run: None,
+            runs: [None; MAX_RUNS],
             frozen: None,
             next: live.checked_add(1).ok_or(Refusal::Full)?,
             ..advance(state, 0, None)?
@@ -244,7 +248,7 @@ impl<H: Host> WebDirectory<H> {
                         next: 3,
                         log: None,
                         first: 1,
-                        run: None,
+                        runs: [None; MAX_RUNS],
                         frozen: None,
                     },
                 )
@@ -265,22 +269,23 @@ impl<H: Host> WebDirectory<H> {
             .filter(|&file| file > 1 && file != live && !state.names(file))
             .collect();
         let quota = space::Quota::open(&mut files, &self.host, &finished)?;
-        let run = state
-            .run
-            .map(|file| {
-                run::Run::open(
-                    &mut files,
-                    file,
-                    state.first - 1,
-                    self.options.index_cache_bytes,
-                    #[cfg(test)]
-                    self.defect,
-                )
-            })
-            .transpose()?;
+        // Each run is verified in the list's order against the run listed before it.
+        let mut runs: Vec<run::Run> = Vec::new();
+        let listed = state.runs().count();
+        for file in state.runs() {
+            let newer = runs.last().map(|newer| newer.last).ok_or(state.first);
+            runs.push(run::Run::open(
+                &mut files,
+                file,
+                (newer, runs.len() + 1 == listed),
+                self.options.index_cache_bytes,
+                #[cfg(test)]
+                self.defect,
+            )?);
+        }
         #[cfg(test)]
         if self.defect == checks::Defect::ExtraRunReadOnOpen {
-            if let Some(run) = run.as_ref() {
+            if let Some(run) = runs.first() {
                 run.blocks(&mut files);
             }
         }
@@ -384,7 +389,9 @@ impl<H: Host> WebDirectory<H> {
                 files.flush(slot).map_err(file_error)?;
             }
         }
-        let rewrite = state.frozen.map(|_| Rewrite::new(next, first - 1));
+        let rewrite = state
+            .frozen
+            .map(|_| Rewrite::new(next, first - 1, Job::all(runs.len()), true));
         let requests = if stopped.is_none() {
             Requests {
                 needed: upcoming(next, state.frozen.is_some()),
@@ -402,11 +409,13 @@ impl<H: Host> WebDirectory<H> {
             slot,
             log,
             rows,
-            run,
+            runs,
             frozen,
             frozen_extent,
             #[cfg(test)]
             prepared_cut: None,
+            #[cfg(test)]
+            plan: None,
             finished_cursor: 0,
             options: self.options,
             commit_slice_limit: self.commit_slice_limit,

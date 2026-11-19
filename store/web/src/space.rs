@@ -138,7 +138,8 @@ fn need(end: u64, held: u64, frozen: bool, data: u64, key: usize, unit: bool) ->
     // Each pair of consecutive blocks needs at least 4,092 data bytes. Every term is a
     // length the store holds in a file or in memory, so the sums stay far below 2^64.
     let blocks = 2 * (data / (UNIT - 4)) + 2;
-    let output = data + blocks * 4 + crate::run::index_bound(blocks, key as u64) + 48;
+    let output =
+        data + blocks * 4 + crate::run::index_bound(blocks, key as u64) + crate::run::EMPTY - 4;
     let next = (end + framed_length(end, UNIT as usize) as u64).next_multiple_of(UNIT);
     let (header, later) = if frozen { (0, next) } else { (UNIT, 2 * UNIT) };
     let fixed = 2 * MAX_BYTES as u64 + output;
@@ -238,9 +239,13 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
     /// `need` for this store with its live log ending at `end` and `puts` more put bytes
     /// under keys of at most `key` bytes.
     pub(crate) fn charge(&self, end: u64, puts: u64, key: usize, unit: bool) -> [u64; 2] {
-        let (run, retained_data, retained_key) = self.run.as_ref().map_or((0, 0, 0), |run| {
-            (run.file.length, run.data_bytes(), run.max_key)
-        });
+        // Every run is charged as retained: maintenance's own job rewrites them all.
+        let (mut run, mut retained_data, mut retained_key) = (0, 0, 0);
+        for held in &self.runs {
+            run += held.file.length;
+            retained_data += held.data_bytes();
+            retained_key = retained_key.max(held.max_key);
+        }
         let data = retained_data + self.frozen.put_bytes + self.rows.put_bytes + puts;
         let key = retained_key
             .max(self.frozen.max_key())
@@ -268,7 +273,7 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
             .into_iter()
             .chain([0, 1, self.live()])
             .chain(self.state.frozen)
-            .chain(self.state.run.map(|run| run.number))
+            .chain(self.state.runs().map(|run| run.number))
             .chain(self.requests.needed.iter().copied())
             .chain(self.retired.iter().flat_map(|&retired| retired).flatten())
         {

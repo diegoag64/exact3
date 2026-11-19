@@ -35,7 +35,7 @@ fn source() -> Image {
     let disk = directory.prepare(Path::new(DIR));
     let store = directory.inner.open(Path::new(DIR), 1).unwrap();
     crash_schedules::run_source(&disk, store, |store| {
-        let run = store.run.as_ref().unwrap();
+        let run = store.runs.first().unwrap();
         assert!(run.blocks(&mut *store.files.borrow_mut()).len() >= 5);
         assert_eq!(store.get(&cycle_key(1)), Ok(Some(vec![1; 5_003])));
     })
