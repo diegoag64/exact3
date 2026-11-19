@@ -3,8 +3,8 @@ import CoreText
 
 // UIKit's fixed line height puts its extra leading above the baseline. Moving the
 // baseline up by half that leading puts equal space above and below the font box.
-func lineAttributes(_ font: UIFont, _ height: CGFloat?, _ alignment: NSTextAlignment, _ mode: NSLineBreakMode = .byWordWrapping, _ spacing: CGFloat = 0) -> [NSAttributedString.Key: Any] {
-    let p = NSMutableParagraphStyle(); p.alignment = alignment; p.lineBreakMode = mode
+func lineAttributes(_ font: UIFont, _ height: CGFloat?, _ alignment: NSTextAlignment, _ mode: NSLineBreakMode = .byWordWrapping, _ spacing: CGFloat = 0, _ direction: NSWritingDirection = .natural) -> [NSAttributedString.Key: Any] {
+    let p = NSMutableParagraphStyle(); p.alignment = alignment; p.lineBreakMode = mode; p.baseWritingDirection = direction
     p.tabStops = []; p.defaultTabInterval = 8 * (" " as NSString).size(withAttributes: [.font: font]).width
     var attributes: [NSAttributedString.Key: Any] = [.font: font, .paragraphStyle: p, .baselineOffset: 0]
     if let height = height {
@@ -61,7 +61,7 @@ func measureTypography(_ runs: UnsafePointer<ExactSceneMeasureRun>, _ count: Int
         let h = height
         baseline = max(baseline, font.ascender + (h.map { ($0 - font.ascender + font.descender) / 2 } ?? 0))
         let text = String(decoding: UnsafeBufferPointer(rebasing: UnsafeBufferPointer(start: bytes, count: byteCount)[Int(run.text_offset)..<Int(run.text_offset + run.text_count)]), as: UTF8.self)
-        content.append(NSAttributedString(string: text, attributes: lineAttributes(font, h, textAlignment(p.alignment), settings.1, CGFloat(run.style.spacing))))
+        content.append(NSAttributedString(string: text, attributes: lineAttributes(font, h, textAlignment(p.alignment), settings.1, CGFloat(run.style.spacing), p.direction == SceneKernelDirection.rtl.rawValue ? .rightToLeft : .leftToRight)))
         label.font = font
     }
     label.attributedText = paragraphText(content, p.whitespace)
@@ -69,6 +69,10 @@ func measureTypography(_ runs: UnsafePointer<ExactSceneMeasureRun>, _ count: Int
     output.pointee = ExactSceneMetrics(width: Float(ceil(measured.width)), height: Float(measured.height), baseline: Float(baseline))
 }
 extension SessionView {
+    func writingDirection(_ id: UInt32) -> NSWritingDirection {
+        guard let raw = textStyle(id)?.direction, raw != 0 else { return .natural }
+        return raw - 1 == SceneKernelDirection.rtl.rawValue ? .rightToLeft : .leftToRight
+    }
     func applyTypography(_ label: UILabel, _ id: UInt32) {
         let row = textStyle(id)
         var height = row.flatMap { $0.line_height_set == 0 ? nil : CGFloat($0.line_height) }
@@ -78,7 +82,7 @@ extension SessionView {
         label.numberOfLines = seeded("three-lines-in-two-line-box") && row?.clamp == 2 ? 3 : settings.0
         let mode: NSLineBreakMode = seeded("ellipsis-dropped") && settings.1 == .byTruncatingTail ? .byClipping : settings.1
         label.lineBreakMode = mode
-        var attributes = lineAttributes(label.font, height, label.textAlignment, mode, seeded("kerning-dropped") ? 0 : CGFloat(row?.spacing ?? 0))
+        var attributes = lineAttributes(label.font, height, label.textAlignment, mode, seeded("kerning-dropped") ? 0 : CGFloat(row?.spacing ?? 0), writingDirection(id))
         attributes.merge(textDecoration(row?.decoration ?? 0)) { _, new in new }
         if seeded("underline-missing") { attributes[.underlineStyle] = 0 }
         let content = NSAttributedString(string: text, attributes: attributes)

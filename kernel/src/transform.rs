@@ -96,14 +96,10 @@ impl Kernel {
             ]
             .into_iter()
             .all(zero)
-            || ![
-                s.top.clone(),
-                s.right.clone(),
-                s.bottom.clone(),
-                s.left.clone(),
-            ]
-            .into_iter()
-            .all(|v| v == Dimension::Auto || zero(v))
+            || !arena
+                .inset_rows(target.index, s)
+                .into_iter()
+                .all(|(_, v)| *v == Dimension::Auto || zero(v.clone()))
             || p.overflow_x != Overflow::Hidden
             || p.overflow_y != Overflow::Hidden
         {

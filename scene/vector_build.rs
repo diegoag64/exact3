@@ -46,11 +46,9 @@ pub fn headers(table: &Value, flavor: u64) -> Value {
 }
 
 fn version(out: &mut Value, table: &Value, flavor: u64) {
-    let version = if flavor == 2 {
-        table["native_vector_version"].as_u64().unwrap()
-    } else {
-        table["vector_version"].as_u64().unwrap() + flavor
-    };
+    let key =
+        ["vector_version", "typography_vector_version", "native_vector_version"][flavor as usize];
+    let version = table[key].as_u64().unwrap();
     for key in ["version", "core_version", "typography_version", "native_version"] {
         if !out[key].is_null() {
             out[key] = version.into();

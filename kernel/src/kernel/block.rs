@@ -549,8 +549,10 @@ impl Kernel {
                 (None, None) => at,
             }
         };
+        let [(_, top), (_, right), (_, bottom), (_, left)] =
+            self.arena.inset_rows(node.key.index, s);
         let x = axis(
-            [s.left.clone(), s.right.clone()],
+            [left.clone(), right.clone()],
             [s.margin_left.clone(), s.margin_right.clone()],
             f.x,
             f.width,
@@ -559,7 +561,7 @@ impl Kernel {
             true,
         );
         let y = axis(
-            [s.top.clone(), s.bottom.clone()],
+            [top.clone(), bottom.clone()],
             [s.margin_top.clone(), s.margin_bottom.clone()],
             f.y,
             f.height,

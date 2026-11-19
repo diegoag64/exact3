@@ -1163,7 +1163,7 @@ impl StyleProps {
         // computed-value time (CSS-ENV-1 §2.3): the row takes its initial
         // value, which is the table's default (LLP 1078 D3).
         let lowering = handles::Lowering::new();
-        let mut style = self.env_resolved(env).lower(node_type, env);
+        let mut style = self.env_resolved(env).lower(node_type, env, self.direction);
         lowering.finish(&mut style);
         style
     }
@@ -1215,7 +1215,7 @@ impl StyleProps {
     }
 
     #[allow(clippy::field_reassign_with_default)]
-    fn lower(&self, node_type: NodeType, env: &Env) -> taffy::style::Style {
+    fn lower(&self, node_type: NodeType, env: &Env, direction: Direction) -> taffy::style::Style {
         let mut s = taffy::style::Style::default();
         s.display = match self.display {
             // A document's metadata takes no space (LLP 1048.003 D1).
@@ -1227,7 +1227,7 @@ impl StyleProps {
         };
         // Replaced pixels have ink overflow, never scrollable overflow (CSS
         // Overflow §2.1). This also identifies images for grid intrinsic sizing.
-        s.direction = match self.direction {
+        s.direction = match direction {
             Direction::Ltr => taffy::style::Direction::Ltr,
             Direction::Rtl => taffy::style::Direction::Rtl,
         };
@@ -1289,12 +1289,7 @@ impl StyleProps {
                 left: auto,
             }
         } else {
-            taffy::geometry::Rect {
-                top: self.top.to_lpa(env),
-                right: self.right.to_lpa(env),
-                bottom: self.bottom.to_lpa(env),
-                left: self.left.to_lpa(env),
-            }
+            self.taffy_insets(direction, env)
         };
         // Under a terminal's space rule, each in whole cells on its axis.
         let (down, across) = (cells::ROW, cells::COLUMN);
@@ -1345,7 +1340,10 @@ pub fn taffy_style(arena: &NodeArena, slot: u32) -> taffy::style::Style {
     let lowering = handles::Lowering::new();
     let style = arena.effective_style(slot);
     let env = crate::kernel::owner::env_for(arena, slot, &style);
-    let mut s = style.to_taffy(arena.node_type(slot), &env);
+    let direction = arena.computed_source(slot, StyleId::Direction).direction;
+    let mut s = style
+        .env_resolved(&env)
+        .lower(arena.node_type(slot), &env, direction);
     arena.alert_layout(slot, &mut s);
     arena.bar_symbol_layout(slot, &mut s);
     // HTML's button layout, which Exact's reset of a `<button>` keeps: its
@@ -1398,11 +1396,6 @@ pub fn taffy_style(arena: &NodeArena, slot: u32) -> taffy::style::Style {
         Some(crate::ControlKind::Range) => crate::control::range_box(arena, slot, &mut s),
         _ => {}
     }
-    let direction = arena.computed_source(slot, StyleId::Direction).direction;
-    s.direction = match direction {
-        Direction::Ltr => taffy::style::Direction::Ltr,
-        Direction::Rtl => taffy::style::Direction::Rtl,
-    };
     if let Some(multicol) = crate::fragment::taffy_multicol(arena, slot) {
         s.rare.multicol = Some(multicol);
         // The flow thread starts at the content top: `align-content` moves

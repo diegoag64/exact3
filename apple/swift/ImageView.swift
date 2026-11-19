@@ -1,6 +1,15 @@
 import UIKit
 
 final class SceneImageView: UIImageView {
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        // A picture inside a control contributes its pixels and size. The enclosing control takes the tap.
+        var ancestor = superview
+        while let view = ancestor {
+            if view is UIControl { return false }
+            ancestor = view.superview
+        }
+        return super.point(inside: point, with: event)
+    }
     private weak var loader: ImageLoader?
     private var interest: (URL, UUID)?
     private var identity = UUID()

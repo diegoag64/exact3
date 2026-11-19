@@ -255,12 +255,7 @@ pub(crate) fn apply(arena: &NodeArena, slot: u32, s: &mut taffy::style::Style) {
     // clear the same edge once, after percentages and calculations resolve.
     if s.position == taffy::style::Position::Absolute {
         let env = crate::kernel::owner::env_for(arena, slot, &style);
-        for (authored, edge) in [
-            (&style.top, Edge::Top),
-            (&style.right, Edge::Right),
-            (&style.bottom, Edge::Bottom),
-            (&style.left, Edge::Left),
-        ] {
+        for ((_, authored), edge) in arena.inset_rows(slot, &style).into_iter().zip(Edge::ALL) {
             if credited(authored, edge, &env) {
                 s.rare.inset_credit |= 1 << edge as u8;
             }

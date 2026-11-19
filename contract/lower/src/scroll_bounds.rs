@@ -24,7 +24,7 @@ pub(crate) fn check(
         || has("height")
         || has("max-height")
         || flex_bounds(attrs)
-        || insets_bound(attrs)
+        || insets_bound(attrs, false)
         || aspect_bounds(attrs)
         || shrinking_scroll(attrs, parent_bounded_column, true)
     {
@@ -93,14 +93,19 @@ fn flex_bounds(attrs: &[Attr]) -> bool {
     grow.is_none_or(|g| g > 0.0) || basis.is_none_or(|b| flex_basis_bounds(&b))
 }
 
-/// An absolutely positioned box is as tall as its vertical insets leave it
-/// (CSS 2 §10.6.4), as `lower-zero-size` counts them.
-fn insets_bound(attrs: &[Attr]) -> bool {
+/// Opposing insets size an absolutely positioned box on that axis (CSS 2 §10.3.7 and §10.6.4).
+pub(crate) fn insets_bound(attrs: &[Attr], include_inline: bool) -> bool {
     let has = |name: &str| attrs.iter().any(|a| a.name == name);
     let positioned = attrs.iter().rev().find(|a| a.name == "position").is_some_and(|a| {
         !matches!(&a.value, Expr::Str(s, _) if matches!(s.as_str(), "static" | "relative" | "sticky"))
     });
-    positioned && (has("inset") || has("top") && has("bottom"))
+    positioned
+        && (has("inset")
+            || (has("top") || has("inset-block-start"))
+                && (has("bottom") || has("inset-block-end"))
+            || include_inline
+                && (has("left") && has("right")
+                    || has("inset-inline-start") && has("inset-inline-end")))
 }
 
 /// A width with an `aspect-ratio` gives the box its height (CSS Box Sizing 4

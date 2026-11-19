@@ -342,6 +342,14 @@ impl NodeArena {
         out
     }
 
+    pub(crate) fn inset_rows<'s>(
+        &self,
+        slot: u32,
+        style: &'s StyleProps,
+    ) -> [(StyleId, &'s crate::Dimension); 4] {
+        style.inset_rows(|| self.computed_source(slot, StyleId::Direction).direction)
+    }
+
     /// The slot whose own row supplies `id` for `slot`: the slot itself when
     /// it sets the row; for a row the schema marks inherited, the nearest
     /// logical ancestor that does; `None` when the initial value applies

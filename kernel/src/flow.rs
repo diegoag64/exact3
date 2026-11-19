@@ -90,9 +90,10 @@ fn placed(arena: &NodeArena, exclusion: u32) -> bool {
     let s = arena.style(exclusion);
     let env = &*arena.env_of(exclusion);
     let bounded = |d: Dimension| matches!(d, Dimension::Auto) || own_length(d, env);
-    own_length(s.top.clone(), env)
+    let [(_, top), _, (_, bottom), _] = arena.inset_rows(exclusion, s);
+    own_length(top.clone(), env)
         && (own_length(s.height.clone(), env)
-            || (s.height == Dimension::Auto && s.bottom == Dimension::Auto))
+            || (s.height == Dimension::Auto && *bottom == Dimension::Auto))
         && bounded(s.min_height.clone())
         && bounded(s.max_height.clone())
 }
@@ -113,7 +114,10 @@ fn in_flow(arena: &NodeArena, slot: u32) -> bool {
     // must not depend on the context's height. A popover is out of flow.
     match crate::style::top_layer::layout_position(arena, slot) {
         PositionType::Static | PositionType::Sticky => true,
-        PositionType::Relative => offset(s.top.clone()) && offset(s.bottom.clone()),
+        PositionType::Relative => {
+            let [(_, top), _, (_, bottom), _] = arena.inset_rows(slot, &s);
+            offset(top.clone()) && offset(bottom.clone())
+        }
         PositionType::Absolute => false,
     }
 }

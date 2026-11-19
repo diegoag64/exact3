@@ -289,6 +289,7 @@ grow = [
   [28, "Select inherited colour by boundary and window tuple, omit equal implied rows from cold markup, and order the pin colour layer before author sheets."],
   [-23, "Use the existing inherited colour projection at every pin and scheme boundary."],
   [166, "Compose row attachments from their selected parts, restore history through control readers, settle composition and kept offers, and report readonly defaults. The integrated web source counts 17347 lines."],
+  [1, "Publish the four logical inset longhands through the existing CSS dimension printer."],
 ]
 
 [[piece]]
@@ -341,6 +342,7 @@ grow = [[561, "Typed optional field, dialog, appearance, link, chrome and viewpo
   [12,"The vector-only scene refuses images before reaching their symbol catalogue; the combined selection retains it."],
   [48, "The native entry schema and both publishers carry the selected stack in order, with inactive visits outside the input projection."],
   [9, "The selected pending visit makes earlier content inert, and native chrome reads each tab stack's root."],
+  [3, "Carry authored reading direction to text and fields and combine decorative image semantics into one role row."],
 ]
 ceiling = 2265 # Main plus 84 typography lines, including matching core and image catalogues.
 
@@ -413,6 +415,7 @@ grow = [
   [-15, "The keyboard and platform callbacks share the engine queue, and field values follow the changed-row pass."],
   [-14, "Remove the queue reader and reconcile dirty fields after the host completes its scheduled inputs."],
   [41, "Track delivered UIKit text, settle disabled composition commits, and post retired dialog closes once the pending dismissal answer is consumed."],
+  [20, "Apply authored reading direction to UIKit paragraphs and fields and deliver picture hits to the owning control."],
 ]
 # +21 buys shared Swift source/debug/object remapping and a strict generated-path ledger; Rust catalogue paths use the release wrapper.
 # +318 buys the accessibility presenter, linked only by use: Accessibility.swift and its

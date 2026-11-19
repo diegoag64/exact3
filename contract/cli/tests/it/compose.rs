@@ -400,7 +400,7 @@ fn a_runner_source_called_as_a_function_says_to_declare_it() {
 }
 
 #[test]
-fn a_logical_box_property_names_its_physical_longhands() {
+fn an_unsupported_logical_box_property_names_the_available_longhands() {
     for (attr, says) in [
         (
             "padding-block=8",
@@ -411,8 +411,12 @@ fn a_logical_box_property_names_its_physical_longhands() {
             "`margin-inline-start` is not admitted: write `margin-left` in a left-to-right flow",
         ),
         (
+            "inset-block=0",
+            "`inset-block` is not admitted: write `inset-block-start` and `inset-block-end`",
+        ),
+        (
             "inset-inline=0",
-            "`inset-inline` is not admitted: write `left` and `right` in a left-to-right flow",
+            "`inset-inline` is not admitted: write `inset-inline-start` and `inset-inline-end`",
         ),
     ] {
         let src = format!("component App\n  view\n    column {attr}\n      text \"a\"\n");

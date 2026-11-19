@@ -7,11 +7,6 @@ pub(crate) fn record<S: Sink>(n: &NodeRef<'_>, sink: &mut S) -> Refusal {
     if n.node_type != NodeType::Image {
         return Ok(());
     }
-    if n.props.str(PropId::AccessibilityLabel).is_none_or(str::is_empty)
-        && n.props.str(PropId::AccessibilityRole).is_none_or(|r| r == "image")
-    {
-        row(sink, Authored::new(n.id, Role::None as u32, 0, 0), String::new)?;
-    }
     if let Some(source) = n.props.str(PropId::ImageSource) {
         let (kind, value) = if let Some(role) = source.strip_prefix("symbol:") {
             (2, exact_kernel::apple_symbol_name(role))

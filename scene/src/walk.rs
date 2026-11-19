@@ -156,6 +156,14 @@ pub(crate) fn record<S: Sink>(
     let role = props.str(PropId::AccessibilityRole).map(Role::authored).transpose()?.flatten();
     #[cfg(exact_native)]
     let role = role.or_else(|| props.link().map(|_| Role::Link));
+    let role = if kind.decorative_when_unnamed()
+        && role.is_none_or(|r| r == kind.role())
+        && props.str(PropId::AccessibilityLabel).is_none_or(str::is_empty)
+    {
+        Some(Role::None)
+    } else {
+        role
+    };
     let mut authored_role =
         role.filter(|&r| r != kind.role()).map(|r| Authored::new(node, r as u32, 0, 0));
     if let Some(read) = facts.access {
@@ -200,14 +208,18 @@ pub(crate) fn record<S: Sink>(
         row(sink, Font::new(node, n.text_style().font_size), String::new)?;
     }
     let weight = props.heading().is_none() && authored.has(StyleId::FontWeight);
-    let aligns = authored.has(StyleId::TextAlign);
+    let directed = authored.has(StyleId::Direction);
+    let aligns = authored.has(StyleId::TextAlign) || directed;
     let geometry = false;
     #[cfg(exact_typography)]
     // The optional catalogue retains natural metrics too, including after class removal.
     let geometry = text_kind;
     if weight || aligns || geometry {
-        let alignment =
-            if alignment == TextAlign::End { n.paragraph().text_align } else { alignment };
+        let alignment = if directed || alignment == TextAlign::End {
+            n.paragraph().text_align
+        } else {
+            alignment
+        };
         #[cfg(not(exact_typography))]
         let typography = TextStyle::new(
             node,
@@ -231,6 +243,7 @@ pub(crate) fn record<S: Sink>(
             n.text_style().font_style as u32,
             n.text_style().font_variant_numeric.into(),
             text_decoration(kernel, node),
+            if directed { n.paragraph().direction as u32 + 1 } else { 0 },
         );
         row(sink, typography, String::new)?;
     }

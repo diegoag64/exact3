@@ -7,6 +7,6 @@ gate = true
 
 package = "exact-static-web"
 
-paths = ["web", "apps", "contract/corpus", "engine", "model", "runner"]
+paths = ["web", "apps", "contract/corpus", "contract/reference/docs/recipes/corner-overlay.md", "engine", "model", "runner"]
 
 reason = "Small web refusals, retained defect seeds, binding work checks and fixture byte ratchets block; corpus and publication matrices run hourly."

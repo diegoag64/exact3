@@ -1,7 +1,7 @@
 //! Baked record references and live paint; geometry never crosses a turn again.
 use crate::walk::{row, Sink};
 use crate::*;
-use exact_kernel::{ColorValue, NodeRef, NodeType, PropId, RowValue, StyleId};
+use exact_kernel::{ColorValue, NodeRef, RowValue, StyleId};
 
 fn colour(value: ColorValue) -> Refused<(u32, u32, u32)> {
     match value {
@@ -48,10 +48,5 @@ pub(crate) fn record<S: Sink>(n: &NodeRef<'_>, facts: &Facts, sink: &mut S) -> R
         ),
         String::new,
     )?;
-    if n.node_type == NodeType::Svg
-        && n.props.str(PropId::AccessibilityLabel).is_none_or(str::is_empty)
-    {
-        row(sink, Authored::new(n.id, Role::None as u32, 0, 0), String::new)?;
-    }
     Ok(())
 }

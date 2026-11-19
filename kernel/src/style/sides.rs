@@ -72,6 +72,64 @@ pub const FAMILIES: [[StyleId; 4]; 10] = [
 ];
 
 impl StyleProps {
+    /// The used top, right, bottom and left inset rows in horizontal writing.
+    /// The source row accompanies each value for callers resolving font-relative lengths.
+    pub fn inset_rows(
+        &self,
+        direction: impl FnOnce() -> super::Direction,
+    ) -> [(StyleId, &Dimension); 4] {
+        use StyleId::*;
+        let mut rows = [
+            (Top, &self.top),
+            (Right, &self.right),
+            (Bottom, &self.bottom),
+            (Left, &self.left),
+        ];
+        let set = self.mask.union(self.written);
+        if ![
+            InsetBlockStart,
+            InsetBlockEnd,
+            InsetInlineStart,
+            InsetInlineEnd,
+        ]
+        .into_iter()
+        .any(|id| set.has(id))
+        {
+            return rows;
+        }
+        let mut logical = |side: usize, id, value| {
+            if self.written.has(id) || (self.mask.has(id) && !self.written.has(rows[side].0)) {
+                rows[side] = (id, value);
+            }
+        };
+        logical(0, InsetBlockStart, &self.rare.inset_block_start);
+        logical(2, InsetBlockEnd, &self.rare.inset_block_end);
+        if set.has(InsetInlineStart) || set.has(InsetInlineEnd) {
+            let (start, end) = if direction() == super::Direction::Rtl {
+                (1, 3)
+            } else {
+                (3, 1)
+            };
+            logical(start, InsetInlineStart, &self.rare.inset_inline_start);
+            logical(end, InsetInlineEnd, &self.rare.inset_inline_end);
+        }
+        rows
+    }
+
+    pub(super) fn taffy_insets(
+        &self,
+        direction: super::Direction,
+        env: &super::Env,
+    ) -> taffy::geometry::Rect<taffy::style::LengthPercentageAuto> {
+        let [top, right, bottom, left] = self.inset_rows(|| direction).map(|(_, v)| v.to_lpa(env));
+        taffy::geometry::Rect {
+            top,
+            right,
+            bottom,
+            left,
+        }
+    }
+
     /// How far past each side of its border box, in top, right, bottom,
     /// left order, the node takes a pointer (`-exact-hit-slop`): none on a box that clips its overflow, which clips its
     /// own slop as the browser clips the pseudo-element the web draws it

@@ -1043,3 +1043,26 @@ fn native_visual_codecs_parse_and_round_trip_without_registration() {
         assert_eq!(decoded, style, "{}: {text}", id.name());
     }
 }
+
+#[test]
+fn a_written_logical_clear_suppresses_the_physical_platform_inset() {
+    let mut style = StyleProps::default();
+    style
+        .set_dynamic(StyleId::Right, &StyleValue::Number(12.0))
+        .unwrap();
+    style.written.set(StyleId::InsetInlineEnd);
+    assert!(style.rare.is_initial());
+    assert_eq!(
+        style.inset_rows(|| Direction::Ltr)[1],
+        (StyleId::InsetInlineEnd, &Dimension::Auto)
+    );
+    assert_eq!(
+        style.inset_rows(|| Direction::Rtl)[1],
+        (StyleId::Right, &Dimension::Points(12.0))
+    );
+    style.written.clear(StyleId::InsetInlineEnd);
+    assert_eq!(
+        style.inset_rows(|| Direction::Ltr)[1].1,
+        &Dimension::Points(12.0)
+    );
+}

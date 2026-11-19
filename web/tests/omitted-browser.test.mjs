@@ -37,6 +37,13 @@ async function page(check,publication='development',ready,beforeLoad){
  try{await send('Page.enable');if(beforeLoad)await send('Page.addScriptToEvaluateOnNewDocument',{source:beforeLoad});await send('Page.navigate',{url:server.url.href});await fixtureReady({evaluate:e},'omitted starter',ready??`!!document.querySelector('[data-testid]')${publication.includes('release')?'':"&&!!document.body.sessionHost"}`);return await check(e,send)}finally{await browser.cdp.send('Target.closeTarget',{targetId})}
 }
 function chain(trace){expect(trace[0].origin.kind,'omitted accent chain').toBe('omitted');expect(trace[0].origin.record.token).toBe('control.accent');expect(trace[0].origin.record.dial).toBe('accent');expect(trace[0].origin.default).toEqual({kind:'default',owner:'css'})}
+test('an unused logical inset can be inspected on a development page',()=>page(async evaluate=>{
+  for(const edge of ['inset_block_start','inset_block_end','inset_inline_start','inset_inline_end']){
+    const trace=await evaluate(`document.body.sessionHost.styleTrace('starter-primary',${JSON.stringify(edge)})`);
+    expect(trace[0].origin).toEqual({kind:'default',owner:'css'});
+    expect(trace[0].value).toBe('auto');
+  }
+}));
 test('web style explains the starters omitted accent',()=>page(async e=>{const t=await e(`document.body.sessionHost.styleTrace('starter-primary','text_color')`);chain(t);expect(t[0].origin).toEqual(JSON.parse(readFileSync(resolve(temp,'engine.json'),'utf8'))[0].origin);const seed=structuredClone(t);seed[0].origin=seed[0].origin.default;expect(()=>chain(seed)).toThrow('omitted accent chain')}));
 
 function inherited(trace, color, line){

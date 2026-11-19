@@ -35,6 +35,7 @@ pub const RECIPES: &[(&str, &str)] = &[
     recipe!("chat-thread"),
     recipe!("combobox"),
     recipe!("content-design"),
+    recipe!("corner-overlay"),
     recipe!("convex"),
     recipe!("dates-and-days"),
     recipe!("declared-source"),

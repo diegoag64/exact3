@@ -116,6 +116,7 @@ pub(crate) fn positioned(
             && tag.node_type != NodeType::Canvas
             && !attrs.iter().any(|a| {
                 (a.name == "markup" && literal(a, "markdown"))
+                    || a.name.starts_with("inset-")
                     || matches!(
                         a.name.as_str(),
                         "backgroundMaterial"

@@ -213,10 +213,20 @@ impl Tree {
             };
             // Along the list's axis: the inset and margin before and after,
             // and `scroll-margin`, which grows the snap area (§4.3).
+            let [top, right, bottom, left] = style.inset_rows(|| {
+                if style.mask.has(StyleId::Direction) {
+                    style.direction
+                } else {
+                    kernel
+                        .node(view)
+                        .map(|n| n.computed_row(StyleId::Direction, |s| s.direction))
+                        .unwrap_or(exact_kernel::Direction::Ltr)
+                }
+            });
             let rows = if vertical {
                 [
-                    (StyleId::Top, &style.top),
-                    (StyleId::Bottom, &style.bottom),
+                    top,
+                    bottom,
                     (StyleId::MarginTop, &style.margin_top),
                     (StyleId::MarginBottom, &style.margin_bottom),
                     (StyleId::ScrollMarginTop, &style.rare.scroll_margin_top),
@@ -227,8 +237,8 @@ impl Tree {
                 ]
             } else {
                 [
-                    (StyleId::Left, &style.left),
-                    (StyleId::Right, &style.right),
+                    left,
+                    right,
                     (StyleId::MarginLeft, &style.margin_left),
                     (StyleId::MarginRight, &style.margin_right),
                     (StyleId::ScrollMarginLeft, &style.rare.scroll_margin_left),

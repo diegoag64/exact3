@@ -64,3 +64,36 @@ fn seeded_heading_level_style_and_role_changes_are_refused() {
     wrong.roles[0].role = Role::Text as u32;
     assert!(agrees(&runner, &wrong).unwrap_err().contains("differs"));
 }
+
+#[test]
+fn authored_direction_resolves_alignment_in_each_text_subtree() {
+    use exact_kernel::{Direction, TextAlign};
+    let plan = contract::compile(
+        "component App\n  view\n    column\n      text \"Platform\"\n      column direction=\"rtl\"\n        text \"RTL\"\n        column direction=\"ltr\"\n          text \"LTR\"\n",
+    ).unwrap();
+    let mut runner =
+        Runner::boot(plan, (), Kernel::with_monospace(), Default::default(), "/").unwrap();
+    for root in runner.roots() {
+        runner.kernel_mut().compute_layout(root, Offer::definite(320., 320.)).unwrap();
+    }
+    let mut snapshot = Snapshot::default();
+    snapshot.apply(&revision(&runner)).unwrap();
+    let text: Vec<_> = snapshot
+        .reading_order()
+        .into_iter()
+        .filter(|&node| snapshot.role(node) == Some(Role::Text))
+        .collect();
+    assert_eq!(text.len(), 3);
+    for (node, (align, direction)) in text.into_iter().zip([
+        (None, None),
+        (Some(TextAlign::Right), Some(Direction::Rtl)),
+        (Some(TextAlign::Left), Some(Direction::Ltr)),
+    ]) {
+        let row = snapshot.row::<TextStyle>(node).map(|(style, _)| style);
+        assert_eq!(row.map_or(0, |r| r.alignment), align.map_or(0, |a| a as u32 + 1));
+        #[cfg(exact_typography)]
+        assert_eq!(row.unwrap().direction, direction.map_or(0, |d| d as u32 + 1));
+        #[cfg(not(exact_typography))]
+        let _ = direction;
+    }
+}

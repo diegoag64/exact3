@@ -105,6 +105,7 @@ fn kinds(table: &Value, rust: &mut String, swift: &mut String) {
     let drawn = lines(kinds, |k| {
         format!("Self::{} => {},", s(k), k["drawn_by_role"].as_bool().unwrap_or(false))
     });
+    let unnamed_images = lines(kinds, |k| format!("Self::{} => {},", s(k), k["role"] == "image"));
     let hosts = list(&table["hosts"]);
     let pairs = kinds.iter().flat_map(|k| hosts.iter().map(move |h| (s(k), s(h), &k["tier"])));
     let tier =
@@ -126,6 +127,7 @@ fn kinds(table: &Value, rust: &mut String, swift: &mut String) {
         rust,
         "impl Kind {{\n/// The role a node of this kind has unless its author names one.\n\
          pub fn role(self) -> Role {{ match self {{\n{role}}} }}\n#[allow(clippy::identity_op)]\npub fn flags(self) -> u32 {{ match self {{\n{flags}}} }}\n\
+         pub fn decorative_when_unnamed(self) -> bool {{ match self {{\n{unnamed_images}}} }}\n\
          /// Whether a host supplies this control's appearance by its kind's role.\n\
          pub fn drawn_by_role(self) -> bool {{ match self {{\n{drawn}}} }}\n\
          /// The object a host makes for a node of this kind with these flags: the kind's column for\n\

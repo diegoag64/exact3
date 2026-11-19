@@ -644,6 +644,10 @@ const NATIVE_ROWS: &[StyleId] = &[
     StyleId::Right,
     StyleId::Bottom,
     StyleId::Left,
+    StyleId::InsetBlockStart,
+    StyleId::InsetBlockEnd,
+    StyleId::InsetInlineStart,
+    StyleId::InsetInlineEnd,
     StyleId::AspectRatio,
     StyleId::Display,
     StyleId::ZIndex,
@@ -1230,19 +1234,9 @@ pub(crate) fn check_zero_size(
         "min-width",
         "min-height",
     ];
-    // An absolutely positioned box is sized by its insets (CSS 2 §10.3.7,
-    // §10.6.4): `inset=0`, or `top` with `bottom` or `left` with `right`.
-    let has = |name: &str| attrs.iter().any(|a| a.name == name);
-    let positioned = attrs.iter().any(|a| {
-        a.name == "position"
-            && !matches!(&a.value, contract_syntax::Expr::Str(s, _)
-                if matches!(s.as_str(), "static" | "relative" | "sticky"))
-    });
-    let inset =
-        positioned && (has("inset") || has("top") && has("bottom") || has("left") && has("right"));
     if matches!(tag, "button" | "link")
         && children.is_empty()
-        && !inset
+        && !crate::scroll_bounds::insets_bound(attrs, true)
         && !attrs.iter().any(|a| SIZES.contains(&a.name.as_str()))
     {
         return err(

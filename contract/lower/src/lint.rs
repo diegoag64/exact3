@@ -93,16 +93,13 @@ const ARIA: &[&str] = &[
 /// The physical longhands for a CSS logical box property (such as `padding-block`),
 /// in a left-to-right, top-to-bottom flow.
 fn logical(name: &str) -> Option<String> {
-    let (base, rest) = ["padding", "margin", "inset"]
+    if matches!(name, "inset-inline" | "inset-block") {
+        return Some(format!("`{name}-start` and `{name}-end`"));
+    }
+    let (base, rest) = ["padding", "margin"]
         .into_iter()
         .find_map(|b| name.strip_prefix(b).map(|r| (b, r)))?;
-    let side = |s: &str| {
-        if base == "inset" {
-            format!("`{s}`")
-        } else {
-            format!("`{base}-{s}`")
-        }
-    };
+    let side = |s: &str| format!("`{base}-{s}`");
     Some(match rest {
         "-block" => format!("{} and {}", side("top"), side("bottom")),
         "-inline" => format!(
@@ -116,6 +113,35 @@ fn logical(name: &str) -> Option<String> {
         "-inline-end" => format!("{} in a left-to-right flow", side("right")),
         _ => return None,
     })
+}
+
+/// A physical and a logical declaration can address the same used edge.
+pub(crate) fn inset_conflict(attrs: &[Attr]) -> Option<LowerError> {
+    for logical in attrs
+        .iter()
+        .filter(|a| a.written && a.name.starts_with("inset-"))
+    {
+        let physical = attrs.iter().find(|a| {
+            a.written
+                && matches!(
+                    (logical.name.as_str(), a.name.as_str()),
+                    ("inset-block-start", "top" | "inset")
+                        | ("inset-block-end", "bottom" | "inset")
+                        | (
+                            "inset-inline-start" | "inset-inline-end",
+                            "left" | "right" | "inset"
+                        )
+                )
+        });
+        if let Some(physical) = physical {
+            return Some(LowerError {
+                id: "lower-attr-value",
+                message: format!("`{}` and `{}` can set the same edge. Contract cannot order these declarations. Use logical insets on that axis for direction-dependent placement, or physical edges for fixed placement.", logical.name, physical.name),
+                span: logical.span,
+            });
+        }
+    }
+    None
 }
 
 /// What is written for a style name that has no one CSS name.
@@ -344,11 +370,6 @@ pub(crate) fn unknown_attr(tag: &str, a: &Attr) -> LowerError {
         None if react_native(&a.name).is_some() => {
             react_native(&a.name).unwrap_or_default().into()
         }
-        None if logical(&a.name).is_some() => format!(
-            "; CSS's logical `{}` is not admitted: write {}",
-            a.name,
-            logical(&a.name).unwrap_or_default()
-        ),
         None if tag == "dialog" && a.name == "open" => {
             ": in HTML, `open` alone shows a dialog non-modally, which Exact does not support. For a \
              modal, give the dialog an `id` and call `showModal(\"id\")` in an action, or put \
@@ -819,6 +840,7 @@ fn lint_components(file: &File, checked: impl Fn(usize) -> bool) -> Vec<LowerErr
 /// What to write for a CSS property Exact does not take, on an element or in a `style`.
 pub(crate) fn css_hint(name: &str) -> Option<String> {
     match name {
+        "writing-mode" => Some("; Contract supports horizontal writing only. Omit `writing-mode` for horizontal layout. Vertical and sideways layout are unavailable".into()),
         // CSS 2.1 §17.6.2's collapsing model is not implemented; the separated one with no spacing
         // is what a table drawn with rules between its rows needs.
         "border-collapse" => Some(
@@ -833,6 +855,6 @@ pub(crate) fn css_hint(name: &str) -> Option<String> {
              `text \"•\"` before the item's text in a row"
                 .into(),
         ),
-        _ => None,
+        _ => logical(name).map(|sides| format!("; CSS's logical `{name}` is not admitted: write {sides}")),
     }
 }

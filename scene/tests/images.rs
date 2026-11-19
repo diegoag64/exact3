@@ -9,7 +9,7 @@ fn scene(source: &str) -> Tables {
     for root in runner.roots() {
         runner.kernel_mut().compute_layout(root, Offer::definite(390., 844.)).unwrap();
     }
-    walk(runner.kernel(), &Facts::default()).unwrap()
+    walk(runner.kernel(), &Facts { access: Some(access::read), ..Facts::default() }).unwrap()
 }
 fn agree(
     tables: Tables,
@@ -108,4 +108,13 @@ fn source_change_and_authored_style_removal_are_sparse_changes() {
             .unwrap();
     }
     assert!(consumer.tables().sides.imagery.is_empty());
+}
+
+#[test]
+fn an_unnamed_hidden_image_publishes_one_accessibility_row() {
+    let t = scene("component App\n  view\n    image \"sample.png\" alt=\"\" aria-hidden=true\n");
+    let id = t.roots[0];
+    let row = &t.sides.roles[&u64::from(id)].0;
+    assert_eq!(row.role, Role::None as u32);
+    assert_ne!(row.state & state::HIDDEN, 0);
 }

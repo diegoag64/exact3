@@ -35,6 +35,9 @@ The compiler also requires its normal `app.id` and `app.name`. The document
 leaves colour scheme to the browser and uses system typography. The empty
 data favicon prevents a second network request without shipping an icon.
 
+For a badge pinned to a picture or two overlapping items that both set the size, see the
+[corner overlay and one-cell grid recipes](../contract/reference/docs/recipes/corner-overlay.md).
+
 ## Deployment
 
 Publish content-hashed files before publishing documents that reference them.

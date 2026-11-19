@@ -232,8 +232,8 @@ fn vertical_insets(rows: &[&Attr]) -> bool {
     let (mut top, mut bottom) = (Size::Other, Size::Other);
     for a in rows {
         match a.name.as_str() {
-            "top" => top = size_of(&a.value),
-            "bottom" => bottom = size_of(&a.value),
+            "top" | "inset-block-start" => top = size_of(&a.value),
+            "bottom" | "inset-block-end" => bottom = size_of(&a.value),
             "inset" => {
                 (top, bottom) = match &a.value {
                     Expr::Number(..) => (Size::Length, Size::Length),

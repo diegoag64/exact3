@@ -507,6 +507,9 @@ impl Lowerer<'_> {
             &class_choices,
         )?;
         let expanded = states.as_ref().map_or(expanded, |s| s.attrs.as_slice());
+        if let Some(error) = crate::lint::inset_conflict(expanded) {
+            return Err(error);
+        }
         let mut bindings: Vec<BindingsRow> = Vec::new();
         let mut handlers: Vec<(EventKind, exact_plan::ActionsId, Vec<Code>)> = Vec::new();
         let mut surface: Option<exact_plan::SurfacesId> = None;

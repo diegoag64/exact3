@@ -161,6 +161,7 @@ fn text_styles_link_for_authored_text_styles_and_headings() {
         ("h1 \"Title\" font-weight=600", true),
         ("text \"Medium\" font-weight=500", true),
         ("text \"Centered\" text-align=\"center\"", true),
+        ("view direction=\"rtl\"\n      text \"Reading\"", true),
     ] {
         let plan = contract::compile(&format!("component App\n  view\n    {body}\n")).unwrap();
         assert_eq!(text_styles(&plan), expected, "{body}");

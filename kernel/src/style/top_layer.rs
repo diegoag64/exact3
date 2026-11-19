@@ -52,16 +52,16 @@ pub(crate) fn is_box(arena: &NodeArena, slot: u32) -> bool {
 /// is a root or an inline run. One its author made `sticky` keeps its own
 /// machinery (`cover::scroller_insets_bottom`).
 pub(crate) fn apply(arena: &NodeArena, slot: u32, s: &mut taffy::style::Style) {
-    if layout_position(arena, slot) == PositionType::Absolute {
+    if layout_position(arena, slot) == PositionType::Absolute
+        && s.position != taffy::style::Position::Absolute
+    {
         s.position = taffy::style::Position::Absolute;
-        let (style, env) = (arena.effective_style(slot), arena.env_of(slot));
-        let env = &*env;
-        s.inset = taffy::geometry::Rect {
-            top: style.top.to_lpa(env),
-            right: style.right.to_lpa(env),
-            bottom: style.bottom.to_lpa(env),
-            left: style.left.to_lpa(env),
-        };
+        let style = arena.effective_style(slot);
+        let env = crate::kernel::owner::env_for(arena, slot, &style);
+        let direction = arena
+            .computed_source(slot, crate::StyleId::Direction)
+            .direction;
+        s.inset = style.env_resolved(&env).taffy_insets(direction, &env);
     }
 }
 

@@ -138,7 +138,8 @@ pub(crate) const fn disposition(id: StyleId) -> Disposition {
         S::FontSize | S::LetterSpacing | S::RowGap | S::ColumnGap | S::BorderWidthTop | S::BorderWidthRight
         | S::BorderWidthBottom | S::BorderWidthLeft => Print(Px),
         S::Width | S::Height | S::MinWidth | S::MinHeight | S::MaxWidth | S::MaxHeight | S::FlexBasis | S::Top
-        | S::Right | S::Bottom | S::Left | S::PaddingTop | S::PaddingRight | S::PaddingBottom | S::PaddingLeft
+        | S::Right | S::Bottom | S::Left | S::InsetBlockStart | S::InsetBlockEnd | S::InsetInlineStart | S::InsetInlineEnd
+        | S::PaddingTop | S::PaddingRight | S::PaddingBottom | S::PaddingLeft
         | S::MarginTop | S::MarginRight | S::MarginBottom | S::MarginLeft | S::BorderRadiusTopLeft
         | S::BorderRadiusTopRight | S::BorderRadiusBottomRight | S::BorderRadiusBottomLeft => Print(Length),
         S::LineHeight => Print(LineHeight),

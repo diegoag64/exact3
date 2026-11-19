@@ -628,3 +628,58 @@ fn constant_style_census() {
         counts.values().sum::<usize>()
     );
 }
+
+#[test]
+fn guide_examples_publish_logical_insets_and_a_script_free_grid() {
+    use std::fs;
+    let guide = include_str!("../../contract/reference/docs/recipes/corner-overlay.md");
+    let mut blocks = guide.split("```contract\n").skip(1);
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let app = tempfile::tempdir().unwrap();
+    fs::create_dir(app.path().join("assets")).unwrap();
+    fs::copy(
+        root.join("apps/hello/app.json"),
+        app.path().join("app.json"),
+    )
+    .unwrap();
+    fs::copy(
+        root.join("apps/apple-images/assets/sample.png"),
+        app.path().join("assets/profile.png"),
+    )
+    .unwrap();
+    let mut publish = |name: &str| {
+        let source = blocks.next().unwrap().split_once("```").unwrap().0;
+        fs::write(app.path().join("app.contract"), source).unwrap();
+        let out = app.path().join(name);
+        let result = crate::build(&crate::Build {
+            app: app.path().into(),
+            out: out.clone(),
+            development: false,
+            fragment: None,
+        });
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        fs::read_to_string(out.join("index.html")).unwrap()
+    };
+
+    let overlay = publish("corner");
+    let first_paint = overlay.split("<script").next().unwrap();
+    let (_, actions) = first_paint
+        .split_once("aria-label=\"Open profile\"")
+        .unwrap();
+    let badge = actions.split_once("aria-label=\"Open updates\"").unwrap().1;
+    let badge = badge.split_once('>').unwrap().0;
+    for declaration in [
+        "position:absolute;",
+        "inset-block-start:0px;",
+        "inset-inline-end:8px;",
+    ] {
+        assert!(badge.contains(declaration), "{badge}");
+    }
+
+    let grid = publish("grid");
+    assert!(!grid.contains("<script"));
+    assert!(grid.contains("display:grid;"));
+    assert_eq!(grid.matches("grid-row:1;").count(), 2);
+    assert_eq!(grid.matches("grid-column:1;").count(), 2);
+    assert!(blocks.next().is_none());
+}

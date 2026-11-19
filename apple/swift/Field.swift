@@ -81,6 +81,13 @@ extension SessionView: UITextFieldDelegate {
 #if TEXT_STYLES
         field.textAlignment = textStyle(id).map { $0.alignment == 0 ? .natural : textAlignment($0.alignment - 1) } ?? .natural
 #endif
+#if TYPOGRAPHY
+        switch writingDirection(id) {
+        case .rightToLeft: field.semanticContentAttribute = .forceRightToLeft
+        case .leftToRight: field.semanticContentAttribute = .forceLeftToRight
+        default: field.semanticContentAttribute = .unspecified
+        }
+#endif
         let ink: ExactSceneTextColour? = snapshot.row(id, .textcolour)
         field.textColor = ink.map { packedControlColour($0.light, $0.dark) } ?? .label
         if seeded("field-drops-marked") { field.unmarkText() }

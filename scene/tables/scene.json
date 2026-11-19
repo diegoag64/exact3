@@ -1707,6 +1707,15 @@
             0,
             3
           ]
+        ],
+        [
+          "direction",
+          "u32",
+          [
+            0,
+            2
+          ],
+          "zero follows the platform; authored paragraph direction is its kernel enum plus one"
         ]
       ]
     },
@@ -2312,7 +2321,8 @@
       "letter_spacing",
       "font_style",
       "font_variant_numeric",
-      "text_decoration_line"
+      "text_decoration_line",
+      "direction"
     ],
     "heading": [
       "line_height",
@@ -2330,7 +2340,8 @@
       "letter_spacing",
       "font_style",
       "font_variant_numeric",
-      "text_decoration_line"
+      "text_decoration_line",
+      "direction"
     ],
     "images": [
       "object_fit",
@@ -2344,7 +2355,8 @@
       "letter_spacing",
       "font_style",
       "font_variant_numeric",
-      "text_decoration_line"
+      "text_decoration_line",
+      "direction"
     ]
   },
   "uikit_alignment": {
@@ -2706,7 +2718,7 @@
     }
   ],
   "core_version": 8,
-  "typography_version": 12,
+  "typography_version": 13,
   "uikit_decoration": {
     "none": [],
     "underline": [
@@ -2720,7 +2732,7 @@
       "strikethroughStyle"
     ]
   },
-  "native_version": 17,
+  "native_version": 18,
   "field_traits": {
     "content": [
       [
@@ -3053,7 +3065,8 @@
     "external": "https://developer.apple.com/documentation/uikit/uiapplication/open(_:options:completionhandler:)"
   },
   "vector_version": 100,
-  "native_vector_version": 103,
+  "typography_vector_version": 104,
+  "native_vector_version": 105,
   "vector_kinds": [
     {
       "name": "Svg",

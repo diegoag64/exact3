@@ -59,7 +59,21 @@ final class AcceptanceScene: UIResponder, UIWindowSceneDelegate {
         }
         finish(seed)
     }
+    func checkImageHitOwnership() {
+        let frame = CGRect(x: 0, y: 0, width: 80, height: 80), point = CGPoint(x: 40, y: 40)
+        let picture = SceneImageView(frame: frame), outside = UIView(frame: frame)
+        let outer = UIControl(frame: frame), inner = UIControl(frame: frame)
+        picture.isUserInteractionEnabled = true
+        outside.addSubview(picture)
+        if outside.hitTest(point, with: nil) !== picture { failures.append("standalone-image-hit") }
+        outer.addSubview(picture)
+        if outer.hitTest(point, with: nil) !== outer { failures.append("picture-steals-control-hit") }
+        outer.addSubview(inner)
+        inner.addSubview(picture)
+        if outer.hitTest(point, with: nil) !== inner { failures.append("inner-control-loses-hit") }
+    }
     func finish(_ seed: String) {
+        checkImageHitOwnership()
         for (i, view) in views.enumerated() {
             let modes: [UIView.ContentMode] = [.scaleToFill, .scaleAspectFit, .scaleAspectFill, .center, .scaleAspectFit]
             failures += imageFailures(view.readback(), mode: i < 5 ? modes[i] : .scaleAspectFit, clips: i == 2 || i == 3, labelled: i != 10)

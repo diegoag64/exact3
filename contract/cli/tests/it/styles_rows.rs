@@ -769,3 +769,118 @@ component App
         assert_eq!(error.id, "lower-attr-value");
     }
 }
+
+#[test]
+fn logical_insets_follow_the_positioned_nodes_inherited_direction_after_mount() {
+    let src = r#"component App
+  state flip = false
+  action reverse
+    flip = not flip
+  view
+    view direction=(flip ? "rtl" : "ltr") width=160
+      view testId="outer" position="relative" height=50
+        view testId="badge" position="absolute" inset-block-start=3 inset-inline-end="10%" width=20 height=10
+      view testId="inner" direction=(flip ? "ltr" : "rtl") position="relative" height=50
+        view testId="other" position="absolute" inset-block-end=7 inset-inline-start=-4 width=20 height=10
+        view testId="sticky" position="sticky" inset-block-end=2 inset-inline-start=6 width=20 height=10
+"#;
+    let plan = contract::compile(src).unwrap();
+    let mut runner = Runner::boot(
+        plan,
+        NoData,
+        Kernel::with_monospace(),
+        Default::default(),
+        "/",
+    )
+    .unwrap();
+    let root = runner.roots()[0];
+    for flipped in [false, true, false] {
+        let kernel = runner.kernel_mut();
+        kernel
+            .compute_layout(root, exact_kernel::Offer::definite(160.0, 160.0))
+            .unwrap();
+        let frame = |name: &str| {
+            kernel
+                .node_by_key(kernel.find_by_test_id(name)[0])
+                .unwrap()
+                .frame
+        };
+        let (outer, inner, badge, other) = (
+            frame("outer"),
+            frame("inner"),
+            frame("badge"),
+            frame("other"),
+        );
+        assert_eq!(
+            (badge.x - outer.x, badge.y - outer.y),
+            (if flipped { 16.0 } else { 124.0 }, 3.0)
+        );
+        assert_eq!(
+            (other.x - inner.x, other.y - inner.y),
+            (if flipped { -4.0 } else { 144.0 }, 33.0)
+        );
+        let sticky = kernel
+            .sticky_constraint(kernel.find_by_test_id("sticky")[0])
+            .unwrap();
+        let (right, left) = if flipped {
+            (None, Some(6.0))
+        } else {
+            (Some(6.0), None)
+        };
+        assert_eq!(sticky.insets, [None, right, Some(2.0), left]);
+        runner.act("reverse", vec![]).unwrap();
+    }
+}
+
+#[test]
+fn logical_insets_can_share_an_element_with_disjoint_physical_edges() {
+    let src =
+        |attrs: &str| format!("component App\n  view\n    view position=\"relative\" {attrs}\n");
+    for attrs in [
+        "inset-block-start=4 bottom=8",
+        "left=4 inset-block-end=8",
+        "inset-inline-start=4 top=8",
+    ] {
+        contract::compile(&src(attrs)).unwrap();
+    }
+    let mixed =
+        "style Corner\n  inset-inline-end=4\ncomponent App\n  view\n    view class=Corner left=8\n";
+    assert_eq!(contract::compile(mixed).unwrap_err().id, "lower-attr-value");
+    let vertical =
+        contract::compile(&src("inset-inline-start=4 writing-mode=\"vertical-rl\"")).unwrap_err();
+    assert!(
+        vertical.message.contains("horizontal writing only"),
+        "{vertical}"
+    );
+    for (logical, physical) in [
+        ("inset-block-start", "top"),
+        ("inset-block-end", "bottom"),
+        ("inset-inline-start", "right"),
+        ("inset-inline-end", "left"),
+        ("inset-inline-end", "inset"),
+    ] {
+        for attrs in [
+            format!("{logical}=4 {physical}=8"),
+            format!("{physical}=8 {logical}=4"),
+        ] {
+            let error = contract::compile(&src(&attrs)).unwrap_err();
+            assert_eq!(error.id, "lower-attr-value");
+            assert!(
+                error.message.contains(logical) && error.message.contains(physical),
+                "{error}"
+            );
+        }
+    }
+}
+
+#[test]
+fn logical_insets_size_scrollports_and_empty_press_targets() {
+    for bounds in [
+        "inset-block-start=0 inset-block-end=0",
+        "top=0 inset-block-end=0",
+        "inset-block-start=0 bottom=0",
+    ] {
+        let source = format!("component App\n  state n = 0\n  action open\n    n = n + 1\n  view\n    view position=\"relative\" width=120 height=100\n      scroll position=\"absolute\" {bounds}\n        text \"Row\"\n      button position=\"absolute\" {bounds} inset-inline-start=0 inset-inline-end=0 press=open aria-label=\"Open\"\n");
+        contract::compile(&source).unwrap_or_else(|e| panic!("{bounds}: {e}"));
+    }
+}

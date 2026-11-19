@@ -1094,3 +1094,18 @@ fn a_tab_that_names_its_panel_keeps_its_badge_beside_its_face() {
         NodeType::Pressable
     );
 }
+
+#[test]
+fn native_buttons_accept_all_four_logical_positioning_edges() {
+    for edge in [
+        "inset-block-start",
+        "inset-block-end",
+        "inset-inline-start",
+        "inset-inline-end",
+    ] {
+        let source = app(&format!(
+            "view position=\"relative\"\n  button appearance=\"auto\" aria-label=\"Updates\" press=go position=\"absolute\" {edge}=4\n    text \"3\""
+        ));
+        contract::compile(&source).unwrap_or_else(|e| panic!("{edge}: {e}"));
+    }
+}

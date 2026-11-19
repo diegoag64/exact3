@@ -156,6 +156,7 @@ impl Kernel {
         let (w, h) = (port[2] - port[0], port[3] - port[1]);
         // An inset may read the safe area where the box is (LLP 1123 D9)
         let env = &*super::owner::env_for(arena, slot, &style);
+        let [(_, top), (_, right), (_, bottom), (_, left)] = arena.inset_rows(slot, &style);
         Some(StickyConstraint {
             scroller: arena.local_id(scroller),
             natural: at(slot),
@@ -167,10 +168,10 @@ impl Kernel {
             ],
             port,
             insets: [
-                length(style.top.clone(), h, env),
-                length(style.right.clone(), w, env),
-                length(style.bottom.clone(), h, env),
-                length(style.left.clone(), w, env),
+                length(top.clone(), h, env),
+                length(right.clone(), w, env),
+                length(bottom.clone(), h, env),
+                length(left.clone(), w, env),
             ],
         })
     }

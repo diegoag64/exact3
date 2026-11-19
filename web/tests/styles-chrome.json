@@ -9364,6 +9364,174 @@
    "absent": true,
    "inherited": true,
    "effects": {}
+  },
+  "inset_block_start=12": {
+   "generated": "position:relative;display:flex;inset-block-start:12px;",
+   "same": true,
+   "absent": false,
+   "inherited": false,
+   "effects": {}
+  },
+  "inset_block_start=\"50%\"": {
+   "generated": "position:relative;display:flex;inset-block-start:50%;",
+   "same": true,
+   "absent": false,
+   "inherited": false,
+   "effects": {}
+  },
+  "inset_block_start=\"auto\"": {
+   "generated": "position:relative;display:flex;inset-block-start:auto;",
+   "same": true,
+   "absent": false,
+   "inherited": false,
+   "effects": {}
+  },
+  "inset_block_start=\"1.5rem\"": {
+   "generated": "position:relative;display:flex;inset-block-start:1.5rem;",
+   "same": true,
+   "absent": false,
+   "inherited": false,
+   "effects": {}
+  },
+  "inset_block_start=\"10vw\"": {
+   "generated": "position:relative;display:flex;inset-block-start:10vw;",
+   "same": true,
+   "absent": false,
+   "inherited": false,
+   "effects": {}
+  },
+  "inset_block_start=<absent>": {
+   "generated": "position:relative;display:flex;",
+   "same": true,
+   "absent": true,
+   "inherited": false,
+   "effects": {}
+  },
+  "inset_block_end=12": {
+   "generated": "position:relative;display:flex;inset-block-end:12px;",
+   "same": true,
+   "absent": false,
+   "inherited": false,
+   "effects": {}
+  },
+  "inset_block_end=\"50%\"": {
+   "generated": "position:relative;display:flex;inset-block-end:50%;",
+   "same": true,
+   "absent": false,
+   "inherited": false,
+   "effects": {}
+  },
+  "inset_block_end=\"auto\"": {
+   "generated": "position:relative;display:flex;inset-block-end:auto;",
+   "same": true,
+   "absent": false,
+   "inherited": false,
+   "effects": {}
+  },
+  "inset_block_end=\"1.5rem\"": {
+   "generated": "position:relative;display:flex;inset-block-end:1.5rem;",
+   "same": true,
+   "absent": false,
+   "inherited": false,
+   "effects": {}
+  },
+  "inset_block_end=\"10vw\"": {
+   "generated": "position:relative;display:flex;inset-block-end:10vw;",
+   "same": true,
+   "absent": false,
+   "inherited": false,
+   "effects": {}
+  },
+  "inset_block_end=<absent>": {
+   "generated": "position:relative;display:flex;",
+   "same": true,
+   "absent": true,
+   "inherited": false,
+   "effects": {}
+  },
+  "inset_inline_start=12": {
+   "generated": "position:relative;display:flex;inset-inline-start:12px;",
+   "same": true,
+   "absent": false,
+   "inherited": false,
+   "effects": {}
+  },
+  "inset_inline_start=\"50%\"": {
+   "generated": "position:relative;display:flex;inset-inline-start:50%;",
+   "same": true,
+   "absent": false,
+   "inherited": false,
+   "effects": {}
+  },
+  "inset_inline_start=\"auto\"": {
+   "generated": "position:relative;display:flex;inset-inline-start:auto;",
+   "same": true,
+   "absent": false,
+   "inherited": false,
+   "effects": {}
+  },
+  "inset_inline_start=\"1.5rem\"": {
+   "generated": "position:relative;display:flex;inset-inline-start:1.5rem;",
+   "same": true,
+   "absent": false,
+   "inherited": false,
+   "effects": {}
+  },
+  "inset_inline_start=\"10vw\"": {
+   "generated": "position:relative;display:flex;inset-inline-start:10vw;",
+   "same": true,
+   "absent": false,
+   "inherited": false,
+   "effects": {}
+  },
+  "inset_inline_start=<absent>": {
+   "generated": "position:relative;display:flex;",
+   "same": true,
+   "absent": true,
+   "inherited": false,
+   "effects": {}
+  },
+  "inset_inline_end=12": {
+   "generated": "position:relative;display:flex;inset-inline-end:12px;",
+   "same": true,
+   "absent": false,
+   "inherited": false,
+   "effects": {}
+  },
+  "inset_inline_end=\"50%\"": {
+   "generated": "position:relative;display:flex;inset-inline-end:50%;",
+   "same": true,
+   "absent": false,
+   "inherited": false,
+   "effects": {}
+  },
+  "inset_inline_end=\"auto\"": {
+   "generated": "position:relative;display:flex;inset-inline-end:auto;",
+   "same": true,
+   "absent": false,
+   "inherited": false,
+   "effects": {}
+  },
+  "inset_inline_end=\"1.5rem\"": {
+   "generated": "position:relative;display:flex;inset-inline-end:1.5rem;",
+   "same": true,
+   "absent": false,
+   "inherited": false,
+   "effects": {}
+  },
+  "inset_inline_end=\"10vw\"": {
+   "generated": "position:relative;display:flex;inset-inline-end:10vw;",
+   "same": true,
+   "absent": false,
+   "inherited": false,
+   "effects": {}
+  },
+  "inset_inline_end=<absent>": {
+   "generated": "position:relative;display:flex;",
+   "same": true,
+   "absent": true,
+   "inherited": false,
+   "effects": {}
   }
  }
 }

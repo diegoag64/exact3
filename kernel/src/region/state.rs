@@ -988,8 +988,7 @@ fn flex_height_independent(arena: &NodeArena, owner: u32) -> bool {
         && s.rare.aspect_ratio.preferred().is_none()
         && [s.margin_top.clone(), s.margin_right.clone(), s.margin_bottom.clone(), s.margin_left.clone()]
             .into_iter().all(zero)
-        && [s.top.clone(), s.right.clone(), s.bottom.clone(), s.left.clone()]
-            .into_iter().all(|d| d == Dimension::Auto || zero(d))
+        && arena.inset_rows(owner, &s).into_iter().all(|(_, d)| *d == Dimension::Auto || zero(d.clone()))
 }
 fn publish(
     arena: &mut NodeArena,
