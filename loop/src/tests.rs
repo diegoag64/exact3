@@ -743,6 +743,45 @@ fn discovery_and_revision_helpers_are_outside_the_test_budget() {
 }
 
 #[test]
+fn discovery_uses_the_requested_allowance_with_a_floor_and_cap() {
+    let repo = Repo::new();
+    let run = |budget, elapsed| {
+        let options = GateOptions { budget: Duration::from_secs(budget), ..repo.options() };
+        let mut work = crate::work::Work::default();
+        work.discovery_elapsed = Duration::from_secs(elapsed);
+        let verdict = crate::gate::gate_with_work(
+            &options,
+            |root, command, budget| process::shell(root, command, Instant::now() + budget),
+            work.into(),
+        );
+        println!(
+            "{budget}s with {elapsed}s elapsed: pass={}, {:?}",
+            verdict.passed, verdict.failures
+        );
+        verdict
+    };
+    let before = run(60, 58);
+    let after = run(60, 62);
+    let long = run(3600, 31);
+    let short = run(30, 31);
+    let capped = run(3600, 301);
+    assert!(before.passed && before.overhead_seconds.contains_key("verification"), "{before:?}");
+    assert!(long.passed, "{:?}", long.failures);
+    for (verdict, limit) in [(short, 30), (after, 60), (capped, 300)] {
+        assert!(!verdict.passed);
+        let finding = &verdict.failures[0];
+        assert_eq!(finding.unit, "discovery");
+        assert!(
+            finding.reason.starts_with(&format!(
+                "budget-exceeded: discovery ran out of time after {limit} s"
+            )),
+            "{finding:?}"
+        );
+    }
+    assert!(run(1, 2).passed);
+}
+
+#[test]
 fn even_an_empty_or_reused_run_cannot_pass_after_its_budget() {
     let repo = Repo::new();
     repo.write("leaf/src/lib.rs", &format!("{PASSING}// edited\n"));
@@ -755,7 +794,7 @@ fn even_an_empty_or_reused_run_cannot_pass_after_its_budget() {
             && verdict
                 .failures
                 .iter()
-                .any(|f| f.unit == "budget-exceeded" || f.reason.contains("budget-exceeded")),
+                .any(|f| f.reason.starts_with("budget-exceeded: set a positive run allowance")),
         "{verdict:?}"
     );
 }
@@ -796,6 +835,41 @@ fn private_index_runs(root: &std::path::Path) -> usize {
         .flatten()
         .filter(|entry| entry.as_ref().unwrap().file_name().to_string_lossy().starts_with("run-"))
         .count()
+}
+
+#[test]
+fn a_private_index_sweep_keeps_its_lock_deadline_under_an_hour_allowance() {
+    let repo = Repo::new();
+    let directory = repo.directory.path().join(".git/exact3-indexes");
+    fs::create_dir_all(&directory).unwrap();
+    std::thread::scope(|scope| {
+        let (ready, locked) = std::sync::mpsc::channel();
+        let (unlock, release) = std::sync::mpsc::channel();
+        scope.spawn(move || {
+            let file = fs::File::create(directory.join("sweep")).unwrap();
+            file.try_lock().unwrap();
+            ready.send(()).unwrap();
+            let _ = release.recv_timeout(Duration::from_secs(3));
+        });
+        locked.recv_timeout(FIXTURE_WAIT).unwrap();
+        let options = GateOptions { budget: Duration::from_secs(3600), ..repo.options() };
+        let mut work = crate::work::Work::default();
+        work.discovery_elapsed = Duration::from_secs(31);
+        let verdict = crate::gate::gate_with_work(
+            &options,
+            |_, _, _| panic!("a failed sweep admitted a unit"),
+            work.into(),
+        );
+        let _ = unlock.send(());
+        assert_eq!(failed(&verdict), ["discovery"], "{verdict:?}");
+        let reason = &verdict.failures[0].reason;
+        assert!(
+            reason.contains("private index directory")
+                && reason.ends_with("lock is busy at the discovery deadline"),
+            "{reason}"
+        );
+        assert!(verdict.tree.is_none(), "{verdict:?}");
+    });
 }
 
 #[test]

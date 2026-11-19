@@ -1,6 +1,142 @@
 use crate::{tests::Repo, units::Units};
 
 #[test]
+fn failed_hourly_records_keep_the_first_error_and_a_bounded_tail() {
+    let repo = Repo::new();
+    let mut rows = String::new();
+    let mut cases = Vec::new();
+    for (i, (marker, size)) in [
+        ("error[E0001]: first failure", 100_000),
+        ("fatal: bad revision", 9_000),
+        ("schema: error: invalid input", 10_000),
+        ("thread 'fixture' panicked at fixture.rs:1", 10_000),
+        ("test fixture ... FAILED", 100_000),
+        ("(fail) fixture", 10_000),
+        (r#"{"level":"error","message":"compiler failure"}"#, 100_000),
+        ("schema: 12/80", 100_000),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let start = if i == 0 { "error handling test passed" } else { "starting" };
+        let diagnostic = format!("{start}\n{marker}\n  detail from the first failure\n");
+        let mut log = diagnostic + &"ø".repeat(if i == 0 { 20_000 } else { 512 }) + "\n";
+        log.push_str(&"schéma: 496/533\n".repeat(size / 16));
+        log = log.chars().take(size - 11).collect::<String>() + "\nlast line\n";
+        assert_eq!(log.chars().count(), size);
+        repo.write(&format!("data/row-{i}.txt"), &log);
+        let command = format!("cat data/row-{i}.txt; exit 1");
+        rows.push_str(&format!("---\ncheck = {command:?}\ngate = false\npaths = ['data']\n"));
+        cases.push((command, marker, log));
+    }
+    repo.write_units(&rows);
+    repo.command(&["cargo", "fmt", "--all"]);
+    repo.commit();
+    let (_, path) =
+        super::hourly_with(repo.directory.path(), repo.cache.path(), crate::process::shell)
+            .unwrap();
+    let record: super::Record = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(record.failed_count, cases.len());
+    let mut failed = Vec::new();
+    for (i, (command, marker, log)) in cases.iter().enumerate() {
+        let row = record.commands.iter().find(|row| &row.command == command).unwrap();
+        assert_eq!(row.status, "failed");
+        let saved = row.log_tail.as_deref().unwrap();
+        let retained = saved.chars().count();
+        assert_eq!(retained, 8000, "{command}");
+        assert!(saved.ends_with("\nlast line\n"));
+        if i < cases.len() - 1 {
+            if !saved.starts_with(marker) {
+                failed.push(*marker);
+                continue;
+            }
+            let (excerpt, _) = saved.split_once("\n… output omitted …\n").unwrap();
+            let widths: Vec<_> = excerpt.lines().map(|line| line.chars().count()).collect();
+            assert_eq!(widths.len(), 3);
+            assert!(widths.iter().all(|&width| width <= 512), "{widths:?}");
+            assert!(excerpt.contains("detail from the first failure"));
+            println!(
+                "{} input chars, {retained} retained, excerpt line widths {widths:?}",
+                log.chars().count()
+            );
+        } else {
+            let previous_tail: String = log.chars().skip(log.chars().count() - 8000).collect();
+            assert_eq!(saved, previous_tail);
+        }
+    }
+    assert!(failed.is_empty(), "log_tail lost the first diagnostic: {failed:?}");
+}
+
+#[test]
+fn a_diagnostic_already_in_the_tail_is_kept_once() {
+    let message = "error: unique\n";
+    let prefix = "p".repeat(10_000);
+    for progress in [0, 8000 - message.len()] {
+        let log = format!("{prefix}: {message}{}", "x".repeat(progress));
+        let saved = super::failure_log(&log, "");
+        assert_eq!(saved.matches(message).count(), 1);
+        assert_eq!(saved, &log[log.len() - 8000..]);
+    }
+}
+
+#[test]
+fn a_diagnostic_straddling_the_bare_tail_keeps_its_message_once() {
+    let message = "error: boundary\n";
+    let log = format!("{}: {message}{}", "p".repeat(1000), "x".repeat(8002 - message.len()));
+    assert!(!crate::process::tail(&log, 8000).contains(message));
+    let saved = super::failure_log(&log, "");
+    assert_eq!(saved.chars().count(), 8000);
+    assert_eq!(saved.matches(message).count(), 1);
+    assert_eq!(saved.matches("… output omitted …").count(), 1);
+}
+
+#[test]
+fn hourly_records_keep_generated_reasons_with_large_logs() {
+    let repo = Repo::new();
+    repo.write("data/requirement.txt", &"r".repeat(2000));
+    repo.write("data/failure.txt", &format!("error: original failure\n{}", "p".repeat(100_000)));
+    let requirements = (1..=5)
+        .map(|n| format!("printf '%s' {n}; cat data/requirement.txt; exit 1"))
+        .collect::<Vec<_>>();
+    repo.write_units(&format!(
+        r#"
+---
+check = "false # requires"
+requires = {requirements:?}
+gate = false
+paths = ["data"]
+---
+check = "cat data/failure.txt; echo '// source write' >> leaf/src/lib.rs; exit 1"
+gate = false
+paths = ["data"]
+"#
+    ));
+    repo.command(&["cargo", "fmt", "--all"]);
+    repo.commit();
+    let (record, _) =
+        super::hourly_with(repo.directory.path(), repo.cache.path(), crate::process::shell)
+            .unwrap();
+    let mut failures = Vec::new();
+    for (name, status, prefix, diagnostic) in [
+        ("false # requires", "skipped", "missing requirements: ", requirements[0].as_str()),
+        ("cat data/failure.txt", "failed", "working-tree-changed: ", "error: original failure"),
+    ] {
+        let row = record.commands.iter().find(|row| row.command.starts_with(name)).unwrap();
+        assert_eq!(row.status, status, "{name}");
+        let saved = row.log_tail.as_deref().unwrap();
+        if !saved.starts_with(prefix) || !saved.contains(diagnostic) || saved.chars().count() > 8000
+        {
+            failures.push((
+                name,
+                saved.chars().count(),
+                saved.chars().take(100).collect::<String>(),
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+#[test]
 fn resource_settings_cannot_hide_compound_or_script_cargo_writes_or_quiet() {
     let repo = Repo::new();
     repo.write("driver.sh", "#!/bin/sh\ncargo test --offline -p leaf\n");

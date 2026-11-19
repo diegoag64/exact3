@@ -132,10 +132,19 @@ requires = ['unset CHARON; PATH=target; command -v charon >/dev/null && test -n 
     }
     let units = repo.units();
     let deadline = Instant::now() + Duration::from_secs(10);
-    assert!(units.units[0].missing(repo.directory.path(), deadline).unwrap().is_empty());
-    assert_eq!(units.units[1].missing(repo.directory.path(), deadline).unwrap().len(), 1);
+    assert!(units.units[0]
+        .missing_requirements(|step| process::shell(repo.directory.path(), step, deadline))
+        .unwrap()
+        .is_none());
+    assert!(units.units[1]
+        .missing_requirements(|step| process::shell(repo.directory.path(), step, deadline))
+        .unwrap()
+        .is_some());
     fs::remove_file(repo.directory.path().join("target/configured")).unwrap();
-    assert_eq!(units.units[0].missing(repo.directory.path(), deadline).unwrap().len(), 1);
+    assert!(units.units[0]
+        .missing_requirements(|step| process::shell(repo.directory.path(), step, deadline))
+        .unwrap()
+        .is_some());
 }
 
 #[test]

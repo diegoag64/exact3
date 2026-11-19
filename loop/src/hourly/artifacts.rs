@@ -205,25 +205,26 @@ pub(crate) fn option_values<'a>(words: &[&'a str], flag: &str, short: &str) -> V
         .collect()
 }
 
+fn has_target_selector(words: &[String]) -> bool {
+    let selectors = [
+        "--lib",
+        "--test",
+        "--tests",
+        "--bin",
+        "--bins",
+        "--example",
+        "--examples",
+        "--bench",
+        "--benches",
+        "--all-targets",
+    ];
+    words.iter().any(|w| selectors.contains(&w.split('=').next().unwrap()))
+}
+
 impl Plan {
     pub fn key(text: &str) -> Option<String> {
         let cargo = parse(text)?;
-        let docs = cargo.words[1] == "test"
-            && !cargo.words.iter().any(|w| {
-                [
-                    "--lib",
-                    "--test",
-                    "--tests",
-                    "--bin",
-                    "--bins",
-                    "--example",
-                    "--examples",
-                    "--bench",
-                    "--benches",
-                    "--all-targets",
-                ]
-                .contains(&w.split('=').next().unwrap())
-            });
+        let docs = cargo.words[1] == "test" && !has_target_selector(&cargo.words);
         let args = if docs || cargo.words[1] == "clippy" { cargo.args } else { vec![] };
         serde_json::to_string(&(cargo.words, cargo.env, args)).ok()
     }
@@ -265,7 +266,7 @@ impl Plan {
         }
         let output = program(command, deadline)?;
         if !output.success && !cargo.words.iter().any(|w| w == "--doc") {
-            return Err(format!("artifact-build: {}", crate::process::tail(&output.log, 8000)));
+            return Err(super::failure_log(&output.log, "artifact-build: "));
         }
         std::fs::create_dir_all(directory).map_err(|e| e.to_string())?;
         let mut result =
@@ -274,21 +275,6 @@ impl Plan {
             result.documentation = Some(output);
             return Ok(result);
         }
-        let has_selector = cargo.words.iter().any(|w| {
-            [
-                "--lib",
-                "--bins",
-                "--bin",
-                "--tests",
-                "--test",
-                "--examples",
-                "--example",
-                "--benches",
-                "--bench",
-                "--all-targets",
-            ]
-            .contains(&w.split('=').next().unwrap())
-        });
         let metadata: serde_json::Value = serde_json::from_str(&capture(
             root,
             &["cargo", "metadata", "--format-version", "1", "--no-deps"],
@@ -337,7 +323,7 @@ impl Plan {
                     })
             })
         });
-        if !cargo.run && !cargo.build_only && !has_selector && has_doctests {
+        if !cargo.run && !cargo.build_only && !has_target_selector(&cargo.words) && has_doctests {
             let mut docs = Command::new("cargo");
             if let Some(target) = target {
                 docs.env("CARGO_TARGET_DIR", target);

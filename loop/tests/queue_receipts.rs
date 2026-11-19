@@ -638,21 +638,22 @@ fn queue_work_after_main_moves_is_bounded_by_changed_inputs() {
 }
 
 #[cfg(unix)]
-fn version_wrapper(root: &Path, tool: &str, exit: u8) -> std::ffi::OsString {
+fn tool_wrapper(root: &Path, tool: &str, script: &str) -> std::ffi::OsString {
     use std::os::unix::fs::PermissionsExt;
 
     let bin = root.join("target/test-tools");
     fs::create_dir_all(&bin).unwrap();
     let wrapper = bin.join(tool);
-    fs::write(
-        &wrapper,
-        format!("#!/bin/sh\nprintf '%s\n' /hom''e/fixture-private-version/bin fixture-private-version\nexit {exit}\n"),
-    )
-    .unwrap();
+    fs::write(&wrapper, script).unwrap();
     fs::set_permissions(wrapper, fs::Permissions::from_mode(0o755)).unwrap();
     let mut path = vec![bin];
     path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
     std::env::join_paths(path).unwrap()
+}
+
+#[cfg(unix)]
+fn version_wrapper(root: &Path, tool: &str, exit: u8) -> std::ffi::OsString {
+    tool_wrapper(root, tool, &format!("#!/bin/sh\nprintf '%s\n' /hom''e/fixture-private-version/bin fixture-private-version\nexit {exit}\n"))
 }
 
 #[cfg(unix)]
@@ -709,6 +710,49 @@ fn a_failed_required_tool_probe_names_the_tool_without_its_output() {
     assert!(!output.status.success());
     let verdict: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert!(verdict["failures"][0]["reason"].as_str().unwrap().contains(tool), "{verdict}");
+    let record = fixture.cache().join(verdict["record"].as_str().unwrap());
+    for text in [output.stdout, output.stderr, fs::read(record).unwrap()] {
+        assert!(!String::from_utf8(text).unwrap().contains("fixture-private-version"));
+    }
+}
+
+#[test]
+fn invalid_base_keeps_its_git_error_when_its_name_mentions_a_lock_deadline() {
+    let fixture = LandingFixture::new();
+    let base = "lock is busy at the discovery deadline";
+    let output = fixture.output(fixture.root(), &["gate", "--base", base], |_| {});
+    assert!(!output.status.success());
+    let verdict: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let reason = verdict["failures"][0]["reason"].as_str().unwrap();
+    assert!(reason.contains("git rev-parse --verify") && reason.contains(base), "{reason}");
+    assert!(reason.ends_with("pass an existing --base revision"), "{reason}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_timed_out_rustc_probe_keeps_its_retry_command() {
+    let fixture = LandingFixture::new();
+    assert_eq!(fixture.qualify()["passed"], true);
+    let path = tool_wrapper(
+        fixture.root(),
+        "rustc",
+        r#"#!/bin/sh
+if [ "$#" = 1 ] && [ "$1" = -V ]; then
+    printf 'fixture-private-version\n'
+    exec sleep 35
+fi
+PATH=${PATH#*:} exec rustc "$@"
+"#,
+    );
+    let output = fixture.output(fixture.root(), &["gate"], |command| {
+        command.env("PATH", path);
+    });
+    assert!(!output.status.success());
+    let verdict: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        verdict["failures"][0]["reason"],
+        "budget-exceeded: rustc version probe failed; run rustc -V to diagnose it"
+    );
     let record = fixture.cache().join(verdict["record"].as_str().unwrap());
     for text in [output.stdout, output.stderr, fs::read(record).unwrap()] {
         assert!(!String::from_utf8(text).unwrap().contains("fixture-private-version"));
@@ -789,6 +833,73 @@ fn missing_history_object_does_not_bounce() {
     let landed = fixture.submit();
     assert_diagnostic(&landed, "qualification-history-unavailable:");
     assert_eq!(landed["cost"]["units_run"], 1, "{landed}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_qualification_head_timeout_preserves_the_verdict_and_names_the_read() {
+    let fixture = LandingFixture::new();
+    fixture.write("app/src/lib.rs", "pub fn value() -> u8 { 2 }\n");
+    fixture.commit(fixture.root());
+    let clean = fixture.qualify();
+    assert_eq!(clean["cost"]["units_run"], 1);
+    let provenance = provenance_path(&fixture);
+    fs::remove_file(&provenance).unwrap();
+    let path = tool_wrapper(
+        fixture.root(),
+        "git",
+        r#"#!/bin/sh
+if [ "$*" = "rev-parse HEAD HEAD^{tree}" ]; then exec sleep 35; fi
+PATH=${PATH#*:} exec git "$@"
+"#,
+    );
+    let qualified = fixture.run_with(fixture.root(), &["gate"], |command| {
+        command.env("PATH", path);
+    });
+    assert_eq!(qualified["passed"], true);
+    assert_eq!(qualified["cost"]["units_reused"], 1);
+    assert!(!provenance.exists());
+    assert_diagnostic(
+        &qualified,
+        "qualification-provenance-timeout: HEAD read exceeded its 30 s allowance",
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_sixty_second_allowance_reaches_both_later_reads() {
+    let fixture = LandingFixture::new();
+    let check = "test -s app/src/lib.rs";
+    assert_eq!(APP_ROW.matches(check).count(), 1);
+    fixture.write(APP_UNIT, &APP_ROW.replace(check, &format!("{check} && touch target/unit-ran")));
+    fixture.write("app/src/lib.rs", "pub fn value() -> u8 { 2 }\n");
+    fixture.commit(fixture.root());
+    let path = tool_wrapper(
+        fixture.root(),
+        "git",
+        r#"#!/bin/sh
+if [ "$*" = "-c core.splitIndex=false write-tree" ] && [ -f target/unit-ran ] && [ ! -f target/tree-read ]; then
+    touch target/tree-read
+    sleep 32
+elif [ "$*" = "rev-parse HEAD HEAD^{tree}" ]; then
+    sleep 32
+    touch target/head-read
+fi
+PATH=${PATH#*:} exec git "$@"
+"#,
+    );
+    let qualified = fixture.run_with(
+        fixture.root(),
+        &["gate", "--base", "main", "--budget-ms", "60000"],
+        |command| {
+            command.env("PATH", path);
+        },
+    );
+    assert_eq!(qualified["passed"], true);
+    assert_eq!(qualified["cost"]["units_run"], 1);
+    assert!(qualified["overhead_seconds"]["verification"].as_f64().unwrap() >= 32.0, "{qualified}");
+    assert!(fixture.root().join("target/head-read").is_file());
+    assert!(provenance_path(&fixture).is_file());
 }
 
 #[cfg(unix)]

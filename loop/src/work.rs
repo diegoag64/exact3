@@ -31,6 +31,8 @@ pub(crate) use count_selection;
 #[derive(Default)]
 pub(crate) struct Work {
     #[cfg(test)]
+    pub(crate) discovery_elapsed: std::time::Duration,
+    #[cfg(test)]
     pub(crate) seed_exhaustive_reads: bool,
     listings: std::cell::RefCell<std::collections::BTreeMap<String, String>>,
     #[cfg(debug_assertions)]

@@ -222,13 +222,14 @@ qualification run without writing measurements; a package or row id can replace
 Budgets and tiers stay fixed when `--budget-ms` changes the whole-run allowance. The test budget is 30 s
 of prepare and check commands; `--budget-ms` sets it for measurement. Discovery,
 Cargo metadata, revision checks and tree verification are gate overhead, reported
-in `overhead_seconds` and bounded separately by 30 s. The discovery figure includes
+in `overhead_seconds`. Discovery uses the requested run allowance with a 30 s floor
+and a five-minute cap. The discovery figure includes
 Cargo metadata; its separate figure identifies that share. Before any build or check,
 `prepare` runs once under its build or test allowance. A preparation reaching the test
 allowance fails its unit immediately; no build or check starts afterward.
-When the dependency directory is over its limit, pruning waits for Cargo's
-build lock only until the discovery deadline. A refusal names the lock in
-`skipped` and the selected units still run.
+Pruning an oversized dependency directory and sweeping the private index
+wait for their locks only within the first 30 seconds of discovery. A pruning
+refusal names the lock in `skipped` and the selected units still run.
 Before a plain `cargo test …` check, the gate runs its Cargo arguments with
 `--no-run` appended, omitting `--` and the test harness arguments. For example,
 `cargo test -p exact-loop -- --nocapture` builds with
@@ -263,8 +264,9 @@ running command's process group. The `budget-exceeded` reason names the build
 budget, elapsed build time and unit, and reports that its test result is unavailable.
 `not_started` lists what did not run. An exhausted shared build budget fails
 the unit that needs it; later units are listed and final tree verification still
-runs. Helper commands, including discovery and revision checks, use the overhead deadline. Every verification tree read has
-a separate 30 s bound, so a verified earlier pass still earns its receipt.
+runs. Helper commands, including discovery and revision checks, use the overhead deadline.
+Each verification tree read and the qualification's HEAD check start with a fresh
+discovery allowance, so a verified earlier pass still earns its receipt.
 An interrupt, termination or executor error stops scheduling. The active unit's
 failure retains the error, including its `interrupted` prefix, and `not_started`
 lists the remaining units with that reason. Gate and hourly share executor-result
@@ -497,6 +499,13 @@ later reading passes. Hourly-only commands run once. It uses the same process-gr
 `check` run separately, unchanged, and both must exit 0 to pass. It writes one JSON record to the cache's `hourly/<revision>.json`
 and stdout: per command its units, status (`passed`, `failed` or `skipped`),
 exit code, seconds and a log tail on failure or skip, with the revision and tree id.
+The log holds at most 8,000 characters, with generated reasons at the head.
+Recognised diagnostics are `error:` or `error[` at the start of a line or after
+`: `, `"level":"error"`, `panicked at`, a test line ending in `... FAILED`, and
+lines starting with `(fail)` or `fatal:`.
+If the first diagnostic would fall outside the tail, the record keeps up to
+three lines starting there, at most 512 characters per line, followed by an
+omission marker and a disjoint tail, and otherwise keeps just the tail.
 A failing `awaited` row has status `awaited`: the record lists it with its reason
 and event in `awaited`, counts it in `awaited_count`, and counts it neither passed
 nor failed, so a record whose only red rows are awaited passes. An awaited row that

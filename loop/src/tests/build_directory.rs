@@ -39,7 +39,7 @@ fn unread_dependency_files_leave_a_doctest_verdict_unchanged() {
 }
 
 #[test]
-fn a_dependency_directory_past_its_limit_is_removed_only_under_cargos_build_lock() {
+fn a_dependency_directory_keeps_its_lock_deadline_under_an_hour_allowance() {
     use std::sync::mpsc;
     let repo = Repo::new();
     let root = repo.directory.path();
@@ -55,6 +55,7 @@ fn a_dependency_directory_past_its_limit_is_removed_only_under_cargos_build_lock
     repo.commit();
     repo.write("leaf/edit.txt", "select the fixture unit");
     let mut options = repo.options();
+    options.budget = Duration::from_secs(3600);
     options.build_files = 2;
     options.remeasure = Some("all".into());
     let lock = build.join("debug/.cargo-build-lock");
@@ -66,7 +67,7 @@ fn a_dependency_directory_past_its_limit_is_removed_only_under_cargos_build_lock
             let file = fs::File::create(lock).unwrap();
             file.try_lock().unwrap();
             locked.send(()).unwrap();
-            released.recv_timeout(FIXTURE_WAIT)
+            released.recv_timeout(Duration::from_secs(45))
         });
         acquired.recv_timeout(FIXTURE_WAIT).expect("the Cargo build lock was not acquired");
         let verdict = gate(&options);
@@ -76,6 +77,7 @@ fn a_dependency_directory_past_its_limit_is_removed_only_under_cargos_build_lock
         assert!(
             verdict.skipped.iter().any(|f| {
                 f.unit == "build-directory"
+                    && f.reason.starts_with("prune-refused:")
                     && f.reason.contains(&lock_name)
                     && f.reason.contains("busy")
             }),
@@ -83,7 +85,7 @@ fn a_dependency_directory_past_its_limit_is_removed_only_under_cargos_build_lock
         );
         assert_eq!(retained.unwrap(), 3);
         assert!(root.join("target/checked").is_file());
-        holder.join().unwrap().expect("the prune refusal did not release the Cargo build lock");
+        assert!(holder.join().unwrap().is_ok(), "the gate waited until the lock was released");
     });
     assert!(gate(&options).passed);
     assert!(!deps.exists(), "pruning did not resume after the lock was released");

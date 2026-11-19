@@ -3,7 +3,7 @@
 //! A unit is a shell command. It has its own file in
 //! `loop/tables/units/`, or is a table with a `check` key in
 //! `copied/*.toml`; a workspace package no unit names gets `cargo test -p`.
-use crate::process::{capture, shell, tail};
+use crate::process::{capture, tail, Output};
 use crate::work::count_selection;
 use crate::{under, validate_path};
 use serde::{Deserialize, Serialize};
@@ -122,15 +122,18 @@ impl Unit {
         self.gate == Some(true)
     }
 
-    pub(crate) fn missing(&self, root: &Path, deadline: Instant) -> Result<Vec<String>, String> {
+    pub(crate) fn missing_requirements(
+        &self,
+        mut run: impl FnMut(&str) -> Result<Output, String>,
+    ) -> Result<Option<String>, String> {
         let mut missing = Vec::new();
         for command in &self.requires {
-            let output = shell(root, command, deadline)?;
+            let output = run(command)?;
             if !output.success {
                 missing.push(format!("{command}: {}", tail(output.log.trim(), 2000)));
             }
         }
-        Ok(missing)
+        Ok((!missing.is_empty()).then(|| format!("missing requirements: {}", missing.join(", "))))
     }
 }
 

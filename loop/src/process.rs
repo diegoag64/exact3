@@ -270,8 +270,8 @@ pub(crate) fn capture(
 
 /// The last `limit` characters of a log, where failures are reported.
 pub(crate) fn tail(log: &str, limit: usize) -> String {
-    let count = log.chars().count();
-    log.chars().skip(count.saturating_sub(limit)).collect()
+    let start = log.char_indices().rev().nth(limit).map_or(0, |(i, c)| i + c.len_utf8());
+    log[start..].to_string()
 }
 
 /// Direct artifact execution retains process-tree accounting and cleanup.

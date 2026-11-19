@@ -492,13 +492,33 @@ fn build_preparation_precedes_artifact_execution_and_keeps_failures() {
         "failed",
         "missing prebuild seed"
     );
-    repo.write_units(
-        &table.replace("cargo build --offline -p leaf && touch target/build-prepared", "false"),
-    );
-    let seed = run();
-    let row = seed.commands.iter().find(|c| c.command.contains("--lib prepared")).unwrap();
-    assert_eq!(row.status, "failed");
-    assert!(row.log_tail.as_deref().unwrap().starts_with("build-prepare:"));
+    let warmup = "cargo build --offline -p leaf && touch target/build-prepared";
+    assert_eq!(table.matches(warmup).count(), 1);
+    repo.write("target/prepare-log", &format!("error: preparation failed\n{}", "ø".repeat(9000)));
+    repo.write_units(&table.replace(warmup, "cat target/prepare-log; exit 1"));
+    let prepare_failure = run();
+    repo.write("leaf/src/lib.rs", "compile_error!(\"artifact fixture fails\");\n");
+    repo.write_units(&table.replace(warmup, "touch target/build-prepared"));
+    let artifact_failure = run();
+    assert!(repo.directory.path().join("target/build-prepared").is_file());
+
+    let mut failures = Vec::new();
+    for (record, prefix, diagnostic) in [
+        (prepare_failure, "build-prepare: ", "error: preparation failed"),
+        (artifact_failure, "artifact-build: ", "artifact fixture fails"),
+    ] {
+        let row = record.commands.iter().find(|c| c.command.contains("--lib prepared")).unwrap();
+        assert_eq!(row.status, "failed");
+        let log = row.log_tail.as_deref().unwrap();
+        let count = log.chars().count();
+        if !log.starts_with(prefix) || !log.contains(diagnostic) || count > 8000 {
+            failures.push(format!("{prefix} {count} characters, head {log:.120}"));
+        }
+        if prefix == "build-prepare: " {
+            assert_eq!(count, 8000);
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! Selected commands run in place, with receipts for declared inputs (LLP 1172.025 B1).
 use crate::checks::{self, CheckReport};
 use crate::owners::Owners;
-use crate::process::{capture, tail, Output};
+use crate::process::{capture, shell, tail, Output};
 use crate::receipt::history::{Cause, History};
 use crate::receipt::{
     changed_tools, component, qualification_path, Key, Qualification, ToolDigests,
@@ -33,6 +33,10 @@ pub struct GateOptions {
 /// Every compiler a check starts lists its whole dependency directory, about 2 µs of
 /// processor per entry; past this, a fresh build's 10,000 grows the doctest rows past budget.
 pub const BUILD_FILES: usize = 40_000;
+
+fn discovery_allowance(budget: Duration) -> Duration {
+    budget.clamp(Duration::from_secs(30), Duration::from_secs(300))
+}
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Verdict {
@@ -200,7 +204,7 @@ fn remember_qualification(
     tools: ToolDigests,
     passes: &[Pass],
 ) -> Result<(), String> {
-    let deadline = Some(Instant::now() + Duration::from_secs(30));
+    let deadline = Some(Instant::now() + discovery_allowance(options.budget));
     let head_and_tree = git(&options.root, &["rev-parse", "HEAD", "HEAD^{tree}"], deadline)?;
     let (head, committed_tree) = head_and_tree.split_once('\n').ok_or("missing HEAD tree")?;
     if committed_tree != tree {
@@ -243,11 +247,7 @@ fn save_failure(cache: &Path, report: &mut GateReport) -> std::io::Result<()> {
     const LIMIT: usize = 8;
     let directory = cache.join(DIRECTORY);
     fs::create_dir_all(&directory)?;
-    let lock = fs::File::options()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(directory.join(".lock"))?;
+    let lock = open_lock(&directory.join(".lock"))?;
     lock.lock()?;
     let mut records = Vec::new();
     for entry in fs::read_dir(&directory)? {
@@ -294,6 +294,7 @@ pub(crate) fn run_gate(
     };
     let mut pending = None;
     let result = run(options, &mut execute, &mut report, work.clone(), &mut pending, invocation);
+    let discovering = pending.is_none() && !options.budget.is_zero();
     let verdict = &mut report.verdict;
     if let Err(reason) = result {
         if let Some((units, selection)) = pending {
@@ -327,13 +328,16 @@ pub(crate) fn run_gate(
     }
     verdict.wall_ms = start.elapsed().as_millis() as u64;
     for f in &mut verdict.failures {
-        if f.reason.starts_with(crate::process::MACHINE_LIMIT) {
-            f.unit = "machine".into();
-            continue;
-        }
         let kinds =
             "budget-exceeded: unit-budget-exceeded: unit-failed: check-failed: interrupted:";
-        if !kinds.split_whitespace().any(|kind| f.reason.starts_with(kind)) {
+        if f.reason.starts_with(crate::process::MACHINE_LIMIT) {
+            f.unit = "machine".into();
+        } else if (discovering && f.unit == "discovery" || f.unit == "revision:discovery")
+            && f.reason.starts_with("budget-exceeded:")
+        {
+            let seconds = discovery_allowance(options.budget).as_secs_f64();
+            f.reason = format!("budget-exceeded: discovery ran out of time after {seconds} s; retry when the machine is less busy");
+        } else if !kinds.split_whitespace().any(|kind| f.reason.starts_with(kind)) {
             f.reason = format!("check-failed: {}", f.reason);
         }
     }
@@ -353,9 +357,13 @@ fn run(
     if options.budget.is_zero() {
         return Err("budget-exceeded: set a positive run allowance".into());
     }
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let root = options.root.canonicalize().map_err(|e| e.to_string())?;
+    let allowance = discovery_allowance(options.budget);
     let discovery = Instant::now();
+    #[cfg(test)]
+    let discovery = discovery - work.discovery_elapsed.min(allowance);
+    let deadline = discovery + allowance;
+    let lock_deadline = discovery + Duration::from_secs(30);
+    let root = options.root.canonicalize().map_err(|e| e.to_string())?;
     let lock = crate::units::read(&root, "Cargo.lock")?;
     let units = Units::load(&root, Some(deadline));
     let after_lock = crate::units::read(&root, "Cargo.lock")?;
@@ -367,7 +375,7 @@ fn run(
     }
     let discovered = discovery.elapsed().as_secs_f64();
     let (snapshot, before) = verdict.timed("tree_id", || {
-        let mut snapshot = Snapshot::new(&root, Some(deadline), work.clone())?;
+        let mut snapshot = Snapshot::new(&root, Some(deadline), lock_deadline, work.clone())?;
         if let Ok(units) = &units {
             snapshot.extra = units
                 .units
@@ -378,8 +386,7 @@ fn run(
                 .collect();
             snapshot.extra.remove(".");
         }
-        let trees = snapshot.read(&root, Some(deadline))?;
-        Ok::<_, String>((snapshot, trees))
+        snapshot.read(&root, Some(deadline)).map(|trees| (snapshot, trees))
     })?;
     let start = Instant::now();
     verdict.tree = Some(before.0.clone());
@@ -451,13 +458,9 @@ fn run(
     verdict.widened = selection.widened.clone();
     for (index, reason) in &selection.hourly {
         let unit = &units.units[*index];
-        let missing = unit.missing(&root, deadline)?;
-        if missing.is_empty() {
-            verdict.hourly.push(finding(unit, reason.clone()));
-        } else {
-            verdict
-                .skipped
-                .push(finding(unit, format!("missing requirements: {}", missing.join(", "))));
+        match unit.missing_requirements(|step| shell(&root, step, deadline))? {
+            Some(reason) => verdict.skipped.push(finding(unit, reason)),
+            None => verdict.hourly.push(finding(unit, reason.clone())),
         }
     }
     let mut selected: Vec<&Unit> = selection.gate.iter().map(|&i| &units.units[i]).collect();
@@ -516,7 +519,7 @@ fn run(
         }
         if verdict.cost.units_run == 0 {
             if let Err(reason) = verdict.timed("build_directory", || {
-                deps_files(&units.build, options.build_files, deadline)
+                deps_files(&units.build, options.build_files, lock_deadline)
             }) {
                 verdict.skipped.push(Finding {
                     unit: "build-directory".into(),
@@ -682,7 +685,7 @@ fn run(
         }
         // Verification must finish even after a timeout, to retain earlier true passes.
         // receipt compatibility: receipt admission
-        changed = !unchanged(&snapshot, &root, &before, &unit.check, verdict)?;
+        changed = !unchanged(&snapshot, &root, &before, &unit.check, verdict, allowance)?;
         if changed {
             continue;
         }
@@ -693,16 +696,21 @@ fn run(
         // end receipt compatibility: receipt admission
     }
     if !changed {
-        unchanged(&snapshot, &root, &before, "scripts/gate", verdict)?;
+        unchanged(&snapshot, &root, &before, "scripts/gate", verdict, allowance)?;
     }
     report.index = before.1;
     if matches!(invocation, Invocation::Qualification)
         && verdict.failures.is_empty()
         && before.0 == report.index
-        && remember_qualification(options, base, before.0, tool_digests, &verdict.passed_units)
-            .is_err()
     {
-        report.diagnostics.push("qualification-provenance-save: cannot save qualification inputs; make the gate cache writable and qualify again".into());
+        let saved =
+            remember_qualification(options, base, before.0, tool_digests, &verdict.passed_units);
+        report.diagnostics.extend(saved.err().map(|reason| {
+            if reason.starts_with("budget-exceeded:") {
+                return format!("qualification-provenance-timeout: HEAD read exceeded its {} s allowance; qualify again", allowance.as_secs_f64());
+            }
+            "qualification-provenance-save: cannot save qualification inputs; make the gate cache writable and qualify again".into()
+        }));
     }
     Ok(())
 }
@@ -713,8 +721,9 @@ fn unchanged(
     before: &(String, String),
     command: &str,
     verdict: &mut Verdict,
+    allowance: Duration,
 ) -> Result<bool, String> {
-    let deadline = Some(Instant::now() + Duration::from_secs(30));
+    let deadline = Some(Instant::now() + allowance);
     let after = verdict.timed("verification", || snapshot.read(root, deadline))?;
     if after == *before {
         return Ok(true);
@@ -746,11 +755,7 @@ pub(crate) fn deps_files(build: &Path, limit: usize, deadline: Instant) -> Resul
             let refusal = |reason| {
                 format!("prune-refused: {name}/{LOCK}: {reason}; retry when Cargo is idle")
             };
-            let lock = fs::File::options()
-                .append(true)
-                .create(true)
-                .open(profile.join(LOCK))
-                .map_err(|e| refusal(e.to_string()))?;
+            let lock = open_lock(&profile.join(LOCK)).map_err(|e| refusal(e.to_string()))?;
             lock_until(&lock, deadline).map_err(|e| refusal(e.to_string()))?;
             fs::remove_dir_all(&deps)
                 .map_err(|e| refusal(format!("cannot remove {name}/deps: {e}")))?;
@@ -760,23 +765,23 @@ pub(crate) fn deps_files(build: &Path, limit: usize, deadline: Instant) -> Resul
     Ok(fullest)
 }
 
+fn open_lock(path: &Path) -> std::io::Result<fs::File> {
+    fs::File::options().append(true).create(true).open(path)
+}
+
 fn lock_until(file: &fs::File, deadline: Instant) -> std::io::Result<()> {
-    loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(()),
-            Err(fs::TryLockError::Error(error)) => return Err(error),
-            Err(fs::TryLockError::WouldBlock) => {
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                if remaining.is_zero() {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::TimedOut,
-                        "lock is busy at the discovery deadline",
-                    ));
-                }
-                std::thread::sleep(remaining.min(Duration::from_millis(20)));
-            }
+    while let Err(error) = file.try_lock() {
+        if let fs::TryLockError::Error(error) = error {
+            return Err(error);
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        std::thread::sleep(remaining.min(Duration::from_millis(20)));
+        if Instant::now() >= deadline {
+            use std::io::{Error, ErrorKind};
+            return Err(Error::new(ErrorKind::TimedOut, "lock is busy at the discovery deadline"));
         }
     }
+    Ok(())
 }
 
 /// Cargo preparation preserves each command and omits test harness arguments.
@@ -850,9 +855,8 @@ fn private_index(
     directory: &Path,
     deadline: Instant,
 ) -> std::io::Result<(tempfile::TempDir, fs::File)> {
-    let lock = |path: &Path| fs::File::options().append(true).create(true).open(path);
     fs::create_dir_all(directory)?;
-    let sweep = lock(&directory.join("sweep"))?;
+    let sweep = open_lock(&directory.join("sweep"))?;
     lock_until(&sweep, deadline)?;
     for entry in fs::read_dir(directory)? {
         let entry = entry?;
@@ -862,8 +866,7 @@ fn private_index(
             continue;
         }
         let path = entry.path();
-        let live = fs::File::options().append(true).open(path.join("live"));
-        let live = match live {
+        let live = match fs::File::options().append(true).open(path.join("live")) {
             Ok(file) => Some(file),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(e),
@@ -883,7 +886,7 @@ fn private_index(
         }
     }
     let temporary = tempfile::Builder::new().prefix("run-").tempdir_in(directory)?;
-    let live = lock(&temporary.path().join("live"))?;
+    let live = open_lock(&temporary.path().join("live"))?;
     live.try_lock().map_err(std::io::Error::from)?;
     Ok((temporary, live))
 }
@@ -902,6 +905,7 @@ impl Snapshot {
     pub(crate) fn new(
         root: &Path,
         deadline: Option<Instant>,
+        lock_deadline: Instant,
         work: std::rc::Rc<crate::work::Work>,
     ) -> Result<Self, String> {
         let paths = work.capture(
@@ -915,8 +919,7 @@ impl Snapshot {
             .split_once('\n')
             .ok_or("Git did not report the private index directory")?;
         let directory = root.join(directory);
-        let end = deadline.unwrap_or_else(|| Instant::now() + Duration::from_secs(30));
-        let (temporary, _live) = private_index(&directory, end)
+        let (temporary, _live) = private_index(&directory, lock_deadline)
             .map_err(|e| format!("private index directory {}: {e}", directory.display()))?;
         Ok(Self { temporary, _live, source_index: root.join(index), work, extra: BTreeSet::new() })
     }
@@ -1074,7 +1077,9 @@ impl Snapshot {
     }
 }
 pub(crate) fn tree_id(root: &Path, deadline: Option<Instant>) -> Result<(String, String), String> {
-    Snapshot::new(root, deadline, std::rc::Rc::default())?.read(root, deadline)
+    let lock_deadline = Instant::now() + Duration::from_secs(30);
+    let lock_deadline = deadline.map_or(lock_deadline, |end| end.min(lock_deadline));
+    Snapshot::new(root, deadline, lock_deadline, std::rc::Rc::default())?.read(root, deadline)
 }
 
 fn tools(root: &Path, deadline: Option<Instant>) -> Result<(String, ToolDigests), String> {
@@ -1089,27 +1094,19 @@ fn tools(root: &Path, deadline: Option<Instant>) -> Result<(String, ToolDigests)
     for (args, optional) in
         commands.into_iter().chain(mac.then_some((&["xcodebuild", "-version"][..], true)))
     {
-        let name = args[0];
+        let (name, retry) = (args[0], args.join(" "));
+        let failure =
+            |kind| format!("{kind}: {name} version probe failed; run {retry} to diagnose it");
         let version = match capture(root, args, &[], deadline) {
             Ok(version) => version.trim().to_string(),
-            Err(error) => {
-                if error.starts_with(crate::process::MACHINE_LIMIT) {
-                    return Err(error);
-                }
-                let kind = ["budget-exceeded", "interrupted"]
-                    .into_iter()
-                    .find(|kind| error.starts_with(kind));
-                if !optional || kind.is_some() {
-                    return Err(format!(
-                        "{}: {name} version probe failed; run {} to diagnose it",
-                        kind.unwrap_or("check-failed"),
-                        args.join(" ")
-                    ));
-                }
-                "absent".into()
+            Err(error) if error.starts_with(crate::process::MACHINE_LIMIT) => return Err(error),
+            Err(error) if crate::process::stopped(&error) => {
+                return Err(failure(error.split(':').next().unwrap()));
             }
+            Err(_) if !optional => return Err(failure("check-failed")),
+            Err(_) => "absent".into(),
         };
-        versions.push((name, version));
+        versions.push((args[0], version));
     }
     let raw =
         versions.iter().map(|(_, v): &(&str, String)| v.as_str()).collect::<Vec<_>>().join("\n");

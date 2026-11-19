@@ -186,6 +186,11 @@ fn hourly_run(
         command.status = "not_started".into();
     }
     let interrupted = run(&root, &units, &mut commands, start);
+    for log in commands.iter_mut().filter_map(|c| c.log_tail.as_mut()) {
+        if let Some((end, _)) = log.char_indices().nth(LOG_LIMIT) {
+            log.truncate(end);
+        }
+    }
     let makespan_seconds = start.elapsed().as_secs_f64();
     let load_after = capture(&root, &["uptime"], &[], None)?.trim().to_string();
     let awaited_rows: Vec<_> = commands
@@ -294,6 +299,49 @@ fn commands_for(units: &Units) -> Vec<Command> {
     commands
 }
 
+const LOG_LIMIT: usize = 8000;
+
+fn failure_log(log: &str, prefix: &str) -> String {
+    let end = tail(log, LOG_LIMIT - prefix.chars().count());
+    let omitted = log.len() - end.len();
+    if omitted == 0 {
+        return format!("{prefix}{end}");
+    }
+    let pattern = r#"(?m)(?:^|: )(error[:\[])|^test [^\r\n]* (\.\.\. FAILED)\r?$|^(?:fatal:|\(fail\))|"level":"error"|panicked at"#;
+    let Some(found) = regex::Regex::new(pattern).unwrap().captures(log) else {
+        return format!("{prefix}{end}");
+    };
+    let hit = found.get(1).or_else(|| found.get(2)).or_else(|| found.get(0)).unwrap();
+    if hit.start() >= omitted {
+        return format!("{prefix}{end}");
+    }
+    let line_head = log[..hit.end()].rsplit('\n').next().unwrap();
+    let start = hit.end() - tail(line_head, 256).len();
+    // Only the last excerpt line can enter the original tail. Every character
+    // copied there pushes the retained tail past that character.
+    let cutoff = end.find('\n').map_or(log.len(), |newline| omitted + newline + 1);
+    let mut kept = prefix.to_string();
+    for line in log[start..cutoff].lines().take(3) {
+        kept.extend(line.chars().take(512).chain(['\n']));
+    }
+    kept.push_str("… output omitted …\n");
+    kept.push_str(&tail(&end, LOG_LIMIT - kept.chars().count()));
+    kept
+}
+
+fn record_error(command: &mut Command, reason: String) -> bool {
+    command.status = if reason.starts_with("interrupted") {
+        "interrupted"
+    } else if reason.starts_with("missing requirements:") {
+        "skipped"
+    } else {
+        "failed"
+    }
+    .into();
+    command.log_tail = Some(reason);
+    command.status == "interrupted"
+}
+
 fn run_one(
     root: &std::path::Path,
     command: &mut Command,
@@ -310,37 +358,26 @@ fn run_one(
     let before = source_key(root);
     let mut interrupted = false;
     let result: Result<Output, String> = (|| {
-        let mut missing = Vec::new();
-        for requirement in unit.filter(|_| !prepared).into_iter().flat_map(|u| &u.requires) {
-            let output = shell(root, requirement, unbounded)?;
-            command.processor_seconds += output.cpu_ms as f64 / 1000.0;
-            if !output.success {
-                missing.push(format!("{requirement}: {}", tail(output.log.trim(), 2000)));
-            }
-        }
-        if !missing.is_empty() {
-            return Err(format!("missing requirements: {}", missing.join(", ")));
+        if let Some(unit) = unit.filter(|_| !prepared) {
+            unit.missing_requirements(|step| {
+                let output = shell(root, step, unbounded)?;
+                command.processor_seconds += output.cpu_ms as f64 / 1000.0;
+                Ok(output)
+            })?
+            .map_or(Ok(()), Err)?;
         }
         let mut readings = Vec::new();
         command.budget_judged = quiet && unit.is_some_and(|u| u.gate());
         for _ in 0..if command.budget_judged { 3 } else { 1 } {
-            let mut output = if let Some(unit) = unit.filter(|_| !prepared) {
-                crate::measure::reading(unit, |step, _| {
-                    let result = execute(root, step, unbounded);
-                    if let Ok(output) = &result {
-                        command.processor_seconds += output.cpu_ms as f64 / 1000.0;
-                    }
-                    result
-                })?
-            } else {
-                {
-                    let result = execute(root, &command.command, unbounded);
-                    if let Ok(output) = &result {
-                        command.processor_seconds += output.cpu_ms as f64 / 1000.0;
-                    }
-                    crate::process::command_output(result)?
-                }
+            let mut execute = |step: &str| {
+                let output = execute(root, step, unbounded)?;
+                command.processor_seconds += output.cpu_ms as f64 / 1000.0;
+                Ok(output)
             };
+            let mut output = match unit.filter(|_| !prepared) {
+                Some(unit) => crate::measure::reading(unit, |step, _| execute(step)),
+                None => crate::process::command_output(execute(&command.command)),
+            }?;
             if prepared {
                 let check = unit.map_or(command.command.as_str(), |u| u.check.as_str());
                 artifacts::refuse_empty_tests(check, &mut output);
@@ -369,15 +406,13 @@ fn run_one(
         }
         Ok(output)
     })();
+    let command_output = result.is_ok();
     match result {
         Ok(output) => {
+            let unavailable = unit.and_then(|u| u.unavailable_exit);
             command.status = if output.success {
                 "passed"
-            } else if !output.timed_out
-                && unit.is_some_and(|u| {
-                    u.unavailable_exit.is_some() && u.unavailable_exit == output.code
-                })
-            {
+            } else if !output.timed_out && unavailable.is_some() && unavailable == output.code {
                 "skipped"
             } else {
                 "failed"
@@ -386,21 +421,10 @@ fn run_one(
             command.exit_code = output.code;
 
             if !output.success || unit.is_some_and(|u| u.max_format_files.is_some()) {
-                command.log_tail = Some(tail(&output.log, 8000));
+                command.log_tail = Some(output.log);
             }
         }
-        Err(reason) => {
-            interrupted = reason.starts_with("interrupted");
-            command.status = if interrupted {
-                "interrupted"
-            } else if reason.starts_with("missing requirements:") {
-                "skipped"
-            } else {
-                "failed"
-            }
-            .into();
-            command.log_tail = Some(reason);
-        }
+        Err(reason) => interrupted = record_error(command, reason),
     }
     if let Some(awaited) = unit.and_then(|u| u.awaited.as_ref()) {
         if command.status == "failed" {
@@ -413,9 +437,19 @@ fn run_one(
     }
 
     let unchanged = before.and_then(|before| source_key(root).map(|after| before == after));
-    if !matches!(unchanged, Ok(true)) {
+    let reason = if matches!(unchanged, Ok(true)) {
+        ""
+    } else {
         command.status = "failed".into();
-        command.log_tail = Some(format!("{}\nworking-tree-changed: this unit overlapped a source write or its inventory failed ({unchanged:?}); checks must leave tracked inputs unchanged", command.log_tail.as_deref().unwrap_or("")));
+        "working-tree-changed: this unit overlapped a source write or its inventory failed; checks must leave tracked inputs unchanged\n"
+    };
+    if let Some(log) = command.log_tail.as_mut().filter(|_| command_output) {
+        *log = match command.status.as_str() {
+            "passed" => tail(log, LOG_LIMIT),
+            _ => failure_log(log, reason),
+        };
+    } else if !reason.is_empty() {
+        command.log_tail.get_or_insert_default().insert_str(0, reason);
     }
     interrupted
 }
@@ -452,12 +486,9 @@ fn prepare_shared(
             command.dispatch_work.source_inventories += 2;
         }
         let before = source_key(root);
-        let mut plan = (|| {
+        let mut plan: Result<Option<artifacts::Plan>, String> = (|| {
             if let Some(u) = unit {
-                let missing = u.missing(root, deadline)?;
-                if !missing.is_empty() {
-                    return Err(format!("missing requirements: {}", missing.join(", ")));
-                }
+                u.missing_requirements(|step| shell(root, step, deadline))?.map_or(Ok(()), Err)?;
             }
             if let Some(key) = artifact_key(unit, check) {
                 let separate = unit.is_some_and(product_phase);
@@ -517,18 +548,12 @@ fn prepare_shared(
                 plans.push(plan);
             }
             Err(reason) => {
-                if reason.starts_with("interrupted") {
-                    command.status = "interrupted".into();
-                    command.log_tail = Some(reason);
+                if record_error(command, reason) {
                     return (plans, true);
                 }
-                command.status =
-                    if reason.starts_with("missing requirements:") { "skipped" } else { "failed" }
-                        .into();
                 if command.status == "failed" && unit.is_some_and(|u| u.awaited.is_some()) {
                     command.status = "awaited".into();
                 }
-                command.log_tail = Some(reason);
                 plans.push(None);
             }
         }
@@ -660,23 +685,18 @@ fn parallel(
     test_threads: usize,
 ) -> bool {
     let deadline = start + Duration::from_secs(365 * 24 * 3600);
-    if let Err(e) = std::fs::create_dir_all(root.join("target")) {
-        for c in commands {
-            c.status = "failed".into();
-            c.log_tail = Some(e.to_string());
-        }
-        return false;
-    }
-    let storage = match tempfile::tempdir_in(root.join("target")) {
-        Ok(storage) => storage,
-        Err(e) => {
-            for c in commands {
-                c.status = "failed".into();
-                c.log_tail = Some(e.to_string());
+    let target = root.join("target");
+    let storage =
+        match std::fs::create_dir_all(&target).and_then(|()| tempfile::tempdir_in(&target)) {
+            Ok(storage) => storage,
+            Err(e) => {
+                for c in commands {
+                    c.status = "failed".into();
+                    c.log_tail = Some(e.to_string());
+                }
+                return false;
             }
-            return false;
-        }
-    };
+        };
     let mut jobs = jobs_for(units, commands);
     let early: Vec<_> =
         jobs.iter().zip(commands.iter()).map(|(j, c)| early_row(units, c, j)).collect();
@@ -841,12 +861,11 @@ fn parallel(
                                 #[cfg(debug_assertions)] { command.dispatch_work.source_inventories += 2; command.dispatch_work.build_requests += 1; }
                                 let before = source_key(root);
                                 let result = (|| {
-                                    let missing = unit.missing(root, deadline)?;
-                                    if !missing.is_empty() { return Err(format!("missing requirements: {}", missing.join(", "))); }
+                                    unit.missing_requirements(|step| shell(root, step, deadline))?.map_or(Ok(()), Err)?;
                                     if let Some(prefix) = prefix {
                                     let output = guard.prepare(prefix, deadline)?;
                                     command.processor_seconds += output.cpu_ms as f64 / 1000.0;
-                                    if !output.success { command.exit_code = output.code; return Err(format!("build-prepare: {}", tail(&output.log, 8000))); }
+                                    if !output.success { command.exit_code = output.code; return Err(failure_log(&output.log, "build-prepare: ")); }
                                     }
                                     let target = root.join("target/hourly").join(crate::tree::digest([format!("{resource}:{i}").as_bytes()]));
                                     if artifacts::Plan::key(&unit.check).is_some() && unit.prepare.is_none() {
