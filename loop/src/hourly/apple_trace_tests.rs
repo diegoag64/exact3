@@ -121,12 +121,12 @@ pub(crate) fn simulator_resources(root: &Path) {
     let observed = observations();
     let unsafe_rows = undersized_slots(&jobs, &observed);
     assert!(unsafe_rows.is_empty(), "{}", unsafe_rows.join("\n"));
-    for row in observed.iter().filter(|row| row.slots.is_some()) {
+    for (row, slots) in observed.iter().filter_map(|row| Some((row, row.slots?))) {
         let mut seed = jobs.clone();
-        seed.iter_mut().find(|job| job.command == row.command).unwrap().simulator_slots = 1;
+        seed.iter_mut().find(|job| job.command == row.command).unwrap().simulator_slots = slots - 1;
         assert_eq!(
             undersized_slots(&seed, &observed),
-            [format!("{} needs 2 simulator slots", row.command)]
+            [format!("{} needs {slots} simulator slots", row.command)]
         );
     }
     let commands: Vec<_> = observed

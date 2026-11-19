@@ -3,13 +3,20 @@ ceiling = 7346
 grow = [
   [283, "The calibrated vectors row lengthens the critical path beside the independent compile matrix."],
   [-1337, "Independent catalogue publication and separate simulator rows shorten the recorded cold completion."],
+  [675, "The painted navigation row adds field and dismissal walks, and the replay includes current web control and route rows."],
+  [113, "The integrated store and toolchain rows extend the cold replay."],
 ]
 
 [shared_writers]
 ceiling = 100
 grow = [
+  [4, "The current web control and route rows add four shared writers."],
+  [2, "The integrated store and toolchain rows add shared writers."],
 ]
 
 [measured_seconds]
 ceiling = 4015
-grow = []
+grow = [
+  [545, "Measured painted navigation, web control and route readings extend the cold replay."],
+  [113, "The integrated store and toolchain readings extend the measured cold replay."],
+]
