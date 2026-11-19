@@ -139,6 +139,7 @@ pub(crate) use sources::decode;
 pub(crate) fn key_expr(plan: &Plan, code: Code, scope: &Scope) -> Checked<String> {
     let value = lower(plan, code, scope)?;
     Ok(if guarded(plan, Some(code)) {
+        plan.facts.expr_finite.set(true);
         format!("finite({value},'key')")
     } else {
         value
@@ -493,6 +494,7 @@ fn nested(
                             plan,
                             node_site,
                             prop,
+                            b.expr,
                             &value,
                             tag,
                             namespace,

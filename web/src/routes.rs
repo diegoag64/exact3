@@ -78,21 +78,13 @@ pub(crate) fn href(plan: &Plan, raw: &str) -> Result<String, String> {
     };
     Ok(base + &fragment.map_or(String::new(), |f| format!("#{f}")))
 }
-fn fragment_links(plan: &Plan) -> bool {
-    let mut codes: Vec<_> = plan
-        .bindings
-        .iter()
-        .filter(|b| {
-            b.kind == exact_plan::BindingKind::Prop && b.id == exact_kernel::PropId::Href as u16
-        })
-        .map(|b| b.expr)
-        .collect();
-    let initializers = codes
-        .iter()
-        .flat_map(|c| crate::active::access(plan, *c, exact_plan::Opcode::LoadSlot))
-        .map(|id| plan.slots[id as usize].init)
-        .collect::<Vec<_>>();
-    codes.extend(initializers);
+pub(crate) fn fragment_link(plan: &Plan, code: exact_plan::Code) -> bool {
+    let mut codes = vec![code];
+    codes.extend(
+        crate::active::access(plan, code, exact_plan::Opcode::LoadSlot)
+            .into_iter()
+            .map(|id| plan.slots[id as usize].init),
+    );
     crate::active::walk(plan, codes).iter().any(|i| {
         i.op == exact_plan::Opcode::Str
             && plan.str(exact_plan::StrId(i.args[0] as u32)).contains('#')
@@ -102,6 +94,14 @@ fn fragment_links(plan: &Plan) -> bool {
 fn fragment_href(source: &str) -> Result<String, String> {
     let base = replace_once(source, "function routeHref(", "function routeHrefBase(")?;
     Ok(base+"function routeHref(raw){const at=raw.indexOf('#');if(at<0)return routeHrefBase(raw);const path=raw.slice(0,at);return(path?routeHrefBase(path):'')+raw.slice(at);}")
+}
+pub(crate) fn href_helper(plan: &Plan) -> Result<String, String> {
+    let source = include_str!("route-href.js");
+    if plan.facts.fragment_href.get() {
+        fragment_href(source)
+    } else {
+        Ok(source.into())
+    }
 }
 fn navigation_helpers(plan: &Plan, scroll: bool) -> Result<String, String> {
     let authored = plan
@@ -144,18 +144,8 @@ fn navigation_helpers(plan: &Plan, scroll: bool) -> Result<String, String> {
         ]
         .concat(),
     );
-    if plan.bindings.iter().any(|b| {
-        b.kind == exact_plan::BindingKind::Prop
-            && b.id == exact_kernel::PropId::Href as u16
-            && crate::resource::expr(plan, b.expr)
-                .ok()
-                .is_none_or(|js| serde_json::from_str::<String>(&js).is_err())
-    }) {
-        js = if fragment_links(plan) {
-            fragment_href(include_str!("route-href.js"))?
-        } else {
-            include_str!("route-href.js").into()
-        } + &js;
+    if plan.facts.route_href.get() {
+        js = href_helper(plan)? + &js;
     }
     Ok(js)
 }
@@ -430,7 +420,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
             let body = script.strip_suffix(end).ok_or("route script wrapper")?;
             script = format!(
                 "{body}{}{end}",
-                navigation_helpers(plan, !scroll_kinds(plan).is_empty())?
+                navigation_helpers(&selected, !scroll_kinds(plan).is_empty())?
             );
         }
         page.activation = script;
@@ -465,8 +455,13 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
         .0;
     let runtime = format!("{helper}{runtime}").replace("node.onclick=row.press||null;", "");
     js.push_str(&crate::resource::each_runtime(plan, &runtime, false)?);
+    let view = crate::resource::children(plan, None, None, census)?;
+    js.push_str(crate::expr::finite_helper(plan));
+    if plan.facts.route_href.get() {
+        js.push_str(&href_helper(plan)?);
+    }
     js.push_str("const view=()=>");
-    js.push_str(&crate::resource::children(plan, None, None, census)?);
+    js.push_str(&view);
     js.push_str(";patch(r,view());addEventListener('hashchange',()=>{nav[5]=location.hash.slice(1);patch(r,view());});})();</script>");
     page.activation = crate::expr::script(plan, js, false)?;
     Ok(())

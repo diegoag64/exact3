@@ -363,8 +363,9 @@ fn references(id: PropId, printer: Printer, text: &str, ids: &[String]) -> Resul
 
 /// A live row uses native attribute semantics too. `null` removes a presence
 /// attribute, while false ARIA states remain the string `false`.
-pub(crate) fn expression(
+fn expression(
     plan: &crate::plan::Plan,
+    code: exact_plan::Code,
     id: PropId,
     value: &str,
     tag: &str,
@@ -378,12 +379,23 @@ pub(crate) fn expression(
     }
     if id == PropId::Href && namespace == super::nodes::HTML && crate::routes::enabled(plan) {
         let value = match serde_json::from_str::<String>(value) {
-            Ok(raw) => crate::resource::quote(&if raw.starts_with('/') && !raw.starts_with("//") {
-                crate::routes::href(plan, &raw)?
-            } else {
-                raw
-            }),
-            Err(_) => format!("routeHref({value})"),
+            Ok(raw) => {
+                if raw.contains('#') {
+                    plan.facts.fragment_href.set(true);
+                }
+                crate::resource::quote(&if raw.starts_with('/') && !raw.starts_with("//") {
+                    crate::routes::href(plan, &raw)?
+                } else {
+                    raw
+                })
+            }
+            Err(_) => {
+                plan.facts.route_href.set(true);
+                if !plan.facts.fragment_href.get() && crate::routes::fragment_link(plan, code) {
+                    plan.facts.fragment_href.set(true);
+                }
+                format!("routeHref({value})")
+            }
         };
         return Ok(format!("href:{value}"));
     }
@@ -643,6 +655,7 @@ pub(crate) fn expression_scoped(
     plan: &crate::plan::Plan,
     site: usize,
     id: PropId,
+    code: exact_plan::Code,
     value: &str,
     tag: &str,
     ns: &str,
@@ -780,7 +793,7 @@ pub(crate) fn expression_scoped(
         retained()?
     };
     let value = value.as_str();
-    let mut out = expression(plan, id, value, tag, ns)?;
+    let mut out = expression(plan, code, id, value, tag, ns)?;
     if id == PropId::AccessibilityRole && value == "\"alertdialog\"" {
         for (attr, target) in alert_targets(plan, site)? {
             let name = literal(plan, target, PropId::Id)
@@ -1073,5 +1086,6 @@ pub(crate) fn range_min(plan: &Plan, site: usize, scope: &Scope) -> Result<Strin
         props.set(PropId::Min, text.into());
         return Ok(exact_kernel::Range::of(&props).min.to_string());
     }
+    crate::expr::Helper::Number.require(plan);
     Ok(format!("($num(String({value}))??0)"))
 }

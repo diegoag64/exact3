@@ -89,7 +89,15 @@ pub(crate) fn split(
             projection::boot(exact_plan::Plan::clone(plan), &sample.0).map_err(|d| d.message)?;
         let selected = selection(plan, &runner)?;
         let mut selected_plan = Plan::new(plan);
-        selected_plan.facts.route_arms = Some(selected.clone());
+        let mut template_arms = selected.clone();
+        // Short-circuit specialization applies to cold entries. Preserve deferred
+        // template addresses so other entries retain their delivered bytes.
+        for &(id, short_circuit) in name_guards(plan) {
+            if short_circuit {
+                template_arms.remove(&(id as u32));
+            }
+        }
+        selected_plan.facts.route_arms = Some(template_arms);
         selected_plan
             .facts
             .authored_tab_keys
@@ -272,9 +280,8 @@ fn top(plan: &Plan, runner: &Runner<()>) -> Result<Value, String> {
         .ok_or("region top".into())
 }
 
-pub(crate) fn selection(plan: &Plan, runner: &Runner<()>) -> Result<BTreeMap<u32, usize>, String> {
-    let mut selected = BTreeMap::new();
-    let guards = plan.facts.name_guards.get_or_init(|| {
+fn name_guards<'a>(plan: &'a Plan<'_>) -> &'a [(usize, bool)] {
+    plan.facts.name_guards.get_or_init(|| {
         plan.regions
             .iter()
             .enumerate()
@@ -282,7 +289,9 @@ pub(crate) fn selection(plan: &Plan, runner: &Runner<()>) -> Result<BTreeMap<u32
                 if r.kind != RegionKind::When {
                     return None;
                 }
-                // A name is invariant within this route. Parameters, query and visit identity are not.
+                // Route-name comparisons, booleans and their branches are invariant until
+                // the cold session retires. Short-circuit and/or save an operand in a local.
+                // Transitive derive reads must prove the same property.
                 let ops = active::walk(plan, vec![r.subject]);
                 ops.iter()
                     .all(|i| match i.op {
@@ -295,16 +304,23 @@ pub(crate) fn selection(plan: &Plan, runner: &Runner<()>) -> Result<BTreeMap<u32
                         | Opcode::Eq
                         | Opcode::Ne
                         | Opcode::Not
+                        | Opcode::BindLocal
+                        | Opcode::LoadLocal
+                        | Opcode::DropLocal
                         | Opcode::Jump
                         | Opcode::JumpIfFalse
                         | Opcode::Return => true,
                         _ => false,
                     })
-                    .then_some(id)
+                    .then(|| (id, ops.iter().any(|i| i.op == Opcode::BindLocal)))
             })
             .collect()
-    });
-    for &id in guards {
+    })
+}
+
+pub(crate) fn selection(plan: &Plan, runner: &Runner<()>) -> Result<BTreeMap<u32, usize>, String> {
+    let mut selected = BTreeMap::new();
+    for &(id, _) in name_guards(plan) {
         if let Value::Bool(value) = evaluate(plan, runner, plan.regions[id].subject)? {
             selected.insert(id as u32, usize::from(!value));
         }
@@ -391,7 +407,10 @@ fn dynamic(
         let entry = entry.replace('<', "\\u003c");
         format!("const routeEntry={entry};routeEntry[2]=location.pathname+location.search;const routeTop=()=>routeEntry;let nav;")
     };
-    cold_plan.facts.cold_region = Some(prelude);
+    cold_plan.facts.cold_region = Some(crate::plan::ColdRegion {
+        prelude,
+        has_url: dynamic_url,
+    });
     let reached = active::walk(&cold_plan, codes(&cold_plan))
         .into_iter()
         .filter(|i| matches!(i.op, Opcode::LoadSlot | Opcode::StoreSlot))

@@ -106,8 +106,8 @@ pub(crate) fn script(
     } else {
         Vec::new()
     };
-    if let Some(prelude) = &plan.facts.cold_region {
-        js.push_str(prelude);
+    if let Some(cold) = &plan.facts.cold_region {
+        js.push_str(&cold.prelude);
     }
     if routed {
         js.push_str(&crate::routes::prelude(plan, page.covered));
@@ -576,6 +576,14 @@ pub(crate) fn script(
         shape_start,
         &(definitions + &shapes.runtime(reached.len()) + &view_functions),
     );
+    if let Some(cold) = &plan.facts.cold_region {
+        if plan.facts.route_href.get() {
+            if !cold.has_url {
+                head.push_str(&crate::routes::prelude(plan, false));
+            }
+            head.push_str(&crate::routes::href_helper(plan)?);
+        }
+    }
     head.push_str("const view=()=>");
     head.push_str(&view);
     head.push(';');

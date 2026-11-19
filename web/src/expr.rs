@@ -200,6 +200,14 @@ impl Helpers {
     }
 }
 
+pub(crate) fn finite_helper(plan: &Plan) -> &'static str {
+    if plan.facts.expr_finite.get() {
+        include_str!("finite.js")
+    } else {
+        ""
+    }
+}
+
 pub(crate) const SCRIPT_START: &str = "<script>(()=>{";
 
 pub(crate) fn script(plan: &Plan, mut script: String, has_equality: bool) -> Checked<String> {
@@ -764,6 +772,7 @@ fn lower_checked(
                             .filter(|_| t.kind == TypeKind::Option)
                             .unwrap_or(d.ty);
                         *traps |= plan.type_(ty).kind == TypeKind::Number;
+                        plan.facts.expr_finite.set(true);
                         value.js = format!("finite({},{})", value.js, quote(plan.str(d.name)));
                     }
                     if plan.facts.development {
@@ -943,10 +952,11 @@ fn lower_checked(
                 Opcode::StoreSlot => {
                     let value = pop(&mut stack)?.js;
                     let value = match guarded(plan, None) {
-                        true => format!(
-                            "finite({value},{})",
-                            quote(plan.str(plan.slots[id as usize].name))
-                        ),
+                        true => {
+                            plan.facts.expr_finite.set(true);
+                            let name = plan.str(plan.slots[id as usize].name);
+                            format!("finite({value},{})", quote(name))
+                        }
                         false => value,
                     };
                     if !transactional && !statements.is_empty() {

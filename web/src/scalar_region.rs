@@ -169,10 +169,9 @@ pub(super) fn script(plan: &Plan, runner: &Runner<()>) -> Result<Option<String>,
         let body = crate::expr::lower(plan, code, &scope)?;
         js.push_str(&format!("r.querySelector('[data-k=\"n{}\"]').onclick=e=>{{e.stopPropagation();turn(()=>{{{body}}});}};",site.0));
     }
-    if js.contains("finite(") {
-        js = include_str!("finite.js").to_string() + &js;
-    }
-    Ok(Some(js))
+    let finite = crate::expr::finite_helper(plan);
+    let helpers = plan.facts.expr_helpers.get().definitions(false, false)?;
+    Ok(Some(format!("{finite}{helpers}{js}")))
 }
 
 fn native_navigation(plan: &Plan, runner: &Runner<()>) -> Result<bool, String> {

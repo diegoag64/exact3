@@ -999,11 +999,12 @@ fn timer_property_workloads_publish() {
 
 #[test]
 fn range_activation_changes_its_bounds() {
-    publish(
+    let html = publish(
         "range-changing-bounds",
         "component App\n  state lower = 0\n  state amount = 2\n  state seen = 0\n  action edit(v: number)\n    lower = 9\n    amount = 2\n  action observe(v: number)\n    seen = v\n  view\n    column\n      input type=\"range\" value=amount min=lower max=10 step=0.5 input=edit change=observe aria-label=\"Amount\"\n      text `${seen}` testId=\"seen\"\n",
         false,
     );
+    assert_eq!(html.matches("const $num=").count(), 1);
 }
 
 #[test]

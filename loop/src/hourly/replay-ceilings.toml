@@ -30,6 +30,7 @@ grow = [
   [2, "The integrated store and toolchain rows add shared writers."],
   [2, "The toolchain seed row and the whole publish file as its own hourly row each build what they run."],
   [5, "The store browser tests, store reader, development web store, session CLI walks and Linux store calibration add shared writers."],
+  [1, "The web publication scope check builds its fixture matrices in the shared build directory."],
 ]
 
 [measured_seconds]

@@ -11,10 +11,11 @@
 # Cache fixes grow active forms and live regions; changed continuation addresses retain deferred loading (LLP 1172.011 E16).
 # The shorter history continuation has a new address. Brotli changes in documents that carry it.
 # The shared route continuation changes the address carried by these cold documents.
+# Cold name guards trim form and live. The product patterns add only the href helper.
 "404.html" = { raw = 1527, brotli = 382, closure_raw = 1527, closure_brotli = 382, script = 0, script_brotli = 0 }
 "counter/index.html" = { raw = 5390, brotli = 2003, closure_raw = 5390, closure_brotli = 2003, script = 3512, script_brotli = 1558 }
 "docs/index.html" = { raw = 33310, brotli = 9144, closure_raw = 33625, closure_brotli = 9321, script = 0, script_brotli = 0 }
-"form/index.html" = { raw = 20736, brotli = 5392, closure_raw = 20736, closure_brotli = 5392, script = 18744, script_brotli = 5020 }
+"form/index.html" = { raw = 16150, brotli = 4408, closure_raw = 16150, closure_brotli = 4408, script = 14158, script_brotli = 4023 }
 "head/10.html" = { raw = 11481, brotli = 3830, closure_raw = 11796, closure_brotli = 4007, script = 8779, script_brotli = 3149 }
 "head/11.html" = { raw = 2622, brotli = 598, closure_raw = 2622, closure_brotli = 598, script = 0, script_brotli = 0 }
 "head/12.html" = { raw = 2854, brotli = 621, closure_raw = 2854, closure_brotli = 621, script = 0, script_brotli = 0 }
@@ -25,7 +26,7 @@
 "head/8.html" = { raw = 11477, brotli = 3819, closure_raw = 11792, closure_brotli = 3996, script = 8779, script_brotli = 3149 }
 "head/9.html" = { raw = 11478, brotli = 3837, closure_raw = 11793, closure_brotli = 4014, script = 8779, script_brotli = 3149 }
 "index.html" = { raw = 1964, brotli = 543, closure_raw = 2472, closure_brotli = 815, script = 0, script_brotli = 0 }
-"live/index.html" = { raw = 20431, brotli = 5387, closure_raw = 20431, closure_brotli = 5387, script = 18348, script_brotli = 5027 }
+"live/index.html" = { raw = 16309, brotli = 4643, closure_raw = 16309, closure_brotli = 4643, script = 14226, script_brotli = 4248 }
 "products/index.html" = { raw = 3042, brotli = 642, closure_raw = 3042, closure_brotli = 642, script = 0, script_brotli = 0 }
-"routes/3.html" = { raw = 22967, brotli = 5912, closure_raw = 22967, closure_brotli = 5912, script = 19908, script_brotli = 5432 }
-"routes/4.html" = { raw = 21679, brotli = 5995, closure_raw = 21679, closure_brotli = 5995, script = 19815, script_brotli = 5647 }
+"routes/3.html" = { raw = 23065, brotli = 5936, closure_raw = 23065, closure_brotli = 5936, script = 20006, script_brotli = 5462 }
+"routes/4.html" = { raw = 21777, brotli = 6005, closure_raw = 21777, closure_brotli = 6005, script = 19913, script_brotli = 5671 }

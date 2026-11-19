@@ -1,0 +1,426 @@
+import { expect, test } from 'bun:test';
+import { mkdtemp, mkdir, readdir, readFile, rm } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { inspect } from './script-scope.mjs';
+
+test('a free reference in an emitted script fails the document scope check', () => {
+  const first = '<script>const items = [1]; const key = "a";</script>';
+  const second = '<script>(() => { const {a: local} = {a: 4}; return items.map(v => ({[key]: v + local})); })();</script>';
+  const third = '<script>try { items.length } catch (local) { console.error(local); }</script>';
+  expect(inspect(first + second + third)).toEqual({ scripts: 3, errors: [] });
+  expect(inspect(first + second.replace('v + local', 'v + missing') + third).errors).toEqual(['missing']);
+  expect(inspect(first + second.replace('v + local', 'v + local + sibling') +
+    '<script>function other(sibling) { return sibling; }</script>').errors).toEqual(['sibling']);
+  expect(inspect('<script>const JSON = ;</script>').errors[0]).toStartWith('script 1:');
+});
+
+test('optional names need their emitted guards', () => {
+  const guards = [
+    ["if(typeof kept==='function'){const old=kept;kept=old;}", [['if(typeof kept===\'function\')', 'if(true)']], 'kept'],
+    ["const clean=typeof leafPaint==='undefined'||!leafPaint.size;", [["typeof leafPaint==='undefined'||", '']], 'leafPaint'],
+    ["if(typeof deriveCache!=='undefined')deriveCache.clear();", [["if(typeof deriveCache!=='undefined')", '']], 'deriveCache'],
+    ["function scopeUse(kind,id){}scopeUse('b','a');scopeUse('r','z');function retire(key){return key[0]==='b'?1:key[0]==='r'?2:deriveCache;}",
+      [["key[0]==='r'", "key[0]==='d'"], ["scopeUse('r','z')", "scopeUse('d','z')"]], 'deriveCache'],
+    ['function region(id,key,visible,version,compute,members){return members?scopeCovered():null}region(1,2,3,4,5);',
+      [['members?scopeCovered()', 'true?scopeCovered()'], ['region(1,2,3,4,5)', 'region(1,2,3,4,5,()=>[])']], 'scopeCovered'],
+    ['const writes=[-1];function applyWrite(i){if(writes[i]>=0)ended.add(i);}',
+      [['writes[i]>=0', 'true'], ['writes=[-1]', 'writes=[0]']], 'ended'],
+  ];
+  for (const [source, seeds, name] of guards) {
+    expect(inspect(`<script>${source}</script>`).errors).toEqual([]);
+    for (const [from, to] of seeds) {
+      expect(source.split(from)).toHaveLength(2);
+      expect(inspect(`<script>${source.replace(from,to)}</script>`).errors).toEqual([name]);
+    }
+  }
+});
+
+test('classic scripts read declarations available in document order', () => {
+  for (const declaration of ['const late=()=>{}', 'let late=()=>{}', 'function late(){}']) {
+    expect(inspect(`<script>late()</script><script>${declaration}</script>`).errors).toEqual(['late']);
+    expect(inspect(`<script>${declaration}</script><script>late()</script>`).errors).toEqual([]);
+  }
+});
+
+test('region files use their actual eval scopes', () => {
+  const template = '/regions/' + 'a'.repeat(64) + '.js';
+  const continuation = '/regions/' + 'b'.repeat(64) + '.js';
+  const html = `<script>(()=>{const local=1,regionPaths={home:"${template}"};
+    async function load(){const [kernel,...initial]=await Promise.all([get("${continuation}"),get(regionPaths.home)]);
+      eval(kernel)(initial);}
+    const get=fetch;load();})()</script><script>const tooLate=1;</script>`;
+  const assets = new Map([
+    [continuation, '(function(regionInitial){const session=local;return eval(regionInitial[0]);})'],
+    [template, '(()=>session+local)()'],
+  ]);
+  const check = () => inspect(html, path => assets.get(path)).errors;
+  expect(check()).toEqual([]);
+  assets.set(template, '(()=>session+local+absent)()');
+  expect(check()).toEqual([`${template}: absent`]);
+  assets.set(template, '(()=>tooLate)()');
+  expect(check()).toEqual([`${template}: tooLate`]);
+  assets.set(template, '(()=>session)()');
+  assets.set(continuation, '(function(regionInitial){const session=local;lost();return eval(regionInitial[0]);})');
+  expect(check()).toEqual([`${continuation}: lost`]);
+  assets.delete(template);
+  expect(check()).toContain(`${template}: missing region file`);
+});
+
+test('indirect region calls and mutated write tables still need their helpers', () => {
+  const cases = [
+    ['function region(a,b,c,d,e,members){return members?scopeCovered():null}const call=region;call(1,2,3,4,5,()=>[]);', 'scopeCovered'],
+    ['const writes=[-1];writes[0]=0;if(writes[0]>=0)ended.add(0);', 'ended'],
+  ];
+  for (const [source, missing] of cases)
+    expect(inspect(`<script>${source}</script>`).errors).toEqual([missing]);
+});
+
+async function cargo(target, args, env) {
+  const process = Bun.spawn(['cargo', 'test', '-q', '-p', 'exact-static-web', '--test', target, ...args], {
+    env: { ...Bun.env, CARGO_INCREMENTAL: '0', ...env },
+    stdout: 'inherit', stderr: 'inherit',
+  });
+  const code = await process.exited;
+  if (code) throw Error(`${target} publication command exited ${code}`);
+}
+
+test('a duplicate declaration fails within a script and across classic scripts', () => {
+  for (const html of [
+    '<script>(()=>{const duplicate=1; const duplicate=2;})();</script>',
+    '<script>let duplicate=1;</script><script>const duplicate=2;</script>',
+  ]) expect(inspect(html).errors).toEqual(['duplicate declaration duplicate']);
+  expect(inspect('<script type="module">const own=1;</script><script type="module">const own=2;</script>').errors).toEqual([]);
+});
+
+const matrices = {
+  turn: async dir => {
+    await cargo('turn', ['turn_fixture_publications'], {EXACT_TURN_OUTPUT: dir});
+    await cargo('turn-correctness', [], {EXACT_TURN_CASES: dir});
+  },
+  mode: dir => cargo('mode_pins', ['--', '--include-ignored'], {
+    EXACT_MODE_PINS_OUT: dir, EXACT_STATIC_PINS_OUT: dir,
+  }),
+  control: async dir => {
+    for (const target of ['native_controls', 'control_slice'])
+      await cargo(target, [], {EXACT_NATIVE_CONTROLS: dir});
+  },
+  viewport: dir => cargo('viewport', ['viewport_publication'], {EXACT_VIEWPORT_OUTPUT: dir}),
+  route: async dir => {
+    const { runner } = await import('../routed-turn-differential/run.mjs');
+    const { contract, fixtures } = await import('../routed-turn-differential/generate.mjs');
+    await runner(dir, (await fixtures()).map(f => ({...f, source: contract(f, 'https://turns.example')})));
+  },
+  app: dir => cargo('scope_publications', ['app_publications', '--', '--ignored'], {EXACT_SCRIPT_SCOPE_APPS: dir}),
+  witness: dir => cargo('scope_publications', ['helper_publications', '--', '--ignored'], {EXACT_SCRIPT_SCOPE_APPS: dir}),
+};
+
+async function readPublication(directory) {
+  const paths = (await readdir(directory, {recursive: true})).sort()
+    .filter(path => path.endsWith('.html') || /(^|\/)regions\/[a-f0-9]{64}\.js$/.test(path));
+  return new Map(await Promise.all(paths.map(async path => [path, await readFile(join(directory, path))])));
+}
+
+function regionReader(files, document, loaded) {
+  return (path, kind) => {
+    const name = path.slice(1);
+    // The turn cases keep a stand-alone copy beside the complete site.
+    const candidates = [join(document.slice(0, -'.html'.length), name)];
+    for (let dir = dirname(document);; dir = dirname(dir)) {
+      candidates.push(join(dir, name));
+      if (dir === '.') break;
+    }
+    const asset = candidates.find(candidate => files.has(candidate));
+    if (asset) {
+      loaded.set(asset, kind);
+      return files.get(asset).toString();
+    }
+  };
+}
+
+function diagnostics(document, html) {
+  return inspect(html).errors.map(error => document + ': ' + error);
+}
+
+function scan(files, label, failures) {
+  const loaded = new Map();
+  let documents = 0, scripts = 0;
+  for (const [path, bytes] of files) {
+    if (!path.endsWith('.html')) continue;
+    documents++;
+    const result = inspect(bytes.toString(), regionReader(files, path, loaded));
+    scripts += result.scripts;
+    for (const error of result.errors) failures.push(label + '/' + path + ': ' + error);
+  }
+  for (const path of files.keys())
+    if (path.endsWith('.js') && !loaded.has(path)) failures.push(label + '/' + path + ': region file not examined');
+  if (!documents || !scripts) failures.push(label + ': no publication scripts examined');
+  const continuations = [...loaded.values()].filter(kind => kind === 'continuation').length;
+  return { documents, scripts, templates: loaded.size - continuations, continuations };
+}
+
+function onlyHelperAdded(before, after, missing) {
+  const helpers = {
+    '$num': ['const $num=', [168, 183]],
+    '$fixed': ['const $fixed=', [48]],
+    routeHref: ['function routeHref(', [98]],
+    finite: ['function finite(', [160]],
+  };
+  const growth = after.length - before.length;
+  return missing.some(name => {
+    const helper = helpers[name];
+    if (!helper) return false;
+    const [anchor, widths] = helper;
+    if (!widths.includes(growth)) return false;
+    const at = after.indexOf(anchor);
+    return at !== -1 && after.indexOf(anchor, at + anchor.length) === -1 &&
+      after.subarray(0, at).equals(before.subarray(0, at)) &&
+      after.subarray(at + growth).equals(before.subarray(at));
+  });
+}
+
+test('byte comparison refuses an extra byte beside a required helper', async () => {
+  const helper = await Bun.file(new URL('../../src/route-href.js', import.meta.url)).text();
+  const before = Buffer.from('<script>routeHref("/")</script>');
+  const after = suffix => Buffer.from('<script>' + helper + suffix + 'routeHref("/")</script>');
+  const missing = inspect(before.toString()).errors;
+  expect(onlyHelperAdded(before, after(''), missing)).toBe(true);
+  expect(onlyHelperAdded(before, after(' '), missing)).toBe(false);
+  expect(onlyHelperAdded(before, after(''), [])).toBe(false);
+});
+
+async function compareBaseline(root, baseline, failures) {
+  const { measureBytes } = await import('../bar-driver.mjs');
+  const changes = [];
+  let identicalDocuments = 0, identicalRegionFiles = 0;
+  for (const label of Object.keys(matrices)) {
+    const before = await readPublication(join(baseline, label));
+    const after = await readPublication(join(root, label));
+    const scopeFailures = [];
+    const counts = scan(before, label, scopeFailures);
+    console.log('SCRIPT_SCOPE_BASELINE', label, JSON.stringify(counts), JSON.stringify(scopeFailures));
+    for (const path of new Set([...before.keys(), ...after.keys()])) {
+      const name = label + '/' + path, old = before.get(path), current = after.get(path);
+      if (!old || !current) {
+        failures.push(name + ': publication file set changed');
+        continue;
+      }
+      if (path.endsWith('.js')) {
+        if (old.equals(current)) identicalRegionFiles++;
+        else failures.push(name + ': hashed region file changed in place');
+        continue;
+      }
+      if (old.equals(current)) {
+        identicalDocuments++;
+        continue;
+      }
+      const missing = inspect(old.toString()).errors;
+      if (current.length >= old.length && !onlyHelperAdded(old, current, missing))
+        failures.push(name + ': byte difference beyond the required helper');
+      changes.push({document: name, before: measureBytes(before, [path]), after: measureBytes(after, [path])});
+    }
+  }
+  console.log('SCRIPT_SCOPE_BYTES', JSON.stringify({identicalDocuments, identicalRegionFiles, changes}));
+}
+
+test('publication matrices resolve every emitted identifier', async () => {
+  const root = Bun.env.EXACT_SCRIPT_SCOPE_OUT ? resolve(Bun.env.EXACT_SCRIPT_SCOPE_OUT)
+    : await mkdtemp(join(tmpdir(), 'exact-script-scope-'));
+  const reports = {}, failures = [];
+  try {
+    for (const [label, publish] of Object.entries(matrices)) {
+      const dir = join(root, label);
+      await mkdir(dir, {recursive: true});
+      try { await publish(dir); }
+      catch (error) { failures.push(`${label}: ${error.message}`); }
+      reports[label] = scan(await readPublication(dir), label, failures);
+    }
+    if (Bun.env.EXACT_SCRIPT_SCOPE_BASELINE)
+      await compareBaseline(root, resolve(Bun.env.EXACT_SCRIPT_SCOPE_BASELINE), failures);
+    console.log('SCRIPT_SCOPE', JSON.stringify(reports));
+    if (failures.length) console.error(failures.join('\n'));
+    expect(failures).toEqual([]);
+  } finally {
+    if (!Bun.env.EXACT_SCRIPT_SCOPE_OUT) await rm(root, {recursive: true, force: true});
+  }
+}, 600000);
+
+test('both helpers activate their published documents in Chromium', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'exact-helper-witnesses-'));
+  let browser;
+  const failures = [];
+  try {
+    await mkdir(join(root, 'app'));
+    await cargo('native_controls', ['range_activation_changes_its_bounds', '--', '--exact'],
+      {EXACT_NATIVE_CONTROLS: root});
+    await matrices.app(join(root, 'app'));
+    const { suiteBrowser } = await import('../../../tools/browser/launch.mjs');
+    const { documentFor } = await import('../routes-publication.mjs');
+    browser = await suiteBrowser('chromium');
+    for (const mode of ['release', 'development']) {
+      const site = join(root, 'app', 'fixture', mode);
+      const routes = await Bun.file(join(site, 'routes.json')).json();
+      const slider = `range-changing-bounds-${mode}.html`;
+      const document = url => url === '/slider' ? slider : documentFor(routes, url).document;
+      const server = Bun.serve({hostname: '127.0.0.1', port: 0, async fetch(request) {
+        const url = new URL(request.url), address = url.pathname + url.search;
+        const asset = Bun.file(join(site, url.pathname));
+        if (url.pathname !== '/' && await asset.exists()) return new Response(asset);
+        const row = documentFor(routes, address);
+        const file = url.pathname === '/slider' ? join(root, slider) : join(site, row.document);
+        return new Response(Bun.file(file), {
+          status: url.pathname === '/slider' ? 200 : row.status ?? 200,
+          headers: {'content-type': 'text/html; charset=utf-8'},
+        });
+      }});
+      try {
+        for (const url of ['/slider', '/products?category=unlisted', '/products/unlisted', '/products/unlisted?category=storage', '/form', '/live']) {
+          const page = await browser.newPage();
+          page.setDefaultTimeout(5000);
+          const name = `${mode} ${url} (${document(url)})`;
+          const errors = [];
+          page.on('pageerror', error => errors.push(error.message));
+          try {
+            await page.goto(new URL(url, server.url).href);
+            if (url === '/slider') {
+              const slider = page.getByRole('slider');
+              expect(await slider.getAttribute('min')).toBe('0');
+              await slider.press('ArrowRight');
+              expect(await slider.getAttribute('min')).toBe('9');
+            } else if (url === '/form') {
+              const address = page.getByTestId('reply-address');
+              await address.fill('reader@example.test');
+              await page.getByTestId('form-submit').click();
+              expect(await page.getByTestId('form-success').textContent()).toBe('Address accepted for this local check.');
+              expect(await page.getByTestId('shop-page').count()).toBe(0);
+              await page.getByTestId('nav-products').click();
+              await page.getByRole('heading', {name: 'Objects for an invented room'}).waitFor();
+            } else if (url === '/live') {
+              const state = page.getByTestId('live-mark-state');
+              expect(await state.textContent()).toBe('Unmarked');
+              await page.getByTestId('live-mark').click();
+              expect(await state.textContent()).toBe('Marked');
+              expect(await page.getByTestId('shop-page').count()).toBe(0);
+            } else if (url.startsWith('/products/unlisted')) {
+              expect(await page.getByTestId('product-missing').textContent()).toBe('That object is not in this shop.');
+              const query = new URL(url, server.url).search;
+              expect(await page.getByTestId('product-return').getAttribute('href')).toBe('/products' + query);
+            } else {
+              expect(await page.getByRole('heading', {name: 'Objects for an invented room'}).count()).toBe(1);
+              expect(await page.getByTestId('product-list').getByRole('link').count()).toBe(0);
+            }
+            await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+            expect(errors).toEqual([]);
+
+            const file = url === '/slider' ? join(root, slider) : join(site, document(url));
+            const html = await readFile(file, 'utf8');
+            expect(diagnostics(name, html)).toEqual([]);
+            if (url === '/slider' || mode === 'release' && url.startsWith('/products')) {
+              const [helper, anchor] = url === '/slider'
+                ? ['$num', 'const $num='] : ['routeHref', 'function routeHref('];
+              const pieces = html.split(anchor);
+              expect(pieces).toHaveLength(2);
+              const seeded = pieces.join(anchor.replace(helper, 'omittedHelper'));
+              const refused = diagnostics(name, seeded);
+              expect(refused).toContain(`${name}: ${helper}`);
+              console.log('SCRIPT_SCOPE_SEED', refused.join('\n'));
+            }
+          } catch (error) {
+            failures.push(`${name}: ${errors.join(', ')} ${error.message}`);
+          } finally { await page.close(); }
+        }
+      } finally { server.stop(true); }
+    }
+    expect(failures).toEqual([]);
+  } finally {
+    await browser?.close();
+    await rm(root, {recursive: true, force: true});
+  }
+}, 180000);
+
+test('derived links, scalar text and pattern keys settle in Chromium in both publications', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'exact-scope-helpers-'));
+  const failures = [];
+  let browser;
+  try {
+    await matrices.witness(root);
+    const { suiteBrowser } = await import('../../../tools/browser/launch.mjs');
+    const { documentFor } = await import('../routes-publication.mjs');
+    browser = await suiteBrowser('chromium');
+    const cases = [
+      { name: 'literal-href', helper: 'routeHref', anchor: 'function routeHref(' },
+      { name: 'scalar-fixed', helper: '$fixed', anchor: 'const $fixed=' },
+      { name: 'route-guards' },
+      { name: 'stateless-key', helper: 'finite', anchor: 'function finite(', pathname: '/items/example' },
+    ];
+    for (const mode of ['release', 'development']) for (const fixture of cases) {
+      const site = join(root, fixture.name, mode);
+      const table = await Bun.file(join(site, 'routes.json')).json();
+      const pathname = fixture.pathname ?? '/';
+      const source = await Bun.file(join(site, documentFor(table, pathname).document)).text();
+      let seed;
+      const server = Bun.serve({hostname: '127.0.0.1', port: 0, async fetch(request) {
+        const url = new URL(request.url);
+        if (url.pathname === pathname && seed) return new Response(seed, {headers: {'content-type': 'text/html'}});
+        const asset = Bun.file(join(site, url.pathname));
+        if (url.pathname.startsWith('/regions/') && await asset.exists()) return new Response(asset);
+        const row = documentFor(table, url.pathname + url.search);
+        return new Response(Bun.file(join(site, row.document)), {headers: {'content-type': 'text/html'}});
+      }});
+      const name = mode + '/' + fixture.name, errors = [];
+      const page = await browser.newPage();
+      page.setDefaultTimeout(4000);
+      page.on('pageerror', error => errors.push(error.message));
+      try {
+        await page.goto(new URL(pathname, server.url).href);
+        if (fixture.name === 'literal-href') {
+          const link = page.getByTestId('derived-link');
+          expect(await link.getAttribute('href')).toBe('/about');
+          await link.click();
+          await page.getByTestId('route-name').filter({hasText: 'about'}).waitFor();
+        } else if (fixture.name === 'stateless-key') {
+          expect(await page.getByTestId('pattern-row').count()).toBe(1);
+          await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+        } else {
+          expect(await page.getByTestId('amount').textContent()).toBe('0.0');
+          expect(await page.getByTestId('and-dead').count()).toBe(0);
+          expect(await page.getByTestId('authored-marker').textContent()).toBe('function routeHref(');
+          await page.getByTestId('add').click();
+          expect(await page.getByTestId('amount').textContent()).toBe('1.0');
+          if (fixture.name === 'route-guards') {
+            await page.getByTestId('and-live').waitFor();
+          } else {
+            await page.getByTestId('about').click();
+            await page.getByTestId('route-name').filter({hasText: 'About'}).waitFor();
+          }
+        }
+        expect(errors).toEqual([]);
+        if (fixture.helper) {
+          const pieces = source.split(fixture.anchor);
+          expect(pieces).toHaveLength(2);
+          seed = pieces.join(fixture.anchor.replace(fixture.helper, 'omittedHelper'));
+          const refusal = diagnostics(name, seed);
+          expect(refusal).toContain(name + ': ' + fixture.helper);
+          await page.goto(new URL(pathname, server.url).href);
+          if (fixture.helper === '$fixed') {
+            await page.getByTestId('add').click();
+            expect(await page.getByTestId('amount').textContent()).toBe('0.0');
+          } else {
+            await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+            expect(errors.some(error => error.includes(fixture.helper))).toBe(true);
+          }
+          console.log('SCRIPT_SCOPE_SEED', refusal.join('\n'));
+        }
+      } catch (error) {
+        failures.push(name + ': ' + errors.join(', ') + ' ' + error.message);
+      } finally {
+        await page.close();
+        server.stop(true);
+      }
+    }
+    expect(failures).toEqual([]);
+  } finally {
+    await browser?.close();
+    await rm(root, {recursive: true, force: true});
+  }
+}, 180000);

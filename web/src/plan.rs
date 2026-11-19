@@ -23,6 +23,7 @@ pub(crate) struct Facts {
     pub(crate) derive_cache: Cell<bool>,
     pub(crate) shapes: OnceCell<crate::shapes::Shapes>,
     pub(crate) expr_helpers: Cell<crate::expr::Helpers>,
+    pub(crate) expr_finite: Cell<bool>,
     pub(crate) flat_view: Cell<bool>,
     pub(crate) route_inputs: BTreeSet<usize>,
     pub(crate) view_each: Cell<bool>,
@@ -34,12 +35,14 @@ pub(crate) struct Facts {
     children: OnceCell<ChildrenIndex>,
     route_table: OnceCell<exact_route::Table>,
     /// Guard membership is invariant across route documents.
-    pub(crate) name_guards: OnceCell<Vec<usize>>,
+    pub(crate) name_guards: OnceCell<Vec<(usize, bool)>>,
     pub(crate) route_handlers: OnceCell<usize>,
     /// A route-name-only guard's selected arm; URL parameters stay live.
     pub(crate) route_arms: Option<std::collections::BTreeMap<u32, usize>>,
     /// A cold document needs URL reads, but has not activated the navigation session.
-    pub(crate) cold_region: Option<String>,
+    pub(crate) cold_region: Option<ColdRegion>,
+    pub(crate) route_href: Cell<bool>,
+    pub(crate) fragment_href: Cell<bool>,
     /// Slots the page reads or writes, in id order (`resource::slots`).
     pub(crate) slots: OnceCell<Vec<u32>>,
     /// Slots a handler's action writes (`active::writable`).
@@ -57,6 +60,12 @@ pub(crate) struct Facts {
     pub(crate) joined: OnceCell<bool>,
     pub(crate) scroll_retention: OnceCell<bool>,
     pub(crate) indexed: OnceCell<bool>,
+}
+
+#[derive(Clone)]
+pub(crate) struct ColdRegion {
+    pub(crate) prelude: String,
+    pub(crate) has_url: bool,
 }
 
 impl<'p> Plan<'p> {
