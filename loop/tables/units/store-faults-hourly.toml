@@ -1,0 +1,12 @@
+check = "cargo test -p exact-store-faults --test explorer hourly_formatted_log_survives -- --ignored --nocapture"
+measured_ms = 63891
+budget_ms = 127800
+readings_ms = [63423, 63382, 63362, 63891, 63838]
+
+gate = false
+
+package = "exact-store-faults"
+
+paths = ["store/files", "llp/1172.026.004.000-the-byte-stores-files.spec.md"]
+
+reason = "More generated schedules and a higher exhaustive bound extend the same recovery check."

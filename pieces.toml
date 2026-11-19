@@ -1109,6 +1109,24 @@ grow = [
 ]
 
 [[piece]]
+path = "store/files"
+check = "cargo test -p exact-store-files"
+seeded = "cargo test -p exact-store-files seeded_"
+interface = "store/files/src/lib.rs"
+# No interim implementation. The faulting host implements the interface.
+ceiling = 120
+grow = []
+
+[[piece]]
+path = "store/faults"
+check = "cargo test -p exact-store-faults"
+seeded = "cargo test -p exact-store-faults seeded_"
+interface = "store/faults/src/lib.rs"
+# No interim explorer. The fixture log is its interim subject.
+ceiling = 700
+grow = [[200, "Explore crashes in recovery and verify sector tears and flush groups."]]
+
+[[piece]]
 path = "store"
 check = "cargo test -p exact-store-conformance"
 seeded = "cargo test -p exact-store-conformance seeded_"

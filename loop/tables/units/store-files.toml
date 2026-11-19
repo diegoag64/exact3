@@ -1,0 +1,12 @@
+check = "cargo test -p exact-store-files -p exact-store-faults"
+measured_ms = 7556
+budget_ms = 15200
+readings_ms = [7501, 7499, 7516, 7512, 7556]
+
+gate = true
+
+package = "exact-store-files"
+
+paths = ["store/faults", "llp/1172.026.004.000-the-byte-stores-files.spec.md"]
+
+reason = "The numbered file interface and bounded crash exploration run together."

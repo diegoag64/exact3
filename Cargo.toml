@@ -77,6 +77,8 @@ members = [
     "session/ios",
     "store/api",
     "store/conformance",
+    "store/faults",
+    "store/files",
     "store/memory",
     "store/sqlite",
     "studio",

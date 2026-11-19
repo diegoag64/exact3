@@ -1363,6 +1363,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-store-faults"
+version = "0.1.0"
+dependencies = [
+ "exact-store-files",
+]
+
+[[package]]
+name = "exact-store-files"
+version = "0.1.0"
+
+[[package]]
 name = "exact-store-memory"
 version = "0.1.0"
 dependencies = [
