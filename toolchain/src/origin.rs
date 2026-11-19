@@ -5,15 +5,25 @@ use exact_toolchain::{
 };
 use ring::rand::{SecureRandom, SystemRandom};
 use rustix::{
-    fs::{mkdirat, openat, renameat, statat, unlinkat, AtFlags, Mode, OFlags},
+    fs::{mkdirat, openat, renameat, statat, unlinkat, AtFlags, FileType, Mode, OFlags},
     io::Errno,
 };
 use std::{fs::File, io::Write, path::Path};
 
-pub(super) fn exists(dir: &File, path: &Path) -> Result<bool> {
+/// What a name holds, seen without following it: a regular file's size, or something else.
+pub(super) enum Held {
+    Nothing,
+    File(u64),
+    Other,
+}
+
+pub(super) fn look(dir: &File, path: &Path) -> Result<Held> {
     match statat(dir, path, AtFlags::SYMLINK_NOFOLLOW) {
-        Ok(_) => Ok(true),
-        Err(Errno::NOENT) => Ok(false),
+        Ok(seen) if FileType::from_raw_mode(seen.st_mode) == FileType::RegularFile => {
+            Ok(Held::File(seen.st_size as u64))
+        }
+        Ok(_) => Ok(Held::Other),
+        Err(Errno::NOENT) => Ok(Held::Nothing),
         Err(e) => Err(super::io(e)),
     }
 }

@@ -1,0 +1,14 @@
+# closes: A link or special file replaced at head.json is one line of normal output.
+# test: Recovery.test_replaced_names_what_was_seen
+# expect: ['Published
+--- a/toolchain/src/publish.rs
++++ b/toolchain/src/publish.rs
+@@ -253,7 +253,7 @@
+     let path = Path::new(HEAD_FILE);
+     let odd = matches!(look(origin, path)?, Held::Other);
+     Staged::new(origin, head)?.replace(path)?;
+-    if odd {
++    if odd && head.is_empty() {
+         println!("Replaced {HEAD_FILE}: the origin held something else");
+     }
+     Ok(())

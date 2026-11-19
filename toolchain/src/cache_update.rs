@@ -113,6 +113,18 @@ impl CacheUpdate {
         Ok(())
     }
 
+    /// Refuses when the cache path no longer names the directory this update locked when it
+    /// found or made it. The comparison is of that directory at this moment.
+    pub(crate) fn confirm(&self) -> Result<()> {
+        let identity = |meta: fs::Metadata| (meta.dev(), meta.ino());
+        let held = self._lock.as_ref().and_then(|lock| lock.metadata().ok());
+        let named = fs::metadata(&self.cache).ok().map(identity);
+        if held.is_none() || held.map(identity) != named {
+            return Err(refuse("toolchain.directory-changed", local::CHANGED));
+        }
+        Ok(())
+    }
+
     pub(crate) fn commit(&mut self) {
         self.committed = true;
     }
@@ -120,7 +132,10 @@ impl CacheUpdate {
 
 impl Drop for CacheUpdate {
     fn drop(&mut self) {
-        if !self.committed {
+        // Entries are removed by path, so only from the directory they were put in. Before
+        // the lock there are none, only directories this update made and left empty.
+        let ours = self._lock.is_none() || self.confirm().is_ok();
+        if !self.committed && ours {
             for tree in self.installed.iter().rev() {
                 let _ = fs::remove_dir_all(tree);
             }

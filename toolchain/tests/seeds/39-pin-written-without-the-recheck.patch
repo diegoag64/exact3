@@ -3,11 +3,11 @@
 # expect: never checked (directory replaced)
 --- a/toolchain/src/update.rs
 +++ b/toolchain/src/update.rs
-@@ -193,7 +193,6 @@
-     let stage = staged_file(app, &next, metadata.permissions())?;
+@@ -204,7 +204,6 @@
      cache.publish()?;
+     hold("pin");
      confirm_app(&path, &original)?;
 -    places.confirm()?;
+     cache.confirm()?;
      stage.persist(&path).map_err(io)?;
      cache.commit();
-     sync_after_replace(

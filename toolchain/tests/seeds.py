@@ -2,8 +2,8 @@
 
     python3 toolchain/tests/seeds.py SCRATCH [NAME...]
 
-A seed is a patch in `seeds/` that removes one closing check. Its header names the test in
-`publish_test.py` that must then fail and the text that failure must contain. The copy is
+A seed is a patch in `seeds/` that removes one closing check. Its header names the test
+that must then fail (in `Attacks` unless it names its class) and the text that failure must contain. The copy is
 built once unpatched and every named test must pass there; then each patch is applied, the
 copy built, the test run and the patch reversed. Every seed is tried; the exit is nonzero
 if a test did not pass unpatched, or a seed did not apply, did not build, or was not
@@ -43,7 +43,7 @@ def main():
                    "-p", "exact-toolchain", "--bins", cwd=source)
 
     def test(name):
-        return run(sys.executable, ROOT / "toolchain/tests/publish_test.py", bins, f"Attacks.{name}")
+        return run(sys.executable, ROOT / "toolchain/tests/publish_test.py", bins, name if "." in name else f"Attacks.{name}")
 
     patches = [patch for patch in sorted(SEEDS.glob("*.patch"))
                if not wanted or any(name in patch.name for name in wanted)]

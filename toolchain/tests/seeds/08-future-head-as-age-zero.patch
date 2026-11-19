@@ -1,6 +1,6 @@
-# closes: A head signed beyond the allowance in the client's future is reported as such.
+# closes: A head whose signed time is beyond the allowance in the client's future is reported as such.
 # test: test_signing_time
-# expect: Head signed 0 seconds ago
+# expect: signed time is 0 s old
 --- a/toolchain/src/update.rs
 +++ b/toolchain/src/update.rs
 @@ -75,7 +75,7 @@
@@ -10,5 +10,5 @@
 -        if self.head_future_seconds > FUTURE_ALLOWANCE_SECONDS {
 +        if self.head_future_seconds > FUTURE_ALLOWANCE_SECONDS && self.sequence == 0 {
              return format!(
-                 "{status}\nHead signed in the future by {} s; check this clock and the signer's.",
+                 "{status}\nThe head's signed time is {} s in the future; check this clock and the signer's.",
                  self.head_future_seconds

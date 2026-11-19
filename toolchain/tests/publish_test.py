@@ -170,6 +170,7 @@ class Slice:
         )
         self.head = self.origin / "head.json"
         self.app_file = self.app / "app.json"
+        self.script = "#!/bin/sh\nprintf 'pinned fixture ran\\n'\n"
 
     def build(self, commit, size, names, files=1):
         parts = {}
@@ -178,7 +179,7 @@ class Slice:
             source = self.pack / (commit + name)
             path = source / entry
             path.parent.mkdir(parents=True)
-            path.write_text("#!/bin/sh\nprintf 'pinned fixture ran\\n'\n")
+            path.write_text(self.script)
             path.chmod(0o755)
             (source / "payload").write_bytes(random.Random(commit + name).randbytes(size))
             for extra in range(1, files):
@@ -519,6 +520,7 @@ def slice_check(root, size, names, schema):
     cached_version = s.bootstrap("version")
     assert passed(cached_version) == "pinned fixture ran\n" and "using cached pin" in cached_version.stderr
     blob.write_bytes(clean_blob)
+    warm_launch(s, s.app, root / "no-origin", s.cache)
     for part in second["parts"].values():
         assert (s.cache / part["hash"] / ".complete.json").is_file()
     s.reads(applied, {
@@ -565,6 +567,15 @@ def slice_check(root, size, names, schema):
     assert s.head.read_bytes() == confirmed_head and ledger.read_bytes() == confirmed_ledger
     if COUNTS:
         check_seeded_extra_read(s.head)
+
+
+def warm_launch(s, app, origin, cache):
+    """A complete pin runs from its cache whatever the origin path is, and never looks at it."""
+    result = command(BINS / "exact-bootstrap", app, origin, cache, "--", "version", env=s.env)
+    assert result.returncode == 0, f"a warm launch was refused: {result.stderr.strip()}"
+    assert result.stdout == "pinned fixture ran\n" and "using cached pin" in result.stderr, result
+    looked = [line for line in result.stderr.splitlines() if line.startswith(("toolchain-resolve", "toolchain-read"))]
+    assert not looked, f"a warm launch looked at its origin: {looked}"
 
 
 def fresh(folder, commits=(FIRST, SECOND), names=(), files=1):
@@ -785,8 +796,8 @@ class Attacks(unittest.TestCase):
             ahead = update_result(s.update("--check"), s.schema)
             assert ahead["head_age_seconds"] == 0 and 9_900 < ahead["head_future_seconds"] <= 10_000, ahead
             for text in (passed(s.bootstrap("update", "--check")), passed(s.update("--check", json=False))):
-                ahead = re.search(r"Head signed in the future by (\d+) s", text)
-                assert ahead and 9_900 < int(ahead[1]) <= 10_000 and "seconds ago" not in text, text
+                ahead = re.search(r"The head's signed time is (\d+) s in the future", text)
+                assert ahead and 9_900 < int(ahead[1]) <= 10_000 and "s old" not in text, text
             s.ledger.write_bytes(s.head.read_bytes())
             # The signer's clock went forward once: it is not locked out, and time never goes back.
             for sequence, attempt, last in ((2, lambda: s.publish(SECOND), now + 10_000),
@@ -804,7 +815,7 @@ class Attacks(unittest.TestCase):
                     ledger.write(s.head.read_bytes())
             s.sign_head(dict(head, signed_at=now + 120))
             text = passed(s.bootstrap("update", "--check"))
-            assert "seconds ago" in text and "future" not in text, text
+            assert "signed time is" in text and "s old." in text and "future" not in text, text
 
     @unittest.skipUnless(COUNTS, "syncs are counted only in development")
     def test_reused_cache_entry_is_synced(self):
@@ -918,7 +929,7 @@ class Attacks(unittest.TestCase):
             assert again["status"] == "current", again
             assert again["head_age_warning"] and again["head_age_seconds"] >= 4 * 24 * 3600, again
             text = passed(s.bootstrap("update", "--check"))
-            assert "is current" in text and "Head signed 3456" in text and "older than three days" in text, text
+            assert "is current" in text and "signed time is 3456" in text and "older than three days" in text, text
             assert "is current" in passed(s.update("--check", json=False))
 
     def test_enlarged_origin_archive(self):
@@ -1437,6 +1448,9 @@ class Selection(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    # The launch and recovery tests are in their own file and use this one's fixture.
+    sys.modules["publish_test"] = sys.modules[__name__]
+    from launch_test import Launch, Recovery
     names = [arg for arg in sys.argv[2:] if arg != "--stream"]
     if not STREAM:
         unittest.main(argv=[sys.argv[0], *names])

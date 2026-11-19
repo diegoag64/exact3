@@ -3,12 +3,12 @@
 # expect: the operator was told
 --- a/toolchain/src/publish.rs
 +++ b/toolchain/src/publish.rs
-@@ -166,7 +166,7 @@
-         let Self(path, staged, size, differed) = self;
+@@ -195,7 +195,7 @@
+         let Self(path, staged, size, seen) = self;
          observe("write", "immutable", size);
          staged.install(directory, &path)?;
--        if differed {
-+        if differed && shown == "-" {
-             println!(
-                 "Replaced {shown}{}: the origin held other bytes",
-                 path.display()
+-        if let Some(seen) = seen {
++        if let Some(seen) = seen.filter(|_| shown == "-") {
+             println!("Replaced {shown}{}: the origin held {seen}", path.display());
+         }
+         Ok(())

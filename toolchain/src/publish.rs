@@ -4,7 +4,7 @@ use exact_toolchain::release::{
     staged_file, trusted_key, unix_time, verify_head, CommitRecord, ReleaseHead, HEAD_FILE,
     HEAD_LIMIT, QUALIFICATION_LIMIT, RECORD_LIMIT,
 };
-use exact_toolchain::{digest, Refusal, Result, TARGET};
+use exact_toolchain::{digest, hold, Refusal, Result, TARGET};
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use rustix::fs::CWD;
 use serde::Deserialize;
@@ -17,7 +17,7 @@ use std::{
 mod ledger;
 mod origin;
 use ledger::Ledger;
-use origin::{create_commits, exists, Staged};
+use origin::{create_commits, look, Held, Staged};
 
 #[derive(Deserialize)]
 struct Gate {
@@ -99,6 +99,28 @@ fn qualify(root: &Path, file: &Path, commit: &str) -> Result<Option<String>> {
 const STRAY_HEAD: &str =
     "remove head.json from the origin: this signer's ledger is empty and it signed nothing there";
 const LEDGER_LOST: &str = "restore the signer ledger from its trusted backup: the origin holds a head this key signed and the ledger is empty";
+const LEDGER_BEHIND: &str = "restore a signer ledger that contains the origin head's sequence, or retire this key and start a new stream: the origin serves a head this key signed that the ledger does not hold";
+
+/// What is at the head's name, read once. Anything that is not a readable head is empty.
+fn served(origin: &File) -> Result<Option<Vec<u8>>> {
+    let path = Path::new(HEAD_FILE);
+    Ok((!matches!(look(origin, path)?, Held::Nothing))
+        .then(|| read_at(origin, path, HEAD_LIMIT, "head", "toolchain.io").unwrap_or_default()))
+}
+
+/// Whether the origin's bytes are the ledger's last row. A head this key signed past that
+/// row, or beside it at its sequence, is refused: nothing moves a stream back or signs a
+/// sequence twice, and nothing adopts the origin's head.
+fn agrees(served: &[u8], key: &[u8; 32], last: &ReleaseHead) -> Result<bool> {
+    let Ok(head) = verify_head(served, key) else {
+        return Ok(false);
+    };
+    let beside = head.sequence == last.sequence && signed_message(&head) != signed_message(last);
+    if head.sequence > last.sequence || beside {
+        return Err(refusal("toolchain.ledger-behind", LEDGER_BEHIND));
+    }
+    Ok(head == *last)
+}
 
 fn precondition(
     origin: &File,
@@ -106,13 +128,11 @@ fn precondition(
     key: &[u8; 32],
     last: Option<&ReleaseHead>,
 ) -> Result<()> {
-    let path = Path::new(HEAD_FILE);
     // Whatever is at the name and is not a readable head differs from the ledger: repair it.
-    let current = exists(origin, path)?
-        .then(|| read_at(origin, path, HEAD_LIMIT, "head", "toolchain.io").unwrap_or_default());
+    let current = served(origin)?;
     let matches = match (current.as_deref(), last) {
         (None, None) => true,
-        (Some(bytes), Some(last)) => verify_head(bytes, key).is_ok_and(|head| head == *last),
+        (Some(bytes), Some(last)) => agrees(bytes, key, last)?,
         // With no row to repair from, the fix is the stray head's removal or the lost ledger's return.
         (Some(bytes), None) => {
             let ours = verify_head(bytes, key).is_ok();
@@ -146,31 +166,37 @@ struct Objects<'a> {
     archives: Vec<Pending<'a>>,
 }
 
-/// Verified bytes staged for a name the origin lacks or holds with other bytes: the name,
-/// the stage, its size, and whether other bytes were there.
-struct Pending<'a>(PathBuf, Staged<'a>, usize, bool);
+/// Verified bytes staged for a name the origin lacks or holds with something else: the name,
+/// the stage, its size, and what this run saw there: bytes it read, or an object it did not.
+struct Pending<'a>(PathBuf, Staged<'a>, usize, Option<&'static str>);
 
 impl<'a> Pending<'a> {
     fn new(origin: &'a File, held: &File, path: PathBuf, bytes: &[u8]) -> Result<Option<Self>> {
-        let (size, differed) = (bytes.len(), exists(held, &path)?);
+        let size = bytes.len();
         let read = || read_at(held, &path, size as u64, "immutable", "toolchain.io");
-        if differed && read().is_ok_and(|held| held == bytes) {
-            return Ok(None);
-        }
+        // Other bytes are known from a size or a comparison; nothing else is said of bytes.
+        let seen = match look(held, &path)? {
+            Held::Nothing => None,
+            Held::File(held) if held != size as u64 => Some("other bytes"),
+            Held::File(_) => match read() {
+                Ok(held) if held == bytes => return Ok(None),
+                Ok(_) => Some("other bytes"),
+                Err(_) => Some("something else"),
+            },
+            Held::Other => Some("something else"),
+        };
         let staged = Staged::new(origin, bytes)?;
-        Ok(Some(Self(path, staged, size, differed)))
+        Ok(Some(Self(path, staged, size, seen)))
     }
 
-    /// The operator is told of each object whose bytes the origin had changed.
+    /// The operator is told of each object this run saw holding something else. One planted
+    /// between that look and the rename is replaced without a line.
     fn install(self, directory: &File, shown: &str) -> Result<()> {
-        let Self(path, staged, size, differed) = self;
+        let Self(path, staged, size, seen) = self;
         observe("write", "immutable", size);
         staged.install(directory, &path)?;
-        if differed {
-            println!(
-                "Replaced {shown}{}: the origin held other bytes",
-                path.display()
-            );
+        if let Some(seen) = seen {
+            println!("Replaced {shown}{}: the origin held {seen}", path.display());
         }
         Ok(())
     }
@@ -224,7 +250,13 @@ struct Durable;
 
 fn expose(origin: &File, head: &[u8], _row: Durable) -> Result<()> {
     observe("write", "head", head.len());
-    Staged::new(origin, head)?.replace(Path::new(HEAD_FILE))
+    let path = Path::new(HEAD_FILE);
+    let odd = matches!(look(origin, path)?, Held::Other);
+    Staged::new(origin, head)?.replace(path)?;
+    if odd {
+        println!("Replaced {HEAD_FILE}: the origin held something else");
+    }
+    Ok(())
 }
 
 fn sync(path: &Path) -> Result<()> {
@@ -419,11 +451,15 @@ fn repair(origin: &Path, key: &Path, pack: Option<&Path>) -> Result<ReleaseHead>
             "publish a trusted pack before repairing the head",
         )
     })?;
+    if let Some(bytes) = served(&lock)? {
+        agrees(&bytes, &signer.trusted, head)?;
+    }
     let record = signer.record(head)?;
     // The row may be one whose rename a stopped publisher never made durable.
     let durable = signer.settle(&signer.path)?;
     let pack = pack.map(|_| directory(CWD, places.path(2))).transpose()?;
     prepare(&lock, pack.as_ref(), &head.commit, &record)?.install()?;
+    hold("head");
     places.confirm()?;
     let bytes = serde_json::to_vec(head).map_err(io)?;
     expose(&lock, &bytes, durable)?;

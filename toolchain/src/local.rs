@@ -131,7 +131,7 @@ impl Places {
     }
 }
 
-const CHANGED: &str = "retry with directories no other writer can move: one this command checked was replaced while it ran";
+pub(crate) const CHANGED: &str = "retry with directories no other writer can move: one this command checked was replaced while it ran";
 
 fn identity(path: &Path) -> std::io::Result<(u64, u64)> {
     fs::metadata(path).map(|meta| (meta.dev(), meta.ino()))

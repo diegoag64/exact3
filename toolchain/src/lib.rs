@@ -15,7 +15,7 @@ use std::{
     io::{Read, Write},
     path::Path,
 };
-pub use update::{update, update_in_cache, Status, Update};
+pub use update::{hold, update, update_in_cache, Status, Update};
 
 const LIMIT: u64 = 512 * 1024 * 1024;
 pub const TARGET: &str = "x86_64-unknown-linux-gnu";
@@ -272,25 +272,20 @@ pub fn manifest(root: &Path) -> Result<Manifest> {
     Ok(m)
 }
 pub fn install(f: &Fetch) -> Result<Installed> {
+    install_for(f, None)
+}
+/// A complete entry is returned from the cache alone. The origin is resolved, and kept
+/// apart from the cache and the app, only when it must be read; that one resolution names
+/// the directories the archive is read from, installed in and returned under.
+pub fn install_for(f: &Fetch, app: Option<&Path>) -> Result<Installed> {
     if !hex(&f.hash, 64) {
         return Err(refuse(
             "toolchain.pin-invalid",
             "expected sha256: followed by 64 lowercase hex digits",
         ));
     }
-    let origin = Path::new(&f.origin);
-    let places = if f.origin.contains("://") {
-        None
-    } else {
-        Some(local::separate(&[origin, &f.cache], None)?)
-    };
-    let (origin, cache) = match &places {
-        Some(places) => (places.path(0), places.path(1).to_owned()),
-        None => (origin, f.cache.clone()),
-    };
-    fs::create_dir_all(&cache).map_err(io)?;
-    let directory = cache.join(&f.hash);
-    let archive = cache.join(format!("{}.tar.gz", f.hash));
+    let (found, _) = local::resolve_cache(&f.cache)?;
+    let directory = found.join(&f.hash);
     if directory.try_exists().map_err(io)? {
         cache::check(&directory, &f.hash)?;
         return Ok(Installed {
@@ -298,6 +293,20 @@ pub fn install(f: &Fetch) -> Result<Installed> {
             fetched_bytes: 0,
         });
     }
+    let origin = Path::new(&f.origin);
+    release::observe("resolve", "origin", 1);
+    let places = match (f.origin.contains("://"), app) {
+        (true, _) => None,
+        (false, Some(app)) => Some(local::separate(&[origin, &f.cache, app], Some((2, 1)))?),
+        (false, None) => Some(local::separate(&[origin, &f.cache], None)?),
+    };
+    let (origin, cache) = match &places {
+        Some(places) => (places.path(0), places.path(1).to_owned()),
+        None => (origin, found),
+    };
+    fs::create_dir_all(&cache).map_err(io)?;
+    let directory = cache.join(&f.hash);
+    let archive = cache.join(format!("{}.tar.gz", f.hash));
     let bytes = if !f.origin.contains("://") {
         release::read_blob(&local::directory(rustix::fs::CWD, origin)?, &f.hash, None)?
     } else {
@@ -378,7 +387,7 @@ fn pin_from(manifest: &serde_json::Value) -> Result<String> {
 /// Full archive and payload hashing remains an explicit operation.
 pub fn verify(f: &Fetch) -> Result<Installed> {
     let installed = install(f)?;
-    let bytes = fs::read(f.cache.join(format!("{}.tar.gz", f.hash))).map_err(io)?;
+    let bytes = fs::read(installed.directory.with_extension("tar.gz")).map_err(io)?;
     let (expected_manifest, files) = unpack(&bytes, &f.hash, &f.target)?;
     if manifest(&installed.directory)? != expected_manifest {
         return Err(refuse(

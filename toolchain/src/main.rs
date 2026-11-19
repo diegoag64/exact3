@@ -87,9 +87,6 @@ fn run() -> Result<i32> {
         );
         return Ok(0);
     }
-    if !origin.contains("://") {
-        local::separate(&[origin.as_ref(), args[2].as_ref(), &app], Some((2, 1)))?;
-    }
     let f = Fetch {
         hash: pin(&app)?,
         origin,
@@ -99,19 +96,21 @@ fn run() -> Result<i32> {
         })?,
         target: TARGET.into(),
     };
-    let installed = if verify_requested {
-        verify(&f)?
-    } else {
-        install(&f)?
+    let installed = install_for(&f, Some(&app))?;
+    // The directories that were checked are the ones run from: the cache is named from
+    // here on by the resolved path the entry was found or installed under.
+    let directory = installed.directory;
+    let f = Fetch {
+        cache: directory.parent().expect("an entry is in its cache").into(),
+        ..f
     };
+    if verify_requested {
+        verify(&f)?;
+    }
     eprintln!("toolchain: fetched_bytes={}", installed.fetched_bytes);
     if installed.fetched_bytes == 0 && !f.origin.contains("://") {
         eprintln!("toolchain: using cached pin sha256:{}", f.hash);
     }
-    let directory = installed.directory.canonicalize().map_err(|e| Refusal {
-        code: "toolchain.io",
-        reason: e.to_string(),
-    })?;
     let original_path = std::env::var_os("PATH").unwrap_or_default();
     let core = manifest(&directory)?;
     if core.component != Component::Core {

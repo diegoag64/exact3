@@ -77,14 +77,24 @@ impl Update {
         };
         if self.head_future_seconds > FUTURE_ALLOWANCE_SECONDS {
             return format!(
-                "{status}\nHead signed in the future by {} s; check this clock and the signer's.",
+                "{status}\nThe head's signed time is {} s in the future; check this clock and the signer's.",
                 self.head_future_seconds
             );
         }
         format!(
-            "{status}\nHead signed {} seconds ago.{warning}",
+            "{status}\nThe head's signed time is {} s old.{warning}",
             self.head_age_seconds
         )
+    }
+}
+
+/// Development only: announces a point and waits there until the FIFO named by
+/// `EXACT_TOOLCHAIN_HOLD` has a reader, so a test acts at that point and nowhere else.
+pub fn hold(point: &str) {
+    let named = cfg!(debug_assertions).then(|| std::env::var_os("EXACT_TOOLCHAIN_HOLD"));
+    if let Some(fifo) = named.flatten() {
+        eprintln!("toolchain-hold {point}");
+        let _ = std::fs::write(fifo, point);
     }
 }
 
@@ -192,8 +202,10 @@ pub fn update_in_cache(app: &Path, origin: &Path, cache: &Path, check: bool) -> 
     next.push(b'\n');
     let stage = staged_file(app, &next, metadata.permissions())?;
     cache.publish()?;
+    hold("pin");
     confirm_app(&path, &original)?;
     places.confirm()?;
+    cache.confirm()?;
     stage.persist(&path).map_err(io)?;
     cache.commit();
     sync_after_replace(

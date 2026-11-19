@@ -3,13 +3,15 @@
 # expect: ('toolchain.head-ledger-mismatch', 'toolchain.head-invalid: use a regular file
 --- a/toolchain/src/publish.rs
 +++ b/toolchain/src/publish.rs
-@@ -109,7 +109,8 @@
+@@ -104,8 +104,9 @@
+ /// What is at the head's name, read once. Anything that is not a readable head is empty.
+ fn served(origin: &File) -> Result<Option<Vec<u8>>> {
      let path = Path::new(HEAD_FILE);
-     // Whatever is at the name and is not a readable head differs from the ledger: repair it.
-     let current = exists(origin, path)?
--        .then(|| read_at(origin, path, HEAD_LIMIT, "head", "toolchain.io").unwrap_or_default());
+-    Ok((!matches!(look(origin, path)?, Held::Nothing))
+-        .then(|| read_at(origin, path, HEAD_LIMIT, "head", "toolchain.io").unwrap_or_default()))
++    (!matches!(look(origin, path)?, Held::Nothing))
 +        .then(|| read_at(origin, path, HEAD_LIMIT, "head", "toolchain.io"))
-+        .transpose()?;
-     let matches = match (current.as_deref(), last) {
-         (None, None) => true,
-         (Some(bytes), Some(last)) => verify_head(bytes, key).is_ok_and(|head| head == *last),
++        .transpose()
+ }
+ 
+ /// Whether the origin's bytes are the ledger's last row. A head this key signed past that

@@ -1,0 +1,13 @@
+# closes: Each resolved directory's identity is compared again immediately before repair exposes a head.
+# test: Recovery.test_repair_confirms_the_origin_before_the_head
+# expect: repair wrote a head under a directory its path no longer names
+--- a/toolchain/src/publish.rs
++++ b/toolchain/src/publish.rs
+@@ -460,7 +460,6 @@
+     let pack = pack.map(|_| directory(CWD, places.path(2))).transpose()?;
+     prepare(&lock, pack.as_ref(), &head.commit, &record)?.install()?;
+     hold("head");
+-    places.confirm()?;
+     let bytes = serde_json::to_vec(head).map_err(io)?;
+     expose(&lock, &bytes, durable)?;
+     Ok(head.clone())

@@ -1,0 +1,13 @@
+# closes: A cache directory this update made is compared with its path before the pin is written.
+# test: Recovery.test_cache_this_update_made_is_confirmed
+# expect: the pin moved to
+--- a/toolchain/src/update.rs
++++ b/toolchain/src/update.rs
+@@ -205,7 +205,6 @@
+     hold("pin");
+     confirm_app(&path, &original)?;
+     places.confirm()?;
+-    cache.confirm()?;
+     stage.persist(&path).map_err(io)?;
+     cache.commit();
+     sync_after_replace(

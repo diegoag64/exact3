@@ -4,15 +4,18 @@
 # platform: linux
 --- a/toolchain/src/update.rs
 +++ b/toolchain/src/update.rs
-@@ -191,10 +191,10 @@
+@@ -201,12 +201,12 @@
      let mut next = serde_json::to_vec_pretty(&config).map_err(io)?;
      next.push(b'\n');
      let stage = staged_file(app, &next, metadata.permissions())?;
 -    cache.publish()?;
+     hold("pin");
      confirm_app(&path, &original)?;
      places.confirm()?;
+-    cache.confirm()?;
      stage.persist(&path).map_err(io)?;
 +    cache.publish()?;
++    cache.confirm()?;
      cache.commit();
      sync_after_replace(
          lock.as_ref().expect("applying holds the app lock"),

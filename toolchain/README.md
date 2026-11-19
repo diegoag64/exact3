@@ -111,10 +111,15 @@ sequence is applied as a withdrawal. To republish a retained release, use
 changed commit record from the signer's copy. Use `--repair-head` to
 restore the last ledger entry after an interrupted publication. Both verify
 each archive first and name one that is missing or changed; pass the pack
-again to restore it. An origin object replaced over other bytes is printed
-as `Replaced <name>: the origin held other bytes`. Repair replaces whatever
-is at `head.json`, except a directory, which it refuses with the action to
-take. The hourly unit `toolchain-seeds` runs
+again to restore it. An origin object this run saw holding something else
+is printed as `Replaced <name>: the origin held other bytes`, or `held
+something else` for a link, a special file or a file it did not read.
+Repair replaces whatever is at `head.json`, except a directory, which it
+refuses with the action to take. When the origin serves a head this key
+signed past the ledger's last row, publication, withdrawal and repair
+refuse `toolchain.ledger-behind`: restore a ledger that holds that
+sequence, or retire the key. A pin that is complete in the cache launches
+without its origin. The hourly unit `toolchain-seeds` runs
 `python3 toolchain/tests/seeds.py SCRATCH`, which applies
 each patch in `tests/seeds/` to a copy of the source, builds it and
 requires the attack test it names to fail. An

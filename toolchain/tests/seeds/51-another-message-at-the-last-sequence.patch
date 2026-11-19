@@ -1,0 +1,14 @@
+# closes: A head this key signed at the ledger's last sequence with another message is refused like one past it.
+# test: Recovery.test_stale_ledger_backup_is_not_repaired_backwards
+# expect: ('toolchain.ledger-behind', 'toolchain.head-ledger-mismatch
+--- a/toolchain/src/publish.rs
++++ b/toolchain/src/publish.rs
+@@ -116,7 +116,7 @@
+         return Ok(false);
+     };
+     let beside = head.sequence == last.sequence && signed_message(&head) != signed_message(last);
+-    if head.sequence > last.sequence || beside {
++    if head.sequence > last.sequence && !beside {
+         return Err(refusal("toolchain.ledger-behind", LEDGER_BEHIND));
+     }
+     Ok(head == *last)

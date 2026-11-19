@@ -1094,6 +1094,7 @@ grow = [
   [729, "Authenticate and restore the signer stream, bound reads, stage runnable updates, and name each refusal and durable boundary."],
   [79, "Keep each signed record beside the ledger and restore the origin from it, verify what repair and withdrawal re-serve, separate directories by identity, and report earlier-form and future-dated heads."],
   [15, "Open every directory through the path the separation resolved and compare its identity again before the ledger append and the pin write; settle the ledger before repair exposes a head; name each replaced origin object; give a stray head or a lost ledger its one action."],
+  [58, "Refuse publication, withdrawal and repair when the origin serves this key's head past the ledger's last row, and say what a replaced object or head was seen to hold (36, the publisher); launch a complete pin from the cache without resolving the origin and run from the one resolved cache (6); compare a cache the update made before the pin is written, with the development hold its test acts at (16, inside the updater's 640)."],
 ]
 [[piece]]
 path = "vector"
