@@ -92,3 +92,13 @@ pub(crate) fn record<S: Sink>(
         shape.and_then(|s| s.heading).and_then(|id| kernel.bar_text(id)).unwrap_or_default();
     row(sink, Chrome::new(n.id, bar, mode, large.into(), scroll, header), || title)
 }
+
+#[cfg(exact_scene_admission)]
+pub(crate) fn metadata<S: Sink>(n: &NodeRef<'_>, sink: &mut S) -> Refused<Item> {
+    // The Head row's native metadata rule projects the title alone.
+    if let Some(title) = n.props.str(PropId::HeadTitle) {
+        row(sink, DocumentTitle::new(n.id), || title.to_owned())?;
+    }
+    let node = Node::new(n.id, n.key.generation, Kind::Head as u32, 0, 0., 0., 0., 0.);
+    Ok(Item { node, children: Vec::new() })
+}

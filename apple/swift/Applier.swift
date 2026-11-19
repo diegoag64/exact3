@@ -21,6 +21,9 @@ final class SessionView: UIView {
 #if APPEARANCE
     var layers: [UInt32: CALayer] = [:]
 #endif
+#if COLOUR_SCOPES
+    var installedColourScopes = Set<UInt32>()
+#endif
     private(set) var failure: UILabel?
 #if NAVIGATION
     var navigation: [UInt32: UINavigationController] = [:]
@@ -55,6 +58,9 @@ final class SessionView: UIView {
     var textSink: ((inout ExactSceneTarget) -> Void)?
     var backSink: ((UInt32) -> Void)?
     var revisionWork: [String: [UInt32]] = [:]
+#if COLOUR_SCOPES
+    var scopeTraversals = [0, 0, 0]
+#endif
     var operationWork: [String: Int] = [:]
     var navigationTrace: [[String: Any]] = []
     var afterPresentation: (() -> Void)?
@@ -114,17 +120,22 @@ final class SessionView: UIView {
             take()
         } catch { refuse(String(describing: error)) }
     }
-#if NAVIGATION
+#if NAVIGATION || DOCUMENT_HEAD
     override func didMoveToWindow() {
         super.didMoveToWindow()
+#if DOCUMENT_HEAD
+        if snapshot?.header.revision != 0 { presentDocumentTitle() }
+#endif
+#if NAVIGATION
         var responder: UIResponder? = next
         while responder != nil && !(responder is UIViewController) { responder = responder?.next }
         if let owner = responder as? UIViewController {
             for nav in navigation.values where nav.parent == nil { owner.addChild(nav); nav.didMove(toParent: owner) }
         }
+#endif
     }
 #endif
-#if DEVELOPMENT
+#if DEVELOPMENT || SCENE_ADMISSION_ACCEPTANCE
     init(frame: CGRect, holding: Snapshot) {
         identity = 1; snapshot = holding; super.init(frame: frame)
     }
@@ -407,6 +418,10 @@ final class SessionView: UIView {
 #if DEVELOPMENT
         revisionWork = [:]
 #endif
+#if DEVELOPMENT && COLOUR_SCOPES
+        scopeTraversals = [0, 0, 0]
+        worked("scope-attempt", 0)
+#endif
         guard let snapshot = snapshot else { return }
 #if NAVIGATION
         guard revision.entries.allSatisfy({ $0.presentation == ScenePresentation.push.rawValue }) else {
@@ -418,6 +433,9 @@ final class SessionView: UIView {
         let whole = revision.header.whole != 0
         guard revision.nodes.allSatisfy({ SceneKind(rawValue: $0.kind) != nil && Int($0.children_offset) + Int($0.children_count) <= revision.children.count }) else { throw NSError(domain: "invalid node or child range; republish valid scene records", code: 1) }
         var geometry: [UInt32] = [], replaced: [UInt32] = [], generations: [UInt32] = [], reordered: [UInt32] = []; var gates = Set<UInt32>()
+#if COLOUR_SCOPES
+        var reparented: [UInt32] = []
+#endif
         for n in revision.nodes {
             let old = snapshot.node(n.node), children = Array(revision.children[Int(n.children_offset)..<Int(n.children_offset) + Int(n.children_count)])
             let shape = old == nil || old!.tier != n.tier || old!.kind != n.kind || old!.generation != n.generation || ((old!.flags ^ n.flags) & (SceneFlag.pressable | SceneFlag.scrolls)) != 0
@@ -425,11 +443,23 @@ final class SessionView: UIView {
             if old == nil || old!.flags != n.flags || old!.kind != n.kind || old!.generation != n.generation { gates.insert(n.node) }
             if shape { replaced.append(n.node) }
             if let old = old, old.generation != n.generation { generations.append(n.node) }
-            for child in children where snapshot.parent(child) != Int64(n.node) { geometry.append(child) }
+            for child in children where snapshot.parent(child) != Int64(n.node) {
+                geometry.append(child)
+#if COLOUR_SCOPES
+                reparented.append(child)
+#endif
+            }
             if snapshot.children(n.node) != children { reordered += snapshot.children(n.node) + children }
         }
-        geometry += revision.children.prefix(Int(revision.header.roots)).filter { snapshot.parent($0) >= 0 }
-        let oldRoots = snapshot.all.filter { snapshot.parent($0) < 0 }, rootsChanged = oldRoots != Array(revision.children.prefix(Int(revision.header.roots)))
+        let movedRoots = revision.children.prefix(Int(revision.header.roots)).filter { snapshot.parent($0) >= 0 }
+        geometry += movedRoots
+        let oldRoots = snapshot.all.filter {
+#if DEVELOPMENT && COLOUR_SCOPES
+            scopeTraversals[2] += 1
+#endif
+            return snapshot.parent($0) < 0
+        }
+        let rootsChanged = oldRoots != Array(revision.children.prefix(Int(revision.header.roots)))
 #if NAVIGATION
         let removedEntries = Set(revision.removals.filter { $0.table == SceneTable.entry.rawValue }.map { $0.key })
         let navChanged = whole || !revision.entries.isEmpty || !removedEntries.isEmpty
@@ -466,7 +496,13 @@ final class SessionView: UIView {
         #endif
         if seeded("accepts-wrong-base") && revision.header.whole == 0 {
             _ = exact_snapshot_seed_base(snapshot.raw, revision.raw)
-        } else { try snapshot.apply(revision) }
+        } else {
+#if DEVELOPMENT && COLOUR_SCOPES
+            try snapshot.applyMeasuring(revision, &scopeTraversals)
+#else
+            try snapshot.apply(revision)
+#endif
+        }
 #if APPEARANCE
         for id in revision.raising where (views[id] != nil) != (snapshot.node(id).map(snapshot.tier) == .view) && !seeded("keeps-raised-tier") { replaced.append(id); geometry.append(id) }
 #endif
@@ -501,7 +537,16 @@ final class SessionView: UIView {
             while at >= 0 { if views[UInt32(at)] is UIButton { touched.insert(UInt32(at)) }; at = snapshot.parent(at) }
 #endif
         }
+#if COLOUR_SCOPES
+        var created: [UInt32] = []
+        for id in touched {
+            let previous = views[id]
+            update(id)
+            if let view = views[id], view !== previous { created.append(id) }
+        }
+#else
         for id in touched { update(id) }
+#endif
 #if NAVIGATION && NATIVE_HINTS && DEVELOPMENT
         if seeded("tab-visits-all") { for id in snapshot.all { update(id) } }
 #endif
@@ -600,6 +645,18 @@ final class SessionView: UIView {
 #if VISUAL_STYLE
         for id in touched.union(gates) {applyNativeAppearance(id)}
 #endif
+#if DOCUMENT_HEAD
+        let metadataChanged = revision.removals.contains { removal in
+            [SceneTable.node, .entry, .documenttitle].contains { $0.rawValue == removal.table }
+        }
+        if whole || rootsChanged || !reordered.isEmpty || !revision.entries.isEmpty
+            || !revision.titles.isEmpty || metadataChanged {
+            presentDocumentTitle()
+        }
+#endif
+#if COLOUR_SCOPES
+        presentColourScopes(revision, mounted: created + replaced + reparented + movedRoots + entryScope)
+#endif
 #if ACCESSIBILITY
         announceModal()
 #endif
@@ -690,7 +747,12 @@ final class SessionView: UIView {
 #else
         let tier = n.tier // The core packer refuses every table that raises a tier.
 #endif
-        switch tier {
+#if DOCUMENT_HEAD
+        let shownTier = n.kind == SceneKind.head.rawValue && seeded("head-mounts-view") ? SceneTier.view : tier
+#else
+        let shownTier = tier
+#endif
+        switch shownTier {
         case .nothing:
             if seeded("keeps-tier") { return }
             remove(id)
@@ -892,6 +954,9 @@ final class SessionView: UIView {
         postedRuns = 0
 #endif
         views.values.forEach { $0.removeFromSuperview() }; views.removeAll()
+#if COLOUR_SCOPES
+        installedColourScopes.removeAll()
+#endif
 #if APPEARANCE
         layers.values.forEach { $0.removeFromSuperlayer() }; layers.removeAll()
 #endif

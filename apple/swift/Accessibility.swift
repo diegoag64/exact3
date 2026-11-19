@@ -40,6 +40,12 @@ extension SessionView {
             if !spinner.isAnimating { spinner.startAnimating() }
         }
         view.accessibilityTraits = traits
+#if LANDMARKS
+        if role != .region && view.accessibilityContainerType == .landmark {
+            view.accessibilityContainerType = .none
+            view.accessibilityElements = nil
+        }
+#endif
         if let access = role.access, !access.element {
             view.isAccessibilityElement = seeded("container-swallows")
             view.accessibilityContainerType = access.container
@@ -76,6 +82,11 @@ extension SessionView {
             // UIKit owns the presented subtree. A sheet asks for its own contents.
             if nativeDialogOwnsAccessibility(id) { return id == root ? children() : [] }
             if role == .none { return children() }
+#if LANDMARKS
+            // VoiceOver can navigate to the named landmark and read its children in order.
+            // https://developer.apple.com/documentation/uikit/uiaccessibilitycontainertype/landmark
+            if role == .region && seeded("region-flattens") { return children() }
+#endif
             if let access = role.access, !access.element {
                 let name = snapshot.name(id)
                 let silent = access.container == .none && access.traits.isEmpty && !access.modal

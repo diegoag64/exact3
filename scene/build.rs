@@ -95,6 +95,13 @@ fn record(rust: &mut String, c: &mut String, name: &str, fields: &[Value], extra
     w!(c, "typedef struct ExactScene{name} {{\n{fields}}} ExactScene{name};\n");
 }
 
+/// A UIKit mapping can require a catalogue whose typed records carry its intent.
+fn uikit_catalogue(table: &Value, row: &Value) -> bool {
+    row["uikit_catalogue"]
+        .as_str()
+        .is_none_or(|feature| list(&table["tables"]).iter().any(|t| t["feature"] == feature))
+}
+
 /// Each kind's role, flags, kernel node types and tier per host; its UIKit tier in Swift.
 fn kinds(table: &Value, rust: &mut String, swift: &mut String) {
     let kinds = list(&table["kinds"]);
@@ -118,7 +125,8 @@ fn kinds(table: &Value, rust: &mut String, swift: &mut String) {
     });
     let presented = kinds.iter().flat_map(|k| hosts.iter().map(move |h| (k, s(h))));
     let presented = lines(presented, |(k, h)| {
-        let on = list(&k["presented"]).iter().any(|p| s(p) == h);
+        let on = list(&k["presented"]).iter().any(|p| s(p) == h)
+            && (h != "uikit" || uikit_catalogue(table, k));
         format!("(Self::{}, Host::{}) => {on},", s(k), camel(h))
     });
     let floor = |h: &Value| format!("Host::{} => Tier::{},", camel(s(h)), s(&h["focusable"]));
@@ -286,7 +294,7 @@ fn access(table: &Value, rust: &mut String) -> String {
     let access = lines(mapped, |r| {
         let u = &r["uikit"];
         let flag = |k: &str| u[k].as_bool().unwrap_or(false);
-        format!(
+        let mapping = format!(
             "        case .{}: return SceneAccess(element: {}, traits: {}, container: .{}, named: {}, modal: {}, percent: {})",
             swift_case(s(r)),
             flag("element"),
@@ -295,7 +303,12 @@ fn access(table: &Value, rust: &mut String) -> String {
             flag("named"),
             flag("modal"),
             u["value"] == "percent"
-        )
+        );
+        if let Some(flag) = u["swift_flag"].as_str() {
+            format!("#if {flag}\n{mapping}\n#endif")
+        } else {
+            mapping
+        }
     });
     let control =
         roles.iter().filter(|r| r["control"] == true).map(|r| format!(".{}", swift_case(s(r))));
@@ -337,6 +350,7 @@ fn input(path: &str) {
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_typography)");
     println!("cargo:rustc-check-cfg=cfg(exact_native)");
+    println!("cargo:rustc-check-cfg=cfg(exact_scene_admission)");
     input("native_build.rs");
     if std::path::Path::new("../tables/scene.json").is_file() {
         env::set_current_dir("..").unwrap();
@@ -356,9 +370,12 @@ fn main() {
     input("vector_build.rs");
     println!("cargo:rustc-check-cfg=cfg(exact_vectors)");
     println!("cargo:rustc-check-cfg=cfg(exact_vector_images)");
-    for (flavor, suffix) in
-        [(0, "-images-vectors"), (1, "-images-vectors-typography"), (2, "-images-vectors-native")]
-    {
+    for (flavor, suffix) in [
+        (0, "-images-vectors"),
+        (1, "-images-vectors-typography"),
+        (2, "-images-vectors-native"),
+        (3, "-images-vectors-admission"),
+    ] {
         generate(&vector_build::headers(&table, flavor), suffix);
     }
     table = vector_build::select(&table, env::var_os("CARGO_CFG_EXACT_VECTORS").is_some());
@@ -371,18 +388,27 @@ fn main() {
         .expect("image colour projection");
     fs::write(PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("paint-images.rs"), paint)
         .unwrap();
-    let mut native = table.clone();
-    native["version"] = table["native_version"].clone();
-    for row in native["tables"].as_array_mut().unwrap() {
-        if let Some(fields) = row["typography_fields"].as_array().cloned() {
-            row["fields"].as_array_mut().unwrap().extend(fields);
+    for catalogue in ["native", "admission"] {
+        let mut native = table.clone();
+        native["version"] = table[format!("{catalogue}_version")].clone();
+        if catalogue == "native" {
+            omit_admission(&mut native);
         }
+        for row in native["tables"].as_array_mut().unwrap() {
+            if let Some(fields) = row["typography_fields"].as_array().cloned() {
+                row["fields"].as_array_mut().unwrap().extend(fields);
+            }
+        }
+        generate(&native, &format!("-images-{catalogue}"));
+        for key in ["roles", "kinds", "tables", "records", "observations"] {
+            native[key].as_array_mut().unwrap().retain(|r| r["feature"] != "images");
+        }
+        generate(&native, &format!("-{catalogue}"));
     }
-    generate(&native, "-images-native");
-    for key in ["roles", "kinds", "tables", "records", "observations"] {
-        native[key].as_array_mut().unwrap().retain(|r| r["feature"] != "images");
+    let admission = env::var_os("CARGO_CFG_EXACT_SCENE_ADMISSION").is_some();
+    if !admission {
+        omit_admission(&mut table);
     }
-    generate(&native, "-native");
     if env::var_os("CARGO_CFG_EXACT_NATIVE").is_none() {
         table["tables"].as_array_mut().unwrap().retain(|r| r["feature"] != "native");
         table["records"].as_array_mut().unwrap().retain(|r| r["feature"] != "native");
@@ -390,7 +416,8 @@ fn main() {
             table["uikit_styles"]["native"] = Value::Array(vec![]);
         }
     } else {
-        table["typography_version"] = table["native_version"].clone();
+        table["typography_version"] =
+            table[if admission { "admission_version" } else { "native_version" }].clone();
     }
     // Typography is an optional catalogue: the core records stay byte-for-byte unchanged.
     let mut typography = table.clone();
@@ -413,6 +440,10 @@ fn main() {
     }
     generate(&core, "");
 }
+
+fn omit_admission(table: &mut Value) {
+    table["tables"].as_array_mut().unwrap().retain(|r| r["feature"] != "admission");
+}
 fn generate(table: &Value, suffix: &str) {
     let version = &table["version"];
     let mut rust = format!("pub const SCHEMA: u32 = {version};\n");
@@ -428,11 +459,11 @@ fn generate(table: &Value, suffix: &str) {
     input("../kernel/tables/schema.json");
     let kernel: Value =
         serde_json::from_str(&fs::read_to_string("../kernel/tables/schema.json").unwrap()).unwrap();
-    let paragraph_enums: &[&str] = if suffix.ends_with("typography") || suffix.ends_with("native") {
-        &["WhiteSpace", "TextOverflow", "FontVariantNumeric"]
-    } else {
-        &[]
-    };
+    let paragraphs = list(&table["tables"]).iter().any(|row| {
+        row["name"] == "TextStyle" && list(&row["fields"]).iter().any(|field| field[0] == "clamp")
+    });
+    let paragraph_enums: &[&str] =
+        if paragraphs { &["WhiteSpace", "TextOverflow", "FontVariantNumeric"] } else { &[] };
     for name in
         ["TextAlign", "FontStyle", "Direction"].into_iter().chain(paragraph_enums.iter().copied())
     {
@@ -443,7 +474,7 @@ fn generate(table: &Value, suffix: &str) {
             list(&kernel["enums"][name]["values"]),
         );
     }
-    if suffix.ends_with("typography") || suffix.ends_with("native") {
+    if paragraphs {
         let values = list(&kernel["enums"]["TextDecorationLine"]["values"]);
         let bit =
             |name: &str| values.iter().position(|v| v == name).expect("decoration enum") as u32;
@@ -527,7 +558,7 @@ fn generate(table: &Value, suffix: &str) {
     let presented = lines(presented, |(r, h)| {
         let on = match s(&h["roles"]) {
             "every" => true,
-            column => !r[column].is_null(),
+            column => !r[column].is_null() && uikit_catalogue(table, r),
         };
         format!("(Self::{}, Host::{}) => {on},", role(r), camel(s(h)))
     });

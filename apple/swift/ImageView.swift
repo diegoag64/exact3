@@ -29,6 +29,13 @@ final class SceneImageView: UIImageView {
     private var onNatural: ((CGSize?) -> Void)?
     private var decodedOnMain = false
     private var authoredTint: UIColor?
+#if COLOUR_SCOPES
+    var scopeTint: UIColor? { didSet { applyImageTint() } }
+    private func applyImageTint() {
+        // Authored foreground wins for a symbol or template; the scope supplies the default tint.
+        tintColor = (kind == 2 || image?.renderingMode == .alwaysTemplate ? authoredTint : nil) ?? scopeTint
+    }
+#endif
     deinit { if let (url, ticket) = interest { loader?.cancel(url, ticket) } }
     func cancelImage() {
         identity = UUID()
@@ -46,7 +53,9 @@ final class SceneImageView: UIImageView {
         accessibilityLabel = label; isAccessibilityElement = !label.isEmpty || seeded("image-decorative-accessible")
         accessibilityTraits = .image
         authoredTint = tint
+#if !COLOUR_SCOPES
         tintColor = kind == 2 || image?.renderingMode == .alwaysTemplate ? tint : nil
+#endif
         let changed = self.source != source || self.kind != kind
         if changed {
             let previous = image, previousSize = natural
@@ -61,6 +70,9 @@ final class SceneImageView: UIImageView {
                 if natural.width > 0 && natural.height > 0 { onNatural?(natural) }
             }
         }
+#if COLOUR_SCOPES
+        applyImageTint()
+#endif
         updateMode()
         if kind != 2 { requestIfSized(changed || refit) }
     }
@@ -94,7 +106,11 @@ final class SceneImageView: UIImageView {
             switch result {
             case .success(let loaded):
                 self.image = self.seeded("image-full-colour-tint") ? loaded.image.withRenderingMode(.alwaysTemplate) : loaded.image
+#if COLOUR_SCOPES
+                self.applyImageTint()
+#else
                 self.tintColor = self.image?.renderingMode == .alwaysTemplate ? self.authoredTint : nil
+#endif
                 self.natural = loaded.natural; self.decodedOnMain = loaded.decodedOnMain
                 self.updateMode(); self.setNeedsDisplay(); self.onNatural?(loaded.natural)
             case .failure(let error):

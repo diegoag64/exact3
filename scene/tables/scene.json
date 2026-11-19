@@ -463,7 +463,15 @@
     },
     {
       "name": "region",
-      "uikit": null,
+      "uikit": {
+        "feature": "accessibility",
+        "swift_flag": "LANDMARKS",
+        "element": false,
+        "container": "landmark",
+        "named": true,
+        "source": "https://developer.apple.com/documentation/uikit/uiaccessibilitycontainertype/landmark"
+      },
+      "uikit_catalogue": "admission",
       "name_from": "author",
       "control": false
     },
@@ -1126,6 +1134,7 @@
       "from": [
         "Canvas"
       ],
+      "uikit_refusal": "Canvas. Add a UIKit surface and renderer or remove the Canvas.",
       "role": "none",
       "flags": [],
       "tier": {
@@ -1171,7 +1180,15 @@
         "uikit": "Nothing",
         "painted": "Nothing"
       },
-      "presented": []
+      "presented": ["uikit"],
+      "uikit_catalogue": "admission",
+      "metadata": {
+        "title": "The selected active title becomes UIScene.title.",
+        "discard": {
+          "fields": ["description", "image", "canonical", "robots", "status", "edited"],
+          "rule": "UIKit scene metadata has no search, link preview, crawler, HTTP status or document edited projection."
+        }
+      }
     }
   ],
   "tables": [
@@ -2246,6 +2263,38 @@
       }
     },
     {
+      "name": "DocumentTitle",
+      "rows": "titles",
+      "feature": "admission",
+      "key": ["node"],
+      "fields": [
+        ["node", "u32"],
+        ["title", "str"]
+      ]
+    },
+    {
+      "name": "ColourScope",
+      "rows": "scopes",
+      "feature": "admission",
+      "presented": true,
+      "key": ["node"],
+      "fields": [
+        ["node", "u32"],
+        ["scheme", "u32", [0, 2]],
+        ["accent", "u32", [0, 2]],
+        ["light", "u32"],
+        ["dark", "u32"]
+      ],
+      "raises": {
+        "uikit": "View",
+        "painted": "Nothing"
+      },
+      "rules": {
+        "scheme": "An authored light or dark applies to the node and its descendants. An omitted or inherited value and a bound normal follow the surrounding scheme, ultimately that of the window.",
+        "accent": "An authored colour gives the node and its descendants their tint. Auto reads the window tint. Omission and inherit follow the enclosing view's tint."
+      }
+    },
+    {
       "name": "VectorPaint",
       "rows": "vectors",
       "presented": true,
@@ -2733,6 +2782,7 @@
     ]
   },
   "native_version": 18,
+  "admission_version": 19,
   "field_traits": {
     "content": [
       [
@@ -3039,7 +3089,11 @@
     "https://developer.apple.com/documentation/uikit/uialertaction/style-swift.enum",
     "https://developer.apple.com/documentation/uikit/uisheetpresentationcontroller"
   ],
+  "scope_schemes": ["inherit", "light", "dark"],
+  "scope_accents": ["inherit", "auto", "rgba"],
   "native_style_groups": {
+    "accent_color": "colour_scope",
+    "color_scheme": "colour_scope",
     "placeholder_color": "fields",
     "opacity": "effects",
     "pointer_events": "effects",
@@ -3067,6 +3121,7 @@
   "vector_version": 100,
   "typography_vector_version": 104,
   "native_vector_version": 105,
+  "admission_vector_version": 106,
   "vector_kinds": [
     {
       "name": "Svg",

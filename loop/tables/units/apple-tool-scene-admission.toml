@@ -1,0 +1,17 @@
+check = "cargo test -p exact-apple-tool --test scene_admission -- --ignored --test-threads=1"
+
+builds = "Links both UIKit simulator publications from the prepared catalogue."
+
+exclusive = ["simulator"]
+
+prebuilt = ["cache:apple-simulator"]
+
+gate = false
+
+package = "exact-apple-tool"
+
+paths = ["apple", "scene", "session/ios/src/pool.rs", "apps/caltrain/app.contract"]
+
+requires = ["xcrun --sdk iphonesimulator --show-sdk-path"]
+
+reason = "The simulator reads native metadata, the landmark order, tint, scoped traits and rotated scroll geometry, and compares an in-place scheme change with a cold publication."

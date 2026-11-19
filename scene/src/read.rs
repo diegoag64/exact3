@@ -89,8 +89,13 @@ impl Snapshot {
 
     /// The subtree under `node` in preorder, without inert subtrees when `live`.
     fn preorder(&self, node: u32, live: bool) -> Vec<u32> {
+        self.preorder_visiting(node, live, &mut || {})
+    }
+
+    fn preorder_visiting(&self, node: u32, live: bool, visit: &mut impl FnMut()) -> Vec<u32> {
         let (mut out, mut stack) = (vec![], vec![node]);
         while let Some(id) = stack.pop() {
+            visit();
             if let Some(item) = self.items.get(&id).filter(|_| !live || !self.covered.contains(&id))
             {
                 stack.extend(item.children.iter().rev());
@@ -104,6 +109,12 @@ impl Snapshot {
     /// without inert entries.
     pub fn reading_order(&self) -> Vec<u32> {
         self.roots.iter().flat_map(|&r| self.preorder(r, true)).collect()
+    }
+
+    /// Reading order with one observation per traversal step, including covered roots.
+    #[cfg(exact_scene_admission)]
+    pub fn reading_order_visiting(&self, mut visit: impl FnMut()) -> Vec<u32> {
+        self.roots.iter().flat_map(|&r| self.preorder_visiting(r, true, &mut visit)).collect()
     }
 
     /// All nodes in structural reading order, including covered entries for inspection.
@@ -230,4 +241,32 @@ impl Snapshot {
 }
 fn takes(flags: u32) -> bool {
     flags & (flag::PRESSABLE | flag::EDITABLE) != 0 && flags & flag::DISABLED == 0
+}
+
+#[cfg(exact_scene_admission)]
+impl Snapshot {
+    /// The deepest active title, with later document order winning a tie.
+    pub fn document_title(&self, order: &[u32]) -> Option<&str> {
+        let mut deepest = 0;
+        let mut winners = Ids::new();
+        for (row, _) in self.sides.titles.values() {
+            if self.inert(row.node) {
+                continue;
+            }
+            let depth = std::iter::successors(self.parent(row.node), |&id| self.parent(id)).count();
+            if depth > deepest {
+                deepest = depth;
+                winners.clear();
+            }
+            if depth == deepest {
+                winners.insert(row.node);
+            }
+        }
+        let id = match winners.len() {
+            0 => return None,
+            1 => *winners.first()?,
+            _ => *order.iter().rev().find(|id| winners.contains(id))?,
+        };
+        self.row::<DocumentTitle>(id).map(|(_, title)| title.as_str())
+    }
 }

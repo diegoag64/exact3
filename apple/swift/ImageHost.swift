@@ -11,8 +11,16 @@ extension SessionView {
 #endif
         let source = row == nil ? "" : stringBytes { exact_images_snapshot_source(snapshot.raw, id, $0) }
         let style: ExactSceneImageStyle? = snapshot.row(id, .imagestyle)
+#if COLOUR_SCOPES
+        let tint: UIColor? = style.flatMap { style in
+            guard style.tint == 1 else { return nil }
+            let colour = packedControlColour(style.light, style.dark)
+            return seeded("scope-resolves-image-in-window") ? colour.resolvedColor(with: traitCollection) : colour
+        }
+#else
         let value = traitCollection.userInterfaceStyle == .dark ? style?.dark : style?.light
         let tint = style?.tint == 1 ? value.map { n in UIColor(red: CGFloat(n >> 24 & 255)/255, green: CGFloat(n >> 16 & 255)/255, blue: CGFloat(n >> 8 & 255)/255, alpha: CGFloat(n & 255)/255) } : nil
+#endif
         let revision = snapshot.header.revision
         view.configure(source: source, kind: row?.kind ?? 0, fit: style?.fit ?? 0, tint: tint, label: snapshot.name(id), loader: imageLoader, seed: imageSeed) { [weak self, weak view] size in
             guard let self = self, let view = view, self.views[id] === view else {return}

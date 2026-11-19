@@ -98,3 +98,38 @@ pub(crate) fn record<S: Sink>(kernel: &Kernel, n: &NodeRef<'_>, sink: &mut S) ->
     }
     Ok(())
 }
+
+#[cfg(not(exact_scene_admission))]
+pub(super) use record as record_selected;
+
+#[cfg(exact_scene_admission)]
+pub(super) fn record_selected<S: Sink>(kernel: &Kernel, n: &NodeRef<'_>, sink: &mut S) -> Refusal {
+    use exact_kernel::{style::roles::is_tint_role, ColorScheme, ColorValue};
+    let s = n.style;
+    let scheme = if s.mask.has(StyleId::ColorScheme) {
+        match s.color_scheme {
+            ColorScheme::Light => ScopeScheme::Light,
+            ColorScheme::Dark => ScopeScheme::Dark,
+            ColorScheme::Normal => ScopeScheme::Inherit,
+        }
+    } else {
+        ScopeScheme::Inherit
+    };
+    let (accent, light, dark) = if s.mask.has(StyleId::AccentColor) {
+        match s.accent_color {
+            None => (ScopeAccent::Auto, 0, 0),
+            Some(ColorValue::Role(id)) if is_tint_role(id) => (ScopeAccent::Inherit, 0, 0),
+            Some(colour) => match colour.fallback() {
+                ColorValue::Fixed(c) => (ScopeAccent::Rgba, c.0, c.0),
+                ColorValue::LightDark(l, d) => (ScopeAccent::Rgba, l.0, d.0),
+                _ => return Err("accent-color needs an sRGB colour, a system role or auto; use one of those values".into()),
+            },
+        }
+    } else {
+        (ScopeAccent::Inherit, 0, 0)
+    };
+    if scheme != ScopeScheme::Inherit || accent != ScopeAccent::Inherit {
+        row(sink, ColourScope::new(n.id, scheme as u32, accent as u32, light, dark), String::new)?;
+    }
+    record(kernel, n, sink)
+}

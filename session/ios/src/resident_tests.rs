@@ -31,8 +31,8 @@ fn unpresentable_app_source_plan_is_refused_before_build() {
         error
     };
     assert_eq!(
-        refusal(r##"accent-color="#123456""##),
-        r#"UIKit cannot present [(0, "accent_color")]; remove those styles or add their scene and applier translation"#
+        refusal(r#"font-family="monospace""#),
+        r#"UIKit cannot present [(0, "font_family")]; remove those styles or add their scene and applier translation"#
     );
     let without_style = refusal("");
     assert!(

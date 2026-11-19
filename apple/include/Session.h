@@ -72,3 +72,7 @@ const uint8_t *exact_snapshot_side_text(const void *, uint32_t, uint64_t, size_t
 bool exact_session_native(void *, const ExactSceneTarget *, uint32_t, uint64_t, const uint8_t *, size_t);
 bool exact_session_native_decision(void *, ExactSceneNativeDecision *);
 #endif
+#ifdef SCENE_ADMISSION
+const uint8_t *exact_snapshot_title(const void *, size_t *);
+bool exact_snapshot_apply_measured(void *, const void *, size_t *);
+#endif

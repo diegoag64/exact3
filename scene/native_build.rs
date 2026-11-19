@@ -1,6 +1,10 @@
 //! Typed input traits and UIKit mappings declared in the scene table.
 use super::*;
 pub fn generate(table: &Value, rust: &mut String, swift: &mut String) {
+    if list(&table["tables"]).iter().any(|r| r["feature"] == "admission") {
+        enumeration(rust, swift, "ScopeScheme", list(&table["scope_schemes"]));
+        enumeration(rust, swift, "ScopeAccent", list(&table["scope_accents"]));
+    }
     if let Some(events) = table["native_events"].as_array() {
         enumeration(rust, swift, "NativeEvent", events);
     }

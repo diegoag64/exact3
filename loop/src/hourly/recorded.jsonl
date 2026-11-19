@@ -331,6 +331,7 @@
 {"command":"cargo test -p exact-store-web -- --ignored --nocapture","seconds":63.29,"build_seconds":0.07,"evidence":"measured"}
 {"command":"cargo test -p exact-store-web -- --ignored --nocapture","seconds":50.389,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -p exact-store-web -- --nocapture","seconds":3.371,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-apple-tool --test scene_admission -- --ignored --test-threads=1","seconds":306.24,"build_seconds":0.51,"evidence":"apportioned"}
 {"command":"cargo test --release -p exact-store-web -- --nocapture","seconds":0.78,"build_seconds":0.06,"evidence":"measured"}
 {"command":"cargo test --release -p exact-store-web -- --ignored --nocapture","seconds":34.29,"build_seconds":0.06,"evidence":"measured"}
 {"command":"python3 toolchain/tests/seeds.py target/toolchain-seeds","seconds":98.209,"build_seconds":0.0,"evidence":"measured"}

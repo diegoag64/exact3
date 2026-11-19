@@ -83,14 +83,14 @@ fn build_request_checks_the_plan_before_prebuilding() {
     let unsupported = staging.join("app.contract");
     fs::write(
         &unsupported,
-        "component Hello\n  view\n    text \"Hello\" accent-color=\"#123456\"\n",
+        "component Hello\n  view\n    text \"Hello\" font-family=\"monospace\"\n",
     )
     .unwrap();
     let invalid = build_request_from(&request, &unsupported, prebuild_probe);
     fs::remove_dir_all(staging).unwrap();
     assert_eq!(
         invalid.findings[0].message,
-        "UIKit cannot present accent_color on plan node 0; remove those styles or add their scene and applier translation"
+        "UIKit cannot present font_family on plan node 0; remove those styles or add their scene and applier translation"
     );
 
     let prepared = build_request_from(&request, &accepted, prebuild_probe);

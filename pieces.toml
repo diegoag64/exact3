@@ -345,7 +345,10 @@ grow = [[561, "Typed optional field, dialog, appearance, link, chrome and viewpo
   [12,"The vector-only scene refuses images before reaching their symbol catalogue; the combined selection retains it."],
   [48, "The native entry schema and both publishers carry the selected stack in order, with inactive visits outside the input projection."],
   [9, "The selected pending visit makes earlier content inert, and native chrome reads each tab stack's root."],
+  [81, "Native metadata and landmarks use their selected catalogue, and sparse colour rows carry UIKit overrides."],
   [3, "Carry authored reading direction to text and fields and combine decorative image semantics into one role row."],
+  [56, "Generate the selected scene admission catalogue and count reading-order visits in development."],
+  [10, "Select admission-only publishers outside shared panic locations for byte-identical native products."],
 ]
 ceiling = 2265 # Main plus 84 typography lines, including matching core and image catalogues.
 
@@ -418,6 +421,7 @@ grow = [
   [-15, "The keyboard and platform callbacks share the engine queue, and field values follow the changed-row pass."],
   [-14, "Remove the queue reader and reconcile dirty fields after the host completes its scheduled inputs."],
   [41, "Track delivered UIKit text, settle disabled composition commits, and post retired dialog closes once the pending dismissal answer is consumed."],
+  [206, "Selected UIKit metadata and appearance projections, named build refusals and scope visit counts."],
   [331, "The resident simulator selects a separate call listener and exchanges typed replies through its presented engine."],
   [34, "Admit the compiled plan and bake vector data before the build request can prepare its native catalogue."],
   [53, "Cache the last app-call result and accept a replacement connection after a lost response."],
@@ -426,6 +430,8 @@ grow = [
   [21, "Classify an already settled call before it enters a native delivery turn."],
   [-2, "Keep the resident listener aliases in development sources, outside the shared Swift app."],
   [20, "Apply authored reading direction to UIKit paragraphs and fields and deliver picture hits to the owning control."],
+  [156, "Resolve mounted paint and symbol tint, select scene admissions, measure traversal work and release absent whole-snapshot scopes."],
+  [-1, "Keep the whole-window appearance seed in the mounted simulator fixture."],
   [295, "Validate recorded Canvas 2D commands, refuse unsupported UIKit canvases during the build, and measure Core Graphics replay in the selected fixture."],
 ]
 # +21 buys shared Swift source/debug/object remapping and a strict generated-path ledger; Rust catalogue paths use the release wrapper.

@@ -218,6 +218,18 @@ pub const NATIVE_IMAGES_C_HEADER: &str =
 pub const NATIVE_IMAGES_SWIFT: &str =
     include_str!(concat!(env!("OUT_DIR"), "/Scene-images-native.swift"));
 
+#[cfg(feature = "native_headers")]
+pub const ADMISSION_HEADERS: [(&str, &str); 2] = [
+    (
+        include_str!(concat!(env!("OUT_DIR"), "/Scene-admission.h")),
+        include_str!(concat!(env!("OUT_DIR"), "/Scene-admission.swift")),
+    ),
+    (
+        include_str!(concat!(env!("OUT_DIR"), "/Scene-images-admission.h")),
+        include_str!(concat!(env!("OUT_DIR"), "/Scene-images-admission.swift")),
+    ),
+];
+
 #[cfg(exact_native)]
 mod presented_stack;
 #[cfg(exact_native)]

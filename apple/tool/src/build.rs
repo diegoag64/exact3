@@ -80,12 +80,24 @@ fn prebuild_piece(simulator: bool, resident: bool, calls: bool) -> Result<Vec<Pa
     *native_args.last_mut().unwrap() =
         "build.rustflags=['--cfg','exact_typography','--cfg','exact_native']".into();
     if !resident {
-        for package in ["transport", "session", "images", "inputs"] {
-            native_args[3] = format!("exact-apple-{package}");
-            archives.push(catalogue::compile(&native_args)?);
+        let mut admission_args = native_args.clone();
+        *admission_args
+            .iter_mut()
+            .find(|a| a.as_str() == "target/skelios/rust-native")
+            .unwrap() = "target/skelios/rust-admission".into();
+        *admission_args.last_mut().unwrap() =
+            "build.rustflags=['--cfg','exact_typography','--cfg','exact_native','--cfg','exact_scene_admission']".into();
+        for mut args in [native_args, admission_args] {
+            for package in ["transport", "session", "images", "inputs"] {
+                args[3] = format!("exact-apple-{package}");
+                archives.push(catalogue::compile(&args)?);
+            }
         }
-    }
-    if resident {
+        for package in ["session", "images"] {
+            typography_args[3] = format!("exact-apple-{package}");
+            archives.push(catalogue::compile(&typography_args)?);
+        }
+    } else {
         args = native_args;
         *args
             .iter_mut()
@@ -96,14 +108,9 @@ fn prebuild_piece(simulator: bool, resident: bool, calls: bool) -> Result<Vec<Pa
         } else {
             ""
         };
-        *args.last_mut().unwrap() = format!("build.rustflags=['--cfg','exact_typography','--cfg','exact_native','--cfg','exact_vectors','--cfg','exact_vector_images'{flags}]");
+        *args.last_mut().unwrap() = format!("build.rustflags=['--cfg','exact_typography','--cfg','exact_native','--cfg','exact_scene_admission','--cfg','exact_vectors','--cfg','exact_vector_images'{flags}]");
         if calls {
             args.extend(strings(&["--features", "app-calls"]));
-        }
-    } else {
-        for package in ["session", "images"] {
-            typography_args[3] = format!("exact-apple-{package}");
-            archives.push(catalogue::compile(&typography_args)?);
         }
     }
     let packages = if resident {
@@ -241,16 +248,24 @@ fn build_at(
                 return Err(Failure::finding(format!("iOS standalone development cannot answer app-source calls from {}. Open the app in a resident iOS session.", sources.join(", ")), &["exact", "open", "ios", "/"]));
             }
         }
-        let refusals = crate::selection::style_refusals(&compiled.0);
-        if !refusals.is_empty() {
-            return Err(format!(
-                "UIKit cannot present {}; remove those styles or add their scene and applier translation",
-                refusals.iter().map(|(node, name)| format!("{name} on plan node {node}")).collect::<Vec<_>>().join(", ")
-            )
-            .into());
-        }
+        // Before the kind refusals: this one names each canvas and its surface.
         crate::recorded_canvas::check_plan(&compiled.0)
             .map_err(|error| Failure::finding(error, &fix))?;
+        let mut refusals = crate::selection::kind_refusals(&compiled.0);
+        let styles = crate::selection::style_refusals(&compiled.0);
+        if !styles.is_empty() {
+            let names: Vec<_> = styles
+                .iter()
+                .map(|(node, name)| format!("{name} on plan node {node}"))
+                .collect();
+            refusals.push(format!(
+                "{}; remove those styles or add their scene and applier translation",
+                names.join(", ")
+            ));
+        }
+        if !refusals.is_empty() {
+            return Err(format!("UIKit cannot present {}", refusals.join(". ")).into());
+        }
         let vector_data = (resident.is_some() || crate::selection::native(&compiled.0, "Svg"))
             .then(|| exact_vector::bake(&compiled.0))
             .transpose()?;
@@ -312,6 +327,10 @@ fn build_at(
     let mut input_catalogue = false;
     let mut request_catalogue = false;
     let mut native_hints = resident.is_some();
+    let mut document_head = resident.is_some();
+    let mut landmarks = resident.is_some();
+    let mut colour_scopes = resident.is_some();
+    let mut scene_admission = resident.is_some();
     let mut alerts = resident.is_some();
     let mut visual_effects = resident.is_some();
     let mut snap = resident.is_some();
@@ -342,6 +361,16 @@ fn build_at(
         if appearance_acceptance {
             sources.push(root().join("apple/tool/tests/appearance/Checks.swift"));
         }
+        document_head |= crate::selection::native(&plan, "Head");
+        landmarks |= crate::selection::landmarks(&plan);
+        colour_scopes |= crate::selection::colour_scopes(&plan);
+        scene_admission = document_head || landmarks || colour_scopes;
+        if colour_scopes {
+            sources.push(root().join("apple/swift/ColourScopes.swift"));
+        }
+        if document_head {
+            sources.push(root().join("apple/swift/Head.swift"));
+        }
         hrefs |= crate::selection::hrefs(&plan);
         viewport |= crate::selection::viewport(&plan);
         nav_chrome |= crate::selection::navigation_chrome(&plan);
@@ -366,6 +395,7 @@ fn build_at(
             sources.push(root().join("apple/swift/NativeInput.swift"));
         }
         native_hints |= crate::selection::native_hints(&plan)
+            || scene_admission
             || alerts
             || visual_effects
             || snap
@@ -385,7 +415,7 @@ fn build_at(
             crate::selection::swift_registry(&bytes)?
         };
         navigation = router;
-        appearance = resident.is_some() || crate::selection::appearance(&plan);
+        appearance = colour_scopes || crate::selection::appearance(&plan);
         routed_paint = navigation && (resident.is_some() || crate::selection::emits_paint(&plan));
         text_styles = resident.is_some() || crate::selection::text_styles(&plan) || typography;
         if text_styles {
@@ -466,7 +496,7 @@ fn build_at(
         if clock {
             sources.push(root().join("apple/swift/Wake.swift"));
         }
-        if button || field {
+        if button || field || colour_scopes {
             sources.push(root().join("apple/swift/Control.swift"));
         }
         if button {
@@ -559,9 +589,16 @@ fn build_at(
         if app == "notes" {
             fs::write(bundle.join("fixtures.json"), "[]").map_err(|e| e.to_string())?;
         }
+        let admission_headers = if vectors {
+            exact_scene_images::VECTORS_ADMISSION_HEADERS
+        } else {
+            exact_scene::ADMISSION_HEADERS[usize::from(images)]
+        };
         fs::write(
             out.join("Scene.h"),
-            if vectors && native_hints {
+            if scene_admission {
+                admission_headers.0
+            } else if vectors && native_hints {
                 exact_scene_images::VECTORS_NATIVE_C_HEADER
             } else if vectors && typography {
                 exact_scene_images::VECTORS_TYPOGRAPHY_C_HEADER
@@ -584,7 +621,9 @@ fn build_at(
         .map_err(|e| e.to_string())?;
         fs::write(
             out.join("Scene.swift"),
-            if vectors && native_hints {
+            if scene_admission {
+                admission_headers.1
+            } else if vectors && native_hints {
                 exact_scene_images::VECTORS_NATIVE_SWIFT
             } else if vectors && typography {
                 exact_scene_images::VECTORS_TYPOGRAPHY_SWIFT
@@ -706,6 +745,9 @@ fn build_at(
     if native_hints {
         args.extend(strings(&["-Xcc", "-DNATIVE_HINTS"]));
     }
+    if scene_admission {
+        args.extend(strings(&["-Xcc", "-DSCENE_ADMISSION"]));
+    }
     if !development {
         args.extend(strings(&["-Xfrontend", "-disable-reflection-metadata"]));
         if !compile_only {
@@ -734,6 +776,9 @@ fn build_at(
         (nav_chrome, "NAV_CHROME"),
         (hrefs, "HREFS"),
         (viewport, "VIEWPORT"),
+        (document_head, "DOCUMENT_HEAD"),
+        (landmarks, "LANDMARKS"),
+        (colour_scopes, "COLOUR_SCOPES"),
         (
             development && app == "apple-navigation",
             "NAVIGATION_ACCEPTANCE",
@@ -797,6 +842,10 @@ fn build_at(
         sources.push(root().join("apple/swift/Observation.swift"));
     }
     if simulator {
+        if app == "scene-admission" {
+            sources.push(root().join("apple/tool/tests/scene_admission/Read.swift"));
+            args.extend(strings(&["-D", "SCENE_ADMISSION_ACCEPTANCE"]));
+        }
         if ["dialog-access", "sheet-access", "nested-sheet-access"].contains(&app) {
             sources.push(root().join("apple/tool/tests/dialog_access/Witness.swift"));
             args.extend(strings(&["-D", "DIALOG_ACCESS_FIXTURE"]));
@@ -862,12 +911,16 @@ fn build_at(
         } else {
             "session"
         };
-        let catalogue = if vectors && native_hints {
+        let catalogue = if vectors && scene_admission {
+            "rust-vectors-admission"
+        } else if vectors && native_hints {
             "rust-vectors-native"
         } else if vectors && typography {
             "rust-vectors-typography"
         } else if vectors {
             "rust-vectors"
+        } else if scene_admission {
+            "rust-admission"
         } else if native_hints {
             "rust-native"
         } else if typography {

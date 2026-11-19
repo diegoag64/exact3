@@ -262,3 +262,21 @@ fn protocol_links_preserve_the_walking_publisher() {
         "the presenter-link seed must be refused by the same publisher check"
     );
 }
+
+#[test]
+fn native_metadata_and_appearance_follow_plan_records() {
+    let prose = contract::compile(
+        "component App\n  view\n    text \"Head, region, accent-color, color-scheme and Canvas\"\n",
+    )
+    .unwrap();
+    assert!(!native(&prose, "Head"));
+    assert!(!landmarks(&prose));
+    assert!(!colour_scopes(&prose));
+    assert!(kind_refusals(&prose).is_empty());
+
+    let fixture = contract::compile(include_str!("../tests/scene_admission/app.contract")).unwrap();
+    assert!(native(&fixture, "Head"));
+    assert!(landmarks(&fixture));
+    assert!(colour_scopes(&fixture));
+    assert!(kind_refusals(&fixture).is_empty());
+}

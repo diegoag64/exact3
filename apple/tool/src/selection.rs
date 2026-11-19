@@ -166,6 +166,21 @@ pub fn native(plan: &exact_plan::Plan, kind: &str) -> bool {
         })
 }
 
+pub(crate) fn kind_refusals(plan: &exact_plan::Plan) -> Vec<String> {
+    let scene: serde_json::Value =
+        serde_json::from_str(include_str!("../../../scene/tables/scene.json"))
+            .expect("scene schema");
+    scene["kinds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|row| {
+            let reason = row["uikit_refusal"].as_str()?;
+            native(plan, row["name"].as_str().unwrap()).then(|| reason.to_owned())
+        })
+        .collect()
+}
+
 fn has_heading(plan: &exact_plan::Plan, n: &exact_plan::NodesRow) -> bool {
     n.bindings.iter().map(|id| plan.binding(id)).any(|b| {
         b.kind == exact_plan::BindingKind::Prop
@@ -247,6 +262,14 @@ pub fn image_roots(symbols: &str) -> Vec<&'static str> {
 /// names a role the table presents with that source. A role computed from data, which the
 /// build cannot read, selects it too.
 pub fn accessibility(plan: &exact_plan::Plan) -> bool {
+    accessibility_rows(plan, None)
+}
+
+pub(crate) fn landmarks(plan: &exact_plan::Plan) -> bool {
+    accessibility_rows(plan, Some("LANDMARKS"))
+}
+
+fn accessibility_rows(plan: &exact_plan::Plan, flag: Option<&str>) -> bool {
     let scene: serde_json::Value =
         serde_json::from_str(include_str!("../../../scene/tables/scene.json"))
             .expect("scene schema");
@@ -264,6 +287,7 @@ pub fn accessibility(plan: &exact_plan::Plan) -> bool {
     let rows = |key: &str| scene[key].as_array().unwrap().clone();
     let props: Vec<u64> = rows("states")
         .iter()
+        .filter(|_| flag.is_none())
         .filter_map(|s| s["prop"].as_str().and_then(id))
         .collect();
     let role = id("accessibilityRole").expect("role property");
@@ -271,6 +295,7 @@ pub fn accessibility(plan: &exact_plan::Plan) -> bool {
     for r in rows("roles")
         .iter()
         .filter(|r| r["uikit"]["feature"] == "accessibility")
+        .filter(|r| flag.is_none_or(|flag| r["uikit"]["swift_flag"] == flag))
     {
         names.push(r["name"].as_str().unwrap().to_string());
         names.extend(
@@ -286,7 +311,9 @@ pub fn accessibility(plan: &exact_plan::Plan) -> bool {
         .filter(|b| b.kind == exact_plan::BindingKind::Prop)
         .any(|b| {
             props.contains(&u64::from(b.id))
-                || (u64::from(b.id) == role && names_role(plan, b.expr, &names))
+                || (!names.is_empty()
+                    && u64::from(b.id) == role
+                    && names_role(plan, b.expr, &names))
         })
 }
 
@@ -377,6 +404,9 @@ fn native_style_group(plan: &exact_plan::Plan, group: &str) -> bool {
             && exact_scene::uikit_style(b.id.into())
                 .is_some_and(|r| scene["native_style_groups"][r.0] == group)
     })
+}
+pub(crate) fn colour_scopes(plan: &exact_plan::Plan) -> bool {
+    native_style_group(plan, "colour_scope")
 }
 pub fn snap(plan: &exact_plan::Plan) -> bool {
     native_style_group(plan, "snap")

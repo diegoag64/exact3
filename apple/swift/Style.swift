@@ -66,10 +66,24 @@ extension SessionView {
             view.layer.zPosition = CGFloat(rank?.rank ?? 0); clip(id, view)
             let slop: ExactSceneSlop? = snapshot.row(id, .slop)
             (view as? SceneControl)?.slop = seeded("drops-slop") ? .zero : slop.map { UIEdgeInsets(top:-CGFloat($0.top),left:-CGFloat($0.left),bottom:-CGFloat($0.bottom),right:-CGFloat($0.right)) } ?? .zero
+#if !COLOUR_SCOPES
             if let label = view as? UILabel { let c: ExactSceneTextColour? = snapshot.row(id, .textcolour); if !seeded("ignores-ink-row") { label.textColor = c.map { packedColour($0.light,$0.dark) } ?? .label } }
+#endif
         }
+#if COLOUR_SCOPES
+        if let label = views[id] as? UILabel, !seeded("ignores-ink-row") {
+            let ink: ExactSceneTextColour? = snapshot.row(id, .textcolour)
+            label.textColor = ink.map { packedControlColour($0.light, $0.dark) } ?? .label
+        }
+#endif
         guard let p: ExactScenePaint = snapshot.row(id,.paint) else { layers.removeValue(forKey:id)?.removeFromSuperlayer(); return }
-        let layer = layers[id] ?? CALayer(); layers[id] = layer; layer.frame = views[id]?.frame ?? placement(id)?.1 ?? n.frame; layer.contentsScale = window?.screen.scale ?? UIScreen.main.scale; layer.zPosition = CGFloat(rank?.rank ?? 0)
+#if COLOUR_SCOPES
+        let layer = (layers[id] as? ScopedPaintLayer) ?? ScopedPaintLayer()
+        layer.traitOwner = views[id] ?? placement(id)?.0 ?? self
+#else
+        let layer = layers[id] ?? CALayer()
+#endif
+        layers[id] = layer; layer.frame = views[id]?.frame ?? placement(id)?.1 ?? n.frame; layer.contentsScale = window?.screen.scale ?? UIScreen.main.scale; layer.zPosition = CGFloat(rank?.rank ?? 0)
         if let view = views[id] { view.layer.superlayer?.insertSublayer(layer,below:view.layer) }
         paint(p,n.frame.size,on:layer)
     }
@@ -87,6 +101,16 @@ extension SessionView {
     }
     func refreshAppearance() { for id in Set(views.keys).union(layers.keys) { style(id) } }
     func paint(_ p: ExactScenePaint, _ size: CGSize, on layer: CALayer) {
+#if COLOUR_SCOPES
+        let scoped = layer as? ScopedPaintLayer
+        let traits = scoped?.traitOwner?.traitCollection ?? traitCollection
+        scoped?.paintedScheme = traits.userInterfaceStyle
+        let colour: (UInt32, UInt32) -> UIColor = { light, dark in
+            self.packedControlColour(light, dark).resolvedColor(with: traits)
+        }
+#else
+        let colour = packedColour
+#endif
         let w = size.width, h = size.height
         let widths = [p.top, p.right, p.bottom, p.left].map { CGFloat(max(0, $0)) }
         let radii = [(p.top_left_x,p.top_left_y),(p.top_right_x,p.top_right_y),(p.bottom_right_x,p.bottom_right_y),(p.bottom_left_x,p.bottom_left_y)].map { (CGFloat(max(0,$0.0)),CGFloat(max(0,$0.1))) }
@@ -101,7 +125,7 @@ extension SessionView {
             b.addLine(to: CGPoint(x:x,y:y+r[0].1)); b.addCurve(to: CGPoint(x:x+r[0].0,y:y), controlPoint1: CGPoint(x:x,y:y+r[0].1*(1-k)), controlPoint2: CGPoint(x:x+r[0].0*(1-k),y:y)); b.close(); return b.cgPath
         }
         let outer = path(0,0,w,h,radii), mask = CAShapeLayer(); mask.frame = layer.bounds; mask.contentsScale = layer.contentsScale; mask.path = outer; layer.mask = mask
-        layer.backgroundColor = packedColour(p.background_light,p.background_dark).cgColor; layer.sublayers?.forEach { $0.removeFromSuperlayer() }
+        layer.backgroundColor = colour(p.background_light,p.background_dark).cgColor; layer.sublayers?.forEach { $0.removeFromSuperlayer() }
         let t = widths[0], r = widths[1], b = widths[2], l = widths[3]
         let innerRadii = [(max(0,radii[0].0-l),max(0,radii[0].1-t)),(max(0,radii[1].0-r),max(0,radii[1].1-t)),(max(0,radii[2].0-r),max(0,radii[2].1-b)),(max(0,radii[3].0-l),max(0,radii[3].1-b))]
         let ring = CGMutablePath(); ring.addRect(CGRect(origin:.zero,size:size))
@@ -116,7 +140,7 @@ extension SessionView {
         for i in 0..<4 where widths[i] > 0 {
             let edge = CAShapeLayer(), cut = CAShapeLayer(), polygon = CGMutablePath(); polygon.addLines(between:quads[i]); polygon.closeSubpath()
             for part in [edge, cut] { part.frame = own[i]; part.bounds = own[i]; part.contentsScale = layer.contentsScale }
-            edge.masksToBounds = true; edge.path = ring; edge.fillRule = .evenOdd; edge.fillColor = packedColour(colours[i].0,colours[i].1).cgColor
+            edge.masksToBounds = true; edge.path = ring; edge.fillRule = .evenOdd; edge.fillColor = colour(colours[i].0,colours[i].1).cgColor
             cut.path = polygon; edge.mask = cut; layer.addSublayer(edge)
         }
     }

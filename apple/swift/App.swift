@@ -32,6 +32,11 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         let controller = ScreenController()
         controller.location = url ?? argument("--url") ?? "exact3:///"
         let window = UIWindow(windowScene: scene)
+#if SCENE_ADMISSION_ACCEPTANCE
+        if CommandLine.arguments.contains("--scene-admission") {
+            window.tintColor = UIColor(red: 27.0 / 255, green: 110.0 / 255, blue: 71.0 / 255, alpha: 1)
+        }
+#endif
         window.rootViewController = controller
         self.window = window
         window.makeKeyAndVisible()

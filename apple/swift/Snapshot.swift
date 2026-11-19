@@ -39,5 +39,12 @@ final class Snapshot {
             throw NSError(domain: stringBytes { exact_snapshot_error(raw, $0) }, code: 1)
         }
     }
+#if DEVELOPMENT && COLOUR_SCOPES
+    func applyMeasuring(_ revision: Revision, _ work: inout [Int]) throws {
+        guard exact_snapshot_apply_measured(raw, revision.raw, &work) else {
+            throw NSError(domain: stringBytes { exact_snapshot_error(raw, $0) }, code: 1)
+        }
+    }
+#endif
     deinit { exact_snapshot_free(raw) }
 }

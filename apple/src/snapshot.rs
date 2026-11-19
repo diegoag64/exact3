@@ -286,3 +286,46 @@ pub unsafe extern "C" fn exact_snapshot_side_text(
     *count = text.len();
     text.as_ptr()
 }
+
+/// # Safety
+/// Consumer and count are live. The title is borrowed until apply. Null means absent.
+#[cfg(exact_scene_admission)]
+#[no_mangle]
+pub unsafe extern "C" fn exact_snapshot_title(raw: *const c_void, count: *mut usize) -> *const u8 {
+    let h = &*raw.cast::<Held>();
+    let title = h.scene.document_title(&h.order);
+    *count = title.map_or(0, str::len);
+    title.map_or(ptr::null(), str::as_ptr)
+}
+
+/// # Safety
+/// Consumer and revision are live and exclusive. Work points to two zeroed counters.
+#[cfg(exact_scene_admission)]
+#[no_mangle]
+pub unsafe extern "C" fn exact_snapshot_apply_measured(
+    raw: *mut c_void,
+    revision: *const c_void,
+    work: *mut usize,
+) -> bool {
+    let h = &mut *raw.cast::<Held>();
+    let r = &*revision.cast::<Revision>();
+    if let Err(error) = r.presentable(exact_scene::Host::Uikit) {
+        h.error = error;
+        return false;
+    }
+    if let Err(error) = h.scene.apply(r) {
+        h.error = format!("{error}; request a whole snapshot with Engine::refuse");
+        return false;
+    }
+    h.order = h.scene.reading_order_visiting(|| *work += 1);
+    h.all.clear();
+    let mut stack = r.children[..r.header.roots as usize].to_vec();
+    stack.reverse();
+    while let Some(id) = stack.pop() {
+        *work.add(1) += 1;
+        h.all.push(id);
+        stack.extend(h.scene.item(id).unwrap().children.iter().rev());
+    }
+    h.entries = h.scene.entries().iter().map(|(entry, _)| *entry).collect();
+    true
+}

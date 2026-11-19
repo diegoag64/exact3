@@ -135,7 +135,7 @@ pub(crate) fn record<S: Sink>(
     #[cfg(exact_native)]
     native_dialogs::record(kernel, n, facts, sink)?;
     #[cfg(exact_native)]
-    native_effects::record(kernel, n, sink)?;
+    native_effects::record_selected(kernel, n, sink)?;
     #[cfg(exact_native)]
     native_navigation::record(kernel, n, facts, sink)?;
     #[cfg(exact_vectors)]
@@ -304,7 +304,7 @@ pub(crate) fn walk_into<S: Sink>(kernel: &Kernel, facts: &Facts, sink: &mut S) -
     sink.roots(roots)?;
     while let Some((id, outlet)) = stack.pop() {
         let n = kernel.node(id).ok_or("a settled node disappeared; publish after the commit")?;
-        let item = record(kernel, &n, facts, sink)?;
+        let item = record_selected(kernel, &n, facts, sink)?;
         let key = n.props.str(PropId::NavigationKey).filter(|_| entries && outlet != 0);
         let visit = key.and_then(|k| k.parse::<u64>().ok());
         if let (Some(visit), Some(realised)) = (visit, &mut realised) {
@@ -340,4 +340,21 @@ fn text_decoration(kernel: &Kernel, node: u32) -> u32 {
         at = kernel.node(id).expect("decoration node is live").parent;
     }
     lines
+}
+
+// Keep the shared writer's panic locations stable across catalogue selection.
+#[cfg(not(exact_scene_admission))]
+pub(crate) use record as record_selected;
+
+#[cfg(exact_scene_admission)]
+pub(crate) fn record_selected<S: Sink>(
+    kernel: &Kernel,
+    n: &NodeRef<'_>,
+    facts: &Facts,
+    sink: &mut S,
+) -> Refused<Item> {
+    if n.node_type.is_metadata() {
+        return native_navigation::metadata(n, sink);
+    }
+    record(kernel, n, facts, sink)
 }

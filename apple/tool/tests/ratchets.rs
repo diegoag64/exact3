@@ -105,6 +105,9 @@ fn current_device_products_stay_within_their_ceilings() -> Result<()> {
             Err(error) => failures.push(error.to_string()),
         }
     }
+    if let Err(error) = unchanged_native_tab_bundle() {
+        failures.push(error.to_string());
+    }
     if let Err(error) = ratchets::check_against(&mut evidence, &main_ledgers) {
         failures.push(error.to_string());
     }
@@ -119,6 +122,71 @@ fn current_device_products_stay_within_their_ceilings() -> Result<()> {
     } else {
         Err(failures.join("\n").into())
     }
+}
+
+fn unchanged_native_tab_bundle() -> Result<()> {
+    use std::{collections::BTreeMap, fs, path::Path};
+    let Some(path) = std::env::var_os("EXACT_IMAGE_MAIN_PRODUCTS") else {
+        return Ok(());
+    };
+    let control: serde_json::Value =
+        serde_json::from_slice(&fs::read(path).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+    let Some(control) = control["scene-tabs-control"]["bundle"].as_str() else {
+        return Ok(());
+    };
+    let source = root().join("target/ascene1/two-tabs");
+    fs::create_dir_all(&source).map_err(|e| e.to_string())?;
+    fs::write(
+        source.join("app.json"),
+        include_str!("scene_admission/app.json"),
+    )
+    .map_err(|e| e.to_string())?;
+    let contract = source.join("app.contract");
+    fs::write(&contract, include_str!("scene_admission/two-tabs.contract"))
+        .map_err(|e| e.to_string())?;
+    let product = build::build_app_from(
+        Options {
+            simulator: false,
+            development: false,
+            reference: false,
+        },
+        "scene-tabs-control",
+        &contract,
+    )?;
+    fn files(
+        root: &Path,
+        dir: &Path,
+        result: &mut BTreeMap<std::path::PathBuf, Vec<u8>>,
+    ) -> std::io::Result<()> {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if entry.file_type()?.is_dir() {
+                files(root, &path, result)?;
+            } else {
+                result.insert(path.strip_prefix(root).unwrap().to_owned(), fs::read(path)?);
+            }
+        }
+        Ok(())
+    }
+    let control = Path::new(control);
+    let (mut main, mut lane) = (BTreeMap::new(), BTreeMap::new());
+    files(control, control, &mut main).map_err(|e| e.to_string())?;
+    files(&product.bundle, &product.bundle, &mut lane).map_err(|e| e.to_string())?;
+    let changed: std::collections::BTreeSet<_> = main
+        .keys()
+        .chain(lane.keys())
+        .filter(|key| main.get(*key) != lane.get(*key))
+        .collect();
+    if !changed.is_empty() {
+        return Err(format!("two-tab bundle differs from current main at {changed:?}").into());
+    }
+    eprintln!(
+        "two-tab app: all {} bundle files are byte-identical to current main",
+        lane.len()
+    );
+    Ok(())
 }
 
 #[test]

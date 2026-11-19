@@ -170,7 +170,7 @@ impl Receipts {
         for &id in &dirty {
             let n =
                 kernel.node(id).ok_or("a settled node disappeared; publish after the commit")?;
-            let item = walk::record(kernel, &n, facts, &mut pack)?;
+            let item = walk::record_selected(kernel, &n, facts, &mut pack)?;
             pack.item(item)?;
         }
         let (_, items, mut sides) = sides::decode(&pack.0)?;

@@ -10,6 +10,9 @@ final class FrameObserver: NSObject {
     var proxy: [String: Any] = [:]
     var ticks = 0
     var before: [[String: Any]] = []
+#if SCENE_ADMISSION_ACCEPTANCE
+    let sceneAdmission = SceneAdmissionObserver()
+#endif
 #if NAVIGATION && !RESIDENT
     var walk: [[String: Any]] = [], walkStart = CACurrentMediaTime(), walkKeyboard: WalkKeyboard?, walkNext = 0
 #endif
@@ -45,6 +48,9 @@ final class FrameObserver: NSObject {
 #if NAVIGATION && !RESIDENT
         if navigationWalk(controller) { return }
 #endif
+#if SCENE_ADMISSION_ACCEPTANCE
+        if sceneAdmission.read(self, controller, name) { return }
+#endif
         let freeing = CommandLine.arguments.contains("--free-first") && controller.sessions.count == 2
         if freeing && before.isEmpty {
             // Both sessions are written, then held until the check has captured them on screen.
@@ -70,6 +76,9 @@ final class FrameObserver: NSObject {
         ]
 #if NAVIGATION && !RESIDENT
         if !walk.isEmpty { data["walk"] = walk }
+#endif
+#if SCENE_ADMISSION_ACCEPTANCE
+        data.merge(sceneAdmission.observation(controller)) { kept, _ in kept }
 #endif
         data.merge(proxy) { kept, _ in kept }
         do {

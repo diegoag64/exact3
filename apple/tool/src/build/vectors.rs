@@ -10,6 +10,10 @@ pub(super) fn prebuild(simulator: bool) -> Result<Vec<PathBuf>> {
             "-native",
             ",'--cfg','exact_typography','--cfg','exact_native'",
         ),
+        (
+            "-admission",
+            ",'--cfg','exact_typography','--cfg','exact_native','--cfg','exact_scene_admission'",
+        ),
     ] {
         for images in [false, true] {
             let directory = format!(
