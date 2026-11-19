@@ -33,13 +33,26 @@ pub fn served(app: &Path, depth: Option<u32>, states: Option<u64>) -> OpenVerdic
     receipt(verify(app, &options, exact_session::built_carrier(), None))
 }
 
-/// The variable that seeds a session's walk with an engine that panics, for the check that a
-/// release session survives it (LLP 1177.010 W1): `restores-panic`.
+/// A named fault for the checks that must refuse it (LLP 1177.010 W1).
 pub const SEED: &str = "EXACT_VERIFY_SEED";
 
 fn seeded() -> Option<crate::Seed> {
     let named = std::env::var(SEED).ok()?;
-    (named == "restores-panic").then_some(crate::Seed::RestoresPanic)
+    match named.as_str() {
+        "restores-panic" => Some(crate::Seed::RestoresPanic),
+        "request-skips-presentation" if cfg!(debug_assertions) => {
+            Some(crate::Seed::RequestSkipsPresentation)
+        }
+        "result-redirects-duplicate" if cfg!(debug_assertions) => {
+            Some(crate::Seed::ResultRedirectsDuplicate)
+        }
+        "termination-omits-render" if cfg!(debug_assertions) => {
+            Some(crate::Seed::TerminationOmitsRender)
+        }
+        "timer-skips-deadline" if cfg!(debug_assertions) => Some(crate::Seed::TimerSkipsDeadline),
+        "url-uses-live" if cfg!(debug_assertions) => Some(crate::Seed::UrlUsesLive),
+        _ => None,
+    }
 }
 
 /// The verdict a handle keeps for a receipt, or for why there is none.

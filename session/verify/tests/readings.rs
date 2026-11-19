@@ -26,12 +26,14 @@ fn readings() {
             let mut adapter = exact_engine_carrier::Adapter(caltrain_data::Caltrain);
             Box::new(move |s: &str, a: &[u8]| adapter.answer(s, a)) as Box<dyn Answers>
         });
+        let start = Instant::now();
         let r = verify(&app, &Options::default(), exact_session::built_carrier(), answers);
+        let total = start.elapsed().as_secs_f64() * 1e3;
         let r = r.unwrap();
         let (Outcome::Held { evidence } | Outcome::False { evidence, .. }) =
-            r.claim(Fact::Reachability).outcome()
+            r.claim(Fact::NoRuntimeError).outcome()
         else {
-            panic!("reachability is decided")
+            panic!("runtime errors are checked")
         };
         let (Evidence::Tested(w) | Evidence::Exhaustive(w)) = evidence else { panic!() };
         let forks = w.events + w.roots.len() as u64;
@@ -72,7 +74,7 @@ fn readings() {
             ),
         };
         println!(
-            "{name}: {} states, {} inputs, depth {} of {}, {} cut, {} ms, {:.1} states/s, {:.2} ms a fork ({parts}); {}",
+            "{name}: {} states, {} inputs, depth {} of {}, {} cut, {} ms walk, {total:.2} ms total, {:.1} states/s, {:.2} ms a fork ({parts}); {}",
             w.states,
             w.events,
             w.deepest,

@@ -1,0 +1,15 @@
+routes nav
+  old "/"
+    next "/next"
+
+shape Item
+  title: string
+
+source load(id: string) as shape Item
+  url "https://fixture.example/{id}"
+
+component Results
+  derive route = top(nav).name
+  resource item = load(route) as shape Item else empty()
+  view
+    text item.title testId="item"

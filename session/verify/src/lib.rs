@@ -2,18 +2,21 @@
 //! session already takes, and a receipt whose every claim states its evidence (LLP 1172.024
 //! V4, V13). The walk opens the app's declared routes from launch and, in each state it
 //! reaches, presses each control that takes a press, scrolls each list and scroll view to its
-//! end and goes Back, each a fresh engine replayed from launch. The three facts it
-//! checks are absence of runtime errors, controls and reachability. It reports four
-//! other facts as unknown, each naming what would decide it. A fresh session replays a
-//! false claim's counterexample before the claim is reported.
+//! end and goes Back, each a fresh engine replayed from launch. It checks runtime errors,
+//! controls, reachability and cold URL round trips. A fresh session replays a false claim's
+//! counterexample before the claim is reported.
 #![forbid(unsafe_code)]
 mod authored;
 mod child;
 mod facts;
+mod failure_view;
 mod key;
 mod replay;
+mod requests;
+mod results;
 mod seed;
 mod served;
+mod urls;
 mod walk;
 mod world;
 
@@ -85,6 +88,24 @@ pub enum Seed {
     /// The engine panics where the location table refuses a pushed URL, in the walk and in
     /// the session that replays it.
     RestoresPanic,
+    /// Uses the live URL projection as its own cold control.
+    UrlUsesLive,
+    /// Reports a hidden failure as presented.
+    RequestSkipsPresentation,
+    /// A duplicate uses another release's live capability.
+    ResultRedirectsDuplicate,
+    /// Omits render work from the missing compiler obligation.
+    TerminationOmitsRender,
+    /// Skips the engine's next due timer.
+    TimerSkipsDeadline,
+    #[cfg(test)]
+    TimerExtraInput,
+    #[cfg(test)]
+    ResultExtraArrival,
+    #[cfg(test)]
+    RequestExtraFailure,
+    #[cfg(test)]
+    UrlExtraOpen,
 }
 
 /// Why no receipt was made.
@@ -151,6 +172,7 @@ fn walked(
     roots.extend(routes.iter().map(|r| r.url.clone()));
     let roots = roots.iter().enumerate().filter(|(i, u)| !roots[..*i].contains(u));
     let roots: Vec<String> = roots.map(|(_, u)| u.clone()).collect();
+    let url_projection = urls::Projection::new(plan)?;
     let calls = !Interim::app_sources(&plan.encode())?.is_empty();
     if calls && matches!(options.built, Built::Host(_)) {
         return Err("a host's build of an engine with app calls is not walked: walk it as the session builds it".into());
@@ -161,29 +183,34 @@ fn walked(
         (true, Some(answers)) => World::new(Some(answers)),
         (true, None) => World::new(Some(Box::new(Process::start(carrying(app)?())?))),
     };
+    let context = walk::Context { router: &router, journal: &journal, urls: &url_projection, plan };
     let walk = match (calls, options.seed, options.built) {
         (_, _, Built::Host(build)) => {
             let bytes = plan.encode();
             let make = || build(&bytes, SESSION);
-            walk::walk(&make, &mut world, &roots, (&router, &journal), options)?
+            walk::walk(&make, &mut world, &roots, &context, options)?
         }
         (false, Some(Seed::RestoresPanic), _) => {
             let make = || Interim::compiled(compiled, SESSION).map(seed::Panics);
-            walk::walk(&make, &mut world, &roots, (&router, &journal), options)?
+            walk::walk(&make, &mut world, &roots, &context, options)?
         }
         (false, ..) => {
             let make = || Interim::compiled(compiled, SESSION);
-            walk::walk(&make, &mut world, &roots, (&router, &journal), options)?
+            walk::walk(&make, &mut world, &roots, &context, options)?
         }
         (true, ..) => {
             let make = || Calling::<AppSources>::compiled(compiled, SESSION);
-            walk::walk(&make, &mut world, &roots, (&router, &journal), options)?
+            walk::walk(&make, &mut world, &roots, &context, options)?
         }
     };
     let replay = |path: &[walk::Input], panics| {
         replay::replay(app, carrying.clone(), (path, panics), (&router, &journal), options.seed)
     };
-    let claims = facts::claims(&walk, &routes, &replay, options);
+    let urls = walk.urls.claim(&walk.walked, &replay, app, carrying.clone(), plan);
+    let requests =
+        walk.requests.claim(&walk.walked, &replay, app, carrying.clone(), &context, calls);
+    let single_results = walk.results.claim(&walk.walked, app, carrying.clone(), &context, calls);
+    let claims = facts::claims(&walk, &routes, &replay, options, [urls, requests, single_results]);
     let properties =
         tests.iter().map(|t| authored::check(t, app, compiled, options, calls, &journal)).collect();
     let engine = match options.built {
@@ -192,8 +219,12 @@ fn walked(
     };
     let mut world = vec![
         engine.to_string(),
-        "HTTP requests stay outstanding: no answer, failure or timeout arrives".into(),
-        "time does not move".into(),
+        "HTTP is withheld in the main walk; separate worlds inject failures and late, duplicate and newer-first HTTP replies".into(),
+        if plan.timers.is_empty() {
+            "time does not move".into()
+        } else {
+            "the walk may take the next engine deadline when the plan declares timers".into()
+        },
     ];
     if calls {
         world.push("each app call is answered by the app's carrier once per source and arguments, and that answer is kept".into());

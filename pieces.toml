@@ -575,6 +575,11 @@ grow = [
   [7, "Forwards the development style reader"],
   [3, "The verifier's seeded engine forwards the same state schema reader."],
   [158, "Directed tests verify recorded text inputs and compare the final tap’s release count, method, URL and JSON body, preserving decimal precision and detecting duplicate fields."],
+  [511, "Open each reached URL in a fresh engine, read the declared route projection, and confirm mismatches with a generated Contract test through a fresh session."],
+  [541, "Replay live HTTP releases under each failure kind, inspect failure bindings in settled views, and replay a missing named view through the session."],
+  [420, "Deliver HTTP packets late, twice and newer-first, compare refused deliveries with the state before them, and expose a capability replay gap across restore."],
+  [14, "State the input and total-work analysis needed for a compile-time termination verdict."],
+  [71, "Offer the next declared timer deadline, retain pending time in the merge key, and replay clock inputs."],
 ]
 
 [[piece]]

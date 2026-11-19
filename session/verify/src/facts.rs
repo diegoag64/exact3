@@ -1,5 +1,4 @@
-//! The walk checks three facts of LLP 1172.024 V4. The receipt states the other four
-//! as unknown, each with the obligation that would decide it.
+//! Evidence for the facts of LLP 1172.024 V4.
 use crate::replay::Reached;
 use crate::walk::{Input, Walk};
 use crate::{Options, Seed};
@@ -33,7 +32,13 @@ struct Refute<'a> {
 const RUNNER: &str =
     "the hostless engine's runner is the one a host runs (LLP 1172.024 §1.2 item 3)";
 
-pub fn claims(walk: &Walk, routes: &[Route], replay: Replay, options: &Options) -> Vec<Claim> {
+pub fn claims(
+    walk: &Walk,
+    routes: &[Route],
+    replay: Replay,
+    options: &Options,
+    outcomes: [Claim; 3],
+) -> Vec<Claim> {
     let seeded = |s| options.seed == Some(s);
     let misplaced = seeded(Seed::Misplaced);
     let refute = Refute { walk, replay, misplaced };
@@ -42,20 +47,29 @@ pub fn claims(walk: &Walk, routes: &[Route], replay: Replay, options: &Options) 
         controls(walk, &refute),
         reachability(walk, routes, &refute),
     ];
-    let unknown = [
-        (Fact::Termination, "the compiler's bound on every action, derive and render, naming any input that could exceed it"),
-        (Fact::Urls, "every reached state's URL opened cold and giving the same state back (P10)"),
-        (Fact::Requests, "a world that fails each request the app releases, and the state its failure path shows (V3)"),
-        (Fact::SingleResults, "a world that delivers answers late, twice and out of order (V3; LLP 1172.000 E19)"),
-    ];
-    for (fact, obligation) in unknown {
-        let detail = "not checked by the hostless walk".to_string();
-        claims.push(Claim::unknown(fact, obligation.into(), detail));
-    }
+    claims.extend(outcomes);
+    claims.push(termination(options.seed));
     if seeded(Seed::OmitsFact) {
-        claims.pop();
+        claims.retain(|claim| claim.fact() != Fact::SingleResults);
     }
     claims
+}
+
+fn termination(seed: Option<Seed>) -> Claim {
+    let bodies = if seed == Some(Seed::TerminationOmitsRender) {
+        "actions and derives"
+    } else {
+        "actions, derives and renders"
+    };
+    let obligation = format!(
+        "a compiler validator that propagates admitted input cardinalities through nested list operations and through {bodies}, bounds their total work, and names source inputs that can exceed it"
+    );
+    let list_steps = exact_runner::vm::MAX_LIST_STEPS;
+    let steps = format!("{},{:03}", list_steps / 1000, list_steps % 1000);
+    let detail = format!(
+        "Contract refuses recursive functions and components, and plan validation checks forward-only bytecode with list callbacks bounded by the length of their inputs. The runner refuses an evaluation past {steps} list steps. The compiler does not determine whether an admitted input reaches that limit or bound the total render work."
+    );
+    Claim::unknown(Fact::Termination, obligation, detail)
 }
 
 /// The evidence of the walk, and a false claim when its counterexample replays; when it

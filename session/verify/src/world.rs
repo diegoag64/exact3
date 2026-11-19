@@ -1,8 +1,8 @@
 //! The world the walk runs in. HTTP requests stay outstanding. Each app call (LLP 1172.005
 //! E20) is answered by the app's carrier the first time its source and arguments are asked,
 //! and that answer is reused for every later ask: one fixed world.
-use crate::key::Work;
-use exact_engine_api::{CallFailure, CallFailureKind, Engine, Reply};
+use crate::key;
+use exact_engine_api::{CallFailure, CallFailureKind, Engine, Reply, Work};
 use exact_engine_carrier::{Asked, Carrier, Heard};
 use exact_session::Carries;
 use std::collections::BTreeMap;
@@ -68,6 +68,60 @@ pub struct World {
     kept: BTreeMap<(String, Vec<u8>), Reply>,
 }
 
+/// Released work carried in one fork. Tickets of the last input are in release order.
+pub struct Released<C> {
+    pub pending: BTreeMap<u64, Work<C>>,
+    pub latest: Vec<u64>,
+    pub retired: BTreeMap<u64, Work<C>>,
+    pub earlier: BTreeMap<u64, u64>,
+    last_by_target: BTreeMap<String, u64>,
+    last: Option<u64>,
+}
+
+impl<C> Default for Released<C> {
+    fn default() -> Self {
+        Self {
+            pending: BTreeMap::new(),
+            latest: vec![],
+            retired: BTreeMap::new(),
+            earlier: BTreeMap::new(),
+            last_by_target: BTreeMap::new(),
+            last: None,
+        }
+    }
+}
+
+impl<C> Released<C> {
+    fn release(&mut self, ticket: u64, work: Work<C>) {
+        if let Some(earlier) = self.last_by_target.insert(work.target.clone(), ticket).or(self.last)
+        {
+            self.earlier.insert(ticket, earlier);
+        }
+        self.last = Some(ticket);
+        self.latest.push(ticket);
+        self.pending.insert(ticket, work);
+    }
+
+    fn cancel(&mut self, ticket: u64) {
+        if let Some(work) = self.pending.remove(&ticket) {
+            self.retired.insert(ticket, work);
+        }
+    }
+
+    pub fn get(&self, ticket: u64) -> Option<&Work<C>> {
+        self.pending.get(&ticket).or_else(|| self.retired.get(&ticket))
+    }
+
+    pub fn key(&self) -> key::Work {
+        self.pending
+            .iter()
+            .map(|(&ticket, w)| {
+                (ticket, (w.method.clone(), w.url.clone(), w.target.clone(), w.body.clone()))
+            })
+            .collect()
+    }
+}
+
 /// Rounds of calls one input may cause before the walk calls them unsettled.
 const ROUNDS: usize = 64;
 
@@ -82,15 +136,15 @@ impl World {
     pub fn settle<E: Engine + Carries>(
         &mut self,
         engine: &mut E,
-        work: &mut Work,
+        work: &mut Released<E::Capability>,
     ) -> Result<(), String> {
         for _ in 0..ROUNDS {
             for w in engine.take_work() {
                 let info = E::info(&w.capability);
-                work.insert(info.ticket, (w.method, w.url, w.target, w.body));
+                work.release(info.ticket, w);
             }
             for ticket in engine.take_cancelled() {
-                work.remove(&ticket);
+                work.cancel(ticket);
             }
             let calls = engine.take_calls();
             if calls.is_empty() {

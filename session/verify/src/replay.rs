@@ -7,7 +7,8 @@ use crate::child::Journal;
 use crate::key::{self, Work};
 use crate::walk::Input;
 use crate::Seed;
-use exact_engine_api::{Engine, Viewport};
+use contract_syntax::{Step, TapForm};
+use exact_engine_api::{Answered, Engine, Event, Question, Verdict, Viewport};
 use exact_session::api::{Answer, Code, Op, Range, Refused, Until};
 use exact_session::client::Client;
 use exact_session::{Carrying, Hosts, Started};
@@ -43,6 +44,19 @@ pub fn replay(
     if let Some(reached) = journal.ended(&named).filter(|_| panics) {
         return Ok(reached.clone());
     }
+    let last = path.len() - panics as usize;
+    with_session(app, carrying, seed, |client| {
+        let reached = drive(client, path.split_at(last), router, (journal, &named))?;
+        Ok((reached, panics))
+    })
+}
+
+pub(crate) fn with_session<T>(
+    app: &Path,
+    carrying: Carrying,
+    seed: Option<Seed>,
+    run: impl FnOnce(&mut Client) -> Result<(T, bool), String>,
+) -> Result<T, String> {
     let dir = Dir(fresh()?);
     let started = match seed {
         Some(Seed::RestoresPanic) => {
@@ -55,17 +69,15 @@ pub fn replay(
     let Started::New(handle) = started else {
         return Err("a session already answered at a fresh directory".into());
     };
-    let last = path.len() - panics as usize;
-    let reached = drive(&dir.0, path.split_at(last), router, (journal, &named));
-    if panics && reached.is_ok() {
-        // The session ended with its engine: there is nothing to close.
-        return reached;
+    let reached = Client::connect(&dir.0).map_err(|e| e.to_string()).and_then(|mut c| run(&mut c));
+    if matches!(&reached, Ok((_, true))) {
+        return reached.map(|(value, _)| value);
     }
     let closed = exact_session::close(&dir.0).map_err(|r| r.message);
     if closed.is_ok() {
         handle.join();
     }
-    let reached = reached?;
+    let (reached, _) = reached?;
     closed.map(|()| reached)
 }
 
@@ -94,16 +106,15 @@ pub(crate) fn fresh() -> Result<PathBuf, String> {
 /// Give the session `path`, read the state it reaches, then give it `ending`, which must end
 /// it.
 fn drive(
-    dir: &Path,
+    client: &mut Client,
     (path, ending): (&[Input], &[Input]),
     router: &str,
     (journal, named): (&Journal, &str),
 ) -> Result<Reached, String> {
-    let mut client = Client::connect(dir).map_err(|e| e.to_string())?;
     let refused = |r: Refused| r.message;
     for input in path {
-        send(&mut client, input).map_err(refused)?;
-        settle(&client)?;
+        send(client, input).map_err(refused)?;
+        settle(client)?;
     }
     let checkpoint = client.checkpoint();
     let Answer::Record(turns) = client.call(Op::Record(Range::Since(None))).map_err(refused)?
@@ -112,6 +123,25 @@ fn drive(
     };
     let inputs = turns.iter().map(|t| t.input.to_string());
     let inputs = inputs.filter(|i| !i.starts_with("deliver")).collect();
+    let observed = observe(client, router)?;
+    let mut inputs: Vec<String> = inputs;
+    if !ending.is_empty() {
+        // Where a panic ends the process, this is all of the replay an earlier one reached.
+        let mut all = inputs.clone();
+        all.extend(ending.iter().map(Input::to_string));
+        let reached = Reached { key: observed.key, checkpoint: checkpoint.clone(), inputs: all };
+        journal.reached(named, &reached);
+    }
+    for input in ending {
+        match send(client, input) {
+            Err(r) if r.code == Code::Closed => inputs.push(input.to_string()),
+            other => return Err(format!("`{input}` did not end the session: {other:?}")),
+        }
+    }
+    Ok(Reached { key: observed.key, checkpoint, inputs })
+}
+
+pub(crate) fn observe(client: &mut Client, router: &str) -> Result<key::Observed, String> {
     let url = client.url();
     let writes = client.turns(0).into_iter().flat_map(|t| t.writes);
     let work: Work = (client.outstanding().into_iter())
@@ -131,22 +161,64 @@ fn drive(
     });
     // The key is all a replay reads; what the state offers is the walk's.
     let writes = writes.map(|w| (w.slot, w.value));
-    let observed = key::observe(url, shown, writes, work, router, vec![])?;
-    let mut inputs: Vec<String> = inputs;
-    if !ending.is_empty() {
-        // Where a panic ends the process, this is all of the replay an earlier one reached.
-        let mut all = inputs.clone();
-        all.extend(ending.iter().map(Input::to_string));
-        let reached = Reached { key: observed.key, checkpoint: checkpoint.clone(), inputs: all };
-        journal.reached(named, &reached);
-    }
-    for input in ending {
-        match send(&mut client, input) {
-            Err(r) if r.code == Code::Closed => inputs.push(input.to_string()),
-            other => return Err(format!("`{input}` did not end the session: {other:?}")),
+    key::observe(url, shown, writes, work, router, vec![])
+}
+
+pub(crate) fn test_steps(inputs: &[String]) -> Result<Vec<String>, String> {
+    inputs
+        .iter()
+        .map(|input| {
+            if let Some(url) = input.strip_prefix("open ") {
+                Ok(format!("at {}", quote(url)))
+            } else if let Some(target) =
+                input.strip_prefix("press ").filter(|t| !t.starts_with("node "))
+            {
+                Ok(format!("tap {}", quote(target)))
+            } else if input == "back" || input.starts_with("clock +") {
+                Ok(input.clone())
+            } else {
+                Err(format!("Contract needs a named test step for `{input}`"))
+            }
+        })
+        .collect()
+}
+
+pub(crate) fn quote(text: &str) -> String {
+    serde_json::to_string(text).expect("a string serializes")
+}
+
+pub(crate) fn test_step(client: &Client, step: &Step) -> Result<(), String> {
+    let call = |op| client.call(op).map_err(|r| r.message);
+    let event = match step {
+        Step::At { location, .. } => {
+            if !matches!(call(Op::Open(location.clone()))?, Answer::Opened(Ok(_))) {
+                return Err(format!("the Contract test could not open {location}"));
+            }
+            return settle(client);
         }
+        Step::Tap { form: TapForm::Press, target, modifiers, .. } if modifiers.is_empty() => {
+            let find = Question::Find { test_id: target.clone() };
+            let Answer::Answered(Answered::Node(Some(node))) = call(Op::Sync(find))? else {
+                return Err(format!("the Contract test found no control {target:?}"));
+            };
+            Event::Press { node }
+        }
+        Step::Back { .. } => Event::Back,
+        Step::Clock { arg, .. } => {
+            let by_ms = arg
+                .strip_prefix('+')
+                .and_then(|ms| ms.parse::<f64>().ok())
+                .filter(|ms| ms.is_finite() && *ms >= 0.)
+                .ok_or("the replay needs a finite nonnegative clock advance")?;
+            Event::Clock { by_ms: Some(by_ms) }
+        }
+        Step::BeforeData { .. } => return Ok(()),
+        _ => return Err(format!("the Contract test cannot replay {}", step.kind())),
+    };
+    if !matches!(call(Op::Input(event))?, Answer::Verdict(Verdict::Accepted)) {
+        return Err(format!("the Contract test's {} was refused", step.kind()));
     }
-    Ok(Reached { key: observed.key, checkpoint, inputs })
+    settle(client)
 }
 
 fn send(client: &mut Client, input: &Input) -> Result<(), Refused> {
@@ -163,7 +235,7 @@ fn send(client: &mut Client, input: &Input) -> Result<(), Refused> {
 }
 
 /// Wait until no app call is outstanding: the carrier answers off the session's thread.
-fn settle(client: &Client) -> Result<(), String> {
+pub(crate) fn settle(client: &Client) -> Result<(), String> {
     loop {
         let Ok(Answer::Calls(calls)) = client.call(Op::Calls) else {
             return Err("the session did not list its calls".into());

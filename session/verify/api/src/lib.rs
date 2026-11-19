@@ -149,9 +149,25 @@ pub struct Counterexample {
 pub struct Replayed {
     inputs: Vec<String>,
     checkpoint: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    test_contract: Option<String>,
 }
 
 impl Replayed {
+    /// Attach the Contract test only after its failing assertion was replayed.
+    pub fn with_test_contract(
+        mut self,
+        source: String,
+        inputs: &[String],
+        checkpoint: &str,
+    ) -> Result<Self, String> {
+        if self.inputs != inputs || self.checkpoint != checkpoint {
+            return Err("the Contract test reached a different session checkpoint".into());
+        }
+        self.test_contract = Some(source);
+        Ok(self)
+    }
+
     /// Confirm the recorded inputs and the observation that violated an authored assertion.
     pub fn observed<T: Eq>(
         first: (&[String], &T),
@@ -161,7 +177,7 @@ impl Replayed {
         if first != (again.0.as_slice(), &again.1) {
             return Err("the fresh session did not repeat the inputs and released requests".into());
         }
-        Ok(Self { inputs: again.0, checkpoint })
+        Ok(Self { inputs: again.0, checkpoint, test_contract: None })
     }
 }
 
@@ -178,7 +194,7 @@ impl Counterexample {
             let inputs = self.inputs.join("; ");
             return Err(format!("the counterexample `{inputs}` does not replay: a fresh session reaches state {session:016x}, the walk {walk:016x}"));
         }
-        Ok(Replayed { inputs: recorded, checkpoint })
+        Ok(Replayed { inputs: recorded, checkpoint, test_contract: None })
     }
 }
 
@@ -372,6 +388,11 @@ impl<F: Display> Display for Claim<F> {
         write!(f, "; {}", self.detail)?;
         if !self.assumes.is_empty() {
             write!(f, "; assumes {}", self.assumes.join(", "))?;
+        }
+        if let Outcome::False { counterexample, .. } = &self.outcome {
+            if let Some(source) = &counterexample.test_contract {
+                write!(f, "\n{source}")?;
+            }
         }
         Ok(())
     }

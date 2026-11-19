@@ -3051,11 +3051,9 @@ exact verify: Check the facts every app gets, hostless, and print a receipt of t
 
 Usage: exact verify [--depth <integer>] [--states <integer>] [--handle]
 
-A fresh hostless walk opens each route, presses controls, scrolls lists and
-goes Back within the given bounds. It checks runtime errors, control roles
-and names, and reachability. The receipt names the evidence for each fact
-and what would decide each unknown. A walk is exhaustive within its depth
-only if it merged no paths and cut none.
+A bounded walk checks errors, controls, reachability, cold URLs, HTTP
+failures and single results. A receipt names evidence and unknown obligations.
+Exhaustive walks merge and cut no paths within their depth.
 In app.test.contract, use `at`, `before data`, and taps or text inputs.
 After the final tap, `expect no requests` checks for zero releases.
 `expect request PATCH "https://example.org/notes/1" {"title":""}` checks
@@ -3144,6 +3142,10 @@ Its result, when it passes:
             "type": "string"
           },
           "type": "array"
+        },
+        "test_contract": {
+          "description": "A failing Contract test replayed by the session.",
+          "type": "string"
         }
       },
       "required": [

@@ -19,16 +19,19 @@ fn with_replays(mut outcome: Outcome) -> Outcome {
 fn replay_argv(input: &str) -> Option<Vec<String>> {
     let positional =
         |s: &str| (s == "-" || !s.starts_with('-')) && !crate::table::HOSTS.contains(&s);
-    let mut argv = vec!["exact".into()];
     if input == "back" {
-        argv.push("back".into());
-        return Some(argv);
+        return Some(vec!["exact".into(), "back".into()]);
     }
     let (op, arg) = input.split_once(' ')?;
-    argv.push(op.into());
+    let mut argv = vec!["exact".into(), op.into()];
     match op {
         "open" if positional(arg) => argv.push(arg.into()),
         "press" if positional(arg) && !arg.starts_with("node ") => argv.push(arg.into()),
+        "clock" => {
+            let ms: f64 = arg.strip_prefix('+')?.parse().ok()?;
+            (ms.is_finite() && ms >= 0.).then_some(())?;
+            argv.push(arg.into());
+        }
         "type" => {
             // The journal writes the text as a JSON string. A test ID can contain spaces.
             let (target, text) = arg.match_indices(" \"").find_map(|(i, _)| {
@@ -36,9 +39,7 @@ fn replay_argv(input: &str) -> Option<Vec<String>> {
                     .ok()
                     .map(|text| (&arg[..i], text))
             })?;
-            if !positional(target) {
-                return None;
-            }
+            let target = positional(target).then_some(target)?;
             argv.extend([target.into(), format!("--text={text}")]);
         }
         _ => return None,
@@ -62,14 +63,11 @@ fn replays(result: &Value) -> Vec<exact_op::Next> {
         let why = format!(
             "replays the {fact} counterexample from launch, in a session with no other journal"
         );
-        for argv in commands.into_iter().flatten() {
-            let why = why.clone();
-            next.push(exact_op::Next {
-                argv,
-                why,
-                applicability: Applicability::None,
-            });
-        }
+        next.extend(commands.into_iter().flatten().map(|argv| exact_op::Next {
+            argv,
+            why: why.clone(),
+            applicability: Applicability::None,
+        }));
     }
     next
 }

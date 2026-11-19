@@ -113,8 +113,14 @@ impl exact_session::Provenance for Panics {
     }
 }
 
-impl crate::walk::Scrolls for Panics {
+impl crate::walk::Inspect for Panics {
     fn scrollable(&self) -> Vec<u32> {
         self.0.scrollable()
+    }
+    fn deadline(&self) -> Option<exact_engine_api::Deadline> {
+        exact_engine_api::Deadlines::deadline(&self.0)
+    }
+    fn failure_read(&self, target: crate::requests::Target) -> Result<bool, String> {
+        crate::requests::failure_read(&self.0, target)
     }
 }

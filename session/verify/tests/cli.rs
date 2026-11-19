@@ -11,6 +11,9 @@ use std::process::Command;
 mod schema;
 
 fn exact() -> PathBuf {
+    if let Some(binary) = std::env::var_os("EXACT_VERIFY_TEST_BINARY") {
+        return binary.into();
+    }
     if std::env::var_os("EXACT_SESSION_TEST_PREBUILT").is_none() {
         let built = Command::new(env!("CARGO"))
             .args(["build", "--quiet", "-p", "exact-cli", "--bins"])
@@ -23,7 +26,15 @@ fn exact() -> PathBuf {
 }
 
 fn run(dir: &Path, words: &[&str]) -> Value {
-    let out = Command::new(exact()).args(words).arg("--json").current_dir(dir).output().unwrap();
+    run_seeded(dir, words, None)
+}
+
+fn run_seeded(dir: &Path, words: &[&str], seed: Option<&str>) -> Value {
+    let mut command = Command::new(exact());
+    if let Some(seed) = seed {
+        command.env(exact_session_verify::SEED, seed);
+    }
+    let out = command.args(words).arg("--json").current_dir(dir).output().unwrap();
     let envelope: Value = serde_json::from_slice(&out.stdout).expect("an envelope");
     assert_eq!(out.status.code(), envelope["exit_code"].as_i64().map(|c| c as i32));
     let ops = Command::new(exact()).args(["ops", "verify", "--json"]).output().unwrap();
@@ -88,7 +99,7 @@ fn hello_passes_with_its_receipt() {
         (envelope["verdict"].as_str(), envelope["exit_code"].as_i64()),
         (Some("pass"), Some(0))
     );
-    assert_eq!(envelope["result"]["verdict"], "verified (hostless): 3 held, 0 false, 4 unknown");
+    assert_eq!(envelope["result"]["verdict"], "verified (hostless): 6 held, 0 false, 1 unknown");
     assert_eq!(listed(&hello.0), before);
 }
 
@@ -112,7 +123,7 @@ fn a_handle_answers_at_once_and_wait_takes_the_receipt() {
     let envelope = run(&app.0, &["verify", "--handle"]);
     let handle = envelope["result"]["handle"]["handle"].as_str().unwrap().to_string();
     let waited = run(&app.0, &["wait", &handle, "--within", "60000"]);
-    assert_eq!(waited["result"]["verdict"], "verified (hostless): 3 held, 0 false, 4 unknown");
+    assert_eq!(waited["result"]["verdict"], "verified (hostless): 6 held, 0 false, 1 unknown");
 }
 
 fn run_any(dir: &Path, words: &[&str]) -> Value {
@@ -194,7 +205,7 @@ fn seeded_lost_clear_replays_each_edit_and_reports_the_missing_patch() {
     let app = Copy::of("../../apps/notes", "lost-clear");
     let good = run(&app.0, &["verify"]);
     assert_eq!(
-        good["result"]["verdict"], "verified (hostless): 6 held, 0 false, 4 unknown",
+        good["result"]["verdict"], "verified (hostless): 8 held, 0 false, 2 unknown",
         "{good:#}"
     );
 
@@ -277,4 +288,259 @@ fn an_option_like_edit_replays_as_a_value() {
         last = serde_json::from_slice(&out.stdout).unwrap();
     }
     assert_eq!(last["result"]["released"][0]["body"], r#"{"id":"1","title":"--text"}"#);
+}
+
+fn fact<'a>(receipt: &'a Value, name: &str) -> &'a Value {
+    receipt["result"]["claims"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|claim| claim["fact"] == name)
+        .unwrap()
+}
+
+#[test]
+fn url_cold_open_keeps_the_declared_context_and_leaves_local_state_out() {
+    let bad = Copy::of("tests/apps/url-context-lost", "lost-context");
+    let good = Copy::of("tests/apps/url-round-trip", "round-trip");
+    let failed = run(&bad.0, &["verify", "--depth", "1"]);
+    let held = run(&good.0, &["verify", "--depth", "2"]);
+    let failed = fact(&failed, "urls");
+    let held = fact(&held, "urls");
+    url_context_mismatch(failed).unwrap();
+    assert_eq!(held["verdict"], "held", "{held}");
+    assert_eq!(failed["counterexample"]["inputs"], serde_json::json!(["open /", "press show"]));
+    assert!(failed["counterexample"]["test_contract"]
+        .as_str()
+        .unwrap()
+        .contains("expect state nav.tab == \"shop\""));
+    assert!(failed["detail"].as_str().unwrap().contains("/products/7"));
+    assert_eq!(held["evidence"]["walk"]["depth"], 2);
+    assert_eq!(held["evidence"]["kind"], "tested");
+}
+
+#[test]
+fn seeded_url_comparing_the_live_state_to_itself_is_refused() {
+    if !cfg!(debug_assertions) || std::env::var_os("EXACT_VERIFY_TEST_BINARY").is_some() {
+        return;
+    }
+    let bad = Copy::of("tests/apps/url-context-lost", "lost-context-seeded");
+    let failed = run_seeded(&bad.0, &["verify", "--depth", "1"], Some("url-uses-live"));
+    let failed = fact(&failed, "urls");
+    let why = url_context_mismatch(failed).unwrap_err();
+    assert!(why.contains("held") && why.contains("declared URL state"), "{why}");
+    println!("{why}");
+}
+
+fn url_context_mismatch(claim: &Value) -> Result<(), String> {
+    if claim["verdict"] != "false" {
+        return Err(format!("the lost context was not refuted: {claim}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn request_failures_are_delivered_and_the_declared_failed_state_is_shown() {
+    let bad = Copy::of("tests/apps/request-hidden", "request-hidden");
+    let good = Copy::of("tests/apps/request-shown", "request-shown");
+    let bad_receipt = run(&bad.0, &["verify", "--depth", "0"]);
+    let good_receipt = run(&good.0, &["verify", "--depth", "0"]);
+    let failed = fact(&bad_receipt, "requests");
+    let held = fact(&good_receipt, "requests");
+    request_failure_refuted(failed).unwrap();
+    assert_eq!(held["verdict"], "held", "{held}");
+    let script = failed["counterexample"]["test_contract"].as_str().unwrap();
+    assert!(script.contains("fail fetch \"https://fixture.example/item\" times 1"), "{script}");
+    assert!(script.contains("expect tree has \"failure\""), "{script}");
+    assert!(held["detail"].as_str().unwrap().contains("5 failure outcomes"), "{held}");
+    assert_eq!(held["evidence"]["kind"], "tested", "{held}");
+}
+
+fn request_failure_refuted(claim: &Value) -> Result<(), String> {
+    if claim["verdict"] != "false" {
+        return Err(format!("the missing failure view was not refuted: {claim}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn seeded_request_without_a_presentation_check_is_refused() {
+    if !cfg!(debug_assertions) || std::env::var_os("EXACT_VERIFY_TEST_BINARY").is_some() {
+        return;
+    }
+    let app = Copy::of("tests/apps/request-hidden", "request-hidden-seeded");
+    let receipt =
+        run_seeded(&app.0, &["verify", "--depth", "0"], Some("request-skips-presentation"));
+    let claim = fact(&receipt, "requests");
+    let why = request_failure_refuted(claim).unwrap_err();
+    assert!(why.contains("held") && why.contains("5 failure outcomes delivered"), "{why}");
+    println!("{why}");
+}
+
+#[test]
+fn one_time_results_are_probed_and_a_stale_restored_reply_names_its_replay_gap() {
+    let good = Copy::of("tests/apps/results-once", "results-once");
+    let bad = Copy::of("tests/apps/results-stale", "results-stale");
+    let held = run(&good.0, &["verify", "--depth", "1"]);
+    let stale = run(&bad.0, &["verify", "--depth", "1"]);
+    let held = fact(&held, "single-results");
+    let stale = fact(&stale, "single-results");
+    results_held(held).unwrap();
+    let detail = held["detail"].as_str().unwrap();
+    assert!(
+        detail.contains("late") && detail.contains("duplicate") && detail.contains("newer-first"),
+        "{held}"
+    );
+    let detail = stale["detail"].as_str().unwrap();
+    assert!(
+        detail.contains("retired reply changed") && detail.contains("Earlier reply"),
+        "{stale}"
+    );
+    assert_eq!(stale["verdict"], "unknown", "{stale}");
+    assert!(stale["obligation"].as_str().unwrap().contains("Contract completion step"), "{stale}");
+}
+
+#[test]
+fn seeded_a_duplicate_delivered_to_another_live_capability_is_refused() {
+    if !cfg!(debug_assertions) || std::env::var_os("EXACT_VERIFY_TEST_BINARY").is_some() {
+        return;
+    }
+    let app = Copy::of("tests/apps/results-once", "results-redirected");
+    let envelope =
+        run_seeded(&app.0, &["verify", "--depth", "1"], Some("result-redirects-duplicate"));
+    let claim = fact(&envelope, "single-results");
+    let why = results_held(claim).unwrap_err();
+    assert!(why.contains("duplicate reply changed the state") && why.contains("Accepted"), "{why}");
+    println!("{why}");
+}
+
+fn results_held(claim: &Value) -> Result<(), String> {
+    if claim["verdict"] != "held" {
+        return Err(format!("one-time results were not held: {claim}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn termination_names_the_static_bound_missing_even_when_the_runtime_meter_trips() {
+    let within = Copy::of("tests/apps/termination-within-bound", "within-bound");
+    let over = Copy::of("tests/apps/termination-over-bound", "over-bound");
+    let within_receipt = run(&within.0, &["verify", "--depth", "1"]);
+    let over_receipt = run(&over.0, &["verify", "--depth", "1"]);
+    let witness = fact(&over_receipt, "no-runtime-error")["detail"].as_str().unwrap();
+    assert!(witness.contains("IterationLimit"), "{witness}");
+    assert!(!fact(&within_receipt, "no-runtime-error")["detail"]
+        .as_str()
+        .unwrap()
+        .contains("IterationLimit"));
+    let opened = run_any(&over.0, &["open", "/"]);
+    let refused = run_any(&over.0, &["press", "compute"]);
+    let checkpoint = run_any(&over.0, &["checkpoint"]);
+    assert_eq!(refused["findings"][0]["id"], "session.refused", "{refused}");
+    assert_eq!(opened["result"]["checkpoint"], checkpoint["result"]["checkpoint"]);
+    for receipt in [&within_receipt, &over_receipt] {
+        let claim = fact(receipt, "termination");
+        termination_gap(claim).unwrap();
+        assert!(claim["evidence"].is_null(), "{claim}");
+    }
+}
+
+fn termination_gap(claim: &Value) -> Result<(), String> {
+    let why = claim["obligation"].as_str().unwrap_or("");
+    let detail = claim["detail"].as_str().unwrap_or("");
+    if claim["verdict"] != "unknown"
+        || !why.contains("input cardinalities")
+        || !why.contains("actions, derives and renders")
+        || !detail.contains("65,536")
+    {
+        return Err(format!("the receipt did not explain the missing compile-time bound: {claim}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn seeded_term_obligation_that_omits_render_work_is_refused() {
+    if !cfg!(debug_assertions) || std::env::var_os("EXACT_VERIFY_TEST_BINARY").is_some() {
+        return;
+    }
+    let app = Copy::of("tests/apps/termination-over-bound", "termination-seeded");
+    let receipt = run_seeded(&app.0, &["verify", "--depth", "1"], Some("termination-omits-render"));
+    let why = termination_gap(fact(&receipt, "termination")).unwrap_err();
+    assert!(why.contains("through actions and derives") && why.contains("65,536"), "{why}");
+    println!("{why}");
+}
+
+#[test]
+fn termination_has_one_identical_claim_at_one_and_eight_states() {
+    let app = Copy::of("tests/apps/url-round-trip", "termination-states");
+    let mut prior = None;
+    for states in ["1", "8"] {
+        let start = std::time::Instant::now();
+        let receipt = run(&app.0, &["verify", "--depth", "3", "--states", states]);
+        let walked = fact(&receipt, "no-runtime-error")["evidence"]["walk"]["states"].as_u64();
+        assert_eq!(walked, states.parse().ok());
+        let claims: Vec<_> = receipt["result"]["claims"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|claim| claim["fact"] == "termination")
+            .collect();
+        let [termination] = &claims[..] else {
+            panic!("expected one termination claim: {claims:?}")
+        };
+        termination_gap(termination).unwrap();
+        if let Some(ref previous) = prior {
+            assert_eq!(*termination, previous);
+        }
+        prior = Some((*termination).clone());
+        println!(
+            "{states} reached states, one constant termination claim in {:?}",
+            start.elapsed()
+        );
+    }
+}
+
+#[test]
+fn due_timers_can_reach_a_state_in_deadline_order() {
+    let good = Copy::of("tests/apps/timers-named", "timers-named");
+    let bad = Copy::of("tests/apps/timers-unnamed", "timers-unnamed");
+    let good = run(&good.0, &["verify", "--depth", "2"]);
+    let bad = run(&bad.0, &["verify", "--depth", "2"]);
+    let named = fact(&good, "controls");
+    let unnamed = fact(&bad, "controls");
+    timer_counterexample(unnamed).unwrap();
+    let replays: Vec<_> = bad["next"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|next| next["argv"][1] == "clock")
+        .map(|next| next["argv"].clone())
+        .collect();
+    assert_eq!(replays, vec![serde_json::json!(["exact", "clock", "+10"]); 2]);
+    assert_eq!(named["verdict"], "held", "{named}");
+    assert_eq!(named["evidence"]["walk"]["states"], 3, "{named}");
+}
+
+fn timer_counterexample(claim: &Value) -> Result<(), String> {
+    if claim["verdict"] != "false"
+        || claim["counterexample"]["inputs"]
+            != serde_json::json!(["open /", "clock +10", "clock +10"])
+    {
+        return Err(format!(
+            "the settled out-of-order timer fixture did not replay its unnamed control: {claim}"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn seeded_skipping_the_due_timer_is_refused() {
+    if !cfg!(debug_assertions) || std::env::var_os("EXACT_VERIFY_TEST_BINARY").is_some() {
+        return;
+    }
+    let app = Copy::of("tests/apps/timers-unnamed", "timer-seeded");
+    let receipt = run_seeded(&app.0, &["verify", "--depth", "2"], Some("timer-skips-deadline"));
+    let why = timer_counterexample(fact(&receipt, "controls")).unwrap_err();
+    assert!(why.contains("held") && why.contains("across 1 states"), "{why}");
+    println!("{why}");
 }

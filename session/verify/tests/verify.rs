@@ -48,20 +48,15 @@ fn said(r: &Receipt, fact: Fact) -> (String, Vec<String>, String) {
     (claim["verdict"].as_str().unwrap().to_string(), inputs, checkpoint)
 }
 
-/// Every fact once, in V4's order, the four the walk does not decide unknown, and the
+/// Every fact once, in V4's order, the the one the walk does not decide unknown, and the
 /// scope hostless.
 fn states_every_fact(r: &Receipt) -> Result<(), String> {
     let facts: Vec<Fact> = r.claims().iter().map(|c| c.fact()).collect();
     if facts != Fact::ALL {
         return Err(format!("the receipt states {facts:?}"));
     }
-    for fact in [Fact::Termination, Fact::Urls, Fact::Requests, Fact::SingleResults] {
-        if r.claim(fact).verdict() != "unknown" {
-            return Err(format!(
-                "{fact:?} is {}, which the walk does not decide",
-                r.claim(fact).verdict()
-            ));
-        }
+    if r.claim(Fact::Termination).verdict() != "unknown" {
+        return Err("the walk claimed a termination decision".into());
     }
     let scope = serde_json::to_value(r).unwrap()["scope"].clone();
     match r.verdict().contains("(hostless)") && scope == "hostless" {
@@ -103,7 +98,7 @@ fn false_and_replayed(r: &Receipt, fact: Fact, inputs: &[&str]) -> Result<String
 fn hello_holds_controls_and_reachability_and_states_the_rest_unknown() {
     let r = receipt(&tree().join("apps/hello"), &Options::default());
     states_every_fact(&r).unwrap();
-    assert_eq!(r.verdict(), "verified (hostless): 3 held, 0 false, 4 unknown");
+    assert_eq!(r.verdict(), "verified (hostless): 6 held, 0 false, 1 unknown");
     assert_eq!(walk(&r, Fact::Controls).unwrap().states, 1);
 }
 
@@ -111,7 +106,7 @@ fn hello_holds_controls_and_reachability_and_states_the_rest_unknown() {
 fn notes_reaches_each_route_and_names_each_control() {
     let r = receipt(&tree().join("apps/notes"), &Options::default());
     states_every_fact(&r).unwrap();
-    assert_eq!(r.verdict(), "verified (hostless): 6 held, 0 false, 4 unknown");
+    assert_eq!(r.verdict(), "verified (hostless): 8 held, 0 false, 2 unknown");
     let line = r.claim(Fact::Reachability).to_string();
     for route in [
         "notes by `open /`",

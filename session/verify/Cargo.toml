@@ -15,9 +15,13 @@ exact-engine-api = { path = "../../engine/api" }
 exact-engine-calls = { path = "../../engine/calls" }
 exact-engine-carrier = { path = "../../engine/carrier" }
 exact-engine-interim = { path = "../../engine/interim" }
+exact-kernel = { path = "../../kernel" }
 exact-plan = { path = "../../plan" }
+exact-route = { path = "../../route" }
+exact-runner = { path = "../../runner", features = ["observe"] }
 exact-scene = { path = "../../scene" }
 exact-session = { path = ".." }
+exact-session-host = { path = "../host" }
 exact-session-verify-api = { path = "api" }
 serde = "1"
 serde_json = { version = "1", features = ["raw_value"] }
