@@ -4,6 +4,7 @@ check = "VECTORS_RUNTIME=com.apple.CoreSimulator.SimRuntime.iOS-26-5 bun apple/t
 builds = "The shell and its fixture hooks retain Cargo build ownership."
 
 gate = false
+platform = "macos"
 
 paths = ["apple/vectors", "apple/tool/tests/vectors", "apps/apple-vectors", "vector", "trials/vectors", "tools/browser"]
 

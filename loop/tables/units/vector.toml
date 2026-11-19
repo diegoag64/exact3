@@ -4,6 +4,7 @@ budget_ms = 10600
 readings_ms = [5076, 4963, 4975, 5238, 5300]
 
 gate = true
+platform = "macos"
 
 package = "exact-vector"
 

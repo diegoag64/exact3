@@ -2,6 +2,7 @@ prepare = "bun install --frozen-lockfile && cargo build -p exact-store-web-host 
 check = "python3 -B store/web-host/tests/calibration-check.test.py && python3 -B store/web-host/tests/calibration_check.py"
 
 gate = false
+platform = "macos"
 hourly_seconds = 20
 requires = ["test \"$(uname -s)\" = Linux", "command -v strace", "command -v python3", "command -v bun"]
 unavailable_exit = 77

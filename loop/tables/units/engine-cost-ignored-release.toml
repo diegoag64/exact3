@@ -3,6 +3,7 @@ check = "cargo test --release -p exact-engine-cost hourly -- --ignored --exact t
 requires = ["test $(uname -s) = Darwin"]
 
 gate = false
+platform = "macos"
 
 package = "exact-engine-cost"
 

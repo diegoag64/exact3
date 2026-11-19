@@ -5,6 +5,7 @@ builds = "The linking oracle invokes Cargo with its product build settings."
 exclusive = ["build-directory"]
 
 gate = false
+platform = "macos"
 
 paths = ["engine/shell", "engine/interim", "engine/host", "engine/api", "runner", "kernel", "scene", "apps/hello"]
 

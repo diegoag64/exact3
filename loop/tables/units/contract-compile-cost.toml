@@ -5,6 +5,7 @@ budget_ms = 5200
 requires = ["test $(uname -s) = Darwin"]
 
 gate = false
+platform = "macos"
 
 package = "contract"
 

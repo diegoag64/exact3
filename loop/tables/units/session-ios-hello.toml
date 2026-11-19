@@ -2,6 +2,7 @@ check = "cargo test -p exact-session-ios --lib -- --ignored --exact resident_tes
 exclusive = ["simulator"]
 prebuilt = ["cache:apple-resident"]
 gate = false
+platform = "macos"
 package = "exact-session-ios"
 paths = ["session/ios", "session/host", "engine", "apple", "scene", "apps/hello"]
 requires = ["xcrun --find simctl"]

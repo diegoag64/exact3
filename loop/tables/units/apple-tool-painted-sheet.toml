@@ -6,6 +6,7 @@ simulator_slots = 1
 prebuilt = ["cache:apple-simulator"]
 
 gate = false
+platform = "macos"
 
 package = "exact-apple-tool"
 

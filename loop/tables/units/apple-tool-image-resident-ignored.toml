@@ -10,6 +10,7 @@ exclusive = ["build-directory", "simulator", "build:apple-catalogue"]
 prebuilt = ["cache:apple-simulator", "cache:apple-resident"]
 
 gate = false
+platform = "macos"
 
 package = "exact-apple-tool"
 

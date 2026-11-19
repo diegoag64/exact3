@@ -5,6 +5,7 @@ builds = "One Cargo test harness shares the Swift module cache across the SDK ma
 exclusive = ["cache:apple-compile-products"]
 
 gate = false
+platform = "macos"
 
 hourly_seconds = 158.91
 

@@ -4,6 +4,7 @@ check = "VECTORS_RUNTIME=com.apple.CoreSimulator.SimRuntime.iOS-26-5 cargo test 
 builds = "The row builds the CLI and the standalone vectors trial in their respective Cargo workspaces."
 
 gate = false
+platform = "macos"
 
 package = "exact-apple-vectors"
 

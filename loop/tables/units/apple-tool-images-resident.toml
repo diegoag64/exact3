@@ -5,6 +5,7 @@ exclusive = ["simulator"]
 prebuilt = ["cache:apple-simulator"]
 
 gate = false
+platform = "macos"
 
 paths = ["apple", "engine/images", "engine/api/images", "engine/interim", "scene", "apps/apple-images"]
 

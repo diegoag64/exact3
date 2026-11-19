@@ -8,6 +8,7 @@ exclusive = ["build-directory", "build:apple-catalogue", "target/skelios/device-
 prebuilt = ["cache:apple-device"]
 
 gate = false
+platform = "macos"
 
 package = "exact-apple-tool"
 

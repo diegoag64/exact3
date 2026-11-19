@@ -13,6 +13,7 @@ paths = ["runner/tests/txn_refusal", "llp/1177.012-a-refusal-inside-the-instance
 name = "txn-refusal-cost"
 check = "CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test -p exact-runner --release --lib runner::txn_refusal::cost::instruction_baselines -- --ignored --exact --nocapture --test-threads=1"
 gate = false
+platform = "macos"
 package = "exact-runner"
 paths = ["runner/tests/txn_refusal", "engine/cost"]
 requires = ['test "$(uname -s)" = Darwin', 'test "$(uname -m)" = arm64']

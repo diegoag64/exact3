@@ -5,6 +5,7 @@ exclusive = ["simulator"]
 prebuilt = ["cache:apple-resident"]
 
 gate = false
+platform = "macos"
 
 package = "exact-session-ios"
 

@@ -5,6 +5,7 @@ exclusive = ["simulator"]
 prebuilt = ["cache:apple-simulator", "cache:apple-resident"]
 
 gate = false
+platform = "macos"
 
 paths = ["apple/swift/ImageLoader.swift", "apple/swift/ImageView.swift", "apple/tool/tests/images", "apple/tool/tests/images.rs", "apps/apple-images"]
 

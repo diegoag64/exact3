@@ -5,6 +5,7 @@ exclusive = ["simulator"]
 prebuilt = ["cache:apple-simulator", "cache:apple-device", "cache:apple-resident"]
 
 gate = false
+platform = "macos"
 
 paths = ["apple/swift/Heading.swift", "apple/swift/Applier.swift", "apple/swift/TextStyle.swift", "apple/swift/Typography.swift", "apple/development/Listener.swift", "apple/tool/tests/text_styles.rs", "apple/tool/tests/typography", "scene/build.rs", "scene/tables/scene.json", "apps/apple-text"]
 

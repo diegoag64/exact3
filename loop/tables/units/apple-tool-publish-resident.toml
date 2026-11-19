@@ -7,6 +7,7 @@ exclusive = ["cache:apple-resident", "cache:apple-simulator", "build:apple-catal
 publishes = "cache:apple-resident"
 
 gate = false
+platform = "macos"
 
 paths = ["apple", "engine", "scene", "session/ios"]
 

@@ -159,6 +159,7 @@ from = "exact2 9d95ed765:vendor/ibex"
 oracle = "Vendored crate tests, URL Standard corpus baseline, native storage and authenticated bundle installation tests."
 check = "cargo test --manifest-path vendor/ibex/crates/ibex2/Cargo.toml --no-fail-fast"
 gate = false
+platform = "macos"
 requires = ['''if test "$(uname -s)" != Darwin; then exit 0; fi
 swift -suppress-warnings -e '
 import Foundation
@@ -207,6 +208,7 @@ requires = ['''rustup target list --installed | rg -qx x86_64-apple-ios || { ech
 reason = "The build-support consumer test needs the x86_64-apple-ios Rust standard library; run rustup target add x86_64-apple-ios."
 check = "cargo test --manifest-path vendor/ibex/crates/hermes-lean-sys/Cargo.toml --no-fail-fast"
 gate = false
+platform = "macos"
 warm_wall_seconds = 0.773
 warm_exit_status = 101
 warm_result = "45 passed, 1 failed: x86_64-apple-ios Rust standard library unavailable"

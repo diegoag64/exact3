@@ -2,6 +2,7 @@ check = "cargo test -p exact-session-ios --lib -- --ignored --nocapture --exact 
 builds = "Builds the app-call resident host and fixture carrier in their dedicated output directories on a cache miss."
 exclusive = ["simulator", "cache:apple-resident-app-calls", "target/ios-app-call-fixture", "target/skelios/rust-app-calls"]
 gate = false
+platform = "macos"
 package = "exact-session-ios"
 paths = ["apple", "engine/calls", "engine/carrier", "engine/interim", "scene", "session/ios", "session/src"]
 requires = ["xcrun --find simctl"]

@@ -11,6 +11,7 @@ prebuilt = ["cache:apple-simulator", "cache:apple-resident"]
 simulator_slots = 2
 
 gate = false
+platform = "macos"
 
 package = "exact-session-ios"
 

@@ -1,6 +1,7 @@
 check = "cargo test -p exact-session --release --test style_cost -- --ignored --nocapture --test-threads=1"
 
 gate = false
+platform = "macos"
 
 paths = ["session/tests/style_cost.rs", "engine/style", "engine/interim", "contract", "apps/notes"]
 

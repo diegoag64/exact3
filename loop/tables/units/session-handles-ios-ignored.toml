@@ -8,6 +8,7 @@ exclusive = ["build-directory", "simulator", "build:apple-catalogue"]
 prebuilt = ["cache:apple-simulator", "cache:apple-resident"]
 
 gate = false
+platform = "macos"
 
 paths = ["session", "cli", "apple", "apps/notes", "apps/hello"]
 

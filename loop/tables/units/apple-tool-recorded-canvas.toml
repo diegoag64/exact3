@@ -5,6 +5,7 @@ hourly_seconds = 115.49
 exclusive = ["simulator"]
 
 gate = false
+platform = "macos"
 
 package = "exact-apple-tool"
 

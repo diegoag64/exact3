@@ -6,6 +6,7 @@ readings_ms = [413, 406, 405, 405, 414]
 exclusive = ["build-directory"]
 
 gate = true
+platform = "macos"
 
 # Existing-harness profile: 109 tests use 3022 processor ms without a build.
 

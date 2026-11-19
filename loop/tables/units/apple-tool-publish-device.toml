@@ -7,6 +7,7 @@ exclusive = ["cache:apple-device", "build:apple-catalogue"]
 publishes = "cache:apple-device"
 
 gate = false
+platform = "macos"
 
 paths = ["apple", "engine", "scene"]
 

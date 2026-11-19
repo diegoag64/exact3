@@ -3,6 +3,7 @@ check = "cargo test -p exact-apple-tool --test images feature_bytes_follow_the_i
 prebuilt = ["cache:apple-device"]
 
 gate = false
+platform = "macos"
 
 paths = ["apple", "engine/images", "engine/api/images", "engine/interim", "scene", "apps/apple-images"]
 

@@ -7,6 +7,7 @@ exclusive = ["simulator", "cache:carrier", "target/skelios/device-hello-release"
 prebuilt = ["cache:apple-simulator", "cache:apple-device"]
 
 gate = false
+platform = "macos"
 
 package = "exact-apple-tool"
 
