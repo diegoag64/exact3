@@ -28,7 +28,7 @@ pub(crate) struct Run {
 pub(crate) struct Block<'a> {
     pub(crate) first: &'a [u8],
     offset: u64,
-    length: u32,
+    pub(crate) length: u32,
 }
 
 impl Run {
@@ -73,7 +73,9 @@ impl Run {
         .ok_or_else(|| damage("run footer failed validation"))?;
         let rows = shape & ((1 << ROW_BITS) - 1);
         let max_key = (shape >> ROW_BITS) as usize;
-        let mut index = Index::for_read(index_length as usize)?;
+        let mut index = Index::default();
+        index.grow(index_length as usize)?;
+        index.end = index_length as usize;
         files
             .read(file.number, index_at, &mut index.bytes[..index.end])
             .map_err(file_error)?;
@@ -149,13 +151,17 @@ impl Run {
         Ok(DataBlock { bytes, entries })
     }
 
-    pub(crate) fn read_point(
+    /// Answers the queries of one block, sorted by key, each as (block, key, position).
+    pub(crate) fn read_points(
         &self,
         files: &mut impl FileLayer,
-        index: usize,
-        key: &[u8],
+        mut group: &[(usize, &[u8], usize)],
+        answers: &mut [Option<Vec<u8>>],
         #[cfg(test)] defect: crate::checks::Defect,
-    ) -> Result<Option<Vec<u8>>, Refusal> {
+    ) -> Result<(), Refusal> {
+        let Some((&(index, _, last), others)) = group.split_last() else {
+            return Ok(());
+        };
         let length = self.index.block(index).length as usize;
         let mut small = [0; BLOCK_BYTES];
         let mut large = Vec::new();
@@ -163,35 +169,45 @@ impl Run {
             &mut small[..length]
         } else {
             large.resize(length, 0);
-            &mut large
+            &mut large[..]
         };
-        let mut found = None;
+        let mut whole = None;
         self.read_entries(
             files,
             index,
             bytes,
             &mut |at, candidate, value| {
-                if candidate == key {
-                    let start = at + candidate.len();
-                    found = Some(start..start + value.len());
+                while let Some((&(_, key, position), rest)) = group.split_first() {
+                    if key > candidate {
+                        break;
+                    }
+                    if key == candidate && length <= BLOCK_BYTES {
+                        answers[position] = Some(value.to_vec());
+                    } else if key == candidate {
+                        let start = at + candidate.len();
+                        whole = Some(start..start + value.len());
+                    }
+                    group = rest;
                 }
             },
             #[cfg(test)]
             defect,
         )?;
-        Ok(found.map(|range| {
-            if length <= BLOCK_BYTES {
-                small[range].to_vec()
-            } else {
-                let length = range.len();
-                large.copy_within(range, 0);
-                large.truncate(length);
-                large
+        // A block above 4,096 bytes has one entry, so every query names it and the
+        // block's buffer becomes one of the answers.
+        if let Some(range) = whole {
+            let size = range.len();
+            large.copy_within(range, 0);
+            large.truncate(size);
+            for &(_, _, position) in others {
+                answers[position] = Some(large.clone());
             }
-        }))
+            answers[last] = Some(large);
+        }
+        Ok(())
     }
 
-    fn read_entries(
+    pub(crate) fn read_entries(
         &self,
         files: &mut impl FileLayer,
         index: usize,
@@ -217,6 +233,7 @@ impl Run {
             if previous.is_none() && key != block.first
                 || previous.is_some_and(|prev| prev >= key)
                 || next.is_some_and(|next| key >= next)
+                || key.len() > self.max_key
                 || ENTRY_HEADER + key.len() + value.len() > MAX_BATCH_BYTES
                 || (bytes.len() > BLOCK_BYTES && !left.is_empty())
             {
@@ -247,24 +264,23 @@ pub(crate) struct Index {
 }
 
 impl Index {
-    fn for_read(length: usize) -> Result<Self, Refusal> {
-        let offsets = (length - CHECKSUM) / (INDEX_HEADER + 1);
-        let capacity = length.checked_add(offsets * 4).ok_or(Refusal::Full)?;
-        let mut bytes = Vec::new();
-        bytes
-            .try_reserve_exact(capacity)
-            .map_err(|_| Refusal::Full)?;
-        bytes.resize(capacity, 0);
-        Ok(Self {
-            bytes,
-            end: length,
-            count: 0,
-        })
+    fn grow(&mut self, extra: usize) -> Result<(), Refusal> {
+        self.bytes.try_reserve_exact(extra).map_err(|_| {
+            Refusal::HostFailure("no memory for the run index; free memory and retry".into())
+        })?;
+        self.bytes.resize(self.bytes.len() + extra, 0);
+        Ok(())
     }
 
     fn validate(&mut self, data_end: u64, rows: u64, max_key: usize) -> Result<(), Refusal> {
         let invalid = || damage("run index failed validation");
         payload(self.encoded(), true).ok_or_else(|| damage("run index checksum failed"))?;
+        let (mut at, mut blocks) = (0, 0);
+        while let Some(key) = word(&self.bytes[..self.end - CHECKSUM], at) {
+            at += INDEX_HEADER + u16::from_le_bytes(key) as usize;
+            blocks += 1;
+        }
+        self.grow(blocks * 4)?;
         let mut at = 0;
         let mut end = HEADER;
         let mut longest = 0;
@@ -284,7 +300,7 @@ impl Index {
                 .ok_or_else(invalid)?;
             let next = at + INDEX_HEADER + block.first.len();
             longest = longest.max(block.first.len());
-            self.record(at as u32);
+            self.record(at).ok_or_else(invalid)?;
             at = next;
         }
         if end != data_end || (rows == 0) != (self.count == 0) || rows < self.count as u64 {
@@ -305,13 +321,21 @@ impl Index {
         self.bytes.capacity()
     }
 
+    #[cfg(test)]
+    pub(crate) fn widen(&mut self) {
+        self.bytes.reserve_exact(self.bytes.len());
+    }
+
     pub(crate) fn encoded(&self) -> &[u8] {
         &self.bytes[..self.end]
     }
 
     pub(crate) fn block(&self, index: usize) -> Block<'_> {
-        let at = self.bytes.len() - (index + 1) * 4;
-        Self::decode(self.encoded(), u32_at(&self.bytes, at).unwrap() as usize).unwrap()
+        let slot = self.bytes.len() - (index + 1) * 4;
+        (index < self.count)
+            .then(|| Self::decode(self.encoded(), u32_at(&self.bytes, slot)? as usize))
+            .flatten()
+            .expect("record stores only the offsets of entries that decode")
     }
 
     fn decode(bytes: &[u8], at: usize) -> Option<Block<'_>> {
@@ -329,19 +353,21 @@ impl Index {
         let needed = self.end.checked_add(offsets + extra).ok_or(Refusal::Full)?;
         if needed > old {
             let new = needed.checked_next_power_of_two().ok_or(Refusal::Full)?;
-            self.bytes
-                .try_reserve_exact(new - old)
-                .map_err(|_| Refusal::Full)?;
-            self.bytes.resize(new, 0);
+            self.grow(new - old)?;
             self.bytes.copy_within(old - offsets..old, new - offsets);
         }
         Ok(())
     }
 
-    fn record(&mut self, offset: u32) {
+    // The only writer of the offset table. It stores an offset once the entry there
+    // decodes, which is what `block` relies on.
+    fn record(&mut self, offset: usize) -> Option<()> {
+        Self::decode(self.encoded(), offset)?;
+        let stored = u32::try_from(offset).ok()?.to_le_bytes();
         self.count += 1;
-        let at = self.bytes.len() - self.count * 4;
-        self.bytes[at..at + 4].copy_from_slice(&offset.to_le_bytes());
+        let slot = self.bytes.len() - self.count * 4;
+        self.bytes[slot..slot + 4].copy_from_slice(&stored);
+        Some(())
     }
 
     fn extend(&mut self, field: &[u8]) {
@@ -351,14 +377,13 @@ impl Index {
     }
 
     fn push(&mut self, part: Block<'_>) -> Result<(), Refusal> {
-        let offset = u32::try_from(self.end).map_err(|_| Refusal::Full)?;
+        let offset = self.end;
         self.room(INDEX_HEADER + part.first.len() + 4)?;
-        self.record(offset);
         self.extend(&(part.first.len() as u16).to_le_bytes());
         self.extend(&part.offset.to_le_bytes());
         self.extend(&part.length.to_le_bytes());
         self.extend(part.first);
-        Ok(())
+        self.record(offset).ok_or(Refusal::Full)
     }
 
     pub(crate) fn seal(&mut self, crc: u32) -> Result<u32, Refusal> {
@@ -383,13 +408,6 @@ impl DataBlock {
         let (start, key, value) = self.entries[index];
         let end = start + key;
         (&self.bytes[start..end], &self.bytes[end..end + value])
-    }
-
-    pub(crate) fn get(&self, key: &[u8]) -> Option<&[u8]> {
-        self.entries
-            .binary_search_by(|&(at, size, _)| self.bytes[at..at + size].cmp(key))
-            .ok()
-            .map(|index| self.entry(index).1)
     }
 }
 

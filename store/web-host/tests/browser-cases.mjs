@@ -439,6 +439,16 @@ async function formatRefusal(store, name, shortSlots) {
   same(await image(name), before, 'refused format left its files unchanged');
 }
 
+async function batchViews(name, seed) {
+  const store = worker(seed);
+  try {
+    await open(store, name);
+    await commit(store, [[[2], []]]);
+    same(await store.call('get_many', {bytes: keyPacket([[1], [2]])}), [null, []], 'batch missing and empty answers');
+    await store.call('close');
+  } finally { store.stop(); }
+}
+
 async function seeded(action, reason) {
   try { await action(); }
   catch (error) {
@@ -457,6 +467,9 @@ export async function browserCases(expected) {
   faults.push(await seeded(() => cycle('finished-seed', 'finished'), 'finished file was never removed'));
   faults.push(await seeded(() => writer('second-seed', 'second'), 'second worker obtained a writer'));
 
+  await batchViews('batch-views-real');
+  await batchViews('batch-views-wire', 'batch-views');
+  faults.push(await seeded(() => batchViews('batch-views-seed', 'batch-views-missing'), 'batch missing and empty answers'));
   await eof('eof-real');
   await inventory('inventory-real');
   await writer('writer-real');

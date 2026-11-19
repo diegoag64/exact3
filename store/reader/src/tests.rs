@@ -181,7 +181,7 @@ fn seeded_reader_that_accepts_a_nonzero_continuation_applies_the_record() {
     want.rows.push((b"a".to_vec(), fill(5000, 1)));
     let failed = refuses(
         Seed::AcceptsNonzeroContinuations,
-        "a nonzero continuation byte unmakes its record",
+        "a checksummed record with a nonzero continuation is refused",
         Outcome::Store(want),
         "a record crossing a unit",
     );
@@ -209,9 +209,9 @@ fn seeded_reader_that_takes_the_lower_generation_opens_the_reservation() {
 fn seeded_reader_that_ignores_the_predecessor_checksum_applies_the_record() {
     let failed = refuses(
         Seed::AcceptsWrongPredecessor,
-        "a record whose predecessor checksum is wrong is not applied",
+        "a record whose predecessor checksum is wrong is refused",
         holds(&[("a", "1"), ("b", "2")], 2),
-        "a record whose number is not the next is not applied",
+        "a record whose number is not the next is refused",
     );
     assert_eq!(failed.len(), 1, "{failed:?}");
 }

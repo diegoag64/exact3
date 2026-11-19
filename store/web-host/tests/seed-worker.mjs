@@ -75,13 +75,27 @@ function imports(files, view, words) {
 }
 
 const instantiate = WebAssembly.instantiateStreaming;
-WebAssembly.instantiateStreaming = (response, {host}) => {
+WebAssembly.instantiateStreaming = async (response, {host}) => {
   const visit = host.visit;
   host.visit = (...args) => {
     if (counts) counts.calls.visit = (counts.calls.visit ?? 0) + 1;
     return visit(...args);
   };
-  return instantiate(response, {host});
+  const product = await instantiate(response, {host});
+  if (defect !== 'batch-views' && defect !== 'batch-views-missing') return product;
+  const wasm = product.instance.exports;
+  return {instance: {exports: {...wasm, get_many(session) {
+    const tag = wasm.get_many(session);
+    if (tag) return tag;
+    const [ptr, count] = new BigUint64Array(wasm.memory.buffer, wasm.details(session), 3);
+    const entries = new DataView(wasm.memory.buffer, Number(ptr), Number(count) * 8);
+    if (count !== 2n || entries.getUint32(0, true) !== 0 || entries.getUint32(4, true) !== 0xffffffff ||
+        entries.getUint32(8, true) !== 0 || entries.getUint32(12, true) !== 0) {
+      throw Error('batch descriptors do not distinguish missing from empty by length');
+    }
+    if (defect === 'batch-views-missing') entries.setUint32(4, 0, true);
+    return tag;
+  }}}};
 };
 
 let dispatch;

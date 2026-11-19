@@ -130,7 +130,7 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports) {
         try {
           return Array.from({length}, (_, i) => {
             const value = entries.getUint32(i * 8, true), size = entries.getUint32(i * 8 + 4, true);
-            return value ? view(value, size).slice() : null;
+            return size === 0xffffffff ? null : view(value, size).slice();
           });
         } finally { wasm.input(handle, 0); }
       }

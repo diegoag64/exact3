@@ -2,7 +2,7 @@ use crate::run::{DataBlock, Run};
 use crate::{Rows, WebStore};
 use exact_store_api::{validate_key, Range, Refusal, Value};
 use exact_store_files::FileLayer;
-use std::{collections::BTreeMap, ops::RangeBounds};
+use std::ops::RangeBounds;
 
 impl<F: FileLayer> WebStore<F> {
     fn memory_row(&self, key: &[u8]) -> Option<&Option<Value>> {
@@ -30,13 +30,16 @@ impl<F: FileLayer> WebStore<F> {
                 self.read_block(run, index)?;
             }
             let mut files = self.files.try_borrow_mut().map_err(|_| Refusal::Busy)?;
-            return run.read_point(
+            let mut answer = [None];
+            run.read_points(
                 &mut *files,
-                index,
-                key,
+                &[(index, key, 0)],
+                &mut answer,
                 #[cfg(test)]
                 self.defect,
-            );
+            )?;
+            let [answer] = answer;
+            return Ok(answer);
         }
         Ok(None)
     }
@@ -50,26 +53,26 @@ impl<F: FileLayer> WebStore<F> {
             validate_key(key)?;
         }
         let mut answers = vec![None; keys.len()];
-        let mut groups = BTreeMap::<u32, u64>::new();
-        let mut requests = Vec::new();
+        let run = self.run.as_ref();
+        let mut requests = Vec::with_capacity(run.map_or(0, |_| keys.len()));
         for (position, &key) in keys.iter().enumerate() {
             if let Some(value) = self.memory_row(key) {
                 answers[position] = value.clone();
-            } else if let Some(block) = self.run.as_ref().and_then(|run| run.point_block(key)) {
-                // Each index entry takes at least 15 of the index's u32 byte length.
-                let head = groups.insert(block as u32, requests.len() as u64 + 1);
-                requests.push((position, head.unwrap_or(0)));
+            } else if let Some(block) = run.and_then(|run| run.point_block(key)) {
+                requests.push((block, key, position));
             }
         }
-        if let Some(run) = &self.run {
-            for (&index, &head) in &groups {
-                let block = self.read_block(run, index as usize)?;
-                let mut next = head;
-                while next != 0 {
-                    let (position, previous) = requests[next as usize - 1];
-                    answers[position] = block.get(keys[position]).map(<[u8]>::to_vec);
-                    next = previous;
-                }
+        if let Some(run) = run.filter(|_| !requests.is_empty()) {
+            sort(&mut requests);
+            let mut files = self.files.try_borrow_mut().map_err(|_| Refusal::Busy)?;
+            for group in requests.chunk_by(|left, right| left.0 == right.0) {
+                run.read_points(
+                    &mut *files,
+                    group,
+                    &mut answers,
+                    #[cfg(test)]
+                    self.defect,
+                )?;
             }
         }
         Ok(answers)
@@ -163,6 +166,28 @@ impl<F: FileLayer> WebStore<F> {
 }
 
 type Entry<'a> = (&'a [u8], Option<&'a [u8]>);
+
+// Orders a batch's requests by block, key and position in place, in at most
+// 3 n log2(n) comparisons. The library's sort costs the shipped module 1.5 KB
+// after compression for this one use.
+pub(crate) fn sort<T: Ord + Copy>(heap: &mut [T]) {
+    let sift = |heap: &mut [T], mut at: usize| loop {
+        let child = 2 * at + 1;
+        let greater = (child..heap.len().min(child + 2)).max_by_key(|&index| heap[index]);
+        let Some(greater) = greater.filter(|&greater| heap[greater] > heap[at]) else {
+            break;
+        };
+        heap.swap(at, greater);
+        at = greater;
+    };
+    for at in (0..heap.len() / 2).rev() {
+        sift(heap, at);
+    }
+    for end in (1..heap.len()).rev() {
+        heap.swap(0, end);
+        sift(&mut heap[..end], 0);
+    }
+}
 
 fn edits<'a>(rows: &'a Rows, range: Range<'a>) -> impl Iterator<Item = Entry<'a>> {
     let mut iter = rows.map.range::<[u8], _>((range.lo, range.hi));

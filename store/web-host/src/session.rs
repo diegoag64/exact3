@@ -203,9 +203,11 @@ pub extern "C" fn get_many(session: &mut Session) -> u32 {
             .try_reserve_exact(answers.len() * 8)
             .map_err(|_| Refusal::Full)?;
         for value in &answers {
-            let (ptr, len) = value
-                .as_ref()
-                .map_or((0, 0), |value| (value.as_ptr() as u32, value.len() as u32));
+            let (ptr, len) = match value.as_deref() {
+                None => (0, u32::MAX),
+                Some([]) => (0, 0),
+                Some(bytes) => (bytes.as_ptr() as u32, bytes.len() as u32),
+            };
             session.input.extend(ptr.to_le_bytes());
             session.input.extend(len.to_le_bytes());
         }

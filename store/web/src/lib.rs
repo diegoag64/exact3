@@ -273,11 +273,19 @@ impl<H: Host> WebDirectory<H> {
             .filter(|&file| file > 1 && file != live && !state.names(file))
             .collect();
         let quota = space::Quota::open(&mut files, &self.host, &finished)?;
-        let run = state
+        #[cfg_attr(not(test), expect(unused_mut))]
+        let mut run = state
             .run
             .map(|file| run::Run::open(&mut files, file, state.first - 1))
             .transpose()?;
 
+        #[cfg(test)]
+        if let Some(run) = run
+            .as_mut()
+            .filter(|_| self.defect == checks::Defect::WideIndex)
+        {
+            run.index.widen();
+        }
         #[cfg(test)]
         if self.defect == checks::Defect::ExtraRunReadOnOpen {
             if let Some(run) = run.as_ref().filter(|run| run.index.len() != 0) {

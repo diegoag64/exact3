@@ -46,6 +46,7 @@ pub(super) enum Defect {
     BelowBoundMaintenance,
     IgnoreAllowance,
     ExtraRunReadOnOpen,
+    WideIndex,
     ExtraPointBlock,
     PerKeyBlock,
     ExtraRangeBlock,

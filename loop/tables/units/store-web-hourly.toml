@@ -1,10 +1,7 @@
-check = "cargo test --release -p exact-store-web -- --ignored --nocapture"
-measured_ms = 131825
-budget_ms = 263700
-readings_ms = [129801, 130871, 131825, 130224, 131140]
+check = "cargo test --release -p exact-store-web -- --include-ignored --nocapture"
 
 gate = false
-hourly_seconds = 98.37
+hourly_seconds = 101.89
 
 paths = ["store/web", "llp/1172.026.004-the-byte-store.spec.md", "llp/1172.026.004.000-the-byte-stores-files.spec.md"]
 
@@ -12,4 +9,4 @@ package = "exact-store-web"
 
 block_on_dependency_change = true
 
-reason = "The explorer runs 64 generated scripts with higher search limits. The reference checks 200 scripts and 24 pressure scripts. The grouped law and both one-row strict churn shapes reach 512,000 rows. The larger run-work seeds run here."
+reason = "The release profile also runs the blocking allocation and run laws. The explorer runs 64 generated scripts with higher search limits. The reference checks 200 scripts and 24 pressure scripts. The grouped law and both one-row strict churn shapes reach 512,000 rows. The larger run-work seeds run here."

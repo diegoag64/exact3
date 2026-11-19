@@ -48,7 +48,7 @@ pub(crate) fn head(
     }
     if kind(&bytes[..length])? != 2
         || (!reserved && extent < UNIT)
-        || u32_at(&bytes, 32) != Some(checksum(&[&bytes[16..32]]))
+        || u32_at(&bytes[..length], 32) != Some(checksum(&[&bytes[16..32]]))
         || bytes[36..].iter().any(|&byte| byte != 0)
         || u64_at(&bytes, 24) == Some(0)
     {
@@ -151,6 +151,7 @@ struct Reader<'a, F> {
     files: &'a mut F,
     file: FileNumber,
     extent: u64,
+    padding_valid: bool,
     #[cfg(test)]
     ignore_checksum: bool,
     // The aligned candidate and its packed predecessor can straddle different units.
@@ -173,9 +174,10 @@ impl<F: FileLayer> Reader<'_, F> {
             }
             let mut local = (*pos - base) as usize;
             if local == 0 && *pos != start {
-                if available < CONTINUATION || contents[..CONTINUATION] != [0; CONTINUATION] {
+                if available < CONTINUATION {
                     return Ok(false);
                 }
+                self.padding_valid &= contents[..CONTINUATION] == [0; CONTINUATION];
                 local = CONTINUATION;
                 *pos += CONTINUATION as u64;
             }
@@ -190,39 +192,50 @@ impl<F: FileLayer> Reader<'_, F> {
     fn record(
         &mut self,
         start: u64,
-        wanted: Wanted,
+        wanted: &dyn Fn(&Prefix) -> bool,
         scratch: &mut Vec<u8>,
     ) -> Result<Option<Record>, Refusal> {
+        self.padding_valid = true;
         let mut end = start;
         let mut prefix = [0; PREFIX];
         if !self.packet(start, &mut end, &mut prefix)? {
             return Ok(None);
         }
-        let Some(record) = parse_prefix(&prefix, wanted) else {
+        let Some(record) = Prefix::read(&prefix).filter(wanted) else {
             return Ok(None);
         };
-        if (record.length as u64 + 4) > self.extent - end {
+        if record.length as u64 + 4 > self.extent - end {
             return Ok(None);
         }
-        let length = record.length + 4;
-        if scratch.len() < length {
+        // The stated length is untrusted: bytes above the batch bound are verified
+        // through the same buffer and not kept.
+        let keep = record.length.min(MAX_BATCH_BYTES);
+        if scratch.len() < keep {
             scratch
-                .try_reserve(length - scratch.len())
+                .try_reserve(keep - scratch.len())
                 .map_err(|_| Refusal::Full)?;
-            scratch.resize(length, 0);
+            scratch.resize(keep, 0);
         }
-        let body = &mut scratch[..length];
-        if !self.packet(start, &mut end, body)? {
+        let mut sum = Checksum::default();
+        sum.update(&prefix);
+        let mut left = record.length;
+        while left != 0 {
+            let part = &mut scratch[..left.min(keep)];
+            if !self.packet(start, &mut end, part)? {
+                return Ok(None);
+            }
+            sum.update(part);
+            left -= part.len();
+        }
+        let mut trailer = [0; 4];
+        if !self.packet(start, &mut end, &mut trailer)? {
             return Ok(None);
         }
-        let crc = checksum(&[&prefix, &body[..record.length]]);
-        let valid = u32_at(body, record.length) == Some(crc);
+        let crc = sum.finish();
+        let valid = trailer == crc.to_le_bytes();
         #[cfg(test)]
         let valid = valid || self.ignore_checksum;
-        if !valid {
-            return Ok(None);
-        }
-        Ok(Some(Record {
+        Ok(valid.then_some(Record {
             end,
             crc,
             prefix: record,
@@ -230,48 +243,33 @@ impl<F: FileLayer> Reader<'_, F> {
     }
 }
 
-#[derive(Clone, Copy)]
-struct Wanted {
-    through: u64,
-    chain: Option<(u64, u32)>,
-}
-
 struct Prefix {
     length: usize,
     number: u64,
     through: u64,
+    previous: u32,
 }
 
-fn parse_prefix(bytes: &[u8], wanted: Wanted) -> Option<Prefix> {
-    let length = u32_at(bytes, 0)?;
-    let number = u64_at(bytes, 8)?;
-    let through = u64_at(bytes, 16)?;
-    if !length != u32_at(bytes, 4)?
-        || length as usize > MAX_BATCH_BYTES
-        || through >= number
-        || through < wanted.through
-        || wanted
-            .chain
-            .is_some_and(|(next, previous)| next != number || u32_at(bytes, 24) != Some(previous))
-    {
-        return None;
+impl Prefix {
+    fn read(bytes: &[u8]) -> Option<Self> {
+        let length = u32_at(bytes, 0)?;
+        (!length == u32_at(bytes, 4)?).then_some(Self {
+            length: length as usize,
+            number: u64_at(bytes, 8)?,
+            through: u64_at(bytes, 16)?,
+            previous: u32_at(bytes, 24)?,
+        })
     }
-    Some(Prefix {
-        length: length as usize,
-        number,
-        through,
-    })
+
+    fn chains(&self, next: Option<u64>, previous: u32) -> bool {
+        Some(self.number) == next && self.previous == previous
+    }
 }
 
 struct Record {
     end: u64,
     crc: u32,
     prefix: Prefix,
-}
-
-fn valid_entries(mut bytes: &[u8]) -> bool {
-    while decode_entry(&mut bytes).is_some() {}
-    bytes.is_empty()
 }
 
 pub(crate) fn validate(
@@ -284,6 +282,7 @@ pub(crate) fn validate(
         files,
         file,
         extent: head.extent,
+        padding_valid: true,
         cache: [(0, [0; PAGE]); 2],
         #[cfg(test)]
         ignore_checksum: defect == super::checks::Defect::Checksum,
@@ -299,27 +298,33 @@ pub(crate) fn validate(
     let mut scratch = Vec::new();
     loop {
         let aligned = boundary(log.end)?;
-        let Some(next) = log.number.checked_add(1) else {
-            break;
-        };
-        let mut wanted = Wanted {
-            through: 0,
-            chain: Some((next, log.previous)),
-        };
+        let next = log.number.checked_add(1);
+        let previous = log.previous;
         let mut found = None;
         if aligned != log.end {
-            wanted.through = log.number;
-            found = reader.record(aligned, wanted, &mut scratch)?;
+            let flushed = |p: &Prefix| p.chains(next, previous) && p.through >= log.number;
+            found = reader.record(aligned, &flushed, &mut scratch)?;
         }
         if found.is_none() {
-            wanted.through = 0;
-            found = reader.record(log.end, wanted, &mut scratch)?;
+            found = reader.record(log.end, &|_| true, &mut scratch)?;
         }
-        let Some(record) = found else { break };
-        let mut edits = &scratch[..record.prefix.length];
-        if !valid_entries(edits) {
+        let sequence = || damage("complete log record does not follow its predecessor");
+        let Some(record) = found else {
+            let nearby = |p: &Prefix| Some(p.number) == next || p.previous == previous;
+            if aligned != log.end && reader.record(aligned, &nearby, &mut scratch)?.is_some() {
+                return Err(sequence());
+            }
             break;
+        };
+        let prefix = record.prefix;
+        if !prefix.chains(next, previous) || prefix.through >= prefix.number {
+            return Err(sequence());
         }
+        let entries = || damage("complete log record has invalid entries or continuation");
+        if !reader.padding_valid || prefix.length > MAX_BATCH_BYTES {
+            return Err(entries());
+        }
+        let mut edits = &scratch[..prefix.length];
         #[cfg(test)]
         let mut seen = false;
         while let Some((key, value)) = decode_entry(&mut edits) {
@@ -332,11 +337,15 @@ pub(crate) fn validate(
             }
             rows.apply(key, value);
         }
+        // The rows are dropped with the refusal, so an entry is applied as it decodes.
+        if !edits.is_empty() {
+            return Err(entries());
+        }
         log = Log {
             end: record.end,
-            record_bytes: log.record_bytes + (RECORD_OVERHEAD + record.prefix.length) as u64,
-            number: record.prefix.number,
-            through: record.prefix.through,
+            record_bytes: log.record_bytes + (RECORD_OVERHEAD + prefix.length) as u64,
+            number: prefix.number,
+            through: prefix.through,
             previous: record.crc,
         };
     }
@@ -357,20 +366,8 @@ pub(crate) fn validate(
     }
     let mut probe = aligned;
     while probe < head.extent {
-        let Some(through) = log.number.checked_add(1) else {
-            break;
-        };
-        if reader
-            .record(
-                probe,
-                Wanted {
-                    through,
-                    chain: None,
-                },
-                &mut scratch,
-            )?
-            .is_some()
-        {
+        let later = |p: &Prefix| p.through > log.number && p.through < p.number;
+        if reader.record(probe, &later, &mut scratch)?.is_some() && reader.padding_valid {
             return Err(damage(
                 "a surviving record proves that flushed log data is missing",
             ));

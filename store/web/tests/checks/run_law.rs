@@ -13,6 +13,7 @@ const BATCH_READ: &str = "batched lookup did not read exactly its distinct block
 const POINT: &str = "point lookup read more than one run block";
 const RANGE: &str = "200-row range read more than twenty run blocks";
 const COMMIT: &str = "strict commit below pressure exceeded six file calls";
+const INDEX_STORAGE: &str = "the opened index retained more than four bytes per block";
 const OPEN: &str = "open exceeded its manifest, run metadata and log reads";
 const FLUSH: &str = "maintenance exceeded its flush budget";
 const SLICE_CALLS: &str = "maintenance exceeded its file call budget";
@@ -385,6 +386,9 @@ fn law(rows: u32, defect: Defect, churn_all: bool) -> Result<(), &'static str> {
         let index = store.run.as_ref().unwrap().index.capacity();
         println!("{rows} rows | open epoch {epoch}: {} file calls, {} B read, {} B written, {} flushes, {open_wall:?} | logs: {log_bytes} B, index: {index} B, live memtable: {live_held} B ({memtable} B payload), frozen: {frozen_held} B ({frozen} B payload)",
             open.total(), open.read_bytes, open.written_bytes, open.flushes);
+        if index != index_len + blocks as usize * 4 {
+            return Err(INDEX_STORAGE);
+        }
         assert_eq!(frozen, 0);
         openings.push((open.read_bytes, memtable));
     }
@@ -414,6 +418,7 @@ fn seeded_run_work(rows: u32) {
         (Defect::ExtraRangeBlock, RANGE),
         (Defect::BelowBoundMaintenance, COMMIT),
         (Defect::ExtraRunReadOnOpen, OPEN),
+        (Defect::WideIndex, INDEX_STORAGE),
         (Defect::OversizeSlice, SLICE),
         (Defect::TwoFlushSlice, FLUSH),
         (Defect::ExtraTakeoverFlush, OPEN),

@@ -8,13 +8,14 @@ use std::hint::black_box;
 use std::path::Path;
 
 mod measure;
-use measure::measured;
+use measure::{measured, refusing};
 
 #[derive(Clone, Copy)]
 enum Seed {
     None,
     IndexCopies,
     PointCopy,
+    BatchCopy,
     ReplayCopies,
     RefuseWrite,
     CopyBeforeRefusingWrite,
@@ -65,6 +66,9 @@ impl FileLayer for TestFiles {
             Seed::PointCopy if file > 2 && at == 16 && out.len() > 32 => {
                 black_box(out.to_vec());
             }
+            Seed::BatchCopy if file > 2 && at == 16 => {
+                black_box(out.to_vec());
+            }
             Seed::ReplayCopies if file == 2 && at > 0 => {
                 for record in out.chunks(1024) {
                     black_box(record.to_vec());
@@ -111,7 +115,7 @@ fn empty(seed: Seed) -> TestFiles {
     files
 }
 
-fn fixture(rows: u32) -> TestFiles {
+fn fixture(rows: u32, width: usize) -> TestFiles {
     let files = empty(Seed::None);
     let directory = WebDirectory::with_options(
         files.clone(),
@@ -124,14 +128,15 @@ fn fixture(rows: u32) -> TestFiles {
     let mut store = directory.open(Path::new(""), 1).unwrap();
     for first in (0..rows).step_by(1000) {
         let edits = (first..rows.min(first + 1000))
-            .map(|number| Operation::Put(key(number * 2).to_vec(), vec![42; 300]));
+            .map(|number| Operation::Put(key(number * 2).to_vec(), vec![42; width]));
         store
             .commit(&Batch::new(edits).unwrap(), Durability::Relaxed)
             .unwrap();
     }
     let large = Operation::Put(key(rows * 2).to_vec(), vec![99; 8192]);
+    let zero = Operation::Put(key(rows * 2 + 2).to_vec(), Vec::new());
     store
-        .commit(&Batch::new([large]).unwrap(), Durability::Strict)
+        .commit(&Batch::new([large, zero]).unwrap(), Durability::Strict)
         .unwrap();
     loop {
         for &number in store.needed() {
@@ -192,7 +197,7 @@ fn law(rows: u32, mut files: TestFiles, seed: Seed) -> Result<usize, &'static st
 #[test]
 fn opened_index_and_point_allocations_are_bounded() {
     let [small, large] = [1000, 8000].map(|rows| {
-        let files = fixture(rows);
+        let files = fixture(rows, 300);
         let allocations = law(rows, files.clone(), Seed::None).unwrap();
         assert_eq!(law(rows, files.clone(), Seed::IndexCopies), Err(OPEN));
         assert_eq!(law(rows, files, Seed::PointCopy), Err(GET));
@@ -269,4 +274,86 @@ fn framed_write_and_replay_reuse_their_buffers() {
         );
         assert_eq!(replay_law(records, Seed::ReplayCopies), Err(REPLAY));
     }
+}
+
+const MANY: &str = "batched lookup allocated scratch per block or more than once per hit";
+
+// At most two fixed allocations and one per nonempty hit, independent of the
+// number of retained rows or distinct run blocks reached.
+fn batch_law(rows: u32, mut files: TestFiles, seed: Seed) -> Result<(), &'static str> {
+    files.seed = seed;
+    let store = WebDirectory::new(files).open(Path::new(""), 1).unwrap();
+    let per_block = (4096 - 4) / (40 + 128 + 6);
+    let mut keys: Vec<_> = (0..95)
+        .map(|i| key(2 * (i * 17 % per_block + per_block * (i % 2))))
+        .collect();
+    keys.extend([
+        key(4 * per_block),
+        key(rows * 2),
+        key(1),
+        key(rows * 2 + 1),
+        key(rows * 2),
+        key(rows * 2 + 2),
+    ]);
+    let keys: Vec<_> = keys.iter().map(|key| key.as_slice()).collect();
+    let (answers, allocation, time) = measured(0, || store.get_many(&keys).unwrap());
+    let mut expected = vec![Some(vec![42; 128]); 96];
+    expected.extend([
+        Some(vec![99; 8192]),
+        None,
+        None,
+        Some(vec![99; 8192]),
+        Some(Vec::new()),
+    ]);
+    assert_eq!(answers, expected);
+    let hits = expected
+        .iter()
+        .flatten()
+        .filter(|value| !value.is_empty())
+        .count();
+    let bound = hits + 2;
+    println!("{rows} rows, {} queries, {hits} nonempty hits: {} allocations (bound {bound}, net {} B), {time:?}", keys.len(), allocation.calls, allocation.bytes);
+    if allocation.calls > bound {
+        return Err(MANY);
+    }
+    Ok(())
+}
+
+#[test]
+fn batched_read_allocates_at_most_once_per_nonempty_hit() {
+    let mut results = Vec::new();
+    for rows in [8_000, 64_000] {
+        let files = fixture(rows, 128);
+        results.push(batch_law(rows, files.clone(), Seed::None));
+        assert_eq!(batch_law(rows, files, Seed::BatchCopy), Err(MANY));
+    }
+    assert_eq!(results, [Ok(()), Ok(())]);
+}
+
+// A refused index allocation is a host failure that names memory, at either of
+// the index's two reservations, and the open it refuses changes no file.
+#[test]
+fn a_refused_index_allocation_is_reported_as_memory() {
+    let mut files = fixture(8_000, 128);
+    let numbers = files.disk.present();
+    let run = *numbers
+        .iter()
+        .max_by_key(|&&file| files.len(file).unwrap())
+        .unwrap();
+    let end = files.len(run).unwrap();
+    let mut length = [0; 4];
+    files.read(run, end - 24, &mut length).unwrap();
+    let index = u32::from_le_bytes(length) as usize;
+    let before = files.disk.crash().resolve("-").unwrap();
+    for least in [index, index + 1] {
+        let directory = WebDirectory::new(files.clone());
+        let opened = refusing(least, || directory.open(Path::new(""), 1).map(drop));
+        assert!(
+            matches!(&opened, Err(Refusal::HostFailure(reason)) if reason.contains("memory")),
+            "allocations of {least} bytes refused: {opened:?}"
+        );
+        assert_eq!(files.disk.crash().resolve("-").unwrap(), before);
+    }
+    let store = WebDirectory::new(files).open(Path::new(""), 1).unwrap();
+    assert_eq!(store.get(&key(0)), Ok(Some(vec![42; 128])));
 }

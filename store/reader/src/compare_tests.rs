@@ -77,7 +77,9 @@ fn refusal(refused: Refusal) -> Outcome {
             | "manifest names a file that is not a run" => Rule::Header,
             "invalid first log unit" => Rule::FirstUnit,
             "a surviving record proves that flushed log data is missing" => Rule::LostFlushed,
-            "frozen log starts at the wrong commit"
+            "complete log record has invalid entries or continuation" => Rule::Entries,
+            "complete log record does not follow its predecessor"
+            | "frozen log starts at the wrong commit"
             | "live log starts at the wrong commit"
             | "frozen log has a rejected suffix" => Rule::Sequence,
             "run footer failed validation"
@@ -374,29 +376,16 @@ fn probe(crash: &Crash, exhaustive: usize, samples: usize) -> usize {
 fn format_cases_agree_except_where_the_store_accepts_an_invalid_run() {
     use crate::cases_tests::cases;
 
-    // The store opens a run without loading a block (§7), so it cannot refuse what
-    // only the blocks show: it answers these two with the rows it reads. Each
-    // exception requires the reader's text outcome and the store's exact answer.
-    let mut exceptions = [
-        (
-            "a run that holds a row count that is not its rows",
-            Rule::RunFooter,
-            vec![(b"a".to_vec(), b"1".to_vec())],
-            false,
-        ),
-        (
-            "a run that holds a maximum key length that is shorter than a key in the block",
-            Rule::RunFooter,
-            vec![
-                (b"a".to_vec(), b"1".to_vec()),
-                (b"bbbb".to_vec(), b"2".to_vec()),
-            ],
-            false,
-        ),
-    ];
+    // Only a count of every row can check the footer's total.
+    let mut exceptions = [(
+        "a run that holds a row count that is not its rows",
+        Rule::RunFooter,
+        vec![(b"a".to_vec(), b"1".to_vec())],
+        false,
+    )];
     let exception_count = exceptions.len();
     let mut failures = Vec::new();
-    let mut oversized_refused_on_read = false;
+    let mut block_refusals = 0;
     for case in cases() {
         let image: Image = case
             .files()
@@ -404,11 +393,23 @@ fn format_cases_agree_except_where_the_store_accepts_an_invalid_run() {
             .map(|(number, bytes)| (number, bytes.into()))
             .collect();
         let result = compare_inputs(&image, &image, &image, read);
-        if case.name == "a run that holds two entries in a block above 4,096 bytes" {
+        if matches!(
+            case.name.as_str(),
+            "a run that holds two entries in a block above 4,096 bytes"
+                | "a run that holds a maximum key length that is shorter than a key in the block"
+        ) {
             // Both refuse it: the reader by the block rule, the store when it reads the block.
             assert_eq!(case.want, Outcome::CannotRecover(Rule::RunBlock));
             assert_eq!(observe(&image, &image), Ok(Observed::RunReadRefused));
-            oversized_refused_on_read = true;
+            block_refusals += 1;
+            if case.name.contains("above 4,096") {
+                // §7: a miss beside an oversized block is answered from the index alone.
+                let rig = Rig::new(Files::from_image(image.clone()));
+                let _ = rig.prepare();
+                let store = rig.directory().open(dir(), 7).unwrap();
+                assert_eq!(store.get(b"b"), Ok(None));
+                assert!(store.get(b"a").is_err());
+            }
         }
         if let Some((_, rule, rows, found)) =
             exceptions.iter_mut().find(|(name, ..)| *name == case.name)
@@ -438,10 +439,7 @@ fn format_cases_agree_except_where_the_store_accepts_an_invalid_run() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-    assert!(
-        oversized_refused_on_read,
-        "the oversized block case is gone"
-    );
+    assert_eq!(block_refusals, 2);
     println!(
         "format cases: {} agreements, {exception_count} listed differences",
         cases().len() - exception_count
@@ -454,14 +452,23 @@ fn entries_are_bounded_at_4_mib_with_their_headers() {
     let bounds = crate::cases_tests::bounds();
     for case in &bounds {
         let files = case.files();
-        assert!(read(&files) == case.want, "the reader: {}", case.name);
         let image: Image = files
             .into_iter()
             .map(|(number, bytes)| (number, bytes.into()))
             .collect();
-        assert!(compare(&image).is_ok(), "the store: {}", case.name);
+        let store = observe(&image, &image);
+        assert!(
+            store.as_ref().is_ok_and(|store| store.agrees(&case.want)),
+            "the store: {}",
+            case.name
+        );
+        assert!(
+            read(&reader_files(&image)) == case.want,
+            "the reader: {}",
+            case.name
+        );
     }
-    assert_eq!(bounds.len(), 4);
+    assert_eq!(bounds.len(), 5);
     println!("4 MiB bounds: {} cases agree", bounds.len());
 }
 
@@ -510,10 +517,9 @@ fn seeded_first_commit_is_numbered_zero() {
     let image = first_commit_image(1);
     let difference = seed_finding(Seed::FirstCommitZero, &image);
     assert!(matches!(difference, Difference::Recovery {
-        reader: Outcome::Store(reader),
+        reader: Outcome::CannotRecover(Rule::Sequence),
         store: Observed::Open(Outcome::Store(store)),
-    } if reader.rows.is_empty() && reader.last_commit == 0
-        && store.rows == [(vec![1], vec![1])] && store.last_commit == 1));
+    } if store.rows == [(vec![1], vec![1])] && store.last_commit == 1));
     println!("commit number seed loses the first acknowledged row");
 }
 

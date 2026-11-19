@@ -188,6 +188,24 @@ fn new_and_bootstrap(c: &mut Cases) {
             unclaimed(),
         );
     }
+    // This epoch makes the checksum of the epoch and first commit exactly zero.
+    let zero_sum = Log::new(0xb8d1f83f, 1).bytes;
+    assert_eq!(zero_sum[32..36], [0; 4]);
+    for length in 32..=36 {
+        let want = if length < 36 {
+            cannot(Rule::FirstUnit)
+        } else {
+            Outcome::Store(Store {
+                epoch: 0xb8d1f83f,
+                ..self::unclaimed(2)
+            })
+        };
+        c.add(
+            &format!("a reserved log with a zero checksum and {length} bytes"),
+            dir([(0, reservation().slot()), (2, zero_sum[..length].to_vec())]),
+            want,
+        );
+    }
     let mut written = Log::new(0, 1);
     written.strict(&[put("a", "1")]);
     c.add(
@@ -456,26 +474,36 @@ fn tails(c: &mut Cases) {
     let mut wrong = log.bytes.clone();
     put_record(&mut wrong, 8192, 4096, (2, 1, !log.before), &body);
     c.add(
-        "a record whose predecessor checksum is wrong is not applied",
+        "a record whose predecessor checksum is wrong is refused",
         started(&wrong),
-        one.clone(),
+        cannot(Rule::Sequence),
     );
     let mut skipped = log.bytes.clone();
     put_record(&mut skipped, 8192, 4096, (3, 1, log.before), &body);
     c.add(
-        "a record whose number is not the next is not applied",
+        "a record whose number is not the next is refused",
         started(&skipped),
-        one.clone(),
+        cannot(Rule::Sequence),
     );
 
     let mut log = Log::new(0, 1);
     log.strict(&[(b"a".to_vec(), Some(fill(5000, 1)))]);
     log.bytes[8192 + 3] = 1;
     c.add(
-        "a nonzero continuation byte unmakes its record",
+        "a checksummed record with a nonzero continuation is refused",
         started(&log.bytes),
-        holds(&[], 0),
+        cannot(Rule::Entries),
     );
+
+    for through in [1, 2] {
+        let mut log = Log::new(0, 1);
+        put_record(&mut log.bytes, 4096, 4096, (1, through, log.before), &body);
+        c.add(
+            &format!("a checksummed record claims a flush through commit {through}"),
+            started(&log.bytes),
+            cannot(Rule::Sequence),
+        );
+    }
 
     // §5's successor rule, each way round. The record written at the boundary after
     // a flush wins over one that chains immediately after the accepted record.
@@ -528,6 +556,7 @@ fn tails(c: &mut Cases) {
     for (name, body) in [
         ("an entry cut short", vec![1, 0, 9, 0, 0, 0, b'a']),
         ("an empty key", vec![0, 0, 0, 0, 0, 0]),
+        ("a reserved key", entries(&[del("\0exact-store\0")])),
         (
             "a key of 1,025 bytes",
             entries(&[(vec![b'k'; 1025], Some(vec![]))]),
@@ -538,7 +567,7 @@ fn tails(c: &mut Cases) {
         c.add(
             &format!("a checksummed record that holds {name}"),
             started(&log.bytes),
-            holds(&[], 0),
+            cannot(Rule::Entries),
         );
     }
 }
@@ -985,7 +1014,7 @@ fn runs(c: &mut Cases) {
         (
             "a maximum key length that is shorter than a key in the block",
             run_of(&[block(&[("a", "1"), ("bbbb", "2")])], shape(2, 1), 9),
-            Rule::RunFooter,
+            Rule::RunBlock,
         ),
         (
             "a row count that is not its rows",
@@ -1055,18 +1084,20 @@ pub(crate) fn bounds() -> Vec<Case> {
     let mut c = Cases::default();
     for (name, excess) in [
         ("a record whose entries occupy 4 MiB with their headers", 0),
-        (
-            "a record whose entries occupy a byte more than 4 MiB is not a record",
-            1,
-        ),
+        ("a record whose entries occupy a byte more than 4 MiB", 1),
+        ("a record whose payload alone occupies 4 MiB", 6),
     ] {
         let value = fill((4 << 20) - 7 + excess, 3);
         let mut log = Log::new(0, 1);
         log.strict(&[(b"a".to_vec(), Some(value.clone()))]);
-        let mut want = store(&[], 1 - excess as u64);
-        want.rows
-            .extend((excess == 0).then_some((b"a".to_vec(), value)));
-        c.add(name, started(&log.bytes), Outcome::Store(want));
+        let want = if excess == 0 {
+            let mut want = store(&[], 1);
+            want.rows.push((b"a".to_vec(), value));
+            Outcome::Store(want)
+        } else {
+            cannot(Rule::Entries)
+        };
+        c.add(name, started(&log.bytes), want);
     }
     let idle = Log::new(7, 10);
     let widest = |excess: usize| vec![(b"a".to_vec(), fill((4 << 20) - 7 + excess, 3))];
@@ -1184,7 +1215,13 @@ fn flips(c: &mut Cases) {
             let mut offsets = each(record.clone());
             offsets.extend(crossing);
             for at in offsets {
-                flip("a log record", file, at, want.clone());
+                let continuation =
+                    at % 4096 < 8 && at != record.start && at / 4096 > record.start / 4096;
+                if continuation {
+                    flip("a log record continuation", file, at, cannot(Rule::Entries));
+                } else {
+                    flip("a log record", file, at, want.clone());
+                }
             }
             let padding = record.end..record.end.next_multiple_of(4096).min(log.bytes.len());
             for at in padding.step_by(509) {

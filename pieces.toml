@@ -1225,7 +1225,7 @@ grow = []
 [[piece]]
 path = "store/web"
 interface = "store/api/src/lib.rs"
-check = "cargo test -p exact-store-web"
+check = "cargo test -p exact-store-web --config profile.dev.package.exact-store-web.opt-level=2 -- --nocapture"
 seeded = "cargo test -p exact-store-web seeded_"
 ceiling = 3000
 grow = [

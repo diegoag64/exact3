@@ -161,3 +161,71 @@ fn seeded_skipped_frozen_memtable() {
         Err("get lost a key in the frozen memtable")
     );
 }
+
+thread_local! {
+    static COMPARISONS: Cell<u64> = const { Cell::new(0) };
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct Counted(u32);
+
+impl Ord for Counted {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        COMPARISONS.set(COMPARISONS.get() + 1);
+        self.0.cmp(&other.0)
+    }
+}
+
+impl PartialOrd for Counted {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+const UNSORTED: &str = "the batch's requests were not put in order";
+const SORT_WORK: &str = "ordering a batch compared more than 3 n log2(n) times";
+
+// For n requests the order costs at most 3 n log2(n) comparisons and no allocation.
+fn sort_law(count: u32, sorter: fn(&mut [Counted])) -> Result<u64, &'static str> {
+    let mut items: Vec<_> = (0..count)
+        .map(|index| Counted(index.wrapping_mul(2_654_435_761) % (count / 2)))
+        .collect();
+    let mut expected: Vec<_> = items.iter().map(|item| item.0).collect();
+    expected.sort_unstable();
+    COMPARISONS.set(0);
+    let ((), allocation, time) = crate::measure::measured(0, || sorter(&mut items));
+    let comparisons = COMPARISONS.get();
+    println!("{count} requests ordered in {comparisons} comparisons, {time:?}");
+    assert_eq!(allocation.calls, 0);
+    if items.iter().map(|item| item.0).ne(expected) {
+        return Err(UNSORTED);
+    }
+    if comparisons > 3 * u64::from(count) * u64::from(count.ilog2()) {
+        return Err(SORT_WORK);
+    }
+    Ok(comparisons)
+}
+
+#[test]
+fn a_batch_is_ordered_within_its_comparison_bound() {
+    for count in [64, 512, 4096] {
+        sort_law(count, crate::reads::sort).unwrap();
+    }
+}
+
+#[test]
+fn seeded_batch_orders_are_refused() {
+    fn quadratic(items: &mut [Counted]) {
+        for start in 0..items.len() {
+            for other in start + 1..items.len() {
+                if items[other] < items[start] {
+                    items.swap(start, other);
+                }
+            }
+        }
+    }
+    for count in [64, 512] {
+        assert_eq!(sort_law(count, |_| {}), Err(UNSORTED));
+        assert_eq!(sort_law(count, quadratic), Err(SORT_WORK));
+    }
+}

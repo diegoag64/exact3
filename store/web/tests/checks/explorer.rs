@@ -376,7 +376,14 @@ fn flush_after_open(defect: Defect) -> Result<(), &'static str> {
     store.commit(&batch(3), Durability::Strict).unwrap();
     let image = driver.prepare(dir).crash().resolve("-").unwrap();
     let recovered = Driver::new(TestHost::with_disk(Files::from_image(image)));
-    let recovered = recovered.open(dir, 1).unwrap();
+    let recovered = match recovered.open(dir, 1) {
+        Err(Refusal::CannotRecover(reason))
+            if reason == "complete log record does not follow its predecessor" =>
+        {
+            return Err("the oldest unflushed number made the aligned successor invalid");
+        }
+        result => result.unwrap(),
+    };
     if recovered.get_many(&[&[1], &[2], &[3]])
         != Ok(vec![Some(vec![1]), Some(vec![2]), Some(vec![3])])
     {
@@ -427,7 +434,7 @@ fn only_a_whole_boundary_record_closes_the_corruption_window() {
 fn seeded_stale_flushed_through_after_open() {
     assert_eq!(
         flush_after_open(Defect::StaleOpenThrough),
-        Err("clean reopen lost later acknowledged records")
+        Err("the oldest unflushed number made the aligned successor invalid")
     );
 }
 
