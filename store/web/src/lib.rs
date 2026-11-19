@@ -4,36 +4,59 @@
 
 mod format;
 mod log;
+mod maintenance;
 mod manifest;
+mod reads;
+mod run;
+mod space;
 
 use exact_store_api::{
     validate_key, Batch, Durability, Epoch, Range, Refusal, Space, Store, StoreDirectory, Value,
 };
-use exact_store_files::{FileInventory, FileLayer, FileNumber};
+use exact_store_files::{FileInventory, FileLayer, FileNumber, FileRequests};
 use format::{boundary, damage, file_error};
+use maintenance::{upcoming, Retired, Rewrite, Slice};
 use manifest::Manifest;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::num::NonZeroU64;
 use std::path::Path;
 
 pub trait Host {
     type Files: FileLayer + FileInventory;
 
-    /// Acquires the directory's file handles. The host excludes simultaneous writers.
+    /// Acquires the directory's already-open file handles under host exclusion.
+    /// The file layer sees handles opened later and reports a current inventory.
     fn files(&self, dir: &Path) -> Result<Self::Files, Refusal>;
     /// Claims this epoch for the lifetime of the file handles, or returns Busy
     /// if another live handle to the directory already claims it.
     fn claim_writer(&self, files: &mut Self::Files, epoch: Epoch) -> Result<(), Refusal>;
-    /// Opens or creates the requested files before the store uses those handles.
-    fn prepare(&self, files: &mut Self::Files, numbers: &[FileNumber]) -> Result<(), Refusal>;
-    /// Removes the names durably and releases their handles.
-    fn remove(&self, files: &mut Self::Files, numbers: &[FileNumber]) -> Result<(), Refusal>;
     fn busy(&self, dir: &Path) -> bool;
     fn allowance(&self, files: &Self::Files) -> Option<u64>;
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct Options {
+    pub slice_bytes: usize,
+    pub rewrite_floor: u64,
+    pub rewrite_ratio: NonZeroU64,
+    pub backpressure_bytes: u64,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            slice_bytes: 64 * 1024,
+            rewrite_floor: 256 * 1024,
+            rewrite_ratio: NonZeroU64::new(8).unwrap(),
+            backpressure_bytes: 16 * 1024 * 1024,
+        }
+    }
+}
+
 pub struct WebDirectory<H> {
     host: H,
+    options: Options,
     #[cfg(test)]
     defect: checks::Defect,
 }
@@ -42,9 +65,27 @@ impl<H> WebDirectory<H> {
     pub fn new(host: H) -> Self {
         Self {
             host,
+            options: Options::default(),
             #[cfg(test)]
             defect: checks::Defect::None,
         }
+    }
+
+    pub fn with_options(host: H, options: Options) -> Result<Self, Refusal> {
+        if options.slice_bytes < manifest::MAX_BYTES {
+            return Err(Refusal::HostFailure(
+                "maintenance slice must be at least 132 bytes".into(),
+            ));
+        }
+        if options.backpressure_bytes <= exact_store_api::MAX_BATCH_BYTES as u64 {
+            return Err(Refusal::HostFailure(
+                "backpressure must exceed the 4 MiB batch limit".into(),
+            ));
+        }
+        Ok(Self {
+            options,
+            ..Self::new(host)
+        })
     }
 }
 
@@ -63,21 +104,109 @@ impl From<Refusal> for OpenFailure {
     }
 }
 
-type Rows = BTreeMap<Vec<u8>, Value>;
+#[derive(Default)]
+struct Rows {
+    map: BTreeMap<Vec<u8>, Option<Value>>,
+    put_bytes: u64,
+}
 
 pub struct WebStore<F> {
     files: RefCell<F>,
-    live: FileNumber,
+    state: Manifest,
+    slot: FileNumber,
     log: log::Log,
     rows: Rows,
-    epoch: Epoch,
+    run: Option<run::Run>,
+    frozen: Rows,
+    frozen_extent: u64,
+    rewrite: Option<Rewrite>,
+    retired: Option<Retired>,
+    options: Options,
     stopped: Option<Refusal>,
-    allowance: Option<u64>,
+    requests: Requests,
+    quota: space::Quota,
+    backpressure_count: u64,
     #[cfg(test)]
     defect: checks::Defect,
 }
 
+/// File preparation and reclamation to serve between store calls.
+#[derive(Default)]
+pub struct Requests {
+    needed: Vec<FileNumber>,
+    finished: Vec<FileNumber>,
+}
+
+impl FileRequests for Requests {
+    fn needed(&self) -> &[FileNumber] {
+        &self.needed
+    }
+
+    fn finished(&self) -> &[FileNumber] {
+        &self.finished
+    }
+}
+
+impl<F> WebStore<F> {
+    /// Number of commits this handle acknowledged after running maintenance for space.
+    pub fn backpressure_count(&self) -> u64 {
+        self.backpressure_count
+    }
+}
+
+impl<F> FileRequests for WebStore<F> {
+    fn needed(&self) -> &[FileNumber] {
+        self.requests.needed()
+    }
+
+    fn finished(&self) -> &[FileNumber] {
+        self.requests.finished()
+    }
+}
+
 impl<H: Host> WebDirectory<H> {
+    /// With both manifest handles open, returns the initial log to open ahead.
+    pub fn bootstrap_file(&self, dir: &Path) -> Result<Option<FileNumber>, Refusal> {
+        let mut files = self.host.files(dir)?;
+        Ok(bootstrap(manifest::latest(&mut files)?))
+    }
+
+    /// Publishes the empty directory and returns the host's removal requests.
+    pub fn destroy_checked(&self, dir: &Path) -> Result<Requests, Refusal> {
+        if self.host.busy(dir) {
+            return Err(Refusal::Busy);
+        }
+        let mut files = self.host.files(dir)?;
+        let present = files.present();
+        if !present.contains(&0) || !present.contains(&1) {
+            return Err(Refusal::Busy.into());
+        }
+        let latest = manifest::latest(&mut files)?;
+        let Some((slot, state)) = latest else {
+            check_empty(&mut files, &present)?;
+            return Ok(requests(&present, &[2], 2));
+        };
+        if state.destroyed() {
+            return Ok(requests(&present, &[state.next - 1], state.next - 1));
+        }
+        let live = next_number(&present, state.next)?;
+        let state = Manifest {
+            first: 0,
+            run: None,
+            frozen: None,
+            next: live.checked_add(1).ok_or(Refusal::Full)?,
+            ..advance(state, 0, None)?
+        };
+        publish(
+            &mut files,
+            slot,
+            state,
+            #[cfg(test)]
+            self.defect,
+        )?;
+        Ok(requests(&present, &[], live))
+    }
+
     pub fn open_checked(
         &self,
         dir: &Path,
@@ -85,22 +214,24 @@ impl<H: Host> WebDirectory<H> {
     ) -> Result<WebStore<H::Files>, OpenFailure> {
         let mut files = self.host.files(dir)?;
         let present = files.present();
+        if !present.contains(&0) || !present.contains(&1) {
+            return Err(Refusal::Busy.into());
+        }
         let latest = manifest::latest(&mut files)?;
         let (mut slot, mut state) = match latest {
             Some((slot, state)) => (slot, state),
             None => {
-                for &number in present.iter().filter(|&&number| number > 1) {
-                    if files.len(number).map_err(file_error)? != 0 {
-                        return Err(damage("neither manifest identifies the files").into());
-                    }
-                }
+                check_empty(&mut files, &present)?;
                 (
                     1,
                     Manifest {
                         generation: 0,
-                        epoch,
+                        epoch: 0,
                         next: 3,
                         log: None,
+                        first: 1,
+                        run: None,
+                        frozen: None,
                     },
                 )
             }
@@ -113,53 +244,138 @@ impl<H: Host> WebDirectory<H> {
         if claim {
             self.host.claim_writer(&mut files, epoch)?;
         }
-        let ended: Vec<_> = present
-            .into_iter()
-            .filter(|&number| number > 1 && number != live)
+        let next = next_number(&present, state.next)?;
+        let finished: Vec<_> = present
+            .iter()
+            .copied()
+            .filter(|&file| file > 1 && file != live && !state.names(file))
             .collect();
-        if latest.is_some() {
-            check_file_headers(&mut files, &ended, None)?;
-            #[cfg(test)]
-            if self.defect == checks::Defect::ExtraOpenLength {
-                files.len(live).map_err(file_error)?;
+        let allowance = self.host.allowance(&files);
+        let quota = space::Quota::open(&mut files, allowance, &finished)?;
+        let run = state
+            .run
+            .map(|file| run::Run::open(&mut files, file, state.first - 1))
+            .transpose()?;
+
+        #[cfg(test)]
+        if self.defect == checks::Defect::ExtraRunReadOnOpen {
+            if let Some(run) = run.as_ref().filter(|run| !run.blocks.is_empty()) {
+                run.read_block(&mut files, 0, self.defect)?;
             }
+        }
+        #[cfg(test)]
+        if self.defect == checks::Defect::ExtraOpenLength && latest.is_some() {
+            files.len(live).map_err(file_error)?;
+        }
+        let mut frozen = Rows::default();
+        let mut frozen_extent = 0;
+        let mut first = state.first.max(1);
+        if let Some(file) = state.frozen {
+            let head =
+                log::head(&mut files, file, false)?.ok_or_else(|| damage("missing frozen log"))?;
+            self.check_epoch(epoch, head.epoch)?;
+            if head.first != first {
+                return Err(damage("frozen log starts at the wrong commit").into());
+            }
+            let (last, rows, keep) = log::validate(
+                &mut files,
+                file,
+                &head,
+                #[cfg(test)]
+                self.defect,
+            )?;
+            if keep != head.extent {
+                return Err(damage("frozen log has a rejected suffix").into());
+            }
+            first = last.number.checked_add(1).ok_or(Refusal::Full)?;
+            frozen_extent = boundary(last.end)?;
+            frozen = rows;
         }
         let head = log::head(&mut files, live, state.log.is_none())?;
         let (log, rows) = if let Some(head) = head {
             self.check_epoch(epoch, head.epoch)?;
+            if head.first != first {
+                return Err(damage("live log starts at the wrong commit").into());
+            }
             if epoch != state.epoch || state.log.is_none() {
                 advance(state, epoch, Some(live))?;
             }
-            log::recover(
+            let (log, rows, keep) = log::validate(
                 &mut files,
                 live,
                 &head,
                 #[cfg(test)]
                 self.defect,
-            )?
+            )?;
+            (
+                log::repair(
+                    &mut files,
+                    live,
+                    head.extent,
+                    keep,
+                    log,
+                    #[cfg(test)]
+                    self.defect,
+                )?,
+                rows,
+            )
         } else {
-            if state.generation == 0 || epoch != state.epoch {
-                state = advance(state, epoch, None)?;
-                slot = self.publish(&mut files, slot, state)?;
+            let bootstrap_epoch = 0;
+            #[cfg(test)]
+            let bootstrap_epoch = if self.defect == checks::Defect::PrematureEpoch {
+                epoch
+            } else {
+                bootstrap_epoch
+            };
+            if state.generation == 0 || state.destroyed() {
+                let reservation = advance(state, bootstrap_epoch, None)?;
+                advance(reservation, epoch, Some(live))?;
+                slot = publish(
+                    &mut files,
+                    slot,
+                    reservation,
+                    #[cfg(test)]
+                    self.defect,
+                )?;
+                state = reservation;
+            } else {
+                advance(state, epoch, Some(live))?;
             }
-            advance(state, epoch, Some(live))?;
-            self.host.prepare(&mut files, &[live])?;
-            (log::initialize(&mut files, live, epoch)?, Rows::new())
+            (
+                log::initialize(&mut files, live, bootstrap_epoch, 0)?,
+                Rows::default(),
+            )
         };
         if epoch != state.epoch || state.log.is_none() {
-            self.publish(&mut files, slot, advance(state, epoch, Some(live))?)?;
+            state = advance(state, epoch, Some(live))?;
+            slot = publish(
+                &mut files,
+                slot,
+                state,
+                #[cfg(test)]
+                self.defect,
+            )?;
         }
-        if !ended.is_empty() {
-            self.host.remove(&mut files, &ended)?;
-        }
+        let rewrite = state.frozen.map(|_| Rewrite::new(next, first - 1));
         Ok(WebStore {
-            allowance: self.host.allowance(&files),
+            quota,
+            backpressure_count: 0,
             files: RefCell::new(files),
-            live,
+            state,
+            slot,
             log,
             rows,
-            epoch,
+            run,
+            frozen,
+            frozen_extent,
+            options: self.options,
+            rewrite,
+            retired: None,
             stopped: None,
+            requests: Requests {
+                needed: upcoming(next, state.frozen.is_some()),
+                finished,
+            },
             #[cfg(test)]
             defect: self.defect,
         })
@@ -172,24 +388,28 @@ impl<H: Host> WebDirectory<H> {
         }
         fence(requested, recorded)
     }
+}
 
-    fn publish(
-        &self,
-        files: &mut H::Files,
-        prev: FileNumber,
-        state: Manifest,
-    ) -> Result<FileNumber, Refusal> {
-        let slot = 1 - prev;
-        #[cfg(test)]
-        let slot = if self.defect == checks::Defect::OverwriteManifest && state.generation > 2 {
-            prev
-        } else {
-            slot
-        };
-        self.host.prepare(files, &[slot])?;
-        manifest::publish(files, slot, state)?;
-        Ok(slot)
+fn publish(
+    files: &mut impl FileLayer,
+    prev: FileNumber,
+    state: Manifest,
+    #[cfg(test)] defect: checks::Defect,
+) -> Result<FileNumber, Refusal> {
+    let slot = 1 - prev;
+    #[cfg(test)]
+    let slot = if defect == checks::Defect::OverwriteManifest && state.generation > 2 {
+        prev
+    } else {
+        slot
+    };
+    manifest::write(files, slot, state)?;
+    #[cfg(test)]
+    if state.destroyed() && defect == checks::Defect::UnflushedDestroy {
+        return Ok(slot);
     }
+    files.flush(slot).map_err(file_error)?;
+    Ok(slot)
 }
 
 fn advance(state: Manifest, epoch: Epoch, log: Option<FileNumber>) -> Result<Manifest, Refusal> {
@@ -198,6 +418,7 @@ fn advance(state: Manifest, epoch: Epoch, log: Option<FileNumber>) -> Result<Man
         generation,
         epoch,
         log,
+        first: state.first.max(1),
         ..state
     })
 }
@@ -225,64 +446,109 @@ impl<H: Host> StoreDirectory for WebDirectory<H> {
     }
 
     fn destroy(&self, dir: &Path) -> Result<(), Refusal> {
-        if self.host.busy(dir) {
-            return Err(Refusal::Busy);
-        }
-        let mut files = self.host.files(dir)?;
-        let present = files.present();
-        let reserved = manifest::latest(&mut files)?
-            .and_then(|(_, state)| state.log.is_none().then_some(state.next - 1));
-        check_file_headers(&mut files, &present, reserved)?;
-        self.host.remove(&mut files, &present)
+        self.destroy_checked(dir).map(|_| ())
     }
 }
 
-fn check_file_headers(
-    files: &mut impl FileLayer,
-    present: &[FileNumber],
-    reserved: Option<FileNumber>,
-) -> Result<(), Refusal> {
+fn bootstrap(latest: Option<(FileNumber, Manifest)>) -> Option<FileNumber> {
+    match latest {
+        Some((_, state)) => state.log.is_none().then_some(state.next - 1),
+        None => Some(2),
+    }
+}
+
+fn next_number(present: &[FileNumber], next: FileNumber) -> Result<FileNumber, Refusal> {
+    let largest = present.iter().copied().max().unwrap_or(1);
+    Ok(next.max(largest.checked_add(1).ok_or(Refusal::Full)?))
+}
+
+fn requests(present: &[FileNumber], live: &[FileNumber], needed: FileNumber) -> Requests {
+    Requests {
+        needed: vec![needed],
+        finished: present
+            .iter()
+            .copied()
+            .filter(|n| *n > 1 && !live.contains(n))
+            .collect(),
+    }
+}
+
+fn check_empty(files: &mut impl FileLayer, present: &[FileNumber]) -> Result<(), Refusal> {
     for &number in present.iter().filter(|&&number| number > 1) {
-        let length = files.len(number).map_err(file_error)?;
-        if length == 0 {
-            continue;
+        if files.len(number).map_err(file_error)? != 0 {
+            return Err(damage("neither manifest identifies the files"));
         }
-        let reserved_unit = reserved == Some(number) && length <= format::UNIT;
-        let cap = if reserved_unit { format::UNIT } else { 16 };
-        let mut header = [0; format::UNIT as usize];
-        let header = &mut header[..length.min(cap) as usize];
-        files.read(number, 0, header).map_err(file_error)?;
-        if reserved_unit && header.iter().all(|&byte| byte == 0) {
-            continue;
-        }
-        format::kind(header)?;
     }
     Ok(())
 }
 
 fn apply<'a>(rows: &mut Rows, entries: impl IntoIterator<Item = (&'a [u8], Option<&'a [u8]>)>) {
     for (key, value) in entries {
-        if let Some(value) = value {
-            rows.insert(key.to_vec(), value.to_vec());
-        } else {
-            rows.remove(key);
-        }
+        let prior = rows
+            .map
+            .insert(key.to_vec(), value.map(<[u8]>::to_vec))
+            .flatten();
+        rows.put_bytes -= space::put_bytes(key, prior.as_deref());
+        rows.put_bytes += space::put_bytes(key, value);
     }
 }
 
-impl<F: FileLayer> WebStore<F> {
-    fn append(&mut self, batch: &Batch, durability: Durability) -> Result<(), Refusal> {
+fn required_writer(
+    files: &mut impl FileLayer,
+    state: Manifest,
+    #[cfg(test)] defect: checks::Defect,
+) -> Result<(), Refusal> {
+    let (_, current) =
+        manifest::latest(files)?.ok_or_else(|| damage("neither manifest is valid"))?;
+    fence(state.epoch, current.epoch)?;
+    #[cfg(test)]
+    if defect == checks::Defect::UnnamedLog
+        && state.frozen == current.log
+        && state.epoch == current.epoch
+    {
+        return Ok(());
+    }
+    if current != state {
+        return Err(damage("writer no longer matches the live manifest"));
+    }
+    Ok(())
+}
+
+const UNCERTAIN_SPACE: &str =
+    "host ran out of space after a log write or flush began; reopen to recover";
+
+fn append_error(error: exact_store_files::Refusal) -> Refusal {
+    if error == exact_store_files::Refusal::NoSpace {
+        return Refusal::HostFailure(UNCERTAIN_SPACE.into());
+    }
+    file_error(error)
+}
+
+impl<F: FileLayer + FileInventory> WebStore<F> {
+    fn live(&self) -> FileNumber {
+        self.state.log.expect("open store has a live log")
+    }
+
+    fn check_writer(&mut self) -> Result<(), Refusal> {
+        #[cfg(test)]
+        let live = self.live();
         let files = self.files.get_mut();
-        let (_, manifest) =
-            manifest::latest(files)?.ok_or_else(|| damage("neither manifest is valid"))?;
-        fence(self.epoch, manifest.epoch)?;
-        if manifest.epoch != self.epoch || manifest.log != Some(self.live) {
-            return Err(damage("writer no longer matches the live manifest"));
-        }
+        required_writer(
+            files,
+            self.state,
+            #[cfg(test)]
+            self.defect,
+        )?;
         #[cfg(test)]
         if self.defect == checks::Defect::ExtraRead {
-            files.len(self.live).map_err(file_error)?;
+            files.len(live).map_err(file_error)?;
         }
+        Ok(())
+    }
+
+    fn append(&mut self, batch: &Batch, durability: Durability) -> Result<(), Refusal> {
+        let live = self.live();
+        let files = self.files.get_mut();
         let number = self.log.number.checked_add(1).ok_or(Refusal::Full)?;
         let (bytes, crc) = log::encode(batch, &self.log, number);
         let end = self
@@ -301,13 +567,13 @@ impl<F: FileLayer> WebStore<F> {
             apply(&mut self.rows, batch.entries());
         }
         files
-            .write(self.live, self.log.end, &bytes)
-            .map_err(file_error)?;
+            .write(live, self.log.end, &bytes)
+            .map_err(append_error)?;
         let flush = strict;
         #[cfg(test)]
         let flush = flush && self.defect != checks::Defect::EarlyAck;
         if flush {
-            files.flush(self.live).map_err(file_error)?;
+            files.flush(live).map_err(append_error)?;
         }
         self.log = log::Log {
             end: next,
@@ -320,10 +586,10 @@ impl<F: FileLayer> WebStore<F> {
     }
 }
 
-impl<F: FileLayer> Store for WebStore<F> {
+impl<F: FileLayer + FileInventory> Store for WebStore<F> {
     fn get(&self, key: &[u8]) -> Result<Option<Value>, Refusal> {
         validate_key(key)?;
-        Ok(self.rows.get(key).cloned())
+        self.get_row(key)
     }
 
     fn get_many(&self, keys: &[&[u8]]) -> Result<Vec<Option<Value>>, Refusal> {
@@ -335,25 +601,7 @@ impl<F: FileLayer> Store for WebStore<F> {
         range: Range<'_>,
         visit: &mut dyn FnMut(&[u8], &[u8]) -> bool,
     ) -> Result<(), Refusal> {
-        if !range.has_entries()? {
-            return Ok(());
-        }
-        let mut rows = self.rows.range::<[u8], _>((range.lo, range.hi));
-        let reverse = range.reverse;
-        #[cfg(test)]
-        let reverse = reverse && self.defect != checks::Defect::ForwardOnly;
-        for _ in 0..range.limit {
-            let entry = if reverse {
-                rows.next_back()
-            } else {
-                rows.next()
-            };
-            match entry {
-                Some((key, value)) if visit(key, value) => {}
-                _ => break,
-            }
-        }
-        Ok(())
+        self.scan(range, visit)
     }
 
     fn commit(&mut self, batch: &Batch, durability: Durability) -> Result<(), Refusal> {
@@ -366,34 +614,51 @@ impl<F: FileLayer> Store for WebStore<F> {
             }
             return Err(refusal.clone());
         }
+        if let Err(error) = self.check_writer() {
+            self.stopped = Some(error.clone());
+            return Err(error);
+        }
+        let reservation = self.reservation(batch, durability);
+        self.reserve(reservation)?;
+        let mut waited = false;
+        #[cfg(test)]
+        if self.defect == checks::Defect::BelowBoundMaintenance && self.owes_work() {
+            self.maintenance_step(false)?;
+        }
+        while self.uncompacted() > self.options.backpressure_bytes {
+            match self.maintenance_step(true) {
+                Ok(Slice::Waiting) => return Err(Refusal::Busy),
+                Ok(Slice::More | Slice::Idle) => waited = true,
+                Err(Refusal::Full) => {
+                    let refusal = Refusal::HostFailure(
+                        "space ran out during maintenance; reopen before retrying the commit"
+                            .into(),
+                    );
+                    self.stopped = Some(refusal.clone());
+                    return Err(refusal);
+                }
+                Err(error) => return Err(error),
+            }
+            self.reserve(reservation)?;
+        }
         let result = self.append(batch, durability);
         #[cfg(test)]
         if self.defect == checks::Defect::Retry {
             return result;
         }
         self.stopped = result.as_ref().err().cloned();
+        if result.is_ok() && waited {
+            self.backpressure_count = self.backpressure_count.saturating_add(1);
+        }
         result
     }
 
     fn maintain(&mut self) -> Result<bool, Refusal> {
-        Ok(false)
+        self.maintenance_step(false).map(|step| step != Slice::Idle)
     }
 
     fn space(&self) -> Result<Space, Refusal> {
-        let mut files = self.files.try_borrow_mut().map_err(|_| Refusal::Busy)?;
-        let mut disk = 0u64;
-        for number in [0, 1, self.live] {
-            match files.len(number) {
-                Ok(length) => disk = disk.checked_add(length).ok_or(Refusal::Full)?,
-                Err(exact_store_files::Refusal::NotFound) if number < 2 => {}
-                Err(error) => return Err(file_error(error)),
-            }
-        }
-        Ok(Space {
-            disk,
-            reclaimable: 0,
-            allowance: self.allowance,
-        })
+        self.file_space()
     }
 }
 

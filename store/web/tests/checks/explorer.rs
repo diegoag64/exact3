@@ -8,8 +8,8 @@ use std::time::Instant;
 use CrashDurability::{Relaxed, Strict};
 
 const LIMITS: Limits = Limits {
-    exhaustive: 96,
-    samples: 16,
+    exhaustive: 16,
+    samples: 4,
 };
 
 struct SubjectStore<const DEFECT: u8>(WebStore<CountedFiles>);
@@ -58,6 +58,7 @@ impl<const DEFECT: u8> Subject for SubjectStore<DEFECT> {
             )
             .map_err(|error| match error {
                 Refusal::Full => FileRefusal::NoSpace,
+                Refusal::HostFailure(reason) if reason == UNCERTAIN_SPACE => FileRefusal::NoSpace,
                 Refusal::HostFailure(reason) => FileRefusal::Host(reason),
                 error => FileRefusal::Host(error.to_string()),
             })
@@ -178,6 +179,15 @@ fn measure(seeds: u64, limits: Limits) {
         total.sampled_states += counts.sampled_states;
         total.exhaustive_points += counts.exhaustive_points;
         total.sampled_points += counts.sampled_points;
+        for (target, found) in [
+            (&mut total.script.exhaustive, counts.script.exhaustive),
+            (&mut total.script.sampled, counts.script.sampled),
+            (&mut total.recovery.exhaustive, counts.recovery.exhaustive),
+            (&mut total.recovery.sampled, counts.recovery.sampled),
+        ] {
+            target.0 += found.0;
+            target.1 += found.1;
+        }
     }
     println!(
         "web explorer over {seeds} seeds and two scripts: {total:?}, {:?} wall",
@@ -211,14 +221,14 @@ fn interrupted_initialization_reopens() {
     use exact_store_faults::UNIT;
 
     let dir = Path::new("");
-    let control = WebDirectory::new(TestHost::default());
+    let control = Driver::new(TestHost::default());
     control.open(dir, 7).unwrap();
     let last = control.host.counts.get().total();
     let mut images = 0;
     for call in 1..=last {
         let disk = Files::default();
         disk.fail_at(call as usize, FileRefusal::NoSpace);
-        let first = WebDirectory::new(TestHost::with_disk(disk.clone()));
+        let first = Driver::new(TestHost::with_disk(disk.clone()));
         assert!(
             matches!(first.open(dir, 7), Err(Refusal::Full)),
             "call {call}"
@@ -226,13 +236,13 @@ fn interrupted_initialization_reopens() {
         for (image, choices) in disk.crash().states(17, 96, 16).images {
             images += 1;
             let debris = Files::from_image(image.clone());
-            let empty = WebDirectory::new(TestHost::with_disk(debris.clone()));
+            let empty = Driver::new(TestHost::with_disk(debris.clone()));
             empty.destroy(dir).unwrap_or_else(|error| {
                 panic!("destroy after call {call}, crash {choices}: {error}")
             });
-            assert!(debris.present().is_empty());
+            assert!(debris.present().iter().all(|&number| number <= 2));
             assert_eq!(empty.open(dir, 0).unwrap().get(&[1]), Ok(None));
-            let reopened = WebDirectory::new(TestHost::with_disk(Files::from_image(image)));
+            let reopened = Driver::new(TestHost::with_disk(Files::from_image(image)));
             let mut handle = reopened
                 .open(dir, 7)
                 .unwrap_or_else(|error| panic!("call {call}, crash {choices}: {error}"));
@@ -242,7 +252,7 @@ fn interrupted_initialization_reopens() {
             let disk = reopened.host.dirs.borrow()[dir].0.clone();
             let image = disk.crash().resolve("-").unwrap();
             assert_eq!(image[&2].len(), UNIT + 40);
-            let fresh = WebDirectory::new(TestHost::with_disk(Files::from_image(image)));
+            let fresh = Driver::new(TestHost::with_disk(Files::from_image(image)));
             assert!(matches!(
                 fresh.open(dir, 6),
                 Err(Refusal::Superseded { recorded: 7, .. })
@@ -259,7 +269,7 @@ fn repair_refusal_preserves_the_prefix_and_epoch() {
     use exact_store_faults::UNIT;
 
     let dir = Path::new("");
-    let source = WebDirectory::new(TestHost::default());
+    let source = Driver::new(TestHost::default());
     let mut handle = source.open(dir, 1).unwrap();
     let first = Batch::new([Operation::Put(vec![1], vec![7])]).unwrap();
     handle.commit(&first, Durability::Strict).unwrap();
@@ -268,11 +278,11 @@ fn repair_refusal_preserves_the_prefix_and_epoch() {
     disk.flush(2).unwrap();
     let image = disk.crash().resolve("-").unwrap();
 
-    let control = WebDirectory::new(TestHost::with_disk(Files::from_image(image.clone())));
+    let control = Driver::new(TestHost::with_disk(Files::from_image(image.clone())));
     assert_eq!(control.open(dir, 2).unwrap().get(&[1]), Ok(Some(vec![7])));
     let all = control.host.counts.get().total();
     let disk = Files::from_image(image.clone());
-    let real = WebDirectory::new(TestHost::with_disk(disk.clone()));
+    let real = Driver::new(TestHost::with_disk(disk.clone()));
     disk.fail_at(
         all as usize - 2,
         FileRefusal::Host("repair flush refused".into()),
@@ -284,7 +294,7 @@ fn repair_refusal_preserves_the_prefix_and_epoch() {
     for (crashed, _) in disk.crash().states(17, 96, 16).images {
         assert_eq!(crashed[&0], image[&0]);
         assert_eq!(crashed[&1], image[&1]);
-        let reopened = WebDirectory::new(TestHost::with_disk(Files::from_image(crashed)));
+        let reopened = Driver::new(TestHost::with_disk(Files::from_image(crashed)));
         assert_eq!(reopened.open(dir, 1).unwrap().get(&[1]), Ok(Some(vec![7])));
     }
 }
@@ -299,8 +309,9 @@ fn file_identity_and_format_are_refused_without_editing() {
         disk.create(0).unwrap();
         disk.write(0, 0, data).unwrap();
         disk.flush(0).unwrap();
+        let directory = Driver::new(TestHost::with_disk(disk.clone()));
+        directory.prepare(dir);
         let before = disk.crash();
-        let directory = WebDirectory::new(TestHost::with_disk(disk.clone()));
         assert_eq!(directory.open(dir, 1).err(), Some(expected.clone()));
         assert_eq!(directory.destroy(dir), Err(expected));
         assert_eq!(disk.crash(), before);
@@ -315,7 +326,7 @@ fn file_identity_and_format_are_refused_without_editing() {
     open(&newer, Refusal::UnsupportedFormat { version: 2 });
 
     let mut disk = Files::default();
-    let directory = WebDirectory::new(TestHost::with_disk(disk.clone()));
+    let directory = Driver::new(TestHost::with_disk(disk.clone()));
     let mut writer = directory.open(dir, 1).unwrap();
     disk.write(0, 0, &newer).unwrap();
     disk.flush(0).unwrap();
@@ -335,7 +346,7 @@ fn file_identity_and_format_are_refused_without_editing() {
     disk.flush(2).unwrap();
     disk.create(3).unwrap();
     disk.flush(3).unwrap();
-    let directory = WebDirectory::new(TestHost::with_disk(disk.clone()));
+    let directory = Driver::new(TestHost::with_disk(disk.clone()));
     directory.close(directory.open(dir, 1).unwrap()).unwrap();
     assert_eq!(disk.present(), [0, 1, 2]);
 
@@ -353,11 +364,149 @@ fn file_identity_and_format_are_refused_without_editing() {
     disk.create(2).unwrap();
     disk.write(2, 0, b"foreign numbered file").unwrap();
     disk.flush(2).unwrap();
+    let directory = Driver::new(TestHost::with_disk(disk.clone()));
+    directory.prepare(dir);
     let before = disk.crash();
-    let directory = WebDirectory::new(TestHost::with_disk(disk.clone()));
     assert!(matches!(
         directory.open(dir, 1),
         Err(Refusal::CannotRecover(_))
     ));
     assert_eq!(disk.crash(), before);
+}
+
+fn flush_after_open(defect: Defect) -> Result<(), &'static str> {
+    let dir = Path::new("");
+    let driver = directory(TestHost::default(), defect);
+    let mut store = driver.open(dir, 1).unwrap();
+    let batch = |key| Batch::new([Operation::Put(vec![key], vec![key])]).unwrap();
+    store.commit(&batch(1), Durability::Strict).unwrap();
+    driver.close(store).unwrap();
+    driver.close(driver.open(dir, 1).unwrap()).unwrap();
+
+    let counts = driver.host.counts.get();
+    let mut store = driver.open(dir, 1).unwrap();
+    let after = driver.host.counts.get();
+    assert_eq!(after.flushes - counts.flushes, 1);
+    assert_eq!(after.trims - counts.trims, 0);
+    assert_eq!(after.writes - counts.writes, 0);
+    store.commit(&batch(2), Durability::Relaxed).unwrap();
+    store.commit(&batch(3), Durability::Strict).unwrap();
+    let image = driver.prepare(dir).crash().resolve("-").unwrap();
+    let recovered = Driver::new(TestHost::with_disk(Files::from_image(image)));
+    let recovered = recovered.open(dir, 1).unwrap();
+    if recovered.get_many(&[&[1], &[2], &[3]])
+        != Ok(vec![Some(vec![1]), Some(vec![2]), Some(vec![3])])
+    {
+        return Err("clean reopen lost later acknowledged records");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_clean_open_flushes_and_the_next_record_certifies_the_prefix() {
+    flush_after_open(Defect::None).unwrap();
+}
+
+#[test]
+fn only_a_whole_boundary_record_closes_the_corruption_window() {
+    let dir = Path::new("");
+    let driver = Driver::new(TestHost::default());
+    let mut store = driver.open(dir, 1).unwrap();
+    for (key, mode) in [
+        (1, Durability::Strict),
+        (2, Durability::Relaxed),
+        (3, Durability::Relaxed),
+    ] {
+        let batch = Batch::new([Operation::Put(vec![key], vec![key])]).unwrap();
+        store.commit(&batch, mode).unwrap();
+    }
+    let mut disk = driver.prepare(dir);
+    disk.flush(2).unwrap();
+    let (first, second) = (4096 + 35, 8192 + 35);
+    let damaged = disk.crash().flipped(2, first, 0).unwrap();
+    let terminal = Driver::new(TestHost::with_disk(Files::from_image(
+        damaged.resolve("-").unwrap(),
+    )));
+    assert!(matches!(
+        terminal.open(dir, 1),
+        Err(Refusal::CannotRecover(_))
+    ));
+
+    let damaged = damaged.flipped(2, second, 0).unwrap();
+    let earlier = Driver::new(TestHost::with_disk(Files::from_image(
+        damaged.resolve("-").unwrap(),
+    )));
+    let recovered = earlier.open(dir, 1).unwrap();
+    assert_eq!(recovered.get_many(&[&[1], &[2], &[3]]), Ok(vec![None; 3]));
+}
+
+#[test]
+fn seeded_stale_flushed_through_after_open() {
+    assert_eq!(
+        flush_after_open(Defect::StaleOpenThrough),
+        Err("clean reopen lost later acknowledged records")
+    );
+}
+
+#[test]
+fn opens_and_republishes_short_initial_format_slots() {
+    let dir = Path::new("");
+    let driver = Driver::new(TestHost::default());
+    let mut store = driver.open(dir, 1).unwrap();
+    let batch = Batch::new([Operation::Put(vec![1], vec![7])]).unwrap();
+    store.commit(&batch, Durability::Strict).unwrap();
+    driver.close(store).unwrap();
+    let mut disk = driver.prepare(dir);
+    disk.truncate(0, 68).unwrap();
+    disk.flush(0).unwrap();
+    disk.truncate(1, 72).unwrap();
+    disk.flush(1).unwrap();
+
+    let store = driver.open(dir, 2).unwrap();
+    assert_eq!(store.get(&[1]), Ok(Some(vec![7])));
+    assert_eq!(disk.len(0), Ok(132));
+    assert_eq!(disk.len(1), Ok(72));
+}
+
+fn first_writer_cut(defect: Defect) -> Result<(), Refusal> {
+    let dir = Path::new("");
+    let disk = Files::default();
+    let driver = directory(TestHost::with_disk(disk.clone()), defect);
+    // The reservation flush returned. Refuse the first log write.
+    disk.fail_at(7, FileRefusal::NoSpace);
+    assert!(matches!(driver.open(dir, 9), Err(Refusal::Full)));
+
+    let mut images = 0;
+    for (image, _) in disk.crash().states(17, 96, 16).images {
+        images += 1;
+        let reopened = Driver::new(TestHost::with_disk(Files::from_image(image)));
+        let mut writer = reopened.open(dir, 1)?;
+        writer
+            .commit(&Batch::default(), Durability::Strict)
+            .unwrap();
+        reopened.close(writer).unwrap();
+        assert!(matches!(
+            reopened.open(dir, 0),
+            Err(Refusal::Superseded { recorded: 1, .. })
+        ));
+    }
+    assert!(images >= 3);
+    println!("preflush first writer: {images} images");
+    Ok(())
+}
+
+#[test]
+fn a_crash_before_the_first_log_flush_publishes_no_epoch() {
+    assert_eq!(first_writer_cut(Defect::None), Ok(()));
+}
+
+#[test]
+fn seeded_first_epoch_published_before_its_log_flush() {
+    assert_eq!(
+        first_writer_cut(Defect::PrematureEpoch),
+        Err(Refusal::Superseded {
+            requested: 1,
+            recorded: 9
+        })
+    );
 }

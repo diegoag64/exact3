@@ -1,6 +1,11 @@
 mod conformance;
+mod cycle;
 mod explorer;
 mod law;
+mod maintenance;
+mod reads;
+mod run;
+mod run_law;
 
 use super::*;
 use exact_store_faults::Files;
@@ -25,15 +30,39 @@ pub(super) enum Defect {
     DuplicateWriter,
     ForgetRefusal,
     ExtraOpenLength,
+    UnflushedDestroy,
+    UncheckedRunBlock,
+    OversizeSlice,
+    SkipFrozen,
+    RunBeforeFlush,
+    EarlyReclaim,
+    KeepDeleted,
+    DropFrozen,
+    UnnamedLog,
+    StaleOpenThrough,
+    BelowBoundMaintenance,
+    IgnoreAllowance,
+    ExtraRunReadOnOpen,
+    ExtraPointBlock,
+    ExtraRangeBlock,
+    RewriteTooSoon,
+    InventoryReadiness,
+    PrematureEpoch,
 }
 
 type Writers = Rc<RefCell<BTreeSet<Epoch>>>;
 type Partitions = RefCell<BTreeMap<PathBuf, (Files, Writers)>>;
 
+type ReadCalls = Rc<RefCell<Option<Vec<(FileNumber, u64, usize)>>>>;
+
 #[derive(Default)]
 struct TestHost {
     dirs: Partitions,
+    fixed_inventory: bool,
+    allowance: Cell<Option<u64>>,
     counts: Rc<Cell<Calls>>,
+    trace: Rc<RefCell<Option<Vec<exact_store_faults::Crash>>>>,
+    read_trace: ReadCalls,
 }
 
 impl TestHost {
@@ -65,9 +94,12 @@ impl Calls {
 
 struct CountedFiles {
     disk: Files,
+    inventory: Option<Vec<FileNumber>>,
     writers: Writers,
     epoch: Option<Epoch>,
     counts: Rc<Cell<Calls>>,
+    trace: Rc<RefCell<Option<Vec<exact_store_faults::Crash>>>>,
+    read_trace: ReadCalls,
 }
 
 impl Drop for CountedFiles {
@@ -80,6 +112,9 @@ impl Drop for CountedFiles {
 
 impl CountedFiles {
     fn count(&self, edit: impl FnOnce(&mut Calls)) {
+        if let Some(trace) = self.trace.borrow_mut().as_mut() {
+            trace.push(self.disk.crash());
+        }
         let mut counts = self.counts.get();
         edit(&mut counts);
         self.counts.set(counts);
@@ -88,7 +123,9 @@ impl CountedFiles {
 
 impl FileInventory for CountedFiles {
     fn present(&self) -> Vec<FileNumber> {
-        self.disk.present()
+        self.inventory
+            .clone()
+            .unwrap_or_else(|| self.disk.present())
     }
 }
 
@@ -98,6 +135,9 @@ impl FileLayer for CountedFiles {
         self.disk.len(file)
     }
     fn read(&mut self, file: FileNumber, at: u64, out: &mut [u8]) -> Result<(), FileRefusal> {
+        if let Some(trace) = self.read_trace.borrow_mut().as_mut() {
+            trace.push((file, at, out.len()));
+        }
         self.count(|c| {
             c.reads += 1;
             c.read_bytes += out.len() as u64;
@@ -129,9 +169,12 @@ impl Host for TestHost {
         let (disk, writers) = dirs.entry(dir.to_owned()).or_default();
         Ok(CountedFiles {
             disk: disk.clone(),
+            inventory: self.fixed_inventory.then(|| disk.present()),
             writers: writers.clone(),
             epoch: None,
             counts: self.counts.clone(),
+            trace: self.trace.clone(),
+            read_trace: self.read_trace.clone(),
         })
     }
 
@@ -143,27 +186,6 @@ impl Host for TestHost {
         Ok(())
     }
 
-    fn prepare(&self, files: &mut CountedFiles, numbers: &[FileNumber]) -> Result<(), Refusal> {
-        let present = files.present();
-        for &number in numbers {
-            if !present.contains(&number) {
-                files.disk.create(number).map_err(file_error)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn remove(&self, files: &mut CountedFiles, numbers: &[FileNumber]) -> Result<(), Refusal> {
-        for &number in numbers {
-            files.disk.remove(number).map_err(file_error)?;
-        }
-        // A clean host removes the names durably. Crash injection uses Files directly.
-        self.dirs
-            .borrow_mut()
-            .retain(|_, (disk, _)| !disk.present().is_empty());
-        Ok(())
-    }
-
     fn busy(&self, dir: &Path) -> bool {
         self.dirs
             .borrow()
@@ -172,22 +194,95 @@ impl Host for TestHost {
     }
 
     fn allowance(&self, _: &CountedFiles) -> Option<u64> {
-        Some(1 << 30)
+        self.allowance.get()
     }
 }
 
-fn file_error(error: FileRefusal) -> Refusal {
-    match error {
-        FileRefusal::NoSpace => Refusal::Full,
-        FileRefusal::Host(message) => Refusal::HostFailure(message),
-        FileRefusal::NotFound | FileRefusal::ShortRead => {
-            Refusal::CannotRecover("missing file bytes".into())
+struct Driver {
+    inner: WebDirectory<TestHost>,
+}
+
+impl Driver {
+    fn new(host: TestHost) -> Self {
+        Self {
+            inner: WebDirectory::new(host),
         }
     }
+
+    fn prepare(&self, dir: &Path) -> Files {
+        let mut dirs = self.host.dirs.borrow_mut();
+        let (disk, _) = dirs.entry(dir.to_owned()).or_default();
+        let mut slots = disk.crash().resolve("-").unwrap();
+        slots.retain(|&file, _| file <= 1);
+        let mut snapshot = Files::from_image(slots);
+        // The driver opens handles outside the store call, with independent call indices.
+        let latest = manifest::latest(&mut snapshot);
+        for number in [Some(0), Some(1), latest.ok().and_then(bootstrap)]
+            .into_iter()
+            .flatten()
+        {
+            if !disk.present().contains(&number) {
+                disk.create(number).unwrap();
+            }
+        }
+        disk.clone()
+    }
+
+    fn open_checked(
+        &self,
+        dir: &Path,
+        epoch: Epoch,
+    ) -> Result<WebStore<CountedFiles>, OpenFailure> {
+        let disk = self.prepare(dir);
+        let store = self.inner.open_checked(dir, epoch)?;
+        if store.files.borrow().writers.borrow().len() == 1 {
+            for &file in store.finished() {
+                disk.remove(file).unwrap();
+            }
+        }
+        Ok(store)
+    }
 }
 
-fn directory(host: TestHost, defect: Defect) -> WebDirectory<TestHost> {
-    WebDirectory { host, defect }
+impl std::ops::Deref for Driver {
+    type Target = WebDirectory<TestHost>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+
+impl StoreDirectory for Driver {
+    type Handle = WebStore<CountedFiles>;
+
+    fn open(&self, dir: &Path, epoch: Epoch) -> Result<Self::Handle, Refusal> {
+        self.open_checked(dir, epoch).map_err(|error| error.refusal)
+    }
+
+    fn close(&self, store: Self::Handle) -> Result<(), Refusal> {
+        self.inner.close(store)
+    }
+
+    fn destroy(&self, dir: &Path) -> Result<(), Refusal> {
+        let disk = self.prepare(dir);
+        let requests = self.inner.destroy_checked(dir)?;
+        for &file in requests.finished() {
+            if !requests.needed().contains(&file) {
+                disk.remove(file).unwrap();
+            }
+        }
+        Ok(())
+    }
+}
+
+fn directory(host: TestHost, defect: Defect) -> Driver {
+    Driver {
+        inner: WebDirectory {
+            host,
+            defect,
+            options: Options::default(),
+        },
+    }
 }
 
 const ALL: Range<'static> = Range {
@@ -196,3 +291,19 @@ const ALL: Range<'static> = Range {
     limit: usize::MAX,
     reverse: false,
 };
+
+fn serve(disk: &Files, requests: &impl FileRequests, remove: bool) {
+    let present = disk.present();
+    if remove {
+        for &file in requests.finished() {
+            if present.contains(&file) {
+                disk.remove(file).unwrap();
+            }
+        }
+    }
+    for &file in requests.needed() {
+        if !present.contains(&file) {
+            disk.create(file).unwrap();
+        }
+    }
+}

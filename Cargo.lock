@@ -1398,6 +1398,7 @@ dependencies = [
  "exact-store-conformance",
  "exact-store-faults",
  "exact-store-files",
+ "exact-store-memory",
 ]
 
 [[package]]

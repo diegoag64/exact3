@@ -1,14 +1,16 @@
 use super::format::{
-    boundary, checksum, damage, file_error, header, kind, u32_at, u64_at, word, UNIT,
+    boundary, checksum, damage, decode_entry, encode_entry, file_error, header, kind, u32_at,
+    u64_at, UNIT,
 };
 use super::{OpenFailure, Rows};
-use exact_store_api::{validate_key, Batch, Epoch, Refusal, MAX_BATCH_BYTES};
+use exact_store_api::{Batch, Epoch, Refusal, MAX_BATCH_BYTES};
 use exact_store_files::{FileLayer, FileNumber, Refusal as FileRefusal};
 
 const PAGE: usize = UNIT as usize;
 const PREFIX: usize = 28;
 const MAX_ENTRIES: usize = MAX_BATCH_BYTES * 7;
 
+#[derive(Clone, Copy)]
 pub(crate) struct Log {
     pub(crate) end: u64,
     pub(crate) number: u64,
@@ -18,8 +20,9 @@ pub(crate) struct Log {
 
 pub(crate) struct Head {
     pub(crate) epoch: Epoch,
+    pub(crate) first: u64,
     previous: u32,
-    extent: u64,
+    pub(crate) extent: u64,
 }
 
 pub(crate) fn head(
@@ -28,7 +31,7 @@ pub(crate) fn head(
     reserved: bool,
 ) -> Result<Option<Head>, Refusal> {
     let extent = match files.len(file) {
-        Err(FileRefusal::NotFound) if reserved => return Ok(None),
+        Err(FileRefusal::NotFound) if reserved => return Err(Refusal::Busy),
         result => result.map_err(file_error)?,
     };
     let mut bytes = [0; PAGE];
@@ -45,12 +48,13 @@ pub(crate) fn head(
         || (!reserved && extent < UNIT)
         || u32_at(&bytes, 32) != Some(checksum(&[&bytes[16..32]]))
         || bytes[36..].iter().any(|&byte| byte != 0)
-        || u64_at(&bytes, 24) != Some(1)
+        || u64_at(&bytes, 24) == Some(0)
     {
         return Err(damage("invalid first log unit"));
     }
     Ok(Some(Head {
         epoch: u64_at(&bytes, 16).ok_or_else(|| damage("log epoch is missing"))?,
+        first: u64_at(&bytes, 24).ok_or_else(|| damage("log first commit is missing"))?,
         previous: checksum(&[&bytes]),
         extent,
     }))
@@ -60,18 +64,19 @@ pub(crate) fn initialize(
     files: &mut impl FileLayer,
     file: FileNumber,
     epoch: Epoch,
+    number: u64,
 ) -> Result<Log, Refusal> {
     let mut first = header(2);
     first.extend(epoch.to_le_bytes());
-    first.extend(1u64.to_le_bytes());
+    first.extend(number.checked_add(1).ok_or(Refusal::Full)?.to_le_bytes());
     first.extend(checksum(&[&first[16..]]).to_le_bytes());
     first.resize(PAGE, 0);
     files.write(file, 0, &first).map_err(file_error)?;
     files.flush(file).map_err(file_error)?;
     Ok(Log {
         end: UNIT,
-        number: 0,
-        through: 0,
+        number,
+        through: number,
         previous: checksum(&[&first]),
     })
 }
@@ -89,16 +94,7 @@ pub(crate) fn encode(batch: &Batch, log: &Log, number: u64) -> (Vec<u8>, u32) {
     bytes.extend(log.through.to_le_bytes());
     bytes.extend(log.previous.to_le_bytes());
     for (key, value) in batch.entries() {
-        bytes.extend((key.len() as u16).to_le_bytes());
-        bytes.extend(
-            value
-                .map_or(u32::MAX, |value| value.len() as u32)
-                .to_le_bytes(),
-        );
-        bytes.extend(key);
-        if let Some(value) = value {
-            bytes.extend(value);
-        }
+        encode_entry(&mut bytes, key, value);
     }
     let crc = checksum(&[&bytes]);
     bytes.extend(crc.to_le_bytes());
@@ -230,18 +226,7 @@ fn entries(mut bytes: &[u8]) -> Option<Vec<Entry<'_>>> {
     let mut logical = 0;
     let mut entries = Vec::new();
     while !bytes.is_empty() {
-        let key_size = u16::from_le_bytes(word(bytes, 0)?) as usize;
-        let value_size = u32_at(bytes, 2)?;
-        let key = bytes.get(6..)?.get(..key_size)?;
-        validate_key(key).ok()?;
-        bytes = bytes.get(6 + key_size..)?;
-        let value = if value_size == u32::MAX {
-            None
-        } else {
-            let (value, remaining) = bytes.split_at_checked(value_size as usize)?;
-            bytes = remaining;
-            Some(value)
-        };
+        let (key, value) = decode_entry(&mut bytes)?;
         logical += key.len() + value.map_or(0, <[u8]>::len);
         if logical > MAX_BATCH_BYTES {
             return None;
@@ -251,12 +236,12 @@ fn entries(mut bytes: &[u8]) -> Option<Vec<Entry<'_>>> {
     Some(entries)
 }
 
-pub(crate) fn recover(
+pub(crate) fn validate(
     files: &mut impl FileLayer,
     file: FileNumber,
     head: &Head,
     #[cfg(test)] defect: super::checks::Defect,
-) -> Result<(Log, Rows), OpenFailure> {
+) -> Result<(Log, Rows, u64), Refusal> {
     let mut reader = Reader {
         files,
         file,
@@ -267,24 +252,24 @@ pub(crate) fn recover(
     };
     let mut log = Log {
         end: UNIT,
-        number: 0,
-        through: 0,
+        number: head.first - 1,
+        through: head.first - 1,
         previous: head.previous,
     };
-    let mut rows = Rows::new();
+    let mut rows = Rows::default();
     loop {
         let aligned = boundary(log.end)?;
-        let mut next = |start| {
-            reader.record(start, |number, through, previous| {
-                Some(number) == log.number.checked_add(1)
-                    && previous == log.previous
-                    && (through == log.through || (start == aligned && through == log.number))
-                    && (start == log.end || through == log.number)
-            })
+        let chains = |number, previous| {
+            Some(number) == log.number.checked_add(1) && previous == log.previous
         };
-        let mut found = next(aligned)?;
-        if found.is_none() && aligned != log.end {
-            found = next(log.end)?;
+        let mut found = None;
+        if aligned != log.end {
+            found = reader.record(aligned, |number, through, previous| {
+                chains(number, previous) && through >= log.number
+            })?;
+        }
+        if found.is_none() {
+            found = reader.record(log.end, |number, _, previous| chains(number, previous))?;
         }
         let Some(record) = found else { break };
         let Some(edits) = entries(&record.body) else {
@@ -308,6 +293,15 @@ pub(crate) fn recover(
     }
 
     let aligned = boundary(log.end)?;
+    let mut keep = head.extent.min(aligned);
+    if keep > log.end {
+        let mut tail = [0; PAGE];
+        let tail = &mut tail[..(keep - log.end) as usize];
+        let mut at = log.end;
+        if !reader.packet(at, &mut at, tail)? || tail.iter().any(|&byte| byte != 0) {
+            keep = log.end;
+        }
+    }
     #[cfg(test)]
     {
         reader.ignore_checksum = false;
@@ -318,24 +312,40 @@ pub(crate) fn recover(
             .record(probe, |_, through, _| through > log.number)?
             .is_some()
         {
-            return Err(
-                damage("a surviving record proves that flushed log data is missing").into(),
-            );
+            return Err(damage(
+                "a surviving record proves that flushed log data is missing",
+            ));
         }
         probe = boundary(probe.checked_add(1).ok_or(Refusal::Full)?)?;
     }
+    Ok((log, rows, keep))
+}
+
+pub(crate) fn repair(
+    files: &mut impl FileLayer,
+    file: FileNumber,
+    extent: u64,
+    keep: u64,
+    mut log: Log,
+    #[cfg(test)] defect: super::checks::Defect,
+) -> Result<Log, OpenFailure> {
+    let aligned = boundary(log.end)?;
     let repair = |error| OpenFailure {
         refusal: file_error(error),
         during_repair: true,
     };
-    if head.extent > log.end {
-        files.truncate(file, log.end).map_err(repair)?;
+    if extent > keep {
+        files.truncate(file, keep).map_err(repair)?;
     }
-    if aligned != head.extent.min(log.end) {
+    if aligned != keep {
         files.truncate(file, aligned).map_err(repair)?;
     }
     files.flush(file).map_err(repair)?;
     log.end = aligned;
+    #[cfg(test)]
+    if defect == super::checks::Defect::StaleOpenThrough {
+        return Ok(log);
+    }
     log.through = log.number;
-    Ok((log, rows))
+    Ok(log)
 }

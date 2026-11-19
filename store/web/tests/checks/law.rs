@@ -8,7 +8,8 @@ fn batch(keys: std::ops::Range<u32>) -> Batch {
 
 fn measure(rows: u32, defect: Defect) -> Result<(), &'static str> {
     let dir = Path::new("");
-    let directory = directory(TestHost::default(), defect);
+    let mut directory = directory(TestHost::default(), defect);
+    directory.inner.options.rewrite_floor = u64::MAX;
     let counts = &directory.host.counts;
     let mut store = directory.open(dir, 1).unwrap();
     for start in (0..rows).step_by(1_000) {
@@ -92,7 +93,7 @@ fn measure(rows: u32, defect: Defect) -> Result<(), &'static str> {
     let log = files.len(2).unwrap();
     // A finished log can still be present if the host was interrupted during removal.
     files.create(3).unwrap();
-    log::initialize(&mut files, 3, 1).unwrap();
+    log::initialize(&mut files, 3, 1, 0).unwrap();
     directory.close(store).unwrap();
     counts.set(Calls::default());
     let start = Instant::now();
@@ -105,9 +106,9 @@ fn measure(rows: u32, defect: Defect) -> Result<(), &'static str> {
     println!(
         "{rows} rows, open over {log} log bytes and {finished} finished file: {calls:?}; {time:?}"
     );
-    if calls.lengths > 3 + finished
-        || calls.reads > log.div_ceil(4096) + 4 + finished
-        || calls.read_bytes > disk + 4096 + 16 * finished
+    if calls.lengths > 3
+        || calls.reads > log.div_ceil(4096) + 4
+        || calls.read_bytes > disk + 4096
         || calls.writes != 0
         || calls.flushes != 1
         || calls.trims > 2

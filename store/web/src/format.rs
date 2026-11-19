@@ -1,4 +1,6 @@
-use exact_store_api::Refusal;
+use exact_store_api::{validate_key, Refusal};
+
+pub(crate) const ENTRY_HEADER: usize = 6;
 use exact_store_files::Refusal as FileRefusal;
 
 pub(crate) const UNIT: u64 = 4096;
@@ -44,15 +46,33 @@ const fn crc_table() -> [u32; 256] {
     table
 }
 
-pub(crate) fn checksum(parts: &[&[u8]]) -> u32 {
-    const TABLE: [u32; 256] = crc_table();
-    let mut crc = u32::MAX;
-    for part in parts {
-        for &byte in *part {
-            crc = (crc >> 8) ^ TABLE[(crc as u8 ^ byte) as usize];
+pub(crate) struct Checksum(u32);
+
+impl Default for Checksum {
+    fn default() -> Self {
+        Self(u32::MAX)
+    }
+}
+
+impl Checksum {
+    pub(crate) fn update(&mut self, bytes: &[u8]) {
+        const TABLE: [u32; 256] = crc_table();
+        for &byte in bytes {
+            self.0 = (self.0 >> 8) ^ TABLE[(self.0 as u8 ^ byte) as usize];
         }
     }
-    !crc
+
+    pub(crate) fn finish(&self) -> u32 {
+        !self.0
+    }
+}
+
+pub(crate) fn checksum(parts: &[&[u8]]) -> u32 {
+    let mut checksum = Checksum::default();
+    for part in parts {
+        checksum.update(part);
+    }
+    checksum.finish()
 }
 
 pub(crate) fn header(kind: u8) -> Vec<u8> {
@@ -84,4 +104,32 @@ pub(crate) fn kind(bytes: &[u8]) -> Result<u8, Refusal> {
 
 pub(crate) fn boundary(offset: u64) -> Result<u64, Refusal> {
     offset.checked_next_multiple_of(UNIT).ok_or(Refusal::Full)
+}
+
+pub(crate) fn decode_entry<'a>(bytes: &mut &'a [u8]) -> Option<(&'a [u8], Option<&'a [u8]>)> {
+    let key_size = u16::from_le_bytes(word(bytes, 0)?) as usize;
+    let value_size = u32_at(bytes, 2)?;
+    let (key, rest) = bytes.get(ENTRY_HEADER..)?.split_at_checked(key_size)?;
+    validate_key(key).ok()?;
+    let (value, rest) = if value_size == u32::MAX {
+        (None, rest)
+    } else {
+        let (value, rest) = rest.split_at_checked(value_size as usize)?;
+        (Some(value), rest)
+    };
+    *bytes = rest;
+    Some((key, value))
+}
+
+pub(crate) fn encode_entry(out: &mut Vec<u8>, key: &[u8], value: Option<&[u8]>) {
+    out.extend((key.len() as u16).to_le_bytes());
+    out.extend(
+        value
+            .map_or(u32::MAX, |value| value.len() as u32)
+            .to_le_bytes(),
+    );
+    out.extend(key);
+    if let Some(value) = value {
+        out.extend(value);
+    }
 }

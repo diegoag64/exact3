@@ -2,19 +2,102 @@ use super::*;
 use exact_store_api::Operation;
 use exact_store_conformance::{drive, named_answers, same_epoch_answers};
 
+struct WithMaintenance {
+    driver: Driver,
+    published: Rc<Cell<usize>>,
+}
+
+struct Maintained {
+    store: WebStore<CountedFiles>,
+    published: Rc<Cell<usize>>,
+}
+
+impl Maintained {
+    fn serve(&self) {
+        let files = self.store.files.borrow();
+        serve(&files.disk, &self.store, files.writers.borrow().len() == 1);
+    }
+}
+
+impl StoreDirectory for WithMaintenance {
+    type Handle = Maintained;
+
+    fn open(&self, dir: &Path, epoch: Epoch) -> Result<Maintained, Refusal> {
+        let store = Maintained {
+            store: self.driver.open(dir, epoch)?,
+            published: self.published.clone(),
+        };
+        store.serve();
+        Ok(store)
+    }
+
+    fn close(&self, store: Maintained) -> Result<(), Refusal> {
+        self.driver.close(store.store)
+    }
+
+    fn destroy(&self, dir: &Path) -> Result<(), Refusal> {
+        self.driver.destroy(dir)
+    }
+}
+
+impl Store for Maintained {
+    fn get(&self, key: &[u8]) -> Result<Option<Value>, Refusal> {
+        self.store.get(key)
+    }
+
+    fn get_many(&self, keys: &[&[u8]]) -> Result<Vec<Option<Value>>, Refusal> {
+        self.store.get_many(keys)
+    }
+
+    fn range(
+        &self,
+        range: Range<'_>,
+        visit: &mut dyn FnMut(&[u8], &[u8]) -> bool,
+    ) -> Result<(), Refusal> {
+        self.store.range(range, visit)
+    }
+
+    fn commit(&mut self, batch: &Batch, mode: Durability) -> Result<(), Refusal> {
+        self.store.commit(batch, mode)?;
+        self.serve();
+        Ok(())
+    }
+
+    fn maintain(&mut self) -> Result<bool, Refusal> {
+        let previous = self.store.state.run;
+        let owes = self.store.maintain()?;
+        if self.store.state.run != previous {
+            self.published.set(self.published.get() + 1);
+        }
+        self.serve();
+        Ok(owes)
+    }
+
+    fn space(&self) -> Result<Space, Refusal> {
+        self.store.space()
+    }
+}
+
 fn seeds(seeds: u64) {
     let start = std::time::Instant::now();
+    let mut publications = 0;
     for seed in 0..seeds {
-        drive(
-            &WebDirectory::new(TestHost::default()),
-            Path::new("web"),
-            seed,
-            400,
-        )
-        .unwrap_or_else(|difference| panic!("{difference}"));
+        let mut driver = Driver::new(TestHost::default());
+        driver.inner.options.rewrite_floor = 1;
+        driver.inner.options.rewrite_ratio = NonZeroU64::new(1024).unwrap();
+        driver.inner.options.slice_bytes = 256 * 1024;
+        let factory = WithMaintenance {
+            driver,
+            published: Rc::new(Cell::new(0)),
+        };
+        drive(&factory, Path::new("web"), seed, 400)
+            .unwrap_or_else(|difference| panic!("{difference}"));
+        let cycles = factory.published.get();
+        assert!(cycles >= 4, "seed {seed} completed only {cycles} rewrites");
+        publications += cycles;
     }
     println!(
-        "web: {seeds} seeds, {} generated and {} scripted steps, {:?} wall",
+        "web: {seeds} seeds, {} generated and {} scripted steps, {publications} publications, {:?} wall",
         seeds * 400,
         seeds * 4,
         start.elapsed()
@@ -28,10 +111,7 @@ fn web_against_reference() {
 
 #[test]
 fn web_named_answers() {
-    named_answers(
-        &WebDirectory::new(TestHost::default()),
-        Path::new("answers"),
-    );
+    named_answers(&Driver::new(TestHost::default()), Path::new("answers"));
 }
 
 #[test]
@@ -47,9 +127,9 @@ fn seeded_duplicate_writer() {
 fn failed_open_releases_its_writer_claim() {
     let dir = Path::new("");
     let disk = Files::default();
-    let directory = WebDirectory::new(TestHost::with_disk(disk.clone()));
+    let directory = Driver::new(TestHost::with_disk(disk.clone()));
     // Refuse the first manifest write, after acquiring the epoch.
-    disk.fail_at(4, FileRefusal::NoSpace);
+    disk.fail_at(5, FileRefusal::NoSpace);
     assert!(matches!(directory.open(dir, 1), Err(Refusal::Full)));
     assert_eq!(directory.host.counts.get().writes, 1);
     let writer = directory.open(dir, 1).unwrap();
@@ -69,14 +149,12 @@ fn repeat_failed_write(defect: Defect) -> Result<(), &'static str> {
     // Two lengths and two reads fence the following log write.
     disk.fail_at(before.total() as usize + 5, FileRefusal::NoSpace);
     let batch = Batch::new([Operation::Put(vec![1], vec![7])]).unwrap();
-    assert_eq!(
-        writer.commit(&batch, Durability::Strict),
-        Err(Refusal::Full)
-    );
+    let uncertain = Err(Refusal::HostFailure(UNCERTAIN_SPACE.into()));
+    assert_eq!(writer.commit(&batch, Durability::Strict), uncertain);
     let stopped = directory.host.counts.get();
     assert_eq!(stopped.writes, before.writes + 1);
     assert_eq!(stopped.flushes, before.flushes);
-    if writer.commit(&batch, Durability::Strict) != Err(Refusal::Full) {
+    if writer.commit(&batch, Durability::Strict) != uncertain {
         return Err("stopped writer changed its refusal");
     }
     assert_eq!(directory.host.counts.get(), stopped);
@@ -89,7 +167,7 @@ fn repeat_failed_write(defect: Defect) -> Result<(), &'static str> {
 }
 
 #[test]
-fn full_writer_repeats_its_refusal() {
+fn failed_writer_repeats_its_refusal() {
     repeat_failed_write(Defect::None).unwrap();
 }
 
@@ -168,7 +246,7 @@ fn aborted_publication(defect: Defect) -> Result<(), &'static str> {
     disk.fail_at(calls as usize + 2, FileRefusal::NoSpace);
     assert!(matches!(directory.open(dir, 3), Err(Refusal::Full)));
     for (image, _) in disk.crash().states(0, 96, 16).images {
-        let fresh = WebDirectory::new(TestHost::with_disk(Files::from_image(image)));
+        let fresh = Driver::new(TestHost::with_disk(Files::from_image(image)));
         if !matches!(
             fresh.open(dir, 1),
             Err(Refusal::Superseded {
@@ -198,14 +276,14 @@ fn seeded_overwrite_manifest() {
 fn destroy_returns_a_zeroed_manifest_slot() {
     let dir = Path::new("");
     let mut disk = Files::default();
-    let directory = WebDirectory::new(TestHost::with_disk(disk.clone()));
+    let directory = Driver::new(TestHost::with_disk(disk.clone()));
     directory.close(directory.open(dir, 1).unwrap()).unwrap();
     let length = disk.len(0).unwrap();
     disk.write(0, 0, &vec![0; length as usize]).unwrap();
     disk.flush(0).unwrap();
     directory.close(directory.open(dir, 1).unwrap()).unwrap();
     directory.destroy(dir).unwrap();
-    assert!(disk.present().is_empty());
+    assert_eq!(disk.present(), [0, 1]);
     let mut new = directory.open(dir, 0).unwrap();
     new.commit(&Batch::default(), Durability::Strict).unwrap();
 }
@@ -214,7 +292,7 @@ fn destroy_returns_a_zeroed_manifest_slot() {
 fn older_foreign_manifest_does_not_hide_the_live_store() {
     let dir = Path::new("");
     let mut disk = Files::default();
-    let directory = WebDirectory::new(TestHost::with_disk(disk.clone()));
+    let directory = Driver::new(TestHost::with_disk(disk.clone()));
     let mut writer = directory.open(dir, 1).unwrap();
     let before = disk.crash().resolve("-").unwrap();
     disk.write(0, 0, &[before[&0][0] ^ 1]).unwrap();
@@ -230,14 +308,14 @@ fn older_foreign_manifest_does_not_hide_the_live_store() {
     });
     let destroy = directory.destroy(dir);
     assert_eq!((commit, open, destroy), (Ok(()), Ok(()), Ok(())));
-    assert!(disk.present().is_empty());
+    assert_eq!(disk.present(), [0, 1]);
 }
 
 #[test]
 fn fence_sees_takeover_when_the_other_slot_did_not_change() {
     let dir = Path::new("");
     let mut disk = Files::default();
-    let directory = WebDirectory::new(TestHost::with_disk(disk.clone()));
+    let directory = Driver::new(TestHost::with_disk(disk.clone()));
     directory.close(directory.open(dir, 1).unwrap()).unwrap();
     let mut old = directory.open(dir, 2).unwrap();
     let first = Batch::new([Operation::Put(vec![1], vec![7])]).unwrap();
@@ -276,7 +354,7 @@ fn fence_sees_takeover_when_the_other_slot_did_not_change() {
 fn fence_sees_takeover_after_further_publications() {
     let dir = Path::new("");
     for further in 1..=3 {
-        let directory = WebDirectory::new(TestHost::default());
+        let directory = Driver::new(TestHost::default());
         let mut old = directory.open(dir, 1).unwrap();
         let recorded = 2 + further;
         for epoch in 2..=recorded {
@@ -292,4 +370,203 @@ fn fence_sees_takeover_after_further_publications() {
             })
         );
     }
+}
+
+fn destroy_images(defect: Defect) -> Result<usize, &'static str> {
+    let dir = Path::new("");
+    let disk = Files::default();
+    let directory = directory(TestHost::with_disk(disk.clone()), defect);
+    let mut writer = directory.open(dir, 1).unwrap();
+    let batch = Batch::new([Operation::Put(vec![1], vec![7])]).unwrap();
+    writer.commit(&batch, Durability::Strict).unwrap();
+    directory.close(writer).unwrap();
+    let requests = directory.inner.destroy_checked(dir).unwrap();
+    assert_eq!(requests.finished(), [2]);
+    assert_eq!(disk.present(), [0, 1, 2]);
+    let mut images = 0;
+    for (image, _) in disk.crash().states(17, 96, 16).images {
+        images += 1;
+        let fresh = Driver::new(TestHost::with_disk(Files::from_image(image)));
+        let reopened = fresh.open(dir, 1).unwrap();
+        if reopened.get(&[1]) != Ok(None) {
+            return Err("a completed destroy reopened with its old rows");
+        }
+    }
+    assert!(images > 0);
+    Ok(images)
+}
+
+#[test]
+fn destroy_is_durable_before_the_host_removes_files() {
+    println!("destroy: {} images", destroy_images(Defect::None).unwrap());
+}
+
+#[test]
+fn seeded_unflushed_destroy() {
+    assert_eq!(
+        destroy_images(Defect::UnflushedDestroy),
+        Err("a completed destroy reopened with its old rows")
+    );
+}
+
+#[test]
+fn missing_bootstrap_file_defers_open() {
+    let dir = Path::new("");
+    let disk = Files::default();
+    let directory = WebDirectory::new(TestHost::with_disk(disk.clone()));
+    disk.create(0).unwrap();
+    disk.create(1).unwrap();
+    assert_eq!(directory.bootstrap_file(dir), Ok(Some(2)));
+    let before = disk.crash();
+    assert!(matches!(directory.open(dir, 1), Err(Refusal::Busy)));
+    assert_eq!(disk.crash(), before);
+    disk.create(2).unwrap();
+    let store = directory.open(dir, 1).unwrap();
+    assert_eq!(store.needed(), [3, 4]);
+    assert!(store.finished().is_empty());
+}
+
+#[test]
+fn destroy_crash_and_refusal_at_each_file_call() {
+    let dir = Path::new("");
+    let source = Driver::new(TestHost::default());
+    let mut writer = source.open(dir, 1).unwrap();
+    let batch = Batch::new([Operation::Put(vec![1], vec![7])]).unwrap();
+    writer.commit(&batch, Durability::Strict).unwrap();
+    source.close(writer).unwrap();
+    let image = source.prepare(dir).crash().resolve("-").unwrap();
+
+    let control = Driver::new(TestHost::with_disk(Files::from_image(image.clone())));
+    control.host.trace.replace(Some(Vec::new()));
+    control.inner.destroy_checked(dir).unwrap();
+    let cuts = control.host.trace.take().unwrap();
+    assert_eq!(cuts.len(), 6);
+    let mut images = 0;
+    let mut verify = |crash: exact_store_faults::Crash| {
+        for (image, _) in crash.states(17, 96, 16).images {
+            images += 1;
+            let fresh = Driver::new(TestHost::with_disk(Files::from_image(image)));
+            let opened = fresh.open(dir, 1).unwrap();
+            assert!(matches!(opened.get(&[1]), Ok(None) | Ok(Some(_))));
+            if let Some(value) = opened.get(&[1]).unwrap() {
+                assert_eq!(value, [7]);
+            }
+        }
+    };
+    for (call, cut) in cuts.into_iter().enumerate() {
+        verify(cut);
+        let disk = Files::from_image(image.clone());
+        disk.fail_at(call + 1, FileRefusal::NoSpace);
+        let refused = Driver::new(TestHost::with_disk(disk.clone()));
+        assert!(matches!(
+            refused.inner.destroy_checked(dir),
+            Err(Refusal::Full)
+        ));
+        verify(disk.crash());
+    }
+    println!("destroy: 6 cuts, 6 refusals, {images} images");
+}
+
+fn pressure_seeds(seeds: u64, cycles: usize) {
+    let start = std::time::Instant::now();
+    let dir = Path::new("pressure");
+    for seed in 0..seeds {
+        let mut driver = Driver::new(TestHost::default());
+        driver.inner.options.backpressure_bytes = exact_store_api::MAX_BATCH_BYTES as u64 + 1;
+        driver.inner.options.slice_bytes = 512 * 1024;
+        let disk = driver.prepare(dir);
+        let mut found = driver.inner.open(dir, 1).unwrap();
+        let reference = exact_store_memory::Directories::default();
+        let mut want = reference.open(dir, 1).unwrap();
+        for cycle in 0..cycles {
+            let phase = seed as u8 ^ cycle as u8;
+            for (key, fill, durability) in [
+                (vec![1], phase, Durability::Strict),
+                (vec![2], !phase, Durability::Relaxed),
+            ] {
+                let size = 2_103_000 + usize::from(fill) * 11;
+                let batch = Batch::new([Operation::Put(key, vec![fill; size])]).unwrap();
+                assert_eq!(
+                    found.commit(&batch, durability),
+                    want.commit(&batch, durability)
+                );
+            }
+            serve(&disk, &found, true);
+            let batch = Batch::new([
+                Operation::Put(vec![3], vec![phase]),
+                Operation::Delete(vec![4]),
+            ])
+            .unwrap();
+            assert_eq!(
+                found.commit(&batch, Durability::Strict),
+                want.commit(&batch, Durability::Strict)
+            );
+            assert_eq!(
+                found.backpressure_count(),
+                (cycle + 1) as u64,
+                "seed {seed}"
+            );
+            for _ in 0..32 {
+                serve(&disk, &found, true);
+                if !found.maintain().unwrap() {
+                    serve(&disk, &found, true);
+                    break;
+                }
+            }
+            let collect = |store: &dyn Store| {
+                let mut rows = Vec::new();
+                store
+                    .range(ALL, &mut |key, value| {
+                        rows.push((key.to_vec(), value.to_vec()));
+                        true
+                    })
+                    .unwrap();
+                rows
+            };
+            assert_eq!(collect(&found), collect(&want), "seed {seed} cycle {cycle}");
+        }
+    }
+    println!(
+        "pressure differential: {seeds} seeds, {cycles} counted cycles per seed, {:?} wall",
+        start.elapsed()
+    );
+}
+
+#[test]
+fn generated_pressure_against_reference() {
+    pressure_seeds(8, 2);
+}
+
+#[test]
+#[ignore = "longer backpressure comparison"]
+fn hourly_generated_pressure_against_reference() {
+    pressure_seeds(24, 3);
+}
+
+#[test]
+fn late_space_refusal_can_recover_the_whole_batch() {
+    let dir = Path::new("");
+    let driver = Driver::new(TestHost::default());
+    let mut writer = driver.open(dir, 1).unwrap();
+    let disk = driver.prepare(dir);
+    disk.fail_at(
+        driver.host.counts.get().total() as usize + 5,
+        FileRefusal::NoSpace,
+    );
+    let batch = Batch::new([Operation::Put(vec![8], vec![80])]).unwrap();
+    assert_eq!(
+        writer.commit(&batch, Durability::Strict),
+        Err(Refusal::HostFailure(UNCERTAIN_SPACE.into()))
+    );
+    assert_eq!(writer.get(&[8]), Ok(None));
+    let mut kept = false;
+    for (image, _) in disk.crash().states(17, 16, 0).images {
+        let fresh = Driver::new(TestHost::with_disk(Files::from_image(image)));
+        let reopened = fresh.open(dir, 1).unwrap();
+        kept |= reopened.get(&[8]) == Ok(Some(vec![80]));
+    }
+    assert!(
+        kept,
+        "the fault model did not retain any whole refused write"
+    );
 }

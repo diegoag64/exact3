@@ -1,7 +1,7 @@
-check = "cargo test -p exact-store-web -- --nocapture"
-measured_ms = 3371
-budget_ms = 6800
-readings_ms = [3322, 3293, 3307, 3371, 3313]
+check = "cargo test --release -p exact-store-web -- --nocapture"
+measured_ms = 3228
+budget_ms = 6500
+readings_ms = [3228, 3217, 3156, 3152, 3117]
 
 gate = true
 
@@ -11,4 +11,4 @@ package = "exact-store-web"
 
 block_on_dependency_change = true
 
-reason = "The log and memtable match the reference, survive bounded crash exploration, and hold their file call bounds at two retained sizes."
+reason = "The reference comparison exercises maintenance and backpressure, the crash search covers each maintenance call, and counted laws reach 64,000 rows."
