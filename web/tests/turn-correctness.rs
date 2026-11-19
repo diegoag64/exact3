@@ -335,20 +335,20 @@ fn covered_members_fixture_publishes() {
             &panels,
             development,
         ));
-        // Main's Brotli document measurements in release and development.
+        // Brotli document measurements with the selected route runtime.
         for (name, source, release, dev) in [
-            ("member-shared", shared, 11274, 18944),
-            ("member-shared-window", &shared_window, 13330, 21139),
-            ("member-shared-scroller", &shared_scroller, 12271, 19983),
-            ("member-shared-equal", &shared_equal, 11248, 18941),
+            ("member-shared", shared, 11541, 19396),
+            ("member-shared-window", &shared_window, 13581, 21592),
+            ("member-shared-scroller", &shared_scroller, 12524, 20434),
+            ("member-shared-equal", &shared_equal, 11517, 19369),
             (
                 "member-routed",
                 include_str!("fixtures/covered-routed.contract"),
-                11380,
-                19126,
+                11666,
+                19517,
             ),
-            ("member-selector-3", &small_selector, 9805, 16880),
-            ("member-selector-12", &large_selector, 10538, 18228),
+            ("member-selector-3", &small_selector, 10086, 17357),
+            ("member-selector-12", &large_selector, 10828, 18683),
         ] {
             let site = publish(&format!("{name}-{mode}"), source, development);
             let actual = site.result["files"]

@@ -1,7 +1,8 @@
 const _: &str = include_str!("../../ratchets/routed_state.toml");
 const _: &str = include_str!("../../ratchets/routed_input_pages.toml");
 use super::{generate, recorded};
-use serde_json::json;
+use serde_json::{json, Value};
+use std::path::Path;
 
 #[test]
 fn links_publish_canonical_anchors() {
@@ -176,7 +177,26 @@ fn links_browser_acceptance() {
 #[test]
 #[ignore = "Chrome visit entry state runs hourly"]
 fn routes_emitted_comparison_awaits_url_lowering_visit_state() {
-    browser(&[("state", generate::GATES)]);
+    browser(&[
+        ("state", generate::GATES),
+        ("stateDevelopment", generate::GATES),
+    ]);
+}
+
+fn seed_pages(site: &Path, mutant: &Path, files: &Value, mutation: (&str, &str, &str)) {
+    let (seed, from, to) = mutation;
+    let mut applied = 0;
+    for row in files.as_array().unwrap() {
+        let file = row["file"].as_str().unwrap();
+        let original = std::fs::read_to_string(site.join(file)).unwrap();
+        let count = original.matches(from).count();
+        assert!(count <= 1, "{seed}: duplicate mutation anchor in {file}");
+        applied += count;
+        let target = mutant.join(file);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(target, original.replacen(from, to, 1)).unwrap();
+    }
+    assert!(applied > 0, "{seed}: absent mutation anchor in {site:?}");
 }
 
 fn browser(apps: &[(&str, &str)]) {
@@ -187,45 +207,34 @@ fn browser(apps: &[(&str, &str)]) {
         let result = exact_static_web::build(&exact_static_web::Build {
             app: generate::root().join(app),
             out: site.clone(),
-            development: name == "links" || name == "navigate",
+            development: matches!(name, "links" | "navigate" | "stateDevelopment"),
             fragment: None,
         });
         assert_eq!(result.exit_code, 0, "{app}: {:?}", result.findings);
-        if name == "state" {
+        if matches!(name, "state" | "stateDevelopment") {
             let mut seeds = json!({});
             for (seed, from, to) in [
                 (
                     "visit-shown-on-another",
-                    "restore(target?.[1]||routeInitial);",
+                    "restore(structuredClone(routeDrafts.get(top)||target?.[1]||routeInitial));",
                     "",
                 ),
                 (
                     "visit-not-restored",
-                    "visitState:read()",
+                    "visitState:structuredClone(values)",
                     "visitState:routeInitial",
                 ),
                 (
                     "unreachable-entry-kept",
-                    "target=!traversing&&!tabChanged&&changed&&now.length<old.length&&(visit?.[0]===nav?visit[1]:routeTarget(top)[0])",
-                    "target=!traversing&&published&&changed&&(navigation.entries()[navigation.currentEntry.index+1]?.key||(visit?.[0]===nav?visit[1]:routeTarget(top)[0]))",
+                    "history[push?'pushState':'replaceState']",
+                    "history[push&&!navigation.entries()[navigation.currentEntry.index+1]?'pushState':'replaceState']",
                 ),
             ] {
-                let mutant = dir.path().join(seed);
-                let mut changed = 0;
-                for row in result.result["files"].as_array().unwrap() {
-                    let file = row["file"].as_str().unwrap();
-                    let original = std::fs::read_to_string(site.join(file)).unwrap();
-                    let count = original.matches(from).count();
-                    assert!(count <= 1, "{seed}: duplicate mutation anchor in {file}");
-                    changed += count;
-                    let path = mutant.join(file);
-                    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-                    std::fs::write(path, original.replace(from, to)).unwrap();
-                }
-                assert!(changed > 0, "{seed}: absent mutation anchor");
+                let mutant = dir.path().join(format!("{name}-{seed}"));
+                seed_pages(&site, &mutant, &result.result["files"], (seed, from, to));
                 seeds[seed] = json!(mutant);
             }
-            sites["seeds"] = seeds;
+            sites["stateSeeds"][name] = seeds;
         }
         if name == "navigate" {
             let case = generate::case(
@@ -260,19 +269,7 @@ fn browser(apps: &[(&str, &str)]) {
                 ),
             ] {
                 let mutant = dir.path().join(seed);
-                let mut applied = 0;
-                for artifact in &result.artifacts {
-                    let path = std::path::Path::new(&artifact.path);
-                    let file = path.strip_prefix(&site).unwrap();
-                    let original = std::fs::read_to_string(path).unwrap();
-                    let count = original.matches(from).count();
-                    assert!(count <= 1);
-                    applied += count;
-                    let target = mutant.join(file);
-                    std::fs::create_dir_all(target.parent().unwrap()).unwrap();
-                    std::fs::write(target, original.replacen(from, to, 1)).unwrap();
-                }
-                assert!(applied > 0, "{seed}: missing anchor");
+                seed_pages(&site, &mutant, &result.result["files"], (seed, from, to));
                 std::fs::write(
                     mutant.join("navigate-trace.json"),
                     serde_json::to_vec(&trace).unwrap(),
@@ -315,20 +312,14 @@ fn browser(apps: &[(&str, &str)]) {
             for (seed,from,to) in [
                 ("stale-href", "function routeHref(raw){", "const seedHrefs=new Map();function routeHref(raw){const key=raw.slice(0,-1);raw=seedHrefs.get(key)||raw;seedHrefs.set(key,raw);"),
                 ("document-reload", "event.intercept({focusReset:'manual',handler()", "return;event.intercept({focusReset:'manual',handler()"),
-                ("modified-intercepted", "navigation.addEventListener('navigate',event=>{", "r.addEventListener('click',e=>{if(e.ctrlKey||e.metaKey){e.preventDefault();navigation.navigate(e.target.closest('a').href);}});navigation.addEventListener('navigate',event=>{"),
+                ("modified-intercepted", "navigation.addEventListener('navigate',event=>{\n  if(publishing", "r.addEventListener('click',e=>{if(e.ctrlKey||e.metaKey){e.preventDefault();navigation.navigate(e.target.closest('a').href);}});navigation.addEventListener('navigate',event=>{\n  if(publishing"),
                 ("noncanonical-href", "href:\"/items/a\"", "href:\"/items/%61\"")
             ] {
-                let mutant=dir.path().join(seed);let mut applied=0;
-                for artifact in &result.artifacts {
-                    let path=std::path::Path::new(&artifact.path);
-                    let file=path.strip_prefix(&site).unwrap();
-                    let original=std::fs::read_to_string(path).unwrap();
-                    let count=original.matches(from).count();assert!(count<=1,"{seed}: duplicate anchor in {file:?}");applied+=count;
-                    let target=mutant.join(file);std::fs::create_dir_all(target.parent().unwrap()).unwrap();
-                    std::fs::write(target,original.replacen(from,to,1)).unwrap();
-                }
-                assert!(applied>0,"{seed}: missing anchor");
-                std::fs::write(mutant.join("links-trace.json"),serde_json::to_vec(&trace).unwrap()).unwrap();seeds[seed]=json!(mutant);
+                let mutant = dir.path().join(seed);
+                seed_pages(&site, &mutant, &result.result["files"], (seed, from, to));
+                std::fs::write(mutant.join("links-trace.json"), serde_json::to_vec(&trace).unwrap())
+                    .unwrap();
+                seeds[seed] = json!(mutant);
             }
             sites["linkSeeds"] = seeds;
         }

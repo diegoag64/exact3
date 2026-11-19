@@ -17,7 +17,7 @@ export function historyTests({test,tab}){
  let temp,sites;
  async function fixture(){
   if(sites)return sites;temp=mkdtempSync(join(tmpdir(),'exact-history-'));
-  const child=Bun.spawn(['cargo','test','-q','-p','exact-web-routes-check','routed_history_fixture_publishes'],{env:{...process.env,CARGO_INCREMENTAL:'0',EXACT_HISTORY_CASES:temp},stdout:'inherit',stderr:'inherit'});
+  const child=Bun.spawn(['cargo','test','-q','-p','exact-web-routes-check','publish_history_fixture','--','--ignored'],{env:{...process.env,CARGO_INCREMENTAL:'0',EXACT_HISTORY_CASES:temp},stdout:'inherit',stderr:'inherit'});
   assert.equal(await child.exited,0);sites=Object.fromEntries(['dev','release','window','window-release','unframed-dev','unframed-release'].map(mode=>[mode,join(temp,mode)]));return sites;
  }
  async function run(check,mutate=s=>s,mode='dev',cache=false){
@@ -208,17 +208,17 @@ export function historyTests({test,tab}){
   acceptance(name+' '+mode,(p,origin,posted)=>counted(p,origin,check,posted),selection(name,mode));
  const eligibility="active?.isConnected&&!active.matches('body,[inert],[inert] *')";
  const focusCall='node.focus({preventScroll:true});';
- const visitCheck='routeTop()!==visit||navigation.currentEntry!==entry||';
+ const visitCheck='routeTop()!==visit||historyEntry()!==entry||';
  const seeds=[
   ['typed destination excludes a persistent search','active route header',
    s=>once(s,'const pane=r.querySelector(`','const pane=r.firstElementChild||r.querySelector(`')],
   ['destination autofocus wins','browser focuses the inserted field',
-   s=>once(s,arrivalFrame,arrivalFrame.replace('requestAnimationFrame','queueMicrotask'))],
+   s=>once(s,'function routeArrive(visit){','function routeArrive(visit){const requestAnimationFrame=task=>queueMicrotask(task);')],
   ['browser entry keeps the opener across reload','outgoing browser entry stores the opener',
-   s=>once(s,'if(focus.length)navigation.updateCurrentEntry','if(false)navigation.updateCurrentEntry')],
+   s=>once(s,'let fields=focus.length?','let fields=false?')],
   ['selected tab focus yields to Back','Back restores the opener instead of the selected tab',
    s=>once(once(s,'document.activeElement?.blur();',"if(!document.activeElement?.matches('[role=tab]'))document.activeElement?.blur();"),
-    'function routeRestore(){',"function routeRestore(){if(document.activeElement?.matches('[role=tab]'))return;")],
+    'function routeRestore(record=current()){',"function routeRestore(record=current()){if(document.activeElement?.matches('[role=tab]'))return;")],
   ['unattended navigation uses browser focus indication','browser alone selects the focus ring',
    s=>once(s,focusCall,'node.focus({preventScroll:true,focusVisible:true});')],
   ['popped pane releases its DOM','retired pane can be collected',
@@ -237,9 +237,9 @@ export function historyTests({test,tab}){
   ['query and fragment keep the current focus','same-visit query does no landing',
    s=>once(s,"(prev[0]!==top[0]||prev[2].split('?')[0]!==url.split('?')[0])",'true')],
   ['refusal and abort preserve the restored target','refusal preserves Forward focus',
-   s=>once(s,'function routeRestore(){',`function routeRestore(){
+   s=>once(s,'function routeRestore(record=current()){',`function routeRestore(record=current()){
     if(window.seenFocusRefusal&&location.pathname==='/products/a')
-      navigation.updateCurrentEntry({state:{...current(),focus:['missing']}});`)]
+      record.focus=['missing'];`)]
  ];
  for(const mode of ['dev','release'])test('routed history landing seeds '+mode,async()=>{
   try{
@@ -304,7 +304,7 @@ export function historyTests({test,tab}){
  },120000);
 
  test('routed history rejects a mismatched selected tab',async()=>{
-  try{await assert.rejects(()=>run(histories,s=>once(s,'tab:state.router.tab','tab:nav.tabs[0][0]')),e=>e.code==='ERR_ASSERTION'&&e.actual?.tab!==e.expected?.tab);console.info('HISTORY_SEED_REFUSED=selected tab')}finally{if(temp){rmSync(temp,{recursive:true,force:true});temp=sites=null}}
+  try{await assert.rejects(()=>run(histories,s=>once(s,'out.tab=arrival.tab;','out.tab=out.tabs[0][0];')),e=>e.code==='ERR_ASSERTION'&&e.actual?.tab!==e.expected?.tab);console.info('HISTORY_SEED_REFUSED=selected tab')}finally{if(temp){rmSync(temp,{recursive:true,force:true});temp=sites=null}}
  },120000);
  async function focus(p){
   await click(p,'tab-search');await click(p,'push-product');await p.evaluate(`const id='push-collection';(${active}).focus({preventScroll:true})`);await traverse(p,-1);
@@ -434,7 +434,7 @@ export function historyTests({test,tab}){
    const excess=[];for(const n of [0,1024])await run(async p=>excess.push(await traversalWork(p,n)),extra);
    assert.equal(excess.filter(failures).length,1,'the same law refuses visiting retained rows');
    const repeated=[];await run(async p=>repeated.push(await traversalWork(p,0)),s=>count(once(s,
-    "traversing=true;turn(()=>{","traversing=true;turn(()=>{});turn(()=>{")));
+    "traversing=true;\n    try{turn(()=>{","traversing=true;\n    try{turn(()=>{});turn(()=>{")));
    assert.equal(repeated.filter(failures).length,1,'the same law refuses a second turn');
    await assert.rejects(()=>run(async p=>traversalWork(p,1024),s=>count(once(s,'function turn(body){','function turn(body){routeCapture();'))),e=>e.code==='ERR_ASSERTION','capturing on an unrelated action is refused');
    console.info('HISTORY_WORK_SEEDS='+JSON.stringify({excess,repeated}));

@@ -17,11 +17,23 @@ export async function compareRoute(p,path){
   assert.ok(!p.unavailable,'reference unavailable: '+p.unavailable);
   const s=site(path),row=documentFor(s.table,p.scenario.entry),html=s.html(row.document);
   let document,root,context,x,fetches=[];
-  const location=new URL('https://routes.invalid'+p.scenario.entry),events=new Map(),entries=[];let at=-1;
+  const location=new URL('https://routes.invalid'+p.scenario.entry),events=new Map(),entries=[];let at=-1,id=0;
   const move=(value)=>{if(value===undefined)return;const url=new URL(value,location);location.href=url.href;};
-  const navigation={get currentEntry(){return this.entries()[at]},entries(){return entries.map((e,index)=>({index,key:String(index),url:location.origin+e.url,getState:()=>structuredClone(e.nstate)}))},updateCurrentEntry({state}){entries[at].nstate=structuredClone(state);},addEventListener(name,f){events.set('navigation:'+name,[f]);},traverseTo(key){history.go(Number(key)-at);return {finished:new Promise(resolve=>queueMicrotask(resolve))};}};
-  const history={get state(){return entries[at]?.state},replaceState(state,_,url){move(url);entries[at<0?at=0:at]={...entries[at],state,url:location.pathname+location.search};},pushState(state,_,url){move(url);entries.length=++at;entries.push({state,url:location.pathname+location.search});},go(delta){const index=at+delta;if(!entries[index])return;const from=navigation.currentEntry;at=index;move(entries[at].url);queueMicrotask(()=>{for(const f of events.get('navigation:currententrychange')||[])f({navigationType:'traverse',from});});}};
-  entries.push({url:location.pathname+location.search});at=0;
+  const entryChange=(navigationType,from)=>{for(const f of events.get('navigation:currententrychange')||[])f({navigationType,from});};
+  const navigation={
+    get currentEntry(){return this.entries()[at]},
+    entries(){return entries.map((e,index)=>({index,key:String(index),id:e.id,url:location.origin+e.url,getState:()=>structuredClone(e.nstate)}))},
+    updateCurrentEntry({state}){const from=this.currentEntry;entries[at].nstate=structuredClone(state);entryChange(undefined,from);},
+    addEventListener(name,f){const key='navigation:'+name;if(!events.has(key))events.set(key,[]);events.get(key).push(f);},
+    traverseTo(key){history.go(Number(key)-at);const committed=new Promise(resolve=>queueMicrotask(resolve));return {committed,finished:committed};},
+  };
+  const history={
+    get state(){return entries[at]?.state},
+    replaceState(state,_,url){const from=navigation.currentEntry;move(url);entries[at<0?at=0:at]={state,id:++id,url:location.pathname+location.search};entryChange('replace',from);},
+    pushState(state,_,url){const from=navigation.currentEntry;move(url);entries.length=++at;entries.push({state,id:++id,url:location.pathname+location.search});entryChange('push',from);},
+    go(delta){const index=at+delta;if(!entries[index])return;const from=navigation.currentEntry;at=index;move(entries[at].url);queueMicrotask(()=>entryChange('traverse',from));},
+  };
+  entries.push({id:++id,url:location.pathname+location.search});at=0;
   function boot(){events.clear();const row=documentFor(s.table,location.pathname+location.search),html=s.html(row.document);
   document={head:{insertAdjacentHTML(){}},title:html.match(/<title>(.*?)<\/title>/)?.[1],createElement(tag){return new RouteNode(tag,this)},activeElement:null};
   root=document.body=new RouteNode('body',document);document.currentScript={parentElement:root};

@@ -368,6 +368,12 @@ fn routes_check_stays_under_its_line_ceiling() {
         "web/tests/routes/history.mjs",
         "web/tests/routes/history_commits.rs",
         "web/tests/routes/history-commits.mjs",
+        "web/tests/routes/awaited-pop.mjs",
+        "web/tests/routes/request-lifecycle.mjs",
+        "web/tests/routes/entry-stamp.mjs",
+        "web/tests/routes/history-commits-whole.contract",
+        "web/tests/routes/history-commits-private.contract",
+        "web/tests/routes/history-commits-native-cold.contract",
         "web/tests/routes/history-commits-awaited.json",
         "web/tests/routes/history-commits.contract",
         "web/tests/routes/history-commits-scalar.contract",
@@ -453,7 +459,7 @@ fn seeded_routes_ceiling_refuses_growth() {
 // The released Notes page checks the absent PATCH and the titles sent after a load or an edit.
 // Rollback, write-graph seeds and awaited destinations extend the browser matrix.
 // Tab keyboard journeys check native reachability in cold HTML and both publication modes.
-const ROUTES_CHECK_CEILING: usize = 10281; // Awaited focus in nested fragments and direct shadow-root mounts.
+const ROUTES_CHECK_CEILING: usize = 11142; // Request release, receipt identity and entry stamp witnesses.
 fn ceiling(lines: usize) {
     assert!(
         lines <= ROUTES_CHECK_CEILING,
@@ -668,7 +674,7 @@ fn emitted_seeds(site: &std::path::Path, root: &std::path::Path, subject: &str) 
             ),
             (
                 "notes-wrong-id",
-                "paramNames.map(n=>params[n]||'')",
+                "paramNames.map(n=>params?.[n]||'')",
                 "paramNames.map(n=>'1')",
             ),
         ]
@@ -678,8 +684,8 @@ fn emitted_seeds(site: &std::path::Path, root: &std::path::Path, subject: &str) 
         ("late-reply-applied", "if(entry.status!=='Pending')return entry.status;", "if(entry.status==='Consumed')return entry.status;"),
         ("back-does-not-cancel", "row.active=null;", "row.active=row.active;"),
         ("raw-url-entry", "nav=routeMove('open',nav,d.url,d);", "nav=routeMove('open',nav,d.url,d);nav.stack.at(-1)[2]=location.pathname+location.search;"),
-        ("refused-address", "d??=routeURL(raw);const out=", "history.replaceState(history.state,'',raw);d??=routeURL(raw);const out="),
-        ("double-back", "nav=index>=0?{...nav,stack:nav.stack.slice(0,index+1)}", "nav=index>=0?{...nav,stack:nav.stack.slice(0,Math.max(1,index))}"),
+        ("refused-address", "d??=routeURL(raw);", "history.replaceState(history.state,'',raw);d??=routeURL(raw);"),
+        ("double-back", "out.stack=out.stack.slice(0,index+1);", "out.stack=out.stack.slice(0,Math.max(1,index));"),
     ]
     };
     rows.extend([

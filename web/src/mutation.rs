@@ -111,11 +111,7 @@ pub(crate) fn script(
     }
     if routed {
         js.push_str(&crate::routes::prelude(plan, page.covered));
-        js.push_str(&crate::routes::session(
-            plan,
-            development,
-            !excluded.is_empty(),
-        )?);
+        js.push_str(&crate::routes::session(plan, development, &excluded)?);
     }
     for (i, id) in reached.iter().enumerate() {
         census.record(format!("slot {id}"), "script");
@@ -144,7 +140,11 @@ pub(crate) fn script(
     }
     js.push_str("function applyWrite(i,v){const a=read();a[i]=v;restore(a);if(writes[i]>=0){const m=mutations[writes[i]];m.failure=null;if(m.mode==='newest'){if(m.active.length)ended.add(writes[i]);m.active=[];}}}");
     if visit {
-        js.push_str(&crate::routes::visit_runtime(&excluded, development));
+        js.push_str(&crate::routes::visit_runtime(
+            &excluded,
+            reached.len(),
+            development,
+        ));
     }
     js.push_str("const sources=[");
     for f in &plan.fetches {

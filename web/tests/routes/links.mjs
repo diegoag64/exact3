@@ -24,17 +24,25 @@ export function linksTests({test,tab}){
     if(sites.links){await linkCheck(sites.links,tab);await linkJourney(sites.links,tab);}
     if(sites.linkRelease)await linkCheck(sites.linkRelease,tab);
     for(const [name,site]of Object.entries(sites.linkSeeds||{})){
-      await assert.rejects(async()=>{await linkCheck(site,tab);await linkJourney(site,tab);},e=>e.code==='ERR_ASSERTION');
+      await assert.rejects(async()=>{await linkCheck(site,tab);await linkJourney(site,tab);},e=>
+        e.code==='ERR_ASSERTION'&&(name!=='document-reload'||e.message.startsWith('zero document navigate/reload requests')));
       console.info('link seed refused: '+name);
     }
     if(sites.navigate)await navigateCheck(sites.navigate,tab);
     for(const [name,site]of Object.entries(sites.navigateSeeds||{})){
       await assert.rejects(()=>navigateCheck(site,tab),e=>e.code==='ERR_ASSERTION');console.info('navigate seed refused: '+name);
     }
-    if(sites.state)await stateCheck(sites.state,tab);
-    for(const [name,site]of Object.entries(sites.seeds||{})){
-      await assert.rejects(()=>stateCheck(site,tab),e=>e.code==='ERR_ASSERTION');
-      console.info('visit state seed refused: '+name);
+    const expected={
+      'visit-shown-on-another':'new visit starts with fresh state',
+      'visit-not-restored':'Back restores the first visit',
+      'unreachable-entry-kept':'push after Back drops the unreachable state entry',
+    };
+    for(const mode of ['state','stateDevelopment']){
+      if(sites[mode])await stateCheck(sites[mode],tab);
+      for(const [name,site]of Object.entries(sites.stateSeeds?.[mode]||{})){
+        await assert.rejects(()=>stateCheck(site,tab),e=>e.code==='ERR_ASSERTION'&&e.message.startsWith(expected[name]));
+        console.info(`visit state seed refused (${mode}): ${name}, ${expected[name]}`);
+      }
     }
     }finally{if(sites?.temporary)rmSync(sites.temporary,{recursive:true,force:true});rmSync(temporary,{recursive:true,force:true});}
   },120000);
@@ -47,9 +55,10 @@ export async function linkCheck(site,tab){
       assert.equal(await p.evaluate(`document.querySelector('[data-testid=item-link]').getAttribute('href')`),'/items/a','href uses the route table canonical address');
       await p.evaluate(`self.linkDocument=crypto.randomUUID()`);
       const token=await p.evaluate('linkDocument'),documents=server.documents.length;
-      await click(p,'item-link');
-      assert.equal(await p.evaluate('self.linkDocument'),token,'plain click retains the document');
-      assert.equal(server.documents.length,documents,'zero document navigate/reload requests');
+      const current=await click(p,'item-link').then(()=>p.evaluate('self.linkDocument')).finally(()=>{
+        assert.equal(server.documents.length,documents,'zero document navigate/reload requests');
+      });
+      assert.equal(current,token,'plain click retains the document');
       assert.equal((await read(p)).url,'/items/a');assert.equal((await read(p)).heading,'Item');
       for(const [button,modifiers]of [['left',process.platform==='darwin'?4:2],['middle',0]]){
         await p.evaluate(`self.modifiedCaptured=false;addEventListener('click',e=>{if(e.metaKey||e.ctrlKey)modifiedCaptured=e.defaultPrevented},{once:true})`);

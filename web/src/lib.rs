@@ -363,11 +363,11 @@ fn prepare_inner(
         }
     };
     let routed = routes::enabled(&plan) && snapshot.is_none();
-    let (mut routes, mut route_table) = if routed {
-        let (routes, table) = routes::documents(&plan, exact_paths)?;
-        (routes, Some(table))
+    let (mut routes, mut route_table, shells) = if routed {
+        let (routes, table, shells) = routes::documents(&plan, exact_paths)?;
+        (routes, Some(table), shells)
     } else {
-        (routes(&plan)?, None)
+        (routes(&plan)?, None, Vec::new())
     };
     if let Some(table) = &mut route_table {
         head::cold_documents(&plan, &mut routes, table)
@@ -423,6 +423,10 @@ fn prepare_inner(
     let mut readonly_sites = std::collections::BTreeSet::new();
     for (url, file) in &routes {
         census.mode_css.clear();
+        census.defer_cover = !routed || split_regions;
+        census.pattern_cover = shells.contains(file)
+            || file == "404.html"
+            || !plan.query_params.is_empty() && !url.contains('?');
         census.ink_order = "";
         let previous = census
             .refusals

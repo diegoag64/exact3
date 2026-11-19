@@ -10,7 +10,8 @@
 # (+42 document / +54 script Brotli bytes even though raw bytes fell by 20).
 # The lookup now returns the saved scalar state and backward traversal key independently.
 # This costs 96 raw bytes and 28 document / 26 script Brotli bytes.
-raw = 28294
-brotli = 8291
-script = 27112
-script_brotli = 8040
+# The route session releases refused requests and consumes superseded receipts.
+raw = 28863
+brotli = 8424
+script = 27681
+script_brotli = 8185

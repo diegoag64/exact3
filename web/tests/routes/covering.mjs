@@ -65,6 +65,40 @@ function pair({navigate = false, split = false, scalar = false} = {}) {
   ].join('\n') + '\n';
 }
 
+const literalResources = `routes nav
+  home "/" render=build
+    detail "/detail" render=build
+shape Item
+  label: string
+source items() as shape Item[]
+  url "https://covering.invalid/items"
+source item() as shape Item
+  url "https://covering.invalid/item"
+source save() as shape Item
+  url "https://covering.invalid/save"
+  method "POST"
+component App
+  state count = 0
+  resource rows = items() when count == -1 as shape Item[] else empty()
+  resource detail = item() when count == -1 as shape Item else empty()
+  mutation saved as shape Item
+  action add
+    count = 1 - count
+  action store
+    send saved = save()
+  view
+    main navigationKey="1"
+      column navigationKey="0" testId="visit-home"
+        text \`\${rows.length}\`
+      column navigationKey="1" testId="visit-detail"
+        text detail.label
+      button press=add testId="add"
+        text "Add"
+      button press=store
+        text "Save"
+      text \`\${count}\` testId="count"
+`;
+
 function assertSeed(check, message) {
   return assert.rejects(check, error => error.code === 'ERR_ASSERTION' && error.message.startsWith(message));
 }
@@ -80,6 +114,30 @@ export function coveringTests({ test, tab, afterAll }) {
     assert.equal(bases.length, 2);
     const sources = bases.map(f => ({...f,id:'stack-'+f.tabs,source:stackFixture(f)}));
     const html = sources[0].source;
+    const pushOnly = once(once(html, '  action back\n    nav = back(nav)\n', ''),
+      '      button press=back testId="back"\n        text "Back"\n', '');
+    sources.push({...sources[0],id:'push-only',source:pushOnly});
+    const privateVisit = readFileSync(new URL('./history-commits-private.contract',import.meta.url),'utf8');
+    sources.push({id:'private-visit',entries:['/','/items/a'],source:privateVisit});
+    const kept = readFileSync(new URL('./history-commits-scalar.contract',import.meta.url),'utf8');
+    sources.push({id:'kept-visit',entries:['/','/items/a','/items/b','/items/c'],source:kept});
+    sources.push({id:'slot-free',entries:['/','/detail','/other'],source:`routes nav
+  tab home "/"
+    detail "/detail"
+  tab other "/other"
+component SlotFree
+  action pushDetail
+    nav = push(nav, "/detail")
+  action previous
+    nav = back(nav)
+  view
+    column
+      text top(nav).url testId="slot-free-url"
+      button press=pushDetail testId="slot-free-push"
+        text "Detail"
+      button press=previous testId="slot-free-back"
+        text "Back"
+`});
     const anchor = '        column navigationKey=`${entry.id}` testId=`visit-${entry.name}`';
     const parts = html.split(anchor);
     assert.equal(parts.length, 2);
@@ -116,6 +174,26 @@ export function coveringTests({ test, tab, afterAll }) {
       ['literal',{}], ['navigate',{navigate:true}],
       ['empty',{navigate:true,split:true}], ['scalar',{navigate:true,split:true,scalar:true}],
     ]) sources.push({id,source:pair(options),entries:['/','/detail',...(options.split?['/other']:[])]});
+    const label = '      text total testId="state-cart-label"';
+    const prefixed = once(html,'for entry in stack(nav) key=entry.id',
+      'for entry in stack(nav) key=`visit-${entry.id}`');
+    sources.push({...sources[0],id:'prefixed-pattern',source:prefixed});
+    sources.push({...tabs,id:'switched-pattern',source:once(tabs.source,label,`${label}
+      column navigationKey=(top(nav).params.id == "live" ? "alternate" : \`\${top(nav).id}\`) testId="pattern-sample"
+        text "Sample pane"
+      column navigationKey=(top(nav).params.id == "live" ? \`\${top(nav).id}\` : "alternate") testId="pattern-live"
+        text "Requested pane"
+      column navigationKey="preview" testId="pattern-preview"
+        text "Preview pane"`)});
+    const querySource = once(tabs.source,'  notfound','    otherLiteral "/literal"\n  notfound');
+    sources.push({...tabs,id:'switched-query',entries:[...tabs.entries,'/literal'],source:once(querySource,label,`${label}
+      column navigationKey=(searchParam(top(nav), "pane") == "second" ? "first" : \`\${top(nav).id}\`) testId="query-first"
+        text "First"
+      column navigationKey=(searchParam(top(nav), "pane") == "second" ? \`\${top(nav).id}\` : "second") testId="query-second"
+        text "Second"`)});
+    sources.push({id:'literal-resources',source:literalResources,entries:['/','/detail']});
+    const nativeCold = readFileSync(new URL('./history-commits-native-cold.contract',import.meta.url),'utf8');
+    sources.push({id:'native-cold',source:nativeCold,entries:['/','/other']});
     await runner(root,sources);
   }
   afterAll(async () => {
@@ -131,8 +209,9 @@ export function coveringTests({ test, tab, afterAll }) {
     return existsSync(join(dir,document)) ? {document} : {document:'404.html',status:404};
   }
   async function observe(fixture, mode, path, {cold, mutate, check, prepare, beforeScript} = {}) {
-    await (ready ??= publish());
-    const dir = join(root,'sites',fixture,mode);
+    const control = fixture==='prefixed-pattern' && process.env.EXACT_COVERING_PREFIX_CASES;
+    if (!control) await (ready ??= publish());
+    const dir = control ? join(control,mode==='development'?'dev':mode,'prefix') : join(root,'sites',fixture,mode);
     const permit = Promise.withResolvers();
     let inlineScript;
     const server = Bun.serve({hostname:'127.0.0.1',port:0,async fetch(request) {
@@ -205,12 +284,221 @@ export function coveringTests({ test, tab, afterAll }) {
     const state = `${node(id)}.querySelector('[data-testid="state-own"]').textContent`;
     const before = await page.evaluate(state);
     assert.equal(await page.evaluate(`(${button}.focus(),document.activeElement===${button})`),true,id+' takes focus');
-    const point = await page.evaluate(`(()=>{const n=${button};n.scrollIntoView({block:'center'});const r=n.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`);
+    await page.evaluate(settle);
+    let point;
+    await fixtureReady({evaluate: async signal => (point = await page.evaluate(signal))},
+      id+' can receive a native click',`(()=>{
+        const button=${button};
+        button.scrollIntoView({block:'center',behavior:'instant'});
+        const {left,top,width,height}=button.getBoundingClientRect();
+        const x=left+width/2,y=top+height/2;
+        return button.contains(document.elementFromPoint(x,y))?{x,y}:null;
+      })()`);
     for (const type of ['mousePressed','mouseReleased'])
       await page.call('Input.dispatchMouseEvent',{type,...point,button:'left',clickCount:1});
     const value = before==='0'?'1':'0';
     await fixtureReady(page,id+' accepts a click',`${state}===${JSON.stringify(value)}`);
   }
+
+  const readCold = async page => ({
+    flags:await page.evaluate(flags), visible:await page.evaluate(visible), rules:await page.evaluate(rules),
+  });
+  function markHome(html) {
+    const matches = html.match(/<[^<>]+data-testid="visit-home"[^<>]*>/g);
+    assert.equal(matches?.length,1,'one Home pane to seed');
+    const [tag] = matches;
+    return once(once(html,tag,tag.slice(0,-1)+' inert>'),'</head>',`<style>${marker}</style></head>`);
+  }
+  for (const fixture of ['empty','scalar']) test(`covering split first paint agrees (${fixture})`,async()=>{
+    const read = (mode, mutate) => observe(fixture,mode,'/detail',{cold:true,check:readCold,mutate});
+    const release = await read('release');
+    const agreement = async mutate => assert.deepEqual(await read('development',mutate),release,
+      'split builds paint the same cold panes');
+    await agreement();
+    await assertSeed(()=>agreement(markHome),'split builds paint the same cold panes');
+  },180_000);
+
+  for (const mode of modes) test(`covering lifts on the first Other selection (${mode})`,async()=>{
+    const home = ['visit-home','visit-homeDetail','visit-homeMore'];
+    const other = ['visit-other','visit-otherDetail','visit-otherMore'];
+    const walk = async page => {
+      await shown(page,home[2],[...home,other[0]],'starts on the Home deep link');
+      const step = async (action,path,pane,mounted,label) => {
+        await page.evaluate(action);
+        await fixtureReady(page,label,`location.pathname===${JSON.stringify(path)}`);
+        await page.evaluate(settle);
+        await shown(page,pane,[...home,...mounted],label);
+        await clickControl(page,pane);
+      };
+      await step(node('tab-other')+'.click()','/other',other[0],other.slice(0,1),'first Other selection');
+      await step(node('open')+'.click()','/other/detail/b',other[1],other.slice(0,2),'open Other detail');
+      await step(node('open')+'.click()','/other/detail/b/more',other[2],other,'open Other leaf');
+      await step('navigation.back().finished','/other/detail/b',other[1],other.slice(0,2),'Back to Other detail');
+      await step('navigation.back().finished','/other',other[0],other.slice(0,1),'Back to Other root');
+    };
+    await observe('stack-2',mode,entry,{check:walk});
+    const noLift = html => once(html,'node.inert=!!row.inert;',
+      "if(!node.dataset.testid?.startsWith('visit-other')||row.inert||!node.inert)node.inert=!!row.inert;");
+    await assertSeed(()=>observe('stack-2',mode,entry,{check:walk,mutate:noLift}),'first Other selection visible pane');
+  },180_000);
+
+  for (const mode of modes) test(`covering paints prefixed visit keys in a pattern document (${mode})`,async()=>{
+    const path = '/detail/live/more';
+    const all = ['visit-home','visit-homeDetail','visit-homeMore'];
+    const check = page => shown(page,'visit-homeMore',all,'prefixed pattern');
+    const cold = mutate => observe('prefixed-pattern',mode,path,{cold:true,check,mutate});
+    await cold();
+    await observe('prefixed-pattern',mode,path,{check});
+    const uncover = html => {
+      const tag = [...html.matchAll(/<[^<>]+data-testid="visit-home"[^<>]*>/g)];
+      assert.equal(tag.length,1,'one covered home pane');
+      return once(html,tag[0][0],once(tag[0][0],/ inert(?=[ >])/,''));
+    };
+    await assertSeed(()=>cold(uncover),'prefixed pattern visible pane');
+  },180_000);
+
+  for (const mode of modes) test(`covering follows the requested pattern pane (${mode})`,async()=>{
+    const fixture = 'switched-pattern', path = '/detail/live';
+    await (ready ??= publish());
+    const dir = join(root,'sites',fixture,mode);
+    assert.match(location(dir,path).document,/^routes\/\d+\.html$/);
+    const painted = (id) => `[${node(id)}.inert,${node(id)}.hasAttribute('inert'),getComputedStyle(${node(id)}).visibility]`;
+    const check = async page => assert.deepEqual(await page.evaluate(painted('pattern-live')),[false,false,'visible'],
+      'requested pattern pane can paint');
+    await observe(fixture,mode,'/detail/a',{cold:true,check:async page=>{
+      assert.deepEqual(await page.evaluate(painted('pattern-sample')),[false,false,'visible']);
+      assert.deepEqual(await page.evaluate(painted('pattern-live')),[true,true,'hidden'],'a concrete URL covers its other pane');
+    }});
+    const previewCover = async page => {
+      await check(page);
+      assert.deepEqual(await page.evaluate(painted('pattern-preview')),[true,true,'hidden'],
+        'literal preview is covered in a parameter shell');
+    };
+    await observe(fixture,mode,path,{cold:true,check:previewCover});
+    const uncover = html => {
+      const tags = html.match(/<[^<>]+data-testid="pattern-preview"[^<>]*>/g);
+      assert.equal(tags?.length,1,'one literal preview to seed');
+      return once(html,tags[0],once(tags[0],/ inert(?=[ >])/, ''));
+    };
+    await assertSeed(()=>observe(fixture,mode,path,{cold:true,check:previewCover,mutate:uncover}),
+      'literal preview is covered in a parameter shell');
+    await observe(fixture,mode,path,{check:async page=>{
+      await check(page);
+      assert.deepEqual(await page.evaluate(painted('pattern-preview')),[true,true,'hidden']);
+      assert.deepEqual(await page.evaluate(painted('pattern-sample')),[true,true,'hidden'],'real URL selects the other pane');
+    }});
+    const mark = html => {
+      const matches = html.match(/<[^<>]+data-testid="pattern-live"[^<>]*>/g);
+      assert.equal(matches?.length,1,'one requested pane to seed');
+      const [tag] = matches;
+      return once(once(html,tag,tag.slice(0,-1)+' inert>'),'</head>',`<style>${marker}</style></head>`);
+    };
+    await assertSeed(()=>observe(fixture,mode,path,{cold:true,mutate:mark,check}),'requested pattern pane can paint');
+  },180_000);
+
+  for (const mode of modes) test(`covering follows the requested query pane (${mode})`,async()=>{
+    const fixture = 'switched-query', path='/literal?pane=second';
+    const check = async page => assert.equal(await page.evaluate(node('query-second')+'.inert'),false,
+      'requested query pane can paint');
+    await observe(fixture,mode,path,{cold:true,check});
+    await observe(fixture,mode,path,{check:async page=>{
+      await check(page);
+      assert.equal(await page.evaluate(node('query-first')+'.inert'),true,'activation covers the other query pane');
+    }});
+    const coverRequested = html => once(html,'data-testid="query-second"','inert data-testid="query-second"');
+    await assertSeed(()=>observe(fixture,mode,path,{cold:true,check,mutate:coverRequested}),'requested query pane can paint');
+  },180_000);
+
+  test('covering agrees on the native literal document',async()=>{
+    const fixture = 'native-cold';
+    await observe(fixture,'release','/',{check:async page=>{
+      assert.equal(await page.evaluate(scriptCount),0,'release proves this document native');
+    }});
+    const read = mode => observe(fixture,mode,'/',{cold:true,check:readCold});
+    const release = await read('release');
+    assert.deepEqual(await read('development'),release,'native literal panes have the same cold cover');
+  },180_000);
+
+  test('covering leaves literal panes open without a release route session',async()=>{
+    const fixture = 'literal-resources', path = '/detail';
+    const check = async page => assert.deepEqual(await readCold(page),{
+      flags:[['visit-home',false,false],['visit-detail',false,false]],
+      visible:['visit-home','visit-detail'],rules:0,
+    },'the cold document has no writer to lift its pane attributes');
+    await observe(fixture,'release',path,{check:async page=>{
+      assert.equal(await page.evaluate('!!navigation.currentEntry.getState()?.router'),false,'release has no route session');
+      await page.evaluate(node('add')+'.click()');
+      assert.equal(await page.evaluate(node('count')+'.textContent'),'1','its ordinary action works');
+    }});
+    await observe(fixture,'release',path,{cold:true,check});
+    await observe(fixture,'development',path,{cold:true,check});
+    await assertSeed(()=>observe(fixture,'release',path,{cold:true,check,mutate:markHome}),
+      'the cold document has no writer to lift its pane attributes');
+  },180_000);
+
+  test('a push-only route leaves traversal submission to the browser', async () => {
+    async function check(fixture) {
+      const dir = join(root,'sites',fixture,'release');
+      const html = readFileSync(join(dir,location(dir,entry).document),'utf8');
+      assert.ok(!html.includes('navigation.traverseTo('),'push-only page ships no authored traversal');
+    }
+    await (ready ??= publish());
+    await check('push-only');
+    await assert.rejects(()=>check('stack-0'),
+      error=>error.code==='ERR_ASSERTION'&&error.message==='push-only page ships no authored traversal');
+    await observe('push-only','release','/',{check:async page=>{
+      await page.evaluate(node('open')+'.click()');
+      await fixtureReady(page,'push detail',"location.pathname==='/detail/a'");
+      await page.evaluate('navigation.back().finished');
+      await shown(page,'visit-home',['visit-home'],'browser Back');
+      await page.evaluate('navigation.forward().finished');
+      await shown(page,'visit-homeDetail',['visit-home','visit-homeDetail'],'browser Forward');
+    }});
+  },180_000);
+
+  test('a private-only route carries no visit values', async () => {
+    async function check(fixture) {
+      const dir = join(root,'sites',fixture,'release');
+      const html = readFileSync(join(dir,location(dir,'/items/a').document),'utf8');
+      assert.ok(html.includes('navigation.traverseTo('),'the fixture submits authored traversal');
+      assert.ok(!html.includes('routeDrafts'),'private-only page ships no retained draft map');
+      assert.ok(!html.includes('visitState:'),'private-only page ships no visit fields');
+    }
+    await (ready ??= publish());
+    await check('private-visit');
+    await assert.rejects(()=>check('kept-visit'),
+      error=>error.code==='ERR_ASSERTION'&&error.message==='private-only page ships no retained draft map');
+    await observe('private-visit','release','/',{check:async page=>{
+      await page.evaluate(node('private-field')+'.focus()');
+      await page.call('Input.insertText',{text:'secret'});
+      assert.equal(await page.evaluate(node('private-field')+'.value'),'secret');
+      await page.evaluate(node('private-next')+'.click()');
+      await fixtureReady(page,'open private detail',"location.pathname==='/items/a'");
+      await page.evaluate(node('private-back')+'.click()');
+      await fixtureReady(page,'return to private root',"location.pathname==='/'");
+      assert.equal(await page.evaluate(node('private-field')+'.value'),'');
+      assert.equal(await page.evaluate("Object.hasOwn(navigation.currentEntry.getState(),'visitState')"),false);
+    }});
+  },180_000);
+
+  test('the stamp skip ships with draft or kept state', async () => {
+    await (ready ??= publish());
+    const check = fixture => {
+      const dir = join(root,'sites',fixture,'release');
+      const html = readFileSync(join(dir,'index.html'),'utf8');
+      assert.ok(html.includes('function stamp('),'the fixture has a live router');
+      assert.ok(!html.includes('if(!url&&published&&current().router===nav'),'a slot-free route ships no stamp comparison');
+    };
+    check('slot-free');
+    assert.throws(()=>check('private-visit'),
+      error=>error.code==='ERR_ASSERTION'&&error.message==='a slot-free route ships no stamp comparison');
+    await observe('slot-free','release','/',{check:async page=>{
+      await page.evaluate(node('slot-free-push')+'.click()');
+      await fixtureReady(page,'slot-free push',"location.pathname==='/detail'");
+      await page.evaluate(node('slot-free-back')+'.click()');
+      await fixtureReady(page,'slot-free Back',"location.pathname==='/'&&"+node('slot-free-url')+".textContent==='/'");
+    }});
+  },180_000);
 
   for (const mode of modes) for (const tabs of [0,2]) {
     const fixture = 'stack-'+tabs;

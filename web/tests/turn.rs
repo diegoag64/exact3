@@ -73,14 +73,14 @@ fn turn_mechanisms_are_priced() {
         compressed(script.as_bytes())
     );
     let mut unguarded = script.to_owned();
-    for from in [
-        ",publishing=0",
-        "publishing++;try{if(publishing>1)return;",
-        "}finally{publishing--;}",
-        "publishing||",
+    for (from, to) in [
+        (",publishing=0", ""),
+        ("publishing++;try{if(publishing>1)return;", ""),
+        ("}finally{publishing--;}", ""),
+        ("if(publishing||!r.isConnected", "if(!r.isConnected"),
     ] {
         assert_eq!(unguarded.matches(from).count(), 1);
-        unguarded = unguarded.replace(from, "");
+        unguarded = unguarded.replace(from, to);
     }
     let history_raw = script.len() - unguarded.len();
     let history_brotli =

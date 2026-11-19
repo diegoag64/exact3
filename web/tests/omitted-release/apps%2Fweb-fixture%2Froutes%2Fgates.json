@@ -3,9 +3,9 @@
     "exit": 0,
     "files": {
       "404.html": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265",
-      "index.html": "a6021f5298e8b9d74a366ffdee9424b30afc047f7762b4e71494075c3822d8d2",
+      "index.html": "080ea60c25c8bf2deb274303405dbb5fa7beae9d2a72558c5a17ddcc13b490fa",
       "routes.json": "e3fbdaad9f88fdda90883403ae435e5fbadb078c7b1580cae4ed605cf8f32ce3",
-      "routes/1.html": "c00c10a172a11e557ea98229df5c4c17fb9c3412b689b5ca86ff298e24e4b324"
+      "routes/1.html": "df37ac0da50362e41ba3a37db5642db4e6c12738a7da4919818852bedf103efa"
     },
     "inputs_sha256": "040d3501d86796aa7da89e0de707cc02463bd02bf008d4d614e31a2dc75daa2b"
   }

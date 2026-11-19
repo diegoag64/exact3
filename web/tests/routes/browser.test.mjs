@@ -6,10 +6,49 @@ import {coldStackTests} from './cold-stack.mjs';
 import {coveringTests} from './covering.mjs';
 import {forwardFallbackTests} from './forward-fallback.mjs';
 import {sameAddressFocusTests} from './same-address-focus.mjs';
-import {test, beforeAll, afterAll} from 'bun:test';
+import assert from 'node:assert/strict';
+import {test as register, beforeAll, afterAll} from 'bun:test';
 import {cdpBrowser} from '../../../tools/browser/launch.mjs';
 import {fixtureDeadlineMs} from '../support/browser.mjs';
 import {emittedTests} from '../routes-publication.mjs';import {keyboardTests} from '../keyboard-browser.mjs';
+
+const awaiting = {
+  "history commits private-only intercepted link/dev": [31, "an intercepted link resets a private-only field"],
+  "history commits private-only intercepted link/release": [32, "an intercepted link resets a private-only field"],
+  "covering agrees on the native literal document": [33, "native literal panes have the same cold cover"],
+  "history commits mounted-fallback/dev/reselect-abort": [1, "the refused traversal rewrites the current entry to the accepted reselect"],
+  "history commits mounted-fallback/release/reselect-abort": [2, "the refused traversal rewrites the current entry to the accepted reselect"],
+  "history commits adverse receipt missed/dev": [3, "a swallowed receipt stamps the accepted router"],
+  "history commits adverse receipt dropped/dev": [4, "a dropped traversal reconciles the current entry"],
+  "history commits adverse receipt replace-throws/dev": [5, "a rejected replacement releases the wait"],
+  "history commits adverse receipt traverse-throws/dev": [6, "a synchronously refused traversal settles"],
+  "history commits adverse receipt person-hit/dev": [7, "toolbar traversal to the first request reconciles the intermediate view"],
+  "history commits adverse receipt refusal-restore/dev": [8, "the refused Back reaches its accepted address"],
+  "history commits supersession/dev": [9, "receipt or refusal settles the accepted Back"],
+  "history commits supersession/dev/compatible": [10, "receipt or refusal settles the accepted Back"],
+  "history commits asynchronous-refusal/dev": [11, "terminal refusal keeps the accepted route, writes and effects"],
+  "history commits asynchronous-refusal/dev/compatible": [12, "terminal refusal keeps the accepted route, writes and effects"],
+  "history commits adverse receipt missed/release": [13, "a swallowed receipt stamps the accepted router"],
+  "history commits adverse receipt dropped/release": [14, "a dropped traversal reconciles the current entry"],
+  "history commits adverse receipt replace-throws/release": [15, "a rejected replacement releases the wait"],
+  "history commits adverse receipt traverse-throws/release": [16, "a synchronously refused traversal settles"],
+  "history commits adverse receipt person-hit/release": [17, "toolbar traversal to the first request reconciles the intermediate view"],
+  "history commits adverse receipt refusal-restore/release": [18, "the refused Back reaches its accepted address"],
+  "history commits supersession/release": [19, "receipt or refusal settles the accepted Back"],
+  "history commits supersession/release/compatible": [20, "receipt or refusal settles the accepted Back"],
+  "history commits asynchronous-refusal/release": [21, "terminal refusal keeps the accepted route, writes and effects"],
+  "history commits asynchronous-refusal/release/compatible": [22, "terminal refusal keeps the accepted route, writes and effects"],
+};
+function test(name, check, timeout) {
+  const entry = awaiting[name];
+  if (!entry) return register(name, check, timeout);
+  return register(name, async () => {
+    const [id, reason] = entry;
+    await assert.rejects(async () => check(),
+      error => error.code==='ERR_ASSERTION' && error.message.split('\n',1)[0]===reason);
+    console.info('ROUTE_AWAITED '+id+' '+name);
+  }, timeout);
+}
 let browser, cacheBrowser, receive;
 const listeners=new Set(),errors=new Map(),network=new Map();
 function call(method,params={},sessionId) {

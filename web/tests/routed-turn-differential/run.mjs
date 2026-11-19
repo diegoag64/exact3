@@ -76,8 +76,8 @@ export async function browserReload(mode) {
 
     const probes = sensitive.filter(f=>f.scroller === false && f.attribute === 'type').map(f=>({
       ...job(f,'seed:app-history-write',[type,act('open')]),fault:'app-history-write',
-      mutate:html=>once(html,'state:{...current(),scope:routeScope,router:nav}',
-        'state:{...current(),scope:routeScope,router:nav,accepted:JSON.stringify(read())}'),
+      mutate:html=>once(html,'writeRecord({scope:routeScope,router:nav})',
+        'writeRecord({scope:routeScope,router:nav,accepted:JSON.stringify(read())})'),
     }));
     const seeded = await drive(browser,host,probes);
     assert.deepEqual([...checks(seeded),...host.failures],[]);

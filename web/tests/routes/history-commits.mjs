@@ -4,6 +4,8 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {documentFor} from '../routes-publication.mjs';
 import awaited from './history-commits-awaited.json';
+import {awaitedPopTests} from './awaited-pop.mjs';
+import {requestLifecycleTests} from './request-lifecycle.mjs';
 import {visitPrivacyTests} from './visit-privacy.mjs';
 import {assertStackPublication, countResetRows, mountedCases, mountedFallback, mountedFinding, mountedVisit, recoveryNames, retainedScrollAndFocus, scrollRecovery} from './scroll-recovery.mjs';
 
@@ -13,7 +15,6 @@ const frame = page => page.evaluate('new Promise(resolve => requestAnimationFram
 const click = (page, id) => page.evaluate(`void matrix.node(${JSON.stringify(id)}).click()`);
 const read = page => page.evaluate('matrix.read()');
 const edit = (page, value) => page.evaluate(`matrix.edit(${JSON.stringify(value)})`);
-
 function initialize({strip, noApi, seed, countWindow, countRetry, mode}, countResetRows) {
   const api = window.navigation;
   const intercept = NavigateEvent.prototype.intercept;
@@ -215,11 +216,11 @@ function initialize({strip, noApi, seed, countWindow, countRetry, mode}, countRe
   };
   api.addEventListener('navigate', event => {
     matrix.navigates.push([event.navigationType, event.cancelable, new URL(event.destination.url).pathname]);
-    if (seed === 'abort-back' && event.navigationType === 'traverse' && event.cancelable) event.preventDefault();
     if (seed === 'history-scan' && event.navigationType === 'push') api.entries()[0].getState();
   });
   api.addEventListener('currententrychange', event => {
     if (!event.navigationType) return;
+    if (matrix.swallowReceipt&&event.navigationType==='traverse') event.stopImmediatePropagation();
     if (seed === 'extra-window-write' && event.navigationType === 'traverse') scrollTo(scrollX, scrollY);
     if (matrix.inlineReplace) {
       event.stopImmediatePropagation();
@@ -770,7 +771,7 @@ const checks = {
     for (const [size, abort] of [[8, false], [64, true]]) await open(async page => {
       assert.equal(await page.evaluate(`matrix.fillHistory(${size-1})`), size-1, 'Back starts with the required browser entries');
       await openDetail(page);
-      const departed = await page.evaluate("navigation.currentEntry.getState().router.stack.at(-1)[0]");
+      const before = await page.evaluate("document.body.turnWork?.retirementVisits");
       await page.evaluate("matrix.enumerations=matrix.historicalReads=0;matrix.holdBack();matrix.node('back').click()");
       assert.ok(await wait(page, 'matrix.held?.started'), 'authored Back waits before confirmation');
       assert.deepEqual(await page.evaluate('[matrix.enumerations,matrix.historicalReads]'), [1,1],
@@ -787,10 +788,10 @@ const checks = {
         assert.ok(await wait(page, "location.pathname==='/'"), 'browser confirms the held Back');
       }
       await frame(page);
-      assertFrame('the URL follows the browser result', await read(page), abort ? {url:'/detail'} : {url:'/', view:'/'});
+      assertFrame('receipt or refusal settles the accepted Back', await read(page), {url:'/', view:'/'});
       if (mode === 'dev') {
-        assert.deepEqual(await page.evaluate('document.body.routeCheck.frame().removed'),
-          abort ? [] : [departed], 'only confirmation reports the retired visit');
+        assert.equal(await page.evaluate(`document.body.turnWork.retirementVisits-${before}`),
+          5, 'settlement checks the two prior visits on this tab and the other tab, then both roots');
       }
     });
   },
@@ -843,7 +844,7 @@ const checks = {
 
   async 'asynchronous-refusal'({page, mode}) {
     await openDetail(page);
-    const source = await page.evaluate('navigation.currentEntry.id');
+    const source = await page.evaluate('navigation.currentEntry.key');
     const start = performance.now();
     await page.evaluate("matrix.holdBack(); matrix.startTurns=document.body.turnWork?.turns; matrix.node('back-effect').click(); matrix.edit('independent')");
     assert.equal(await wait(page, 'matrix.held?.started'), true, 'browser actually holds the traversal');
@@ -857,9 +858,9 @@ const checks = {
       rejection:matrix.rejections.find(row=>row[0]==='committed')?.[1]})`);
     console.info('HISTORY_REFUSAL_WORK', JSON.stringify({mode, ms:performance.now()-start,...metrics}));
     assert.equal(metrics.rejection, 'latest traversal refused', 'the latest committed promise really rejects');
-    assert.equal(await page.evaluate('navigation.currentEntry.id'), source, 'terminal failure leaves the browser on its source');
-    assertFrame('terminal asynchronous refusal reconciles and keeps accepted writes and effects', terminal,
-      {url:'/detail', view:'/detail', row:'0:1', edit:'independent', edits:'1', modal:true, focus:'1'});
+    assert.equal(await page.evaluate('navigation.currentEntry.key'), source, 'terminal refusal rewrites the source in place');
+    assertFrame('terminal refusal keeps the accepted route, writes and effects', terminal,
+      {url:'/', view:'/', row:'0:1', edit:'independent', edits:'1', modal:true, focus:'1'});
     assertFrame('traversal effects release at acceptance before the refusal', waiting, {view:'/', modal:true, focus:'1'});
     assert.equal(metrics.modals, 1, 'terminal refusal does not repeat released effects');
     assert.equal(metrics.receipts, 0, 'terminal refusal has no successful traversal receipt');
@@ -1128,7 +1129,7 @@ function attachProbe(source, anchor, code, before = false) {
   return parts.join(before ? code + anchor : anchor + code);
 }
 const evictionAnchor = 'regionViews=new Map(),regionLoads=new Map();';
-const retirementAnchor = 'if(target){pending=target.key;';
+const retirementAnchor = 'if(!pending)routePop(target);';
 const retirementWorkAnchor = 'function routeRetire(value){';
 const scalarLookupAnchor = 'const back=e.index<at&&e.url===url;';
 const arrivalFocusAnchor = 'const node=routeVisible(heading)?heading:pane;';
@@ -1172,7 +1173,7 @@ function serve(site, regions, seed, fixture) {
       const row = documentFor(table,pathname+search);
       let html = readFileSync(join(state.site ?? site,row.document), 'utf8');
       if (state.clamp) html = reloadClamp(html,state.clamp);
-      if (seed === 'eager-retirement' && fixture === undefined) html = attachProbe(html, retirementAnchor, 'routeRetire(nav);');
+      if (seed === 'eager-retirement' && fixture === undefined) html = attachProbe(html, retirementAnchor, 'if(target)routeRetire(nav);', true);
       if (seed === 'retirement-overwork' && fixture === undefined) html = attachProbe(html, retirementWorkAnchor,
         'if(confirmed&&confirmed!==value)for(const [,stack] of value.tabs)for(const visit of stack)$work.retirementVisits++;');
       if (seed === 'backward-only') html = attachProbe(html, scalarLookupAnchor, 'if(!back)return false;');
@@ -1320,6 +1321,8 @@ export function historyCommitTests({test, tab, afterAll}) {
     record(name,mode,options,key);
   },deadline);
   for (const mode of ['dev','release']) {
+    requestLifecycleTests(test,run,mode,{wait},deadline);
+    awaitedPopTests(test,run,mode,{click,toolbar,wait},deadline);
     test(`history commits authored scroll marker/${mode}`,()=>run('scroll-marker',mode,{fixture:'scroll-recovery'}),deadline);
     for (const name of recoveryNames) {
       test(`history commits scroll recovery/${mode}/${name}`,()=>run(name,mode),deadline);
@@ -1453,7 +1456,6 @@ export function historyCommitTests({test, tab, afterAll}) {
     },deadline);
   }
   const seeds = [
-    ['authored-back-receipt','abort-back','authored Back commits URL view and write',['dev','release']],
     ['held-release-chunk','drop-held-input','real input and each held chunk both accept',['dev','release']],
     ['window-reload','manual-window','declared element scroller leaves document reload to Chromium',['dev','release']],
     ['supersession','history-scan','push and tab change enumerate no history',['dev','release']],

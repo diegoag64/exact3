@@ -1,0 +1,485 @@
+import assert from 'node:assert/strict';
+import {once} from '../support/differential.mjs';
+
+// Hold the app's requests, then deliver them through Chromium's Navigation API.
+function holdRequests() {
+  const traverse = navigation.traverseTo.bind(navigation);
+  const update = navigation.updateCurrentEntry.bind(navigation);
+  const requests = [], replace = history.replaceState;
+  const nativeTransition = Object.getOwnPropertyDescriptor(Navigation.prototype, 'transition').get;
+  let active, requested = 0;
+  Object.defineProperty(navigation,'transition',{configurable:true,get(){
+    return nativeTransition.call(this) ?? active?.transition ?? null;
+  }});
+  matrix.recordWrites = 0;
+  navigation.updateCurrentEntry = change => { matrix.recordWrites++; update(change); };
+  navigation.traverseTo = (key, options) => {
+    const committed = Promise.withResolvers(), finished = Promise.withResolvers();
+    active = {key,options,committed,finished,transition:{finished:finished.promise}};
+    requests.push(active);
+    requested++;
+    return {committed:committed.promise, finished:finished.promise};
+  };
+  matrix.pendingRequests = () => requests.length;
+  matrix.requestCount = () => requested;
+  matrix.drop = () => { active = null; };
+  matrix.reject = (index = 0) => {
+    const request = requests[index];
+    if (active === request) active = null;
+    request.committed.reject(Error('held traversal refused'));
+    request.finished.reject(Error('held traversal refused'));
+  };
+  matrix.failReplace = enabled => {
+    history.replaceState = enabled ? () => { throw Error('held replacement refused'); } : replace;
+  };
+  matrix.deliver = async (index = 0, {duplicate, swallow} = {}) => {
+    const request = requests[index];
+    if (!request) return false;
+    if (!duplicate) requests.splice(index, 1);
+    if (active === request) active = null;
+    matrix.swallowReceipt = swallow;
+    try {
+      const result = traverse(request.key, request.options);
+      result.committed.then(request.committed.resolve,request.committed.reject);
+      result.finished.then(request.finished.resolve,request.finished.reject);
+      await result.committed;
+      await result.finished.catch(() => {});
+    } finally { matrix.swallowReceipt = false; }
+    return true;
+  };
+  matrix.observe = () => [location.pathname, matrix.text('route'),
+    navigation.currentEntry.getState()?.router?.stack.at(-1)[2] ?? null];
+}
+
+async function popHistoryWork(page, size, mode) {
+  const work = await page.evaluate(`(async()=>{
+    for(let i=0;i<${size};i++)matrix.node(i%2?'alternate':'push').click();
+    (${holdRequests})();
+    const start=performance.now();
+    matrix.node('back').click();
+    const writes=matrix.recordWrites,receipts=matrix.traversalTiming.length,calls=matrix.calls.length;
+    for(let i=1;i<${size};i++)matrix.node('back').click();
+    const requested=matrix.requestCount();
+    if(${size}>1)await matrix.deliver();
+    const intermediate={writes:matrix.recordWrites-writes,row:matrix.text('retained')};
+    while(matrix.pendingRequests())await matrix.deliver();
+    return {intermediate,requested,traversals:matrix.requestCount(),settled:matrix.observe(),row:matrix.text('retained'),
+      writes:matrix.recordWrites-writes,receipts:matrix.traversalTiming.length-receipts,
+      historyWrites:matrix.calls.length-calls,
+      ms:performance.now()-start,errors:matrix.errors};
+  })()`);
+  console.info('HISTORY_POP_WORK',JSON.stringify({mode,size,...work}));
+  const {ms,...effects} = work;
+  assert.equal(effects.requested,1,'a burst submits one initial traversal');
+  assert.deepEqual(effects,{intermediate:{writes:0,row:`0:${size}`},settled:['/','/','/'],
+    row:`0:${size}`,requested:1,traversals:Math.min(2,size),writes:1,receipts:Math.min(2,size),historyWrites:0,errors:[]},'queued receipts publish once across the awaited window');
+}
+
+async function awaitedPop(page, kind, {click, toolbar, wait}) {
+  await click(page, 'push');
+  await click(page, 'alternate');
+  if (kind === 'native') {
+    await page.evaluate("matrix.holdBack(); matrix.node('back').click()");
+    assert.equal(await wait(page, 'matrix.held?.started'), true, 'the browser holds the requested pop');
+    const actual = await page.evaluate(`(async()=>{
+      const [root,detail]=navigation.entries();
+      await navigation.traverseTo(root.key).committed;
+      const aborted=matrix.held.signal.aborted, settled=location.pathname;
+      matrix.held.release();
+      await navigation.traverseTo(detail.key).committed;
+      return [aborted,settled,location.pathname,matrix.text('route'),
+        navigation.currentEntry.getState().router.stack.at(-1)[2],matrix.errors];
+    })()`);
+    assert.deepEqual(actual, [true,'/','/detail','/detail','/detail',[]],
+      'later Forward reconciles the aborted pop destination');
+    return;
+  }
+  await page.evaluate(`(${holdRequests})()`);
+  await click(page, 'back');
+  const observe = () => page.evaluate('matrix.observe()');
+  const deliver = () => page.evaluate('matrix.deliver()');
+  assert.deepEqual(await observe(), ['/alternate','/detail','/alternate'], 'first request leaves the source entry stamped as it was');
+  if (kind === 'two') {
+    const before = await page.evaluate("navigation.entries()[1].getState().router");
+    await click(page, 'back');
+    await deliver();
+    assert.deepEqual(await observe(), ['/detail','/','/detail'], 'intermediate receipt runs no turn');
+    assert.deepEqual(await page.evaluate('navigation.currentEntry.getState().router'), before, 'intermediate receipt writes no stamp');
+    await deliver();
+    assert.deepEqual(await observe(), ['/','/','/'], 'last receipt stamps the accepted router');
+  } else if (kind === 'turn') {
+    await page.evaluate("matrix.edit('independent')");
+    assert.equal(await page.evaluate("matrix.text('edited')"), 'independent', 'independent input reaches the view');
+    assert.deepEqual(await observe(), ['/alternate','/detail','/alternate'], 'ordinary turn writes no awaited stamp');
+    await deliver();
+    assert.deepEqual(await observe(), ['/detail','/detail','/detail'], 'last receipt stamps the accepted router');
+  } else {
+    if (kind === 'person') await toolbar(page, -2);
+    else if (kind === 'link') await page.evaluate(`(async()=>{
+      const result=navigation.navigate('/other');
+      await result.finished;
+    })()`);
+    else await click(page, kind);
+    const wanted = kind === 'person' ? '/' : ['link','other'].includes(kind) ? '/other' : '/alternate';
+    assert.deepEqual(await observe(), [wanted,wanted,wanted], 'superseding navigation settles');
+    await deliver();
+    assert.deepEqual(await observe(), ['/detail',kind === 'person' ? '/detail' : wanted,kind === 'person' ? '/detail' : wanted],
+      'a late receipt does not undo the accepted route');
+  }
+  assert.deepEqual(await page.evaluate('matrix.errors'), []);
+}
+
+async function lateRejection(page) {
+  const result = await page.evaluate(`(async()=>{
+    const click=id=>matrix.node(id).click();
+    click('push');click('alternate');
+    (${holdRequests})();
+    click('back');click('alternate');click('back');
+    matrix.reject(0);
+    await Promise.resolve();
+    click('back');
+    const submitted=matrix.requestCount();
+    await matrix.deliver(1);
+    if(matrix.pendingRequests()>1)await matrix.deliver(1);
+    return [submitted,matrix.observe()];
+  })()`);
+  assert.deepEqual(result,[2,['/','/','/']],'an old rejection leaves the newer request to the same key pending');
+}
+
+async function doubleBack(page) {
+  const result = await page.evaluate(`(async()=>{
+    matrix.node('push').click(); matrix.node('alternate').click();
+    (${holdRequests})();
+    matrix.node('back-twice').click();
+    const waiting=matrix.observe();
+    while(matrix.pendingRequests())await matrix.deliver();
+    return [waiting,matrix.observe(),matrix.requestCount()];
+  })()`);
+  assert.deepEqual(result,[['/alternate','/','/alternate'],['/','/','/'],1],
+    'two Back expressions publish one accepted view and one native request');
+}
+
+async function adverseReceipt(page, kind, {click, wait, toolbar}) {
+  await click(page, 'push');
+  if (kind==='refusal-restore') await page.evaluate("matrix.node('draft').focus(); matrix.node('scroll').scrollTop=170");
+  await click(page, 'alternate');
+  if (kind === 'host') {
+    const result = await page.evaluate(`(()=>{
+      navigation.updateCurrentEntry({state:{host:true}});
+      matrix.edit('unchanged router');
+      const state=navigation.currentEntry.getState();
+      return [state.host,state.router?.stack.at(-1)[2]];
+    })()`);
+    assert.deepEqual(result,[true,'/alternate'],'host record changes invalidate the stamp');
+    return;
+  }
+  if (kind === 'native-refusal') {
+    const result = await page.evaluate(`(async()=>{
+      const [root,,source]=navigation.entries();
+      matrix.holdBack();
+      matrix.node('back').click();
+      while(!matrix.held?.started)await new Promise(r=>setTimeout(r,0));
+      const refused=matrix.held;
+      refused.release('first traversal refused');
+      matrix.holdBack();
+      const newer=navigation.traverseTo(root.key);
+      while(!matrix.held?.started)await new Promise(r=>setTimeout(r,0));
+      await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+      const held=[location.pathname,new URL(source.url).pathname];
+      matrix.held.release();
+      await newer.finished;
+      return [held,location.pathname,matrix.text('route'),new URL(source.url).pathname];
+    })()`);
+    assert.deepEqual(result,[['/alternate','/alternate'],'/','/','/alternate'],
+      'a refusal leaves the source intact while a newer native traversal is held');
+    return;
+  }
+  await page.evaluate(`(${holdRequests})()`);
+  if (kind==='traverse-throws') await page.evaluate(
+    "navigation.traverseTo=()=>{throw new DOMException('traversal refused','InvalidStateError')}");
+  await click(page, 'back');
+  const evaluate = expression => page.evaluate(expression);
+  if (kind==='traverse-throws') {
+    assert.equal(await wait(page,"location.pathname==='/detail'"),true,'a synchronously refused traversal settles');
+    assert.deepEqual(await evaluate('matrix.observe()'),['/detail','/detail','/detail']);
+    assert.deepEqual(await evaluate('matrix.errors'),[]);
+    return;
+  }
+  if (kind === 'missed') {
+    const recordedNext = () => evaluate('navigation.entries()[1].getState().router.next');
+    const next = await recordedNext();
+    await evaluate('matrix.deliver(0,{swallow:true})');
+    assert.equal(await recordedNext(),next+1,'a swallowed receipt stamps the accepted router');
+    await evaluate("matrix.edit('after missed receipt')");
+    assert.deepEqual(await evaluate('matrix.observe()'), ['/detail','/detail','/detail'],
+      'a swallowed receipt ends the wait');
+    return;
+  }
+  if (kind === 'dropped') {
+    await evaluate('matrix.drop()');
+    await evaluate("matrix.edit('after dropped request')");
+    assert.deepEqual(await evaluate('matrix.observe()'), ['/alternate','/alternate','/alternate'],
+      'a dropped traversal reconciles the current entry');
+    return;
+  }
+  if (kind === 'replace-throws') {
+    await evaluate("matrix.failReplace(true); matrix.reject()");
+    await evaluate('new Promise(resolve=>setTimeout(resolve,30))');
+    await evaluate("matrix.failReplace(false); matrix.edit('after refusal')");
+    assert.deepEqual(await evaluate('matrix.observe()'), ['/alternate','/alternate','/alternate'],
+      'a rejected replacement releases the wait');
+    assert.deepEqual(await evaluate('matrix.errors'), []);
+    return;
+  }
+  if (kind === 'refusal-restore') {
+    await evaluate(`(()=>{
+      if(!navigation.entries()[1].getState().focus)throw Error('missing recorded opener');
+      matrix.restores=0;
+      const focus=HTMLElement.prototype.focus;
+      HTMLElement.prototype.focus=function(options){
+        if(options?.preventScroll)matrix.restores++;
+        return focus.call(this,options);
+      };
+      matrix.reject();
+    })()`);
+    assert.equal(await wait(page,"location.pathname==='/detail'"),true,'the refused Back reaches its accepted address');
+    const result = await evaluate(`(async()=>{
+      await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+      return [matrix.restores,document.activeElement?.dataset.testid,matrix.node('scroll').scrollTop];
+    })()`);
+    assert.deepEqual(result,[1,'draft',170],'a refusal restores the destination exactly once');
+    return;
+  }
+  if (kind === 'link') {
+    await evaluate("const a=document.createElement('a'); a.href='/detail'; document.body.append(a); a.click()");
+    assert.equal(await wait(page,"location.pathname==='/detail'"),true);
+    assert.deepEqual(await evaluate('matrix.observe()'), ['/detail','/detail','/detail'], 'routed link ends the outstanding request');
+    return;
+  }
+  await click(page, 'back');
+  if (kind==='person-hit') {
+    await toolbar(page,-1);
+    assert.deepEqual(await evaluate('matrix.observe()'),['/detail','/detail','/detail'],
+      'toolbar traversal to the first request reconciles the intermediate view');
+    return;
+  }
+  await evaluate('matrix.deliver(1)');
+  await evaluate('matrix.deliver()');
+  await evaluate('matrix.deliver()');
+  assert.deepEqual(await evaluate("navigation.entries().map(entry=>new URL(entry.url).pathname)"),
+    ['/','/detail','/alternate'],'reversed delivery leaves every intermediate entry intact');
+}
+
+async function draftHistoryWork(page, size, mode) {
+  await page.evaluate(`(() => {
+    matrix.node('draft').focus();
+    const calls = matrix.calls.length, native = navigation.updateCurrentEntry;
+    let records = 0;
+    navigation.updateCurrentEntry = function(...args) { records++; return native.apply(this,args); };
+    const start = performance.now();
+    matrix.draftWork = () => {
+      navigation.updateCurrentEntry = native;
+      return {calls:matrix.calls.length-calls,records,ms:performance.now()-start,
+        size:document.querySelectorAll('[data-testid=retained]').length,edit:matrix.text('edited'),
+        edits:matrix.text('edits'),url:location.pathname,view:matrix.text('route')};
+    };
+  })()`);
+  await page.call('Input.insertText',{text:'x'});
+  const work = await page.evaluate('matrix.draftWork()');
+  console.info('HISTORY_DRAFT_WORK', JSON.stringify({mode,...work}));
+  assert.deepEqual([work.size,work.edit,work.edits,work.url,work.view], [size,'x','1','/','/']);
+  assert.deepEqual([work.calls,work.records], [0,0], 'unrelated draft turn writes no history');
+  assert.deepEqual(await page.evaluate('matrix.errors'), []);
+}
+
+async function keptHistoryWork(page, size, mode) {
+  const work = await page.evaluate(`(() => {
+    const calls=matrix.calls.length,native=navigation.updateCurrentEntry;
+    let records=0;
+    navigation.updateCurrentEntry=function(...args){records++;return native.apply(this,args);};
+    const edit=(id,value)=>{
+      const field=matrix.node(id),before=records,start=performance.now();
+      field.value=value;
+      field.dispatchEvent(new InputEvent('input',{bubbles:true,data:value}));
+      return {records:records-before,ms:performance.now()-start,value:matrix.text(id==='password'?'draft-model':'ordinary-model')};
+    };
+    try {
+      return {edits:[edit('password','private'),edit('ordinary','kept'),edit('ordinary','kept')],
+        slots:navigation.currentEntry.getState().visitState.length,calls:matrix.calls.length-calls};
+    }finally{navigation.updateCurrentEntry=native;}
+  })()`);
+  console.info('HISTORY_KEPT_WORK',JSON.stringify({mode,...work}));
+  assert.deepEqual([work.slots,work.calls],[size,0]);
+  assert.deepEqual(work.edits.map(e=>e.value),['private','kept','kept']);
+  assert.deepEqual(work.edits.map(e=>e.records),[0,1,0],'only changed eligible kept values write history');
+  assert.deepEqual(await page.evaluate('matrix.errors'),[]);
+}
+
+async function supersededDraft(page) {
+  const click = id => page.evaluate(`matrix.node(${JSON.stringify(id)}).click()`);
+  await click('next');
+  await click('third');
+  await page.evaluate(`(${holdRequests})()`);
+  await click('to-b');
+  await click('increment');
+  await click('third');
+  await page.evaluate('matrix.reject()');
+  await click('to-b');
+  await page.evaluate('matrix.deliver(1)');
+  const read = () => page.evaluate(`[location.pathname,matrix.text('value')]`);
+  assert.deepEqual(await read(),['/items/b','1'],'the retained visit receives its edit');
+  await page.reload();
+  assert.deepEqual(await read(),['/items/b','1'],'reload restores the superseded edit');
+}
+
+async function compoundStamp(page) {
+  await page.evaluate("matrix.changeArray=true; matrix.node('increment').click()");
+  assert.equal(await page.evaluate("matrix.text('value')"),'7','the ordinary turn presents the in-place edit');
+  await page.reload();
+  assert.equal(await page.evaluate("matrix.text('value')"),'7','reload restores the in-place edit');
+}
+
+async function entryRecordWork(page, size, scroll, mode) {
+  const work = await page.evaluate(`(async()=>{
+    const nativeRead=NavigationHistoryEntry.prototype.getState;
+    const nativeWrite=navigation.updateCurrentEntry;
+    let reads=0;
+    const writes=[];
+    NavigationHistoryEntry.prototype.getState=function(){reads++;return nativeRead.call(this);};
+    navigation.updateCurrentEntry=function(change){writes.push(change.state);return nativeWrite.call(this,change);};
+    const start=performance.now();
+    try{
+      const field=matrix.node('draft');
+      field.focus();
+      matrix.node('push').click();
+      const capture={reads,writes:writes.length,focus:writes[0]?.focus?.length>0,scroll:!!writes[0]?.scroll};
+      reads=0;
+      await navigation.back().finished;
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      return {capture,restore:{reads,focused:document.activeElement===field},rows:document.querySelectorAll('[data-testid="retained"]').length,
+        route:location.pathname,ms:performance.now()-start};
+    }finally{
+      NavigationHistoryEntry.prototype.getState=nativeRead;
+      navigation.updateCurrentEntry=nativeWrite;
+    }
+  })()`);
+  console.info('HISTORY_ENTRY_RECORD',JSON.stringify({mode,size,...work}));
+  assert.deepEqual([work.rows,work.route],[size,'/']);
+  assert.deepEqual([work.capture.writes,work.capture.focus,work.capture.scroll],[2,true,scroll],
+    'departure records focus and scroll together before stamping the new entry');
+  assert.equal(work.restore.focused,true,'Back restores the recorded opener');
+  assert.ok(work.capture.reads<=2, 'push decodes at most one record per entry');
+  assert.ok(work.restore.reads<=3, 'Back shares its decoded entry records');
+}
+
+async function nativeDoubleBack(page, {click,wait}) {
+  await click(page, 'push');
+  await click(page, 'alternate');
+  const point = await page.evaluate(`(()=>{
+    const {x,y,width,height}=matrix.node('back').getBoundingClientRect();
+    return {x:x+width/2,y:y+height/2};
+  })()`);
+  const gestures = [1,2].flatMap(clickCount=>['mousePressed','mouseReleased'].map(type=>
+    page.call('Input.dispatchMouseEvent',{type,...point,button:'left',clickCount})));
+  await Promise.all(gestures);
+  assert.equal(await wait(page, "location.pathname==='/'"),true,'two native clicks go Back twice');
+  const settled = await page.evaluate(`[location.pathname,matrix.text('route'),
+    navigation.currentEntry.getState()?.router?.stack.at(-1)[2]]`);
+  assert.deepEqual(settled,['/','/','/'],'two native Back clicks keep the view and address together');
+  assert.deepEqual(await page.evaluate('matrix.errors'), []);
+}
+
+export function awaitedPopTests(test,run,mode,helpers,deadline) {
+  const newline = mode==='dev' ? '\n  ' : '';
+  test(`history commits two native Back clicks/${mode}`,
+    ()=>run(({page})=>nativeDoubleBack(page,helpers),mode),deadline);
+  for (const [fixture,size,scroll] of [['ready',24,true],['many',192,true],['window',24,false],['window-many',192,false]]) {
+    test(`history commits entry record ${fixture}/${mode}`,
+      ()=>run(({page})=>entryRecordWork(page,size,scroll,mode),mode,{fixture}),deadline);
+  }
+  for (const [fixture,scroll,anchor,replacement,assertion] of [
+    ['ready',true,'if(fields)writeRecord(fields);',
+      'if(fields?.scroll&&fields.focus){const {scroll,...focus}=fields;writeRecord({scroll});writeRecord(focus);}else if(fields)writeRecord(fields);',
+      'departure records focus and scroll together before stamping the new entry'],
+    ['ready',true,'focus,focusVisit:', 'focus:[],focusVisit:',
+      'departure records focus and scroll together before stamping the new entry'],
+    ['window',false,'current=()=>record??=historyEntry().getState()||{}',
+      'current=()=>historyEntry().getState()||{}',
+      'Back shares its decoded entry records'],
+  ]) {
+    test(`history commits entry record seed ${fixture}/${mode}`,async()=>{
+      const seed = html => once(html,anchor,replacement);
+      await assert.rejects(()=>run(({page})=>entryRecordWork(page,24,scroll,mode),mode,{fixture,seed}),
+        error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]===assertion);
+    },deadline);
+  }
+  for (const kind of ['host','missed','dropped','replace-throws','traverse-throws','reverse','native-refusal','link','person-hit','refusal-restore']) {
+    test(`history commits adverse receipt ${kind}/${mode}`,()=>run(({page})=>adverseReceipt(page,kind,helpers),mode),deadline);
+  }
+  for (const kind of ['two','turn','alternate','replace','other','link','person','native']) {
+    test(`history commits awaited pop ${kind}/${mode}`,()=>run(({page})=>awaitedPop(page,kind,helpers),mode),deadline);
+  }
+  test(`history commits stale request rejection/${mode}`,
+    ()=>run(({page})=>lateRejection(page),mode),deadline);
+  test(`history commits stale request rejection seed/${mode}`,async()=>{
+    const seed=html=>once(html,'if(pending===request)pending=null;','pending=null;');
+    await assert.rejects(()=>run(({page})=>lateRejection(page),mode,{seed}),
+      error=>error.code==='ERR_ASSERTION'&&error.message.startsWith('an old rejection leaves the newer request to the same key pending'));
+  },deadline);
+  test(`history commits two Back expressions/${mode}`,
+    ()=>run(({page})=>doubleBack(page),mode,{fixture:'ready-double'}),deadline);
+  test(`history commits supersession seed/${mode}`,async()=>{
+    const seed = html => once(html,'if(request){','if(request&&active){');
+    await assert.rejects(()=>run(({page})=>awaitedPop(page,'alternate',helpers),mode,{seed}),
+      error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]==='a late receipt does not undo the accepted route');
+  },deadline);
+  for (const [kind, anchor, change, assertion] of [
+    ['host',`record=null;${newline}if(navigationType`, `if(navigationType)record=null;${newline}if(navigationType`,
+      'host record changes invalidate the stamp'],
+    ['link', 'function stamp(url,push){', "function stamp(url,push){if(traversing==='link')return;",
+      'routed link ends the outstanding request'],
+  ]) {
+    test(`history commits adverse receipt seed ${kind}/${mode}`,async()=>{
+      const seed = html => once(html,anchor,change);
+      await assert.rejects(()=>run(({page})=>adverseReceipt(page,kind,helpers),mode,{seed}),
+        error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]===assertion);
+    },deadline);
+  }
+  test(`history commits awaited pop seed extra requests/${mode}`,async()=>{
+    const seed = html => once(html,'if(!pending)routePop(target);',
+      'if(target)routePop(target.entry||target);');
+    await assert.rejects(()=>run(({page})=>popHistoryWork(page,16,mode),mode,{seed}),
+      error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]==='a burst submits one initial traversal');
+  },deadline);
+  test(`history commits superseded scalar draft/${mode}`,
+    ()=>run(({page})=>supersededDraft(page),mode,{fixture:'scalar-pop'}),deadline);
+  test(`history commits superseded scalar draft seed/${mode}`,async()=>{
+    const seed = html => once(html,'routeDrafts.set(top,routeValues());','');
+    await assert.rejects(()=>run(({page})=>supersededDraft(page),mode,{fixture:'scalar-pop',seed}),
+      error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]==='the retained visit receives its edit');
+  },deadline);
+  const compound = html => once(html,'function turn(body){',
+    'function turn(body){if(matrix.changeArray){matrix.changeArray=false;read().find(Array.isArray)[0]=7;}');
+  test(`history commits compound stamp/${mode}`,
+    ()=>run(({page})=>compoundStamp(page),mode,{fixture:'scalar-object',seed:compound}),deadline);
+  test(`history commits compound stamp seed/${mode}`,async()=>{
+    const seed = html => once(compound(html),"(v===null||typeof v!=='object')&&Object.is(v,current().visitState[i])","v&&typeof v==='object'||Object.is(v,current().visitState[i])");
+    await assert.rejects(()=>run(({page})=>compoundStamp(page),mode,{fixture:'scalar-object',seed}),
+      error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]==='reload restores the in-place edit');
+  },deadline);
+  for (const [fixture,size] of [['ready',24],['many',192],['window',24],['window-many',192]]) {
+    test(`history commits draft writes ${fixture}/${mode}`,()=>run(({page})=>draftHistoryWork(page,size,mode),mode,{fixture}),deadline);
+  }
+  for (const [fixture,size] of [['scalar-password',8],['scalar-password-many',64]]) {
+    test(`history commits draft writes ${fixture}/${mode}`,()=>run(({page})=>keptHistoryWork(page,size,mode),mode,{fixture}),deadline);
+  }
+  test(`history commits draft writes seed/${mode}`,async()=>{
+    const seed = html => once(html,"if(!url&&published&&current().router===nav&&!('visitState' in current()))return;",'');
+    await assert.rejects(()=>run(({page})=>draftHistoryWork(page,24,mode),mode,{seed}),
+      error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]==='unrelated draft turn writes no history');
+  },deadline);
+  for (const fixture of ['ready','window']) for (const size of [1,2,16]) {
+    test(`history commits awaited pop law ${fixture}/${size}/${mode}`,
+      ()=>run(({page})=>popHistoryWork(page,size,mode),mode,{fixture}),deadline);
+  }
+}

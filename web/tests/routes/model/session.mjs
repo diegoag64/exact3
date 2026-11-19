@@ -7,8 +7,8 @@
 // A rule set names the decisions this model exercises. TODAY is what the emitted session does;
 // RULE is the decided behaviour; SAME varies D2 for the round-trip comparison.
 // A check states each where they differ.
-export const TODAY = { ids: 'document', fallback: 'go', adopt: 'top-url', pending: 'keep', tabReturn: 'top' };
-export const RULE = { ids: 'scope', fallback: 'redo', adopt: 'checked', pending: 'clear', tabReturn: 'visit' };
+export const TODAY = { ids: 'document', fallback: 'go', adopt: 'top-url', pending: 'one', tabReturn: 'top' };
+export const RULE = { ids: 'scope', fallback: 'redo', adopt: 'checked', pending: 'one', tabReturn: 'visit' };
 export const SAME = { ...RULE, fallback: 'same' };
 
 const clone = (v) => structuredClone(v);
@@ -92,7 +92,7 @@ export function move(T, nav, op, raw) {
 export function world({ routes, form = 'expanded', rules = TODAY, initial = {}, tabFocus = true, autofocus = [], wide = false, modal = [] }) {
   return {
     T: table(routes), form, rules, initial, tabFocus, autofocus, wide, modal,
-    browser: { entries: [], at: -1, keys: 0, queue: [] }, scopes: 0, s: null,
+    browser: { entries: [], at: -1, keys: 0, queue: [], active: null }, scopes: 0, s: null,
     screen: { focus: null, win: 0, own: {}, shared: {}, overlay: false, landing: null, waiting: null },
     log: [], reads: 0,
   };
@@ -121,7 +121,11 @@ function stamp(w) {
     return;
   }
   e.rec = { ...e.rec, scope: s.scope, router: clone(s.nav) };
-  if (w.form === 'scalar') e.rec.kept = clone(s.slots);
+  s.releasedAt = null;
+  if (w.form === 'scalar') {
+    e.rec.kept = clone(s.slots);
+    s.drafts.delete(topOf(s.nav).id);
+  }
   const depth = {};
   for (const t of s.nav.tabs) t.stack.forEach((v, i) => { if ((s.depth[v.id] ?? i) !== i) s.shifted = true; depth[v.id] = i; });
   s.depth = depth;
@@ -130,7 +134,7 @@ function stamp(w) {
 }
 function capture(w) {
   const s = w.s, top = topOf(s.nav), e = current(w), f = w.screen.focus;
-  if (!s.published) return;
+  if (!s.published || s.awaited) return;
   if (w.screen.waiting !== e.key) {
     e.rec = { ...e.rec, scroll: { visit: top.id, win: w.screen.win, own: w.screen.own[top.id] ?? 0, shared: { ...w.screen.shared } } };
   }
@@ -151,7 +155,9 @@ function retire(w) {
 // ---- A document starts on the current entry: a cold open, a reload, or a return after eviction.
 function boot(w) {
   const e = current(w), rec = e.rec ?? {};
-  const s = w.s = { scope: rec.scope ?? 's' + w.scopes++, nav: EMPTY, published: null, awaited: [], live: [], slots: clone(w.initial), root: clone(w.initial), locals: {}, left: {}, depth: {}, refused: null };
+  const s = w.s = { scope: rec.scope ?? 's' + w.scopes++, nav: EMPTY, published: null, awaited: null, superseded: new Set(), drafts: new Map(), live: [], slots: clone(w.initial), root: clone(w.initial), locals: {}, left: {}, depth: {}, refused: null };
+  w.browser.active = null;
+  w.browser.queue.length = 0;
   w.screen = { ...w.screen, focus: null, own: {}, shared: {}, overlay: false, landing: null, waiting: null };
   try { s.nav = move(w.T, EMPTY, 'open', e.url); } catch (error) { s.refused = error.message; return; }
   if (adoptable(w, rec)) s.nav = clone(rec.router);
@@ -198,7 +204,7 @@ function keptForTop(w, traversing) {
   const s = w.s, old = s.published && stackOf(s.published), top = topOf(s.nav);
   if (!old || traversing || top.id === old.at(-1).id) return;
   const target = stackOf(s.nav).length < old.length ? targetOf(w, top) : null;
-  s.slots = clone(target?.kept ?? w.initial);
+  s.slots = clone(s.drafts.get(top.id) ?? target?.kept ?? w.initial);
 }
 
 // The entry an app pop returns to: the nearest earlier entry of this scope at the visit's URL that
@@ -208,7 +214,7 @@ function targetOf(w, top) {
   const b = w.browser, mine = (e) => e.rec?.scope === w.s.scope && topOf(e.rec.router)?.id === top.id;
   const entry = b.entries.findLast((e, i) => i < b.at && e.url === top.url && mine(e));
   const newest = b.entries.findLast(mine);
-  return entry || (w.form === 'scalar' && newest) ? { key: entry?.key, kept: newest?.rec.kept } : null;
+  return entry || (w.form === 'scalar' && newest) ? { entry, kept: newest?.rec.kept } : null;
 }
 
 // ---- Publication of an accepted turn's navigation into session history.
@@ -219,23 +225,20 @@ function commit(w, traversing) {
   const changed = tabChanged || prev?.id !== top.id || prev?.url !== top.url;
   const popped = pub && !tabChanged && now.length < old.length;
   if (pub && prev !== undefined && prev.id !== top.id && (traversing === true || popped)) w.screen.focus = null;
-  const target = !traversing && popped && changed ? targetOf(w, top)?.key : undefined;
-  const strict = w.rules.pending === 'clear';
-  if (target) {
-    // The request is asynchronous: the browser moves later, and the receipt stamps (I14).
-    if (!s.awaited.length) s.sealed = [current(w).key, JSON.stringify(current(w).rec)];
-    s.awaited = strict ? [...s.awaited, target] : [target];
-    w.browser.queue.push(target);
-    note(w, 'traverseTo', target);
+  const target = popped && !traversing && changed && (s.awaited || targetOf(w, top)?.entry);
+  const replaces = prev !== top && prev?.id === top.id;
+  if (target || (s.awaited && !traversing && !changed && !replaces)) {
+    if (w.form === 'scalar') s.drafts.set(top.id, clone(s.slots));
+    if (!s.awaited) request(w, target);
   } else {
-    // D8: a navigation made while a pop is awaited supersedes it, and an ordinary turn made
-    // meanwhile stamps nothing, because the current entry is still the one being left.
-    if (strict && changed && traversing !== true) s.awaited = [];
-    if (changed && ((pub && !traversing) || current(w).url !== top.url)) {
+    if ((changed || (s.awaited && replaces)) && ((pub && !traversing) || current(w).url !== top.url)) {
       const grew = now.length > old.length && old.every((v, i) => v.id === now[i].id);
       if (pub && !traversing && (tabChanged || grew)) pushState(w, top.url); else replaceState(w, top.url);
+      s.unaligned = null;
     }
-    if (!strict || !s.awaited.length) stamp(w);
+    if (s.awaited) s.superseded.add(s.awaited);
+    s.awaited = null;
+    stamp(w);
   }
   if (pub && changed && !traversing && !target) freshScroll(w, tabChanged, top);
   const moved = prev && (prev.id !== top.id || prev.url.split('?')[0] !== top.url.split('?')[0]);
@@ -245,31 +248,60 @@ function commit(w, traversing) {
   s.published = nav;
 }
 
-// ---- Receipts. The browser says a traversal committed; `at` already names the destination.
-function traversed(w) {
+// ---- Receipts. At most one request belongs to the session.
+function request(w, entry) {
+  const b = w.browser, s = w.s;
+  const ticket = { key: entry.key, source: current(w).key };
+  s.sealed = [ticket.source, JSON.stringify(current(w).rec)];
+  b.queue.push(ticket);
+  b.active = s.awaited = ticket;
+  note(w, 'traverseTo', ticket.key);
+}
+function follow(w) {
   const s = w.s, e = current(w), rec = e.rec ?? {};
-  const strict = w.rules.pending === 'clear', at = strict ? s.awaited.indexOf(e.key) : s.awaited[0] === e.key ? 0 : -1;
-  if (at >= 0) {
-    // The receipt of a requested pop starts no turn; the last one awaited stamps.
-    s.awaited.splice(at, 1);
-    if (s.awaited.length) return;
-    stamp(w);
-    s.left[s.nav.tab] = topOf(s.nav).id;
-  } else {
-    if (strict) s.awaited = [];
-    turn(w, () => {
-      if (w.form === 'scalar') s.slots = clone(rec.kept ?? w.initial);
-      let nav = s.nav;
-      if (rec.router?.tab && nav.tabs.some((t) => t.name === rec.router.tab)) nav = { ...nav, tab: rec.router.tab };
-      const id = rec.router && topOf(rec.router)?.id;
-      const index = stackOf(nav).findLastIndex((v) => v.id === id && v.url === e.url);
-      s.nav = index >= 0
-        ? { ...nav, tabs: nav.tabs.map((t) => (t.name === nav.tab ? { name: t.name, stack: t.stack.slice(0, index + 1) } : t)) }
-        : fallback(w, nav, e);
-    }, true);
-  }
+  s.awaited = null;
+  s.unaligned = null;
+  turn(w, () => {
+    let nav = s.nav;
+    if (rec.router?.tab && nav.tabs.some((t) => t.name === rec.router.tab)) nav = { ...nav, tab: rec.router.tab };
+    const id = rec.router && topOf(rec.router)?.id;
+    const index = stackOf(nav).findLastIndex((v) => v.id === id && v.url === e.url);
+    s.nav = index >= 0
+      ? { ...nav, tabs: nav.tabs.map((t) => (t.name === nav.tab ? { name: t.name, stack: t.stack.slice(0, index + 1) } : t)) }
+      : fallback(w, nav, e);
+    if (w.form === 'scalar') s.slots = clone(s.drafts.get(topOf(s.nav).id) ?? rec.kept ?? w.initial);
+  }, true);
+  restore(w, rec);
+}
+function restore(w, rec) {
   restoreFocus(w, rec);
-  if (rec.scroll) placeScroll(w, rec.scroll); else placeScroll(w, { visit: topOf(s.nav).id, win: 0, own: 0, shared: {} });
+  if (rec.scroll) placeScroll(w, rec.scroll);
+  else placeScroll(w, { visit: topOf(w.s.nav).id, win: 0, own: 0, shared: {} });
+}
+function settle(w, refused) {
+  const s = w.s, e = current(w), top = topOf(s.nav);
+  s.awaited = null;
+  s.unaligned = null;
+  let saved = e.rec;
+  if (e.url !== top.url || !saved?.router || topOf(saved.router).id !== top.id) {
+    const target = targetOf(w, top)?.entry;
+    if (target && target.key !== refused?.key) { request(w, target); return; }
+    saved = target?.rec;
+  }
+  if (e.url !== top.url) {
+    if (w.browser.failReplace && refused) { follow(w); return; }
+    replaceState(w, top.url);
+    e.rec = saved;
+  }
+  stamp(w);
+  s.left[s.nav.tab] = top.id;
+  restore(w, saved ?? {});
+}
+function wake(w) {
+  const pending = w.s.awaited;
+  if (!pending || w.browser.active) return;
+  if (current(w).key === pending.key) settle(w);
+  else follow(w);
 }
 
 // An entry whose visit is no longer live is resolved by its URL. `go` pops to a live visit at that
@@ -362,12 +394,30 @@ function placeScroll(w, saved) {
   sc.waiting = null;
 }
 
-// The browser carries out the oldest traversal the session requested.
-function confirm(w) {
-  const b = w.browser, key = b.queue.shift(), at = b.entries.findIndex((e) => e.key === key);
-  if (at < 0) return;
+// The driver can lose, reorder, repeat or deliver a refused request.
+function confirm(w, index = 0, mode) {
+  const b = w.browser, ticket = b.queue[index];
+  if (!ticket) return;
+  if (mode !== 'duplicate') b.queue.splice(index, 1);
+  if (ticket === b.active) b.active = null;
+  const at = b.entries.findIndex((e) => e.key === ticket.key);
+  if (at < 0) { reject(w, ticket); return; }
+  if (at === b.at) return;
   b.at = at;
-  traversed(w);
+  if (mode === 'lost') return;
+  if (ticket === w.s.awaited) settle(w);
+  else if (w.s.superseded.delete(ticket)) {
+    w.s.unaligned = current(w).key;
+    stamp(w);
+    restore(w, current(w).rec);
+  } else follow(w);
+}
+function reject(w, ticket) {
+  if (ticket === w.browser.active) w.browser.active = null;
+  w.s.superseded.delete(ticket);
+  if (ticket !== w.s.awaited || w.browser.active) return;
+  if (current(w).key === ticket.source) settle(w, ticket);
+  else wake(w);
 }
 
 // ---- Events.
@@ -380,20 +430,26 @@ export function apply(w, [kind, a, b]) {
     b0.entries.push({ key: 'k' + b0.keys++, url: a, rec: b ?? null });
     boot(w);
   } else if (VERBS.includes(kind)) {
+    wake(w);
     capture(w);
     const held = b0.queue.length;
     const accepted = turn(w, () => { s.nav = move(w.T, s.nav, kind, a); });
-    // The browser carries out a requested traversal later: `hold` leaves it queued for `confirm`,
-    // and `reject` is the browser refusing it.
-    if (b === 'reject' && b0.queue.length) {
-      const key = b0.queue.pop();
-      if (w.rules.pending === 'clear') {
-        s.awaited = s.awaited.filter((k) => k !== key);
-        if (!s.awaited.length) { replaceState(w, topOf(s.nav).url); stamp(w); }
-      }
-    } else if (accepted && !b && !held) while (b0.queue.length) confirm(w); // In order: nothing overtakes a held request.
+    if (b === 'reject' && b0.queue.length > held) reject(w, b0.queue.pop());
+    else if (accepted && !b && !held) while (b0.queue.length) confirm(w);
   } else if (kind === 'confirm') {
-    confirm(w);
+    confirm(w, a, b);
+  } else if (kind === 'reject') {
+    const index = a ?? 0, ticket = b === 'late' ? b0.queue[index] : b0.queue.splice(index, 1)[0];
+    if (ticket) reject(w, ticket);
+  } else if (kind === 'repeat') {
+    // No new entry became current.
+  } else if (kind === 'lost') {
+    if (a === 'receipt') confirm(w, 0, 'lost'); else b0.active = null;
+  } else if (kind === 'replace-fails') b0.failReplace = a;
+  else if (kind === 'host-state') {
+    const entry = current(w);
+    entry.rec = a === 'foreign' ? {...entry.rec,scope:'foreign',kept:{count:42}} : {host:true};
+    wake(w);
   } else if (kind === 'link') { // A routed link: the browser makes the entry, then the session follows.
     capture(w);
     const [path, fragment] = a.split('#');
@@ -405,7 +461,7 @@ export function apply(w, [kind, a, b]) {
     capture(w);
     b0.at += a;
     // `new`: the document was discarded meanwhile, so the destination starts one.
-    if (b === 'new') boot(w); else traversed(w);
+    if (b === 'new') boot(w); else { b0.active = null; follow(w); }
   } else if (kind === 'reload') {
     capture(w);
     boot(w);
@@ -413,11 +469,19 @@ export function apply(w, [kind, a, b]) {
     capture(w);
   } else if (kind === 'return') { // 'cache': the frozen document resumes. 'evicted': a new one starts.
     if (a === 'evicted') boot(w);
+    else {
+      if (s.awaited) s.unaligned = s.releasedAt = current(w).key;
+      b0.active = s.awaited = null;
+      s.superseded.clear();
+    }
   } else if (kind === 'set') { // An ordinary turn that writes a root slot.
+    wake(w);
     turn(w, () => { (w.form === 'scalar' ? s.slots : s.root)[a] = b; });
-  } else if (kind === 'bump') { // An ordinary turn that counts in a root slot.
-    turn(w, () => { const slots = w.form === 'scalar' ? s.slots : s.root; slots.count = (slots.count ?? 0) + 1; });
-  } else if (kind === 'draft') { // An ordinary turn that writes the top visit's own slot.
+  } else if (kind === 'bump' || kind === 'idle') { // An ordinary turn that counts in a root slot.
+    wake(w);
+    turn(w, () => { if (kind === 'bump') { const slots = w.form === 'scalar' ? s.slots : s.root; slots.count = (slots.count ?? 0) + 1; } });
+  } else if (kind === 'draft') {
+    wake(w); // An ordinary turn that writes the top visit's own slot.
     turn(w, () => { s.locals[topOf(s.nav).id] = a; });
   } else if (kind === 'focus') { w.screen.focus = a === 'body' ? null : { pane: a === 'top' ? topOf(s.nav).id : a, key: b };
   } else if (kind === 'scroll') {
@@ -449,12 +513,13 @@ export function broken(w) {
   if (new Set(ids).size !== ids.length || ids.some((id) => id >= s.nav.next)) return 'I1: a visit id is minted once';
   if (s.nav.tabs.some((t) => t.stack.length === 0)) return 'I2: every tab keeps its root';
   if (s.shifted) return 'I3: a visit keeps its depth';
-  if (s.awaited.length) {
+  if (s.awaited) {
     const [key, rec] = s.sealed;
-    return w.rules.pending === 'clear' && key === e.key && rec !== JSON.stringify({ ...JSON.parse(rec), ...pick(e.rec, ['scope', 'router', 'kept']) })
+    return key === e.key && rec !== JSON.stringify({ ...JSON.parse(rec), ...pick(e.rec, ['scope', 'router', 'kept']) })
       ? 'I15: no stamp while a pop is awaited' : null;
   }
-  if (e.url !== top.url) return 'I6: the address is the top visit';
+  if (e.url !== top.url && s.unaligned !== e.key) return 'I6: the address is the top visit';
+  if (s.releasedAt === e.key) return null;
   if (e.rec?.scope !== s.scope) return 'I7: the current entry is the session\'s';
   if (JSON.stringify(e.rec.router) !== JSON.stringify(s.nav)) return 'I7: the current entry records the router';
   const held = [...Object.keys(s.locals), ...Object.keys(w.screen.own), ...(w.screen.landing ? [w.screen.landing.visit] : [])];

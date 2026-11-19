@@ -136,9 +136,21 @@ component Stack
       scroll width=320 height=150 overflow="auto" testId="scroll"
         text `${count}` height=1600 min-height=1600
 "#;
+    let double = ready
+        .replace("  action previousEffect", "  action twice\n    nav = back(back(nav))\n  action previousEffect")
+        .replace("      button press=previousEffect",
+            "      button press=twice testId=\"back-twice\"\n        text \"Back twice\"\n      button press=previousEffect");
     let marker = scalar.replace("plain string", "routeCommit();");
+    let object = scalar
+        .replace("state count = 0", "state count = [0]")
+        .replace("count = count + 1", "count = count")
+        .replace(
+            "`${count}`",
+            "`${match count.at(0) { case some(x) => x, case none => 0 }}`",
+        );
     for (name, source) in [
         ("ready", ready),
+        ("ready-double", &double),
         ("many", &many),
         ("mounted-ready", &mounted),
         ("mounted-many", &mounted_many),
@@ -160,6 +172,9 @@ component Stack
             include_str!("../../../apps/web-fixture/routes/gates/app.contract"),
         ),
         ("scalar-pop", scalar),
+        ("whole", include_str!("history-commits-whole.contract")),
+        ("private", include_str!("history-commits-private.contract")),
+        ("scalar-object", &object),
         ("scalar-marker", &marker),
         ("scalar-password", password),
         ("scalar-password-many", &password_many),

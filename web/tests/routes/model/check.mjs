@@ -59,12 +59,12 @@ for (const rules of [current, RULE, SAME]) {
   const walk = (prefix) => {
     if (prefix.length) {
       words++;
-      const w = world({ routes: WORDS, rules }), windowed = prefix.some((e) => e[2] === 'hold');
+      const w = world({ routes: WORDS, rules });
       apply(w, ['cold', '/']);
       for (const event of prefix) {
         apply(w, event);
         const law = broken(w);
-        if (law && !(rules === current && windowed && /^I[67]/.test(law))) { fail('generated ' + JSON.stringify(prefix), law); return; }
+        if (law) { fail('generated ' + JSON.stringify(prefix), law); return; }
       }
     }
     if (prefix.length < length) for (const event of ALPHABET) walk([...prefix, event]);

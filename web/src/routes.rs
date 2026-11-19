@@ -1,8 +1,9 @@
 //! Pattern documents and their URL projection (LLP 1172.011).
-use crate::plan::Plan;
 use crate::{
+    active::events::replace_once,
     census::Census,
     diagnostic::{refusal, STATIC},
+    plan::Plan,
     projection::Page,
 };
 use serde_json::json;
@@ -99,11 +100,7 @@ fn fragment_links(plan: &Plan) -> bool {
 }
 
 fn fragment_href(source: &str) -> Result<String, String> {
-    let base = crate::active::events::replace_once(
-        source,
-        "function routeHref(",
-        "function routeHrefBase(",
-    )?;
+    let base = replace_once(source, "function routeHref(", "function routeHrefBase(")?;
     Ok(base+"function routeHref(raw){const at=raw.indexOf('#');if(at<0)return routeHrefBase(raw);const path=raw.slice(0,at);return(path?routeHrefBase(path):'')+raw.slice(at);}")
 }
 fn navigation_helpers(plan: &Plan, scroll: bool) -> Result<String, String> {
@@ -190,11 +187,13 @@ pub(crate) fn enabled(plan: &Plan) -> bool {
             || crate::url_inputs::needed(plan)
             || visit_state(plan))
 }
-type DocumentResult = Result<(Vec<(String, String)>, Vec<u8>), Box<exact_diag::Diagnostic>>;
+type DocumentResult =
+    Result<(Vec<(String, String)>, Vec<u8>, Vec<String>), Box<exact_diag::Diagnostic>>;
 
 pub(crate) fn documents(plan: &Plan, exact_paths: bool) -> DocumentResult {
     let mut documents = vec![];
     let mut rows = vec![];
+    let mut shells = vec![];
     for (i, r) in plan.routes.iter().enumerate() {
         let pattern = plan.str(r.pattern);
         if !plan.str(r.pages).is_empty() {
@@ -242,7 +241,9 @@ pub(crate) fn documents(plan: &Plan, exact_paths: bool) -> DocumentResult {
             .into());
         }
         let document = if parameter {
-            format!("routes/{i}.html")
+            let file = format!("routes/{i}.html");
+            shells.push(file.clone());
+            file
         } else if pattern == "/" {
             "index.html".into()
         } else {
@@ -277,7 +278,7 @@ pub(crate) fn documents(plan: &Plan, exact_paths: bool) -> DocumentResult {
         documents.push((sample, document.clone()));
         rows.push(json!({"pattern":pattern,"document":document}));
     }
-    Ok((documents, serde_json::to_vec(&rows).unwrap()))
+    Ok((documents, serde_json::to_vec(&rows).unwrap(), shells))
 }
 pub(crate) fn prelude(plan: &Plan, covered_in_head: bool) -> String {
     let mut names = vec![];
@@ -324,7 +325,6 @@ pub(crate) fn varies(plan: &Plan, sample: &str) -> bool {
 pub(crate) fn stateful(plan: &Plan) -> bool {
     (input(plan) && enabled(plan) || crate::resource::sources::platforms(plan))
         || visit_state(plan)
-        || (expanded(plan) && client(plan) && retained(plan) && !plan.handlers.is_empty())
         || crate::admission::clock::enabled(plan)
         || joined(plan)
         || crate::window_mode::enabled(plan)
@@ -510,7 +510,8 @@ pub(crate) fn joined(plan: &Plan) -> bool {
     *plan.facts.joined.get_or_init(|| joined_fact(plan))
 }
 fn joined_fact(plan: &Plan) -> bool {
-    (expanded(plan) && client(plan) && retained(plan) && !plan.handlers.is_empty())
+    let retained = plan.slots.len() > 1 || !plan.mutations.is_empty() || back_or_select(plan);
+    (expanded(plan) && client(plan) && retained && !plan.handlers.is_empty())
         || !plan.handlers.is_empty()
             && plan.resources.len() == 2
             && plan.mutations.len() == 1
@@ -534,18 +535,7 @@ pub(crate) fn expanded(plan: &Plan) -> bool {
             .filter(|r| !r.notfound && r.parent.is_none())
             .count()
             > 1
-        || plan.actions.iter().any(|a| {
-            exact_runner::vm::instructions(plan.code(a.body)).any(|i| {
-                i.is_ok_and(|i| {
-                    i.op == exact_plan::Opcode::Call
-                        && [
-                            exact_plan::Stdlib::Select as u32,
-                            exact_plan::Stdlib::Back as u32,
-                        ]
-                        .contains(&(i.args[0] as u32))
-                })
-            })
-        })
+        || back_or_select(plan)
 }
 pub(crate) fn select_template(source: &str, choice: &str, selected: bool) -> String {
     let start = format!("/*{choice}{{*/");
@@ -562,7 +552,7 @@ pub(crate) fn select_template(source: &str, choice: &str, selected: bool) -> Str
     out.push_str(rest);
     out
 }
-pub(crate) fn session(plan: &Plan, development: bool, private: bool) -> Result<String, String> {
+pub(crate) fn session(plan: &Plan, dev: bool, excluded: &[usize]) -> Result<String, String> {
     use crate::projection::{nodes, props};
     use exact_kernel::PropId;
     use exact_plan::{BindingKind, EventKind, Opcode, Stdlib};
@@ -619,31 +609,57 @@ pub(crate) fn session(plan: &Plan, development: bool, private: bool) -> Result<S
     let source = select_template(&source, "ancestor", captured_parent || captured_root);
     let source = select_template(&source, "fallback", plan.routes.iter().any(|r| r.notfound));
     // The development route door can invoke these operations without an authored call.
-    let (mut back, mut replace) = (development, development);
+    let (mut back, mut replace, mut native, mut select) = (dev, dev, dev, dev);
+    let shrinking = [Stdlib::Back, Stdlib::Go, Stdlib::Open, Stdlib::Select].map(|op| op as u64);
+    let holding = [Stdlib::Push, Stdlib::Replace].map(|op| op as u64);
+    let router = plan.router.map(|id| u64::from(id.0));
     plan.each_code(&mut |code| {
-        if back && replace {
+        if back && replace && select {
             return;
         }
+        let mut targets = std::collections::BTreeSet::new();
+        let mut holding_call = false;
         for op in exact_runner::vm::instructions(plan.code(code)).flatten() {
+            if op.op == Opcode::StoreSlot && router == Some(op.args[0]) {
+                native |= !holding_call || targets.contains(&(op.pc as u64));
+            }
+            if matches!(
+                op.op,
+                Opcode::Jump | Opcode::JumpIfFalse | Opcode::JumpIfNone
+            ) {
+                targets.insert(op.args[0]);
+            }
+            holding_call = op.op == Opcode::Call && holding.contains(&op.args[0]);
             if op.op == Opcode::Call {
                 back |= op.args[0] == Stdlib::Back as u64;
                 replace |= op.args[0] == Stdlib::Replace as u64;
+                select |= op.args[0] == Stdlib::Select as u64;
+                native |= shrinking.contains(&op.args[0]);
             }
         }
     });
     let source = select_template(&source, "back", back);
     let source = select_template(&source, "replace", replace);
-    let session = route_session(
-        &source,
-        expanded(plan),
-        development,
-        visit_state(plan),
-        private,
-    )?;
+    let source = select_template(&source, "select", select);
+    let source = select_template(&source, "tabs", expanded(plan));
+    let slots = crate::resource::slots(plan).len();
+    let visit = visit_state(plan);
+    let kept = visit && excluded.len() < slots;
+    let source = select_template(&source, "private-visit", !excluded.is_empty());
+    let source = select_template(&source, "visit-pop", native && kept);
+    let source = select_template(&source, "kept", kept);
+    let source = select_template(&source, "visit", visit);
+    let source = select_template(&source, "stamp-skip", slots != 0);
+    let source = select_template(&source, "native-pop", native);
+    let source = select_template(&source, "retire", dev);
+    let source = select_template(&source, "visit-frame", !frames.is_empty());
+    // The templates use explicit statement boundaries. Authored strings enter after this step.
+    let compact = || source.lines().map(str::trim).collect::<String>();
+    let source = if dev { source } else { compact() };
     const OVERLAY: &str = "||Array.from(r.querySelectorAll('dialog[open],:popover-open,[role=menu]:not([popover])')).some(routeVisible)";
     const BLUR: &str = "||document.activeElement?._row?.event?.[0]==='blur'";
     checked_route_hooks(
-        session,
+        source,
         &[
             ("/*arrival.pane*/", &pane),
             ("/*arrival.overlay*/", if overlay { OVERLAY } else { "" }),
@@ -651,48 +667,8 @@ pub(crate) fn session(plan: &Plan, development: bool, private: bool) -> Result<S
         ],
     )
 }
-fn route_session(
-    source: &str,
-    tabs: bool,
-    development: bool,
-    visit: bool,
-    private: bool,
-) -> Result<String, String> {
-    let session = select_template(source, "tabs", tabs);
-    let session = select_template(&session, "private-visit", private);
-    let session = checked_route_hooks(
-        select_template(&session, "visit", visit),
-        &[(
-            "/*route.retire*/",
-            if development { "routeRetire(nav);" } else { "" },
-        )],
-    )?;
-    if visit {
-        checked_route_hooks(session, VISIT_SESSION)
-    } else {
-        Ok(session)
-    }
-}
 pub(crate) fn development(plan: &Plan) -> String {
     select_template(include_str!("route-dev.js"), "tabs", expanded(plan))
-}
-#[test]
-fn seeded_route_retirement_requires_one_confirmation_hook() {
-    let source = scroll_session(&[], false, "").unwrap();
-    let anchor = "/*route.retire*/";
-    for development in [false, true] {
-        assert!(route_session(&source, true, development, false, false).is_ok());
-        for replacement in [String::new(), anchor.repeat(2)] {
-            assert!(route_session(
-                &source.replace(anchor, &replacement),
-                true,
-                development,
-                false,
-                false,
-            )
-            .is_err());
-        }
-    }
 }
 pub(crate) fn wrap_direct_handlers(plan: &Plan, development: bool) -> bool {
     plan.router.is_some()
@@ -880,21 +856,14 @@ fn code_replace(source: &str, from: &str, to: &str) -> String {
     out
 }
 
-fn retained(plan: &Plan) -> bool {
-    plan.slots.len() > 1
-        || !plan.mutations.is_empty()
-        || plan.actions.iter().any(|a| {
-            exact_runner::vm::instructions(plan.code(a.body)).any(|i| {
-                i.is_ok_and(|i| {
-                    i.op == exact_plan::Opcode::Call
-                        && [
-                            exact_plan::Stdlib::Select as u32,
-                            exact_plan::Stdlib::Back as u32,
-                        ]
-                        .contains(&(i.args[0] as u32))
-                })
-            })
-        })
+fn back_or_select(plan: &Plan) -> bool {
+    use exact_plan::{Opcode, Stdlib};
+    let calls = [Stdlib::Back as u64, Stdlib::Select as u64];
+    plan.actions.iter().any(|action| {
+        exact_runner::vm::instructions(plan.code(action.body))
+            .flatten()
+            .any(|i| i.op == Opcode::Call && calls.contains(&i.args[0]))
+    })
 }
 
 // Document-only links and settled child counters retain their static projection.
@@ -923,87 +892,30 @@ pub(crate) fn commit_call(routed: bool, visit: bool) -> &'static str {
         (false, _) => "",
     }
 }
-pub(crate) fn visit_runtime(excluded: &[usize], development: bool) -> String {
-    let mut js = String::from("const routeInitial=read();");
+pub(crate) fn visit_runtime(excluded: &[usize], slots: usize, development: bool) -> String {
+    let mut js = String::from("const routeInitial=structuredClone(read());");
+    if excluded.len() == slots {
+        return js + "const restoreVisit=restore;";
+    }
     let restore = if excluded.is_empty() {
         "restore"
     } else {
-        let writes = if development {
-            "$work.visitWrites=($work.visitWrites||0)+1;"
-        } else {
-            ""
-        };
-        let reads = if development {
-            "$work.visitReads=($work.visitReads||0)+1;"
-        } else {
-            ""
-        };
-        js.push_str(&format!("const visitExcluded={};function visitRecord(){{const v=read();for(const i of visitExcluded){{{writes}v[i]=routeInitial[i];}}return v;}}function restoreVisit(v){{if(!Array.isArray(v)||v.length!==routeInitial.length)v=routeInitial;for(const i of visitExcluded){{{reads}v[i]=routeInitial[i];}}restore(v);}}", json!(excluded)));
+        let writes = development
+            .then_some("$work.visitWrites=($work.visitWrites||0)+1;")
+            .unwrap_or_default();
+        let reads = development
+            .then_some("$work.visitReads=($work.visitReads||0)+1;")
+            .unwrap_or_default();
+        js.push_str(&format!("const visitExcluded={};function visitRecord(){{const v=read();for(const i of visitExcluded){{{writes}v[i]=routeInitial[i];}}return v;}}function restoreVisit(v){{v=Array.isArray(v)&&v.length===routeInitial.length?v.slice():routeInitial.slice();for(const i of visitExcluded){{{reads}v[i]=routeInitial[i];}}restore(v);}}", json!(excluded)));
         "restoreVisit"
     };
-    js.push_str(&format!("{restore}(current().visitState||routeInitial);function routeState(){{const old=published?.stack,top=routeTop();if(!old||traversing||top[0]===old.at(-1)[0])return;const target=nav.stack.length<old.length&&routeTarget(top);{restore}(target?.[1]||routeInitial);return [nav,target?.[0]];}}"));
-    js
+    js + &format!("{restore}(structuredClone(current().visitState||routeInitial));")
 }
-const VISIT_SESSION: &[(&str, &str)] = &[
-    ("function routeCommit(){", "function routeCommit(visit){"),
-    (
-        "target=!traversing&&!tabChanged&&changed&&now.length<old.length&&routeTarget(top)",
-        "target=!traversing&&!tabChanged&&changed&&now.length<old.length&&(visit?.[0]===nav?visit[1]:routeTarget(top)[0])",
-    ),
-    ("pending=target.key;navigation.traverseTo(target.key);", "pending=target;navigation.traverseTo(target);"),
-];
-fn checked_route_hooks(mut script: String, hooks: &[(&str, &str)]) -> Result<String, String> {
-    for &(anchor, replacement) in hooks {
-        script = crate::active::events::replace_once(&script, anchor, replacement)?;
-    }
-    Ok(script)
+fn checked_route_hooks(script: String, hooks: &[(&str, &str)]) -> Result<String, String> {
+    hooks
+        .iter()
+        .try_fold(script, |body, &(from, to)| replace_once(&body, from, to))
 }
-#[test]
-fn seeded_visit_hooks_refuse_absent_and_duplicate_anchors() {
-    let source = scroll_session(&[], false, "").unwrap();
-    assert!(route_session(&source, false, false, true, false).is_ok());
-    for &(anchor, _) in VISIT_SESSION {
-        assert!(route_session(&source.replacen(anchor, "", 1), false, false, true, false).is_err());
-        assert!(route_session(&(source.to_owned() + anchor), false, false, true, false).is_err());
-    }
-}
-
-#[test]
-fn seeded_scalar_commit_search_refuses_the_published_authored_marker() {
-    use crate::active::events::replace_once;
-    use std::fs;
-
-    let app = tempfile::tempdir().unwrap();
-    let source = include_str!("../tests/routes/history-commits-scalar.contract");
-    fs::write(
-        app.path().join("app.json"),
-        include_str!("../tests/routes/history-app.json"),
-    )
-    .unwrap();
-    fs::write(
-        app.path().join("app.contract"),
-        source.replace("plain string", "routeCommit();"),
-    )
-    .unwrap();
-    for development in [false, true] {
-        let out = app.path().join(if development { "dev" } else { "release" });
-        let result = crate::build(&crate::Build {
-            app: app.path().into(),
-            out: out.clone(),
-            development,
-            fragment: None,
-        });
-        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
-        let html = fs::read_to_string(out.join("index.html")).unwrap();
-        let seeded = replace_once(&html, "routeCommit(arguments[0]);", "routeCommit();").unwrap();
-        let error = replace_once(&seeded, "routeCommit();", "routeCommit(visit);").unwrap_err();
-        assert!(
-            error.contains("exactly one \"routeCommit();\" hook"),
-            "{error}"
-        );
-    }
-}
-
 #[test]
 fn routed_helpers_hold_their_raw_and_brotli_ceilings() {
     use std::io::Write;
@@ -1108,14 +1020,12 @@ fn seeded_fragment_href_hook_refuses_missing_and_duplicate_names() {
 
 // Only the active tree is walked; retained rows behind an inert tab are never visited.
 const SCROLL_RUNTIME: &str = r#"
-let routeScrollEpoch=0,routeScrollWaiting=null;const routeScrollObserver=new MutationObserver(()=>{if(routeScrollWaiting===navigation.currentEntry.key)routeScrollRestore(true);});
+let routeScrollEpoch=0,routeScrollWaiting=null;const routeScrollObserver=new MutationObserver(()=>{if(routeScrollWaiting===historyEntry().key)routeScrollRestore(true);});
 function routeScrollers(){const rows=[];function visit(node){if(node.inert||node.hidden)return;if(routeScrollKinds.includes(parseInt(node.dataset.k?.slice(1))))rows.push(node);for(const child of node.children)visit(child);}visit(r);return rows;}
-function routeSaveScroll(){if(routeScrollWaiting===navigation.currentEntry.key)return;navigation.updateCurrentEntry({state:{...current(),scroll:{visit:routeTop()[0],window:[scrollX,scrollY],nodes:routeScrollers().map(n=>[routePath(n),n.scrollLeft,n.scrollTop,routeOwner(n)])}}});}
-function routeScrollRestore(restore){routeScrollObserver.disconnect();if(!restore)routeScrollWaiting=null;const epoch=++routeScrollEpoch,key=navigation.currentEntry.key,saved=restore?current().scroll:null;requestAnimationFrame(()=>{if(epoch!==routeScrollEpoch||key!==navigation.currentEntry.key||!r.isConnected)return;let waiting=false;for(const node of routeScrollers()){node.scrollLeft=0;node.scrollTop=0;}for(const [path,x,y,frame]of saved?.nodes||[]){const node=routeNode(path,saved.visit,frame);if(routeVisible(node)){node.scrollLeft=x;node.scrollTop=y;if(node.scrollLeft!==x||node.scrollTop!==y)waiting=true;}else waiting=true;}const [left,top]=saved?.window||[0,0];if((saved||!restore)&&(scrollX!==left||scrollY!==top))scrollTo({left,top,behavior:'instant'});if(saved&&(scrollX!==saved.window[0]||scrollY!==saved.window[1]))waiting=true;routeScrollWaiting=waiting?key:null;if(waiting)routeScrollObserver.observe(r,{subtree:true,childList:true,attributes:true,characterData:true});});}
+function routeScrollRestore(restore){routeScrollObserver.disconnect();if(!restore)routeScrollWaiting=null;const epoch=++routeScrollEpoch,key=historyEntry().key,saved=restore?current().scroll:null;requestAnimationFrame(()=>{if(epoch!==routeScrollEpoch||key!==historyEntry().key||!r.isConnected)return;let waiting=false;for(const node of routeScrollers()){node.scrollLeft=0;node.scrollTop=0;}for(const [path,x,y,frame]of saved?.nodes||[]){const node=routeNode(path,saved.visit,frame);if(routeVisible(node)){node.scrollLeft=x;node.scrollTop=y;if(node.scrollLeft!==x||node.scrollTop!==y)waiting=true;}else waiting=true;}const [left,top]=saved?.window||[0,0];if((saved||!restore)&&(scrollX!==left||scrollY!==top))scrollTo({left,top,behavior:'instant'});if(saved&&(scrollX!==saved.window[0]||scrollY!==saved.window[1]))waiting=true;routeScrollWaiting=waiting?key:null;if(waiting)routeScrollObserver.observe(r,{subtree:true,childList:true,attributes:true,characterData:true});});}
 function routeScrollCancel(){routeScrollWaiting=null;routeScrollEpoch++;routeScrollObserver.disconnect();}
 addEventListener('wheel',routeScrollCancel,{passive:true});addEventListener('touchmove',routeScrollCancel,{passive:true});
 r.addEventListener('load',()=>{if(routeScrollWaiting)routeScrollRestore(true);},true);
-addEventListener('pageshow',event=>{if(event.persisted)routeScrollRestore(true);});
 "#;
 pub(crate) fn scroll_kinds(plan: &Plan) -> Vec<usize> {
     use exact_kernel::{NodeType, StyleId};
@@ -1135,19 +1045,21 @@ pub(crate) fn scroll_kinds(plan: &Plan) -> Vec<usize> {
 }
 
 fn scroll_session(kinds: &[usize], retained: bool, landing: &str) -> Result<String, String> {
-    let (runtime, save, restore, commit) = if kinds.is_empty() {
+    const FOCUS: &str = "{focus,focusVisit:routeTop()[0],focusFrame:routeOwner(node)}";
+    const SCROLL: &str = "if(routeScrollWaiting!==historyEntry().key)(fields??={}).scroll={visit:routeTop()[0],window:[scrollX,scrollY],nodes:routeScrollers().map(n=>[routePath(n),n.scrollLeft,n.scrollTop,routeOwner(n)])};";
+    let (runtime, capture, restore, commit) = if kinds.is_empty() {
         (
             String::new(),
+            format!("if(focus.length)writeRecord({FOCUS});"),
             "",
-            "",
-            "if(published&&changed&&!traversing&&!target)scrollTo({left:0,top:0,behavior:'instant'});",
+            "if(published&&changed&&!traversing/*native-pop{*/&&!target/*}else{*//*}native-pop*/)scrollTo({left:0,top:0,behavior:'instant'});",
         )
     } else {
         (
             format!("const routeScrollKinds={};{SCROLL_RUNTIME}", json!(kinds)),
-            "routeSaveScroll();",
+            format!("let fields=focus.length?{FOCUS}:null;{SCROLL}if(fields)writeRecord(fields);"),
             "routeScrollRestore(true);",
-            "if(changed&&!traversing&&!target)routeScrollRestore(!published);",
+            "if(changed&&!traversing/*native-pop{*/&&!target/*}else{*//*}native-pop*/)routeScrollRestore(!published);",
         )
     };
     let runtime = if retained {
@@ -1157,11 +1069,12 @@ fn scroll_session(kinds: &[usize], retained: bool, landing: &str) -> Result<Stri
     };
     Ok([
         include_str!("route-session.js"),
-        r#"function routeCapture(){if(!published||traversing||publishing)return;"#,
-        save,
-        r#"const focus=routePath(document.activeElement);if(focus.length)navigation.updateCurrentEntry({state:{...current(),focus,focusVisit:routeTop()[0],focusFrame:routeOwner(document.activeElement)}});}
+        r#"function routeCapture(){if(!published||traversing||/*native-pop{*/pending||/*}else{*//*}native-pop*/publishing)return;
+const node=document.activeElement,focus=routePath(node);"#,
+        &capture,
+        r#"}
 function routeHeading(node=r,within=false){if(node.inert||node.hidden)return;within||=!!node.getAttribute('data-route-frame');if(within&&(/^h[1-6]$/i.test(node.tagName)||node.getAttribute('role')==='heading'))return routeVisible(node)?node:null;for(const child of node.children){const heading=routeHeading(child,within);if(heading)return heading;}}
-function routeRestore(){let node=routeNode(current().focus,current().focusVisit,current().focusFrame);if(!routeVisible(node)){node=routeHeading()||routeHeading(r,true);if(node)node.setAttribute('tabindex','-1');}node?.focus({preventScroll:true});"#,
+function routeRestore(record=current()){let node=routeNode(record.focus,record.focusVisit,record.focusFrame);if(!routeVisible(node)){node=routeHeading()||routeHeading(r,true);if(node)node.setAttribute('tabindex','-1');}node?.focus({preventScroll:true});"#,
         restore,
         if retained { "routeScrollConfirm(false,routeTop());" } else { "" },
         "}\n",
@@ -1169,9 +1082,9 @@ function routeRestore(){let node=routeNode(current().focus,current().focusVisit,
         landing,
         include_str!("route-commit.js"),
         "  ",
-        if retained { "if(!target)routeScrollConfirm(tabChanged,top);" } else { "" },
+        if retained { "/*native-pop{*/if(!target)/*}else{*//*}native-pop*/routeScrollConfirm(tabChanged,top);" } else { "" },
         commit,
-        include_str!("route-receipt.js"),
+        &select_template(include_str!("route-receipt.js"), "route-scroll", !kinds.is_empty()),
     ]
     .concat())
 }

@@ -2,6 +2,14 @@ const _: &str = include_str!("../../ratchets/history_restoration.toml");
 use super::{generate, recorded};
 #[test]
 fn routed_history_fixture_publishes() {
+    history_fixture(true);
+}
+#[test]
+#[ignore = "publishes the history matrix for the browser assertions"]
+fn publish_history_fixture() {
+    history_fixture(false);
+}
+fn history_fixture(prices: bool) {
     let temp = tempfile::tempdir().unwrap();
     std::fs::write(
         temp.path().join("app.json"),
@@ -25,7 +33,7 @@ fn routed_history_fixture_publishes() {
             fragment: None,
         });
         assert_eq!(built.exit_code, 0, "{:?}", built.findings);
-        if !development {
+        if prices && !development {
             let limits: toml::Value = recorded::ratchets();
             let page = built.result["files"]
                 .as_array()

@@ -197,6 +197,7 @@ function keyedPath(record) {
 
 async function olderEntry({page, frame, server, site, root}) {
   await type(page, 'password', 'unvisited-legacy-value');
+  assert.equal(await contains(page, 'unvisited-legacy-value'), true, 'the legacy entry contains the seeded value');
   await push(page);
   server.site = site(root);
   server.seed = false;
@@ -211,6 +212,8 @@ function releaseSwitch(direction) {
   return async ({page, frame, server, site, root}) => {
     await type(page, 'password', 'release-switch-value');
     await type(page, 'ordinary', 'kept across versions');
+    assert.equal(await page.evaluate('(()=>{const values=navigation.currentEntry.getState().visitState;return Object.keys(values).length===values.length})()'),
+      true, 'both releases read a dense visit record');
     const main = process.env.EXACT_VISIT_MAIN_CASES;
     assert.ok(main, 'set EXACT_VISIT_MAIN_CASES to the main history matrix');
     server.site = site(direction === 'rollback' ? main : root);
@@ -369,7 +372,7 @@ export function visitPrivacyTests(test, run, record, attachProbe, deadline) {
       record(keyedPath(kind), mode, {fixture:'visit-keyed-records'}, `sensitive keyed ${kind}/${mode}`);
     }
     const main = process.env.EXACT_VISIT_MAIN_CASES;
-    record(olderEntry, mode, {...scalarOptions, root:main, seed:main ? undefined : html=>stamp(html, 'v[0]=read()[0];')},
+    record(olderEntry, mode, {...scalarOptions, root:main, seed:html=>stamp(html, 'v[0]=read()[0];')},
       `sensitive unvisited stamp/${mode}`);
     if (process.env.EXACT_VISIT_MAIN_CASES) {
       test(`history commits sensitive rollback/${mode}`, () => run(releaseSwitch('rollback'), mode, graphOptions), deadline);

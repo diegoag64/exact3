@@ -6,15 +6,18 @@ import {cdpBrowser} from '../../tools/browser/launch.mjs';
 import {fixtureReady} from './support/browser.mjs';
 describe('turn correctness',()=>{
 let browser,server,temp,html;
+const published=process.env.EXACT_TURN_CASES;
 function once(s,a,b){if(s.split(a).length!==2)throw Error('seed needs one anchor: '+a);return s.replace(a,b)}
 beforeAll(async()=>{
- temp=mkdtempSync(resolve(tmpdir(),'exact-turn-cases-'));
- const child=Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','turn-correctness'],{env:{...process.env,CARGO_INCREMENTAL:'0',EXACT_TURN_CASES:temp},stdout:'inherit',stderr:'inherit'});
- expect(await child.exited).toBe(0);
+ temp=published??mkdtempSync(resolve(tmpdir(),'exact-turn-cases-'));
+ if(!published){
+  const child=Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','turn-correctness'],{env:{...process.env,CARGO_INCREMENTAL:'0',EXACT_TURN_CASES:temp},stdout:'inherit',stderr:'inherit'});
+  expect(await child.exited).toBe(0);
+ }
  server=Bun.serve({port:0,fetch:()=>new Response(html,{headers:{'content-type':'text/html'}})});
  browser=await cdpBrowser();
 },120000);
-afterAll(async()=>{await browser?.close();server?.stop(true);if(temp)rmSync(temp,{recursive:true,force:true})});
+afterAll(async()=>{await browser?.close();server?.stop(true);if(temp&&!published)rmSync(temp,{recursive:true,force:true})});
 async function page(name,check,mutate=s=>s,ready=`!!document.body?.sessionHost`){
  html=mutate(readFileSync(resolve(temp,name+'.html'),'utf8'));
  const {targetId,sessionId}=await browser.page(),send=(m,p={})=>browser.cdp.send(m,p,sessionId);
@@ -122,7 +125,8 @@ test('non-reentrant publication is refused by the same native blur check',async(
  const mutate=s=>{
   s=once(once(once(s,',publishing=0',',publishing=false'),'publishing++;try{if(publishing>1)return;','publishing=true;try{'),'}finally{publishing--;}','}finally{publishing=false;}');
   s=once(s,`if(published&&published.stack.at(-1)!==routeTop()&&(traversing===true||nav.stack.length<published.stack.length&&nav.tab===published.tab||document.activeElement?._row?.event?.[0]==='blur'))routeFocus();`,'');
-  return once(s,'if(target){pending=target.key;', 'if(changed)routeFocus();if(target){pending=target.key;');
+  const hold = 'if(target||pending&&!traversing&&!changed&&prev===top){';
+  return once(s,hold,'if(changed)routeFocus();'+hold);
  };
  const actual=await page('focus',e=>nestedFocus(e,8),mutate);
  expect(actual.entries).toBe(2);

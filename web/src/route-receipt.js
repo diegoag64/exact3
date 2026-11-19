@@ -2,4 +2,39 @@ if(published&&changed&&/*tab-focus{*/!tabChanged&&traversing!==true&&/*}else{*/t
 published=nav;}finally{publishing--;}
 }
 function routeGates(){for(const [index,row]of resources.entries()){if(forced.has(index))row.force=true;const enabled=row.gate(),identity=enabled?JSON.stringify(row.request()):null;if(!enabled){row.pending=false;row.failed=false;row.failure=null;row.active=null;}else if(identity!==row.identity||row.force){row.pending=true;row.failed=false;row.failure=null;row.active={resource:index,request:row.request(),forced:!!row.force||row.enabled===false};row.force=false;}row.identity=identity;row.enabled=enabled;}forced.clear();}
-navigation.addEventListener('currententrychange',event=>{if(event.navigationType!=='traverse')return;const state=current(),url=location.pathname+location.search;if(pending===navigation.currentEntry.key){pending=null;stamp();}else{traversing=true;turn(()=>{/*visit{*//*private-visit{*/restoreVisit/*}else{*/restore/*}private-visit*/(state.visitState||routeInitial);/*}else{*//*}visit*//*tabs{*/if(state.router?.tab&&nav.tabs.some(t=>t[0]===state.router.tab))nav=routeShape({...nav,tab:state.router.tab});const id=state.router?.stack.at(-1)[0],index=nav.stack.findLastIndex(e=>e[0]===id&&e[2]===url);if(index>=0){nav=routeShape({tabs:nav.tabs.map(t=>t[0]===nav.tab?[t[0],t[1].slice(0,index+1)]:t),tab:nav.tab,next:nav.next});}else nav=routeMove('go',nav,url);/*}else{*/const index=nav.stack.findLastIndex(e=>e[0]===state.router?.stack.at(-1)[0]&&e[2]===url);nav=index>=0?{...nav,stack:nav.stack.slice(0,index+1)}:routeMove('go',nav,url);/*}tabs*/});traversing=false;}routeRestore();});
+/*native-pop{*/function routePop({key}){
+  const request=pending={key,visit:routeTop()};requests.set(key,request);
+  const release=()=>{if(pending===request)pending=null;if(requests.get(key)===request)requests.delete(key);};
+  try{
+    const result=navigation.traverseTo(key);
+    if(result?.committed)result.committed.catch(release);else release();
+    (result?.finished??result)?.catch?.(()=>{});
+  }catch{release();}
+}/*}else{*//*}native-pop*/
+navigation.addEventListener('currententrychange',({navigationType})=>{
+  if(writing){writing=false;return;}
+  record=null;
+  if(navigationType!=='traverse'){
+    /*native-pop{*/if(navigationType)pending=null;/*}else{*//*}native-pop*/
+    return;
+  }
+  /*native-pop{*/const key=historyEntry().key,request=requests.get(key),active=request===pending;
+  requests.delete(key);
+  if(!request&&pending)requests.delete(pending.key);
+  if(active||!request)pending=null;
+  if(request){
+    const top=routeTop(),target=active&&top!==request.visit&&routeTarget(top)/*kept{*/[0]/*}else{*//*}kept*/;
+    if(target){routePop(target);return;}
+    stamp(active&&top[2]!==routeAddress()&&top[2]);
+  }else/*}else{*//*}native-pop*/{
+    traversing=true;
+    try{turn(()=>{
+      nav=routeMove('go',nav,routeAddress(),undefined,current().router);
+      /*visit{*//*private-visit{*/restoreVisit/*}else{*/restore/*}private-visit*/(structuredClone(/*visit-pop{*/routeDrafts.get(routeTop())||/*}else{*//*}visit-pop*//*kept{*/current().visitState||/*}else{*//*}kept*/routeInitial));
+      /*}else{*//*}visit*/});}finally{traversing=false;}
+  }
+  routeRestore();
+});
+addEventListener('pageshow',({persisted})=>{
+  if(persisted){record=null;/*native-pop{*/pending=null;requests.clear();/*}else{*//*}native-pop*//*route-scroll{*/routeScrollRestore(true);/*}else{*//*}route-scroll*/}
+});

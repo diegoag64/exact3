@@ -101,21 +101,21 @@ fn comparison(browser: bool) {
             vec![
                 ("routeLocals.delete(key);", "void key;"),
                 (
-                    "else nav=routeMove('go',nav,url);",
-                    "else nav=routeShape(state.router);",
+                    "nav=routeMove('go',nav,routeAddress(),undefined,current().router);",
+                    "nav=routeShape(current().router);",
                 ),
             ],
         ),
         (
             "survives-visit",
-            vec![("row.active=null;", "row.active=row.active;")],
+            vec![(
+                "row.active=null;}else if(identity",
+                "row.active=row.active;}else if(identity",
+            )],
         ),
         (
             "wrong-tab",
-            vec![(
-                "tab:nav.tab,next:nav.next",
-                "tab:nav.tabs[0][0],next:nav.next",
-            )],
+            vec![("out.tab=arrival.tab;", "out.tab=out.tabs[0][0];")],
         ),
     ] {
         let mutant = dir.path().join(name);
@@ -127,7 +127,8 @@ fn comparison(browser: bool) {
             let mut text = original.clone();
             if name.ends_with(".html") {
                 for (from, to) in &changes {
-                    text = text.replace(from, to);
+                    assert_eq!(text.matches(from).count(), 1, "{name}: {from}");
+                    text = text.replacen(from, to, 1);
                 }
             }
             changed |= text != original;

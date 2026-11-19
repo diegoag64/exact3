@@ -24,9 +24,9 @@ async function carrier(mode, fixture = 'scalar') {
   const location = new URL('https://routes.invalid/');
   const entries = [{url:'/'}];
   const listeners = new Map();
-  let index = 0, body, inspectSaved;
+  let index = 0, serial = 0, body, inspectSaved;
   const entry = i => ({
-    index:i, key:String(i), url:new URL(entries[i].url, location).href,
+    index:i, key:String(i), id:String(entries[i].id ?? 0), url:new URL(entries[i].url, location).href,
     getState() {
       const state = structuredClone(entries[i].state);
       return inspectSaved?.(i, state) ?? state;
@@ -54,16 +54,20 @@ async function carrier(mode, fixture = 'scalar') {
       if (!listeners.has(name)) listeners.set(name, []);
       listeners.get(name).push(listener);
     },
-    traverseTo: key => ({finished:jump(Number(key))}),
+    traverseTo(key) {
+      const committed = jump(Number(key));
+      return {committed, finished:committed};
+    },
   };
   const history = {
     pushState(_, __, url) {
       entries.length = index + 1;
-      entries.push({url});
+      entries.push({url,id:++serial});
       current(index + 1);
     },
     replaceState(_, __, url) {
       entries[index].url = url;
+      entries[index].id = ++serial;
       current(index);
     },
   };
@@ -81,7 +85,7 @@ async function carrier(mode, fixture = 'scalar') {
     body.isConnected = true;
     document.currentScript = {parentElement:body};
     const context = vm.createContext({
-      document, location, navigation, history, URL, crypto, console, performance, structuredClone,
+      document, location, navigation, history, URL, crypto, console, performance, structuredClone, setTimeout,
       requestAnimationFrame(){}, scrollTo(){}, addEventListener(){},
       getComputedStyle:() => ({visibility:'visible'}),
     });

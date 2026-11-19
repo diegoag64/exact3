@@ -5,17 +5,63 @@
 // entries, the live router, and each entry's recorded router and kept values are compared with the
 // model under TODAY's rules. A dedicated sequence reads the departing entry's focus fields in each form.
 // The route check crate publishes all fixtures before the comparison runs.
+import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { Node } from '../../saves-hostless.mjs';
 import { world, apply, TODAY, RULE } from './session.mjs';
+import { once } from '../../support/differential.mjs';
 import { sequences } from './sequences.mjs';
 
 const here = import.meta.dirname, repo = resolve(here, '../../../..');
 const ROWS = [['home', '/'], ['other', '/other'], ['a', '/a', 'home'], ['b', '/b', 'home'], ['more', '/a/more', 'a']];
 const SCALAR = ROWS.filter((r) => r[0] !== 'other');
+
+const awaiting = {
+  "swallowed receipt": [
+    23,
+    "adverse schedule agrees with the route model",
+    null
+  ],
+  "dropped request": [
+    24,
+    "adverse schedule agrees with the route model",
+    null
+  ],
+  "identical receipt restores once": [
+    25,
+    "Expected values to be strictly deep-equal:",
+    null
+  ],
+  "receipt before an intermediate refusal": [
+    27,
+    "adverse schedule agrees with the route model",
+    null
+  ],
+  "throwing fallback": [
+    28,
+    "adverse schedule agrees with the route model",
+    null
+  ],
+  "a requested Back the browser refuses rewrites the current entry": [
+    29,
+    [
+      "back",
+      null,
+      "reject"
+    ],
+    2
+  ],
+  "refusing the follow-up Back rewrites the intermediate entry": [
+    30,
+    [
+      "reject"
+    ],
+    6
+  ]
+};
 const comparable = sequences.filter(([, , events]) => !events.some(([kind]) => kind === 'edit'));
 const fixtures = new Map();
 for (const [rows, form] of [...comparable.map(([, { routes, form = 'expanded' }]) => [routes, form]),
@@ -38,9 +84,9 @@ function contract(rows, form) {
   const expanded = form !== 'scalar';
   return [...lines, '', 'component Fixture', '  state count = 0',
     ...(expanded ? ['  action pick(name: string)', '    nav = select(nav, name)'] : []),
-    '  action bump', '    count = count + 1', '  view', '    main navigationKey=`${top(nav).id}`',
+    '  action bump', '    count = count + 1', '  action idle', '    count = count', '  view', '    main navigationKey=`${top(nav).id}`',
     ...(expanded ? ['      button appearance="none" press=pick("home") testId="tab-home"', '        text "Home"'] : []),
-    '      button appearance="none" press=bump testId="bump"', '        text `${count}`',
+    '      button appearance="none" press=bump testId="bump"', '        text `${count}`', '      button press=idle testId="idle"', '        text "Idle"', '      h1 "Route"',
     '      link href="/" testId="link-home"', '        text "Home"',
     ...(expanded ? ['      for t in nav.tabs key=t.name', '        for e in t.stack key=e.id', '          column navigationKey=`${e.id}`', '            text e.name'] : ['      text top(nav).name']),
     ''].join('\n');
@@ -60,14 +106,17 @@ function publication(work, rows, form) {
   const key = JSON.stringify([rows, form]);
   if (!sites.has(key)) {
     const out = join(work, fixtures.get(key).id, 'site');
-    const table = JSON.parse(readFileSync(join(out, 'routes.json'))), scripts = new Map();
-    const script = (path) => {
+    const table = JSON.parse(readFileSync(join(out, 'routes.json'))), scripts = new Map(), compiled = new Map();
+    const script = (path, mutate) => {
       const segments = path.split('/');
       const row = table.find((r) => !r.redirect && r.pattern.split('/').length === segments.length
         && r.pattern.split('/').every((p, i) => (p.startsWith(':') ? !!segments[i] : p === segments[i])));
       if (!row) throw Error('no published document at ' + path);
-      if (!scripts.has(row.document)) scripts.set(row.document, new vm.Script(readFileSync(join(out, row.document), 'utf8').split('<script>')[1].split('</script>')[0]));
-      return scripts.get(row.document);
+      if (!scripts.has(row.document)) scripts.set(row.document, readFileSync(join(out, row.document), 'utf8').split('<script>')[1].split('</script>')[0]);
+      const source = scripts.get(row.document);
+      if (mutate) return new vm.Script(mutate(source));
+      if (!compiled.has(row.document)) compiled.set(row.document, new vm.Script(source));
+      return compiled.get(row.document);
     };
     sites.set(key, { script });
   }
@@ -81,10 +130,12 @@ class Pane extends Node {
 }
 
 // ---- The emitted session over an in-memory session history.
-function emitted(site, seed) {
+function emitted(site, seed, mutate) {
   const b = { entries: [], at: -1, keys: 0 }, origin = 'https://routes.invalid';
   const current = () => b.entries[b.at];
-  let listeners, windowListeners, root, hook, focusPath, queued = [], dropStamp = false;
+  let listeners, windowListeners, root, hook, focusPath, queued, active, dropStamp = false;
+  let blockReceipt, failReplace, focusCount, timers, lastReceipt;
+  const raise = () => { throw Error('refused replacement'); };
   const location = {
     origin, hash: '',
     get pathname() { return current().url.split('?')[0]; },
@@ -95,10 +146,21 @@ function emitted(site, seed) {
   const local = (url) => { const u = new URL(url, origin + current().url); return u.pathname + u.search; };
   const navigation = {
     get currentEntry() { return view(current(), b.at); },
+    get transition() { return active?.transition ?? null; },
     entries: () => b.entries.map(view),
-    updateCurrentEntry({ state }) { if (!dropStamp) current().record = structuredClone(state); },
+    updateCurrentEntry({ state }) {
+      if (!dropStamp) current().record = structuredClone(state);
+      fire('currententrychange', { from: view(current(), b.at) });
+    },
     addEventListener(name, f) { listeners[name].push(f); },
-    traverseTo(key) { queued.push(b.entries.findIndex((e) => e.key === key)); return { committed: Promise.resolve(), finished: Promise.resolve() }; },
+    traverseTo(key, options) {
+      const committed = Promise.withResolvers(), finished = Promise.withResolvers();
+      committed.promise.catch(() => {});
+      finished.promise.catch(() => {});
+      active = { key, options, committed, finished, transition: { finished: finished.promise } };
+      queued.push(active);
+      return {committed: committed.promise, finished: finished.promise};
+    },
   };
   const departure = (navigationType, url) => ({ navigationType, canIntercept: false, hashChange: false, downloadRequest: null, sourceElement: null, destination: { url: origin + url }, preventDefault() {}, intercept() {} });
   const history = {
@@ -108,35 +170,65 @@ function emitted(site, seed) {
       fire('navigate', departure('push', url));
       b.entries.length = ++b.at;
       b.entries.push({ key: 'k' + b.keys++, id: b.keys, url, state });
+      fire('currententrychange', { navigationType: 'push' });
     },
     replaceState(state, _, raw) {
+      if (failReplace) raise();
       const url = local(raw);
       fire('navigate', departure('replace', url));
-      Object.assign(current(), { url, state, id: 'r' + b.keys++ });
+      Object.assign(current(), { url, state, id: 'r' + b.keys++, record: undefined });
+      fire('currententrychange', { navigationType: 'replace' });
     },
-    go(delta) { queued.push(b.at + delta); },
+    go(delta) { traverse(b.at + delta); },
   };
-  function traverse(index) {
+  function traverse(index, request) {
     if (!b.entries[index]) return;
-    const from = view(current(), b.at);
-    fire('navigate', departure('traverse', b.entries[index].url));
+    if (index === b.at) return;
+    const from = view(current(), b.at), destination = b.entries[index];
+    fire('navigate', { ...departure('traverse', destination.url), destination: view(destination, index),
+      userInitiated: !request, info: request?.options?.info });
     b.at = index;
-    fire('currententrychange', { navigationType: 'traverse', from });
+    lastReceipt = { navigationType: 'traverse', from };
+    if (!blockReceipt) fire('currententrychange', lastReceipt);
+    blockReceipt = false;
+  }
+  function reject(request) {
+    request.committed.reject(Error('refused traversal'));
+    request.finished.reject(Error('refused traversal'));
+  }
+  function confirm(index = 0, duplicate = false) {
+    const request = queued[index];
+    if (!request) return;
+    if (!duplicate) queued.splice(index, 1);
+    if (request === active) active = null;
+    const at = b.entries.findIndex((e) => e.key === request.key);
+    if (at < 0) reject(request);
+    else { traverse(at, request); request.committed.resolve(); request.finished.resolve(); }
+  }
+  async function tick() {
+    await Promise.resolve();
+    for (const timer of timers.splice(0)) timer();
+    await Promise.resolve();
   }
   function boot() {
-    listeners = { navigate: [], currententrychange: [] }; windowListeners = {}; queued = [];
-    const document = { head: { insertAdjacentHTML() {} }, createElement(tag) { return new Pane(tag, this); }, activeElement: null };
+    listeners = { navigate: [], currententrychange: [] }; windowListeners = {};
+    queued = []; timers = []; active = lastReceipt = null; blockReceipt = failReplace = false; focusCount = [];
+    const document = { head: { insertAdjacentHTML() {} }, createElement(tag) {
+      const pane = new Pane(tag, this), focus = pane.focus;
+      pane.focus = (...args) => { focusCount.push(location.pathname); focus.apply(pane, args); };
+      return pane;
+    }, activeElement: null };
     root = document.body = new Pane('body', document);
     document.currentScript = { parentElement: root, remove() {} };
     const context = vm.createContext({
-      document, location, history, navigation, console, crypto, URL, AbortController, DOMException, structuredClone, performance, setTimeout, clearTimeout,
+      document, location, history, navigation, console, crypto, URL, AbortController, DOMException, structuredClone, performance, setTimeout: f => timers.push(f), clearTimeout() {},
       requestAnimationFrame() {}, scrollTo() {}, getComputedStyle: () => ({ visibility: 'visible' }), scrollX: 0, scrollY: 0,
       MutationObserver: class { observe() {} disconnect() {} },
       addEventListener(name, f) { (windowListeners[name] ??= []).push(f); },
       fetch: () => new Promise(() => {}),
     });
     context.self = context;
-    site.script(location.pathname).runInContext(context);
+    site.script(location.pathname, mutate).runInContext(context);
     hook = root.routeCheck;
     if (!hook?.move) throw Error('the page offers no route hook');
   }
@@ -153,11 +245,31 @@ function emitted(site, seed) {
       const held = queued.length;
       dropStamp = seed && kind === 'push';
       try { hook.move(kind, a ?? ''); } finally { dropStamp = false; }
-      if (c === 'reject') queued.pop();
-      else if (!c && !held) queued.splice(0).forEach(traverse);
-    } else if (kind === 'confirm') {
-      if (queued.length) traverse(queued.shift());
-    } else if (kind === 'link') {
+      if (c === 'reject') {
+        if (queued.length > held) {
+          const request = queued.pop();
+          if (request === active) active = null;
+          reject(request);
+        }
+        return tick();
+      }
+      else if (!c && !held) while (queued.length) confirm();
+    } else if (kind === 'confirm') confirm(a, c === 'duplicate');
+    else if (kind === 'reject') {
+      const index = a ?? 0, request = c === 'late' ? queued[index] : queued.splice(index, 1)[0];
+      if (request === active) active = null;
+      if (request) reject(request);
+      return tick();
+    } else if (kind === 'lost') {
+      if (a === 'receipt') { blockReceipt = true; confirm(); }
+      else { active = null; return tick(); }
+    } else if (kind === 'replace-fails') failReplace = a;
+    else if (kind === 'host-state') navigation.updateCurrentEntry({ state: a === 'foreign'
+      ? {...current().record, scope:'foreign', visitState:[42]}
+      : {host:true} });
+    else if (kind === 'tick') return tick();
+    else if (kind === 'repeat' && lastReceipt) fire('currententrychange',lastReceipt);
+    else if (kind === 'link') {
       const [path] = a.split('#');
       let handler, prevented = false;
       fire('navigate', { ...departure('push', path), canIntercept: true, preventDefault() { prevented = true; }, intercept(options) { handler = options.handler; } });
@@ -173,25 +285,29 @@ function emitted(site, seed) {
     } else if (kind === 'traverse') traverse(b.at + a);
     else if (kind === 'reload') { leave('reload', current().url); boot(); }
     else if (kind === 'away') leave('push', '/elsewhere');
-    else if (kind === 'return') { if (a === 'evicted') boot(); }
+    else if (kind === 'return') {
+      if (a === 'evicted') boot();
+      else { active = null; for (const f of windowListeners.pageshow ?? []) f({persisted:true}); }
+    }
     else if (kind === 'focus-bump') {
       const bump = root.querySelector('[data-testid=bump]');
       focusPath = [];
       for (let node = bump; node !== root; node = node.parentElement) focusPath.unshift(node.dataset.k);
       bump.focus();
     }
-    else if (kind === 'bump') root.querySelector('[data-testid=bump]').click();
+    else if (kind === 'bump' || kind === 'idle') root.querySelector('[data-testid='+kind+']').click();
     else if (!['focus', 'scroll', 'frame', 'overlay'].includes(kind)) throw Error('no emitted form of ' + kind);
   }
   const router = (nav) => nav && { tab: nav.tab ?? nav.stack[0][3], tabs: (nav.tabs ?? [[nav.stack[0][3], nav.stack]]).map(([name, stack]) => [name, stack.map((v) => [v[0], v[2]])]), next: nav.next };
   const scope = () => current().record?.scope;
   return {
     event,
+    effects: () => ({ focus: focusCount, requests: queued.map(r => r.key), host: current().record?.host }),
     focusRecords: () => b.entries.map(({ record }) => record?.focus?.length
       ? { key: record.focus.length === focusPath.length && record.focus.every((key, i) => key === focusPath[i])
         ? 'bump' : record.focus, pane: record.focusFrame, visit: record.focusVisit } : null),
     see: () => ({
-      url: current().url, at: b.at, entries: b.entries.map((e) => e.url), live: hook.frame().visits,
+      url: current().url, at: b.at, entries: b.entries.map((e) => e.url), live: structuredClone(hook.frame().visits),
       records: b.entries.map((e) => (e.record?.router ? { mine: e.record.scope === scope(), router: router(e.record.router), kept: e.record.visitState?.[0] } : null)),
     }),
   };
@@ -209,13 +325,13 @@ export function modelled(w) {
 
 // Returns nothing, or the first event after which the emitted session and the model differ. The
 // fixture has one slot, so any ordinary turn of a sequence is run as a count.
-function differs(work, rows, form, events, rules = TODAY, seed = false) {
+async function differs(work, rows, form, events, rules = TODAY, seed = false) {
   const site = publication(work, rows, form);
   const page = emitted(site, seed), w = world({ routes: rows, form, rules, initial: { count: 0 } });
   const focus = events.some(([kind]) => kind === 'focus-bump');
   for (const [i, given] of events.entries()) {
     const event = ['set', 'draft'].includes(given[0]) ? ['bump'] : given;
-    try { page.event(event); apply(w, event[0] === 'focus-bump' ? ['focus', null, 'bump'] : event); } catch (error) { return { at: i, event, error: error.message }; }
+    try { await page.event(event); apply(w, event[0] === 'focus-bump' ? ['focus', null, 'bump'] : event); } catch (error) { return { at: i, event, error: error.message }; }
     const a = page.see(), m = modelled(w);
     if (focus) {
       a.focus = page.focusRecords();
@@ -227,22 +343,89 @@ function differs(work, rows, form, events, rules = TODAY, seed = false) {
   return null;
 }
 
-function compare(work) {
-  const start = performance.now(), failures = [];
+// Each adversarial schedule has a direct reading in addition to model agreement.
+async function adverse(work) {
+  const setup = [['cold','/'],['push','/a'],['push','/b']];
+  const back = ['go','/a','hold'];
+  const addresses = ['/', '/a', '/b'];
+  const top = page => page.see().records[page.see().at]?.router.tabs[0][1].at(-1)[1];
+  const cases = [
+    ['swallowed receipt', [back,['lost','receipt'],['bump']], page => [top(page),page.see().records[1].kept], ['/a',1]],
+    ['dropped request', [back,['lost'],['bump']], page => [page.see().live.at(-1)[1],page.see().records[2].kept], ['/b',1]],
+    ['identical receipt restores once', [back,['confirm'],['repeat']],
+      page => page.effects().focus.filter(path=>path==='/a').length, 1],
+    ['cache return abandons the wait', [back,['return','cache'],['bump']],
+      page => [top(page),page.see().records[2].kept], ['/a',1]],
+    ['reverse and duplicate receipt', [back,['go','/','hold'],['confirm',1],['confirm',0,'duplicate'],['confirm',0],['confirm',0]],
+      page => page.see().entries, addresses],
+    ['receipt before an intermediate refusal', [back,['go','/','hold'],['confirm',1],['reject',0,'late'],['confirm',0],['confirm',0]],
+      page => [page.see().url,page.effects().focus.filter(path=>path==='/').length], ['/',1]],
+    ['throwing fallback', [back,['replace-fails',true],['reject'],['replace-fails',false],['bump']],
+      page => [top(page),page.see().live.at(-1)[1],page.see().records[2].kept], ['/b','/b',1]],
+    ['destination edit survives push', [back,['bump'],['push','/a/more'],['reject'],['go','/a']],
+      page => [page.see().url,page.see().records[page.see().at].kept], ['/a',1]],
+    ['same-address replace', [back,['replace','/a'],['bump']],
+      page => [page.see().url,top(page),page.see().records[page.see().at].kept], ['/a','/a',1]],
+    ['late receipt from a superseded request', [back,['push','/a/more'],['go','/','hold'],['confirm']],
+      page => [page.see().url,page.see().live.at(-1)[1]], ['/a','/']],
+    ['awaited foreign scope', [['host-state','foreign'],['traverse',-1],['traverse',1]],
+      page => page.see().records[2].kept, 42],
+    ['external update', [['host-state'],['idle']],
+      page => [top(page),page.effects().host], ['/b',true]],
+  ];
+  const failures = [];
+  const site = publication(work, SCALAR, 'scalar');
+  for (const [name, events, read, expected] of cases) {
+    try {
+      const page = emitted(site);
+      const model = world({ routes: SCALAR, form: 'scalar', initial: { count: 0 } });
+      for (const event of [...setup,...events]) { await page.event(event); apply(model,event); }
+      const observed = page.see();
+      assert.ok([observed.live, ...observed.live].every(row => Object.getPrototypeOf(row) === Array.prototype),
+        'the route observation uses the comparison realm');
+      assert.deepEqual(observed, modelled(model), 'adverse schedule agrees with the route model');
+      assert.deepEqual(read(page), expected);
+      console.info('ADVERSE pass ' + name);
+    } catch (error) {
+      console.error('ADVERSE fail ' + name + ': ' + error.message);
+      failures.push({name,error:error.message});
+    }
+  }
+  const mutations = [
+    ['same-address replace',
+      '(changed||pending&&prev!==top)&&(published',
+      'changed&&(published'],
+  ];
+  for (const [name, anchor, replacement] of mutations) {
+    const [,events,read,expected] = cases.find(([label])=>label===name);
+    const page = emitted(site, false, source => once(source,anchor,replacement));
+    try {
+      for (const event of [...setup,...events]) await page.event(event);
+      assert.notDeepEqual(read(page),expected,'mutation changed the schedule outcome');
+      console.info('ADVERSE seed refused ' + name);
+    } catch (error) {
+      failures.push({name:'seed '+name,error:error.message});
+    }
+  }
+  return failures;
+}
+
+async function compare(work) {
+  const start = performance.now(), failures = await adverse(work);
   let words = 0;
   const injected = process.env.EXACT_ROUTE_EMITTED_SEED === '1';
   for (const [name, options, events] of comparable) {
-    const d = differs(work, options.routes, options.form ?? 'expanded', events, TODAY, injected);
+    const d = await differs(work, options.routes, options.form ?? 'expanded', events, TODAY, injected);
     if (d) failures.push({ name, ...d });
   }
   const witness = [['cold', '/'], ['push', '/a']];
   for (const form of ['expanded', 'scalar']) {
     const name = form + ' captures focus on the departing entry';
-    const d = differs(work, form === 'scalar' ? SCALAR : ROWS, form,
+    const d = await differs(work, form === 'scalar' ? SCALAR : ROWS, form,
       [['cold', '/'], ['focus-bump'], ['push', '/a']]);
     if (d) failures.push({ name, ...d });
   }
-  const seeded = differs(work, ROWS, 'expanded', witness, TODAY, true);
+  const seeded = await differs(work, ROWS, 'expanded', witness, TODAY, true);
   if (seeded?.at !== 1 || JSON.parse(seeded.emitted).records[1] !== null)
     failures.push({ name: 'seed: dropped push record', error: 'comparison accepted the missing record' });
   // Seeds: where the LLP's rule differs from the emitted session, the comparison must say so.
@@ -251,7 +434,7 @@ function compare(work) {
     if (!expected?.today || JSON.stringify(expected.today) === JSON.stringify(expected.rule)) continue;
     if (events.some((e) => ['edit', 'scroll', 'draft'].includes(e[0]) || e[2] === 'reject')) continue; // Not observed here.
     seeds++;
-    if (!differs(work, options.routes, options.form ?? 'expanded', events, RULE)?.emitted) failures.push({ name: 'seed: ' + name, error: 'the rule passed as the emitted session' });
+    if (!(await differs(work, options.routes, options.form ?? 'expanded', events, RULE))?.emitted) failures.push({ name: 'seed: ' + name, error: 'the rule passed as the emitted session' });
   }
   const length = Number(process.env.EXACT_ROUTE_MODEL_LENGTH ?? 2);
   const alphabets = {
@@ -262,26 +445,40 @@ function compare(work) {
   };
   for (const [form, alphabet] of Object.entries(alphabets)) {
     const rows = form === 'scalar' ? SCALAR : ROWS, seen = new Set();
-    const walk = (prefix) => {
+    const walk = async (prefix) => {
       if (prefix.length) {
         words++;
-        const d = differs(work, rows, form, [['cold', '/'], ...prefix], TODAY, injected);
+        const d = await differs(work, rows, form, [['cold', '/'], ...prefix], TODAY, injected);
         // Report a difference once, by the shortest word that shows it.
         if (d && !seen.has(JSON.stringify(d.event) + d.at)) { seen.add(JSON.stringify(d.event) + d.at); failures.push({ name: `${form} ${JSON.stringify(prefix)}`, ...d }); }
       }
-      if (prefix.length < length) for (const event of alphabet) walk([...prefix, event]);
+      if (prefix.length < length) for (const event of alphabet) await walk([...prefix, event]);
     };
-    walk([]);
+    await walk([]);
   }
-  for (const f of failures.slice(0, 12)) console.error(`DIFFERS ${f.name}\n  after ${f.at}: ${JSON.stringify(f.event)}\n  emitted ${f.emitted ?? f.error}\n  model   ${f.model ?? ''}`);
-  console.info(JSON.stringify({ sequences: comparable.length, skipped: sequences.length - comparable.length, publications: fixtures.size, focusSequences: 2, seeds: seeds + 1, words, differences: failures.length, ms: Math.round(performance.now() - start) }));
-  process.exit(failures.length ? 1 : 0);
+  const found = new Set();
+  const unexpected = failures.filter(failure => {
+    const entry = awaiting[failure.name];
+    if (!entry) return true;
+    const [id, witness, at] = entry;
+    const matches = at===null ? failure.error?.split('\n',1)[0]===witness
+      : failure.at===at && JSON.stringify(failure.event)===JSON.stringify(witness);
+    if (!matches) return true;
+    found.add(failure.name);
+    console.info('ROUTE_AWAITED '+id+' '+failure.name);
+    return false;
+  });
+  for (const name of Object.keys(awaiting)) if (!found.has(name))
+    unexpected.push({name,error:'the route check passed or its awaited witness changed'});
+  for (const f of unexpected.slice(0, 12)) console.error(`DIFFERS ${f.name}\n  after ${f.at}: ${JSON.stringify(f.event)}\n  emitted ${f.emitted ?? f.error}\n  model   ${f.model ?? ''}`);
+  console.info(JSON.stringify({ sequences: comparable.length, skipped: sequences.length - comparable.length, publications: fixtures.size, focusSequences: 2, seeds: seeds + 1, words, differences: unexpected.length, awaited: found.size, ms: Math.round(performance.now() - start) }));
+  process.exit(unexpected.length ? 1 : 0);
 }
 
 if (import.meta.main) {
   const [, , step, work] = process.argv;
   if (step === '--prepare') prepare(work);
-  else if (step === '--compare') compare(work);
+  else if (step === '--compare') await compare(work);
   else execFileSync('cargo', ['test', '-p', 'exact-web-routes-check', '--release',
     'publish_model::route_model_emitted', '--', '--ignored', '--exact', '--nocapture'], { cwd: repo, stdio: 'inherit' });
 }

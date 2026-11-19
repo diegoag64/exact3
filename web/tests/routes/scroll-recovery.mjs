@@ -85,8 +85,8 @@ export function assertStackPublication(site, mode) {
     }
   }
   const expected = {
-    dev: 'bccaca22354abff7dc1f4f0c7fd6f640667820f9fa36f831aa4fa2faf33d452d',
-    release: 'b66f4b0bad4fc836f48118caef879a401204822f9d7e3611737ef23ff4bfa085',
+    dev: '19714470d95556974c6ec306e81e04a38fb6d8aba01a3caaee5fc7f7d1652fbb',
+    release: 'c31476115bb8ddd2f9eadda015a117f343334845f3104390b2b80382a56fd332',
   };
   assert.equal(digest.digest('hex'),expected[mode],'stack-only publication matches its recorded artifacts');
 }
@@ -194,7 +194,7 @@ export async function mountedFallback(page, leg, {frame,toolbar,click,wait}) {
     await page.evaluate("matrix.held.release('reselect refused')");
     assert.equal(await wait(page,"matrix.rejections.some(([phase,message])=>phase==='committed'&&message==='reselect refused')"),true,
       'the real traversal aborts its reselect');
-    assert.equal(await page.evaluate('location.pathname'),'/detail','the aborted reselect leaves the browser entry current');
+    assert.equal(await page.evaluate('location.pathname'),'/','the refused traversal rewrites the current entry to the accepted reselect');
     assert.deepEqual(await page.evaluate(saved),before,'the aborted reselect leaves the root scroll record intact');
     await toolbar(page,-1);
     assert.deepEqual(await position(),home,'ordinary Back after the abort restores the root without a stale reset');

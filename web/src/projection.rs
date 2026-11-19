@@ -56,6 +56,25 @@ struct Context<'a> {
     ids: Vec<String>,
 }
 
+fn pattern_key_is_stable(plan: &crate::plan::Plan, site: exact_plan::NodesId) -> bool {
+    use exact_plan::{Opcode, Stdlib};
+    let Some(key) = props::binding(plan, site.0 as usize, PropId::NavigationKey) else {
+        return true;
+    };
+    let code = crate::active::walk(plan, vec![key.expr]);
+    let address_calls = [Stdlib::SearchParam, Stdlib::Fragment].map(|op| op as u64);
+    // The entry's URL, parameters and fragment differ between a pattern bake and its request.
+    !code
+        .iter()
+        .any(|op| op.op == Opcode::Call && address_calls.contains(&op.args[0]))
+        && !code.windows(2).any(|pair| {
+            pair[0].op == Opcode::Call
+                && pair[0].args[0] == Stdlib::Top as u64
+                && pair[1].op == Opcode::Field
+                && matches!(pair[1].args[0], 2 | 4 | 5)
+        })
+}
+
 pub(crate) fn project(
     runner: &Runner<()>,
     map: &contract::SourceMap,
@@ -131,7 +150,7 @@ pub(crate) fn project(
     census.literal_window = literal_mode;
     let covers = live
         && census.fragment.is_none()
-        && !census.split_regions
+        && !census.defer_cover
         && plan.router.is_some()
         && crate::routes::joined(plan);
     let mut context = Context {
@@ -163,10 +182,14 @@ pub(crate) fn project(
     };
     for (index, root) in runner.kernel().roots().iter().enumerate() {
         let node = runner.kernel().node(*root).expect("A kernel root exists");
-        context.outlet = node
-            .props
-            .str(PropId::NavigationKey)
-            .filter(|_| covers && node.props.str(PropId::NavigationBack).is_some());
+        context.outlet = node.props.str(PropId::NavigationKey).filter(|_| {
+            covers
+                && node.props.str(PropId::NavigationBack).is_some()
+                && (!context.census.pattern_cover
+                    || runner
+                        .site_of(node.id)
+                        .is_some_and(|(site, _)| pattern_key_is_stable(plan, site)))
+        });
         emit(node, &index.to_string(), runner, &mut page, &mut context)?;
     }
     if live {
@@ -389,7 +412,8 @@ fn emit_checked(
                     ) => {}
                 PropId::NavigationKey
                     if namespace == nodes::HTML
-                        && outlet.is_some_and(|key| value.as_str() != Some(key)) =>
+                        && outlet.is_some_and(|key| value.as_str() != Some(key))
+                        && (!census.pattern_cover || pattern_key_is_stable(plan, site)) =>
                 {
                     page.covered = true;
                     if node.props.bool(PropId::Inert) != Some(true) {
