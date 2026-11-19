@@ -148,6 +148,17 @@ component Stack
             "`${count}`",
             "`${match count.at(0) { case some(x) => x, case none => 0 }}`",
         );
+    let whole = include_str!("history-commits-whole.contract");
+    let saved_move = |verb| {
+        let source = whole
+            .replace("  home", "  tab home")
+            .replace("component Whole", "  tab other \"/other\"\ncomponent Whole");
+        let assignment = "nav = saved";
+        assert_eq!(source.matches(assignment).count(), 1);
+        source.replace(assignment, &format!("nav = {verb}(saved, \"/\")"))
+    };
+    let saved_push = saved_move("push");
+    let saved_replace = saved_move("replace");
     for (name, source) in [
         ("ready", ready),
         ("ready-double", &double),
@@ -172,7 +183,9 @@ component Stack
             include_str!("../../../apps/web-fixture/routes/gates/app.contract"),
         ),
         ("scalar-pop", scalar),
-        ("whole", include_str!("history-commits-whole.contract")),
+        ("whole", whole),
+        ("saved-push", &saved_push),
+        ("saved-replace", &saved_replace),
         ("private", include_str!("history-commits-private.contract")),
         ("scalar-object", &object),
         ("scalar-marker", &marker),

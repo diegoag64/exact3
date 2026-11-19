@@ -10,6 +10,7 @@ import { runner } from '../routed-turn-differential/run.mjs';
 import { once } from '../support/differential.mjs';
 import { fixtureReady } from '../support/browser.mjs';
 import { documentFor } from '../routes-publication.mjs';
+import { summarize } from '../bar-driver.mjs';
 
 const entry = '/detail/a/more';
 const marker = '[inert]{visibility:hidden}';
@@ -191,6 +192,19 @@ component SlotFree
         text "First"
       column navigationKey=(searchParam(top(nav), "pane") == "second" ? \`\${top(nav).id}\` : "second") testId="query-second"
         text "Second"`)});
+    const outletKey = '    main navigationKey=`${top(nav).id}`';
+    const outlet = once(tabs.source,outletKey,`    main navigationKey=top(nav).url`);
+    sources.push({...tabs,id:'request-outlet',source:once(outlet,label,`${label}
+      column navigationKey=top(nav).url testId="outlet-equal"
+        text "The outlet's current pane"
+      column navigationKey="preview" testId="outlet-preview"
+        text "Preview"`)});
+    const rowPane = '          column navigationKey=`${entry.id}` testId=`visit-${entry.name}`';
+    sources.push({...tabs,id:'row-key',source:once(tabs.source,rowPane,`          column navigationKey=(entry.params.id == "live" ? "preview" : \`\${entry.id}\`) testId=\`row-sample-\${entry.name}\`
+            text "Sample"
+          column navigationKey=(entry.params.id == "live" ? \`\${entry.id}\` : "preview") testId=\`row-live-\${entry.name}\`
+            text "Requested"
+${rowPane}`)});
     sources.push({id:'literal-resources',source:literalResources,entries:['/','/detail']});
     const nativeCold = readFileSync(new URL('./history-commits-native-cold.contract',import.meta.url),'utf8');
     sources.push({id:'native-cold',source:nativeCold,entries:['/','/other']});
@@ -357,56 +371,83 @@ component SlotFree
     await assertSeed(()=>cold(uncover),'prefixed pattern visible pane');
   },180_000);
 
-  for (const mode of modes) test(`covering follows the requested pattern pane (${mode})`,async()=>{
-    const fixture = 'switched-pattern', path = '/detail/live';
-    await (ready ??= publish());
-    const dir = join(root,'sites',fixture,mode);
-    assert.match(location(dir,path).document,/^routes\/\d+\.html$/);
-    const painted = (id) => `[${node(id)}.inert,${node(id)}.hasAttribute('inert'),getComputedStyle(${node(id)}).visibility]`;
-    const check = async page => assert.deepEqual(await page.evaluate(painted('pattern-live')),[false,false,'visible'],
-      'requested pattern pane can paint');
-    await observe(fixture,mode,'/detail/a',{cold:true,check:async page=>{
-      assert.deepEqual(await page.evaluate(painted('pattern-sample')),[false,false,'visible']);
-      assert.deepEqual(await page.evaluate(painted('pattern-live')),[true,true,'hidden'],'a concrete URL covers its other pane');
-    }});
-    const previewCover = async page => {
-      await check(page);
-      assert.deepEqual(await page.evaluate(painted('pattern-preview')),[true,true,'hidden'],
-        'literal preview is covered in a parameter shell');
-    };
-    await observe(fixture,mode,path,{cold:true,check:previewCover});
-    const uncover = html => {
-      const tags = html.match(/<[^<>]+data-testid="pattern-preview"[^<>]*>/g);
-      assert.equal(tags?.length,1,'one literal preview to seed');
-      return once(html,tags[0],once(tags[0],/ inert(?=[ >])/, ''));
-    };
-    await assertSeed(()=>observe(fixture,mode,path,{cold:true,check:previewCover,mutate:uncover}),
-      'literal preview is covered in a parameter shell');
-    await observe(fixture,mode,path,{check:async page=>{
-      await check(page);
-      assert.deepEqual(await page.evaluate(painted('pattern-preview')),[true,true,'hidden']);
-      assert.deepEqual(await page.evaluate(painted('pattern-sample')),[true,true,'hidden'],'real URL selects the other pane');
-    }});
-    const mark = html => {
-      const matches = html.match(/<[^<>]+data-testid="pattern-live"[^<>]*>/g);
-      assert.equal(matches?.length,1,'one requested pane to seed');
-      const [tag] = matches;
-      return once(once(html,tag,tag.slice(0,-1)+' inert>'),'</head>',`<style>${marker}</style></head>`);
-    };
-    await assertSeed(()=>observe(fixture,mode,path,{cold:true,mutate:mark,check}),'requested pattern pane can paint');
-  },180_000);
+  const panePaint = ids => ids.map(id =>
+    `[${node(id)}.inert,${node(id)}.hasAttribute('inert'),getComputedStyle(${node(id)}).visibility]`);
+  const opened = [false,false,'visible'], covered = [true,true,'hidden'];
+  const readPanes = (page, ids) => page.evaluate(`[${panePaint(ids).join(',')}]`);
+  function expose(html, id) {
+    const tags = html.match(new RegExp(`<[^<>]+data-testid="${RegExp.escape(id)}"[^<>]*>`, 'g'));
+    assert.equal(tags?.length,1,'one pane to expose');
+    return once(html,tags[0],once(tags[0],/ inert(?=[ >])/,''));
+  }
+  const requestCases = [
+    {fixture:'switched-pattern',path:'/detail/live',ids:['pattern-sample','pattern-live','pattern-preview'],
+      cold:[covered,covered,covered],active:[covered,opened,covered],seed:'pattern-sample'},
+    {fixture:'switched-query',path:'/literal?pane=second',ids:['query-first','query-second'],
+      cold:[covered,covered],active:[covered,opened],seed:'query-first'},
+    {fixture:'request-outlet',path:'/detail/live',ids:['outlet-equal','outlet-preview'],
+      cold:[opened,covered],active:[opened,covered],seed:'outlet-preview'},
+    {fixture:'row-key',path:'/detail/live/more',ids:['row-sample-homeMore','row-live-homeMore'],
+      cold:[covered,covered],active:[covered,opened],seed:'row-sample-homeMore'},
+  ];
+  for (const mode of modes) for (const spec of requestCases) {
+    const {fixture,path,ids,cold,active,seed} = spec;
+    test(`covering refines ${fixture} per pane (${mode})`,async()=>{
+      const message = fixture+' cold cover';
+      const coldCheck = async page => assert.deepEqual(await readPanes(page,ids),cold,message);
+      await observe(fixture,mode,path,{cold:true,check:coldCheck});
+      await assertSeed(()=>observe(fixture,mode,path,{cold:true,check:coldCheck,mutate:html=>expose(html,seed)}),message);
+      await observe(fixture,mode,path,{check:async page=>{
+        assert.deepEqual(await readPanes(page,ids),active,fixture+' cover after activation');
+      }});
+      if (fixture==='switched-pattern') {
+        await observe(fixture,mode,'/detail/a',{cold:true,check:async page=>{
+          assert.deepEqual(await readPanes(page,ids),[opened,covered,covered],
+            'a concrete document paints its proven pane');
+        }});
+      }
+    },180_000);
+  }
 
-  for (const mode of modes) test(`covering follows the requested query pane (${mode})`,async()=>{
-    const fixture = 'switched-query', path='/literal?pane=second';
-    const check = async page => assert.equal(await page.evaluate(node('query-second')+'.inert'),false,
-      'requested query pane can paint');
-    await observe(fixture,mode,path,{cold:true,check});
-    await observe(fixture,mode,path,{check:async page=>{
-      await check(page);
-      assert.equal(await page.evaluate(node('query-first')+'.inert'),true,'activation covers the other query pane');
-    }});
-    const coverRequested = html => once(html,'data-testid="query-second"','inert data-testid="query-second"');
-    await assertSeed(()=>observe(fixture,mode,path,{cold:true,check,mutate:coverRequested}),'requested query pane can paint');
+  if (process.env.EXACT_COVER_WEB_BAR) test('covering measures both cold policies on the web bar',async()=>{
+    const readings = [];
+    const observation = `
+      self.paint = {lcp:0,cls:0};
+      new PerformanceObserver(list=>{for(const e of list.getEntries())paint.lcp=e.startTime})
+        .observe({type:'largest-contentful-paint',buffered:true});
+      new PerformanceObserver(list=>{for(const e of list.getEntries())if(!e.hadRecentInput)paint.cls+=e.value})
+        .observe({type:'layout-shift',buffered:true});
+    `;
+    for (const {fixture,path,ids} of requestCases.slice(0,2)) for (const mode of modes) {
+      for (const mobile of [false,true]) {
+        const before = async page => {
+          await page.call('Emulation.setCPUThrottlingRate',{rate:mobile?4:1});
+          if (mobile) await page.call('Network.emulateNetworkConditions',
+            {offline:false,latency:150,downloadThroughput:200000,uploadThroughput:93750,connectionType:'cellular3g'});
+          await page.call('Emulation.setDeviceMetricsOverride',
+            {width:mobile?390:1280,height:mobile?844:900,deviceScaleFactor:1,mobile});
+          await page.call('Page.addScriptToEvaluateOnNewDocument',{source:observation});
+        };
+        const samples = {shown:[],covered:[]};
+        for (let repeat=0;repeat<5;repeat++) for (const policy of Object.keys(samples)) {
+          const mutate = policy==='shown' ? html=>ids.slice(0,2).reduce(expose,html) : undefined;
+          samples[policy].push(await observe(fixture,mode,path,{prepare:before,mutate,check:async page=>{
+            await page.evaluate('Promise.all([...document.images].filter(i=>i.loading!=="lazy"||i.getBoundingClientRect().top<innerHeight).map(i=>i.decode()))');
+            await page.evaluate(settle);
+            await Bun.sleep(100);
+            return page.evaluate('paint');
+          }}));
+        }
+        for (const [policy,values] of Object.entries(samples)) {
+          assert.ok(values.every(v=>v.lcp>0),fixture+' returns five largest paints');
+          readings.push({fixture,mode,profile:mobile?'mobile_lab':'unthrottled',policy,
+            lcp:summarize(values.map(v=>v.lcp)),cls:summarize(values.map(v=>v.cls))});
+        }
+      }
+    }
+    console.info('ROUTE_COLD_BAR '+JSON.stringify(readings));
+    const misses = readings.filter(row=>row.policy==='covered'&&(row.lcp.median>2500||row.cls.median>0.1));
+    assert.deepEqual(misses,[],'covered panes meet the LCP and CLS bar');
   },180_000);
 
   test('covering agrees on the native literal document',async()=>{

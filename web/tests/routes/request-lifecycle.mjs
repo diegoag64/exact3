@@ -154,6 +154,15 @@ export function requestLifecycleTests(test, run, mode, {wait}, deadline) {
     await assert.rejects(()=>run(({page})=>wholeAssignment(page,wait),mode,{fixture:'whole',seed}),
       error=>error.code==='ERR_ASSERTION'&&error.message.startsWith('assigning a saved router preserves Forward'));
   },deadline);
+  for (const fixture of ['saved-push','saved-replace']) {
+    test(`history commits saved router move ${fixture}/${mode}`,
+      ()=>run(({page})=>wholeAssignment(page,wait),mode,{fixture}),deadline);
+    test(`history commits saved router move seed ${fixture}/${mode}`,async()=>{
+      const seed = html => once(html,'if(!pending)routePop(target);','if(!pending)stamp(url,false);');
+      await assert.rejects(()=>run(({page})=>wholeAssignment(page,wait),mode,{fixture,seed}),
+        error=>error.code==='ERR_ASSERTION'&&error.message.startsWith('assigning a saved router preserves Forward'));
+    },deadline);
+  }
   const cases = [
     ['abort','result.committed.catch(release)','result.committed.catch(()=>{})'],
     ['hash'],

@@ -1,3 +1,4 @@
+import {deliveryOrderTests} from './delivery-order.mjs';
 import {tabStopTests} from "./tab-stops.mjs";
 import {historyCommitTests} from './history-commits.mjs';
 import {historyTests} from './history.mjs';
@@ -92,6 +93,7 @@ async function tab({cache=false,viewport=false}={}) {
     close:()=>carrier.cdp.send('Target.closeTarget',{targetId}),
   };
 }
+deliveryOrderTests(test);
 historyCommitTests({test,tab,afterAll});
 historyTests({test,tab});linksTests({test,tab});emittedTests({test,tab});keyboardTests({test,tab});
 coldStackTests({test,tab,afterAll});

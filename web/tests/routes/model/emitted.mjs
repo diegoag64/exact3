@@ -14,6 +14,7 @@ import { Node } from '../../saves-hostless.mjs';
 import { world, apply, TODAY, RULE } from './session.mjs';
 import { once } from '../../support/differential.mjs';
 import { sequences } from './sequences.mjs';
+import { delivery, deliveryFixtures } from './delivery.mjs';
 
 const here = import.meta.dirname, repo = resolve(here, '../../../..');
 const ROWS = [['home', '/'], ['other', '/other'], ['a', '/a', 'home'], ['b', '/b', 'home'], ['more', '/a/more', 'a']];
@@ -99,20 +100,32 @@ function prepare(work) {
     writeFileSync(join(app, 'app.json'), manifest);
     writeFileSync(join(app, 'app.contract'), contract(rows, form));
   }
+  for (const [id, source] of Object.entries(deliveryFixtures)) {
+    const app = join(work, 'delivery-' + id);
+    mkdirSync(app);
+    writeFileSync(join(app, 'app.json'), manifest);
+    writeFileSync(join(app, 'app.contract'), source);
+  }
 }
 
 const sites = new Map();
 function publication(work, rows, form) {
-  const key = JSON.stringify([rows, form]);
+  return site(join(work, fixtures.get(JSON.stringify([rows, form])).id, 'site'));
+}
+
+function site(out, prepareScript, variant = '') {
+  const key = out + variant;
   if (!sites.has(key)) {
-    const out = join(work, fixtures.get(key).id, 'site');
     const table = JSON.parse(readFileSync(join(out, 'routes.json'))), scripts = new Map(), compiled = new Map();
     const script = (path, mutate) => {
       const segments = path.split('/');
       const row = table.find((r) => !r.redirect && r.pattern.split('/').length === segments.length
         && r.pattern.split('/').every((p, i) => (p.startsWith(':') ? !!segments[i] : p === segments[i])));
       if (!row) throw Error('no published document at ' + path);
-      if (!scripts.has(row.document)) scripts.set(row.document, readFileSync(join(out, row.document), 'utf8').split('<script>')[1].split('</script>')[0]);
+      if (!scripts.has(row.document)) {
+        const source = readFileSync(join(out, row.document), 'utf8').split('<script>')[1].split('</script>')[0];
+        scripts.set(row.document, prepareScript ? prepareScript(source) : source);
+      }
       const source = scripts.get(row.document);
       if (mutate) return new vm.Script(mutate(source));
       if (!compiled.has(row.document)) compiled.set(row.document, new vm.Script(source));
@@ -130,11 +143,17 @@ class Pane extends Node {
 }
 
 // ---- The emitted session over an in-memory session history.
-function emitted(site, seed, mutate) {
+function emitted(site, seed, mutate, walk = false) {
   const b = { entries: [], at: -1, keys: 0 }, origin = 'https://routes.invalid';
   const current = () => b.entries[b.at];
   let listeners, windowListeners, root, hook, focusPath, queued, active, dropStamp = false;
-  let blockReceipt, failReplace, focusCount, timers, lastReceipt;
+  let blockReceipt, failReplace, focusCount, timers, lastReceipt, walkContext;
+  let submission, nextSerial = 0, forgotten, settled, turns, publications, entryWrites;
+  const click = id => {
+    const node = root.querySelector('[data-testid='+id+']');
+    assert.ok(node, 'authored button ' + id);
+    return node.click();
+  };
   const raise = () => { throw Error('refused replacement'); };
   const location = {
     origin, hash: '',
@@ -142,7 +161,14 @@ function emitted(site, seed, mutate) {
     get search() { const q = current().url.split('?')[1]; return q ? '?' + q : ''; },
   };
   const view = (e, index) => ({ index, key: e.key, id: e.id, url: origin + e.url, getState: () => (e.record === undefined ? undefined : structuredClone(e.record)) });
-  const fire = (name, event) => { for (const f of listeners[name]) f(event); };
+  const fire = (name, event) => {
+    let stopped = false;
+    const delivered = {...event, stopImmediatePropagation() { stopped = true; }};
+    for (const f of listeners[name]) {
+      f(delivered);
+      if (stopped) break;
+    }
+  };
   const local = (url) => { const u = new URL(url, origin + current().url); return u.pathname + u.search; };
   const navigation = {
     get currentEntry() { return view(current(), b.at); },
@@ -150,16 +176,20 @@ function emitted(site, seed, mutate) {
     entries: () => b.entries.map(view),
     updateCurrentEntry({ state }) {
       if (!dropStamp) current().record = structuredClone(state);
+      if (walk) entryWrites.push([current().key, current().url, state.router?.stack.at(-1)[0], state.visitState?.[0]]);
       fire('currententrychange', { from: view(current(), b.at) });
     },
     addEventListener(name, f) { listeners[name].push(f); },
     traverseTo(key, options) {
+      const result = submission;
+      submission = undefined;
+      if (result === 'throw') throw Error('refused submission');
       const committed = Promise.withResolvers(), finished = Promise.withResolvers();
       committed.promise.catch(() => {});
       finished.promise.catch(() => {});
-      active = { key, options, committed, finished, transition: { finished: finished.promise } };
+      active = { key, options, committed, finished, serial: nextSerial++, transition: { finished: finished.promise } };
       queued.push(active);
-      return {committed: committed.promise, finished: finished.promise};
+      if (result !== 'absent') return {committed: committed.promise, finished: finished.promise};
     },
   };
   const departure = (navigationType, url) => ({ navigationType, canIntercept: false, hashChange: false, downloadRequest: null, sourceElement: null, destination: { url: origin + url }, preventDefault() {}, intercept() {} });
@@ -189,21 +219,25 @@ function emitted(site, seed, mutate) {
       userInitiated: !request, info: request?.options?.info });
     b.at = index;
     lastReceipt = { navigationType: 'traverse', from };
-    if (!blockReceipt) fire('currententrychange', lastReceipt);
+    fire('currententrychange', lastReceipt);
     blockReceipt = false;
   }
   function reject(request) {
     request.committed.reject(Error('refused traversal'));
     request.finished.reject(Error('refused traversal'));
   }
-  function confirm(index = 0, duplicate = false) {
+  function confirm(index = 0, duplicate = false, hold = false) {
     const request = queued[index];
     if (!request) return;
     if (!duplicate) queued.splice(index, 1);
     if (request === active) active = null;
     const at = b.entries.findIndex((e) => e.key === request.key);
+    settled = request;
     if (at < 0) reject(request);
-    else { traverse(at, request); request.committed.resolve(); request.finished.resolve(); }
+    else {
+      traverse(at, request);
+      if (!hold) { request.committed.resolve(); request.finished.resolve(); }
+    }
   }
   async function tick() {
     await Promise.resolve();
@@ -211,8 +245,13 @@ function emitted(site, seed, mutate) {
     await Promise.resolve();
   }
   function boot() {
-    listeners = { navigate: [], currententrychange: [] }; windowListeners = {};
-    queued = []; timers = []; active = lastReceipt = null; blockReceipt = failReplace = false; focusCount = [];
+    listeners = { navigate: [], currententrychange: [event => {
+      if (blockReceipt && event.navigationType === 'traverse') event.stopImmediatePropagation();
+    }] };
+    windowListeners = {};
+    queued = []; timers = []; active = lastReceipt = settled = null; blockReceipt = failReplace = false; focusCount = [];
+    forgotten = []; turns = 0; publications = 0; entryWrites = [];
+    if (walk) windowListeners.pageshow = [() => { if (submission) click(submission); submission = undefined; }];
     const document = { head: { insertAdjacentHTML() {} }, createElement(tag) {
       const pane = new Pane(tag, this), focus = pane.focus;
       pane.focus = (...args) => { focusCount.push(location.pathname); focus.apply(pane, args); };
@@ -228,9 +267,12 @@ function emitted(site, seed, mutate) {
       fetch: () => new Promise(() => {}),
     });
     context.self = context;
+    if (walk) walkContext = Object.assign(context, {
+      countTurn: () => { turns++; }, countPublication: () => { publications++; },
+    });
     site.script(location.pathname, mutate).runInContext(context);
     hook = root.routeCheck;
-    if (!hook?.move) throw Error('the page offers no route hook');
+    if (!walk && !hook?.move) throw Error('the page offers no route hook');
   }
   const leave = (kind, url) => { fire('navigate', departure(kind, url)); for (const f of windowListeners.pagehide ?? []) f({ persisted: false }); };
   function event([kind, a, c]) {
@@ -302,6 +344,41 @@ function emitted(site, seed, mutate) {
   const scope = () => current().record?.scope;
   return {
     event,
+    async browser([kind, arg, mode]) {
+      if (kind === 'action') {
+        const waiting = queued.length;
+        submission = mode;
+        try { click(arg); } finally { submission = undefined; }
+        if (mode === 'now' && waiting === 0) confirm();
+      } else if (kind === 'pageshow') {
+        submission = arg;
+        for (const f of windowListeners.pageshow ?? []) f({persisted: true});
+      } else if (kind === 'receipt') {
+        blockReceipt = mode === 'swallowed';
+        confirm(arg, false, mode === 'hold-result');
+        blockReceipt = false;
+      } else if (kind === 'reject') {
+        const request = queued.splice(arg, 1)[0];
+        if (request) reject(request);
+      } else if (kind === 'reject-delivered') {
+        if (settled) reject(settled);
+      } else if (kind === 'silent') {
+        const [request] = queued.splice(arg, 1);
+        if (request) forgotten.push(request.serial);
+      } else if (kind === 'person') traverse(b.at + arg);
+      else await event([kind, arg, mode]);
+      await tick();
+    },
+    details: () => ({
+      at: b.at, submitted: nextSerial, forgotten: forgotten.slice(), turns, publications, entryWrites: entryWrites.slice(),
+      remembered: walkContext.requestsRemembered(),
+      owed: queued.map(({serial, key}) => [serial, key]),
+      entries: b.entries.map(({key, url, record}) =>
+        ({key, url, top: record?.router?.stack.at(-1)?.slice(0, 3), value: record?.visitState?.[0]})),
+      top: root.querySelector('[data-testid=top]').textContent,
+      visit: Number(root.querySelector('[data-testid=visit]').textContent),
+      value: Number(root.querySelector('[data-testid=count]')?.textContent),
+    }),
     effects: () => ({ focus: focusCount, requests: queued.map(r => r.key), host: current().record?.host }),
     focusRecords: () => b.entries.map(({ record }) => record?.focus?.length
       ? { key: record.focus.length === focusPath.length && record.focus.every((key, i) => key === focusPath[i])
@@ -478,7 +555,10 @@ async function compare(work) {
 if (import.meta.main) {
   const [, , step, work] = process.argv;
   if (step === '--prepare') prepare(work);
-  else if (step === '--compare') await compare(work);
+  else if (step === '--compare') {
+    await delivery((id, profile, variant, script) => emitted(site(join(work, 'delivery-' + id, profile), script, variant), false, null, true));
+    await compare(work);
+  }
   else execFileSync('cargo', ['test', '-p', 'exact-web-routes-check', '--release',
     'publish_model::route_model_emitted', '--', '--ignored', '--exact', '--nocapture'], { cwd: repo, stdio: 'inherit' });
 }

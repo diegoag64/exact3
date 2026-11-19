@@ -552,6 +552,108 @@ pub(crate) fn select_template(source: &str, choice: &str, selected: bool) -> Str
     out.push_str(rest);
     out
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RouterOperand {
+    Other,
+    Live,
+    PushOrReplace,
+}
+
+fn merge_router_operands(values: &mut [RouterOperand], other: &[RouterOperand]) -> Option<()> {
+    if values.len() != other.len() {
+        return None;
+    }
+    for (value, other) in values.iter_mut().zip(other) {
+        if value != other {
+            *value = RouterOperand::Other;
+        }
+    }
+    Some(())
+}
+
+// Track only the origin of the router argument and statically join alternatives.
+#[rustfmt::skip]
+fn stores_move_live_router(
+    plan: &Plan,
+    code: &[exact_runner::vm::Instruction],
+    router: u64,
+) -> Option<()> {
+    use RouterOperand::*;
+    use exact_plan::{Opcode as O, Stdlib};
+    let mut stack: Option<Vec<RouterOperand>> = Some(Vec::new());
+    let mut destinations = std::collections::BTreeMap::<usize, Vec<RouterOperand>>::new();
+    for inst in code {
+        if let Some(branch) = destinations.remove(&inst.pc) {
+            if let Some(values) = &mut stack {
+                merge_router_operands(values, &branch)?;
+            } else {
+                stack = Some(branch);
+            }
+        }
+        let Some(values) = &mut stack else { continue };
+        let id = inst.args[0];
+        let (pop, push) = match inst.op {
+            O::Jump | O::JumpIfNone | O::DropLocal | O::Refresh | O::Return => (0, None),
+            O::JumpIfFalse | O::Pop | O::BindLocal | O::StoreSlot => (1, None),
+            O::Command => (inst.args[1], None),
+            O::Send => (inst.args[2], None),
+            O::Call => {
+                let f = Stdlib::from_wire(id as u8)?;
+                let first = values.len().checked_sub(f.arity())?;
+                let direct =
+                    matches!(f, Stdlib::Push | Stdlib::Replace) && values.get(first) == Some(&Live);
+                (
+                    f.arity() as u64,
+                    Some(if direct { PushOrReplace } else { Other }),
+                )
+            }
+            O::LoadSlot => (0, Some(if id == router { Live } else { Other })),
+            O::Number | O::Bool | O::Str | O::None | O::Unit | O::LoadDerive | O::LoadResource
+            | O::LoadParam | O::LoadItem | O::LoadIndex | O::LoadBound | O::LoadLocal
+            | O::PendingResource | O::FailedResource | O::CurrentResource | O::FailureResource
+            | O::PendingMutation | O::FailedMutation | O::FailureMutation => (0, Some(Other)),
+            O::Field | O::Neg | O::Not | O::Some | O::Unwrap | O::Map | O::Filter => (1, Some(Other)),
+            O::Add | O::Sub | O::Mul | O::Div | O::Rem | O::Eq | O::Ne | O::Lt | O::Le | O::Gt
+            | O::Ge | O::Concat => (2, Some(Other)),
+            O::List => (id, Some(Other)),
+            O::NativeProps => (id * 2, Some(Other)),
+            O::Record => (
+                u64::from(plan.type_(exact_plan::TypesId(id as u32)).fields.len),
+                Some(Other),
+            ),
+        };
+        if inst.op == O::StoreSlot && id == router && values.last() != Some(&PushOrReplace) {
+            return None;
+        }
+        values.truncate(values.len().checked_sub(pop as usize)?);
+        values.extend(push);
+        if matches!(inst.op, O::StoreSlot | O::Command | O::Send | O::Refresh) {
+            values.fill(Other);
+        }
+        if matches!(
+            inst.op,
+            O::Jump | O::JumpIfFalse | O::JumpIfNone | O::Map | O::Filter
+        ) {
+            let target = id as usize;
+            if target <= inst.pc {
+                return None;
+            }
+            match destinations.entry(target) {
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(values.clone());
+                }
+                std::collections::btree_map::Entry::Occupied(mut entry) => {
+                    merge_router_operands(entry.get_mut(), values)?;
+                }
+            }
+        }
+        if matches!(inst.op, O::Jump | O::Map | O::Filter | O::Return) {
+            stack = None;
+        }
+    }
+    Some(())
+}
+
 pub(crate) fn session(plan: &Plan, dev: bool, excluded: &[usize]) -> Result<String, String> {
     use crate::projection::{nodes, props};
     use exact_kernel::PropId;
@@ -611,31 +713,29 @@ pub(crate) fn session(plan: &Plan, dev: bool, excluded: &[usize]) -> Result<Stri
     // The development route door can invoke these operations without an authored call.
     let (mut back, mut replace, mut native, mut select) = (dev, dev, dev, dev);
     let shrinking = [Stdlib::Back, Stdlib::Go, Stdlib::Open, Stdlib::Select].map(|op| op as u64);
-    let holding = [Stdlib::Push, Stdlib::Replace].map(|op| op as u64);
     let router = plan.router.map(|id| u64::from(id.0));
     plan.each_code(&mut |code| {
-        if back && replace && select {
+        if back && replace && select && native {
             return;
         }
-        let mut targets = std::collections::BTreeSet::new();
-        let mut holding_call = false;
-        for op in exact_runner::vm::instructions(plan.code(code)).flatten() {
-            if op.op == Opcode::StoreSlot && router == Some(op.args[0]) {
-                native |= !holding_call || targets.contains(&(op.pc as u64));
-            }
-            if matches!(
-                op.op,
-                Opcode::Jump | Opcode::JumpIfFalse | Opcode::JumpIfNone
-            ) {
-                targets.insert(op.args[0]);
-            }
-            holding_call = op.op == Opcode::Call && holding.contains(&op.args[0]);
+        let instructions = exact_runner::vm::instructions(plan.code(code))
+            .flatten()
+            .collect::<Vec<_>>();
+        for op in &instructions {
             if op.op == Opcode::Call {
                 back |= op.args[0] == Stdlib::Back as u64;
                 replace |= op.args[0] == Stdlib::Replace as u64;
                 select |= op.args[0] == Stdlib::Select as u64;
                 native |= shrinking.contains(&op.args[0]);
             }
+        }
+        if !native {
+            native = router.is_some_and(|router| {
+                let writes_router = instructions
+                    .iter()
+                    .any(|op| op.op == Opcode::StoreSlot && op.args[0] == router);
+                writes_router && stores_move_live_router(plan, &instructions, router).is_none()
+            });
         }
     });
     let source = select_template(&source, "back", back);

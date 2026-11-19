@@ -22,15 +22,27 @@ fn route_model_emitted() {
     let mut refusals = Vec::new();
     for input in inputs {
         let app = input.unwrap().path();
-        let result = exact_static_web::build(&exact_static_web::Build {
-            out: app.join("site"),
-            app: app.clone(),
-            development: true,
-            fragment: None,
-        });
-        publications += 1;
-        if result.exit_code != 0 || !result.findings.is_empty() {
-            refusals.push(format!("{app:?}: {:?}", result.findings));
+        let delivery = app
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("delivery-");
+        let profiles: &[(bool, &str)] = if delivery {
+            &[(true, "development"), (false, "release")]
+        } else {
+            &[(true, "site")]
+        };
+        for &(development, profile) in profiles {
+            let result = exact_static_web::build(&exact_static_web::Build {
+                out: app.join(profile),
+                app: app.clone(),
+                development,
+                fragment: None,
+            });
+            publications += 1;
+            if result.exit_code != 0 || !result.findings.is_empty() {
+                refusals.push(format!("{app:?}/{profile}: {:?}", result.findings));
+            }
         }
     }
     assert!(publications > 0);

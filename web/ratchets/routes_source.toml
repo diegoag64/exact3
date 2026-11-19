@@ -21,4 +21,5 @@
 # Each ancestor binds only its own captures, and literal tables omit capture lowering.
 # Build-time route selection removes inactive runtime variants.
 # One line carries authored tab key ownership into routed templates.
-lines = 1937
+# Track the live router operand through plan branches when selecting release traversal.
+lines = 2016

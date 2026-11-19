@@ -4,6 +4,7 @@ use crate::{
 };
 use exact_diag::{Diagnostic, Range};
 use exact_kernel::{Kernel, NodeRef, NodeType, PropId, StyleId};
+use exact_plan::{ArmsId, NodesId};
 use exact_runner::Runner;
 use std::{collections::BTreeMap, path::Path};
 #[path = "nodes.rs"]
@@ -52,27 +53,141 @@ struct Context<'a> {
     routes: &'a [(String, String)],
     census: &'a mut crate::census::Census,
     live: bool,
-    outlet: Option<&'a str>,
+    outlet: ColdOutlet<'a>,
     ids: Vec<String>,
 }
 
-fn pattern_key_is_stable(plan: &crate::plan::Plan, site: exact_plan::NodesId) -> bool {
-    use exact_plan::{Opcode, Stdlib};
+#[derive(Clone, Copy)]
+enum ColdOutlet<'a> {
+    Absent,
+    Known(&'a str),
+    Request(Option<exact_plan::NodesId>),
+}
+
+impl ColdOutlet<'_> {
+    fn covers(
+        self,
+        plan: &crate::plan::Plan,
+        site: NodesId,
+        value: Option<&str>,
+        shared: bool,
+    ) -> bool {
+        match self {
+            Self::Absent => false,
+            Self::Known(key) => value != Some(key) || shared && !pattern_key_is_stable(plan, site),
+            Self::Request(outlet) => {
+                let same_key = |root| {
+                    let key = |node: NodesId| {
+                        props::binding(plan, node.0 as usize, PropId::NavigationKey)
+                    };
+                    let (a, b) = (key(root)?, key(site)?);
+                    let same_scope = enclosing_arm(plan, root) == enclosing_arm(plan, site);
+                    Some(same_scope && plan.code(a.expr) == plan.code(b.expr))
+                };
+                !outlet.and_then(same_key).unwrap_or(false)
+            }
+        }
+    }
+}
+
+fn enclosing_arm(plan: &crate::plan::Plan, mut node: NodesId) -> Option<ArmsId> {
+    loop {
+        let row = plan.node(node);
+        if row.arm.is_some() {
+            return row.arm;
+        }
+        node = row.parent?;
+    }
+}
+
+#[derive(Clone, Copy)]
+enum RouteRow {
+    Tab,
+    Visit,
+}
+
+// Only the router's own tab and visit rows have a stable identity on a shared document.
+fn cold_route_row(
+    plan: &crate::plan::Plan,
+    mut arm: Option<ArmsId>,
+    depth: u64,
+) -> Option<RouteRow> {
+    use exact_plan::{Opcode, RegionKind, Stdlib};
+    let enclosing = |region: &exact_plan::RegionsRow| {
+        region
+            .arm
+            .or_else(|| region.parent.and_then(|node| enclosing_arm(plan, node)))
+    };
+    for _ in 0..depth {
+        arm = enclosing(plan.region(plan.arm(arm?).region));
+    }
+    let region = plan.region(plan.arm(arm?).region);
+    if region.kind != RegionKind::Each {
+        return None;
+    }
+    let code = exact_runner::vm::instructions(plan.code(region.subject))
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    let [load, read, end] = code.as_slice() else {
+        return None;
+    };
+    if end.op != Opcode::Return {
+        return None;
+    }
+    let router = load.op == Opcode::LoadSlot
+        && plan
+            .router
+            .is_some_and(|slot| u64::from(slot.0) == load.args[0]);
+    match (router, load.op, read.op, read.args[0]) {
+        (true, _, Opcode::Call, call) if call == Stdlib::Stack as u64 => Some(RouteRow::Visit),
+        (true, _, Opcode::Field, 1) => Some(RouteRow::Tab),
+        (_, Opcode::LoadItem, Opcode::Field, 1)
+            if matches!(
+                cold_route_row(plan, enclosing(region), load.args[0]),
+                Some(RouteRow::Tab)
+            ) =>
+        {
+            Some(RouteRow::Visit)
+        }
+        _ => None,
+    }
+}
+
+fn pattern_key_is_stable(plan: &crate::plan::Plan, site: NodesId) -> bool {
+    use exact_plan::{Opcode as O, Stdlib as F};
     let Some(key) = props::binding(plan, site.0 as usize, PropId::NavigationKey) else {
         return true;
     };
     let code = crate::active::walk(plan, vec![key.expr]);
-    let address_calls = [Stdlib::SearchParam, Stdlib::Fragment].map(|op| op as u64);
-    // The entry's URL, parameters and fragment differ between a pattern bake and its request.
-    !code
-        .iter()
-        .any(|op| op.op == Opcode::Call && address_calls.contains(&op.args[0]))
-        && !code.windows(2).any(|pair| {
-            pair[0].op == Opcode::Call
-                && pair[0].args[0] == Stdlib::Top as u64
-                && pair[1].op == Opcode::Field
-                && matches!(pair[1].args[0], 2 | 4 | 5)
-        })
+    let arm = enclosing_arm(plan, site);
+    code.iter().enumerate().all(|(i, op)| {
+        let next = code.get(i + 1);
+        let field = next.filter(|op| op.op == O::Field).map(|op| op.args[0]);
+        match op.op {
+            O::Call
+                if matches!(
+                    F::from_wire(op.args[0] as u8),
+                    Some(F::SearchParam | F::Fragment)
+                ) =>
+            {
+                false
+            }
+            O::Call if op.args[0] == F::Top as u64 => matches!(field, Some(0 | 1 | 3)),
+            O::LoadSlot => {
+                plan.router
+                    .is_some_and(|slot| u64::from(slot.0) == op.args[0])
+                    && (field == Some(0)
+                        || next.is_some_and(|op| op.op == O::Call && op.args[0] == F::Top as u64))
+            }
+            O::LoadItem => match cold_route_row(plan, arm, op.args[0]) {
+                Some(RouteRow::Tab) => field == Some(0),
+                Some(RouteRow::Visit) => matches!(field, Some(0 | 1 | 3)),
+                None => false,
+            },
+            O::LoadBound | O::LoadIndex | O::LoadLocal | O::LoadParam | O::LoadResource => false,
+            _ => true,
+        }
+    })
 }
 
 pub(crate) fn project(
@@ -160,7 +275,7 @@ pub(crate) fn project(
         routes,
         census,
         live,
-        outlet: None,
+        outlet: ColdOutlet::Absent,
         ids: runner
             .kernel()
             .roots()
@@ -182,14 +297,20 @@ pub(crate) fn project(
     };
     for (index, root) in runner.kernel().roots().iter().enumerate() {
         let node = runner.kernel().node(*root).expect("A kernel root exists");
-        context.outlet = node.props.str(PropId::NavigationKey).filter(|_| {
-            covers
-                && node.props.str(PropId::NavigationBack).is_some()
-                && (!context.census.pattern_cover
-                    || runner
-                        .site_of(node.id)
-                        .is_some_and(|(site, _)| pattern_key_is_stable(plan, site)))
-        });
+        let key = node.props.str(PropId::NavigationKey);
+        context.outlet =
+            match key.filter(|_| covers && node.props.str(PropId::NavigationBack).is_some()) {
+                Some(key) if context.census.pattern_cover => {
+                    let site = runner.site_of(node.id).map(|(site, _)| site);
+                    if site.is_some_and(|site| pattern_key_is_stable(plan, site)) {
+                        ColdOutlet::Known(key)
+                    } else {
+                        ColdOutlet::Request(site)
+                    }
+                }
+                Some(key) => ColdOutlet::Known(key),
+                None => ColdOutlet::Absent,
+            };
         emit(node, &index.to_string(), runner, &mut page, &mut context)?;
     }
     if live {
@@ -412,8 +533,7 @@ fn emit_checked(
                     ) => {}
                 PropId::NavigationKey
                     if namespace == nodes::HTML
-                        && outlet.is_some_and(|key| value.as_str() != Some(key))
-                        && (!census.pattern_cover || pattern_key_is_stable(plan, site)) =>
+                        && outlet.covers(plan, site, value.as_str(), census.pattern_cover) =>
                 {
                     page.covered = true;
                     if node.props.bool(PropId::Inert) != Some(true) {
