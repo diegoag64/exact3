@@ -19,9 +19,12 @@ const digest = value => createHash('sha256').update(value).digest('hex');
 const node = id => `document.querySelector('[data-testid="${id}"]')`;
 const panes = `[...document.querySelectorAll('[data-testid^="visit-"]')].filter(n=>!n.matches('[data-testid="visit-label"],[data-testid="visit-field"]'))`;
 const visible = `${panes}.filter(n=>getComputedStyle(n).visibility==='visible'&&getComputedStyle(n).display!=='none').map(n=>n.dataset.testid)`;
+// These browser default rows vary by Chromium build and are absent from the fixture.
+const browserDefaults = ['position-visibility', 'text-decoration-inset', 'text-decoration-skip-spaces'];
 const paneStyles = `${panes}.map(n=>{
   const css=getComputedStyle(n);
-  return [n.dataset.testid,Array.from(css,name=>[name,css.getPropertyValue(name)])];
+  const names=Array.from(css).filter(name=>!${JSON.stringify(browserDefaults)}.includes(name)).sort();
+  return [n.dataset.testid,names.map(name=>[name,css.getPropertyValue(name)])];
 })`;
 const flags = `${panes}.map(n=>[n.dataset.testid,!!n.inert,n.hasAttribute('inert')])`;
 const rules = `[...document.head.querySelectorAll('style')].filter(n=>n.textContent.includes(${JSON.stringify(marker)})).length`;
@@ -550,11 +553,16 @@ ${rowPane}`)});
         await shown(page,'visit-homeMore',all,'cold');
         assert.equal(await page.evaluate(rules),1);
       };
-      const activated = await observe(fixture,mode,entry,{check:async page=>{
-        await shown(page,'visit-homeMore',all,'activated');
-        assert.equal(await page.evaluate(rules),1);
-        return digest(JSON.stringify(await page.evaluate(paneStyles)));
-      }});
+      const activated = await observe(fixture,mode,entry,{
+        prepare:page=>page.call('Emulation.setDeviceMetricsOverride',{
+          width:800,height:600,deviceScaleFactor:1,mobile:false,
+        }),
+        check:async page=>{
+          await shown(page,'visit-homeMore',all,'activated');
+          assert.equal(await page.evaluate(rules),1);
+          return digest(JSON.stringify(await page.evaluate(paneStyles)));
+        },
+      });
       const dir = join(root,'sites',fixture,mode);
       const deep = readFileSync(join(dir,location(dir,entry).document),'utf8');
       compare(fixture,mode,entry,{style:activated,script:bytes(deep)},(current,main,key)=>{

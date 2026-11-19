@@ -129,8 +129,8 @@ const first = {
     assert.equal(await canceled(p,'ArrowRight','field'),false);
     assert.equal(await p.evaluate(`${node('field')}.selectionStart`),1);
     await p.evaluate(`(()=>{
-      const field=document.createElement('select');field.dataset.testid='select';
-      field.add(new Option('One'));field.add(new Option('Two'));
+      const field=document.createElement('select');field.dataset.testid='select';field.size=2;
+      field.add(new Option('One'));field.add(new Option('Two'));field.selectedIndex=0;
       ${node('one')}.append(field);${node('tabs')}.ariaOrientation='vertical';field.focus();
     })()`);
     assert.equal(await canceled(p,'ArrowDown','select'),false);

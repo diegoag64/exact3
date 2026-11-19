@@ -137,7 +137,7 @@ export function contract(f, state = {}) {
 }
 
 const keyboard = ['Space', 'Enter', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'Escape'];
-export const keys = new Set([...keyboard, 'g']);
+export const keys = new Set([...keyboard, 'a', 'g']);
 
 export function* sequences(f, extra) {
   const steps = ['down', 'move', 'up', 'cancel', ...keyboard, 'input', 'change',

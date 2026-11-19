@@ -84,7 +84,7 @@ const editorSchedules = [
     steps:['click target','click target','bump'],
     expected:() => [{checked:false, sets:1}, {checked:false, sets:2}, {checked:false, count:'1', sets:2}]},
   {id:'editor-select', name:'an input-reader-only select changes selection',
-    steps:['ArrowDown'], expected:() => [{value:'c', accepted:'c', input:true}]},
+    steps:['g'], expected:() => [{value:'c', accepted:'c', input:true}]},
   {id:'editor-checkbox-input', name:'an input-reader-only checkbox changes selection',
     steps:['click target'], expected:() => [{checked:true, accepted:'true', input:true}]},
   {id:'editor-input', name:'an input-reader-only text field delivers the edit',
@@ -203,9 +203,9 @@ test('accepted app publications keep the main bytes in both modes', async () => 
 
 const regressions = [
   ['final clamp', 'range-plain-open-input-tiny', ['Home'], 'accepted', 1e-10, 0],
-  ['cancel mark', 'select-plain-open-both', ['input', 'Escape', 'Home'], 'seen text', 'a', 'b'],
+  ['cancel mark', 'select-plain-open-both', ['input', 'Escape', 'a'], 'seen text', 'a', 'b'],
   ['unread repair', 'checkbox-plain-open-none-8', ['input', 'bump'], 'checked', false, true],
-  ...[8,64].map(n => ['extra reads', `select-plain-open-both-${n}`, ['ArrowLeft'], 'reads', 1, 2]),
+  ...[8,64].map(n => ['extra reads', `select-plain-open-both-${n}`, ['g'], 'reads', 1, 2]),
   ['hexadecimal step', 'range-plain-open-input-hex', ['ArrowRight'], 'accepted', 1, 0],
   ['closed select Escape', 'select-list-open-change', ['Escape', 'change'], 'accepted', 'c', 'b'],
   ['copied list count', 'checkbox-list-static-open-both', ['bump'], 'count text', '1', '0'],
@@ -356,7 +356,7 @@ function checkRegressions(traces, answers, problems) {
 function workEvidence(observed) {
   const evidence = [];
   for (const n of [8,64]) for (const [fixture, seed, steps] of [
-    [`select-plain-open-both-${n}`, 'single:ArrowLeft', [[2,1]]],
+    [`select-plain-open-both-${n}`, 'single:g', [[2,1]]],
     [`checkbox-plain-open-none-${n}`, 'pair:input:bump', [[0,0],[1,0]]],
     [`range-plain-open-input-tiny-${n}`, 'single:Home', [[1,1]]],
   ]) {

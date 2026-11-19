@@ -193,7 +193,7 @@ function snapshot(kind, siblings) {
 
 const target = "document.querySelector('[data-testid=target]')";
 const virtualKeys = {Tab:9, Space:32, Enter:13, ArrowLeft:37, ArrowRight:39, ArrowUp:38, ArrowDown:40,
-  Home:36, End:35, Escape:27, g:71};
+  Home:36, End:35, Escape:27, a:65, g:71};
 
 export async function driver(browser) {
   const {targetId, sessionId} = await browser.page();
@@ -233,9 +233,10 @@ export async function driver(browser) {
     }
   }
   async function key(op) {
-    const params = {key:op === 'Space' ? ' ' : op, code:op === 'g' ? 'KeyG' : op,
+    const letter = op.length === 1;
+    const params = {key:op === 'Space' ? ' ' : op, code:letter ? `Key${op.toUpperCase()}` : op,
       windowsVirtualKeyCode:virtualKeys[op]};
-    await send('Input.dispatchKeyEvent', {type:'keyDown', ...params, ...(op === 'g' ? {text:'g'} : {})});
+    await send('Input.dispatchKeyEvent', {type:'keyDown', ...params, ...(letter ? {text:op} : {})});
     await send('Input.dispatchKeyEvent', {type:'keyUp', ...params});
   }
   async function offer(op, f) {

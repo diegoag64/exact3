@@ -6,6 +6,7 @@ import { brotliCompressSync, constants } from 'node:zlib';
 import { parseAst } from 'rolldown/parseAst';
 import { cdpBrowser, suiteBrowser } from '../../../tools/browser/launch.mjs';
 import { tool } from '../../../tools/browser/paths.mjs';
+import { fixtureDeadlineMs } from '../../../web/tests/support/browser.mjs';
 
 const root = resolve(import.meta.dir, '../../..');
 const ids = size => Array.from({ length: size }, (_, i) => `activation-${i}`);
@@ -17,6 +18,7 @@ const strict = process.env.EXACT_WEB_STARTUP_STRICT === '1';
 const bodyLaws = ['function-body-count', 'executable-body-bytes'];
 const sourceHeadroom = 500;
 const taskLaw = 'cold-task-over-50ms';
+const browserCaseDeadlineMs = fixtureDeadlineMs * 3;
 const pages = new Map();
 const standalone = process.env.EXACT_TEST_TOOLS === undefined;
 const explicitPublisher = standalone ? process.env.EXACT_WEB_STARTUP_PUBLISHER : undefined;
@@ -329,7 +331,7 @@ test('emitting another copy of the increment action fails both source bounds', (
 });
 
 async function inPage(size, mode, options, run, html = pages.get(`/${size}/${mode}/`)) {
-  browser ??= await suiteBrowser();
+  if (!browser?.browser.isConnected()) browser = await suiteBrowser();
   const context = await browser.newContext(options);
   const server = site(html);
   try {
@@ -659,15 +661,20 @@ for (const mode of ['release', 'development']) {
       expect(cold).toEqual(selectedLabels('Changed'));
     }, rebuilt);
     await checkMounted(mode, html, cold);
-    for (const [guard, failure] of [
-      ["||this.closest('[inert]')", 'covered press'],
-      ['this.dataset.k!==row.key||', 'stale key'],
-      ['this.disabled||', 'disabled button'],
-    ]) {
+  }, browserCaseDeadlineMs);
+
+  for (const [guard, failure] of [
+    ["||this.closest('[inert]')", 'covered press'],
+    ['this.dataset.k!==row.key||', 'stale key'],
+    ['this.disabled||', 'disabled button'],
+  ]) {
+    test(`${mode} shared site detects a missing guard for ${failure}`, async () => {
+      const html = variant('mounted', independentSource(), mode);
       const seeded = hook(html, doorCheck, hook(doorCheck, guard, ''));
-      await expect(checkMounted(mode, seeded, cold, failure)).rejects.toThrow(failure);
-    }
-  }, 30000);
+      await expect(checkMounted(mode, seeded, selectedLabels('Changed'), failure)).rejects.toThrow(failure);
+      console.info(`TURN_STARTUP_GUARD_SEED=${mode} ${failure}`);
+    }, browserCaseDeadlineMs);
+  }
 
   test(`${mode} dispatches differing literal arguments and patches the exact text node`, async () => {
     const sourceReadings = [];
@@ -684,7 +691,7 @@ for (const mode of ['release', 'development']) {
       console.info('TURN_INDEPENDENT_SOURCE=' + JSON.stringify(sourceReadings));
       expect(bodyFailures(...sourceReadings)).toEqual([]);
     }
-  }, 30000);
+  }, browserCaseDeadlineMs);
 }
 
 for (const mode of ['release', 'development']) {

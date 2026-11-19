@@ -285,7 +285,7 @@ fn mounted_keys_follow_emitted_frames_and_refuse_missing_or_reversed_keys() {
 
 #[test]
 fn mounted_frame_work_is_bounded_and_refuses_excess_reads() {
-    let source = include_str!("../../../../web/src/host-dev.js");
+    let source = include_str!("../../../../web/src/host-dev-style.js");
     let start = "  mounted:sites=>";
     let end = "  // `wait web --state`";
     assert_eq!(source.matches(start).count(), 1);
@@ -300,7 +300,7 @@ fn mounted_frame_work_is_bounded_and_refuses_excess_reads() {
     // For one selected site, N mounted elements and D lexical frames per element,
     // one native query enumerates N elements; the decoder then reads at most
     // N + M*(3 + 8D) node fields/frame entries (M selected).
-    for seed in ["", "excess", "missing"] {
+    for (seed, expected) in [("", 0), ("excess", 2), ("missing", 3)] {
         let script = format!(
             r#"
 let reads=0,queries=0;
@@ -312,7 +312,7 @@ for(const n of [8,64]){{
  nodes=Array.from({{length:n}},(_,id)=>({{parentElement:r,dataset:new Proxy({{site:'3',testid:'row-'+id,k:'n3'+JSON.stringify([[4,'"outer:[]":0'],[5,id+':2']])}},{{get(a,k){{reads++;return a[k];}}}})}}));
  reads=0;queries=0;const start=performance.now();if({seed:?}==='excess')check.mounted([3]);
  const actual=check.mounted([3]);if({seed:?}==='missing')actual.forEach(row=>row.keys=[]);
- if(actual.length!==n||actual.some((row,id)=>JSON.stringify(row.keys)!==JSON.stringify(['"outer:[]"',String(id)])))process.exit(1);
+ if(actual.length!==n||actual.some((row,id)=>JSON.stringify(row.keys)!==JSON.stringify(['"outer:[]"',String(id)])))process.exit(3);
  if(queries>1||reads>n+n*(3+8*2))process.exit(2);
  console.log(JSON.stringify({{n,queries,reads,bound:n+n*(3+8*2),ms:performance.now()-start}}));
 }}
@@ -320,8 +320,8 @@ for(const n of [8,64]){{
         );
         let output = Command::new("bun").args(["-e", &script]).output().unwrap();
         assert_eq!(
-            output.status.success(),
-            seed.is_empty(),
+            output.status.code(),
+            Some(expected),
             "{seed}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
