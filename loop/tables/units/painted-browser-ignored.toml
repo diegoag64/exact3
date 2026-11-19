@@ -1,10 +1,9 @@
-builds = "Preparation compiles shared artifacts or selects generated inputs consumed by this check."
-
+prepare = "bun install --frozen-lockfile"
 check = "cargo test -p exact-painted --test browser padding_boxes_match_chromium -- --ignored --nocapture"
 
-exclusive = ["build-directory", "browser", "bun-install"]
+builds = "Preparation compiles shared artifacts or selects generated inputs consumed by this check."
 
-prepare = "bun install --frozen-lockfile"
+exclusive = ["build-directory", "browser", "bun-install"]
 
 gate = false
 

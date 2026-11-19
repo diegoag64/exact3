@@ -29,7 +29,7 @@ pub(crate) struct Repo {
 pub(crate) fn metadata_fixture(
     root: &std::path::Path,
     deadline: Option<Instant>,
-) -> Result<Option<tempfile::TempDir>, String> {
+) -> Result<Option<(tempfile::TempDir, std::path::PathBuf)>, String> {
     let checkout = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     if checkout.canonicalize().map_err(|e| e.to_string())? != root {
         return Ok(None);
@@ -62,7 +62,8 @@ pub(crate) fn metadata_fixture(
             std::os::unix::fs::symlink(source, destination).map_err(|e| e.to_string())?;
         }
     }
-    Ok(Some(storage))
+    let canonical = storage.path().canonicalize().map_err(|e| e.to_string())?;
+    Ok(Some((storage, canonical)))
 }
 
 pub(crate) const FIXTURE_WAIT: Duration = Duration::from_secs(120);
@@ -953,9 +954,8 @@ fn finish_signal_child(child: &mut std::process::Child) -> std::process::ExitSta
 #[test]
 fn failing_prepare_reports_its_command_even_when_shared() {
     let repo = Repo::new();
-    repo.write_units(&"---\nprepare = \"exit 7\"\ncheck = \"exit 0\"\ngate = true\nbudget_ms = 1000\npaths = [\"leaf\"]\n"
-            .repeat(2),
-    );
+    let row = "---\nprepare = \"exit 7\"\ncheck = \"exit 0\"\ngate = true\nbudget_ms = 1000\npaths = [\"leaf\"]\n";
+    repo.write_units(&format!("{row}{row}package = 'leaf'\n"));
     let verdict = repo.gate();
     let failures: Vec<_> = verdict.failures.iter().filter(|f| f.unit.contains("row-")).collect();
     assert_eq!(failures.len(), 2, "{verdict:?}");

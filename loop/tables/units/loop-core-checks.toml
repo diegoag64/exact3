@@ -1,15 +1,12 @@
 check = "cargo test -p exact-loop --lib tests:: -- --skip queue::tests --skip checks::tests --skip day_two:: --skip followup:: --skip receipts:: --skip hourly:: --skip tests::a_gate_that_never_publishes --skip interrupt_and_terminate_reap_the_active_group_without_receipts --test-threads=8"
+measured_ms = 50458
+budget_ms = 101000
+readings_ms = [50458, 50428, 50189, 50087, 50080]
 
 gate = true
-
-budget_ms = 101000
-
-measured_ms = 50458
 
 package = "exact-loop"
 
 paths = ["loop"]
 
 reason = "Eight fixture threads bound open descriptors. Core selection, gate accounting and lock fixtures block. Dispatcher regressions, scheduling replay and signal subprocess cleanup run in the full hourly suite."
-
-readings_ms = [50458, 50428, 50189, 50087, 50080]

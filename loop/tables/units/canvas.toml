@@ -1,12 +1,11 @@
+prepare = "bun install --frozen-lockfile && cargo build -p exact-studio-server -p exact-cli"
+check = "bun test studio/tests/canvas.test.mjs"
+
 builds = "The script can compile generated app or oracle products through Cargo."
 
 tool_build = "cargo build -p exact-studio-server -p exact-cli --bins"
 
-check = "bun test studio/tests/canvas.test.mjs"
-
 exclusive = ["build-directory", "browser", "bun-install"]
-
-prepare = "bun install --frozen-lockfile && cargo build -p exact-studio-server -p exact-cli"
 
 gate = false
 

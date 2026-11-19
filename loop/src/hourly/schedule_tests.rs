@@ -73,6 +73,7 @@ quiet = true
 check = "mkdir -p target && mkdir target/held && rmdir target/held && touch target/completed"
 gate = false
 paths = ["leaf"]
+package = "leaf"
 exclusive = ["cache:second"]
 ---
 check = "test ! -d target/held"

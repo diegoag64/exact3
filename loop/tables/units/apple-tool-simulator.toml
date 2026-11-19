@@ -1,13 +1,10 @@
 check = "cargo test -p exact-apple-tool --test simulator schema_operations_cover_records_and_every_ordered_pair"
+measured_ms = 13439
+budget_ms = 26900
+readings_ms = [13439, 12563, 12363, 12006, 12390]
 
 gate = true
-
-budget_ms = 26900
-
-measured_ms = 13439
 
 paths = ["apple", "scene"]
 
 reason = "Every single operation and ordered pair compares the Apple C reader with the scene Snapshot. This hostless product executes table revisions without compiling apps, evaluating kernel layout or running the engine."
-
-readings_ms = [13439, 12563, 12363, 12006, 12390]

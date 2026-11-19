@@ -1,6 +1,5 @@
-check = "CARGO_INCREMENTAL=0 bun test web/tests/control-differential-browser.test.mjs"
-
 prepare = "bun install --frozen-lockfile"
+check = "CARGO_INCREMENTAL=0 bun test web/tests/control-differential-browser.test.mjs"
 
 builds = "The browser check builds generated publications and replays observed control payloads through the kernel and runner."
 

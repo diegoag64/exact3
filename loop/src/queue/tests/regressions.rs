@@ -43,7 +43,7 @@ fn unowned_path_can_land_with_recorded_override_and_new_owner() {
 }
 
 #[test]
-fn removed_package_row_uses_the_merge_base_manifest() {
+fn removed_package_row_uses_the_main_manifest() {
     let (repo, options, _) = setup();
     repo.write("loop/tables/units/package-test.toml", &unit("spare", "cargo test -p spare"));
     trust_units(&repo);
@@ -138,7 +138,13 @@ fn whitespace_between_rows_requires_an_owner() {
     let a = "[[piece]]\npath='p/a'\nceiling=2\n";
     let b = "[[piece]]\npath='p/b'\nceiling=2\n";
     let rows = owners
-        .authorize("pieces.toml", &format!("{a}{b}"), &format!("{a}\n{b}"), |_, _| None)
+        .authorize(
+            "pieces.toml",
+            [&format!("{a}{b}"), &format!("{a}\n{b}")],
+            &owners,
+            || unreachable!(),
+            |_, _| None,
+        )
         .unwrap();
     assert!(!rows.is_empty(), "whitespace must not authorize an empty row set");
     assert!(rows[0].0.contains("owners.toml row p allows piece"), "{rows:?}");
@@ -177,4 +183,68 @@ fn a_record_directory_becoming_unwritable_respects_the_ref_boundary() {
             assert_eq!(fs::read_dir(&records).unwrap().count(), 0);
         }
     }
+}
+
+#[test]
+fn package_free_unit_uses_its_first_input_owner() {
+    let (repo, options, _) = setup();
+    trust_units(&repo);
+    let path = "loop/tables/units/global.toml";
+    repo.write(path, "check = 'true # edited'\ngate = false\npaths = ['leaf', 'loop']\n");
+    repo.commit();
+    let result = submit(&options);
+    assert!(result.passed, "{result:?}");
+    assert!(
+        result
+            .authorized_rows
+            .iter()
+            .any(|row| row.contains("global.toml: owners.toml row leaf allows fixture")),
+        "{result:?}"
+    );
+
+    repo.command(&["git", "reset", "--hard", "main"]);
+    repo.write(
+        path,
+        "check = 'true # table owner edits'\ngate = false\npaths = ['leaf', 'loop']\n",
+    );
+    repo.commit();
+    let mut options = options;
+    options.owner = "table".into();
+    let refused = submit_with(&options, |_, _| panic!("unowned unit reached the gate"));
+    assert!(
+        refused.failures[0].reason.contains("global.toml: owners.toml row leaf allows fixture"),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn a_unit_moved_on_main_uses_its_integrated_package_owner() {
+    let (repo, options, _) = setup();
+    let owners = fs::read_to_string(repo.directory.path().join("owners.toml")).unwrap();
+    repo.write(
+        "owners.toml",
+        &owners.replace(
+            "path = \"spare\"\nowner = \"fixture\"",
+            "path = \"spare\"\nowner = \"foreign\"",
+        ),
+    );
+    let file = "loop/tables/units/movable.toml";
+    let original =
+        "check = 'true'\ngate = false\npaths = ['leaf']\nreason = 'fixture'\npackage = 'leaf'\n";
+    repo.write(file, original);
+    trust_units(&repo);
+    let base = git(repo.directory.path(), &["rev-parse", "main"]).unwrap();
+    repo.write(file, &original.replace("package = 'leaf'", "package = 'spare'"));
+    repo.commit();
+    let main = git(repo.directory.path(), &["rev-parse", "HEAD"]).unwrap();
+    repo.command(&["git", "update-ref", "refs/heads/main", &main]);
+    repo.command(&["git", "reset", "--hard", &base]);
+    repo.write(file, &original.replace("check = 'true'", "check = 'true # edited'"));
+    repo.commit();
+    let result = submit_with(&options, |_, _| panic!("the former owner reached the gate"));
+    assert!(
+        result.failures[0].reason.contains("movable.toml: owners.toml row spare allows foreign"),
+        "{result:?}"
+    );
+    assert_eq!(git(repo.directory.path(), &["rev-parse", "main"]).unwrap(), main);
 }

@@ -1,14 +1,12 @@
-builds = "The browser fixture hooks invoke Cargo to build generated comparison inputs."
-
+prepare = "bun install --frozen-lockfile"
 check = "cargo test -p exact-static-web --test browser_fixture -- --skip seeded_active_browser_steps"
+budget_ms = 4600
+
+builds = "The browser fixture hooks invoke Cargo to build generated comparison inputs."
 
 exclusive = ["build-directory", "browser", "bun-install"]
 
-prepare = "bun install --frozen-lockfile"
-
 gate = false
-
-budget_ms = 4600
 
 package = "exact-static-web"
 

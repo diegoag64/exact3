@@ -1,6 +1,6 @@
-builds = "The script can compile generated app or oracle products through Cargo."
-
 check = "bun test ./web/tests/sources-browser.test.mjs ./web/tests/sources-requests.test.mjs ./web/tests/src3-browser.test.mjs\ntest_status=$?\nchanges=$(git --no-optional-locks status --porcelain) || exit $?\nif [ -n \"$changes\" ]; then\n    printf 'Web tests left the tree dirty:\\n%s\\n' \"$changes\" >&2\n    exit 1\nfi\nexit \"$test_status\"\n"
+
+builds = "The script can compile generated app or oracle products through Cargo."
 
 exclusive = ["build-directory", "browser"]
 

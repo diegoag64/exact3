@@ -1,4 +1,6 @@
 check = "cargo test -p exact-apple-transport"
+measured_ms = 78
+budget_ms = 200
 
 gate = true
 
@@ -7,7 +9,3 @@ package = "exact-apple-transport"
 paths = ["apple/link_table.rs"]
 
 reason = "The selected transport archive retains its independent Rust boundary."
-
-measured_ms = 78
-
-budget_ms = 200

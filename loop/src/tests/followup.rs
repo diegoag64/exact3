@@ -57,7 +57,7 @@ unavailable_exit = 77
 ---
 check = "echo 'unavailable: fixture prerequisite'; exit 77"
 gate = false
-package = "leaf"
+paths = ["leaf"]
 "#,
     );
     let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();

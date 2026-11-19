@@ -1,11 +1,9 @@
 # Processor readings_ms = [3778, 3432, 4233, 3957, 4498]
 check = "cargo test -p exact-loop --lib tests::followup"
-
-gate = true
-
+measured_ms = 4057
 budget_ms = 8200
 
-measured_ms = 4057
+gate = true
 
 package = "exact-loop"
 

@@ -1,10 +1,9 @@
-builds = "The standalone trial compiles in its own workspace and target directory."
-
+prepare = "bun install --frozen-lockfile && cargo test --locked --manifest-path trials/vectors/Cargo.toml --no-run"
 check = "cargo test --locked --manifest-path trials/vectors/Cargo.toml && cd trials/vectors && bun test geometry.test.mjs"
 
-exclusive = ["browser", "bun-install", "build:trial:vectors"]
+builds = "The standalone trial compiles in its own workspace and target directory."
 
-prepare = "bun install --frozen-lockfile && cargo test --locked --manifest-path trials/vectors/Cargo.toml --no-run"
+exclusive = ["browser", "bun-install", "build:trial:vectors"]
 
 gate = false
 

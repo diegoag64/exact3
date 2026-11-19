@@ -1,10 +1,9 @@
+prepare = "cargo build -p exact-cli --bins && cargo test -p exact-session --no-run"
+check = "EXACT_SESSION_TEST_PREBUILT=1 cargo test -p exact-session --test calls_cli hourly_the_built_carrier_reaches_home -- --ignored --nocapture"
+
 builds = "Preparation compiles shared artifacts or selects generated inputs consumed by this check."
 
 exclusive = ["build-directory"]
-
-check = "EXACT_SESSION_TEST_PREBUILT=1 cargo test -p exact-session --test calls_cli hourly_the_built_carrier_reaches_home -- --ignored --nocapture"
-
-prepare = "cargo build -p exact-cli --bins && cargo test -p exact-session --no-run"
 
 gate = false
 

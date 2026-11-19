@@ -1,10 +1,9 @@
-builds = "Preparation compiles shared artifacts or selects generated inputs consumed by this check."
-
+prepare = "bun install --frozen-lockfile"
 check = "EXACT_WEB_FEED_HOURLY=1 bun test web/tests/browser.test.mjs --test-name-pattern 'feed hourly'"
 
-exclusive = ["build-directory", "browser", "bun-install"]
+builds = "Preparation compiles shared artifacts or selects generated inputs consumed by this check."
 
-prepare = "bun install --frozen-lockfile"
+exclusive = ["build-directory", "browser", "bun-install"]
 
 gate = false
 

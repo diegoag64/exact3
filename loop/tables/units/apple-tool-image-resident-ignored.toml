@@ -1,14 +1,13 @@
+prepare = "cargo build -p exact-cli --bins"
+check = "cargo test -p exact-apple-tool --test image_resident -- --ignored --nocapture --test-threads=1"
+
 tool_build = "cargo build -p exact-cli --bins"
 
 builds = "The platform oracle builds native products and release archives."
 
-check = "cargo test -p exact-apple-tool --test image_resident -- --ignored --nocapture --test-threads=1"
-
 exclusive = ["build-directory", "simulator", "build:apple-catalogue"]
 
 prebuilt = ["cache:apple-simulator", "cache:apple-resident"]
-
-prepare = "cargo build -p exact-cli --bins"
 
 gate = false
 

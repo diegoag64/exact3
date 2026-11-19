@@ -1,14 +1,11 @@
+check = "cargo test -p exact-apple-tool -- --skip schema_operations_cover_records_and_every_ordered_pair"
+measured_ms = 414
+budget_ms = 900
+readings_ms = [413, 406, 405, 405, 414]
+
 exclusive = ["build-directory"]
 
-check = "cargo test -p exact-apple-tool -- --skip schema_operations_cover_records_and_every_ordered_pair"
-
 gate = true
-
-budget_ms = 900
-
-measured_ms = 414
-
-readings_ms = [413, 406, 405, 405, 414]
 
 # Existing-harness profile: 109 tests use 3022 processor ms without a build.
 

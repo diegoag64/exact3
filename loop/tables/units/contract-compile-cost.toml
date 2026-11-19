@@ -1,4 +1,6 @@
 check = "cargo test --locked -p contract --test compile_cost -- --test-threads=1"
+measured_ms = 2592
+budget_ms = 5200
 
 requires = ["test $(uname -s) = Darwin"]
 
@@ -11,7 +13,3 @@ paths = ["contract/cli/tests/compile-cost.toml", "apps/web-fixture/article.contr
 block_on_dependency_change = true
 
 reason = "All four workloads compile, including the article. The article and Notes ceilings include the attributed allowances in contract/cli/tests/compile-cost.toml. Repeated compilation seeds a refused cost regression. Adding the full check's 2592 measured processor ms would push the largest ordinary selection over 30000 ms."
-
-measured_ms = 2592
-
-budget_ms = 5200

@@ -1,10 +1,9 @@
+prepare = "cd semantics && bun install --frozen-lockfile"
+check = "cargo run -p contract-difftest -- shell check"
+
 builds = "Preparation compiles shared artifacts or selects generated inputs consumed by this check."
 
 exclusive = ["build-directory"]
-
-check = "cargo run -p contract-difftest -- shell check"
-
-prepare = "cd semantics && bun install --frozen-lockfile"
 
 gate = false
 

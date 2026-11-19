@@ -4,9 +4,9 @@ fn branches(file: &str, before: &str, first: &str, second: &str) -> (Repo, Submi
     let (repo, mut options, _) = setup();
     let owners = fs::read_to_string(repo.directory.path().join("owners.toml")).unwrap();
     repo.write("owners.toml", &format!("{owners}\n[[owner]]\npath='.gitattributes'\nowner='fixture'\n[[owner]]\npath='pieces.toml'\nowner='fixture'\n"));
-    let attributes =
-        fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../.gitattributes")).unwrap();
-    repo.write(".gitattributes", &format!("{attributes}{file} merge=union\n"));
+    if file != crate::units::SETTINGS && crate::units::file_unit(file).is_none() {
+        repo.write(".gitattributes", &format!("{file} merge=union\n"));
+    }
     repo.write(file, before);
     repo.commit();
     let base = git(repo.directory.path(), &["rev-parse", "HEAD"]).unwrap();
@@ -25,19 +25,17 @@ fn branches(file: &str, before: &str, first: &str, second: &str) -> (Repo, Submi
 }
 
 fn piece(growths: &str) -> String {
-    let grow = if growths.is_empty() { "[]".into() } else { format!("[\n{growths}]") };
-    format!("[[piece]]\npath='leaf'\nceiling=10\ngrow={grow}\n")
+    format!("[[piece]]\npath='leaf'\nceiling=10\ngrow=[\n{growths}]\n")
 }
 
 #[test]
 fn union_growths_land_through_the_queue() {
-    for attributes in [None, Some("pieces.toml -merge\n")] {
-        let (repo, options) = branches(
-            "pieces.toml",
-            &piece(""),
-            &piece("[2, 'first'],\n"),
-            &piece("[3, 'second'],\n"),
-        );
+    let first = piece("[2, 'first'],\n");
+    let second = piece("[3, 'second'],\n");
+    for (left, right, attributes) in
+        [(&first, &second, None), (&second, &first, Some("pieces.toml -merge\n"))]
+    {
+        let (repo, options) = branches("pieces.toml", &piece(""), left, right);
         // The queue must read main's attributes even if the caller has removed its copy.
         match attributes {
             None => fs::remove_file(repo.directory.path().join(".gitattributes")).unwrap(),
@@ -93,37 +91,12 @@ fn lane_merges_main_then_three_lanes_land_in_sequence() {
 }
 
 #[test]
-fn union_damaged_ceilings_are_refused_by_row_before_the_gate() {
+fn shared_append_is_refused_before_the_queue_gate() {
     let base = piece("[2, 'retained'],\n");
-    for (a, b, expected) in [
-        (
-            base.replace("ceiling=10", "ceiling=12"),
-            base.replace("ceiling=10", "ceiling=13"),
-            "retain existing growths",
-        ),
-        (
-            piece("").replace("ceiling=10", "ceiling=12"),
-            piece("[2, 'retained'],\n[3, 'other'],\n"),
-            "concurrent base change",
-        ),
-        (piece("[2, 'retained'],\n[3, 'other'],\n"), piece(""), "retain existing growths"),
-        (
-            piece("[2, 'retained'],\n[3, 'same'],\n"),
-            piece("[2, 'retained'],\n[3, 'same'],\n"),
-            "share an entry",
-        ),
-    ] {
-        let (repo, options) = branches("pieces.toml", &base, &a, &b);
-        let before = git(repo.directory.path(), &["rev-parse", "main"]).unwrap();
-        let result = submit_with(&options, |_, _| panic!("damaged merge reached the gate"));
-        assert!(!result.passed, "{result:?}");
-        assert!(
-            result.failures[0].reason.contains("piece[leaf]")
-                && result.failures[0].reason.contains(expected),
-            "{result:?}"
-        );
-        assert_eq!(git(repo.directory.path(), &["rev-parse", "main"]).unwrap(), before);
-    }
+    let both = piece("[2, 'retained'],\n[3, 'same'],\n");
+    let (_repo, options) = branches("pieces.toml", &base, &both, &both);
+    let result = submit_with(&options, |_, _| panic!("coalesced append reached the gate"));
+    assert!(result.failures[0].reason.contains("changes line counts"), "{result:?}");
 }
 
 #[test]
@@ -135,13 +108,12 @@ fn seeded_old_growth_damage_is_refused_before_the_queue_gate() {
         base.replace("'first'", "'edited'"),
         piece("[3, 'second'],\n"),
         piece("[3, 'second'],\n[2, 'first'],\n"),
-        piece("[2, 'first'],\n[2, 'first'],\n[3, 'second'],\n"),
     ] {
         let (repo, options) = branches("pieces.toml", &base, &valid, &seed);
         let before = git(repo.directory.path(), &["rev-parse", "main"]).unwrap();
         let result = submit_with(&options, |_, _| panic!("damaged growth reached the gate"));
         assert!(!result.passed, "{result:?}");
-        assert!(result.failures[0].reason.contains("piece[leaf]"), "{result:?}");
+        assert!(result.failures[0].reason.contains("pieces.toml"), "{result:?}");
         assert_eq!(git(repo.directory.path(), &["rev-parse", "main"]).unwrap(), before);
     }
 }
@@ -178,7 +150,7 @@ fn union_apple_scalar_edits_duplicate_keys() {
 #[test]
 fn a_fold_alone_lands_through_the_queue() {
     let base = piece("[2, 'retained'],\n");
-    let folded = piece("").replace("ceiling=10", "ceiling=12");
+    let folded = piece("").replace("ceiling=10", "ceiling=12").replace("[\n]", "[]");
     let (repo, options) = branches("pieces.toml", &base, &base, &folded);
     let result = submit(&options);
     assert!(result.passed, "{result:?}");
@@ -187,45 +159,14 @@ fn a_fold_alone_lands_through_the_queue() {
 }
 
 #[test]
-fn replay_and_exception_growth_refuse_a_fold_with_a_surviving_entry() {
-    let replay = "[shared_writers]\nceiling = 5\ngrow = []\n\n[seconds]\nceiling = 10\n";
-    let exception = "[settings.loop_exception]\nname = 'fixture'\nmeasured_ms = 40000\nheadroom_percent = 10\nreason = 'fixture'\n";
-    for (path, original, entry, changed, larger) in [
-        (
-            "loop/src/hourly/replay-ceilings.toml",
-            replay,
-            "[2, 'retained']",
-            "ceiling = 10",
-            "ceiling = 12",
-        ),
-        (
-            "loop/tables/units.toml",
-            exception,
-            "[2, 'retained']",
-            "measured_ms = 40000",
-            "measured_ms = 40002",
-        ),
-    ] {
-        let with = |entries: &str| format!("{original}grow = [\n{entries}]\n");
-        let base = with(&format!("  {entry},\n"));
-        let folded = with("").replace(changed, larger);
-        let edited = base.replace("retained", "reworded");
-        let appended = with(&format!("  {entry},\n  {},\n", entry.replace("retained", "new")));
-        for (left, right) in [
-            (&folded, &edited),
-            (&edited, &folded),
-            (&folded, &appended),
-            (&appended, &folded),
-            (&appended, &appended),
-        ] {
-            let (repo, options) = branches(path, &base, left, right);
-            let root = repo.directory.path();
-            let before = git(root, &["rev-parse", "main"]).unwrap();
-            let result = submit_with(&options, |_, _| panic!("damaged bounds reached the gate"));
-            assert!(!result.passed && result.gate.is_none(), "{result:?}");
-            assert!(result.failures[0].reason.contains(path), "{result:?}");
-            assert_eq!(git(root, &["rev-parse", "main"]).unwrap(), before);
-        }
+fn a_fold_and_an_append_refuse_in_both_parent_orders() {
+    let base = piece("[2, 'retained'],\n");
+    let fold = piece("").replace("ceiling=10", "ceiling=12").replace("[\n]", "[]");
+    let append = piece("[2, 'retained'],\n[3, 'appended'],\n");
+    for (left, right) in [(&fold, &append), (&append, &fold)] {
+        let (_repo, options) = branches("pieces.toml", &base, left, right);
+        let result = submit_with(&options, |_, _| panic!("concurrent fold reached the gate"));
+        assert!(result.failures[0].reason.contains("changes base lines"), "{result:?}");
     }
 }
 
@@ -236,7 +177,7 @@ fn recorded_timings_refuse_two_remeasurements_of_one_command() {
         format!("{{\"command\":\"fixture\",\"seconds\":{seconds},\"build_seconds\":{builds}}}\n")
     };
     for (left, right) in [(row(3, 1), row(1, 3)), (row(1, 3), row(3, 1))] {
-        let (repo, options) = branches(file, &row(1, 1), &left, &right);
+        let (repo, options) = branches(file, "", &left, &right);
         let root = repo.directory.path();
         let before = git(root, &["rev-parse", "main"]).unwrap();
         let result = submit_with(&options, |_, _| panic!("duplicate timings reached the gate"));
@@ -248,5 +189,72 @@ fn recorded_timings_refuse_two_remeasurements_of_one_command() {
             "{result:?}"
         );
         assert_eq!(git(root, &["rev-parse", "main"]).unwrap(), before);
+    }
+}
+
+#[test]
+fn union_deletion_cannot_return_when_a_neighbour_changes() {
+    let timing = |name, seconds| {
+        format!("{{\"command\":\"{name}\",\"seconds\":{seconds},\"build_seconds\":0}}")
+    };
+    for (path, deleted, old, new) in [
+        (crate::hourly::timings::FILE, timing("deleted", 1), timing("kept", 1), timing("kept", 2)),
+        (
+            "loop/tables/units.toml",
+            "selection_margin_ms = 29000".into(),
+            "simulator_limit = 2".into(),
+            "simulator_limit = 3".into(),
+        ),
+        (
+            "loop/tables/loop-exception.toml",
+            "name = 'old'".into(),
+            "reason = 'old'".into(),
+            "reason = 'new'".into(),
+        ),
+        (
+            "loop/src/hourly/replay-ceilings.toml",
+            "[measured_seconds]\nceiling = 10".into(),
+            "[seconds]\nceiling = 10".into(),
+            "[seconds]\nceiling = 12".into(),
+        ),
+    ] {
+        let base = format!("{deleted}\n{old}\n");
+        let removed = format!("{old}\n");
+        let edited = format!("{deleted}\n{new}\n");
+        for (left, right) in [(&removed, &edited), (&edited, &removed)] {
+            let (repo, options) = branches(path, &base, left, right);
+            let root = repo.directory.path();
+            let before = git(root, &["rev-parse", "main"]).unwrap();
+            let result = submit_with(&options, |_, _| panic!("{path}: deletion reached the gate"));
+            assert!(result.failures[0].reason.contains(path), "{result:?}");
+            assert_eq!(git(root, &["rev-parse", "main"]).unwrap(), before);
+        }
+    }
+}
+
+#[test]
+fn removing_a_replay_bound_is_refused_even_in_a_sole_edit() {
+    let file = crate::pieces::REPLAY;
+    let base =
+        "[seconds]\nceiling=10\n[shared_writers]\nceiling=2\n[measured_seconds]\nceiling=8\n";
+    let removed = base.split("[measured_seconds]").next().unwrap();
+    let (_repo, options) = branches(file, base, base, removed);
+    let result = submit_with(&options, |_, _| panic!("missing replay bound reached the gate"));
+    assert!(
+        result.failures[0].reason.contains("replay-ceilings.toml#measured_seconds"),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn command_edits_cannot_pick_up_readings_made_for_the_old_command() {
+    let file = "loop/tables/units/measured.toml";
+    let base = "check = 'true # old'\nmeasured_ms = 5\nbudget_ms = 100\nreadings_ms = [1,2,3,4,5]\ngate = true\npaths = ['leaf']\n";
+    let command = base.replace("# old", "# new");
+    let measured = base.replace("[1,2,3,4,5]", "[2,3,4,5,5]");
+    for (left, right) in [(&command, &measured), (&measured, &command)] {
+        let (_repo, options) = branches(file, base, left, right);
+        let result = submit_with(&options, |_, _| panic!("unmeasured command reached the gate"));
+        assert!(result.failures[0].reason.contains("remeasure"), "{result:?}");
     }
 }

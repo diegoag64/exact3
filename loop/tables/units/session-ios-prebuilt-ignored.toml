@@ -1,6 +1,6 @@
-tool_build = "cargo build -p exact-cli --bins"
-
 check = "cargo test -p exact-session-ios --test prebuilt -- --ignored --test-threads=1"
+
+tool_build = "cargo build -p exact-cli --bins"
 
 builds = "The integration test builds native host or carrier products."
 

@@ -1,10 +1,10 @@
+check = "cargo test -p exact-session-verify -- --ignored hourly_"
+
 tool_build = "cargo build --release -p exact-cli --bin exact"
 
 builds = "The verifier opens real CLI products and may compile their host tools."
 
 exclusive = ["build-directory"]
-
-check = "cargo test -p exact-session-verify -- --ignored hourly_"
 
 gate = false
 

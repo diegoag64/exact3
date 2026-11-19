@@ -11,8 +11,8 @@ pub(crate) mod history;
 
 // Bump when a passing receipt could mean something different under the new
 // input projection or execution rules. Revision checks use their own cache.
-const GATE_VERSION: &str = "unit-inputs-v10";
-// Receipt compatibility unit-inputs-v10 4b96aede656ba3f14e8e264cf2b92604d2ac4f8df938de4188cc7b1780d5f093
+const GATE_VERSION: &str = "unit-inputs-v11";
+// Receipt compatibility unit-inputs-v11 773219b2f43615d12b0da8a8a7dcf2abbbb1804a777665070a98a4e5ba6bcd25
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Key {

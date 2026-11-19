@@ -1,15 +1,12 @@
 check = "cargo test -p exact-static-web --lib --bins"
+measured_ms = 1760
+budget_ms = 3600
+readings_ms = [1760, 1465, 1632, 1550, 1549]
 
 gate = true
-
-budget_ms = 3600
-
-measured_ms = 1760
 
 package = "exact-static-web"
 
 paths = ["web", "apps", "contract/corpus", "engine", "model", "runner"]
 
 reason = "Small web refusals, retained defect seeds, binding work checks and fixture byte ratchets block; corpus and publication matrices run hourly."
-
-readings_ms = [1760, 1465, 1632, 1550, 1549]

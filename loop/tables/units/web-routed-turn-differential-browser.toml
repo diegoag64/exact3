@@ -1,6 +1,5 @@
-check = "CARGO_INCREMENTAL=0 bun test web/tests/routed-turn-differential-browser.test.mjs"
-
 prepare = "bun install --frozen-lockfile"
+check = "CARGO_INCREMENTAL=0 bun test web/tests/routed-turn-differential-browser.test.mjs"
 
 builds = "The browser check builds generated publications and replays routed turns through the runner."
 

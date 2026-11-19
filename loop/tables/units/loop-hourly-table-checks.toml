@@ -4,6 +4,6 @@ gate = false
 
 whole_tables = true
 
-paths = ["."]
+paths = ["loop", "."]
 
 reason = "The exhaustive oracle, real-table policy, scaled work bounds and schedule replay run hourly."

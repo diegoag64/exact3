@@ -1,4 +1,6 @@
 check = "cargo test -p exact-session-ios --test notes -- --ignored"
+measured_ms = 32918
+budget_ms = 65900
 
 exclusive = ["simulator"]
 
@@ -13,7 +15,3 @@ paths = ["tools/browser/cargo.rs", "apple", "session/ios", "session/host", "engi
 reason = "The resident iOS host conformance check creates and deletes a simulator."
 
 requires = ["xcrun --find simctl"]
-
-measured_ms = 32918
-
-budget_ms = 65900

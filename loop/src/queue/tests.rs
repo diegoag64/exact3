@@ -376,15 +376,16 @@ fn papercut_row_boundaries_duplicates_and_unknown_keys_fall_back_to_the_file_own
         (a.to_string(), format!("{a}unknown=1\n"), "table"),
         (format!("{a}{b}"), format!("{b}{a}"), "table"),
     ] {
-        let rows = owners.authorize("pieces.toml", &before, &after, |_, _| None).unwrap();
+        let rows = owners.authorize("pieces.toml", [&before, &after], &owners, || unreachable!(), |_, _| None).unwrap();
         assert_eq!(rows[0].1, expected, "{rows:?}");
     }
     let base = "[[shared]]\nfile='pieces.toml'\narray='piece'\nkey='path'\n[[owner]]\npath='p'\nowner='piece'\n";
     let rows = owners
         .authorize(
             "owners.toml",
-            base,
-            &format!("{base}[[owner]]\npath='p/sub'\nowner='piece'\n"),
+            [base, &format!("{base}[[owner]]\npath='p/sub'\nowner='piece'\n")],
+            &owners,
+            || unreachable!(),
             |_, _| None,
         )
         .unwrap();

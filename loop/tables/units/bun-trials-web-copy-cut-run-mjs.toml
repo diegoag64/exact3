@@ -1,10 +1,9 @@
-builds = "The script can compile generated app or oracle products through Cargo."
-
+prepare = "bun install --frozen-lockfile"
 check = "bun trials/web-copy-cut/run.mjs"
 
-exclusive = ["browser", "bun-install", "build:trial:web-copy-cut"]
+builds = "The script can compile generated app or oracle products through Cargo."
 
-prepare = "bun install --frozen-lockfile"
+exclusive = ["browser", "bun-install", "build:trial:web-copy-cut"]
 
 gate = false
 

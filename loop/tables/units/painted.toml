@@ -1,8 +1,7 @@
 check = "cargo test -p exact-painted"
+budget_ms = 1000
 
 gate = false
-
-budget_ms = 1000
 
 package = "exact-painted"
 

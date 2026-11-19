@@ -1,6 +1,6 @@
-builds = "The platform oracle builds native products and release archives."
-
 check = "cargo test -p exact-apple-tool --lib --test resident_sources prebuilt -- --ignored --test-threads=1"
+
+builds = "The platform oracle builds native products and release archives."
 
 exclusive = ["build-directory", "cache:apple-simulator", "build:apple-catalogue", "checkout"]
 

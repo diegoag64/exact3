@@ -18,6 +18,7 @@ mod budget;
 mod legacy;
 
 pub(crate) const SETTINGS: &str = "loop/tables/units.toml";
+pub(crate) const EXCEPTION: &str = "loop/tables/loop-exception.toml";
 const KEYS: &str = "whole_tables cargo_inputs check gate paths package block_on_dependency_change prepare reason requires unavailable_exit awaited budget_ms measured_ms readings_ms max_format_files exclusive quiet warm builds build_prepare hourly_seconds tool_build publishes prebuilt simulator_slots";
 
 type Command<'a> = (Option<&'a str>, &'a str);
@@ -93,6 +94,10 @@ impl Unit {
         (self.prepare.as_deref(), &self.check)
     }
 
+    pub(crate) fn measurement(&self) -> (Command<'_>, [Option<u64>; 2], Option<[u64; 5]>) {
+        (self.command(), [self.measured_ms, self.budget_ms], self.readings_ms)
+    }
+
     pub(crate) fn price(&self) -> u64 {
         self.measured_ms.or(self.budget_ms).unwrap()
     }
@@ -109,7 +114,7 @@ impl Unit {
     pub(crate) fn reads_unit_file(&self, path: &str) -> bool {
         self.whole_tables
             || self.source.as_deref() == Some(path)
-            || self.paths.iter().any(|p| p == "loop/tables/units")
+            || self.paths.iter().any(|p| p == "loop/tables/units" || p == path)
     }
 
     /// True blocks; false is hourly. Discovery refuses a unit without one.
@@ -203,7 +208,6 @@ const EVERY_PATH_MS: u64 = 3000;
 #[serde(default, deny_unknown_fields)]
 struct Settings {
     selection_margin_ms: Option<u64>,
-    loop_exception: Option<BudgetException>,
     hourly_builds: BTreeMap<String, String>,
     hourly_resources: BTreeMap<String, Vec<String>>,
     hourly_tools: BTreeMap<String, String>,
@@ -287,10 +291,14 @@ impl Units {
         if !(1..=30000).contains(&selection_margin_ms) {
             return Err("selection_margin_ms must be within 1..30000".into());
         }
-        if settings.loop_exception.as_ref().is_some_and(|e| {
+        let exception: Option<BudgetException> = read(root, EXCEPTION)?
+            .map(|text| toml::from_str(&text).map_err(|e| format!("{EXCEPTION}: {e}")))
+            .transpose()?;
+        if exception.as_ref().is_some_and(|e| {
             e.name.trim().is_empty()
                 || e.reason.trim().is_empty()
                 || e.measured_ms <= 30000
+                || e.grow.iter().collect::<BTreeSet<_>>().len() != e.grow.len()
                 || e.grow.iter().any(|(ms, reason)| *ms == 0 || reason.trim().is_empty())
                 || e.grow
                     .iter()
@@ -298,12 +306,14 @@ impl Units {
                     .is_none()
                 || !(1..=25).contains(&e.headroom_percent)
         }) {
-            return Err(format!("{SETTINGS}: settings need a named loop exception with reason, measured_ms over 30000, positive grow entries with reasons, and headroom_percent within 1..=25"));
+            return Err(format!("{EXCEPTION}: state a named loop exception with reason, measured_ms over 30000, positive grow entries with reasons, and headroom_percent within 1..=25"));
         }
         for file in toml_files(root, "loop/tables/units")? {
             let id = file_unit(&file)
-                .filter(|n| !n.is_empty() && *n != "all")
-                .ok_or_else(|| format!("{file}: choose a unit name"))?;
+                .filter(|n| *n != "all" && n.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+                    && n.split('-').all(|part| !part.is_empty()
+                        && part.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())))
+                .ok_or_else(|| format!("{file}: choose a unit name matching [a-z][a-z0-9]*(-[a-z0-9]+)* other than all"))?;
             let text = read(root, &file)?.ok_or_else(|| format!("{file}: disappeared"))?;
             let row: toml::Table = toml::from_str(&text).map_err(|e| format!("{file}: {e}"))?;
             if let Some(key) =
@@ -312,6 +322,13 @@ impl Units {
                 return Err(format!("{file}: unknown key {key:?}; see loop/README.md"));
             }
             units.push(unit(&file, id.into(), &toml::Value::Table(row), measuring, &settings)?);
+        }
+        let mut identities = HashMap::new();
+        for unit in &units {
+            let file = unit.source.as_deref().unwrap();
+            if let Some(first) = identities.insert(unit.copy_signature(), file) {
+                return Err(format!("{first} and {file}: duplicate unit package, prepare and check; keep one declaration"));
+            }
         }
         let mut copy_rows = BTreeMap::new();
         for file in toml_files(root, "copied")? {
@@ -324,36 +341,34 @@ impl Units {
             }
             copy_rows.insert(file, rows);
         }
-        if settings.hourly_tools.keys().any(|c| !units.iter().any(|u| &u.check == c)) {
+        let commands: BTreeSet<_> = units.iter().map(|u| &u.check).collect();
+        if !settings.hourly_tools.keys().all(|c| commands.contains(c)) {
             return Err("settings.hourly_tools: name an existing command".into());
         }
-        for (command, reason) in &settings.hourly_builds {
-            if reason.trim().is_empty() || !units.iter().any(|u| &u.check == command) {
-                return Err(
-                    "settings.hourly_builds: each command needs a row and a nonempty reason".into(),
-                );
-            }
-            for u in units.iter_mut().filter(|u| &u.check == command) {
+        if !settings.hourly_builds.iter().all(|(c, r)| commands.contains(c) && !r.trim().is_empty())
+        {
+            return Err("settings.hourly_builds: name existing commands and state reasons".into());
+        }
+        if !settings
+            .hourly_resources
+            .iter()
+            .all(|(c, rs)| commands.contains(c) && rs.iter().all(|r| !r.trim().is_empty()))
+        {
+            return Err(
+                "settings.hourly_resources: name existing commands and list nonempty resources"
+                    .into(),
+            );
+        }
+        for u in &mut units {
+            if let Some(reason) = settings.hourly_builds.get(&u.check) {
                 u.builds = Some(reason.clone());
                 u.quiet |= u.gate();
                 u.exclusive.push("build-directory".into());
             }
-        }
-        for (command, resources) in &settings.hourly_resources {
-            if resources.iter().any(|r| r.trim().is_empty())
-                || !units.iter().any(|u| &u.check == command)
-            {
-                return Err(
-                    "settings.hourly_resources: name an existing command and nonempty resource names"
-                        .into(),
-                );
-            }
-            for u in units.iter_mut().filter(|u| &u.check == command) {
-                u.exclusive = resources.clone();
+            if let Some(resources) = settings.hourly_resources.get(&u.check) {
+                u.exclusive.clone_from(resources);
                 u.quiet |= u.gate() && u.builds.is_some();
             }
-        }
-        for u in &mut units {
             if crate::hourly::artifacts::shared_writer(u)
                 && !u.exclusive.iter().any(|r| r == "build-directory")
             {
@@ -436,7 +451,7 @@ impl Units {
             metadata_seconds,
             build,
             copy_rows,
-            exception: settings.loop_exception,
+            exception,
             selection_margin_ms,
             simulator_limit,
         })
@@ -705,17 +720,9 @@ fn packages(root: &Path, deadline: Option<Instant>) -> Result<Packages, String> 
         return Ok((BTreeMap::new(), PathBuf::new()));
     }
     #[cfg(test)]
-    let workspace = root;
+    let (workspace, fixture) = (root, crate::tests::metadata_fixture(root, deadline)?);
     #[cfg(test)]
-    let fixture = crate::tests::metadata_fixture(root, deadline)?;
-    #[cfg(test)]
-    let mirror = fixture
-        .as_ref()
-        .map(|directory| directory.path().canonicalize())
-        .transpose()
-        .map_err(|e| e.to_string())?;
-    #[cfg(test)]
-    let root = mirror.as_deref().unwrap_or(root);
+    let root = fixture.as_ref().map_or(root, |(_, path)| path.as_path());
     let text =
         capture(root, &["cargo", "metadata", "--format-version", "1", "--offline"], &[], deadline)?;
     let metadata: Metadata =
@@ -737,20 +744,18 @@ fn packages(root: &Path, deadline: Option<Instant>) -> Result<Packages, String> 
         let dependencies = edges.get(id).into_iter().flatten();
         let dependencies =
             dependencies.filter_map(|d| local.get(d).map(|p| p.name.clone())).collect();
-        let member = metadata.workspace_members.contains(id);
         let manifest: toml::Value = toml::from_str(
             &std::fs::read_to_string(&package.manifest_path).map_err(|e| e.to_string())?,
         )
         .map_err(|e| e.to_string())?;
         let mut workspace_keys = BTreeSet::new();
         inherited(&manifest, &mut workspace_keys);
-        let edition = package.edition.clone();
         packages.insert(
             package.name.clone(),
             Package {
                 directory,
-                member,
-                edition,
+                member: metadata.workspace_members.contains(id),
+                edition: package.edition.clone(),
                 targets,
                 dependencies,
                 closure: OnceLock::new(),
@@ -765,22 +770,21 @@ fn packages(root: &Path, deadline: Option<Instant>) -> Result<Packages, String> 
 }
 
 fn toml_files(root: &Path, directory: &str) -> Result<Vec<String>, String> {
-    let mut files = Vec::new();
-    match std::fs::read_dir(root.join(directory)) {
-        Ok(entries) => {
-            for entry in entries {
-                let entry = entry.map_err(|e| format!("{directory}: {e}"))?;
-                let name = entry.file_name();
-                if let Some(name) = name.to_str().filter(|n| n.ends_with(".toml")) {
-                    if !entry.file_type().map_err(|e| e.to_string())?.is_file() {
-                        return Err(format!("{directory}/{name}: use a regular file"));
-                    }
-                    files.push(format!("{directory}/{name}"));
-                }
-            }
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+    let entries = match std::fs::read_dir(root.join(directory)) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(format!("{directory}: {e}")),
+    };
+    let mut files = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("{directory}: {e}"))?;
+        let file = format!("{directory}/{}", entry.file_name().to_string_lossy());
+        let kind = entry.file_type().map_err(|e| format!("{file}: {e}"))?;
+        let toml = file.ends_with(".toml");
+        if !kind.is_file() && (toml || directory == "loop/tables/units" && kind.is_dir()) {
+            return Err(format!("{file}: replace the directory or link with a regular unit file"));
+        }
+        files.extend(toml.then_some(file));
     }
     files.sort();
     Ok(files)

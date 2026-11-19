@@ -1,6 +1,6 @@
-builds = "The script can compile generated app or oracle products through Cargo."
-
 check = "bun test ./apple/tool/tests/typography/letter-browser.test.mjs"
+
+builds = "The script can compile generated app or oracle products through Cargo."
 
 exclusive = ["build-directory", "browser"]
 

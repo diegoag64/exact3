@@ -414,9 +414,12 @@ fn overlapping_non_package_paths_are_bounded_and_identical_commands_count_once()
         &rows.replace("gate = true\nbudget_ms = 15000", "gate = false\nbudget_ms = 15000"),
     );
     assert!(repo.units().budget_report().1.is_empty());
-    repo.write_units(&rows.replace("true # child", "true # parent").replace("15000", "16000"));
+    let shared = rows
+        .replace("true # child", "true # parent")
+        .replace("paths = ['data/child']", "paths = ['data/child']\npackage = 'leaf'");
+    repo.write_units(&shared.replace("15000", "16000"));
     assert!(repo.units().budget_report().1.is_empty());
-    repo.write_units(&rows.replace("true # child", "true # parent"));
+    repo.write_units(&shared);
     assert!(repo.units().budget_report().1.iter().any(|e| e.contains("identical commands")));
 }
 

@@ -11,8 +11,13 @@ fn limits(text: &str) -> (u64, u64) {
 }
 
 fn bound(text: &str, name: &str) -> u64 {
-    let rows = crate::pieces::records(crate::pieces::REPLAY, text).unwrap();
-    rows[&format!("{}#{name}", crate::pieces::REPLAY)].total.unwrap() as u64
+    let [seconds, writers, measured] = crate::pieces::replay_bounds(text).unwrap();
+    (match name {
+        "seconds" => seconds,
+        "shared_writers" => writers,
+        "measured_seconds" => measured,
+        _ => panic!("unknown replay bound {name}"),
+    }) as u64
 }
 
 fn recorded_duration<'a>(
@@ -538,7 +543,7 @@ fn merge_records(legacy: bool) {
                         "check = 'cargo test -p leaf --lib merge_{tier}_{branch}'\ngate = {blocking}\npaths = ['leaf']\n{price}"));
                 }
             }
-            repo.write(units, &format!("[settings.loop_exception]\nname = 'fixture'\nreason = 'fixture'\nmeasured_ms = 40000\nheadroom_percent = 10\ngrow = [\n{budget}]\n"));
+            repo.write(crate::units::EXCEPTION, &format!("name = 'fixture'\nreason = 'fixture'\nmeasured_ms = 40000\nheadroom_percent = 10\ngrow = [\n{budget}]\n"));
             repo.write(readme, include_str!("../../README.md"));
         }
     };

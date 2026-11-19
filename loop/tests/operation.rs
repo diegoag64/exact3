@@ -54,7 +54,17 @@ fn measure_writes_five_readings_and_only_budget_values_and_failed_checks_write_n
         1,
     );
     let actual = std::fs::read_to_string(&path).unwrap();
-    assert!(actual.starts_with(&expected));
+    let declaration = actual.lines().collect::<Vec<_>>();
+    assert_eq!(declaration[0], "# preserve bytes");
+    assert_eq!(declaration[1], "check = 'true' # unchanged");
+    assert_eq!(declaration[2], format!("measured_ms  =  {largest} # reading"));
+    assert_eq!(declaration[3], format!("budget_ms = {} # headroom", row["budget_ms"]));
+    assert!(declaration[4].starts_with("readings_ms = "), "{actual}");
+    for input in
+        expected.lines().filter(|line| line.starts_with("gate") || line.starts_with("paths"))
+    {
+        assert!(actual.contains(input), "{actual}");
+    }
     let recorded: toml::Table = toml::from_str(&actual).unwrap();
     assert_eq!(
         serde_json::to_value(&recorded["readings_ms"]).unwrap().as_array().unwrap(),

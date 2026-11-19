@@ -1,8 +1,10 @@
+check = "cargo test -p exact-session-ios --test cli -- --ignored --test-threads=1"
+measured_ms = 7160
+budget_ms = 14400
+
 tool_build = "cargo build -p exact-cli --bins"
 
 builds = "The platform oracle builds native products through Cargo."
-
-check = "cargo test -p exact-session-ios --test cli -- --ignored --test-threads=1"
 
 exclusive = ["simulator", "build:apple-catalogue"]
 
@@ -17,7 +19,3 @@ paths = ["apple", "session/ios", "cli/src/session.rs", "session/tests/support/wa
 reason = "The shared notes CLI walk, the list fixture's `scroll ios` and `clock ios`, and partial-launch cleanup create and delete their own simulators."
 
 requires = ["xcrun --find simctl"]
-
-measured_ms = 7160
-
-budget_ms = 14400

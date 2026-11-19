@@ -1,12 +1,10 @@
 check = "cargo test -p exact-loop --lib hourly::artifact_tests -- --skip hourly::artifact_tests::dispatcher_law_counts_commands_and_artifacts_at_eightfold_sizes"
+measured_ms = 14281
+budget_ms = 28600
 
 gate = true
 
 paths = ["loop", "tools/browser/cargo.rs"]
-
-measured_ms = 14281
-
-budget_ms = 28600
 
 # Mac figures retained until this partition is remeasured there.
 

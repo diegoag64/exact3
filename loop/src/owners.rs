@@ -1,5 +1,5 @@
 //! Longest path-prefix ownership; the queue trusts the table on main.
-use crate::{under, validate_path};
+use crate::{under, units::Unit, validate_path};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -58,49 +58,59 @@ impl Owners {
     pub(crate) fn authorize(
         &self,
         file: &str,
-        before: &str,
-        after: &str,
+        [before, after]: [&str; 2],
+        merged: &Self,
+        submission: impl FnOnce() -> Result<String, String>,
         package: impl Fn(&str, bool) -> Option<String>,
     ) -> Result<Vec<(String, String)>, String> {
-        let mut paths = vec![(file.to_string(), file.to_string())];
         if crate::units::file_unit(file).is_some() {
-            paths.clear();
-            for (text, old) in [(before, true), (after, false)] {
-                if text.is_empty() {
+            let parse = |text: &str| match text {
+                "" => Ok(Unit::default()),
+                _ => toml::from_str(text).map_err(|e| format!("ownership: {file}: {e}")),
+            };
+            let (before, after) = (parse(before)?, parse(after)?);
+            let measurement = after.measurement();
+            if measurement != before.measurement()
+                && measurement != parse(&submission()?)?.measurement()
+            {
+                return Err(format!("merge-conflict: {file}: remeasure the command atop main"));
+            }
+            let mut rows = Vec::new();
+            for (revision, unit, owners) in [("main", before, self), ("merged", after, merged)] {
+                if unit.check.is_empty() {
                     continue;
                 }
-                let row: toml::Table = toml::from_str(text).map_err(|e| format!("{file}: {e}"))?;
-                let path = match row.get("package") {
-                    Some(name) => name.as_str().and_then(|name| package(name, old)).ok_or_else(|| {
-                        let revision = if old { "base" } else { "submitted" };
-                        format!("ownership: {file}: package {name} does not resolve in the {revision} revision; correct its package or manifest")
+                let path = match unit.package {
+                    Some(name) => package(&name, revision == "main").ok_or_else(|| {
+                        format!("ownership: {file}: package {name} does not resolve in {revision}; correct its package or manifest")
                     })?,
-                    None => file.into(),
+                    None => unit.paths.into_iter().next().ok_or_else(|| {
+                        format!("ownership: {file}: declare a package or a first path")
+                    })?,
                 };
-                let entry = (file.to_string(), path);
-                if !paths.contains(&entry) {
-                    paths.push(entry);
-                }
+                rows.push(owners.permission(file, path.trim_end_matches('/')));
             }
-            if paths.is_empty() {
-                paths.push((file.into(), file.into()));
-            }
-        } else if let Some(spec) = self.shared.iter().find(|s| s.matches(file)) {
-            if let Some(rows) = spec.changes(before, after) {
-                paths =
-                    rows.into_iter().map(|p| (format!("{file}#{}[{p}]", spec.array), p)).collect();
-            }
+            rows.dedup();
+            return Ok(rows);
         }
-        Ok(paths
-            .into_iter()
-            .map(|(label, path)| match self.row(&path) {
-                Ok(row) => (
-                    format!("{label}: owners.toml row {} allows {}", row.path, row.owner),
-                    row.owner.clone(),
-                ),
-                Err(reason) => (format!("{label}: {reason}"), String::new()),
-            })
-            .collect())
+        let shared = self.shared.iter().find(|spec| spec.matches(file));
+        if let Some((spec, rows)) = shared.and_then(|s| Some((s, s.changes(before, after)?))) {
+            return Ok(rows
+                .into_iter()
+                .map(|p| self.permission(&format!("{file}#{}[{p}]", spec.array), &p))
+                .collect());
+        }
+        Ok(vec![self.permission(file, file)])
+    }
+
+    fn permission(&self, label: &str, path: &str) -> (String, String) {
+        match self.row(path) {
+            Ok(row) => (
+                format!("{label}: owners.toml row {} allows {}", row.path, row.owner),
+                row.owner.clone(),
+            ),
+            Err(reason) => (format!("{label}: {reason}"), String::new()),
+        }
     }
 }
 

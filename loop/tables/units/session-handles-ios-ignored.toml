@@ -1,12 +1,11 @@
-builds = "Preparation compiles shared artifacts or selects generated inputs consumed by this check."
-
+prepare = "cargo build -p exact-cli --bins && cargo test -p exact-session --test handles_ios --no-run"
 check = "EXACT_SESSION_TEST_PREBUILT=1 cargo test -p exact-session --test handles_ios -- --ignored --nocapture"
+
+builds = "Preparation compiles shared artifacts or selects generated inputs consumed by this check."
 
 exclusive = ["build-directory", "simulator", "build:apple-catalogue"]
 
 prebuilt = ["cache:apple-simulator", "cache:apple-resident"]
-
-prepare = "cargo build -p exact-cli --bins && cargo test -p exact-session --test handles_ios --no-run"
 
 gate = false
 

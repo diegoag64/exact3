@@ -1,12 +1,11 @@
-builds = "The platform oracle builds native products and release archives."
-
+prepare = '''cargo build -p exact-apple-tool --release --examples --config apple/tool/release.toml && cargo rustc -p exact-apple-session --release --lib --crate-type staticlib --config apple/tool/release.toml && cargo rustc -p exact-apple-development --release --lib --crate-type staticlib --config apple/tool/release.toml && cargo run -p exact-apple-tool -- prebuild device'''
 check = "cargo test -p exact-apple-tool --test ratchets -- --ignored"
+
+builds = "The platform oracle builds native products and release archives."
 
 exclusive = ["build-directory", "build:apple-catalogue", "target/skelios/device-hello-release", "target/skelios/device-notes-release"]
 
 prebuilt = ["cache:apple-device"]
-
-prepare = '''cargo build -p exact-apple-tool --release --examples --config apple/tool/release.toml && cargo rustc -p exact-apple-session --release --lib --crate-type staticlib --config apple/tool/release.toml && cargo rustc -p exact-apple-development --release --lib --crate-type staticlib --config apple/tool/release.toml && cargo run -p exact-apple-tool -- prebuild device'''
 
 gate = false
 

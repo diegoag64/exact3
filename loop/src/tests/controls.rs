@@ -75,10 +75,10 @@ fn workspace_dependency_entry_selects_its_users_and_their_closure() {
 fn profile_and_global_setting_changes_refuse_every_old_receipt() {
     for (path, text) in [
         ("Cargo.toml", "[workspace]\nmembers = ['leaf', 'app', 'spare']\nresolver = '2'\n[profile.test]\nopt-level = 1\n".to_string()),
-        ("loop/tables/units.toml", format!("[settings.loop_exception]\nname = 'fixture'\nmeasured_ms = 31000\nheadroom_percent = 15\nreason = 'The fixture exercises global settings.'\n{TABLE}")),
+        (crate::units::EXCEPTION, LOOP_EXCEPTION.to_string()),
     ] {
         let repo = fixture();
-        if path.ends_with("units.toml") { repo.write_units(&text); } else { repo.write(path, &text); }
+        repo.write(path, &text);
         let result = repo.gate();
         assert!(result.passed, "{result:?}");
         assert_eq!(result.cost.units_reused, 0, "{result:?}");
@@ -128,14 +128,14 @@ fn copied_rows_and_explicit_control_readers_keep_unrelated_receipts() {
 }
 
 /// The loop exception as the table states it; the fixture's two loop rows measure 31000 ms.
-const LOOP_EXCEPTION: &str = "[settings.loop_exception]\nname = 'loop-fixture'\nmeasured_ms = 31000\nheadroom_percent = 15\nreason = 'Required correctness partitions exceed the ordinary bound.'\n";
+const LOOP_EXCEPTION: &str = "name = 'loop-fixture'\nmeasured_ms = 31000\nheadroom_percent = 15\nreason = 'Required correctness partitions exceed the ordinary bound.'\n";
 const LOOP_ROWS: &str = "---\ncheck = 'true # first'\ngate = true\nbudget_ms = 32000\nmeasured_ms = 16000\npaths = ['loop']\n---\ncheck = 'true # second'\ngate = true\nbudget_ms = 30000\nmeasured_ms = 15000\npaths = ['loop']\n";
 
 #[test]
 fn a_loop_exception_is_named_on_reuse_and_never_bounds_another_path() {
     let repo = Repo::new();
-    let table = &format!("{LOOP_EXCEPTION}{LOOP_ROWS}");
-    repo.write_units(table);
+    repo.write(crate::units::EXCEPTION, LOOP_EXCEPTION);
+    repo.write_units(LOOP_ROWS);
     let mut options = repo.options();
     options.budget = Duration::from_secs(30);
     for _ in 0..2 {
@@ -145,13 +145,16 @@ fn a_loop_exception_is_named_on_reuse_and_never_bounds_another_path() {
         assert_eq!(result.budget_ms, 131300);
     }
     repo.write("data/value", "input");
-    repo.write_units(&table.replace("['loop']", "['data']"));
+    repo.write_units(&LOOP_ROWS.replace("['loop']", "['data']"));
     let errors = repo.units().budget_report().1;
     assert!(errors
         .iter()
         .any(|e| e.starts_with("data: blocking measurements sum to 31000 ms; ceiling 30000 ms")));
     for frozen in ["headroom_percent = 0", "headroom_percent = 26"] {
-        repo.write_units(&table.replace("headroom_percent = 15", frozen));
+        repo.write(
+            crate::units::EXCEPTION,
+            &LOOP_EXCEPTION.replace("headroom_percent = 15", frozen),
+        );
         assert!(Units::load(repo.directory.path(), None).is_err(), "{frozen}");
     }
 }
@@ -165,13 +168,14 @@ fn a_measurement_rising_within_the_loop_bound_lands() {
             &format!("{}\nmeasured_ms = {ms}", (ms * 2).div_ceil(100) * 100),
         )
     };
-    repo.write_units(&format!("{LOOP_EXCEPTION}{}", remeasured(15500)));
+    repo.write(crate::units::EXCEPTION, LOOP_EXCEPTION);
+    repo.write_units(&remeasured(15500));
     assert_eq!(
         repo.units().budget_report().1,
         Vec::<String>::new(),
         "a true reading within the bound"
     );
-    repo.write_units(&format!("{LOOP_EXCEPTION}{}", remeasured(25000)));
+    repo.write_units(&remeasured(25000));
     assert!(
         repo.units().budget_report().1.iter().any(|e| e.starts_with("loop: ")),
         "a rise past the bound"
@@ -281,4 +285,27 @@ fn direct_unit_directory_readers_follow_edits_without_widening_other_units() {
         &["true # leaf", "true # tables", "true # shard coverage"],
         &["true # shard coverage"],
     );
+}
+
+#[test]
+fn an_explicit_unit_file_input_selects_its_reader_and_invalidates_its_receipt() {
+    let repo = fixture();
+    let target = "loop/tables/units/inspected.toml";
+    let reader = "loop/tables/units/reader.toml";
+    let inspected = "check = 'true # inspected'\ngate = false\npaths = ['spare']\n";
+    repo.write(target, inspected);
+    repo.write(reader, &format!("check = 'true # explicit reader'\ngate = true\nbudget_ms = 1000\nmeasured_ms = 1\npaths = ['{target}']\n"));
+    repo.commit();
+    let mut all = repo.options();
+    all.all = true;
+    let command = "true # explicit reader";
+    let key = crate::receipt::component(command);
+    let first = gate(&all);
+    assert!(first.passed, "{first:?}");
+    assert!(first.passed_units.iter().any(|p| p.key.command == key && !p.reused), "{first:?}");
+    let warm = gate(&all);
+    assert!(warm.passed_units.iter().any(|p| p.key.command == key && p.reused), "{warm:?}");
+
+    repo.write(target, &format!("{inspected}reason = 'The inspected input changed.'\n"));
+    check(&repo, &[command, "true # tables"], &[command]);
 }

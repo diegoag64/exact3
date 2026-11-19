@@ -4,4 +4,4 @@ gate = false
 
 paths = [".gitattributes", "loop"]
 
-reason = "Configured commit identity runs hourly; merge composition, owner checks, the ref update and its preceding record stay blocking."
+reason = "Configured commit identity and unit-file merge composition run hourly. Queue authorization, the ref update and its preceding record stay blocking."

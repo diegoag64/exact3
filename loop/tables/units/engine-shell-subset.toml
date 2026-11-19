@@ -1,10 +1,9 @@
+check = "cargo test -p exact-engine-shell -- --skip generated_ --skip commands_clock_boundary_and_early_then_mutations_fail_the_same_comparison --skip an_unrelated_snapshot_mutation_on_a_law_exempted_schedule_fails --skip ordinary_tree_update_at_ten_a_thousand_and_ten_thousand_rows --skip whole_tree_and_candidate_clone_work_at_ten_a_thousand_and_ten_thousand_rows"
+budget_ms = 5700
+
 exclusive = ["build-directory"]
 
-check = "cargo test -p exact-engine-shell -- --skip generated_ --skip commands_clock_boundary_and_early_then_mutations_fail_the_same_comparison --skip an_unrelated_snapshot_mutation_on_a_law_exempted_schedule_fails --skip ordinary_tree_update_at_ten_a_thousand_and_ten_thousand_rows --skip whole_tree_and_candidate_clone_work_at_ten_a_thousand_and_ten_thousand_rows"
-
 gate = false
-
-budget_ms = 5700
 
 package = "exact-engine-shell"
 

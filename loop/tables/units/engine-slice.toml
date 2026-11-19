@@ -1,13 +1,10 @@
 check = "cargo test -p exact-engine-slice"
+measured_ms = 196
+budget_ms = 400
+readings_ms = [196, 130, 156, 130, 134]
 
 gate = true
-
-budget_ms = 400
-
-measured_ms = 196
 
 package = "exact-engine-slice"
 
 reason = "The complete package suite blocks changes to its declared inputs."
-
-readings_ms = [196, 130, 156, 130, 134]

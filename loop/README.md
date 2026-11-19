@@ -24,13 +24,17 @@ root, in the working tree, with the caller's environment and the ordinary
 `target/`. It runs the declared command unchanged. Plain Cargo tests have the separate
 build step described below.
 
-Each `loop/tables/units/<name>.toml` declares one unit. Use a unique
-lowercase name based on the package and check, and keep it when the check
-changes. The gate loads files in name order. The stem identifies the unit in
-records, `measure` and `--remeasure`. Put a blank line between fields so
-independent field edits can merge. Copy records still declare units in
-tables with a `check` in `copied/*.toml`. Shared settings stay in
-`loop/tables/units.toml`.
+Each `loop/tables/units/<name>.toml` declares one unit. Keep the name when
+the check changes. Names match `[a-z][a-z0-9]*(-[a-z0-9]+)*`, with `all`
+reserved and `default:<package>` generated for unnamed packages. The gate
+loads files in name order and refuses subdirectories and repeated
+package, preparation and check combinations. Keep `prepare`, `check`,
+`measured_ms`, `budget_ms` and `readings_ms` together without blank lines,
+omitting fields the unit does not use. `measure` writes its readings into
+that block. The queue refuses a merged block that neither parent declared.
+Leave blank lines between independent fields. Copy records
+still declare units in tables with a `check` in `copied/*.toml`.
+Shared settings stay in `loop/tables/units.toml`.
 
 For measured growth of the loop exception, append one
 `[milliseconds, "reason"]` entry with the changed row and reason. Headroom
@@ -101,8 +105,8 @@ ordinary margin. Workspace controls and undeclared paths still report their wide
 The loop's core, receipt reuse and refusal, queue correctness and regressions,
 revision checks and operation formatting block. The queue CLI blocks on
 unmoved-main receipt reuse and verified-tree refusal. Its remaining receipt
-fixtures, the no-receipt audit, configured commit identity, dispatcher
-regressions and signal cleanup run hourly.
+fixtures, the no-receipt audit, configured commit identity, unit-file merge
+composition, dispatcher regressions and signal cleanup run hourly.
 The artifact-execution partition blocks with a single generated dispatcher case.
 The dispatcher law at eightfold sizes has its own hourly row.
 Revision checks price the real table on every change. The table row keeps the
@@ -110,7 +114,7 @@ tier and pricing refusal fixtures blocking. The full policy, source-wide tool
 audit, exhaustive oracle, schedule replay and scaled work checks run in the
 hourly table row.
 Owner coverage has a separate blocking command because it reads tracked names
-and `owners.toml`. The table's `[settings.loop_exception]` is a rule for the
+and `owners.toml`. The bound in `loop/tables/loop-exception.toml` is a rule for the
 `loop` path alone: the blocking rows it selects that not every path selects (its
 own correctness partitions) sum to at most `measured_ms`, their sum when stated,
 plus `headroom_percent` (1 to 25; the reason states it), and the rows every path
@@ -141,7 +145,7 @@ deletions and untracked unignored files. A unit is selected when a changed
 path is under one of its paths or in its package. Selection and receipt keys
 use the same reading in `Units::reads`:
 
-- `loop/tables/units/<name>.toml`: its declaring file. Table validators and units declaring `loop/tables/units` read every unit file.
+- `loop/tables/units/<name>.toml`: its declaring file and any unit that names it in `paths`. Table validators and units declaring `loop/tables/units` read every unit file.
 - `loop/tables/units.toml`: shared settings.
 - `copied/*.toml`: the rows declaring that unit; comments are unread.
 - Root `Cargo.toml`: globals (profiles, patches, resolver and workspace lints),
@@ -412,12 +416,13 @@ squash message; the wrapper infers the owner from `lane/<owner>`. A 22-minute le
 Git's common directory covers the build and test bounds and serializes submissions; a live lock cannot be stolen.
 A checked-out `main` refuses.
 
-The queue authorizes the branch's changes against main's `owners.toml`.
+The queue authorizes the changes from main to the merged tree. Main's
+`owners.toml` governs the shared tables and ordinary paths.
 Its `[[shared]]` list declares each shared file, array and identifying key.
 A piece, owner or copy row uses its path; a unit uses its package's directory,
 or its first declared path. Package names resolve from tracked manifests read
-with `git show`: old rows use the merge base and new rows use the submitted
-commit. Missing or ambiguous packages refuse authorization by row, including
+with `git show`. Unit rows use the manifests and owners from main on the old
+side and from the merged tree on the new side. Missing or ambiguous packages refuse authorization by row, including
 when an override is supplied. The caller's manifests cannot authorize a row.
 Each changed or removed row is authorized against
 the longest owning prefix, and `authorized_rows` names that owner row.
@@ -648,14 +653,16 @@ An identity consists of the command and its `build_prepare` text. Append a
 new identity and replace the existing line when remeasuring one. Duplicate
 identities refuse the merge and name both lines. A missing identity refuses
 the replay and names the command to capture. Timings default to measured.
-Apportioned timings are marked in the evidence field. The index reads each record once
+Apportioned timings are marked in the evidence field. The historical
+dispatcher comparison looks up the same identity in the fixed
+`dispatcher-baseline.jsonl` record. The index reads each record once
 per schedule and makes at most one lookup per command for scheduling priority.
 
 Append `[amount, "reason"]` to the relevant `grow` array in
 `replay-ceilings.toml`. Its `seconds` and `shared_writers` tables each sum
 the base and all growths. Git's union merge keeps independent additions,
-and the queue checks the merged sum and entries against both parents of
-the merge. A time ceiling more than 60 s above its reading prints a fold
+and the queue checks that changed union files contain both parents’ additions. A deletion
+or replacement can land only when the other parent leaves the file alone. A time ceiling more than 60 s above its reading prints a fold
 notice.
 
 The replay prints the warm and cold completion times, measured-only projections,

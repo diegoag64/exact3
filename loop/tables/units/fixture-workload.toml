@@ -1,15 +1,12 @@
 check = "cargo test -p exact-fixture-workload"
+measured_ms = 1020
+budget_ms = 2100
+readings_ms = [782, 708, 877, 885, 1020]
 
 gate = true
-
-budget_ms = 2100
-
-measured_ms = 1020
 
 package = "exact-fixture-workload"
 
 paths = ["apps/forma-starter", "apps/duo-lab", "apps/web-fixture"]
 
 reason = "The workload session reads these apps."
-
-readings_ms = [782, 708, 877, 885, 1020]

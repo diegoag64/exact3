@@ -715,6 +715,7 @@ grow = [
   [29, "compose the lane receipt verification and declared ignored inputs with private staged and working indexes and machine-limit accounting"],
   [12, "retain the command output and explain incomplete processor accounting after a wall-bound stop"],
   [-109, "Use standalone unit files and shared record checks, retain timing evidence and explicit unit-directory readers, and retire the provisional integrate verb."],
+  [-2, "Replace per-record merge checks with line preservation and keep each unit tied to its owners, inputs, and measured command."],
 ]
 
 [[piece]]

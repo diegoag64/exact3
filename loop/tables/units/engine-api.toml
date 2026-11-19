@@ -1,4 +1,7 @@
 check = "cargo test -p exact-engine-api"
+measured_ms = 989
+budget_ms = 2000
+readings_ms = [835, 986, 989, 939, 893]
 
 builds = "Compiler probes resolve their exact dependencies from the running Cargo executable fingerprint; retain its original name and shared dependency directory."
 
@@ -8,12 +11,6 @@ gate = true
 
 paths = ["engine/api", "llp/1177.008-the-budget-for-the-edges.research.md", "explore-runner/known.toml"]
 
-budget_ms = 2000
-
-measured_ms = 989
-
 package = "exact-engine-api"
 
 reason = "The completion inventory resolves its protocol paths and the hostless matrix checks every present receiving kind against both engines; missing protocols and identity comparisons remain counted findings."
-
-readings_ms = [835, 986, 989, 939, 893]

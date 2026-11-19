@@ -631,15 +631,18 @@ fn budget_and_selection_match_the_exhaustive_walk() {
     for file in ["leaf/deleted.txt", "leaf/from.txt", "spare/edit.txt", "loop/input"] {
         repo.write(file, file);
     }
+    repo.write(
+        crate::units::EXCEPTION,
+        r#"name = "fixture"
+measured_ms = 31000
+headroom_percent = 1
+reason = "Fixture checks the exception before the ordinary margin."
+"#,
+    );
     repo.write_units(
         r#"
 [settings]
 selection_margin_ms = 8000
-[settings.loop_exception]
-name = "fixture"
-measured_ms = 31000
-headroom_percent = 1
-reason = "Fixture checks the exception before the ordinary margin."
 
 ---
 check = "true # everywhere"
@@ -766,8 +769,8 @@ budget_ms = 10000
 fn loop_budget_message_and_legacy_walk_include_growth_before_headroom() {
     let repo = crate::tests::Repo::new();
     repo.write(
-        "loop/tables/units.toml",
-        "[settings.loop_exception]\nname='fixture'\nmeasured_ms=32000\ngrow=[[3000,'added check']]\nheadroom_percent=10\nreason='fixture'\n",
+        crate::units::EXCEPTION,
+        "name='fixture'\nmeasured_ms=32000\ngrow=[[3000,'added check']]\nheadroom_percent=10\nreason='fixture'\n",
     );
     let row = |ms| {
         format!("check = 'true'\ngate=true\npaths=['loop']\nmeasured_ms={ms}\nbudget_ms=50000\n")
@@ -795,4 +798,31 @@ fn recorded_apple_writers_respect_the_real_schedule() {
 fn apple_simulator_calls_hold_a_slot() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     crate::hourly::apple_trace_tests::simulator_resources(root);
+}
+
+#[test]
+fn blocking_unit_file_discovery_refuses_ambiguous_identities() {
+    let mut missed = Vec::new();
+    for (seed, reason) in [
+        ("duplicate.toml", "duplicate unit"),
+        ("nested", "directory"),
+        ("Wrong_Name.toml", "unit name"),
+        ("default:leaf.toml", "unit name"),
+    ] {
+        let repo = crate::tests::Repo::new();
+        let original = "check = 'true'\ngate = false\npackage = 'leaf'\n";
+        repo.write("loop/tables/units/original.toml", original);
+        let path = format!("loop/tables/units/{seed}");
+        if seed == "nested" {
+            repo.write(&format!("{path}/nested.toml"), original);
+        } else {
+            repo.write(&path, original);
+        }
+        match Units::load(repo.directory.path(), None) {
+            Err(e) if e.contains(seed) && e.contains(reason) => {}
+            Err(e) => missed.push(format!("{seed}: {e}")),
+            Ok(_) => missed.push(format!("{seed}: admitted")),
+        }
+    }
+    assert!(missed.is_empty(), "{missed:?}");
 }

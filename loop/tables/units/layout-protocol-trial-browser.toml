@@ -1,10 +1,9 @@
+prepare = "bun install --frozen-lockfile && cd trials/layout-protocol && cargo build --locked"
 check = "cd trials/layout-protocol && bun test prepare.test.mjs && CHROME_NO_SANDBOX=1 bun browser.mjs"
 
 exclusive = ["build:trial:layout-protocol"]
 
 builds = "The shell and its fixture hooks retain Cargo build ownership."
-
-prepare = "bun install --frozen-lockfile && cd trials/layout-protocol && cargo build --locked"
 
 gate = false
 

@@ -1,8 +1,7 @@
 check = "cargo test --locked -p exact-forma --test it -- --skip limits --skip scale"
+budget_ms = 6600
 
 gate = false
-
-budget_ms = 6600
 
 package = "exact-forma"
 

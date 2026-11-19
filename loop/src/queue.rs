@@ -6,9 +6,9 @@ use crate::process::capture;
 use crate::tree::digest;
 use crate::{write_json, Finding, GateOptions, GateReport};
 use serde::{Deserialize, Serialize};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+use std::{collections::BTreeMap, fs};
 
 pub struct SubmitOptions {
     pub root: PathBuf,
@@ -101,34 +101,57 @@ fn integrate(
         &["rev-parse", "--verify", &format!("refs/heads/{}^{{commit}}", options.branch)],
     )?;
     let base = git(&root, &["merge-base", &main, &submitted])?;
-    let changed =
-        git(&root, &["diff", "--name-only", "--no-renames", "-z", &base, &submitted, "--"])?;
-    let paths: Vec<String> =
-        changed.split('\0').filter(|p| !p.is_empty()).map(str::to_string).collect();
+    let phase = Instant::now();
+    let paths = changed_paths(&root, &base, &submitted)?;
     if paths.is_empty() {
         return Err("submission changes no paths; submit a branch with a change".into());
     }
-    let owners = Owners::parse(&git(&root, &["show", &format!("{main}:owners.toml")])?)?;
-    let packages = if paths.iter().any(|p| crate::units::file_unit(p).is_some()) {
-        Some((revision_packages(&root, &base)?, revision_packages(&root, &submitted)?))
-    } else {
-        None
-    };
+    // Read main's attributes even if the caller edits or removes its copy.
+    let tree = capture(
+        &root,
+        &["git", "merge-tree", "--write-tree", &main, &submitted],
+        &[("GIT_ATTR_SOURCE", Path::new(&main))],
+        None,
+    )
+    .map(|s| s.trim_end().to_string())
+    .map_err(|e| {
+        format!("merge-conflict: resolve the named paths on the submission and resubmit: {e}")
+    })?;
+    check_union(&root, &paths, [&base, &main, &submitted, &tree])?;
+    use crate::{hourly::timings, pieces};
+    if paths.iter().any(|p| p == timings::FILE) {
+        timings::Timings::parse(&revision_text(&root, &tree, timings::FILE)?, || {})?;
+    }
+    if paths.iter().any(|p| p == pieces::REPLAY) {
+        pieces::replay_bounds(&revision_text(&root, &tree, pieces::REPLAY)?)?;
+    }
+    verdict.phase_seconds.insert("merge".into(), phase.elapsed().as_secs_f64());
+    let phase = Instant::now();
+    let paths = changed_paths(&root, &main, &tree)?;
+    let revisions = [main.as_str(), tree.as_str()];
+    let [before, after] = revisions.map(|r| git(&root, &["show", &format!("{r}:owners.toml")]));
+    let (owners, merged) = (Owners::parse(&before?)?, Owners::parse(&after?)?);
+    let packages = paths
+        .iter()
+        .any(|p| crate::units::file_unit(p).is_some())
+        .then(|| revisions.map(|r| revision_packages(&root, r)));
+    let packages = packages.map(|[a, b]| Ok::<_, String>([a?, b?])).transpose()?;
     let mut denied = Vec::new();
     for path in &paths {
-        let contents = |revision| {
-            if owners.shared_file(path) {
-                revision_text(&root, revision, path)
-            } else {
-                Ok(String::new())
-            }
+        let read = |revision| revision_text(&root, revision, path);
+        let [before, after] = if owners.shared_file(path) {
+            [read(&main)?, read(&tree)?]
+        } else {
+            Default::default()
         };
-        for (row, owner) in
-            owners.authorize(path, &contents(&base)?, &contents(&submitted)?, |name, old| {
-                let maps = packages.as_ref()?;
-                (if old { &maps.0 } else { &maps.1 }).get(name)?.clone()
-            })?
-        {
+        let owner_rows = owners.authorize(
+            path,
+            [&before, &after],
+            &merged,
+            || read(&submitted),
+            |name, old| packages.as_ref()?[usize::from(!old)].get(name)?.clone(),
+        )?;
+        for (row, owner) in owner_rows {
             if owner == options.owner {
                 verdict.authorized_rows.push(row);
             } else {
@@ -142,34 +165,11 @@ fn integrate(
             denied.join("; ")
         ));
     }
-    verdict.phase_seconds.insert("authorization".into(), start.elapsed().as_secs_f64());
-    let phase = Instant::now();
-    // Read main's attributes even if the caller edits or removes its copy.
-    let tree = capture(
-        &root,
-        &["git", "merge-tree", "--write-tree", &main, &submitted],
-        &[("GIT_ATTR_SOURCE", Path::new(&main))],
-        None,
-    )
-    .map(|s| s.trim_end().to_string())
-    .map_err(|e| {
-        format!("merge-conflict: resolve the named paths on the submission and resubmit: {e}")
-    })?;
-    for file in crate::pieces::BOUNDS.into_iter().filter(|f| paths.iter().any(|p| p == f)) {
-        let read = |revision| crate::pieces::records(file, &revision_text(&root, revision, file)?);
-        let (base, main, branch) = (read(&base)?, read(&main)?, read(&submitted)?);
-        crate::pieces::concurrent(&base, &main, &branch)?;
-        crate::pieces::merged(&base, &main, &branch, &read(&tree)?)?;
-    }
-    use crate::hourly::timings::{Timings, FILE};
-    if paths.iter().any(|p| p == FILE) {
-        Timings::parse(&revision_text(&root, &tree, FILE)?, || {})?;
-    }
+    verdict.phase_seconds.insert("authorization".into(), phase.elapsed().as_secs_f64());
     let candidate = git(
         &root,
         &["-c", "commit.gpgsign=false", "commit-tree", &tree, "-p", &main, "-m", &options.message],
     )?;
-    verdict.phase_seconds.insert("merge".into(), phase.elapsed().as_secs_f64());
     let phase = Instant::now();
     let view = integration(&root, &common, &options.cache, &candidate)?;
     verdict.phase_seconds.insert("integration".into(), phase.elapsed().as_secs_f64());
@@ -240,6 +240,55 @@ fn integrate(
     Ok(())
 }
 
+fn changed_paths(root: &Path, before: &str, after: &str) -> Result<Vec<String>, String> {
+    let output = git(root, &["diff", "--name-only", "--no-renames", "-z", before, after, "--"])?;
+    Ok(output.split_terminator('\0').map(str::to_string).collect())
+}
+
+fn check_union(root: &Path, paths: &[String], revisions: [&str; 4]) -> Result<(), String> {
+    let mut args = vec!["check-attr", "--source", revisions[1], "-z", "merge", "--"];
+    args.extend(paths.iter().map(String::as_str));
+    let attributes = git(root, &args)?;
+    let mut fields = attributes.split_terminator('\0');
+    while let (Some(path), Some(_), Some(driver)) = (fields.next(), fields.next(), fields.next()) {
+        if driver == "union" {
+            let [base, main, submitted, output] = revisions.map(|r| revision_text(root, r, path));
+            check_union_lines(&base?, &main?, &submitted?, &output?).map_err(|reason| {
+                format!("merge-conflict: {path}: {reason}; repeat the edit atop main")
+            })?;
+        }
+    }
+    Ok(())
+}
+
+fn check_union_lines(base: &str, main: &str, submitted: &str, output: &str) -> Result<(), String> {
+    let concurrent = base != main && base != submitted;
+    for (reason, old, new, required) in [
+        ("main changes base lines", base, main, concurrent),
+        ("submission changes base lines", base, submitted, concurrent),
+        ("loses main lines", main, output, main != base || submitted == base),
+        ("loses submission lines", submitted, output, submitted != base),
+    ] {
+        let mut remaining = new.split_inclusive('\n');
+        let old = if required { old } else { "" };
+        for (index, line) in old.split_inclusive('\n').enumerate() {
+            if !remaining.any(|candidate| candidate == line) {
+                return Err(format!("{reason}: line {} {line:?}", index + 1));
+            }
+        }
+    }
+    let mut counts = BTreeMap::<_, i64>::new();
+    for (text, delta) in [(main, 1), (submitted, 1), (base, -1), (output, -1)] {
+        for line in text.split_inclusive('\n') {
+            *counts.entry(line).or_default() += delta;
+        }
+    }
+    if let Some((line, delta)) = counts.into_iter().find(|(_, count)| *count != 0) {
+        return Err(format!("changes line counts by {delta} for {line:?}"));
+    }
+    Ok(())
+}
+
 fn revision_text(root: &Path, revision: &str, path: &str) -> Result<String, String> {
     if git(root, &["ls-tree", revision, "--", path])?.is_empty() {
         return Ok(String::new());
@@ -247,16 +296,15 @@ fn revision_text(root: &Path, revision: &str, path: &str) -> Result<String, Stri
     capture(root, &["git", "show", &format!("{revision}:{path}")], &[], None)
 }
 
-/// Package directories are read from committed manifests, never the caller's files.
-fn revision_packages(
-    root: &Path,
-    revision: &str,
-) -> Result<std::collections::BTreeMap<String, Option<String>>, String> {
-    let mut packages = std::collections::BTreeMap::new();
-    for file in git(root, &["ls-tree", "-r", "--name-only", "-z", revision])?.split('\0') {
-        if file != "Cargo.toml" && !file.ends_with("/Cargo.toml") {
-            continue;
-        }
+type PackageDirectories = BTreeMap<String, Option<String>>;
+
+/// Package directories come from the manifests in the authorized revision.
+fn revision_packages(root: &Path, revision: &str) -> Result<PackageDirectories, String> {
+    let mut packages = PackageDirectories::new();
+    let listing = git(root, &["ls-tree", "-r", "--name-only", "-z", revision])?;
+    for file in
+        listing.split_terminator('\0').filter(|p| *p == "Cargo.toml" || p.ends_with("/Cargo.toml"))
+    {
         let text = git(root, &["show", &format!("{revision}:{file}")])?;
         let table: toml::Value =
             toml::from_str(&text).map_err(|e| format!("{revision}:{file}: {e}"))?;

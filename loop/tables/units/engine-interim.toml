@@ -1,6 +1,6 @@
-exclusive = ["build-directory"]
-
 check = "cargo test -p exact-engine-interim --no-fail-fast"
+
+exclusive = ["build-directory"]
 
 gate = false
 

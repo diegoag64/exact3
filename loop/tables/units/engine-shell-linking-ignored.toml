@@ -1,8 +1,8 @@
+check = "cargo test -p exact-engine-shell --test linking -- --ignored --nocapture"
+
 builds = "The linking oracle invokes Cargo with its product build settings."
 
 exclusive = ["build-directory"]
-
-check = "cargo test -p exact-engine-shell --test linking -- --ignored --nocapture"
 
 gate = false
 

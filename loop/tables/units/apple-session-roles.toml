@@ -1,10 +1,8 @@
 check = "cargo test -p exact-apple-session --test roles"
-
-gate = true
-
+measured_ms = 112
 budget_ms = 300
 
-measured_ms = 112
+gate = true
 
 package = "exact-apple-session"
 

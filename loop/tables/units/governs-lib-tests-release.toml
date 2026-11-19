@@ -1,10 +1,9 @@
 check = "cargo test -p exact-governs --release --lib --tests -- --test-threads=1"
+measured_ms = 1441
+budget_ms = 2900
+readings_ms = [1027, 1118, 1130, 1441, 1221]
 
 gate = true
-
-budget_ms = 2900
-
-measured_ms = 1441
 
 package = "exact-governs"
 
@@ -13,5 +12,3 @@ paths = [".", "pieces.toml", "owners.toml"]
 whole_tables = true
 
 reason = "Its complete library and integration checks read every tracked path, the design record, copy records and piece ceilings. Optimizing the source scanners keeps the same assertions cheaper; this crate has no documentation examples."
-
-readings_ms = [1027, 1118, 1130, 1441, 1221]

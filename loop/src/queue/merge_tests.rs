@@ -32,8 +32,15 @@ fn unit_files_merge_in_both_parent_orders() {
     let original = "check = 'true'\n\ngate = false\n\npaths = ['leaf']\n\nreason = 'original'\n";
     let reason = original.replace("'original'", "'changed'");
     let paths = original.replace("['leaf']", "['spare']");
+    let measured = include_str!("../../tables/units/loop-operation.toml");
+    let command = measured.replace("--test operation", "--test operation --no-fail-fast");
+    let remeasured = measured.replace("measured_ms = 161", "measured_ms = 162");
+    assert_ne!(command, measured);
+    assert_ne!(remeasured, measured);
+    let spare = original.replace("check = 'true'", "check = 'true # spare'");
     for (base, left, right, conflict, count) in [
-        ("", Some((a, original)), Some((b, original)), false, 2),
+        (measured, Some((a, &*command)), Some((a, &*remeasured)), true, 0),
+        ("", Some((a, original)), Some((b, &*spare)), false, 2),
         (original, Some((a, &*reason)), None, true, 0),
         (
             original,

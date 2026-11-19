@@ -1,8 +1,8 @@
+check = "cargo test -p exact-static-web --test events"
+
 builds = "Preparation compiles shared artifacts or selects generated inputs consumed by this check."
 
 exclusive = ["build-directory"]
-
-check = "cargo test -p exact-static-web --test events"
 
 gate = false
 

@@ -32,6 +32,31 @@ fn compare_real_rows() {
     assert!(incomplete.is_empty(), "incomplete measurement phases: {incomplete:?}");
 }
 
+fn previous_seconds(
+    recorded: &timings::Timings,
+    command: &Command,
+    unit: Option<&crate::units::Unit>,
+) -> f64 {
+    recorded.get(&command.command, unit.and_then(|u| u.build_prepare.as_deref())).map_or_else(
+        || unit.and_then(|u| u.measured_ms).unwrap_or(0) as f64 / 1000.0,
+        |t| t.seconds,
+    )
+}
+
+#[test]
+fn historical_dispatcher_priority_is_keyed_by_command_and_preparation() {
+    let records = r#"{"command":"true","build_prepare":"setup-a","seconds":2,"build_seconds":0}
+{"command":"true","build_prepare":"setup-b","seconds":5,"build_seconds":0}"#;
+    let recorded = timings::Timings::parse(records, || {}).unwrap();
+    let command = Command { command: "true".into(), ..Command::default() };
+    let mut unit = crate::units::Unit::default();
+    unit.build_prepare = Some("setup-b".into());
+    unit.measured_ms = Some(1000);
+    assert_eq!(previous_seconds(&recorded, &command, Some(&unit)), 5.0);
+    unit.build_prepare = None;
+    assert_eq!(previous_seconds(&recorded, &command, Some(&unit)), 1.0);
+}
+
 fn previous(
     root: &std::path::Path,
     units: &Units,
@@ -66,20 +91,15 @@ fn previous(
                 .unwrap();
         collect(&toml::from_str::<toml::Value>(&raw).unwrap(), &mut original);
     }
-    let recorded: Vec<timings::Timing> = include_str!("../hourly/recorded.jsonl")
-        .lines()
-        .take(255)
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
+    let recorded =
+        timings::Timings::parse(include_str!("../hourly/dispatcher-baseline.jsonl"), || {})
+            .unwrap();
     let jobs: Vec<_> = commands
         .iter()
         .map(|c| {
             let mut job = schedule::Job {
                 command: c.command.clone(),
-                seconds: recorded.iter().find(|j| j.command == c.command).map_or_else(
-                    || unit_for(units, c).and_then(|u| u.measured_ms).unwrap_or(0) as f64 / 1000.0,
-                    |j| j.seconds,
-                ),
+                seconds: previous_seconds(&recorded, c, unit_for(units, c)),
                 ..Default::default()
             };
             for u in &original {

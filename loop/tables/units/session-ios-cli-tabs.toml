@@ -1,8 +1,8 @@
+check = "cargo test -p exact-session-ios --test cli routed_tabs_show_and_wait_follow_visible_content -- --ignored --nocapture"
+
 tool_build = "cargo build -p exact-cli --bins"
 
 builds = "The platform oracle builds native products through Cargo."
-
-check = "cargo test -p exact-session-ios --test cli routed_tabs_show_and_wait_follow_visible_content -- --ignored --nocapture"
 
 exclusive = ["simulator", "build:apple-catalogue"]
 

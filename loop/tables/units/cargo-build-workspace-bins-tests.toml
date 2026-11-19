@@ -3,6 +3,6 @@ check = "cargo build --workspace --bins --tests"
 
 gate = false
 
-paths = ["."]
+paths = ["loop", "."]
 
 warm = true

@@ -1,15 +1,12 @@
 check = "cargo test -p exact-apple-session --lib"
+measured_ms = 166
+budget_ms = 400
+readings_ms = [166, 83, 91, 88, 84]
 
 gate = true
-
-budget_ms = 400
-
-measured_ms = 166
 
 package = "exact-apple-session"
 
 paths = ["apps/web-fixture/routes", "apps/apple-list"]
 
 reason = "Whole-suite median 2.106 s justifies the complete library. Current library samples: 0.714, 0.088, 0.072 s. Session and C revision lifecycles block; all targets remain hourly."
-
-readings_ms = [166, 83, 91, 88, 84]

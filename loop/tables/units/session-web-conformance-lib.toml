@@ -1,10 +1,11 @@
+prepare = "bun install --frozen-lockfile"
+check = "cargo test -p exact-session-web --lib --test conformance"
+measured_ms = 8708
+budget_ms = 17500
+
 builds = "Preparation compiles shared artifacts or selects generated inputs consumed by this check."
 
-check = "cargo test -p exact-session-web --lib --test conformance"
-
 exclusive = ["build-directory", "bun-install"]
-
-prepare = "bun install --frozen-lockfile"
 
 gate = false
 
@@ -13,7 +14,3 @@ package = "exact-session-web"
 paths = ["session/web", "session/host", "web", "tools/browser/launch.mjs", "apps/notes", "session/tests/scroll/app.contract", "session/tests/support/walk-fixtures.rs", "apps/web-fixture/feed", "web/tests/events-baseline"]
 
 reason = "A real browser page answers the host records under the generic conformance check and carrier seeds."
-
-measured_ms = 8708
-
-budget_ms = 17500

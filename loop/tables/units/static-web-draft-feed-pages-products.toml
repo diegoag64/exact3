@@ -1,8 +1,7 @@
 check = "cargo test -p exact-static-web --test draft --test feed --test pages --test products"
+budget_ms = 3100
 
 gate = false
-
-budget_ms = 3100
 
 package = "exact-static-web"
 

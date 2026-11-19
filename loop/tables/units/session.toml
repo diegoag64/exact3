@@ -1,19 +1,15 @@
+prepare = "cargo build -p exact-cli --bins && cargo test -p exact-session --no-run"
+check = "EXACT_SESSION_TEST_PREBUILT=1 cargo test -p exact-session"
+measured_ms = 7286
+budget_ms = 14600
+readings_ms = [7286, 5742, 5701, 5789, 5659]
+
 builds = "Preparation compiles shared artifacts or selects generated inputs consumed by this check."
 
 exclusive = ["build-directory"]
-
-check = "EXACT_SESSION_TEST_PREBUILT=1 cargo test -p exact-session"
-
-prepare = "cargo build -p exact-cli --bins && cargo test -p exact-session --no-run"
 
 gate = false
 
 package = "exact-session"
 
 reason = "The whole session suite includes the positive engine notes CLI walk and two-session whole-record byte comparison. All its retained seeds, the positive named-host notes walk and engine slice remain blocking."
-
-measured_ms = 7286
-
-budget_ms = 14600
-
-readings_ms = [7286, 5742, 5701, 5789, 5659]

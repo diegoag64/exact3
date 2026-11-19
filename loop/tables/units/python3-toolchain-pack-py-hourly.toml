@@ -1,8 +1,8 @@
+check = "python3 toolchain/pack.py --hourly"
+
 builds = "The script can compile generated app or oracle products through Cargo."
 
 exclusive = ["build-directory"]
-
-check = "python3 toolchain/pack.py --hourly"
 
 gate = false
 

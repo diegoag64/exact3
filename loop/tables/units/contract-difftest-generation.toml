@@ -1,4 +1,6 @@
 check = "cargo test -p contract-difftest --lib gen::tests"
+measured_ms = 1716
+budget_ms = 3500
 
 gate = true
 
@@ -7,7 +9,3 @@ package = "contract-difftest"
 paths = ["contract", "semantics/difftest/src/gen"]
 
 reason = "The declared rows' generated programs compile: the first 100 of shell check's random half (seed 7), of random, lowering and types (seed 1) and of expansion's size, with none refused, the floor the shell census records. A language change that refuses what the generator writes fails here instead of starving the random halves; the generator seeded to read after writing is refused."
-
-measured_ms = 1716
-
-budget_ms = 3500

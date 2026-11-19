@@ -1,8 +1,8 @@
+check = "cd trials/scene-comparison && cargo test --locked --no-fail-fast"
+
 builds = "The standalone trial compiles in its own workspace and target directory."
 
 exclusive = ["build:trial:scene-comparison"]
-
-check = "cd trials/scene-comparison && cargo test --locked --no-fail-fast"
 
 gate = false
 

@@ -2,6 +2,8 @@
 use crate::gate::build_command;
 use crate::process::{command_output, shell, Output};
 use crate::units::{file_unit, Unit, Units};
+
+const FIELDS: [&str; 5] = ["prepare", "check", "measured_ms", "budget_ms", "readings_ms"];
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -96,15 +98,30 @@ pub fn measure(root: &Path, ids: &[String], check: bool) -> Result<serde_json::V
                 .ok_or_else(|| format!("{}: row cannot be edited", row.id))?;
             }
             for (key, value) in [("measured_ms", measured_ms), ("budget_ms", budget_ms)] {
-                let decor = table.get(key).and_then(|v| v.as_value()).map(|v| v.decor().clone());
-                table[key] = toml_edit::value(value as i64);
-                if let Some(decor) = decor {
-                    *table[key].as_value_mut().unwrap().decor_mut() = decor;
+                let mut value = toml_edit::value(value as i64);
+                if let Some(old) = table.get(key).and_then(toml_edit::Item::as_value) {
+                    *value.as_value_mut().unwrap().decor_mut() = old.decor().clone();
                 }
+                table[key] = value;
             }
             if file_unit(file).is_some() {
                 let readings: toml_edit::Array = readings_ms.iter().map(|&ms| ms as i64).collect();
                 table["readings_ms"] = toml_edit::value(readings);
+                let row = table.as_table_mut().unwrap();
+                let rank = |key: &toml_edit::Key| {
+                    FIELDS.iter().position(|k| *k == key.get()).unwrap_or(FIELDS.len())
+                };
+                row.sort_values_by(|a, _, b, _| rank(a).cmp(&rank(b)));
+                let first = if row.contains_key("prepare") { "prepare" } else { "check" };
+                let mut comments = String::new();
+                for field in FIELDS {
+                    let Some(mut key) = row.key_mut(field) else { continue };
+                    let decor = key.leaf_decor_mut();
+                    let prefix = decor.prefix().and_then(|p| p.as_str()).unwrap_or("");
+                    comments.push_str(prefix.trim_start_matches('\n'));
+                    decor.set_prefix("");
+                }
+                row.key_mut(first).unwrap().leaf_decor_mut().set_prefix(comments);
             }
             measurements.push(serde_json::json!({"unit": row.id, "readings_ms": readings_ms, "load_before": loads, "measured_ms": measured_ms, "budget_ms": budget_ms}));
         }

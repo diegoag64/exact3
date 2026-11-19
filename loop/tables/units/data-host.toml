@@ -1,15 +1,12 @@
 check = "cargo test -p exact-data-host"
+measured_ms = 1261
+budget_ms = 2600
+readings_ms = [972, 946, 1261, 1095, 993]
 
 gate = true
-
-budget_ms = 2600
-
-measured_ms = 1261
 
 package = "exact-data-host"
 
 paths = ["data/tests/reference/scripts/fixtures/picker/oriented-gps.jpg"]
 
 reason = "Its tests include a picker fixture from the data references."
-
-readings_ms = [972, 946, 1261, 1095, 993]
