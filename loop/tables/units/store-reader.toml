@@ -1,0 +1,12 @@
+check = "cargo test -p exact-store-reader"
+measured_ms = 1108
+budget_ms = 2300
+readings_ms = [1100, 1097, 1108, 1090, 1085]
+
+gate = true
+
+package = "exact-store-reader"
+
+paths = ["llp/1172.026.004.000-the-byte-stores-files.spec.md"]
+
+reason = "The reader gives each directory built from the format's text its stated outcome, and the same cases refuse five seeded readers."

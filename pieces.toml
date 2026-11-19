@@ -1188,6 +1188,15 @@ grow = [
 ]
 
 [[piece]]
+path = "store/reader"
+check = "cargo test -p exact-store-reader"
+seeded = "cargo test -p exact-store-reader seeded_"
+interface = "store/reader/src/lib.rs"
+# No interim reader. It reads the formats of LLP 1172.026.004.000 §4 to §7 from their text.
+ceiling = 600
+grow = []
+
+[[piece]]
 path = "store/web"
 interface = "store/api/src/lib.rs"
 check = "cargo test -p exact-store-web"

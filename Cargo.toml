@@ -80,6 +80,7 @@ members = [
     "store/faults",
     "store/files",
     "store/memory",
+    "store/reader",
     "store/sqlite",
     "store/web",
     "studio",

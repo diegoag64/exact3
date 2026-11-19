@@ -1381,6 +1381,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-store-reader"
+version = "0.1.0"
+dependencies = [
+ "exact-store-files",
+]
+
+[[package]]
 name = "exact-store-sqlite"
 version = "0.1.0"
 dependencies = [

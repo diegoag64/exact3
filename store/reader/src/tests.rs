@@ -1,0 +1,269 @@
+//! The acceptance check: every stated case read by the reader, and readers wrong in
+//! one way that the same cases refuse.
+
+use std::{format, string::String, vec::Vec};
+
+use crate::cases_tests::{
+    cannot, case, cases, fill, holds, reference, rows, store, unclaimed, STRIDE,
+};
+use crate::writer_tests::{crc, header, Files};
+use crate::{read, read_seeded, Outcome, Rule, Seed, Store};
+
+/// An outcome without its rows' bytes.
+fn brief(outcome: &Outcome) -> String {
+    match outcome {
+        Outcome::Store(s) => format!(
+            "a store of {} rows ({} bytes, checksum {:08x}), epoch {}, last commit {}, run {:?}, logs {:?}, reserved {:?}, debris {:?}",
+            s.rows.len(),
+            s.rows.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>(),
+            crc(&s.rows.concat_pairs()),
+            s.epoch,
+            s.last_commit,
+            s.run,
+            s.logs,
+            s.reserved,
+            s.debris
+        ),
+        other => format!("{other:?}"),
+    }
+}
+
+trait ConcatPairs {
+    fn concat_pairs(&self) -> Vec<u8>;
+}
+
+impl ConcatPairs for Vec<(Vec<u8>, Vec<u8>)> {
+    fn concat_pairs(&self) -> Vec<u8> {
+        self.iter()
+            .flat_map(|(k, v)| [k.as_slice(), v.as_slice()].concat())
+            .collect()
+    }
+}
+
+/// The names of the cases a reader gets wrong, each with what it answered.
+fn failures(read: &dyn Fn(&Files) -> Outcome) -> Vec<(&'static str, String)> {
+    cases()
+        .iter()
+        .filter_map(|case| {
+            let got = read(&case.files());
+            (got != case.want).then(|| {
+                let line = format!(
+                    "{}: got {}, want {}",
+                    case.name,
+                    brief(&got),
+                    brief(&case.want)
+                );
+                (case.name.as_str(), line)
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn the_reader_gives_every_case_the_outcome_the_text_gives_it() {
+    let failed: Vec<String> = failures(&read).into_iter().map(|(_, line)| line).collect();
+    assert!(
+        failed.is_empty(),
+        "{} of {} cases:\n{}",
+        failed.len(),
+        cases().len(),
+        failed.join("\n")
+    );
+}
+
+#[test]
+fn the_cases_reach_every_outcome_and_rule() {
+    let wants: Vec<String> = cases().iter().map(|c| brief(&c.want)).collect();
+    for rule in [
+        Rule::NoManifest,
+        Rule::Manifest,
+        Rule::ReservedLogCount,
+        Rule::Missing,
+        Rule::Header,
+        Rule::FirstUnit,
+        Rule::LostFlushed,
+        Rule::Entries,
+        Rule::Sequence,
+        Rule::RunFooter,
+        Rule::RunIndex,
+        Rule::RunBlock,
+    ] {
+        assert!(
+            wants.contains(&brief(&cannot(rule))),
+            "no case expects {rule:?}"
+        );
+    }
+    for kind in ["New", "NotAByteStore", "Unsupported", "a store of"] {
+        assert!(
+            wants.iter().any(|w| w.starts_with(kind)),
+            "no case expects {kind}"
+        );
+    }
+    assert!(cases().len() >= 500, "{} cases", cases().len());
+    std::println!("{} cases", cases().len());
+}
+
+#[test]
+fn the_writer_checksum_is_crc_32c() {
+    // RFC 3720 appendix B.4, each result as the little-endian number of its four bytes.
+    assert_eq!(crc(&[0; 32]), 0x8A91_36AA);
+    assert_eq!(crc(&[0xFF; 32]), 0x62A8_AB43);
+    assert_eq!(crc(&(0..32).collect::<Vec<u8>>()), 0x46DD_794E);
+    assert_eq!(crc(&(0..32).rev().collect::<Vec<u8>>()), 0x113F_DB5C);
+    assert_eq!(crc(b"123456789"), 0xE306_9283);
+    assert_eq!(header(1, 0).len(), 16);
+}
+
+/// The cases a seeded reader gets wrong, after checking that the sound reader gets
+/// `control` right and the seeded one answers `named` with exactly `wrong`.
+fn refuses(seed: Seed, named: &str, wrong: Outcome, control: &str) -> Vec<&'static str> {
+    let failed: Vec<_> = failures(&|files| read_seeded(files, seed))
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    assert_eq!(read(&case(named).files()), case(named).want, "{named}");
+    assert_ne!(wrong, case(named).want, "{named}");
+    assert_eq!(
+        brief(&read_seeded(&case(named).files(), seed)),
+        brief(&wrong),
+        "{named}"
+    );
+    assert!(failed.contains(&named), "{seed:?} passes {named}");
+    assert!(!failed.contains(&control), "{seed:?} fails {control}");
+    failed
+}
+
+#[test]
+fn seeded_reader_that_answers_new_store_fails_every_other_case() {
+    let failed = failures(&|_| Outcome::New);
+    let others = cases().iter().filter(|c| c.want != Outcome::New).count();
+    assert_eq!(failed.len(), others);
+    assert!(others + 5 == cases().len(), "{others} of {}", cases().len());
+}
+
+#[test]
+fn seeded_reader_that_skips_a_block_checksum_returns_a_damaged_value() {
+    let (_, run, ..) = reference();
+    // The second entry of the first block: six bytes of lengths, a key of three and
+    // a value of 200, after an entry of the same size. This offset is in its value.
+    let at = run.blocks[0].start + STRIDE;
+    let value = at - (run.blocks[0].start + 209 + 9);
+    let Outcome::Store(mut damaged) = case("the reference store").want.clone() else {
+        panic!("the reference is a store")
+    };
+    let row = damaged.rows.iter_mut().find(|(key, _)| key == b"k01");
+    row.unwrap().1[value] ^= 1 << (at % 8);
+    let failed = refuses(
+        Seed::SkipsBlockChecksum,
+        &format!("a flipped bit in a run block at 3:{at}"),
+        Outcome::Store(damaged),
+        "one strict commit",
+    );
+    let other = failed
+        .iter()
+        .find(|name| !name.starts_with("a flipped bit in a run block"));
+    assert_eq!(other, None);
+}
+
+#[test]
+fn seeded_reader_that_reads_through_a_continuation_loses_the_record() {
+    let failed = refuses(
+        Seed::ReadsThroughContinuations,
+        "a record crossing a unit",
+        cannot(Rule::LostFlushed),
+        "one strict commit",
+    );
+    assert!(failed.contains(&"a record crossing three units"));
+}
+
+#[test]
+fn seeded_reader_that_accepts_a_nonzero_continuation_applies_the_record() {
+    let mut want = store(&[], 1);
+    want.rows.push((b"a".to_vec(), fill(5000, 1)));
+    let failed = refuses(
+        Seed::AcceptsNonzeroContinuations,
+        "a nonzero continuation byte unmakes its record",
+        Outcome::Store(want),
+        "a record crossing a unit",
+    );
+    assert!(failed
+        .iter()
+        .all(|name| name.contains("continuation") || name.contains("record at")));
+}
+
+#[test]
+fn seeded_reader_that_takes_the_lower_generation_opens_the_reservation() {
+    let reservation = Store {
+        rows: rows(&[("a", "1"), ("b", "2")]),
+        last_commit: 1,
+        ..unclaimed(2)
+    };
+    refuses(
+        Seed::TakesLowerGeneration,
+        "one strict commit",
+        Outcome::Store(reservation),
+        "a slot of the initial log format, without padding",
+    );
+}
+
+#[test]
+fn seeded_reader_that_ignores_the_predecessor_checksum_applies_the_record() {
+    let failed = refuses(
+        Seed::AcceptsWrongPredecessor,
+        "a record whose predecessor checksum is wrong is not applied",
+        holds(&[("a", "1"), ("b", "2")], 2),
+        "a record whose number is not the next is not applied",
+    );
+    assert_eq!(failed.len(), 1, "{failed:?}");
+}
+
+/// No input panics: every case's directory, cut, overwritten and spliced at random.
+#[test]
+fn no_damaged_directory_panics() {
+    let mut state = 0x9E37_79B9_7F4A_7C15u64;
+    let mut next = move |below: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % below.max(1) as u64) as usize
+    };
+    let (mut stores, mut refusals) = (0, 0);
+    let plain: Vec<_> = cases()
+        .iter()
+        .filter(|c| !c.name.starts_with("a flipped bit"))
+        .collect();
+    for case in &plain {
+        for round in 0..24 {
+            let mut files = case.files();
+            let numbers: Vec<u32> = files.keys().copied().collect();
+            let Some(number) = numbers.get(next(numbers.len())).copied() else {
+                continue;
+            };
+            let other = plain[next(plain.len())]
+                .files()
+                .into_values()
+                .next()
+                .unwrap_or_default();
+            let bytes = files.get_mut(&number).unwrap();
+            let at = next(bytes.len());
+            match round % 4 {
+                0 => bytes.truncate(at),
+                1 => bytes.iter_mut().skip(at).take(4).for_each(|b| *b = 0xFF),
+                2 => bytes
+                    .iter_mut()
+                    .skip(at)
+                    .take(1 + at % 9)
+                    .for_each(|b| *b = 0),
+                _ => bytes.splice(at.., other).for_each(drop),
+            }
+            match read(&files) {
+                Outcome::Store(_) => stores += 1,
+                _ => refusals += 1,
+            }
+        }
+    }
+    assert!(
+        stores >= 200 && refusals >= 200,
+        "{stores} stores and {refusals} refusals"
+    );
+}
