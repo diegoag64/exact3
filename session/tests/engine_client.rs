@@ -3,8 +3,8 @@
 //! work still outstanding.
 mod support;
 
-use exact_engine_api::{Engine, Verdict};
-use exact_session::api::{Answer, Code, Op};
+use exact_engine_api::{Answered, Engine, Event, Question, Verdict};
+use exact_session::api::{Answer, Code, Op, Range, Why};
 use exact_session::client::Client;
 use support::{app, list, Scratch, Stub};
 
@@ -13,15 +13,7 @@ fn notes(id: u64) -> Result<exact_engine_interim::Interim, String> {
     exact_engine_interim::Interim::new(&app().join("app.contract"), id)
 }
 
-#[test]
-fn why_finds_a_mounted_test_id_before_a_generation_reference() {
-    use exact_session::api::Why;
-
-    let scratch = Scratch::new("why-generation-id");
-    let path = scratch.0.join("app.contract");
-    std::fs::write(
-        &path,
-        r#"
+const WHY_APP: &str = r#"
 shape Item
   title: string
 
@@ -29,22 +21,49 @@ source load() as shape Item
   url "https://fixture.example/item"
 
 component App
+  state count = 0
   resource item = load() as shape Item else empty()
+  action increment
+    count = count + 1
   view
     column
       text item.title testId="1@1"
       text "Mounted" testId="list/1@2"
-"#,
-    )
-    .unwrap();
-    let dir = scratch.0.join("session");
-    exact_session::start_for(
-        None,
-        &dir,
-        move || exact_engine_interim::Interim::new(&path, 7),
-        Default::default(),
-    )
-    .unwrap();
+      button press=increment opacity=0.8 testId="increment"
+        text "Increment"
+      if count > 0
+        text "Qualified spelling" testId="session/1@1"
+      if count > 100
+        text "High" testId="high"
+"#;
+
+fn why_session(scratch: &Scratch) -> std::path::PathBuf {
+    let path = scratch.0.join("app.contract");
+    std::fs::write(&path, WHY_APP).unwrap();
+    scratch.start_with("session", move || {
+        exact_engine_interim::Interim::new(&path, 7)
+    })
+}
+
+fn abandon_first_release(client: &mut Client) {
+    assert!(matches!(client.call(Op::Url), Ok(Answer::Url(_))));
+    let checkpoint = client.checkpoint();
+    client.open("/").unwrap();
+    let old = client.take_work().remove(0).capability;
+    assert_eq!((old.ticket, old.generation), (1, 1));
+    assert!(matches!(
+        client.call(Op::Reopen(checkpoint)),
+        Ok(Answer::Url(_))
+    ));
+    client.open("/").unwrap();
+    let current = client.take_work().remove(0).capability;
+    assert_eq!((current.ticket, current.generation), (1, 2));
+}
+
+#[test]
+fn why_finds_a_mounted_test_id_before_a_generation_reference() {
+    let scratch = Scratch::new("why-generation-id");
+    let dir = why_session(&scratch);
     let mut client = Client::connect(&dir).unwrap();
     assert!(matches!(client.call(Op::Url), Ok(Answer::Url(_))));
     let before_open = client.checkpoint();
@@ -76,6 +95,193 @@ component App
         matches!(&foreign, Answer::Why(Err(message)) if message.contains("ask `why` in that session")),
         "{foreign:?}"
     );
+}
+
+#[test]
+fn why_spellings_leave_a_posted_press_for_run() {
+    let mut failures = vec![];
+    for (i, (subject, kind)) in [
+        ("1@1", "node"),
+        ("increment", "node"),
+        ("node", "node"),
+        ("count", "state"),
+        ("1", "request"),
+        ("session/1", "request"),
+        ("session/1@1", "request"),
+        ("high", "absent"),
+        ("increment", "style"),
+        ("node", "style"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let scratch = Scratch::new(&format!("why-queued-{i}"));
+        let dir = why_session(&scratch);
+        let mut writer = Client::connect(&dir).unwrap();
+        let reader = Client::connect(&dir).unwrap();
+        abandon_first_release(&mut writer);
+        let Answered::Node(Some(node)) = writer
+            .sync(Question::Find {
+                test_id: "increment".into(),
+            })
+            .unwrap()
+        else {
+            panic!("the press target is mounted");
+        };
+        let numbered = format!("node {node}");
+        let subject = if subject == "node" {
+            &numbered
+        } else {
+            subject
+        };
+        let check = (|| -> Result<(), String> {
+            let op = if kind == "style" {
+                Op::StyleTrace {
+                    target: subject.into(),
+                    property: "opacity".into(),
+                }
+            } else {
+                Op::Why(subject.into())
+            };
+            let read = || reader.call(op.clone()).map_err(|e| e.message);
+            let record = |client: &Client| {
+                client
+                    .call(Op::Record(Range::Since(None)))
+                    .map_err(|e| e.message)
+            };
+            let before = read()?;
+            let (actual, text) = match before {
+                Answer::Why(Ok(why)) => {
+                    let kind = match why.as_ref() {
+                        Why::Node(_) => "node",
+                        Why::State(_) => "state",
+                        Why::Request(_) => "request",
+                        Why::Absent(_) => "absent",
+                        Why::Build(_) => "build",
+                    };
+                    (kind, why.to_string())
+                }
+                Answer::StyleTrace(Ok(trace)) => ("style", format!("{trace:?}")),
+                answer => return Err(format!("expected a {kind} answer, got {answer:?}")),
+            };
+            assert_eq!(actual, kind, "{subject}: {text}");
+            let Answer::Record(turns) = record(&writer)? else {
+                panic!("expected the turn record")
+            };
+            let checkpoint = writer.checkpoint();
+            assert_eq!(writer.post(Event::Press { node }), Verdict::Queued);
+            assert_eq!(writer.checkpoint(), checkpoint);
+            let after = read()?;
+            let still = match after {
+                Answer::Why(Ok(why)) => why.to_string(),
+                Answer::StyleTrace(Ok(trace)) => format!("{trace:?}"),
+                answer => return Err(format!("read after Post answered {answer:?}")),
+            };
+            let Answer::Record(unchanged) = record(&writer)? else {
+                panic!("expected the turn record")
+            };
+            if reader.checkpoint() != checkpoint
+                || writer.checkpoint() != checkpoint
+                || unchanged != turns
+                || still != text
+            {
+                return Err("read changed the answer, checkpoint or turns".into());
+            }
+            assert_eq!(writer.run(), Verdict::Accepted);
+            let Answer::Record(after) = record(&writer)? else {
+                panic!("expected the turn record")
+            };
+            assert_eq!(after.len(), turns.len() + 1);
+            assert_eq!(after.last().unwrap().writes[0].new, "1");
+            assert_ne!(writer.checkpoint(), checkpoint);
+            assert_eq!(writer.run(), Verdict::Idle);
+            Ok(())
+        })();
+        if let Err(reason) = check {
+            failures.push(format!("{kind} {subject}: {reason}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn why_reaches_an_abandoned_request_without_a_source_map() {
+    use exact_engine_api::{Metrics, Platform};
+    use exact_engine_interim::{Interim, Links, DEFAULT_VIEWPORT};
+
+    struct Fixed;
+    impl Platform for Fixed {
+        fn measure(&self, _: &str, size: f32, _: f32) -> Metrics {
+            Metrics {
+                width: 40.,
+                height: size,
+                baseline: size,
+            }
+        }
+    }
+
+    let scratch = Scratch::new("why-without-source-map");
+    let plan = contract::compile(WHY_APP).unwrap().encode();
+    let dir = scratch.start_with("session", move || {
+        Interim::from_plan(&plan, 7, Box::new(Fixed), DEFAULT_VIEWPORT, Links::ALL)
+    });
+    let mut client = Client::connect(&dir).unwrap();
+    abandon_first_release(&mut client);
+    assert!(matches!(
+        client.sync(Question::Find {
+            test_id: "1@1".into()
+        }),
+        Ok(Answered::Node(Some(_)))
+    ));
+    let answer = client.call(Op::Why("1@1".into())).unwrap();
+    assert!(
+        matches!(&answer, Answer::Why(Ok(why)) if matches!(why.as_ref(), Why::Request(request) if request.ticket == 1)),
+        "{answer:?}"
+    );
+}
+
+#[test]
+fn why_node_names_a_reachable_abandoned_request_reference() {
+    let scratch = Scratch::new("why-abandoned-reference");
+    let dir = why_session(&scratch);
+    let mut client = Client::connect(&dir).unwrap();
+    let read = |client: &Client, subject: &str| {
+        let answer = client.call(Op::Why(subject.into())).unwrap();
+        let Answer::Why(Ok(why)) = answer else {
+            panic!("{subject}: {answer:?}");
+        };
+        why
+    };
+    client.open("/").unwrap();
+    let before = read(&client, "1@1");
+    assert!(matches!(before.as_ref(), Why::Node(_)));
+    assert!(!before.to_string().contains("abandoned request"));
+
+    let restored = Scratch::new("why-abandoned-reference-restore");
+    let mut client = Client::connect(&why_session(&restored)).unwrap();
+    abandon_first_release(&mut client);
+    let check = |client: &Client, subject: &str, reference: &str| {
+        let why = read(client, subject);
+        assert!(matches!(why.as_ref(), Why::Node(_)));
+        let line = format!("  an abandoned request has this spelling. Ask `why {reference}`");
+        assert_eq!(why.to_string().lines().last(), Some(line.as_str()));
+        let archive = read(client, reference);
+        assert!(matches!(archive.as_ref(), Why::Request(r) if r.ticket == 1));
+        assert!(archive.to_string().contains("abandoned generation 1"));
+    };
+    check(&client, "1@1", "session/1@1");
+    let Answered::Node(Some(node)) = client
+        .sync(Question::Find {
+            test_id: "increment".into(),
+        })
+        .unwrap()
+    else {
+        panic!("the press target is mounted");
+    };
+    assert_eq!(client.post(Event::Press { node }), Verdict::Queued);
+    assert_eq!(client.run(), Verdict::Accepted);
+    check(&client, "1@1", "session/01@1");
+    check(&client, "session/1@1", "session/01@1");
 }
 
 #[test]

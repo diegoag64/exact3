@@ -296,25 +296,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             Op::Open(url) => Answer::Opened(self.engine.open(&url).map_err(Into::into)),
             Op::Url => Answer::Url(self.engine.url()),
             Op::StyleTrace { target, property } => {
-                let result = (|| {
-                    exact_style::style_property(&property)?;
-                    let node = match target
-                        .strip_prefix("node ")
-                        .unwrap_or(&target)
-                        .parse::<u32>()
-                        .ok()
-                    {
-                        Some(node) => node,
-                        None => match self.engine.sync(Question::Find {
-                            test_id: target.clone(),
-                        }) {
-                            Ok(Answered::Node(Some(node))) => node,
-                            _ => return Err(format!("no node has test id `{target}`")),
-                        },
-                    };
-                    self.engine.style_trace(node, &property)
-                })();
-                Answer::StyleTrace(result)
+                return Ok(Answer::StyleTrace(self.style_trace(&target, &property)));
             }
             Op::Design => {
                 let app = self
@@ -922,6 +904,22 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             Ok(Answered::Texts(texts)) => Err(format!("{texts:?}")),
             _ => Err(format!("no node has test id {test_id}")),
         }
+    }
+
+    fn style_trace(
+        &mut self,
+        target: &str,
+        property: &str,
+    ) -> Result<exact_style_api::StyleTrace, String> {
+        exact_style::style_property(property)?;
+        let node = target
+            .strip_prefix("node ")
+            .unwrap_or(target)
+            .parse::<u32>()
+            .ok()
+            .or_else(|| record::shown_node(&self.engine.scene(), target).map(|(node, _)| node))
+            .ok_or_else(|| format!("no node has test id `{target}`"))?;
+        self.engine.style_trace(node, property)
     }
 
     /// The value `property` resolves to on the first node with `test_id`, in the engine's

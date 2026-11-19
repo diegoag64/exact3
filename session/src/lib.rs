@@ -310,7 +310,8 @@ where
     start_with(dir, make, Hosts::default())
 }
 
-/// Start the interim host's embedded engine, whose reopen prepares the host's replay.
+/// For the interim host only. Disable generation advancement and abandonment archiving
+/// on every `Reopen` of the embedded session, including one a person requests.
 #[doc(hidden)]
 pub fn embed<E, F>(dir: &Path, make: F) -> Result<Started, String>
 where

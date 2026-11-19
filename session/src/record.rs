@@ -7,9 +7,9 @@ use crate::api::{Absent, Excluded, Mount, Noded};
 use crate::api::{Cited, Code, Commit, Handler, How, Input, Issued, Range, Recorded};
 use crate::api::{Refused, Requested, Settled, Stated, Why, Written};
 use crate::{Provenance, Resolved};
-use exact_engine_api::{Answered, Cause, Event, Question, Reply, Turn, Verdict};
+use exact_engine_api::{Cause, Event, Mounted, Question, Reply, Turn, Verdict};
 use exact_engine_interim::{Declaration, Detail};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// What `why` answers today, for a refusal to name.
 const ANSWERS: &str = "`why` answers a request ticket (`<n>`, or `<session>/<n>`), a state path, or a node by test id or `node <n>`";
@@ -341,16 +341,17 @@ impl<E: crate::Carries + Resolved + Provenance> State<E> {
             None => (None, subject),
         };
         let requested = ticket_ref(reference);
-        let qualified = requested.is_some_and(|(_, generation)| generation.is_some());
-        let found = |e: &mut E| match e.sync(Question::Find {
-            test_id: subject.into(),
-        }) {
-            Ok(Answered::Node(node)) => node,
-            _ => None,
-        };
-        if let Some(node) = qualified.then(|| found(&mut self.engine)).flatten() {
-            let all = self.record(&Range::Since(None)).map_err(|r| r.message)?;
-            return self.node(&all, subject, node);
+        let qualified = requested.and_then(|(ticket, generation)| Some((ticket, generation?)));
+        if let Some((ticket, generation)) = qualified {
+            let scene = self.engine.scene();
+            if let Some((node, shown)) = shown_node(&scene, subject) {
+                let all = self.record(&Range::Since(None)).map_err(|r| r.message)?;
+                let mut answer = self.node(&all, subject, node, shown);
+                if session.is_none_or(|s| s == self.name) {
+                    answer.abandoned_request = self.abandoned_reference(&scene, ticket, generation);
+                }
+                return Ok(Why::Node(answer));
+            }
         }
         if let Some(session) = session.filter(|&s| requested.is_some() && s != self.name) {
             let mine = &self.name;
@@ -384,40 +385,66 @@ impl<E: crate::Carries + Resolved + Provenance> State<E> {
                 .any(|t| t.writes.iter().any(|w| w.path == subject));
         match (ticket, node) {
             (Some(t), _) => request(&all, t, |target| self.declared_target(target)),
-            (None, Some(node)) => self.node(&all, subject, node),
+            (None, Some(node)) => {
+                let shown = self
+                    .engine
+                    .scene()
+                    .into_iter()
+                    .find(|m| m.node == Some(node));
+                shown
+                    .map(|shown| Why::Node(self.node(&all, subject, node, &shown)))
+                    .ok_or_else(|| format!("no node {node} is in the scene now; {ANSWERS}"))
+            }
             (None, None) if path => self.state(&all, subject),
-            (None, None) => match (!qualified).then(|| found(&mut self.engine)).flatten() {
-                Some(node) => self.node(&all, subject, node),
-                None if self.engine.excluded(subject).is_some() => self.absent(&all, subject),
-                None => self.state(&all, subject),
-            },
+            (None, None) => {
+                let scene = qualified.is_none().then(|| self.engine.scene());
+                match scene.as_deref().and_then(|s| shown_node(s, subject)) {
+                    Some((node, shown)) => Ok(Why::Node(self.node(&all, subject, node, shown))),
+                    None if self.engine.excluded(subject).is_some() => self.absent(&all, subject),
+                    None => self.state(&all, subject),
+                }
+            }
         }
     }
 
+    fn abandoned_reference(
+        &self,
+        scene: &[Mounted],
+        ticket: u64,
+        generation: u64,
+    ) -> Option<String> {
+        self.abandoned.get(&ticket)?.get(&generation)?;
+        let mut reference = format!("{}/{ticket}@{generation}", self.name);
+        if shown_node(scene, &reference).is_some() {
+            let mounted: HashSet<_> = scene
+                .iter()
+                .filter_map(|m| m.node.and(m.test_id.as_deref()))
+                .collect();
+            // Leading zeroes name the same ticket and leave exact test ids addressable.
+            while mounted.contains(reference.as_str()) {
+                reference.insert(self.name.len() + 1, '0');
+            }
+        }
+        Some(reference)
+    }
+
     /// A node of the scene: its identity, declaration, and the last turn that mounted it.
-    fn node(&mut self, all: &[Recorded], subject: &str, node: u32) -> Result<Why, String> {
-        let Some(shown) = self
-            .engine
-            .scene()
-            .into_iter()
-            .find(|m| m.node == Some(node))
-        else {
-            return Err(format!("no node {node} is in the scene now; {ANSWERS}"));
-        };
+    fn node(&mut self, all: &[Recorded], subject: &str, node: u32, shown: &Mounted) -> Noded {
         let mount = Mount {
             site: shown.site,
-            keys: shown.keys.unwrap_or_default(),
+            keys: shown.keys.clone().unwrap_or_default(),
         };
         let at = self.mounts.iter().rposition(|(on, _)| on.contains(&mount));
         let turn = at.and_then(|i| all.iter().find(|r| r.turn == i as u64 && !is_edit(r)));
-        Ok(Why::Node(Noded {
+        Noded {
             subject: subject.into(),
             node: node.into(),
             declared: self.engine.located(0, mount.site),
             mount,
             mounted: turn.map(Cited::of),
             handler: turn.map(|t| t.handler.clone()),
-        }))
+            abandoned_request: None,
+        }
     }
 
     /// A test id the plan declares and the scene lacks: the region that keeps each of its
@@ -479,6 +506,14 @@ impl<E: crate::Carries + Resolved + Provenance> State<E> {
             declared,
         }))
     }
+}
+
+/// The first matching node the scene can explain, in tree order.
+pub(super) fn shown_node<'a>(scene: &'a [Mounted], test_id: &str) -> Option<(u32, &'a Mounted)> {
+    scene
+        .iter()
+        .filter(|m| m.test_id.as_deref() == Some(test_id))
+        .find_map(|m| Some((m.node?, m)))
 }
 
 fn is_edit(r: &Recorded) -> bool {

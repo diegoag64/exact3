@@ -330,6 +330,8 @@ pub struct Noded {
     pub declared: Option<String>,
     pub mounted: Option<Cited>,
     pub handler: Option<Handler>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub abandoned_request: Option<String>,
 }
 
 /// `why <test id>` for a test id the plan declares and the scene lacks: each declaration of
@@ -403,7 +405,14 @@ impl Display for Why {
                     (Some(by), _) if by.turn == 0 => writeln!(f, "  there since launch: {by}"),
                     (Some(by), Some(h)) => writeln!(f, "  mounted by {by}; handler {h}"),
                     _ => writeln!(f, "  mounted by absent"),
+                }?;
+                if let Some(reference) = &n.abandoned_request {
+                    writeln!(
+                        f,
+                        "  an abandoned request has this spelling. Ask `why {reference}`"
+                    )?;
                 }
+                Ok(())
             }
             Why::Absent(a) => {
                 writeln!(f, "absent {}", a.subject)?;

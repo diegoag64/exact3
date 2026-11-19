@@ -552,6 +552,7 @@ grow = [
   [2, "Settle calls released by the hostless entry when no carrier is configured."],
   [248, "Keep embedded replay authority and explain replies discarded when the session restores a checkpoint."],
   [16, "Resolve mounted test ids before generation-qualified requests, select embedded replay explicitly, and count restore authorization lookups."],
+  [37, "Read why targets from the mounted scene and give a shadowed abandoned request a reachable reference."],
 ]
 # +4 (alist1) buys `scroll --to <px>` (session/src/cli.rs).
 ceiling = 5202 # 3897: +15 records the app once for engine edits, hosts and board copies; +5 retains the named refusal for an unregistered host. Includes the qualified 516 lines for handles and stages.
