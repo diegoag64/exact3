@@ -712,3 +712,51 @@ fn selection_cli_prices_and_renders_with_one_projection() {
     assert_eq!(duplicate, report);
     assert_eq!(seed.work.counts().projection_builds, 2);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_gate_records_a_mac_processor_overrun_without_refusing_the_unit() {
+    let repo = Repo::new();
+    table(&repo, &[("true # measured", 200)]);
+    let real = crate::gate_report(&repo.options()).verdict;
+    assert!(real.passed, "{real:?}");
+    assert_eq!(real.cost.units_run, 1);
+
+    let row = repo.units_text();
+    for assignment in ["", "platform = 'macos'\n", "platform = 'linux'\nlinux_budget_ms = 200\n"] {
+        repo.write_units(&format!("{row}{assignment}"));
+        for (cpu_ms, elapsed_ms, success, budget_ms, reason) in [
+            (6_000, 10, true, 300_000, None),
+            (6_000, 120_001, true, 300_000, Some("unit-budget-exceeded:")),
+            (6_000, 101, true, 100, Some("budget-exceeded:")),
+            (6_000, 10, false, 300_000, Some("unit-failed:")),
+        ] {
+            let cache = tempfile::tempdir().unwrap();
+            let mut options = repo.options();
+            options.cache = cache.path().into();
+            options.budget = Duration::from_millis(budget_ms);
+            let report = crate::gate::run_gate(
+                &options,
+                |_, _, _| {
+                    Ok(process::Output {
+                        success,
+                        timed_out: false,
+                        code: Some(if success { 0 } else { 7 }),
+                        log: "seeded output".into(),
+                        cpu_ms,
+                        elapsed_ms,
+                    })
+                },
+                std::rc::Rc::default(),
+                crate::gate::Invocation::Qualification,
+            );
+            let verdict = report.verdict;
+            assert_eq!(verdict.passed, reason.is_none(), "{verdict:?}");
+            assert_eq!(verdict.budget_misses.len(), 1, "{verdict:?}");
+            assert_eq!(verdict.budget_misses[0].observed_ms, cpu_ms);
+            if let Some(reason) = reason {
+                assert!(verdict.failures[0].reason.starts_with(reason), "{verdict:?}");
+            }
+        }
+    }
+}

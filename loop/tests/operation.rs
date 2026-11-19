@@ -132,3 +132,43 @@ fn the_unavailable_integrate_operation_returns_usage() {
         "{verdict}"
     );
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn hourly_with_no_linux_rows_exits_successfully_without_a_record() {
+    let root = tempfile::tempdir().unwrap();
+    let units = root.path().join("loop/tables/units");
+    let cache = root.path().join("cache");
+    std::fs::create_dir_all(&units).unwrap();
+    std::fs::write(
+        units.join("macos-only.toml"),
+        "check = 'touch unwanted'\ngate = false\npaths = ['.']\nplatform = 'macos'\n",
+    )
+    .unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &["add", "."][..],
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture.invalid",
+            "commit",
+            "-qm",
+            "fixture",
+        ][..],
+    ] {
+        let output = support::command_in("git", root.path()).args(args).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+    let output = support::command_in(env!("CARGO_BIN_EXE_exact-loop"), root.path())
+        .args(["hourly", "--cache"])
+        .arg(&cache)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"hourly: no commands are due on Linux\n");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    assert!(!cache.exists());
+    assert!(!root.path().join("unwanted").exists());
+}

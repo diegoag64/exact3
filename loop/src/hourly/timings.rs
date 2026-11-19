@@ -137,7 +137,7 @@ pub(crate) fn refusals<'a>(
         Ok(parsed) => parsed,
         Err(reason) => return Ok(vec![refusal(reason)]),
     };
-    let commands = commands_for(units);
+    let commands = commands_for(units, crate::units::Platform::Macos);
     let mut refusals: Vec<_> = collisions(units, &commands).into_iter().map(refusal).collect();
     if changed.iter().any(|p| p == FILE) {
         let previous = previous()?;

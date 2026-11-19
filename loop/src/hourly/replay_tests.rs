@@ -218,7 +218,7 @@ fn check_replay(
     records: &str,
     ceilings: &str,
 ) -> BTreeSet<(String, Option<String>)> {
-    let commands: Vec<Command> = hourly::commands_for(units);
+    let commands: Vec<Command> = hourly::commands_for(units, crate::units::Platform::Macos);
     let collisions = hourly::timings::collisions(units, &commands);
     assert!(collisions.is_empty(), "{}", collisions.join("\n"));
     let timings = Timings::parse(records, || {}).unwrap();

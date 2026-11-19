@@ -799,6 +799,7 @@ grow = [
   [102, "Retain parser diagnostics and cancellation, preserve package judgments, and report skipped checks and preview cleanup."],
   [110, "Replay model and workspace changes at landing, share the writer count, validate durations, and bound admission probes with actionable refusals."],
   [31, "Run queue admission and static revision checks without starting unit or generator commands."],
+  [120, "Select hourly commands in order by platform, keep Linux timing separate, and record Linux gate processor misses."]
 ]
 
 [[piece]]

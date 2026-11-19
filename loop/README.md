@@ -45,6 +45,13 @@ The gate reads these keys:
 
 - `check`: the command.
 - `gate`: required. `true` blocks; `false` runs hourly.
+- `platform`: hourly assignment. An omitted field keeps a row on macOS.
+  `"macos"` marks a row that cannot move. Only `"linux"` assigns a row to Linux.
+  Before moving a row, pass a Linux census, verify that every test it selects
+  is compiled and enabled on Linux, and provide a positive `linux_budget_ms`
+  if the row declares `quiet`, `budget_ms` or `measured_ms`.
+  A publisher and all its readers must run on the same platform. Blocking
+  selection still uses the gate's own rules.
 - `paths`: path prefixes whose change selects the unit; `"."` is every path.
 - `package`: a local Cargo package whose directory selects the unit. A path
   belongs to the package whose directory contains it most closely.
@@ -186,10 +193,12 @@ A processor reading over `budget_ms` is a recorded miss, not a failure. The
 verdict's `budget_misses` carries one row per executed overrun: `unit`,
 `observed_ms`, `measured_ms`, `budget_ms` and `deps_files`, the entry count of
 the fullest dependency directory after the reading; a hard-bound refusal names
-the same count. A passing unit earns its receipt;
-nothing is retried and the run changes no budget. A hard bound still fails:
-processor time greater than ten times `measured_ms` and greater than 5 s, or
-execution wall time over 120 s. These bounds catch runaway work. Separately charged
+the same count. A passing unit earns its receipt. The unit runs once and the
+run changes no budget. On a Linux host, even a hard processor overrun is a miss
+for every blocking unit, regardless of its hourly assignment. On a Mac,
+processor time greater than ten times `measured_ms` and greater than 5 s fails
+the unit. Both hosts enforce the 120 s wall limit, the run deadline and the
+command's exit status. Separately charged
 Cargo preparation retains its build allowance and sets `build_budget_exceeded`
 when a build overruns it. A natural compiler failure reports its compile diagnostic.
 Prepare/check execution shares
@@ -529,27 +538,34 @@ traversal and the existing work of discovering inputs and looking up receipts.
 
 ## Hourly
 
-`scripts/hourly` runs in place with no budget: `cargo test --workspace
+`scripts/hourly` builds the command list for both tiers, then keeps the
+current platform's unit ids and the commands they select. It runs in place
+with no wall budget. macOS also runs `cargo test --workspace
 --no-fail-fast`, `cargo clippy --workspace --all-targets --keep-going -- -D
-warnings`, `cargo fmt --all -- --check`, then every unit of both tiers. The formatting row records a ceiling of 79 distinct
+warnings` and `cargo fmt --all -- --check`. The formatting row records a ceiling of 79 distinct
 files with drift; added lines are still checked by the gate, and old drift may
 shrink. A formatting error or an increased file count fails. The gate's revision checks
 refuse a hunk of the pinned toolchain's rustfmt, run with the crate's edition on each Rust file the
 change touches, that overlaps a line the change adds; the hourly whole-tree check still reports the
-drift on every other line. A blocking command admitted alone takes three processor
-readings when preparation and execution costs are comparable. The record's
-`processor_class` identifies the calibration class using the OS and architecture
-also used in receipt keys, plus the physical core counts from macOS `sysctl`.
-The blocking budgets were measured on Apple silicon with a majority of performance
-cores (`hw.perflevel0.physicalcpu_max` greater than half of `hw.physicalcpu_max`).
-Only there can the smallest of three exceed `budget_ms` and fail the row.
-Other hosts, including those whose topology could not be read, retain the readings
-with `budget_judged = false`. Parallel blocking commands retain one reading.
-Any failed check fails its row even when a later reading passes. Hourly-only
-commands run once. The hourly runner uses the gate's process-group executor. `prepare` and
-`check` run separately, unchanged, and both must exit 0 to pass. It writes one JSON record to the cache's `hourly/<revision>.json`
-and stdout: per command its units, status (`passed`, `failed` or `skipped`),
-exit code, seconds and a log tail on failure or skip, with the revision and tree id.
+drift on every other line. A budgeted command admitted alone takes three processor
+readings when preparation and execution costs are comparable. On macOS,
+the record's `processor_class` reflects the OS, architecture and physical
+core counts. The Mac budgets were measured on Apple silicon with a majority
+of performance cores (`hw.perflevel0.physicalcpu_max` greater than half of
+`hw.physicalcpu_max`). On that class the smallest of three readings can
+exceed `budget_ms` and fail the row. A Linux row can be judged against its own
+`linux_budget_ms`, using the smallest declared budget when rows share a command.
+Other readings carry `budget_judged = false`. A budgeted
+command running in parallel retains one reading. Any failed check fails its
+row even when a later reading passes. Commands without a budget run once.
+The hourly runner uses the gate's process-group executor. `prepare` and
+`check` run separately and both must exit 0 to pass. Each machine writes its
+own JSON record to `hourly/<revision>.json` in its local cache and prints it to
+stdout. Read both machines' records when both have commands due. Each record
+includes the revision, tree, host and each command's unit ids, status, exit
+code, seconds and diagnostic tail. When Linux has nothing due, it prints one
+line, writes no record and exits 0.
+
 The log holds at most 8,000 characters, with generated reasons at the head.
 Recognised diagnostics are `error:` or `error[` at the start of a line or after
 `: `, `"level":"error"`, `panicked at`, a test line ending in `... FAILED`, and
@@ -561,16 +577,17 @@ A row that fails as declared has status `awaited`: the record lists it with its 
 and event in `awaited`, counts it in `awaited_count`, and counts it neither passed
 nor failed, so a record whose only red rows are awaited passes. An awaited row that
 passes fails, naming the event, until its `awaited` is removed.
-An interruption stops scheduling immediately, marks the active command and record
-`interrupted`, and lists every unstarted command in `not_started`; those command
-rows also carry status `not_started`. The record is written before returning.
-A normal record has status `complete`.
+An interruption stops scheduling immediately, marks the active command and
+record `interrupted` and lists every unstarted command in `not_started`. Each
+unstarted command carries that status. The record is written before returning.
+A run that reaches the end has status `complete`, including runs with skips.
+Skips and interruptions set `passed = false`.
+
 `passed_count`, `failed_count` and `skipped_count` count commands, with shared
 command records counted once when their requirements and unavailable exit codes match;
 a quiet blocking row takes three readings. An absent requirement is
 named in the log tail; that command does not run, pass or earn a receipt. Skips
 also appear in `gate --all`, alongside the hourly commands that could run here.
-A record with skips or an interruption is incomplete and has `passed = false`.
 Strict web conformance requires reference `app.plan` targets under its default
 wasm root; the copy row retains that debt. The Ibex suite probes the default
 Keychain on macOS with prompts disabled: it must be unlocked and support a
@@ -687,7 +704,8 @@ during preparation. Those artifact rows retain their total CPU reading and leave
 `EXACT_HOURLY_WORKERS` sets the dispatcher worker count; `EXACT_HOURLY_TEST_THREADS`
 sets each test executable's default libtest thread count (including declared builders). Both accept positive integers
 and default to available processors; the test thread default also honors `RUST_TEST_THREADS`. Explicit declared `--test-threads` arguments win.
-Both settings appear in the record. No hourly receipt is reused.
+The record includes the resolved values as `workers` and `test_threads`.
+No hourly receipt is reused.
 
 For N distinct commands, A selected executable/filter pairs, W workers and at most R resources
 per command, the dispatcher admits each command once, launches at most 3A executables,
@@ -703,10 +721,12 @@ readers of one published cache. Each filter accepts a test. Seeds exercise
 excess admission scans, undeclared builds, overlapping writers and a reader
 overlapping a writer.
 
-The replay uses current command grouping, prerequisite order, resource ownership,
-quiet admission and simulator capacity. Put one JSON object per line in `recorded.jsonl`.
-An identity consists of the command and its `build_prepare` text. These paths
-trigger the timing audit and ceiling replay:
+The replay models the macOS selection with its current command grouping,
+prerequisite order, resource ownership, quiet admission and simulator capacity.
+Linux has no replay ceiling until the replay supports platform selections.
+Adding Linux timing lines alone leaves the replay on macOS. Put one JSON object per line in
+`recorded.jsonl`. An identity consists of the command and its `build_prepare`
+text. These paths trigger the timing audit and ceiling replay:
 
 - `loop/tables/units.toml`, the unit files in `loop/tables/units/`, and top-level
   `copied/*.toml` declare the jobs and resource limits.

@@ -128,7 +128,7 @@ fn previous(
         let interrupted = run_one(
             root,
             command,
-            unit_for(units, command),
+            (units, unit_for(units, command)),
             deadline,
             Some(ProcessorClass::PerformanceMajority),
             false,
@@ -209,8 +209,10 @@ fn selected_real_rows() {
     let directory = root.join("target/loop20-dispatch");
     std::fs::create_dir_all(&directory).unwrap();
     let units = Units::load(root, None).unwrap();
-    let mut commands: Vec<_> =
-        commands_for(&units).into_iter().filter(|c| selected.contains(&c.command)).collect();
+    let mut commands: Vec<_> = commands_for(&units, crate::units::Platform::Macos)
+        .into_iter()
+        .filter(|c| selected.contains(&c.command))
+        .collect();
     assert_eq!(commands.len(), selected.len(), "every requested row is declared");
     for c in &mut commands {
         c.status = "not_started".into();

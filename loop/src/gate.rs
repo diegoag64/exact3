@@ -637,6 +637,10 @@ fn run(
         let mut step = unit.check.clone();
         let mut build_stop = None;
         // receipt compatibility: command limits
+        let judge_processor = !cfg!(target_os = "linux");
+        #[cfg(test)]
+        let judge_processor = judge_processor || matches!(invocation, Invocation::Fixture);
+        let hard_over = |cpu, wall| unit.hard_over(if judge_processor { cpu } else { 0 }, wall);
         let mut ran_step = false;
         let mut phase = "test";
         let output = crate::measure::reading(unit, |command, building| {
@@ -674,7 +678,7 @@ fn run(
                 unit_wall_ms += output.elapsed_ms;
                 output.timed_out |= verdict.cost.test_seconds >= budget.as_secs_f64();
             }
-            output.success &= !unit.hard_over(unit_ms, unit_wall_ms) && !output.timed_out;
+            output.success &= !hard_over(unit_ms, unit_wall_ms) && !output.timed_out;
             Ok(output)
         });
         // end receipt compatibility: command limits
@@ -720,9 +724,14 @@ fn run(
                 deps_files: deps_files(&units.build, usize::MAX, deadline)?,
             });
         }
-        let failure = if unit.hard_over(unit_ms, unit_wall_ms) {
+        let failure = if hard_over(unit_ms, unit_wall_ms) {
             let files = deps_files(&units.build, usize::MAX, deadline)?;
-            Some(format!("unit-budget-exceeded: observed {unit_ms} ms processor, {unit_wall_ms} ms wall, beside {files} files in the fullest dependency directory; hard bound is ten times measured and over 5000 ms processor, or over 120000 ms wall; reduce this unit"))
+            let bound = if judge_processor {
+                "ten times measured and over 5000 ms processor, or over 120000 ms wall"
+            } else {
+                "over 120000 ms wall"
+            };
+            Some(format!("unit-budget-exceeded: observed {unit_ms} ms processor, {unit_wall_ms} ms wall, beside {files} files in the fullest dependency directory; hard bound is {bound}; reduce this unit"))
         } else if output.timed_out {
             let reason = if let Some(activity) = build_stop {
                 let allowance = options.build_budget.as_millis();

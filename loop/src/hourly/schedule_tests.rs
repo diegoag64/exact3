@@ -84,7 +84,7 @@ quiet = true
         );
         repo.command(&["cargo", "fmt", "--all"]);
         repo.commit();
-        let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
+        let (record, _) = hourly::hourly_fixture(repo.directory.path(), repo.cache.path()).unwrap();
         assert!(repo.directory.path().join("target/completed").exists());
         assert_eq!(record.failed_count, 1, "{record:?}");
         let runs: Vec<_> =
@@ -110,18 +110,26 @@ quiet = true
             2
         );
         assert!(record.processor_seconds > 0.0);
-        repo.write_units(
+        let platform = std::env::consts::OS;
+        repo.write_units(&format!(
             r#"
 ---
 check = "echo changed >> leaf/src/lib.rs"
 gate = false
 paths = ["leaf"]
+platform = "{platform}"
 quiet = true
-"#,
-        );
-        let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
+linux_budget_ms = 1000
+"#
+        ));
+        let (record, path) =
+            hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap().unwrap();
         assert!(record.commands.iter().any(|c| c.status == "failed"
             && c.log_tail.as_deref().is_some_and(|s| s.contains("working-tree-changed"))));
+        assert_eq!(record.status, "complete");
+        assert!(!record.passed);
+        let saved: hourly::Record = crate::read_json(&path).unwrap().unwrap();
+        assert_eq!(saved.failed_count, record.failed_count);
     }
 }
 
@@ -156,7 +164,7 @@ paths = ["leaf"]
         );
         repo.command(&["cargo", "fmt", "--all"]);
         repo.commit();
-        let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
+        let (record, _) = hourly::hourly_fixture(repo.directory.path(), repo.cache.path()).unwrap();
         assert!(record.passed, "{record:?}");
         assert!(repo.directory.path().join("target/warm-observed").exists());
         assert_eq!(record.commands.iter().filter(|c| c.command.ends_with("/warm-tool")).count(), 1);
@@ -174,7 +182,7 @@ gate = false
 paths = ["leaf"]
 "#,
         );
-        let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
+        let (record, _) = hourly::hourly_fixture(repo.directory.path(), repo.cache.path()).unwrap();
         assert_eq!(record.failed_count, 1, "{record:?}");
         assert!(record.not_started.is_empty());
         assert!(repo.directory.path().join("target/continued").exists());
@@ -235,7 +243,7 @@ hourly_seconds = 100.0
 "#,
         );
         let units = crate::units::Units::load(repo.directory.path(), None).unwrap();
-        let commands = hourly::commands_for(&units);
+        let commands = hourly::commands_for(&units, crate::units::Platform::Macos);
         let indices = ["--exact resident", "--exact use_archive"]
             .map(|suffix| commands.iter().position(|c| c.command.ends_with(suffix)).unwrap());
         let jobs = hourly::jobs_for(&units, &commands);
@@ -402,7 +410,7 @@ exclusive = ["independent-product"]
         let check = "cargo run --offline -p spare --bin spare";
         let admitted = || {
             let units = Units::load(repo.directory.path(), None).unwrap();
-            let commands = commands_for(&units);
+            let commands = commands_for(&units, crate::units::Platform::Macos);
             let mut jobs = jobs_for(&units, &commands);
             let early: Vec<_> =
                 jobs.iter().zip(&commands).map(|(job, c)| early_row(&units, c, job)).collect();

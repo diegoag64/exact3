@@ -164,7 +164,9 @@ fn execute() -> Result<serde_json::Value, String> {
             Ok(serde_json::to_value(&result).unwrap())
         }
         "hourly" => {
-            let (record, path) = hourly(&options.root, &options.cache)?;
+            let Some((record, path)) = hourly(&options.root, &options.cache)? else {
+                return Ok("hourly: no commands are due on Linux".into());
+            };
             let mut value = serde_json::to_value(&record).unwrap();
             value["path"] = path.to_string_lossy().into();
             Ok(value)
@@ -176,6 +178,10 @@ fn execute() -> Result<serde_json::Value, String> {
 fn main() {
     let value = execute().unwrap_or_else(|reason| serde_json::json!({"schema": 1, "passed": false,
         "failures": [{"unit": "operation", "command": "scripts/gate", "reason": format!("check-failed: {reason}")}]}));
+    if let Some(message) = value.as_str() {
+        println!("{message}");
+        return;
+    }
     println!("{value}");
     if let Some(path) = value["record"].as_str().or_else(|| value["gate"]["record"].as_str()) {
         eprintln!("failed qualification record: {path}");

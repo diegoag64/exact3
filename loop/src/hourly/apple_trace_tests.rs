@@ -14,7 +14,7 @@ struct Observation {
 
 fn jobs(root: &Path) -> Vec<schedule::Job> {
     let units = Units::load(root, None).unwrap();
-    let commands = commands_for(&units);
+    let commands = commands_for(&units, crate::units::Platform::Macos);
     let mut jobs = jobs_for(&units, &commands);
     for (job, command) in jobs.iter_mut().zip(&commands) {
         if let Some(unit) = unit_for(&units, command) {

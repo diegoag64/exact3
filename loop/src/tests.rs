@@ -546,7 +546,7 @@ fn hourly_runs_everything_and_records_each_exit() {
     repo.write("Cargo.toml", "[workspace]\nmembers = [\"leaf\"]\nresolver = \"2\"\n");
     repo.write_units("---\ncheck = \"exit 3\"\ngate = false\npaths = [\"leaf\"]\n");
     repo.commit();
-    let (record, path) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
+    let (record, path) = hourly::hourly_fixture(repo.directory.path(), repo.cache.path()).unwrap();
     assert!(path.exists());
     assert!(!record.passed);
     let exits: Vec<_> = record.commands.iter().map(|c| (c.command.as_str(), c.exit_code)).collect();
@@ -679,7 +679,7 @@ fn hourly_prepare_exit_zero_cannot_skip_the_check() {
         "---\nprepare = \"exit 0\"\ncheck = \"exit 7\"\ngate = false\npaths = [\"leaf\"]\n",
     );
     repo.commit();
-    let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
+    let (record, _) = hourly::hourly_fixture(repo.directory.path(), repo.cache.path()).unwrap();
     assert!(!record.passed, "{record:?}");
     assert!(
         record.commands.iter().any(|c| !c.units.is_empty() && c.exit_code == Some(7)),

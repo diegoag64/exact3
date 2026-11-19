@@ -43,6 +43,7 @@ package = "leaf"
 fn declared_unavailable_exit_is_skipped_and_other_nonzero_exits_fail() {
     let repo = Repo::new();
     repo.write("Cargo.toml", "[workspace]\nmembers = [\"leaf\"]\nresolver = \"2\"\n");
+    repo.command(&["cargo", "fmt", "--all"]);
     repo.write_units(
         r#"---
 check = "echo 'unavailable: fixture prerequisite'; exit 77"
@@ -60,12 +61,27 @@ gate = false
 paths = ["leaf"]
 "#,
     );
-    let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
+    let (record, _) = hourly::hourly_fixture(repo.directory.path(), repo.cache.path()).unwrap();
     let skipped = record.commands.iter().find(|c| c.exit_code == Some(77)).unwrap();
     assert_eq!(skipped.status, "skipped");
     assert!(record.commands.iter().any(|c| c.exit_code == Some(77) && c.status == "failed"));
     assert!(skipped.log_tail.as_ref().unwrap().contains("fixture prerequisite"));
     assert!(record.commands.iter().any(|c| c.exit_code == Some(7) && c.status == "failed"));
+
+    repo.write_units(
+        r#"---
+check = "exit 77"
+gate = false
+package = "leaf"
+unavailable_exit = 77
+"#,
+    );
+    let (record, path) = hourly::hourly_fixture(repo.directory.path(), repo.cache.path()).unwrap();
+    assert_eq!(record.failed_count, 0, "{record:?}");
+    assert_eq!(record.skipped_count, 1, "{record:?}");
+    let saved: hourly::Record = crate::read_json(&path).unwrap().unwrap();
+    assert_eq!(saved.status, "complete");
+    assert!(!saved.passed);
 }
 
 #[test]
@@ -303,7 +319,7 @@ fn an_awaited_red_row_is_listed_apart_and_an_awaited_pass_fails() {
         assert!(refusal.contains("awaited"), "{table}: {refusal}");
     }
     repo.write_units(&(row("exit 3", awaited) + &row("exit 4", "")));
-    let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
+    let (record, _) = hourly::hourly_fixture(repo.directory.path(), repo.cache.path()).unwrap();
     let red = record.commands.iter().find(|c| c.command == "exit 3").unwrap();
     // Seed: an awaited row silently counted as passed.
     assert_eq!(red.status, "awaited", "{record:?}");
@@ -313,7 +329,7 @@ fn an_awaited_red_row_is_listed_apart_and_an_awaited_pass_fails() {
     assert_eq!(record.awaited[0].command, "exit 3");
     assert_eq!(record.awaited[0].awaited.until, "fixture decision");
     repo.write_units(&row("exit 3", awaited).replace("exit 3", "true"));
-    let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
+    let (record, _) = hourly::hourly_fixture(repo.directory.path(), repo.cache.path()).unwrap();
     assert_eq!(record.awaited_count, 0);
     assert!(record.awaited.is_empty());
     assert!(!record.passed, "an awaited row that passes is reported: {record:?}");
@@ -321,7 +337,7 @@ fn an_awaited_red_row_is_listed_apart_and_an_awaited_pass_fails() {
     assert_eq!(ended.status, "failed");
     assert!(ended.log_tail.as_deref().unwrap().contains("remove its `awaited`"));
     repo.write_units(&row("exit 3", awaited));
-    let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
+    let (record, _) = hourly::hourly_fixture(repo.directory.path(), repo.cache.path()).unwrap();
     assert!(record.passed, "only awaited rows are red: {record:?}");
 }
 
@@ -352,7 +368,7 @@ fn an_awaited_refusal_can_require_its_exact_diagnostic_from_the_check() {
         ]
         .concat(),
     );
-    let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
+    let (record, _) = hourly::hourly_fixture(repo.directory.path(), repo.cache.path()).unwrap();
     for (check, status) in [
         (exact, "awaited"),
         (partial, "failed"),

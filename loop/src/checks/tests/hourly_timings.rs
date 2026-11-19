@@ -599,3 +599,15 @@ fn losing_the_last_package_unit_needs_a_default_reading() {
         ],
     );
 }
+
+#[test]
+fn a_linux_assignment_needs_no_mac_timing() {
+    let (repo, _) = replay_fixture();
+    let failures = revision_refusals(&repo, |repo| {
+        repo.write(
+            "loop/tables/units/linux-only.toml",
+            "check = 'true # linux only'\ngate = false\npaths = ['leaf']\nplatform = 'linux'\n",
+        );
+    });
+    assert!(failures.is_empty(), "{failures:?}");
+}

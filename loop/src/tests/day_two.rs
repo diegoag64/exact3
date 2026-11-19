@@ -291,7 +291,7 @@ fn requirements_are_present_absent_or_refused_on_blocking_units() {
     let repo = Repo::new();
     repo.write("Cargo.toml", "[workspace]\nmembers = [\"leaf\"]\nresolver = \"2\"\n");
     repo.write_units("---\ncheck = \"true\"\ngate = false\npaths = [\"leaf\"]\nrequires = [\"command -v sh\", \"test -f leaf/src/lib.rs\"]\n---\ncheck = \"exit 9\"\ngate = false\npaths = [\"leaf\"]\nrequires = [\"command -v exact_missing_fixture_tool\", \"test -f leaf/missing\"]\n");
-    let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
+    let (record, _) = hourly::hourly_fixture(repo.directory.path(), repo.cache.path()).unwrap();
     assert!(record.commands.iter().any(|c| c.command == "true" && c.exit_code == Some(0)));
     let skipped = record.commands.iter().find(|c| c.command == "exit 9").unwrap();
     let json = serde_json::to_value(skipped).unwrap();

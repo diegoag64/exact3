@@ -18,7 +18,7 @@ fn undeclared_builds_run_with_private_ownership_and_keep_their_verdict() {
         repo.write_units(&format!("---\ncheck = {command:?}\ngate = false\npaths = ['leaf']\n"));
         repo.command(&["cargo", "fmt", "--all"]);
         repo.commit();
-        let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
+        let (record, _) = hourly::hourly_fixture(repo.directory.path(), repo.cache.path()).unwrap();
         let row = record.commands.iter().find(|c| c.command == command).unwrap();
         assert_eq!(
             row.status,
@@ -58,7 +58,7 @@ paths = ["leaf"]
 "#);
     repo.command(&["cargo", "fmt", "--all"]);
     repo.commit();
-    let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
+    let (record, _) = hourly::hourly_fixture(repo.directory.path(), repo.cache.path()).unwrap();
     let row = record.commands.iter().find(|c| c.command.starts_with("SLICE_VALUE")).unwrap();
     assert_eq!(row.status, "passed", "{row:?}");
 
@@ -96,7 +96,7 @@ exclusive = ["build-directory"]
     );
     repo.command(&["cargo", "fmt", "--all"]);
     repo.commit();
-    let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
+    let (record, _) = hourly::hourly_fixture(repo.directory.path(), repo.cache.path()).unwrap();
     assert!(record.passed, "{record:?}");
     let reader = record.commands.iter().find(|c| c.command.starts_with("cargo run")).unwrap();
     assert!(reader.shared_resources.iter().any(|r| r == "build-directory"));
@@ -112,7 +112,8 @@ exclusive = ["build-directory"]
             units.units.iter().any(crate::hourly::artifacts::undeclared),
             "the static policy refuses missing ownership"
         );
-        let (fallback, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
+        let (fallback, _) =
+            hourly::hourly_fixture(repo.directory.path(), repo.cache.path()).unwrap();
         let writer = fallback
             .commands
             .iter()
@@ -252,7 +253,7 @@ fn processor_budgets_require_quiet_readings_on_the_calibrated_class() {
         let interrupted = hourly::run_one(
             repo.directory.path(),
             &mut row,
-            Some(unit),
+            (&units, Some(unit)),
             std::time::Instant::now() + std::time::Duration::from_secs(10),
             quiet.then(|| hourly::ProcessorClass::from_counts(topology)),
             true,
@@ -285,7 +286,7 @@ fn processor_budgets_require_quiet_readings_on_the_calibrated_class() {
     hourly::run_one(
         repo.directory.path(),
         &mut row,
-        Some(unit),
+        (&units, Some(unit)),
         std::time::Instant::now() + std::time::Duration::from_secs(10),
         Some(hourly::ProcessorClass::detect(repo.directory.path())),
         true,
@@ -305,7 +306,7 @@ fn worker_and_test_thread_settings_reach_the_real_record() {
         );
         repo.command(&["cargo", "fmt", "--all"]);
         repo.commit();
-        let (_, path) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
+        let (_, path) = hourly::hourly_fixture(repo.directory.path(), repo.cache.path()).unwrap();
         let record: hourly::Record = crate::read_json(&path).unwrap().unwrap();
         assert_eq!((record.workers, record.test_threads), (2, 1));
         assert_eq!(record.simulator_limit, 2);
@@ -354,7 +355,7 @@ fn doctest_failures_and_declared_clippy_flags_are_not_lost() {
     );
     repo.command(&["cargo", "fmt", "--all"]);
     repo.commit();
-    let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
+    let (record, _) = hourly::hourly_fixture(repo.directory.path(), repo.cache.path()).unwrap();
     let row = record.commands.iter().find(|c| c.command == "cargo test --offline -p leaf").unwrap();
     let skipped_doc = record.commands.iter().find(|c| c.command.contains("--doc --")).unwrap();
     assert_eq!(skipped_doc.status, "passed", "doctest harness arguments: {skipped_doc:?}");
@@ -363,7 +364,7 @@ fn doctest_failures_and_declared_clippy_flags_are_not_lost() {
     repo.write("leaf/src/lib.rs", "pub fn value() -> u8 { let unused = 1; 1 }\n");
     repo.command(&["cargo", "fmt", "--all"]);
     repo.commit();
-    let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
+    let (record, _) = hourly::hourly_fixture(repo.directory.path(), repo.cache.path()).unwrap();
     let clippy = record.commands.iter().find(|c| c.command.starts_with("cargo clippy")).unwrap();
     assert_eq!(clippy.status, "failed", "-D warnings seed: {clippy:?}");
 }
@@ -384,7 +385,7 @@ fn main() {
     repo.write_units(&table);
     repo.command(&["cargo", "fmt", "--all"]);
     repo.commit();
-    let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
+    let (record, _) = hourly::hourly_fixture(repo.directory.path(), repo.cache.path()).unwrap();
     let rows: Vec<_> =
         record.commands.iter().filter(|c| c.command.starts_with("prepare:")).collect();
     assert_eq!(rows.len(), 2, "{record:?}");
@@ -395,7 +396,7 @@ fn main() {
     repo.write_units(
         &table.lines().filter(|l| !l.starts_with("builds =")).collect::<Vec<_>>().join("\n"),
     );
-    let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
+    let (record, _) = hourly::hourly_fixture(repo.directory.path(), repo.cache.path()).unwrap();
     for row in record.commands.iter().filter(|c| c.command.starts_with("prepare:")) {
         assert_eq!(row.status, "passed", "undeclared preparation must run: {row:?}");
         assert_eq!(row.execution, "undeclared");
@@ -417,7 +418,7 @@ fn artifacts_restore_toolchain_selection_without_parent_rustup() {
         repo.write_units("---\ncheck = 'cargo test --offline -p leaf --lib selected_toolchain -- --exact'\ngate = false\npackage = 'leaf'\n");
         repo.command(&["cargo", "fmt", "--all"]);
         repo.commit();
-        let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
+        let (record, _) = hourly::hourly_fixture(repo.directory.path(), repo.cache.path()).unwrap();
         let row =
             record.commands.iter().find(|c| c.command.contains("selected_toolchain")).unwrap();
         assert_eq!(row.status, "passed", "{row:?}");
@@ -496,7 +497,7 @@ fn build_preparation_precedes_artifact_execution_and_keeps_failures() {
     repo.write_units(table);
     repo.command(&["cargo", "fmt", "--all"]);
     repo.commit();
-    let run = || hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap().0;
+    let run = || hourly::hourly_fixture(repo.directory.path(), repo.cache.path()).unwrap().0;
     let clean = run();
     let row = clean.commands.iter().find(|c| c.command.contains("--lib prepared")).unwrap();
     assert_eq!(row.status, "passed", "{row:?}");

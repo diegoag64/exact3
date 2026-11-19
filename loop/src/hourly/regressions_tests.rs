@@ -195,7 +195,7 @@ exclusive = ["build-directory", "cache:held"]
     repo.commit();
     let root = repo.directory.path();
     let units = Units::load(root, None).unwrap();
-    let commands = super::commands_for(&units);
+    let commands = super::commands_for(&units, crate::units::Platform::Macos);
     let mut jobs = super::jobs_for(&units, &commands);
     let command = |name| commands.iter().position(|row| row.command == name).unwrap();
     let early = command("cargo run --offline -p leaf --bin leaf");
@@ -755,7 +755,7 @@ fn dispatch_named_rows(names: &[&str]) -> Vec<super::Command> {
 
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let units = Units::load(root, None).unwrap();
-    let mut commands: Vec<_> = commands_for(&units)
+    let mut commands: Vec<_> = commands_for(&units, crate::units::Platform::Macos)
         .into_iter()
         .filter(|c| names.iter().any(|name| !name.is_empty() && c.command.contains(name)))
         .collect();

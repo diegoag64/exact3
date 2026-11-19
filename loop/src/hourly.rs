@@ -3,7 +3,7 @@ pub(crate) mod artifacts;
 pub(crate) mod schedule;
 use crate::gate::tree_id;
 use crate::process::{capture, shell, tail, Output};
-use crate::units::Units;
+use crate::units::{Platform, Units};
 use crate::write_json;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -154,19 +154,42 @@ const WORKSPACE: [&str; 3] = [
     "cargo fmt --all -- --check",
 ];
 
-/// Runs everything and writes the record to `cache/hourly/<revision>.json`.
+/// Runs this host's assigned rows and writes the record to `cache/hourly/<revision>.json`.
 pub fn hourly(
     root: &std::path::Path,
     cache: &std::path::Path,
+) -> Result<Option<(Record, PathBuf)>, String> {
+    hourly_on(root, cache, Platform::host()?)
+}
+
+#[cfg(test)]
+pub(crate) fn hourly_fixture(
+    root: &std::path::Path,
+    cache: &std::path::Path,
 ) -> Result<(Record, PathBuf), String> {
+    Ok(hourly_on(root, cache, Platform::Macos)?.expect("macOS has workspace commands"))
+}
+
+fn hourly_on(
+    root: &std::path::Path,
+    cache: &std::path::Path,
+    platform: Platform,
+) -> Result<Option<(Record, PathBuf)>, String> {
     let workers =
         setting("EXACT_HOURLY_WORKERS", || worker_count(std::thread::available_parallelism()))?;
     let test_threads = setting("EXACT_HOURLY_TEST_THREADS", || {
         setting("RUST_TEST_THREADS", || worker_count(std::thread::available_parallelism()))
     })?;
-    hourly_run(root, cache, workers, test_threads, |root, units, commands, start, class| {
-        parallel(root, units, commands, start, workers, test_threads, class)
-    })
+    hourly_run_for(
+        root,
+        cache,
+        platform,
+        workers,
+        test_threads,
+        |root, units, commands, start, class| {
+            parallel(root, units, commands, start, workers, test_threads, class)
+        },
+    )
 }
 
 fn worker_count(count: std::io::Result<std::num::NonZeroUsize>) -> Result<usize, String> {
@@ -189,7 +212,7 @@ pub(crate) fn hourly_with(
             if run_one(
                 root,
                 command,
-                unit,
+                (units, unit),
                 deadline,
                 Some(ProcessorClass::PerformanceMajority),
                 false,
@@ -202,6 +225,7 @@ pub(crate) fn hourly_with(
     })
 }
 
+#[cfg(test)]
 fn hourly_run(
     root: &std::path::Path,
     cache: &std::path::Path,
@@ -209,16 +233,31 @@ fn hourly_run(
     test_threads: usize,
     run: impl FnOnce(&std::path::Path, &Units, &mut [Command], Instant, ProcessorClass) -> bool,
 ) -> Result<(Record, PathBuf), String> {
+    Ok(hourly_run_for(root, cache, Platform::Macos, workers, test_threads, run)?
+        .expect("macOS has workspace commands"))
+}
+
+fn hourly_run_for(
+    root: &std::path::Path,
+    cache: &std::path::Path,
+    platform: Platform,
+    workers: usize,
+    test_threads: usize,
+    run: impl FnOnce(&std::path::Path, &Units, &mut [Command], Instant, ProcessorClass) -> bool,
+) -> Result<Option<(Record, PathBuf)>, String> {
     let root = root.canonicalize().map_err(|e| e.to_string())?;
     let revision = capture(&root, &["git", "rev-parse", "HEAD"], &[], None)?.trim().to_string();
     let (tree, _) = tree_id(&root, None)?;
     let units = Units::load(&root, None)?;
+    let mut commands = commands_for(&units, platform);
+    if commands.is_empty() {
+        return Ok(None);
+    }
     crate::gate::deps_files(
         &units.build,
         crate::BUILD_FILES,
         Instant::now() + Duration::from_secs(30),
     )?;
-    let mut commands = commands_for(&units);
     let start = Instant::now();
     let load_before = capture(&root, &["uptime"], &[], None)?.trim().to_string();
     for command in &mut commands {
@@ -299,7 +338,7 @@ fn hourly_run(
     for (publisher, count) in &record.refused_by_publisher {
         eprintln!("hourly: {count} readers refused by publisher {publisher}");
     }
-    Ok((record, path))
+    Ok(Some((record, path)))
 }
 
 #[cfg(test)]
@@ -310,7 +349,21 @@ fn joins_workspace(unit: &crate::units::Unit) -> bool {
     unit.requires.is_empty() && unit.unavailable_exit.is_none() && unit.awaited.is_none()
 }
 
-fn commands_for(units: &Units) -> Vec<Command> {
+fn commands_for(units: &Units, platform: Platform) -> Vec<Command> {
+    let due: std::collections::BTreeSet<_> =
+        units.units.iter().filter(|u| u.hourly_host() == platform).map(|u| &u.id).collect();
+    commands(units)
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, mut command)| {
+            command.units.retain(|id| due.contains(id));
+            let workspace_due = index < WORKSPACE.len() && platform == Platform::Macos;
+            (workspace_due || !command.units.is_empty()).then_some(command)
+        })
+        .collect()
+}
+
+fn commands(units: &Units) -> Vec<Command> {
     let mut commands: Vec<Command> = WORKSPACE
         .iter()
         .map(|c| Command { units: Vec::new(), command: c.to_string(), ..Command::default() })
@@ -387,7 +440,7 @@ fn record_error(command: &mut Command, reason: String) -> bool {
 fn run_one(
     root: &std::path::Path,
     command: &mut Command,
-    unit: Option<&crate::units::Unit>,
+    (units, unit): (&Units, Option<&crate::units::Unit>),
     unbounded: Instant,
     quiet_class: Option<ProcessorClass>,
     prepared: bool,
@@ -413,9 +466,27 @@ fn run_one(
             .map_or(Ok(()), Err)?;
         }
         let mut readings = Vec::new();
-        let sampled_quiet = quiet_class.is_some() && unit.is_some_and(|u| u.gate());
-        command.budget_judged =
-            sampled_quiet && quiet_class == Some(ProcessorClass::PerformanceMajority);
+        let linux = unit.is_some_and(|u| u.hourly_host() == Platform::Linux);
+        let linux_budget = if linux {
+            units
+                .units
+                .iter()
+                .filter(|u| command.units.contains(&u.id))
+                .filter_map(|u| u.linux_budget_ms)
+                .min()
+        } else {
+            None
+        };
+        let reads_processor = unit.is_some_and(|u| u.gate()) || linux_budget.is_some();
+        let sampled_quiet = quiet_class.is_some() && reads_processor;
+        let budget = if sampled_quiet && linux {
+            linux_budget
+        } else if sampled_quiet && quiet_class == Some(ProcessorClass::PerformanceMajority) {
+            unit.and_then(|u| u.budget_ms)
+        } else {
+            None
+        };
+        command.budget_judged = budget.is_some();
         for _ in 0..if sampled_quiet { 3 } else { 1 } {
             let mut execute = |step: &str| {
                 let output = execute(root, step, unbounded)?;
@@ -446,17 +517,19 @@ fn run_one(
             }
             command.seconds += output.elapsed_ms as f64 / 1000.0;
 
-            if unit.is_some_and(|u| u.gate()) {
+            if reads_processor {
                 command.readings_ms.push(output.cpu_ms);
             }
             readings.push(output);
         }
         let mut output = readings.into_iter().min_by_key(|o| o.success).unwrap();
-        if let Some(unit) = unit.filter(|_| command.budget_judged) {
+        if let Some(budget) = budget {
             let smallest = *command.readings_ms.iter().min().unwrap();
-            if smallest > unit.budget_ms.unwrap() {
+            if smallest > budget {
+                let measured = unit.filter(|_| !linux).and_then(|u| u.measured_ms);
+                let prior = measured.map_or_else(String::new, |ms| format!("measured {ms} ms; "));
                 output.success = false;
-                output.log.push_str(&format!("\nunit-budget-exceeded: smallest of three {smallest} ms; measured {} ms; budget {} ms; reduce this unit", unit.measured_ms.unwrap_or(unit.budget_ms.unwrap()), unit.budget_ms.unwrap()));
+                output.log.push_str(&format!("\nunit-budget-exceeded: smallest of three {smallest} ms; {prior}budget {budget} ms; reduce this unit"));
             }
         }
         Ok(output)
@@ -654,10 +727,14 @@ fn jobs_with_timings(
                     .collect(),
                 simulator_slots: unit.and_then(|u| u.simulator_slots).unwrap_or(1),
                 seconds: unit.and_then(|u| u.hourly_seconds).unwrap_or_else(|| {
-                    recorded.get(timings::identity(c, unit)).map_or_else(
-                        || unit.and_then(|u| u.measured_ms).unwrap_or(0) as f64 / 1000.0,
-                        |j| j.seconds,
-                    )
+                    if unit.is_some_and(|u| u.hourly_host() == Platform::Linux) {
+                        unit.and_then(|u| u.linux_budget_ms).unwrap_or(0) as f64 / 1000.0
+                    } else {
+                        recorded.get(timings::identity(c, unit)).map_or_else(
+                            || unit.and_then(|u| u.measured_ms).unwrap_or(0) as f64 / 1000.0,
+                            |j| j.seconds,
+                        )
+                    }
                 }),
                 exclusive: units
                     .units
@@ -948,7 +1025,7 @@ fn parallel(
                             let interrupted = run_one(
                                 root,
                                 &mut command,
-                                unit,
+                                (units, unit),
                                 deadline,
                                 (alone && comparable).then_some(processor_class),
                                 prepared,
@@ -1074,3 +1151,6 @@ mod regressions_tests;
 
 #[cfg(test)]
 pub(crate) mod apple_trace_tests;
+
+#[cfg(test)]
+mod platform_tests;

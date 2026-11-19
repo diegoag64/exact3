@@ -43,6 +43,7 @@ pub fn digest(bytes: &[u8]) -> Result<String, String> {
     Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn product_identity_refuses_code_and_constants_and_accepts_uuid_only() {
     use std::{fs, process::Command};

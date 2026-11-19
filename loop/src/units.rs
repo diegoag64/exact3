@@ -47,12 +47,14 @@ pub struct Unit {
     pub tool_build: Option<String>,
     pub hourly_seconds: Option<f64>,
     pub budget_ms: Option<u64>,
+    pub linux_budget_ms: Option<u64>,
     pub measured_ms: Option<u64>,
     readings_ms: Option<[u64; 5]>,
     pub max_format_files: Option<usize>,
     /// Hourly names held exclusively; `checkout` excludes every other command.
     #[serde(default)]
     pub exclusive: Vec<String>,
+    pub platform: Option<Platform>,
     /// A successful check publishes this cache for dependent hourly rows.
     pub publishes: Option<String>,
     /// Published caches held for reading during the check.
@@ -94,7 +96,31 @@ pub struct Awaited {
     pub diagnostic: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Platform {
+    Linux,
+    #[default]
+    Macos,
+}
+
+impl Platform {
+    pub(crate) fn host() -> Result<Self, String> {
+        match std::env::consts::OS {
+            "linux" => Ok(Self::Linux),
+            "macos" => Ok(Self::Macos),
+            os => {
+                Err(format!("hourly is unassigned on {os}; run scripts/hourly on Linux or macOS"))
+            }
+        }
+    }
+}
+
 impl Unit {
+    pub(crate) fn hourly_host(&self) -> Platform {
+        self.platform.unwrap_or_default()
+    }
+
     fn command(&self) -> Command<'_> {
         (self.prepare.as_deref(), &self.check)
     }
@@ -379,6 +405,13 @@ impl Units {
                 u.exclusive.clone_from(resources);
                 u.quiet |= u.gate() && u.builds.is_some();
             }
+            if u.linux_budget_ms == Some(0)
+                || u.platform == Some(Platform::Linux)
+                    && u.linux_budget_ms.is_none()
+                    && (u.quiet || u.budget_ms.is_some() || u.measured_ms.is_some())
+            {
+                return Err(format!("{}: set a positive linux_budget_ms before assigning a timed or quiet row to Linux", u.id));
+            }
             if crate::hourly::artifacts::shared_writer(u)
                 && !u.exclusive.iter().any(|r| r == "build-directory")
             {
@@ -591,7 +624,7 @@ impl Units {
 }
 
 fn validate_product_resources(units: &[Unit], simulator_limit: usize) -> Result<(), String> {
-    let mut publishers = BTreeSet::new();
+    let mut publishers = BTreeMap::new();
     for unit in units {
         if let Some(slots) = unit.simulator_slots {
             if !(1..=simulator_limit).contains(&slots)
@@ -617,7 +650,7 @@ fn validate_product_resources(units: &[Unit], simulator_limit: usize) -> Result<
                 || !name.starts_with("cache:")
                 || !unit.exclusive.contains(name)
                 || !unit.prebuilt.is_empty()
-                || !publishers.insert(name)
+                || publishers.insert(name, unit.hourly_host()).is_some()
             {
                 return Err(format!(
                     "{}: publish {name} with one exclusive builder and no prebuilt inputs",
@@ -628,9 +661,9 @@ fn validate_product_resources(units: &[Unit], simulator_limit: usize) -> Result<
     }
     for unit in units {
         for name in &unit.prebuilt {
-            if !publishers.contains(name) || unit.exclusive.contains(name) {
+            if publishers.get(name) != Some(&unit.hourly_host()) || unit.exclusive.contains(name) {
                 return Err(format!(
-                    "{}: prebuilt cache {name} needs one publisher and shared ownership",
+                    "{}: prebuilt cache {name} needs one publisher on the same platform and shared ownership",
                     unit.id
                 ));
             }
