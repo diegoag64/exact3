@@ -3287,7 +3287,7 @@ exact update: Move the app's toolchain pin to the qualified release.
 
 Usage: exact update [--check]
 
-Reads the signed head from the directory in EXACT_TOOLCHAIN_ORIGIN.
+Reads the signed head from the directory or HTTPS URL in EXACT_TOOLCHAIN_ORIGIN.
 Verifies the selected pack before changing app.json. A check reads only the head.
 
 Hosts: none; it takes no host.

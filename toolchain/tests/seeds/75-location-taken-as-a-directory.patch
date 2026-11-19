@@ -1,4 +1,4 @@
-# closes: The publisher and the updater refuse a location with a scheme as no directory.
+# closes: The publisher refuses a location with a scheme as no directory.
 # test: Launch.test_one_reading_of_an_origin_spelling
 # expect: as a path
 --- a/toolchain/src/local.rs

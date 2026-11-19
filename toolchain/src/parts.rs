@@ -50,7 +50,17 @@ pub fn install_parts(
             ..f.clone()
         };
         let started = std::time::Instant::now();
-        let result = install(&f, app)?;
+        let result =
+            install_as(&f, app, false, OPEN, Some(part.archive_bytes)).map_err(|error| {
+                if error.code == "toolchain.archive-size" {
+                    refuse(
+                        "toolchain.part-mismatch",
+                        format!("{name} differs from its core declaration"),
+                    )
+                } else {
+                    error
+                }
+            })?;
         let m = manifest(&result.directory)?;
         let component = if *name == "javascript" {
             Component::Javascript

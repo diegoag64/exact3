@@ -51,7 +51,6 @@ process.stdout.write(bytes.toString("hex"));
 """
 
 
-
 def sha(data):
     return hashlib.sha256(data).hexdigest()
 
@@ -160,6 +159,7 @@ class Slice:
         self.key = self.signer / "signing.der"
         self.ledger = self.signer / "signing.der.ledger"
         self.records = self.signer / "signing.der.records"
+        self.ledger.touch(mode=0o600)
         if key := os.environ.get("EXACT_TOOLCHAIN_TEST_SIGNING_KEY"):
             self.key.write_bytes(Path(key).read_bytes())
             self.key.chmod(0o600)
@@ -168,6 +168,7 @@ class Slice:
         self.env = dict(
             os.environ, EXACT_TOOLCHAIN_ORIGIN=str(self.origin),
             EXACT_TOOLCHAIN_CACHE=str(self.cache),
+            **fixture_backup(root, self.signer),
             EXACT_TOOLCHAIN_DEV_PUBLIC_KEY_HEX=pub if COUNTS else "0" * 64,
             EXACT_TOOLCHAIN_WORK_COUNTS="1",
         )
@@ -200,10 +201,7 @@ class Slice:
         return row
 
     def qualify(self, commit, green, **more):
-        write(self.qual / f"{commit}.json", {
-            "schema": 1, "revision": commit, "scope": "default-features/current-host",
-            "host_os": "linux", "host_arch": "x86_64", "gate": {"passed": green}, **more,
-        })
+        write(self.qual / f"{commit}.json", dict(fixture_qualification(self, commit, green), **more))
 
     def publisher(self, commit, expected, pack=None):
         return [BINS / "exact-toolchain-publish", pack or self.pack, self.qual, self.origin, commit, expected, self.key]
@@ -813,6 +811,7 @@ class Attacks(unittest.TestCase):
             write(s.app_file, config)
             record = s.pack / "commits" / f"{SECOND}.json"
             write(record, dict(json.loads(record.read_text()), archive_bytes=next(iter(forged))))
+            s.qualify(SECOND, True)
             control_free(s.publish(SECOND), "toolchain.record-invalid")
             s.ledger.write_text(json.dumps(dict(json.loads(published), **forged)) + "\n")
             control_free(s.publish(FIRST), "toolchain.ledger-invalid")
@@ -831,6 +830,7 @@ class Attacks(unittest.TestCase):
                 ahead = re.search(r"The head's signed time is (\d+) s ahead of this clock; check this clock", text)
                 assert ahead and 9_900 < int(ahead[1]) <= 10_000 and "s old" not in text, text
             s.ledger.write_bytes(s.head.read_bytes())
+            passed(command(BINS / "exact-toolchain-publish", "--backup", s.key, env=s.env))
             # The signer's clock went forward once: it is not locked out, and time never goes back.
             for sequence, attempt, last in ((2, lambda: s.publish(SECOND), now + 10_000),
                                             (4, lambda: s.withdraw(FIRST), now + 20_000)):
@@ -845,6 +845,7 @@ class Attacks(unittest.TestCase):
                 s.sign_head(dict(s.rows()[-1], sequence=sequence + 1, signed_at=now + 20_000))
                 with s.ledger.open("ab") as ledger:
                     ledger.write(s.head.read_bytes())
+                passed(command(BINS / "exact-toolchain-publish", "--backup", s.key, env=s.env))
             s.sign_head(dict(head, signed_at=now + 120))
             for text in (passed(s.bootstrap("update", "--check")), passed(s.update("--check", json=False))):
                 ahead = re.search(r"The head's signed time is (\d+) s ahead of this clock\.", text)
@@ -951,21 +952,26 @@ class Attacks(unittest.TestCase):
             assert sequences == [1, 2], f"a rewound origin made the signer sign sequences {sequences}"
             refused(result, "toolchain.head-ledger-mismatch")
             assert s.ledger.read_bytes() == ledger and s.head.read_bytes() == old_head
-
     def test_reserved_head_reports_its_age(self):
         with tempfile.TemporaryDirectory() as folder:
             s, _ = fresh(folder)
             passed(s.publish(FIRST))
             head = json.loads(s.head.read_bytes())
-            s.sign_head(dict(head, signed_at=int(time.time()) - 4 * 24 * 3600))
-            assert update_result(s.update(), s.schema)["status"] == "updated"
+            s.sign_head(dict(head, signed_at=1))
+            before = snapshot(s.app), snapshot(s.cache)
+            for args, status in ((("--check",), "is available"), ((), "Updated toolchain"),
+                                 (("--check",), "is current")):
+                text = passed(s.update(*args, json=False))
+                assert status in text, text
+                age = re.search(r"^WARNING: the origin head's signed time is (\d+) s old", text, re.M)
+                assert age and int(time.time()) - 30 <= int(age[1]) <= int(time.time()), (
+                    f"no old-head warning with its age: {text.strip()}")
+                if status == "is available":
+                    assert before == (snapshot(s.app), snapshot(s.cache))
             again = update_result(s.update("--check"), s.schema)
-            assert again["status"] == "current", again
-            assert again["head_age_warning"] and again["head_age_seconds"] >= 4 * 24 * 3600, again
-            text = passed(s.bootstrap("update", "--check"))
-            assert "is current" in text and "signed time is 3456" in text and "older than three days" in text, text
-            assert "is current" in passed(s.update("--check", json=False))
-
+            assert again["status"] == "current" and again["head_age_warning"], again
+            assert again["head_age_seconds"] >= int(time.time()) - 30, again
+            assert "WARNING:" in passed(s.bootstrap("update", "--check"))
     def test_enlarged_origin_archive(self):
         with tempfile.TemporaryDirectory() as folder:
             s, packs = fresh(folder)
@@ -981,7 +987,6 @@ class Attacks(unittest.TestCase):
                 s.reads(result, {"head": [s.head.stat().st_size],
                                  "record": [(s.origin / "commits" / f"{SECOND}.json").stat().st_size]})
             assert before == (snapshot(s.app), snapshot(s.cache))
-
     def test_pin_waits_for_the_cache(self):
         with tempfile.TemporaryDirectory() as folder:
             s, packs = fresh(folder)
@@ -1026,7 +1031,6 @@ class Attacks(unittest.TestCase):
             withheld = s.bootstrap("version")
             assert withheld.returncode == 0 and "using cached pin" in withheld.stderr, (
                 "the pin names an entry the cache does not hold and the origin withholds: " + withheld.stderr)
-
     def test_refused_update_leaves_no_cache_entry(self):
         with tempfile.TemporaryDirectory() as folder:
             s, packs = fresh(folder, names=(("javascript", "bin/bun"),))
@@ -1054,7 +1058,6 @@ class Attacks(unittest.TestCase):
                 assert synced_before(trace, exposed, path), (
                     f"repair wrote under the origin before {path.name} was synced")
             assert json.loads(s.head.read_bytes()) == s.rows()[-1] and s.head.read_bytes() != old_head
-
     def test_stray_head_before_the_first_publication(self):
         for shape in ("link", "special file", "other bytes", "empty directory"):
             with self.subTest(shape=shape), tempfile.TemporaryDirectory() as folder:
@@ -1065,7 +1068,7 @@ class Attacks(unittest.TestCase):
                 refused(result, "toolchain.head-ledger-mismatch" if read else "toolchain.io")
                 assert ("the file there does not verify under this key" if read else UNREAD) in result.stderr, (
                     f"a stray head got no action: {result.stderr}")
-                assert not s.ledger.exists(), "a row was signed over a stray head"
+                assert s.ledger.read_bytes() == b"", "a row was signed over a stray head"
                 refused(s.repair(), "toolchain.ledger-empty" if read else "toolchain.io")
                 shutil.rmtree(s.head) if s.head.is_dir() and not s.head.is_symlink() else s.head.unlink()
                 passed(s.publish(FIRST, "absent"))
@@ -1077,9 +1080,8 @@ class Attacks(unittest.TestCase):
             s.ledger.unlink()
             result = s.publish(SECOND)
             assert "restore a signer ledger" in result.stderr, f"a lost ledger was not named: {result.stderr}"
-            refused(result, "toolchain.ledger-behind")
+            refused(result, "toolchain.ledger-unavailable")
             assert s.head.read_bytes() == head and not s.ledger.exists()
-
     def test_nothing_at_the_head_wedges_the_signer(self):
         for shape in ("link", "special file", "empty directory", "full directory"):
             with self.subTest(shape=shape), tempfile.TemporaryDirectory() as folder:
@@ -1164,7 +1166,6 @@ class Attacks(unittest.TestCase):
             for path in (tree, Path(f"{tree}.tar.gz"), *tree.rglob("*"), s.cache, s.cache.parent):
                 assert synced_before(trace, renamed, path), (
                     f"the pin was renamed before {path.relative_to(root)} had an fsync")
-
     def test_replaced_objects_are_named(self):
         with tempfile.TemporaryDirectory() as folder:
             s, packs = fresh(folder)
@@ -1186,15 +1187,14 @@ class Attacks(unittest.TestCase):
             blob.unlink()
             assert "Replaced" not in passed(s.repair(s.pack)) and blob.read_bytes() == clean
 
-    def other_pack(self, s, commit, planted=None):
+    def other_pack(self, s, commit, planted=None, size=256):
         """A second, valid pack of the same commit, by default where an origin writer holds it."""
         trusted, planted = s.pack, planted or s.origin / "planted"
         s.pack = planted / "pack"
         (s.pack / "commits").mkdir(parents=True)
-        s.build(commit, 256, ())
+        s.build(commit, size, ())
         s.pack = trusted
         return planted
-
     def test_publisher_uses_the_directories_it_checked(self):
         for change in ("link retargeted", "directory replaced"):
             with self.subTest(change=change), tempfile.TemporaryDirectory() as folder:
@@ -1203,7 +1203,7 @@ class Attacks(unittest.TestCase):
                 passed(s.publish(FIRST))
                 head, ledger = s.head.read_bytes(), s.ledger.read_bytes()
                 trusted = (s.pack / "commits" / f"{SECOND}.json").read_bytes()
-                planted = self.other_pack(s, SECOND)
+                planted = self.other_pack(s, SECOND, size=256 if change == "link retargeted" else 128)
                 unchecked = sha((planted / "pack" / "commits" / f"{SECOND}.json").read_bytes())
                 if change == "link retargeted":
                     hop = root / "hop"
@@ -1221,12 +1221,12 @@ class Attacks(unittest.TestCase):
                 assert signed != unchecked, (
                     f"the publisher signed a pack from a directory it never checked ({change})")
                 if change == "link retargeted":
-                    passed(result)
+                    assert result.returncode == 0, (
+                        f"the publisher read a pack from a directory it never checked ({change}): {result.stderr}")
                     assert record.read_bytes() == trusted and signed == sha(trusted)
                 else:
                     refused(result, "toolchain.directory-changed")
                     assert (s.head.read_bytes(), s.ledger.read_bytes()) == (head, ledger)
-
     def test_update_uses_the_directories_it_checked(self):
         for change in ("link retargeted", "directory replaced"):
             with self.subTest(change=change), tempfile.TemporaryDirectory() as folder:
@@ -1260,7 +1260,6 @@ class Attacks(unittest.TestCase):
                 else:
                     refused(result, "toolchain.directory-changed")
                     assert change == "directory replaced" and s.app_file.read_bytes() == pinned
-
     def test_signer_copy_is_checked(self):
         with tempfile.TemporaryDirectory() as folder:
             s, packs = fresh(folder)
@@ -1277,7 +1276,6 @@ class Attacks(unittest.TestCase):
                 for result in (s.repair(), s.withdraw(FIRST)):
                     refused_naming(result, "toolchain.signer-record", copy.name)
                 assert before == (s.head.read_bytes(), s.ledger.read_bytes(), snapshot(s.origin))
-
     def test_first_signed_record_fixes_the_commit(self):
         with tempfile.TemporaryDirectory() as folder:
             s, _ = fresh(folder)
@@ -1309,6 +1307,8 @@ class Publication(unittest.TestCase):
                     written = [int(line.split()[-1]) for line in output.stderr.splitlines()
                                if line.startswith("toolchain-write ledger ")]
                     assert written == [size + s.head.stat().st_size + 1]
+                    assert output.stderr.splitlines().count("toolchain-read backup-receipt 128") == 1
+                    assert output.stderr.splitlines().count("toolchain-backup completed 1") == 1
                     work = output.stderr.splitlines()
                     append = next(i for i, line in enumerate(work) if line.startswith("toolchain-write ledger "))
                     syncs = [sum(line.startswith("toolchain-sync ") for line in lines)
@@ -1324,7 +1324,6 @@ class Publication(unittest.TestCase):
             for key, wrong, code in (
                 ("schema", 2, "qualification-schema"),
                 ("revision", SECOND, "qualification-revision"),
-                ("scope", "different-scope", "qualification-scope"),
                 ("host_os", "different-host", "qualification-host"),
                 ("host_arch", "different-arch", "qualification-host"),
             ):
@@ -1383,7 +1382,7 @@ class Publication(unittest.TestCase):
                 s.qualify(commit, True)
             abort_waiting(s.publisher(FIRST, "absent"), s.key.parent, s.env)
             assert snapshot(s.origin) == {}
-            assert not s.ledger.exists()
+            assert s.ledger.read_bytes() == b""
             passed(s.publish(FIRST, "absent"))
             expected = sha(s.head.read_bytes())
             env = dict(s.env)
@@ -1488,6 +1487,8 @@ if __name__ == "__main__":
     sys.modules["publish_test"] = sys.modules[__name__]
     from launch_test import Launch
     from recovery_test import Recovery
+    from hourly_test import HourlyPublication, HourlyQualification, HourlySigner, fixture_backup, fixture_qualification
+    from https_test import HttpsOrigin
     names = [arg for arg in sys.argv[2:] if arg != "--stream"]
     if not STREAM:
         unittest.main(argv=[sys.argv[0], *names])

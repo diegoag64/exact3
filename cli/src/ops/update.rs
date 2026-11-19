@@ -4,8 +4,9 @@ use exact_toolchain::Refusal;
 use std::path::PathBuf;
 
 pub fn run(request: &Request) -> Outcome {
-    let unset = "set EXACT_TOOLCHAIN_ORIGIN to a directory origin";
+    let unset = "set EXACT_TOOLCHAIN_ORIGIN to a directory or HTTPS origin URL";
     let result = std::env::var_os("EXACT_TOOLCHAIN_ORIGIN")
+        .filter(|origin| !origin.is_empty())
         .map(PathBuf::from)
         .ok_or_else(|| Refusal::new("toolchain.offline", unset))
         .and_then(|origin| exact_toolchain::update(&request.cwd, &origin, request.flag("check")));

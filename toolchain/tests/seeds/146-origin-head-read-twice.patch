@@ -1,0 +1,9 @@
+# closes: An apply reads its head once.
+# test: HttpsOrigin.test_https_checks_and_applies_with_shared_verifier
+# expect: '/stream/head.json', '/stream/head.json'
+--- a/toolchain/src/update.rs
++++ b/toolchain/src/update.rs
+@@ -205,2 +205,3 @@
+     }
++    let _ = origin.head()?;
+     let record = origin.record(&commit_path(&result.commit)?)?;

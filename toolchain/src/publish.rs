@@ -1,39 +1,26 @@
 use exact_toolchain::local::{directory, separate, Places};
 use exact_toolchain::release::{
-    blob_path, commit_path, observe, read, read_at, read_record, signature_hex, signed_message,
-    staged_file, trusted_key, unix_time, verify_head, CommitRecord, ReleaseHead, HEAD_FILE,
-    HEAD_LIMIT, QUALIFICATION_LIMIT, RECORD_LIMIT,
+    blob_path, commit_path, observe, read, read_at, read_blob, read_record, signature_hex,
+    signed_message, staged_file, trusted_key, unix_time, verify_head, CommitRecord, ReleaseHead,
+    HEAD_FILE, HEAD_LIMIT, RECORD_LIMIT,
 };
 use exact_toolchain::{digest, hold, Refusal, Result, TARGET};
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use rustix::fs::CWD;
-use serde::Deserialize;
 use std::{
     ffi::OsString,
     fs::{self, File, Permissions},
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
+mod backup;
 mod ledger;
 mod origin;
+mod qualification;
+use backup::Backup;
 use ledger::Ledger;
 use origin::{create_commits, look, Held, Staged};
-
-#[derive(Deserialize)]
-struct Gate {
-    passed: bool,
-}
-
-#[derive(Deserialize)]
-struct Qualification {
-    schema: u32,
-    revision: String,
-    scope: String,
-    host_os: String,
-    host_arch: String,
-    gate: Gate,
-    record_sha256: Option<String>,
-}
+use qualification::qualify;
 
 fn refusal(code: &'static str, reason: impl ToString) -> Refusal {
     Refusal::new(code, reason)
@@ -41,56 +28,6 @@ fn refusal(code: &'static str, reason: impl ToString) -> Refusal {
 
 fn io(reason: impl ToString) -> Refusal {
     refusal("toolchain.io", reason)
-}
-
-fn qualify(root: &Path, file: &Path, commit: &str) -> Result<Option<String>> {
-    let unqualified = || {
-        refusal(
-            "toolchain.unqualified",
-            format!("{commit}: supply its passing integrated qualification"),
-        )
-    };
-    let bytes = read(
-        &root.join(file),
-        QUALIFICATION_LIMIT,
-        "qualification",
-        "toolchain.unqualified",
-    )
-    .map_err(|_| unqualified())?;
-    let record: Qualification = serde_json::from_slice(&bytes).map_err(|_| unqualified())?;
-    for (valid, code, fix) in [
-        (
-            record.schema == 1,
-            "toolchain.qualification-schema",
-            "schema 1",
-        ),
-        (
-            record.revision == commit,
-            "toolchain.qualification-revision",
-            "the requested revision",
-        ),
-        (
-            record.scope == "default-features/current-host",
-            "toolchain.qualification-scope",
-            "the default-features/current-host scope",
-        ),
-        (
-            record.host_os == "linux" && record.host_arch == "x86_64",
-            "toolchain.qualification-host",
-            "a Linux x86-64 host",
-        ),
-    ] {
-        if !valid {
-            return Err(refusal(
-                code,
-                format!("{commit}: supply an integrated qualification for {fix}"),
-            ));
-        }
-    }
-    if !record.gate.passed {
-        return Err(unqualified());
-    }
-    Ok(record.record_sha256)
 }
 
 const STRAY_HEAD: &str = "remove head.json from the origin: this signer's ledger is empty and the file there does not verify under this key";
@@ -130,12 +67,19 @@ fn agrees(served: &[u8], key: &[u8; 32], ledger: &Ledger) -> Result<bool> {
     Ok(ledger.last() == Some(&head))
 }
 
-fn precondition(origin: &File, expected: &str, key: &[u8; 32], ledger: &Ledger) -> Result<()> {
+fn precondition(
+    origin: &File,
+    expected: &str,
+    key: &[u8; 32],
+    ledger: &Ledger,
+    backup: &Backup,
+) -> Result<()> {
     // Whatever is at the name and is no head of this key differs from the ledger: repair it,
     // or with no row to repair from, remove it.
     let current = served(origin)?;
     let (held, last) = (|bytes| agrees(bytes, key, ledger), ledger.last());
     let matches = current.as_deref().map_or(Ok(last.is_none()), held)?;
+    backup.confirm(last)?;
     if !matches {
         let fix = if last.is_some() { REPAIR } else { STRAY_HEAD };
         return Err(refusal("toolchain.head-ledger-mismatch", fix));
@@ -205,7 +149,8 @@ fn prepare<'a>(
 ) -> Result<Objects<'a>> {
     let parsed = CommitRecord::parse(record, commit)?;
     let mut archives = Vec::new();
-    parsed.verify_archives(pack.unwrap_or(origin), |archive| {
+    let fetch = |hash: &str, size| read_blob(pack.unwrap_or(origin), hash, Some(size));
+    parsed.verify_archives(fetch, |archive| {
         let name = blob_path(&archive.hash);
         if pack.is_some() {
             archives.extend(Pending::new(origin, origin, name, &archive.bytes)?);
@@ -319,8 +264,13 @@ fn places(origin: &Path, key: &Path, others: &[Option<&Path>]) -> Result<(PathBu
 
 /// Locks the signer's directory, then the origin, through the paths that were checked.
 fn open_signer(places: &Places, key: &Path) -> Result<(Signer, File)> {
-    let key_dir = places.path(1);
     let root = directory(CWD, places.path(0))?;
+    let signer = load_signer(places.path(1), key)?;
+    root.lock().map_err(io)?;
+    Ok((signer, root))
+}
+
+fn load_signer(key_dir: &Path, key: &Path) -> Result<Signer> {
     let signer_lock = File::open(key_dir).map_err(io)?;
     signer_lock.lock().map_err(io)?;
     let mut name: OsString = key
@@ -346,16 +296,14 @@ fn open_signer(places: &Places, key: &Path) -> Result<(Signer, File)> {
         ));
     }
     let ledger = Ledger::load(&ledger_path, &trusted)?;
-    root.lock().map_err(io)?;
-    let signer = Signer {
+    Ok(Signer {
         directory: signer_lock,
         path: ledger_path,
         records: key_dir.join(records),
         key,
         trusted,
         ledger,
-    };
-    Ok((signer, root))
+    })
 }
 
 fn publish(
@@ -371,7 +319,8 @@ fn publish(
     let qualified = qualify(places.path(2), &path, commit)?;
     let (mut signer, lock) = open_signer(&places, &key)?;
     let last = signer.ledger.last();
-    precondition(&lock, expected, &signer.trusted, &signer.ledger)?;
+    let backup = Backup::configured(&signer)?;
+    precondition(&lock, expected, &signer.trusted, &signer.ledger, &backup)?;
     let sequence = signer.ledger.next_sequence()?;
     let known = signer.ledger.recorded(commit);
     let pack = pack.map(|_| directory(CWD, places.path(3))).transpose()?;
@@ -392,10 +341,10 @@ fn publish(
             "this commit already has a signed record with other bytes",
         ));
     }
-    if qualified.is_some_and(|hash| hash != record_hash) {
+    if qualified != record_hash {
         return Err(refusal(
             "toolchain.qualification-record",
-            "supply the pack whose commit record the qualification names",
+            format!("{commit}: supply the pack whose commit record the hourly qualification names"),
         ));
     }
     let objects = prepare(&lock, pack.as_ref(), commit, &record)?;
@@ -430,6 +379,7 @@ fn publish(
     let durable = signer
         .ledger
         .append(&signer.path, &signer.directory, &bytes)?;
+    backup.run(&signer, &head)?;
     expose(&lock, &bytes, durable)?;
     Ok(head)
 }
@@ -460,11 +410,23 @@ fn repair(origin: &Path, key: &Path, pack: Option<&Path>) -> Result<ReleaseHead>
     Ok(head.clone())
 }
 
-fn run() -> Result<ReleaseHead> {
+fn run() -> Result<String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.as_slice() {
+        [flag, key] if flag == "--backup" => {
+            let key = fs::canonicalize(key).map_err(io)?;
+            let home = key.parent().ok_or_else(|| io("signing key needs a directory"))?;
+            let signer = load_signer(home, &key)?;
+            let head = signer.ledger.last().ok_or_else(|| {
+                refusal("toolchain.ledger-empty", "publish a trusted pack before retrying its backup")
+            })?;
+            signer.record(head)?;
+            signer.settle(&signer.path)?;
+            Backup::configured(&signer)?.run(&signer, head)?;
+            Ok(format!("Backed up the signer ledger at sequence {}", head.sequence))
+        }
         [flag, origin, key, pack @ ..] if flag == "--repair-head" && pack.len() <= 1 => {
-            repair(origin.as_ref(), key.as_ref(), pack.first().map(Path::new))
+            repair(origin.as_ref(), key.as_ref(), pack.first().map(Path::new)).map(published)
         }
         [pack, qualifications, origin, commit, expected, private] => publish(
             (pack != "--withdraw").then(|| Path::new(pack)),
@@ -473,17 +435,22 @@ fn run() -> Result<ReleaseHead> {
             commit,
             expected,
             private.as_ref(),
-        ),
+        )
+        .map(published),
         _ => Err(refusal(
             "toolchain.usage",
-            "use PACK_OR_--withdraw QUALIFICATIONS ORIGIN COMMIT HEAD_SHA256_OR_ABSENT PRIVATE_KEY_DER, or --repair-head ORIGIN PRIVATE_KEY_DER [PACK]",
+            "use PACK_OR_--withdraw QUALIFICATIONS ORIGIN COMMIT HEAD_SHA256_OR_ABSENT PRIVATE_KEY_DER, --repair-head ORIGIN PRIVATE_KEY_DER [PACK], or --backup PRIVATE_KEY_DER",
         )),
     }
 }
 
+fn published(head: ReleaseHead) -> String {
+    format!("Published {} at sequence {}", head.commit, head.sequence)
+}
+
 fn main() {
     match run() {
-        Ok(head) => println!("Published {} at sequence {}", head.commit, head.sequence),
+        Ok(message) => println!("{message}"),
         Err(error) => {
             eprintln!("{error}");
             std::process::exit(3);

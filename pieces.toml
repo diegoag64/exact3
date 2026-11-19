@@ -1183,6 +1183,7 @@ grow = [
   [15, "Admit an entry in one place for a launch, an update that reuses it and an install that lost its race (by the marker, else by the bytes, then a marker of its own files under the lock the caller holds); compare the manifest by the archive's bytes; name the entry, the file and the remedy in each refusal of the comparison; compare once under --verify; link the ignore file into place whole; 2465 counted lines, 15 more than the 2450 before."],
   [11, "Make the ignore file in place where no hard link can be made, and no temporary beside one already there; leave a marker that is already the one to write, and take the cache lock only to replace one; settle a marker that does not parse; name an unreadable directory and an absent marker in the admission's form; give each refusal of an entry the one remedy that is true where it is given; 2476 counted lines, 11 more than the 2465 before."],
   [-2, "Carry a refusal's remedy as a field the constructor leaves empty, and print that or the general one; remove an ignore file made in place whose write fails and fill one of no length; name the entry and its remedy for a part whose marker does not parse where the cache cannot be written, and say an entry that is no directory is that; 2474 counted lines, 2 fewer than the 2476 before."],
+  [412, "Require a readable signer ledger, a durable backup and hourly pack qualification before signing. Share directory and bounded HTTPS reads between both clients, and include age in the old-head warning."],
 ]
 [[piece]]
 path = "vector"

@@ -4,21 +4,13 @@
 # platform: linux
 --- a/toolchain/src/publish.rs
 +++ b/toolchain/src/publish.rs
-@@ -398,6 +398,7 @@
-             "keep the signed head within 512 bytes",
-         ));
+@@ -374,2 +374,3 @@
      }
 +    let stage = Staged::new(&lock, &bytes)?;
      signer.keep(&head.record_sha256, &record)?;
-     objects.install()?;
-     places.confirm()?;
-@@ -405,7 +406,8 @@
-     let durable = signer
-         .ledger
-         .append(&signer.path, &signer.directory, &bytes)?;
+@@ -382,3 +383,4 @@
+     backup.run(&signer, &head)?;
 -    expose(&lock, &bytes, durable)?;
 +    let _ = (durable, expose);
 +    stage.replace(Path::new(HEAD_FILE))?;
      Ok(head)
- }
- 

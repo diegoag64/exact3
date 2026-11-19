@@ -23,11 +23,16 @@ impl Ledger {
                 "restore the complete signer ledger from its trusted backup",
             )
         };
+        let unavailable = || {
+            refusal(
+                "toolchain.ledger-unavailable",
+                "restore a signer ledger from its trusted backup; initialize an empty ledger only for a new key and origin",
+            )
+        };
         let bytes = match fs::symlink_metadata(path) {
-            Ok(meta) if meta.is_file() => fs::read(path).map_err(io)?,
+            Ok(meta) if meta.is_file() => fs::read(path).map_err(|_| unavailable())?,
             Ok(_) => return Err(invalid()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-            Err(e) => return Err(io(e)),
+            Err(_) => return Err(unavailable()),
         };
         let mut heads = Vec::new();
         for line in bytes.split_inclusive(|byte| *byte == b'\n') {

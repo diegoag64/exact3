@@ -1,11 +1,11 @@
 use crate::cache_update::CacheUpdate;
-use crate::local::{directory, keep, read_app, separate};
+use crate::fetch::Origin;
+use crate::local::{keep, located, read_app, separate};
 use crate::release::{
-    commit_path, read_at, read_record, signed_message, staged_file, sync_after_replace,
-    trusted_key, unix_time, verify_head, CommitRecord, ReleaseReceipt, HEAD_FILE, HEAD_LIMIT,
+    commit_path, signed_message, staged_file, sync_after_replace, trusted_key, unix_time,
+    verify_head, CommitRecord, ReleaseReceipt,
 };
 use crate::{digest, io, pin_from, refuse, Result};
-use rustix::fs::CWD;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::{
@@ -70,11 +70,6 @@ impl Update {
             ),
             Status::Updated => format!("Updated toolchain to {}", self.toolchain),
         };
-        let warning = if self.head_age_warning {
-            "\nWarning: the origin head is older than three days and may be stale."
-        } else {
-            ""
-        };
         // A signed time ahead of this clock has no age: it is said to be ahead, and past the
         // allowance the clocks are named as what to check.
         let ahead = self.head_future_seconds;
@@ -86,10 +81,12 @@ impl Update {
                 "{status}\nThe head's signed time is {ahead} s ahead of this clock{check}."
             );
         }
-        format!(
-            "{status}\nThe head's signed time is {} s old.{warning}",
-            self.head_age_seconds
-        )
+        let age = self.head_age_seconds;
+        if self.head_age_warning {
+            format!("{status}\nWARNING: the origin head's signed time is {age} s old (older than three days) and may be stale.")
+        } else {
+            format!("{status}\nThe head's signed time is {age} s old.")
+        }
     }
 }
 
@@ -116,10 +113,31 @@ pub fn update(app: &Path, origin: &Path, check: bool) -> Result<Update> {
 }
 
 pub fn update_in_cache(app: &Path, origin: &Path, cache: &Path, check: bool) -> Result<Update> {
-    let places = separate(&[origin, cache, app], Some((2, 1)))?;
-    let spelt = std::path::absolute(origin).map_err(io)?;
-    let keep = || keep(&spelt, places.path(1), places.path(2));
-    let (origin, cache, app) = (places.path(0), places.path(1).to_owned(), places.path(2));
+    let (places, cache_index, spelt) = if origin.to_str().is_some_and(located) {
+        (separate(&[cache, app], Some((1, 0)))?, 0, origin.to_owned())
+    } else {
+        (
+            separate(&[origin, cache, app], Some((2, 1)))?,
+            1,
+            std::path::absolute(origin).map_err(io)?,
+        )
+    };
+    let keep = || {
+        keep(
+            &spelt,
+            places.path(cache_index),
+            places.path(cache_index + 1),
+        )
+    };
+    let (cache, app) = (
+        places.path(cache_index).to_owned(),
+        places.path(cache_index + 1),
+    );
+    let source = if cache_index == 0 {
+        origin
+    } else {
+        places.path(0)
+    };
     let lock = if check {
         None
     } else {
@@ -137,15 +155,8 @@ pub fn update_in_cache(app: &Path, origin: &Path, cache: &Path, check: bool) -> 
         .map_err(|_| refuse("toolchain.app-invalid", "repair app.json: it is not JSON"))?;
     let previous = pin_from(&config)?;
     let saved: SavedRelease = serde_json::from_slice(&original).map_err(|_| invalid())?;
-    let origin =
-        directory(CWD, origin).map_err(|error| refuse("toolchain.offline", error.reason))?;
-    let bytes = read_at(
-        &origin,
-        Path::new(HEAD_FILE),
-        HEAD_LIMIT,
-        "head",
-        "toolchain.offline",
-    )?;
+    let origin = Origin::open(source, "toolchain.offline")?;
+    let bytes = origin.head()?;
     let head = verify_head(&bytes, &trusted_key()?)?;
     let receipt = ReleaseReceipt {
         sequence: head.sequence,
@@ -192,7 +203,7 @@ pub fn update_in_cache(app: &Path, origin: &Path, cache: &Path, check: bool) -> 
         (!check).then(keep);
         return Ok(result);
     }
-    let record = read_record(&origin, &commit_path(&result.commit)?)?;
+    let record = origin.record(&commit_path(&result.commit)?)?;
     if digest(&record) != head.record_sha256 {
         return Err(refuse(
             "toolchain.hash-mismatch",
@@ -207,7 +218,10 @@ pub fn update_in_cache(app: &Path, origin: &Path, cache: &Path, check: bool) -> 
         ));
     }
     let mut cache = CacheUpdate::new(cache)?;
-    record.verify_archives(&origin, |archive| cache.stage(archive))?;
+    record.verify_archives(
+        |hash, size| origin.archive(hash, Some(size)),
+        |archive| cache.stage(archive),
+    )?;
     let metadata = confirm_app(&path, &original)?;
     config["toolchain"] = Value::from(result.toolchain.clone());
     config["toolchainRelease"] = serde_json::to_value(receipt).map_err(io)?;

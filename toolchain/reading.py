@@ -124,6 +124,9 @@ def main():
     ps = shutil.which("ps")
     if not ps:
         raise SystemExit("toolchain.ps-missing: install the platform ps command for process lease identity")
+    curl = shutil.which("curl")
+    if not curl:
+        raise SystemExit("toolchain.origin-downloader: install a TLS-enabled curl")
     origin = Path(sys.argv[1]).resolve(); digest = sys.argv[2]
     if digest == "packed":
         digest = json.loads((origin / "pack.json").read_text())["hash"]
@@ -147,10 +150,11 @@ def main():
                 for directory in ("home", "minimal-bin", "tmp"):
                     (root / directory).mkdir()
                 env = {"HOME": str(root / "home"), "PATH": str(root / "minimal-bin"),
-                       "TMPDIR": str(root / "tmp"), "LANG": "C.UTF-8"}
+                       "TMPDIR": str(root / "tmp"), "LANG": "C.UTF-8", "EXACT_TOOLCHAIN_TEST_LOOPBACK_HTTP": "1"}
                 if os.environ.get("CHROME"):
                     env["CHROME"] = str(Path(os.environ["CHROME"]).resolve())
                 assert all(shutil.which(name, path=env["PATH"]) is None for name in ("rustc", "cargo", "cc"))
+                (root / "minimal-bin/curl").symlink_to(Path(curl).resolve())
                 if leg == "browser":
                     shutil.copyfile(ps, root / "minimal-bin/ps")
                     (root / "minimal-bin/ps").chmod(0o755)

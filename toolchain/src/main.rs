@@ -90,7 +90,7 @@ fn run() -> Result<i32> {
         ..f
     };
     eprintln!("toolchain: fetched_bytes={}", installed.fetched_bytes);
-    if installed.fetched_bytes == 0 && !local::located(&f.origin) {
+    if installed.fetched_bytes == 0 {
         eprintln!("toolchain: using cached pin sha256:{}", f.hash);
     }
     let original_path = std::env::var_os("PATH").unwrap_or_default();

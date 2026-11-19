@@ -79,7 +79,7 @@ refusals = [
 # Raised by the hostless verify (LLP 1172.025 A8): one verb, `verify`, its page, its two
 # bounded arguments and its line in the list, inside the help-byte budget's reserve.
 [budget]
-verbs = 38 # The directory toolchain update adds one operation.
+verbs = 38 # The toolchain update adds one operation.
 # +1428 buys scroll and clock: two input pages, arguments, named refusals and list entries.
 # +1000 reserves the provenance page and inspection fields.
 # +36 buys `requests` saying it lists app calls (LLP 1172.005 E20).
@@ -1704,7 +1704,7 @@ output = '''
 verb = "update"
 summary = "Move the app's toolchain pin to the qualified release."
 description = """
-Reads the signed head from the directory in EXACT_TOOLCHAIN_ORIGIN.
+Reads the signed head from the directory or HTTPS URL in EXACT_TOOLCHAIN_ORIGIN.
 Verifies the selected pack before changing app.json. A check reads only the head."""
 handler = "crate::ops::update::run"
 hosts = []

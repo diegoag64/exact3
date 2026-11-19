@@ -3,12 +3,8 @@
 # expect: the refusal lacks '; remove this cache entry and its archive and open the app
 --- a/toolchain/src/lib.rs
 +++ b/toolchain/src/lib.rs
-@@ -429,7 +429,7 @@
- }
- /// As `verify`, for an optional part: a launch fetches none, the command that uses it does.
+@@ -403,3 +403,3 @@
  pub fn verify_part(f: &Fetch, app: &Path) -> Result<Installed> {
--    install_as(f, app, true, OPEN)
-+    install_as(f, app, true, [LAUNCH, OPEN][0])
+-    install_as(f, app, true, OPEN, None)
++    install_as(f, app, true, [LAUNCH, OPEN][0], None)
  }
- /// The entry against the archive kept beside it, whose own hash is the pin: the file set,
- /// then every byte, the manifest's as any other file's. Returns the archive's size. Nothing

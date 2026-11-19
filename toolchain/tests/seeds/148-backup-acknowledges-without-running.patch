@@ -1,0 +1,10 @@
+# closes: A backup receipt follows the configured executable's success.
+# test: HourlySigner.test_incomplete_backup_stops_the_next_signature
+# expect: the configured backup did not run
+--- a/toolchain/src/backup.rs
++++ b/toolchain/src/backup.rs
+@@ -60,3 +60,3 @@
+         };
+-        let status = Command::new(&self.command)
++        let status = Command::new(if self.command.is_absolute() { "true" } else { "false" })
+             .args([&signer.path, &signer.records])

@@ -1,0 +1,20 @@
+# closes: A passing gate record cannot qualify a pack.
+# test: HourlyQualification.test_only_a_complete_hourly_run_can_qualify_the_pack
+# expect: admitted qualification-gate-only
+--- a/toolchain/src/publish.rs
++++ b/toolchain/src/publish.rs
+@@ -343,3 +343,3 @@
+     }
+-    if qualified != record_hash {
++    if !qualified.is_empty() && qualified != record_hash {
+         return Err(refusal(
+--- a/toolchain/src/qualification.rs
++++ b/toolchain/src/qualification.rs
+@@ -95,6 +95,3 @@
+     let Evidence::Hourly(row) = record else {
+-        return Err(fail(
+-            "toolchain.qualification-gate-only",
+-            "supply the hourly revision record; the blocking gate alone cannot qualify a release",
+-        ));
++        return Ok(String::new());
+     };

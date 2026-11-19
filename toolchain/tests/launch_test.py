@@ -4,6 +4,8 @@ Run through `publish_test.py`, whose fixture this file uses:
 
     python3 toolchain/tests/publish_test.py BINS Launch
 """
+import socket
+
 from publish_test import *
 
 HOLDS = unittest.skipUnless(COUNTS, "the hold is a development hook")
@@ -1013,12 +1015,19 @@ class Launch(unittest.TestCase):
             assert passed(first) == "pinned fixture ran\n" and "using cached pin" in first.stderr, (
                 f"the launcher did not read {spelt} as a directory: {first.stderr.strip()}")
             assert json.loads((s.app / RECORD).read_bytes())[0] == str(Path(spelt)), "the record is of another spelling"
-            for location in ("http://127.0.0.1:9", "a+b-c.d://host/path"):
-                for name, run in (("publisher", publisher), ("updater", updater)):
-                    result = run(location)
+            with socket.socket() as port:
+                port.bind(("127.0.0.1", 0))
+                loopback = f"http://127.0.0.1:{port.getsockname()[1]}"
+                unsupported = "a+b-c.d://127.0.0.1/path"
+                for location in (loopback, unsupported):
+                    result = publisher(location)
                     assert "use a directory, not a location" in result.stderr, (
-                        f"the {name} read {location} as a path: {result.stderr.strip()}")
+                        f"the publisher read {location} as a path: {result.stderr.strip()}")
                     refused(result, "toolchain.origin-invalid")
+                env = dict(s.env, EXACT_TOOLCHAIN_TEST_LOOPBACK_HTTP="1")
+                result = command(BINS / "exact-bootstrap", s.app, loopback, s.cache, "--", "update", "--check", env=env)
+                refused(result, "toolchain.origin-connection")
+                refused(updater(unsupported), "toolchain.origin-invalid")
 
     @unittest.skipUnless(sys.platform == "linux" and shutil.which("strace"), "requires Linux strace")
     def test_warm_launch_with_a_record_makes_no_call_naming_its_origin(self):

@@ -2,6 +2,7 @@
 pub use exact_toolchain_api::*;
 mod cache;
 mod cache_update;
+mod fetch;
 pub mod local;
 mod parts;
 pub mod release;
@@ -277,7 +278,7 @@ pub fn manifest(root: &Path) -> Result<Manifest> {
 /// separation resolved are the ones an archive is read from, installed in and returned
 /// under. Every caller names its app.
 pub fn install(f: &Fetch, app: &Path) -> Result<Installed> {
-    install_as(f, app, false, LAUNCH)
+    install_as(f, app, false, LAUNCH, None)
 }
 const LAUNCH: &str = "launch again with the origin reachable, which fetches both";
 const OPEN: &str = "open the app on the web host with the origin reachable, which fetches both";
@@ -314,7 +315,13 @@ pub(crate) fn admit(
     }
     Ok(())
 }
-fn install_as(f: &Fetch, app: &Path, verify: bool, again: &str) -> Result<Installed> {
+fn install_as(
+    f: &Fetch,
+    app: &Path,
+    verify: bool,
+    again: &str,
+    size: Option<u64>,
+) -> Result<Installed> {
     if !hex(&f.hash, 64) {
         return Err(refuse(
             "toolchain.pin-invalid",
@@ -336,47 +343,12 @@ fn install_as(f: &Fetch, app: &Path, verify: bool, again: &str) -> Result<Instal
     }
     hold("cache");
     let [origin, cache] = local::apart(&f.origin, [&f.cache, &found], app, false)?;
+    let source = fetch::Origin::open(&origin, "toolchain.origin-invalid")?;
+    let bytes = source.archive(&f.hash, size)?;
+    let (_, files) = unpack(&bytes, &f.hash, &f.target)?;
     fs::create_dir_all(&cache).map_err(io)?;
     let directory = cache.join(&f.hash);
     let archive = cache.join(format!("{}.tar.gz", f.hash));
-    let bytes = if !local::located(&f.origin) {
-        release::read_blob(&local::directory(rustix::fs::CWD, &origin)?, &f.hash, None)?
-    } else {
-        if !f.origin.starts_with("http://127.0.0.1:") {
-            return Err(refuse(
-                "toolchain.origin-invalid",
-                "use a directory or http://127.0.0.1:PORT",
-            ));
-        }
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(std::time::Duration::from_secs(60)))
-            .http_status_as_error(true)
-            .build()
-            .into();
-        let mut response = agent
-            .get(format!(
-                "{}/{}.tar.gz",
-                f.origin.trim_end_matches('/'),
-                f.hash
-            ))
-            .call()
-            .map_err(io)?;
-        let mut bytes = Vec::new();
-        response
-            .body_mut()
-            .as_reader()
-            .take(LIMIT + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|e| refuse("toolchain.archive-truncated", e))?;
-        if bytes.len() as u64 > LIMIT {
-            return Err(refuse(
-                "toolchain.archive-truncated",
-                "archive exceeds size limit",
-            ));
-        }
-        bytes
-    };
-    let (_, files) = unpack(&bytes, &f.hash, &f.target)?;
     let _lock = cache::lock(&cache)?;
     cache::sweep(&cache)?;
     let stage = cache::stage(&cache, &f.hash)?;
@@ -425,11 +397,11 @@ fn pin_from(manifest: &serde_json::Value) -> Result<String> {
 /// Full archive and payload hashing is an explicit operation, and what settles an entry
 /// whose metadata is not as its marker has it.
 pub fn verify(f: &Fetch, app: &Path) -> Result<Installed> {
-    install_as(f, app, true, LAUNCH)
+    install_as(f, app, true, LAUNCH, None)
 }
 /// As `verify`, for an optional part: a launch fetches none, the command that uses it does.
 pub fn verify_part(f: &Fetch, app: &Path) -> Result<Installed> {
-    install_as(f, app, true, OPEN)
+    install_as(f, app, true, OPEN, None)
 }
 /// The entry against the archive kept beside it, whose own hash is the pin: the file set,
 /// then every byte, the manifest's as any other file's. Returns the archive's size. Nothing

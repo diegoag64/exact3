@@ -1,0 +1,10 @@
+# closes: A valid signature does not allow a head larger than 512 bytes.
+# test: HttpsOrigin.test_transport_refusals_leave_cache_unchanged
+# expect: ('toolchain.head-invalid'
+--- a/toolchain/src/fetch.rs
++++ b/toolchain/src/fetch.rs
+@@ -34,3 +34,3 @@
+                 path,
+-                HEAD_LIMIT,
++                HEAD_LIMIT + 1,
+                 "head",

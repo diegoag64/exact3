@@ -26,7 +26,8 @@ bundled. The platform's `ps` command supplies process lease identity. Set `CHROM
 browser is refused with that fix before either part is fetched.
 
 `app.json` selects `"toolchain": "sha256:<64 lowercase hex digits>"`.
-Run `exact-bootstrap APP http://127.0.0.1:PORT CACHE -- ARGS...` for every command.
+Run `exact-bootstrap APP ORIGIN CACHE -- ARGS...` for every command.
+Set `ORIGIN` to a directory or HTTPS URL.
 The static Linux bootstrap verifies the archive and each manifest file before
 atomically installing it. It supplies PATH entries for the core and all pinned
 parts, including parts not installed yet, so an existing session can use a part
@@ -53,7 +54,10 @@ authenticate the local cache against someone able to rewrite its marker or
 preserve metadata, or detect storage corruption invisible to metadata.
 `--verify` before `--` explicitly rehashes the core and any already-installed
 parts, fetching no unused parts. Authentication of the bootstrap and initial pin
-belongs to the eventual distributor. The local origin accepts loopback HTTP.
+belongs to the eventual distributor. URL reads use a TLS-enabled `curl` on
+PATH. Development and measurement can use literal loopback HTTP.
+For a release build of a measurement fixture, set
+`EXACT_TOOLCHAIN_TEST_LOOPBACK_HTTP=1`.
 
 `python3 toolchain/reading.py DIRECTORY HASH` measures fifteen cold and fifteen
 warm hostless and browser starts. A second app uses the same pin. It denies checkout reads
@@ -85,12 +89,12 @@ or missing referenced archive refuses retention before deletion.
 
 `commits/<commit>.json` records the core hash, part hashes, target, tool versions,
 sizes and packing sequence. `pack.json` selects the latest complete record.
-The publisher verifies the queue qualification, the record and each archive
-before it moves the directory origin's signed head (LLP 1172.025.001).
+The publisher verifies the hourly lane's qualification, the record and each
+archive before it moves the directory origin's signed head (LLP 1172.025.001).
 
 ```text
-exact-toolchain-publish PACK QUALIFICATIONS ORIGIN COMMIT HEAD_SHA256_OR_ABSENT PRIVATE_KEY_DER
-exact-toolchain-publish --withdraw QUALIFICATIONS ORIGIN COMMIT HEAD_SHA256 PRIVATE_KEY_DER
+exact-toolchain-publish PACK HOURLY_RECORDS ORIGIN COMMIT HEAD_SHA256_OR_ABSENT PRIVATE_KEY_DER
+exact-toolchain-publish --withdraw HOURLY_RECORDS ORIGIN COMMIT HEAD_SHA256 PRIVATE_KEY_DER
 exact-toolchain-publish --repair-head ORIGIN PRIVATE_KEY_DER [PACK]
 exact update --check
 exact update
@@ -98,16 +102,20 @@ exact update
 
 Create the directory origin before publishing. Pass the SHA-256 of its current
 `head.json`, or `absent` for the first publication. Keep the PKCS#8 signing
-key in a directory of its own, outside the checkout: the publisher writes
-the ledger and a copy of each signed commit record beside it. Back them
-up together. The origin, pack, qualification and signer directories must be
+key in a directory of its own on the hourly signing machine. Initialize an
+empty ledger beside it only for a new key and origin. The publisher keeps a
+copy of each signed commit record beside the ledger, and backs up both before
+making the next head visible. The origin, pack, qualification and signer directories must be
 separate, none inside another; so must the origin, the cache and the app,
 except a cache under its app. Build the bootstrap, CLI and publisher with
 `EXACT_TOOLCHAIN_PUBLIC_KEY_HEX` set to the 32-byte Ed25519 public key in hex.
 A debug build without a compiled pin can use `EXACT_TOOLCHAIN_DEV_PUBLIC_KEY_HEX`
-for a development origin. Set `EXACT_TOOLCHAIN_ORIGIN` to the directory for
-`exact update`. The bootstrap takes that directory as its existing `ORIGIN`
-argument and accepts `-- update [--check]` even for a pack predating the verb.
+for a development origin. Set `EXACT_TOOLCHAIN_ORIGIN` to a directory or
+HTTPS URL for `exact update`. Pass the same setting as the bootstrap's
+`ORIGIN` argument. Its `-- update [--check]` works even for a pack
+predating the verb. A check fetches only the head. Both update modes warn
+with the head's age when it exceeds three days. The total deadline for URL
+reads is 60 seconds. Set `EXACT_TOOLCHAIN_FETCH_TIMEOUT_MS` to shorten it.
 The CLI uses `EXACT_TOOLCHAIN_CACHE` if set, or `.exact/toolchain` under the app.
 
 An exact repeat reports current. A signed move to an older pack at a higher
@@ -133,19 +141,39 @@ requires the attack test it names to fail. An
 app staying on its existing pin can
 still run the verified cache, and the bootstrap names the cached pin.
 
-## Hosted origin
+## Hourly publication
 
-- **Static-host adapter (about 120 source lines).** Read the existing head
-  and its entity tag. Use the tag in the conditional head put and require
-  absence on the first put. Require absence when writing immutable objects
-  and compare the bytes if they already exist.
-- **Hourly signing (about 40 source lines).** The hourly job reads the
-  integrated commit's required scope results. When they pass, it signs
-  with the production key held in the deployment secret store. Only that
-  job has the credential to move the head.
-- **Public address (one origin setting).** Publish
-  `/toolchain/x86_64-unknown-linux-gnu/head.json` on the chosen static
-  host. Distribute the origin and the public key with the bootstrap.
-- **Deployment decisions (three approvals).** Select the public hostname,
-  the production signing key and its custodian, and the qualification
-  scopes required before the hourly job can publish.
+Set `COMMIT` to the integrated revision and `PACK_DIR` to its packing directory.
+Pack in the Linux x86-64 build environment with the public pin and make the
+complete pack available to the hourly machine. The private key stays in
+`SIGNING_KEY` on the hourly machine. Set `PUBLISHER` to its pinned
+`exact-toolchain-publish` executable. `STATIC_DIR` is the existing directory
+the HTTPS host serves. `EXPECTED_HEAD` is the SHA-256 of the head currently
+served there, or `absent` on the first publication. Set `HOURLY_CACHE` to the
+hourly run's cache directory and `EXACT_TOOLCHAIN_BACKUP_COMMAND` to the absolute
+path of the trusted backup executable.
+
+```sh
+test -f "$PACK_DIR/commits/$COMMIT.json" || EXACT_TOOLCHAIN_PACK_ORIGIN="$PACK_DIR" python3 toolchain/pack.py --hourly
+scripts/hourly --cache "$HOURLY_CACHE"
+"$PUBLISHER" "$PACK_DIR" "$HOURLY_CACHE/hourly" "$STATIC_DIR" "$COMMIT" "$EXPECTED_HEAD" "$SIGNING_KEY"
+"$PUBLISHER" --backup "$SIGNING_KEY"
+```
+
+Pack once per commit. The hourly run needs to record the packed commit record's
+`record_sha256` in its own revision record for the same tree. Keep the record
+as the hourly lane wrote it. Current hourly records omit that field, and
+publication refuses them. The publication command signs, appends and syncs
+the ledger, runs its configured backup and then updates the directory head.
+Run the last command to retry a failed or interrupted backup. The backup
+executable receives the ledger path followed by the signed records directory.
+It preserves the previous complete backup until the new ledger and its record
+copies are durable.
+
+A local test uses a generated signing key, a completed hourly record fixture
+with the pack's hash, and a loopback TLS server. It runs the publication and
+backup commands and installs and launches the published pin.
+
+```sh
+python3 toolchain/tests/publish_test.py target/debug HourlyPublication
+```

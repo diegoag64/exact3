@@ -3,12 +3,8 @@
 # expect: the launch installed under ['other']
 --- a/toolchain/src/lib.rs
 +++ b/toolchain/src/lib.rs
-@@ -300,7 +300,7 @@
-         });
-     }
+@@ -344,3 +344,3 @@
      hold("cache");
 -    let [origin, cache] = local::apart(&f.origin, [&f.cache, &found], app, false)?;
 +    let [origin, cache] = local::apart(&f.origin, [&f.cache, &f.cache], app, false)?;
-     fs::create_dir_all(&cache).map_err(io)?;
-     let directory = cache.join(&f.hash);
-     let archive = cache.join(format!("{}.tar.gz", f.hash));
+     let source = fetch::Origin::open(&origin, "toolchain.origin-invalid")?;

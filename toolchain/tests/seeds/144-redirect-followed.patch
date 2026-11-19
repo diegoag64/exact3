@@ -1,0 +1,9 @@
+# closes: An untrusted redirect reaches no second origin.
+# test: HttpsOrigin.test_transport_refusals_leave_cache_unchanged
+# expect: the downloader followed a redirect to another origin
+--- a/toolchain/src/fetch.rs
++++ b/toolchain/src/fetch.rs
+@@ -184,2 +184,3 @@
+                 "--fail",
++                "--location",
+                 "--globoff",

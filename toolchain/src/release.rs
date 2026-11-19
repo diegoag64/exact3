@@ -266,14 +266,13 @@ impl CommitRecord {
 
     pub fn verify_archives(
         &self,
-        root: &File,
+        mut fetch: impl FnMut(&str, u64) -> Result<Vec<u8>>,
         mut accept: impl FnMut(VerifiedArchive) -> Result<()>,
     ) -> Result<()> {
         for (name, archive) in self.archives() {
             let named =
                 |e: Refusal| refuse(e.code, format!("{}.tar.gz: {}", archive.hash, e.reason));
-            let bytes =
-                read_blob(root, &archive.hash, Some(archive.archive_bytes)).map_err(named)?;
+            let bytes = fetch(&archive.hash, archive.archive_bytes).map_err(named)?;
             let (manifest, files) = unpack(&bytes, &archive.hash, TARGET).map_err(named)?;
             self.check_manifest(name, &manifest)?;
             accept(VerifiedArchive {

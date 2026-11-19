@@ -1,0 +1,11 @@
+# closes: Age never prevents a valid update.
+# test: test_reserved_head_reports_its_age
+# expect: refused by age
+--- a/toolchain/src/update.rs
++++ b/toolchain/src/update.rs
+@@ -201,2 +201,5 @@
+     };
++    if result.head_age_warning {
++        return Err(refuse("toolchain.head-stale", "refused by age"));
++    }
+     if check || current {

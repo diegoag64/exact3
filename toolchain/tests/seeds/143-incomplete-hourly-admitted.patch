@@ -1,0 +1,10 @@
+# closes: A complete hourly record checks each command and its disposition.
+# test: HourlyQualification.test_only_a_complete_hourly_run_can_qualify_the_pack
+# expect: admitted unqualified
+--- a/toolchain/src/qualification.rs
++++ b/toolchain/src/qualification.rs
+@@ -121,3 +121,3 @@
+     }
+-    if !row.complete() {
++    if !row.complete() && row.commands.is_empty() {
+         return Err(unqualified());

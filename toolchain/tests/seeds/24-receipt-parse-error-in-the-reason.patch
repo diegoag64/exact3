@@ -3,13 +3,9 @@
 # expect: unsigned bytes reached the terminal
 --- a/toolchain/src/update.rs
 +++ b/toolchain/src/update.rs
-@@ -114,7 +114,8 @@
-     let mut config: Value = serde_json::from_slice(&original)
-         .map_err(|_| refuse("toolchain.app-invalid", "repair app.json: it is not JSON"))?;
+@@ -156,3 +156,4 @@
      let previous = pin_from(&config)?;
 -    let saved: SavedRelease = serde_json::from_slice(&original).map_err(|_| invalid())?;
 +    let saved: SavedRelease = serde_json::from_slice(&original)
 +        .map_err(|error| refuse("toolchain.receipt-invalid", error))?;
-     let origin =
-         directory(CWD, origin).map_err(|error| refuse("toolchain.offline", error.reason))?;
-     let bytes = read_at(
+     let origin = Origin::open(source, "toolchain.offline")?;

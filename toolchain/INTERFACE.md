@@ -25,6 +25,9 @@ resident. Session launches and release child walks select that explicit mode.
 sequence floor (LLP 1172.025.001). `exact-toolchain-publish` advances a
 directory head conditionally. `update(app, origin, check)` runs the same
 admission for the bootstrap and CLI with the compiled public key.
+An origin is a directory or a configured HTTPS URL. The publisher verifies
+the full hourly record bound to the pack, and requires a durable backup of
+the last signed row before it signs again.
 
 Source ceilings are recorded in `pieces.toml` and LLP 1172.025.001.
 Acceptance: `cargo test -p exact-toolchain`; retained mutations are in

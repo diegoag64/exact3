@@ -3,12 +3,8 @@
 # expect: an update recorded its origin as
 --- a/toolchain/src/update.rs
 +++ b/toolchain/src/update.rs
-@@ -118,7 +118,7 @@
- pub fn update_in_cache(app: &Path, origin: &Path, cache: &Path, check: bool) -> Result<Update> {
-     let places = separate(&[origin, cache, app], Some((2, 1)))?;
-     let spelt = std::path::absolute(origin).map_err(io)?;
--    let keep = || keep(&spelt, places.path(1), places.path(2));
-+    let keep = || keep(origin, places.path(1), places.path(2));
-     let (origin, cache, app) = (places.path(0), places.path(1).to_owned(), places.path(2));
-     let lock = if check {
-         None
+@@ -126,3 +126,3 @@
+         keep(
+-            &spelt,
++            origin,
+             places.path(cache_index),

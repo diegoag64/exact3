@@ -3,24 +3,16 @@
 # expect: a rewound origin made the signer sign sequences [1, 2, 2]
 --- a/toolchain/src/publish.rs
 +++ b/toolchain/src/publish.rs
-@@ -139,7 +139,7 @@
-     let current = served(origin)?;
-     let (held, last) = (|bytes| agrees(bytes, key, ledger), ledger.last());
-     let matches = current.as_deref().map_or(Ok(last.is_none()), held)?;
+@@ -82,3 +82,3 @@
+     backup.confirm(last)?;
 -    if !matches {
 +    if !matches && expected.is_empty() {
          let fix = if last.is_some() { REPAIR } else { STRAY_HEAD };
-         return Err(refusal("toolchain.head-ledger-mismatch", fix));
-     }
-@@ -375,7 +375,10 @@
-     let (mut signer, lock) = open_signer(&places, &key)?;
-     let last = signer.ledger.last();
-     precondition(&lock, expected, &signer.trusted, &signer.ledger)?;
+@@ -323,3 +323,6 @@
+     precondition(&lock, expected, &signer.trusted, &signer.ledger, &backup)?;
 -    let sequence = signer.ledger.next_sequence()?;
 +    let sequence = read_at(&lock, Path::new(HEAD_FILE), HEAD_LIMIT, "head", "toolchain.io")
 +        .ok()
 +        .and_then(|bytes| verify_head(&bytes, &signer.trusted).ok())
 +        .map_or(signer.ledger.next_sequence()?, |head| head.sequence + 1);
      let known = signer.ledger.recorded(commit);
-     let pack = pack.map(|_| directory(CWD, places.path(3))).transpose()?;
-     let record = match (&pack, known) {

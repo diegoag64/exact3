@@ -1,0 +1,9 @@
+# closes: An HTTPS peer must present a trusted certificate.
+# test: HttpsOrigin.test_transport_refusals_leave_cache_unchanged
+# expect: ('toolchain.origin-tls'
+--- a/toolchain/src/fetch.rs
++++ b/toolchain/src/fetch.rs
+@@ -183,2 +183,3 @@
+                 "--silent",
++                "--insecure",
+                 "--fail",
