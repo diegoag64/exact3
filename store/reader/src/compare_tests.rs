@@ -1,5 +1,7 @@
 use super::{read, read_seeded, Outcome, Rule, Seed, Store as Recovered};
-use exact_store_api::{Batch, Bound, Durability, Operation, Range, Refusal, Store, StoreDirectory};
+use exact_store_api::{
+    validate_key, Batch, Bound, Durability, Operation, Range, Refusal, Store, StoreDirectory,
+};
 use exact_store_faults::{
     explore, Crash, Durability as CrashDurability, Edit, Files, Image, Limits, OpenError, Rows,
     Subject,
@@ -11,8 +13,15 @@ use std::{println, string::ToString, time::Instant, vec, vec::Vec};
 #[allow(dead_code)]
 #[path = "../../web/tests/checks/crash_schedules.rs"]
 mod crash_schedules;
+#[allow(dead_code)]
+#[path = "../../web/tests/checks/full_schedule.rs"]
+mod full_schedule;
 mod host_tests;
 mod scenarios_tests;
+#[allow(dead_code)]
+#[path = "../../web/tests/checks/upgrade_fixture.rs"]
+mod upgrade_fixture;
+mod upgrade_tests;
 
 const ALL: Range<'static> = Range {
     lo: Bound::Unbounded,
@@ -55,7 +64,201 @@ impl Observed {
 enum Difference {
     ReaderInput,
     StoreInput,
-    Recovery { reader: Outcome, store: Observed },
+    Recovery {
+        reader: Outcome,
+        store: Observed,
+    },
+    /// A point read of `key` did not answer what the reader's rows say, by `get_many`
+    /// when `many`. The range agreed.
+    Point {
+        key: Vec<u8>,
+        many: bool,
+    },
+    /// The range refused a block, and no block of the run fails the text's block rule.
+    NoRefusedBlock,
+}
+
+/// A reader's value above this is point-read on the first image a test compares and on
+/// every eighth after it. Each such read verifies its whole block.
+const LARGE: usize = 64 * 1024;
+const LARGE_EVERY: usize = 8;
+
+/// What the point reads of one test's comparisons covered.
+#[derive(Clone, Copy, Debug, Default)]
+struct Census {
+    images: usize,
+    present: usize,
+    absent: usize,
+    large_skipped: usize,
+    /// Batched reads of two or more keys, each asked out of key order.
+    unordered: usize,
+    refused_blocks: usize,
+    unprobed_blocks: usize,
+}
+
+/// A point read that is wrong in one way while the range stays right.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum PointSeed {
+    Sound,
+    GetMissesTheLastKey,
+    ManyAnswersInKeyOrder,
+}
+
+std::thread_local! {
+    static POINTS: core::cell::Cell<Census> = const { core::cell::Cell::new(Census {
+        images: 0,
+        present: 0,
+        absent: 0,
+        large_skipped: 0,
+        unordered: 0,
+        refused_blocks: 0,
+        unprobed_blocks: 0,
+    }) };
+    static POINT_SEED: core::cell::Cell<PointSeed> =
+        const { core::cell::Cell::new(PointSeed::Sound) };
+}
+
+/// `get` and `get_many` of every key the reader returned, and of keys it holds no row
+/// for: one before the first where a key can be, and the key just after each. The answers
+/// are judged by the reader's rows, never by the store's range.
+fn points(store: &impl Store, wanted: &Rows) -> Option<Difference> {
+    let seed = POINT_SEED.get();
+    let mut census = POINTS.get();
+    census.images += 1;
+    let large = census.images % LARGE_EVERY == 1;
+    let mut absent = Vec::new();
+    match wanted.first() {
+        Some((first, _)) if first.len() > 1 => absent.push(first[..first.len() - 1].to_vec()),
+        Some((first, _)) if first[0] > 0 => absent.push(vec![first[0] - 1]),
+        Some(_) => {}
+        None => absent.push(b"m".to_vec()),
+    }
+    let mut probes: Vec<(Vec<u8>, Option<&[u8]>)> = Vec::new();
+    for (key, value) in wanted {
+        if value.len() > LARGE && !large {
+            census.large_skipped += 1;
+        } else {
+            probes.push((key.clone(), Some(value)));
+            census.present += 1;
+        }
+        let mut after = key.clone();
+        after.push(0);
+        absent.push(after);
+    }
+    for key in absent {
+        let held = wanted.binary_search_by(|(held, _)| held.cmp(&key)).is_ok();
+        if validate_key(&key).is_ok() && !held {
+            probes.push((key, None));
+            census.absent += 1;
+        }
+    }
+    probes.sort_unstable();
+    // Ask the batch out of key order: backwards, or from the second key round to the first.
+    let mut asked: Vec<usize> = (0..probes.len()).collect();
+    if wanted.len() % 2 == 1 {
+        asked.reverse();
+    } else {
+        asked.rotate_left(1);
+    }
+    census.unordered += usize::from(probes.len() >= 2);
+    POINTS.set(census);
+
+    for (key, want) in &probes {
+        let mut answer = store.get(key);
+        let last = wanted.last().is_some_and(|(last, _)| last == key);
+        if seed == PointSeed::GetMissesTheLastKey && last {
+            answer = Ok(None);
+        }
+        if answer.as_ref().map(Option::as_deref) != Ok(*want) {
+            return Some(Difference::Point {
+                key: key.clone(),
+                many: false,
+            });
+        }
+    }
+    let keys: Vec<&[u8]> = asked.iter().map(|&at| probes[at].0.as_slice()).collect();
+    let mut answers = store.get_many(&keys).unwrap_or_default();
+    if seed == PointSeed::ManyAnswersInKeyOrder {
+        let mut sorted: Vec<_> = keys.iter().zip(answers).collect();
+        sorted.sort_unstable_by(|a, b| a.0.cmp(b.0));
+        answers = sorted.into_iter().map(|(_, answer)| answer).collect();
+    }
+    if answers.len() != keys.len() {
+        return Some(Difference::Point {
+            key: Vec::new(),
+            many: true,
+        });
+    }
+    asked.iter().zip(answers).find_map(|(&at, answer)| {
+        (answer.as_deref() != probes[at].1).then(|| Difference::Point {
+            key: probes[at].0.clone(),
+            many: true,
+        })
+    })
+}
+
+/// LLP 1172.026.004.000 §7, "What reading a block verifies", judged from the text over
+/// one block with the reader's decoders.
+fn block_is_refused(first: &[u8], next: Option<&[u8]>, max_key: usize, block: &[u8]) -> bool {
+    let Some(entries) = crate::sealed(block).and_then(crate::entries) else {
+        return true;
+    };
+    entries.first().is_none_or(|(key, _)| *key != first)
+        || entries.iter().any(|(_, value)| value.is_none())
+        || entries.windows(2).any(|pair| pair[0].0 >= pair[1].0)
+        || next.is_some_and(|next| entries.iter().any(|(key, _)| *key >= next))
+        || entries.iter().any(|(key, _)| key.len() > max_key)
+        || (block.len() > 4096 && entries.len() > 1)
+}
+
+/// Where the range refused a block: a point read of a key in each block the text refuses
+/// is refused too. The store reaches a block of at most 4,096 bytes by any key from its
+/// first key up to the next block's, so the probe there is the key just after the first,
+/// which no log of these images names. It reaches a larger block only by its first key.
+fn refused_block_reads(store: &impl Store, run: &[u8]) -> Option<Difference> {
+    let footer = run.len() - 32;
+    let index_at = crate::u64_at(run, footer).unwrap() as usize;
+    // The footer's maximum key length, above its 48 bits of row count.
+    let max_key = (crate::u64_at(run, footer + 12).unwrap() >> 48) as usize;
+    let mut index = &run[index_at..footer - 4];
+    let mut blocks = Vec::new();
+    while !index.is_empty() {
+        let key_end = 14 + usize::from(u16::from_le_bytes([index[0], index[1]]));
+        let at = crate::u64_at(index, 2).unwrap() as usize;
+        let length = crate::u32_at(index, 10).unwrap() as usize;
+        blocks.push((&index[14..key_end], &run[at..at + length]));
+        index = &index[key_end..];
+    }
+    let mut census = POINTS.get();
+    let mut refused = 0;
+    let mut difference = None;
+    for (at, (first, block)) in blocks.iter().enumerate() {
+        let next = blocks.get(at + 1).map(|(next, _)| *next);
+        if !block_is_refused(first, next, max_key, block) {
+            continue;
+        }
+        refused += 1;
+        let mut key = first.to_vec();
+        if block.len() <= 4096 {
+            key.push(0);
+        }
+        if validate_key(&key).is_err() || next.is_some_and(|next| key.as_slice() >= next) {
+            census.unprobed_blocks += 1;
+            continue;
+        }
+        census.refused_blocks += 1;
+        let block_refusal = |error| refusal(error) == Outcome::CannotRecover(Rule::RunBlock);
+        if !store.get(&key).is_err_and(block_refusal) {
+            difference = Some(Difference::Point { key, many: false });
+        } else if !store.get_many(&[&key]).is_err_and(block_refusal) {
+            difference = Some(Difference::Point { key, many: true });
+        }
+        if difference.is_some() {
+            break;
+        }
+    }
+    POINTS.set(census);
+    difference.or((refused == 0).then_some(Difference::NoRefusedBlock))
 }
 
 fn refusal(refused: Refusal) -> Outcome {
@@ -99,6 +302,16 @@ fn refusal(refused: Refusal) -> Outcome {
 }
 
 fn observe(original: &Image, image: &Image) -> Result<Observed, Difference> {
+    observe_points(original, image, None).map(|(observed, _)| observed)
+}
+
+/// The store's recovery of an image, and the first point read that differs from `wanted`,
+/// the reader's rows.
+fn observe_points(
+    original: &Image,
+    image: &Image,
+    wanted: Option<&Rows>,
+) -> Result<(Observed, Option<Difference>), Difference> {
     // Start at zero. Each refusal exposes the epoch the store found before repair.
     let mut epoch = 0;
     loop {
@@ -123,7 +336,7 @@ fn observe(original: &Image, image: &Image) -> Result<Observed, Difference> {
                     before,
                     "a format refusal changed the files"
                 );
-                return Ok(Observed::Open(refusal(error)));
+                return Ok((Observed::Open(refusal(error)), None));
             }
         };
         let (run, logs, new) = {
@@ -146,13 +359,16 @@ fn observe(original: &Image, image: &Image) -> Result<Observed, Difference> {
             Ok(rows) => rows,
             Err(error) => {
                 assert_eq!(refusal(error), Outcome::CannotRecover(Rule::RunBlock));
+                let point = refused_block_reads(&store, &image[&run.unwrap()]);
                 assert_eq!(rig.disk.crash(), before_range);
-                return Ok(Observed::RunReadRefused);
+                return Ok((Observed::RunReadRefused, point));
             }
         };
+        let point = wanted.and_then(|wanted| points(&store, wanted));
+        assert_eq!(rig.disk.crash(), before_range, "a read changed the files");
         store.commit(&Batch::default(), Durability::Strict).unwrap();
         let last_commit = rig.trace.borrow().append.unwrap().number - 1;
-        return Ok(Observed::Open(if new {
+        let observed = Observed::Open(if new {
             let empty_debris: Vec<_> = original.keys().copied().filter(|&file| file > 2).collect();
             assert_eq!(debris, empty_debris);
             assert_eq!(
@@ -170,7 +386,8 @@ fn observe(original: &Image, image: &Image) -> Result<Observed, Difference> {
                 reserved,
                 debris,
             })
-        }));
+        });
+        return Ok((observed, point));
     }
 }
 
@@ -196,12 +413,17 @@ fn compare_inputs(
         return Err(Difference::ReaderInput);
     }
     let reader = read(&reader_files);
-    let store = observe(original, store_image)?;
-    if store.agrees(&reader) {
-        Ok(())
-    } else {
-        Err(Difference::Recovery { reader, store })
+    let none = Vec::new();
+    let wanted = match &reader {
+        Outcome::Store(store) => Some(&store.rows),
+        Outcome::New => Some(&none),
+        _ => None,
+    };
+    let (store, point) = observe_points(original, store_image, wanted)?;
+    if !store.agrees(&reader) {
+        return Err(Difference::Recovery { reader, store });
     }
+    point.map_or(Ok(()), Err)
 }
 
 fn compare(image: &Image) -> Result<(), Difference> {
@@ -333,6 +555,29 @@ fn log_scripts(seeds: u64, limits: Limits) {
     );
 }
 
+/// The point reads of this test's comparisons, with a floor under each kind.
+fn point_census() {
+    let census = POINTS.get();
+    assert!(
+        census.images >= 10_000
+            && census.present >= 20_000
+            && census.absent >= 20_000
+            && census.unordered >= 10_000
+            && census.refused_blocks >= 2,
+        "{census:?}"
+    );
+    println!(
+        "point reads: {} images, {} keys the reader holds and {} it does not, by get and by get_many; {} batches asked out of key order; {} values above {LARGE} bytes left to every {LARGE_EVERY}th image; {} refused blocks read by a key, {} without a key to probe",
+        census.images,
+        census.present,
+        census.absent,
+        census.unordered,
+        census.large_skipped,
+        census.refused_blocks,
+        census.unprobed_blocks
+    );
+}
+
 #[test]
 fn recovered_images_agree() {
     log_scripts(
@@ -343,6 +588,7 @@ fn recovered_images_agree() {
         },
     );
     scenarios_tests::compare_scenarios();
+    point_census();
 }
 
 #[test]
@@ -356,6 +602,7 @@ fn hourly_recovered_images_agree() {
         },
     );
     scenarios_tests::compare_scenarios();
+    point_census();
 }
 
 use crash_schedules::write;
@@ -386,6 +633,7 @@ fn format_cases_agree_except_where_the_store_accepts_an_invalid_run() {
     let exception_count = exceptions.len();
     let mut failures = Vec::new();
     let mut block_refusals = 0;
+    let mut oversized_refused_on_read = false;
     for case in cases() {
         let image: Image = case
             .files()
@@ -398,17 +646,31 @@ fn format_cases_agree_except_where_the_store_accepts_an_invalid_run() {
             "a run that holds two entries in a block above 4,096 bytes"
                 | "a run that holds a maximum key length that is shorter than a key in the block"
         ) {
-            // Both refuse it: the reader by the block rule, the store when it reads the block.
+            // Both refuse it: the reader by the block rule, the store when it reads the
+            // block, by range and by a point read of a key the block covers.
             assert_eq!(case.want, Outcome::CannotRecover(Rule::RunBlock));
             assert_eq!(observe(&image, &image), Ok(Observed::RunReadRefused));
             block_refusals += 1;
             if case.name.contains("above 4,096") {
-                // §7: a miss beside an oversized block is answered from the index alone.
+                // The one listed point-read difference. The reader refuses the block that
+                // holds `a` and `b`. The store refuses a range and a point read of `a`, the
+                // block's first key, and answers `b` as absent from the index alone: it takes
+                // a block above 4,096 bytes to hold one key (LLP 1172.026.004.000 §7, "What a
+                // miss beside an oversized block trusts").
                 let rig = Rig::new(Files::from_image(image.clone()));
                 let _ = rig.prepare();
                 let store = rig.directory().open(dir(), 7).unwrap();
+                let refused = Outcome::CannotRecover(Rule::RunBlock);
+                assert_eq!(rows(&store).map_err(refusal), Err(refused.clone()));
+                assert_eq!(store.get(b"a").map_err(refusal), Err(refused.clone()));
+                assert_eq!(store.get_many(&[b"a"]).map_err(refusal), Err(refused));
                 assert_eq!(store.get(b"b"), Ok(None));
-                assert!(store.get(b"a").is_err());
+                assert_eq!(store.get_many(&[b"b"]), Ok(vec![None]));
+                let run = &image[&3];
+                let index_at = crate::u64_at(run, run.len() - 32).unwrap() as usize;
+                let held = crate::entries(&run[16..index_at - 4]).unwrap();
+                assert_eq!(held[1], (&b"b"[..], Some(&b"2"[..])));
+                oversized_refused_on_read = true;
             }
         }
         if let Some((_, rule, rows, found)) =
@@ -440,10 +702,47 @@ fn format_cases_agree_except_where_the_store_accepts_an_invalid_run() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert_eq!(block_refusals, 2);
+    assert!(
+        oversized_refused_on_read,
+        "the oversized block case is gone"
+    );
+    let census = POINTS.get();
+    assert!(
+        census.images >= 100 && census.absent >= 100 && census.refused_blocks >= 20,
+        "{census:?}"
+    );
     println!(
-        "format cases: {} agreements, {exception_count} listed differences",
+        "format cases: {} agreements, {exception_count} listed differences and one listed point read; {census:?}",
         cases().len() - exception_count
     );
+}
+
+/// The range of these stores is right and one point read is not, so the comparison's
+/// range and commit accept them and only its point reads can refuse them.
+#[test]
+fn seeded_point_reads_that_differ_from_the_range_are_refused() {
+    let image = actual_log(|_, store| {
+        write(store, [put(1, 1), put(2, 3), put(4, 2)], Durability::Strict);
+    })
+    .image();
+    compare(&image).unwrap();
+    for (seed, many, name) in [
+        (PointSeed::GetMissesTheLastKey, false, "get misses a key"),
+        (
+            PointSeed::ManyAnswersInKeyOrder,
+            true,
+            "get_many answers in key order",
+        ),
+    ] {
+        POINT_SEED.set(seed);
+        let found = compare(&image);
+        POINT_SEED.set(PointSeed::Sound);
+        let Err(Difference::Point { key, many: by_many }) = found else {
+            panic!("{name}: {found:?}");
+        };
+        assert_eq!(by_many, many, "{name}");
+        println!("{name}: point read of {key:?} differs, by get_many: {by_many}");
+    }
 }
 
 /// §5 and §7: the reader gives each 4 MiB bound the text's outcome and the store agrees.

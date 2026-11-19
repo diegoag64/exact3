@@ -96,6 +96,12 @@ pub(crate) enum Seed {
     FirstCommitZero,
     #[cfg(test)]
     BoundaryAfterLongReplay,
+    #[cfg(test)]
+    OtherMagic,
+    #[cfg(test)]
+    MovedLogCount,
+    #[cfg(test)]
+    SmallerBlock,
 }
 
 /// What a directory of numbered files holds, as recovery would leave it. Reads only.
@@ -256,13 +262,25 @@ fn slot(bytes: &[u8], _seed: Seed) -> Slot {
     if bytes.len() <= SLOT && bytes.iter().all(|byte| *byte == 0) {
         return Slot::Torn;
     }
+    // A build whose first magic byte is another letter case.
+    #[cfg(test)]
+    let other = [&[bytes[0] ^ 0x20], &bytes[1..]].concat();
+    #[cfg(test)]
+    let bytes = if _seed == Seed::OtherMagic {
+        &other
+    } else {
+        bytes
+    };
+    let count_at = 52;
+    #[cfg(test)]
+    let count_at = count_at + 4 * usize::from(_seed == Seed::MovedLogCount);
     match head(bytes) {
         Head::Foreign => return Slot::Foreign,
         Head::Unsupported(format) => return Slot::Refused(Outcome::Unsupported { format }),
         Head::Good(MANIFEST) if bytes.len() == SLOT => {}
         _ => return Slot::Torn,
     }
-    let Some(count) = u32_at(bytes, 52).filter(|&count| count <= 16) else {
+    let Some(count) = u32_at(bytes, count_at).filter(|&count| count <= 16) else {
         return Slot::Torn;
     };
     let count = count as usize;
@@ -640,6 +658,9 @@ fn run(bytes: &[u8], manifest: &Manifest, rows: &mut Rows, seed: Seed) -> Result
         return refuse(Rule::RunFooter);
     }
     let (mut found, mut greatest, mut longest) = (0u64, None, 0);
+    let limit = BLOCK;
+    #[cfg(test)]
+    let limit = limit >> (4 * usize::from(seed == Seed::SmallerBlock));
     for (first_key, block) in blocks {
         let body = match sealed(block) {
             Some(body) => Some(body),
@@ -648,7 +669,7 @@ fn run(bytes: &[u8], manifest: &Manifest, rows: &mut Rows, seed: Seed) -> Result
         };
         let Some(body) = body.and_then(entries).filter(|body| {
             body.first().is_some_and(|(key, _)| *key == first_key)
-                && (body.len() == 1 || block.len() <= BLOCK)
+                && (body.len() == 1 || block.len() <= limit)
         }) else {
             return refuse(Rule::RunBlock);
         };

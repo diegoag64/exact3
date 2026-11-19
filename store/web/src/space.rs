@@ -137,6 +137,8 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         let log_only = reservation.puts == 0;
         #[cfg(test)]
         let log_only = log_only && self.defect != crate::checks::Defect::DeleteReservation;
+        #[cfg(test)]
+        let log_only = log_only || self.defect == crate::checks::Defect::LogOnlyPut;
         let end = reservation.end(self.log.end)?;
         let charge = if log_only {
             let disk = self.file_space()?.disk;

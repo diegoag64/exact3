@@ -159,6 +159,127 @@ fn run_damage() -> usize {
     6
 }
 
+struct FullBench(Rig);
+
+impl full_schedule::Bench for FullBench {
+    type Store = exact_store_web::WebStore<Handles>;
+
+    fn open(&self, epoch: u64) -> Result<Self::Store, Refusal> {
+        let _ = self.0.prepare();
+        let store = self.0.eager_directory().open(dir(), epoch)?;
+        self.0.remove_finished(&store);
+        Ok(store)
+    }
+
+    fn destroy(&self) -> Result<(), Refusal> {
+        let _ = self.0.prepare();
+        let requests = self.0.eager_directory().destroy_checked(dir())?;
+        for &file in requests.finished() {
+            if !requests.needed().contains(&file) {
+                self.0.disk.remove(file).unwrap();
+            }
+        }
+        Ok(())
+    }
+
+    fn report(&self, allowance: u64) {
+        self.0.allowance.set(Some(allowance));
+    }
+
+    fn phase(&self, _: &Self::Store) -> &'static str {
+        "maintain"
+    }
+
+    fn frozen(&self, _: &Self::Store) -> bool {
+        self.0.trace.borrow().manifest_logs == 2
+    }
+}
+
+fn full_bench(disk: Files, fill: std::rc::Rc<full_schedule::Fill>) -> FullBench {
+    let mut rig = Rig::new(disk);
+    rig.fill = fill;
+    FullBench(rig)
+}
+
+/// Every image the full-disk schedule leaves: the reader and the store agree on the next
+/// open with room, and with still no room the stopped handle reads the reader's rows.
+/// Returns the refusals, the distinct images and the stopped handles compared.
+pub(super) fn full(
+    read: impl Fn(&crate::Files) -> Outcome,
+) -> Result<(usize, usize, usize), Difference> {
+    let mut difference = None;
+    let mut stopped = 0;
+    // The comparison is a function of the image alone, so each is compared once.
+    let mut seen = std::collections::BTreeSet::new();
+    let mut refusals = 0;
+    let mut flushes = Vec::new();
+    for first in [full_schedule::QUICK, full_schedule::BIG] {
+        let report = full_schedule::full_disk(&full_bench, first, &mut |cut, image| {
+            if !seen.insert(image.clone()) {
+                return Ok(());
+            }
+            let mut outcome = None;
+            let compared = compare_inputs(image, image, image, |files| {
+                outcome.insert(read(files)).clone()
+            });
+            if let Err(found) = compared {
+                difference = Some(found);
+                return Err(full_schedule::Finding {
+                    rule: "the reader and the store differ",
+                    op: cut.op,
+                    call: cut.call,
+                });
+            }
+            let expected = match outcome {
+                Some(Outcome::Store(store)) => store.rows,
+                Some(Outcome::New) => vec![],
+                outcome => panic!("{} {:?}: {outcome:?}", cut.op, cut.call),
+            };
+            let fill = std::rc::Rc::new(full_schedule::Fill::default());
+            fill.always.set(true);
+            let bench = full_bench(Files::from_image(image.clone()), fill);
+            match full_schedule::Bench::open(&bench, cut.epoch) {
+                Ok(store) => {
+                    assert_eq!(rows(&store), Ok(expected), "{} {:?}", cut.op, cut.call);
+                    stopped += 1;
+                }
+                Err(error) => assert_eq!((error, expected), (Refusal::Full, vec![])),
+            }
+            Ok(())
+        });
+        match (report, difference.take()) {
+            (Ok(report), _) => {
+                let flush = Some(full_schedule::Call::Flush);
+                let points = report.points.iter();
+                flushes.push(points.filter(|p| (p.0, p.1) == ("maintain", flush)).count());
+                refusals += report.points.len();
+            }
+            (Err(_), Some(difference)) => return Err(difference),
+            (Err(finding), None) => panic!("the full-disk schedule: {finding:?}"),
+        }
+    }
+    // The large script's rewrite makes two flushes before its last, and each is refused.
+    assert_eq!(flushes[1], flushes[0] + 2);
+    Ok((refusals, seen.len(), stopped))
+}
+
+/// The full-disk leg compares: a reader that takes the lower manifest generation is
+/// refused at the first image whose two slots differ.
+#[test]
+fn seeded_reader_differs_on_a_full_disk_image() {
+    let seeded =
+        |files: &crate::Files| crate::read_seeded(files, crate::Seed::TakesLowerGeneration);
+    let Err(Difference::Recovery { reader, store }) = full(seeded) else {
+        panic!("the full-disk leg accepts a reader that takes the lower generation");
+    };
+    let (Outcome::Store(reader), Observed::Open(Outcome::Store(store))) = (reader, store) else {
+        panic!("the seeded reader and the store do not both recover a store");
+    };
+    assert!(reader.epoch == 0 && reader.logs.is_empty());
+    assert!(store.epoch == 1 && store.logs == [2] && store.rows == reader.rows);
+    println!("full disk, a reader taking the lower generation reads the reservation, not the publication");
+}
+
 pub(super) fn compare_scenarios() {
     let start = Instant::now();
     let init = initial();
@@ -172,6 +293,11 @@ pub(super) fn compare_scenarios() {
     let destroy = destroy();
     assert!(destroy > 1);
     println!("destroy: {destroy} images");
+    let (refusals, images, stopped) = full(read).unwrap();
+    println!(
+        "full disk: {refusals} refusals, {images} distinct images compared, {stopped} stopped handles read the reader's rows"
+    );
+    assert!(refusals >= 130 && images >= 450 && stopped >= 400);
     let run = run_damage();
     println!(
         "run damage: {run} images, {:?} wall for the scenarios",

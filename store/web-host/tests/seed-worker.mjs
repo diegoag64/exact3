@@ -18,11 +18,15 @@ const memoryScope = {navigator};
 const browserFiles = fileSystem(defect === 'memory' ? memoryScope : self);
 const volatileFiles = fileSystem(memoryScope);
 let counts;
+// The open store's files, and the manifest slots as they were when a test closed its handles.
+let current;
+const stale = new Map();
 
 function makeFiles() {
   return async (name, create) => {
     const files = await browserFiles(name, create);
     if (!files) return null;
+    current = files;
     if (defect === 'needed') {
       const acquire = files.acquire;
       files.acquire = (number, entry) => number < 3 ? acquire(number, entry) : undefined;
@@ -49,6 +53,18 @@ function makeFiles() {
 function imports(files, view, words) {
   const host = fileImports(files, view, words);
   const write = host.write;
+  if (defect === 'unfenced') {
+    // The writer check reads both slots. Answer it from the copies this writer last saw.
+    const {len, read} = host;
+    host.len = file => stale.has(file) ? BigInt(stale.get(file).length) : len(file);
+    host.read = (file, at, ptr, count) => {
+      const slot = stale.get(file);
+      if (!slot) return read(file, at, ptr, count);
+      if (Number(at) + count > slot.length) return -2;
+      view(ptr, count).set(slot.subarray(Number(at), Number(at) + count));
+      return 0;
+    };
+  }
   if (defect === 'offset') host.write = (file, at, ptr, count) => write(file, file > 1 && at > 0n ? at + 1n : at, ptr, count);
   if (defect === 'inventory') {
     const inventory = host.inventory;
@@ -146,6 +162,33 @@ self.onmessage = async event => {
       self.postMessage({id: data.id, ok: false, refusal: {kind: error.name, reason: error.message}});
     } finally {
       files.release();
+    }
+  } else if (data.op === 'park') {
+    // Close every handle and keep the session: a writer whose handles are gone.
+    for (const [number, handle] of current.handles) {
+      if (number < 2) {
+        const slot = new Uint8Array(handle.getSize());
+        handle.read(slot, {at: 0});
+        stale.set(number, slot);
+      }
+      if (number !== 0) handle.close();
+    }
+    current.handles.get(0).close();
+    current.handles.clear();
+    self.postMessage({id: data.id, ok: true, value: null});
+  } else if (data.op === 'unpark') {
+    // Take the lease, then a handle on every numbered file the directory holds now.
+    try {
+      const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle(data.name);
+      const numbers = [];
+      for await (const name of directory.keys()) numbers.push(Number(name));
+      for (const number of numbers.sort((a, b) => a - b)) {
+        await current.acquire(number, await directory.getFileHandle(String(number)));
+      }
+      self.postMessage({id: data.id, ok: true, value: numbers});
+    } catch (error) {
+      current.release();
+      self.postMessage({id: data.id, ok: false, refusal: {kind: error.kind ?? error.name, reason: error.message}});
     }
   } else if (data.hold) {
     self.postMessage({id: data.id, held: true});

@@ -324,6 +324,82 @@ async function writer(name, seed) {
   } finally { first.stop(); second.stop(); }
 }
 
+// LLP 1172.026.004 §2, one writer: a superseded handle acknowledges nothing and its
+// commit leaves no part of its batch. A browser gives one worker a file's handle at a
+// time, so the first writer's handles go before the second opens; `resume` gives them
+// back once the second has closed, which is when the first can read the recorded epoch.
+async function superseded(name, seed, resume) {
+  const first = worker(seed), second = worker(), third = worker();
+  const lost = [row(9), row(1, 90)];
+  let claims = 0;
+  const rows = async (store, count, reason) => {
+    same(await range(store), Array.from({length: count}, (_, i) => row(i + 1)), reason);
+    same(await get(store, [9]), null, `${reason}: the refused batch is present`);
+    claims++;
+  };
+  try {
+    same((await open(first, name, 1n)).storage, 'opfs', 'first writer over the origin files');
+    await commit(first, [row(1)]);
+    const contended = await second.send('open', {name, epoch: 2n});
+    const twoHandles = contended.ok;
+    if (!twoHandles) {
+      same(contended.refusal, {kind: 'Busy', duringRepair: false}, 'second writer while the first holds its handles');
+      await first.call('park');
+      same((await open(second, name, 2n)).storage, 'opfs', 'second writer over the origin files');
+    }
+    await commit(second, [row(2)]);
+    await commit(second, [row(3)], false);
+    const returned = resume && !twoHandles;
+    if (returned) {
+      await commit(second, [row(4)]);
+      await second.call('close');
+      await first.call('unpark', {name});
+    }
+    const before = await image(name);
+    // Without handles the first writer cannot read the recorded epoch: any refusal stands.
+    const refusals = [];
+    let created = [];
+    for (const attempt of ['next', 'later']) {
+      const reply = await first.send('commit', {bytes: batch(lost), strict: true});
+      if (reply.ok) throw Error('a superseded writer was acknowledged');
+      if (returned || twoHandles) {
+        same(reply.refusal, {kind: 'Superseded', requested: 1n, recorded: 2n}, `the superseded writer's ${attempt} strict commit`);
+      }
+      refusals.push(reply.refusal.kind);
+      // After its first refusal the worker asks again for the files its session still
+      // needs, so the later attempt may bring back their names. They must hold no byte.
+      const after = await image(name);
+      created = after.filter(([number]) => !before.some(([held]) => held === number));
+      if (attempt === 'next') same(created, [], 'the superseded writer created a file');
+      same(created.filter(([, bytes]) => bytes.length), [], 'the superseded writer wrote a new file');
+      same(after.filter(entry => !created.includes(entry)), before, `the superseded writer's ${attempt} commit changed a file`);
+      claims++;
+    }
+    same([await get(first, [1]), await get(first, [9])], [[1], null], 'the refused batch reached the first writer');
+    if (!returned) {
+      await commit(second, [row(4)]);
+      await rows(second, 4, 'the second writer while the first is refused');
+      await second.call('close');
+    }
+    first.stop();
+    await retryOpen(second, name, 2n);
+    await rows(second, 4, 'the second writer returning');
+    await second.call('close');
+    await open(third, name, 3n);
+    await rows(third, 4, 'a third writer');
+    await commit(third, [row(5)]);
+    await third.call('close');
+    const settled = await image(name);
+    same((await third.send('open', {name, epoch: 1n})).refusal,
+      {kind: 'Superseded', duringRepair: false, requested: 1n, recorded: 3n}, 'the first epoch opening again');
+    same(await image(name), settled, 'a fenced open changed a file');
+    await open(third, name, 3n);
+    await rows(third, 5, 'the third writer returning');
+    await third.call('close');
+    return {twoHandles, refusals, created: created.map(([number]) => number), claims};
+  } finally { first.stop(); second.stop(); third.stop(); }
+}
+
 async function coldWriters() {
   const stores = [worker(), worker()];
   try {
@@ -466,6 +542,7 @@ export async function browserCases(expected) {
   faults.push(await seeded(() => cycle('needed-seed', 'needed'), 'needed file was never opened'));
   faults.push(await seeded(() => cycle('finished-seed', 'finished'), 'finished file was never removed'));
   faults.push(await seeded(() => writer('second-seed', 'second'), 'second worker obtained a writer'));
+  faults.push(await seeded(() => superseded('unfenced-seed', 'unfenced', true), 'a superseded writer was acknowledged'));
 
   await batchViews('batch-views-real');
   await batchViews('batch-views-wire', 'batch-views');
@@ -475,6 +552,10 @@ export async function browserCases(expected) {
   await writer('writer-real');
   await writer('writer-stale-lookup', 'stale-lookup');
   await coldWriters();
+  const writers = {
+    gone: await superseded('superseded-gone', 'none', false),
+    returned: await superseded('superseded-returned', 'none', true),
+  };
   await interruptedDestroy();
   const maintenance = await cycle('cycle-real');
   await interruptedRewrite();
@@ -494,7 +575,7 @@ export async function browserCases(expected) {
     await formatRefusal(store, 'run-missing-longest-key', false);
     const batches = [];
     for (const size of [1000, 8000]) batches.push(await countMany(size, 'none'));
-    return {faults, maintenance, opfs, fallback, batches};
+    return {faults, maintenance, writers, opfs, fallback, batches};
   } finally { store.stop(); memory.stop(); }
 }
 

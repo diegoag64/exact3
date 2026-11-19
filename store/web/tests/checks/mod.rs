@@ -2,12 +2,17 @@ mod churn;
 mod conformance;
 mod crash_schedules;
 mod cycle;
+mod emptied;
 mod explorer;
+mod full;
+mod full_schedule;
 mod law;
 mod maintenance;
 mod reads;
 mod run;
 mod run_law;
+mod upgrade;
+mod upgrade_fixture;
 
 use super::*;
 use exact_store_faults::Files;
@@ -69,6 +74,9 @@ pub(super) enum Defect {
     StallFreeze,
     FreezeWithoutOldFlush,
     SkipResumedRow,
+    LogOnlyPut,
+    PublishUnflushed,
+    HalfOnFull,
 }
 
 type Writers = Rc<RefCell<BTreeSet<Epoch>>>;
@@ -84,6 +92,7 @@ struct TestHost {
     counts: Rc<Cell<Calls>>,
     trace: Rc<RefCell<Option<Vec<exact_store_faults::Crash>>>>,
     read_trace: ReadCalls,
+    fill: Rc<full_schedule::Fill>,
 }
 
 impl TestHost {
@@ -121,6 +130,7 @@ struct CountedFiles {
     counts: Rc<Cell<Calls>>,
     trace: Rc<RefCell<Option<Vec<exact_store_faults::Crash>>>>,
     read_trace: ReadCalls,
+    fill: Rc<full_schedule::Fill>,
 }
 
 impl Drop for CountedFiles {
@@ -139,6 +149,16 @@ impl CountedFiles {
         let mut counts = self.counts.get();
         edit(&mut counts);
         self.counts.set(counts);
+    }
+
+    fn fill(
+        &self,
+        call: full_schedule::Call,
+        file: FileNumber,
+        bytes: usize,
+    ) -> Result<(), FileRefusal> {
+        let index = self.counts.get().total() as usize;
+        self.fill.before(&self.disk, index, call, file, bytes)
     }
 }
 
@@ -170,14 +190,17 @@ impl FileLayer for CountedFiles {
             c.writes += 1;
             c.written_bytes += data.len() as u64;
         });
+        self.fill(full_schedule::Call::Write, file, data.len())?;
         self.disk.write(file, at, data)
     }
     fn truncate(&mut self, file: FileNumber, length: u64) -> Result<(), FileRefusal> {
         self.count(|c| c.trims += 1);
+        self.fill(full_schedule::Call::Truncate, file, length as usize)?;
         self.disk.truncate(file, length)
     }
     fn flush(&mut self, file: FileNumber) -> Result<(), FileRefusal> {
         self.count(|c| c.flushes += 1);
+        self.fill(full_schedule::Call::Flush, file, 0)?;
         self.disk.flush(file)
     }
 }
@@ -196,6 +219,7 @@ impl Host for TestHost {
             counts: self.counts.clone(),
             trace: self.trace.clone(),
             read_trace: self.read_trace.clone(),
+            fill: self.fill.clone(),
         })
     }
 

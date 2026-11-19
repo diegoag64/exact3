@@ -484,6 +484,10 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
             let flush = true;
             #[cfg(test)]
             let flush = flush && self.defect != super::checks::Defect::RunBeforeFlush;
+            #[cfg(test)]
+            let flush = flush
+                && !(self.defect == super::checks::Defect::PublishUnflushed
+                    && files.flush(file.number).is_err());
             if flush {
                 files.flush(file.number).map_err(file_error)?;
             }

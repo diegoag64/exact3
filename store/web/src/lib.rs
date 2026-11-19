@@ -698,6 +698,12 @@ impl<F: FileLayer + FileInventory> Store for WebStore<F> {
             return Ok(());
         }
         let reservation = self.reservation(batch, durability);
+        #[cfg(test)]
+        if self.defect == checks::Defect::HalfOnFull && self.reserve(reservation).is_err() {
+            if let Some((key, value)) = batch.entries().next() {
+                self.rows.apply(key, value);
+            }
+        }
         self.reserve(reservation)?;
         if !flush_only {
             let limit = self.commit_slice_limit;

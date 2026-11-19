@@ -79,6 +79,13 @@ for (const engine of ['chromium', 'firefox', 'webkit']) {
         const law = await dev.workLaw();
         return {checks, law, ...(measure ? {readings: await release.readings()} : {})};
       }, {expected: reference(), measure: process.env.EXACT_STORE_READINGS === '1'});
+      // The superseded writer is refused over the origin's files on both builds: six claims
+      // with its handles gone, five with them returned, and the seeded worker is caught.
+      for (const build of ['release', 'development']) {
+        const {gone, returned} = result.checks[build].writers;
+        expect([gone.claims, returned.claims]).toEqual([6, 5]);
+        expect(result.checks[build].faults).toContain('a superseded writer was acknowledged');
+      }
       console.log(`${engine} browser checks ${JSON.stringify(result)} ${(performance.now() - started).toFixed(1)} ms`);
     } finally {
       await browser?.close();

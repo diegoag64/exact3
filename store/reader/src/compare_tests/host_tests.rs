@@ -1,10 +1,17 @@
+use super::full_schedule::{Call, Fill};
 use exact_store_api::{Epoch, Refusal};
 use exact_store_faults::{Crash, Files, Image};
 use exact_store_files::{
     FileInventory, FileLayer, FileNumber, FileRequests, Refusal as FileRefusal,
 };
 use exact_store_web::{Host, Options, WebDirectory};
-use std::{cell::RefCell, collections::BTreeSet, path::Path, rc::Rc, vec::Vec};
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeSet,
+    path::Path,
+    rc::Rc,
+    vec::Vec,
+};
 
 pub(super) fn dir() -> &'static Path {
     Path::new("")
@@ -13,6 +20,7 @@ pub(super) fn dir() -> &'static Path {
 #[derive(Default)]
 pub(super) struct Trace {
     pub cuts: Option<Vec<Crash>>,
+    calls: usize,
     pub heads: Vec<(FileNumber, u8)>,
     pub manifests: Vec<u64>,
     pub manifest_logs: u32,
@@ -32,6 +40,8 @@ pub(super) struct Rig {
     pub disk: Files,
     pub trace: Rc<RefCell<Trace>>,
     writers: Rc<RefCell<BTreeSet<Epoch>>>,
+    pub fill: Rc<Fill>,
+    pub allowance: Rc<Cell<Option<u64>>>,
 }
 
 impl Rig {
@@ -40,7 +50,20 @@ impl Rig {
             disk,
             trace: Rc::default(),
             writers: Rc::default(),
+            fill: Rc::default(),
+            allowance: Rc::default(),
         }
+    }
+
+    /// A rewrite is due after any record, as the full-disk schedule asks.
+    pub fn eager_directory(&self) -> WebDirectory<Self> {
+        let options = Options {
+            slice_bytes: 256 * 1024,
+            rewrite_floor: 1,
+            rewrite_ratio: core::num::NonZeroU64::MAX,
+            ..Options::default()
+        };
+        WebDirectory::with_options(self.clone(), options).unwrap()
     }
 
     pub fn directory(&self) -> WebDirectory<Self> {
@@ -106,9 +129,20 @@ impl Drop for Handles {
 
 impl Handles {
     fn cut(&self) {
-        if let Some(cuts) = self.rig.trace.borrow_mut().cuts.as_mut() {
+        let mut trace = self.rig.trace.borrow_mut();
+        trace.calls += 1;
+        if let Some(cuts) = trace.cuts.as_mut() {
             cuts.push(self.rig.disk.crash());
         }
+    }
+
+    fn fill(&self, call: Call, file: FileNumber, bytes: usize) -> Result<(), FileRefusal> {
+        let index = self.rig.trace.borrow().calls;
+        let result = self
+            .rig
+            .fill
+            .before(&self.rig.disk, index, call, file, bytes);
+        self.mutation(result)
     }
 
     fn mutation(&self, result: Result<(), FileRefusal>) -> Result<(), FileRefusal> {
@@ -144,6 +178,7 @@ impl FileLayer for Handles {
 
     fn write(&mut self, file: FileNumber, at: u64, data: &[u8]) -> Result<(), FileRefusal> {
         self.cut();
+        self.fill(Call::Write, file, data.len())?;
         let result = self.rig.disk.write(file, at, data);
         self.mutation(result)?;
         let mut trace = self.rig.trace.borrow_mut();
@@ -164,12 +199,14 @@ impl FileLayer for Handles {
 
     fn truncate(&mut self, file: FileNumber, len: u64) -> Result<(), FileRefusal> {
         self.cut();
+        self.fill(Call::Truncate, file, len as usize)?;
         let result = self.rig.disk.truncate(file, len);
         self.mutation(result)
     }
 
     fn flush(&mut self, file: FileNumber) -> Result<(), FileRefusal> {
         self.cut();
+        self.fill(Call::Flush, file, 0)?;
         let result = self.rig.disk.flush(file);
         self.mutation(result)
     }
@@ -198,6 +235,6 @@ impl Host for Rig {
     }
 
     fn allowance(&self, _: &Handles) -> Option<u64> {
-        None
+        self.allowance.get()
     }
 }
