@@ -430,12 +430,24 @@ ownership, merge, message and revision findings in one verdict. A refusal during
 admission or revision checks stops unit execution. The verdict says why under
 `gate.not_run`, or under `gate_not_run` when integration could not start.
 The preview retries removal of its temporary worktree once. If removal still
-fails, the verdict reports the leftover worktree under `cleanup`. Admission
-determines the exit status. The preview can write file and revision check
+fails, the verdict reports the leftover worktree under `cleanup`. The exit
+status follows `passed`. The preview can write file and revision check
 cache entries, passing unit receipts and Git objects that can stay
 unreferenced after cleanup. Submission reuses receipts for identical unit
 inputs. Submission alone takes the queue lease and can publish a landing
 qualification record and advance main.
+
+`queue check --admission` runs admission and the gate's static revision checks
+on the integrated tree. It reports `"admission only"` in `gate.not_run`. The
+exit status and `passed` reflect those checks. Unit and generator commands
+wait for qualification, and the preview writes no unit receipts. Run each
+step from the branch's warm checkout with current `main` merged in.
+
+```sh
+scripts/queue check "$branch" --owner "$owner" --message-file "$message" --admission &&
+scripts/gate --base main --budget-ms 3600000 &&
+scripts/queue submit "$branch" --owner "$owner" --message-file "$message"
+```
 
 Completed unit receipts and revision check entries survive cancellation.
 Cancellation during the gate follows the preview's worktree cleanup path or

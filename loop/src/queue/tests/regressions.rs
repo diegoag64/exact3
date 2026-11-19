@@ -161,7 +161,7 @@ fn a_record_directory_becoming_unwritable_respects_the_ref_boundary() {
             fs::set_permissions(hook, fs::Permissions::from_mode(0o755)).unwrap();
         }
         let result = submit_with(&options, |o, submitted| {
-            let run = crate::gate::integrated_gate(o, submitted, false, None);
+            let run = crate::gate::integrated_gate(o, submitted, false, None, false);
             assert!(run.verdict.passed, "{run:?}");
             if !during_ref_update {
                 fs::set_permissions(&records, fs::Permissions::from_mode(0o555)).unwrap();

@@ -5,7 +5,7 @@ use exact_loop::{gate_report, GateOptions};
 use std::path::PathBuf;
 use std::time::Duration;
 
-const USAGE: &str = "usage: gate [--all] [--base REF] [--budget-ms N] [--build-budget-ms N] | gate selections [--margin-ms N] | gate measure ROW... [--check] | gate check [--range A..B] [--summary] | exact-loop locks | queue check BRANCH [--message-file FILE] | queue submit BRANCH --message-file FILE | hourly";
+const USAGE: &str = "usage: gate [--all] [--base REF] [--budget-ms N] [--build-budget-ms N] | gate selections [--margin-ms N] | gate measure ROW... [--check] | gate check [--range A..B] [--summary] | exact-loop locks | queue check BRANCH [--message-file FILE] [--admission] | queue submit BRANCH --message-file FILE | hourly";
 
 fn execute() -> Result<serde_json::Value, String> {
     let mut args = std::env::args().skip(1).peekable();
@@ -78,7 +78,15 @@ fn execute() -> Result<serde_json::Value, String> {
     let mut owner = branch.as_ref().and_then(|b| b.strip_prefix("lane/")).map(str::to_string);
     let mut owner_override = None;
     let mut summary = false;
+    let mut admission = false;
     while let Some(arg) = args.next() {
+        if arg == "--admission" {
+            if !dry {
+                return Err("--admission requires queue check".into());
+            }
+            admission = true;
+            continue;
+        }
         if matches!((operation.as_str(), arg.as_str()), ("check", "--summary") | ("gate", "--all"))
         {
             summary |= arg == "--summary";
@@ -137,8 +145,13 @@ fn execute() -> Result<serde_json::Value, String> {
                 cache: options.cache,
                 deny: options.deny,
             };
-            let result =
-                if dry { queue::check(&options, use_tip_message) } else { queue::submit(&options) };
+            let result = if admission {
+                queue::check_admission(&options, use_tip_message)
+            } else if dry {
+                queue::check(&options, use_tip_message)
+            } else {
+                queue::submit(&options)
+            };
             if result.landed.is_some() {
                 eprintln!(
                     "landed: {} ms, {} units run, {} units reused, {} budget misses",

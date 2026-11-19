@@ -33,16 +33,29 @@ outputs = ["app/src/lib.rs"]
 "#,
     );
     fixture.commit(fixture.root());
-    let before = PreviewState::read(&fixture);
-    let mut command = fixture.command(
-        &fixture.submit_root(),
-        &["queue", "check", "lane/fixture", "--message", "fixture-denied-text"],
-    );
-    let output = watch_preview(&fixture, &mut command, |_| {});
-    assert!(!output.status.success());
-    assert_eq!(fixture.unit_executions(), 0, "a refused preview executed a command");
-    PreviewState::read(&fixture).assert_after(&before, 0, true);
-    let verdict: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    for admission in [false, true] {
+        let before = PreviewState::read(&fixture);
+        let (output, verdict) = run_preview_message(&fixture, "fixture-denied-text", admission);
+        assert!(!output.status.success());
+        assert_eq!(verdict["passed"], false, "{verdict}");
+        assert_eq!(fixture.unit_executions(), 0, "a refused preview executed a command");
+        let after = PreviewState::read(&fixture);
+        if admission {
+            assert_eq!(verdict["gate"]["not_run"], "admission only", "{verdict}");
+            after.assert_admission_state(&before);
+        } else {
+            after.assert_after(&before, 0, true);
+            let stopped = verdict["gate"]["not_run"].as_str().expect("units were not run");
+            for kind in ["ownership", "merge-conflict", "message", "revision checks"] {
+                assert!(stopped.contains(kind), "{verdict}");
+            }
+        }
+        assert_independent_refusals(&verdict);
+    }
+    assert_eq!(git(fixture.root(), &["rev-parse", "main"]), main);
+}
+
+fn assert_independent_refusals(verdict: &serde_json::Value) {
     let failures = verdict["failures"].as_array().unwrap();
     assert_eq!(
         failures.iter().filter(|f| f["reason"].as_str().unwrap().starts_with("ownership:")).count(),
@@ -70,12 +83,7 @@ outputs = ["app/src/lib.rs"]
     );
     let gate = &verdict["gate"];
     assert_eq!(gate["passed"], false, "{verdict}");
-    let stopped = gate["not_run"].as_str().expect("the gate names why it ran no units");
-    for kind in ["ownership", "merge-conflict", "message", "revision checks"] {
-        assert!(stopped.contains(kind), "{verdict}");
-    }
     assert_private_source(gate);
-    assert_eq!(git(fixture.root(), &["rev-parse", "main"]), main);
 }
 
 #[test]
@@ -406,9 +414,17 @@ fn blocking_queue_preview_preserves_state_on_success_and_refusal() {
 }
 
 #[test]
-fn preview_receipts_are_reused_at_one_and_eight_units() {
+fn blocking_queue_admission_and_full_preview_at_one_and_eight_units() {
     for count in [1, 8] {
         let fixture = LandingFixture::with_inputs(COUNTED_ROW, |fixture| {
+            fixture.write(
+                "loop/tables/revision.toml",
+                r#"[[generator]]
+name = "fixture-generator"
+command = ["sh", "-c", 'printf g >> "${EXACT_LOOP_FIXTURE_MARKER}.generator"']
+outputs = ["app/src/lib.rs"]
+"#,
+            );
             for index in 1..count {
                 fixture.write(
                     &format!("loop/tables/units/extra-{index}.toml"),
@@ -423,12 +439,32 @@ fn preview_receipts_are_reused_at_one_and_eight_units() {
         fixture.write("app/src/lib.rs", "pub fn value() -> u8 { 2 }\n");
         fixture.commit(fixture.root());
 
+        let before = PreviewState::read(&fixture);
+        let generator_marker = fixture.marker().with_extension("generator");
+        let commands_skipped = || !fixture.marker().exists() && !generator_marker.exists();
+        let start = Instant::now();
+        let (output, admission) = run_preview_message(&fixture, "The fixture qualifies.", true);
+        let admission_ms = start.elapsed().as_millis();
+        assert!(commands_skipped(), "admission started a command: {admission}");
+        assert!(output.status.success(), "{admission}");
+        assert_eq!(admission["passed"], true, "{admission}");
+        assert_eq!(admission["gate"]["passed"], true, "{admission}");
+        assert_eq!(admission["gate"]["checks"]["passed"], true, "{admission}");
+        assert_eq!(admission["gate"]["not_run"], "admission only", "{admission}");
+        assert_eq!(admission["gate"]["cost"]["units_run"], 0, "{admission}");
+        assert_eq!(admission["gate"]["cost"]["units_reused"], 0, "{admission}");
+        assert_eq!(admission["gate"]["checks"]["generators_checked"], 0, "{admission}");
+        PreviewState::read(&fixture).assert_admission_state(&before);
+
         let start = Instant::now();
         let (output, preview) = run_preview(&fixture);
         let check_ms = start.elapsed().as_millis();
         assert!(output.status.success(), "{preview}");
+        assert!(!commands_skipped(), "the full preview must fail the admission command bound");
         assert_eq!(fixture.unit_executions(), count);
+        assert_eq!(fs::read(&generator_marker).unwrap(), b"g");
         assert_eq!(preview["gate"]["passed_units"].as_array().unwrap().len(), count);
+        assert_eq!(admission["gate"]["tree"], preview["gate"]["tree"]);
 
         let start = Instant::now();
         let landed = fixture.submit();
@@ -438,7 +474,7 @@ fn preview_receipts_are_reused_at_one_and_eight_units() {
         let units = landed["gate"]["passed_units"].as_array().unwrap();
         assert_eq!(units.len(), count);
         assert!(units.iter().all(|unit| unit["reused"] == true), "{landed}");
-        println!("{count} units: check {check_ms} ms wall, submit {submit_ms} ms wall");
+        println!("{count} units: admission {admission_ms} ms, check {check_ms} ms, submit {submit_ms} ms wall");
     }
 }
 
@@ -522,6 +558,33 @@ fn run_preview(fixture: &LandingFixture) -> (std::process::Output, serde_json::V
     (output, verdict)
 }
 
+fn run_preview_message(
+    fixture: &LandingFixture,
+    message: &str,
+    admission: bool,
+) -> (std::process::Output, serde_json::Value) {
+    let message_path = fixture.root().join("target/message");
+    fs::write(&message_path, message).unwrap();
+    let mut command = fixture.command(
+        &fixture.submit_root(),
+        &[
+            "queue",
+            "check",
+            "lane/fixture",
+            "--owner",
+            "fixture",
+            "--message-file",
+            message_path.to_str().unwrap(),
+        ],
+    );
+    if admission {
+        command.arg("--admission");
+    }
+    let output = watch_preview(fixture, &mut command, |_| {});
+    let verdict = serde_json::from_slice(&output.stdout).unwrap();
+    (output, verdict)
+}
+
 fn watch_preview(
     fixture: &LandingFixture,
     command: &mut std::process::Command,
@@ -572,6 +635,18 @@ impl PreviewState {
         }
     }
 
+    fn assert_admission_state(&self, before: &Self) {
+        assert_eq!(self.worktrees, before.worktrees);
+        self.assert_unpublished(before);
+        assert_eq!(self.receipts, before.receipts);
+    }
+
+    fn assert_unpublished(&self, before: &Self) {
+        assert_eq!(self.heads, before.heads);
+        assert_eq!(self.refs, before.refs);
+        assert_eq!(self.qualifications, before.qualifications);
+    }
+
     fn assert_after(&self, before: &Self, receipts: usize, preview: bool) {
         if preview {
             assert_eq!(self.worktrees, before.worktrees);
@@ -581,9 +656,7 @@ impl PreviewState {
             };
             assert_eq!(count(&self.worktrees), count(&before.worktrees) + 1);
         }
-        assert_eq!(self.heads, before.heads);
-        assert_eq!(self.refs, before.refs);
-        assert_eq!(self.qualifications, before.qualifications);
+        self.assert_unpublished(before);
         assert_cache_additions(&before.receipts, &self.receipts, receipts);
         assert_cache_additions(&before.revision_checks, &self.revision_checks, 1);
         assert!(self.unreferenced_objects.is_superset(&before.unreferenced_objects));

@@ -56,13 +56,23 @@ pub fn submit(options: &SubmitOptions) -> QueueVerdict {
 }
 
 pub fn check(options: &SubmitOptions, use_tip_message: bool) -> QueueVerdict {
-    run(options, Mode::Check { use_tip_message }, integrated_gate)
+    run(options, Mode::Check { use_tip_message, admission: false }, integrated_gate)
+}
+
+pub fn check_admission(options: &SubmitOptions, use_tip_message: bool) -> QueueVerdict {
+    run(options, Mode::Check { use_tip_message, admission: true }, integrated_gate)
 }
 
 #[derive(Clone, Copy)]
 enum Mode {
     Submit,
-    Check { use_tip_message: bool },
+    Check { use_tip_message: bool, admission: bool },
+}
+
+impl Mode {
+    fn admission(self) -> bool {
+        matches!(self, Self::Check { admission: true, .. })
+    }
 }
 
 #[cfg(test)]
@@ -70,13 +80,13 @@ fn submit_with(
     options: &SubmitOptions,
     mut run_gate: impl FnMut(&GateOptions, &str) -> GateReport,
 ) -> QueueVerdict {
-    run(options, Mode::Submit, |options, submitted, _, _| run_gate(options, submitted))
+    run(options, Mode::Submit, |options, submitted, _, _, _| run_gate(options, submitted))
 }
 
 fn run(
     options: &SubmitOptions,
     mode: Mode,
-    mut run_gate: impl FnMut(&GateOptions, &str, bool, Option<&str>) -> GateReport,
+    mut run_gate: impl FnMut(&GateOptions, &str, bool, Option<&str>, bool) -> GateReport,
 ) -> QueueVerdict {
     let started = Instant::now();
     let mut verdict = QueueVerdict { schema: 1, ..QueueVerdict::default() };
@@ -84,17 +94,18 @@ fn run(
     if let Err(reason) = integrate(options, mode, &mut verdict, &mut refusals, &mut run_gate) {
         refusals.push(reason);
     }
-    if verdict.gate.is_none() && !refusals.is_empty() {
+    if verdict.gate.is_none() {
         verdict.gate_not_run = refusal_summary(&refusals);
     }
     let verb = if matches!(mode, Mode::Submit) { "submit" } else { "check" };
+    let flag = if mode.admission() { " --admission" } else { "" };
     verdict.failures = refusals
         .into_iter()
         .map(|reason| Finding {
             unit: "queue".into(),
             append: None,
             command: format!(
-                "scripts/queue {verb} {} --owner {} --message-file <message>",
+                "scripts/queue {verb} {} --owner {} --message-file <message>{flag}",
                 options.branch, options.owner
             ),
             reason: if refusal_kind(&reason).is_some() {
@@ -135,7 +146,7 @@ fn integrate(
     mode: Mode,
     verdict: &mut QueueVerdict,
     refusals: &mut Vec<String>,
-    run_gate: &mut impl FnMut(&GateOptions, &str, bool, Option<&str>) -> GateReport,
+    run_gate: &mut impl FnMut(&GateOptions, &str, bool, Option<&str>, bool) -> GateReport,
 ) -> Result<(), String> {
     let interrupts = Interrupts::new().map_err(|e| format!("monitor signals: {e}"))?;
     let start = Instant::now();
@@ -149,7 +160,7 @@ fn integrate(
         refusals.push("ownership: --owner-override needs a reason".into());
     }
     let dry = matches!(mode, Mode::Check { .. });
-    let use_tip_message = matches!(mode, Mode::Check { use_tip_message: true });
+    let use_tip_message = matches!(mode, Mode::Check { use_tip_message: true, .. });
     if !use_tip_message {
         refusals.extend(message_failure(&options.message, deny.as_deref()));
     }
@@ -287,7 +298,7 @@ fn integrate(
     };
     let phase = Instant::now();
     let before_gate = refusal_summary(refusals);
-    let report = run_gate(&gate_options, &submitted, dry, before_gate.as_deref());
+    let report = run_gate(&gate_options, &submitted, dry, before_gate.as_deref(), mode.admission());
     let verified = verify_gate(verdict, report, phase, &view, tree);
     if let Some(directory) = temporary {
         let remove = || git(&root, &["worktree", "remove", "--force", view.to_str().unwrap()]);
@@ -436,32 +447,27 @@ fn verify_gate(
     view: &Path,
     tree: &str,
 ) -> Result<(), String> {
-    let interruption = report.interruption().map(str::to_owned);
-    let result = &report.verdict;
     verdict.phase_seconds.insert("gate".into(), phase.elapsed().as_secs_f64());
-    verdict.budget_misses = result.budget_misses.clone();
-    let missing_checks = result.checks.is_none();
-    let unchecked = result.checks.as_ref().map_or(Vec::new(), |checks| checks.unchecked.clone());
-    let passed = result.passed;
-    let skipped = result.not_run.clone().filter(|_| result.failures.is_empty());
-    verdict.cost = result.cost.clone();
-    verdict.gate = Some(report);
-    if let Some(reason) = interruption {
-        return Err(reason);
+    verdict.budget_misses = report.verdict.budget_misses.clone();
+    verdict.cost = report.verdict.cost.clone();
+    let gate = verdict.gate.insert(report);
+    if let Some(reason) = gate.interruption() {
+        return Err(reason.into());
     }
-    if passed && missing_checks {
+    let result = &gate.verdict;
+    let unchecked = result.checks.as_ref().map_or(&[][..], |checks| checks.unchecked.as_slice());
+    if result.passed && result.checks.is_none() {
         return Err("check-failed: the integrated gate returned no revision checks; run scripts/gate and resubmit".into());
     }
-    if !passed || !unchecked.is_empty() {
-        return Err(if !unchecked.is_empty() {
-            format!("check-failed: privacy categories were unchecked ({}); configure the external deny-list and resubmit", unchecked.join(", "))
-        } else if let Some(skipped) = skipped {
-            format!("check-failed: gate units were not run because {skipped}; fix the findings and retry")
-        } else {
-            "check-failed: the integrated gate failed; run the reproducing commands in gate.failures and resubmit".into()
-        });
+    if !unchecked.is_empty() {
+        return Err(format!("check-failed: privacy categories were unchecked ({}); configure the external deny-list and resubmit", unchecked.join(", ")));
     }
-    let gate = verdict.gate.as_ref().unwrap();
+    if !result.passed {
+        if let Some(skipped) = result.not_run.as_deref().filter(|_| result.failures.is_empty()) {
+            return Err(format!("check-failed: gate units were not run because {skipped}; fix the findings and retry"));
+        }
+        return Err("check-failed: the integrated gate failed; run the reproducing commands in gate.failures and resubmit".into());
+    }
     for (kind, actual) in [
         ("worktree", gate.verdict.tree.as_deref().unwrap_or_default()),
         ("index", gate.index.as_str()),

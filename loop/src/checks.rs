@@ -349,6 +349,9 @@ fn table(inputs: &Inputs) -> Result<Table, String> {
     for vendor in &parsed.vendor {
         validate_path(&vendor.path)?;
     }
+    for generator in &parsed.generator {
+        generator.validate()?;
+    }
     Ok(parsed)
 }
 
@@ -647,7 +650,6 @@ fn generators(
     let view = tempfile::tempdir().map_err(|e| e.to_string())?;
     let target = root.join("target/exact3-generators");
     for generator in table.generator {
-        generator.validate()?;
         inputs::sync_snapshot(inputs, view.path())?;
         let command = generator.command.join(" ");
         let args: Vec<&str> = generator.command.iter().map(String::as_str).collect();

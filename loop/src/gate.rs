@@ -181,8 +181,9 @@ pub(crate) fn integrated_gate(
     revision: &str,
     dry: bool,
     refused: Option<&str>,
+    admission: bool,
 ) -> GateReport {
-    evaluate(options, Invocation::Integration { revision, refused }, dry)
+    evaluate(options, Invocation::Integration { revision, refused, admission }, dry)
 }
 
 #[derive(Clone, Copy)]
@@ -191,6 +192,7 @@ pub(crate) enum Invocation<'a> {
     Integration {
         revision: &'a str,
         refused: Option<&'a str>,
+        admission: bool,
     },
     #[cfg(test)]
     Fixture,
@@ -378,7 +380,10 @@ pub(crate) fn run_gate(
             f.reason = format!("check-failed: {}", f.reason);
         }
     }
-    verdict.passed = verdict.failures.is_empty() && verdict.not_run.is_none();
+    let admitted =
+        matches!(invocation, Invocation::Integration { admission: true, refused: None, .. })
+            && verdict.checks.as_ref().is_some_and(|checks| checks.unchecked.is_empty());
+    verdict.passed = verdict.failures.is_empty() && (verdict.not_run.is_none() || admitted);
     report
 }
 
@@ -442,9 +447,9 @@ fn run(
         verdict.overhead_seconds.insert("cargo_metadata".into(), units.metadata_seconds);
     }
     let range = format!("{}..HEAD", options.base);
-    let landing = match invocation {
-        Invocation::Integration { refused, .. } => Some(refused),
-        _ => None,
+    let (landing, admission) = match invocation {
+        Invocation::Integration { refused, admission, .. } => (Some(refused), admission),
+        _ => (None, false),
     };
     let (checks, failures) = verdict.timed("revision_checks", || {
         checks::for_gate(
@@ -455,12 +460,14 @@ fn run(
             &options.deny,
             &options.cache,
             units.as_ref().ok(),
-            landing.map(|refused| refused.is_none() && units.is_ok()),
+            landing.map(|refused| !admission && refused.is_none() && units.is_ok()),
             Some(deadline),
             work.clone(),
         )
     });
-    if let Some(refused) = landing {
+    if admission {
+        verdict.not_run = Some("admission only".into());
+    } else if let Some(refused) = landing {
         let mut reasons = refused.into_iter().collect::<Vec<_>>();
         if !failures.is_empty() {
             reasons.push("integrated revision checks refused");
@@ -482,7 +489,12 @@ fn run(
         return Err("interrupted: completed receipts remain; retry scripts/gate".into());
     }
     let units = units?;
+    let verify = |verdict| unchanged(&snapshot, &root, &before, "scripts/gate", verdict, allowance);
     if verdict.not_run.is_some() {
+        if admission {
+            verify(verdict)?;
+            report.index = before.1;
+        }
         return Ok(());
     }
     if let Some(id) = options.remeasure.as_ref().filter(|id| id.contains("units.toml#unit[")) {
@@ -760,7 +772,7 @@ fn run(
         // end receipt compatibility: receipt admission
     }
     if !changed {
-        unchanged(&snapshot, &root, &before, "scripts/gate", verdict, allowance)?;
+        verify(verdict)?;
     }
     report.index = before.1;
     if matches!(invocation, Invocation::Qualification)
