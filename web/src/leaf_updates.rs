@@ -207,11 +207,23 @@ pub(crate) fn wire(plan: &Plan, mut script: String) -> Result<String, String> {
         })
         .collect::<Vec<_>>()
         .join(",");
-    let helper = include_str!("leaf-updates.js");
-    let helper = if plan.facts.development {
-        instrument(helper)?
+    let source = include_str!("leaf-updates.js");
+    let helper = if crate::mode::changing(plan) {
+        const UNLINK: &str = "for(const link of leafOwners.get(owner)||[]){leafParents.get(link.value)?.delete(owner);}";
+        const ROWS: &str = "const rows=Array.isArray(value)?value:value?.children,links=[];";
+        let reuse = "if(rows&&rows===leafOwners.get(owner)?.[0]?.rows)return;";
+        crate::active::events::replace_once(
+            source,
+            &format!("{UNLINK}{ROWS}"),
+            &format!("{ROWS}{reuse}{UNLINK}"),
+        )?
     } else {
-        helper.into()
+        source.into()
+    };
+    let helper = if plan.facts.development {
+        instrument(&helper)?
+    } else {
+        helper
     };
     let helper = crate::shapes::arguments(plan, helper, crate::shapes::LEAF)?;
     let helper = if plan.facts.flat_view.get() {

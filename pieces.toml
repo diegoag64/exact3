@@ -281,6 +281,8 @@ grow = [
   [47, "Re-read inherited themed text colour at literal and changing pins through the existing tuple attribute."],
   [3, "Share authored colour values with the boundary carrier and omit implied declarations where the node already paints its own colour."],
   [60, "Select inherited colour by plan ancestry and reachable tuples, preserve the host cascade, and retain scoped mode stylesheets in fragments."],
+  [108, "Keep accepted mode pins, token rules and development revisions in step with the engine while retaining siblings on mode-only turns."],
+  [37, "Index fixed child pins on mount, mark the current fragment sheet, and preserve its property names in live edits."],
 ]
 
 [[piece]]

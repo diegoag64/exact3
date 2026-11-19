@@ -19,7 +19,6 @@ pub(crate) struct Census {
     pub live_shadow: bool,
     pub refusals: BTreeMap<(String, String), exact_diag::Diagnostic>,
     pub native: bool,
-    pub document: bool,
     pub fragment_mode: Option<String>,
     pub title: String,
     pub sites: Vec<serde_json::Value>,
@@ -28,6 +27,8 @@ pub(crate) struct Census {
     pub paired_shadow: bool,
     pub mounted_shadows: BTreeSet<usize>,
     pub mode_css: BTreeMap<(String, usize), String>,
+    pub mode_children: bool,
+    pub fragment: Option<String>,
     pub edit_mode_css: BTreeMap<String, String>,
     pub shadow_edit: Option<ShadowEdit>,
     /// Some documents of this publication are static and others live, so an item may be markup in one and script in another.

@@ -47,7 +47,7 @@ pub(crate) fn wire(
     census: &crate::census::Census,
     patch_row: bool,
 ) -> Result<String, String> {
-    if !enabled(plan) || !census.document {
+    if !enabled(plan) || census.fragment.is_some() {
         return Ok(html);
     }
     let html = if patch_row {
@@ -72,7 +72,7 @@ pub(crate) fn patch(
     dom: String,
     census: &crate::census::Census,
 ) -> Result<String, String> {
-    if !enabled(plan) || !census.document {
+    if !enabled(plan) || census.fragment.is_some() {
         return Ok(dom);
     }
     crate::active::events::replace_once(
@@ -228,8 +228,7 @@ mod tests {
         )
         .unwrap();
         let plan = crate::plan::Plan::new(&plan);
-        let mut census = crate::census::Census::default();
-        census.document = true;
+        let census = crate::census::Census::default();
         let source = "<script>(()=>{for(const node of old.values())node.remove();}";
         assert!(wire(&plan, source.into(), &census, true).is_ok());
         for anchor in [

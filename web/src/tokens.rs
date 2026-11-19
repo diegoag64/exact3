@@ -22,6 +22,7 @@ return value;
 /// A host's launched design and source and the edits it has accepted; no file writes.
 pub struct Design {
     app: PathBuf,
+    fragment: Option<String>,
     launched: (String, String),
     current: String,
     source: String,
@@ -40,14 +41,22 @@ impl Design {
             .map_err(|e| format!("Read the launched source: {e}; restore app.contract"))?;
         Ok(Self {
             app: app.into(),
+            fragment: None,
             launched: (current.clone(), source.clone()),
             current,
             source,
             shape: None,
         })
     }
+    /// Read the design of a fragment published into this mount id.
+    pub fn read_fragment(app: &Path, mount: &str) -> Result<Self, String> {
+        Ok(Self {
+            fragment: Some(mount.into()),
+            ..Self::read(app)?
+        })
+    }
     pub fn prepare(&self, name: &str, value: &str) -> Result<(String, serde_json::Value), String> {
-        edit_tokens(&self.app, (&self.current, &self.source), name, value)
+        edit_tokens(self, name, value)
     }
     pub fn accept(&mut self, checked: Option<String>) -> Result<(), String> {
         self.current = checked.ok_or("The edit has no checked design; retry the edit")?;
@@ -64,9 +73,9 @@ impl Design {
     pub fn prepare_source(&mut self, edited: &str) -> Result<serde_json::Value, String> {
         let shape = match self.shape.take() {
             Some(shape) => shape,
-            None => rebuilt(&self.app, &self.current, &self.source)?.1,
+            None => rebuilt(self, &self.source)?.1,
         };
-        let (table, edited) = rebuilt(&self.app, &self.current, edited)?;
+        let (table, edited) = rebuilt(self, edited)?;
         let same = edited == shape;
         self.shape = Some(shape);
         if !same {
@@ -86,6 +95,7 @@ impl Design {
 
 fn prepare_design(
     app: &Path,
+    host: &Design,
     design: &str,
     source: &str,
     census: &mut crate::census::Census,
@@ -94,7 +104,7 @@ fn prepare_design(
         app: app.into(),
         out: Default::default(),
         development: true,
-        fragment: None,
+        fragment: host.fragment.clone(),
     };
     contract::with_contract_texts(vec![(app.join("app.contract"), source.into())], || {
         contract::with_design_text(&app.join("app.forma"), design.into(), || {
@@ -105,18 +115,19 @@ fn prepare_design(
 
 /// The development page of `source` on `design`, written to no file: its styles and sites,
 /// and every document's scripts with those tables taken out.
-fn rebuilt(app: &Path, design: &str, source: &str) -> Result<(serde_json::Value, String), String> {
-    let app = app.canonicalize().map_err(|e| e.to_string())?;
+fn rebuilt(design: &Design, source: &str) -> Result<(serde_json::Value, String), String> {
+    let app = design.app.canonicalize().map_err(|e| e.to_string())?;
     let mut census = crate::census::Census::design();
-    let prepared = prepare_design(&app, design, source, &mut census).map_err(|e| {
-        format!(
-            "{}; repair the source before editing",
-            e.iter()
-                .map(|d| d.message.as_str())
-                .collect::<Vec<_>>()
-                .join("; ")
-        )
-    })?;
+    let prepared =
+        prepare_design(&app, design, &design.current, source, &mut census).map_err(|e| {
+            format!(
+                "{}; repair the source before editing",
+                e.iter()
+                    .map(|d| d.message.as_str())
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            )
+        })?;
     let shadow = census
         .shadow_edit
         .take()
@@ -150,12 +161,12 @@ fn rebuilt(app: &Path, design: &str, source: &str) -> Result<(serde_json::Value,
 /// Check against the host's design, then rebuild the development styles without writing
 /// the session's file. The same constant-style lowering prints the publication's table.
 fn edit_tokens(
-    app: &Path,
-    (before, source): (&str, &str),
+    design: &Design,
     name: &str,
     value: &str,
 ) -> Result<(String, serde_json::Value), String> {
-    let app = app.canonicalize().map_err(|e| e.to_string())?;
+    let app = design.app.canonicalize().map_err(|e| e.to_string())?;
+    let (before, source) = (design.current.as_str(), design.source.as_str());
     let path = app.join("app.forma");
     let entry = app.join("app.contract");
     let texts = || vec![(entry.clone(), source.to_string())];
@@ -182,7 +193,7 @@ fn edit_tokens(
     )
     .map_err(|e| format!("{name}: {e:?}; use a known token and its declared kind"))?;
     let mut census = crate::census::Census::design();
-    let prepared = prepare_design(&app, &edit.text, source, &mut census).map_err(|e| {
+    let prepared = prepare_design(&app, design, &edit.text, source, &mut census).map_err(|e| {
         format!(
             "{name}: {}; repair the design before editing",
             e.iter()
@@ -192,8 +203,13 @@ fn edit_tokens(
         )
     })?;
     let mut original = crate::census::Census::design();
-    prepare_design(&app, before, source, &mut original)
+    prepare_design(&app, design, before, source, &mut original)
         .map_err(|_| format!("{name}: rebuild the launched page before editing tokens"))?;
+    if original.edit_mode_css != census.edit_mode_css {
+        return Err(format!(
+            "{name}: editing this token changes a live mode rule; rebuild the page"
+        ));
+    }
     if original.has_omitted_styles() != census.has_omitted_styles() {
         return Err(format!(
             "{name}: editing this token changes omitted style readers. Change the design and reopen the page."

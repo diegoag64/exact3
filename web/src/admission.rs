@@ -23,7 +23,9 @@ pub(crate) fn admit(
     shadow_candidate: bool,
     census: &mut crate::census::Census,
 ) -> Result<(), Box<Diagnostic>> {
-    if let Err((name, why)) = crate::resource::sources::viewport_admit(plan, !census.document) {
+    if let Err((name, why)) =
+        crate::resource::sources::viewport_admit(plan, census.fragment.is_some())
+    {
         let mut diagnostic = reject(&why, Some(Source::Declaration(plan.str(name))), map, app);
         diagnostic.message = why;
         return Err(diagnostic.into());

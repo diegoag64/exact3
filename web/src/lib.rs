@@ -191,7 +191,7 @@ fn prepare_inner(
     census: &mut census::Census,
 ) -> Result<Prepared, Box<Diagnostic>> {
     census.development = options.development;
-    census.document = options.fragment.is_none();
+    census.fragment.clone_from(&options.fragment);
     use diagnostic::{refusal, INPUT, IO};
     let app = options.app.canonicalize().map_err(|e| {
         refusal(
@@ -536,9 +536,10 @@ fn prepare_inner(
                 let scheme = scheme
                     .map(|scheme| format!(";color-scheme:{scheme}"))
                     .unwrap_or_default();
-                let key = if mode_css.is_empty() { "" } else { " data-k=m" };
+                const SHEET: &str = " data-exact-mode-sheet";
+                let sheet = if mode_css.is_empty() { "" } else { SHEET };
                 format!(
-                    "<style{key}>@scope (#{root}){{:scope{{font:1rem system-ui,sans-serif{scheme}}}{layout_css}}}</style>{}",
+                    "<style{sheet}>@scope (#{root}){{:scope{{font:1rem system-ui,sans-serif{scheme}}}{layout_css}}}</style>{}",
                     page.html
                 )
             }

@@ -123,26 +123,58 @@ fn changing_mode_count_fixtures_publish() {
     let output = std::env::var_os("EXACT_MODE_PINS_OUT")
         .map_or_else(|| temp.path().join("sites"), std::path::PathBuf::from);
     let mut refusals = Vec::new();
-    for placement in ["alone", "ink", "nested", "keyed", "scroller", "routed"] {
+    for placement in [
+        "alone",
+        "ink",
+        "nested",
+        "keyed",
+        "scroller",
+        "routed",
+        "nested-wide",
+        "nested-wide-keyed",
+        "nested-wide-scroller",
+        "nested-wide-routed",
+        "leaf",
+    ] {
+        let wide = placement.starts_with("nested-wide");
+        let nested = placement.starts_with("nested");
+        let scroller = placement.ends_with("scroller");
         for size in [8, 512] {
             for development in [false, true] {
-                let mut source = String::from("component App\n  state on = false\n  state quiet = false\n  action flip\n    on = not on\n  action idle\n    quiet = not quiet\n  view\n    column\n");
+                let mut source = String::from(
+                    "component App\n  state on = false\n  state quiet = false\n  action flip\n    on = not on\n  action idle\n    quiet = not quiet\n  view\n    column\n",
+                );
+                if placement == "nested-wide" {
+                    let view = "  view\n";
+                    assert_eq!(source.matches(view).count(), 1);
+                    source = source.replacen(view, "  state limit = 1\n  action reject\n    on = not on\n    limit = -1\n  view\n", 1);
+                }
+                if placement == "leaf" {
+                    let unread = "  state quiet = false\n";
+                    assert_eq!(source.matches(unread).count(), 1);
+                    let edit = "quiet = not quiet";
+                    assert_eq!(source.matches(edit).count(), 1);
+                    source = source
+                        .replacen(unread, "  state note = \"before\"\n", 1)
+                        .replacen(edit, "note = \"after\"", 1);
+                    source.push_str("      for item in [\"fixed\"] key=item\n        text note testId=\"edited\"\n");
+                }
                 source.push_str(FLIP);
                 source.push_str("      button \"Idle\" press=idle testId=\"idle\"\n");
                 let mut prefix = "      ".to_owned();
-                if placement != "alone" && placement != "routed" {
+                if matches!(placement, "ink" | "nested" | "keyed" | "scroller") {
                     source.push_str("      column color=\"ink\"\n");
                     prefix.push_str("  ");
                 }
-                if placement == "nested" {
+                if nested && !wide {
                     source.push_str(&format!("{prefix}column {PIN} testId=\"outer\"\n"));
                     prefix.push_str("  ");
                 }
-                if placement == "keyed" {
+                if placement.ends_with("keyed") {
                     source.push_str(&format!("{prefix}for item in [\"item\"] key=item\n"));
                     prefix.push_str("  ");
                 }
-                if placement == "routed" {
+                if placement.ends_with("routed") {
                     source.insert_str(
                         0,
                         "routes nav\n  tab home \"/\"\n  tab other \"/other\"\n\n",
@@ -161,7 +193,21 @@ fn changing_mode_count_fixtures_publish() {
                     source.push_str("      button \"Home\" press=home testId=\"show-home\"\n      button \"Other\" press=other testId=\"show-other\"\n      for tab in nav.tabs key=tab.name\n        for entry in tab.stack key=entry.id\n          column navigationKey=`${entry.id}`\n            if entry.name == \"home\"\n");
                     prefix = "              ".into();
                 }
-                let pin = if placement == "nested" {
+                if wide {
+                    source.push_str(&format!("{prefix}column {PIN} testId=\"outer\"\n"));
+                    prefix.push_str("  ");
+                    for index in 0..size {
+                        let text = if placement == "nested-wide-keyed" && index == 0 {
+                            "const child=mounted.get(key);".into()
+                        } else {
+                            index.to_string()
+                        };
+                        source.push_str(&format!(
+                            "{prefix}text \"{text}\" testId=\"retained-{index}\"\n"
+                        ));
+                    }
+                }
+                let pin = if nested {
                     "-exact-mode=(on ? \"tone=strong\" : \"tone=soft\")"
                 } else {
                     PIN
@@ -170,20 +216,27 @@ fn changing_mode_count_fixtures_publish() {
                     "{prefix}column {pin} gap=\"space\" testId=\"boundary\"\n"
                 ));
                 prefix.push_str("  ");
-                if placement == "scroller" {
+                if scroller {
                     source.push_str(&format!("{prefix}scroll height=100 overflow=\"auto\"\n"));
                     prefix.push_str("  ");
                 }
-                let containers = 1 + usize::from(placement == "scroller");
-                for index in 0..size - containers {
+                let retained = if wide {
+                    0
+                } else {
+                    size - 1 - usize::from(scroller)
+                };
+                for index in 0..retained {
                     source.push_str(&format!(
                         "{prefix}text \"{index}\" testId=\"retained-{index}\"\n"
                     ));
                 }
-                if placement == "routed" {
+                if placement.ends_with("routed") {
                     source.push_str(
                         "            else\n              text \"Covered\" testId=\"other\"\n",
                     );
+                }
+                if placement == "nested-wide" {
+                    source.push_str("      button \"Reject\" press=reject testId=\"reject\"\n      text `${limit}` testId=\"limit\"\n      column width=(range(limit).length > 0 ? \"4px\" : \"8px\")\n");
                 }
                 fixture(&app, &source);
                 std::fs::write(
@@ -200,6 +253,20 @@ fn changing_mode_count_fixtures_publish() {
                     development,
                     fragment: None,
                 });
+                if placement == "nested-wide" && size == 8 {
+                    let state = "state on = false";
+                    assert_eq!(source.matches(state).count(), 1);
+                    std::fs::write(
+                        app.join("app.contract"),
+                        source.replacen(state, "state on = true", 1),
+                    )
+                    .unwrap();
+                    build(
+                        &app,
+                        &output.join(format!("nested-wide-cold-{development}")),
+                        development,
+                    );
+                }
                 if result.exit_code != 0 {
                     refusals.push(format!(
                         "{placement}/{size}/{development}: {:?}",
@@ -270,7 +337,10 @@ fn scheme_boundary_publications() {
     let temp = tempfile::tempdir().unwrap();
     let app = temp.path().join("scheme");
     let design = "forma scheme\n\ntheme\n  ink = light-dark(#111111, #eeeeee)\n";
-    fixture(&app, "component App\n  view\n    column color-scheme=\"light\" color=\"ink\"\n      column color-scheme=\"dark\"\n        text \"Inherited\" testId=\"inherited\"\n      column color-scheme=\"dark\" color=\"ink\"\n        text \"Redeclared\" testId=\"redeclared\"\n");
+    fixture(
+        &app,
+        "component App\n  view\n    column color-scheme=\"light\" color=\"ink\"\n      column color-scheme=\"dark\"\n        text \"Inherited\" testId=\"inherited\"\n      column color-scheme=\"dark\" color=\"ink\"\n        text \"Redeclared\" testId=\"redeclared\"\n",
+    );
     std::fs::write(app.join("app.forma"), design).unwrap();
     let mut engine = Interim::new(&app.join("app.contract"), 1).unwrap();
     engine.open("/").unwrap();
@@ -408,9 +478,13 @@ fn changing_modes_publish_engine_readings() {
         }
     }
 
-    let source = format!("component App\n  state on = false\n  action flip\n    on = not on\n  view\n    column\n{FLIP}      column {PIN} gap=\"space\" testId=\"boundary\"\n        column\n          column\n            column gap=\"held\" testId=\"deep\"\n        column -exact-mode=\"density=compact\" gap=\"space\" testId=\"nearer\"\n        column -exact-mode=\"tone=strong\" gap=\"mix\" testId=\"inner\"\n          column gap=\"mix\" testId=\"below\"\n        for item in [\"one\", \"two\"] key=item\n          column -exact-mode=(item == \"one\" ? \"tone=strong\" : \"tone=soft\") gap=\"mix\" testId=item\n        if on\n          column -exact-mode=\"tone=strong\" gap=\"mix\" testId=\"late\"\n      text \"const stamp=JSON.stringify(prepared);\" testId=\"authored\"\n");
-    let design = design.replace("  density = compact | roomy\n", "  density = compact | roomy\n  tone = soft | strong\n  board = matte | gloss\n")
-        + "  mix = small\n    when density=roomy tone=strong: 12px\n  held = small\n    when density=roomy: large\n    when board=gloss density=roomy: 16px\n";
+    let source = format!(
+        "component App\n  state on = false\n  action flip\n    on = not on\n  view\n    column\n{FLIP}      column {PIN} gap=\"space\" testId=\"boundary\"\n        column\n          column\n            column gap=\"held\" testId=\"deep\"\n        column -exact-mode=\"density=compact\" gap=\"space\" testId=\"nearer\"\n        column -exact-mode=\"tone=strong\" gap=\"mix\" testId=\"inner\"\n          column gap=\"mix\" testId=\"below\"\n        for item in [\"one\", \"two\"] key=item\n          column -exact-mode=(item == \"one\" ? \"tone=strong\" : \"tone=soft\") gap=\"mix\" testId=item\n        if on\n          column -exact-mode=\"tone=strong\" gap=\"mix\" testId=\"late\"\n      text \"const stamp=JSON.stringify(prepared);\" testId=\"authored\"\n"
+    );
+    let design = design.replace(
+        "  density = compact | roomy\n",
+        "  density = compact | roomy\n  tone = soft | strong\n  board = matte | gloss\n",
+    ) + "  mix = small\n    when density=roomy tone=strong: 12px\n  held = small\n    when density=roomy: large\n    when board=gloss density=roomy: 16px\n";
     let ids = [
         "boundary", "deep", "nearer", "inner", "below", "one", "two", "late",
     ];
@@ -447,7 +521,9 @@ fn changing_modes_publish_engine_readings() {
         );
     }
 
-    let source = format!("component App\n  state on = false\n  state quiet = false\n  action flip\n    on = not on\n  action edit(v: bool)\n    quiet = v\n  view\n    column\n{FLIP}      input type=\"checkbox\" checked=quiet input=edit aria-label=\"Quiet\"\n      column {PIN} gap=\"space\" testId=\"boundary\"\n        text \"Leaf\"\n");
+    let source = format!(
+        "component App\n  state on = false\n  state quiet = false\n  action flip\n    on = not on\n  action edit(v: bool)\n    quiet = v\n  view\n    column\n{FLIP}      input type=\"checkbox\" checked=quiet input=edit aria-label=\"Quiet\"\n      column {PIN} gap=\"space\" testId=\"boundary\"\n        text \"Leaf\"\n"
+    );
     assert_eq!(source.matches(PIN).count(), 1);
     for development in [false, true] {
         for dynamic in [false, true] {
@@ -469,17 +545,44 @@ fn changing_modes_publish_engine_readings() {
 #[test]
 fn changing_modes_refuse_incompatible_binding_shapes_by_name() {
     let cases = [
-        ("text_color", "ink", "\n      text \"ink\" color=\"ink\"", "dials\n  accent: color = inherit\n\ntheme\n  ink = accent\n    when density=roomy: #123456\n"),
-        ("tint_color", "ink", "\n      image \"symbol:add\" -exact-tint-color=\"ink\"", "theme\n  ink = currentcolor\n    when density=roomy: #123456\n"),
-        ("height", "size", " height=\"size\"", "theme\n  size: length = 8px\n    when density=roomy: 100%\n"),
-        ("box_shadow", "shade", " box-shadow=\"shade\"", "theme\n  shade: box-shadow = 0 1px 3px #000000\n    when density=roomy: 0 1px 3px #000000, 0 2px 4px #111111\n"),
-        ("box_shadow", "shade", " box-shadow=\"shade\"", "theme\n  shade: box-shadow = 0 1px 3px #000000\n    when density=roomy: 0 1px 3px light-dark(#000000, #eeeeee)\n"),
+        (
+            "text_color",
+            "ink",
+            "\n      text \"ink\" color=\"ink\"",
+            "dials\n  accent: color = inherit\n\ntheme\n  ink = accent\n    when density=roomy: #123456\n",
+        ),
+        (
+            "tint_color",
+            "ink",
+            "\n      image \"symbol:add\" -exact-tint-color=\"ink\"",
+            "theme\n  ink = currentcolor\n    when density=roomy: #123456\n",
+        ),
+        (
+            "height",
+            "size",
+            " height=\"size\"",
+            "theme\n  size: length = 8px\n    when density=roomy: 100%\n",
+        ),
+        (
+            "box_shadow",
+            "shade",
+            " box-shadow=\"shade\"",
+            "theme\n  shade: box-shadow = 0 1px 3px #000000\n    when density=roomy: 0 1px 3px #000000, 0 2px 4px #111111\n",
+        ),
+        (
+            "box_shadow",
+            "shade",
+            " box-shadow=\"shade\"",
+            "theme\n  shade: box-shadow = 0 1px 3px #000000\n    when density=roomy: 0 1px 3px light-dark(#000000, #eeeeee)\n",
+        ),
     ];
     let temp = tempfile::tempdir().unwrap();
     let app = temp.path().join("app");
     let mut failures = vec![];
     for (index, (property, token, binding, design)) in cases.iter().enumerate() {
-        let source = format!("component App\n  state on = false\n  action flip\n    on = not on\n  view\n    column {PIN}{binding}\n{FLIP}");
+        let source = format!(
+            "component App\n  state on = false\n  action flip\n    on = not on\n  view\n    column {PIN}{binding}\n{FLIP}"
+        );
         fixture(&app, &source);
         std::fs::write(
             app.join("app.forma"),
@@ -513,6 +616,256 @@ fn changing_modes_refuse_incompatible_binding_shapes_by_name() {
                     "{index}/{development}: exit={} messages={messages:?}",
                     result.exit_code
                 ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+#[ignore = "browser publication matrix"]
+fn trapping_pin_publications() {
+    use exact_engine_api::{Event, Verdict};
+    let out = std::path::PathBuf::from(std::env::var_os("EXACT_MODE_PINS_OUT").unwrap());
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("trap");
+    for (id, initial, bad, outer, condition) in [
+        ("range", 1, -1, "", "range(n).length > 0"),
+        (
+            "division",
+            1,
+            0,
+            " -exact-mode=\"density=roomy\"",
+            "range(1 / n).length > 1",
+        ),
+    ] {
+        for (state, n) in [("initial", initial), ("cold", bad)] {
+            fixture(
+                &app,
+                &format!(
+                    "component App\n  state n = {n}\n  action flip\n    n = {bad}\n  action reset\n    n = {initial}\n  view\n    column{outer}\n{FLIP}      button \"Reset\" press=reset testId=\"reset\"\n      text `${{n}}` testId=\"state\"\n      column -exact-mode=({condition} ? \"density=roomy\" : \"density=compact\") gap=\"space\" testId=\"boundary\"\n"
+                ),
+            );
+            let mut engine = Interim::new(&app.join("app.contract"), 1).unwrap();
+            engine.open("/").unwrap();
+            let find = |engine: &mut Interim, id: &str| {
+                let Answered::Node(Some(node)) =
+                    engine.sync(Question::Find { test_id: id.into() }).unwrap()
+                else {
+                    panic!("missing {id}");
+                };
+                node
+            };
+            let mut expected = Vec::new();
+            for action in if state == "initial" {
+                vec![None, Some("flip"), Some("reset")]
+            } else {
+                vec![None]
+            } {
+                if let Some(action) = action {
+                    let node = find(&mut engine, action);
+                    assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+                    assert_eq!(engine.run(), Verdict::Accepted);
+                }
+                let boundary = find(&mut engine, "boundary");
+                let node = find(&mut engine, "state");
+                let Answered::Texts(text) = engine.sync(Question::Text { node }).unwrap() else {
+                    panic!("missing state text");
+                };
+                let tuple = engine
+                    .read_development(|runner, _, _| Ok(runner.tuple_at(boundary)))
+                    .unwrap();
+                let gap = &engine.style_trace(boundary, "row_gap").unwrap()[0].value;
+                let h = engine.take_revision().unwrap().unwrap().header;
+                let at =
+                    exact_engine_api::Acknowledgement::new(h.session, h.revision, h.generation);
+                assert_eq!(engine.acknowledge(at), Verdict::Accepted);
+                expected.push(serde_json::json!({"state":text[0], "tuple":(["density=compact","density=roomy"][tuple as usize]), "gap":gap}));
+            }
+            std::fs::write(
+                out.join(format!("trap-{id}-{state}.json")),
+                serde_json::to_vec(&expected).unwrap(),
+            )
+            .unwrap();
+            for dev in [false, true] {
+                build(&app, &out.join(format!("trap-{id}-{state}-{dev}")), dev);
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "browser publication matrix"]
+fn folded_pin_trace_publications() {
+    let out = std::path::PathBuf::from(std::env::var_os("EXACT_MODE_PINS_OUT").unwrap());
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("folded");
+    fixture(
+        &app,
+        &format!(
+            "component App\n  state on = false\n  action flip\n    on = not on\n  view\n    column\n{FLIP}      column -exact-mode=\"density=roomy\"\n        column gap=\"space\" testId=\"folded\"\n      column gap=\"space\" testId=\"default\"\n      column {PIN} gap=\"space\" testId=\"changing\"\n"
+        ),
+    );
+    let expected = readings(&app, &["folded", "default", "changing"]);
+    std::fs::write(out.join("folded.json"), expected.to_string()).unwrap();
+    for dev in [false, true] {
+        build(&app, &out.join(format!("folded-{dev}")), dev);
+    }
+}
+
+#[test]
+#[ignore = "browser publication matrix"]
+fn changing_pin_token_edit_publications() {
+    let out = std::path::PathBuf::from(std::env::var_os("EXACT_MODE_PINS_OUT").unwrap());
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("edit");
+    fixture(
+        &app,
+        &format!(
+            "component App\n  state on = false\n  action flip\n    on = not on\n  view\n    column\n{FLIP}      column {PIN} gap=\"space\" testId=\"boundary\"\n      column gap=\"spare\" testId=\"spare\"\n"
+        ),
+    );
+    let design = format!("{DESIGN}  spare = 2px\n");
+    let path = app.join("app.forma");
+    std::fs::write(&path, &design).unwrap();
+    let host = exact_static_web::Design::read(&app).unwrap();
+    let edit = match host.prepare("space", "6px") {
+        Ok((_, table)) => serde_json::json!({"kept":table}),
+        Err(reason) => serde_json::json!({"refused":reason}),
+    };
+    let (_, spare) = host.prepare("spare", "3px").unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), design);
+    let mut engine = Interim::new(&app.join("app.contract"), 1).unwrap();
+    engine.open("/").unwrap();
+    engine
+        .sync(Question::SetToken {
+            name: "space".into(),
+            value: "6px".into(),
+        })
+        .unwrap();
+    let Answered::Node(Some(node)) = engine
+        .sync(Question::Find {
+            test_id: "boundary".into(),
+        })
+        .unwrap()
+    else {
+        panic!("missing boundary");
+    };
+    let style = &engine.style_trace(node, "row_gap").unwrap()[0].value;
+    assert_eq!(style, "6px");
+    let edited = std::fs::read_to_string(&path).unwrap();
+    let (_, seed) = exact_static_web::Design::read(&app)
+        .unwrap()
+        .prepare("space", "6px")
+        .unwrap();
+    std::fs::write(
+        out.join("edit.json"),
+        serde_json::json!({ "edit":edit, "spare":spare, "seed":seed, "gap":style }).to_string(),
+    )
+    .unwrap();
+    for dev in [false, true] {
+        std::fs::write(&path, &design).unwrap();
+        build(&app, &out.join(format!("edit-live-{dev}")), dev);
+        std::fs::write(&path, &edited).unwrap();
+        build(&app, &out.join(format!("edit-fresh-{dev}")), dev);
+    }
+}
+
+#[test]
+#[ignore = "browser publication matrix"]
+fn two_app_mode_publications() {
+    let out = std::path::PathBuf::from(std::env::var_os("EXACT_MODE_PINS_OUT").unwrap());
+    let temp = tempfile::tempdir().unwrap();
+    let pin = r#"-exact-mode=(on ? "density=compact tone=soft" : "density=roomy tone=strong")"#;
+    let design = DESIGN.replace(
+        "  density = compact | roomy\n",
+        "  density = compact | roomy\n  tone = soft | strong\n",
+    );
+    let host = temp.path().join("host");
+    let guest = temp.path().join("guest");
+    let source = |id| {
+        format!(
+            "component App\n  state on = false\n  action flip\n    on = not on\n  view\n    column\n{FLIP}      column {pin} gap=\"space\" testId=\"{id}\"\n"
+        )
+    };
+    fixture(&host, &source("host"));
+    fixture(&guest, &source("guest"));
+    std::fs::write(
+        host.join("app.forma"),
+        design
+            .replace("space = 4px", "space = 14px")
+            .replace("density=roomy: 8px", "density=roomy tone=strong: 24px"),
+    )
+    .unwrap();
+    std::fs::write(guest.join("app.forma"), design).unwrap();
+    let expected = serde_json::json!({
+        "host": readings(&host, &["host"]),
+        "guest": readings(&guest, &["guest"]),
+    });
+    std::fs::write(out.join("two-apps.json"), expected.to_string()).unwrap();
+    for dev in [false, true] {
+        let host_html = build(&host, &out.join(format!("host-{dev}")), dev);
+        let fragment = out.join(format!("guest-{dev}"));
+        let result = exact_static_web::build(&exact_static_web::Build {
+            app: guest.clone(),
+            out: fragment.clone(),
+            development: dev,
+            fragment: Some("guest-app".into()),
+        });
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        let guest_html = std::fs::read_to_string(fragment.join("index.html")).unwrap();
+        assert_eq!(host_html.matches("</body>").count(), 1);
+        let together = host_html.replacen(
+            "</body>",
+            &format!("<section id=\"guest-app\">{guest_html}</section></body>"),
+            1,
+        );
+        let dir = out.join(format!("two-apps-{dev}"));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), together).unwrap();
+    }
+}
+
+#[test]
+fn mode_delivery_is_selected_by_computed_pins_across_region_arms() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("selection");
+    let out = std::env::var_os("EXACT_MODE_PINS_OUT")
+        .map_or_else(|| temp.path().join("sites"), std::path::PathBuf::from);
+    let compact = r#"column gap="space" testId="choice""#;
+    let roomy = r#"column -exact-mode="density=roomy" gap="space" testId="choice""#;
+    let mixed = format!(
+        "if on == 1\n        column -exact-mode=(on == 1 ? \"density=compact\" : \"density=roomy\") gap=\"space\" testId=\"choice\"\n      else\n        {roomy}"
+    );
+    let mut failures = Vec::new();
+    for (name, view) in [("axes", compact), ("literal", roomy), ("mixed", &mixed)] {
+        fixture(
+            &app,
+            &format!(
+                "component App\n  state on = 0\n  action flip\n    on = 1 - on\n  view\n    column\n{FLIP}      text `${{on}}` testId=\"state\"\n      {view}\n"
+            ),
+        );
+        let expected = readings(&app, &["choice"]);
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(
+            out.join(format!("selection-{name}.json")),
+            expected.to_string(),
+        )
+        .unwrap();
+        for development in [false, true] {
+            let label = format!("selection-{name}-{development}");
+            let html = build(&app, &out.join(&label), development);
+            if name != "mixed" || !development {
+                if let Some(difference) = publication_difference(&label, html.as_bytes()) {
+                    failures.push(difference);
+                }
+            }
+            if name == "axes" && !development {
+                let mut changed = html.into_bytes();
+                changed.push(b' ');
+                let error =
+                    publication_difference(&label, &changed).expect("reject one extra byte");
+                assert!(error.starts_with(&format!("{label}: {} bytes, digest ", changed.len())));
             }
         }
     }
@@ -947,3 +1300,22 @@ fn pin_cascade_publications() {
         }
     }
 }
+
+fn publication_difference(name: &str, bytes: &[u8]) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let expected = include_str!("fixtures/mode-publication-main.sha256")
+        .lines()
+        .filter_map(|line| line.split_once("  "))
+        .find_map(|(digest, key)| (key == name).then_some(digest))
+        .unwrap_or_else(|| panic!("record the main publication for {name}"));
+    let actual = format!("{:x}", Sha256::digest(bytes));
+    (actual != expected).then(|| {
+        format!(
+            "{name}: {} bytes, digest {actual}, expected {expected}",
+            bytes.len()
+        )
+    })
+}
+
+#[path = "mode-pins/repairs.rs"]
+mod repairs;

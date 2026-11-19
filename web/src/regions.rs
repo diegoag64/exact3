@@ -98,7 +98,6 @@ pub(crate) fn split(
             .clone_from(&plan.facts.authored_tab_keys);
         let mut local = Census::default();
         local.mixed = true;
-        local.document = true;
         let mut page = projection::Page::default();
         crate::routes::script(&selected_plan, &mut page, &mut local)?;
         if !local.refusals.is_empty() {
@@ -405,7 +404,6 @@ fn dynamic(
         .set(reached.into_iter().collect())
         .expect("cold slots are selected before lowering");
     let mut local = Census::default();
-    local.document = true;
     local.title = title.to_string();
     let mut page = projection::Page::default();
     crate::routes::script(&cold_plan, &mut page, &mut local)?;

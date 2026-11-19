@@ -455,13 +455,13 @@ pub(crate) fn expr(plan: &Plan, code: Code) -> Checked<String> {
 
 /// Code `code` as script inside `scope`.
 pub(crate) fn lower(plan: &Plan, code: Code, scope: &Scope) -> Checked<String> {
-    lower_checked(plan, code, scope, None).map(|v| v.js)
+    lower_checked(plan, code, scope, None, &mut false).map(|v| v.js)
 }
 
 /// Continue past refused values while retaining the compiled result shape.
 pub(crate) fn collect(plan: &Plan, code: Code, scope: &Scope) -> (String, Vec<String>) {
     let mut errors = vec![];
-    let value = match lower_checked(plan, code, scope, Some(&mut errors)) {
+    let value = match lower_checked(plan, code, scope, Some(&mut errors), &mut false) {
         Ok(value) => value.js,
         Err(why) => {
             errors.push(why);
@@ -475,7 +475,8 @@ pub(crate) fn constant(plan: &Plan, code: Code, scope: &Scope) -> Option<Value> 
     let mut scope = scope.clone();
     scope.alternatives = true;
     scope.finite_items = true;
-    lower_checked(plan, code, &scope, None).ok()?.value
+    let lowered = lower_checked(plan, code, &scope, None, &mut false).ok()?;
+    lowered.value
 }
 
 fn item_alternatives(plan: &Plan, scope: &Scope, depth: u64, item: &Entry) -> Option<Entry> {
@@ -500,12 +501,13 @@ fn item_alternatives(plan: &Plan, scope: &Scope, depth: u64, item: &Entry) -> Op
 }
 
 /// Map only the result's finite leaves, leaving its conditions in their original scopes.
+/// The flag records whether lowering emitted a potentially throwing helper.
 pub(crate) fn finite(
     plan: &Plan,
     code: Code,
     scope: &Scope,
     map: &mut impl FnMut(&Value) -> Checked<String>,
-) -> Checked<String> {
+) -> Checked<(String, bool)> {
     fn visit(value: Entry, map: &mut impl FnMut(&Value) -> Checked<String>) -> Checked<String> {
         if let Some(choice) = value.choice {
             let (condition, yes, no) = *choice;
@@ -520,11 +522,11 @@ pub(crate) fn finite(
             Err("value needs finite constant alternatives; replace the unbounded result with literal arms".into())
         }
     }
-    {
-        let mut scope = scope.clone();
-        scope.alternatives = true;
-        visit(lower_checked(plan, code, &scope, None)?, map)
-    }
+    let mut scope = scope.clone();
+    scope.alternatives = true;
+    let mut traps = false;
+    let value = lower_checked(plan, code, &scope, None, &mut traps)?;
+    Ok((visit(value, map)?, traps))
 }
 
 // Function arguments and lexical values are strict, kept values. A use inside
@@ -556,6 +558,7 @@ fn lower_checked(
     code: Code,
     scope: &Scope,
     mut errors: Option<&mut Vec<String>>,
+    traps: &mut bool,
 ) -> Checked<Entry> {
     let (mut stack, mut locals, mut choices) = (Vec::<Entry>::new(), Vec::<Entry>::new(), vec![]);
     let mut statements = String::new();
@@ -752,8 +755,15 @@ fn lower_checked(
                         d.body,
                         &scope.owner(plan, d.owner)?,
                         errors.as_deref_mut(),
+                        traps,
                     )?;
                     if guarded(plan, None) {
+                        let t = plan.type_(d.ty);
+                        let ty = t
+                            .elem
+                            .filter(|_| t.kind == TypeKind::Option)
+                            .unwrap_or(d.ty);
+                        *traps |= plan.type_(ty).kind == TypeKind::Number;
                         value.js = format!("finite({},{})", value.js, quote(plan.str(d.name)));
                     }
                     if plan.facts.development {
@@ -913,7 +923,7 @@ fn lower_checked(
                         ..entry(format!("{}[{id}]", record.js), false)
                     })
                 }
-                Opcode::Call => Some(call(plan, &mut stack, id)?),
+                Opcode::Call => Some(call(plan, &mut stack, id, traps)?),
                 Opcode::Refresh => {
                     let effect = match (transactional, guarded(plan, None)) {
                         (true, _) => format!("forced.add({id});"),
@@ -1035,7 +1045,7 @@ fn lower_checked(
 }
 
 /// A standard call, folded where its arguments are constant, else printed by its disposition.
-fn call(plan: &Plan, stack: &mut Vec<Entry>, id: u32) -> Checked<Entry> {
+fn call(plan: &Plan, stack: &mut Vec<Entry>, id: u32, traps: &mut bool) -> Checked<Entry> {
     let f = Stdlib::from_wire(id as u8).ok_or("resource standard function")?;
     let args = stack.split_off(stack.len().checked_sub(f.arity()).ok_or("call arguments")?);
     let constant: Option<Vec<Value>> = args.iter().map(|a| a.value.clone()).collect();
@@ -1085,6 +1095,7 @@ fn call(plan: &Plan, stack: &mut Vec<Entry>, id: u32) -> Checked<Entry> {
                 _ => None,
             };
             if let Some(helper) = helper {
+                *traps |= matches!(helper, Helper::Range);
                 helper.require(plan);
             }
             let option = optional_result(f);

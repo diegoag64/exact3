@@ -272,9 +272,26 @@ fn nested(
         let pressable = node.node_type == NodeType::Pressable as u8 && tag == "button";
         let (mut attrs, mut styles, mut text, mut press, mut inert) =
             (vec![], vec![], None, "null".to_string(), String::new());
-        if boundary {
+        if boundary && !crate::mode::attached(plan, node_id) {
             attrs.push(format!("'data-exact-mode':{mode}"));
         }
+        let pins = crate::mode::attached_children(plan, node_id)
+            .into_iter()
+            .map(|child| {
+                let (tuple, _) = crate::mode::compose(plan, child, scope)?;
+                Ok(format!("['n{}'+k,{tuple}]", child.0))
+            })
+            .collect::<Checked<Vec<_>>>()?;
+        let pins = if pins.is_empty() {
+            String::new()
+        } else {
+            census.mode_children = true;
+            let inputs = crate::bindings::inputs(plan, crate::mode::inputs(plan, node_id), scope)?;
+            let body = format!("[{}]", pins.join(","));
+            let value =
+                crate::bindings::keep(plan, scope, &format!("'p{id}'"), inputs, &body, census);
+            format!(",pins:{value}")
+        };
         if plan.facts.authored_tab_keys.contains(&(id as u32)) {
             attrs.push("'data-exact-key':''".into());
         }
@@ -361,7 +378,7 @@ fn nested(
                         census.record(format!("binding {}", id.0), "script");
                         return Ok(());
                     }
-                    let css = crate::expr::finite(plan, b.expr, scope, &mut |value| {
+                    let (css, _) = crate::expr::finite(plan, b.expr, scope, &mut |value| {
                         let (css, themed) = crate::mode::leaf(plan, &b, value, &tuples, census)?;
                         census.root_height |= parent.is_none() && css.root_height;
                         census.paired_shadow |=
@@ -515,6 +532,11 @@ fn nested(
                 } else {
                     attrs.push(format!("'data-selection':{selection}"));
                 }
+            }
+            if let Some(tuple) =
+                folded.filter(|_| !tokens.is_empty() && crate::mode::changing(plan))
+            {
+                site["tuple"] = crate::mode::words(plan, tuple).join(" ").into();
             }
             site["site"]["tokens"] = serde_json::json!(tokens.into_iter().collect::<Vec<_>>());
             let id_expr =
@@ -744,7 +766,7 @@ fn nested(
             |(_, site)| format!("'n'+s[{}]+k", site.level),
         );
         let row = format!(
-            "{{tag:'{tag}'{}{},key:{key},attrs:{{{}}},{content}{interaction}{event}{inert}{scroll_frame}{choice}}}",
+            "{{tag:'{tag}'{}{},key:{key},attrs:{{{}}},{content}{interaction}{event}{inert}{scroll_frame}{choice}{pins}}}",
             if namespace == crate::projection::nodes::SVG {
                 format!(",ns:{}", quote(namespace))
             } else {
@@ -872,9 +894,6 @@ fn nested(
     }
     rows.sort_by_key(|r| r.0);
     let root = parent.is_none() && arm.is_none();
-    if root && census.fragment_mode.is_some() && !census.mode_css.is_empty() {
-        rows.insert(0, (0, "{tag:'style',key:'m',attrs:{},children:[]}".into()));
-    }
     let rows = rows.into_iter().map(|r| r.1).collect::<Vec<_>>().join(",");
     let mut initializers = Vec::new();
     if let Some(owner) = arm.filter(|_| parent.is_none()) {

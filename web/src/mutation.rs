@@ -240,6 +240,7 @@ pub(crate) fn script(
     plan.facts.member_collection.set(false);
     plan.facts.member_version.set(false);
     let head_helpers = plan.facts.expr_helpers.take();
+    census.mode_children = false;
     let view = view(plan, None, None, census, flat && instances);
     page.view_helpers = plan.facts.expr_helpers.get();
     plan.facts
@@ -383,18 +384,30 @@ pub(crate) fn script(
     } else {
         crate::active::events::wire(plan, &crate::control_emission::row_runtime(), anchor)?
     };
-    let dom = if plan.facts.binding_graph.get() {
-        crate::bindings::dom(&dom)?
+    let viewport_lists = crate::viewport_list::enabled(plan);
+    let mode_sheet = census.fragment.is_some() && !census.mode_css.is_empty() && !viewport_lists;
+    if mode_sheet {
+        js.push_str("const modeSheet=Array.from(r.children).findLast(n=>n.matches('style[data-exact-mode-sheet]'));");
+    }
+    let count_platform = development && crate::resource::sources::platforms(plan);
+    let count_scans = count_platform && !viewport_lists;
+    let dom = if plan.facts.binding_graph.get() || mode_sheet {
+        crate::bindings::dom(&dom, mode_sheet, census.mode_children, count_scans)?
     } else {
         dom
     };
     let dom = crate::viewport_list::dom(plan, dom)?;
     let dom = crate::viewport_list::preserve(plan, dom)?;
-    let dom = if routed && crate::route_scroll::enabled(plan) {
+    let mut dom = if routed && crate::route_scroll::enabled(plan) {
         crate::route_scroll::dom(dom)?
     } else {
         dom
     };
+    if count_platform {
+        const ROWS: &str = "for(const row of rows){";
+        let hook = crate::active::events::replace_once;
+        dom = hook(&dom, ROWS, &format!("{ROWS}$work.patchRows++;"))?;
+    }
     let dom = crate::head::patch(authored.unwrap_or(plan), dom, census)?;
     let dom = controls.binding_changed(dom)?;
     js.push_str(&dom.replace(
@@ -410,18 +423,11 @@ pub(crate) fn script(
         },
     ));
 
-    if development && crate::resource::sources::platforms(plan) {
-        js = crate::active::events::replace_once(
-            &js,
-            "for(const row of rows){",
-            "for(const row of rows){$work.patchRows++;",
-        )?;
-        if plan.facts.binding_graph.get() && !crate::viewport_list::enabled(plan) {
-            js = crate::active::events::replace_once(&js, "for(const n of parent.children)old.set(old.has(n.dataset.k)?Symbol():n.dataset.k,n);", "for(const n of parent.children){$work.domScans++;old.set(old.has(n.dataset.k)?Symbol():n.dataset.k,n);}")?;
-        }
-    }
     js = crate::viewport_list::adopt(plan, js)?;
     js = crate::leaf_updates::wire(plan, js)?;
+    if census.mode_children {
+        js.push_str(include_str!("mode-children.js"));
+    }
 
     if development {
         js.push_str(include_str!("mutation-dev.js"));
@@ -513,7 +519,7 @@ pub(crate) fn script(
         });
         js.push_str(&crate::shapes::arguments(
             plan,
-            host_runtime(plan, visit, census.has_omitted_styles())?,
+            host_runtime(plan, visit, census)?,
             crate::shapes::HOST,
         )?);
         if routed {
@@ -617,11 +623,15 @@ fn seeded_routed_turn_disallows_absent_and_duplicate_template_points() {
 }
 
 const MEMBER_TARGET: &str = "hostTargets[0][e.resource]";
-fn host_runtime(plan: &Plan, visit: bool, omitted_styles: bool) -> Checked<String> {
+fn host_runtime(plan: &Plan, visit: bool, census: &Census) -> Checked<String> {
     let modes = crate::mode::changing(plan);
+    let leaves = modes && crate::leaf_updates::enabled(plan);
     let (stamp, selection) = if modes {
-        ("  const clean=typeof leafPaint==='undefined'||!leafPaint.size;\n  hostCommit();\n  const stamp=hostModeStamp(prepared,hostStamp,clean);\n",
-         "      const entry=hostSites[n.dataset.site],css=hostProperties[property],selection=n._row?.selection?JSON.parse(n._row.selection())[property]:undefined;\n")
+        (if leaves {
+            "  const leaves=Array.from(leafPaint,([node,row])=>[node,hostModeEntries.get(node._row),row]);\n  hostCommit();\n  const changed=hostModeChanged(leaves), next=hostModeStamp(prepared,hostStamp,true);\n  const stamp=changed&&next===hostStamp?{...next}:next;\n"
+        } else {
+            "  const clean=typeof leafPaint==='undefined'||!leafPaint.size;\n  hostCommit();\n  const stamp=hostModeStamp(prepared,hostStamp,clean);\n"
+        }, "      const entry=hostSites[n.dataset.site],css=hostProperties[property],selection=n._row?.selection?JSON.parse(n._row.selection())[property]:undefined;\n")
     } else {
         ("  const stamp=JSON.stringify(prepared);\n  hostCommit();\n",
          "      const entry=hostSites[n.dataset.site],css=hostProperties[property],selection=n.dataset.selection?JSON.parse(n.dataset.selection)[property]:undefined;\n")
@@ -635,6 +645,23 @@ fn host_runtime(plan: &Plan, visit: bool, omitted_styles: bool) -> Checked<Strin
     ]
     .concat();
     if modes {
+        if leaves {
+            runtime.push_str(include_str!("host-mode-leaves.js"));
+        }
+        runtime.push_str(include_str!("host-mode-stamp.js"));
+        runtime.push_str(if leaves {
+            "    const entry=before?.fields===fields&&before.below===below?before:{fields,below};\n    hostModeEntries.set(row,Object.assign(entry,{row}));\n    return entry;\n"
+        } else {
+            "    if(before?.fields===fields&&before.below===below){before.row=row;return before;}\n    return {row,fields,below};\n"
+        });
+        runtime.push_str(include_str!("host-mode-stamp-end.js"));
+        runtime.push_str(include_str!("host-mode-trace.js"));
+        let tuple = if census.sites.iter().any(|site| site.get("tuple").is_some()) {
+            "hostSites[node.dataset.site].tuple??"
+        } else {
+            ""
+        };
+        runtime.push_str(&format!("    const node=nodes[row.node], tuple={tuple}node.closest('[data-exact-mode]')?.dataset.exactMode;\n"));
         runtime.push_str(include_str!("host-mode.js"));
     }
     if crate::resource::sources::keyed(plan) {
@@ -652,7 +679,7 @@ fn host_runtime(plan: &Plan, visit: bool, omitted_styles: bool) -> Checked<Strin
             runtime = crate::active::events::replace_once(&runtime, anchor, replacement)?;
         }
     }
-    if omitted_styles {
+    if census.has_omitted_styles() {
         omitted_style_runtime(&runtime)
     } else {
         Ok(runtime)

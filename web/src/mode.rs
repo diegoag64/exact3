@@ -23,10 +23,10 @@ pub(crate) fn pin(b: &BindingsRow) -> bool {
 
 fn literal(plan: &Plan, code: Code) -> Option<String> {
     let body = lowering::lower(plan, code).ok()?;
-    if let lowering::Expr::Text(pin) = body.value {
-        return body.writes.is_empty().then_some(pin);
-    }
-    None
+    let lowering::Expr::Text(pin) = body.value else {
+        return None;
+    };
+    body.writes.is_empty().then_some(pin)
 }
 
 pub(crate) fn changing(plan: &Plan) -> bool {
@@ -74,12 +74,39 @@ pub(crate) fn has_pin(plan: &Plan, site: NodesId) -> bool {
     style(plan, &plan.node(site), StyleId::Mode).is_some()
 }
 
-pub(crate) fn inputs(plan: &Plan, site: NodesId) -> impl Iterator<Item = Code> {
-    has_pin(plan, site)
-        .then(|| chain(plan, site))
-        .into_iter()
-        .flatten()
+pub(crate) fn inputs(plan: &Plan, site: NodesId) -> Vec<Code> {
+    let own = (has_pin(plan, site) && !attached(plan, site)).then_some(site);
+    own.into_iter()
+        .chain(attached_children(plan, site))
+        .flat_map(|id| chain(plan, id))
         .map(|(_, code)| code)
+        .collect()
+}
+
+/// A pin with fixed DOM membership can publish its tuple alongside its parent.
+/// A covered parent can gain its first children when the route is revealed.
+fn can_attach_children(plan: &Plan, parent: NodesId) -> bool {
+    let (_, regions) = plan.children(Some(parent), plan.node(parent).arm);
+    has_pin(plan, parent) && regions.is_empty() && folded(plan, parent).is_none()
+}
+
+pub(crate) fn attached(plan: &Plan, site: NodesId) -> bool {
+    let node = plan.node(site);
+    has_pin(plan, site)
+        && node
+            .parent
+            .is_some_and(|parent| can_attach_children(plan, parent))
+        && !crate::active::events::form(plan, &node)
+}
+
+pub(crate) fn attached_children(plan: &Plan, site: NodesId) -> Vec<NodesId> {
+    if !has_pin(plan, site) {
+        return Vec::new();
+    }
+    plan.nodes_at(Some(site), plan.node(site).arm)
+        .map(|(id, _)| NodesId(id as u32))
+        .filter(|&id| attached(plan, id))
+        .collect()
 }
 
 pub(crate) fn words(plan: &Plan, mut tuple: u32) -> Vec<String> {
@@ -106,11 +133,18 @@ fn compose_at(
         return Ok(quote(&words(plan, base).join(" ")));
     };
     let invalid = || "mode pin needs a declared axis and value in every arm".to_owned();
-    finite(plan, code, &scope.owner(plan, owner)?, &mut |value| {
+    let (js, traps) = finite(plan, code, &scope.owner(plan, owner)?, &mut |value| {
         let next = bridge::pinned(plan, value.as_str().ok_or_else(invalid)?, base);
         let next = next.ok_or_else(invalid)?;
         compose_at(plan, scope, rest, next, tuples)
-    })
+    })?;
+    if !traps {
+        return Ok(js);
+    }
+    let fallback = compose_at(plan, scope, rest, base, tuples)?;
+    Ok(format!(
+        "(()=>{{try{{return {js}}}catch{{return {fallback}}}}})()"
+    ))
 }
 
 pub(crate) fn compose(plan: &Plan, site: NodesId, scope: &Scope) -> Lowered<(String, Tuples)> {

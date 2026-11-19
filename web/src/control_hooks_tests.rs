@@ -17,7 +17,7 @@ fn seeded_control_hooks_require_each_anchor_exactly_once() {
         let hooks = Hooks::for_plan(&plan);
         let anchor = "if(row.tag!=='input')node.onclick=row.press?node._door:null;";
         let dom = events::wire(&plan, &row_runtime(), anchor).unwrap();
-        let dom = crate::bindings::dom(&dom).unwrap();
+        let dom = crate::bindings::dom(&dom, false, false, false).unwrap();
         hooks.binding_changed(dom.clone()).unwrap();
         let mut anchors = vec![
             "if(!node.composing&&node.value!==node.model)node.value=node.model;",

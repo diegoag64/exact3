@@ -1,23 +1,23 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, firefox } from 'playwright-core';
 
 const suites = { chromium, firefox };
 let directory, server;
-const published = new Set();
+const published = new Map();
 
 beforeAll(() => {
   directory = mkdtempSync(join(tmpdir(), 'exact-mode-pins-'));
   server = Bun.serve({
     hostname: '127.0.0.1', port: 0,
-    fetch(request) {
-      const path = new URL(request.url).pathname;
-      const fixture = request.headers.get('x-mode-fixture') ?? '';
-      return new Response(Bun.file(join(directory, fixture, path.endsWith('/') ? path + 'index.html' : path)), {
-        headers: { 'cache-control': 'no-store' },
-      });
+    async fetch(request) {
+      const { pathname: path, searchParams } = new URL(request.url);
+      if (path === '/away') return new Response('<link rel="icon" href="data:,">Left the app', { headers: { 'content-type': 'text/html' } });
+      const fixture = searchParams.get('fixture') ?? request.headers.get('x-mode-fixture') ?? '';
+      const file = Bun.file(join(directory, fixture, path.endsWith('/') ? path + 'index.html' : path));
+      return await file.exists() ? new Response(file, { headers: { 'cache-control': 'no-store' } }) : new Response('Missing fixture', { status: 404 });
     },
   });
 });
@@ -27,14 +27,16 @@ afterAll(() => {
   if (directory) rmSync(directory, { recursive: true, force: true });
 });
 
-async function publish(filter) {
-  if (published.has(filter)) return;
-  const cargo = Bun.spawn(['cargo', 'test', '-p', 'exact-static-web', '--test', 'mode_pins', filter, '--', '--ignored'], {
-    env: { ...process.env, CARGO_INCREMENTAL: '0', CARGO_BUILD_JOBS: '16', EXACT_MODE_PINS_OUT: directory },
-    stdout: 'inherit', stderr: 'inherit',
-  });
-  expect(await cargo.exited).toBe(0);
-  published.add(filter);
+function publish(filter, ignored = true, target = ['--test', 'mode_pins']) {
+  if (!published.has(filter)) {
+    const flags = ignored ? ['--', '--ignored'] : [];
+    const cargo = Bun.spawn(['cargo', 'test', '-p', 'exact-static-web', ...target, filter, ...flags], {
+      env: { ...process.env, CARGO_INCREMENTAL: '0', CARGO_BUILD_JOBS: '16', EXACT_MODE_PINS_OUT: directory },
+      stdout: 'inherit', stderr: 'inherit',
+    });
+    published.set(filter, cargo.exited.then(code => expect(code).toBe(0)));
+  }
+  return published.get(filter);
 }
 
 async function inBrowsers(run) {
@@ -110,9 +112,9 @@ function assertWork(reading, writes, gap) {
   expect(reading).toMatchObject({ writes, gap, scans: 0, prepared: 0, serialized: 0, other: 0 });
 }
 
-function measureModeTurns({ boundaryId, commands, seeded }) {
+function measureModeTurns({ boundaryId, measureId = boundaryId, commands, seeded, afterSeed = [] }) {
   const node = id => document.querySelector('[data-testid="' + id + '"]');
-  const boundary = node(boundaryId);
+  const boundary = node(boundaryId), measured = node(measureId);
   const children = Object.getOwnPropertyDescriptor(Element.prototype, 'children');
   const set = Element.prototype.setAttribute;
   const store = Map.prototype.set, lookup = Map.prototype.get;
@@ -120,12 +122,12 @@ function measureModeTurns({ boundaryId, commands, seeded }) {
   const retained = row => row?.attrs?.['data-testid']?.startsWith?.('retained-');
   let count;
   Object.defineProperty(Element.prototype, 'children', { ...children, get() {
-    if (count && boundary.contains(this)) count.scans++;
+    if (count && measured.contains(this)) count.scans++;
     return children.get.call(this);
   } });
   Element.prototype.setAttribute = function (key, value) {
     if (count && key === 'data-exact-mode') count.writes++;
-    else if (count && boundary.contains(this)) count.other++;
+    else if (count && measured.contains(this)) count.other++;
     return set.call(this, key, value);
   };
   Map.prototype.get = function (key) {
@@ -147,17 +149,18 @@ function measureModeTurns({ boundaryId, commands, seeded }) {
   function turn(id, seed = false) {
     count = { writes: 0, scans: 0, prepared: 0, serialized: 0, other: 0 };
     const start = performance.now();
-    if (seed) node(id).addEventListener('click', () => boundary.children.length, { once: true });
+    if (seed) node(id).addEventListener('click', () => measured.children.length, { once: true });
     node(id).click();
     const { rowGap: gap, color } = getComputedStyle(boundary);
-    const result = { ...count, gap, color, ms: performance.now() - start };
+    const result = { ...count, gap, color, text: node('edited')?.textContent ?? null,
+      revision: document.body.sessionHost?.frame().at.applied ?? null, ms: performance.now() - start };
     count = null;
     return result;
   }
   try {
     const readings = commands.map(id => turn(id));
     if (seeded) readings.push(turn(seeded, true));
-    return readings;
+    return readings.concat(afterSeed.map(id => turn(id)));
   } finally {
     Object.defineProperty(Element.prototype, 'children', children);
     Element.prototype.setAttribute = set;
@@ -167,74 +170,163 @@ function measureModeTurns({ boundaryId, commands, seeded }) {
   }
 }
 
-test('a pin turn writes only its changed boundaries at both retained sizes', async () => {
-  await publish('changing_mode_count_fixtures_publish');
-  await inBrowsers(async (browser, name) => {
-    const failures = [];
-    const page = await browser.newPage();
-    const cold = await browser.newPage({ javaScriptEnabled: false });
-    for (const placement of ['alone', 'ink', 'nested', 'keyed', 'scroller', 'routed']) {
-      for (const size of [8, 512]) {
-        for (const development of [false, true]) {
-          const label = `${placement}-${size}-${development}`;
-          const errors = [];
-          const onError = error => errors.push(error.message);
-          page.on('pageerror', onError);
-          try {
-            await page.setExtraHTTPHeaders({ 'x-mode-fixture': label });
-            await page.goto(server.url.href, { timeout: 6000 });
-            if (placement === 'routed') {
-              await page.locator('[data-testid=show-other]').click({ timeout: 6000 });
-              await page.locator('[data-testid=show-home]').click({ timeout: 6000 });
-              expect(await page.locator('[data-testid=other]').evaluate(node => !!node.closest('[inert]'))).toBe(true);
+for (const [group, placements] of [
+  ['document shapes', ['alone', 'ink', 'nested', 'keyed', 'scroller', 'routed']],
+  ['wide parents', ['nested-wide', 'nested-wide-keyed', 'nested-wide-scroller', 'nested-wide-routed']],
+  ['leaf subscriber', ['leaf']],
+]) {
+  test(`a pin turn writes only its changed boundaries at both retained sizes with ${group}`, async () => {
+    await publish('changing_mode_count_fixtures_publish');
+    await inBrowsers(async (browser, name) => {
+      const failures = [];
+      const context = await browser.newContext();
+      const page = await context.newPage();
+      const cold = await browser.newPage({ javaScriptEnabled: false });
+      for (const placement of placements) {
+        for (const size of [8, 512]) {
+          for (const development of [false, true]) {
+            const label = `${placement}-${size}-${development}`;
+            const errors = [];
+            const errorListener = error => errors.push(error.message);
+            page.on('pageerror', errorListener);
+            try {
+              await page.goto(new URL(`/?fixture=${label}`, server.url).href, { timeout: 6000 });
+              const wide = placement.startsWith('nested-wide');
+              if (placement.endsWith('routed')) {
+                await page.locator('[data-testid=show-other]').click({ timeout: 6000 });
+                await page.locator('[data-testid=show-home]').click({ timeout: 6000 });
+                expect(await page.evaluate(() => !!document.querySelector('[data-testid=other]')?.closest('[inert]'))).toBe(true);
+              }
+              const boundarySize = await page.evaluate(wide => {
+                const node = document.querySelector(wide ? '[data-testid=outer]' : '[data-testid=boundary]');
+                return wide ? node.querySelectorAll(':scope > [data-testid^=retained-]').length : 1 + node.querySelectorAll('*').length;
+              }, wide);
+              expect(boundarySize).toBe(size);
+              if (placement === 'nested-wide-keyed') {
+                expect(await page.evaluate(() => document.querySelector('[data-testid=retained-0]').textContent)).toBe('const child=mounted.get(key);');
+              }
+              const coldStates = size === 8 && ['nested', 'keyed', 'routed'].includes(placement);
+              const readColor = p => p.evaluate(() => getComputedStyle(document.querySelector('[data-testid=boundary]')).color);
+              const rebuilt = [];
+              if (coldStates) for (const suffix of ['', '-on']) {
+                await cold.goto(new URL(`/?fixture=${label}${suffix}`, server.url).href, { timeout: 6000 });
+                rebuilt.push(await readColor(cold));
+              }
+              const before = await readColor(page);
+              const measure = () => page.evaluate(measureModeTurns, {
+                boundaryId: 'boundary', measureId: wide ? 'outer' : 'boundary',
+                commands: ['flip', 'idle', 'flip'], seeded: 'flip', afterSeed: ['idle'],
+              });
+              const readings = await measure();
+              console.log(name, label, JSON.stringify(readings));
+              expect(errors).toEqual([]);
+              const writes = placement.startsWith('nested') ? 2 : 1;
+              assertWork(readings[0], writes, '8px');
+              assertWork(readings[1], 0, '8px');
+              if (placement === 'leaf') {
+                expect(readings.slice(0, 3).map(row => row.text)).toEqual(['before', 'after', 'after']);
+                if (development) {
+                  expect(readings[1].revision).toBe(readings[0].revision + 1);
+                  expect(readings[4].revision).toBe(readings[3].revision);
+                }
+              }
+              assertWork(readings[2], writes, '4px');
+              if (['ink', 'nested', 'keyed', 'scroller', 'routed'].includes(placement)) {
+                const on = placement === 'nested' ? 'rgb(187, 204, 221)' : 'rgb(170, 187, 204)';
+                const off = 'rgb(17, 34, 51)';
+                const want = [off, on, on, off];
+                expect([before, ...readings.slice(0, 3).map(row => row.color)]).toEqual(want);
+                if (coldStates) expect(rebuilt).toEqual([off, on]);
+                await page.evaluate(() => document.querySelector('[data-testid=boundary]').removeAttribute('data-exact-ink'));
+                const seed = await readColor(page);
+                expect(seed).toBe(placement === 'nested' ? 'rgb(170, 187, 204)' : off);
+                expect(() => expect(seed).toBe(on)).toThrow();
+                console.log(name, label, 'colour seed', JSON.stringify({ before, rebuilt, seed }));
+              }
+              expect(readings[3]).toMatchObject({ writes, scans: 1, gap: '8px' });
+              expect(() => assertWork(readings[3], writes, '8px')).toThrow();
+              if (placement === 'nested-wide' && size === 8) {
+                const read = p => p.evaluate(() => {
+                  const node = id => document.querySelector(`[data-testid="${id}"]`);
+                  return {
+                    tuples: ['outer', 'boundary'].map(id => node(id).dataset.exactMode),
+                    gap: getComputedStyle(node('boundary')).rowGap,
+                    state: node('limit').textContent,
+                    revision: document.body.sessionHost?.frame().at.applied ?? null,
+                  };
+                });
+                const before = await read(page);
+                const cold = await browser.newPage({ javaScriptEnabled: false });
+                try {
+                  await cold.goto(new URL(`nested-wide-cold-${development}/`, server.url).href);
+                  expect(await read(cold)).toEqual({ ...before, revision: null });
+                } finally {
+                  await cold.close();
+                }
+                await page.locator('[data-testid=reject]').click();
+                expect(await read(page)).toEqual(before);
+                if (development) expect(await page.evaluate(() => document.body.sessionHost.frame().verdict)).toBe('CommitRefused');
+                await page.evaluate(() => {
+                  sessionStorage.removeItem('wide-abort');
+                  addEventListener('unload', () => {});
+                  addEventListener('pagehide', event => {
+                    const node = document.querySelector('[data-testid=boundary]');
+                    document.querySelector('[data-testid=flip]').click();
+                    sessionStorage.setItem('wide-abort', JSON.stringify({
+                      tuple: node.dataset.exactMode,
+                      revision: document.body.sessionHost?.frame().at.applied ?? null,
+                      verdict: document.body.sessionHost?.frame().verdict,
+                      persisted: event.persisted,
+                    }));
+                  }, { once: true });
+                });
+                await page.goto(new URL("away", server.url).href);
+                const aborted = await page.evaluate(() => JSON.parse(sessionStorage.getItem('wide-abort')));
+                expect(aborted).toMatchObject({ tuple: before.tuples[1], revision: before.revision, persisted: false });
+                if (development) expect(aborted.verdict).toBe('OwnerGone');
+                console.log(name, label, 'attached pins retain accepted tuples on refusal and retirement');
+              }
+              const mutations = placement === 'nested-wide'
+                ? [['const child=mounted.get(key);', 'const child=Array.from(node.children).find(n=>n.dataset.k===key);']]
+                : placement === 'leaf' && development ? [
+                  ['if(clean&&old?.rows===rows)return old;', ''],
+                  ['if(clean&&before?.row===row)return before;', ''],
+                ] : [];
+              if (mutations.length) {
+                let html = await Bun.file(join(directory, label, 'index.html')).text();
+                for (const [anchor, replacement] of mutations) {
+                  expect(html.split(anchor)).toHaveLength(2);
+                  html = html.replace(anchor, replacement);
+                }
+                const seedLabel = label + '-seed';
+                mkdirSync(join(directory, seedLabel), { recursive: true });
+                await Bun.write(join(directory, seedLabel, 'index.html'), html);
+                await page.goto(new URL(`/?fixture=${seedLabel}`, server.url).href, { timeout: 6000 });
+                const seeded = (await measure())[wide ? 0 : 1];
+                if (wide) {
+                  expect(seeded.scans).toBe(1);
+                  expect(() => assertWork(seeded, 2, '8px')).toThrow();
+                } else {
+                  expect(seeded.serialized).toBe(size - 1);
+                  expect(() => assertWork(seeded, 0, '8px')).toThrow();
+                }
+                console.log(name, label, 'work seed refused', JSON.stringify(seeded));
+              }
+
+            } catch (error) {
+              failures.push(label + ': ' + error.stack);
+            } finally {
+              page.off('pageerror', errorListener);
             }
-            const boundarySize = await page.locator('[data-testid=boundary]').evaluate(node => 1 + node.querySelectorAll('*').length);
-            expect(boundarySize).toBe(size);
-            const coldStates = size === 8 && ['nested', 'keyed', 'routed'].includes(placement);
-            const readColor = p => p.getByTestId('boundary').evaluate(node => getComputedStyle(node).color);
-            const rebuilt = [];
-            if (coldStates) for (const suffix of ['', '-on']) {
-              await cold.setExtraHTTPHeaders({ 'x-mode-fixture': label + suffix });
-              await cold.goto(server.url.href, { timeout: 6000 });
-              rebuilt.push(await readColor(cold));
-            }
-            const before = await readColor(page);
-            const readings = await page.evaluate(measureModeTurns, {
-              boundaryId: 'boundary', commands: ['flip', 'idle', 'flip'], seeded: 'flip',
-            });
-            console.log(name, label, JSON.stringify(readings));
-            expect(errors).toEqual([]);
-            const writes = placement === 'nested' ? 2 : 1;
-            assertWork(readings[0], writes, '8px');
-            assertWork(readings[1], 0, '8px');
-            assertWork(readings[2], writes, '4px');
-            if (placement !== 'alone') {
-              const on = placement === 'nested' ? 'rgb(187, 204, 221)' : 'rgb(170, 187, 204)';
-              const off = 'rgb(17, 34, 51)';
-              const want = [off, on, on, off];
-              expect([before, ...readings.slice(0, 3).map(row => row.color)]).toEqual(want);
-              if (coldStates) expect(rebuilt).toEqual([off, on]);
-              await page.getByTestId('boundary').evaluate(node => node.removeAttribute('data-exact-ink'));
-              const seed = await readColor(page);
-              expect(seed).toBe(placement === 'nested' ? 'rgb(170, 187, 204)' : off);
-              expect(() => expect(seed).toBe(on)).toThrow();
-              console.log(name, label, 'colour seed', JSON.stringify({ before, rebuilt, seed }));
-            }
-            expect(readings[3]).toMatchObject({ writes, scans: 1, gap: '8px' });
-            expect(() => assertWork(readings[3], writes, '8px')).toThrow();
-          } catch (error) {
-            failures.push(label + ': ' + error.stack);
-          } finally {
-            page.off('pageerror', onError);
           }
         }
       }
-    }
-    await page.close();
-    await cold.close();
-    expect(failures).toEqual([]);
-  });
-}, 120000);
+      await cold.close();
+      await context.close();
+      expect(failures).toEqual([]);
+    });
+  }, 180000);
+}
 
 test('the mode fixture and its nested readers match the engine through cold and live turns', async () => {
   await publish('changing_modes_publish_engine_readings');
@@ -350,6 +442,244 @@ test('the mode fixture and its nested readers match the engine through cold and 
   }
 }, 120000);
 
+test('a trap in a pin accepts the state and presents the outer tuple', async () => {
+  await publish('trapping_pin_publications');
+  await inBrowsers(async (browser, name) => {
+    for (const id of ['range', 'division']) {
+      const expected = await Bun.file(join(directory, `trap-${id}-initial.json`)).json();
+      const fresh = await Bun.file(join(directory, `trap-${id}-cold.json`)).json();
+      expect(fresh[0]).toEqual(expected[1]);
+      for (const dev of [false, true]) {
+        const page = await browser.newPage();
+        const cold = await browser.newPage({ javaScriptEnabled: false });
+        try {
+          const errors = [];
+          page.on('pageerror', e => errors.push(e.message));
+          const read = page => page.evaluate(() => {
+            const boundary = document.querySelector('[data-testid=boundary]');
+            return { state: document.querySelector('[data-testid=state]').textContent,
+              tuple: boundary.dataset.exactMode, gap: getComputedStyle(boundary).rowGap };
+          });
+          await page.goto(new URL(`trap-${id}-initial-${dev}/`, server.url).href);
+          await cold.goto(new URL(`trap-${id}-cold-${dev}/`, server.url).href);
+          expect(await read(cold)).toEqual(fresh[0]);
+          const revision = () => page.evaluate(() => document.body.sessionHost?.frame().at.applied);
+          const start = await revision();
+          expect(await read(page)).toEqual(expected[0]);
+          await page.locator('[data-testid=flip]').click();
+          const after = await read(page);
+          console.log(name, id, dev, JSON.stringify({ after, applied: await revision(), expected: expected[1] }));
+          expect(after).toEqual(expected[1]);
+          if (dev) expect(await revision()).toBe(start + 1);
+          await page.locator('[data-testid=reset]').click();
+          expect(await read(page)).toEqual(expected[2]);
+          if (dev) expect(await revision()).toBe(start + 2);
+          expect(errors).toEqual([]);
+          if (id === 'range') {
+            await page.route('**/trap-range-initial-*/', async route => {
+              const response = await route.fetch();
+              const html = await response.text();
+              const anchor = 'catch{return "density=compact"}';
+              expect(html.split(anchor)).toHaveLength(2);
+              await route.fulfill({ response, body: html.replace(anchor, 'catch(error){throw error}') });
+            }, { times: 1 });
+            await page.reload();
+            expect(await read(page)).toEqual(expected[0]);
+            await page.locator('[data-testid=flip]').click();
+            const seeded = await read(page);
+            expect(seeded).toEqual(expected[0]);
+            expect(() => expect(seeded).toEqual(expected[1])).toThrow();
+            console.log(name, dev, 'trap seed refused: state and tuple rolled back');
+          }
+        } finally {
+          await page.close();
+          await cold.close();
+        }
+      }
+    }
+  });
+}, 120000);
+
+test('why uses the folded pin and the default tuple beside a changing pin', async () => {
+  await publish('folded_pin_trace_publications');
+  const expected = await Bun.file(join(directory, 'folded.json')).json();
+  await inBrowsers(async (browser, name) => {
+    for (const development of [false, true]) {
+      const page = await browser.newPage();
+      try {
+        await page.goto(new URL(`folded-${development}/`, server.url).href);
+        const read = () => page.evaluate(dev => Object.fromEntries(['folded', 'default', 'changing'].map(id => {
+          const node = document.querySelector(`[data-testid="${id}"]`);
+          const selection = dev ? document.body.sessionHost.styleTrace(id, 'row_gap')[0].selection : null;
+          return [id, { value: getComputedStyle(node).rowGap, selection }];
+        })), development);
+        for (const [step, rows] of expected.entries()) {
+          const wanted = Object.fromEntries(Object.entries(rows).map(([id, row]) => [
+            id, { value: row.value, selection: development ? row.selection : null },
+          ]));
+          const observed = await read();
+          console.log(name, development, step, 'mode winners', JSON.stringify(Object.values(observed).map(row => row.selection?.winner ?? null)));
+          expect(observed).toEqual(wanted);
+          if (step < 2) await page.locator('[data-testid=flip]').click();
+        }
+        if (development) {
+          await page.route('**/folded-true/', async route => {
+            const response = await route.fetch();
+            const html = await response.text();
+            const anchor = 'hostSites[node.dataset.site].tuple??';
+            expect(html.split(anchor)).toHaveLength(2);
+            await route.fulfill({ response, body: html.replace(anchor, '') });
+          }, { times: 1 });
+          await page.reload();
+          const seeded = await read();
+          for (const id of ['folded', 'default']) {
+            expect(seeded[id].value).toBe(expected[0][id].value);
+            expect(seeded[id].selection).toBeUndefined();
+            expect(() => expect(seeded[id]).toEqual(expected[0][id])).toThrow();
+          }
+          expect(seeded.changing).toEqual(expected[0].changing);
+          console.log(name, 'folded tuple seed refused: both static winners missing');
+        }
+      } finally {
+        await page.close();
+      }
+    }
+  });
+}, 120000);
+
+test('a changing token edit tells the truth about the painted value', async () => {
+  await publish('changing_pin_token_edit_publications');
+  const expected = await Bun.file(join(directory, 'edit.json')).json();
+  await inBrowsers(async (browser, name) => {
+    for (const development of [false, true]) {
+      const page = await browser.newPage();
+      try {
+        const read = id => page.locator(`[data-testid="${id}"]`).evaluate(node => getComputedStyle(node).rowGap);
+        await page.goto(new URL(`edit-fresh-${development}/`, server.url).href);
+        expect(await read('boundary')).toBe(expected.gap);
+        await page.goto(new URL(`edit-live-${development}/`, server.url).href);
+        const revision = () => page.evaluate(() => document.body.sessionHost.frame().at.applied);
+        const apply = table => page.evaluate(table => document.body.sessionHost.setTokens(table.styles, table.sites), table);
+        expect(await read('boundary')).toBe('4px');
+        if (development) {
+          const before = await revision();
+          if (expected.edit.kept) {
+            await apply(expected.edit.kept);
+            console.log(name, 'edit reported kept; browser paints', await read('boundary'), 'engine paints', expected.gap);
+            expect(await read('boundary')).toBe(expected.gap);
+          } else {
+            expect(expected.edit.refused).toContain('space:');
+            expect(expected.edit.refused).toContain('rebuild the page');
+            expect(await revision()).toBe(before);
+            expect(await read('boundary')).toBe('4px');
+            console.log(name, expected.edit.refused, 'live 4px, rebuilt 6px');
+            await apply(expected.seed);
+            const seeded = await read('boundary');
+            expect(seeded).toBe('4px');
+            expect(() => expect(seeded).toBe(expected.gap)).toThrow();
+            console.log(name, 'kept edit without mode CSS seed refused');
+          }
+          await apply(expected.spare);
+          expect(await read('spare')).toBe('3px');
+        }
+        await page.locator('[data-testid=flip]').click();
+        expect(await read('boundary')).toBe('8px');
+      } finally {
+        await page.close();
+      }
+    }
+  });
+}, 120000);
+
+test('a host mode rule cannot supply the fragment token with the same ordinal', async () => {
+  await publish('two_app_mode_publications');
+  const expected = await Bun.file(join(directory, 'two-apps.json')).json();
+  await inBrowsers(async (browser, name) => {
+    for (const dev of [false, true]) {
+      for (const javaScriptEnabled of [false, true]) {
+        const page = await browser.newPage({ javaScriptEnabled });
+        const label = `two-apps-${dev}`;
+        try {
+          const errors = [];
+          page.on('pageerror', error => errors.push(error.message));
+          const read = id => page.locator(`[data-testid="${id}"]`).evaluate(node => getComputedStyle(node).rowGap);
+          await page.goto(new URL(label + '/', server.url).href);
+          for (let step = 0; step < (javaScriptEnabled ? 3 : 1); step++) {
+            const host = await read('host'), guest = await read('guest');
+            console.log(name, dev, javaScriptEnabled, step, JSON.stringify({ host, guest }));
+            expect(host).toBe(expected.host[0].host.value);
+            expect(guest).toBe(expected.guest[step].guest.value);
+            if (javaScriptEnabled && step < 2) await page.locator('#guest-app [data-testid=flip]').click();
+          }
+          expect(errors).toEqual([]);
+          if (javaScriptEnabled) {
+            await page.route('**/' + label + '/', async route => {
+              const response = await route.fetch();
+              const html = await response.text();
+              for (const value of ['4px', '8px']) expect(html.split('--exact-mode-guest-app--0:' + value)).toHaveLength(2);
+              const patched = html.replaceAll('--exact-mode-guest-app--0', '--exact-mode-0');
+              await route.fulfill({ response, body: patched });
+            }, { times: 1 });
+            await page.reload();
+            const seeded = await read('guest');
+            expect(seeded).toBe(expected.host[0].host.value);
+            expect(() => expect(seeded).toBe(expected.guest[0].guest.value)).toThrow();
+            console.log(name, dev, 'shared token name seed refused: guest paints host value');
+          }
+        } finally {
+          await page.close();
+        }
+      }
+    }
+  });
+}, 120000);
+
+test('only the computed region arm selects mode delivery', async () => {
+  await publish('mode_delivery_is_selected', false);
+  await inBrowsers(async (browser, name) => {
+    for (const kind of ['axes', 'literal', 'mixed']) {
+      const expected = await Bun.file(join(directory, 'selection-' + kind + '.json')).json();
+      for (const development of [false, true]) {
+        const page = await browser.newPage();
+        const cold = await browser.newPage({ javaScriptEnabled: false });
+        try {
+          const url = new URL(`selection-${kind}-${development}/`, server.url).href;
+          const read = p => p.locator('[data-testid=choice]').evaluate(node => ({
+            gap: getComputedStyle(node).rowGap, tuple: node.dataset.exactMode ?? null,
+          }));
+          const errors = [];
+          page.on('pageerror', error => errors.push(error.message));
+          await cold.goto(url);
+          await page.goto(url);
+          expect(await read(page)).toEqual(await read(cold));
+          for (const [step, row] of expected.entries()) {
+            const actual = await read(page);
+            expect(actual.gap).toBe(row.choice.value);
+            expect(actual.tuple).toBe(kind === 'mixed' && step === 1 ? 'density=compact' : null);
+            expect(await page.locator('[data-testid=state]').textContent()).toBe(step === 1 ? '1' : '0');
+            if (step < 2) await page.getByTestId('flip').evaluate(node => node.click(), undefined, { timeout: 6000 });
+          }
+          if (development && kind === 'literal') {
+            const wanted = expected[0].choice.selection;
+            const trace = await page.evaluate(() => document.body.sessionHost.styleTrace('choice', 'row_gap')[0]);
+            expect(trace.origin).toMatchObject({ kind: 'token', name: 'space' });
+            expect(wanted.winner).toBe(1);
+            // The development mode table is selected only by a changing pin.
+            expect(trace.selection).toBeUndefined();
+            expect(() => expect(trace.selection).toEqual(wanted)).toThrow();
+            console.log(name, 'awaited: a folded pin reports its winning token declaration');
+          }
+          expect(errors).toEqual([]);
+          console.log(name, development, kind, expected.map(row => row.choice.value).join(' '));
+        } finally {
+          await page.close();
+          await cold.close();
+        }
+      }
+    }
+  });
+}, 120000);
+
 test('scheme boundaries preserve the pressable reset and the native cascade', async () => {
   await publish('pressable_boundary_publications');
   const expected = await Bun.file(join(directory, 'pressable.json')).json();
@@ -383,6 +713,302 @@ test('scheme boundaries preserve the pressable reset and the native cascade', as
           }
         }
         expect(errors).toEqual([]);
+      } finally {
+        await page.close();
+        await cold.close();
+      }
+    }
+    expect(failures).toEqual([]);
+  });
+}, 120000);
+
+test('a covered pin mounts its child when the route is revealed', async () => {
+  await publish('covered_pin_publications');
+  await inBrowsers(async (browser, name) => {
+    const failures = [];
+    for (const dev of [false, true]) {
+      const page = await browser.newPage();
+      const errors = [];
+      page.on('pageerror', error => errors.push(error.message));
+      try {
+        await page.setExtraHTTPHeaders({ 'x-mode-fixture': `covered-pin-${dev}` });
+        await page.goto(server.url.href);
+        const parent = page.getByTestId('parent'), child = page.getByTestId('child');
+        const covered = await parent.evaluate(node => !!node.closest('[inert]'));
+        const attached = await child.count();
+        await page.getByTestId('flip').click({ timeout: 3000 });
+        const state = await page.getByTestId('state').textContent();
+        expect({ covered, attached: dev ? null : attached, state, errors }).toEqual({
+          covered: true, attached: dev ? null : 0, state: 'roomy', errors: [],
+        });
+        await page.getByTestId('other').click();
+        expect(await child.evaluate(node => [getComputedStyle(node).rowGap, node.dataset.exactMode])).toEqual(['8px', 'density=roomy']);
+        expect(await parent.evaluate(node => !!node.closest('[inert]'))).toBe(false);
+        expect(errors).toEqual([]);
+        if (!dev) {
+          await page.route('**/?covered-seed', async route => {
+            const response = await route.fetch();
+            const html = await response.text();
+            const anchor = "if(child&&child.getAttribute('data-exact-mode')";
+            expect(html.split(anchor)).toHaveLength(2);
+            await route.fulfill({ response, body: html.replace(anchor, "if(child.getAttribute('data-exact-mode')") });
+          }, { times: 1 });
+          await page.goto(new URL('/?covered-seed', server.url).href);
+          const seeded = await parent.evaluate(node => !!node.closest('[inert]'));
+          expect(seeded).toBe(false);
+          expect(() => expect(seeded).toBe(covered)).toThrow();
+        }
+        console.log(name, dev, 'covered pin revealed');
+      } catch (error) {
+        failures.push({ dev, errors, error: String(error) });
+      } finally {
+        await page.close();
+      }
+    }
+    expect(failures).toEqual([]);
+  });
+}, 120000);
+
+test('total comparisons preserve both reachable shadow shapes', async () => {
+  await publish('total_pin_publications', false);
+  await inBrowsers(async (browser, name) => {
+    for (const comparison of ['equal', 'greater']) {
+      for (const dev of [false, true]) {
+        const page = await browser.newPage();
+        const errors = [];
+        page.on('pageerror', error => errors.push(error.message));
+        try {
+          const url = new URL(`total-${comparison}-${dev}/`, server.url).href;
+          await page.goto(url);
+          const read = () => page.getByTestId('boundary').evaluate(node => {
+            const style = getComputedStyle(node);
+            return [node.dataset.exactMode, style.rowGap, style.boxShadow.match(/rgb\([^)]+\)/)?.[0]];
+          });
+          expect(await read()).toEqual(['density=cozy', '4px', 'rgb(34, 34, 34)']);
+          await page.getByTestId('flip').click();
+          expect(await page.getByTestId('state').textContent()).toBe('1');
+          expect(await read()).toEqual(['density=roomy', '8px', 'rgb(17, 17, 17)']);
+          expect(errors).toEqual([]);
+          console.log(name, dev, comparison, 'total pin published and painted');
+        } finally {
+          await page.close();
+        }
+      }
+    }
+  });
+}, 120000);
+
+test('a fragment removes the loading placeholder and keeps the newest sheet', async () => {
+  await publish('fragment_sheet_publications');
+  await inBrowsers(async (browser, name) => {
+    const failures = [];
+    for (const dev of [false, true]) {
+      const page = await browser.newPage();
+      const errors = [];
+      page.on('pageerror', error => errors.push(error.message));
+      try {
+        await page.goto(new URL(`initial-sheet-${dev}/`, server.url).href);
+        const state = () => page.evaluate(() => {
+          const mount = document.getElementById('guest-app');
+          return {
+            loading: mount.querySelectorAll('[data-testid=loading]').length,
+            sheets: mount.querySelectorAll(':scope > style').length,
+            gap: getComputedStyle(mount.querySelector('[data-testid=guest]')).rowGap,
+          };
+        });
+        const first = await state();
+        await page.getByTestId('flip').click();
+        const changed = await state();
+        const replacement = await Bun.file(join(directory, `rebuilt-sheet-${dev}`, 'index.html')).text();
+        await page.evaluate(html => {
+          const mount = document.getElementById('guest-app');
+          const insert = document.createRange();
+          insert.selectNodeContents(mount);
+          mount.append(insert.createContextualFragment(html));
+        }, replacement);
+        const rebuilt = await state();
+        await page.getByTestId('flip').click();
+        const rebuiltChanged = await state();
+        const expected = ['4px', '8px', '6px', '12px'].map(gap => ({ loading: 0, sheets: 1, gap }));
+        expect({ frames: [first, changed, rebuilt, rebuiltChanged], errors }).toEqual({ frames: expected, errors: [] });
+        await page.route(`**/initial-sheet-${dev}/`, async route => {
+          const response = await route.fetch();
+          const html = await response.text();
+          const anchor = "Array.from(r.children).findLast(n=>n.matches('style[data-exact-mode-sheet]'))";
+          expect(html.split(anchor)).toHaveLength(2);
+          await route.fulfill({ response, body: html.replace(anchor, 'r.firstElementChild') });
+        }, { times: 1 });
+        await page.reload();
+        const seeded = await state();
+        expect(seeded).toEqual({ loading: 1, sheets: 0, gap: 'normal' });
+        expect(() => expect(seeded).toEqual(expected[0])).toThrow();
+        expect(errors).toEqual([]);
+        console.log(name, dev, 'fragment placeholder removed and sheet replaced; positional seed refused');
+      } catch (error) {
+        failures.push({ dev, error: String(error), errors });
+      } finally {
+        await page.close();
+      }
+    }
+    expect(failures).toEqual([]);
+  });
+}, 120000);
+
+test('sibling pins index the mounted children in one pass and skip an unrelated edit', async () => {
+  await publish('sibling_pin_publications');
+  await inBrowsers(async (browser, name) => {
+    const failures = [];
+    for (const size of [8, 512]) {
+      for (const dev of [false, true]) {
+        const page = await browser.newPage();
+        const errors = [];
+        page.on('pageerror', error => errors.push(error.message));
+        try {
+          await page.addInitScript(() => {
+            const children = Object.getOwnPropertyDescriptor(Element.prototype, 'children');
+            const attribute = Element.prototype.getAttribute;
+            const work = window.pinWork = { scans: 0, children: 0, reads: 0 };
+            Object.defineProperty(Element.prototype, 'children', { ...children, get() {
+              const list = children.get.call(this);
+              if (this.dataset.testid === 'outer') {
+                work.scans++;
+                work.children += list.length;
+              }
+              return list;
+            } });
+            Element.prototype.getAttribute = function(key) {
+              if (key === 'data-exact-mode' && this.dataset.testid?.startsWith('pin-')) work.reads++;
+              return attribute.call(this, key);
+            };
+          });
+          const start = performance.now();
+          await page.goto(new URL(`siblings-${size}-${dev}/`, server.url).href);
+          const mountMs = performance.now() - start;
+          const result = await page.evaluate(() => {
+            const { pinWork: work } = window;
+            const find = id => document.querySelector(`[data-testid="${id}"]`);
+            const mount = { ...work }, start = performance.now();
+            find('quiet').click();
+            const quiet = { scans: work.scans - mount.scans, reads: work.reads - mount.reads, ms: performance.now() - start };
+            const beforeEdit = work.reads;
+            find('touch').click();
+            const child = { reads: work.reads - beforeEdit, opacity: getComputedStyle(find('pin-0')).opacity };
+            const parent = find('outer'), pins = Array.from(parent.querySelectorAll('[data-testid^=pin-]'));
+            const first = pins.map(n => getComputedStyle(n).rowGap);
+            find('flip').click();
+            return { mount, quiet, child, opacity: getComputedStyle(parent).opacity,
+              before: [...new Set(first)], after: [...new Set(pins.map(n => getComputedStyle(n).rowGap))], count: pins.length };
+          });
+          console.log(name, size, dev, JSON.stringify({ ...result, mountMs, errors }));
+          const law = work => {
+            expect(work.quiet).toMatchObject({ scans: 0, reads: 0 });
+            expect(work.mount.scans).toBeLessThanOrEqual(2);
+            expect(work.mount.children).toBeLessThanOrEqual(2 * size);
+          };
+          expect(result).toMatchObject({ opacity: '0.5', child: { opacity: '0.5', reads: 0 }, before: ['4px'], after: ['8px'], count: size });
+          law(result);
+          expect(errors).toEqual([]);
+          await page.route(`**/siblings-${size}-${dev}/`, async route => {
+            const response = await route.fetch();
+            let html = await response.text();
+            for (const [anchor, mutation] of [
+              ['if(!remount&&pins===before?.pins)return;', ''],
+              ['if(!remount&&tuple===before?.pins?.[i][1])continue;', ''],
+              ['const child=mounted.get(key);', 'const child=Array.from(node.children).find(n=>n.dataset.k===key);'],
+            ]) {
+              expect(html.split(anchor)).toHaveLength(2);
+              html = html.replace(anchor, mutation);
+            }
+            await route.fulfill({ response, body: html });
+          }, { times: 1 });
+          await page.reload();
+          const seeded = await page.evaluate(() => {
+            const mount = { ...window.pinWork };
+            document.querySelector('[data-testid=quiet]').click();
+            return { mount, quiet: { scans: window.pinWork.scans - mount.scans, reads: window.pinWork.reads - mount.reads } };
+          });
+          expect(seeded.mount.scans).toBe(size + 2);
+          expect(seeded.quiet.reads).toBe(size);
+          expect(() => law(seeded)).toThrow();
+          expect(errors).toEqual([]);
+        } catch (error) {
+          failures.push({ size, dev, error: String(error), errors });
+        } finally {
+          await page.close();
+        }
+      }
+    }
+    expect(failures).toEqual([]);
+  });
+}, 120000);
+
+test('the emitter combines a fragment sheet with a viewport carrier', async () => {
+  await publish('mode_sheet_and_viewport_use_the_same_patch_loop', false, ['--lib']);
+  await inBrowsers(async (browser, name) => {
+    for (const dev of [false, true]) {
+      const page = await browser.newPage({ viewport: { width: 640, height: 400 } });
+      const errors = [];
+      page.on('pageerror', error => errors.push(error.message));
+      try {
+        await page.goto(new URL(`mode-viewport-${dev}/`, server.url).href);
+        const read = () => page.getByTestId('boundary').evaluate(node => getComputedStyle(node).rowGap);
+        await page.getByTestId('width').filter({ hasText: /^640$/ }).waitFor({ timeout: 3000 });
+        expect(await read()).toBe('4px');
+        const count = () => page.locator('#guest-app').evaluate(node => node.turnWork?.domScans ?? null);
+        const before = await count();
+        if (dev) expect(before).toBeGreaterThan(0);
+        else expect(before).toBeNull();
+        await page.getByTestId('flip').click();
+        expect(await read()).toBe('8px');
+        if (dev) expect(await count()).toBeGreaterThan(before);
+        expect(errors).toEqual([]);
+        console.log(name, dev, 'viewport carrier and fragment sheet emitted together');
+      } finally {
+        await page.close();
+      }
+    }
+  });
+}, 120000);
+
+test('editing a fragment token keeps mode properties local to its mount', async () => {
+  await publish('fragment_token_edit_publications');
+  const table = await Bun.file(join(directory, 'fragment-edit.json')).json();
+  await inBrowsers(async (browser, name) => {
+    const failures = [];
+    for (const dev of [false, true]) {
+      const page = await browser.newPage(), cold = await browser.newPage({ javaScriptEnabled: false });
+      const errors = [];
+      page.on('pageerror', error => errors.push(error.message));
+      try {
+        const read = p => p.evaluate(() => ['boundary', 'spare'].map(id =>
+          getComputedStyle(document.querySelector(`[data-testid="${id}"]`)).rowGap));
+        await cold.goto(new URL(`fragment-edit-fresh-${dev}/`, server.url).href);
+        expect(await read(cold)).toEqual(['4px', '3px']);
+        await page.goto(new URL(`fragment-edit-live-${dev}/`, server.url).href);
+        expect(await read(page)).toEqual(['4px', '2px']);
+        const apply = table => page.locator('#guest-app').evaluate((mount, table) =>
+          mount.sessionHost.setTokens(table.styles, table.sites), table);
+        if (dev) {
+          await apply(table);
+          expect(await read(page)).toEqual(await read(cold));
+        }
+        await page.getByTestId('flip').click();
+        expect(await read(page)).toEqual(['8px', dev ? '3px' : '2px']);
+        if (dev) {
+          const unqualified = structuredClone(table);
+          const readers = Object.keys(unqualified.styles).filter(key => unqualified.styles[key].includes('var(--exact-mode-guest-app--0)'));
+          expect(readers).toHaveLength(1);
+          const site = readers[0];
+          unqualified.styles[site] = unqualified.styles[site].replaceAll('var(--exact-mode-guest-app--0)', 'var(--exact-mode-0)');
+          await apply(unqualified);
+          const seeded = await read(page);
+          expect(seeded).toEqual(['99px', '3px']);
+          expect(() => expect(seeded).toEqual(['8px', '3px'])).toThrow();
+        }
+        expect(errors).toEqual([]);
+        console.log(name, dev, 'fragment token edit retains the mounted gap');
+      } catch (error) {
+        failures.push({ dev, error: String(error), errors });
       } finally {
         await page.close();
         await cold.close();

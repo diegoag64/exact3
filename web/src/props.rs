@@ -721,7 +721,7 @@ pub(crate) fn expression_scoped(
                 .ok_or("reference binding is absent")?;
             let reference = crate::expr::lower(plan, binding.expr, scope)?;
             match crate::expr::finite(plan, binding.expr, scope, &mut |v| resolve(v.text())) {
-                Ok(value) => value,
+                Ok((value, _)) => value,
                 Err(_) => {
                     let matches = (0..plan.nodes.len())
                         .filter(|&target| {
