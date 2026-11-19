@@ -918,12 +918,18 @@ fn judged(
     super::SHOWN.with(|p| *p.borrow_mut() = params.to_vec());
     super::PARAMS.with(|p| *p.borrow_mut() = params.to_vec());
     let (entries, _scope) = bind(&mut Quiet, folding, &names, &profiled, &origin);
+    let dials = super::inherit::dials(&entries);
     let shapes = contract_types::Shapes::default();
     let scope = contract_types::Scope::default();
     let out = rows
         .iter()
         .map(|r| {
-            if super::inherit::unsaid(&entries, &r.attr) {
+            if super::inherit::unsaid(
+                &dials,
+                &r.attr,
+                #[cfg(test)]
+                &entries,
+            ) {
                 Ok(true)
             } else {
                 judge(r, &scope, &shapes).map_err(|e| super::shown_errors(vec![e]).remove(0))

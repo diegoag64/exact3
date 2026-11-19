@@ -227,6 +227,23 @@ fn main() {
 
     let schema: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&schema_path).unwrap()).unwrap();
+    let image_hints: Vec<_> = schema["props"]
+        .as_array()
+        .expect("schema.json: `props`")
+        .iter()
+        .filter(|row| !row["image_hint"].is_null())
+        .map(|row| {
+            (
+                row["name"].as_str().expect("schema.json: a prop's name"),
+                row["id"].as_u64().expect("schema.json: a prop's id"),
+            )
+        })
+        .collect();
+    writeln!(
+        out,
+        "pub(crate) const IMAGE_HINTS: &[(&str, u16)] = &{image_hints:?};"
+    )
+    .unwrap();
     let enums = &schema["enums"];
     let mut defaults = Vec::new();
     for row in schema["styles"].as_array().expect("schema.json: `styles`") {

@@ -413,7 +413,10 @@ pub fn rows(a: &contract_syntax::Attr) -> Vec<StyleId> {
 
 /// Look up an attribute.
 pub fn attr(name: &str) -> Option<AttrTarget> {
-    if let Some(prop) = PropId::from_name(name).filter(|p| p.image_hint().is_some()) {
+    let hint = crate::images::hint;
+    #[cfg(test)]
+    let hint = crate::images::tests::lookup(crate::images::tests::Caller::Attr, hint);
+    if let Some(prop) = hint(name) {
         return Some(AttrTarget::Prop(prop));
     }
     if let Some(("active", row)) = contract_syntax::state::state_of(name) {

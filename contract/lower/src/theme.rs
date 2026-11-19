@@ -420,6 +420,7 @@ impl Lowerer<'_> {
             retention: &retention,
         };
         let (entries, scope) = bind(&mut sink, &folding, &synthetic, &profiled, &origin);
+        self.inherited_dials = inherit::dials(&entries);
         self.theme = entries;
         scope
     }

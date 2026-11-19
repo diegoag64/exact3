@@ -10,7 +10,7 @@ paths = ["contract/cli/tests/compile-cost.toml", "apps/web-fixture/article.contr
 
 block_on_dependency_change = true
 
-reason = "Whole-compile instructions stay within the parent analyzer plus 5%; repeating real compilation seeds a refused cost regression. The article retains its existing lowering refusal. This complete check is hourly because adding its 2592 measured processor ms raises the largest ordinary selection to 32191 ms, above 30000 ms."
+reason = "All four workloads compile, including the article. The article and Notes ceilings include the attributed allowances in contract/cli/tests/compile-cost.toml. Repeated compilation seeds a refused cost regression. Adding the full check's 2592 measured processor ms would push the largest ordinary selection over 30000 ms."
 
 measured_ms = 2592
 
