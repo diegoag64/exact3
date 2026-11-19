@@ -50,23 +50,23 @@ pub fn load() -> Inventory {
 }
 
 pub fn verify(table: &Inventory) -> Vec<String> {
-    let expected: BTreeMap<_, _> = [
-        ("default", vec![]),
-        ("exact_typography", vec!["exact_typography"]),
-        ("exact_native", vec!["exact_native"]),
-        (
-            "exact_typography+exact_native",
-            vec!["exact_typography", "exact_native"],
-        ),
-    ]
-    .into_iter()
-    .map(|(name, flags)| {
-        (
-            name.to_string(),
-            flags.into_iter().map(String::from).collect(),
-        )
-    })
-    .collect();
+    let flags = ["exact_typography", "exact_native", "exact_canvas_draw"];
+    let expected: BTreeMap<_, _> = (0..1 << flags.len())
+        .map(|mask| {
+            let selected: Vec<_> = flags
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| mask & (1 << index) != 0)
+                .map(|(_, flag)| flag.to_string())
+                .collect();
+            let name = if selected.is_empty() {
+                "default".into()
+            } else {
+                selected.join("+")
+            };
+            (name, selected)
+        })
+        .collect();
     let paths = receivers::current();
     let configuration = receivers::configuration();
     let known: toml::Value =
@@ -74,7 +74,7 @@ pub fn verify(table: &Inventory) -> Vec<String> {
             .unwrap();
     let mut errors = vec![];
     if table.configuration != expected {
-        errors.push("enumerate default, exact_native, exact_typography and exact_typography+exact_native with their actual build flags".into());
+        errors.push("enumerate combinations of typography, native and Canvas 2D with their actual build flags".into());
     }
     let mut ids = BTreeSet::new();
     let mut covered = BTreeSet::new();
@@ -275,7 +275,11 @@ fn completion_inventory() {
             found.len()
         );
     }
-    for row in &table.row {
+    for row in table.row.iter().filter(|row| {
+        row.configuration
+            .iter()
+            .any(|name| configurations.contains_key(name))
+    }) {
         for receiver in row.protocol.iter().chain(&row.via) {
             assert!(
                 union.contains(receiver),
@@ -392,7 +396,7 @@ fn seeded_missing_native_receiver_is_refused() {
 
 #[test]
 fn completion_summary_counts_rows_status_and_identity_findings() {
-    assert_eq!(summary(&load()), "findings=25 native=9; rows=27 carried=10 interface=4 refused=0 absent=13; carried compares session=4 generation=6 owner=6; fully compared carried families cover 0/2379 sites");
+    assert_eq!(summary(&load()), "findings=25 native=9; rows=28 carried=11 interface=4 refused=0 absent=13; carried compares session=5 generation=7 owner=7; fully compared carried families cover 0/2379 sites");
 }
 
 #[test]
@@ -430,4 +434,20 @@ fn seeded_duplicate_receiver_and_wrong_configuration_are_refused() {
     assert!(verify(&missing)
         .iter()
         .any(|e| e.contains("actual build flags")));
+}
+
+#[cfg(exact_canvas_draw)]
+#[test]
+fn seeded_missing_draw_protocol_is_refused() {
+    let mut table = load();
+    table.row.retain(|row| row.id != "x-draw");
+    let errors = verify(&table);
+    for receiver in ["Reply::Drawn", "Draws::take_draws"] {
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(receiver) && error.contains("0 rows")),
+            "{receiver}: {errors:?}"
+        );
+    }
 }

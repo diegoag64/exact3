@@ -308,9 +308,18 @@ impl<D: DataSource> Runner<D> {
         args: Vec<Value>,
         frames: &[Frame],
     ) -> Result<CommitReceipt, RunnerError> {
+        #[cfg(exact_canvas_draw)]
+        let appearance = self.selected_draws.as_ref().map(|_| {
+            let asked = self.asked();
+            (asked.scheme.clone(), asked.root.clone())
+        });
         let checkpoint = self.checkpoint();
         let result = self.run_action_inner(action, args, frames);
         self.conclude(checkpoint, &result);
+        #[cfg(exact_canvas_draw)]
+        if let (Err(_), Some(appearance)) = (&result, appearance) {
+            self.restore_draw_appearance(appearance);
+        }
         self.arm_then(result.is_ok());
         self.arm_next(result.is_ok());
         result
@@ -751,6 +760,8 @@ impl<D: DataSource> Runner<D> {
                 Err(why) => self.log(format!("scrollIntoView refused: {why}")),
             }
         }
+        #[cfg(all(exact_canvas_draw, exact_native))]
+        self.check_canvas_cancel(first_command)?;
         let result = self.update();
         // Commands are journaled only once the update committed: a refused
         // update drops them with the rest of the commit.

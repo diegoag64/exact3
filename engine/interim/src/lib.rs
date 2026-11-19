@@ -102,6 +102,8 @@ pub fn http(reply: Reply) -> Result<Outcome, String> {
             message,
         },
         Reply::Called(_) => return Err("an app call's answer was delivered to HTTP work".into()),
+        #[cfg(exact_canvas_draw)]
+        Reply::Drawn(_) => return Err("a canvas draw's answer was delivered to HTTP work".into()),
     })
 }
 /// The engine over a plan with app sources, `S` issuing them as calls.
@@ -200,6 +202,10 @@ pub struct Interim<S: Answering = Declared> {
     declarations: record::Declarations,
     #[cfg(exact_native)]
     native_decision: exact_scene::NativeDecision,
+    #[cfg(exact_canvas_draw)]
+    draw_surfaces: Option<std::collections::BTreeSet<String>>,
+    #[cfg(all(exact_canvas_draw, exact_native, debug_assertions))]
+    draw_native_visits: std::cell::Cell<[usize; 2]>,
 }
 #[derive(Default)]
 struct Ledger {
@@ -390,6 +396,10 @@ impl<S: Answering> Interim<S> {
             declarations: Default::default(),
             #[cfg(exact_native)]
             native_decision: Default::default(),
+            #[cfg(exact_canvas_draw)]
+            draw_surfaces: None,
+            #[cfg(all(exact_canvas_draw, exact_native, debug_assertions))]
+            draw_native_visits: Default::default(),
         })
     }
     pub fn walk(&self) -> Result<Option<Tables>, String> {
@@ -770,7 +780,11 @@ macro_rules! engine {
         let verdict = self.turn(Cause::Open(url.into()), |me| match me.runner.as_mut() {
             Some(runner) => committed(&mut me.at.refusal, runner.host_go(url)),
             None => {
+                #[cfg(exact_canvas_draw)]
+                let booted = me.boot_runner(url);
+                #[cfg(not(exact_canvas_draw))]
                 let kernel = Kernel::new((me.measure)());
+                #[cfg(not(exact_canvas_draw))]
                 let booted = Runner::boot_with_delivery_linked(
                     me.links,
                     me.plan.clone(),
@@ -817,7 +831,6 @@ engine!(impl<S: Answering> Engine for Calling<S>);
 engine!(impl<const INPUTS: bool> Engine for Selected<INPUTS>);
 
 mod image_access;
-// Last, so that no line above moves: a panic location in a host names its line.
 mod observe;
 
 mod development;
@@ -828,7 +841,6 @@ mod completion_identity;
 
 #[cfg(exact_native)]
 mod native;
-// Core panic locations stay fixed so an unselected catalogue changes no executable bytes.
 // The copied runner reads eagerly without tracking dependencies. The checked router supplies
 // the canonical URL its commit was admitted with. Committed results retain the refusal cause.
 // Both engines share the dispatch body; observations resolve to their input before dispatch.
@@ -851,3 +863,8 @@ pub use app_sources_catalogue::AppSources;
 
 mod ticket_history;
 pub use ticket_history::TicketHistory;
+
+#[cfg(exact_canvas_draw)]
+mod drawing;
+#[cfg(exact_canvas_draw)]
+pub use drawing::{requires_draws, Drawing, DrawingCapability};

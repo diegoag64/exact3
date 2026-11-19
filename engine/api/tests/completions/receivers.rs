@@ -6,11 +6,19 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[allow(unexpected_cfgs)]
 pub fn configuration() -> &'static str {
-    match (cfg!(exact_native), cfg!(exact_typography)) {
-        (false, false) => "default",
-        (false, true) => "exact_typography",
-        (true, false) => "exact_native",
-        (true, true) => "exact_typography+exact_native",
+    match (
+        cfg!(exact_typography),
+        cfg!(exact_native),
+        cfg!(exact_canvas_draw),
+    ) {
+        (false, false, false) => "default",
+        (true, false, false) => "exact_typography",
+        (false, true, false) => "exact_native",
+        (true, true, false) => "exact_typography+exact_native",
+        (false, false, true) => "exact_canvas_draw",
+        (true, false, true) => "exact_typography+exact_canvas_draw",
+        (false, true, true) => "exact_native+exact_canvas_draw",
+        (true, true, true) => "exact_typography+exact_native+exact_canvas_draw",
     }
 }
 
@@ -39,6 +47,12 @@ fn methods(source: &str, namespace: &str) -> BTreeSet<String> {
         ("Engine::open", "synchronous boot or URL navigation"),
         ("Engine::url", "synchronous URL query"),
         ("Engine::turns", "synchronous development record query"),
+        (
+            "Draws::take_draw_retirements",
+            "outbound recorder retirements",
+        ),
+        ("Draws::draw_failure", "synchronous drawer failure query"),
+        ("Draws::take_canvas_revision", "outbound scene and drawings"),
     ];
     let mut found = BTreeSet::new();
     for declaration in source.split("pub trait ").skip(1) {
@@ -134,7 +148,14 @@ pub fn current() -> BTreeSet<String> {
             namespace,
         ));
     }
+    #[cfg(exact_canvas_draw)]
+    found.extend(drawing_methods());
     found
+}
+
+fn drawing_methods() -> BTreeSet<String> {
+    let source = std::fs::read_to_string(root().join("engine/api/src/drawing.rs")).unwrap();
+    methods(&source, "exact_engine_api")
 }
 
 // Extract only the declaration being compiled, with a single asserted hook. rustc, rather
@@ -165,18 +186,24 @@ pub fn configured(
     source: &str,
     seed: &str,
 ) -> BTreeMap<String, BTreeSet<String>> {
-    table.configuration.iter().map(|(name, cfgs)| {
+    let configurations = table.configuration.iter().filter(|(_, flags)| {
+        flags.iter().any(|flag| flag == "exact_canvas_draw") == cfg!(exact_canvas_draw)
+    });
+    configurations.map(|(name, cfgs)| {
         let probe = format!(
-            "use exact_engine_api::*;\nmod exact_scene {{ pub use ::exact_scene::*; pub type NativeEvent = (); }}\n#[derive(serde::Deserialize)]\n{}\n#[derive(serde::Deserialize)]\n{}\n#[path={:?}] mod enum_names;\nfn main() {{ for path in enum_names::names::<Event>(\"exact_engine_api::Event\").into_iter().chain(enum_names::names::<Reply>(\"exact_engine_api::Reply\")) {{ println!(\"{{path}}\"); }} }}",
+            "use exact_engine_api::*;\ntype DrawList = (); type DrawFailure = ();\nmod exact_scene {{ pub use ::exact_scene::*; pub type NativeEvent = (); }}\n#[derive(serde::Deserialize)]\n{}\n#[derive(serde::Deserialize)]\n{}\n#[path={:?}] mod enum_names;\nfn main() {{ for path in enum_names::names::<Event>(\"exact_engine_api::Event\").into_iter().chain(enum_names::names::<Reply>(\"exact_engine_api::Reply\")) {{ println!(\"{{path}}\"); }} }}",
             declaration(source, "Event"), declaration(source, "Reply"), root().join("engine/api/tests/completions/enum_names.rs")
         );
         let result = crate::borrowing::probe(&probe, &format!("census-{name}-{seed}"), cfgs, true);
         assert!(result.status.success(), "{name}: {}", String::from_utf8_lossy(&result.stderr));
         let mut found = current();
-        found.retain(|p| !p.starts_with("exact_engine_api::Event::") && !p.starts_with("exact_engine_api::Reply::") && !p.starts_with("exact_scene::NativeEvent::"));
+        found.retain(|p| !p.starts_with("exact_engine_api::Event::") && !p.starts_with("exact_engine_api::Reply::") && !p.starts_with("exact_scene::NativeEvent::") && !p.starts_with("exact_engine_api::Draws::"));
         found.extend(String::from_utf8(result.stdout).unwrap().lines().map(String::from));
         if found.contains("exact_engine_api::Event::Native") {
             found.extend(scene_kinds("native_events", "NativeEvent"));
+        }
+        if cfgs.iter().any(|cfg| cfg == "exact_canvas_draw") {
+            found.extend(drawing_methods());
         }
         (name.clone(), found)
     }).collect()

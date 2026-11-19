@@ -21,6 +21,38 @@ fn sources() -> Sources {
         ),
     ]
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Door {
+    Default,
+    CanvasDraw,
+}
+
+impl Door {
+    fn includes(self, attrs: &[syn::Attribute]) -> bool {
+        attrs
+            .iter()
+            .filter(|attr| attr.path().is_ident("cfg"))
+            .all(|attr| {
+                let predicate = attr.parse_args::<syn::Meta>().unwrap();
+                // The wire description already records native events as a guarded shape.
+                // Only the Canvas 2D selection changes which description is in force.
+                if predicate.path().is_ident("exact_canvas_draw") {
+                    self == Self::CanvasDraw
+                } else if let syn::Meta::List(list) = predicate {
+                    if list.path.is_ident("not") && list.tokens.to_string() == "exact_canvas_draw" {
+                        return self == Self::Default;
+                    }
+                    assert!(
+                        !list.tokens.to_string().contains("exact_canvas_draw"),
+                        "declare how the door inventory selects this Canvas 2D predicate"
+                    );
+                    true
+                } else {
+                    true
+                }
+            })
+    }
+}
 struct StripDocs;
 impl Fold for StripDocs {
     fn fold_attributes(&mut self, attrs: Vec<syn::Attribute>) -> Vec<syn::Attribute> {
@@ -93,10 +125,24 @@ struct Declaration {
     refs: BTreeSet<String>,
     exported: bool,
 }
-fn declarations(sources: &Sources) -> BTreeMap<String, Declaration> {
+fn declarations(sources: &Sources, door: Door) -> BTreeMap<String, Declaration> {
     let mut raw = Vec::new();
     for (scope, source) in sources {
-        let parsed = syn::parse_file(source).unwrap();
+        let mut parsed = syn::parse_file(source).unwrap();
+        parsed.items.retain(|item| {
+            let attrs = match item {
+                syn::Item::Mod(item) => &item.attrs,
+                syn::Item::Use(item) => &item.attrs,
+                syn::Item::Enum(item) => &item.attrs,
+                syn::Item::Struct(item) => &item.attrs,
+                syn::Item::Type(item) => &item.attrs,
+                syn::Item::Trait(item) => &item.attrs,
+                syn::Item::Impl(item) => &item.attrs,
+                syn::Item::Macro(item) => &item.attrs,
+                _ => return true,
+            };
+            door.includes(attrs)
+        });
         let mut uses = BTreeMap::new();
         for item in &parsed.items {
             if let syn::Item::Use(u) = item {
@@ -116,6 +162,12 @@ fn declarations(sources: &Sources) -> BTreeMap<String, Declaration> {
             .collect();
         let mut exports = 0;
         for mut item in parsed.items {
+            if let syn::Item::Enum(item) = &mut item {
+                item.variants = std::mem::take(&mut item.variants)
+                    .into_pairs()
+                    .filter(|pair| door.includes(&pair.value().attrs))
+                    .collect();
+            }
             if let syn::Item::Struct(model) = &mut item {
                 if model.ident == "Model" {
                     model.fields = match model.fields.clone() {
@@ -295,10 +347,14 @@ fn declarations(sources: &Sources) -> BTreeMap<String, Declaration> {
         })
         .collect()
 }
-fn inventory(sources: &Sources, table: &toml::Value) -> (BTreeMap<String, String>, Vec<String>) {
-    let all = declarations(sources);
+fn inventory(
+    sources: &Sources,
+    table: &toml::Value,
+    door: Door,
+) -> (BTreeMap<String, String>, Vec<String>) {
+    let all = declarations(sources, door);
     let excludes = table["door_excluded"].as_table().unwrap();
-    let roots = [
+    let mut roots = vec![
         "api::Call",
         "api::Reply",
         "model::Capability",
@@ -307,6 +363,14 @@ fn inventory(sources: &Sources, table: &toml::Value) -> (BTreeMap<String, String
         "location::Refusal",
         "model::Model",
     ];
+    if door == Door::CanvasDraw {
+        roots.extend([
+            "api::drawing",
+            "api::Draws",
+            "api::DrawSession",
+            "api::DrawIncarnation",
+        ]);
+    }
     let mut selected: BTreeSet<String> = roots.iter().map(|s| s.to_string()).collect();
     selected.extend(all.keys().filter(|n| n.contains("::export#")).cloned());
     loop {
@@ -368,9 +432,12 @@ fn inventory(sources: &Sources, table: &toml::Value) -> (BTreeMap<String, String
     }
     (actual, errors)
 }
-fn differences(sources: &Sources, table: &toml::Value) -> Vec<String> {
-    let (actual, mut errors) = inventory(sources, table);
-    let described = table["door_declaration"].as_table().unwrap();
+fn differences(sources: &Sources, table: &toml::Value, door: Door) -> Vec<String> {
+    let (actual, mut errors) = inventory(sources, table, door);
+    let mut described = table["door_declaration"].as_table().unwrap().clone();
+    if door == Door::CanvasDraw {
+        described.extend(table["door_canvas_draw"].as_table().unwrap().clone());
+    }
     for (name, shape) in &actual {
         if described.get(name).and_then(toml::Value::as_str) != Some(shape) {
             errors.push(format!(
@@ -383,24 +450,68 @@ fn differences(sources: &Sources, table: &toml::Value) -> Vec<String> {
     }
     errors
 }
+fn canvas_sources() -> Sources {
+    let mut sources = sources();
+    sources.push(("api", include_str!("../../api/src/drawing.rs").into()));
+    sources
+}
+
 #[test]
 fn door_fields_match_description() {
     let table: toml::Value = include_str!("../tables/call.toml").parse().unwrap();
-    let errors = differences(&sources(), &table);
-    if !errors.is_empty() {
-        let (actual, _) = inventory(&sources(), &table);
-        eprintln!(
-            "INVENTORY_BEGIN\n{}\nINVENTORY_END",
-            toml::to_string(&actual).unwrap()
-        );
+    for (door, sources) in [
+        (Door::Default, sources()),
+        (Door::CanvasDraw, canvas_sources()),
+    ] {
+        let errors = differences(&sources, &table, door);
+        if !errors.is_empty() {
+            let (mut actual, _) = inventory(&sources, &table, door);
+            if door == Door::CanvasDraw {
+                let base = table["door_declaration"].as_table().unwrap();
+                actual.retain(|name, shape| {
+                    base.get(name).and_then(toml::Value::as_str) != Some(shape)
+                });
+            }
+            eprintln!(
+                "INVENTORY_BEGIN\n{}\nINVENTORY_END",
+                toml::to_string(&actual).unwrap()
+            );
+        }
+        assert!(errors.is_empty(), "{}", errors.join("\n"));
     }
-    assert!(errors.is_empty(), "{}", errors.join("\n"));
 }
+
+#[test]
+fn seeded_canvas_draw_changes_are_refused_in_the_selected_door() {
+    let table: toml::Value = include_str!("../tables/call.toml").parse().unwrap();
+    let mut sources = canvas_sources();
+    let draw = &mut sources.last_mut().unwrap().1;
+    *draw = support_replace(draw, "pub wants_frame: bool,", "pub wants_frame: u64,");
+    let errors = differences(&sources, &table, Door::CanvasDraw);
+    assert_eq!(
+        errors,
+        ["api::DrawList: declaration, attributes, bounds or resolved types differ"]
+    );
+    eprintln!("refused selected door seed: {}", errors.join("; "));
+
+    let mut sources = self::sources();
+    let api = &mut sources[0].1;
+    *api = support_replace(api, "    #[cfg(exact_canvas_draw)]\n    Drawn", "    Drawn");
+    let errors = differences(&sources, &table, Door::Default);
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.starts_with("api::Reply: declaration")),
+        "{errors:?}"
+    );
+    eprintln!("refused default door seed: {}", errors.join("; "));
+}
+
 #[test]
 fn declarations_themselves_cannot_escape_the_door_check() {
     let table: toml::Value = include_str!("../tables/call.toml").parse().unwrap();
     let original = sources();
-    assert!(differences(&original, &table).is_empty());
+    assert!(differences(&original, &table, Door::Default).is_empty());
     let mut mutations = vec![
         (
             0,
@@ -459,7 +570,7 @@ fn declarations_themselves_cannot_escape_the_door_check() {
     for (i, mutant) in mutations {
         let mut sources = original.clone();
         sources[i].1 = mutant;
-        let errors = differences(&sources, &table);
+        let errors = differences(&sources, &table, Door::Default);
         assert!(!errors.is_empty(), "Rust declaration mutation escaped");
         eprintln!("refused declaration seed: {}", errors.join("; "));
     }
@@ -502,7 +613,7 @@ fn seeded_macro_unresolved_checkpoint_and_model_identity_changes_are_refused() {
     for (i, mutation) in mutations {
         let mut changed = original.clone();
         changed[i].1 = mutation;
-        let errors = differences(&changed, &table);
+        let errors = differences(&changed, &table, Door::Default);
         assert!(!errors.is_empty(), "door declaration seed escaped");
         eprintln!("refused door seed: {}", errors.join("; "));
     }
@@ -512,10 +623,10 @@ fn seeded_macro_unresolved_checkpoint_and_model_identity_changes_are_refused() {
         "pub struct Call<C> {",
         "pub struct Call<C> {pub unresolved: UnknownRecord,",
     );
-    let (actual, _) = inventory(&changed, &table);
+    let (actual, _) = inventory(&changed, &table, Door::Default);
     let mut rerecorded = table.clone();
     rerecorded["door_declaration"] = toml::Value::try_from(actual).unwrap();
-    let errors = differences(&changed, &rerecorded);
+    let errors = differences(&changed, &rerecorded, Door::Default);
     assert!(
         errors
             .iter()

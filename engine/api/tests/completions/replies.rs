@@ -221,3 +221,70 @@ fn completion_failed_replies_use_the_same_admission_policy() {
         .unwrap();
     }
 }
+
+#[cfg(exact_canvas_draw)]
+pub fn draws_cannot_answer_http() {
+    fn check<E: Inspect>(engine: E) {
+        let mut drive = Drive::new(engine);
+        let capability = http(&mut drive.e).pop().unwrap();
+        let reply = Reply::Drawn(Ok(DrawList {
+            lists: vec![],
+            wants_frame: false,
+        }));
+        assert_eq!(drive.e.deliver(&capability, reply), Verdict::CommitRefused);
+        drive.usable();
+    }
+    check(interim(SOURCE, 7));
+    check(shell(SOURCE, 7));
+}
+
+#[cfg(exact_canvas_draw)]
+pub fn draw_identity_matrix() {
+    use exact_engine_interim::{Calling, Declared, Drawing, Interim, DEFAULT_VIEWPORT};
+    const SOURCE: &str = include_str!("drawing.contract");
+    let make = |session| {
+        let bytes = contract::compile(SOURCE).unwrap().encode();
+        let core = Calling::<Declared>::new(
+            &bytes,
+            session,
+            Box::new(Fixed),
+            DEFAULT_VIEWPORT,
+            Interim::required_links(&bytes).unwrap(),
+        )
+        .unwrap();
+        let mut e = Drawing::new(
+            core,
+            DrawSession::new(session).advance(),
+            &["rectangle"],
+            2.,
+        )
+        .unwrap();
+        e.open("/").unwrap();
+        e
+    };
+    let reply = || {
+        Reply::Drawn(Ok(DrawList {
+            lists: vec![],
+            wants_frame: false,
+        }))
+    };
+    let mut e = make(7);
+    let a = e.take_draws().unwrap().remove(0);
+    let foreign = make(8).take_draws().unwrap().remove(0);
+    assert_eq!(a.identity.version, foreign.identity.version);
+    assert_eq!(
+        e.deliver(&foreign.capability, reply()),
+        Verdict::WrongSession
+    );
+    assert_eq!(press(&mut e, "bump"), Verdict::Accepted);
+    assert_eq!(e.deliver(&a.capability, reply()), Verdict::StaleGeneration);
+    let b = e.take_draws().unwrap().remove(0);
+    assert_eq!(press(&mut e, "hide"), Verdict::Accepted);
+    assert_eq!(e.deliver(&b.capability, reply()), Verdict::OwnerGone);
+    assert!(e
+        .take_canvas_revision()
+        .unwrap()
+        .unwrap()
+        .drawings
+        .is_empty());
+}

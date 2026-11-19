@@ -131,6 +131,16 @@ impl<D: super::DataSource> Runner<D> {
         &self.held.asked
     }
 
+    #[cfg(exact_canvas_draw)]
+    pub(super) fn restore_draw_appearance(&mut self, appearance: (Option<Value>, Option<Value>)) {
+        (self.held.asked.scheme, self.held.asked.root) = appearance;
+    }
+
+    #[cfg(all(exact_canvas_draw, exact_native))]
+    pub(super) fn restore_canvas_asked(&mut self, asked: Asked) {
+        self.held.asked = asked;
+    }
+
     /// The app's `setMode(axis, value)` on an axis the host holds: kept as
     /// asked, and not applied. Whether it was held.
     pub(super) fn held_mode(&mut self, axis: &str, value: &str) -> bool {

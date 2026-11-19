@@ -262,6 +262,8 @@ impl ResourceState {
 enum Seed<'a> {
     /// The plan's initial state.
     Fresh,
+    #[cfg(exact_canvas_draw)]
+    CanvasDraws(&'a std::collections::BTreeSet<String>),
     /// Fresh state evaluated at the supplied render clock.
     At(f64),
     /// A reload's carried state (LLP 1007 §6).
@@ -435,6 +437,8 @@ pub struct Runner<D: DataSource> {
     reuse: bool,
     /// The 2D canvases (LLP 1056 D4), when Canvas 2D is linked.
     canvases: Option<Box<dyn canvas2d::CanvasEngine>>,
+    #[cfg(exact_canvas_draw)]
+    selected_draws: Option<canvas2d::Selected>,
     canvas_owner: std::sync::Arc<()>,
     canvas_captures: Vec<(
         crate::Request,
@@ -731,6 +735,8 @@ impl<D: DataSource> Runner<D> {
         };
         let now_ms = match seed {
             Seed::Fresh => crate::time::launch_clock(),
+            #[cfg(exact_canvas_draw)]
+            Seed::CanvasDraws(_) => crate::time::launch_clock(),
             Seed::At(now_ms) => now_ms,
             Seed::Carried(carried) => carried.now_ms,
             Seed::Checkpoint(checkpoint) => checkpoint.now_ms,
@@ -925,6 +931,8 @@ impl<D: DataSource> Runner<D> {
             shown: Default::default(),
             reuse: false,
             canvases: links.canvas.map(|engine| engine()),
+            #[cfg(exact_canvas_draw)]
+            selected_draws: canvas2d::Selected::from_seed(seed),
             canvas_owner: std::sync::Arc::new(()),
             canvas_captures: Vec::new(),
             pending: Vec::new(),
@@ -1359,6 +1367,8 @@ impl<D: DataSource> Runner<D> {
         self.ids
             .sites()
             .filter(|(view, node)| {
+                #[cfg(all(exact_canvas_draw, exact_native, debug_assertions))]
+                self.count_canvas_handler_site();
                 self.plan.node(*node).handlers.len > 0 && self.kernel.node(*view).is_some()
             })
             .map(|(view, node)| {

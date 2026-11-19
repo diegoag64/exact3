@@ -126,3 +126,8 @@ pub fn args_json(args: &[u8]) -> String {
     }
     out
 }
+
+#[cfg(exact_canvas_draw)]
+mod drawing;
+#[cfg(exact_canvas_draw)]
+pub use drawing::{DrawCarrier, DrawWork};

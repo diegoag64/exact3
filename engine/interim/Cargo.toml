@@ -25,6 +25,8 @@ contract = { path = "../../contract/cli" }
 serde_json = "1"
 
 [dev-dependencies]
+exact-canvas-fixture = { path = "../carrier/tests/fixtures/rectangle" }
+exact-engine-carrier = { path = "../carrier" }
 tempfile = "3"
 toml = "0.8"
 exact-engine-images = { path = "../images" }
@@ -41,4 +43,4 @@ name = "all-host"
 path = "tests/fixtures/all_host.rs"
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_native)', 'cfg(exact_vectors)', 'cfg(exact_app_calls)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_canvas_draw)', 'cfg(exact_native)', 'cfg(exact_vectors)', 'cfg(exact_app_calls)'] }

@@ -39,3 +39,6 @@ contract-lower = { path = "../contract/lower" }
 
 [target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dev-dependencies]
 exact-engine-cost = { path = "../engine/cost" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_canvas_draw)', 'cfg(exact_native)'] }

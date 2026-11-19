@@ -153,6 +153,9 @@ pub enum Reply {
     /// gave none. The engine checks the value against the source row's type; a value of another
     /// type, or this reply to other work, is a refused commit that spends the capability.
     Called(Result<Vec<u8>, CallFailure>),
+    /// A Canvas 2D result, delivered to the capability released with its draw request.
+    #[cfg(exact_canvas_draw)]
+    Drawn(Result<DrawList, DrawFailure>),
 }
 /// An app source asked as work (LLP 1172.005 E20): a function of the app's own data module,
 /// named by a `plan.sources` row that no `fetches` or `modules` row answers and the runner does
@@ -285,3 +288,8 @@ pub trait Calls: Engine {
     /// Drain released calls, in order. Each has its own capability, even for equal arguments.
     fn take_calls(&mut self) -> Vec<Call<Self::Capability>>;
 }
+
+#[cfg(exact_canvas_draw)]
+mod drawing;
+#[cfg(exact_canvas_draw)]
+pub use drawing::*;

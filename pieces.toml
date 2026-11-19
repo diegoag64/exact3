@@ -717,8 +717,11 @@ grow = [
   [72, "The selected calling engine uses styled platform measurement and the same live clock and deadline as the ordinary engine."],
   [87, "Separate pending and finished tickets in the calling engine and count its actual cancellation visits."],
   [-3, "Borrow the last calling turn directly for the selected listener."],
+  [829, "Carry selected Canvas 2D draw intents, admit their input versions and publish completed command lists with the scene."],
   [68, "Resolve companion scrolls with a fresh scene walk and record accepted or dropped reports through the interim turn."],
   [17, "Compare the live and published companion scenes with the same selected facts before accepting an offset."],
+  [119, "Republish live canvases after refusal, compare draw epochs and resolved style, partition GPU output, and count retained canvas and native visits."],
+  [217, "Selected drawing keeps shown input stamps and session incarnation authority, and settles only the drawing inputs affected by accepted turns."],
 ]
 # +39: the development screen read and the state read (root paths in, persisted values out),
 # generic over the engine so an app that never asks links none of it; the evaluator is the session's.
@@ -754,6 +757,8 @@ interface = "engine/carrier/src/lib.rs"
 ceiling = 335
 grow = [
   [23, "Each carrier writes on an interruptible worker and reports failures through the answer channel."],
+  [115, "Post selected Canvas 2D requests to a worker that runs the data crate through the draw ABI and owns its recorders."],
+  [47, "Carry the resolved drawing environment and settle current and queued capabilities when a selected executor unwinds or closes."],
 ]
 
 [[piece]]

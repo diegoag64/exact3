@@ -1,0 +1,14 @@
+prepare = "cargo build -p exact-engine-interim && env RUSTFLAGS='--cfg exact_canvas_draw' cargo test -p exact-engine-interim --test drawing --no-run"
+check = "env RUSTFLAGS='--cfg exact_canvas_draw' cargo test -p exact-engine-interim --test drawing -- --exact whole_scene_recovery_repaints_both_canvases_from_fresh_recorders reopening_refuses_an_old_reply_even_when_node_and_version_repeat a_retired_reply_never_visits_other_draw_records draw_registry_and_native_preprocessing_have_measured_visit_bounds"
+measured_ms = 207
+budget_ms = 500
+readings_ms = [202, 204, 204, 202, 207]
+builds = "The selected test compiles a separate Canvas 2D configuration."
+exclusive = ["build-directory"]
+gate = true
+
+package = "exact-engine-interim"
+
+paths = ["engine/api", "engine/carrier", "engine/interim", "logic/abi", "runner/src/runner/canvas2d.rs", "runner/src/runner/canvas2d"]
+
+reason = "A selected drawer checks whole-scene repaint, retired replies and the cost of steady turns through the same carrier and completion door."

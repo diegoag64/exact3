@@ -1,0 +1,8 @@
+[package]
+name = "exact-canvas-fixture"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+exact-runner = { path = "../../../../../runner" }

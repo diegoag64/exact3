@@ -344,6 +344,21 @@ struct Record {
     drawn_in: Option<(Option<Rgba>, bool)>,
 }
 
+#[cfg(exact_canvas_draw)]
+impl Record {
+    // A parked draw belongs to its committed node, generation, arguments, box and scale.
+    fn retire_generation(&mut self, retired: &mut Vec<(u64, u32)>) {
+        retired.push((self.lifetime, self.generation));
+        self.generation += 1;
+        self.applied_seq = 0;
+        self.fresh = true;
+        self.ctx = Context2d::new();
+        self.gradients.clear();
+        self.in_flight = None;
+        self.framed_at = None;
+    }
+}
+
 /// Every 2D canvas the runner draws.
 #[derive(Default)]
 struct Canvases {
@@ -499,6 +514,10 @@ impl CanvasEngine for Canvases {
             }
             match self.records.get_mut(&u.view) {
                 Some(r) if r.surface == u.name => {
+                    #[cfg(exact_canvas_draw)]
+                    if r.in_flight.is_some() && (r.args != u.values || r.names != u.names) {
+                        r.retire_generation(&mut self.retired);
+                    }
                     r.args = u.values;
                     r.names = u.names;
                     r.causes = r.causes.with(Causes::ARGS);
@@ -605,9 +624,10 @@ impl CanvasEngine for Canvases {
                 && (b.stretch || b.scale == next.scale)
         });
         r.refused = refusal;
+        #[cfg(exact_canvas_draw)]
+        let same = same && r.in_flight.is_none();
         if same {
-            // A CSS change that rounds to the same store is not a new
-            // generation, but the coordinate space may still move.
+            // Keep the backing and update its logical coordinates.
             if let Some(b) = r.backing.as_mut() {
                 b.width = next.width;
                 b.height = next.height;
@@ -616,6 +636,11 @@ impl CanvasEngine for Canvases {
         }
         let had = r.backing.is_some();
         r.backing = Some(next);
+        #[cfg(exact_canvas_draw)]
+        if !had {
+            r.fresh = true;
+            return;
+        }
         if had {
             self.retired.push((r.lifetime, r.generation));
             r.generation += 1;
@@ -1123,6 +1148,11 @@ impl<D: DataSource> Runner<D> {
         if updates.is_empty() {
             return;
         }
+        #[cfg(exact_canvas_draw)]
+        let updates = match &mut self.selected_draws {
+            Some(draws) => draws.partition(updates),
+            None => updates,
+        };
         let now = self.now_ms;
         let rest = match self.canvases.as_mut() {
             Some(c) => {
@@ -1178,6 +1208,18 @@ impl<D: DataSource> Runner<D> {
             int(exact_kernel::PropId::BitmapHeight),
         );
         (w.is_some() || h.is_some()).then(|| (w.unwrap_or(300), h.unwrap_or(150)))
+    }
+
+    /// The page's effective colour scheme before subtree overrides.
+    #[cfg(exact_canvas_draw)]
+    pub fn canvas_drawing_dark(&self) -> bool {
+        self.page_dark()
+    }
+
+    /// The resolved colour and direction inherited by a Canvas 2D recorder.
+    #[cfg(exact_canvas_draw)]
+    pub fn canvas_drawing_style(&self, view: ViewId, dark: bool) -> (Option<Rgba>, bool) {
+        canvas_node_style(&self.kernel, view, dark)
     }
 
     /// A canvas's getContext settings (LLP 1100 D12a); an unknown value is the
@@ -1414,3 +1456,8 @@ fn canvas_node_style(
         rtl,
     )
 }
+
+#[cfg(exact_canvas_draw)]
+mod selected;
+#[cfg(exact_canvas_draw)]
+pub(super) use selected::Selected;

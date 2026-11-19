@@ -293,6 +293,47 @@ fn a_later_reply_applies_only_with_live_stamps() {
         .any(|l| !l.fresh && l.animating));
 }
 
+#[cfg(exact_canvas_draw)]
+#[test]
+fn a_parked_draw_is_retired_when_its_arguments_change() {
+    let (mut r, log) = boot();
+    let view = r.canvas_views()[0];
+    r.set_canvas_geometry(view, geometry(100.0, 50.0, 2.0));
+    r.draw_canvases(&|_| true);
+    r.take_canvas_lists();
+
+    log.borrow_mut().later = true;
+    r.act("bump", vec![]).unwrap();
+    r.draw_canvases(&|_| true);
+    let (life, generation, seq) = log.borrow().parked[0];
+    r.act("bump", vec![]).unwrap();
+
+    let ctx = Context2d::new();
+    ctx.fill_rect(0.0, 0.0, 2.0, 2.0);
+    let verdict = r.canvas_reply(
+        life,
+        generation,
+        seq,
+        DrawReply {
+            lists: ctx.take_lists(),
+            ..Default::default()
+        },
+    );
+    let lists = r.take_canvas_lists().len();
+    eprintln!("verdict={verdict:?}, lists={lists}");
+    assert!(matches!(verdict, Err(reason) if reason.ends_with("is stale")));
+    assert_eq!(lists, 0);
+
+    log.borrow_mut().later = false;
+    r.draw_canvases(&|_| true);
+    assert_eq!(log.borrow().retired, [(life, generation)]);
+    let lists = r.take_canvas_lists();
+    assert!(lists[0].fresh);
+    assert_eq!(lists[0].generation, generation + 1);
+    let records = list::records(&lists[1].lists[0]).unwrap();
+    assert_eq!(records[0].at(4), 1.0, "the retired recorder is dropped");
+}
+
 /// A list that does not read starts a new generation and draws it once
 /// more; a source that keeps replying so is not asked again until
 /// something else changes, so a host drawing whenever one is owed

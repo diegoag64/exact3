@@ -655,6 +655,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-canvas-fixture"
+version = "0.1.0"
+dependencies = [
+ "exact-runner",
+]
+
+[[package]]
 name = "exact-cli"
 version = "0.1.0"
 dependencies = [
@@ -760,7 +767,9 @@ dependencies = [
 name = "exact-engine-carrier"
 version = "0.1.0"
 dependencies = [
+ "exact-canvas-fixture",
  "exact-engine-api",
+ "exact-logic-abi",
  "exact-runner",
  "serde",
  "serde_json",
@@ -821,7 +830,9 @@ dependencies = [
  "contract",
  "contract-lower",
  "contract-syntax",
+ "exact-canvas-fixture",
  "exact-engine-api",
+ "exact-engine-carrier",
  "exact-engine-host",
  "exact-engine-images",
  "exact-engine-slice",

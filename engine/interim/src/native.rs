@@ -10,6 +10,9 @@ impl<S: Answering> Interim<S> {
         let mut stack = k.roots();
         let mut ids = vec![];
         while let Some(id) = stack.pop() {
+            #[cfg(all(exact_canvas_draw, debug_assertions))]
+            self.draw_native_visits
+                .update(|[nodes, rows]| [nodes + 1, rows]);
             let n = k.node(id).ok_or("native layout node disappeared")?;
             stack.extend(n.children());
             if n.props.str(exact_kernel::PropId::SemanticTag) == Some("dialog") {
@@ -22,6 +25,9 @@ impl<S: Answering> Interim<S> {
         let mut stack = k.roots();
         let mut covers = vec![];
         while let Some(id) = stack.pop() {
+            #[cfg(all(exact_canvas_draw, debug_assertions))]
+            self.draw_native_visits
+                .update(|[nodes, rows]| [nodes + 1, rows]);
             let n = k.node(id).ok_or("native route disappeared")?;
             stack.extend(n.children());
             if n.props.contains(exact_kernel::PropId::NavigationKey) {
@@ -61,7 +67,16 @@ impl<S: Answering> Interim<S> {
         self.runner
             .as_ref()
             .map(|r| {
-                r.handlers()
+                #[cfg(all(exact_canvas_draw, debug_assertions))]
+                let handlers = {
+                    let handlers = r.handlers();
+                    self.draw_native_visits
+                        .update(|[nodes, rows]| [nodes, rows + handlers.len()]);
+                    handlers
+                };
+                #[cfg(not(all(exact_canvas_draw, debug_assertions)))]
+                let handlers = r.handlers();
+                handlers
                     .iter()
                     .filter(|(_, h)| h.contains(&exact_plan::EventKind::Press))
                     .map(|(id, _)| *id)
@@ -111,6 +126,13 @@ impl<S: Answering> Interim<S> {
                     .handlers_of(target.node)
                     .contains(&exact_plan::EventKind::Cancel)
                 {
+                    #[cfg(exact_canvas_draw)]
+                    if self.draw_surfaces.is_some() {
+                        runner.dispatch_canvas_cancel(target.node).map(|_| ())
+                    } else {
+                        runner.dispatch(target.node, Raw::Cancel).map(|_| ())
+                    }
+                    #[cfg(not(exact_canvas_draw))]
                     runner.dispatch(target.node, Raw::Cancel).map(|_| ())
                 } else {
                     Ok(())

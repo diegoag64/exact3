@@ -73,6 +73,8 @@ impl Compared {
                 message,
             },
             Reply::Called(_) => unreachable!("the shell issues no app calls"),
+            #[cfg(exact_canvas_draw)]
+            Reply::Drawn(_) => unreachable!("the shell issues no canvas draws"),
         };
         self.runner.fulfill(work.1, outcome).unwrap();
         self.shell.deliver(&work.0, reply)

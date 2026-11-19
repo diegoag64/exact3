@@ -31,3 +31,6 @@ exact-explore = { path = "../../explore" }
 [[example]]
 name = "shell-core-host"
 path = "tests/fixtures/core_host.rs"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_canvas_draw)'] }

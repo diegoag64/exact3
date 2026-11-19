@@ -77,6 +77,10 @@ fn closed_reply(reply: exact_engine_api::Reply) {
         Reply::Called(result) => {
             let _ = result;
         }
+        #[cfg(exact_canvas_draw)]
+        Reply::Drawn(result) => {
+            let _ = result;
+        }
     }
 }
 
@@ -104,6 +108,7 @@ fn completion_matrix() {
         // Equal protocol rows share a running acceptance check. Their scope and status
         // remain separate: a possible browser carrier is not a carried browser host.
         let (group, compares) = match row.kind.as_str() {
+            "executor reply" if row.id == "x-draw" => ("draws", [true, true, true]),
             "one-shot reply" | "executor reply" | "browser reply" => {
                 ("replies", [true, false, false])
             }
@@ -135,6 +140,11 @@ fn completion_matrix() {
             match group {
                 #[cfg(exact_native)]
                 "native" => native::completion_native_identity_matrix(),
+                #[cfg(exact_canvas_draw)]
+                "draws" => {
+                    replies::draws_cannot_answer_http();
+                    replies::draw_identity_matrix();
+                }
                 "replies" => { replies::reply_identity_matrix(); replies::issuing_exposes_work_and_never_runs_a_reply_inline(); }
                 "clock" => { clock::completion_deadlines_use_both_seek_and_platform_monotonic_clocks(); clock::completion_known_clock_has_no_session_or_arming_generation(); clock::completion_shell_names_clock_and_scroll_as_unimplemented_and_stays_usable(); }
                 "images" => images::completion_image_observations_compare_identity_and_keep_the_session_usable(),
@@ -158,5 +168,21 @@ fn completion_matrix() {
             row.id, row.interim, row.shell
         );
     }
-    assert_eq!(tested.len(), if cfg!(exact_native) { 7 } else { 6 });
+    assert_eq!(
+        tested.len(),
+        6 + usize::from(cfg!(exact_native)) + usize::from(cfg!(exact_canvas_draw)),
+    );
+}
+
+#[test]
+fn drawing_reply_selection_matches_the_build_configuration() {
+    let replies = inventory::receivers::current();
+    assert_eq!(
+        replies.contains("exact_engine_api::Reply::Drawn"),
+        cfg!(exact_canvas_draw),
+    );
+    assert_eq!(
+        replies.contains("exact_engine_api::Draws::take_draws"),
+        cfg!(exact_canvas_draw),
+    );
 }

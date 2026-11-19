@@ -1,0 +1,13 @@
+prepare = "cargo build -p exact-engine-interim && env RUSTFLAGS='--cfg exact_canvas_draw --cfg exact_native' cargo test -p exact-engine-interim -p exact-engine-carrier --lib --test drawing --test drawing_awaited --no-run"
+check = "env RUSTFLAGS='--cfg exact_canvas_draw --cfg exact_native' cargo test -p exact-engine-interim -p exact-engine-carrier --lib --test drawing --test drawing_awaited"
+builds = "The selected test compiles a separate Canvas 2D configuration."
+exclusive = ["build-directory"]
+gate = false
+platform = "linux"
+hourly_seconds = 1.038
+
+package = "exact-engine-interim"
+
+paths = ["engine/api", "engine/carrier", "engine/interim", "logic/abi", "runner/src/runner/canvas2d.rs", "runner/src/runner/canvas2d", "runner/src/runner/commit.rs", "runner/src/runner/held.rs"]
+
+reason = "The full selected suites exercise the native cancel gate and visit bounds, mixed GPU routing, and the carrier failure cases."

@@ -305,6 +305,10 @@ impl Shell {
             Reply::Called(_) => {
                 return Err("the shell issues no app calls: answer HTTP work".into())
             }
+            #[cfg(exact_canvas_draw)]
+            Reply::Drawn(_) => {
+                return Err("the shell issues no canvas draws: answer HTTP work".into())
+            }
         };
         let result = if self.plan.fetch_named(source).is_some() {
             decode_source_reply(&self.plan, ty, source, outcome).map_err(|error| {
