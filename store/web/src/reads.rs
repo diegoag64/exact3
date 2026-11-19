@@ -1,5 +1,5 @@
 use crate::rows::Rows;
-use crate::run::{DataBlock, Run};
+use crate::run::Cursor;
 use crate::WebStore;
 use exact_store_api::{validate_key, Range, Refusal, Value};
 use exact_store_files::FileLayer;
@@ -21,28 +21,32 @@ impl<F: FileLayer> WebStore<F> {
         if let Some(value) = self.memory_row(key) {
             return Ok(value.map(<[u8]>::to_vec));
         }
-        if let Some((run, index)) = self
-            .run
-            .as_ref()
-            .and_then(|run| Some((run, run.point_block(key)?)))
-        {
-            #[cfg(test)]
-            if self.defect == crate::checks::Defect::ExtraPointBlock {
-                self.read_block(run, index)?;
-            }
-            let mut files = self.files.try_borrow_mut().map_err(|_| Refusal::Busy)?;
-            let mut answer = [None];
-            run.read_points(
-                &mut *files,
-                &[(index, key, 0)],
-                &mut answer,
-                #[cfg(test)]
-                self.defect,
-            )?;
-            let [answer] = answer;
-            return Ok(answer);
+        let mut answer = [None];
+        self.run_points(&[(key, 0)], &mut answer)?;
+        #[cfg(test)]
+        if self.defect == crate::checks::Defect::ExtraPointBlock {
+            self.run_points(&[(key, 0)], &mut [None])?;
         }
-        Ok(None)
+        let [answer] = answer;
+        Ok(answer)
+    }
+
+    fn run_points(
+        &self,
+        requests: &[(&[u8], usize)],
+        answers: &mut [Option<Value>],
+    ) -> Result<(), Refusal> {
+        let Some(run) = self.run.as_ref().filter(|_| !requests.is_empty()) else {
+            return Ok(());
+        };
+        let mut files = self.files.try_borrow_mut().map_err(|_| Refusal::Busy)?;
+        run.points(
+            &mut *files,
+            requests,
+            answers,
+            #[cfg(test)]
+            self.defect,
+        )
     }
 
     pub(crate) fn get_rows(&self, keys: &[&[u8]]) -> Result<Vec<Option<Value>>, Refusal> {
@@ -54,39 +58,18 @@ impl<F: FileLayer> WebStore<F> {
             validate_key(key)?;
         }
         let mut answers = vec![None; keys.len()];
-        let run = self.run.as_ref();
-        let mut requests = Vec::with_capacity(run.map_or(0, |_| keys.len()));
+        let room = self.run.as_ref().map_or(0, |_| keys.len());
+        let mut requests = Vec::with_capacity(room);
         for (position, &key) in keys.iter().enumerate() {
             if let Some(value) = self.memory_row(key) {
                 answers[position] = value.map(<[u8]>::to_vec);
-            } else if let Some(block) = run.and_then(|run| run.point_block(key)) {
-                requests.push((block, key, position));
+            } else if room != 0 {
+                requests.push((key, position));
             }
         }
-        if let Some(run) = run.filter(|_| !requests.is_empty()) {
-            sort(&mut requests);
-            let mut files = self.files.try_borrow_mut().map_err(|_| Refusal::Busy)?;
-            for group in requests.chunk_by(|left, right| left.0 == right.0) {
-                run.read_points(
-                    &mut *files,
-                    group,
-                    &mut answers,
-                    #[cfg(test)]
-                    self.defect,
-                )?;
-            }
-        }
+        sort(&mut requests);
+        self.run_points(&requests, &mut answers)?;
         Ok(answers)
-    }
-
-    fn read_block(&self, run: &Run, index: usize) -> Result<DataBlock, Refusal> {
-        let mut files = self.files.try_borrow_mut().map_err(|_| Refusal::Busy)?;
-        run.read_block(
-            &mut *files,
-            index,
-            #[cfg(test)]
-            self.defect,
-        )
     }
 
     pub(crate) fn scan(
@@ -103,18 +86,24 @@ impl<F: FileLayer> WebStore<F> {
         }
         let mut live = edits(&self.rows, range).peekable();
         let mut frozen = edits(&self.frozen, range).peekable();
-        let mut disk = self.run.as_ref().map(|run| (run, run.cursor(range)));
+        let mut disk = self
+            .run
+            .as_ref()
+            .map(|run| (run, Cursor::new(range.reverse, true)));
         let bounds = (range.lo, range.hi);
         while range.limit > 0 {
             if let Some((run, cursor)) = &mut disk {
                 loop {
-                    cursor.load(run, |index| {
-                        #[cfg(test)]
-                        if self.defect == crate::checks::Defect::ExtraRangeBlock {
-                            self.read_block(run, index)?;
-                        }
-                        self.read_block(run, index)
-                    })?;
+                    {
+                        let mut files = self.files.try_borrow_mut().map_err(|_| Refusal::Busy)?;
+                        cursor.load(
+                            run,
+                            &mut *files,
+                            bounds,
+                            #[cfg(test)]
+                            self.defect,
+                        )?;
+                    }
                     if !cursor
                         .entry()
                         .is_some_and(|(key, _)| !bounds.contains(&key))
@@ -168,7 +157,7 @@ impl<F: FileLayer> WebStore<F> {
 
 use crate::rows::Edit as Entry;
 
-// Orders a batch's requests by block, key and position in place, in at most
+// Orders a batch's requests by key and position in place, in at most
 // 3 n log2(n) comparisons. The library's sort costs the shipped module 1.5 KB
 // after compression for this one use.
 pub(crate) fn sort<T: Ord + Copy>(heap: &mut [T]) {

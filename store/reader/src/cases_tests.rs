@@ -11,7 +11,8 @@ use std::{
 };
 
 use crate::writer_tests::{
-    entries, put_record, reseal, run, run_of, shape, Entry, Files, Log, Manifest, Run, MAGIC, SLOT,
+    entries, gapped, put_record, reseal, run, run_of, shape, Entry, Files, Log, Manifest, Run,
+    MAGIC, SLOT,
 };
 use crate::{Outcome, Rule, Store};
 
@@ -21,6 +22,16 @@ pub(crate) struct Case {
     /// A file and an offset in it where one bit of `base` is flipped.
     flip: Option<(u32, usize)>,
     pub want: Outcome,
+    /// Where the case damages one page below the root of a run's index.
+    pub reads: Option<Reads>,
+}
+
+/// What a damaged page leaves to a reader that reads pages on demand: the key of a row
+/// whose read reaches the page, and a row whose read passes beside it.
+#[derive(Clone)]
+pub(crate) struct Reads {
+    pub reaches: Vec<u8>,
+    pub beside: (Vec<u8>, Vec<u8>),
 }
 
 /// Long regions are flipped at every offset that is a multiple of this from their start.
@@ -54,6 +65,7 @@ impl Cases {
             base,
             flip,
             want,
+            reads: None,
         });
     }
 }
@@ -1064,11 +1076,7 @@ fn runs(c: &mut Cases) {
     ] {
         let mut shaped = small.clone();
         shaped.bytes[small.index.start + at] ^= 1;
-        reseal(
-            &mut shaped.bytes,
-            small.index.start..small.index.end - 4,
-            small.index.end - 4,
-        );
+        let shaped = shaped.resealed();
         refused(
             c,
             &format!("a run that holds {name}"),
@@ -1151,6 +1159,108 @@ pub(crate) fn reference() -> (Files, Run, Log, Log, Store) {
     (files, run, frozen, newer, whole)
 }
 
+/// Every byte of a short region, and of a long one its last and each `STRIDE`th.
+fn each(range: core::ops::Range<usize>) -> BTreeSet<usize> {
+    let step = if range.len() > 256 { STRIDE } else { 1 };
+    let mut offsets: BTreeSet<usize> = range.clone().step_by(step).collect();
+    offsets.extend(range.end.checked_sub(1));
+    offsets
+}
+
+/// Twenty-eight rows under keys of 1,024 bytes. A block holds three of them and a page
+/// three entries, so their run has ten blocks, four leaf pages, two pages above those
+/// and a root: depth 3.
+pub(crate) fn deep() -> Vec<(Vec<u8>, Vec<u8>)> {
+    (0..28u8)
+        .map(|i| {
+            let mut key = format!("{i:02}").into_bytes();
+            key.resize(1024, b'k');
+            (key, vec![i])
+        })
+        .collect()
+}
+
+/// §7, "What reading a page verifies": a run of depth 3 with one page that fails the
+/// rule, and the rows a reader of pages on demand reaches through it and beside it.
+fn pages(c: &mut Cases) {
+    let idle = Log::new(7, 10);
+    let rows = deep();
+    let sound = run(&rows, 9);
+    let sizes: Vec<usize> = sound.pages.iter().map(|(page, _)| page.len()).collect();
+    assert_eq!(sound.blocks.len(), 10);
+    assert_eq!(
+        (sound.depth, sizes[0], sizes[4], sizes[6]),
+        (3, 3118, 3130, 2088)
+    );
+    assert_eq!(sizes.len(), 7);
+    let files = |run: &Run| with_run(run, merged(run, &[5]), &[&idle]);
+    let over = |rows: &[(Vec<u8>, Vec<u8>)]| {
+        Outcome::Store(Store {
+            rows: rows.to_vec(),
+            last_commit: 9,
+            run: Some(3),
+            logs: vec![5],
+            ..store(&[], 0)
+        })
+    };
+    c.add("a run of depth 3", files(&sound), over(&rows));
+    let reads = |reaches: usize, beside: usize| {
+        Some(Reads {
+            reaches: rows[reaches].0.clone(),
+            beside: rows[beside].clone(),
+        })
+    };
+    // Leaf page `p` begins at row `9 * p`. The first three leaves are under the first
+    // page above them and the fourth under the second. The last page is the root, which
+    // every read reaches.
+    let rows_at = [(0, 9), (9, 18), (18, 0), (27, 0), (0, 27), (27, 0)];
+    let base = Arc::new(files(&sound));
+    for (page, (span, _)) in sound.pages.iter().enumerate() {
+        for at in each(span.clone()) {
+            let name = format!("a flipped bit in page {page} of a run of depth 3 at 3:{at}");
+            c.push(&name, base.clone(), Some((3, at)), cannot(Rule::RunIndex));
+            c.0.last_mut().unwrap().reads = rows_at.get(page).and_then(|&(r, b)| reads(r, b));
+        }
+    }
+    // Each of these keeps every checksum right, so only the page rule refuses it.
+    let page = |n: usize| sound.pages[n].0.start;
+    for (name, at, from, to) in [
+        // The second entry of the first page above the leaves names the second leaf page
+        // by `09kk…k`. Its last byte falls, and the leaf page still begins at `09kk…k`.
+        (
+            "a page whose first key is not the key its parent names it by",
+            page(4) + 1042 + 18 + 1023,
+            b'k',
+            b'j',
+        ),
+        // The third entry of the second leaf page: `15kk…` becomes `19kk…`, above the
+        // key `18kk…` that names the next leaf page.
+        (
+            "a page with a key at or above the key that names the next page",
+            page(1) + 2 * 1038 + 14 + 1,
+            b'5',
+            b'9',
+        ),
+    ] {
+        let mut shaped = sound.clone();
+        assert_eq!(shaped.bytes[at], from);
+        shaped.bytes[at] = to;
+        let shaped = shaped.resealed();
+        let name = format!("a run that holds {name}");
+        c.add(&name, files(&shaped), cannot(Rule::RunIndex));
+        c.0.last_mut().unwrap().reads = reads(9, 0);
+    }
+    // Bytes that no page holds between two levels. Where the upper of the two is the
+    // root, the root's own rule refuses them. Below the root only a reading of every
+    // page finds them.
+    for (depth, rows) in [(2, &rows[..12]), (3, &rows[..])] {
+        let shaped = gapped(rows, 9, 8);
+        assert_eq!(shaped.depth, depth);
+        let name = format!("a run of depth {depth} that holds bytes between its two lowest levels");
+        c.add(&name, files(&shaped), cannot(Rule::RunIndex));
+    }
+}
+
 /// One bit flipped at each offset of each region, with the outcome the region's rule gives.
 fn flips(c: &mut Cases) {
     let (files, run, frozen, newer, whole) = reference();
@@ -1163,13 +1273,6 @@ fn flips(c: &mut Cases) {
     let mut flip = |region: &str, file: u32, at: usize, want: Outcome| {
         let name = format!("a flipped bit in {region} at {file}:{at}");
         c.push(&name, base.clone(), Some((file, at)), want);
-    };
-    // Every byte of a short region, and of a long one its last and each `STRIDE`th.
-    let each = |range: core::ops::Range<usize>| {
-        let step = if range.len() > 256 { STRIDE } else { 1 };
-        let mut offsets: BTreeSet<usize> = range.clone().step_by(step).collect();
-        offsets.extend(range.end.checked_sub(1));
-        offsets
     };
     let whole = Outcome::Store(whole);
 
@@ -1254,6 +1357,7 @@ pub(crate) fn cases() -> &'static [Case] {
         tails(&mut c);
         slots(&mut c);
         runs(&mut c);
+        pages(&mut c);
         flips(&mut c);
         c.0
     })

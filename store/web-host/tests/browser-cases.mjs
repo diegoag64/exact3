@@ -789,6 +789,10 @@ async function countMany(size, seed) {
     await populate(store, size);
     await settle(store, 'batch law never published its run');
     const keys = Array.from({length: 100}, (_, i) => keyFor((i * 17) % 22));
+    // The first batch after a publication also reads the one page of the index that names
+    // its blocks. The run holds that page afterwards, and the law is of the batch that follows.
+    const cold = await store.send('get_many', {bytes: keyPacket([...keys, [0]])});
+    if (!cold.ok) throw Error(`first batched lookup refused: ${cold.refusal.kind}`);
     const bytes = keyPacket([...keys, [0]]);
     const start = performance.now();
     const reply = await store.send('get_many', {bytes, count: true});

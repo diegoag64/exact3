@@ -617,8 +617,11 @@ fn a_put_a_delete_and_a_rewrite_reserve_the_texts_figures() {
         let data = store.run.as_ref().map_or(0, |run| run.data_bytes());
         assert!(data >= u64::from(rows) * 346 && data <= u64::from(rows) * 348);
         // A store with no row has no key to bound an index entry by.
-        let held = if rows == 0 { 18 } else { 40 + 18 };
-        let bound = |data: u64, key| data + (2 * (data / 4_092) + 2) * key + 52;
+        let held = if rows == 0 { 0 } else { 40 };
+        let bound = |data: u64, key| {
+            let blocks = 2 * (data / 4_092) + 2;
+            data + 4 * blocks + index(blocks, key) + 48
+        };
         assert_eq!(store.log.end, 4_096);
         // A strict record of one row ends at 8,192, and a unit after it at 12,288.
         let put = store.charge(8_192, 346, 40, true);
@@ -628,8 +631,8 @@ fn a_put_a_delete_and_a_rewrite_reserve_the_texts_figures() {
         assert_eq!(
             put,
             [
-                fixed + 12_288 + run + bound(data + 346, 58),
-                fixed + 2 * 4_096 + 2 * bound(data + 346, 58)
+                fixed + 12_288 + run + bound(data + 346, 40),
+                fixed + 2 * 4_096 + 2 * bound(data + 346, 40)
             ]
         );
         assert_eq!(
@@ -967,7 +970,7 @@ fn worst_case(backpressure: u64, defect: Defect) -> Result<(u64, u64, u64), &'st
     let run = store.run.as_ref().unwrap();
     let data = run.data_bytes() + store.rows.put_bytes + MAX_BATCH_BYTES as u64;
     let blocks = 2 * (data / 4_092) + 2;
-    let replacement = data + blocks * (40 + 18) + 52;
+    let replacement = data + 4 * blocks + index(blocks, 40) + 48;
     let record = log::RECORD_OVERHEAD + MAX_BATCH_BYTES;
     let end = boundary(store.log.end + log::framed_length(store.log.end, record) as u64).unwrap();
     // Now, one more unit of log follows the record. Later, the replacement stands beside
@@ -1032,4 +1035,18 @@ fn seeded_reservation_at_the_interface_key_limit() {
         worst_case(bound, Defect::WideReservation),
         Err(NOT_THE_TEXT)
     );
+}
+
+/// The text's bound on a run's index (LLP 1172.026.004 §5), written apart from the store's:
+/// a leaf entry of 14 bytes and the key for each block, then for each level of more than
+/// one page a checksum and an entry of 18 bytes and the key for each page, at the fewest
+/// entries a page of that key holds, and the root's checksum.
+fn index(blocks: u64, key: u64) -> u64 {
+    let mut bytes = blocks * (14 + key);
+    let mut pages = blocks.div_ceil(4_092 / (14 + key));
+    while pages > 1 {
+        bytes += pages * (4 + 18 + key);
+        pages = pages.div_ceil(4_092 / (18 + key));
+    }
+    bytes + 4
 }

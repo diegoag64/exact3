@@ -13,20 +13,19 @@ const BATCH_READ: &str = "batched lookup did not read exactly its distinct block
 const POINT: &str = "point lookup read more than one run block";
 const RANGE: &str = "200-row range read more than twenty run blocks";
 const COMMIT: &str = "strict commit below pressure exceeded six file calls";
-const INDEX_STORAGE: &str = "the opened index retained more than four bytes per block";
 const OPEN: &str = "open exceeded its manifest, run metadata and log reads";
 const FLUSH: &str = "maintenance exceeded its flush budget";
 const SLICE_CALLS: &str = "maintenance exceeded its file call budget";
-const SLICE: &str = "maintenance wrote past its slice";
+pub(super) const SLICE: &str = "maintenance wrote past its slice";
 const AMPLIFICATION: &str = "churn exceeded 16 bytes written per logical byte";
 
-fn key_bytes(number: u32) -> [u8; KEY_BYTES] {
+pub(super) fn key_bytes(number: u32) -> [u8; KEY_BYTES] {
     let mut key = [0; KEY_BYTES];
     key[..4].copy_from_slice(&number.to_be_bytes());
     key
 }
 
-fn batch(keys: std::ops::Range<u32>, byte: u8) -> Batch {
+pub(super) fn batch(keys: std::ops::Range<u32>, byte: u8) -> Batch {
     Batch::new(
         keys.map(|number| Operation::Put(key_bytes(number).to_vec(), vec![byte; VALUE_BYTES])),
     )
@@ -34,8 +33,8 @@ fn batch(keys: std::ops::Range<u32>, byte: u8) -> Batch {
 }
 
 #[derive(Default)]
-struct Slices {
-    publications: usize,
+pub(super) struct Slices {
+    pub(super) publications: usize,
     slices: usize,
     peak_bytes: u64,
     peak_calls: u64,
@@ -44,7 +43,11 @@ struct Slices {
 }
 
 impl Slices {
-    fn drain(&mut self, volume: &Volume, store: &mut WebStore<Volume>) -> Result<(), &'static str> {
+    pub(super) fn drain(
+        &mut self,
+        volume: &Volume,
+        store: &mut WebStore<Volume>,
+    ) -> Result<(), &'static str> {
         for _ in 0..65_536 {
             volume.serve(store);
             let prior = store.state.run;
@@ -123,11 +126,16 @@ fn law(rows: u32, defect: Defect, churn_all: bool) -> Result<(), &'static str> {
         actual_run.data_bytes(),
         u64::from(rows) * ENTRY + blocks * 4
     );
-    assert_eq!(actual_run.index.len() as u64, blocks);
+    let firsts = actual_run.blocks(&mut *store.files.borrow_mut());
+    assert_eq!(firsts.len() as u64, blocks);
+    let depth = actual_run.depth();
     let counts = &volume.counts;
     store.defect = defect;
 
+    // These counts are of a warm cache, which at its default holds every page of 64,000
+    // rows. The tree's own check counts the pages a cold or bounded cache reads.
     let key = rows / 2;
+    store.get(&key_bytes(key)).unwrap();
     counts.set(Calls::default());
     let time = Instant::now();
     assert_eq!(store.get(&key_bytes(key)), Ok(Some(vec![41; VALUE_BYTES])));
@@ -145,6 +153,7 @@ fn law(rows: u32, defect: Defect, churn_all: bool) -> Result<(), &'static str> {
         .map(|key| key.as_slice())
         .chain([&[0][..]])
         .collect::<Vec<_>>();
+    store.get_many(&keys).unwrap();
     counts.set(Calls::default());
     let time = Instant::now();
     let answers = store.get_many(&keys).unwrap();
@@ -173,6 +182,12 @@ fn law(rows: u32, defect: Defect, churn_all: bool) -> Result<(), &'static str> {
     let upper = key_bytes(key + WINDOW as u32 / 2 + 1);
     let mut range_reads = 0;
     let mut range_time = Duration::ZERO;
+    let window = Range {
+        lo: Bound::Excluded(&lower),
+        hi: Bound::Excluded(&upper),
+        ..ALL
+    };
+    store.range(window, &mut |_, _| true).unwrap();
     for reverse in [false, true] {
         counts.set(Calls::default());
         let time = Instant::now();
@@ -211,11 +226,9 @@ fn law(rows: u32, defect: Defect, churn_all: bool) -> Result<(), &'static str> {
         range_reads = range_reads.max(read.reads);
     }
 
-    let index = &store.run.as_ref().unwrap().index;
     println!(
-        "{rows} rows | index: {} blocks, {} B allocated after rewrite",
-        index.len(),
-        index.capacity()
+        "{rows} rows | index: {blocks} blocks, depth {depth}, {:?} B held in the root and the cache",
+        store.run.as_ref().unwrap().held()
     );
     for reverse in [false, true] {
         for (limit, visited, reads) in [(1, 1, 1), (usize::MAX, (2 * PER_BLOCK) as usize, 2)] {
@@ -224,8 +237,8 @@ fn law(rows: u32, defect: Defect, churn_all: bool) -> Result<(), &'static str> {
             store
                 .range(
                     Range {
-                        lo: Bound::Included(index.block(0).first),
-                        hi: Bound::Excluded(index.block(2).first),
+                        lo: Bound::Included(&firsts[0].0),
+                        hi: Bound::Excluded(&firsts[2].0),
                         reverse,
                         limit,
                     },
@@ -325,8 +338,8 @@ fn law(rows: u32, defect: Defect, churn_all: bool) -> Result<(), &'static str> {
     let run_image = std::mem::take(&mut *volume.bytes.borrow_mut());
     let log_bytes = run_image[&live].len() as u64;
     let footer = &run_image[&run.number][run.length as usize - 32..];
-    let index_at = format::u64_at(footer, 0).unwrap();
-    let index_len = format::u32_at(footer, 8).unwrap() as usize;
+    let root_len = u16::from_le_bytes([footer[4], footer[5]]) as usize;
+    let root_at = run.length - 32 - root_len as u64;
     println!("{rows} rows | get: {} block, {point_time:?} | range: {range_reads} blocks, {range_time:?} | strict: {} calls, {strict_time:?} | slices: {} calls to maintain, peak {} file calls, {} B, {} flush, {:?} | churn: {} cycles, {churn_bytes} B + {charged_padding} B padding, {amplification:.3} B/B, {churn_wall:?}",
         point.reads, strict.total(), churn.slices + initial.slices,
         churn.peak_calls.max(initial.peak_calls), churn.peak_bytes.max(initial.peak_bytes),
@@ -355,11 +368,11 @@ fn law(rows: u32, defect: Defect, churn_all: bool) -> Result<(), &'static str> {
             }
         }
         let publish = u64::from(epoch == 2);
-        if run_reads != [(0, 16), (run.length - 32, 32), (index_at, index_len)]
+        if run_reads != [(0, 16), (run.length - 32, 32), (root_at, root_len)]
             || replay_bytes > 2 * log_bytes
             || (open.lengths, open.writes, open.flushes) != (4, publish, 1 + publish)
             || open.written_bytes != publish * manifest::MAX_BYTES as u64
-            || open.read_bytes > 264 + 48 + index_len as u64 + 2 * log_bytes
+            || open.read_bytes > 264 + 48 + root_len as u64 + 2 * log_bytes
             || open.trims > 2
         {
             return Err(OPEN);
@@ -382,12 +395,9 @@ fn law(rows: u32, defect: Defect, churn_all: bool) -> Result<(), &'static str> {
             assert!(freed.bytes <= 0);
             freed.bytes.unsigned_abs()
         });
-        let index = store.run.as_ref().unwrap().index.capacity();
-        println!("{rows} rows | open epoch {epoch}: {} file calls, {} B read, {} B written, {} flushes, {open_wall:?} | logs: {log_bytes} B, index: {index} B, live memtable: {live_held} B ({memtable} B payload), frozen: {frozen_held} B ({frozen} B payload)",
+        let index = store.run.as_ref().unwrap().held();
+        println!("{rows} rows | open epoch {epoch}: {} file calls, {} B read, {} B written, {} flushes, {open_wall:?} | logs: {log_bytes} B, index: {index:?} B, live memtable: {live_held} B ({memtable} B payload), frozen: {frozen_held} B ({frozen} B payload)",
             open.total(), open.read_bytes, open.written_bytes, open.flushes);
-        if index != index_len + blocks as usize * 4 {
-            return Err(INDEX_STORAGE);
-        }
         assert_eq!(frozen, 0);
         openings.push((open.read_bytes, memtable));
     }
@@ -417,7 +427,6 @@ fn seeded_run_work(rows: u32) {
         (Defect::ExtraRangeBlock, RANGE),
         (Defect::BelowBoundMaintenance, COMMIT),
         (Defect::ExtraRunReadOnOpen, OPEN),
-        (Defect::WideIndex, INDEX_STORAGE),
         (Defect::OversizeSlice, SLICE),
         (Defect::TwoFlushSlice, FLUSH),
         (Defect::ExtraTakeoverFlush, OPEN),

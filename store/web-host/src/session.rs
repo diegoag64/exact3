@@ -145,6 +145,7 @@ pub extern "C" fn options(
                 rewrite_floor,
                 rewrite_ratio,
                 backpressure_bytes,
+                ..Options::default()
             },
         )?;
         Ok(())

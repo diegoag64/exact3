@@ -1,7 +1,7 @@
-use super::format::{boundary, damage, file_error, header, Checksum, ENTRY_HEADER, UNIT};
-use super::run::{self, BlockBuilder, Cursor, Index, Run};
+use super::format::{boundary, damage, file_error, header, ENTRY_HEADER, UNIT};
+use super::run::{self, BlockBuilder, Cursor, Run, Tree};
 use super::{advance, log, publish, required_writer, Rows, WebStore};
-use exact_store_api::Refusal;
+use exact_store_api::{Bound, Refusal};
 use exact_store_files::{FileInventory, FileLayer, FileNumber};
 use std::ops::Bound::{Excluded, Unbounded};
 
@@ -10,7 +10,6 @@ const RUN_FLUSH_BYTES: usize = 1 << 20;
 enum Stage {
     Rows,
     Index,
-    Footer { index_at: u64, index_len: u32 },
     Ready { checksum: u32 },
 }
 
@@ -25,8 +24,7 @@ pub(crate) struct Rewrite {
     after: Vec<u8>,
     cursor: Cursor,
     block: BlockBuilder,
-    index: Index,
-    index_checksum: Checksum,
+    tree: Tree,
     pending: Vec<u8>,
     written: usize,
 }
@@ -42,20 +40,16 @@ impl Rewrite {
             offset: 0,
             stage: Stage::Rows,
             after: Vec::new(),
-            cursor: Cursor::new(0..usize::MAX, false),
+            cursor: Cursor::new(false, false),
             block: BlockBuilder::default(),
-            index: Index::default(),
-            index_checksum: Checksum::default(),
+            tree: Tree::default(),
             pending: header(3),
             written: 0,
         }
     }
 
     fn queue_block(&mut self) -> Result<(), Refusal> {
-        let previous = self.index.encoded().len();
-        self.pending = std::mem::take(&mut self.block).finish(self.offset, &mut self.index)?;
-        self.index_checksum
-            .update(&self.index.encoded()[previous..]);
+        self.pending = std::mem::take(&mut self.block).finish(self.offset, &mut self.tree)?;
         Ok(())
     }
 
@@ -94,12 +88,13 @@ impl Rewrite {
             .range(Excluded(after.as_slice()), Unbounded)
             .peekable();
         while output > 0 {
-            let pending = match self.stage {
-                Stage::Footer { .. } => self.index.encoded(),
-                _ => &self.pending,
-            };
-            if self.written < pending.len() {
-                let left = &pending[self.written..];
+            #[cfg(test)]
+            if defect == super::checks::Defect::LevelInOneCall && matches!(self.stage, Stage::Index)
+            {
+                output = usize::MAX / 2;
+            }
+            if self.written < self.pending.len() {
+                let left = &self.pending[self.written..];
                 let count = output.min(left.len());
                 let next = self.offset.checked_add(count as u64).ok_or(Refusal::Full)?;
                 files
@@ -118,14 +113,13 @@ impl Rewrite {
                         break;
                     }
                     if let Some(run) = run {
-                        self.cursor.load(run, |index| {
-                            run.read_block(
-                                files,
-                                index,
-                                #[cfg(test)]
-                                defect,
-                            )
-                        })?;
+                        self.cursor.load(
+                            run,
+                            files,
+                            (Bound::Unbounded, Bound::Unbounded),
+                            #[cfg(test)]
+                            defect,
+                        )?;
                     }
                     let old = self.cursor.entry();
                     let frozen = edits.peek().copied();
@@ -179,22 +173,19 @@ impl Rewrite {
                         edits.next();
                     }
                 }
-                Stage::Index => {
-                    let index_len = self.index.seal(self.index_checksum.finish())?;
-                    self.stage = Stage::Footer {
-                        index_at: self.offset,
-                        index_len,
-                    };
-                }
-                Stage::Footer {
-                    index_at,
-                    index_len,
-                } => {
-                    let (footer, checksum) =
-                        run::footer(index_at, index_len, self.rows, self.max_key, self.last);
-                    self.stage = Stage::Ready { checksum };
-                    self.pending = footer;
-                }
+                // The leaf level, then a page of a level above for each turn of the loop,
+                // so a level is written within the budget as the blocks are.
+                Stage::Index => match self.tree.page(self.offset) {
+                    Some(page) => self.pending = page,
+                    None => {
+                        let (footer, checksum) = self
+                            .tree
+                            .footer(self.offset, self.rows, self.max_key, self.last)
+                            .ok_or(Refusal::Full)?;
+                        self.stage = Stage::Ready { checksum };
+                        self.pending = footer;
+                    }
+                },
                 Stage::Ready { .. } => break,
             }
         }
@@ -509,11 +500,11 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
             .rewrite
             .take()
             .ok_or_else(|| damage("published run lost its index"))?;
-        self.run = Some(Run {
-            file,
-            index: rewrite.index,
-            max_key: rewrite.max_key,
-        });
+        self.run = Some(
+            rewrite
+                .tree
+                .run(file, rewrite.max_key, self.options.index_cache_bytes),
+        );
         // The frozen memtable is a few buffers, so it is dropped here in one step.
         self.retired = Some([self.state.frozen, self.state.run.map(|run| run.number)]);
         self.frozen = Rows::default();

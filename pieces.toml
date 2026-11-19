@@ -1272,7 +1272,9 @@ seeded = "cargo test -p exact-store-reader seeded_"
 interface = "store/reader/src/lib.rs"
 # No interim reader. It reads the formats of LLP 1172.026.004.000 §4 to §7 from their text.
 ceiling = 600
-grow = []
+grow = [
+    [55, "A run's index is a tree of pages (LLP 1172.026.004.000 §7), and the reader verifies every page of every level against the entry that names it, with the footer's root and depth, where it verified one list of entries"],
+]
 
 [[piece]]
 path = "store/web"
@@ -1284,6 +1286,7 @@ grow = [
     [-6, "Publish a freeze in one call and retain the split cut only as a test seed"],
     [157, "An open's law (LLP 1172.026.004 §5): the memtable as buffers and ordered 16-byte handles (211 lines), a replay that reads the log 256 KiB a call and verifies and copies from that window (110), and the eight-table checksum a replay builds (23). The map of owned keys and values, the reader of a unit a call, the replay's scratch buffer and the sliced drop of a frozen memtable are deleted (63)."],
     [12, "The writer check before a rewrite slice's write, and `claim`, the check alone, which a host makes before it serves a file request after a maintenance call that wrote nothing (LLP 1172.026.004.000 §1)."],
+    [446, "A run's index is a tree of pages read on demand (LLP 1172.026.004.000 §7): the page rule, the path a read holds from the root, the cache of pages bounded in bytes, a cursor that walks the tree, and a writer that makes the levels in slices. The flat index, its positions and its partition are deleted. The tree is 446 lines over the 2,870 it began from; 124 of them are the room under 2,994 that an open's law was also counted against"],
 ]
 
 [[piece]]
@@ -1295,4 +1298,5 @@ ceiling = 1000
 grow = [
   [266, "The fixed pool of files (LLP 1172.026.004.000 F8): the unit, the hand-out, the take-back, the inventory and the pieces of a large write, as one type the module and the crash model's check both run, with its eight seeded faults. The worker's per-number names, its removal of finished files and the module's inventory import are deleted."],
   [39, "The pool's repairs (LLP 1172.026.004.000 §1): a refused hand-out is retried in the pool file chosen for it, an open takes back what a destroy left before it hands out the first log, a reply takes one pool step after the writer check, and the worker refuses a lost slot and reads its allowance less the pool's units again after a reply. The pool's growth and the worker's `needed`, `finished` and `grow` are deleted."],
+  [1, "The store's options gain the bound of a run's page cache, and the session leaves it at its default"],
 ]

@@ -31,8 +31,12 @@ fn image_with_run_shape(max_key: u64) -> exact_store_faults::Image {
     index.push(7);
     checked(&mut index);
     run.extend(&index);
-    let mut footer = index_at.to_le_bytes().to_vec();
-    footer.extend((index.len() as u32).to_le_bytes());
+    // The index is one leaf page, which is the root of a tree of depth 1.
+    assert_eq!(index_at, 16 + block.len() as u64);
+    let mut footer = (index.len() as u32).to_le_bytes().to_vec();
+    footer.extend((index.len() as u16).to_le_bytes());
+    footer.extend(1u16.to_le_bytes());
+    footer.extend(&index[index.len() - 4..]);
     footer.extend((1 | (max_key << 48)).to_le_bytes());
     footer.extend(1u64.to_le_bytes());
     checked(&mut footer);
@@ -101,12 +105,11 @@ fn run_writer_matches_the_format() {
     assert!(block.fits(&[7], &[42]));
     block.push(&[7], &[42]);
     let mut bytes = header(3);
-    let mut index = crate::run::Index::default();
-    bytes.extend(block.finish(16, &mut index).unwrap());
-    let offset = bytes.len() as u64;
-    let length = index.seal(checksum(&[index.encoded()])).unwrap();
-    bytes.extend(index.encoded());
-    bytes.extend(crate::run::footer(offset, length, 1, 1, 1).0);
+    let mut tree = crate::run::Tree::default();
+    bytes.extend(block.finish(16, &mut tree).unwrap());
+    bytes.extend(tree.page(bytes.len() as u64).unwrap());
+    assert!(tree.page(bytes.len() as u64).is_none());
+    bytes.extend(tree.footer(bytes.len() as u64, 1, 1, 1).unwrap().0);
     assert_eq!(bytes, *image_with_run()[&3]);
 }
 

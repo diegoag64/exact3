@@ -43,13 +43,15 @@ fn rows(store: &impl Store) -> Result<Rows, Refusal> {
 #[derive(Debug, Eq, PartialEq)]
 enum Observed {
     Open(Outcome),
-    RunReadRefused,
+    /// The open succeeded and the range over every row was refused by this rule: a block
+    /// that fails its rule, or a page below the root that fails the page rule.
+    RunReadRefused(Rule),
 }
 
 impl Observed {
     fn agrees(&self, outcome: &Outcome) -> bool {
         match (self, outcome) {
-            (Self::RunReadRefused, Outcome::CannotRecover(Rule::RunBlock)) => true,
+            (Self::RunReadRefused(rule), Outcome::CannotRecover(reader)) => rule == reader,
             (_, Outcome::CannotRecover(Rule::RunBlock)) => false,
             (Self::Open(expected), actual) => expected == actual,
             _ => false,
@@ -214,18 +216,25 @@ fn block_is_refused(first: &[u8], next: Option<&[u8]>, max_key: usize, block: &[
 /// which no log of these images names. It reaches a larger block only by its first key.
 fn refused_block_reads(store: &impl Store, run: &[u8]) -> Option<Difference> {
     let footer = run.len() - 32;
-    let index_at = crate::u64_at(run, footer).unwrap() as usize;
+    let word = |at| usize::from(crate::u16_at(run, footer + at).unwrap());
+    let shape = crate::u64_at(run, footer + 12).unwrap();
+    let fields = (
+        footer - crate::u32_at(run, footer).unwrap() as usize,
+        word(4),
+        word(6),
+        crate::u32_at(run, footer + 8).unwrap(),
+        shape,
+    );
     // The footer's maximum key length, above its 48 bits of row count.
-    let max_key = (crate::u64_at(run, footer + 12).unwrap() >> 48) as usize;
-    let mut index = &run[index_at..footer - 4];
-    let mut blocks = Vec::new();
-    while !index.is_empty() {
-        let key_end = 14 + usize::from(u16::from_le_bytes([index[0], index[1]]));
-        let at = crate::u64_at(index, 2).unwrap() as usize;
-        let length = crate::u32_at(index, 10).unwrap() as usize;
-        blocks.push((&index[14..key_end], &run[at..at + length]));
-        index = &index[key_end..];
-    }
+    let max_key = (shape >> 48) as usize;
+    // The range refused a block, so every page of the index holds by the text.
+    let Ok(named) = crate::index(run, fields, Seed::Sound) else {
+        return Some(Difference::NoRefusedBlock);
+    };
+    let blocks: Vec<(&[u8], &[u8])> = named
+        .iter()
+        .map(|&(first, at, length, _)| (first.unwrap(), &run[at..at + length]))
+        .collect();
     let mut census = POINTS.get();
     let mut refused = 0;
     let mut difference = None;
@@ -286,7 +295,7 @@ fn refusal(refused: Refusal) -> Outcome {
             | "run length differs from its manifest"
             | "run footer is missing"
             | "run maximum key length is invalid" => Rule::RunFooter,
-            "run index checksum failed" | "run index failed validation" => Rule::RunIndex,
+            "run index page checksum failed" | "run index page failed validation" => Rule::RunIndex,
             "run block checksum failed"
             | "run block has an invalid entry"
             | "run block entries are out of bounds"
@@ -355,10 +364,15 @@ fn observe_points(
         let rows = match rows(&store) {
             Ok(rows) => rows,
             Err(error) => {
-                assert_eq!(refusal(error), Outcome::CannotRecover(Rule::RunBlock));
-                let point = refused_block_reads(&store, &image[&run.unwrap()]);
+                let rule = match refusal(error) {
+                    Outcome::CannotRecover(rule @ (Rule::RunBlock | Rule::RunIndex)) => rule,
+                    other => panic!("a range was refused by {other:?}"),
+                };
+                let point = (rule == Rule::RunBlock)
+                    .then(|| refused_block_reads(&store, &image[&run.unwrap()]))
+                    .flatten();
                 assert_eq!(rig.disk.crash(), before_range);
-                return Ok((Observed::RunReadRefused, point));
+                return Ok((Observed::RunReadRefused(rule), point));
             }
         };
         let point = wanted.and_then(|wanted| points(&store, wanted));
@@ -620,16 +634,26 @@ fn probe(crash: &Crash, exhaustive: usize, samples: usize) -> usize {
 fn format_cases_agree_except_where_the_store_accepts_an_invalid_run() {
     use crate::cases_tests::cases;
 
-    // Only a count of every row can check the footer's total.
-    let mut exceptions = [(
-        "a run that holds a row count that is not its rows",
-        Rule::RunFooter,
-        vec![(b"a".to_vec(), b"1".to_vec())],
-        false,
-    )];
+    // Only a count of every row can check the footer's total, and only a reading of every
+    // page can find bytes that no page holds between two levels below the root.
+    let mut exceptions = [
+        (
+            "a run that holds a row count that is not its rows",
+            Rule::RunFooter,
+            vec![(b"a".to_vec(), b"1".to_vec())],
+            false,
+        ),
+        (
+            "a run of depth 3 that holds bytes between its two lowest levels",
+            Rule::RunIndex,
+            crate::cases_tests::deep(),
+            false,
+        ),
+    ];
     let exception_count = exceptions.len();
     let mut failures = Vec::new();
     let mut block_refusals = 0;
+    let mut page_refusals = 0;
     let mut oversized_refused_on_read = false;
     for case in cases() {
         let image: Image = case
@@ -646,7 +670,10 @@ fn format_cases_agree_except_where_the_store_accepts_an_invalid_run() {
             // Both refuse it: the reader by the block rule, the store when it reads the
             // block, by range and by a point read of a key the block covers.
             assert_eq!(case.want, Outcome::CannotRecover(Rule::RunBlock));
-            assert_eq!(observe(&image, &image), Ok(Observed::RunReadRefused));
+            assert_eq!(
+                observe(&image, &image),
+                Ok(Observed::RunReadRefused(Rule::RunBlock))
+            );
             block_refusals += 1;
             if case.name.contains("above 4,096") {
                 // The one listed point-read difference. The reader refuses the block that
@@ -664,11 +691,39 @@ fn format_cases_agree_except_where_the_store_accepts_an_invalid_run() {
                 assert_eq!(store.get(b"b"), Ok(None));
                 assert_eq!(store.get_many(&[b"b"]), Ok(vec![None]));
                 let run = &image[&3];
-                let index_at = crate::u64_at(run, run.len() - 32).unwrap() as usize;
+                let footer = run.len() - 32;
+                let index_at = footer - crate::u32_at(run, footer).unwrap() as usize;
                 let held = crate::entries(&run[16..index_at - 4]).unwrap();
                 assert_eq!(held[1], (&b"b"[..], Some(&b"2"[..])));
                 oversized_refused_on_read = true;
             }
+        }
+        if let Some(reads) = &case.reads {
+            // A page below the root fails the page rule. The reader refuses the run. The
+            // store opens it, answers the row whose read passes beside the page, by `get`
+            // and by `get_many`, before and after it refuses the row whose read reaches the
+            // page, and refuses a range across the page. Each refusal is the index's.
+            assert_eq!(case.want, Outcome::CannotRecover(Rule::RunIndex));
+            let refused = Observed::RunReadRefused(Rule::RunIndex);
+            assert_eq!(observe(&image, &image), Ok(refused), "{}", case.name);
+            let rig = Rig::new(Files::from_image(image.clone()));
+            let _ = rig.prepare();
+            let store = rig.directory().open(dir(), 7).unwrap();
+            let refused = Outcome::CannotRecover(Rule::RunIndex);
+            let (beside, value) = (reads.beside.0.as_slice(), &reads.beside.1);
+            let reaches = reads.reaches.as_slice();
+            for _ in 0..2 {
+                let answer = store.get(beside);
+                assert_eq!(answer.as_ref().map(Option::as_deref), Ok(Some(&value[..])));
+                let answers = store.get_many(&[beside]).unwrap();
+                assert_eq!(answers[0].as_deref(), Some(&value[..]), "{}", case.name);
+                let answer = store.get(reaches).map_err(refusal);
+                assert_eq!(answer, Err(refused.clone()), "{}", case.name);
+                let answers = store.get_many(&[beside, reaches]).map_err(refusal);
+                assert_eq!(answers, Err(refused.clone()), "{}", case.name);
+                assert_eq!(rows(&store).map_err(refusal), Err(refused.clone()));
+            }
+            page_refusals += 1;
         }
         if let Some((_, rule, rows, found)) =
             exceptions.iter_mut().find(|(name, ..)| *name == case.name)
@@ -699,6 +754,9 @@ fn format_cases_agree_except_where_the_store_accepts_an_invalid_run() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert_eq!(block_refusals, 2);
+    // The six pages below the root of the run of depth 3, each with a bit flipped at
+    // every 251st offset and at its last, and two pages built with right checksums.
+    assert!(page_refusals >= 70, "{page_refusals} damaged pages");
     assert!(
         oversized_refused_on_read,
         "the oversized block case is gone"
@@ -709,7 +767,7 @@ fn format_cases_agree_except_where_the_store_accepts_an_invalid_run() {
         "{census:?}"
     );
     println!(
-        "format cases: {} agreements, {exception_count} listed differences and one listed point read; {census:?}",
+        "format cases: {} agreements, {exception_count} listed differences and one listed point read; {page_refusals} damaged pages refused where a read reaches them and not beside them; {census:?}",
         cases().len() - exception_count
     );
 }

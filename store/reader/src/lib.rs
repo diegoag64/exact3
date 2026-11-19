@@ -100,6 +100,8 @@ pub(crate) enum Seed {
     MovedLogCount,
     #[cfg(test)]
     SmallerBlock,
+    #[cfg(test)]
+    SkipsPageChecksum,
 }
 
 /// What a directory of numbered files holds, as recovery would leave it. Reads only.
@@ -603,70 +605,140 @@ fn log(
     Ok((epoch, last))
 }
 
-/// §7: validate open-time metadata before checking the blocks themselves.
+/// A block or a page as an entry of the index names it: the first key, the offset, the
+/// length and, for a page, the checksum that ends it.
+type Named<'a> = (Option<&'a [u8]>, usize, usize, u32);
+
+/// §7: the footer's index offset, root length, depth, root checksum and shape, once the
+/// footer agrees with the manifest and with itself.
+fn footer(bytes: &[u8], manifest: &Manifest) -> Option<(usize, usize, usize, u32, u64)> {
+    let footer_at = bytes.len().checked_sub(32)?;
+    let footer = sealed(&bytes[footer_at..])?;
+    let index_at = footer_at.checked_sub(usize::try_from(u32_at(footer, 0)?).ok()?)?;
+    let (root, depth) = (
+        usize::from(u16_at(footer, 4)?),
+        usize::from(u16_at(footer, 6)?),
+    );
+    (u32_at(bytes, footer_at + 28) == Some(manifest.run_footer)
+        && u64_at(footer, 20)?.checked_add(1) == Some(manifest.first)
+        && index_at >= 16
+        && (4..=BLOCK.min(footer_at - index_at)).contains(&root)
+        && (1..=32).contains(&depth))
+    .then_some((
+        index_at,
+        root,
+        depth,
+        u32_at(footer, 8)?,
+        u64_at(footer, 12)?,
+    ))
+}
+
+/// §7: every page of the index from the root down, a level at a time, and the blocks the
+/// leaf pages name, in order.
+fn index<'a>(
+    bytes: &'a [u8],
+    (index_at, root, depth, sum, shape): (usize, usize, usize, u32, u64),
+    seed: Seed,
+) -> Result<Vec<Named<'a>>, Outcome> {
+    let (count, max_key) = (shape & (u64::MAX >> 16), (shape >> 48) as usize);
+    let footer_at = bytes.len() - 32;
+    let mut level: Vec<Named> = alloc::vec![(None, footer_at - root, root, sum)];
+    for height in (1..=depth).rev() {
+        let Some(&(_, start, ..)) = level.first() else {
+            return refuse(Rule::RunIndex);
+        };
+        let (mut below, mut greatest, mut longest): (Vec<Named>, Option<&[u8]>, _) =
+            (Vec::new(), None, 0);
+        for (mut first, at, length, sum) in level {
+            let page = at.checked_add(length).and_then(|end| bytes.get(at..end));
+            let stated = |page: &&[u8]| u32_at(page, length.wrapping_sub(4)) == Some(sum);
+            let entries = match seed {
+                #[cfg(test)]
+                Seed::SkipsPageChecksum => page.and_then(|page| page.get(..length.checked_sub(4)?)),
+                _ => page.filter(stated).and_then(sealed),
+            };
+            let Some(mut entries) = entries
+                .filter(|entries| length <= BLOCK && (first.is_none() || !entries.is_empty()))
+            else {
+                return refuse(Rule::RunIndex);
+            };
+            // An entry above the leaves holds its page's checksum before the key.
+            let head = if height > 1 { 18 } else { 14 };
+            while !entries.is_empty() {
+                let entry = (|| {
+                    let key_end = head + usize::from(u16_at(entries, 0)?);
+                    let key = entries.get(head..key_end)?;
+                    let named = (
+                        Some(key),
+                        usize::try_from(u64_at(entries, 2)?).ok()?,
+                        usize::try_from(u32_at(entries, 10)?).ok()?,
+                        u32_at(entries, 14).filter(|_| height > 1).unwrap_or(0),
+                    );
+                    (valid_key(key)
+                        && first.is_none_or(|first| first == key)
+                        && greatest.is_none_or(|last| last < key)
+                        && (height == depth || key.len() <= max_key))
+                        .then_some((named, key, entries.get(key_end..)?))
+                })();
+                let Some((named, key, rest)) = entry else {
+                    return refuse(Rule::RunIndex);
+                };
+                below.push(named);
+                (first, greatest, entries) = (None, Some(key), rest);
+                longest = longest.max(key.len());
+            }
+        }
+        // What a level names is contiguous and ends where the level begins. The blocks
+        // begin at byte 16 and end where the index does, which is where the leaves begin.
+        let (low, high) = if height > 1 {
+            (index_at, start)
+        } else {
+            (16, index_at)
+        };
+        let mut at = below.first().map_or(low, |named| named.1.max(low));
+        for &(_, offset, length, _) in &below {
+            // One entry of a one-byte key, to the largest entry, each with a checksum.
+            if offset != at || (height == 1 && !(11..=MAX_BATCH + 4).contains(&length)) {
+                return refuse(Rule::RunIndex);
+            }
+            at = at.saturating_add(length);
+        }
+        let leaves = height > 1 || (start == index_at && below.first().is_none_or(|b| b.1 == 16));
+        if at != high || !leaves || (height == depth && (count == 0) != below.is_empty()) {
+            return refuse(Rule::RunIndex);
+        }
+        if height == depth && (max_key > MAX_KEY || longest > max_key) {
+            return refuse(Rule::RunFooter);
+        }
+        level = below;
+    }
+    Ok(level)
+}
+
+/// §7: validate the footer and the whole index before checking the blocks themselves.
 fn run(bytes: &[u8], manifest: &Manifest, rows: &mut Rows, seed: Seed) -> Result<(), Outcome> {
     if u64::try_from(bytes.len()) != Ok(manifest.run_len) {
         return refuse(Rule::RunFooter);
     }
     check_header(bytes, RUN)?;
-    let footer_at = bytes.len() - 32;
-    let fields = (|| {
-        let footer = sealed(&bytes[footer_at..])?;
-        let at = u64_at(footer, 0)?;
-        let len = u64::from(u32_at(footer, 8)?);
-        (u32_at(bytes, footer_at + 28) == Some(manifest.run_footer)
-            && u64_at(footer, 20)?.checked_add(1) == Some(manifest.first)
-            && at >= 16
-            && len >= 4
-            && at.checked_add(len) == u64::try_from(footer_at).ok())
-        .then_some((usize::try_from(at).ok()?, u64_at(footer, 12)?))
-    })();
-    let Some((index_at, shape)) = fields else {
+    let Some(fields) = footer(bytes, manifest) else {
         return refuse(Rule::RunFooter);
     };
-    let Some(mut index) = sealed(&bytes[index_at..footer_at]) else {
-        return refuse(Rule::RunIndex);
-    };
-    let (count, max_key) = (shape & (u64::MAX >> 16), (shape >> 48) as usize);
-    let (mut at, mut blocks): (usize, Vec<(&[u8], &[u8])>) = (16, Vec::new());
-    while !index.is_empty() {
-        let entry = (|| {
-            let key_end = 14 + usize::from(u16_at(index, 0)?);
-            let length = usize::try_from(u32_at(index, 10)?).ok()?;
-            let end = at.checked_add(length).filter(|end| *end <= index_at)?;
-            let key = index.get(14..key_end)?;
-            // One entry of a one-byte key, to the largest entry, each with a checksum.
-            ((11..=MAX_BATCH + 4).contains(&length)
-                && u64_at(index, 2)? == u64::try_from(at).ok()?
-                && valid_key(key)
-                && blocks.last().is_none_or(|(last, _)| *last < key))
-            .then_some(())?;
-            Some((key, bytes.get(at..end)?, index.get(key_end..)?, end))
-        })();
-        let Some((first_key, block, rest, end)) = entry else {
-            return refuse(Rule::RunIndex);
-        };
-        blocks.push((first_key, block));
-        (index, at) = (rest, end);
-    }
-    if at != index_at || (count == 0) != blocks.is_empty() || count < blocks.len() as u64 {
-        return refuse(Rule::RunIndex);
-    }
-    if max_key > MAX_KEY || blocks.iter().any(|(key, _)| key.len() > max_key) {
-        return refuse(Rule::RunFooter);
-    }
+    let (count, max_key) = (fields.4 & (u64::MAX >> 16), (fields.4 >> 48) as usize);
+    let blocks = index(bytes, fields, seed)?;
     let (mut found, mut greatest, mut longest) = (0u64, None, 0);
     let limit = BLOCK;
     #[cfg(test)]
     let limit = limit >> (4 * usize::from(seed == Seed::SmallerBlock));
-    for (first_key, block) in blocks {
+    for (first_key, at, length, _) in blocks {
+        let block = &bytes[at..at + length];
         let body = match sealed(block) {
             Some(body) => Some(body),
             None if seed == Seed::SkipsBlockChecksum => block.get(..block.len().saturating_sub(4)),
             None => None,
         };
         let Some(body) = body.and_then(entries).filter(|body| {
-            body.first().is_some_and(|(key, _)| *key == first_key)
+            body.first().map(|(key, _)| *key) == first_key
                 && (body.len() == 1 || block.len() <= limit)
         }) else {
             return refuse(Rule::RunBlock);

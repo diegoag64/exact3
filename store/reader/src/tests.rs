@@ -164,6 +164,26 @@ fn seeded_reader_that_skips_a_block_checksum_returns_a_damaged_value() {
 }
 
 #[test]
+fn seeded_reader_that_skips_a_page_checksum_opens_a_run_with_a_damaged_page() {
+    // The last offset flipped in the first leaf page of the run of depth 3 is the last
+    // byte of the page, which is in its checksum.
+    let flipped =
+        |case: &&crate::cases_tests::Case| case.name.starts_with("a flipped bit in page 0 of");
+    let named = cases().iter().filter(flipped).last();
+    let failed = refuses(
+        Seed::SkipsPageChecksum,
+        &named.unwrap().name,
+        case("a run of depth 3").want.clone(),
+        "a run of depth 3",
+    );
+    let other = failed.iter().find(|name| {
+        !name.starts_with("a flipped bit in page")
+            && !name.starts_with("a flipped bit in the run's index")
+    });
+    assert_eq!(other, None);
+}
+
+#[test]
 fn seeded_reader_that_reads_through_a_continuation_loses_the_record() {
     let failed = refuses(
         Seed::ReadsThroughContinuations,

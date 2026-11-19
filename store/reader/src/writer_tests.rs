@@ -207,13 +207,31 @@ impl Log {
 pub(crate) struct Run {
     pub bytes: Vec<u8>,
     pub blocks: Vec<Range<usize>>,
+    /// Every page of the index, from the first leaf page to the footer.
     pub index: Range<usize>,
+    /// Each page in the order written, the root last, with where the entry that names it
+    /// states its checksum: an entry of the page above, or the footer for the root.
+    pub pages: Vec<(Range<usize>, usize)>,
+    pub depth: usize,
 }
 
 impl Run {
     pub fn footer_sum(&self) -> u32 {
         let at = self.bytes.len() - 4;
         u32::from_le_bytes(self.bytes[at..].try_into().unwrap())
+    }
+
+    /// Makes every checksum of the index and the footer right again after an edit of a
+    /// page's entries, so only the rules of the text can refuse what the edit left.
+    pub fn resealed(mut self) -> Self {
+        for (page, stated) in &self.pages {
+            let sum = crc(&self.bytes[page.start..page.end - 4]).to_le_bytes();
+            self.bytes[page.end - 4..page.end].copy_from_slice(&sum);
+            self.bytes[*stated..stated + 4].copy_from_slice(&sum);
+        }
+        let footer = self.bytes.len() - 32;
+        reseal(&mut self.bytes, footer..footer + 28, footer + 28);
+        self
     }
 }
 
@@ -224,27 +242,80 @@ pub(crate) fn shape(count: u64, max_key: u64) -> u64 {
 
 /// A run of the given blocks, with the footer's shape and last commit as stated.
 pub(crate) fn run_of(blocks: &[Vec<Entry>], shape: u64, last: u64) -> Run {
+    run_with(blocks, shape, last, 0)
+}
+
+/// A run of the given blocks with `gap` bytes that no page holds between its first two
+/// levels.
+fn run_with(blocks: &[Vec<Entry>], shape: u64, last: u64, gap: usize) -> Run {
     let mut bytes = header(3, 0);
-    let (mut index, mut spans) = (Vec::new(), Vec::new());
+    let mut spans = Vec::new();
+    // What the level being written names: a first key, an offset and a length, and for
+    // a page the checksum that ends it.
+    let mut named: Vec<(Vec<u8>, usize, usize, Option<u32>)> = Vec::new();
     for block in blocks {
         let at = bytes.len();
         let body = entries(block);
         bytes.extend(&body);
         bytes.extend(crc(&body).to_le_bytes());
         spans.push(at..bytes.len());
-        let first = &block[0].0;
-        index.extend((first.len() as u16).to_le_bytes());
-        index.extend((at as u64).to_le_bytes());
-        index.extend(((bytes.len() - at) as u32).to_le_bytes());
-        index.extend(first);
+        named.push((block[0].0.clone(), at, bytes.len() - at, None));
     }
     let index_at = bytes.len();
-    bytes.extend(&index);
-    bytes.extend(crc(&index).to_le_bytes());
-    let index_span = index_at..bytes.len();
+    let mut pages: Vec<(Range<usize>, usize)> = Vec::new();
+    let mut depth = 0;
+    loop {
+        depth += 1;
+        if depth == 2 {
+            bytes.resize(bytes.len() + gap, 0xEE);
+        }
+        // Each page of this level: its entries, and for each entry of a page above the
+        // leaves the page it names and where in this page its checksum is stated.
+        let mut level: Vec<(Vec<u8>, Vec<(usize, usize)>)> = vec![(Vec::new(), Vec::new())];
+        for (key, at, length, sum) in &named {
+            let size = 14 + sum.map_or(0, |_| 4) + key.len();
+            if level.last().unwrap().0.len() + size + 4 > 4096 {
+                level.push((Vec::new(), Vec::new()));
+            }
+            let (page, children) = level.last_mut().unwrap();
+            page.extend((key.len() as u16).to_le_bytes());
+            page.extend((*at as u64).to_le_bytes());
+            page.extend((*length as u32).to_le_bytes());
+            if let Some(sum) = sum {
+                let child = pages.iter().position(|(span, _)| span.start == *at);
+                children.push((child.unwrap(), page.len()));
+                page.extend(sum.to_le_bytes());
+            }
+            page.extend(key);
+        }
+        let mut above = Vec::new();
+        for (page, children) in level {
+            let at = bytes.len();
+            for (child, stated) in children {
+                pages[child].1 = at + stated;
+            }
+            let key_end = if depth > 1 { 18 } else { 14 };
+            let key = page.get(..2).map(|n| {
+                page[key_end..key_end + usize::from(u16::from_le_bytes([n[0], n[1]]))].to_vec()
+            });
+            let sum = crc(&page);
+            bytes.extend(&page);
+            bytes.extend(sum.to_le_bytes());
+            pages.push((at..bytes.len(), 0));
+            above.push((key.unwrap_or_default(), at, bytes.len() - at, Some(sum)));
+        }
+        named = above;
+        if named.len() == 1 {
+            break;
+        }
+    }
     let footer_at = bytes.len();
-    bytes.extend((index_at as u64).to_le_bytes());
-    bytes.extend((index_span.len() as u32).to_le_bytes());
+    let (_, _, root, sum) = named[0].clone();
+    pages.last_mut().unwrap().1 = footer_at + 8;
+    bytes.extend(((footer_at - index_at) as u32).to_le_bytes());
+    bytes.extend((root as u16).to_le_bytes());
+    bytes.extend((depth as u16).to_le_bytes());
+    bytes.extend(sum.unwrap().to_le_bytes());
     bytes.extend(shape.to_le_bytes());
     bytes.extend(last.to_le_bytes());
     let sum = crc(&bytes[footer_at..]);
@@ -252,7 +323,9 @@ pub(crate) fn run_of(blocks: &[Vec<Entry>], shape: u64, last: u64) -> Run {
     Run {
         bytes,
         blocks: spans,
-        index: index_span,
+        index: index_at..footer_at,
+        pages,
+        depth,
     }
 }
 
@@ -260,6 +333,11 @@ pub(crate) fn run_of(blocks: &[Vec<Entry>], shape: u64, last: u64) -> Run {
 /// above 4,096 bytes with its checksum, and a larger entry has its own block. The
 /// footer counts the rows and records the length of their longest key.
 pub(crate) fn run(rows: &[(Vec<u8>, Vec<u8>)], last: u64) -> Run {
+    gapped(rows, last, 0)
+}
+
+/// The same run with `gap` bytes that no page holds between its first two levels.
+pub(crate) fn gapped(rows: &[(Vec<u8>, Vec<u8>)], last: u64, gap: usize) -> Run {
     let mut blocks: Vec<Vec<Entry>> = Vec::new();
     let mut size = 0;
     for (key, value) in rows {
@@ -275,5 +353,5 @@ pub(crate) fn run(rows: &[(Vec<u8>, Vec<u8>)], last: u64) -> Run {
             .push((key.clone(), Some(value.clone())));
     }
     let longest = rows.iter().map(|(key, _)| key.len()).max().unwrap_or(0);
-    run_of(&blocks, shape(rows.len() as u64, longest as u64), last)
+    run_with(&blocks, shape(rows.len() as u64, longest as u64), last, gap)
 }

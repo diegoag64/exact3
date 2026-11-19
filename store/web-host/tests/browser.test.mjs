@@ -130,11 +130,13 @@ test('the optional store fits its source and shipped byte ceilings, including se
   // The working budget, under the ceiling. The pool of files and its unit cost 2,711 bytes
   // against the build before them, which was 40,808. The writer check before a rewrite
   // slice and before a pool step, the pool step retried in its own file, the refusal of a
-  // lost slot name and the allowance read again after a reply cost 1,058 more.
+  // lost slot name and the allowance read again after a reply cost 1,058 more. A run's
+  // index as a tree of pages read on demand costs 3,031 more: the page rule, the path a
+  // read holds, the cache of pages and the writer's levels (LLP 1172.026.004.000 §7).
   const lean = ({wasmBrotli, jsBrotli}) => {
-    if (wasmBrotli + jsBrotli > 45056) throw Error('store publication exceeds its 44 KiB share');
+    if (wasmBrotli + jsBrotli > 48128) throw Error('store publication exceeds its 47 KiB share');
   };
-  expect(() => lean({...size, wasmBrotli: 45057 - size.jsBrotli})).toThrow('44 KiB share');
+  expect(() => lean({...size, wasmBrotli: 48129 - size.jsBrotli})).toThrow('47 KiB share');
   console.log(`store publication ${JSON.stringify(size)}`);
   check(size);
   lean(size);

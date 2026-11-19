@@ -13,6 +13,7 @@ mod reads;
 mod rows;
 mod run;
 mod run_law;
+mod tree_law;
 mod upgrade;
 mod upgrade_fixture;
 
@@ -53,7 +54,12 @@ pub(super) enum Defect {
     BelowBoundMaintenance,
     IgnoreAllowance,
     ExtraRunReadOnOpen,
-    WideIndex,
+    UncheckedPage,
+    LooseSeparator,
+    LooseBracket,
+    PageTwice,
+    UnboundedCache,
+    LevelInOneCall,
     ExtraPointBlock,
     PerKeyBlock,
     ExtraRangeBlock,

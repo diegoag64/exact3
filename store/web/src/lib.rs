@@ -44,6 +44,8 @@ pub struct Options {
     pub rewrite_floor: u64,
     pub rewrite_ratio: NonZeroU64,
     pub backpressure_bytes: u64,
+    /// The most bytes of index pages a run keeps beside its root.
+    pub index_cache_bytes: usize,
 }
 
 impl Default for Options {
@@ -53,6 +55,7 @@ impl Default for Options {
             rewrite_floor: 256 * 1024,
             rewrite_ratio: NonZeroU64::new(8).unwrap(),
             backpressure_bytes: 64 * 1024 * 1024,
+            index_cache_bytes: 512 * 1024,
         }
     }
 }
@@ -262,23 +265,23 @@ impl<H: Host> WebDirectory<H> {
             .filter(|&file| file > 1 && file != live && !state.names(file))
             .collect();
         let quota = space::Quota::open(&mut files, &self.host, &finished)?;
-        #[cfg_attr(not(test), expect(unused_mut))]
-        let mut run = state
+        let run = state
             .run
-            .map(|file| run::Run::open(&mut files, file, state.first - 1))
+            .map(|file| {
+                run::Run::open(
+                    &mut files,
+                    file,
+                    state.first - 1,
+                    self.options.index_cache_bytes,
+                    #[cfg(test)]
+                    self.defect,
+                )
+            })
             .transpose()?;
-
-        #[cfg(test)]
-        if let Some(run) = run
-            .as_mut()
-            .filter(|_| self.defect == checks::Defect::WideIndex)
-        {
-            run.index.widen();
-        }
         #[cfg(test)]
         if self.defect == checks::Defect::ExtraRunReadOnOpen {
-            if let Some(run) = run.as_ref().filter(|run| run.index.len() != 0) {
-                run.read_block(&mut files, 0, self.defect)?;
+            if let Some(run) = run.as_ref() {
+                run.blocks(&mut files);
             }
         }
         #[cfg(test)]

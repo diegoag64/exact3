@@ -148,8 +148,10 @@ fn run_damage() -> usize {
         .iter()
         .find(|(_, bytes)| bytes.get(10) == Some(&3))
         .unwrap();
-    let index = bytes.len() - 32;
-    let index = u64::from_le_bytes(bytes[index..index + 8].try_into().unwrap());
+    // The index ends at the footer, whose first four bytes are its length.
+    let footer = bytes.len() - 32;
+    let length = u32::from_le_bytes(bytes[footer..footer + 4].try_into().unwrap());
+    let index = footer as u64 - u64::from(length);
     let disk = Files::from_image(source.clone());
     let crash = disk.crash();
     for at in [0, 12, 16, 23, index, bytes.len() as u64 - 1] {

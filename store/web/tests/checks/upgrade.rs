@@ -109,7 +109,8 @@ fn census(name: &str, image: &Image, rows: &Wanted) {
         .open(Path::new(""), EPOCH)
         .unwrap();
     let run = store.run.as_ref().unwrap();
-    assert!(run.index.len() >= 3, "a run of several blocks");
+    let blocks = run.blocks(&mut *store.files.borrow_mut()).len();
+    assert!(blocks >= 3, "a run of several blocks");
     let in_run = |key: &[u8]| store.rows.get(key).is_none() && store.frozen.get(key).is_none();
     let large = |row: &&(Vec<u8>, Vec<u8>)| row.1.len() > crate::run::BLOCK_BYTES;
     assert!(

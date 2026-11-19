@@ -138,7 +138,7 @@ fn need(end: u64, held: u64, frozen: bool, data: u64, key: usize, unit: bool) ->
     // Each pair of consecutive blocks needs at least 4,092 data bytes. Every term is a
     // length the store holds in a file or in memory, so the sums stay far below 2^64.
     let blocks = 2 * (data / (UNIT - 4)) + 2;
-    let output = data + blocks * (key as u64 + 18) + 52;
+    let output = data + blocks * 4 + crate::run::index_bound(blocks, key as u64) + 48;
     let next = (end + framed_length(end, UNIT as usize) as u64).next_multiple_of(UNIT);
     let (header, later) = if frozen { (0, next) } else { (UNIT, 2 * UNIT) };
     let fixed = 2 * MAX_BYTES as u64 + output;
