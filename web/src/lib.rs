@@ -4,6 +4,7 @@
 pub(crate) mod active;
 pub(crate) use active::events;
 pub(crate) mod admission;
+mod app_data;
 pub(crate) mod assets;
 pub(crate) mod bindings;
 pub(crate) mod census;
@@ -279,9 +280,6 @@ fn prepare_inner(
         d
     })?;
 
-    resource::sources::omit_unread_viewport(&mut compiled);
-    let mut plan = plan::Plan::new(&compiled);
-    plan.facts.development = options.development;
     let graph = contract::source_graph(&entry);
     if !graph.errors.is_empty() {
         return Err(refusal(
@@ -315,6 +313,10 @@ fn prepare_inner(
         })?;
         inputs.insert(name.to_string_lossy().into_owned(), bytes);
     }
+    resource::sources::omit_unread_viewport(&mut compiled);
+    inputs.extend(app_data::specialize(&mut compiled, &map, &app)?);
+    let mut plan = plan::Plan::new(&compiled);
+    plan.facts.development = options.development;
     let assets = assets::collect(&plan, &app).map_err(|why| {
         refusal(
             INPUT,
