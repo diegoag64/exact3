@@ -3,6 +3,8 @@ mod history;
 mod history_commits;
 mod links;
 mod product;
+#[path = "model/publish.rs"]
+mod publish_model;
 #[allow(dead_code)]
 #[path = "../support/records.rs"]
 mod recorded;
@@ -11,7 +13,6 @@ mod routes;
 mod tab_stops;
 mod tabs;
 use serde_json::{json, Value};
-#[path = "awaited.rs"]
 mod awaited;
 mod keyboard;
 #[test]
@@ -452,7 +453,6 @@ fn seeded_routes_ceiling_refuses_growth() {
 // The delivery case and seed cover a retained tab in both publication modes.
 // The released Notes page checks the absent PATCH and the titles sent after a load or an edit.
 // Rollback, write-graph seeds and awaited destinations extend the browser matrix.
-// Browser traversal journeys and the in-memory history carrier share this ceiling.
 // Tab keyboard journeys check native reachability in cold HTML and both publication modes.
 // The reload journey checks focus and its history receipt for a new visit at the same URL.
 const ROUTES_CHECK_CEILING: usize = 10281; // Awaited focus in nested fragments and direct shadow-root mounts.

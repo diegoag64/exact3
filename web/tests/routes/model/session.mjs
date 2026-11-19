@@ -1,0 +1,463 @@
+// The web route session as a state machine (LLP 1172.007.000).
+//
+// A world holds the session, the browser's session history and an abstract screen. `run` applies
+// events to it. Nothing here reads a DOM or the Navigation API, so a sequence runs in microseconds
+// and its whole state can be compared.
+//
+// A rule set names the decisions this model exercises. TODAY is what the emitted session does;
+// RULE is the decided behaviour; SAME varies D2 for the round-trip comparison.
+// A check states each where they differ.
+export const TODAY = { ids: 'document', fallback: 'go', adopt: 'top-url', pending: 'keep', tabReturn: 'top' };
+export const RULE = { ids: 'scope', fallback: 'redo', adopt: 'checked', pending: 'clear', tabReturn: 'visit' };
+export const SAME = { ...RULE, fallback: 'same' };
+
+const clone = (v) => structuredClone(v);
+const pick = (o, keys) => Object.fromEntries(keys.filter((k) => o && k in o).map((k) => [k, o[k]]));
+const refusal = (reason) => Object.assign(new Error(reason), { refusal: true });
+
+// ---- The routes table. A row is [name, pattern, parent]; a row without a parent is a tab root.
+export function table(rows) {
+  const routes = rows.map(([name, pattern, parent = null]) => ({
+    name, pattern, parent, parts: pattern === '/' ? [] : pattern.slice(1).split('/'),
+  }));
+  const named = (name) => routes.find((r) => r.name === name);
+  const bind = (r, params) => '/' + r.parts.map((p) => (p[0] === ':' ? params[p.slice(1)] : p)).join('/');
+  function match(raw) {
+    const [path, query] = raw.split('?');
+    const segments = path === '/' ? [] : path.slice(1).split('/');
+    const route = routes.find((r) => r.parts.length === segments.length
+      && r.parts.every((p, i) => (p[0] === ':' ? !!segments[i] : p === segments[i])));
+    if (!route) throw refusal('UnknownRoute ' + raw);
+    const params = {};
+    route.parts.forEach((p, i) => { if (p[0] === ':') params[p.slice(1)] = segments[i]; });
+    return { route, params, url: bind(route, params) + (query ? '?' + query : '') };
+  }
+  // The declared chain, root first. An ancestor is bound to its own captures, read from the leaf.
+  function chain(d) {
+    const out = [{ route: d.route.name, url: d.url }];
+    for (let r = named(d.route.parent); r; r = named(r.parent)) out.unshift({ route: r.name, url: bind(r, d.params) });
+    return out;
+  }
+  return { routes, roots: routes.filter((r) => r.parent === null), match, chain };
+}
+
+// ---- The router value and its six verbs, as the runner defines them (`route/src/router.rs`).
+export const EMPTY = { tab: '', tabs: [], next: 0 };
+const selected = (nav) => nav.tabs.find((t) => t.name === nav.tab);
+export const stackOf = (nav) => selected(nav)?.stack ?? [];
+export const topOf = (nav) => stackOf(nav).at(-1);
+export const visitsOf = (nav) => nav.tabs.flatMap((t) => t.stack);
+
+export function move(T, nav, op, raw) {
+  const out = { tab: nav.tab, tabs: nav.tabs.map((t) => ({ name: t.name, stack: [...t.stack] })), next: nav.next };
+  const mint = (route, url, tab = out.tab) => ({ id: out.next++, route, url, tab });
+  if (op === 'select') {
+    const tab = out.tabs.find((t) => t.name === raw);
+    if (!tab) throw refusal('select needs a declared tab');
+    if (out.tab === raw) tab.stack = tab.stack.slice(0, 1);
+    out.tab = raw;
+    return out;
+  }
+  if (op === 'back') {
+    const tab = selected(out);
+    tab.stack = tab.stack.slice(0, Math.max(1, tab.stack.length - 1));
+    return out;
+  }
+  const d = T.match(raw), chain = T.chain(d);
+  if (!out.tabs.length) {
+    for (const r of T.roots) out.tabs.push({ name: r.name, stack: [mint(r.name, r === d.route ? d.url : r.pattern, r.name)] });
+  }
+  if (op === 'open') out.tab = chain[0].route;
+  if (op === 'go' && !stackOf(out).some((v) => v.url === d.url)) {
+    const other = out.tabs.find((t) => t.name !== out.tab && t.stack.at(-1)?.url === d.url);
+    if (other) { out.tab = other.name; return out; }
+  }
+  const tab = selected(out);
+  if (op === 'open') {
+    tab.stack = chain.map((c, i) => (tab.stack[i]?.url === c.url ? tab.stack[i] : mint(c.route, c.url)));
+  } else if (op === 'replace') {
+    if (tab.stack.length === 1 && tab.stack[0].route !== d.route.name) throw refusal('replace cannot change the root route');
+    tab.stack[tab.stack.length - 1] = { ...tab.stack.at(-1), route: d.route.name, url: d.url };
+  } else {
+    const found = op === 'go' ? tab.stack.findLastIndex((v) => v.url === d.url) : -1;
+    if (found >= 0) tab.stack.length = found + 1;
+    else if (op === 'mint' || tab.stack.at(-1).url !== d.url) tab.stack.push(mint(d.route.name, d.url));
+  }
+  return out;
+}
+
+// ---- The world.
+// form: 'scalar' keeps every slot with the browser entry; 'expanded' keeps root slots with the
+// session and a visit's own slot with the visit, in memory.
+export function world({ routes, form = 'expanded', rules = TODAY, initial = {}, tabFocus = true, autofocus = [], wide = false, modal = [] }) {
+  return {
+    T: table(routes), form, rules, initial, tabFocus, autofocus, wide, modal,
+    browser: { entries: [], at: -1, keys: 0, queue: [] }, scopes: 0, s: null,
+    screen: { focus: null, win: 0, own: {}, shared: {}, overlay: false, landing: null, waiting: null },
+    log: [], reads: 0,
+  };
+}
+const current = (w) => w.browser.entries[w.browser.at];
+const note = (w, ...effect) => w.log.push(effect);
+
+// ---- The browser's side: entries are its own, and a record is the entry's Navigation API state.
+function pushState(w, url) {
+  const b = w.browser;
+  b.entries.length = ++b.at;
+  b.entries.push({ key: 'k' + b.keys++, url, rec: null });
+  note(w, 'push', url);
+}
+function replaceState(w, url) {
+  current(w).url = url;
+  note(w, 'replace', url);
+}
+
+// ---- Records. The session writes only the current entry, in `stamp` and in `capture`.
+function stamp(w) {
+  const s = w.s, e = current(w);
+  if (w.rules.seed === 'wrong-stamp-tab' && s.nav.tab === 'other') {
+    e.rec = { ...e.rec, scope: s.scope, router: clone(s.nav) };
+    e.rec.router.tab = 'home';
+    return;
+  }
+  e.rec = { ...e.rec, scope: s.scope, router: clone(s.nav) };
+  if (w.form === 'scalar') e.rec.kept = clone(s.slots);
+  const depth = {};
+  for (const t of s.nav.tabs) t.stack.forEach((v, i) => { if ((s.depth[v.id] ?? i) !== i) s.shifted = true; depth[v.id] = i; });
+  s.depth = depth;
+  note(w, 'stamp', e.key);
+  retire(w);
+}
+function capture(w) {
+  const s = w.s, top = topOf(s.nav), e = current(w), f = w.screen.focus;
+  if (!s.published) return;
+  if (w.screen.waiting !== e.key) {
+    e.rec = { ...e.rec, scroll: { visit: top.id, win: w.screen.win, own: w.screen.own[top.id] ?? 0, shared: { ...w.screen.shared } } };
+  }
+  // A keyed path names the frame that owns it, so a recreated visit can take the record.
+  if (f) e.rec = { ...e.rec, focus: { key: f.key, pane: f.pane, visit: top.id } };
+  note(w, 'capture', e.key);
+}
+// A visit's page state ends with the first stamped router value that omits the visit (I4).
+function retire(w) {
+  const s = w.s, alive = new Set(visitsOf(s.nav).map((v) => v.id));
+  const gone = s.live.filter((id) => !alive.has(id));
+  for (const id of gone) { delete s.locals[id]; delete w.screen.own[id]; }
+  if (w.screen.landing && !alive.has(w.screen.landing.visit)) w.screen.landing = null;
+  s.live = [...alive];
+  if (gone.length) note(w, 'retire', gone);
+}
+
+// ---- A document starts on the current entry: a cold open, a reload, or a return after eviction.
+function boot(w) {
+  const e = current(w), rec = e.rec ?? {};
+  const s = w.s = { scope: rec.scope ?? 's' + w.scopes++, nav: EMPTY, published: null, awaited: [], live: [], slots: clone(w.initial), root: clone(w.initial), locals: {}, left: {}, depth: {}, refused: null };
+  w.screen = { ...w.screen, focus: null, own: {}, shared: {}, overlay: false, landing: null, waiting: null };
+  try { s.nav = move(w.T, EMPTY, 'open', e.url); } catch (error) { s.refused = error.message; return; }
+  if (adoptable(w, rec)) s.nav = clone(rec.router);
+  if (w.rules.ids === 'scope') {
+    const mine = w.browser.entries.filter((x) => x.rec?.scope === s.scope && x.rec.router);
+    s.nav.next = Math.max(s.nav.next, ...mine.map((x) => x.rec.router.next));
+  }
+  if (w.form === 'scalar' && rec.kept) s.slots = clone(rec.kept);
+  note(w, 'boot', e.key);
+  commit(w, false);
+  // Declared scrollers return from the record; the window and focus are the browser's.
+  if (rec.scroll) placeScroll(w, rec.scroll);
+}
+function adoptable(w, rec) {
+  const nav = rec.router;
+  if (!nav || topOf(nav)?.url !== topOf(w.s.nav).url) return false;
+  if (w.rules.adopt === 'top-url') return true;
+  const ids = visitsOf(nav).map((v) => v.id);
+  return rec.scope !== undefined
+    && nav.tabs.map((t) => t.name).join() === w.T.roots.map((r) => r.name).join()
+    && new Set(ids).size === ids.length && ids.every((id) => id < nav.next)
+    && visitsOf(nav).every((v) => { try { return w.T.match(v.url).route.name === v.route; } catch { return false; } });
+}
+
+// ---- One app turn: the body changes the draft, and an accepted draft is published at once.
+function turn(w, body, traversing = false) {
+  const s = w.s, saved = clone({ nav: s.nav, slots: s.slots, root: s.root, locals: s.locals });
+  try {
+    body();
+    if (w.form === 'scalar') keptForTop(w, traversing);
+    commit(w, traversing);
+    return true;
+  } catch (error) {
+    if (!error.refusal) throw error;
+    Object.assign(s, saved);
+    note(w, 'refused', error.message);
+    return false;
+  }
+}
+
+// The scalar form's slots follow the top visit: a pop takes the destination entry's values and a
+// new visit starts from the declarations.
+function keptForTop(w, traversing) {
+  const s = w.s, old = s.published && stackOf(s.published), top = topOf(s.nav);
+  if (!old || traversing || top.id === old.at(-1).id) return;
+  const target = stackOf(s.nav).length < old.length ? targetOf(w, top) : null;
+  s.slots = clone(target?.kept ?? w.initial);
+}
+
+// The entry an app pop returns to: the nearest earlier entry of this scope at the visit's URL that
+// was stamped with the visit on top. The scalar form also reads the visit's newest values, which
+// may sit on a later entry.
+function targetOf(w, top) {
+  const b = w.browser, mine = (e) => e.rec?.scope === w.s.scope && topOf(e.rec.router)?.id === top.id;
+  const entry = b.entries.findLast((e, i) => i < b.at && e.url === top.url && mine(e));
+  const newest = b.entries.findLast(mine);
+  return entry || (w.form === 'scalar' && newest) ? { key: entry?.key, kept: newest?.rec.kept } : null;
+}
+
+// ---- Publication of an accepted turn's navigation into session history.
+function commit(w, traversing) {
+  const s = w.s, pub = s.published, nav = s.nav;
+  const old = pub ? stackOf(pub) : [], now = stackOf(nav), top = now.at(-1), prev = old.at(-1);
+  const tabChanged = pub?.tab !== nav.tab;
+  const changed = tabChanged || prev?.id !== top.id || prev?.url !== top.url;
+  const popped = pub && !tabChanged && now.length < old.length;
+  if (pub && prev !== undefined && prev.id !== top.id && (traversing === true || popped)) w.screen.focus = null;
+  const target = !traversing && popped && changed ? targetOf(w, top)?.key : undefined;
+  const strict = w.rules.pending === 'clear';
+  if (target) {
+    // The request is asynchronous: the browser moves later, and the receipt stamps (I14).
+    if (!s.awaited.length) s.sealed = [current(w).key, JSON.stringify(current(w).rec)];
+    s.awaited = strict ? [...s.awaited, target] : [target];
+    w.browser.queue.push(target);
+    note(w, 'traverseTo', target);
+  } else {
+    // D8: a navigation made while a pop is awaited supersedes it, and an ordinary turn made
+    // meanwhile stamps nothing, because the current entry is still the one being left.
+    if (strict && changed && traversing !== true) s.awaited = [];
+    if (changed && ((pub && !traversing) || current(w).url !== top.url)) {
+      const grew = now.length > old.length && old.every((v, i) => v.id === now[i].id);
+      if (pub && !traversing && (tabChanged || grew)) pushState(w, top.url); else replaceState(w, top.url);
+    }
+    if (!strict || !s.awaited.length) stamp(w);
+  }
+  if (pub && changed && !traversing && !target) freshScroll(w, tabChanged, top);
+  const moved = prev && (prev.id !== top.id || prev.url.split('?')[0] !== top.url.split('?')[0]);
+  const lands = w.tabFocus ? !tabChanged && now.length >= old.length && moved : tabChanged || (now.length >= old.length && moved);
+  if (pub && changed && traversing !== true && lands) w.screen.landing = { visit: top.id, key: current(w).key };
+  if (!target) s.left[nav.tab] = top.id;
+  s.published = nav;
+}
+
+// ---- Receipts. The browser says a traversal committed; `at` already names the destination.
+function traversed(w) {
+  const s = w.s, e = current(w), rec = e.rec ?? {};
+  const strict = w.rules.pending === 'clear', at = strict ? s.awaited.indexOf(e.key) : s.awaited[0] === e.key ? 0 : -1;
+  if (at >= 0) {
+    // The receipt of a requested pop starts no turn; the last one awaited stamps.
+    s.awaited.splice(at, 1);
+    if (s.awaited.length) return;
+    stamp(w);
+    s.left[s.nav.tab] = topOf(s.nav).id;
+  } else {
+    if (strict) s.awaited = [];
+    turn(w, () => {
+      if (w.form === 'scalar') s.slots = clone(rec.kept ?? w.initial);
+      let nav = s.nav;
+      if (rec.router?.tab && nav.tabs.some((t) => t.name === rec.router.tab)) nav = { ...nav, tab: rec.router.tab };
+      const id = rec.router && topOf(rec.router)?.id;
+      const index = stackOf(nav).findLastIndex((v) => v.id === id && v.url === e.url);
+      s.nav = index >= 0
+        ? { ...nav, tabs: nav.tabs.map((t) => (t.name === nav.tab ? { name: t.name, stack: t.stack.slice(0, index + 1) } : t)) }
+        : fallback(w, nav, e);
+    }, true);
+  }
+  restoreFocus(w, rec);
+  if (rec.scroll) placeScroll(w, rec.scroll); else placeScroll(w, { visit: topOf(s.nav).id, win: 0, own: 0, shared: {} });
+}
+
+// An entry whose visit is no longer live is resolved by its URL. `go` pops to a live visit at that
+// URL, selects another tab that shows it, or pushes a fresh visit. Two rules refuse some of its
+// pops (LLP 1172.007.000 D2):
+//   redo  the selected stack is, visit for visit, the stack recorded beneath the entry's top: the
+//         very stack the entry's push was made on, so arriving pushes again
+//   same  a visit pushed for an entry takes the id the entry recorded, so the entry's visit is one
+//         visit however often it is recreated; a live visit the record lists beneath its top, at
+//         its present address, is then another visit and never the one returned to
+function fallback(w, nav, e) {
+  const rec = e.rec ?? {}, stack = stackOf(nav), rule = w.rules.fallback, go = () => move(w.T, nav, 'go', e.url);
+  if (rule === 'go' || rec.scope !== w.s.scope || !rec.router) return go();
+  const saved = stackOf(rec.router), id = saved.at(-1)?.id;
+  if (id === undefined || visitsOf(nav).some((v) => v.id === id)) return go();
+  // The visit pushed for this entry takes the id the entry recorded.
+  const mint = () => {
+    const out = move(w.T, nav, 'mint', e.url);
+    topOf(out).id = id;
+    out.next = Math.max(nav.next, id + 1);
+    return out;
+  };
+  if (rule === 'redo') {
+    if (saved.length !== stack.length + 1) return go();
+    w.reads += stack.length;
+    return stack.every((v, i) => saved[i]?.id === v.id && saved[i].url === v.url) ? mint() : go();
+  }
+  const at = stack.findLastIndex((v) => v.url === e.url);
+  if (at < 0) return mint();
+  // A visit keeps its depth (I3), so the record is read at one row.
+  w.reads++;
+  return at < stack.length - 1 && at < saved.length - 1 && saved[at]?.id === stack[at].id ? mint() : go();
+}
+
+// ---- The three facts a covered pane's readers need (LLP 1172.007.000 §5).
+export function facts(w, id) {
+  const stack = stackOf(w.s.nav), at = stack.findIndex((v) => v.id === id);
+  const top = at >= 0 && at === stack.length - 1;
+  // A wide window paints the root of the selected stack beside its top, or beneath a modal one.
+  const shown = top || (w.wide && at === 0);
+  const blocked = at >= 0 && stack.slice(at + 1).some((v) => w.modal.includes(v.route));
+  return { top, shown, interactive: shown && !blocked };
+}
+
+// ---- Focus.
+function restoreFocus(w, rec) {
+  const top = topOf(w.s.nav), f = rec.focus;
+  if (!f) { w.screen.focus = { pane: top.id, key: 'heading' }; return note(w, 'focus', 'heading'); }
+  // Only a control inside the recorded visit's own frame follows the visit to its recreation.
+  const pane = f.pane === f.visit ? top.id : f.pane;
+  const reachable = pane === null || (visitsOf(w.s.nav).some((v) => v.id === pane) && facts(w, pane).interactive);
+  w.screen.focus = reachable ? { pane, key: f.key } : { pane: top.id, key: 'heading' };
+  note(w, 'focus', w.screen.focus.key);
+}
+// A landing waits a frame, so a destination's autofocus and a newer navigation both win.
+function frame(w) {
+  const landing = w.screen.landing, f = w.screen.focus;
+  w.screen.landing = null;
+  if (!landing || topOf(w.s.nav).id !== landing.visit || current(w).key !== landing.key || w.screen.overlay) return;
+  if (w.autofocus.includes(topOf(w.s.nav).route)) { w.screen.focus = { pane: landing.visit, key: 'autofocus' }; return; }
+  // Focus inside a pane that is no longer the top is stranded, shown or not (LLP 1172.015 E11).
+  const stranded = !f || (f.pane !== null && !facts(w, f.pane).top);
+  if (!stranded) return;
+  w.screen.focus = { pane: landing.visit, key: 'heading' };
+  note(w, 'land', landing.visit);
+}
+
+// ---- Scroll. A position belongs to a visit and a scroller; the window is the selected visit's.
+function freshScroll(w, tabChanged, top) {
+  const s = w.s, sc = w.screen, returning = tabChanged && s.left[s.nav.tab] === top.id;
+  if (w.rules.tabReturn === 'visit') {
+    const from = s.published && topOf(s.published);
+    if (from) s.snap = { ...s.snap, [from.id]: { win: sc.win, shared: { ...sc.shared } } };
+    const kept = returning ? s.snap?.[top.id] : null;
+    sc.win = kept?.win ?? 0;
+    for (const name of Object.keys(sc.shared)) sc.shared[name] = kept?.shared[name] ?? 0;
+  } else {
+    sc.win = 0;
+    for (const name of Object.keys(sc.shared)) sc.shared[name] = 0;
+  }
+  // A scroller the returning visit has owned since it was last selected keeps its live position.
+  if (!returning) sc.own[top.id] = 0;
+  sc.waiting = null;
+}
+function placeScroll(w, saved) {
+  const sc = w.screen, top = topOf(w.s.nav);
+  sc.win = saved.win;
+  sc.own[top.id] = saved.own;
+  for (const name of Object.keys(sc.shared)) sc.shared[name] = saved.shared[name] ?? 0;
+  sc.waiting = null;
+}
+
+// The browser carries out the oldest traversal the session requested.
+function confirm(w) {
+  const b = w.browser, key = b.queue.shift(), at = b.entries.findIndex((e) => e.key === key);
+  if (at < 0) return;
+  b.at = at;
+  traversed(w);
+}
+
+// ---- Events.
+const VERBS = ['push', 'replace', 'go', 'open', 'select', 'back'];
+export function apply(w, [kind, a, b]) {
+  const s = w.s, b0 = w.browser;
+  if (kind === 'cold') { // A new document at a URL: a typed address, a shared link, a new tab.
+    if (s) capture(w);
+    b0.entries.length = ++b0.at;
+    b0.entries.push({ key: 'k' + b0.keys++, url: a, rec: b ?? null });
+    boot(w);
+  } else if (VERBS.includes(kind)) {
+    capture(w);
+    const held = b0.queue.length;
+    const accepted = turn(w, () => { s.nav = move(w.T, s.nav, kind, a); });
+    // The browser carries out a requested traversal later: `hold` leaves it queued for `confirm`,
+    // and `reject` is the browser refusing it.
+    if (b === 'reject' && b0.queue.length) {
+      const key = b0.queue.pop();
+      if (w.rules.pending === 'clear') {
+        s.awaited = s.awaited.filter((k) => k !== key);
+        if (!s.awaited.length) { replaceState(w, topOf(s.nav).url); stamp(w); }
+      }
+    } else if (accepted && !b && !held) while (b0.queue.length) confirm(w); // In order: nothing overtakes a held request.
+  } else if (kind === 'confirm') {
+    confirm(w);
+  } else if (kind === 'link') { // A routed link: the browser makes the entry, then the session follows.
+    capture(w);
+    const [path, fragment] = a.split('#');
+    pushState(w, w.T.match(path).url);
+    turn(w, () => { s.nav = move(w.T, s.nav, 'go', path); }, 'link');
+    if (fragment) note(w, 'fragment', fragment);
+  } else if (kind === 'traverse') { // Toolbar Back and Forward, and history.go(n).
+    if (!b0.entries[b0.at + a]) return w;
+    capture(w);
+    b0.at += a;
+    // `new`: the document was discarded meanwhile, so the destination starts one.
+    if (b === 'new') boot(w); else traversed(w);
+  } else if (kind === 'reload') {
+    capture(w);
+    boot(w);
+  } else if (kind === 'away') { // Another document takes the tab.
+    capture(w);
+  } else if (kind === 'return') { // 'cache': the frozen document resumes. 'evicted': a new one starts.
+    if (a === 'evicted') boot(w);
+  } else if (kind === 'set') { // An ordinary turn that writes a root slot.
+    turn(w, () => { (w.form === 'scalar' ? s.slots : s.root)[a] = b; });
+  } else if (kind === 'bump') { // An ordinary turn that counts in a root slot.
+    turn(w, () => { const slots = w.form === 'scalar' ? s.slots : s.root; slots.count = (slots.count ?? 0) + 1; });
+  } else if (kind === 'draft') { // An ordinary turn that writes the top visit's own slot.
+    turn(w, () => { s.locals[topOf(s.nav).id] = a; });
+  } else if (kind === 'focus') { w.screen.focus = a === 'body' ? null : { pane: a === 'top' ? topOf(s.nav).id : a, key: b };
+  } else if (kind === 'scroll') {
+    if (a === 'window') w.screen.win = b; else if (a === 'own') w.screen.own[topOf(s.nav).id] = b; else w.screen.shared[a] = b;
+  } else if (kind === 'overlay') { w.screen.overlay = a;
+  } else if (kind === 'frame') { frame(w);
+  } else if (kind === 'edit') { a(w); // A check rewrites the world: a foreign record, a new release.
+  } else throw Error('unknown event ' + kind);
+  return w;
+}
+export const run = (w, events) => events.reduce(apply, w);
+
+// ---- What a check reads.
+export function see(w) {
+  const s = w.s, b = w.browser, top = topOf(s.nav);
+  return {
+    url: current(w).url, at: b.at, entries: b.entries.map((e) => e.url),
+    tab: s.nav.tab, stack: stackOf(s.nav).map((v) => v.url), ids: stackOf(s.nav).map((v) => v.id),
+    slots: w.form === 'scalar' ? s.slots : s.root, own: s.locals[top.id],
+  };
+}
+
+// The invariants that hold after every settled event (LLP 1172.007.000 §3). Each returns nothing
+// or the sentence it breaks.
+export function broken(w) {
+  const s = w.s, e = current(w);
+  if (!s || s.refused) return null;
+  const top = topOf(s.nav), ids = visitsOf(s.nav).map((v) => v.id);
+  if (new Set(ids).size !== ids.length || ids.some((id) => id >= s.nav.next)) return 'I1: a visit id is minted once';
+  if (s.nav.tabs.some((t) => t.stack.length === 0)) return 'I2: every tab keeps its root';
+  if (s.shifted) return 'I3: a visit keeps its depth';
+  if (s.awaited.length) {
+    const [key, rec] = s.sealed;
+    return w.rules.pending === 'clear' && key === e.key && rec !== JSON.stringify({ ...JSON.parse(rec), ...pick(e.rec, ['scope', 'router', 'kept']) })
+      ? 'I15: no stamp while a pop is awaited' : null;
+  }
+  if (e.url !== top.url) return 'I6: the address is the top visit';
+  if (e.rec?.scope !== s.scope) return 'I7: the current entry is the session\'s';
+  if (JSON.stringify(e.rec.router) !== JSON.stringify(s.nav)) return 'I7: the current entry records the router';
+  const held = [...Object.keys(s.locals), ...Object.keys(w.screen.own), ...(w.screen.landing ? [w.screen.landing.visit] : [])];
+  if (held.some((id) => !ids.includes(Number(id)))) return 'I4: a retired visit keeps nothing';
+  return null;
+}

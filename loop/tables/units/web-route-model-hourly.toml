@@ -1,0 +1,7 @@
+check = "bun web/tests/routes/model/check.mjs && EXACT_ROUTE_MODEL_LENGTH=3 bun web/tests/routes/model/emitted.mjs"
+builds = "The route check crate publishes the generated fixtures used by the comparison."
+exclusive = ["build-directory"]
+gate = false
+paths = ["web/src", "web/tests/routes/model", "web/tests/routes/check.rs", "web/tests/routes/generate.rs", "web/tests/routes/history-app.json", "web/tests/saves-hostless.mjs"]
+requires = ["command -v bun"]
+reason = "The length-three emitted comparison, length-four model, and the model's traversal round-trip measure run together."
