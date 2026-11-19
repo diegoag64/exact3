@@ -9,4 +9,4 @@ paths = ["store"]
 
 package = "exact-store-conformance"
 
-reason = "All four store packages run. SQLite compares 8 seeds of 400 generated and 4 scripted steps each, and the driver refuses all eight seeded defects."
+reason = "All four store packages run. SQLite compares 8 seeds of 400 generated and 4 scripted steps each, and the driver refuses 13 seeded stores."

@@ -6,6 +6,7 @@ pub(crate) enum Step<'a> {
     Many(Vec<&'a [u8]>),
     Range(Range<'a>, usize),
     Space,
+    Maintain,
     Takeover(Vec<Operation>),
 }
 
@@ -54,6 +55,9 @@ impl Generator {
         }
         if step == 1 {
             return Step::Many(self.keys.iter().rev().map(Vec::as_slice).collect());
+        }
+        if step % 64 == 31 {
+            return Step::Maintain;
         }
         if step % 64 == 63 {
             // These keys are outside the ordinary input pool and unique to this takeover.

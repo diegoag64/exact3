@@ -25,7 +25,8 @@ fn seeded_foreign_and_future_formats_are_refused() {
         );
         assert_eq!(SqliteDirectory.destroy(dir), Err(Refusal::NotAByteStore));
         assert_eq!(fs::read(&path).unwrap(), bytes);
-        assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
+        assert_eq!(fs::read(&dir.join(LOCK)).unwrap(), b"");
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 2);
     }
     fs::remove_file(&path).unwrap();
     let orphan = dir.join("store.sqlite-wal");
@@ -219,8 +220,9 @@ fn seeded_sqlite_work_follows_requests_and_rows_visited() {
 
     // A point lookup takes at most 20 VM steps. One range seek takes at most
     // 60, including the two metadata rows and exhaustion, plus 20 per row
-    // visited. A single changed row takes at most 40, two metadata reads cost
-    // at most 40, and the strict metadata write costs at most 40 more.
+    // visited. A commit executes BEGIN, the epoch read and COMMIT, plus one
+    // statement per entry, one stamp if strict and one PRAGMA on a mode change.
+    // A single WAL checkpoint may precede BEGIN when the log passes its bound.
     const SCAN: &str = range_query!("+k ASC");
     for retained in [128_u32, 1024] {
         let temp = tempfile::tempdir().unwrap();
@@ -292,9 +294,12 @@ fn seeded_sqlite_work_follows_requests_and_rows_visited() {
         visit_rows(
             &store.db,
             SCAN,
-            (&[], false),
-            (&[255; MAX_KEY_BYTES + 1], false),
-            3,
+            Range {
+                lo: Bound::Unbounded,
+                hi: Bound::Unbounded,
+                reverse: false,
+                limit: 3,
+            },
             &mut |key, value| {
                 assert_eq!(key, (delivered as u32).to_be_bytes());
                 assert_eq!(value, [1]);
@@ -315,16 +320,52 @@ fn seeded_sqlite_work_follows_requests_and_rows_visited() {
             Operation::Delete(other.to_vec()),
         ])
         .unwrap();
-        steps(&store.db, PUT);
+        use rusqlite::trace::TraceEventCodes;
+        use std::sync::atomic::Ordering;
+
+        type Commit = fn(&mut Sqlite, &Batch, Durability) -> Result<(), Refusal>;
+        let statements = trace_count(&mut store.db, TraceEventCodes::SQLITE_TRACE_STMT, |_| 1);
         let mut commits = Vec::new();
-        for (durability, fixed) in [(Durability::Relaxed, 40), (Durability::Strict, 80)] {
-            store.commit(&batch, durability).unwrap();
-            let work = [GET, PUT, DELETE]
-                .into_iter()
-                .map(|sql| steps(&store.db, sql))
-                .sum::<i32>();
-            assert!(work <= fixed + 40 * 2);
-            commits.push(work);
+        for mode in [Durability::Relaxed, Durability::Strict] {
+            for commit in [Sqlite::commit as Commit, |store, batch, mode| {
+                let _: i64 = scalar(&store.db, "SELECT count(*) FROM kv")?;
+                store.commit(batch, mode)
+            }] {
+                let bound = 3
+                    + batch.entries().count()
+                    + usize::from(mode == Durability::Strict)
+                    + usize::from(mode != store.durability);
+                for sql in [GET, PUT, DELETE] {
+                    steps(&store.db, sql);
+                }
+                statements.store(0, Ordering::Relaxed);
+                let commit_start = Instant::now();
+                commit(&mut store, &batch, mode).unwrap();
+                let elapsed = commit_start.elapsed();
+                let count = statements.load(Ordering::Relaxed);
+                let row_steps: i32 = [GET, PUT, DELETE]
+                    .into_iter()
+                    .map(|sql| steps(&store.db, sql))
+                    .sum();
+                let row_bound = if mode == Durability::Strict { 80 } else { 40 };
+                assert!(row_steps <= row_bound + 40 * batch.entries().count() as i32);
+                commits.push((count, bound, row_steps, elapsed));
+            }
+        }
+        for [normal, seeded] in commits.as_chunks::<2>().0 {
+            assert!(
+                normal.0 <= normal.1,
+                "commit used {} statements, limit {}",
+                normal.0,
+                normal.1
+            );
+            assert_eq!(
+                seeded.0,
+                seeded.1 + 1,
+                "commit count seed used {} statements, limit {}",
+                seeded.0,
+                seeded.1
+            );
         }
         let space = store.space().unwrap();
         assert!(space.disk > 0 && space.reclaimable <= space.disk);
@@ -501,45 +542,75 @@ fn seeded_destroy_refuses_a_live_handle() {
 }
 
 #[test]
-fn destroy_refuses_a_handle_in_another_process() {
+fn killed_writer_keeps_the_acknowledged_batches() {
     use std::io::{BufRead, BufReader, Write};
     use std::process::{Command, Stdio};
 
-    const DIRECTORY: &str = "EXACT_STORE_BUSY_DIR";
+    const DIRECTORY: &str = "EXACT_STORE_CHILD_DIR";
+    const RELAXED: &str = "EXACT_STORE_CHILD_RELAXED";
     if let Some(dir) = std::env::var_os(DIRECTORY) {
         let mut store = SqliteDirectory.open(Path::new(&dir), 1).unwrap();
-        store
-            .commit(&Batch::new([put(1, vec![11])]).unwrap(), Durability::Strict)
-            .unwrap();
-        println!("store-ready");
+        if std::env::var_os(RELAXED).unwrap() == "yes" {
+            for key in [1, 2] {
+                store
+                    .commit(
+                        &Batch::new([put(key, vec![key])]).unwrap(),
+                        Durability::Relaxed,
+                    )
+                    .unwrap();
+            }
+        }
+        let batch = Batch::new([put(3, vec![33]), put(4, vec![])]).unwrap();
+        store.commit(&batch, Durability::Strict).unwrap();
+        println!("store-acknowledged");
         io::stdout().flush().unwrap();
-        let mut ready = [0];
-        io::stdin().read_exact(&mut ready).unwrap();
-        SqliteDirectory.close(store).unwrap();
-        return;
+        let mut byte = [0];
+        io::stdin().read_exact(&mut byte).unwrap();
+        panic!("writer was not killed");
     }
-    let temp = tempfile::tempdir().unwrap();
-    let mut child = Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "native::tests::destroy_refuses_a_handle_in_another_process",
-            "--nocapture",
-        ])
-        .env(DIRECTORY, temp.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-    assert!(lines.any(|line| line.unwrap() == "store-ready"));
-    let refused = SqliteDirectory.destroy(temp.path());
-    child.stdin.take().unwrap().write_all(&[1]).unwrap();
-    assert!(child.wait().unwrap().success());
-    assert_eq!(refused, Err(Refusal::Busy));
-    let store = SqliteDirectory.open(temp.path(), 1).unwrap();
-    assert_eq!(store.get(&[1]), Ok(Some(vec![11])));
-    SqliteDirectory.close(store).unwrap();
-    SqliteDirectory.destroy(temp.path()).unwrap();
+    for relaxed in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "native::tests::killed_writer_keeps_the_acknowledged_batches",
+                "--nocapture",
+            ])
+            .env(DIRECTORY, dir)
+            .env(RELAXED, if relaxed { "yes" } else { "no" })
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let acknowledged = lines.any(|line| line.unwrap() == "store-acknowledged");
+        let refused = SqliteDirectory.destroy(dir);
+        let killed = child.kill();
+        let status = child.wait().unwrap();
+        assert!(acknowledged);
+        assert_eq!(refused, Err(Refusal::Busy));
+        killed.unwrap();
+        assert!(!status.success());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt;
+            assert_eq!(status.signal(), Some(9));
+        }
+        assert!(file_bytes(dir, WAL).unwrap() > WAL_HEADER);
+        let store = SqliteDirectory.open(dir, 1).unwrap();
+        assert_eq!(
+            store.get_many(&[&[1], &[2], &[3], &[4]]).unwrap(),
+            [
+                relaxed.then(|| vec![1]),
+                relaxed.then(|| vec![2]),
+                Some(vec![33]),
+                Some(vec![])
+            ]
+        );
+        SqliteDirectory.close(store).unwrap();
+        SqliteDirectory.destroy(dir).unwrap();
+    }
 }
 
 #[test]
@@ -744,7 +815,8 @@ fn hourly_checkpoint_runs_only_when_maintenance_falls_behind() {
 #[cfg(debug_assertions)]
 fn checkpoint_work(commits: u32, bound: u64) {
     use rusqlite::trace::{TraceEvent, TraceEventCodes};
-    use std::sync::atomic::Ordering;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
     use std::time::Instant;
 
     std::thread::scope(|scope| {
@@ -757,18 +829,31 @@ fn checkpoint_work(commits: u32, bound: u64) {
                 id.to_be_bytes().to_vec(), vec![1],
             ))).unwrap();
             store.commit(&initial, Durability::Strict).unwrap();
-            let checkpoints = trace_count(&mut store.db, TraceEventCodes::SQLITE_TRACE_STMT, |event| {
-                usize::from(matches!(event, TraceEvent::Stmt(_, sql) if sql == TRUNCATE))
+            let checkpoints = Arc::new(AtomicUsize::new(0));
+            let observed = checkpoints.clone();
+            let statements = trace_count(&mut store.db, TraceEventCodes::SQLITE_TRACE_STMT, move |event| {
+                if matches!(event, TraceEvent::Stmt(_, sql) if sql == TRUNCATE) {
+                    observed.fetch_add(1, Ordering::Relaxed);
+                }
+                1
             });
             let started = Instant::now();
             let mut peak = 0;
+            let mut most_statements = 0;
             let mut previous = store.get(&[1]).unwrap();
             let frame = FRAME_HEADER + u64::from(scalar::<u32>(&store.db, "PRAGMA page_size").unwrap());
             store.wal_limit = WAL_HEADER + frame * bound;
             for value in 0..commits {
                 let value = value.to_be_bytes().to_vec();
                 let batch = Batch::new([put(1, value.clone())]).unwrap();
+                let before = statements.load(Ordering::Relaxed);
+                let prior_checkpoints = checkpoints.load(Ordering::Relaxed);
                 store.commit(&batch, Durability::Strict).unwrap();
+                let used = statements.load(Ordering::Relaxed) - before;
+                let checkpoints = checkpoints.load(Ordering::Relaxed) - prior_checkpoints;
+                assert!(checkpoints <= 1);
+                assert_eq!(used, 5 + checkpoints, "strict one-key commit with {checkpoints} checkpoints");
+                most_statements = most_statements.max(used);
                 peak = peak.max(file_bytes(dir, WAL).unwrap());
                 assert_eq!(store.get(&[1]).unwrap(), Some(value.clone()));
                 assert_ne!(previous, Some(value.clone()));
@@ -786,7 +871,7 @@ fn checkpoint_work(commits: u32, bound: u64) {
                 assert!(pages <= bound + 2);
                 assert!(checkpoints > 0 && checkpoints <= commits as usize / (bound as usize / 2));
             }
-            println!("{retained} retained, maintain {maintain}: {commits} strict commits, peak {pages} frames, {checkpoints} commit checkpoints, {:?}", started.elapsed());
+            println!("{retained} retained, maintain {maintain}: {commits} strict commits, peak {pages} frames, {checkpoints} commit checkpoints, at most {most_statements} statements per commit, {:?}", started.elapsed());
         })).collect();
         for scenario in scenarios {
             scenario.join().unwrap();
@@ -820,4 +905,310 @@ fn checkpoint_bounds_the_log_on_the_release_path() {
             assert!(peak > store.wal_limit);
         }
     }
+}
+
+#[test]
+fn seeded_destroy_during_staged_open_is_busy() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let destroyed = std::cell::Cell::new(None);
+    let mut store = open(dir, 1, |stage| {
+        if stage == "committed" {
+            // This callback runs after the staged commit and before the rename.
+            destroyed.set(Some(SqliteDirectory.destroy(dir)));
+        }
+    })
+    .unwrap();
+    assert_eq!(destroyed.into_inner(), Some(Err(Refusal::Busy)));
+    store.commit(&Batch::default(), Durability::Strict).unwrap();
+}
+
+#[test]
+fn seeded_destroy_clears_interrupted_files_and_torn_headers() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let store = SqliteDirectory.open(dir, 9).unwrap();
+    SqliteDirectory.close(store).unwrap();
+    let bytes = fs::read(dir.join(FILE)).unwrap();
+    for header in [&[][..], &bytes[..74], &bytes[..100]] {
+        if header.is_empty() {
+            fs::remove_file(dir.join(FILE)).unwrap();
+        } else {
+            fs::write(dir.join(FILE), header).unwrap();
+            assert!(SqliteDirectory.open(dir, 1).is_err());
+        }
+        for name in SIDECARS.into_iter().chain(STAGED) {
+            let bytes: &[u8] = if name == STAGED[0] { &bytes[..74] } else { &[] };
+            fs::write(dir.join(name), bytes).unwrap();
+        }
+        SqliteDirectory.destroy(dir).unwrap();
+        assert!([FILE]
+            .into_iter()
+            .chain(SIDECARS)
+            .chain(STAGED)
+            .all(|name| !dir.join(name).exists()));
+        SqliteDirectory.destroy(dir).unwrap();
+        SqliteDirectory
+            .close(SqliteDirectory.open(dir, 0).unwrap())
+            .unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn seeded_destroy_syncs_the_directory_even_after_the_last_unlink() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::write(dir.join(WAL), b"orphaned sidecar").unwrap();
+    let permissions = fs::metadata(dir).unwrap().permissions();
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o300)).unwrap();
+    let directory_can_be_read = File::open(dir).is_ok();
+    let first = SqliteDirectory.destroy(dir);
+    let second = SqliteDirectory.destroy(dir);
+    fs::set_permissions(dir, permissions).unwrap();
+
+    if directory_can_be_read {
+        first.unwrap();
+        second.unwrap();
+    } else {
+        assert!(matches!(first, Err(Refusal::HostFailure(_))), "{first:?}");
+        assert!(matches!(second, Err(Refusal::HostFailure(_))), "{second:?}");
+    }
+    assert!(!dir.join(WAL).exists());
+    SqliteDirectory.destroy(dir).unwrap();
+}
+
+#[test]
+fn seeded_foreign_staging_file_is_preserved() {
+    fn refuses_foreign(operation: impl Fn() -> Result<(), Refusal>) {
+        assert_eq!(operation(), Err(Refusal::NotAByteStore));
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    for has_store in [false, true] {
+        if has_store {
+            SqliteDirectory
+                .close(SqliteDirectory.open(dir, 3).unwrap())
+                .unwrap();
+        }
+        for name in STAGED {
+            let path = dir.join(name);
+            fs::write(&path, b"unrelated bytes").unwrap();
+            refuses_foreign(|| SqliteDirectory.open(dir, 4).map(drop));
+            refuses_foreign(|| SqliteDirectory.destroy(dir));
+            assert_eq!(fs::read(&path).unwrap(), b"unrelated bytes");
+            assert_eq!(dir.join(FILE).exists(), has_store);
+            fs::remove_file(&path).unwrap();
+        }
+    }
+
+    // An empty staging database does not identify arbitrary bytes as its journal.
+    let base = dir.join(STAGED[0]);
+    let journal = dir.join(STAGED_JOURNAL);
+    fs::write(&base, []).unwrap();
+    fs::write(&journal, [0; 100]).unwrap();
+    refuses_foreign(|| SqliteDirectory.open(dir, 4).map(drop));
+    refuses_foreign(|| SqliteDirectory.destroy(dir));
+    assert_eq!(fs::read(journal).unwrap(), [0; 100]);
+    assert_eq!(fs::metadata(base).unwrap().len(), 0);
+}
+
+#[test]
+fn seeded_lease_is_created_before_header_inspection() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::write(dir.join(FILE), b"foreign header").unwrap();
+    assert_eq!(
+        SqliteDirectory.open(dir, 1).err(),
+        Some(Refusal::NotAByteStore)
+    );
+    assert!(dir.join(LOCK).is_file());
+    assert_eq!(fs::read(dir.join(FILE)).unwrap(), b"foreign header");
+}
+
+#[test]
+fn seeded_nested_open_syncs_each_new_directory_into_its_parent() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("outer/inner/store");
+    let syncs = std::cell::Cell::new(0);
+    let mut store = open(&dir, 1, |stage| {
+        if stage == "parent synced" {
+            syncs.set(syncs.get() + 1);
+        }
+        if stage == "created" {
+            assert_eq!(
+                syncs.get(),
+                std::path::absolute(&dir).unwrap().ancestors().count() - 1
+            );
+        }
+    })
+    .unwrap();
+    store.commit(&Batch::default(), Durability::Strict).unwrap();
+    SqliteDirectory.close(store).unwrap();
+    assert!(SqliteDirectory.open(&dir, 1).is_ok());
+}
+
+#[test]
+fn seeded_epoch_write_stops_at_the_same_log_bound() {
+    for retained in [128_u32, 1024] {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let mut store = SqliteDirectory.open(dir, 1).unwrap();
+        let initial =
+            Batch::new((0..retained).map(|id| Operation::Put(id.to_be_bytes().to_vec(), vec![1])))
+                .unwrap();
+        store.commit(&initial, Durability::Relaxed).unwrap();
+        assert!(!checkpoint(&store.db, TRUNCATE).unwrap());
+        let page = scalar::<u32>(&store.db, "PRAGMA page_size").unwrap() as u64;
+        let frame = FRAME_HEADER + page;
+        let snapshot = SqliteDirectory.open(dir, 1).unwrap();
+        let read = snapshot.db.unchecked_transaction().unwrap();
+        assert_eq!(read_epoch(&read).unwrap().0, 1);
+        let start = std::time::Instant::now();
+        let fill = Batch::new([put(1, vec![0; (page * (MAX_WAL_PAGES - 6)) as usize])]).unwrap();
+        store.commit(&fill, Durability::Relaxed).unwrap();
+
+        let mut recorded = 1;
+        for epoch in 2..=12 {
+            match SqliteDirectory.open(dir, epoch) {
+                Ok(writer) => {
+                    recorded = epoch;
+                    SqliteDirectory.close(writer).unwrap();
+                }
+                Err(Refusal::Busy) => break,
+                Err(error) => panic!("{error}"),
+            }
+        }
+        assert!((2..12).contains(&recorded), "recorded epoch {recorded}");
+        assert_eq!(read_epoch(&read).unwrap().0, 1);
+        let length = file_bytes(dir, WAL).unwrap();
+        assert!(length > store.wal_limit && length <= store.wal_limit + frame);
+        assert!(SqliteDirectory.open(dir, recorded).is_ok());
+        read.commit().unwrap();
+        let mut writer = SqliteDirectory.open(dir, recorded + 1).unwrap();
+        assert_eq!(
+            store.commit(&Batch::default(), Durability::Strict),
+            Err(Refusal::Superseded {
+                requested: 1,
+                recorded: recorded + 1
+            })
+        );
+        writer
+            .commit(&Batch::default(), Durability::Strict)
+            .unwrap();
+        println!(
+            "{retained} retained: {} epoch writes, {} frames, {:?}",
+            recorded - 1,
+            (length - WAL_HEADER) / frame,
+            start.elapsed()
+        );
+    }
+}
+
+#[test]
+fn seeded_host_failure_stops_only_the_affected_handle() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let mut store = SqliteDirectory.open(dir, 1).unwrap();
+    let batch = Batch::new([put(1, vec![11]), put(2, vec![22])]).unwrap();
+    store.db.pragma_update(None, "query_only", true).unwrap();
+    let failure = store.commit(&batch, Durability::Strict);
+    assert!(matches!(&failure, Err(Refusal::HostFailure(reason)) if reason.contains("readonly")));
+    assert_eq!(store.get_many(&[&[1], &[2]]).unwrap(), [None, None]);
+    store.db.pragma_update(None, "query_only", false).unwrap();
+    assert_eq!(store.commit(&batch, Durability::Relaxed), failure);
+    assert_eq!(store.get_many(&[&[1], &[2]]).unwrap(), [None, None]);
+    let mut other = SqliteDirectory.open(dir, 1).unwrap();
+    other
+        .commit(&Batch::new([put(3, vec![33])]).unwrap(), Durability::Strict)
+        .unwrap();
+    assert_eq!(store.get(&[3]).unwrap(), Some(vec![33]));
+    SqliteDirectory.close(other).unwrap();
+    SqliteDirectory.close(store).unwrap();
+    let mut reopened = SqliteDirectory.open(dir, 1).unwrap();
+    reopened.commit(&batch, Durability::Strict).unwrap();
+    assert_eq!(
+        reopened.get_many(&[&[1], &[2]]).unwrap(),
+        [Some(vec![11]), Some(vec![22])]
+    );
+}
+
+#[test]
+fn batched_get_keeps_a_snapshot_across_an_interleaved_write() {
+    use rusqlite::trace::{TraceEvent, TraceEventCodes};
+
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let mut reader = SqliteDirectory.open(dir, 1).unwrap();
+    let writer = SqliteDirectory.open(dir, 1).unwrap();
+    exact_store_conformance::drive_interleaved_many(
+        &mut reader,
+        writer,
+        |reader, keys, writer, changes| {
+            let mut write = Some((writer, changes));
+            reader
+                .db
+                .trace_v2(
+                    TraceEventCodes::SQLITE_TRACE_PROFILE,
+                    Some(move |event: TraceEvent<'_>| {
+                        if matches!(event, TraceEvent::Profile(statement, _) if statement.sql() == GET) {
+                            if let Some((mut writer, changes)) = write.take() {
+                                writer.commit(&changes, Durability::Strict).unwrap();
+                            }
+                        }
+                    }),
+                )
+                .unwrap();
+            let answer = reader.get_many(keys);
+            reader
+                .db
+                .trace_v2(TraceEventCodes::empty(), None::<fn(TraceEvent<'_>)>)
+                .unwrap();
+            answer
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn wal_admission_rechecks_under_the_write_lock_after_a_checkpoint() {
+    use rusqlite::trace::{TraceEvent, TraceEventCodes};
+
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let mut store = SqliteDirectory.open(dir, 1).unwrap();
+    store
+        .commit(&Batch::new([put(1, vec![11])]).unwrap(), Durability::Strict)
+        .unwrap();
+    let writer = SqliteDirectory.open(dir, 1).unwrap();
+    let mut writer = Some(writer);
+    store.wal_limit = 1;
+    store
+        .db
+        .trace_v2(
+            TraceEventCodes::SQLITE_TRACE_PROFILE,
+            Some(move |event: TraceEvent<'_>| {
+                if matches!(event, TraceEvent::Profile(statement, _) if statement.sql() == TRUNCATE)
+                {
+                    if let Some(mut writer) = writer.take() {
+                        writer
+                            .commit(
+                                &Batch::new([put(2, vec![22])]).unwrap(),
+                                Durability::Relaxed,
+                            )
+                            .unwrap();
+                    }
+                }
+            }),
+        )
+        .unwrap();
+    let refused = store.commit(&Batch::new([put(3, vec![33])]).unwrap(), Durability::Strict);
+    assert_eq!(
+        store.get_many(&[&[1], &[2], &[3]]).unwrap(),
+        [Some(vec![11]), Some(vec![22]), None]
+    );
+    assert_eq!(refused, Err(Refusal::Busy));
 }

@@ -13,6 +13,9 @@ enum Defect {
     Superseded,
     NestedMany,
     TruncatedValue,
+    IndependentMany,
+    OwesForever,
+    GrowsReclaimable,
 }
 
 use exact_store_memory::Memory;
@@ -24,11 +27,17 @@ struct Wrong<'a> {
     dir: std::path::PathBuf,
     memory: Memory,
     visiting: Cell<bool>,
+    after_get: std::cell::RefCell<Option<Box<dyn FnOnce() -> Result<(), Refusal> + 'a>>>,
+    reclaimed: Cell<u64>,
 }
 
 impl Store for Wrong<'_> {
     fn get(&self, key: &[u8]) -> Result<Option<Value>, Refusal> {
-        self.memory.get(key)
+        let value = self.memory.get(key)?;
+        if let Some(after_get) = self.after_get.borrow_mut().take() {
+            after_get()?;
+        }
+        Ok(value)
     }
 
     fn get_many(&self, keys: &[&[u8]]) -> Result<Vec<Option<Value>>, Refusal> {
@@ -39,6 +48,9 @@ impl Store for Wrong<'_> {
         }
         if matches!(self.defect, Defect::NestedMany) && self.visiting.get() {
             return Err(Refusal::Busy);
+        }
+        if matches!(self.defect, Defect::IndependentMany) {
+            return keys.iter().map(|key| self.get(key)).collect();
         }
         let mut values = self.memory.get_many(keys)?;
         if matches!(self.defect, Defect::TruncatedValue) {
@@ -132,11 +144,23 @@ impl Store for Wrong<'_> {
     }
 
     fn maintain(&mut self) -> Result<bool, Refusal> {
-        self.memory.maintain()
+        match self.defect {
+            Defect::OwesForever => Ok(true),
+            Defect::GrowsReclaimable => {
+                self.reclaimed.set(self.reclaimed.get() + 1);
+                Ok(false)
+            }
+            _ => self.memory.maintain(),
+        }
     }
 
     fn space(&self) -> Result<Space, Refusal> {
-        self.memory.space()
+        let reclaimable = self.reclaimed.get();
+        Ok(Space {
+            disk: reclaimable,
+            reclaimable,
+            allowance: None,
+        })
     }
 }
 
@@ -165,6 +189,8 @@ impl<'a> StoreDirectory for &'a WrongFactory {
             dir: dir.to_owned(),
             memory: self.directories.open(dir, epoch)?,
             visiting: Cell::new(false),
+            after_get: Default::default(),
+            reclaimed: Cell::new(0),
         })
     }
 
@@ -293,4 +319,41 @@ fn engine_uses_the_store_interface() {
     }
 
     partition(&Directories::default(), Path::new("partition"));
+}
+
+#[test]
+fn seeded_independent_get_many() {
+    let wrong = WrongFactory {
+        defect: Defect::IndependentMany,
+        directories: Directories::default(),
+    };
+    let dir = Path::new("interleave");
+    let mut reader = (&wrong).open(dir, 1).unwrap();
+    let writer = (&wrong).open(dir, 1).unwrap();
+    let mismatch =
+        drive_interleaved_many(&mut reader, writer, |reader, keys, mut writer, changes| {
+            reader.after_get.replace(Some(Box::new(move || {
+                writer.commit(&changes, Durability::Strict)
+            })));
+            reader.get_many(keys)
+        })
+        .unwrap_err();
+    assert_eq!(mismatch.operation, "interleaved get_many", "{mismatch}");
+    assert!(
+        mismatch
+            .detail
+            .contains("found [Some([11]), Some([42]), Some([41])]"),
+        "{mismatch}"
+    );
+    println!("seeded independent reads: {mismatch}");
+}
+
+#[test]
+fn seeded_maintenance_never_finishes() {
+    refuses(Defect::OwesForever, &["maintenance settles"]);
+}
+
+#[test]
+fn seeded_maintenance_adds_reclaimable_bytes() {
+    refuses(Defect::GrowsReclaimable, &["maintenance reclaimable"]);
 }

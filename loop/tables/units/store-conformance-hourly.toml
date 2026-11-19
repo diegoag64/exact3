@@ -9,4 +9,4 @@ paths = ["store"]
 
 package = "exact-store-conformance"
 
-reason = "SQLite compares 200 seeds of 400 generated and 4 scripted steps each and exercises 2,001 strict commits with and without maintenance at each retained size."
+reason = "SQLite compares 200 seeds of 400 generated and 4 scripted steps each, drives maintenance, and exercises 2,001 strict commits with and without maintenance at each retained size."

@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 use exact_store_api::{
-    Batch, Bound, Durability, Epoch, Operation, Range, Refusal, Store, StoreDirectory,
+    Batch, Bound, Durability, Epoch, Operation, Range, Refusal, Store, StoreDirectory, Value,
     MAX_BATCH_BYTES, MAX_KEY_BYTES, RESERVED_PREFIX,
 };
 use exact_store_memory::Directories;
@@ -36,6 +36,40 @@ pub fn drive(
     steps: usize,
 ) -> Result<(), Difference> {
     drive_with_batch(factory, dir, seed, steps, true, Batch::new)
+}
+
+/// Runs a two-handle read check. The adapter performs a batched read and commits
+/// the supplied change on the writer after observing the first lookup.
+pub fn drive_interleaved_many<R: Store, W: Store>(
+    reader: &mut R,
+    writer: W,
+    read: impl FnOnce(&mut R, &[&[u8]], W, Batch) -> Result<Vec<Option<Value>>, Refusal>,
+) -> Result<(), Difference> {
+    let check = Check { seed: 0, step: 0 };
+    let batch = |a, b| {
+        Batch::new([
+            Operation::Put(vec![1], vec![a]),
+            Operation::Put(vec![2], vec![b]),
+        ])
+    };
+    let before = check.accept("batch", batch(11, 12))?;
+    let after = check.accept("batch", batch(41, 42))?;
+    check.accept(
+        "write before read",
+        reader.commit(&before, Durability::Strict),
+    )?;
+    let keys: [&[u8]; 3] = [&[1], &[2], &[1]];
+    let found = check.accept("snapshot read", read(reader, &keys, writer, after))?;
+    check.equal(
+        "after interleaved write",
+        Ok(vec![Some(vec![41]), Some(vec![42]), Some(vec![41])]),
+        reader.get_many(&keys),
+    )?;
+    check.equal(
+        "interleaved get_many",
+        vec![Some(vec![11]), Some(vec![12]), Some(vec![11])],
+        found,
+    )
 }
 
 fn drive_with_batch(
@@ -75,6 +109,10 @@ fn drive_with_batch(
                     want,
                     range_read(&found, range, visit_limit),
                 )?;
+            }
+            Step::Maintain => {
+                check.maintain(&mut expected)?;
+                check.maintain(&mut found)?;
             }
             Step::Space => {
                 check.space(&expected)?;
@@ -255,6 +293,28 @@ struct Check {
 }
 
 impl Check {
+    fn maintain(&self, store: &mut impl Store) -> Result<(), Difference> {
+        const SLICES: usize = 8;
+        let mut before = self
+            .accept("space before maintenance", store.space())?
+            .reclaimable;
+        for _ in 0..SLICES {
+            let owed = self.accept("maintain", store.maintain())?;
+            let after = self
+                .accept("space after maintenance", store.space())?
+                .reclaimable;
+            self.equal("maintenance reclaimable", true, after <= before)?;
+            if !owed {
+                return Ok(());
+            }
+            before = after;
+        }
+        Err(self.difference(
+            "maintenance settles",
+            format!("work still owed after {SLICES} slices"),
+        ))
+    }
+
     fn space(&self, store: &impl Store) -> Result<(), Difference> {
         let space = self.accept("space", store.space())?;
         self.equal(

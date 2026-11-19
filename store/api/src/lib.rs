@@ -164,6 +164,9 @@ pub trait Store {
         range: Range<'_>,
         visit: &mut dyn FnMut(&[u8], &[u8]) -> bool,
     ) -> Result<(), Refusal>;
+    /// A host failure may leave the whole batch committed or absent. After it,
+    /// this handle refuses every commit with the same failure until reopened.
+    /// Other refusals leave the batch absent and do not stop the handle.
     fn commit(&mut self, batch: &Batch, durability: Durability) -> Result<(), Refusal>;
     /// Runs one bounded maintenance slice. True means more work is owed.
     fn maintain(&mut self) -> Result<bool, Refusal>;

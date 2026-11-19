@@ -1139,7 +1139,7 @@ grow = []
 
 [[piece]]
 path = "store/api"
-check = "cargo test -p exact-store-conformance --test answers reference_named_answers"
+check = "cargo test -p exact-store-api --test batch"
 seeded = "cargo test -p exact-store-api seeded_"
 interface = "store/api/src/lib.rs"
 ceiling = 250
@@ -1167,4 +1167,7 @@ check = "cargo test -p exact-store-sqlite -p exact-store-conformance"
 seeded = "cargo test -p exact-store-sqlite seeded_"
 interface = "store/api/src/lib.rs"
 ceiling = 400
-grow = [[50, "Publish new databases atomically, identify files before opening, and bound maintenance and disk accounting"]]
+grow = [
+    [50, "Publish new databases atomically, identify files before opening, and bound maintenance and disk accounting"],
+    [40, "Recover interrupted directory changes under the lease, admit epoch writes under the WAL bound, and stop failed handles"],
+]

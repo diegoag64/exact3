@@ -4,20 +4,22 @@ use std::path::{Path, PathBuf};
 
 use exact_store_api::{
     validate_key, Batch, Bound, Durability, Epoch, Range, Refusal, Space, Store, StoreDirectory,
-    Value, MAX_KEY_BYTES, RESERVED_PREFIX,
+    Value, MAX_KEY_BYTES, RESERVED_PREFIX as EPOCH_KEY,
 };
+use rusqlite::TransactionBehavior::Immediate;
 use rusqlite::{
-    params, Connection, ErrorCode, OpenFlags, OptionalExtension, Row, TransactionBehavior,
-    TransactionState,
+    params, Connection, ErrorCode, OpenFlags, OptionalExtension, Row, Transaction, TransactionState,
 };
 
 const FILE: &str = "store.sqlite";
 const LOCK: &str = "store.sqlite-lock";
+const STAGED_JOURNAL: &str = "store.sqlite-new-journal";
+const JOURNAL_MAGIC: [u8; 8] = [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
 const STAGED: [&str; 4] = [
     "store.sqlite-new",
     "store.sqlite-new-wal",
     "store.sqlite-new-shm",
-    "store.sqlite-new-journal",
+    STAGED_JOURNAL,
 ];
 const WAL: &str = "store.sqlite-wal";
 const SIDECARS: [&str; 3] = [WAL, "store.sqlite-shm", "store.sqlite-journal"];
@@ -28,7 +30,6 @@ const PUT: &str = "INSERT OR REPLACE INTO kv (k,v) VALUES (?1,?2)";
 const DELETE: &str = "DELETE FROM kv WHERE k = ?1";
 const APPLICATION_ID: u32 = u32::from_be_bytes(*b"EXST");
 const FORMAT: u32 = 1;
-const EPOCH_KEY: &[u8] = RESERVED_PREFIX;
 const MAX_WAL_PAGES: u64 = 256;
 const WAL_HEADER: u64 = 32;
 const FRAME_HEADER: u64 = 24;
@@ -40,6 +41,7 @@ pub struct Sqlite {
     db: Connection,
     epoch: Epoch,
     durability: Durability,
+    failure: Option<Refusal>,
     wal_limit: u64,
     dir: PathBuf,
     lease: File,
@@ -55,86 +57,103 @@ impl StoreDirectory for SqliteDirectory {
     }
 
     fn close(&self, store: Sqlite) -> Result<(), Refusal> {
-        close(store.db)?;
-        store.lease.unlock().map_err(io_refusal)
+        close(store.db).and_then(|()| store.lease.unlock().map_err(io_refusal))
     }
 
     /// The caller closes all handles before destroying the directory.
     fn destroy(&self, dir: &Path) -> Result<(), Refusal> {
-        let path = dir.join(FILE);
-        if !path.try_exists().map_err(io_refusal)? {
-            return Ok(());
-        }
-        let lease = open_lease(dir, &path)?;
+        let lease = match open_lease(dir) {
+            Ok(lease) => lease,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(io_refusal(error)),
+        };
         lease.try_lock().map_err(|error| io_refusal(error.into()))?;
-        if !read_format(&path)? {
-            return Ok(());
-        }
-        let db = connect(&path, RW)?;
-        set_journal(&db, "PRAGMA journal_mode=DELETE", "delete")?;
-        close(db)?;
-        fs::remove_file(path).map_err(io_refusal)?;
-        sync_directory(dir)
+        let outcome = (|| {
+            let path = dir.join(FILE);
+            validate_staging(dir)?;
+            match store_exists(&path)
+                .and_then(|exists| if exists { leave_wal(&path) } else { Ok(()) })
+            {
+                Ok(()) | Err(Refusal::CannotRecover(_)) => {}
+                Err(error) => return Err(error),
+            }
+            remove_files(dir, STAGED.into_iter().rev())?;
+            remove_files(dir, SIDECARS.into_iter().chain([FILE]))?;
+            sync_directory(dir)
+        })();
+        outcome.and(lease.unlock().map_err(io_refusal))
     }
+}
+
+fn leave_wal(path: &Path) -> Result<(), Refusal> {
+    let db = connect(path, RW)?;
+    set_journal(&db, "PRAGMA journal_mode=DELETE", "delete").and_then(|()| close(db))
 }
 
 fn open(dir: &Path, epoch: Epoch, stage: impl Fn(&str)) -> Result<Sqlite, Refusal> {
     fs::create_dir_all(dir).map_err(io_refusal)?;
     let path = dir.join(FILE);
-    let lease = open_lease(dir, &path)?;
-    match lease.try_lock() {
-        Ok(()) => {
-            let exists = read_format(&path)?;
-            for name in STAGED {
-                remove_file(&dir.join(name))?;
-            }
-            if !exists {
-                for name in SIDECARS {
-                    if dir.join(name).try_exists().map_err(io_refusal)? {
-                        return Err(damaged("database missing with a sidecar present"));
-                    }
+    let lease = open_lease(dir).map_err(io_refusal)?;
+    let prepare = || {
+        let exists = store_exists(&path)?;
+        if !exists {
+            for name in SIDECARS {
+                if dir.join(name).try_exists().map_err(io_refusal)? {
+                    return Err(damaged("database missing with a sidecar present"));
                 }
-                create(dir, epoch, stage)?;
             }
-            lease.unlock().map_err(io_refusal)?;
         }
+        validate_staging(dir)?;
+        remove_files(dir, STAGED.into_iter().rev())?;
+        if !exists {
+            // Another opener may have made directories before acquiring the lease.
+            let absolute = std::path::absolute(dir).map_err(io_refusal)?;
+            for parent in absolute.ancestors().skip(1) {
+                sync_directory(parent)?;
+                stage("parent synced");
+            }
+            create(dir, epoch, stage)?;
+        }
+        sync_directory(dir)
+    };
+    match lease.try_lock() {
+        Ok(()) => prepare().and(lease.unlock().map_err(io_refusal))?,
         Err(TryLockError::WouldBlock) => {}
         Err(TryLockError::Error(error)) => return Err(io_refusal(error)),
     }
-    lease
-        .try_lock_shared()
-        .map_err(|error| io_refusal(error.into()))?;
+    let sharing = lease.try_lock_shared();
+    sharing.map_err(|error| io_refusal(error.into()))?;
     if !path.try_exists().map_err(io_refusal)? {
         return Err(Refusal::Busy);
     }
     let mut db = connect(&path, RW)?;
     // Closing a raw descriptor on POSIX can drop SQLite's locks in this process.
-    // A live store has already passed the file check under its exclusive lease.
     let application = scalar::<i32>(&db, "PRAGMA application_id")? as u32;
     let version = scalar::<i32>(&db, "PRAGMA user_version")? as u32;
     check_format(application, version)?;
-    if scalar::<String>(&db, "PRAGMA journal_mode")? != "wal" {
-        let (recorded, _) = read_epoch(&db)?;
-        check_epoch(epoch, recorded)?;
-        set_journal(&db, "PRAGMA journal_mode=WAL", "wal")?;
-    }
     const SCHEMA: &str = "SELECT sql FROM sqlite_schema WHERE type='table' AND name='kv' AND (SELECT count(*) FROM sqlite_schema)=1";
-    let page_size = u64::from(scalar::<u32>(&db, "PRAGMA page_size")?);
-    let tx = immediate(&mut db)?;
-    if scalar::<String>(&tx, SCHEMA)? != CREATE {
+    if scalar::<String>(&db, SCHEMA)? != CREATE {
         return Err(damaged("store schema is missing or damaged"));
     }
-    let (recorded, stamp) = read_epoch(&tx)?;
-    check_epoch(epoch, recorded)?;
-    if recorded != epoch {
-        write_epoch(&tx, epoch, stamp)?;
+    let page_size = u64::from(scalar::<u32>(&db, "PRAGMA page_size")?);
+    let wal_limit = WAL_HEADER + MAX_WAL_PAGES * (FRAME_HEADER + page_size);
+    let (recorded, _) = read_epoch(&db)?;
+    let advance = advancing(epoch, recorded)?;
+    set_journal(&db, "PRAGMA journal_mode=WAL", "wal")?;
+    if advance {
+        let tx = admitted(&mut db, dir, wal_limit)?;
+        let (recorded, stamp) = read_epoch(&tx)?;
+        if advancing(epoch, recorded)? {
+            write_epoch(&tx, epoch, stamp)?;
+        }
+        tx.commit().refusal()?;
     }
-    tx.commit().refusal()?;
     Ok(Sqlite {
         db,
         epoch,
         durability: Durability::Strict,
-        wal_limit: WAL_HEADER + MAX_WAL_PAGES * (FRAME_HEADER + page_size),
+        failure: None,
+        wal_limit,
         dir: dir.to_owned(),
         lease,
     })
@@ -154,49 +173,43 @@ fn create(dir: &Path, epoch: Epoch, stage: impl Fn(&str)) -> Result<(), Refusal>
     stage("created");
     let tx = db.transaction().refusal()?;
     tx.execute_batch(CREATE).refusal()?;
-    let id = APPLICATION_ID;
-    tx.pragma_update(None, "application_id", id).refusal()?;
+    tx.pragma_update(None, "application_id", APPLICATION_ID)
+        .refusal()?;
     tx.pragma_update(None, "user_version", FORMAT).refusal()?;
     write_epoch(&tx, epoch, 0)?;
     stage("uncommitted");
     tx.commit().refusal()?;
-    set_journal(&db, "PRAGMA journal_mode=WAL", "wal")?;
     stage("committed");
     close(db)?;
     stage("closed");
-    fs::rename(path, dir.join(FILE)).map_err(io_refusal)?;
-    stage("renamed");
-    sync_directory(dir)
+    let renamed = fs::rename(path, dir.join(FILE));
+    renamed.map(|()| stage("renamed")).map_err(io_refusal)
 }
 
 fn set_journal(db: &Connection, pragma: &str, mode: &str) -> Result<(), Refusal> {
-    (scalar::<String>(db, pragma)? == mode)
-        .then_some(())
-        .ok_or(Refusal::Busy)
+    let current: String = scalar(db, pragma)?;
+    (current == mode).then_some(()).ok_or(Refusal::Busy)
 }
 
 fn close(db: Connection) -> Result<(), Refusal> {
     db.close().map_err(|(_, error)| sqlite_refusal(error))
 }
 
-fn check_epoch(requested: Epoch, recorded: Epoch) -> Result<(), Refusal> {
+fn advancing(requested: Epoch, recorded: Epoch) -> Result<bool, Refusal> {
+    let stale = Refusal::Superseded {
+        requested,
+        recorded,
+    };
     (requested >= recorded)
-        .then_some(())
-        .ok_or(Refusal::Superseded {
-            requested,
-            recorded,
-        })
+        .then_some(requested > recorded)
+        .ok_or(stale)
 }
 
-fn open_lease(dir: &Path, path: &Path) -> Result<File, Refusal> {
-    let lock = dir.join(LOCK);
-    if path.try_exists().map_err(io_refusal)? && !lock.try_exists().map_err(io_refusal)? {
-        read_format(path)?;
-    }
+fn open_lease(dir: &Path) -> io::Result<File> {
     // Keep the lease's inode in place across a destroy and a subsequent open.
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
-    options.open(lock).map_err(io_refusal)
+    options.open(dir.join(LOCK))
 }
 
 fn sync_directory(dir: &Path) -> Result<(), Refusal> {
@@ -206,46 +219,72 @@ fn sync_directory(dir: &Path) -> Result<(), Refusal> {
     let directory = {
         use std::os::windows::fs::OpenOptionsExt;
         const BACKUP_SEMANTICS: u32 = 0x0200_0000;
-        OpenOptions::new()
-            .write(true)
-            .custom_flags(BACKUP_SEMANTICS)
-            .open(dir)
+        let mut options = OpenOptions::new();
+        options.write(true).custom_flags(BACKUP_SEMANTICS);
+        options.open(dir)
     };
-    directory
-        .map_err(io_refusal)?
-        .sync_all()
-        .map_err(io_refusal)
+    let directory = directory.map_err(io_refusal)?;
+    directory.sync_all().map_err(io_refusal)
 }
 
-fn remove_file(path: &Path) -> Result<(), Refusal> {
-    match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(io_refusal(error)),
-    }
+fn remove_files(dir: &Path, names: impl IntoIterator<Item = &'static str>) -> Result<(), Refusal> {
+    names
+        .into_iter()
+        .try_for_each(|name| match fs::remove_file(dir.join(name)) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(io_refusal(error)),
+        })
 }
 
-fn read_format(path: &Path) -> Result<bool, Refusal> {
+fn header(path: &Path) -> Result<Option<Vec<u8>>, Refusal> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if !metadata.is_file() => return Err(Refusal::NotAByteStore),
         Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(io_refusal(error)),
     }
-    let mut header = Vec::with_capacity(100);
+    let mut bytes = Vec::with_capacity(100);
     let file = File::open(path).map_err(io_refusal)?;
-    file.take(100)
-        .read_to_end(&mut header)
-        .map_err(io_refusal)?;
-    if header.get(68..72) != Some(&APPLICATION_ID.to_be_bytes()) {
+    file.take(100).read_to_end(&mut bytes).map_err(io_refusal)?;
+    Ok(Some(bytes))
+}
+
+fn identified(bytes: &[u8]) -> bool {
+    bytes.get(68..72) == Some(&APPLICATION_ID.to_be_bytes())
+}
+
+fn store_exists(path: &Path) -> Result<bool, Refusal> {
+    let Some(bytes) = header(path)? else {
+        return Ok(false);
+    };
+    if !identified(&bytes) {
         return Err(Refusal::NotAByteStore);
     }
-    if header.len() != 100 || !header.starts_with(b"SQLite format 3\0") {
+    if bytes.len() != 100 || !bytes.starts_with(b"SQLite format 3\0") {
         return Err(damaged("invalid SQLite store header"));
     }
-    let version = u32::from_be_bytes([header[60], header[61], header[62], header[63]]);
-    check_format(APPLICATION_ID, version)?;
-    Ok(true)
+    let version = u32::from_be_bytes([bytes[60], bytes[61], bytes[62], bytes[63]]);
+    check_format(APPLICATION_ID, version).map(|()| true)
+}
+
+fn validate_staging(dir: &Path) -> Result<(), Refusal> {
+    let mut has_base = false;
+    for name in STAGED {
+        let Some(bytes) = header(&dir.join(name))? else {
+            continue;
+        };
+        // A killed initial transaction can leave a rollback journal beside its database.
+        let tag = bytes.starts_with(&[0; 8]) || bytes.starts_with(&JOURNAL_MAGIC);
+        let sector = bytes.get(20..24).and_then(|size| size.try_into().ok());
+        let sector_ok = sector.is_some_and(|size| u32::from_be_bytes(size).is_power_of_two());
+        let journal = name == STAGED_JOURNAL && has_base && tag && sector_ok;
+        if !bytes.is_empty() && !identified(&bytes) && !journal {
+            return Err(Refusal::NotAByteStore);
+        }
+        has_base |= name == STAGED[0];
+    }
+    Ok(())
 }
 
 fn check_format(application: u32, version: u32) -> Result<(), Refusal> {
@@ -262,9 +301,7 @@ impl Store for Sqlite {
     }
 
     fn get_many(&self, keys: &[&[u8]]) -> Result<Vec<Option<Value>>, Refusal> {
-        for key in keys {
-            validate_key(key)?;
-        }
+        keys.iter().try_for_each(|key| validate_key(key))?;
         if self.db.transaction_state(Some("main")).refusal()? != TransactionState::None {
             return read_many(&self.db, keys);
         }
@@ -278,45 +315,19 @@ impl Store for Sqlite {
         if !range.has_entries()? {
             return Ok(());
         }
-        let lo = bound(range.lo, &[]);
-        let hi = bound(range.hi, &[255; MAX_KEY_BYTES + 1]);
         let sql = RANGE_SQL[usize::from(range.reverse)];
-        let limit = range.limit.min(i64::MAX as usize) as i64;
-        visit_rows(&self.db, sql, lo, hi, limit, visit)
+        visit_rows(&self.db, sql, range, visit)
     }
 
     fn commit(&mut self, batch: &Batch, durability: Durability) -> Result<(), Refusal> {
-        // A batch may cross the threshold once. Further commits require a reset.
-        if file_bytes(&self.dir, WAL)? > self.wal_limit && checkpoint(&self.db, TRUNCATE)? {
-            return Err(Refusal::Busy);
+        if let Some(error) = &self.failure {
+            return Err(error.clone());
         }
-        if self.durability != durability {
-            synchronous(&self.db, durability)?;
-            self.durability = durability;
+        let outcome = self.write_batch(batch, durability);
+        if let Err(error @ Refusal::HostFailure(_)) = &outcome {
+            self.failure = Some(error.clone());
         }
-        let tx = immediate(&mut self.db)?;
-        let (recorded, stamp) = read_epoch(&tx)?;
-        if self.epoch != recorded {
-            return Err(Refusal::Superseded {
-                requested: self.epoch,
-                recorded,
-            });
-        }
-        {
-            let mut put = tx.prepare_cached(PUT).refusal()?;
-            let mut delete = tx.prepare_cached(DELETE).refusal()?;
-            for (key, value) in batch.entries() {
-                if let Some(value) = value {
-                    put.execute(params![key, value]).refusal()?;
-                } else {
-                    delete.execute([key]).refusal()?;
-                }
-            }
-        }
-        if durability == Durability::Strict {
-            write_epoch(&tx, self.epoch, stamp)?;
-        }
-        tx.commit().refusal()
+        outcome
     }
 
     fn maintain(&mut self) -> Result<bool, Refusal> {
@@ -337,13 +348,65 @@ impl Store for Sqlite {
     }
 }
 
+impl Sqlite {
+    fn write_batch(&mut self, batch: &Batch, durability: Durability) -> Result<(), Refusal> {
+        if self.durability != durability {
+            let mode = match durability {
+                Durability::Strict => "FULL",
+                Durability::Relaxed => "NORMAL",
+            };
+            self.db.pragma_update(None, "synchronous", mode).refusal()?;
+            self.durability = durability;
+        }
+        let tx = admitted(&mut self.db, &self.dir, self.wal_limit)?;
+        let (recorded, stamp) = read_epoch(&tx)?;
+        let requested = self.epoch;
+        if requested != recorded {
+            return Err(Refusal::Superseded {
+                requested,
+                recorded,
+            });
+        }
+        {
+            let mut put = tx.prepare_cached(PUT).refusal()?;
+            let mut delete = tx.prepare_cached(DELETE).refusal()?;
+            for (key, value) in batch.entries() {
+                if let Some(value) = value {
+                    put.execute(params![key, value]).refusal()?;
+                } else {
+                    delete.execute([key]).refusal()?;
+                }
+            }
+        }
+        if durability == Durability::Strict {
+            write_epoch(&tx, self.epoch, stamp)?;
+        }
+        tx.commit().refusal()
+    }
+}
+
+fn admitted<'a>(
+    db: &'a mut Connection,
+    dir: &Path,
+    limit: u64,
+) -> Result<Transaction<'a>, Refusal> {
+    // One batch may cross the threshold. Check again once other writers are excluded.
+    if file_bytes(dir, WAL)? > limit && checkpoint(db, TRUNCATE)? {
+        return Err(Refusal::Busy);
+    }
+    let tx = db.transaction_with_behavior(Immediate).refusal()?;
+    if file_bytes(dir, WAL)? > limit {
+        return Err(Refusal::Busy);
+    }
+    Ok(tx)
+}
+
 fn checkpoint(db: &Connection, pragma: &str) -> Result<bool, Refusal> {
     let mut query = db.prepare_cached(pragma).refusal()?;
     query
         .query_row([], |row| {
             let busy: bool = row.get(0)?;
-            let frames: i64 = row.get(1)?;
-            Ok(busy || frames > row.get::<_, i64>(2)?)
+            Ok(busy || row.get::<_, i64>(1)? > row.get::<_, i64>(2)?)
         })
         .refusal()
 }
@@ -382,11 +445,12 @@ type Visitor<'a> = dyn FnMut(&[u8], &[u8]) -> bool + 'a;
 fn visit_rows(
     db: &Connection,
     sql: &str,
-    lo: (&[u8], bool),
-    hi: (&[u8], bool),
-    limit: i64,
+    range: Range<'_>,
     visit: &mut Visitor<'_>,
 ) -> Result<(), Refusal> {
+    let lo = bound(range.lo, &[]);
+    let hi = bound(range.hi, &[255; MAX_KEY_BYTES + 1]);
+    let limit = range.limit.min(i64::MAX as usize) as i64;
     let mut stmt = db.prepare_cached(sql).refusal()?;
     let args = params![lo.0, hi.0, EPOCH_KEY, !lo.1, !hi.1, limit];
     let mut rows = stmt.query(args).refusal()?;
@@ -399,8 +463,8 @@ fn visit_rows(
 }
 
 fn blob<'a>(row: &'a Row<'_>, column: usize) -> Result<&'a [u8], Refusal> {
-    row.get_ref(column)
-        .refusal()?
+    let value = row.get_ref(column).refusal()?;
+    value
         .as_blob()
         .map_err(|_| damaged("store row is not a blob"))
 }
@@ -412,19 +476,17 @@ fn read(db: &Connection, key: &[u8]) -> Result<Option<Value>, Refusal> {
 
 fn read_many(db: &Connection, keys: &[&[u8]]) -> Result<Vec<Option<Value>>, Refusal> {
     let mut get = db.prepare_cached(GET).refusal()?;
-    keys.iter()
-        .map(|key| get.query_row([key], |row| row.get(0)).optional().refusal())
-        .collect()
+    let lookup = |key: &&[u8]| get.query_row([key], |row| row.get(0)).optional().refusal();
+    keys.iter().map(lookup).collect()
 }
 
 fn read_epoch(db: &Connection) -> Result<(Epoch, u8), Refusal> {
-    match read(db, EPOCH_KEY)?.as_deref() {
-        Some([a, b, c, d, e, f, g, h, stamp @ (0 | 1)]) => Ok((
-            Epoch::from_be_bytes([*a, *b, *c, *d, *e, *f, *g, *h]),
-            *stamp,
-        )),
-        _ => Err(damaged("writer epoch is missing or damaged")),
+    if let Some([bytes @ .., stamp @ (0 | 1)]) = read(db, EPOCH_KEY)?.as_deref() {
+        if let Ok(bytes) = bytes.try_into() {
+            return Ok((Epoch::from_be_bytes(bytes), *stamp));
+        }
     }
+    Err(damaged("writer epoch is missing or damaged"))
 }
 
 fn write_epoch(db: &Connection, epoch: Epoch, stamp: u8) -> Result<(), Refusal> {
@@ -437,18 +499,7 @@ fn write_epoch(db: &Connection, epoch: Epoch, stamp: u8) -> Result<(), Refusal> 
 }
 
 fn scalar<T: rusqlite::types::FromSql>(db: &Connection, sql: &str) -> Result<T, Refusal> {
-    db.prepare_cached(sql)
-        .refusal()?
-        .query_row([], |row| row.get(0))
-        .refusal()
-}
-
-fn synchronous(db: &Connection, durability: Durability) -> Result<(), Refusal> {
-    let mode = match durability {
-        Durability::Strict => "FULL",
-        Durability::Relaxed => "NORMAL",
-    };
-    db.pragma_update(None, "synchronous", mode).refusal()
+    db.query_row(sql, [], |row| row.get(0)).refusal()
 }
 
 trait Checked<T> {
@@ -463,11 +514,6 @@ impl<T> Checked<T> for rusqlite::Result<T> {
 
 fn damaged(reason: &str) -> Refusal {
     Refusal::CannotRecover(reason.into())
-}
-
-fn immediate(db: &mut Connection) -> Result<rusqlite::Transaction<'_>, Refusal> {
-    use TransactionBehavior::Immediate;
-    db.transaction_with_behavior(Immediate).refusal()
 }
 
 fn sqlite_refusal(error: rusqlite::Error) -> Refusal {
@@ -491,5 +537,4 @@ fn io_refusal(error: io::Error) -> Refusal {
 }
 
 #[cfg(test)]
-#[path = "native_tests.rs"]
 mod tests;
