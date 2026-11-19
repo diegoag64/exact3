@@ -781,13 +781,25 @@ pub(crate) fn platforms(plan: &Plan) -> bool {
 /// browser fact is refused before publication rather than guessed.
 pub(crate) fn omit_unread_viewport(plan: &mut exact_plan::Plan) {
     use exact_plan::Operand;
-    let Ok(code) = exact_runner::vm::instructions(&plan.code).collect::<Result<Vec<_>, _>>() else {
+    let mut bodies = std::collections::BTreeSet::new();
+    if crate::viewport_pointer::declared(plan) {
+        plan.each_code(&mut |body| {
+            bodies.insert((body.offset, body.len));
+        });
+    } else {
+        bodies.insert((0, plan.code.len() as u32));
+    }
+    let code = bodies.into_iter().flat_map(|(start, len)| {
+        exact_runner::vm::instructions(&plan.code[start as usize..(start + len) as usize])
+            .map(move |instruction| instruction.map(|i| (start as usize, i)))
+    });
+    let Ok(code) = code.collect::<Result<Vec<_>, _>>() else {
         return;
     };
     let mut read = std::collections::BTreeSet::new();
     let mut references = Vec::new();
-    for i in code {
-        let mut offset = i.pc + 1;
+    for (start, i) in code {
+        let mut offset = start + i.pc + 1;
         for (operand, arg) in i.op.operands().iter().zip(i.args) {
             if *operand == Operand::Idx("resources") {
                 read.insert(arg as usize);
@@ -855,8 +867,8 @@ pub(crate) fn viewport_admit(
         }
         for field in plan.type_(row.ty).fields.iter() {
             let name = plan.str(plan.field(field).name);
-            if !matches!(name, "width" | "height") {
-                return Err((row.name, format!("viewport.{name} is not provided on the web yet; use width and height or remove this field until its web slice is provided")));
+            if !matches!(name, "width" | "height" | "pointer") {
+                return Err((row.name, format!("viewport.{name} is not provided on the web yet; use width, height or pointer, or remove this field until its web slice is provided")));
             }
         }
     }
@@ -884,14 +896,21 @@ pub(crate) fn platform_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Check
     }
     let mut values = Vec::new();
     let mut names = Vec::new();
+    let reads = exact_runner::viewport_reads::Reads::of(plan);
     for f in plan.type_(row.ty).fields.iter() {
         let name = plan.str(plan.field(f).name);
-        values.push(viewport_size(name).ok_or_else(|| {
-            format!("viewport.{name} is not provided on the web yet; use width and height")
-        })?);
+        let read = match name {
+            "pointer" if reads.reads(name) => "platformPointerValue()",
+            "pointer" => "'fine'",
+            _ => viewport_size(name).ok_or_else(|| {
+                format!(
+                    "viewport.{name} is not provided on the web yet; use width, height or pointer"
+                )
+            })?,
+        };
+        values.push(read);
         names.push(name);
     }
-    let reads = exact_runner::viewport_reads::Reads::of(plan);
     let mut keys = Vec::new();
     for (index, name) in names.iter().enumerate().filter(|(_, n)| reads.reads(n)) {
         if let Some(media) = reads.media_for(name) {
@@ -926,8 +945,13 @@ pub(crate) fn platform_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Check
                 .collect::<Checked<Vec<_>>>()?;
             (format!("[{}]", values.join(",")), true)
         };
+    let value_valid = if let Some(index) = names.iter().position(|name| *name == "pointer") {
+        format!("v.every((n,i)=>i==={index}?n==='fine'||n==='coarse'||n==='none':Number.isInteger(n)&&n>=0)")
+    } else {
+        "v.every(n=>Number.isInteger(n)&&n>=0)".into()
+    };
     let validation = format!(
-        "Array.isArray(v)&&v.length==={}&&v.every(n=>Number.isInteger(n)&&n>=0)",
+        "Array.isArray(v)&&v.length==={}&&{value_valid}",
         names.len()
     );
     Ok(format!("{{platform:{{read:()=>[{body}],key:v=>{key},valid:v=>{validation}}},value:{initial},enabled:{enabled},pending:false,failed:false,failure:null,active:null,gate:()=>{gate}}}"))
@@ -945,6 +969,9 @@ pub(crate) fn paint_guard(
         );
     }
     let all = exact_runner::viewport_reads::Reads::of(plan);
+    if crate::viewport_pointer::declared(plan) && !all.reads("width") && !all.reads("height") {
+        return Ok(content);
+    }
     let reads = painted.unwrap_or(&all);
     let baked = exact_runner::viewport::Viewport::default();
     let mut differences = Vec::new();
@@ -1032,6 +1059,23 @@ fn platform_wire(plan: &Plan, mut runtime: String) -> Checked<String> {
         runtime = replace(&runtime, "resources.forEach((r,index)=>{if(!r.enabled)", "resources.forEach((r,index)=>{if(r.platform){platformGate(r,forced.has(index));return;}if(!r.enabled)")?;
     }
     runtime.push_str(&platform_helpers(PLATFORM_RUNTIME, plan.facts.development)?);
+    let pointer = crate::viewport_pointer::subscriber(plan);
+    let resize = pointer.as_ref().is_none_or(|pointer| pointer.resize);
+    runtime.push_str("r._viewportReveal?.();");
+    if resize {
+        runtime.push_str("addEventListener('resize',platformChanged);");
+    }
+    if let Some(pointer) = &pointer {
+        runtime.push_str(&pointer.install);
+    }
+    runtime.push_str(PLATFORM_RETIRE);
+    if resize {
+        runtime.push_str("removeEventListener('resize',platformChanged);");
+    }
+    if pointer.is_some() {
+        runtime.push_str("for(const [,list]of platformPointer)list.removeEventListener('change',platformChanged);");
+    }
+    runtime.push_str(PLATFORM_LIFETIME);
     runtime = replace(
         &runtime,
         "putBack(saved);forced.clear();",
@@ -1079,8 +1123,10 @@ function platformDeliver(entry,reply){if(!r.isConnected)platformRetire();if(hidd
 function platformFirst(){platformSample(true);}
 function platformSample(first=false){platformFrame=null;if(!r.isConnected)platformRetire();if(hidden)return;const values=[];for(const index of platformRows){const row=resources[index];if(!row.enabled&&!first)continue;const value=platformRead(row);if(!row.platform.valid(value))continue;platformLatest.set(index,value);if(first||row.platform.key(value)!==platformAttempted.get(index))values.push([index,value]);}if(first||values.length)complete(platformCapability,{first,kind:'Platform',sequence:++platformSequence,values});}
 function platformChanged(){if(!r.isConnected)platformRetire();if(!hidden&&platformFrame===null)platformFrame=requestAnimationFrame(()=>platformSample());}
-r._viewportReveal?.();addEventListener('resize',platformChanged);
-function platformRetire(){if(platformEntry.status==='OwnerGone')return;hidden=true;platformEntry.status='OwnerGone';if(platformFrame!==null)cancelAnimationFrame(platformFrame);platformFrame=null;removeEventListener('resize',platformChanged);removeEventListener('pagehide',platformPageHide);removeEventListener('pageshow',platformPageShow);r.removeEventListener('exact-retire',platformRetire);if(wake!==null)clearTimeout(wake);wake=null;for(const entry of book.values())if(entry.status==='Pending'){entry.status='OwnerGone';entry.controller.abort();}}
+"#;
+const PLATFORM_RETIRE: &str = "
+function platformRetire(){if(platformEntry.status==='OwnerGone')return;hidden=true;platformEntry.status='OwnerGone';if(platformFrame!==null)cancelAnimationFrame(platformFrame);platformFrame=null;";
+const PLATFORM_LIFETIME: &str = r#"removeEventListener('pagehide',platformPageHide);removeEventListener('pageshow',platformPageShow);r.removeEventListener('exact-retire',platformRetire);if(wake!==null)clearTimeout(wake);wake=null;for(const entry of book.values())if(entry.status==='Pending'){entry.status='OwnerGone';entry.controller.abort();}}
 const platformPageHide=event=>{if(!event.persisted)platformRetire();},platformPageShow=event=>{if(event.persisted)platformChanged();};
 addEventListener('pagehide',platformPageHide);addEventListener('pageshow',platformPageShow);r.addEventListener('exact-retire',platformRetire);
 "#;

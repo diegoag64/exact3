@@ -41,6 +41,7 @@ pub(crate) mod tokens;
 pub(crate) mod turn_work;
 pub(crate) mod url_inputs;
 pub(crate) mod viewport_list;
+mod viewport_pointer;
 mod visit_writes;
 mod window_mode;
 
@@ -313,6 +314,9 @@ fn prepare_inner(
         })?;
         inputs.insert(name.to_string_lossy().into_owned(), bytes);
     }
+    if options.fragment.is_none() {
+        census.pointer = viewport_pointer::lower(&mut compiled);
+    }
     resource::sources::omit_unread_viewport(&mut compiled);
     inputs.extend(app_data::specialize(&mut compiled, &map, &app)?);
     let mut plan = plan::Plan::new(&compiled);
@@ -531,7 +535,7 @@ fn prepare_inner(
         if census.shadow_edit.is_some() && !mode_css.is_empty() {
             census.edit_mode_css.insert(file.clone(), mode_css.clone());
         }
-        let layout_css = census.layout_defaults.css() + &mode_css;
+        let layout_css = census.layout_defaults.css() + &mode_css + &census.pointer.css;
         if page.viewport_activation {
             page.html = resource::sources::paint_guard(
                 &plan,

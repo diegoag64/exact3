@@ -23,7 +23,6 @@ shape Window
   devicePosture: string
   horizontalViewportSegments: number
   verticalViewportSegments: number
-  pointer: string
   hover: string
   gpuTier: string
   accessibilityTextSize: bool

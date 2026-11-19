@@ -275,6 +275,11 @@ fn nested(
         let pressable = node.node_type == NodeType::Pressable as u8 && tag == "button";
         let (mut attrs, mut styles, mut text, mut press, mut inert) =
             (vec![], vec![], None, "null".to_string(), String::new());
+        if census.pointer.marks(id as u32) {
+            let marker =
+                shape.map_or_else(|| id.to_string(), |(_, site)| format!("s[{}]", site.level));
+            attrs.push(format!("'data-exact-pointer':{marker}"));
+        }
         let mut pin = String::new();
         if boundary && !mode::attached(plan, node_id) {
             if crate::window_mode::managed_pins(plan) {
@@ -379,6 +384,10 @@ fn nested(
                         .any(|(s, ..)| *s as u16 == b.id)
                     {
                         return Err(format!("resource style {} projection", b.id));
+                    }
+                    if census.pointer.binding(id.0) {
+                        declared.set(StyleId::from_bit(b.id as u32).expect("validated style"));
+                        return Ok(());
                     }
                     if link_color(plan, &b, tag) {
                         let native = exact_plan::Value::str("LinkText");

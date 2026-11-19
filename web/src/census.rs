@@ -31,6 +31,7 @@ pub(crate) struct Census {
     pub paired_shadow: bool,
     pub mounted_shadows: BTreeSet<usize>,
     pub literal_window: Option<u32>,
+    pub(crate) pointer: crate::viewport_pointer::Sheet,
     pub mode_css: BTreeMap<(String, usize), String>,
     pub ink_order: &'static str,
     pub mode_children: bool,

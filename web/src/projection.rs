@@ -493,6 +493,9 @@ fn emit_checked(
         let tuple = crate::mode::words(plan, runner.tuple_at(node.id)).join(" ");
         attrs.push_str(&format!(" data-exact-mode=\"{}\"", escape(&tuple)));
     }
+    if census.pointer.marks(site.0) {
+        attrs.push_str(&format!(" data-exact-pointer=\"{}\"", site.0));
+    }
     if plan.facts.authored_tab_keys.contains(&site.0) {
         attrs.push_str(" data-exact-key=\"\"");
     }
@@ -740,6 +743,10 @@ fn styles(
         }
         let key = format!("style {site}:{}", id.name());
         census.want(key.clone());
+        if census.pointer.style(site, id) {
+            census.record(key, "markup");
+            continue;
+        }
         let token = mode_runner.and_then(|runner| runner.row_token(node.id, id));
         let binding = || crate::mode::style(plan, &plan.node(exact_plan::NodesId(site)), id);
         let declaration = if let Some(((_, value, _, _), binding)) =

@@ -2,6 +2,19 @@ const _: &str = include_str!("../ratchets/viewport_presence.toml");
 const _: &str = include_str!("../ratchets/viewport_style.toml");
 const _: &str = include_str!("../ratchets/viewport_data.toml");
 const _: &str = include_str!("../ratchets/viewport_helper.toml");
+const _: &str = include_str!("../ratchets/viewport_pointer.toml");
+const _: &str = include_str!("../ratchets/viewport_pointer_style.toml");
+const _: &str = include_str!("../ratchets/viewport_pointer_eight.toml");
+const POINTER: &str = include_str!("../../apps/web-fixture/viewport-pointer/app.contract");
+const POINTER_STYLE: &str =
+    include_str!("../../apps/web-fixture/viewport-pointer/style/app.contract");
+
+fn eight_pointer_reads() -> String {
+    POINTER.replace(
+        "      text viewport.pointer testId=\"pointer\"\n",
+        &"      text viewport.pointer testId=\"pointer\"\n".repeat(8),
+    )
+}
 #[allow(dead_code)]
 #[path = "support/records.rs"]
 mod recorded;
@@ -18,7 +31,15 @@ fn publish(
     let temp = tempfile::tempdir().unwrap();
     let app = temp.path().join("app");
     std::fs::create_dir(&app).unwrap();
-    std::fs::copy(fixture().join("app.json"), app.join("app.json")).unwrap();
+    if name.starts_with("pointer") {
+        std::fs::write(
+            app.join("app.json"),
+            include_str!("../../apps/web-fixture/viewport-pointer/app.json"),
+        )
+        .unwrap();
+    } else {
+        std::fs::copy(fixture().join("app.json"), app.join("app.json")).unwrap();
+    }
     std::fs::write(app.join("app.contract"), source).unwrap();
     if name.starts_with("snapshot-") {
         std::fs::write(app.join("reply.json"), "\"Ready\"").unwrap();
@@ -37,7 +58,7 @@ fn viewport_unprovided_fields_and_embedded_mounts_are_refused() {
     let declarations = include_str!("fixtures/viewport/unprovided.contract");
     for field in exact_runner::viewport::FIELDS
         .iter()
-        .filter(|f| !["width", "height"].contains(f))
+        .filter(|f| !["width", "height", "pointer"].contains(f))
     {
         let declaration = declarations
             .lines()
@@ -61,7 +82,7 @@ fn viewport_unprovided_fields_and_embedded_mounts_are_refused() {
                 "{diagnostic}"
             );
             assert!(
-                diagnostic.contains("width and height"),
+                diagnostic.contains("width, height or pointer"),
                 "remedy: {diagnostic}"
             );
         }
@@ -96,9 +117,24 @@ fn compressed(bytes: &[u8]) -> usize {
 fn viewport_bytes_and_seeded_growth() {
     let limits: toml::Value = recorded::ratchets();
     let mut failures = vec![];
-    for name in ["presence", "style", "data"] {
-        let source = std::fs::read_to_string(fixture().join(format!("{name}.contract"))).unwrap();
-        let (temp, result) = publish(name, &source, false, false);
+    let pointer_eight = eight_pointer_reads();
+    let pointer = [
+        ("pointer", POINTER),
+        ("pointer_style", POINTER_STYLE),
+        ("pointer_eight", pointer_eight.as_str()),
+    ];
+    let size = ["presence", "style", "data"].map(|name| {
+        (
+            name,
+            std::fs::read_to_string(fixture().join(format!("{name}.contract"))).unwrap(),
+        )
+    });
+    for (name, source) in size
+        .iter()
+        .map(|(name, source)| (*name, source.as_str()))
+        .chain(pointer)
+    {
+        let (temp, result) = publish(name, source, false, false);
         assert_eq!(result.exit_code, 0, "{:?}", result.findings);
         let html = std::fs::read(temp.path().join(name).join("index.html")).unwrap();
         let row = &limits[format!("viewport_{name}")];
@@ -358,6 +394,31 @@ fn unread_viewport_beside_fetch_costs_nothing_before_admission() {
                     &expected[at.saturating_sub(50)..(at + 180).min(expected.len())]
                 );
             }
+        }
+    }
+}
+
+#[test]
+fn viewport_publication_pointer() {
+    let repeated = eight_pointer_reads();
+    let compare = POINTER
+        .replace("  view\n", "  derive isCoarse = viewport.pointer == \"coarse\"\n  state answer = \"Unrecorded\"\n  action remember(coarse: bool)\n    answer = coarse ? \"coarse\" : \"other\"\n  view\n")
+        .replace("text viewport.pointer", "text (isCoarse ? \"coarse\" : \"other\")")
+        + "      button press=remember(isCoarse) testId=\"pointer-call\"\n        text \"list.addEventListener('change',platformChanged)\"\n      text answer testId=\"pointer-answer\"\n";
+    let refused = POINTER.replace(
+        "  view\n",
+        "  derive division = 100 / (viewport.pointer == \"none\" ? 0 : 2)\n  view\n",
+    ) + "      text `${division}` testId=\"pointer-result\"\n";
+    for development in [false, true] {
+        let suffix = if development { "-dev" } else { "" };
+        for (name, source) in [
+            ("pointer", POINTER),
+            ("pointer-eight", repeated.as_str()),
+            ("pointer-style", POINTER_STYLE),
+            ("pointer-compare", compare.as_str()),
+            ("pointer-refused", refused.as_str()),
+        ] {
+            emit(&format!("{name}{suffix}"), source, development);
         }
     }
 }

@@ -57,13 +57,14 @@ async function cold(name,width,seed){return page(name,width,async e=>{
  return value;
  },seed);}
 let refusedSeeds=0;
-async function refuses(check,seed){
+async function refuses(check,seed,expected){
  let applied=0,failure;
  try{await check(s=>{const next=seed(s);if(next===s)throw Error('viewport seed changed nothing');applied++;return next;});}catch(error){failure=error;}
  expect(applied).toBeGreaterThan(0);
  expect(failure).toBeDefined();
  const reason=failure.message.replace(/\x1b\[[0-9;]*m/g,'');
  expect(reason).not.toMatch(/viewport seed needs|seed changed nothing|did not become ready|exceptionDetails/);
+ if(expected)expect(reason).toMatch(expected);
  console.info('VIEWPORT_SEED_REFUSED='+JSON.stringify({seed:++refusedSeeds,reason:reason.slice(0,700)}));
 }
 
@@ -502,3 +503,180 @@ test('a shared action uses only the painted route arguments for its comparison f
 test('an unselected shared action comparison fails its same painted-route acceptance',async()=>{
  await refuses(seed=>fieldPaintAcceptance(seed,['shared'],720),s=>once(s,'if((v[0]>=800)!==false)document.head.append(guard);','if((v[0]>=800)!==false||(v[0]>=640)!==false)document.head.append(guard);'));
 },60000);
+
+const pointerValues = ['fine', 'coarse', 'none'];
+const pointerProbe = `globalThis.pointerWork = {queries:[], registrations:[], removals:[]};
+globalThis.pointerOracle = matchMedia.bind(globalThis);
+globalThis.matchMedia = query => {
+ const list = pointerOracle(query);
+ if (query.startsWith('(pointer:')) {
+  pointerWork.queries.push(query);
+  const add = list.addEventListener.bind(list), remove = list.removeEventListener.bind(list);
+  list.addEventListener = (type, listener) => { if (type === 'change') pointerWork.registrations.push(query); add(type, listener); };
+  list.removeEventListener = (type, listener) => { if (type === 'change') pointerWork.removals.push(query); remove(type, listener); };
+ }
+ return list;
+};`;
+
+async function setPointer(send, value, native) {
+ await send('Emulation.setEmulatedMedia', {features:[{name:'pointer',value}]});
+ // Some Chromium builds only emulate a subset of features via setEmulatedMedia.
+ if (native !== null) await send('Emulation.setTouchEmulationEnabled', {enabled:value === 'coarse'});
+}
+
+async function pointerAcceptance(host, native, seed = s => s, variants = ['pointer','pointer-eight','pointer-style','pointer-compare'], headed = false) {
+ const readings = [];
+ for (const variant of variants) for (const development of [false, true]) for (const routes of ['', '-two']) {
+  const name = variant + (development ? '-dev' : '') + routes;
+  const onlyStyle = variant === 'pointer-style', compared = variant === 'pointer-compare';
+  const shown = value => compared && value !== 'coarse' ? 'other' : value;
+  const count = variant === 'pointer-eight' ? 8 : 1;
+  for (const start of [native, 'coarse']) {
+   html = seed(readFileSync(resolve(temp, name + '.html'), 'utf8'));
+   if (onlyStyle && !development) expect(html.includes('<script')).toBe(false);
+   const context = await host.newContext({viewport:{width:800,height:600}});
+   try {
+    const page = await context.newPage(), cdp = await context.newCDPSession(page);
+    const send = (method, params) => cdp.send(method, params);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.addInitScript(pointerProbe);
+    await setPointer(send, start, native);
+    const oracle = () => page.evaluate(values => values.filter(value => pointerOracle('(pointer: '+value+')').matches), pointerValues);
+    const checkStyle = async value => {
+     expect(await oracle()).toEqual([value]);
+     const color = (onlyStyle ? value === 'none' : value === 'coarse') ? 'rgb(255, 0, 0)' : 'rgb(0, 0, 255)';
+     expect(await page.getByTestId('pointer-style').evaluate(node => getComputedStyle(node).color)).toBe(color);
+     if (onlyStyle) {
+      expect(await page.getByTestId('pointer-box').isVisible()).toBe(value !== 'none');
+      expect(await page.getByTestId('pointer-detail').isVisible()).toBe(value !== 'coarse');
+      expect(await page.getByTestId('pointer-large').isVisible()).toBe(value === 'coarse');
+     }
+    };
+    const text = () => page.getByTestId('pointer').allTextContents();
+    streaming = !onlyStyle;
+    holdActivation = streaming;
+    try {
+     await send('Page.navigate',{url:server.url.href});
+     await page.getByTestId('pointer-style').waitFor({timeout:3000});
+     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+     await checkStyle(start);
+     if (!onlyStyle) expect(await text()).toEqual(Array(count).fill(shown('fine')));
+    } finally {
+     releaseActivation?.();
+     holdActivation = streaming = false;
+    }
+    await page.waitForLoadState('load',{timeout:3000});
+    if (!onlyStyle) expect(await text()).toEqual(Array(count).fill(shown(start)));
+    const target = start !== 'coarse' ? 'coarse' : headed ? native : 'none';
+    const reading = () => page.evaluate(() => {
+     const {turns, viewportSamples:samples} = document.body.turnWork ?? {};
+     return {turns,samples};
+    });
+    const before = await reading();
+    const started = performance.now();
+    await setPointer(send,target,native);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await checkStyle(target);
+    if (!onlyStyle) expect(await text()).toEqual(Array(count).fill(shown(target)));
+    if (compared) expect(await page.getByTestId('pointer-answer').textContent()).toBe('Unrecorded');
+    const actual = await page.evaluate(() => pointerWork);
+    const after = await reading();
+    const queries = (onlyStyle ? [] : compared ? ['coarse'] : pointerValues).map(value => '(pointer: '+value+')').sort();
+    expect(actual.queries.sort()).toEqual(queries);
+    expect(actual.registrations.sort()).toEqual(queries);
+    expect(actual.removals).toEqual([]);
+    if (development) {
+     expect(after.turns-before.turns).toBe(onlyStyle?0:1);
+     if (!onlyStyle) expect(after.samples-before.samples).toBe(1);
+    }
+    if (compared) {
+     await page.getByTestId('pointer-call').click();
+     expect(await page.getByTestId('pointer-answer').textContent()).toBe(shown(target));
+    }
+    if (!onlyStyle) {
+     const prior = await reading();
+     await page.evaluate(() => {
+      pointerOracle('(pointer: coarse)').addEventListener('change', () =>
+       document.body.dispatchEvent(new Event('exact-retire')), {once:true});
+     });
+     await setPointer(send,target==='coarse'?'none':'coarse',native);
+     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+     expect((await page.evaluate(() => pointerWork.removals)).sort()).toEqual(queries);
+     expect(await text()).toEqual(Array(count).fill(shown(target)));
+     expect(await reading()).toEqual(prior);
+    }
+    expect(errors).toEqual([]);
+    readings.push({name,start,target,queries:queries.length,registrations:actual.registrations.length,turns:development?after.turns-before.turns:undefined,samples:development&&!onlyStyle?after.samples-before.samples:undefined,ms:performance.now()-started});
+   } finally { await context.close(); }
+  }
+ }
+ console.info('VIEWPORT_POINTER='+JSON.stringify(readings));
+}
+
+// Chromium uses these launch settings for the primary and available devices.
+// CDP touch emulation then changes the actual media features on the open page.
+const pointerBrowser = (primary, available) => ({
+ ignoreDefaultArgs:['--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4'],
+ args:[`--blink-settings=primaryPointerType=${primary},availablePointerTypes=${available}`],
+});
+const noPrimaryPointer = pointerBrowser(1,1);
+test('primary pointer CSS holds before activation and the live value changes once', async () => {
+ const {suiteBrowser} = await import('../../tools/browser/launch.mjs');
+ const headed = process.env.EXACT_POINTER_HEADED === '1';
+ for (const [native, options] of [['fine',headed?{headless:false,needs:['perf']}:{}], ['none',noPrimaryPointer]]) {
+  const host = await suiteBrowser('chromium',options);
+  try { await pointerAcceptance(host,native,undefined,undefined,headed&&native==='fine'); }
+  finally { await host.close(); }
+ }
+},60000);
+
+test('pointer media and listener seeds fail through the same browser acceptance', async () => {
+ const {suiteBrowser} = await import('../../tools/browser/launch.mjs');
+ const headless = await suiteBrowser('chromium',noPrimaryPointer);
+ try {
+  await refuses(seed => pointerAcceptance(headless,'none',seed,['pointer']), s =>
+   once(s,'@media (pointer: coarse)','@media (pointer: fine)'), /rgb\(255, 0, 0\)/);
+  await refuses(seed => pointerAcceptance(headless,'none',seed,['pointer']), s =>
+   once(s,"list.addEventListener('change',platformChanged)", "{list.addEventListener('change',platformChanged);list.addEventListener('change',()=>platformChanged())}"), /\(pointer: none\)/);
+  await refuses(seed => pointerAcceptance(headless,'none',seed,['pointer']), s =>
+   once(s,"list.addEventListener('change',platformChanged)", "list.addEventListener('change',()=>{})"), /\+ +\"none\"/);
+ } finally { await headless.close(); }
+},60000);
+
+test('a fine primary pointer wins when a coarse device is also available', async () => {
+ const {suiteBrowser} = await import('../../tools/browser/launch.mjs');
+ const host = await suiteBrowser('chromium',pointerBrowser(4,6));
+ try {
+  const page = await host.newPage();
+  expect(await page.evaluate(() => [matchMedia('(pointer: fine)').matches,matchMedia('(any-pointer: coarse)').matches])).toEqual([true,true]);
+  await pointerAcceptance(host,'fine',undefined,['pointer']);
+  await refuses(seed => pointerAcceptance(host,'fine',seed,['pointer']), s =>
+   once(s,'@media (pointer: coarse)','@media (any-pointer: coarse)'), /rgb\(0, 0, 255\)/);
+ } finally { await host.close(); }
+},30000);
+
+test('a refused pointer observation leaves the rendered state intact', async () => {
+ const {suiteBrowser} = await import('../../tools/browser/launch.mjs');
+ const host = await suiteBrowser('chromium', noPrimaryPointer);
+ try {
+  for (const suffix of ['', '-two', '-dev', '-dev-two']) {
+   html = readFileSync(resolve(temp,'pointer-refused'+suffix+'.html'),'utf8');
+   const context = await host.newContext();
+   const page = await context.newPage(), cdp = await context.newCDPSession(page);
+   const send = (method, params) => cdp.send(method, params);
+   try {
+    await setPointer(send,'coarse','none');
+    await page.goto(server.url.href);
+    const rendered = () => page.getByTestId('pointer').textContent();
+    expect(await rendered()).toBe('coarse');
+    expect(await page.getByTestId('pointer-result').textContent()).toBe('50');
+    await setPointer(send,'none','none');
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    expect(await page.evaluate(() => matchMedia('(pointer: none)').matches)).toBe(true);
+    expect(await rendered()).toBe('coarse');
+    expect(await page.getByTestId('pointer-result').textContent()).toBe('50');
+   } finally { await context.close(); }
+  }
+ } finally { await host.close(); }
+},30000);
