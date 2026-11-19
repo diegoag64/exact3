@@ -44,6 +44,7 @@ fn routed_publication_selects_path_binding_and_focus_landing() {
             let html = std::fs::read_to_string(request.out.join("index.html")).unwrap();
             for (helper, selected) in [
                 ("function routeParams(", path_bound),
+                ("const urlEncode=", path_bound),
                 ("function routeAncestor(", inherits),
                 ("function routeArrive(", true),
                 ("replace cannot change the root route", development),

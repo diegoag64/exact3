@@ -202,6 +202,21 @@ pub(crate) fn navigation_shell(plan: &Plan, id: NodesId) -> bool {
         })
         && visits(plan, Some(id), plan.node(id).arm) == Some(true)
 }
+pub(crate) fn outlet_key(plan: &Plan) -> Option<Code> {
+    // A covered entry is inert, as the scene reads it: its navigation key is not its outlet's.
+    let key = |n: &exact_plan::NodesRow, id: PropId| {
+        n.bindings
+            .iter()
+            .map(|b| plan.binding(b))
+            .find(|b| b.kind == BindingKind::Prop && b.id == id as u16)
+    };
+    plan.nodes
+        .iter()
+        .find(|n| key(n, PropId::NavigationBack).is_some())
+        .and_then(|n| key(&n, PropId::NavigationKey))
+        .map(|binding| binding.expr)
+}
+
 fn nested(
     plan: &Plan,
     parent: Option<NodesId>,
@@ -218,19 +233,7 @@ fn nested(
         .map_err(Clone::clone)?;
     let prefix = census.fragment_mode.as_deref().unwrap_or("--exact-mode-");
     let ink = &format!("{prefix}c");
-    // A covered entry is inert, as the scene reads it: its navigation key is not its outlet's.
-    let key = |n: &exact_plan::NodesRow, id: PropId| {
-        n.bindings
-            .iter()
-            .map(|b| plan.binding(b))
-            .find(|b| b.kind == BindingKind::Prop && b.id == id as u16)
-    };
-    let outlet = plan
-        .nodes
-        .iter()
-        .find(|n| key(n, PropId::NavigationBack).is_some())
-        .and_then(|n| key(&n, PropId::NavigationKey))
-        .map_or(Ok(String::new()), |b| expr(plan, b.expr))?;
+    let outlet = outlet_key(plan).map_or(Ok(String::new()), |code| expr(plan, code))?;
     for (id, node) in plan.nodes_at(parent, arm) {
         let shape = plan
             .facts
@@ -945,7 +948,11 @@ fn nested(
     }
 }
 pub(crate) fn slots<'a>(plan: &'a Plan) -> &'a [u32] {
-    plan.facts.slots.get_or_init(|| reached(plan))
+    if let Some(cold) = &plan.facts.cold_region {
+        &cold.slots
+    } else {
+        plan.facts.slots.get_or_init(|| reached(plan))
+    }
 }
 fn reached(plan: &Plan) -> Vec<u32> {
     let mut reached = active::writable(plan).clone();
@@ -1156,7 +1163,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
     }
     js.push_str("})();</script>");
     census.handler_count(plan, census.emitted_handlers)?;
-    page.activation = crate::expr::script(plan, js, false)?;
+    page.activation = crate::expr::script(plan, js, false, false)?;
     Ok(())
 }
 

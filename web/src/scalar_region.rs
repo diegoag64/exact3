@@ -110,14 +110,18 @@ pub(super) fn script(plan: &Plan, runner: &Runner<()>) -> Result<Option<String>,
                 else {
                     return Ok(None);
                 };
+                if crate::routes::fragment_link(plan, binding.expr) {
+                    plan.facts.fragment_href.set(true);
+                }
                 urls.push((site, value));
             }
         }
     }
-    if !urls.is_empty() {
+    let has_url_prelude = !urls.is_empty();
+    if has_url_prelude {
         js.push_str(&crate::routes::prelude(plan, false));
         js.push_str("const d=routeURL(location.pathname+location.search,true),routeTop=()=>[0,d.row.name,d.url,'',paramNames.map(n=>d.params[n]||''),''];");
-        js.push_str(include_str!("route-href.js"));
+        js.push_str(&crate::routes::href_helper(plan)?);
         for (site, value) in urls {
             js.push_str(&format!(
                 "r.querySelector('[data-k=\"n{}\"]').setAttribute('href',routeHref({value}));",
@@ -171,7 +175,8 @@ pub(super) fn script(plan: &Plan, runner: &Runner<()>) -> Result<Option<String>,
     }
     let finite = crate::expr::finite_helper(plan);
     let helpers = plan.facts.expr_helpers.get().definitions(false, false)?;
-    Ok(Some(format!("{finite}{helpers}{js}")))
+    let encoder = crate::routes::encoder(plan, has_url_prelude);
+    Ok(Some(format!("{finite}{helpers}{encoder}{js}")))
 }
 
 fn native_navigation(plan: &Plan, runner: &Runner<()>) -> Result<bool, String> {

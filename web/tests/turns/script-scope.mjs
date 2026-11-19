@@ -17,12 +17,13 @@ const globals = new Set(`
 // Initial and later templates are evaluated in the continuation's lexical scope.
 // Only the publisher's manifest and eval calls are interpreted here. This
 // walks lexical scopes and does not execute code or model arbitrary eval.
-// The guard exceptions follow direct calls and immutable table reads within
-// the emitted script and the region files evaluated by it.
+// At eval, eager template expressions see only initialized captured bindings.
+// The guard exceptions follow direct calls, parameter writes and indexed reads
+// within the emitted script and the region files evaluated by it.
 const regionPath = /^\/regions\/[a-f0-9]{64}\.js$/;
 
 function scope(parent, variable = false) {
-  const result = { parent, names: new Map() };
+  const result = { parent, names: new Map(), evalOrder: parent?.evalOrder };
   result.variable = variable ? result : parent.variable;
   return result;
 }
@@ -41,22 +42,36 @@ function cacheTag(test, tag) {
     left.object.name === 'key' && left.property.value === 0;
 }
 
-function noMutationWrite(test) {
+function emptyArray(node) {
+  return node?.type === 'ArrayExpression' && !node.elements.length;
+}
+
+function numericIndex(node) {
+  return node?.type === 'Literal' && Number.isSafeInteger(node.value) && node.value >= 0;
+}
+
+function writeIndex(node, current) {
+  return numericIndex(node) ||
+    node?.type === 'Identifier' && node.name === 'i' && current.variable.writeIndex;
+}
+
+function noMutationWrite(test, current) {
   return test.type === 'BinaryExpression' && test.operator === '>=' && test.right.value === 0 &&
-    test.left.type === 'MemberExpression' && test.left.computed && test.left.object.name === 'writes';
+    test.left.type === 'MemberExpression' && test.left.computed && test.left.object.name === 'writes' &&
+    writeIndex(test.left.property, current);
 }
 
 export function inspect(html, readRegion) {
   const root = scope(null, true);
   const failed = new Set(), parsed = new Map(), loaded = new WeakMap();
-  let references, mutationWrites, otherCacheTag;
+  let references, mutationWrites, editQueues, otherCacheTag;
   let scripts = 0, asset;
 
   function diagnostic(message, file = asset) {
     failed.add(file ? file + ': ' + message : message);
   }
 
-  function delivered(path, current, kind) {
+  function delivered(path, current, kind, deferred, invoke = false) {
     if (!readRegion || !path) return;
     let paths = loaded.get(current);
     if (!paths) loaded.set(current, paths = new Set());
@@ -72,7 +87,16 @@ export function inspect(html, readRegion) {
       }
       const child = scope(current, true);
       child.regionDepth = (lookup(current, 'regionDepth') ?? 0) + 1;
-      visit(parsed.get(path), child);
+      child.evalOrder = new Map(current.evalOrder);
+      for (let owner = current; owner; owner = owner.parent) {
+        if (!child.evalOrder.has(owner)) child.evalOrder.set(owner, new Set(owner.names.keys()));
+        // A fetch callback runs after the code that installed it.
+        if (deferred && owner === current.variable) break;
+      }
+      const program = parsed.get(path), statement = program.body[0];
+      if (invoke && program.body.length === 1 && statement.type === 'ExpressionStatement')
+        visit(statement.expression, child, false, true);
+      else visit(program, child);
     } catch (error) {
       diagnostic(error.message);
     } finally {
@@ -90,12 +114,14 @@ export function inspect(html, readRegion) {
       if (owner.names.has(name)) return owner;
   }
 
-  function linkedEval(arg, current) {
+  function linkedEval(arg, current, invoke) {
     if (arg?.name === 'kernel' && !asset)
-      delivered(lookup(current, 'regionKernel'), current, 'continuation');
-    if (lookup(current, 'regionDepth') === 1 &&
-        (arg?.name === 'code' || arg?.object?.name === 'regionInitial')) {
-      for (const path of lookup(current, 'regionPaths') ?? []) delivered(path, current, 'template');
+      delivered(lookup(current, 'regionKernel'), current, 'continuation', true, invoke);
+    const deferred = arg?.type === 'Identifier' && arg.name === 'code';
+    const initial = arg?.type === 'MemberExpression' && arg.computed &&
+      arg.object.name === 'regionInitial' && numericIndex(arg.property);
+    if (lookup(current, 'regionDepth') === 1 && (deferred || initial)) {
+      for (const path of lookup(current, 'regionPaths') ?? []) delivered(path, current, 'template', deferred);
     }
   }
 
@@ -120,10 +146,11 @@ export function inspect(html, readRegion) {
     current.names.set(name, kind);
   }
 
-  function guarded(node, current, name) {
+  function guarded(node, current, name, index) {
     if (!name) return visit(node, current);
     const branch = scope(current);
     branch.guard = name;
+    branch.guardIndex = index;
     visit(node, branch);
   }
 
@@ -149,11 +176,11 @@ export function inspect(html, readRegion) {
     }
   }
 
-  function visit(node, current, target = false) {
+  function visit(node, current, target = false, immediate = false) {
     if (!node?.type) return;
     switch (node.type) {
       case 'Identifier':
-        references.push([node.name, current, asset, true]);
+        references.push([node.name, current, asset, true, target]);
         return;
       case 'UnaryExpression':
         if (node.operator !== 'typeof' || node.argument.type !== 'Identifier')
@@ -164,12 +191,16 @@ export function inspect(html, readRegion) {
         return;
       case 'AssignmentExpression':
       case 'AssignmentPattern':
-        visit(node.left, current, true);
+        if (node.operator === '=' && node.left.name === 'edits' && emptyArray(node.right))
+          references.push(['edits', current, asset, false]);
+        else visit(node.left, current, true);
         visit(node.right, current);
         return;
       case 'IfStatement':
         visit(node.test, current);
-        guarded(node.consequent, current, noMutationWrite(node.test) ? 'ended:writes' : typedGuard(node.test, true));
+        if (noMutationWrite(node.test, current))
+          guarded(node.consequent, current, 'ended:writes', node.test.left.property);
+        else guarded(node.consequent, current, typedGuard(node.test, true));
         guarded(node.alternate, current, typedGuard(node.test, false));
         return;
       case 'LogicalExpression':
@@ -191,14 +222,31 @@ export function inspect(html, readRegion) {
       }
       case 'CallExpression':
         if (node.callee.name === 'scopeUse' && !['b', 'r'].includes(node.arguments[0]?.value)) otherCacheTag = true;
-        if (node.callee.name === 'eval') linkedEval(node.arguments[0], current);
+        if (node.callee.name === 'eval') linkedEval(node.arguments[0], current, immediate);
         if (node.callee.name === 'region') {
           const members = node.arguments[5];
           const hasMembers = node.arguments.some(arg => arg.type === 'SpreadElement') ||
-            !!(members && members.value !== null && members.name !== 'undefined');
+            !!(members && members.value !== null);
           references.push(['region', current, asset, hasMembers]);
+        } else if (node.callee.name === 'applyWrite') {
+          const index = node.arguments[0];
+          const loop = lookupBinding(current, 'i');
+          const queue = lookupBinding(lookupBinding(current, 'applyWrite'), 'edits');
+          const indexed = numericIndex(index) ||
+            index?.type === 'Identifier' && index.name === 'i' && loop?.editIndex && queue &&
+              lookupBinding(loop, 'edits') === queue;
+          references.push(['applyWrite', current, asset, !indexed]);
+        } else if (node.callee.name === 'write') {
+          references.push(['write', current, asset, !numericIndex(node.arguments[0])]);
+        } else if (node.callee.object?.name === 'edits' && node.callee.property?.name === 'push' &&
+            !node.callee.computed && current.variable.editWriter) {
+          const [pair] = node.arguments;
+          const canonical = node.arguments.length === 1 && pair?.type === 'ArrayExpression' &&
+            pair.elements.length === 2 && pair.elements[0]?.name === 'i' && pair.elements[1]?.name === 'v' &&
+            lookupBinding(current, 'i') === current.variable && lookupBinding(current, 'v') === current.variable;
+          references.push(['edits', current, asset, !canonical]);
         } else {
-          visit(node.callee, current, node.callee.type === 'MemberExpression');
+          visit(node.callee, current, node.callee.type === 'MemberExpression', true);
         }
         for (const arg of node.arguments) visit(arg, current);
         return;
@@ -208,8 +256,13 @@ export function inspect(html, readRegion) {
       case 'ArrowFunctionExpression': {
         if (node.type === 'FunctionDeclaration') declare(current, node.id.name, 'function');
         const fn = scope(current, true);
+        if (!immediate) fn.evalOrder = undefined;
         fn.regionMembers = node.type === 'FunctionDeclaration' && node.id.name === 'region' &&
           node.params[5]?.name === 'members';
+        fn.writeIndex = node.type === 'FunctionDeclaration' && node.id.name === 'applyWrite' &&
+          node.params[0]?.name === 'i';
+        fn.editWriter = node.type === 'FunctionDeclaration' && node.id.name === 'write' &&
+          node.params[0]?.name === 'i' && node.params[1]?.name === 'v';
         if (node.type === 'FunctionExpression' && node.id) fn.names.set(node.id.name, 'self');
         if (node.type !== 'ArrowFunctionExpression') fn.names.set('arguments', 'implicit');
         for (const param of node.params) pattern(param, fn, fn, 'parameter');
@@ -218,12 +271,13 @@ export function inspect(html, readRegion) {
       }
       case 'VariableDeclaration':
         for (const {id, init} of node.declarations) {
+          visit(init, current);
           pattern(id, node.kind === 'var' ? current.variable : current, current, node.kind);
           if (readRegion) regionBindings(id, init, current);
+          if (id.name === 'edits' && node.kind !== 'var' && emptyArray(init)) editQueues.add(current);
           if (id.name === 'writes' && node.kind === 'const' && init?.type === 'ArrayExpression' &&
               init.elements.every(entry => entry?.type === 'UnaryExpression' &&
                 entry.operator === '-' && entry.argument.value === 1)) mutationWrites.add(current);
-          visit(init, current);
         }
         return;
       case 'ClassDeclaration':
@@ -248,11 +302,17 @@ export function inspect(html, readRegion) {
       case 'ForOfStatement':
         current = scope(current);
         visit(node.left, current, true);
-        visit(node.right, current);
+        if (node.type === 'ForOfStatement' && node.right.name === 'edits' && node.left.kind === 'const') {
+          const pattern = node.left.declarations[0]?.id;
+          current.editIndex = pattern?.type === 'ArrayPattern' &&
+            pattern.elements[0]?.name === 'i' && pattern.elements[1]?.name === 'v';
+        }
+        if (current.editIndex) references.push(['edits', current, asset, false]);
+        else visit(node.right, current);
         visit(node.body, current);
         return;
       case 'MemberExpression':
-        if (!target && node.computed && node.object.name === 'writes')
+        if (!target && node.computed && node.object.name === 'writes' && writeIndex(node.property, current))
           references.push(['writes', current, asset]);
         else visit(node.object, current);
         if (node.computed) visit(node.property, current);
@@ -283,6 +343,7 @@ export function inspect(html, readRegion) {
     scripts++;
     references = [];
     mutationWrites = new Set();
+    editQueues = new Set();
     otherCacheTag = false;
     try {
       const module = /\btype\s*=\s*["']?module\b/i.test(attributes);
@@ -290,11 +351,17 @@ export function inspect(html, readRegion) {
     } catch (error) {
       failed.add(`script ${scripts}: ${error.message}`);
     }
-    function unsafeBindings(name) {
-      return new Set(references.flatMap(([reference, current, , unsafe]) =>
-        reference === name && unsafe ? [lookupBinding(current, name)] : []));
+    function unsafeBindings(name, assignmentsOnly = false) {
+      return new Set(references.flatMap(([reference, current, , unsafe, target]) =>
+        reference === name && (assignmentsOnly ? target : unsafe) ? [lookupBinding(current, name)] : []));
     }
     const memberReaders = unsafeBindings('region'), writeTableChanges = unsafeBindings('writes');
+    const memberChanges = unsafeBindings('members', true);
+    const indexChanges = unsafeBindings('i', true), unprovedCalls = unsafeBindings('applyWrite');
+    const unprovedWrites = unsafeBindings('write');
+    const queueChanges = unsafeBindings('edits');
+    for (const owner of indexChanges)
+      if (owner?.editWriter) queueChanges.add(lookupBinding(owner, 'edits'));
     for (const [name, current, file] of references) {
       if (globals.has(name)) continue;
       let owner = current;
@@ -302,15 +369,26 @@ export function inspect(html, readRegion) {
         if (!otherCacheTag && name === 'deriveCache' && owner.guard === 'deriveCache:scopeUse') break;
         // A region cannot read members when all its uses are calls without a reader.
         if (name === 'scopeCovered' && owner.guard === 'scopeCovered:members' &&
-            !memberReaders.has(lookupBinding(owner, 'region'))) break;
+            lookupBinding(owner, 'members') === owner.variable &&
+            !memberChanges.has(owner.variable) &&
+            !memberReaders.has(lookupBinding(owner.variable.parent, 'region'))) break;
         // The all-minus-one table must have no writes, calls or escapes.
         if (name === 'ended' && owner.guard === 'ended:writes') {
           const binding = lookupBinding(owner, 'writes');
-          if (mutationWrites.has(binding) && !writeTableChanges.has(binding)) break;
+          const functionScope = owner.variable.parent;
+          const queue = lookupBinding(functionScope, 'edits');
+          const safeQueue = !queue || editQueues.has(queue) && !queueChanges.has(queue);
+          const indexed = numericIndex(owner.guardIndex) ||
+            lookupBinding(owner, 'i') === owner.variable && !indexChanges.has(owner.variable) &&
+            !unprovedCalls.has(lookupBinding(functionScope, 'applyWrite')) &&
+            !unprovedWrites.has(lookupBinding(functionScope, 'write')) && safeQueue;
+          if (indexed && mutationWrites.has(binding) && !writeTableChanges.has(binding)) break;
         }
         owner = owner.parent;
       }
       if (!owner) diagnostic(name, file);
+      else if (['let', 'const', 'class'].includes(owner.names.get(name)) &&
+          current.evalOrder?.get(owner)?.has(name) === false) diagnostic(name + ' before initialization', file);
     }
   }
   return {scripts, errors: [...failed].sort()};

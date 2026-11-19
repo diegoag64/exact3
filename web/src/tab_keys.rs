@@ -89,7 +89,7 @@ pub(crate) fn select(plan: &Plan) -> Selection {
 
 pub(crate) fn applies(plan: &Plan, runner: &exact_runner::Runner<()>) -> Result<Selection, String> {
     let mut selected = Plan::new(plan);
-    selected.facts.route_arms = Some(crate::regions::selection(plan, runner)?);
+    selected.facts.route_arms = Some(crate::regions::selection(plan, runner));
     Ok(select(&selected))
 }
 

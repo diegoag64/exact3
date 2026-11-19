@@ -243,8 +243,7 @@ pub(crate) fn project(
     census.mounted_shadows.clear();
     if crate::resource::sources::platforms(plan) {
         let mut selected = crate::plan::Plan::new(plan);
-        selected.facts.route_arms =
-            Some(crate::regions::selection(plan, runner).map_err(unsupported)?);
+        selected.facts.route_arms = Some(crate::regions::selection(plan, runner));
         let handlers = selected
             .nodes
             .iter()

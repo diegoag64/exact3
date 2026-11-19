@@ -7,6 +7,7 @@ use crate::{
     projection::Page,
 };
 use serde_json::json;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) fn input(plan: &Plan) -> bool {
     plan.router.is_some()
@@ -79,16 +80,85 @@ pub(crate) fn href(plan: &Plan, raw: &str) -> Result<String, String> {
     Ok(base + &fragment.map_or(String::new(), |f| format!("#{f}")))
 }
 pub(crate) fn fragment_link(plan: &Plan, code: exact_plan::Code) -> bool {
-    let mut codes = vec![code];
-    codes.extend(
-        crate::active::access(plan, code, exact_plan::Opcode::LoadSlot)
-            .into_iter()
-            .map(|id| plan.slots[id as usize].init),
-    );
-    crate::active::walk(plan, codes).iter().any(|i| {
-        i.op == exact_plan::Opcode::Str
-            && plan.str(exact_plan::StrId(i.args[0] as u32)).contains('#')
-    })
+    use exact_plan::{Opcode, SlotsId, StrId};
+    // Every reached string literal and external source can contribute to the href.
+    let mut pending = vec![code];
+    let mut seen = BTreeSet::new();
+    while let Some(code) = pending.pop() {
+        if !seen.insert((code.offset, code.len)) || encoded_path(plan, code) {
+            continue;
+        }
+        for op in exact_runner::vm::instructions(plan.code(code)).map(Result::unwrap) {
+            let id = op.args[0] as u32;
+            match op.op {
+                Opcode::Str if plan.str(StrId(id)).contains('#') => return true,
+                Opcode::LoadParam
+                | Opcode::LoadResource
+                | Opcode::LoadBound
+                | Opcode::LoadItem
+                | Opcode::FailureResource
+                | Opcode::FailureMutation => return true,
+                Opcode::LoadDerive => pending.push(plan.derives[id as usize].body),
+                Opcode::LoadSlot => {
+                    let slot = &plan.slots[id as usize];
+                    if plan.router == Some(SlotsId(id))
+                        || slot.persist
+                        || plan.mutations.iter().any(|m| m.slot == SlotsId(id))
+                    {
+                        return true;
+                    }
+                    pending.push(slot.init);
+                    let writes = plan.facts.href_writes.get_or_init(|| {
+                        let mut writes = BTreeMap::<_, Vec<_>>::new();
+                        for action in &plan.actions {
+                            for slot in crate::active::access(plan, action.body, Opcode::StoreSlot)
+                            {
+                                writes.entry(slot).or_default().push(action.body);
+                            }
+                        }
+                        writes
+                    });
+                    if let Some(bodies) = writes.get(&id) {
+                        pending.extend(bodies);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    false
+}
+
+fn encoded_path(plan: &Plan, code: exact_plan::Code) -> bool {
+    use exact_plan::{Opcode, Stdlib, StrId};
+    // A straight-line path can discard a fragment from an encoded operand.
+    // Unknown values matter only if they escape the encoder.
+    let proven = || {
+        let mut fragments = Vec::new();
+        for op in exact_runner::vm::instructions(plan.code(code)).map(Result::unwrap) {
+            match op.op {
+                Opcode::Str => fragments.push(plan.str(StrId(op.args[0] as u32)).contains('#')),
+                Opcode::LoadSlot
+                | Opcode::LoadResource
+                | Opcode::LoadDerive
+                | Opcode::LoadItem
+                | Opcode::LoadBound
+                | Opcode::LoadParam => fragments.push(true),
+                Opcode::Field => (),
+                Opcode::Concat => {
+                    let tail = fragments.pop()?;
+                    *fragments.last_mut()? |= tail;
+                }
+                Opcode::Call if op.args[0] == Stdlib::EncodeRouteSegment as u64 => {
+                    *fragments.last_mut()? = false;
+                }
+                Opcode::Return => return Some(fragments.as_slice() == [false]),
+                _ => return None,
+            }
+        }
+        None
+    };
+    proven() == Some(true)
 }
 
 fn fragment_href(source: &str) -> Result<String, String> {
@@ -297,11 +367,41 @@ pub(crate) fn prelude(plan: &Plan, covered_in_head: bool) -> String {
     let url = select_template(&url, "query-params", !plan.query_params.is_empty());
     let url = select_template(&url, "fallback", plan.routes.iter().any(|r| r.notfound));
     format!(
-        "{}const {{routeRows,paramNames,queryNames}}={};{}",
+        "{}const {{routeRows,paramNames,queryNames}}={};{}{}{}",
         crate::output::covering_script_if(joined(plan) && !covered_in_head),
         data.to_string().replace('<', "\\u003c"),
+        include_str!("route-url-input.js")
+            .lines()
+            .map(str::trim)
+            .collect::<String>(),
+        if prelude_encodes(plan) {
+            ROUTE_ENCODER.trim_end()
+        } else {
+            ""
+        },
         url.lines().map(str::trim).collect::<String>()
     )
+}
+
+const ROUTE_ENCODER: &str = include_str!("route-url-encode.js");
+
+fn prelude_encodes(plan: &Plan) -> bool {
+    !plan.query_params.is_empty()
+        || plan.routes.iter().any(|route| {
+            route.notfound
+                || plan
+                    .str(route.pattern)
+                    .split('/')
+                    .any(|p| p.starts_with(':'))
+        })
+}
+
+pub(crate) fn encoder(plan: &Plan, has_url_prelude: bool) -> &'static str {
+    if plan.facts.route_encode.get() && !(has_url_prelude && prelude_encodes(plan)) {
+        ROUTE_ENCODER.trim_end()
+    } else {
+        ""
+    }
 }
 
 /// Whether a document's URL can differ from the one the build settled: a pattern with a parameter,
@@ -387,10 +487,18 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
     if census.development || stateful(plan) {
         let mut lowered = exact_plan::Plan::clone(plan);
         // Input is installed by the DOM node; the event wrapper below supplies its scalar.
-        let mut route_inputs = std::collections::BTreeSet::new();
+        let mut route_inputs = BTreeSet::new();
         if !census.development && expanded(plan) && plan.mutations.is_empty() {
+            let cold_handlers = plan.facts.cold_region.as_ref().map(|_| {
+                plan.nodes
+                    .iter()
+                    .filter(|node| crate::regions::included(plan, node.parent, node.arm))
+                    .flat_map(|node| node.handlers.iter().map(|id| id.0 as usize))
+                    .collect::<BTreeSet<_>>()
+            });
             for (i, h) in lowered.handlers.iter_mut().enumerate() {
                 if h.event == exact_plan::EventKind::Input
+                    && cold_handlers.as_ref().is_none_or(|ids| ids.contains(&i))
                     && !plan
                         .nodes
                         .iter()
@@ -463,18 +571,21 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
     js.push_str("const view=()=>");
     js.push_str(&view);
     js.push_str(";patch(r,view());addEventListener('hashchange',()=>{nav[5]=location.hash.slice(1);patch(r,view());});})();</script>");
-    page.activation = crate::expr::script(plan, js, false)?;
+    page.activation = crate::expr::script(plan, js, false, true)?;
     Ok(())
 }
 pub(crate) fn call(
-    _plan: &Plan,
+    plan: &Plan,
     f: exact_plan::Stdlib,
     stack: &mut Vec<String>,
 ) -> Result<String, String> {
     use exact_plan::Stdlib::*;
     let pop = |s: &mut Vec<String>| s.pop().ok_or("route argument".to_string());
     Ok(match f {
-        EncodeRouteSegment => format!("((v)=>{{if(!v||v==='.'||v==='..'||/[\\/\\\\]/.test(v))throw Error('Use a non-empty path segment without separators');return urlEncode(v)}})({})",pop(stack)?),
+        EncodeRouteSegment => {
+            plan.facts.route_encode.set(true);
+            format!("((v)=>{{if(!v||v==='.'||v==='..'||/[\\/\\\\]/.test(v))throw Error('Use a non-empty path segment without separators');return urlEncode(v)}})({})",pop(stack)?)
+        }
         Select => {
             let name = pop(stack)?; let nav = pop(stack)?;
             format!("routeMove('select',{nav},{name})")

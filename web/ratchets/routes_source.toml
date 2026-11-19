@@ -23,4 +23,5 @@
 # One line carries authored tab key ownership into routed templates.
 # Track the live router operand through plan branches when selecting release traversal.
 # Pick the href helper after lowering the document’s view.
-lines = 2011
+# Select URL encoding at its call and follow href slot writers.
+lines = 2122

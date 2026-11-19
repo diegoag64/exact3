@@ -210,12 +210,18 @@ pub(crate) fn finite_helper(plan: &Plan) -> &'static str {
 
 pub(crate) const SCRIPT_START: &str = "<script>(()=>{";
 
-pub(crate) fn script(plan: &Plan, mut script: String, has_equality: bool) -> Checked<String> {
-    let definitions = plan
+pub(crate) fn script(
+    plan: &Plan,
+    mut script: String,
+    has_equality: bool,
+    has_url_prelude: bool,
+) -> Checked<String> {
+    let mut definitions = plan
         .facts
         .expr_helpers
         .get()
         .definitions(plan.facts.development, has_equality)?;
+    definitions.push_str(crate::routes::encoder(plan, has_url_prelude));
     script.insert_str(SCRIPT_START.len(), &definitions);
     Ok(script)
 }

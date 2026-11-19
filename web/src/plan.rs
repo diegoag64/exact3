@@ -43,10 +43,13 @@ pub(crate) struct Facts {
     pub(crate) cold_region: Option<ColdRegion>,
     pub(crate) route_href: Cell<bool>,
     pub(crate) fragment_href: Cell<bool>,
+    pub(crate) route_encode: Cell<bool>,
+    pub(crate) href_writes: OnceCell<BTreeMap<u32, Vec<exact_plan::Code>>>,
     /// Slots the page reads or writes, in id order (`resource::slots`).
     pub(crate) slots: OnceCell<Vec<u32>>,
     /// Slots a handler's action writes (`active::writable`).
     pub(crate) writable: OnceCell<BTreeSet<u32>>,
+    pub(crate) validation_writes: OnceCell<BTreeSet<u32>>,
     /// Whether any reachable code does arithmetic (`resource::guarded`).
     pub(crate) guarded: OnceCell<bool>,
     pub(crate) commands: OnceCell<crate::commands::Selection>,
@@ -66,6 +69,7 @@ pub(crate) struct Facts {
 pub(crate) struct ColdRegion {
     pub(crate) prelude: String,
     pub(crate) has_url: bool,
+    pub(crate) slots: Vec<u32>,
 }
 
 impl<'p> Plan<'p> {

@@ -77,6 +77,11 @@ pub(crate) fn script(
         });
     plan.facts.flat_view.set(flat);
     let reached = slots(plan);
+    if let Some(handoff) = authored.filter(|original| original.facts.cold_region.is_some()) {
+        if reached != slots(handoff) {
+            return Err("Cold script and handoff have different slot layouts".into());
+        }
+    }
     let emitted_start = census.emitted_handlers;
     let controls = crate::control::Hooks::for_plan(authored.unwrap_or(plan));
     let mut js = crate::expr::SCRIPT_START.to_owned();
@@ -590,7 +595,13 @@ pub(crate) fn script(
     head.push_str(&js);
     let equality =
         plan.facts.cold_region.is_none() || !plan.facts.derive_functions.borrow().is_empty();
-    page.activation = crate::expr::script(plan, head, equality)?;
+    let has_url_prelude = routed
+        || plan
+            .facts
+            .cold_region
+            .as_ref()
+            .is_some_and(|cold| cold.has_url || plan.facts.route_href.get());
+    page.activation = crate::expr::script(plan, head, equality, has_url_prelude)?;
     page.control_hooks = Some(controls);
     page.shape_data = shapes.data();
     Ok(())

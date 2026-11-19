@@ -185,12 +185,14 @@ pub(crate) fn validates(plan: &Plan, id: u32) -> bool {
         return false;
     }
     if plan.facts.route_arms.is_some() {
-        let writes = crate::active::walk(plan, crate::regions::codes(plan))
-            .iter()
-            .filter(|i| i.op == Opcode::StoreSlot)
-            .map(|i| i.args[0] as u32)
-            .collect::<BTreeSet<_>>();
-        if crate::active::access(plan, d.body, Opcode::LoadSlot).is_disjoint(&writes) {
+        let writes = plan.facts.validation_writes.get_or_init(|| {
+            crate::active::walk(plan, crate::regions::codes(plan))
+                .iter()
+                .filter(|i| i.op == Opcode::StoreSlot)
+                .map(|i| i.args[0] as u32)
+                .collect()
+        });
+        if crate::active::access(plan, d.body, Opcode::LoadSlot).is_disjoint(writes) {
             return false;
         }
     }

@@ -274,7 +274,7 @@ test('both helpers activate their published documents in Chromium', async () => 
         });
       }});
       try {
-        for (const url of ['/slider', '/products?category=unlisted', '/products/unlisted', '/products/unlisted?category=storage', '/form', '/live']) {
+        for (const url of ['/slider', '/products?category=unlisted', '/products/unlisted', '/products/unlisted?category=storage', '/products/unlisted?category=%23purpose', '/form', '/live']) {
           const page = await browser.newPage();
           page.setDefaultTimeout(5000);
           const name = `${mode} ${url} (${document(url)})`;
@@ -303,8 +303,9 @@ test('both helpers activate their published documents in Chromium', async () => 
               expect(await page.getByTestId('shop-page').count()).toBe(0);
             } else if (url.startsWith('/products/unlisted')) {
               expect(await page.getByTestId('product-missing').textContent()).toBe('That object is not in this shop.');
-              const query = new URL(url, server.url).search;
-              expect(await page.getByTestId('product-return').getAttribute('href')).toBe('/products' + query);
+              const category = new URL(url, server.url).searchParams.get('category');
+              expect(await page.getByTestId('product-return').getAttribute('href'))
+                .toBe(category === null ? '/products' : '/products?category=' + category);
             } else {
               expect(await page.getByRole('heading', {name: 'Objects for an invented room'}).count()).toBe(1);
               expect(await page.getByTestId('product-list').getByRole('link').count()).toBe(0);
@@ -424,3 +425,201 @@ test('derived links, scalar text and pattern keys settle in Chromium in both pub
     await rm(root, {recursive: true, force: true});
   }
 }, 180000);
+
+async function pruningWitness(target, pathname, drive) {
+  const root = await mkdtemp(join(tmpdir(), 'exact-pruning-witness-'));
+  let browser;
+  try {
+    await cargo('scope_publications', [target, '--', '--ignored'], {EXACT_SCRIPT_SCOPE_APPS: root});
+    const { suiteBrowser } = await import('../../../tools/browser/launch.mjs');
+    const { documentFor } = await import('../routes-publication.mjs');
+    browser = await suiteBrowser('chromium');
+    for (const mode of ['release', 'development']) {
+      const site = join(root, mode);
+      const table = await Bun.file(join(site, 'routes.json')).json();
+      const server = Bun.serve({hostname: '127.0.0.1', port: 0, async fetch(request) {
+        const url = new URL(request.url);
+        if (url.pathname.startsWith('/regions/')) return new Response(Bun.file(join(site, url.pathname)));
+        const row = documentFor(table, url.pathname + url.search);
+        return new Response(Bun.file(join(site, row.document)), {headers: {'content-type': 'text/html'}});
+      }});
+      const page = await browser.newPage();
+      page.setDefaultTimeout(4000);
+      const errors = [];
+      page.on('pageerror', error => errors.push(error.message));
+      try {
+        await page.goto(new URL(pathname, server.url).href);
+        expect(errors, mode).toEqual([]);
+        const expectedErrors = await drive(page, mode);
+        expect(errors, mode).toEqual(expectedErrors ?? []);
+      } finally {
+        await page.close();
+        server.stop(true);
+      }
+    }
+  } finally {
+    await browser?.close();
+    await rm(root, {recursive: true, force: true});
+  }
+}
+
+async function seedPublishedDocument(page, path, anchor, replacement) {
+  const url = new URL(path, page.url()).href;
+  await page.route(url, async route => {
+    const response = await route.fetch();
+    const parts = (await response.text()).split(anchor);
+    expect(parts).toHaveLength(2);
+    await route.fulfill({response, body: parts.join(replacement)});
+  });
+  await page.goto(url);
+}
+
+test('cold slot handoff preserves the committed count on first navigation', async () => {
+  await pruningWitness('slot_handoff_publication', '/', async (page, mode) => {
+    expect(await page.getByTestId('one').count(), mode).toBe(0);
+    await page.getByTestId('add').click();
+    expect(await page.getByTestId('one').textContent(), mode).toBe('One');
+    if (mode === 'release') {
+      const refuse = route => route.fulfill({status: 503});
+      await page.route('**/regions/*.js', refuse);
+      const refusal = await page.evaluate(async () => {
+        try { await navigation.navigate('/shop').finished; }
+        catch (error) { return error.message; }
+      });
+      expect(refusal).toBe('Region HTTP 503');
+      await page.unroute('**/regions/*.js', refuse);
+      expect(new URL(page.url()).pathname).toBe('/');
+      expect(await page.getByTestId('one').textContent()).toBe('One');
+      let received, release;
+      const requested = new Promise(resolve => { received = resolve; });
+      const held = new Promise(resolve => { release = resolve; });
+      const hold = async route => {
+        received();
+        await held;
+        await route.abort().catch(() => {});
+      };
+      await page.route('**/regions/*.js', hold);
+      try {
+        await page.evaluate(() => {
+          self.interrupted = navigation.navigate('/shop').finished.then(
+            () => 'committed', error => error.name);
+        });
+        await requested;
+        await page.evaluate(async () => { await navigation.navigate('#stay').finished; });
+        expect(await page.evaluate(() => self.interrupted)).toBe('AbortError');
+        expect(new URL(page.url()).pathname).toBe('/');
+        expect(await page.getByTestId('one').textContent()).toBe('One');
+      } finally {
+        release();
+        await page.unroute('**/regions/*.js', hold);
+      }
+    }
+    await page.getByTestId('shop').click();
+    expect(await page.getByTestId('shop-count').textContent(), mode).toBe('Shop 7');
+    expect(await page.getByTestId('one').count(), mode).toBe(1);
+    if (mode === 'release') {
+      await seedPublishedDocument(page, '/',
+        'Object.defineProperty(regionState.slots,1,{get:()=>s0});',
+        'Object.defineProperty(regionState.slots,1,{get:()=>0});');
+      await page.getByTestId('add').click();
+      expect(await page.getByTestId('one').textContent()).toBe('One');
+      await page.getByTestId('shop').click();
+      expect(await page.getByTestId('shop-count').textContent()).toBe('Shop 7');
+      expect(await page.getByTestId('one').count()).toBe(0);
+      return ['Region HTTP 503', 'Navigation was aborted'];
+    }
+  });
+}, 120000);
+
+test('a component-owned route guard settles in its owner frame', async () => {
+  await pruningWitness('scoped_guard_publication', '/live', async (page, mode) => {
+    expect(await page.getByTestId('shown').textContent(), mode).toBe('Visible');
+    expect(await page.getByTestId('hidden').count(), mode).toBe(0);
+    await page.getByTestId('mark').click();
+    expect(await page.getByTestId('marked').textContent(), mode).toBe('Marked');
+  });
+}, 120000);
+
+test('the cold form encodes a segment after the shop href is pruned', async () => {
+  await pruningWitness('route_encoder_publication', '/', async (page, mode) => {
+    expect(await page.getByTestId('encoded').textContent(), mode).toBe('x');
+    await page.getByTestId('email').fill("a b!");
+    expect(await page.getByTestId('encoded').textContent(), mode).toBe('xa%20b%21');
+    await page.getByTestId('visit-shop').click();
+    expect(await page.getByTestId('shop-link').getAttribute('href'), mode).toBe('/shop');
+    if (mode === 'release') {
+      await seedPublishedDocument(page, '/', 'const urlEncode=', 'const omittedEncoder=');
+      await page.getByTestId('email').fill('b');
+      expect(await page.getByTestId('encoded').textContent()).toBe('x');
+      return ['urlEncode is not defined'];
+    }
+  });
+}, 120000);
+
+test('a press publishes the fragment written to a link slot', async () => {
+  await pruningWitness('action_fragment_publication', '/', async (page, mode) => {
+    const href = () => page.getByTestId('destination').getAttribute('href');
+    expect(await href(), mode).toBe('/docs');
+    await page.getByTestId('set-purpose').click();
+    expect(await href(), mode).toBe('/docs#purpose');
+    await page.getByTestId('refuse').click();
+    expect(await href(), mode).toBe('/docs#purpose');
+    if (mode === 'release') {
+      await seedPublishedDocument(page, '/', "const at=raw.indexOf('#');", "const at=-1;");
+      await page.getByTestId('set-purpose').click();
+      expect(await href()).toBe('/docs');
+    }
+  });
+}, 120000);
+
+test('an immediately evaluated template cannot read a later lexical declaration', () => {
+  const template = '/regions/' + 'a'.repeat(64) + '.js';
+  const kernel = '/regions/' + 'b'.repeat(64) + '.js';
+  const html = `<script>(()=>{const regionPaths={home:"${template}"};
+    async function load(){const [kernel,...initial]=await Promise.all([get("${kernel}"),get(regionPaths.home)]);
+      eval(kernel)(initial);}
+    const get=fetch;load();})()</script>`;
+  const continuation = '(function(regionInitial){const result=eval(regionInitial[0]);const late=1;return result;})';
+  const check = source => inspect(html, path => path === kernel ? continuation : source).errors;
+  expect(check('()=>late')).toEqual([]);
+  expect((0,eval)(continuation)(['()=>late'])()).toBe(1);
+  expect(() => (0,eval)(continuation)(['(()=>late)()'])).toThrow("Cannot access 'late' before initialization");
+  expect(check('(()=>late)()')).toEqual([`${template}: late before initialization`]);
+  const delayed = continuation.replace('const result=eval(regionInitial[0]);const late=1;return result;',
+    'function loaded(code){return eval(code)}const late=1;return loaded;');
+  expect((0,eval)(delayed)([])('(()=>late)()')).toBe(1);
+  expect(inspect(html, path => path === kernel ? delayed : '(()=>late)()').errors).toEqual([]);
+});
+
+test('an array length is outside the write-index guard', () => {
+  const source = "const writes=[-1];function applyWrite(i){if(writes[i]>=0)ended.add(i);}applyWrite(0);";
+  expect(inspect(`<script>${source}</script>`).errors).toEqual([]);
+  for (const [from, to] of [['writes[i]', "writes['length']"], ['applyWrite(0)', "applyWrite('length')"]]) {
+    const seed = source.replace(from, to);
+    expect(() => new Function(seed)()).toThrow(/ended/);
+    expect(inspect(`<script>${seed}</script>`).errors).toEqual(['ended']);
+  }
+});
+
+test('only numeric entries in the emitted edit queue can prove a write guard', () => {
+  const source = "let edits=[];const writes=[-1];function write(i,v){edits.push([i,v]);}" +
+    "function applyWrite(i,v){if(writes[i]>=0)ended.add(i);}write(0,0);for(const[i,v]of edits)applyWrite(i,v);";
+  expect(inspect(`<script>${source}</script>`).errors).toEqual([]);
+  for (const [from, to] of [
+    ['edits=[]', "edits=[['length',0]]"],
+    ['write(0,0)', "edits.push(['length',0])"],
+    ['edits.push([i,v])', "i='length';edits.push([i,v])"],
+  ]) {
+    const seed = source.replace(from, to);
+    expect(() => new Function(seed)()).toThrow(/ended/);
+    expect(inspect(`<script>${seed}</script>`).errors).toEqual(['ended']);
+  }
+});
+
+test('a reassigned members parameter needs its helper', () => {
+  const source = 'function region(a,b,c,d,e,members){return members?scopeCovered():null}region(1,2,3,4,5);';
+  const seed = source.replace('return members?', 'members=true;return members?');
+  expect(inspect(`<script>${source}</script>`).errors).toEqual([]);
+  expect(() => new Function(seed)()).toThrow(/scopeCovered/);
+  expect(inspect(`<script>${seed}</script>`).errors).toEqual(['scopeCovered']);
+});

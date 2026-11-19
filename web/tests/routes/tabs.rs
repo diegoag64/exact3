@@ -365,6 +365,8 @@ fn routes_tabs_script_cost() {
         "route-focus.js",
         "route-receipt.js",
         "route-url.js",
+        "route-url-input.js",
+        "route-url-encode.js",
         "route-instances.js",
         "route-dev.js",
         "route-links.js",

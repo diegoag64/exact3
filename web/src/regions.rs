@@ -87,7 +87,7 @@ pub(crate) fn split(
             .ok_or_else(|| format!("No cold sample for route {name}"))?;
         let runner =
             projection::boot(exact_plan::Plan::clone(plan), &sample.0).map_err(|d| d.message)?;
-        let selected = selection(plan, &runner)?;
+        let selected = selection(plan, &runner);
         let mut selected_plan = Plan::new(plan);
         let mut template_arms = selected.clone();
         // Short-circuit specialization applies to cold entries. Preserve deferred
@@ -264,7 +264,7 @@ pub(crate) fn split(
 
 pub(crate) fn continues(plan: &Plan, runner: &Runner<()>) -> Result<bool, String> {
     let mut selected = Plan::new(plan);
-    selected.facts.route_arms = Some(selection(plan, runner)?);
+    selected.facts.route_arms = Some(selection(plan, runner));
     Ok(!scalar::script(&selected, runner)?.is_some_and(|js| js.is_empty()))
 }
 
@@ -318,14 +318,15 @@ fn name_guards<'a>(plan: &'a Plan<'_>) -> &'a [(usize, bool)] {
     })
 }
 
-pub(crate) fn selection(plan: &Plan, runner: &Runner<()>) -> Result<BTreeMap<u32, usize>, String> {
+pub(crate) fn selection(plan: &Plan, runner: &Runner<()>) -> BTreeMap<u32, usize> {
     let mut selected = BTreeMap::new();
     for &(id, _) in name_guards(plan) {
-        if let Value::Bool(value) = evaluate(plan, runner, plan.regions[id].subject)? {
+        // The cold entry has no component frames. Select only what it can prove.
+        if let Ok(Value::Bool(value)) = evaluate(plan, runner, plan.regions[id].subject) {
             selected.insert(id as u32, usize::from(!value));
         }
     }
-    Ok(selected)
+    selected
 }
 fn evaluate(plan: &Plan, runner: &Runner<()>, code: Code) -> Result<Value, String> {
     let slots = plan
@@ -410,18 +411,28 @@ fn dynamic(
     cold_plan.facts.cold_region = Some(crate::plan::ColdRegion {
         prelude,
         has_url: dynamic_url,
+        slots: Vec::new(),
     });
-    let reached = active::walk(&cold_plan, codes(&cold_plan))
+    let mut lowered = codes(&cold_plan);
+    lowered.extend(resource::outlet_key(&cold_plan));
+    // Validation can run an unread derive after a visible action writes one of its inputs.
+    if crate::bindings::selection(&cold_plan).0 {
+        lowered.extend(
+            cold_plan
+                .derives
+                .iter()
+                .enumerate()
+                .filter(|(id, _)| crate::derive::validates(&cold_plan, *id as u32))
+                .map(|(_, derive)| derive.body),
+        );
+    }
+    let reached = active::walk(&cold_plan, lowered)
         .into_iter()
         .filter(|i| matches!(i.op, Opcode::LoadSlot | Opcode::StoreSlot))
         .map(|i| i.args[0] as u32)
         .filter(|id| Some(exact_plan::SlotsId(*id)) != plan.router)
         .collect::<BTreeSet<_>>();
-    cold_plan
-        .facts
-        .slots
-        .set(reached.into_iter().collect())
-        .expect("cold slots are selected before lowering");
+    cold_plan.facts.cold_region.as_mut().unwrap().slots = reached.into_iter().collect();
     let mut local = Census::default();
     local.title = title.to_string();
     let mut page = projection::Page::default();
@@ -503,6 +514,7 @@ pub(crate) fn handler_count(plan: &Plan) -> usize {
     *count.get_or_init(|| handlers(plan).len())
 }
 pub(crate) fn codes(plan: &Plan) -> Vec<Code> {
+    let cold = plan.facts.cold_region.is_some();
     let mut codes = Vec::new();
     for n in plan
         .nodes
@@ -510,9 +522,12 @@ pub(crate) fn codes(plan: &Plan) -> Vec<Code> {
         .filter(|n| included(plan, n.parent, n.arm))
     {
         codes.extend(n.bindings.iter().map(|b| plan.binding(b).expr));
-        for h in n.handlers.iter().map(|h| plan.handler(h)).filter(|h| {
-            plan.facts.cold_region.is_none() || h.event != exact_plan::EventKind::Navigate
-        }) {
+        for h in n
+            .handlers
+            .iter()
+            .map(|h| plan.handler(h))
+            .filter(|h| !cold || h.event != exact_plan::EventKind::Navigate)
+        {
             codes.push(plan.action(h.action).body);
             codes.extend(h.args.iter().map(|a| plan.arg(a).expr));
         }
@@ -523,7 +538,7 @@ pub(crate) fn codes(plan: &Plan) -> Vec<Code> {
             .filter(|r| included(plan, r.parent, r.arm))
             .flat_map(|r| [r.subject, r.key]),
     );
-    if plan.facts.cold_region.is_some() {
+    if cold {
         codes.extend(
             plan.timers
                 .iter()
