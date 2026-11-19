@@ -300,7 +300,7 @@ fn baked_arguments_and_combinations_match_engine_and_refuse_seeds() {
                     file
                 })
                 .collect();
-            let output = Command::new(&decoder).args(&files).output().unwrap();
+            let output = Command::new(decoder).args(&files).output().unwrap();
             assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
             let decoded: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout).unwrap();
             assert_eq!(decoded.len(), seeds.len(), "every seed reaches the comparison");

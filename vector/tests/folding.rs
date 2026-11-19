@@ -220,9 +220,8 @@ fn a_declined_svg_condition_lowers_the_dead_arm() {
 fn missing_families(counts: &[(&str, usize, usize)]) -> Vec<String> {
     counts
         .iter()
-        .filter_map(|(name, accepted, floor)| {
-            (accepted < floor).then(|| format!("{name}: accepted {accepted}, floor {floor}"))
-        })
+        .filter(|(_, accepted, floor)| accepted < floor)
+        .map(|(name, accepted, floor)| format!("{name}: accepted {accepted}, floor {floor}"))
         .collect()
 }
 

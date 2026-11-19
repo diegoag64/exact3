@@ -42,8 +42,8 @@ pub(super) struct RequestFacts {
 }
 /// The protocol operations selected by a plan with sources, requests or mutations.
 pub struct RequestLinks {
-    pub(super) declared:
-        fn(&Plan, &str, &[Value], &dyn Fn(&str) -> Option<String>) -> Result<Request, DataError>,
+    /// Resolves the declaration with the secrets supplied by the host.
+    pub(super) declared: DeclareRequest,
     pub(super) decode: fn(&Plan, TypesId, &str, Outcome) -> Result<Value, DataError>,
     pub(super) clone: fn(&Request) -> Request,
     pub(super) native: fn(Vec<u8>) -> Request,
@@ -86,3 +86,6 @@ impl<D: DataSource> Runner<D> {
             .expect("request link admitted before loading the plan")
     }
 }
+
+type DeclareRequest =
+    fn(&Plan, &str, &[Value], &dyn Fn(&str) -> Option<String>) -> Result<Request, DataError>;

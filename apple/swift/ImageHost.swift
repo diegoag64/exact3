@@ -4,7 +4,10 @@ extension SessionView {
         guard let snapshot = snapshot, let n = snapshot.node(id), let view = views[id] as? SceneImageView else { return }
         let row: ExactSceneImageSource? = snapshot.row(id, .imagesource)
 #if DEVELOPMENT
+        let imageSeed = seed
         configuredImages.append(id)
+#else
+        let imageSeed = ""
 #endif
         let source = row == nil ? "" : stringBytes { exact_images_snapshot_source(snapshot.raw, id, $0) }
         let style: ExactSceneImageStyle? = snapshot.row(id, .imagestyle)
@@ -32,29 +35,26 @@ extension SessionView {
         var record = held
         record.session = 0
         pendingImageSizes[record.node] = (record, source)
-        return reportImageSizes()
+        var refusal: String?
+        reportImageSizes { refusal = $0 }
+        return refusal
     }
 #endif
-    private var imageSeed: String {
-#if DEVELOPMENT
-        return seed
-#else
-        return ""
-#endif
-    }
-    @discardableResult private func reportImageSizes() -> String? {
+    private func reportImageSizes(onRefusal: (String) -> Void = { _ in }) {
         imageSizePosted = false
         let pending = pendingImageSizes; pendingImageSizes.removeAll()
-        guard let session = session, !pending.isEmpty else {return nil}
+        guard let session = session, !pending.isEmpty else {return}
         var arena: [UInt8] = [], records: [ExactSceneNaturalImageSize] = []
         for (record, source) in pending.values {
             var r = record; r.source_offset = UInt32(arena.count); r.source_count = UInt32(source.utf8.count)
             arena.append(contentsOf: source.utf8); records.append(r)
         }
         let accepted = records.withUnsafeBufferPointer { rows in arena.withUnsafeBufferPointer { bytes in exact_images_sizes(session, rows.baseAddress, rows.count, bytes.baseAddress, bytes.count) } }
-        let error = accepted ? nil : sessionError()
-        if let error { refuse(error) }
+        if !accepted {
+            let error = sessionError()
+            refuse(error)
+            onRefusal(error)
+        }
         take()
-        return error
     }
 }

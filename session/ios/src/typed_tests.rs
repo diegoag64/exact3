@@ -155,9 +155,9 @@ fn typed_replay_work_reports_awaited_binding_bound() {
         let mut host =
             Ios::launch("style-work", &app, &root.join(format!("host-{count}"))).unwrap();
         opened(&mut host, "/");
-        for (seed, value, records) in [
-            ("count-style-replay", "0.5", 8),
-            ("count-style-replay-extra", "0.25", 9),
+        for (seed, value, records, open_attempts) in [
+            ("count-style-replay", "0.5", 8, 1),
+            ("count-style-replay-extra", "0.25", 9, 2),
         ] {
             host.edit_work.clear();
             host.seed = seed.into();
@@ -193,11 +193,14 @@ fn typed_replay_work_reports_awaited_binding_bound() {
             for kind in ["created", "framed", "parented", "updated"] {
                 assert!(work[kind] > 0, "{kind}");
             }
+            assert_eq!(work["open-publication-attempts"], open_attempts);
             for (kind, actual) in &work {
                 let limit = match kind.as_str() {
                     "records" => 8,
                     "requests-bytes" => 2048,
                     "replies-bytes" => 8192 + 2048 * count,
+                    // This journal contains one cold open, whose whole frame has no retry.
+                    "open-publication-attempts" => 1,
                     "publications"
                     | "publication-attempts"
                     | "builds"
@@ -220,7 +223,11 @@ fn typed_replay_work_reports_awaited_binding_bound() {
                 );
                 failures.push((count, work["updated"]));
             } else {
-                assert_eq!(exceeded, ["records"], "the seed adds one extra wire record");
+                assert_eq!(
+                    exceeded,
+                    ["open-publication-attempts", "records"],
+                    "the seed reopens the same URL, adding one attempt and one wire record"
+                );
             }
         }
         assert!(host.send(Record::Close).result.is_ok());

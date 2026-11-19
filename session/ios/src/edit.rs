@@ -279,7 +279,7 @@ impl Ios {
             super::typed_tests::perturb_candidate(self)?;
             #[cfg(test)]
             if self.seed == "count-style-replay-extra" {
-                self.exchange(&Record::Revisions)?;
+                self.exchange(&Record::Open(before.0.clone()))?;
             }
             let answer = self.exchange(record)?;
             if !matches!(
