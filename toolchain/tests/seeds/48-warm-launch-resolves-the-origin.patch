@@ -1,5 +1,5 @@
 # closes: A complete pin launches from the app and the cache; the origin is resolved only on the path that fetches.
-# test: Launch.test_warm_launch_needs_no_origin
+# test: Launch.test_warm_launch_with_a_record_needs_no_origin
 # expect: a warm launch was refused
 --- a/toolchain/src/lib.rs
 +++ b/toolchain/src/lib.rs

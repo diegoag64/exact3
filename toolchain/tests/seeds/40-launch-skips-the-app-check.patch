@@ -1,14 +1,14 @@
 # closes: A launching bootstrap applies the origin, cache and app check an updating one does.
 # test: test_separation_is_by_identity
 # expect: the bootstrap launched an app held inside its origin
---- a/toolchain/src/lib.rs
-+++ b/toolchain/src/lib.rs
-@@ -297,7 +297,7 @@
-     release::observe("resolve", "origin", 1);
-     let places = match (f.origin.contains("://"), app) {
-         (true, _) => None,
--        (false, Some(app)) => Some(local::separate(&[origin, &f.cache, app], Some((2, 1)))?),
-+        (false, Some(_)) => Some(local::separate(&[origin, &f.cache], None)?),
-         (false, None) => Some(local::separate(&[origin, &f.cache], None)?),
+--- a/toolchain/src/local.rs
++++ b/toolchain/src/local.rs
+@@ -219,7 +219,7 @@
+         let last = directories.len() - 1;
+         separate(&directories, app.map(|_| (last, last - 1)))
      };
-     let (origin, cache) = match &places {
+-    let (beside, whole) = (warm.then_some(app), (!warm).then_some(app));
++    let (beside, whole) = (warm.then_some(app), false.then_some(app));
+     let through = among(path.as_deref(), at[0], None).and(among(None, at[1], beside));
+     let places = through.and(among(path.as_deref(), at[1], whole))?;
+     let cache = places.path(path.iter().len()).into();

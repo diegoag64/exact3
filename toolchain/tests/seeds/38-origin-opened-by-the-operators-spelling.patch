@@ -3,10 +3,10 @@
 # expect: never checked (link retargeted)
 --- a/toolchain/src/update.rs
 +++ b/toolchain/src/update.rs
-@@ -97,7 +97,7 @@
- 
- pub fn update_in_cache(app: &Path, origin: &Path, cache: &Path, check: bool) -> Result<Update> {
+@@ -119,7 +119,7 @@
      let places = separate(&[origin, cache, app], Some((2, 1)))?;
+     let spelt = std::path::absolute(origin).map_err(io)?;
+     let keep = || keep(&spelt, places.path(1), places.path(2));
 -    let (origin, cache, app) = (places.path(0), places.path(1).to_owned(), places.path(2));
 +    let (cache, app) = (places.path(1).to_owned(), places.path(2));
      let lock = if check {

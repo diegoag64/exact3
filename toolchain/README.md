@@ -30,7 +30,7 @@ Run `exact-bootstrap APP http://127.0.0.1:PORT CACHE -- ARGS...` for every comma
 The static Linux bootstrap verifies the archive and each manifest file before
 atomically installing it. It supplies PATH entries for the core and all pinned
 parts, including parts not installed yet, so an existing session can use a part
-fetched later. The compiler and Exact runtime sources are absent. The source
+fetched later; a part directory that is present and incomplete is left off. The compiler and Exact runtime sources are absent. The source
 contributor command, `cargo run -p exact-cli --bin exact -- ARGS...`, uses its
 checkout and ignores the pin.
 
@@ -114,11 +114,13 @@ each archive first and name one that is missing or changed; pass the pack
 again to restore it. An origin object this run saw holding something else
 is printed as `Replaced <name>: the origin held other bytes`, or `held
 something else` for a link, a special file or a file it did not read.
-Repair replaces whatever is at `head.json`, except a directory, which it
-refuses with the action to take. When the origin serves a head this key
-signed past the ledger's last row, publication, withdrawal and repair
-refuse `toolchain.ledger-behind`: restore a ledger that holds that
-sequence, or retire the key. A pin that is complete in the cache launches
+Repair replaces other bytes in a regular file at `head.json`. A link, a
+special file, a directory or a file not read whole there is refused as
+`toolchain.io` until an operator removes it. When the origin serves a
+head this key signed past the ledger's last row, or one at a sequence
+the ledger holds with another message than that row, publication,
+withdrawal and repair refuse `toolchain.ledger-behind`: restore the
+ledger that signed it, or retire the key. A pin that is complete in the cache launches
 without its origin. The hourly unit `toolchain-seeds` runs
 `python3 toolchain/tests/seeds.py SCRATCH`, which applies
 each patch in `tests/seeds/` to a copy of the source, builds it and

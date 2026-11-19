@@ -314,6 +314,7 @@ grow = [
   [47, "The CLI encodes typed counterexamples as runnable arguments and qualifies positional targets against its operation table."],
   [23, "Dispatch the signed directory-origin update and report the proposed or accepted toolchain."],
   [13, "Report uncertainty after a sync error and preserve the exact toolchain refusal in the envelope."],
+  [2, "Name the command's own app to the part fetch, for a bootstrap that names none."],
 ]
 # +29: table-driven board commands and shared carrier registration; measured below the +220 budget.
 
@@ -1133,6 +1134,7 @@ grow = [
   [79, "Keep each signed record beside the ledger and restore the origin from it, verify what repair and withdrawal re-serve, separate directories by identity, and report earlier-form and future-dated heads."],
   [15, "Open every directory through the path the separation resolved and compare its identity again before the ledger append and the pin write; settle the ledger before repair exposes a head; name each replaced origin object; give a stray head or a lost ledger its one action."],
   [58, "Refuse publication, withdrawal and repair when the origin serves this key's head past the ledger's last row, and say what a replaced object or head was seen to hold (36, the publisher); launch a complete pin from the cache without resolving the origin and run from the one resolved cache (6); compare a cache the update made before the pin is written, with the development hold its test acts at (16, inside the updater's 640)."],
+  [66, "Refuse a launch from a complete entry whose cache is at or under its directory origin, or whose app is inside the cache; tell the child its app so a later part fetch separates all three, drop a present, incomplete part from PATH, separate the cache the hit probe resolved, say a signed time is ahead, and open the development hold's pipe as it is; refuse an unreadable head and an empty ledger under this key's head (29). Keep the app's record of the origin spelling and cache it had checked, launch on a match with no call naming the origin and refuse an unrecorded launch whose origin does not resolve; read an origin's spelling in one function for publisher, updater and launcher; refuse a head not read whole and stable inside the publisher, which shrinks by 1 (24). Walk the cache's and the app's spellings a component at a time and refuse one that passes through the origin; name the cache in the record by its resolved path, record the absolute spelling from the updater, and read and write the record as the pin is; take a complete part on the app the caller names and a complete entry asked for with no app from the cache; refuse a head this key signed that disagrees with the ledger's row at its sequence (13)."],
 ]
 [[piece]]
 path = "vector"

@@ -51,6 +51,10 @@ fn parts() -> exact_toolchain::Result<()> {
     };
     let root = std::path::PathBuf::from(root);
     let core = exact_toolchain::manifest(&root)?;
+    // A bootstrap that names no app launched this command in its app: the command's own
+    // directory is the one a part is separated from and whose record admits a complete one
+    // (a command that opens nothing asks for no part, and its app is not read).
+    let own = opening.as_ref().map(|(_, r)| r.cwd.clone());
     let usage = if args.first().is_some_and(|s| s == "--static-web")
         && static_web::parse(&args[1..]).is_ok()
     {
@@ -94,7 +98,8 @@ fn parts() -> exact_toolchain::Result<()> {
         origin: std::env::var("EXACT_TOOLCHAIN_ORIGIN").unwrap_or_default(),
         target: TARGET.into(),
     };
-    exact_toolchain::install_parts(&f, &core, usage, exact_toolchain::parts_for(usage))?;
+    let parts = exact_toolchain::parts_for(usage);
+    exact_toolchain::install_parts(&f, &core, usage, parts, &own.unwrap_or_default())?;
     Ok(())
 }
 

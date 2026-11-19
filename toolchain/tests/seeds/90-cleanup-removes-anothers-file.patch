@@ -1,0 +1,14 @@
+# closes: Where the record's temporary file cannot be created, nothing is removed.
+# test: Launch.test_record_cleanup_removes_only_its_own_file
+# expect: cleanup removed a file the launch did not make
+--- a/toolchain/src/local.rs
++++ b/toolchain/src/local.rs
+@@ -194,7 +194,7 @@
+ /// check at each launch. Only a new file this call made is removed when a later step fails.
+ pub(crate) fn keep(origin: impl AsRef<Path>, cache: &Path, app: &Path) {
+     let new = app.join(format!("{RECORD}.{}", std::process::id()));
+-    let made = fs::create_dir_all(app.join(".exact")).and_then(|_| File::create_new(&new));
++    let made = fs::create_dir_all(app.join(".exact")).and_then(|_| File::create_new(&new)).inspect_err(|_| drop(fs::remove_file(&new)));
+     if let (Some(record), Ok(mut file)) = (record(origin.as_ref(), cache), made) {
+         let kept = file.write_all(record.as_bytes());
+         let moved = kept.and_then(|_| fs::rename(&new, app.join(RECORD)));

@@ -1,0 +1,14 @@
+# closes: The publisher and the updater refuse a location with a scheme as no directory.
+# test: Launch.test_one_reading_of_an_origin_spelling
+# expect: as a path
+--- a/toolchain/src/local.rs
++++ b/toolchain/src/local.rs
+@@ -201,7 +201,7 @@ pub fn apart(origin: &str, cache: &Path, app: Option<&Path>, warm: bool) -> Resu
+ pub fn separate(directories: &[&Path], nested: Option<(usize, usize)>) -> Result<Places> {
+     let mut places = Vec::new();
+     for path in directories {
+-        if path.to_str().is_some_and(located) {
++        if path.to_str().is_some_and(|spelt| located(spelt) && spelt.is_empty()) {
+             return Err(refuse("toolchain.origin-invalid", LOCATION));
+         }
+         let (resolved, existing) = resolve_cache(path)?;

@@ -3,12 +3,12 @@
 # expect: layout="origin is the pack's commits"
 --- a/toolchain/src/local.rs
 +++ b/toolchain/src/local.rs
-@@ -152,7 +152,7 @@
-     }
-     for (outer, (exists, line, _)) in places.iter().enumerate() {
-         for (inner, (_, other, _)) in places.iter().enumerate() {
--            let holds = *exists && other.contains(&line[0]);
-+            let holds = outer == 0 && *exists && other.contains(&line[0]);
+@@ -244,7 +244,7 @@
+     for (outer, (own, _, _, _)) in places.iter().enumerate() {
+         for (inner, (_, line, way, _)) in places.iter().enumerate() {
+             let through = if outer == 0 { way } else { line };
+-            let holds = own.is_some_and(|own| through.contains(&own));
++            let holds = outer == 0 && own.is_some_and(|own| through.contains(&own));
              if outer != inner && holds && nested != Some((outer, inner)) {
-                 return Err(refuse(
-                     "toolchain.directory-overlap",
+                 return Err(refuse("toolchain.directory-overlap", OVERLAP));
+             }

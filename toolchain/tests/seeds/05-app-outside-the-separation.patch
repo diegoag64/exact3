@@ -3,12 +3,12 @@
 # expect: an origin writer deleted the receipt and sequence 1
 --- a/toolchain/src/update.rs
 +++ b/toolchain/src/update.rs
-@@ -96,7 +96,7 @@
+@@ -116,7 +116,7 @@
  }
  
  pub fn update_in_cache(app: &Path, origin: &Path, cache: &Path, check: bool) -> Result<Update> {
 -    let places = separate(&[origin, cache, app], Some((2, 1)))?;
 +    let places = separate(&[origin, cache, app], Some((0, 2)))?;
+     let spelt = std::path::absolute(origin).map_err(io)?;
+     let keep = || keep(&spelt, places.path(1), Some(places.path(2)));
      let (origin, cache, app) = (places.path(0), places.path(1).to_owned(), places.path(2));
-     let lock = if check {
-         None

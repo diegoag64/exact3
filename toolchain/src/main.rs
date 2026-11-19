@@ -1,9 +1,6 @@
 //! The native bootstrap verifies a pin before executing its toolchain.
 use exact_toolchain::*;
-use std::{
-    path::{Path, PathBuf},
-    process::Command,
-};
+use std::{path::Path, process::Command};
 fn run() -> Result<i32> {
     let args: Vec<String> = std::env::args_os()
         .skip(1)
@@ -49,13 +46,14 @@ fn run() -> Result<i32> {
             reason: "use APP ORIGIN CACHE -- ARGS or pack DIRECTORY COMMIT TARGET ORIGIN".into(),
         });
     }
-    let app = PathBuf::from(&args[0])
-        .canonicalize()
-        .map_err(|e| Refusal {
-            code: "toolchain.io",
-            reason: e.to_string(),
-        })?;
-    let origin = if args[1].contains("://") {
+    // The app is resolved once and run from there; the separation is given its spelling, so
+    // one that passes through the origin is refused.
+    let spelt = Path::new(&args[0]);
+    let app = spelt.canonicalize().map_err(|e| Refusal {
+        code: "toolchain.io",
+        reason: e.to_string(),
+    })?;
+    let origin = if local::located(&args[1]) {
         args[1].clone()
     } else {
         std::path::absolute(&args[1])
@@ -83,7 +81,7 @@ fn run() -> Result<i32> {
         };
         println!(
             "{}",
-            update_in_cache(&app, Path::new(&origin), Path::new(&args[2]), check)?.text()
+            update_in_cache(spelt, Path::new(&origin), Path::new(&args[2]), check)?.text()
         );
         return Ok(0);
     }
@@ -96,7 +94,7 @@ fn run() -> Result<i32> {
         })?,
         target: TARGET.into(),
     };
-    let installed = install_for(&f, Some(&app))?;
+    let installed = install(&f, spelt)?;
     // The directories that were checked are the ones run from: the cache is named from
     // here on by the resolved path the entry was found or installed under.
     let directory = installed.directory;
@@ -105,10 +103,10 @@ fn run() -> Result<i32> {
         ..f
     };
     if verify_requested {
-        verify(&f)?;
+        verify(&f, spelt)?;
     }
     eprintln!("toolchain: fetched_bytes={}", installed.fetched_bytes);
-    if installed.fetched_bytes == 0 && !f.origin.contains("://") {
+    if installed.fetched_bytes == 0 && !local::located(&f.origin) {
         eprintln!("toolchain: using cached pin sha256:{}", f.hash);
     }
     let original_path = std::env::var_os("PATH").unwrap_or_default();
@@ -129,10 +127,11 @@ fn run() -> Result<i32> {
                     reason: e.to_string(),
                 })?
             {
-                verify(&Fetch {
+                let part = Fetch {
                     hash: part.sha256.clone(),
                     ..f.clone()
-                })?;
+                };
+                verify(&part, spelt)?;
             }
         }
     }
@@ -150,6 +149,7 @@ fn run() -> Result<i32> {
     use std::os::unix::process::CommandExt;
     let e = Command::new(directory.join("bin/exact"))
         .args(&args[split + 1..])
+        .env("EXACT_TOOLCHAIN_APP", &app)
         .current_dir(app)
         .env("PATH", path)
         .env("EXACT_TOOLCHAIN_ROOT", &directory)

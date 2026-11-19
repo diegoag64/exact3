@@ -1,6 +1,7 @@
-# closes: A directory at head.json is refused with the operator's one action.
-# test: test_nothing_at_the_head_wedges_the_signer
+# closes: A directory put at head.json after a publication's check is refused with the operator's one action.
+# test: test_head_planted_after_the_ledger_append
 # expect: ('toolchain.head-invalid', 'toolchain.io
+# platform: linux
 --- a/toolchain/src/origin.rs
 +++ b/toolchain/src/origin.rs
 @@ -64,7 +64,7 @@

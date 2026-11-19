@@ -1,0 +1,13 @@
+# closes: An update that separated in full keeps the app's record, so a later launch needs no origin.
+# test: Launch.test_fresh_app_with_a_warm_cache_and_an_absent_origin_is_refused
+# expect: an update (Updated toolchain) that separated in full kept no record
+--- a/toolchain/src/update.rs
++++ b/toolchain/src/update.rs
+@@ -220,7 +220,6 @@ pub fn update_in_cache(app: &Path, origin: &Path, cache: &Path, check: bool) ->
+     cache.confirm()?;
+     stage.persist(&path).map_err(io)?;
+     cache.commit();
+-    keep();
+     sync_after_replace(
+         lock.as_ref().expect("applying holds the app lock"),
+         "app.json",

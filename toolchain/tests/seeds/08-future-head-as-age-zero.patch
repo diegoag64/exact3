@@ -3,12 +3,12 @@
 # expect: signed time is 0 s old
 --- a/toolchain/src/update.rs
 +++ b/toolchain/src/update.rs
-@@ -75,7 +75,7 @@
-         } else {
-             ""
-         };
--        if self.head_future_seconds > FUTURE_ALLOWANCE_SECONDS {
-+        if self.head_future_seconds > FUTURE_ALLOWANCE_SECONDS && self.sequence == 0 {
-             return format!(
-                 "{status}\nThe head's signed time is {} s in the future; check this clock and the signer's.",
-                 self.head_future_seconds
+@@ -78,7 +78,7 @@
+         // A signed time ahead of this clock has no age: it is said to be ahead, and past the
+         // allowance the clocks are named as what to check.
+         let ahead = self.head_future_seconds;
+-        if ahead > 0 {
++        if ahead > 0 && self.sequence == 0 {
+             let far = ahead > FUTURE_ALLOWANCE_SECONDS;
+             let check = far.then_some("; check this clock and the signer's");
+             let check = check.unwrap_or_default();

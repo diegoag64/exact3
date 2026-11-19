@@ -3,13 +3,14 @@
 # expect: repair left the origin at sequence
 --- a/toolchain/src/publish.rs
 +++ b/toolchain/src/publish.rs
-@@ -451,9 +451,6 @@
-             "publish a trusted pack before repairing the head",
-         )
-     })?;
+@@ -442,9 +442,7 @@
+     let (key, places) = places(origin, key, &[pack])?;
+     let (signer, lock) = open_signer(&places, &key)?;
+     let last = signer.ledger.last();
 -    if let Some(bytes) = served(&lock)? {
--        agrees(&bytes, &signer.trusted, head)?;
+-        agrees(&bytes, &signer.trusted, &signer.ledger)?;
 -    }
-     let record = signer.record(head)?;
-     // The row may be one whose rename a stopped publisher never made durable.
-     let durable = signer.settle(&signer.path)?;
++
+     let head = last.ok_or_else(|| {
+         refusal(
+             "toolchain.ledger-empty",

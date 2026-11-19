@@ -3,12 +3,12 @@
 # expect: a lost ledger was not named
 --- a/toolchain/src/publish.rs
 +++ b/toolchain/src/publish.rs
-@@ -115,7 +115,7 @@
-         (Some(bytes), Some(last)) => verify_head(bytes, key).is_ok_and(|head| head == *last),
-         // With no row to repair from, the fix is the stray head's removal or the lost ledger's return.
-         (Some(bytes), None) => {
--            let ours = verify_head(bytes, key).is_ok();
-+            let ours = bytes.is_empty();
-             let fix = if ours { LEDGER_LOST } else { STRAY_HEAD };
-             return Err(refusal("toolchain.head-ledger-mismatch", fix));
-         }
+@@ -126,7 +126,7 @@
+         return Ok(false);
+     };
+     let row = ledger.heads.get((head.sequence as usize).wrapping_sub(1));
+-    if row.map(signed_message) != Some(signed_message(&head)) {
++    if row.map(signed_message) != Some(signed_message(&head)) && ledger.last().is_some() {
+         let reason = row.map_or(LEDGER_BEHIND, |_| LEDGER_FORK);
+         return Err(refusal("toolchain.ledger-behind", reason));
+     }

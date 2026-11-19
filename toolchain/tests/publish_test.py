@@ -25,8 +25,8 @@ COUNTS = os.environ.get("EXACT_TOOLCHAIN_TEST_RELEASE") != "1"
 # parts, which must meet one refusal of each family below. With no selection the file
 # runs every test.
 STREAM = "--stream" in sys.argv[2:]
-STREAM_REFUSALS = ("toolchain.head-signature", "toolchain.head-stale",
-                   "toolchain.directory-overlap", "toolchain.archive-size")
+STREAM_REFUSALS = ("toolchain.head-signature", "toolchain.head-stale", "toolchain.directory-overlap",
+                   "toolchain.archive-size", "toolchain.origin-unchecked")
 REFUSED = []
 
 FIXTURE_CRYPTO = """
@@ -235,12 +235,16 @@ class Slice:
                 (self.head / "child").write_text("left\n")
 
     def repair_past(self, shape, first=None):
-        """Repair replaces a link without following it; a directory needs the operator's one action."""
+        """What is at the head's name and is no regular file stops the signer until the operator removes it."""
         result = first or self.repair()
-        if "directory" in shape:
+        if first is None:
+            refused(result, "toolchain.io")
+            assert UNREAD in result.stderr, result.stderr
+        elif "directory" in shape:
             refused(result, "toolchain.head-invalid")
             assert "remove the directory at head.json" in result.stderr, result.stderr
-            shutil.rmtree(self.head)
+        if result.returncode:
+            shutil.rmtree(self.head) if self.head.is_dir() and not self.head.is_symlink() else self.head.unlink()
             result = self.repair()
         passed(result)
         assert self.head.is_file() and not self.head.is_symlink() and self.outside.read_bytes() == b"kept"
@@ -520,7 +524,11 @@ def slice_check(root, size, names, schema):
     cached_version = s.bootstrap("version")
     assert passed(cached_version) == "pinned fixture ran\n" and "using cached pin" in cached_version.stderr
     blob.write_bytes(clean_blob)
-    warm_launch(s, s.app, root / "no-origin", s.cache)
+    absent_origin(s, root)
+    exposed = command(BINS / "exact-bootstrap", s.app, root, s.cache, "--", "version", env=s.env)
+    assert not exposed.stdout, "a warm launch ran from a cache under its origin"
+    refused(exposed, "toolchain.directory-overlap")
+    assert "use separate directories" in exposed.stderr, exposed.stderr
     for part in second["parts"].values():
         assert (s.cache / part["hash"] / ".complete.json").is_file()
     s.reads(applied, {
@@ -569,13 +577,37 @@ def slice_check(root, size, names, schema):
         check_seeded_extra_read(s.head)
 
 
-def warm_launch(s, app, origin, cache):
-    """A complete pin runs from its cache whatever the origin path is, and never looks at it."""
-    result = command(BINS / "exact-bootstrap", app, origin, cache, "--", "version", env=s.env)
+UNREAD = "head.json was not read whole and stable"
+UNCHECKED = "run `exact update` with the origin reachable, or name a cache outside the origin"
+
+
+def launch(s, app, origin, cache, *flags):
+    return command(BINS / "exact-bootstrap", app, origin, cache, *flags, "--", "version", env=s.env)
+
+
+def warm_launch(s, app, origin, cache, *flags):
+    """A complete pin whose app recorded this origin and cache runs: nothing looks at the origin."""
+    result = launch(s, app, origin, cache, *flags)
     assert result.returncode == 0, f"a warm launch was refused: {result.stderr.strip()}"
-    assert result.stdout == "pinned fixture ran\n" and "using cached pin" in result.stderr, result
+    assert result.stdout == "pinned fixture ran\n", result
+    assert "://" in str(origin) or "using cached pin" in result.stderr, result
     looked = [line for line in result.stderr.splitlines() if line.startswith(("toolchain-resolve", "toolchain-read"))]
-    assert not looked, f"a warm launch looked at its origin: {looked}"
+    assert looked == [], f"a warm launch looked at its origin: {looked}"
+
+
+def absent_origin(s, root):
+    """With the origin gone, the app that recorded its cache launches; a fresh app with the pin and the cache does not."""
+    s.origin.rename(root / "origin-away")
+    try:
+        warm_launch(s, s.app, s.origin, s.cache)
+        (root / "fresh-app").mkdir()
+        shutil.copy(s.app_file, root / "fresh-app" / "app.json")
+        result = launch(s, root / "fresh-app", s.origin, s.cache)
+        assert result.returncode != 0, f"an app with no record launched with its origin absent: {result.stdout.strip()}"
+        refused(result, "toolchain.origin-unchecked")
+        assert UNCHECKED in result.stderr and not (root / "fresh-app" / ".exact").exists(), result.stderr
+    finally:
+        (root / "origin-away").rename(s.origin)
 
 
 def fresh(folder, commits=(FIRST, SECOND), names=(), files=1):
@@ -796,7 +828,7 @@ class Attacks(unittest.TestCase):
             ahead = update_result(s.update("--check"), s.schema)
             assert ahead["head_age_seconds"] == 0 and 9_900 < ahead["head_future_seconds"] <= 10_000, ahead
             for text in (passed(s.bootstrap("update", "--check")), passed(s.update("--check", json=False))):
-                ahead = re.search(r"The head's signed time is (\d+) s in the future", text)
+                ahead = re.search(r"The head's signed time is (\d+) s ahead of this clock; check this clock", text)
                 assert ahead and 9_900 < int(ahead[1]) <= 10_000 and "s old" not in text, text
             s.ledger.write_bytes(s.head.read_bytes())
             # The signer's clock went forward once: it is not locked out, and time never goes back.
@@ -814,8 +846,10 @@ class Attacks(unittest.TestCase):
                 with s.ledger.open("ab") as ledger:
                     ledger.write(s.head.read_bytes())
             s.sign_head(dict(head, signed_at=now + 120))
-            text = passed(s.bootstrap("update", "--check"))
-            assert "signed time is" in text and "s old." in text and "future" not in text, text
+            for text in (passed(s.bootstrap("update", "--check")), passed(s.update("--check", json=False))):
+                ahead = re.search(r"The head's signed time is (\d+) s ahead of this clock\.", text)
+                assert ahead and 60 < int(ahead[1]) <= 120 and "s old" not in text and "check this clock" not in text, (
+                    f"a signed time 120 s ahead of this clock was reported as: {text.strip()}")
 
     @unittest.skipUnless(COUNTS, "syncs are counted only in development")
     def test_reused_cache_entry_is_synced(self):
@@ -1027,11 +1061,12 @@ class Attacks(unittest.TestCase):
                 s, _ = fresh(folder)
                 s.plant(shape)
                 result = s.publish(FIRST, "absent")
-                refused(result, "toolchain.head-ledger-mismatch")
-                assert "remove head.json from the origin" in result.stderr, (
+                read = shape == "other bytes"
+                refused(result, "toolchain.head-ledger-mismatch" if read else "toolchain.io")
+                assert ("the file there does not verify under this key" if read else UNREAD) in result.stderr, (
                     f"a stray head got no action: {result.stderr}")
                 assert not s.ledger.exists(), "a row was signed over a stray head"
-                refused(s.repair(), "toolchain.ledger-empty")
+                refused(s.repair(), "toolchain.ledger-empty" if read else "toolchain.io")
                 shutil.rmtree(s.head) if s.head.is_dir() and not s.head.is_symlink() else s.head.unlink()
                 passed(s.publish(FIRST, "absent"))
                 assert json.loads(s.head.read_bytes()) == s.rows()[-1] and s.outside.read_bytes() == b"kept"
@@ -1041,8 +1076,8 @@ class Attacks(unittest.TestCase):
             head = s.head.read_bytes()
             s.ledger.unlink()
             result = s.publish(SECOND)
-            refused(result, "toolchain.head-ledger-mismatch")
-            assert "restore the signer ledger" in result.stderr, f"a lost ledger was not named: {result.stderr}"
+            assert "restore a signer ledger" in result.stderr, f"a lost ledger was not named: {result.stderr}"
+            refused(result, "toolchain.ledger-behind")
             assert s.head.read_bytes() == head and not s.ledger.exists()
 
     def test_nothing_at_the_head_wedges_the_signer(self):
@@ -1053,7 +1088,7 @@ class Attacks(unittest.TestCase):
                 passed(s.publish(SECOND))
                 new_head, ledger = s.head.read_bytes(), s.ledger.read_bytes()
                 s.plant(shape)
-                refused(s.publish(THIRD, sha(new_head)), "toolchain.head-ledger-mismatch")
+                refused(s.publish(THIRD, sha(new_head)), "toolchain.io")
                 assert s.ledger.read_bytes() == ledger
                 s.repair_past(shape)
                 assert s.head.read_bytes() == new_head and s.ledger.read_bytes() == ledger
@@ -1081,7 +1116,8 @@ class Attacks(unittest.TestCase):
                 output, trace = traced(root, s.publisher(SECOND, sha(s.head.read_bytes())), s.env,
                                        inject=f"fsync:delay_exit=1500000:when={syncs + 1}", during=plant)
                 if shape == "link":
-                    passed(output)
+                    told = "Replaced head.json: the origin held something else" in passed(output).splitlines()
+                    assert told, f"a link replaced at head.json went untold: {output.stdout}"
                 else:
                     s.repair_past(shape, first=output)
                 assert json.loads(s.head.read_bytes()) == s.rows()[-1] and len(s.rows()) == 2
@@ -1450,7 +1486,8 @@ class Selection(unittest.TestCase):
 if __name__ == "__main__":
     # The launch and recovery tests are in their own file and use this one's fixture.
     sys.modules["publish_test"] = sys.modules[__name__]
-    from launch_test import Launch, Recovery
+    from launch_test import Launch
+    from recovery_test import Recovery
     names = [arg for arg in sys.argv[2:] if arg != "--stream"]
     if not STREAM:
         unittest.main(argv=[sys.argv[0], *names])

@@ -6,7 +6,7 @@ use rustix::{
 };
 use std::{
     fs::{self, File, Metadata},
-    io::Read,
+    io::{ErrorKind::NotFound, Read, Write},
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
@@ -83,7 +83,7 @@ pub(crate) fn resolve_cache(path: &Path) -> Result<(PathBuf, PathBuf)> {
     let canonical = loop {
         match fs::canonicalize(existing) {
             Ok(path) => break path,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Err(e) if e.kind() == NotFound => {
                 if fs::symlink_metadata(existing).is_ok() {
                     return Err(refuse(
                         "toolchain.cache-invalid",
@@ -125,7 +125,7 @@ impl Places {
     /// Refuses when a resolved path no longer names the directory that was checked. Run
     /// immediately before the first write that depends on the check.
     pub fn confirm(&self) -> Result<()> {
-        let same = |(path, seen): &Place| seen.is_none() || identity(path).ok() == *seen;
+        let same = |(path, seen): &Place| seen.is_none() || identity(path).ok() == Some(*seen);
         let changed = || refuse("toolchain.directory-changed", CHANGED);
         self.0.iter().all(same).then_some(()).ok_or_else(changed)
     }
@@ -133,34 +133,129 @@ impl Places {
 
 pub(crate) const CHANGED: &str = "retry with directories no other writer can move: one this command checked was replaced while it ran";
 
-fn identity(path: &Path) -> std::io::Result<(u64, u64)> {
-    fs::metadata(path).map(|meta| (meta.dev(), meta.ino()))
+/// The device and inode at a path, none where nothing is there; a failed read is an error.
+fn identity(path: &Path) -> Result<Option<(u64, u64)>> {
+    let read = fs::metadata(path).map(|meta| Some((meta.dev(), meta.ino())));
+    read.or_else(|e| (e.kind() == NotFound).then_some(None).ok_or_else(|| io(e)))
 }
 
-/// Refuses two directories that are one directory, or one inside the other, by the device
-/// and inode of each ancestor. `nested` names the one (outer, inner) pair that may nest.
+/// Every directory a spelling looks a name up in on its way, a link followed one component
+/// at a time, and last the directory it names (or its deepest existing ancestor). A step to
+/// `..` is no lookup the directory's writer decides, so it is not counted. A link met past
+/// the bound of lookups is refused, never left unread.
+fn entered(spelt: &Path) -> Result<Vec<(u64, u64)>> {
+    let parts = |path: &Path| path.iter().rev().map(PathBuf::from).collect::<Vec<_>>();
+    let (mut at, mut rest, mut seen) = (PathBuf::new(), parts(spelt), Vec::new());
+    while let Some(part) = rest.pop() {
+        seen.extend(identity(&at)?.filter(|_| part != Path::new("..")));
+        match fs::read_link(at.join(&part)) {
+            Ok(_) if seen.len() > 4096 => return Err(refuse("toolchain.io", UNWALKED)),
+            Ok(target) => rest.extend(parts(&target)),
+            Err(_) => at.push(part),
+        }
+    }
+    seen.extend(identity(&at)?);
+    Ok(seen)
+}
+
+const OVERLAP: &str = "use separate directories: no two of the origin, pack, signer, qualification, cache and app directories may be the same or nested, except a cache under its app";
+const UNSEEN: &str = "run `exact update` with the origin reachable, or name a cache outside the origin: this app has no record that this cache was checked against this origin, and the origin does not resolve";
+const UNWALKED: &str = "spell the directory through fewer links: its spelling passes 4096 lookups";
+const LOCATION: &str = "use a directory, not a location with a scheme";
+const RECORD: &str = ".exact/toolchain-checked.json";
+
+/// The one reading of an origin's spelling. A location begins with a scheme (a letter, then
+/// letters, digits, `+`, `-` or `.`) and `://`; every other spelling is a directory path.
+pub fn located(origin: &str) -> bool {
+    let scheme = origin.split_once("://").map_or("", |(scheme, _)| scheme);
+    let rest = |c: char| c.is_ascii_alphanumeric() || "+-.".contains(c);
+    scheme.starts_with(|c: char| c.is_ascii_alphabetic()) && scheme.chars().all(rest)
+}
+
+/// What an app keeps beside its pin once the full separation held: the origin's absolute
+/// spelling and the cache's resolved path, compared as bytes. Only a writer of the cache's
+/// ancestors can change what that path names, and they are trusted, as the app directory
+/// is, so the record is not signed.
+fn record(origin: &Path, cache: &Path) -> Option<String> {
+    serde_json::to_string(&(origin, cache)).ok()
+}
+
+/// Whether the app's record is of this spelling and this cache path. The record is read as
+/// the pin is (a regular file, not followed, not waited on) and within a bound; anything
+/// else is no record. No call here names the origin.
+pub(crate) fn checked(origin: &str, cache: &Path, app: &Path) -> bool {
+    let read = |(file, _): (File, _)| std::io::read_to_string(file.take(1 << 16)).ok();
+    let kept = regular(CWD, &app.join(RECORD), "", "").ok().and_then(read);
+    kept.is_some() && kept == record(origin.as_ref(), cache)
+}
+
+/// Writes the record when the app can be written, as a new file beside it and a rename, so
+/// a link at either name is never followed; an app that cannot be written takes the full
+/// check at each launch. Only a new file this call made is removed when a later step fails.
+pub(crate) fn keep(origin: impl AsRef<Path>, cache: &Path, app: &Path) {
+    let new = app.join(format!("{RECORD}.{}", std::process::id()));
+    let made = fs::create_dir_all(app.join(".exact")).and_then(|_| File::create_new(&new));
+    if let (Some(record), Ok(mut file)) = (record(origin.as_ref(), cache), made) {
+        let kept = file.write_all(record.as_bytes());
+        let moved = kept.and_then(|_| fs::rename(&new, app.join(RECORD)));
+        let _ = moved.or_else(|_| fs::remove_file(new));
+    }
+}
+
+/// The full separation of a launch, and the paths it resolved for the origin and the cache.
+/// One that fetches keeps its directory origin, its cache and its app apart. One from a
+/// complete entry (`warm`) reads no origin and runs only what the cache holds complete, so
+/// those two may nest; its origin must resolve, since nothing is inferred from one that
+/// does not. `at` is the cache as it was spelt, which must not pass through the origin
+/// either, and then the directory the hit probe resolved from that spelling.
+pub fn apart(origin: &str, at: [&Path; 2], app: &Path, warm: bool) -> Result<[PathBuf; 2]> {
+    crate::release::observe("resolve", "origin", 1);
+    let path = (!located(origin)).then(|| PathBuf::from(origin));
+    let real = |spelt: PathBuf| warm.then(|| fs::canonicalize(&spelt)).unwrap_or(Ok(spelt));
+    let unseen = |_| refuse("toolchain.origin-unchecked", UNSEEN);
+    let path = path.map(real).transpose().map_err(unseen)?;
+    let among = |origin: Option<&Path>, cache: &Path, app: Option<&Path>| {
+        let directories: Vec<_> = origin.into_iter().chain([cache]).chain(app).collect();
+        let last = directories.len() - 1;
+        separate(&directories, app.map(|_| (last, last - 1)))
+    };
+    let (beside, whole) = (warm.then_some(app), (!warm).then_some(app));
+    let through = among(path.as_deref(), at[0], None).and(among(None, at[1], beside));
+    let places = through.and(among(path.as_deref(), at[1], whole))?;
+    let cache = places.path(path.iter().len()).into();
+    Ok([
+        path.map_or_else(|| origin.into(), |_| places.path(0).into()),
+        cache,
+    ])
+}
+
+/// Refuses two directories that are one directory or one inside the other, by the device
+/// and inode of each ancestor, and a spelling that is a location, which is no directory.
+/// The first directory is the origin wherever there is one: no other may be spelt through
+/// it either, since its writer decides where a name inside it leads. `nested` names the one
+/// (outer, inner) pair that may nest.
 pub fn separate(directories: &[&Path], nested: Option<(usize, usize)>) -> Result<Places> {
     let mut places = Vec::new();
     for path in directories {
+        if path.to_str().is_some_and(located) {
+            return Err(refuse("toolchain.origin-invalid", LOCATION));
+        }
         let (resolved, existing) = resolve_cache(path)?;
-        let line = existing
-            .ancestors()
-            .map(identity)
-            .collect::<std::io::Result<Vec<_>>>()
-            .map_err(io)?;
-        places.push((resolved == existing, line, resolved));
+        let way = entered(&std::path::absolute(path).map_err(io)?)?;
+        let own = identity(&existing)?.filter(|_| resolved == existing);
+        places.push((own, entered(&existing)?, way, resolved));
     }
-    for (outer, (exists, line, _)) in places.iter().enumerate() {
-        for (inner, (_, other, _)) in places.iter().enumerate() {
-            let holds = *exists && other.contains(&line[0]);
+    for (outer, (own, _, _, _)) in places.iter().enumerate() {
+        for (inner, (_, line, way, _)) in places.iter().enumerate() {
+            let through = if outer == 0 { way } else { line };
+            let holds = own.is_some_and(|own| through.contains(&own));
             if outer != inner && holds && nested != Some((outer, inner)) {
-                return Err(refuse(
-                    "toolchain.directory-overlap",
-                    "use separate directories: no two of the origin, pack, signer, qualification, cache and app directories may be the same or nested, except a cache under its app",
-                ));
+                return Err(refuse("toolchain.directory-overlap", OVERLAP));
             }
         }
     }
-    let seen = |place: (bool, Vec<(u64, u64)>, PathBuf)| (place.2, place.0.then_some(place.1[0]));
-    Ok(Places(places.into_iter().map(seen).collect()))
+    let seen = places
+        .into_iter()
+        .map(|(own, _, _, resolved)| (resolved, own));
+    Ok(Places(seen.collect()))
 }

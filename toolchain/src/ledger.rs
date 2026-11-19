@@ -11,7 +11,8 @@ use std::{
 
 pub(super) struct Ledger {
     bytes: Vec<u8>,
-    heads: Vec<ReleaseHead>,
+    /// Row `n` holds sequence `n + 1`: `load` admits no other order.
+    pub(super) heads: Vec<ReleaseHead>,
 }
 
 impl Ledger {

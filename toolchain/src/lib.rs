@@ -271,13 +271,12 @@ pub fn manifest(root: &Path) -> Result<Manifest> {
     validate_manifest(&m, TARGET)?;
     Ok(m)
 }
-pub fn install(f: &Fetch) -> Result<Installed> {
-    install_for(f, None)
-}
-/// A complete entry is returned from the cache alone. The origin is resolved, and kept
-/// apart from the cache and the app, only when it must be read; that one resolution names
-/// the directories the archive is read from, installed in and returned under.
-pub fn install_for(f: &Fetch, app: Option<&Path>) -> Result<Installed> {
+/// A complete entry whose app recorded this origin and this cache is returned from the
+/// cache, and nothing names the origin. Any other launch keeps the origin, the cache and
+/// the app apart in full first, and the app then keeps the record; the paths that
+/// separation resolved are the ones an archive is read from, installed in and returned
+/// under. Every caller names its app.
+pub fn install(f: &Fetch, app: &Path) -> Result<Installed> {
     if !hex(&f.hash, 64) {
         return Err(refuse(
             "toolchain.pin-invalid",
@@ -287,28 +286,23 @@ pub fn install_for(f: &Fetch, app: Option<&Path>) -> Result<Installed> {
     let (found, _) = local::resolve_cache(&f.cache)?;
     let directory = found.join(&f.hash);
     if directory.try_exists().map_err(io)? {
+        if !local::checked(&f.origin, &found, app) {
+            local::apart(&f.origin, [&f.cache, &found], app, true)?;
+            local::keep(&f.origin, &found, app);
+        }
         cache::check(&directory, &f.hash)?;
         return Ok(Installed {
             directory,
             fetched_bytes: 0,
         });
     }
-    let origin = Path::new(&f.origin);
-    release::observe("resolve", "origin", 1);
-    let places = match (f.origin.contains("://"), app) {
-        (true, _) => None,
-        (false, Some(app)) => Some(local::separate(&[origin, &f.cache, app], Some((2, 1)))?),
-        (false, None) => Some(local::separate(&[origin, &f.cache], None)?),
-    };
-    let (origin, cache) = match &places {
-        Some(places) => (places.path(0), places.path(1).to_owned()),
-        None => (origin, found),
-    };
+    hold("cache");
+    let [origin, cache] = local::apart(&f.origin, [&f.cache, &found], app, false)?;
     fs::create_dir_all(&cache).map_err(io)?;
     let directory = cache.join(&f.hash);
     let archive = cache.join(format!("{}.tar.gz", f.hash));
-    let bytes = if !f.origin.contains("://") {
-        release::read_blob(&local::directory(rustix::fs::CWD, origin)?, &f.hash, None)?
+    let bytes = if !local::located(&f.origin) {
+        release::read_blob(&local::directory(rustix::fs::CWD, &origin)?, &f.hash, None)?
     } else {
         if !f.origin.starts_with("http://127.0.0.1:") {
             return Err(refuse(
@@ -359,7 +353,9 @@ pub fn install_for(f: &Fetch, app: Option<&Path>) -> Result<Installed> {
     if result.is_err() {
         let _ = fs::remove_dir_all(&stage);
     }
-    result.map(|()| Installed {
+    result?;
+    local::keep(&f.origin, &cache, app);
+    Ok(Installed {
         directory,
         fetched_bytes: bytes.len() as u64,
     })
@@ -385,8 +381,8 @@ fn pin_from(manifest: &serde_json::Value) -> Result<String> {
 }
 
 /// Full archive and payload hashing remains an explicit operation.
-pub fn verify(f: &Fetch) -> Result<Installed> {
-    let installed = install(f)?;
+pub fn verify(f: &Fetch, app: &Path) -> Result<Installed> {
+    let installed = install(f, app)?;
     let bytes = fs::read(installed.directory.with_extension("tar.gz")).map_err(io)?;
     let (expected_manifest, files) = unpack(&bytes, &f.hash, &f.target)?;
     if manifest(&installed.directory)? != expected_manifest {

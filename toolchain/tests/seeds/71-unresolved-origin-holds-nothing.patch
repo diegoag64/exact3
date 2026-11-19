@@ -1,0 +1,14 @@
+# closes: Nothing is inferred from an origin that does not resolve: an unrecorded launch is refused.
+# test: Launch.test_fresh_app_with_a_warm_cache_and_an_absent_origin_is_refused
+# expect: an app with no record launched with its origin absent
+--- a/toolchain/src/local.rs
++++ b/toolchain/src/local.rs
+@@ -179,7 +179,7 @@ pub(crate) fn keep(origin: impl AsRef<Path>, cache: &Path, app: Option<&Path>) {
+ pub fn apart(origin: &str, cache: &Path, app: Option<&Path>, warm: bool) -> Result<[PathBuf; 2]> {
+     crate::release::observe("resolve", "origin", 1);
+     let path = (!located(origin)).then(|| PathBuf::from(origin));
+-    let real = |spelt: PathBuf| warm.then(|| fs::canonicalize(&spelt)).unwrap_or(Ok(spelt));
++    let real = |spelt: PathBuf| false.then(|| fs::canonicalize(&spelt)).unwrap_or(Ok(spelt));
+     let unseen = |_| refuse("toolchain.origin-unchecked", UNSEEN);
+     let path = path.map(real).transpose().map_err(unseen)?;
+     let among = |origin: Option<&Path>, app: Option<&Path>| {

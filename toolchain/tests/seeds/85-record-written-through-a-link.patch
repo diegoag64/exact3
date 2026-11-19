@@ -1,0 +1,14 @@
+# closes: The record is written as a new file and a rename: a link at its name is replaced, never followed.
+# test: Launch.test_record_is_read_and_written_as_the_pin_is
+# expect: the record was written through
+--- a/toolchain/src/local.rs
++++ b/toolchain/src/local.rs
+@@ -194,7 +194,7 @@
+ /// check at each launch. Only a new file this call made is removed when a later step fails.
+ pub(crate) fn keep(origin: impl AsRef<Path>, cache: &Path, app: &Path) {
+     let new = app.join(format!("{RECORD}.{}", std::process::id()));
+-    let made = fs::create_dir_all(app.join(".exact")).and_then(|_| File::create_new(&new));
++    let made = fs::create_dir_all(app.join(".exact")).and_then(|_| File::create(app.join(RECORD)));
+     if let (Some(record), Ok(mut file)) = (record(origin.as_ref(), cache), made) {
+         let kept = file.write_all(record.as_bytes());
+         let moved = kept.and_then(|_| fs::rename(&new, app.join(RECORD)));

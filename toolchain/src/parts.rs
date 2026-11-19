@@ -1,6 +1,6 @@
 use crate::*;
-use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::{collections::BTreeMap, io::ErrorKind::NotFound};
 pub fn parts_for(usage: Use) -> &'static [&'static str] {
     match usage {
         Use::Hostless => &[],
@@ -13,6 +13,7 @@ pub fn install_parts(
     core: &Manifest,
     usage: Use,
     requested: &[&str],
+    app: &Path,
 ) -> Result<BTreeMap<String, Installed>> {
     if requested != parts_for(usage) {
         return Err(refuse(
@@ -36,6 +37,11 @@ pub fn install_parts(
             ));
         }
     }
+    // The bootstrap names the app it launched for, and the caller its own where the
+    // bootstrap named none, so a fetch here keeps the origin, the cache and that app apart
+    // as a fetching launch does, and a complete part is taken on that app's record.
+    let named = std::env::var_os("EXACT_TOOLCHAIN_APP").map(PathBuf::from);
+    let app = named.as_deref().unwrap_or(app);
     let mut installed = BTreeMap::new();
     for name in requested {
         let part = &core.parts[*name];
@@ -44,7 +50,7 @@ pub fn install_parts(
             ..f.clone()
         };
         let started = std::time::Instant::now();
-        let result = install(&f)?;
+        let result = install(&f, app)?;
         let m = manifest(&result.directory)?;
         let component = if *name == "javascript" {
             Component::Javascript
@@ -69,9 +75,18 @@ pub fn install_parts(
     }
     Ok(installed)
 }
+/// The declared parts' directories for `PATH`, less any the cache holds incomplete: one
+/// that is there without its completion marker is dropped. The marker's presence is the
+/// whole test; a command that uses a part checks what its marker records. An absent part
+/// stays, because the child that fetches it later runs it by name.
 pub fn part_directories(f: &Fetch, core: &Manifest) -> BTreeMap<String, PathBuf> {
     core.parts
         .iter()
+        .filter(|(_, p)| {
+            let directory = f.cache.join(&p.sha256);
+            let absent = std::fs::symlink_metadata(&directory).is_err_and(|e| e.kind() == NotFound);
+            absent || directory.join(".complete.json").is_file()
+        })
         .map(|(name, p)| (name.clone(), f.cache.join(&p.sha256)))
         .collect()
 }

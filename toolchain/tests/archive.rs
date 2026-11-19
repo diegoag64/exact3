@@ -44,6 +44,16 @@ impl Tree {
         }
     }
 }
+/// Every launch names its app: here a directory beside the cache, which keeps the record.
+fn beside(f: &Fetch) -> PathBuf {
+    f.cache.with_extension("app")
+}
+fn install(f: &Fetch) -> Result<Installed> {
+    exact_toolchain::install(f, &beside(f))
+}
+fn verify(f: &Fetch) -> Result<Installed> {
+    exact_toolchain::verify(f, &beside(f))
+}
 impl Drop for Tree {
     /// Cleanup cannot panic: a panic here while a failing test unwinds aborts the process and
     /// hides that test's own failure.
@@ -415,10 +425,19 @@ fn only_a_used_part_is_fetched_from_the_real_origin() {
         },
     );
     for usage in [Use::Hostless, Use::WebBuild] {
-        assert!(install_parts(&fetch, &core, usage, &[]).unwrap().is_empty());
+        assert!(install_parts(&fetch, &core, usage, &[], &beside(&fetch))
+            .unwrap()
+            .is_empty());
         assert!(!fetch.cache.exists());
     }
-    let installed = install_parts(&fetch, &core, Use::Browser, parts_for(Use::Browser)).unwrap();
+    let installed = install_parts(
+        &fetch,
+        &core,
+        Use::Browser,
+        parts_for(Use::Browser),
+        &beside(&fetch),
+    )
+    .unwrap();
     server.join().unwrap();
     assert_eq!(installed.len(), 2);
     assert!(installed["javascript"].directory.join("bin/bun").is_file());
@@ -431,12 +450,16 @@ fn only_a_used_part_is_fetched_from_the_real_origin() {
         javascript.archive_bytes
     );
     assert_eq!(installed["browser"].fetched_bytes, browser.archive_bytes);
-    assert!(
-        install_parts(&fetch, &core, Use::Browser, parts_for(Use::Browser))
-            .unwrap()
-            .values()
-            .all(|p| p.fetched_bytes == 0)
-    );
+    assert!(install_parts(
+        &fetch,
+        &core,
+        Use::Browser,
+        parts_for(Use::Browser),
+        &beside(&fetch)
+    )
+    .unwrap()
+    .values()
+    .all(|p| p.fetched_bytes == 0));
 }
 #[test]
 fn seeded_unused_and_unpinned_parts_are_refused_before_fetch() {
@@ -445,22 +468,40 @@ fn seeded_unused_and_unpinned_parts_are_refused_before_fetch() {
     let fetch = tree.fetch(&"a".repeat(64), "origin must never be contacted".into());
     let mut core = core_with_part(&p);
     assert_eq!(
-        install_parts(&fetch, &core, Use::Hostless, &["javascript"])
-            .unwrap_err()
-            .code,
+        install_parts(
+            &fetch,
+            &core,
+            Use::Hostless,
+            &["javascript"],
+            &beside(&fetch)
+        )
+        .unwrap_err()
+        .code,
         "toolchain.unused-part"
     );
     assert_eq!(
-        install_parts(&fetch, &core, Use::WebBuild, &["javascript"])
-            .unwrap_err()
-            .code,
+        install_parts(
+            &fetch,
+            &core,
+            Use::WebBuild,
+            &["javascript"],
+            &beside(&fetch)
+        )
+        .unwrap_err()
+        .code,
         "toolchain.unused-part"
     );
     core.parts.clear();
     assert_eq!(
-        install_parts(&fetch, &core, Use::Browser, parts_for(Use::Browser))
-            .unwrap_err()
-            .code,
+        install_parts(
+            &fetch,
+            &core,
+            Use::Browser,
+            parts_for(Use::Browser),
+            &beside(&fetch)
+        )
+        .unwrap_err()
+        .code,
         "toolchain.unpinned-part"
     );
     assert!(!fetch.cache.exists());
@@ -489,9 +530,15 @@ fn seeded_part_fields_refuse_wrong_hash_and_size() {
         );
         let f = tree.fetch(&"a".repeat(64), url);
         assert_eq!(
-            install_parts(&f, &core, Use::Browser, parts_for(Use::Browser))
-                .unwrap_err()
-                .code,
+            install_parts(
+                &f,
+                &core,
+                Use::Browser,
+                parts_for(Use::Browser),
+                &beside(&f)
+            )
+            .unwrap_err()
+            .code,
             expected
         );
         server.join().unwrap();
@@ -553,6 +600,37 @@ fn warm_install_trusts_a_complete_entry_without_reading_the_archive() {
     server.join().unwrap();
     std::fs::remove_file(fetch.cache.join(format!("{}.tar.gz", p.hash))).unwrap();
     assert_eq!(install(&fetch).unwrap().fetched_bytes, 0);
+}
+
+#[test]
+fn warm_install_is_taken_on_its_app_record_and_on_no_other() {
+    let tree = Tree::new();
+    let p = pack(&tree.pack()).unwrap();
+    let origin = tree.pack().origin;
+    let fetch = tree.fetch(&p.hash, origin.to_str().unwrap().into());
+    install(&fetch).unwrap();
+    std::fs::rename(&origin, origin.with_extension("away")).unwrap();
+    // The app that kept the record asks nothing of the origin; another app has no record.
+    assert_eq!(install(&fetch).unwrap().fetched_bytes, 0);
+    let refused = exact_toolchain::install(&fetch, &tree.0.join("another")).unwrap_err();
+    assert_eq!(refused.code, "toolchain.origin-unchecked");
+}
+
+#[test]
+fn seeded_cache_under_its_origin_is_refused_whatever_entry_it_holds() {
+    let tree = Tree::new();
+    let p = pack(&tree.pack()).unwrap();
+    let origin = tree.pack().origin;
+    let fetch = tree.fetch(&p.hash, origin.to_str().unwrap().into());
+    install(&fetch).unwrap();
+    // The origin's writer holds a complete entry in a cache under the origin.
+    let cache = origin.join("cache");
+    std::fs::rename(&fetch.cache, &cache).unwrap();
+    let under = Fetch { cache, ..fetch };
+    assert_eq!(
+        install(&under).unwrap_err().code,
+        "toolchain.directory-overlap"
+    );
 }
 
 #[test]

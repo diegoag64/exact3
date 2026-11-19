@@ -1,6 +1,7 @@
-# closes: Repair replaces a link at head.json without following it.
-# test: test_nothing_at_the_head_wedges_the_signer
+# closes: A link put at head.json after a publication's check is replaced without being followed.
+# test: test_head_planted_after_the_ledger_append
 # expect: replace the head only at
+# platform: linux
 --- a/toolchain/src/origin.rs
 +++ b/toolchain/src/origin.rs
 @@ -63,6 +63,11 @@

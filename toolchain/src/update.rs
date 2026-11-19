@@ -1,5 +1,5 @@
 use crate::cache_update::CacheUpdate;
-use crate::local::{directory, read_app, separate};
+use crate::local::{directory, keep, read_app, separate};
 use crate::release::{
     commit_path, read_at, read_record, signed_message, staged_file, sync_after_replace,
     trusted_key, unix_time, verify_head, CommitRecord, ReleaseReceipt, HEAD_FILE, HEAD_LIMIT,
@@ -75,10 +75,15 @@ impl Update {
         } else {
             ""
         };
-        if self.head_future_seconds > FUTURE_ALLOWANCE_SECONDS {
+        // A signed time ahead of this clock has no age: it is said to be ahead, and past the
+        // allowance the clocks are named as what to check.
+        let ahead = self.head_future_seconds;
+        if ahead > 0 {
+            let far = ahead > FUTURE_ALLOWANCE_SECONDS;
+            let check = far.then_some("; check this clock and the signer's");
+            let check = check.unwrap_or_default();
             return format!(
-                "{status}\nThe head's signed time is {} s in the future; check this clock and the signer's.",
-                self.head_future_seconds
+                "{status}\nThe head's signed time is {ahead} s ahead of this clock{check}."
             );
         }
         format!(
@@ -89,12 +94,17 @@ impl Update {
 }
 
 /// Development only: announces a point and waits there until the FIFO named by
-/// `EXACT_TOOLCHAIN_HOLD` has a reader, so a test acts at that point and nowhere else.
+/// `EXACT_TOOLCHAIN_HOLD` has a reader, so a test acts at that point and nowhere else. The
+/// name is opened for writing as it is: nothing is created or truncated, and anything there
+/// that is not a pipe is left unwritten.
 pub fn hold(point: &str) {
     let named = cfg!(debug_assertions).then(|| std::env::var_os("EXACT_TOOLCHAIN_HOLD"));
     if let Some(fifo) = named.flatten() {
         eprintln!("toolchain-hold {point}");
-        let _ = std::fs::write(fifo, point);
+        use std::{io::Write, os::unix::fs::FileTypeExt};
+        let pipe = std::fs::OpenOptions::new().write(true).open(fifo).ok();
+        let pipe = pipe.filter(|file| file.metadata().is_ok_and(|m| m.file_type().is_fifo()));
+        let _ = pipe.map(|mut pipe| pipe.write_all(point.as_bytes()));
     }
 }
 
@@ -107,6 +117,8 @@ pub fn update(app: &Path, origin: &Path, check: bool) -> Result<Update> {
 
 pub fn update_in_cache(app: &Path, origin: &Path, cache: &Path, check: bool) -> Result<Update> {
     let places = separate(&[origin, cache, app], Some((2, 1)))?;
+    let spelt = std::path::absolute(origin).map_err(io)?;
+    let keep = || keep(&spelt, places.path(1), places.path(2));
     let (origin, cache, app) = (places.path(0), places.path(1).to_owned(), places.path(2));
     let lock = if check {
         None
@@ -177,6 +189,7 @@ pub fn update_in_cache(app: &Path, origin: &Path, cache: &Path, check: bool) -> 
         head_age_warning: head_age_seconds > HEAD_WARNING_SECONDS,
     };
     if check || current {
+        (!check).then(keep);
         return Ok(result);
     }
     let record = read_record(&origin, &commit_path(&result.commit)?)?;
@@ -208,6 +221,7 @@ pub fn update_in_cache(app: &Path, origin: &Path, cache: &Path, check: bool) -> 
     cache.confirm()?;
     stage.persist(&path).map_err(io)?;
     cache.commit();
+    keep();
     sync_after_replace(
         lock.as_ref().expect("applying holds the app lock"),
         "app.json",

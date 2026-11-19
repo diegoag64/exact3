@@ -96,56 +96,52 @@ fn qualify(root: &Path, file: &Path, commit: &str) -> Result<Option<String>> {
     Ok(record.record_sha256)
 }
 
-const STRAY_HEAD: &str =
-    "remove head.json from the origin: this signer's ledger is empty and it signed nothing there";
-const LEDGER_LOST: &str = "restore the signer ledger from its trusted backup: the origin holds a head this key signed and the ledger is empty";
+const STRAY_HEAD: &str = "remove head.json from the origin: this signer's ledger is empty and the file there does not verify under this key";
+const REPAIR: &str =
+    "republish the last signer ledger head with --repair-head ORIGIN PRIVATE_KEY_DER";
+const LEDGER_FORK: &str = "restore the signer ledger that signed the origin's head, or retire this key and start a new stream: the origin serves a head this key signed that disagrees with the ledger's row at its sequence";
 const LEDGER_BEHIND: &str = "restore a signer ledger that contains the origin head's sequence, or retire this key and start a new stream: the origin serves a head this key signed that the ledger does not hold";
 
-/// What is at the head's name, read once. Anything that is not a readable head is empty.
+const HEAD_UNREAD: &str = "the origin's head.json was not read whole and stable, so what this key signed there is not known: nothing is advised and nothing was written";
+
+/// What is at the head's name, read once: nothing, or a regular file within the head's size
+/// that was read whole and stable. Anything else is neither, since this key may have signed
+/// what was there: one refusal, whatever stopped the read.
 fn served(origin: &File) -> Result<Option<Vec<u8>>> {
     let path = Path::new(HEAD_FILE);
-    Ok((!matches!(look(origin, path)?, Held::Nothing))
-        .then(|| read_at(origin, path, HEAD_LIMIT, "head", "toolchain.io").unwrap_or_default()))
+    if matches!(look(origin, path), Ok(Held::Nothing)) {
+        return Ok(None);
+    }
+    let read = read_at(origin, path, HEAD_LIMIT, "head", "toolchain.io");
+    read.map(Some)
+        .map_err(|_| refusal("toolchain.io", HEAD_UNREAD))
 }
 
-/// Whether the origin's bytes are the ledger's last row. A head this key signed past that
-/// row, or beside it at its sequence, is refused: nothing moves a stream back or signs a
-/// sequence twice, and nothing adopts the origin's head.
-fn agrees(served: &[u8], key: &[u8; 32], last: &ReleaseHead) -> Result<bool> {
+/// Whether the origin's bytes are the ledger's last row. A head this key signed at a
+/// sequence the ledger does not hold (past its last row, or over an empty ledger), or with
+/// another message than the row at its sequence, is refused: nothing moves a stream back or
+/// signs a sequence twice, and nothing adopts the origin's head.
+fn agrees(served: &[u8], key: &[u8; 32], ledger: &Ledger) -> Result<bool> {
     let Ok(head) = verify_head(served, key) else {
         return Ok(false);
     };
-    let beside = head.sequence == last.sequence && signed_message(&head) != signed_message(last);
-    if head.sequence > last.sequence || beside {
-        return Err(refusal("toolchain.ledger-behind", LEDGER_BEHIND));
+    let row = ledger.heads.get((head.sequence as usize).wrapping_sub(1));
+    if row.map(signed_message) != Some(signed_message(&head)) {
+        let reason = row.map_or(LEDGER_BEHIND, |_| LEDGER_FORK);
+        return Err(refusal("toolchain.ledger-behind", reason));
     }
-    Ok(head == *last)
+    Ok(ledger.last() == Some(&head))
 }
 
-fn precondition(
-    origin: &File,
-    expected: &str,
-    key: &[u8; 32],
-    last: Option<&ReleaseHead>,
-) -> Result<()> {
-    // Whatever is at the name and is not a readable head differs from the ledger: repair it.
+fn precondition(origin: &File, expected: &str, key: &[u8; 32], ledger: &Ledger) -> Result<()> {
+    // Whatever is at the name and is no head of this key differs from the ledger: repair it,
+    // or with no row to repair from, remove it.
     let current = served(origin)?;
-    let matches = match (current.as_deref(), last) {
-        (None, None) => true,
-        (Some(bytes), Some(last)) => agrees(bytes, key, last)?,
-        // With no row to repair from, the fix is the stray head's removal or the lost ledger's return.
-        (Some(bytes), None) => {
-            let ours = verify_head(bytes, key).is_ok();
-            let fix = if ours { LEDGER_LOST } else { STRAY_HEAD };
-            return Err(refusal("toolchain.head-ledger-mismatch", fix));
-        }
-        _ => false,
-    };
+    let (held, last) = (|bytes| agrees(bytes, key, ledger), ledger.last());
+    let matches = current.as_deref().map_or(Ok(last.is_none()), held)?;
     if !matches {
-        return Err(refusal(
-            "toolchain.head-ledger-mismatch",
-            "republish the last signer ledger head with --repair-head ORIGIN PRIVATE_KEY_DER",
-        ));
+        let fix = if last.is_some() { REPAIR } else { STRAY_HEAD };
+        return Err(refusal("toolchain.head-ledger-mismatch", fix));
     }
     let tag = current.as_deref().map_or_else(|| "absent".into(), digest);
     if tag != expected {
@@ -378,7 +374,7 @@ fn publish(
     let qualified = qualify(places.path(2), &path, commit)?;
     let (mut signer, lock) = open_signer(&places, &key)?;
     let last = signer.ledger.last();
-    precondition(&lock, expected, &signer.trusted, last)?;
+    precondition(&lock, expected, &signer.trusted, &signer.ledger)?;
     let sequence = signer.ledger.next_sequence()?;
     let known = signer.ledger.recorded(commit);
     let pack = pack.map(|_| directory(CWD, places.path(3))).transpose()?;
@@ -445,15 +441,16 @@ fn publish(
 fn repair(origin: &Path, key: &Path, pack: Option<&Path>) -> Result<ReleaseHead> {
     let (key, places) = places(origin, key, &[pack])?;
     let (signer, lock) = open_signer(&places, &key)?;
-    let head = signer.ledger.last().ok_or_else(|| {
+    let last = signer.ledger.last();
+    if let Some(bytes) = served(&lock)? {
+        agrees(&bytes, &signer.trusted, &signer.ledger)?;
+    }
+    let head = last.ok_or_else(|| {
         refusal(
             "toolchain.ledger-empty",
             "publish a trusted pack before repairing the head",
         )
     })?;
-    if let Some(bytes) = served(&lock)? {
-        agrees(&bytes, &signer.trusted, head)?;
-    }
     let record = signer.record(head)?;
     // The row may be one whose rename a stopped publisher never made durable.
     let durable = signer.settle(&signer.path)?;
