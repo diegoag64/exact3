@@ -303,6 +303,8 @@ pub(super) fn stamp_with(
     let (plan, map) = contract::compile_path_mapped(source)
         .map_err(|e| format!("app compilation refused: {e:?}"))?;
     resident::check_styles(&plan)?;
+    crate::recorded_canvas::check_plan(&plan)
+        .map_err(|error| Failure::finding(error, &["exact", "open", "ios", "/"]))?;
     let vector_data = exact_vector::bake(&plan)?;
     let bytes = plan.encode();
     let calls = !Interim::app_sources(&bytes)?.is_empty();

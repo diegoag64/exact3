@@ -1,0 +1,15 @@
+check = "cargo test -p exact-apple-tool --test canvas_2d -- --ignored --nocapture"
+
+hourly_seconds = 115.49
+
+exclusive = ["simulator"]
+
+gate = false
+
+package = "exact-apple-tool"
+
+paths = ["apple/canvas", "apple/tool/src/recorded_canvas.rs", "apple/tool/tests/canvas", "apple/tool/tests/canvas_2d.rs", "canvas"]
+
+requires = ["xcrun --find simctl", "xcrun --sdk iphonesimulator --show-sdk-path"]
+
+reason = "The UIKit fixture replays the shared recorder's lists and checks release and development pixels, four drawing mutations and the amount of work."

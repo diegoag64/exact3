@@ -11,6 +11,8 @@ path = "src/main.rs"
 
 [dependencies]
 exact-vector = { path = "../../vector" }
+exact-canvas = { path = "../../canvas" }
+exact-kernel = { path = "../../kernel" }
 libc = "0.2"
 exact-scene-images = { path = "../../scene/images" }
 exact-engine-api = { path = "../../engine/api" }
@@ -26,7 +28,6 @@ serde_json = "1"
 sha2 = "0.10"
 toml = "0.8"
 [dev-dependencies]
-exact-kernel = { path = "../../kernel" }
 exact-image-api = { path = "../../engine/api/images" }
 exact-engine-images = { path = "../../engine/images" }
 exact-apple-session = { path = ".." }

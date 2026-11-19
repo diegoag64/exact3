@@ -244,3 +244,5 @@ mod tests;
 
 #[path = "../../development/src/calls_wire.rs"]
 pub mod calls_wire;
+
+pub mod recorded_canvas;

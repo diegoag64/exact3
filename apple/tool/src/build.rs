@@ -249,6 +249,8 @@ fn build_at(
             )
             .into());
         }
+        crate::recorded_canvas::check_plan(&compiled.0)
+            .map_err(|error| Failure::finding(error, &fix))?;
         let vector_data = (resident.is_some() || crate::selection::native(&compiled.0, "Svg"))
             .then(|| exact_vector::bake(&compiled.0))
             .transpose()?;

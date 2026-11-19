@@ -586,6 +586,7 @@ dependencies = [
  "contract",
  "exact-apple-images",
  "exact-apple-session",
+ "exact-canvas",
  "exact-diag",
  "exact-engine-api",
  "exact-engine-images",

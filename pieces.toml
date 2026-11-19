@@ -426,6 +426,7 @@ grow = [
   [21, "Classify an already settled call before it enters a native delivery turn."],
   [-2, "Keep the resident listener aliases in development sources, outside the shared Swift app."],
   [20, "Apply authored reading direction to UIKit paragraphs and fields and deliver picture hits to the owning control."],
+  [295, "Validate recorded Canvas 2D commands, refuse unsupported UIKit canvases during the build, and measure Core Graphics replay in the selected fixture."],
 ]
 # +21 buys shared Swift source/debug/object remapping and a strict generated-path ledger; Rust catalogue paths use the release wrapper.
 # +318 buys the accessibility presenter, linked only by use: Accessibility.swift and its

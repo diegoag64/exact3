@@ -232,9 +232,11 @@ name = "exact-apple-tool"
 version = "0.1.0"
 dependencies = [
  "contract",
+ "exact-canvas",
  "exact-diag",
  "exact-engine-api",
  "exact-engine-interim",
+ "exact-kernel",
  "exact-op",
  "exact-plan",
  "exact-scene",
