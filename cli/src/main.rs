@@ -65,10 +65,9 @@ fn parts() -> exact_toolchain::Result<()> {
         Use::Hostless
     };
     if usage == Use::Browser {
-        let chrome = std::env::var_os("CHROME").ok_or_else(|| exact_toolchain::Refusal {
-            code: "toolchain.browser-missing",
-            reason: "set CHROME to an installed Chrome or Chromium executable".into(),
-        })?;
+        let unset = "set CHROME to an installed Chrome or Chromium executable";
+        let missing = |why: &str| exact_toolchain::Refusal::new("toolchain.browser-missing", why);
+        let chrome = std::env::var_os("CHROME").ok_or_else(|| missing(unset))?;
         use std::os::unix::fs::PermissionsExt;
         let candidates = if std::path::Path::new(&chrome).components().count() > 1 {
             vec![std::path::PathBuf::from(&chrome)]
@@ -81,11 +80,8 @@ fn parts() -> exact_toolchain::Result<()> {
             p.metadata()
                 .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
         }) {
-            return Err(exact_toolchain::Refusal {
-                code: "toolchain.browser-missing",
-                reason: "CHROME names no executable; set it to an installed Chrome or Chromium"
-                    .into(),
-            });
+            let none = "CHROME names no executable; set it to an installed Chrome or Chromium";
+            return Err(missing(none));
         }
     }
     let f = Fetch {

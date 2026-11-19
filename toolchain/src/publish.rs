@@ -36,10 +36,7 @@ struct Qualification {
 }
 
 fn refusal(code: &'static str, reason: impl ToString) -> Refusal {
-    Refusal {
-        code,
-        reason: reason.to_string(),
-    }
+    Refusal::new(code, reason)
 }
 
 fn io(reason: impl ToString) -> Refusal {

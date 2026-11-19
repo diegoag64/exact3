@@ -74,10 +74,7 @@ impl<'a> Staged<'a> {
     /// handle, so a link there is replaced, never followed; only a directory cannot be.
     pub(super) fn replace(self, path: &Path) -> Result<()> {
         match renameat(self.root, self.name.as_str(), self.root, path) {
-            Err(Errno::ISDIR) => Err(Refusal {
-                code: "toolchain.head-invalid",
-                reason: "remove the directory at head.json under the origin, then run --repair-head ORIGIN PRIVATE_KEY_DER".into(),
-            }),
+            Err(Errno::ISDIR) => Err(Refusal::new("toolchain.head-invalid", "remove the directory at head.json under the origin, then run --repair-head ORIGIN PRIVATE_KEY_DER")),
             renamed => renamed.map_err(super::io),
         }?;
         sync_after_replace(self.root, "head.json")

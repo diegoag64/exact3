@@ -3,12 +3,12 @@
 # expect: the refusal lacks 'in 
 --- a/toolchain/src/lib.rs
 +++ b/toolchain/src/lib.rs
-@@ -297,7 +297,7 @@
-     again: &str,
- ) -> Result<()> {
-     let at = entry.display();
--    let named = |e: Refusal| refuse(e.code, format!("in {at}: {}{CLEARS}{again}", e.reason));
-+    let named = |e: Refusal| refuse(e.code, format!("{}{}{CLEARS}{again}", &at.to_string()[..0], e.reason));
-     if verify | !cache::fast(entry, hash).map_err(named)? {
-         let archive_bytes = settle(entry, hash, target).map_err(named)?;
-         let _ = cache::restamp(entry, hash, archive_bytes, held);
+@@ -284,7 +284,7 @@
+ /// A refusal of a cache entry names the entry and carries its one remedy, as data: to remove
+ /// the entry and its archive, and what the caller then does `again`, which fetches them.
+ pub(crate) fn of_entry(entry: &Path, again: &str, e: Refusal) -> Refusal {
+-    let reason = format!("in {}: {}", entry.display(), e.reason);
++    let reason = format!("{}{}", &entry.display().to_string()[..0], e.reason);
+     let remedy = Some(format!(
+         "remove this cache entry and its archive and {again}"
+     ));

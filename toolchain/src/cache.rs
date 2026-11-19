@@ -140,10 +140,11 @@ pub fn restamp(root: &Path, hash: &str, archive_bytes: u64, held: bool) -> Resul
 pub fn fast(root: &Path, hash: &str) -> Result<bool> {
     let at = root.join(".complete.json");
     let regular = |m: fs::Metadata| m.is_file() && m.len() < 8 * 1024 * 1024;
-    let whole = fs::symlink_metadata(root).is_ok_and(|m| m.is_dir())
-        && fs::symlink_metadata(&at).is_ok_and(regular);
+    let entry = fs::symlink_metadata(root).is_ok_and(|m| m.is_dir());
+    let whole = entry && fs::symlink_metadata(&at).is_ok_and(regular);
     let bytes = whole.then(|| fs::read(at).ok()).flatten().ok_or_else(|| {
-        let what = ".complete.json is not a regular file that can be read";
+        let marker = ".complete.json is not a regular file that can be read";
+        let what = [ENTRY, marker][entry as usize];
         refuse("toolchain.incomplete-cache", what)
     })?;
     let Ok(marker) = serde_json::from_slice::<Complete>(&bytes) else {
@@ -157,9 +158,14 @@ pub fn fast(root: &Path, hash: &str) -> Result<bool> {
     Ok(marker.hash == hash && was.eq(is))
 }
 
+const ENTRY: &str = "the entry is not a directory (it is a link, a file or absent)";
+/// The archive size a marker records. A marker that does not parse here is one the admission
+/// settled and could not rewrite (the cache cannot be written), which the caller names.
 pub fn archive_bytes(root: &Path) -> Result<u64> {
+    let what = ".complete.json does not parse and this cache could not be written to replace it";
+    let read = fs::read(root.join(".complete.json")).map_err(io)?;
     let m: Complete =
-        serde_json::from_slice(&fs::read(root.join(".complete.json")).map_err(io)?).map_err(io)?;
+        serde_json::from_slice(&read).map_err(|_| refuse("toolchain.incomplete-cache", what))?;
     Ok(m.archive_bytes)
 }
 

@@ -68,16 +68,24 @@ pub struct Installed {
 pub struct Refusal {
     pub code: &'static str,
     pub reason: String,
+    /// What clears it, where the refusal knows; one without is given the general remedy.
+    pub remedy: Option<String>,
 }
-/// What begins the remedy of a cache entry that is not as pinned. A refusal that holds it
-/// carries its own remedy, and is given no other.
-pub const CLEARS: &str = "; remove this cache entry and its archive and ";
+impl Refusal {
+    pub fn new(code: &'static str, reason: impl ToString) -> Self {
+        let (reason, remedy) = (reason.to_string(), None);
+        Self {
+            code,
+            reason,
+            remedy,
+        }
+    }
+}
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let own = self.reason.contains(CLEARS);
-        let other = "; repair the input or refetch the pinned archive";
-        let other = if own { "" } else { other };
-        write!(f, "{}: {}{other}", self.code, self.reason)
+        let general = "repair the input or refetch the pinned archive";
+        let remedy = self.remedy.as_deref().unwrap_or(general);
+        write!(f, "{}: {}; {remedy}", self.code, self.reason)
     }
 }
 impl std::error::Error for Refusal {}

@@ -199,7 +199,8 @@ pub(crate) fn checked(origin: &str, cache: &Path, app: &Path) -> bool {
 /// nothing in the app. The new file's name holds the process id and a reading of the clock,
 /// so one left behind (only by a kill between its creation and the rename) never holds the
 /// name a later launch takes. An `.exact` without a `.gitignore` is given one that ignores
-/// everything in it, as the session gives the directory when it makes it; an `.exact` that
+/// everything in it, as the session gives the directory when it makes it, and one there as a
+/// regular file of no length is filled; any other file or link is left; an `.exact` that
 /// is a link is given none, since its target is not this app's to mark.
 pub(crate) fn keep(origin: impl AsRef<Path>, cache: &Path, app: &Path) {
     let now = std::time::UNIX_EPOCH.elapsed().map_or(0, |t| t.as_nanos());
@@ -210,16 +211,23 @@ pub(crate) fn keep(origin: impl AsRef<Path>, cache: &Path, app: &Path) {
         // Whole or not at all: written beside its name and linked there only if no name is.
         let (ignore, id) = (app.join(".exact/.gitignore"), std::process::id());
         let rule = app.join(format!(".exact/.gitignore.{id}.{now}"));
-        let absent = own && fs::symlink_metadata(&ignore).is_err();
+        let found = fs::symlink_metadata(&ignore);
+        let absent = own && found.is_err();
         let links = !cfg!(debug_assertions) || std::env::var_os(NO_LINKS).is_none();
+        let fill = |mut file: File| file.write_all(b"*\n");
         if let Some(mut file) = absent.then(|| File::create_new(&rule).ok()).flatten() {
             let whole = file.write_all(b"*\n");
-            let linked = whole.map(|_| links.then(|| fs::hard_link(&rule, &ignore)));
+            let linked = links.then(|| whole.and_then(|()| fs::hard_link(&rule, &ignore)));
             let _ = fs::remove_file(rule);
-            // No link can be made here: made in place, where a kill at the write leaves it empty.
-            if matches!(linked, Ok(None | Some(Err(_)))) {
-                let _ = File::create_new(ignore).and_then(|mut file| file.write_all(b"*\n"));
+            // No link was made: made in place, and removed if its write fails, being this call's own.
+            if !matches!(linked, Some(Ok(())))
+                && File::create_new(&ignore).is_ok_and(|file| fill(file).is_err())
+            {
+                let _ = fs::remove_file(&ignore);
             }
+        } else if own && found.is_ok_and(|m| m.is_file() && m.len() == 0) {
+            // A file of no length is nobody's content (a kill between creation and write leaves it).
+            let _ = File::options().append(true).open(&ignore).and_then(fill);
         }
         if let Ok(mut file) = File::create_new(&new) {
             let kept = file.write_all(record.as_bytes());

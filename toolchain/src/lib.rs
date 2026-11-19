@@ -21,10 +21,7 @@ const LIMIT: u64 = 512 * 1024 * 1024;
 pub const TARGET: &str = "x86_64-unknown-linux-gnu";
 type Files = BTreeMap<String, (Vec<u8>, bool)>;
 fn refuse(code: &'static str, reason: impl ToString) -> Refusal {
-    Refusal {
-        code,
-        reason: reason.to_string(),
-    }
+    Refusal::new(code, reason)
 }
 fn io(e: impl ToString) -> Refusal {
     refuse("toolchain.io", e)
@@ -283,6 +280,20 @@ pub fn install(f: &Fetch, app: &Path) -> Result<Installed> {
     install_as(f, app, false, LAUNCH)
 }
 const LAUNCH: &str = "launch again with the origin reachable, which fetches both";
+const OPEN: &str = "open the app on the web host with the origin reachable, which fetches both";
+/// A refusal of a cache entry names the entry and carries its one remedy, as data: to remove
+/// the entry and its archive, and what the caller then does `again`, which fetches them.
+pub(crate) fn of_entry(entry: &Path, again: &str, e: Refusal) -> Refusal {
+    let reason = format!("in {}: {}", entry.display(), e.reason);
+    let remedy = Some(format!(
+        "remove this cache entry and its archive and {again}"
+    ));
+    Refusal {
+        reason,
+        remedy,
+        ..e
+    }
+}
 /// Every path that meets a marker admits its entry here: by the marker, or else by the
 /// bytes, and an entry found as pinned is then given a marker of its own files. `verify`
 /// compares the bytes whatever the marker says, once. `held` says the caller has the
@@ -296,8 +307,7 @@ pub(crate) fn admit(
     verify: bool,
     again: &str,
 ) -> Result<()> {
-    let at = entry.display();
-    let named = |e: Refusal| refuse(e.code, format!("in {at}: {}{CLEARS}{again}", e.reason));
+    let named = |e| of_entry(entry, again, e);
     if verify | !cache::fast(entry, hash).map_err(named)? {
         let archive_bytes = settle(entry, hash, target).map_err(named)?;
         let _ = cache::restamp(entry, hash, archive_bytes, held);
@@ -419,8 +429,7 @@ pub fn verify(f: &Fetch, app: &Path) -> Result<Installed> {
 }
 /// As `verify`, for an optional part: a launch fetches none, the command that uses it does.
 pub fn verify_part(f: &Fetch, app: &Path) -> Result<Installed> {
-    let open = "open the app on the web host with the origin reachable, which fetches both";
-    install_as(f, app, true, open)
+    install_as(f, app, true, OPEN)
 }
 /// The entry against the archive kept beside it, whose own hash is the pin: the file set,
 /// then every byte, the manifest's as any other file's. Returns the archive's size. Nothing

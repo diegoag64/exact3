@@ -653,6 +653,100 @@ class Launch(unittest.TestCase):
                 assert killed.returncode != 0 and len(left) == 2, f"the launch was not ended at its first write: {killed}, {left}"
                 assert left[1].startswith(RECORD.name + "."), f"a temporary was made beside an ignore {there} already there: {left}"
 
+    @unittest.skipUnless(os.geteuid(), "a superuser writes whatever its file size limit")
+    def test_ignore_file_whose_write_fails_is_removed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            s, root = self.warm(folder)
+            shutil.rmtree(s.app / ".exact")
+            # A file size limit of zero, its signal ignored, fails every write to a file: here the
+            # platform's own refusal of the write to the ignore file made in place.
+            argv = ("sh", "-c", 'trap "" XFSZ; ulimit -f 0; exec "$@"', "sh", BINS / "exact-bootstrap", s.app, s.origin, s.cache, "--", "version")
+            result = command(*argv, env=dict(s.env, EXACT_TOOLCHAIN_NO_LINKS="1"))
+            left = sorted(path.name for path in (s.app / ".exact").iterdir())
+            assert passed(result) == "pinned fixture ran\n" and left == [], f"an ignore file whose write failed was left: {left}"
+
+    def test_ignore_file_of_no_length_is_filled_and_any_other_is_left(self):
+        with tempfile.TemporaryDirectory() as folder:
+            s, root = self.warm(folder)
+            ignore, elsewhere = s.app / ".exact" / ".gitignore", root / "elsewhere"
+            for held, then in ((b"", b"*\n"), (b"\n", b"\n"), (b"k", b"k"), (None, b"")):
+                for path in (s.app / ".exact").iterdir():
+                    path.unlink()
+                elsewhere.write_bytes(b"")
+                # A kill between the creation and the write leaves a file of no length; a link is another's.
+                ignore.write_bytes(held) if held is not None else ignore.symlink_to(elsewhere)
+                assert passed(launch(s, s.app, s.origin, s.cache)) == "pinned fixture ran\n"
+                assert ignore.read_bytes() == then and ignore.is_symlink() == (held is None), (
+                    f"an ignore file of {held!r} was left as {ignore.read_bytes()!r}")
+                left = sorted(path.name for path in (s.app / ".exact").iterdir())
+                assert left == [".gitignore", RECORD.name], f"`.exact` holds {left}"
+
+    def test_file_name_holding_a_remedys_words_changes_no_remedy(self):
+        with tempfile.TemporaryDirectory() as folder:
+            s, root = self.warm(folder)
+            name = "x; remove this cache entry and its archive and y"
+            general = "; repair the input or refetch the pinned archive"
+            # Not an entry's refusal: a link in a directory to pack, named in the refusal.
+            source, pins = root / "source", root / "pins.json"
+            (source / "bin").mkdir(parents=True)
+            (source / name).symlink_to(root)
+            write(pins, {})
+            packed = command(BINS / "exact-bootstrap", "pack", source, FIRST, TARGET, root / "packed", "core", pins)
+            refused(packed, "toolchain.unsafe-path")
+            assert packed.stderr.rstrip().endswith(name + general), f"a file name changed the remedy: {packed.stderr.strip()}"
+            # An entry's refusal: an extra file of that name is told with the entry's one remedy, once.
+            entry = s.cache / pin_of(s)
+            (entry / name).write_bytes(b"")
+            extra = launch(s, s.app, s.origin, s.cache)
+            self.refused_in(extra, entry, "toolchain.manifest-mismatch", f"{name} is extra; remove this cache entry and its archive and {LAUNCH}")
+            assert extra.stderr.count(LAUNCH) == 1, f"the remedy is given twice: {extra.stderr.strip()}"
+
+    def test_entry_that_is_no_directory_is_told_as_the_entry(self):
+        with tempfile.TemporaryDirectory() as folder:
+            s, root = self.warm(folder)
+            copy, entry, _ = self.copy_with_times_reset(s, "copy")
+            entry.rename(root / "moved")
+            for there in ("link", "file"):
+                entry.symlink_to(root / "moved", target_is_directory=True) if there == "link" else entry.write_bytes(b"")
+                result = launch(s, s.app, s.origin, copy)
+                self.refused_in(result, entry, "toolchain.incomplete-cache", "the entry is not a directory")
+                assert ".complete.json" not in result.stderr, f"an entry that is a {there} was told as its marker: {result.stderr.strip()}"
+                entry.unlink()
+
+    @unittest.skipUnless(os.geteuid(), "a superuser writes a cache whatever its mode")
+    def test_part_whose_marker_does_not_parse_in_a_cache_that_cannot_be_written(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            s = Slice(root, update_schema())
+            # The pinned core hands the built CLI the command that uses the parts, and so fetches them.
+            s.script = '#!/bin/sh\nexec "$EXACT_BUILT" open web / --json\n'
+            row = s.build(FIRST, 128, (("javascript", "bin/bun"), ("browser", "session/web/helper.mjs")))
+            s.qualify(FIRST, True)
+            write(s.app_file, {"toolchain": f"sha256:{row['hash']}"})
+            (s.app / "app.contract").write_text("")
+            passed(s.publish(FIRST))
+            part = s.cache / row["parts"]["javascript"]["hash"]
+            env = dict(s.env, EXACT_BUILT=str(BINS / "exact"), CHROME="/bin/sh")
+            opened = lambda: command(BINS / "exact-bootstrap", s.app, s.origin, s.cache, "--", "open", env=env)
+            first = opened()
+            assert (part / ".complete.json").is_file(), f"the part was not fetched: {first}"
+            marker = (part / ".complete.json").read_bytes()
+            # Cut short, as a power loss leaves it: settled by the bytes and rewritten where the cache can be written.
+            (part / ".complete.json").write_bytes(b"{")
+            opened()
+            assert (part / ".complete.json").read_bytes() == marker, "a part's marker that does not parse was not rewritten"
+            (part / ".complete.json").write_bytes(b"{")
+            s.cache.chmod(0o555)
+            try:
+                result = opened()
+            finally:
+                s.cache.chmod(0o755)
+            told = result.stdout + result.stderr
+            for text in ("toolchain.incomplete-cache", f"in {part}: .complete.json does not parse",
+                         "remove this cache entry and its archive and open the app on the web host"):
+                assert text in told, f"the refusal lacks {text!r}: {told.strip()}"
+            assert "EOF" not in told and "repair the input" not in told, f"the refusal is the parser's: {told.strip()}"
+
     def test_manifest_is_settled_by_its_bytes(self):
         with tempfile.TemporaryDirectory() as folder:
             s, root = self.warm(folder)

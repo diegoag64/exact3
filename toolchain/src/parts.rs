@@ -59,7 +59,9 @@ pub fn install_parts(
         };
         if m.component != component
             || m.commit != core.commit
-            || cache::archive_bytes(&result.directory)? != part.archive_bytes
+            || cache::archive_bytes(&result.directory)
+                .map_err(|e| of_entry(&result.directory, OPEN, e))?
+                != part.archive_bytes
         {
             return Err(refuse(
                 "toolchain.part-mismatch",

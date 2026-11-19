@@ -6,25 +6,19 @@ fn run() -> Result<i32> {
         .skip(1)
         .map(|s| s.into_string())
         .collect::<std::result::Result<_, _>>()
-        .map_err(|_| Refusal {
-            code: "toolchain.argument-encoding",
-            reason: "use UTF-8 bootstrap arguments".into(),
+        .map_err(|_| {
+            Refusal::new(
+                "toolchain.argument-encoding",
+                "use UTF-8 bootstrap arguments",
+            )
         })?;
     if args.first().is_some_and(|s| s == "pack") && args.len() == 7 {
-        let component: Component =
-            serde_json::from_str(&format!("\"{}\"", args[5])).map_err(|e| Refusal {
-                code: "toolchain.usage",
-                reason: e.to_string(),
-            })?;
-        let parts =
-            serde_json::from_str(&std::fs::read_to_string(&args[6]).map_err(|e| Refusal {
-                code: "toolchain.io",
-                reason: e.to_string(),
-            })?)
-            .map_err(|e| Refusal {
-                code: "toolchain.manifest-mismatch",
-                reason: e.to_string(),
-            })?;
+        let component: Component = serde_json::from_str(&format!("\"{}\"", args[5]))
+            .map_err(|e| Refusal::new("toolchain.usage", e))?;
+        let parts = serde_json::from_str(
+            &std::fs::read_to_string(&args[6]).map_err(|e| Refusal::new("toolchain.io", e))?,
+        )
+        .map_err(|e| Refusal::new("toolchain.manifest-mismatch", e))?;
         let packed = pack_component(
             &Pack {
                 directory: args[1].clone().into(),
@@ -41,42 +35,35 @@ fn run() -> Result<i32> {
     let verify_requested = args.get(3).is_some_and(|s| s == "--verify");
     let split = if verify_requested { 4 } else { 3 };
     if args.len() <= split + 1 || args[split] != "--" {
-        return Err(Refusal {
-            code: "toolchain.usage",
-            reason: "use APP ORIGIN CACHE -- ARGS or pack DIRECTORY COMMIT TARGET ORIGIN".into(),
-        });
+        return Err(Refusal::new(
+            "toolchain.usage",
+            "use APP ORIGIN CACHE -- ARGS or pack DIRECTORY COMMIT TARGET ORIGIN",
+        ));
     }
     // The app is resolved once and run from there; the separation is given its spelling, so
     // one that passes through the origin is refused.
     let spelt = Path::new(&args[0]);
-    let app = spelt.canonicalize().map_err(|e| Refusal {
-        code: "toolchain.io",
-        reason: e.to_string(),
-    })?;
+    let app = spelt
+        .canonicalize()
+        .map_err(|e| Refusal::new("toolchain.io", e))?;
     let origin = if local::located(&args[1]) {
         args[1].clone()
     } else {
         std::path::absolute(&args[1])
-            .map_err(|e| Refusal {
-                code: "toolchain.io",
-                reason: e.to_string(),
-            })?
+            .map_err(|e| Refusal::new("toolchain.io", e))?
             .into_os_string()
             .into_string()
-            .map_err(|_| Refusal {
-                code: "toolchain.argument-encoding",
-                reason: "use a UTF-8 origin path".into(),
-            })?
+            .map_err(|_| Refusal::new("toolchain.argument-encoding", "use a UTF-8 origin path"))?
     };
     if args[split + 1] == "update" {
         let check = match &args[split + 2..] {
             [] => false,
             [flag] if flag == "--check" => true,
             _ => {
-                return Err(Refusal {
-                    code: "toolchain.usage",
-                    reason: "use APP ORIGIN CACHE -- update [--check]".into(),
-                })
+                return Err(Refusal::new(
+                    "toolchain.usage",
+                    "use APP ORIGIN CACHE -- update [--check]",
+                ))
             }
         };
         println!(
@@ -88,10 +75,8 @@ fn run() -> Result<i32> {
     let f = Fetch {
         hash: pin(&app)?,
         origin,
-        cache: std::path::absolute(&args[2]).map_err(|e| Refusal {
-            code: "toolchain.cache-invalid",
-            reason: e.to_string(),
-        })?,
+        cache: std::path::absolute(&args[2])
+            .map_err(|e| Refusal::new("toolchain.cache-invalid", e))?,
         target: TARGET.into(),
     };
     // Under `--verify` the one call compares the bytes, whatever the marker says.
@@ -111,20 +96,17 @@ fn run() -> Result<i32> {
     let original_path = std::env::var_os("PATH").unwrap_or_default();
     let core = manifest(&directory)?;
     if core.component != Component::Core {
-        return Err(Refusal {
-            code: "toolchain.manifest-mismatch",
-            reason: "app.json must pin a core archive".into(),
-        });
+        return Err(Refusal::new(
+            "toolchain.manifest-mismatch",
+            "app.json must pin a core archive",
+        ));
     }
     if verify_requested {
         for part in core.parts.values() {
             if f.cache
                 .join(&part.sha256)
                 .try_exists()
-                .map_err(|e| Refusal {
-                    code: "toolchain.io",
-                    reason: e.to_string(),
-                })?
+                .map_err(|e| Refusal::new("toolchain.io", e))?
             {
                 let part = Fetch {
                     hash: part.sha256.clone(),
@@ -141,10 +123,7 @@ fn run() -> Result<i32> {
     let paths = std::iter::once(directory.join("bin"))
         .chain(part_bins)
         .chain(std::env::split_paths(&original_path));
-    let path = std::env::join_paths(paths).map_err(|e| Refusal {
-        code: "toolchain.io",
-        reason: e.to_string(),
-    })?;
+    let path = std::env::join_paths(paths).map_err(|e| Refusal::new("toolchain.io", e))?;
     use std::os::unix::process::CommandExt;
     let e = Command::new(directory.join("bin/exact"))
         .args(&args[split + 1..])
@@ -155,10 +134,7 @@ fn run() -> Result<i32> {
         .env("EXACT_TOOLCHAIN_CACHE", &f.cache)
         .env("EXACT_TOOLCHAIN_ORIGIN", &f.origin)
         .exec();
-    Err(Refusal {
-        code: "toolchain.execute",
-        reason: e.to_string(),
-    })
+    Err(Refusal::new("toolchain.execute", e))
 }
 fn main() {
     match run() {
