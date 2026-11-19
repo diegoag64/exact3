@@ -285,6 +285,8 @@ grow = [
   [108, "Keep accepted mode pins, token rules and development revisions in step with the engine while retaining siblings on mode-only turns."],
   [37, "Index fixed child pins on mount, mark the current fragment sheet, and preserve its property names in live edits."],
   [202, "Publish a window mode tuple with setters, coalescing, refusal and rollback, cold paint and mount isolation at 17117 counted source lines."],
+  [28, "Select inherited colour by boundary and window tuple, omit equal implied rows from cold markup, and order the pin colour layer before author sheets."],
+  [-23, "Use the existing inherited colour projection at every pin and scheme boundary."],
 ]
 
 [[piece]]

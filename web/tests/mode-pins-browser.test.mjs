@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, firefox } from 'playwright-core';
+import { modeInkTests } from './mode-pins/ink.mjs';
 import { windowModeTests } from './mode-pins/window-browser.mjs';
 
 const suites = { chromium, firefox };
@@ -1294,4 +1295,9 @@ test('spacing pins and sibling labels use no colour carrier', async () => {
   });
 }, 120000);
 
+modeInkTests({
+  publish, inBrowsers,
+  fixture: (...parts) => Bun.file(join(directory, ...parts)),
+  address: path => new URL(path, server.url).href,
+});
 windowModeTests(publish, inBrowsers, () => ({ directory, server }));

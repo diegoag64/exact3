@@ -395,6 +395,10 @@ fn changing_mode_count_fixtures_publish() {
 }
 
 fn resolved_ink(engine: &mut Interim, target: &str) -> Option<String> {
+    ink_in_scheme(engine, target, None)
+}
+
+fn ink_in_scheme(engine: &mut Interim, target: &str, scheme: Option<bool>) -> Option<String> {
     let Answered::Node(node) = engine
         .sync(Question::Find {
             test_id: target.into(),
@@ -412,7 +416,8 @@ fn resolved_ink(engine: &mut Interim, target: &str) -> Option<String> {
                 let exact_kernel::RowValue::ColorValue(color) = node.computed(row) else {
                     panic!("expected themed colour");
                 };
-                let color = color.resolve(node.color_scheme_dark().unwrap_or(false));
+                let color =
+                    color.resolve(scheme.or_else(|| node.color_scheme_dark()).unwrap_or(false));
                 let mut rendered = String::new();
                 exact_runner::agent::row_json(
                     row,
@@ -1111,6 +1116,15 @@ fn pinned_ink_publications() {
             if starting == "literal" && !development {
                 assert!(!html.contains("<script"));
             }
+            if starting == "on" {
+                let fragment = exact_static_web::build(&exact_static_web::Build {
+                    app: app.clone(),
+                    out: out.join(format!("fragment-pin-layer-{development}")),
+                    development,
+                    fragment: Some("layer-mount".into()),
+                });
+                assert_eq!(fragment.exit_code, 0, "{:?}", fragment.findings);
+            }
         }
     }
 }
@@ -1418,5 +1432,7 @@ fn publication_difference(name: &str, bytes: &[u8]) -> Option<String> {
 #[path = "mode-pins/repairs.rs"]
 mod repairs;
 
+#[path = "mode-pins/ink.rs"]
+mod ink;
 #[path = "mode-pins/window.rs"]
 mod window;

@@ -415,6 +415,7 @@ fn prepare_inner(
     let mut control_needs = BTreeMap::new();
     for (url, file) in &routes {
         census.mode_css.clear();
+        census.ink_order = "";
         let previous = census
             .refusals
             .keys()
@@ -545,7 +546,7 @@ fn prepare_inner(
                 }
                 projection::props::document(
                     &plan,
-                    output::open_document(title, lang, &page, &root_css),
+                    output::open_document(title, lang, &page, (census.ink_order, &root_css)),
                 )
                 .map_err(|why| {
                     refusal(
@@ -627,7 +628,8 @@ fn prepare_inner(
     files.entry("404.html".into()).or_insert_with(|| {
         let mut page = projection::Page::default();
         page.html.push_str("<h1>Not found</h1>");
-        (output::open_document("Not found", lang, &page, "") + output::DOCUMENT_END).into_bytes()
+        (output::open_document("Not found", lang, &page, ("", "")) + output::DOCUMENT_END)
+            .into_bytes()
     });
     if options.development {
         let table = provenance::Provenance {

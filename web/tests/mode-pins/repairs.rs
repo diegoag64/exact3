@@ -5,6 +5,7 @@ use super::*;
 fn covered_pin_publications() {
     let out = std::path::PathBuf::from(std::env::var_os("EXACT_MODE_PINS_OUT").unwrap());
     let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("app");
     let source = format!(
         r#"routes nav
   tab home "/"
@@ -28,9 +29,9 @@ component App
               column {PIN} gap="space" testId="child"
 "#
     );
-    fixture(temp.path(), &source);
+    fixture(&app, &source);
     use exact_engine_api::{Event, Verdict};
-    let mut engine = Interim::new(&temp.path().join("app.contract"), 1).unwrap();
+    let mut engine = Interim::new(&app.join("app.contract"), 1).unwrap();
     engine.open("/").unwrap();
     for id in ["flip", "other"] {
         let Answered::Node(Some(node)) =
@@ -53,7 +54,7 @@ component App
     assert_eq!(gap, "8px");
     drop(engine);
     for dev in [false, true] {
-        build(temp.path(), &out.join(format!("covered-pin-{dev}")), dev);
+        build(&app, &out.join(format!("covered-pin-{dev}")), dev);
     }
 }
 

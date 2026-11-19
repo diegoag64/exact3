@@ -324,6 +324,7 @@ pub(crate) fn boundary_ink(
     fallback: &str,
     census: &mut Census,
 ) -> String {
+    census.ink_order = "<style data-exact-layers>@layer exact-host;</style>";
     let selector = format!("[data-exact-ink={fallback}]");
     let rule = format!("@layer exact-host{{{selector}{{color:var({ink},{fallback})}}}}");
     census.mode_css.insert((selector, plan.theme.len()), rule);

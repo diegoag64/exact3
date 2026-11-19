@@ -16,7 +16,8 @@ pub(crate) fn covering_script_if(needed: bool) -> String {
     format!("document.head.insertAdjacentHTML('beforeend','<style>{COVERING_CSS}</style>');")
 }
 
-pub(crate) fn open_document(title: &str, lang: &str, page: &Page, root_css: &str) -> String {
+pub(crate) fn open_document(title: &str, lang: &str, page: &Page, styles: (&str, &str)) -> String {
+    let (order, css) = styles;
     let mode = crate::window_mode::attribute(&page.root_mode);
     let title = page.head.title.as_deref().unwrap_or(title);
     let description = if let Some(text) = &page.head.description {
@@ -25,7 +26,7 @@ pub(crate) fn open_document(title: &str, lang: &str, page: &Page, root_css: &str
     } else {
         String::new()
     };
-    format!("<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\"><title>{}</title><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><link rel=\"icon\" href=\"data:,\"><style>{root_css}body{{margin:0;font:1rem system-ui,sans-serif}}</style>{description}</head><body{mode}>{}", escape(lang), escape(title), page.html)
+    format!("<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\"><title>{}</title><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><link rel=\"icon\" href=\"data:,\">{order}<style>{css}body{{margin:0;font:1rem system-ui,sans-serif}}</style>{description}</head><body{mode}>{}", escape(lang), escape(title), page.html)
 }
 
 pub(crate) fn publish(

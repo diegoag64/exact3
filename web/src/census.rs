@@ -30,6 +30,7 @@ pub(crate) struct Census {
     pub mounted_shadows: BTreeSet<usize>,
     pub literal_window: bool,
     pub mode_css: BTreeMap<(String, usize), String>,
+    pub ink_order: &'static str,
     pub mode_children: bool,
     pub fragment: Option<String>,
     pub edit_mode_css: BTreeMap<String, String>,
