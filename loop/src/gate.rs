@@ -135,6 +135,14 @@ pub struct Finding {
     pub unit: String,
     pub command: String,
     pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub append: Option<AppendLine>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppendLine {
+    pub file: String,
+    pub line: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -189,6 +197,7 @@ fn evaluate(options: &GateOptions, submitted: Option<&str>) -> GateReport {
             report.verdict.record = None;
             report.verdict.failures.push(Finding {
                 unit: "qualification-record".into(),
+                append: None,
                 command: format!("scripts/gate --base {}", report.verdict.base),
                 reason: format!("check-failed: cannot save the gate verdict in failed-qualifications: {}; make the gate cache writable and retry", relative_diagnostic(&error.to_string(), &paths)),
             });
@@ -236,7 +245,12 @@ fn remove_absolute_paths(value: &mut serde_json::Value, paths: &regex::Regex) {
             items.iter_mut().for_each(|item| remove_absolute_paths(item, paths))
         }
         serde_json::Value::Object(fields) => {
-            fields.values_mut().for_each(|value| remove_absolute_paths(value, paths))
+            for (key, value) in fields {
+                // The append payload is a file record, so its bytes must survive the verdict.
+                if key != "append" {
+                    remove_absolute_paths(value, paths);
+                }
+            }
         }
         _ => {}
     }
@@ -320,7 +334,7 @@ pub(crate) fn run_gate(
             verdict.not_started.extend(unreported);
         }
         let command = format!("scripts/gate --base {}", options.base);
-        verdict.failures.push(Finding { unit: "discovery".into(), command, reason });
+        verdict.failures.push(Finding { unit: "discovery".into(), command, reason, append: None });
     }
     #[cfg(debug_assertions)]
     {
@@ -399,7 +413,7 @@ fn run(
         &["diff-tree", "-r", "-z", "--name-only", "--no-renames", &base, &before.0],
         Some(deadline),
     )?;
-    verdict.changed = diff.split('\0').filter(|p| !p.is_empty()).map(str::to_string).collect();
+    let changed: Vec<_> = diff.split('\0').filter(|p| !p.is_empty()).map(str::to_string).collect();
     verdict.overhead_seconds.insert("discovery".into(), discovered + start.elapsed().as_secs_f64());
     if let Ok(units) = &units {
         verdict.overhead_seconds.insert("cargo_metadata".into(), units.metadata_seconds);
@@ -410,6 +424,7 @@ fn run(
             &root,
             &range,
             (&base, &before.0),
+            &changed,
             &options.deny,
             &options.cache,
             units.as_ref().ok(),
@@ -417,6 +432,7 @@ fn run(
             work.clone(),
         )
     });
+    verdict.changed = changed;
     verdict.checks = checks;
     verdict.failures.extend(failures);
     if verdict.failures.iter().any(|f| f.reason.starts_with("interrupted")) {
@@ -523,6 +539,7 @@ fn run(
             }) {
                 verdict.skipped.push(Finding {
                     unit: "build-directory".into(),
+                    append: None,
                     command: "scripts/gate".into(),
                     reason,
                 });
@@ -736,6 +753,7 @@ fn unchanged(
         .join("\n");
     verdict.failures.push(Finding {
         unit: "tree-changed".into(),
+        append: None,
         command: command.into(),
         reason: format!("the tree or index changed; commit or ignore: {files}"),
     });
@@ -820,7 +838,7 @@ pub(crate) fn text(unit: &Unit) -> String {
 }
 
 fn finding(unit: &Unit, reason: String) -> Finding {
-    Finding { unit: unit.id.clone(), command: unit.check.clone(), reason }
+    Finding { unit: unit.id.clone(), command: unit.check.clone(), reason, append: None }
 }
 
 fn pass(verdict: &mut Verdict, unit: &Unit, reused: bool, key: Key) {

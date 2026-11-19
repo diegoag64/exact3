@@ -321,3 +321,5 @@
 {"command":"cargo test -p exact-store-faults --test explorer hourly_formatted_log_survives -- --ignored --nocapture","seconds":84.998241042,"build_seconds":1.6793885,"evidence":"measured"}
 {"command":"cargo test -p exact-store-files -p exact-store-faults","seconds":1.78,"build_seconds":0.06,"evidence":"measured"}
 {"command":"cargo test --release -p exact-store-faults --test explorer hourly_formatted_log_survives -- --ignored --nocapture","seconds":28.36,"build_seconds":0.05,"evidence":"measured"}
+{"command":"cargo test -p exact-store-web -- --ignored --nocapture","seconds":50.389,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-store-web -- --nocapture","seconds":3.371,"build_seconds":0.0,"evidence":"apportioned"}

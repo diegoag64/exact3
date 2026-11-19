@@ -32,6 +32,8 @@ pub(super) fn revision_refusals(repo: &Repo, change: impl FnOnce(&Repo)) -> Vec<
     change(repo);
     repo.commit();
     let tree = git(repo, &["rev-parse", "HEAD^{tree}"]);
+    let changed = git(repo, &["diff-tree", "-r", "--name-only", "--no-renames", &base, &tree]);
+    let changed: Vec<_> = changed.lines().map(str::to_string).collect();
     let root = repo.directory.path().canonicalize().unwrap();
     let units = Units::load(&root, None).unwrap();
     let change = (base.as_str(), tree.as_str());
@@ -39,6 +41,7 @@ pub(super) fn revision_refusals(repo: &Repo, change: impl FnOnce(&Repo)) -> Vec<
         &root,
         "main..HEAD",
         change,
+        &changed,
         &None,
         repo.cache.path(),
         Some(&units),

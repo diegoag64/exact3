@@ -3,6 +3,7 @@ use crate::tests::Repo;
 
 mod conflicts;
 mod format;
+mod hourly_timings;
 
 fn options(repo: &Repo) -> CheckOptions {
     CheckOptions { root: repo.directory.path().into(), range: None, deny: None }

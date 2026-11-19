@@ -37,7 +37,7 @@ fn previous_seconds(
     command: &Command,
     unit: Option<&crate::units::Unit>,
 ) -> f64 {
-    recorded.get(&command.command, unit.and_then(|u| u.build_prepare.as_deref())).map_or_else(
+    recorded.get(timings::identity(command, unit)).map_or_else(
         || unit.and_then(|u| u.measured_ms).unwrap_or(0) as f64 / 1000.0,
         |t| t.seconds,
     )

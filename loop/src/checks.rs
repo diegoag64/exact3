@@ -6,7 +6,7 @@ mod format;
 use crate::process::capture;
 use crate::tree::{self as inputs, Inputs};
 use crate::units::Units;
-use crate::{under, validate_path, Finding};
+use crate::{under, validate_path, AppendLine, Finding};
 use regex::{Regex, RegexBuilder, RegexSet};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -49,6 +49,8 @@ pub struct CheckFinding {
     pub command: String,
     #[serde(default)]
     pub fix: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub append: Option<AppendLine>,
 }
 
 #[derive(Default, Deserialize)]
@@ -121,6 +123,7 @@ impl CheckReport {
             category: category.into(),
             command: command.into(),
             fix: (category == "ownership-coverage").then(|| command.into()),
+            append: None,
         });
     }
 }
@@ -131,6 +134,7 @@ pub(crate) fn for_gate(
     root: &Path,
     range: &str,
     change: (&str, &str),
+    changed: &[String],
     deny: &Option<PathBuf>,
     cache: &Path,
     units: Option<&Units>,
@@ -159,24 +163,23 @@ pub(crate) fn for_gate(
                 .filter_map(|p| inputs.get(*p)),
             )?;
             let mut report = check_inputs(&options, &inputs, Some(cache), deadline, &work)?;
-            if let Some(input) = inputs.get("pieces.toml") {
-                let current = String::from_utf8_lossy(input.bytes()?);
-                let old = work.capture(
-                    root,
-                    &["git", "ls-tree", change.0, "--", "pieces.toml"],
-                    &[],
-                    deadline,
-                )?;
-                let before = if old.is_empty() {
-                    String::new()
+            let previous = |file: &str| {
+                let old =
+                    work.capture(root, &["git", "ls-tree", change.0, "--", file], &[], deadline)?;
+                if old.is_empty() {
+                    Ok(String::new())
                 } else {
                     work.capture(
                         root,
-                        &["git", "show", &format!("{}:pieces.toml", change.0)],
+                        &["git", "show", &format!("{}:{file}", change.0)],
                         &[],
                         deadline,
-                    )?
-                };
+                    )
+                }
+            };
+            if let Some(input) = inputs.get("pieces.toml") {
+                let current = String::from_utf8_lossy(input.bytes()?);
+                let before = previous("pieces.toml")?;
                 if let Err(fix) = crate::pieces::transition(&before, &current) {
                     report.finding("pieces.toml", 1, "piece-growth", "scripts/gate");
                     report.findings.last_mut().unwrap().fix = Some(fix);
@@ -185,6 +188,15 @@ pub(crate) fn for_gate(
             if let Some(units) = units {
                 report.declare(units, &inputs, Some(cache))?;
                 let command = format!("scripts/gate --base {}", change.0);
+                use crate::hourly::timings;
+                for refusal in
+                    timings::refusals(units, &inputs, changed, || previous(timings::FILE))?
+                {
+                    report.finding(refusal.file, 1, "hourly-timing", &command);
+                    let finding = report.findings.last_mut().unwrap();
+                    finding.fix = Some(refusal.reason);
+                    finding.append = refusal.append;
+                }
                 for (file, line, category, fix) in
                     format::refusals(root, change, units, &inputs, deadline, &work, &[])?
                 {
@@ -203,6 +215,7 @@ pub(crate) fn for_gate(
                     unit: format!("revision:{}", f.category),
                     command: f.command.clone(),
                     reason: format!("{}:{}{fix}", f.file, f.line),
+                    append: f.append.clone(),
                 }
             });
             let failures = failures.collect();
@@ -210,7 +223,10 @@ pub(crate) fn for_gate(
         }
         Err(reason) => {
             let command = "scripts/gate check".into();
-            (None, vec![Finding { unit: "revision:discovery".into(), command, reason }])
+            (
+                None,
+                vec![Finding { unit: "revision:discovery".into(), command, reason, append: None }],
+            )
         }
     }
 }

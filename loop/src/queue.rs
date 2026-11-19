@@ -51,6 +51,7 @@ fn submit_with(
     if let Err(reason) = integrate(options, &mut verdict, &mut run_gate) {
         verdict.failures.push(Finding {
             unit: "queue".into(),
+            append: None,
             command: format!(
                 "scripts/queue submit {} --owner {} --message-file <message>",
                 options.branch, options.owner
@@ -118,10 +119,7 @@ fn integrate(
         format!("merge-conflict: resolve the named paths on the submission and resubmit: {e}")
     })?;
     check_union(&root, &paths, [&base, &main, &submitted, &tree])?;
-    use crate::{hourly::timings, pieces};
-    if paths.iter().any(|p| p == timings::FILE) {
-        timings::Timings::parse(&revision_text(&root, &tree, timings::FILE)?, || {})?;
-    }
+    use crate::pieces;
     if paths.iter().any(|p| p == pieces::REPLAY) {
         pieces::replay_bounds(&revision_text(&root, &tree, pieces::REPLAY)?)?;
     }

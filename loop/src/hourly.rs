@@ -265,6 +265,10 @@ fn hourly_run(
 #[path = "tests/receipt_audit.rs"]
 mod receipt_audit;
 
+fn joins_workspace(unit: &crate::units::Unit) -> bool {
+    unit.requires.is_empty() && unit.unavailable_exit.is_none() && unit.awaited.is_none()
+}
+
 fn commands_for(units: &Units) -> Vec<Command> {
     let mut commands: Vec<Command> = WORKSPACE
         .iter()
@@ -273,22 +277,19 @@ fn commands_for(units: &Units) -> Vec<Command> {
     for unit in &units.units {
         let command = crate::gate::text(unit);
         let same = |c: &&mut Command| {
+            if c.command != command {
+                return false;
+            }
             let prior = units.units.iter().find(|u| c.units.contains(&u.id));
-            c.command == command
-                && prior.map_or(
-                    unit.requires.is_empty()
-                        && unit.unavailable_exit.is_none()
-                        && unit.awaited.is_none(),
-                    |p| {
-                        p.requires == unit.requires
-                            && p.build_prepare == unit.build_prepare
-                            && p.tool_build == unit.tool_build
-                            && p.publishes == unit.publishes
-                            && p.prebuilt == unit.prebuilt
-                            && p.unavailable_exit == unit.unavailable_exit
-                            && p.awaited == unit.awaited
-                    },
-                )
+            prior.map_or(joins_workspace(unit), |p| {
+                p.requires == unit.requires
+                    && p.build_prepare == unit.build_prepare
+                    && p.tool_build == unit.tool_build
+                    && p.publishes == unit.publishes
+                    && p.prebuilt == unit.prebuilt
+                    && p.unavailable_exit == unit.unavailable_exit
+                    && p.awaited == unit.awaited
+            })
         };
         if let Some(existing) = commands.iter_mut().find(same) {
             existing.units.push(unit.id.clone());
@@ -596,12 +597,10 @@ fn jobs_with_timings(
                     .collect(),
                 simulator_slots: unit.and_then(|u| u.simulator_slots).unwrap_or(1),
                 seconds: unit.and_then(|u| u.hourly_seconds).unwrap_or_else(|| {
-                    recorded
-                        .get(&c.command, unit.and_then(|u| u.build_prepare.as_deref()))
-                        .map_or_else(
-                            || unit.and_then(|u| u.measured_ms).unwrap_or(0) as f64 / 1000.0,
-                            |j| j.seconds,
-                        )
+                    recorded.get(timings::identity(c, unit)).map_or_else(
+                        || unit.and_then(|u| u.measured_ms).unwrap_or(0) as f64 / 1000.0,
+                        |j| j.seconds,
+                    )
                 }),
                 exclusive: units
                     .units

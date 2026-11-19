@@ -1,7 +1,8 @@
 use super::super::super::{self as hourly, schedule, Command};
 use crate::units::Units;
+use std::collections::BTreeSet;
 
-use crate::hourly::timings::{Evidence, Timing, Timings, FILE, RECORDED};
+use crate::hourly::timings::{Evidence, Timings, FILE, RECORDED};
 
 const CEILINGS: &str = include_str!("replay-ceilings.toml");
 const FOLD_MARGIN_SECONDS: f64 = 60.0;
@@ -18,27 +19,6 @@ fn bound(text: &str, name: &str) -> u64 {
         "measured_seconds" => measured,
         _ => panic!("unknown replay bound {name}"),
     }) as u64
-}
-
-fn recorded_duration<'a>(
-    timings: &'a Timings,
-    command: &str,
-    build_prepare: Option<&str>,
-) -> Result<&'a Timing, String> {
-    timings.get(command, build_prepare)
-        .ok_or_else(|| format!("recorded duration missing for {command}; build_prepare={build_prepare:?}; record fresh phase durations"))
-}
-
-#[test]
-fn changed_preparation_requires_a_fresh_recorded_duration() {
-    let timings = Timings::parse(
-        r#"{"command":"true","build_prepare":"true","seconds":1,"build_seconds":2}"#,
-        || {},
-    )
-    .unwrap();
-    assert!(recorded_duration(&timings, "true", Some("true")).is_ok());
-    let refusal = recorded_duration(&timings, "true", Some("false")).err().unwrap();
-    assert!(refusal.contains("build_prepare=Some(\"false\")"));
 }
 
 type Run = (usize, f64, f64);
@@ -222,40 +202,36 @@ pub(super) fn acceptance() {
     check_replay(&units, RECORDED, CEILINGS);
 }
 
-fn check_replay(units: &Units, records: &str, ceilings: &str) {
+fn check_replay(
+    units: &Units,
+    records: &str,
+    ceilings: &str,
+) -> BTreeSet<(String, Option<String>)> {
     let commands: Vec<Command> = hourly::commands_for(units);
+    let collisions = hourly::timings::collisions(units, &commands);
+    assert!(collisions.is_empty(), "{}", collisions.join("\n"));
     let timings = Timings::parse(records, || {}).unwrap();
     let (ceiling, writers) = limits(ceilings);
     let measured_ceiling = bound(ceilings, "measured_seconds") as f64;
     let ceiling = ceiling as f64;
-    let preparation =
-        |c: &Command| hourly::unit_for(units, c).and_then(|u| u.build_prepare.as_deref());
     let mut jobs = hourly::jobs_with_timings(units, &commands, &timings);
     let early: Vec<_> =
         commands.iter().zip(&jobs).map(|(c, j)| hourly::early_row(units, c, j)).collect();
-    let missing: Vec<_> = commands
-        .iter()
-        .filter_map(|c| recorded_duration(&timings, &c.command, preparation(c)).err())
-        .collect();
-    println!("UNMEASURED_ROWS {missing:?}");
-    assert!(missing.is_empty(), "record fresh evidence: {missing:?}");
     let rows: Vec<_> = commands
         .iter()
-        .map(|c| recorded_duration(&timings, &c.command, preparation(c)).unwrap())
+        .map(|c| {
+            let identity = hourly::timings::identity(c, hourly::unit_for(units, c));
+            timings.get(identity).unwrap_or_else(|| {
+                panic!("missing replay timing for {identity:?}; run scripts/gate against the revision that changed the declaration")
+            })
+        })
         .collect();
-    let current: std::collections::BTreeSet<_> =
-        commands.iter().map(|c| (c.command.as_str(), preparation(c))).collect();
-    let retired = timings
-        .values()
-        .filter(|t| !current.contains(&(t.command.as_str(), t.build_prepare.as_deref())))
-        .count();
-    assert_eq!(rows.len() + retired, timings.values().count());
-    println!(
-        "REPLAY_COVERAGE recorded={} retired={} current={}",
-        records.lines().count(),
-        retired,
-        rows.len()
-    );
+    let provisional: BTreeSet<_> = rows
+        .iter()
+        .filter(|t| t.evidence == Evidence::Apportioned)
+        .map(|t| (t.command.clone(), t.build_prepare.clone()))
+        .collect();
+    println!("APPORTIONED_ROWS {}", serde_json::to_string(&provisional).unwrap());
     for (i, (command, job)) in commands.iter().zip(&mut jobs).enumerate() {
         let unit = hourly::unit_for(units, command);
         if !early[i]
@@ -328,12 +304,10 @@ fn check_replay(units: &Units, records: &str, ceilings: &str) {
         let measured_compile = compile_for(false);
         let mut measured_jobs = jobs.clone();
         let mut measured = durations.clone();
-        let mut apportioned = 0;
         for (i, t) in rows.iter().enumerate() {
             if t.evidence == Evidence::Apportioned {
                 measured_jobs[i].seconds = 0.0;
                 measured[i] = 0.0;
-                apportioned += 1;
             }
         }
         *measured.last_mut().unwrap() = measured_compile;
@@ -341,8 +315,9 @@ fn check_replay(units: &Units, records: &str, ceilings: &str) {
         // Both ceilings round up the cold replay of the merged table.
         println!("REPLAY_MAKESPAN {temperature} {:.6}", finish(&runs));
         println!(
-            "MEASURED_REPLAY {temperature} {:.6} apportioned={apportioned}",
-            finish(&measured_runs)
+            "MEASURED_REPLAY {temperature} {:.6} apportioned={}",
+            finish(&measured_runs),
+            provisional.len()
         );
         assert!(accepts(&jobs, &durations, &runs, &early, ceiling));
         assert!(accepts(&measured_jobs, &measured, &measured_runs, &early, measured_ceiling));
@@ -457,6 +432,7 @@ fn check_replay(units: &Units, records: &str, ceilings: &str) {
         );
         assert!(!accepts(&serial, &durations, &serialized, &early, ceiling), "global builder serialization refuses the declared early admission even when makespan is unchanged");
     }
+    provisional
 }
 
 #[test]
@@ -488,18 +464,23 @@ fn merge_records(legacy: bool) {
     let (base_seconds, base_writers) = limits(CEILINGS);
     let base_measured = bound(CEILINGS, "measured_seconds");
     repo.write(".gitattributes", if legacy { "pieces.toml merge=union\n" } else { &attributes });
-    let row = |branch: &str, tier: &str, seconds| {
-        format!(
-            r#"{{"command":"cargo test -p leaf --lib merge_{tier}_{branch}","seconds":{seconds},"build_seconds":0}}"#
-        )
+    let row = |branch: &str, tier: &str, seconds: u64, evidence: Evidence| {
+        serde_json::json!({
+            "command": format!("cargo test -p leaf --lib merge_{tier}_{branch}"),
+            "seconds": seconds,
+            "build_seconds": 0,
+            "evidence": evidence,
+        })
+        .to_string()
     };
-    let first = row("base", "hourly", 0);
+    let first = row("base", "hourly", 0, Evidence::Measured);
     let old_unit =
         |branch: &str| format!("check = 'true # {branch}'\ngate = false\npaths = ['leaf']\n");
     let write = |addition: Option<(&str, u64)>| {
         if legacy {
-            let extra =
-                addition.map_or(String::new(), |(b, s)| format!(",\n{}", row(b, "hourly", s)));
+            let extra = addition.map_or(String::new(), |(b, s)| {
+                format!(",\n{}", row(b, "hourly", s, Evidence::Measured))
+            });
             repo.write(timing, &format!("[\n{first}{extra}\n]\n"));
             let (branch, seconds) = addition.unwrap_or(("base", 0));
             repo.write(ceiling, &format!("let ceiling = {}.0;\n", 7346 + seconds));
@@ -519,7 +500,16 @@ fn merge_records(legacy: bool) {
             .unwrap();
         } else {
             let extra = addition.map_or(String::new(), |(b, s)| {
-                format!("{}\n{}\n", row(b, "hourly", s), row(b, "blocking", 1))
+                let mut records = format!(
+                    "{}\n{}\n",
+                    row(b, "hourly", s, Evidence::Apportioned),
+                    row(b, "blocking", 1, Evidence::Measured)
+                );
+                if b == "lane" {
+                    records.push_str(&row("main", "hourly", 2, Evidence::Measured));
+                    records.push('\n');
+                }
+                records
             });
             repo.write(timing, &format!("{RECORDED}{extra}"));
             let (seconds, writers, budget) = addition.map_or_else(Default::default, |(b, s)| {
@@ -594,7 +584,13 @@ fn merge_records(legacy: bool) {
     actual.units.extend(rows);
     let ceilings = fs::read_to_string(root.join(ceiling)).unwrap();
     assert_eq!(limits(&ceilings), (base_seconds + 25, base_writers + 4));
-    check_replay(&actual, &fs::read_to_string(root.join(timing)).unwrap(), &ceilings);
+    let provisional =
+        check_replay(&actual, &fs::read_to_string(root.join(timing)).unwrap(), &ceilings);
+    let fixture_rows: Vec<_> = provisional
+        .into_iter()
+        .filter(|(command, _)| command.starts_with("cargo test -p leaf --lib merge_"))
+        .collect();
+    assert_eq!(fixture_rows, [("cargo test -p leaf --lib merge_hourly_lane".into(), None)]);
 }
 
 #[test]
@@ -620,11 +616,38 @@ fn replay_timing_index_bounds_work_and_refuses_duplicate_records() {
         assert_ne!(repeated, retained, "rebuilding the index repeats work");
         rows[0] = replacement.into();
         let timings = Timings::parse(&rows.join("\n"), || {}).unwrap();
-        let chosen = timings.get("test 0", None).unwrap();
+        let chosen = timings.get(("test 0", None)).unwrap();
         assert_eq!((chosen.seconds, chosen.build_seconds), (5.0, 1.0));
+        let provisional =
+            r#"{"command":"test 0","seconds":9,"build_seconds":0,"evidence":"apportioned"}"#;
+        rows[0] = provisional.into();
+        let draft = rows.join("\n");
+        for merged in [format!("{draft}\n{replacement}"), format!("{replacement}\n{draft}")] {
+            let measured = Timings::parse(&merged, || {}).unwrap();
+            let chosen = measured.get(("test 0", None)).unwrap();
+            assert!(chosen.evidence == Evidence::Measured);
+            assert_eq!((chosen.seconds, chosen.build_seconds), (5.0, 1.0));
+            assert_eq!(measured.values().count(), retained);
+            let duplicate = format!("{merged}\n{provisional}");
+            let refusal = Timings::parse(&duplicate, || {}).err().unwrap();
+            assert!(refusal.contains("duplicate timing"), "{refusal}");
+        }
         println!(
             "REPLAY_TIMINGS retained={retained} visits={visits} elapsed_us={}",
             start.elapsed().as_micros()
         );
     }
+}
+
+#[test]
+#[should_panic(expected = "share hourly timing identity")]
+fn replay_refuses_distinct_jobs_with_one_reading() {
+    let repo = crate::tests::Repo::new();
+    repo.write(
+        "copied/duplicate.toml",
+        "[[copy]]\ncheck = 'true # duplicate'\ngate = false\npaths = ['leaf']\n\
+         [[copy]]\ncheck = 'true # duplicate'\nrequires = ['true']\ngate = false\npaths = ['leaf']\n",
+    );
+    let units = Units::load(repo.directory.path(), None).unwrap();
+    check_replay(&units, "", CEILINGS);
 }

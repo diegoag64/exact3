@@ -658,26 +658,35 @@ overlapping a writer.
 
 The replay uses current command grouping, prerequisite order, resource ownership,
 quiet admission and simulator capacity. Put one JSON object per line in `recorded.jsonl`.
-An identity consists of the command and its `build_prepare` text. Append a
-new identity and replace the existing line when remeasuring one. Duplicate
-identities refuse the merge and name both lines. A missing identity refuses
-the replay and names the command to capture. Timings default to measured.
-Apportioned timings are marked in the evidence field. The historical
-dispatcher comparison looks up the same identity in the fixed
-`dispatcher-baseline.jsonl` record. The index reads each record once
-per schedule and makes at most one lookup per command for scheduling priority.
+An identity consists of the command and its `build_prepare` text. The gate checks
+every identity in the grouped schedule if a unit declaration, Cargo manifest or
+lockfile, timing file, or source that defines the schedule or command text changes.
+Other edits skip the timing audit. Each missing row carries an apportioned JSON
+line in the gate failure's `append.line` and its destination in `append.file`.
+Read the line as raw text, for example with `jq -r '.failures[].append.line // empty'`.
+Its seconds use `hourly_seconds` when declared, the blocking measurement
+when available, and zero otherwise. Separate jobs that share an identity are refused.
+The timing file keeps every base line in order. Append a new identity or append a
+measured reading for an apportioned identity. A measurement wins in either line order
+after a merge. Two readings of the same evidence kind for an identity refuse the
+merge and name both lines. Timings default to measured. The historical dispatcher
+comparison looks up the same identity in the fixed `dispatcher-baseline.jsonl` record.
 
 Append `[amount, "reason"]` to the relevant `grow` array in
 `replay-ceilings.toml`. Its `seconds` and `shared_writers` tables each sum
 the base and all growths. Git's union merge keeps independent additions,
-and the queue checks that changed union files contain both parents’ additions. A deletion
-or replacement can land only when the other parent leaves the file alone. A time ceiling more than 60 s above its reading prints a fold
+and the queue checks that changed union files contain both parents’ additions. For
+ceiling files, a deletion or replacement can land only when the other parent leaves
+that file alone. A time ceiling more than 60 s above its reading prints a fold
 notice.
 
 The replay prints the warm and cold completion times, measured-only projections,
-simulator share and critical paths. It refuses omitted rows, a third simulator
-holder, an early reader, overlapping readers and writers, and serialization that
-prevents independent builders from starting beside shared compilation.
+simulator share and critical paths. `APPORTIONED_ROWS` lists the active
+command and preparation pairs still using estimates. The measured-only
+projection excludes those estimates. The replay refuses omitted rows, a third
+simulator holder, an early reader, overlapping readers and writers, and
+serialization that prevents independent builders from starting beside shared
+compilation.
 
 The table pricing and tier fixtures block. The exhaustive table policy and
 schedule replay run in the hourly table-check partition.

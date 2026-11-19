@@ -180,8 +180,10 @@ fn recorded_timings_refuse_two_remeasurements_of_one_command() {
         let (repo, options) = branches(file, "", &left, &right);
         let root = repo.directory.path();
         let before = git(root, &["rev-parse", "main"]).unwrap();
-        let result = submit_with(&options, |_, _| panic!("duplicate timings reached the gate"));
-        let reason = &result.failures[0].reason;
+        let result = submit(&options);
+        let gate = result.gate.as_ref().expect("checked the integrated candidate");
+        assert!(!gate.verdict.passed);
+        let reason = &gate.verdict.failures[0].reason;
         assert!(
             reason.contains("fixture")
                 && reason.contains(&format!("{file}:1"))
