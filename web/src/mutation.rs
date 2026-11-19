@@ -4,6 +4,7 @@ use crate::{
     census::Census,
     projection::Page,
     resource::{decode, expr, quote, slots, view},
+    window_mode,
 };
 use exact_plan::{Opcode, TypeKind};
 use exact_runner::vm::instructions;
@@ -225,7 +226,7 @@ pub(crate) fn script(
             .map_err(|_| "mutation slot")?;
         let refresh = &plan.mutation_refreshes
             [row.refreshes.start as usize..(row.refreshes.start + row.refreshes.len) as usize];
-        js.push_str(&format!("{{get value(){{return s{slot}}},set value(v){{s{slot}=v}},mode:{},pending:false,failure:null,active:[],waiting:[],then:{},due:Infinity,next:Infinity,stalled:null,concluded:0,refresh:[{}],decode:v=>{}}},",quote(match row.mode {exact_plan::MutationMode::Newest=>"newest",exact_plan::MutationMode::Queue=>"queue",_=>"parallel"}),row.then.map(|id| { let body=census.expression(plan,plan.action(id).body,&crate::expr::Scope::default(),&format!("mutation:{mutation_id}")); format!("()=>{{{body}}}") }).unwrap_or("null".into()),refresh.iter().map(|r|r.resource.0.to_string()).collect::<Vec<_>>().join(","),decode(plan,row.ty,"v")?));
+        js.push_str(&format!("{{get value(){{return s{slot}}},set value(v){{s{slot}=v}},mode:{},pending:false,failure:null,active:[],waiting:[],then:{},due:Infinity,next:Infinity,stalled:null,concluded:0,refresh:[{}],decode:v=>{}}},",quote(match row.mode {exact_plan::MutationMode::Newest=>"newest",exact_plan::MutationMode::Queue=>"queue",_=>"parallel"}),row.then.map(|id| { let body=census.expression(plan,plan.action(id).body,&crate::expr::Scope::default(),&format!("mutation:{mutation_id}")); format!("({})=>{{{body}}}", crate::window_mode::argument(plan)) }).unwrap_or("null".into()),refresh.iter().map(|r|r.resource.0.to_string()).collect::<Vec<_>>().join(","),decode(plan,row.ty,"v")?));
     }
     if crate::routes::joined(plan) {
         js.push_str(if crate::expr::indexed(plan) {
@@ -285,8 +286,8 @@ pub(crate) fn script(
     } else {
         runtime
     };
-    let runtime =
-        crate::window_mode::turn(plan, runtime, crate::routes::commit_call(routed, visit))?;
+    let window_pins = census.mode_children && crate::window_mode::managed_pins(plan);
+    let runtime = crate::window_mode::turn(plan, runtime, window_pins)?;
     let runtime = crate::leaf_updates::turn(plan, runtime)?;
     let runtime =
         crate::active::events::replace_once(&runtime, "/*turn.validate*/", &derive_validation)?;
@@ -373,7 +374,6 @@ pub(crate) fn script(
     }
     let count_platform = development && crate::resource::sources::platforms(plan);
     let count_scans = count_platform && !viewport_lists;
-    let window_pins = census.mode_children && crate::window_mode::floating_pins(plan);
     let pins = match (census.mode_children, window_pins) {
         (false, _) => "",
         (true, true) => "if(row.pins||row.mode)pinChildren(node,row);",
@@ -409,6 +409,11 @@ pub(crate) fn script(
         controls.event_dispatch(),
         inert,
     )?;
+    let dom = if development && crate::window_mode::bare(plan).is_some() {
+        events::replace_once(&dom, "node.onclick=row.press?node._door:null;", "if(row.press&&!node._modePress)node.addEventListener('click',node._modePress=node._door);")?
+    } else {
+        dom
+    };
     let dom = event_helpers + &dom;
     let dom = if plan.facts.binding_graph.get() || mode_sheet {
         crate::bindings::dom(&dom, mode_sheet, pins, count_scans)?
@@ -442,10 +447,10 @@ pub(crate) fn script(
         js.push_str(&crate::mode::child_runtime(window_pins));
     }
 
-    js.push_str(&crate::window_mode::runtime(
+    js.push_str(&window_mode::runtime(
         plan,
         &page.root_mode,
-        census.fragment.is_some(),
+        census,
         window_pins,
     ));
     if development {
@@ -634,29 +639,31 @@ fn host_runtime(plan: &Plan, visit: bool, census: &Census) -> Checked<String> {
         "hostStamp"
     };
     let result = if window { "rows" } else { "stamp" };
-    let (stamp, selection) = if modes {
+    let (commit, prepared, finish) = if window {
+        ("  const mode=modeTurn,rowsAtCommit=prepared;hostCommit();\n  const present=(tuple=modeTuple)=>{\n", "rowsAtCommit", "};if(mode)mode.present=present;else present();\n")
+    } else {
+        ("  hostCommit();\n", "prepared", "")
+    };
+    let (mut stamp, selection) = if modes {
         (if leaves {
-            format!("  const leaves=Array.from(leafPaint,([node,row])=>[node,hostModeEntries.get(node._row),row]);\n  hostCommit();\n  const changed=hostModeChanged(leaves), next=hostModeStamp(prepared,{previous},true);\n  const {result}=changed&&next==={previous}?{{...next}}:next;\n")
+            format!("  const leaves=Array.from(leafPaint,([node,row])=>[node,hostModeEntries.get(node._row),row]);\n{commit}  const changed=hostModeChanged(leaves), next=hostModeStamp({prepared},{previous},true);\n  const {result}=changed&&next==={previous}?{{...next}}:next;\n")
         } else {
-            format!("  const clean=typeof leafPaint==='undefined'||!leafPaint.size;\n  hostCommit();\n  const {result}=hostModeStamp(prepared,{previous},clean);\n")
+            format!("  const clean=typeof leafPaint==='undefined'||!leafPaint.size;\n{commit}  const {result}=hostModeStamp({prepared},{previous},clean);\n")
         }, "      const entry=hostSites[n.dataset.site],css=hostProperties[property],selection=n._row?.selection?JSON.parse(n._row.selection())[property]:undefined;\n")
     } else {
-        ("  const stamp=JSON.stringify(prepared);\n  hostCommit();\n".to_owned(),
+        (format!("  const stamp=JSON.stringify(prepared);\n{commit}"),
          "      const entry=hostSites[n.dataset.site],css=hostProperties[property],selection=n.dataset.selection?JSON.parse(n.dataset.selection)[property]:undefined;\n")
     };
-    let stamp = if window {
-        stamp + "  const stamp=rows===hostStamp?.rows&&modeTuple===hostStamp.mode?hostStamp:{rows,mode:modeTuple};\n"
-    } else {
-        stamp
-    };
-    let mut runtime = [
-        include_str!("host-dev-start.js"),
-        &stamp,
-        include_str!("host-dev.js"),
-        selection,
-        include_str!("host-dev-style.js"),
-    ]
-    .concat();
+    if window {
+        stamp.push_str("  const stamp=rows===hostStamp?.rows&&tuple===hostStamp.mode?hostStamp:{rows,mode:tuple};\n");
+    }
+    let revision = format!("  if(stamp!==hostStamp){{\n    hostStamp=stamp;hostRows={prepared};hostApplied++;\n    const revision=hostApplied;\n    if(typeof requestAnimationFrame==='function'&&!self.exactSessionHeld)requestAnimationFrame(()=>requestAnimationFrame(()=>{{hostPresented=Math.max(hostPresented,revision);}}));\n  }}\n{finish}}};\n");
+    let mut runtime = include_str!("host-dev-start.js").to_owned();
+    runtime.push_str(&stamp);
+    runtime.push_str(&revision);
+    runtime.push_str(include_str!("host-dev.js"));
+    runtime.push_str(selection);
+    runtime.push_str(include_str!("host-dev-style.js"));
     if modes {
         if leaves {
             runtime.push_str(include_str!("host-mode-leaves.js"));

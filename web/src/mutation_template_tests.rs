@@ -43,20 +43,23 @@ fn seeded_routed_turn_disallows_absent_and_duplicate_template_points() {
 }
 
 #[test]
-fn seeded_window_turn_requires_the_rollback_and_commit_points() {
+fn seeded_window_turn_requires_the_draft_and_acceptance_points() {
     let compiled = contract::compile(
         "component App\n  state axis = \"density\"\n  action flip\n    setMode(axis, \"roomy\")\n  view\n    button \"Flip\" press=flip\n",
     )
     .unwrap();
     let plan = crate::plan::Plan::new(&compiled);
     let runtime = super::full_transaction();
-    let wire = |template| crate::window_mode::turn(&plan, template, "");
+    let wire = |template| crate::window_mode::turn(&plan, template, false);
     let installed = wire(runtime.clone()).unwrap();
-    assert!(installed.contains("function putBack(saved){modeDraft=modeTuple;"));
-    assert!(installed.contains("patch(r,prepared);publishMode();"));
+    assert!(installed.contains("commitView();publishMode(mode);"));
     for anchor in [
-        "function putBack(saved){",
-        "function commitView(){patch(r,prepared);}",
+        "/*mode.begin*/",
+        "/*mode.body*/",
+        "/*mode.accept*/",
+        "/*mode.restore*/",
+        "/*mode.refuse*/",
+        "/*mode.publish*/",
     ] {
         assert_eq!(runtime.matches(anchor).count(), 1);
         for replacement in [String::new(), anchor.repeat(2)] {

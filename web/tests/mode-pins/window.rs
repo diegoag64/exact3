@@ -216,6 +216,10 @@ const WINDOW_REFUSALS: &str = r#"component App
     count = count + 1
     setMode("density", "compact")
     setMode("density", unknown)
+  action badFirst
+    setMode(unknown, "roomy")
+    count = count + 1
+    setMode("density", "compact")
   action refuse
     setMode("density", "compact")
     count = count / zero
@@ -227,6 +231,7 @@ const WINDOW_REFUSALS: &str = r#"component App
       button "Reset" press=reset testId="reset"
       button "Bad axis" press=badAxis testId="bad-axis"
       button "Bad value" press=badValue testId="bad-value"
+      button "Bad first" press=badFirst testId="bad-first"
       button "Refuse" press=refuse testId="refuse"
       button "Remove" press=remove testId="remove"
       text `${count}` testId="count"
@@ -237,6 +242,7 @@ const WINDOW_REFUSALS: &str = r#"component App
 #[test]
 #[ignore = "browser publication matrix"]
 fn window_refusal_publications() {
+    use exact_engine_api::{Event, Verdict};
     let out = std::path::PathBuf::from(std::env::var_os("EXACT_MODE_PINS_OUT").unwrap());
     let temp = tempfile::tempdir().unwrap();
     let app = temp.path().join("app");
@@ -247,6 +253,59 @@ fn window_refusal_publications() {
             "compact | roomy\n",
             "compact | roomy\n  tone = soft | strong\n",
         ),
+    )
+    .unwrap();
+    let mut engine = Interim::new(&app.join("app.contract"), 1).unwrap();
+    engine.open("/").unwrap();
+    let node = |engine: &mut Interim, id: &str| {
+        let Answered::Node(Some(node)) =
+            engine.sync(Question::Find { test_id: id.into() }).unwrap()
+        else {
+            panic!("missing {id}")
+        };
+        node
+    };
+    let mut readings = Vec::new();
+    for id in ["bad-axis", "bad-value", "bad-first"] {
+        for button in ["accept", id] {
+            let node = node(&mut engine, button);
+            assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+            assert_eq!(engine.run(), Verdict::Accepted);
+        }
+        let reader = node(&mut engine, "reader");
+        let count = node(&mut engine, "count");
+        let Answered::Texts(count) = engine.sync(Question::Text { node: count }).unwrap() else {
+            panic!("missing count")
+        };
+        let gap = &engine.style_trace(reader, "row_gap").unwrap()[0].value;
+        let tuple = engine
+            .read_development(|runner, _, _| {
+                Ok(runner
+                    .modes()
+                    .into_iter()
+                    .map(|(axis, value)| format!("{axis}={value}"))
+                    .collect::<Vec<_>>()
+                    .join(" "))
+            })
+            .unwrap();
+        readings.push(serde_json::json!({"count": count[0], "gap": gap, "tuple": tuple}));
+    }
+    engine
+        .read_development(|runner, _, _| {
+            assert_eq!(
+                runner
+                    .journal()
+                    .filter(|line| line.contains("setMode(") && line.contains("refused"))
+                    .count(),
+                3
+            );
+            Ok(())
+        })
+        .unwrap();
+    drop(engine);
+    std::fs::write(
+        out.join("window-invalid-expected.json"),
+        serde_json::to_string(&readings).unwrap(),
     )
     .unwrap();
     for dev in [false, true] {
@@ -347,5 +406,296 @@ fn window_mode_names_tokens_with_incompatible_shapes() {
             "{:?}",
             result.findings
         );
+    }
+}
+
+#[test]
+#[ignore = "browser publication matrix"]
+fn window_repair_publications() {
+    use exact_engine_api::{Event, Verdict};
+    let out = std::path::PathBuf::from(std::env::var_os("EXACT_MODE_PINS_OUT").unwrap());
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("app");
+    let shell = r#"routes nav
+  tab home "/"
+    detail "/detail"
+  tab other "/other"
+
+component App
+  state zero = 0
+  action flip
+    setMode("density", "roomy")
+    nav = push(nav, "/detail")
+  action refuse
+    zero = 1 / zero
+  view
+    main navigationKey=`${top(nav).id}` gap="space" testId="reader"
+      input aria-label="Draft" blur=refuse testId="field"
+      button "Next" press=flip testId="flip"
+      for tab in nav.tabs key=tab.name
+        for entry in tab.stack key=entry.id
+          column navigationKey=`${entry.id}`
+            text entry.name
+"#;
+    let dialog = r#"component App
+  state shown = false
+  action flip
+    shown = true
+    setMode("density", "roomy")
+    setMode("tone", "strong")
+    showModal("notice")
+  view
+    column gap="space" testId="reader"
+      button "Popover" popovertarget="notice" testId="popover"
+      button "Dialog" press=flip testId="flip"
+      dialog id="notice" popover="manual" background-color="transparent" testId="dialog"
+        text "Notice"
+      column -exact-mode=(shown ? "tone=soft" : "tone=strong") gap="space" testId="pin"
+"#;
+    let scheme = format!("component App\n{WINDOW_PRESS}  view\n    column color-scheme=\"light\" color=\"ink\"\n{FLIP}      column\n        text \"Inherit\" color-scheme=\"dark\" testId=\"reader\"\n");
+    let caret = r#"component App
+  state shown = false
+  action flip
+    setMode("density", "roomy")
+  action mount
+    shown = true
+  view
+    column caret-color="caret" testId="parent"
+      button "Roomy" press=flip testId="flip"
+      button "Mount" press=mount testId="mount"
+      if shown
+        input -exact-mode="density=compact" aria-label="Caret" testId="reader"
+"#;
+    let retirement = format!(
+        "component App\n{WINDOW_PRESS}  view\n    column gap=\"space\" testId=\"reader\"\n{FLIP}"
+    );
+    for (name, source) in [
+        ("dialog", dialog),
+        ("nested", shell),
+        ("scheme", &scheme),
+        ("retirement", &retirement),
+        ("caret", caret),
+    ] {
+        fixture(&app, source);
+        let design = format!("{}  ink = light-dark(#111111, #222222)\n    when density=roomy: light-dark(#aaaaaa, #bbbbbb)\n  caret = #112233\n    when density=roomy: #aabbcc\n", DESIGN.replace("compact | roomy\n", if name=="dialog" { "compact | roomy\n  tone = soft | strong\n" } else { "compact | roomy\n" }));
+        std::fs::write(app.join("app.forma"), design).unwrap();
+        let mut engine = Interim::new(&app.join("app.contract"), 1).unwrap();
+        engine.open("/").unwrap();
+        let press = |engine: &mut Interim, id: &str| {
+            let Answered::Node(Some(node)) =
+                engine.sync(Question::Find { test_id: id.into() }).unwrap()
+            else {
+                panic!("missing {id}")
+            };
+            assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+            assert_eq!(engine.run(), Verdict::Accepted);
+        };
+        if matches!(name, "nested" | "scheme" | "caret") {
+            press(&mut engine, "flip");
+            if name == "caret" {
+                press(&mut engine, "mount");
+            }
+        }
+        let property = match name {
+            "scheme" => "text_color",
+            "caret" => "caret_color",
+            _ => "row_gap",
+        };
+        let Answered::Node(Some(node)) = engine
+            .sync(Question::Find {
+                test_id: "reader".into(),
+            })
+            .unwrap()
+        else {
+            panic!("{name} missing reader")
+        };
+        let value = match name {
+            "scheme" => resolved_ink(&mut engine, "reader").unwrap(),
+            "caret" => resolved_color(
+                &mut engine,
+                "reader",
+                exact_kernel::StyleId::CaretColor,
+                None,
+            )
+            .unwrap(),
+            _ => engine.style_trace(node, property).unwrap()[0].value.clone(),
+        };
+        drop(engine);
+        std::fs::write(
+            out.join(format!("window-repair-{name}.json")),
+            serde_json::to_string(&value).unwrap(),
+        )
+        .unwrap();
+        for dev in [false, true] {
+            build(&app, &out.join(format!("window-repair-{name}-{dev}")), dev);
+        }
+    }
+}
+
+#[test]
+#[ignore = "browser publication matrix"]
+fn window_effect_publications() {
+    let out = std::path::PathBuf::from(std::env::var_os("EXACT_MODE_PINS_OUT").unwrap());
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("app");
+    for (effect, prelude, declarations, value) in [
+        ("clock", "", "  state count = 0\n  action tick\n    count = count + 1\n  task once when armed\n    after(50, tick)\n", "${count}"),
+        ("delivery", "shape Answer\n  title: string\nsource read() as shape Answer\n  url \"https://mode.example/read\"\n", "  resource answer = read() when armed as shape Answer else empty()\n", "${answer.title}"),
+    ] {
+        fixture(&app, &format!("{prelude}component App\n  state armed = false\n  action flip\n    setMode(\"density\", \"roomy\")\n    armed = true\n{declarations}  view\n    column gap=\"space\" testId=\"reader\"\n{FLIP}      text `{value}` testId=\"effect\"\n"));
+        for dev in [false, true] {
+            build(&app, &out.join(format!("window-effect-{effect}-{dev}")), dev);
+        }
+    }
+}
+
+#[test]
+#[ignore = "browser publication matrix"]
+fn window_order_publications() {
+    let out = std::path::PathBuf::from(std::env::var_os("EXACT_MODE_PINS_OUT").unwrap());
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("app");
+    let modal = r#"component App
+  state count = 0
+  action flip
+    setMode("density", "roomy")
+    showModal("notice")
+    showModal("fail")
+  action tone
+    count = count + 1
+    setMode("tone", "strong")
+  view
+    column gap="space" testId="reader"
+      button "Outer" press=flip testId="flip"
+      button "Inner" press=tone testId="tone"
+      text `${count}` testId="count"
+      dialog id="notice" background-color="transparent" testId="dialog"
+        input aria-label="Focus" testId="focus"
+      dialog id="fail" popover="manual" background-color="transparent" testId="fail"
+        text "Second"
+"#;
+    let focus = r#"input aria-label="Focus" testId="focus""#;
+    assert_eq!(modal.matches(focus).count(), 1);
+    let modal_authored = modal.replacen(
+        focus,
+        r#"input aria-label="Focus" focus=tone testId="focus""#,
+        1,
+    );
+    let registry = r#"shape Window
+  width: number
+component App
+  resource viewport = exactViewport() as shape Window
+  state shown = true
+  action flip
+    shown = not shown
+    setMode("density", "roomy")
+    showModal("notice")
+  view
+    column gap="space" testId="reader"
+      button "Dialog" press=flip testId="flip"
+      dialog id="notice" popover="manual" background-color="transparent" testId="dialog"
+        text "Notice"
+      text `${viewport.width}`
+      if shown
+        column -exact-mode="tone=strong" gap="space" testId="pin"
+"#;
+    let focusout = r#"component App
+  state shown = true
+  state zero = 0
+  action flip
+    setMode("density", "roomy")
+    shown = false
+  action refuse
+    zero = 1 / zero
+  view
+    column gap="space" testId="reader"
+      button "Remove" press=flip testId="flip"
+      if shown
+        input aria-label="Focus" focusout=refuse testId="field"
+"#;
+    let depth = r#"component App
+  state count = 0
+  state outside = 0
+  state zero = 0
+  action flip
+    outside = 1
+    setMode("density", "roomy")
+    showModal("notice")
+    showModal("fail")
+  action middle
+    count = count + 1
+    setMode("tone", "strong")
+    showModal("middle")
+  action refuse
+    setMode("emphasis", "high")
+    zero = 1 / zero
+  action sibling
+    count = count + 1
+    setMode("emphasis", "high")
+  view
+    column gap="space" testId="reader"
+      button "Outer" press=flip testId="flip"
+      button "Middle" press=middle testId="middle"
+      button "Refuse" press=refuse testId="refuse"
+      button "Sibling" press=sibling testId="sibling"
+      text `${count}` testId="count"
+      text `${outside}` testId="outside"
+      dialog id="notice" background-color="transparent"
+        input aria-label="Outer focus" testId="focus"
+      dialog id="middle" background-color="transparent"
+        input aria-label="Middle focus" testId="middle-focus"
+      dialog id="fail" popover="manual" background-color="transparent" testId="fail"
+        text "Final"
+"#;
+    let one_axis = r#"component App
+  state shown = false
+  state zero = 0
+  action flip
+    shown = true
+    setMode("density", "roomy")
+    showModal("notice")
+  action early
+    setMode("density", "roomy")
+    zero = 1 / zero
+  view
+    column gap="space" testId="reader"
+      button "Dialog" press=flip testId="flip"
+      button "Early refusal" press=early testId="early"
+      dialog id="notice" popover="manual" background-color="transparent" testId="dialog"
+        text "Notice"
+      column -exact-mode=(shown ? "density=roomy" : "density=compact") gap="space" testId="pin"
+"#;
+    let modal_call = "    showModal(\"notice\")\n";
+    assert_eq!(one_axis.matches(modal_call).count(), 1);
+    let local_pin = one_axis.replacen(modal_call, "", 1);
+    for (name, source, extra_axes) in [
+        ("modal", modal, "  tone = soft | strong\n"),
+        (
+            "modal-authored",
+            &modal_authored,
+            "  tone = soft | strong\n",
+        ),
+        ("registry", registry, "  tone = soft | strong\n"),
+        ("focusout", focusout, ""),
+        (
+            "depth",
+            depth,
+            "  tone = soft | strong\n  emphasis = low | high\n",
+        ),
+        ("one-axis", one_axis, ""),
+        ("local-pin", &local_pin, ""),
+    ] {
+        fixture(&app, source);
+        std::fs::write(
+            app.join("app.forma"),
+            DESIGN.replace(
+                "compact | roomy\n",
+                &format!("compact | roomy\n{extra_axes}"),
+            ),
+        )
+        .unwrap();
+        for dev in [false, true] {
+            build(&app, &out.join(format!("window-order-{name}-{dev}")), dev);
+        }
     }
 }

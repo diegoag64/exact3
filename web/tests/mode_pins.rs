@@ -163,7 +163,8 @@ fn window_modes_publish_engine_readings() {
                 }
                 let mut ids = vec!["reader"];
                 if pins {
-                    source.push_str("      column -exact-mode=\"density=compact\" gap=\"space\" testId=\"same\"\n      column -exact-mode=\"tone=strong\" gap=\"space\" testId=\"other\"\n      for item in [\"Row\"] key=item\n        column -exact-mode=(item == \"Row\" ? \"density=compact\" : \"density=roomy\") gap=\"space\" testId=\"row\"\n");
+                    source.push_str("      column -exact-mode=\"density=compact\" gap=\"space\" aria-label=(quiet ? \"Changed label\" : \"/*mode.accept*/\") testId=\"same\"\n      column -exact-mode=\"tone=strong\" gap=\"space\" testId=\"other\"\n      for item in [\"Row\"] key=item\n        column -exact-mode=(item == \"Row\" ? \"density=compact\" : \"density=roomy\") gap=\"space\" testId=\"row\"\n");
+                    source.push_str("      for item in [\"First\", \"Second\"] key=item\n        column -exact-mode=\"density=compact\" gap=\"space\" aria-label=(item == \"Second\" ? (quiet ? \"Changed second\" : \"Second\") : \"First\") testId=`fixed-${item}`\n      column -exact-mode=\"density=compact\" gap=\"space\" aria-label=(quiet ? \"Changed fourth\" : \"Fourth\") testId=\"watch-all\"\n");
                     ids.extend(["same", "other", "row"]);
                 }
                 source.push_str("      column testId=\"retained\"\n");
@@ -399,6 +400,15 @@ fn resolved_ink(engine: &mut Interim, target: &str) -> Option<String> {
 }
 
 fn ink_in_scheme(engine: &mut Interim, target: &str, scheme: Option<bool>) -> Option<String> {
+    resolved_color(engine, target, exact_kernel::StyleId::TextColor, scheme)
+}
+
+fn resolved_color(
+    engine: &mut Interim,
+    target: &str,
+    row: exact_kernel::StyleId,
+    scheme: Option<bool>,
+) -> Option<String> {
     let Answered::Node(node) = engine
         .sync(Question::Find {
             test_id: target.into(),
@@ -412,7 +422,6 @@ fn ink_in_scheme(engine: &mut Interim, target: &str, scheme: Option<bool>) -> Op
         engine
             .read_development(|runner, _, _| {
                 let node = runner.kernel().node(node).unwrap();
-                let row = exact_kernel::StyleId::TextColor;
                 let exact_kernel::RowValue::ColorValue(color) = node.computed(row) else {
                     panic!("expected themed colour");
                 };

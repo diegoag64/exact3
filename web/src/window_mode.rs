@@ -1,5 +1,7 @@
 //! Window setters publish at the same commit point as retained pin boundaries.
-use crate::{active::events::replace_once as hook, mode, plan::Plan, resource::quote};
+use crate::{
+    active::events::replace_once as hook, census::Census, mode, plan::Plan, resource::quote,
+};
 use exact_plan::{
     EventKind, HandlersId,
     Opcode::{Command, Return, Str},
@@ -9,6 +11,10 @@ use exact_runner::{bridge, Runner};
 
 pub(crate) fn enabled(plan: &Plan) -> bool {
     crate::commands::selected(plan).window
+}
+
+pub(crate) fn argument(plan: &Plan) -> &'static str {
+    enabled(plan).then_some("mode").unwrap_or_default()
 }
 
 pub(crate) fn initial(plan: &Plan, runner: &Runner<()>) -> String {
@@ -32,6 +38,33 @@ pub(crate) fn floating_pins(plan: &Plan) -> bool {
     enabled(plan) && plan.axes.len() > 1
 }
 
+fn late_effects(plan: &Plan) -> bool {
+    plan.router.is_some()
+        || !plan.resources.is_empty()
+        || !plan.mutations.is_empty()
+        || !plan.timers.is_empty()
+        || crate::commands::enabled(plan)
+}
+
+pub(crate) fn managed_pins(plan: &Plan) -> bool {
+    *plan.facts.window_pins.get_or_init(|| {
+        floating_pins(plan)
+            || enabled(plan)
+                && mode::changing(plan)
+                && (late_effects(plan)
+                    || plan.handlers.iter().any(|handler| {
+                        let ops = crate::active::walk(plan, vec![plan.action(handler.action).body]);
+                        ops.iter().any(|op| op.op == exact_plan::Opcode::StoreSlot)
+                            && ops.iter().any(|op| op.op == Command)
+                    }))
+    })
+}
+
+// A single root write with no later effects needs only its own undo word.
+fn final_write(plan: &Plan) -> bool {
+    plan.axes.len() == 1 && !plan.facts.development && !late_effects(plan) && !managed_pins(plan)
+}
+
 pub(crate) fn varies<T>(plan: &Plan, pins: &[T]) -> bool {
     enabled(plan) && (pins.is_empty() || floating_pins(plan))
 }
@@ -42,10 +75,15 @@ pub(crate) fn setter(plan: &Plan, axis: &str, value: &str) -> String {
         .zip(text(value))
         .and_then(|(a, v)| literal_tuple(plan, &a, &v))
     {
-        return format!("modeDraft={};", quote(&mode::words(plan, tuple).join(" ")));
+        let word = quote(&mode::words(plan, tuple).join(" "));
+        return if final_write(plan) {
+            format!("mode.word={word};")
+        } else {
+            format!("mode.word=[{word}];")
+        };
     }
     plan.facts.dynamic_setter.set(true);
-    format!("setMode({axis},{value});")
+    format!("setMode(mode,{axis},{value});")
 }
 
 fn literal_tuple(plan: &Plan, axis: &str, value: &str) -> Option<u32> {
@@ -54,47 +92,100 @@ fn literal_tuple(plan: &Plan, axis: &str, value: &str) -> Option<u32> {
         .flatten()
 }
 
-pub(crate) fn runtime(plan: &Plan, initial: &str, fragment: bool, pins: bool) -> String {
+fn select(yes: bool, js: &str) -> &str {
+    yes.then_some(js).unwrap_or_default()
+}
+
+pub(crate) fn runtime(plan: &Plan, initial: &str, census: &Census, pins: bool) -> String {
     if !enabled(plan) {
         return String::new();
     }
     let validate = plan.facts.dynamic_setter.get();
-    let mut js = format!("let modeTuple={},modeDraft=modeTuple;", quote(initial));
-    if validate || pins || fragment {
-        let words: Vec<_> = (0..bridge::tuples(plan))
-            .map(|id| mode::words(plan, id).join(" "))
-            .collect();
-        let table = serde_json::to_string(&words)
-            .unwrap()
-            .replace('<', "\\u003c");
-        js.push_str(&format!("const modeWords={table};"));
+    let floating = pins && floating_pins(plan);
+    let final_write = final_write(plan);
+    let fragment = census.fragment.is_some();
+    let mut js = String::new();
+    if validate || floating || fragment {
+        let words = (0..bridge::tuples(plan))
+            .map(|id| quote(&mode::words(plan, id).join(" ")))
+            .collect::<Vec<_>>()
+            .join(",");
+        js.push_str(&format!("const modeWords=[{words}];"));
     }
-    let selected = |yes, code| if yes { code } else { "" };
-    js.push_str(selected(fragment, "const storedMode=r.dataset.exactMode;if(modeWords.includes(storedMode))modeTuple=modeDraft=storedMode;else r.dataset.exactMode=modeTuple;"));
-    js.push_str(selected(validate, include_str!("window-mode.js")));
-    let paint = if pins {
+    if fragment {
+        let initial = quote(initial);
         js.push_str(&format!(
-            "function paintMode(node,word){{{}}}\n",
-            mode::paint("node", "word", "")
+            "if(!modeWords.includes(r.dataset.exactMode))r.dataset.exactMode={initial};"
         ));
+    }
+    js.push_str(select(
+        !final_write,
+        "let modeTuple=r.dataset.exactMode,modeTurn;",
+    ));
+    if validate {
+        let message = "console.warn('setMode requires a declared axis and value:',axis,value);";
+        let warn = select(census.development, message);
+        let check = if final_write {
+            "if(modeWords.includes(word)){mode.word=word;return;}"
+        } else {
+            "const base=modeTuple.split(' '),i=base.findIndex(word=>word.startsWith(axis+'='));if(i>=0){base[i]=word;if(modeWords.includes(base.join(' '))){(mode.word??=[])[i]=word;return;}}"
+        };
+        js.push_str(&format!("function setMode(mode,axis,value){{if(typeof axis==='string'&&typeof value==='string'){{const word=axis+'='+value;{check}}}{warn}}}"));
+    }
+    if final_write {
+        return js + "function writeMode(word){if(r.dataset.exactMode!==word)r.setAttribute('data-exact-mode',word);}";
+    }
+    js.push_str("const overlayMode=(tuple,words)=>tuple.split(' ').map((word,i)=>words[i]??word).join(' ');");
+    if pins {
+        js.push_str(if floating { "const pinWord=(table,tuple)=>modeWords[table[tuple]],tupleIndex=word=>modeWords.indexOf(word);" } else { "const pinWord=word=>word,tupleIndex=()=>0;" });
         js.push_str(include_str!("window-pins.js"));
-        "paintMode(r,modeTuple=modeDraft);paintModePins();"
-    } else {
-        "r.setAttribute('data-exact-mode',modeTuple=modeDraft);"
-    };
-    js + &format!("function publishMode(){{if(modeDraft!==modeTuple){{{paint}}}}}")
+    }
+    let pin_writes = select(pins, "paintPins(changed?modePins.keys():dirty,word);");
+    let keep = "if(p.present&&mode.present)p.present=mode.present;";
+    let latest = select(census.development, keep);
+    let present = select(census.development, "mode.present?.(committed);");
+    js + &format!("function writeMode(word,dirty){{const changed=modeTuple!==word;modeTuple=word;if(changed&&r.dataset.exactMode!==word)r.setAttribute('data-exact-mode',word);{pin_writes}}}
+function publishMode(mode){{if(mode.word)mode.undo=modeTuple;writeMode(mode.word?overlayMode(modeTuple,mode.word):modeTuple,mode.dirty);}}
+function acceptMode(mode){{
+  let committed=modeTuple;
+  for(let p=mode.parent;p;p=p.parent){{
+    for(const [i,value]of mode.edits)if(!mode.innerWrites?.has(i)){{p.saved[i]=value;(p.innerWrites??=new Set()).add(i);}}
+    {latest}
+    if(p.undo===undefined)continue;
+    if(mode.word){{p.undo=overlayMode(p.undo,mode.word);p.word=p.word.map((word,i)=>mode.word[i]??word);}}
+    committed=p.undo;
+  }}
+  modeTurn=mode.parent;{present}
+}}")
 }
 
-pub(crate) fn turn(plan: &Plan, source: String, route: &str) -> Result<String, String> {
-    if !enabled(plan) {
-        return Ok(source);
+pub(crate) fn turn(plan: &Plan, mut source: String, pins: bool) -> Result<String, String> {
+    let repair =
+        "if(mode.dirty||mode.innerWrites&&mode.edits.length){prepared=view();commitView();}";
+    let repair = select(!crate::resource::sources::platforms(plan), repair);
+    let prune = select(pins, "prunePins(mode);");
+    let refuse = format!("{repair}}}finally{{modeTurn=mode.parent;{prune}if(mode.undo!==undefined||mode.dirty)writeMode(mode.undo??modeTuple,mode.dirty);}}");
+    let local = final_write(plan);
+    let begin = "const mode={parent:modeTurn,saved:saved.slots};modeTurn=mode;";
+    let publish = "if(mode.word){undo=r.dataset.exactMode;writeMode(mode.word);}";
+    let body = "body(mode);mode.edits=edits;";
+    for (anchor, compact, full) in [
+        ("/*mode.begin*/", "const mode={};let undo;", begin),
+        ("/*mode.body*/", "body(mode);", body),
+        ("/*mode.publish*/", publish, "publishMode(mode);"),
+        ("/*mode.accept*/", "", "acceptMode(mode);"),
+        ("/*mode.restore*/", "", "try{"),
+        ("/*mode.refuse*/", "if(undo)writeMode(undo);", &refuse),
+    ] {
+        let code = if local { compact } else { full };
+        if enabled(plan) {
+            source = hook(&source, anchor, code)?;
+        } else {
+            let default = select(anchor == "/*mode.body*/", "body();");
+            source = source.replace(anchor, default);
+        }
     }
-    let undo = "function putBack(saved){";
-    let source = hook(&source, undo, &format!("{undo}modeDraft=modeTuple;"))?;
-    let commit = format!("function commitView(){{patch(r,prepared);{route}");
-    let original = format!("{commit}}}");
-    let publish = format!("{commit}publishMode();}}");
-    hook(&source, &original, &publish)
+    Ok(source)
 }
 
 #[rustfmt::skip]
@@ -125,6 +216,14 @@ pub(crate) fn bare(plan: &Plan) -> Option<u32> {
     if h.event != EventKind::Press || h.args.len != 0 {
         return None;
     }
+    let target = plan.nodes.iter().find(|node| node.handlers.len == 1)?;
+    if crate::projection::nodes::plan_element(plan, &target)
+        .ok()?
+        .0
+        != "button"
+    {
+        return None;
+    }
     let ops: Vec<_> = exact_runner::vm::instructions(plan.code(plan.action(h.action).body))
         .map(Result::unwrap)
         .filter(|i| i.op != Return)
@@ -133,7 +232,8 @@ pub(crate) fn bare(plan: &Plan) -> Option<u32> {
     let text = |id| plan.str(StrId(id as u32));
     match ops.as_slice() {
         [(Str, [axis, ..]), (Str, [value, ..]), (Command, [name, 2, ..])]
-            if text(*name) == "setMode" =>
+            if text(*name) == "setMode"
+                && !mode::ink_reach(plan).ok()?.iter().any(|ink| ink.reads) =>
         {
             literal_tuple(plan, text(*axis), text(*value))
         }
@@ -147,7 +247,7 @@ pub(crate) fn bare_script(plan: &Plan, tuple: u32, initial: &str) -> String {
         return String::new();
     }
     format!(
-        r#"<script>(r=>r.querySelector("[data-m]").addEventListener("click",()=>r.setAttribute("data-exact-mode",{}),{{once:true}}))(document.body)</script>"#,
+        r#"<script>{{let m;document.currentScript.previousSibling.addEventListener("click",()=>m||=document.body.dataset.exactMode={});addEventListener("pagehide",e=>m||=!e.persisted)}}</script>"#,
         quote(&word)
     )
 }

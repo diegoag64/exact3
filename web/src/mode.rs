@@ -66,6 +66,12 @@ fn chain(plan: &Plan, site: NodesId) -> Vec<Pin> {
     pins
 }
 
+pub(crate) fn fixed_pin(plan: &Plan, site: NodesId) -> bool {
+    chain(plan, site)
+        .iter()
+        .all(|&(_, code)| literal(plan, code).is_some())
+}
+
 pub(crate) fn folded(plan: &Plan, site: NodesId) -> Option<u32> {
     let pins = chain(plan, site);
     if crate::window_mode::varies(plan, &pins) {
@@ -122,7 +128,7 @@ pub(crate) fn paint(node: &str, tuple: &str, guard: &str) -> String {
 pub(crate) fn child_runtime(window: bool) -> String {
     let (own, child) = if window {
         (
-            "  if(row.mode)mountPin(node,row.mode);\n  if(!row.pins)return;\n",
+            "  if(row.mode&&row.mode!==node._row?.mode)mountPin(node,row.mode);\n  if(!row.pins||row.pins===node._row?.pins)return;\n",
             "if(child)mountPin(child,tuple);".into(),
         )
     } else {
@@ -406,7 +412,12 @@ pub(crate) fn leaf(
         stride *= count;
     }
     let namespace = census.fragment_mode.as_deref().unwrap_or("--exact-mode-");
-    let var = format!("{namespace}{token}");
+    let literal_window = census.literal_window.is_some();
+    let var = if literal_window && token == 0 {
+        namespace.to_owned()
+    } else {
+        format!("{namespace}{token}")
+    };
     let mut fallback = String::new();
     for (tuple, css) in arms {
         let css = css.strip_prefix(&prefix).ok_or_else(refuse)?;
@@ -414,12 +425,12 @@ pub(crate) fn leaf(
         if value.contains(';') || keywords.contains(&value) {
             return Err(refuse());
         }
-        if census.literal_window && tuple == first_tuple {
+        if literal_window && tuple == first_tuple {
             fallback = format!(",{value}");
             continue;
         }
         let words = words(plan, tuple);
-        let operator = if census.literal_window { "=" } else { "~=" };
+        let operator = if literal_window { "=" } else { "~=" };
         let selector: String = axes
             .iter()
             .rev()

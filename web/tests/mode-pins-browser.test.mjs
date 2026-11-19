@@ -2,11 +2,10 @@ import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { chromium, firefox } from 'playwright-core';
+import { suiteBrowser } from '../../tools/browser/launch.mjs';
 import { modeInkTests } from './mode-pins/ink.mjs';
-import { windowModeTests } from './mode-pins/window-browser.mjs';
+import { windowModeTests, windowOrderTests, windowRepairTests, windowWriteBackTests } from './mode-pins/window-browser.mjs';
 
-const suites = { chromium, firefox };
 let directory, server;
 const published = new Map();
 
@@ -43,8 +42,8 @@ function publish(filter, ignored = true, target = ['--test', 'mode_pins']) {
 
 async function inBrowsers(run) {
   const failures = [];
-  for (const [name, engine] of Object.entries(suites)) {
-    const browser = await engine.launch(name === 'chromium' ? { channel: 'chromium' } : {});
+  for (const name of ['chromium', 'firefox']) {
+    const browser = await suiteBrowser(name, name === 'chromium' ? { needs: ['bfcache'] } : {});
     try {
       await run(browser, name);
     } catch (error) {
@@ -1301,3 +1300,6 @@ modeInkTests({
   address: path => new URL(path, server.url).href,
 });
 windowModeTests(publish, inBrowsers, () => ({ directory, server }));
+windowRepairTests(publish, inBrowsers, () => ({ directory, server }));
+windowOrderTests(publish, inBrowsers, () => ({ directory, server }));
+windowWriteBackTests(publish, inBrowsers, () => ({ directory, server }));

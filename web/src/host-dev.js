@@ -1,9 +1,3 @@
-  if(stamp!==hostStamp){
-    hostStamp=stamp;hostRows=prepared;hostApplied++;
-    const revision=hostApplied;
-    if(typeof requestAnimationFrame==='function'&&!self.exactSessionHeld)requestAnimationFrame(()=>requestAnimationFrame(()=>{hostPresented=Math.max(hostPresented,revision);}));
-  }
-};
 function hostFind(rows,id){
   for(const row of rows){
     if(row.attrs['data-testid']===id)return row;

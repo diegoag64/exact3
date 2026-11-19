@@ -128,7 +128,7 @@ pub(crate) fn project(
     } else {
         None
     };
-    census.literal_window = literal_mode.is_some();
+    census.literal_window = literal_mode;
     let covers = live
         && census.fragment.is_none()
         && !census.split_regions
@@ -195,9 +195,7 @@ pub(crate) fn project(
                 page.activation = crate::turn_work::rows(&page.activation).map_err(unsupported)?;
             }
         }
-    } else if let Some(tuple) = literal_mode {
-        page.activation = crate::window_mode::bare_script(plan, tuple, &page.root_mode);
-    } else {
+    } else if literal_mode.is_none() {
         page.activation = page.active.script(plan, context.census);
     }
     if !page.shape_data.is_empty() {
@@ -335,7 +333,7 @@ fn emit_checked(
         site.0,
         plan,
         census,
-        census.literal_window.then_some(runner),
+        census.literal_window.map(|_| runner),
     )
     .map(|css| format!("{reset}{css}"))
     .map_err(|e| unsupported(format!("Node {} needs {e}", site.0)).range(range.clone()))?;
@@ -477,9 +475,12 @@ fn emit_checked(
         }
         census.record(key, "markup");
     }
-    if census.literal_window && plan.node(site).handlers.len == 1 {
+    let literal_press = census
+        .literal_window
+        .filter(|_| plan.node(site).handlers.len == 1)
+        .map(|tuple| crate::window_mode::bare_script(plan, tuple, &page.root_mode));
+    if literal_press.is_some() {
         census.record("handler 0".into(), "script");
-        attrs.push_str(" data-m");
     } else if !*live
         && !census.native
         && page
@@ -554,6 +555,9 @@ fn emit_checked(
         emit(child, &format!("{path}/{index}"), runner, page, context)?;
     }
     page.html.push_str(&format!("</{tag}>"));
+    if let Some(script) = literal_press {
+        page.html.push_str(&script);
+    }
     Ok(())
 }
 
@@ -579,6 +583,7 @@ fn styles(
 ) -> Result<String, String> {
     let mut css =
         nodes::default_css(node.node_type, node.style.mask.has(StyleId::OverflowY)).to_owned();
+    let mut gaps = [String::new(), String::new()];
     for id in node.style.mask.union(node.style.written).iter() {
         if id == StyleId::Mode {
             continue;
@@ -610,8 +615,20 @@ fn styles(
         } else {
             styles::declaration(node.style, id, plan)?
         };
-        css.push_str(&declaration);
+        match id {
+            StyleId::RowGap if census.literal_window.is_some() => gaps[0] = declaration,
+            StyleId::ColumnGap if census.literal_window.is_some() => gaps[1] = declaration,
+            _ => css.push_str(&declaration),
+        }
         census.record(key, "markup");
+    }
+    let [row, column] = gaps;
+    match (
+        row.strip_prefix("row-gap:"),
+        column.strip_prefix("column-gap:"),
+    ) {
+        (Some(row), Some(column)) if row == column => css.push_str(&format!("gap:{row}")),
+        _ => css.push_str(&(row + &column)),
     }
     Ok(css)
 }

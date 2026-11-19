@@ -338,13 +338,13 @@ impl Shapes {
         let next = bodies.len();
         format!("shape{}", bodies.entry((action, body)).or_insert(next))
     }
-    pub fn action(&self, handler: &exact_plan::HandlersRow, body: &str) -> String {
+    pub fn action(&self, handler: &exact_plan::HandlersRow, body: &str, mode_arg: &str) -> String {
         let params = (0..handler.args.len)
             .map(|i| format!("const p{i}=s[{}];", 6 + i))
             .collect::<String>();
         self.function(
             Some(handler.action),
-            format!("(e,s,k){{e.stopPropagation();turn(()=>{{{params}{body}}})}}"),
+            format!("(e,s,k){{e.stopPropagation();turn(({mode_arg})=>{{{params}{body}}})}}"),
         )
     }
     // A shared row receives the site record, the instance key and the ordered

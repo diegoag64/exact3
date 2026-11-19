@@ -28,7 +28,7 @@ pub(crate) struct Census {
     pub root_height: bool,
     pub paired_shadow: bool,
     pub mounted_shadows: BTreeSet<usize>,
-    pub literal_window: bool,
+    pub literal_window: Option<u32>,
     pub mode_css: BTreeMap<(String, usize), String>,
     pub ink_order: &'static str,
     pub mode_children: bool,

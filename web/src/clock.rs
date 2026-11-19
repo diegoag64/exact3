@@ -53,9 +53,10 @@ pub(crate) fn wire(plan: &Plan, runtime: String) -> Result<String, String> {
     let mut keys = Vec::new();
     for t in &plan.timers {
         rows.push(format!(
-            "{{d:{},{}k:null,at:Infinity,f:()=>{{{}}}}}",
+            "{{d:{},{}k:null,at:Infinity,f:({})=>{{{}}}}}",
             t.interval_ms,
             if t.once { "" } else { "repeat:true," },
+            crate::window_mode::argument(plan),
             resource::expr(plan, plan.action(t.action).body)?
         ));
         keys.push(format!(

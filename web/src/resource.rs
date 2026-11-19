@@ -273,8 +273,14 @@ fn nested(
             (vec![], vec![], None, "null".to_string(), String::new());
         let mut pin = String::new();
         if boundary && !mode::attached(plan, node_id) {
-            if crate::window_mode::floating_pins(plan) {
+            if crate::window_mode::managed_pins(plan) {
                 census.mode_children = true;
+                let mode =
+                    if crate::window_mode::floating_pins(plan) && mode::fixed_pin(plan, node_id) {
+                        census.view_functions.constant(&mode, None)
+                    } else {
+                        mode
+                    };
                 pin = format!(",mode:{mode}");
             } else {
                 attrs.push(format!("'data-exact-mode':{mode}"));
@@ -631,8 +637,9 @@ fn nested(
             if scope.instances && plan.facts.route_inputs.contains(&(id.0 as usize)) {
                 body = crate::control_emission::routed_payload(h.args.len, &body);
             }
+            let mode_arg = crate::window_mode::argument(plan);
             press = if let Some((shapes, _)) = shape {
-                mounted_action = Some(shapes.action(h, &body));
+                mounted_action = Some(shapes.action(h, &body, mode_arg));
                 "shapeDoor".into()
             } else {
                 let args: Vec<_> = h.args.iter().collect();
@@ -648,7 +655,7 @@ fn nested(
                         || scope.instances
                             && crate::routes::wrap_direct_handlers(plan, census.development)
                     {
-                        format!("e=>{{e.stopPropagation();turn(()=>{{{body}}})}}")
+                        format!("e=>{{e.stopPropagation();turn(({mode_arg})=>{{{body}}})}}")
                     } else {
                         format!("e=>{{e.stopPropagation();{}gates();render()}}", body)
                     }
@@ -663,7 +670,7 @@ fn nested(
                         body
                     };
                     format!(
-                        "e=>{{e.stopPropagation();{}turn(()=>{{{body}}})}}",
+                        "e=>{{e.stopPropagation();{}turn(({mode_arg})=>{{{body}}})}}",
                         if h.event == exact_plan::EventKind::Reachend {
                             "return "
                         } else {
