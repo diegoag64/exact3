@@ -66,7 +66,8 @@ fn launch(id: &str, app: &Path, root: &Path) -> (Ios, u128) {
 fn booted_devices_are_reused_and_previous_data_is_gone() {
     let root = exact_apple_tool::root();
     let out = root.join(format!("target/pool-real-{}", std::process::id()));
-    let app = root.join("apps/hello");
+    let app = out.join("app");
+    exact_session::copy_app(&root.join("apps/hello"), &app).unwrap();
     let prefix = format!("pool-{}", std::process::id());
     let (keeper, cold) = launch(&format!("{prefix}-keeper"), &app, &out.join("keeper"));
     let id = format!("{prefix}-next");

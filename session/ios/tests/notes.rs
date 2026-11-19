@@ -6,12 +6,9 @@ mod witnesses;
 #[test]
 #[ignore = "creates and deletes its own iOS simulator"]
 fn notes_host_conforms() {
-    let app = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../apps/notes")
-        .canonicalize()
-        .unwrap();
     let scratch = std::env::temp_dir().join(format!("ex-ios-{}", std::process::id()));
-    std::fs::create_dir_all(&scratch).unwrap();
+    let app = scratch.join("app");
+    exact_session::copy_app(&exact_apple_tool::root().join("apps/notes"), &app).unwrap();
     let mut host = Ios::launch(
         &format!("notes-{}", std::process::id()),
         &app,

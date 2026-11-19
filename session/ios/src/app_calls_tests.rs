@@ -44,7 +44,8 @@ fn resident_app_calls() {
 
     type Case = fn(&mut Ios, &caltrain::Scratch);
 
-    let (scratch, mut host) = launch();
+    let fixture = caltrain::Scratch::at(fixture_root());
+    let (scratch, mut host) = launch(&fixture.0.join("app"));
     let cases: &[(&str, Case)] = &[
         ("ordered answers", ordered_answers),
         ("inline, late and aborted replies", refuse_inline_and_late),
@@ -108,23 +109,19 @@ fn ordered_answers(host: &mut Ios, _scratch: &caltrain::Scratch) {
 }
 
 fn fixture_root() -> PathBuf {
-    exact_apple_tool::root().join("target/ios-app-call-fixture")
+    exact_apple_tool::root().join(format!(
+        "target/ios-app-call-fixture/{}",
+        std::process::id()
+    ))
 }
 
-fn launch() -> (caltrain::Scratch, Ios) {
+fn launch(target: &Path) -> (caltrain::Scratch, Ios) {
     let scratch = caltrain::Scratch::new();
     let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/call-fixture");
-    let target = fixture_root();
-    fs::create_dir_all(&target).unwrap();
-    for file in ["app.contract", "app.json"] {
-        fs::copy(app.join(file), target.join(file)).unwrap();
-    }
-    let data = target.join("data");
-    if !data.is_symlink() {
-        std::os::unix::fs::symlink(app.join("data"), data).unwrap();
-    }
+    // The staged data crate stays at the depth from which its runner path resolves.
+    exact_session::copy_app(&app, target).unwrap();
     let host = scratch
-        .launch_from("app-calls", &target)
+        .launch_from("app-calls", target)
         .expect("launch the app-call fixture");
     (scratch, host)
 }
@@ -525,7 +522,8 @@ fn adopt_pending_follow_up(host: &mut Ios, scratch: &caltrain::Scratch) {
 
     #[cfg(debug_assertions)]
     let starts_before = scratch.1.count();
-    let built = exact_session::built_carrier()(&fixture_root()).unwrap();
+    let fixture = fixture_root().join("app");
+    let built = exact_session::built_carrier()(&fixture).unwrap();
     let first = Cell::new(true);
     let marker = scratch.0.join("nearest-pending");
     let wrote = marker.clone();
@@ -560,7 +558,7 @@ fn adopt_pending_follow_up(host: &mut Ios, scratch: &caltrain::Scratch) {
         property: "opacity".into(),
         value: "0.65".into(),
     };
-    let source = fs::read(fixture_root().join("app.contract")).unwrap();
+    let source = fs::read(fixture.join("app.contract")).unwrap();
     let digest = exact_session_host::revision_of(&[], &source);
     let at = host.at;
     let refused = host.staged_style(

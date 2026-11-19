@@ -1,5 +1,12 @@
 use super::*;
 
+fn stage_notes(root: &Path) -> PathBuf {
+    resident_tests::stage_app(
+        &exact_apple_tool::root().join("apps/notes"),
+        root.join("app"),
+    )
+}
+
 fn opened(host: &mut Ios, url: &str) {
     assert!(matches!(
         host.send(Record::Open(url.into())).result.unwrap(),
@@ -40,7 +47,7 @@ fn type_before_candidate(host: &mut Ios) {
 #[ignore = "creates and deletes an iOS simulator"]
 fn seeded_typed_replay_abort_preserves_the_live_session() {
     let root = std::env::temp_dir().join(format!("ex-ios-style-abort-{}", std::process::id()));
-    let app = exact_apple_tool::root().join("apps/notes");
+    let app = stage_notes(&root);
     let mut host = Ios::launch("style-abort", &app, &root).unwrap();
     type_before_candidate(&mut host);
     let read = Record::Style {
@@ -107,7 +114,7 @@ fn seeded_typed_replay_abort_preserves_the_live_session() {
 #[ignore = "disconnects a previously recorded process while its replacement is replaying"]
 fn seeded_typed_replay_does_not_restore_an_unreachable_handle() {
     let root = std::env::temp_dir().join(format!("ex-ios-replay-exit-{}", std::process::id()));
-    let app = exact_apple_tool::root().join("apps/notes");
+    let app = stage_notes(&root);
     let mut host = Ios::launch("replay-exit", &app, &root).unwrap();
     type_before_candidate(&mut host);
     host.seed = "abort-with-exited-app".into();
@@ -142,7 +149,8 @@ fn typed_replay_work_reports_awaited_binding_bound() {
         r#"{"name":"Typed edit work","app":{"id":"typed-edit-work","name":"Typed edit work"}}"#,
     )
     .unwrap();
-    let mut failures = vec![];
+    let mut binding_work = Vec::new();
+    let mut failures = Vec::new();
     for count in [8, 64] {
         let items = (0..count)
             .map(|i| i.to_string())
@@ -179,7 +187,6 @@ fn typed_replay_work_reports_awaited_binding_bound() {
                 elapsed.as_secs_f64() * 1000.
             );
             assert_eq!(work["records"], records);
-            let mut exceeded = Vec::new();
             for kind in [
                 "publications",
                 "publication-attempts",
@@ -200,6 +207,8 @@ fn typed_replay_work_reports_awaited_binding_bound() {
                 assert!(work[kind] > 0, "{kind}");
             }
             assert_eq!(work["open-publication-attempts"], open_attempts);
+            let mut exceeded = Vec::new();
+            let mut unbounded = Vec::new();
             for (kind, actual) in &work {
                 let limit = match kind.as_str() {
                     "records" => 8,
@@ -219,32 +228,64 @@ fn typed_replay_work_reports_awaited_binding_bound() {
                     "ordered" => 3 * (count + 1),
                     "created" | "framed" | "gates" | "parented" | "removed" | "root-ancestors"
                     | "updated" | "visibility" => count + 2,
-                    _ => panic!("unbounded work kind {kind}"),
+                    // A scope attempt starts the scope pass for a publication. This plan
+                    // has no scopes, fields, input events, navigation chrome or dialogs.
+                    "scope-attempt"
+                    | "scope-read"
+                    | "scope-visit"
+                    | "scope-paint"
+                    | "colour-scope"
+                    | "field-read"
+                    | "field-write"
+                    | "field-settle"
+                    | "field-edit-read"
+                    | "input-turn"
+                    | "chrome"
+                    | "dialog-retirement"
+                    | "dialog-retirement-deferred"
+                    | "dialog-retirement-post"
+                    | "navigation-stack"
+                    | "navigation-insert"
+                    | "navigation-remove" => 0,
+                    _ => {
+                        unbounded.push((kind.as_str(), *actual));
+                        continue;
+                    }
                 };
                 if *actual > limit {
                     exceeded.push(kind.as_str());
                 }
             }
-            if records == 8 {
-                assert!(
-                    exceeded.is_empty(),
-                    "replay exceeded its work bound: {exceeded:?}"
-                );
-                failures.push((count, work["updated"]));
+            if !unbounded.is_empty() {
+                failures.push(format!(
+                    "{count} rows, {seed}: unbounded work kinds {unbounded:?}"
+                ));
+            }
+            let expected: &[_] = if records == 8 {
+                binding_work.push((count, work["updated"]));
+                &[]
             } else {
-                assert_eq!(
-                    exceeded,
-                    ["open-publication-attempts", "publication-attempt", "records"],
-                    "the seed reopens the same URL, adding polls, an open attempt and a wire record"
-                );
+                // Reopening the same URL adds polls, an open attempt and a wire record.
+                &[
+                    "open-publication-attempts",
+                    "publication-attempt",
+                    "records",
+                ]
+            };
+            if exceeded != expected {
+                failures.push(format!(
+                    "{count} rows, {seed}: exceeded {exceeded:?}, expected {expected:?}"
+                ));
+            } else if records != 8 {
                 eprintln!("{count} rows: refused excess replay work {exceeded:?}");
             }
         }
         assert!(host.send(Record::Close).result.is_ok());
     }
     fs::remove_dir_all(root).unwrap();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert_eq!(
-        failures,
+        binding_work,
         [(8, 10), (64, 66)],
         "the awaited one-binding limit is still exceeded by replay"
     );
@@ -255,7 +296,7 @@ fn seeded_replay_refuses_changed_reply_request_url_and_work() {
     use exact_session_host::{Completion, Verdict};
 
     let root = std::env::temp_dir().join(format!("ex-ios-replay-match-{}", std::process::id()));
-    let app = exact_apple_tool::root().join("apps/notes");
+    let app = stage_notes(&root);
     let mut host = Ios::launch("replay-match", &app, &root).unwrap();
     let prepare = |host: &mut Ios| {
         opened(host, "/notes/1");
@@ -397,7 +438,7 @@ pub(super) fn perturb_candidate(host: &mut Ios) -> Result<(), Box<Diagnostic>> {
 #[ignore = "observes an unsent value in a real UIKit field"]
 fn seeded_unrecorded_field_value_refuses_replacement() {
     let root = std::env::temp_dir().join(format!("ex-ios-unsent-field-{}", std::process::id()));
-    let app = exact_apple_tool::root().join("apps/notes");
+    let app = stage_notes(&root);
     let mut host = Ios::launch("unsent-field", &app, &root).unwrap();
     host.stop().unwrap();
     fs::remove_file(&host.socket).unwrap();

@@ -125,9 +125,8 @@ fn walk(host: &mut dyn Host, app: &Path, platform: bool) -> Result<Vec<String>, 
     Ok(steps)
 }
 
-fn ios(session: &str, root: &Path, seed: &str) -> Ios {
-    let app = exact_apple_tool::root().join("apps/apple-list");
-    let mut host = Ios::launch(session, &app, root).unwrap();
+fn ios(session: &str, app: &Path, root: &Path, seed: &str) -> Ios {
+    let mut host = Ios::launch(session, app, root).unwrap();
     if !seed.is_empty() {
         host.device.as_mut().unwrap().stop(host.pid).unwrap();
         host.pid = 0;
@@ -141,14 +140,16 @@ fn ios(session: &str, root: &Path, seed: &str) -> Ios {
 #[test]
 #[ignore = "leases a simulator and runs the list fixture on the development host"]
 fn the_list_walk_agrees_on_the_engine_and_ios_and_a_live_development_clock_is_refused() {
-    let app = exact_apple_tool::root().join("apps/apple-list");
     let root = PathBuf::from(format!("/tmp/ex3-list-{}", std::process::id()));
-    fs::create_dir_all(&root).unwrap();
+    let app = resident_tests::stage_app(
+        &exact_apple_tool::root().join("apps/apple-list"),
+        root.join("app"),
+    );
     let mut engine =
         exact_session_host_interim::Interim::launch(&app, &root.join("engine")).unwrap();
     let on_engine = walk(&mut engine, &app, false);
     let _ = engine.send(Record::Close);
-    let mut host = ios(&format!("list-{}", std::process::id()), &root, "");
+    let mut host = ios(&format!("list-{}", std::process::id()), &app, &root, "");
     let on_ios = walk(&mut host, &app, true);
     let _ = host.send(Record::Close);
     eprintln!("engine: {on_engine:#?}\nios: {on_ios:#?}");
@@ -156,6 +157,7 @@ fn the_list_walk_agrees_on_the_engine_and_ios_and_a_live_development_clock_is_re
     assert_eq!(on_ios.as_ref().map(Vec::len), Ok(7));
     let mut lossy = ios(
         &format!("list-lossy-{}", std::process::id()),
+        &app,
         &root,
         "uses-core-scroll-target",
     );
@@ -164,6 +166,7 @@ fn the_list_walk_agrees_on_the_engine_and_ios_and_a_live_development_clock_is_re
     assert!(refused.unwrap_err().starts_with("scroll 2 asked [] at "));
     let mut seeded = ios(
         &format!("list-live-{}", std::process::id()),
+        &app,
         &root,
         "live-clock",
     );

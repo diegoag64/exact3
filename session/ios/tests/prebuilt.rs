@@ -105,11 +105,12 @@ fn warm_handle_opens_have_no_compile_and_show_the_current_app() {
     );
     let root = exact_apple_tool::root();
     let out = root.join(format!("target/prebuilt-handles-{}", std::process::id()));
-    fs::create_dir_all(&out).unwrap();
+    let keeper = out.join("keeper-app");
+    exact_session::copy_app(&root.join("apps/hello"), &keeper).unwrap();
     // One live holder keeps the machine pool available between independent sessions.
     let _keeper = exact_session_ios::Ios::launch(
         &format!("prebuilt-keeper-{}", std::process::id()),
-        &root.join("apps/hello"),
+        &keeper,
         &out.join("keeper"),
     )
     .unwrap();

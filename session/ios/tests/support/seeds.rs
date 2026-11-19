@@ -89,8 +89,10 @@ impl Host for Audited {
 fn qualify(seed: Seed) -> (Vec<String>, Vec<&'static str>) {
     let session = format!("seed-{:?}-{}", seed, std::process::id());
     let root = PathBuf::from(format!("/tmp/ex-ios-seed-{}", std::process::id()));
-    fs::create_dir_all(&root).unwrap();
-    let app = exact_apple_tool::root().join("apps/notes");
+    let app = resident_tests::stage_app(
+        &exact_apple_tool::root().join("apps/notes"),
+        root.join("app"),
+    );
     let mut host = Ios::launch(&session, &app, &root).unwrap();
     let leases = exact_apple_tool::simulator::leases(&root).unwrap();
     assert!(leases

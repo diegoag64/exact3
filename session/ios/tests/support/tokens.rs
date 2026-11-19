@@ -57,7 +57,10 @@ fn reply(host: &mut Ios, file: &str) {
 fn setup(seed: &str) -> (Ios, PathBuf, String) {
     let name = format!("token-{seed}-{}", std::process::id());
     let root = std::env::temp_dir().join(&name);
-    let app = exact_apple_tool::root().join("apps/notes");
+    let app = resident_tests::stage_app(
+        &exact_apple_tool::root().join("apps/notes"),
+        root.join("app"),
+    );
     let mut host = Ios::launch(&name, &app, &root).unwrap();
     host.seed = seed.into();
     if !seed.is_empty() {

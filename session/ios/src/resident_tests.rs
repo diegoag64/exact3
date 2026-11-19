@@ -5,6 +5,11 @@ mod app_calls;
 #[path = "caltrain_tests.rs"]
 mod caltrain;
 
+pub(super) fn stage_app(source: &Path, destination: PathBuf) -> PathBuf {
+    exact_session::copy_app(source, &destination).unwrap();
+    destination
+}
+
 #[test]
 fn unpresentable_app_source_plan_is_refused_before_build() {
     let scratch = caltrain::Scratch::new();
@@ -46,12 +51,15 @@ fn unpresentable_app_source_plan_is_refused_before_build() {
 fn failed_launch_releases_device_and_lease() {
     let name = format!("failed-{}", std::process::id());
     let root = std::env::temp_dir().join(format!("ex-ios-{name}"));
-    fs::create_dir_all(&root).unwrap();
+    let app = stage_app(
+        &exact_apple_tool::root().join("apps/notes"),
+        root.join("app"),
+    );
     let socket = root.join("occupied.sock");
     fs::write(&socket, "occupied endpoint").unwrap();
     let launched = Ios::launch_on(
         &name,
-        &exact_apple_tool::root().join("apps/notes"),
+        &app,
         &root,
         true,
         exact_session::CarrierStarts::default(),
@@ -88,20 +96,17 @@ fn launch(seed: Seed, id: &str, app: &Path, out: &Path) -> Result<Ios, String> {
     if matches!(seed, Seed::Design) && !app.join("app.forma").exists() {
         return Err("seed: a design file is required".into());
     }
-    let mut source = app.to_path_buf();
-    if matches!(seed, Seed::Notes) {
-        source = exact_apple_tool::root().join("apps/notes");
-    }
+    let notes = exact_apple_tool::root().join("apps/notes");
+    let input = if matches!(seed, Seed::Notes) {
+        &notes
+    } else {
+        app
+    };
+    let source = stage_app(
+        input,
+        out.join(format!("{id}-{}", contract::Manifest::read(app)?.id)),
+    );
     if matches!(seed, Seed::Identity) {
-        source = out.join(format!("{id}-{}", contract::Manifest::read(app)?.id));
-        checked(exact_apple_tool::run(
-            "cp",
-            &[
-                "-R".into(),
-                app.display().to_string(),
-                source.display().to_string(),
-            ],
-        ))?;
         let manifest = source.join("app.json");
         let mut json = contract::Manifest::read(&source)?.json;
         json["app"]["id"] = serde_json::json!("com.exact.fixed");
@@ -305,7 +310,7 @@ fn crash_holder_child() {
     let out =
         PathBuf::from(std::env::var_os("EXACT_IOS_CRASH_DIR").expect("run the parent crash check"));
     let id = std::env::var("EXACT_IOS_CRASH_SESSION").unwrap();
-    let app = exact_apple_tool::root().join("apps/hello");
+    let app = out.join("app");
     let disposable = std::env::var_os("EXACT_IOS_CRASH_TEST_DEVICE").is_some();
     let scratch = disposable.then(|| caltrain::Scratch::at(out.clone()));
     let mut host = if let Some(scratch) = &scratch {
@@ -374,14 +379,16 @@ fn crash_and_reopen(disposable: bool) {
             }
         }
     }
-    let app = exact_apple_tool::root().join("apps/hello");
     let id = format!("crash-{}", std::process::id());
     let out = exact_apple_tool::root().join(format!(
         "target/reclaim-{}-{}",
         std::process::id(),
         exact_session_host::lease::now_ms()
     ));
-    fs::create_dir_all(&out).unwrap();
+    let app = stage_app(
+        &exact_apple_tool::root().join("apps/hello"),
+        out.join("app"),
+    );
     let _keeper = (!disposable)
         .then(|| Ios::launch(&format!("keep-{}", std::process::id()), &app, &out).unwrap());
     let _scratch = disposable.then(|| caltrain::Scratch::at(out.clone()));
@@ -528,7 +535,11 @@ fn assert_test_device_reaped(id: &str, app: &Path, dead: &str) {
 fn seeded_failed_reset_leaves_the_live_app_and_journal() {
     let name = format!("reset-{}", std::process::id());
     let root = std::env::temp_dir().join(format!("ex-ios-{name}"));
-    let mut host = Ios::launch(&name, &exact_apple_tool::root().join("apps/notes"), &root).unwrap();
+    let app = stage_app(
+        &exact_apple_tool::root().join("apps/notes"),
+        root.join("app"),
+    );
+    let mut host = Ios::launch(&name, &app, &root).unwrap();
     assert!(matches!(
         host.send(Record::Open("/nowhere".into())).result,
         Ok(Answered::Opened(Ok(_)))

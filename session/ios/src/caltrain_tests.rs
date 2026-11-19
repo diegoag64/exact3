@@ -22,7 +22,9 @@ impl Scratch {
     }
 
     fn launch(&self, app: &str) -> Result<Ios, String> {
-        self.launch_from(app, &exact_apple_tool::root().join("apps").join(app))
+        let source = exact_apple_tool::root().join("apps").join(app);
+        let staged = stage_app(&source, self.0.join("app"));
+        self.launch_from(app, &staged)
     }
 
     pub(super) fn launch_from(&self, id: &str, app: &Path) -> Result<Ios, String> {
@@ -41,14 +43,46 @@ impl Drop for Scratch {
 #[test]
 #[ignore = "opens Caltrain on a dedicated iOS simulator"]
 fn resident_caltrain_home() {
+    let root = exact_apple_tool::root();
+    let source = root.join("apps/caltrain");
+    // Keep data/Cargo.toml at the same depth so its runner path still reaches the workspace.
+    let staged = Scratch::at(root.join(format!(
+        "target/session-ios-caltrain-home-{}",
+        std::process::id()
+    )));
+    let app = stage_app(&source, staged.0.clone());
+    let entries = |path: &Path| {
+        fs::read_dir(path)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let before = entries(&source);
+    let before_in_place = entries(&app);
     let scratch = Scratch::new();
-    let mut host = match scratch.launch("caltrain") {
+    let launched = scratch.launch_from("caltrain", &app);
+    assert_eq!(
+        entries(&source),
+        before,
+        "Caltrain checkout changed during launch"
+    );
+    let mut host = match launched {
         Ok(host) => host,
         Err(refusal) => {
-            if refusal.starts_with("UIKit cannot present ") {
-                assert!(!scratch.0.exists(), "a refused launch creates host state");
-            }
-            panic!("launch Caltrain: {refusal:?}");
+            assert!(
+                !scratch.0.join("caltrain/lease.json").exists(),
+                "a refused launch keeps a lease: {refusal}"
+            );
+            assert!(
+                app.join(".exact/carrier").is_dir(),
+                "Caltrain carrier did not reach its staged app: {refusal}"
+            );
+            assert_ne!(
+                entries(&app),
+                before_in_place,
+                "the in-place carrier write must be visible to the checkout check"
+            );
+            panic!("launch Caltrain: {refusal}");
         }
     };
     let opened = host.send(Record::Open("/".into()));
@@ -107,6 +141,11 @@ fn resident_caltrain_home() {
             && t.cause == Cause::Deliver(nearest.ticket)
             && t.writes.iter().any(|w| w.slot == "nearby")
     }));
+    assert_eq!(
+        entries(&source),
+        before,
+        "Caltrain checkout changed during Home"
+    );
 }
 
 #[cfg(debug_assertions)]

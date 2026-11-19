@@ -121,8 +121,8 @@ fn stale_transport_does_not_block_a_fresh_launch() {
         .create_new(true)
         .open(&socket)
         .unwrap();
-    let launched =
-        exact_session_ios::Ios::launch(&name, &exact_apple_tool::root().join("apps/notes"), &root);
+    let fixture = staged_app("notes", "stale-transport");
+    let launched = exact_session_ios::Ios::launch(&name, &fixture.0, &root);
     assert!(socket.exists(), "the stale endpoint is still occupied");
     std::fs::remove_file(socket).unwrap();
     drop(launched.expect("a fresh endpoint ignores the stale socket"));
@@ -146,8 +146,9 @@ fn notes_cli_token_colour() {
         "exact",
         &["-p", "exact-cli", "--bins"],
     );
-    let app = exact_apple_tool::root().join("apps/notes");
-    let dir = exact_session::default_dir(&app).unwrap();
+    let fixture = staged_app("notes", "token-colour");
+    let app = &fixture.0;
+    let dir = exact_session::default_dir(app).unwrap();
     assert!(!exact_session::socket(&dir).exists());
     let design = app.join("app.forma");
     let original = std::fs::read(&design).unwrap();
@@ -157,12 +158,12 @@ fn notes_cli_token_colour() {
         vec!["open", "ios", "/"],
         vec!["answer", "ios", "1", "--body", "data/notes.json"],
     ] {
-        let answer = exact(&app, &words).unwrap();
+        let answer = exact(app, &words).unwrap();
         assert_eq!(answer["verdict"], "pass", "{words:?}: {answer}");
     }
     let style = || {
         let answer = exact(
-            &app,
+            app,
             &["style", "ios", "title-1", "--property", "text_color"],
         )
         .unwrap();
@@ -178,7 +179,7 @@ fn notes_cli_token_colour() {
             ("#1d4ed8", "#1d4ed8ff")
         };
         let start = Instant::now();
-        let answer = exact(&app, &["set-token", "ios", "note.ink", "--value", value]).unwrap();
+        let answer = exact(app, &["set-token", "ios", "note.ink", "--value", value]).unwrap();
         assert_eq!(answer["verdict"], "pass", "{answer}");
         assert_eq!(answer["result"]["applied"], "kept");
         assert_eq!(style(), colour);
@@ -193,7 +194,7 @@ fn notes_cli_token_colour() {
         times[9]
     );
     assert_eq!(std::fs::read(design).unwrap(), original);
-    walk::close(&app, &dir, &["ios"]).unwrap();
+    walk::close(app, &dir, &["ios"]).unwrap();
 }
 
 /// `scroll` and `clock` aimed at iOS through the built command, on the list fixture: three
@@ -207,14 +208,15 @@ fn list_scroll_and_clock_cli_ios() {
         "exact",
         &["-p", "exact-cli", "--bins"],
     );
-    let app = exact_apple_tool::root().join("apps/apple-list");
-    let dir = exact_session::default_dir(&app).unwrap();
+    let fixture = staged_app("apple-list", "scroll-clock");
+    let app = &fixture.0;
+    let dir = exact_session::default_dir(app).unwrap();
     assert!(
         !exact_session::socket(&dir).exists(),
         "a session already runs; close it first"
     );
     let run = |words: &[&str]| {
-        let answer = exact(&app, words).unwrap();
+        let answer = exact(app, words).unwrap();
         assert_eq!(answer["verdict"], "pass", "{words:?}: {answer}");
         eprintln!(
             "exact {}\n{}",
@@ -263,7 +265,7 @@ fn list_scroll_and_clock_cli_ios() {
         outstanding(&["https://list.example/search/a"]);
         run(&["scroll", "ios", "rows", "--to", "100"]);
     });
-    let closed = walk::close(&app, &dir, &["ios"]);
+    let closed = walk::close(app, &dir, &["ios"]);
     walked.unwrap();
     assert_eq!(closed, Ok(()));
 }
@@ -271,8 +273,9 @@ fn list_scroll_and_clock_cli_ios() {
 #[test]
 #[ignore = "leases an iOS simulator"]
 fn state_and_presented_wait_rows_ios() {
-    let app = exact_apple_tool::root().join("apps/notes");
-    let dir = exact_session::default_dir(&app).unwrap();
+    let fixture = staged_app("notes", "state-wait");
+    let app = &fixture.0;
+    let dir = exact_session::default_dir(app).unwrap();
     assert!(!exact_session::socket(&dir).exists());
     let _closing = Closing(
         dir,
@@ -280,11 +283,11 @@ fn state_and_presented_wait_rows_ios() {
         std::fs::read(app.join("app.forma")).unwrap(),
     );
     assert_eq!(
-        exact(&app, &["open", "/notes/1"]).unwrap()["verdict"],
+        exact(app, &["open", "/notes/1"]).unwrap()["verdict"],
         "pass"
     );
     assert_eq!(
-        exact(&app, &["open", "ios", "/notes/1"]).unwrap()["verdict"],
+        exact(app, &["open", "ios", "/notes/1"]).unwrap()["verdict"],
         "pass"
     );
     for (words, expected) in [
@@ -321,7 +324,7 @@ fn state_and_presented_wait_rows_ios() {
             "session.conflicting-arguments",
         ),
     ] {
-        let answer = exact(&app, &words).unwrap();
+        let answer = exact(app, &words).unwrap();
         eprintln!("iOS {}: {answer}", words.join(" "));
         if expected == "pass" {
             assert_eq!(answer["verdict"], "pass");
@@ -340,7 +343,7 @@ fn state_and_presented_wait_rows_ios() {
         }
     }
     assert_eq!(
-        exact(&app, &["type", "ios", "title", "--text", "ready"]).unwrap()["verdict"],
+        exact(app, &["type", "ios", "title", "--text", "ready"]).unwrap()["verdict"],
         "pass"
     );
     // Typed into the simulator alone: the session's engine still holds the empty draft.
@@ -348,7 +351,7 @@ fn state_and_presented_wait_rows_ios() {
         let mut words = vec!["wait"];
         words.extend(host);
         words.extend(["--state", expression, "--within", "0"]);
-        exact(&app, &words).unwrap()
+        exact(app, &words).unwrap()
     };
     let host = wait(Some("ios"), "draft == \"ready\"");
     eprintln!("iOS state hold after typing: {host}");
@@ -365,7 +368,7 @@ fn state_and_presented_wait_rows_ios() {
         last.contains("= false; left = \"ready\"; right = \"other\""),
         "a miss names both sides' last values: {last}"
     );
-    let shown = exact(&app, &["show", "ios"]).unwrap();
+    let shown = exact(app, &["show", "ios"]).unwrap();
     eprintln!("iOS screen: {}", shown["result"]);
     assert_eq!(shown["verdict"], "pass", "{shown}");
     let texts = shown["result"]["texts"].as_array().unwrap();
@@ -382,8 +385,9 @@ fn routed_tabs_show_and_wait_follow_visible_content() {
         "exact",
         &["-p", "exact-cli", "--bins"],
     );
-    let app = exact_apple_tool::root().join("apps/apple-tabs");
-    let dir = exact_session::default_dir(&app).unwrap();
+    let fixture = staged_app("apple-tabs", "tab-walk");
+    let app = &fixture.0;
+    let dir = exact_session::default_dir(app).unwrap();
     assert!(
         !exact_session::socket(&dir).exists(),
         "fixture session is already in use"
@@ -397,9 +401,9 @@ fn routed_tabs_show_and_wait_follow_visible_content() {
         }
     }
     let _close = Close(dir);
-    assert_eq!(exact(&app, &["open", "/"]).unwrap()["verdict"], "pass");
+    assert_eq!(exact(app, &["open", "/"]).unwrap()["verdict"], "pass");
     assert_eq!(
-        exact(&app, &["open", "ios", "/"]).unwrap()["verdict"],
+        exact(app, &["open", "ios", "/"]).unwrap()["verdict"],
         "pass"
     );
     for (button, text) in [
@@ -412,7 +416,7 @@ fn routed_tabs_show_and_wait_follow_visible_content() {
         (Some("tab-home"), "Product detail"),
     ] {
         if let Some(button) = button {
-            let r = exact(&app, &["press", "ios", button]).unwrap();
+            let r = exact(app, &["press", "ios", button]).unwrap();
             assert_eq!(r["verdict"], "pass", "{r}");
         }
         for words in [
@@ -420,25 +424,25 @@ fn routed_tabs_show_and_wait_follow_visible_content() {
             vec!["show", "ios", "root"],
             vec!["show", "ios", "outlet"],
         ] {
-            let r = exact(&app, &words).unwrap();
+            let r = exact(app, &words).unwrap();
             assert_eq!(r["verdict"], "pass", "{r}");
             assert!(r["result"].to_string().contains(text), "{r}");
         }
     }
-    assert_eq!(exact(&app, &["back", "ios"]).unwrap()["verdict"], "pass");
-    let covered = exact(&app, &["press", "ios", "cover"]).unwrap();
+    assert_eq!(exact(app, &["back", "ios"]).unwrap()["verdict"], "pass");
+    let covered = exact(app, &["press", "ios", "cover"]).unwrap();
     assert_eq!(covered["verdict"], "pass", "{covered}");
-    let whole = exact(&app, &["show", "ios"]).unwrap();
+    let whole = exact(app, &["show", "ios"]).unwrap();
     assert!(
         !whole["result"].to_string().contains("\"Products\""),
         "{whole}"
     );
-    let hidden = exact(&app, &["show", "ios", "pending"]).unwrap();
+    let hidden = exact(app, &["show", "ios", "pending"]).unwrap();
     assert_eq!(hidden["exit_code"], 1, "{hidden}");
     assert_eq!(hidden["findings"][0]["id"], "session.refused", "{hidden}");
     assert!(hidden.to_string().contains("not visible"), "{hidden}");
     let wait = exact(
-        &app,
+        app,
         &[
             "wait", "ios", "pending", "--shows", "Products", "--within", "100",
         ],
@@ -450,9 +454,9 @@ fn routed_tabs_show_and_wait_follow_visible_content() {
         wait.to_string().contains("pending") && wait.to_string().contains("not visible"),
         "{wait}"
     );
-    let restored = exact(&app, &["press", "ios", "uncover"]).unwrap();
+    let restored = exact(app, &["press", "ios", "uncover"]).unwrap();
     assert_eq!(restored["verdict"], "pass", "{restored}");
-    let show = exact(&app, &["show", "ios", "pending"]).unwrap();
+    let show = exact(app, &["show", "ios", "pending"]).unwrap();
     assert_eq!(show["verdict"], "pass", "{show}");
 }
 
@@ -598,6 +602,12 @@ impl Drop for Fixture {
         }
         std::fs::remove_dir_all(&self.0).unwrap();
     }
+}
+
+fn staged_app(name: &str, check: &str) -> Fixture {
+    let path = std::env::temp_dir().join(format!("ex-ios-{check}-{}", std::process::id()));
+    exact_session::copy_app(&exact_apple_tool::root().join("apps").join(name), &path).unwrap();
+    Fixture(path)
 }
 
 fn tempfile_app(name: &str, contract: &str) -> Fixture {

@@ -6,5 +6,5 @@ gate = false
 platform = "macos"
 package = "exact-session-ios"
 paths = ["session/ios", "session/host", "engine", "apple", "scene", "apps/caltrain"]
-awaited = { reason = "The resident UIKit catalogue lacks Caltrain Home scene and appearance coverage.", until = "UIKit presents the Home scene with Canvas, Head, the region role and both appearance properties.", diagnostic = 'launch Caltrain: "UIKit cannot present [(0, \"accent_color\"), (11, \"color_scheme\"), (80, \"color_scheme\"), (253, \"color_scheme\")]; remove those styles or add their scene and applier translation"' }
+awaited = { reason = "Caltrain Home needs the Canvas surfaces its plan declares.", until = "The resident UIKit host presents the Home Canvas surfaces.", diagnostic = 'launch Caltrain: UIKit cannot present Canvas surface `glass` on plan node 29, surface `map` on plan node 95, surface `stack` on plan node 107, surface `stack` on plan node 156, surface `map` on plan node 268, surface `stack` on plan node 280, surface `stack` on plan node 329. Remove these nodes or use a host that presents their surfaces.' }
 reason = "Caltrain Home checks the calls and resulting station. Only the recorded UIKit presentation refusal is awaited."
