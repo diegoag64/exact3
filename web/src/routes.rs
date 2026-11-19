@@ -278,7 +278,7 @@ pub(crate) fn documents(plan: &Plan, exact_paths: bool) -> DocumentResult {
     }
     Ok((documents, serde_json::to_vec(&rows).unwrap()))
 }
-pub(crate) fn prelude(plan: &Plan) -> String {
+pub(crate) fn prelude(plan: &Plan, covered_in_head: bool) -> String {
     let mut names = vec![];
     for r in &plan.routes {
         for name in plan
@@ -304,10 +304,9 @@ pub(crate) fn prelude(plan: &Plan) -> String {
     let url = select_template(&url, "path-params", !names.is_empty());
     let url = select_template(&url, "query-params", !plan.query_params.is_empty());
     let url = select_template(&url, "fallback", plan.routes.iter().any(|r| r.notfound));
-    const COVERED: &str = "document.head.insertAdjacentHTML('beforeend','<style>[inert]{visibility:hidden}</style>');";
     format!(
         "{}const {{routeRows,paramNames,queryNames}}={};{}",
-        ["", COVERED][joined(plan) as usize],
+        crate::output::covering_script_if(joined(plan) && !covered_in_head),
         data.to_string().replace('<', "\\u003c"),
         url.lines().map(str::trim).collect::<String>()
     )
@@ -438,7 +437,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
     let mut js = format!(
         "{}const r=document.currentScript.parentElement;{}",
         crate::expr::SCRIPT_START,
-        prelude(plan)
+        prelude(plan, page.covered)
     );
     js.push_str("let nav;const routeTop=()=>nav;try{const d=routeURL(location.pathname+location.search,true);let depth=0,row=d.row;while(row.parent!==null){depth++;row=routeRows[row.parent];}nav=[d.row.notfound?1:depth,d.row.name,d.url,routeRows.find(r=>!r.notfound&&r.parent===null).name,paramNames.map(n=>d.params[n]),location.hash.slice(1)];if(location.pathname+location.search!==d.url)history.replaceState(history.state,'',d.url+location.hash);}catch(refusal){r.textContent=JSON.stringify(refusal);return;}const k='';");
     if expanded(plan) {

@@ -53,9 +53,6 @@ pub(crate) fn split(
     census: &mut Census,
 ) -> Result<Vec<String>, String> {
     let mut shells = Vec::new();
-    if !eligible(plan) {
-        return Ok(shells);
-    }
     let Some(source) = documents
         .iter()
         .filter_map(|(_, file)| files.get(file))
@@ -384,7 +381,7 @@ fn dynamic(
         .authored_tab_keys
         .clone_from(&plan.facts.authored_tab_keys);
     let prelude = if dynamic_url {
-        format!("{}const d=routeURL(location.pathname+location.search,true);const routeTop=()=>[0,d.row.name,d.url,'',paramNames.map(n=>d.params[n]||''),''];let nav;", crate::routes::prelude(plan))
+        format!("{}const d=routeURL(location.pathname+location.search,true);const routeTop=()=>[0,d.row.name,d.url,'',paramNames.map(n=>d.params[n]||''),''];let nav;", crate::routes::prelude(plan, false))
     } else {
         let mut entry = String::new();
         exact_runner::instance::value_json(&top(plan, runner)?, &mut entry);

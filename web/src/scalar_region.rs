@@ -115,7 +115,7 @@ pub(super) fn script(plan: &Plan, runner: &Runner<()>) -> Result<Option<String>,
         }
     }
     if !urls.is_empty() {
-        js.push_str(&crate::routes::prelude(plan));
+        js.push_str(&crate::routes::prelude(plan, false));
         js.push_str("const d=routeURL(location.pathname+location.search,true),routeTop=()=>[0,d.row.name,d.url,'',paramNames.map(n=>d.params[n]||''),''];");
         js.push_str(include_str!("route-href.js"));
         for (site, value) in urls {

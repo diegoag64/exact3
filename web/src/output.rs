@@ -1,19 +1,30 @@
 use crate::diagnostic::{refusal, IO};
+use crate::projection::{escape, Page};
 use exact_diag::Diagnostic;
 use exact_op::{Artifact, Outcome};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, path::Path};
 
-pub(crate) fn document(title: &str, lang: &str, content: &str, root_css: &str) -> String {
-    open_document(title, lang, content, root_css) + DOCUMENT_END
-}
-
+pub(crate) const COVERING_CSS: &str = "[inert]{visibility:hidden}";
 pub(crate) const DOCUMENT_END: &str = "</body></html>";
 
-pub(crate) fn open_document(title: &str, lang: &str, content: &str, root_css: &str) -> String {
-    format!("<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\"><title>{}</title><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><link rel=\"icon\" href=\"data:,\"><style>{root_css}body{{margin:0;font:1rem system-ui,sans-serif}}</style></head><body>{content}",
-        crate::projection::escape(lang), crate::projection::escape(title))
+pub(crate) fn covering_script_if(needed: bool) -> String {
+    if !needed {
+        return String::new();
+    }
+    format!("document.head.insertAdjacentHTML('beforeend','<style>{COVERING_CSS}</style>');")
+}
+
+pub(crate) fn open_document(title: &str, lang: &str, page: &Page, root_css: &str) -> String {
+    let title = page.head.title.as_deref().unwrap_or(title);
+    let description = if let Some(text) = &page.head.description {
+        let text = escape(text);
+        format!(r#"<meta name="description" content="{text}">"#)
+    } else {
+        String::new()
+    };
+    format!("<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\"><title>{}</title><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><link rel=\"icon\" href=\"data:,\"><style>{root_css}body{{margin:0;font:1rem system-ui,sans-serif}}</style>{description}</head><body>{}", escape(lang), escape(title), page.html)
 }
 
 pub(crate) fn publish(

@@ -109,7 +109,7 @@ pub(crate) fn script(
         js.push_str(prelude);
     }
     if routed {
-        js.push_str(&crate::routes::prelude(plan));
+        js.push_str(&crate::routes::prelude(plan, page.covered));
         js.push_str(&crate::routes::session(
             plan,
             development,

@@ -3,6 +3,7 @@ import {historyCommitTests} from './history-commits.mjs';
 import {historyTests} from './history.mjs';
 import {linksTests} from './links.mjs';
 import {coldStackTests} from './cold-stack.mjs';
+import {coveringTests} from './covering.mjs';
 import {forwardFallbackTests} from './forward-fallback.mjs';
 import {sameAddressFocusTests} from './same-address-focus.mjs';
 import {test, beforeAll, afterAll} from 'bun:test';
@@ -55,6 +56,7 @@ async function tab({cache=false,viewport=false}={}) {
 historyCommitTests({test,tab,afterAll});
 historyTests({test,tab});linksTests({test,tab});emittedTests({test,tab});keyboardTests({test,tab});
 coldStackTests({test,tab,afterAll});
+coveringTests({test,tab,afterAll});
 forwardFallbackTests({test,tab,afterAll});
 sameAddressFocusTests({test,tab,afterAll});
 tabStopTests({test,tab,afterAll});

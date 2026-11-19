@@ -15,32 +15,6 @@ pub(crate) fn enabled(plan: &Plan) -> bool {
         .iter()
         .any(|n| n.node_type == exact_kernel::NodeType::Head as u8)
 }
-pub(crate) fn document(
-    mut html: String,
-    head: &exact_runner::head::Head,
-) -> Result<String, String> {
-    if let Some(title) = &head.title {
-        let start = html
-            .find("<title>")
-            .ok_or("restore the document title seam")?;
-        let end = html[start..]
-            .find("</title>")
-            .ok_or("restore the document title closing tag")?
-            + start;
-        html.replace_range(start + 7..end, &crate::projection::escape(title));
-    }
-    if let Some(description) = &head.description {
-        html = crate::active::events::replace_once(
-            &html,
-            "</head>",
-            &format!(
-                "<meta name=\"description\" content=\"{}\"></head>",
-                crate::projection::escape(description)
-            ),
-        )?;
-    }
-    Ok(html)
-}
 pub(crate) fn wire(
     plan: &Plan,
     html: String,

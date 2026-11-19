@@ -13,6 +13,7 @@ pub(crate) struct Census {
     pub(crate) view_functions: crate::shapes::ViewFunctions,
     pub events_multiple: bool,
     pub regions: Option<serde_json::Value>,
+    pub split_regions: bool,
     pub development: bool,
     pub(crate) visit_excluded: crate::visit_writes::Excluded,
     pub emitted_live: bool,

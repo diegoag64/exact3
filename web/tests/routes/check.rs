@@ -443,7 +443,6 @@ fn seeded_routes_ceiling_refuses_growth() {
     ceiling(ROUTES_CHECK_CEILING);
     assert!(std::panic::catch_unwind(|| ceiling(ROUTES_CHECK_CEILING + 1)).is_err());
 }
-// The routed browser history table, retained context and acceptance seeds state their combined measured ceiling.
 // Native 8- and 64-entry cost trials, alternate selections and retirement seeds add 95 lines.
 // Scalar pop, duplicate visits, reload, authored markers and held input extend the same browser matrix.
 // Repeat restoration, recovery legs and seeded window counts extend the same matrix.
@@ -454,7 +453,6 @@ fn seeded_routes_ceiling_refuses_growth() {
 // The released Notes page checks the absent PATCH and the titles sent after a load or an edit.
 // Rollback, write-graph seeds and awaited destinations extend the browser matrix.
 // Tab keyboard journeys check native reachability in cold HTML and both publication modes.
-// The reload journey checks focus and its history receipt for a new visit at the same URL.
 const ROUTES_CHECK_CEILING: usize = 10281; // Awaited focus in nested fragments and direct shadow-root mounts.
 fn ceiling(lines: usize) {
     assert!(

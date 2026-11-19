@@ -408,6 +408,7 @@ fn prepare_inner(
     let mut document_files = std::collections::BTreeSet::new();
     let split_regions =
         options.fragment.is_none() && snapshot.is_none() && regions::eligible(&plan);
+    census.split_regions = !options.development && split_regions;
     let mut control_needs = BTreeMap::new();
     for (url, file) in &routes {
         census.mode_css.clear();
@@ -505,25 +506,26 @@ fn prepare_inner(
                 _ => "light dark",
             }
         });
-        if !page.control_needs.union.is_empty() {
-            control_needs.insert(file.clone(), page.control_needs);
-        }
         let mode_css = census.mode_css.values().cloned().collect::<String>();
         if census.shadow_edit.is_some() && !mode_css.is_empty() {
             census.edit_mode_css.insert(file.clone(), mode_css.clone());
         }
         let layout_css = census.layout_defaults.css() + &mode_css;
+        let covering = if page.covered {
+            output::COVERING_CSS
+        } else {
+            ""
+        };
         let html = match &options.fragment {
             None => {
-                let root_css = scheme.map_or_else(
-                    || format!("{root_css}{layout_css}"),
-                    |scheme| format!("{root_css}{layout_css}html{{color-scheme:{scheme}}}"),
-                );
-                head::document(
-                    output::open_document(title, lang, &page.html, &root_css),
-                    &page.head,
+                let mut root_css = format!("{root_css}{layout_css}{covering}");
+                if let Some(scheme) = scheme {
+                    root_css.push_str(&format!("html{{color-scheme:{scheme}}}"));
+                }
+                projection::props::document(
+                    &plan,
+                    output::open_document(title, lang, &page, &root_css),
                 )
-                .and_then(|html| projection::props::document(&plan, html))
                 .map_err(|why| {
                     refusal(
                         diagnostic::STATIC,
@@ -558,6 +560,9 @@ fn prepare_inner(
             )
         })?;
 
+        if !page.control_needs.union.is_empty() {
+            control_needs.insert(file.clone(), page.control_needs);
+        }
         for (path, range) in page.elements {
             elements.insert(format!("{url}#{path}"), range);
         }
@@ -584,7 +589,7 @@ fn prepare_inner(
             *bytes = serde_json::to_vec(&rows).unwrap();
         }
     }
-    if !options.development && options.fragment.is_none() && snapshot.is_none() {
+    if census.split_regions {
         let shells = regions::split(&plan, &routes, &mut files, census).map_err(|why| {
             refusal(
                 diagnostic::STATIC,
@@ -611,9 +616,11 @@ fn prepare_inner(
             bytes.extend_from_slice(output::DOCUMENT_END.as_bytes());
         }
     }
-    files
-        .entry("404.html".into())
-        .or_insert_with(|| document("Not found", lang, "<h1>Not found</h1>").into_bytes());
+    files.entry("404.html".into()).or_insert_with(|| {
+        let mut page = projection::Page::default();
+        page.html.push_str("<h1>Not found</h1>");
+        (output::open_document("Not found", lang, &page, "") + output::DOCUMENT_END).into_bytes()
+    });
     if options.development {
         let table = provenance::Provenance {
             version: 1,
@@ -722,10 +729,6 @@ fn routes(plan: &crate::plan::Plan) -> Result<Vec<(String, String)>, Box<Diagnos
         routes.push((url.to_string(), file));
     }
     Ok(routes)
-}
-
-pub(crate) fn document(title: &str, lang: &str, content: &str) -> String {
-    output::document(title, lang, content, "")
 }
 
 #[cfg(test)]

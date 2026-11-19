@@ -741,8 +741,10 @@ test('a covered pin mounts its child when the route is revealed', async () => {
         expect({ covered, attached: dev ? null : attached, state, errors }).toEqual({
           covered: true, attached: dev ? null : 0, state: 'roomy', errors: [],
         });
+        const childMode = () => child.evaluate(node => [getComputedStyle(node).rowGap, node.dataset.exactMode]);
+        const revealed = ['8px', 'density=roomy'];
         await page.getByTestId('other').click();
-        expect(await child.evaluate(node => [getComputedStyle(node).rowGap, node.dataset.exactMode])).toEqual(['8px', 'density=roomy']);
+        expect(await childMode()).toEqual(revealed);
         expect(await parent.evaluate(node => !!node.closest('[inert]'))).toBe(false);
         expect(errors).toEqual([]);
         if (!dev) {
@@ -754,9 +756,11 @@ test('a covered pin mounts its child when the route is revealed', async () => {
             await route.fulfill({ response, body: html.replace(anchor, "if(child.getAttribute('data-exact-mode')") });
           }, { times: 1 });
           await page.goto(new URL('/?covered-seed', server.url).href);
-          const seeded = await parent.evaluate(node => !!node.closest('[inert]'));
-          expect(seeded).toBe(false);
-          expect(() => expect(seeded).toBe(covered)).toThrow();
+          await page.getByTestId('flip').click({ timeout: 3000 });
+          await page.getByTestId('other').click();
+          const seeded = await childMode();
+          expect(seeded).toEqual(['4px', 'density=compact']);
+          expect(() => expect(seeded).toEqual(revealed)).toThrow();
         }
         console.log(name, dev, 'covered pin revealed');
       } catch (error) {

@@ -36,6 +36,7 @@ pub(crate) struct Page {
     pub(crate) view_helpers: crate::expr::Helpers,
     pub viewport_reads: Option<exact_runner::viewport_reads::Reads>,
     pub root_height: bool,
+    pub covered: bool,
     pub paired_shadow: bool,
     pub head: exact_runner::head::Head,
     pub elements: BTreeMap<String, Range>,
@@ -49,6 +50,7 @@ struct Context<'a> {
     routes: &'a [(String, String)],
     census: &'a mut crate::census::Census,
     live: bool,
+    outlet: Option<&'a str>,
     ids: Vec<String>,
 }
 
@@ -118,6 +120,11 @@ pub(crate) fn project(
             &handlers,
         ));
     }
+    let covers = live
+        && census.fragment.is_none()
+        && !census.split_regions
+        && plan.router.is_some()
+        && crate::routes::joined(plan);
     let mut context = Context {
         plan,
         map,
@@ -125,6 +132,7 @@ pub(crate) fn project(
         routes,
         census,
         live,
+        outlet: None,
         ids: runner
             .kernel()
             .roots()
@@ -146,6 +154,10 @@ pub(crate) fn project(
     };
     for (index, root) in runner.kernel().roots().iter().enumerate() {
         let node = runner.kernel().node(*root).expect("A kernel root exists");
+        context.outlet = node
+            .props
+            .str(PropId::NavigationKey)
+            .filter(|_| covers && node.props.str(PropId::NavigationBack).is_some());
         emit(node, &index.to_string(), runner, &mut page, &mut context)?;
     }
     if live {
@@ -240,6 +252,7 @@ fn emit_checked(
         routes,
         census,
         live,
+        outlet,
         ids,
     } = context;
     let site = runner
@@ -356,6 +369,15 @@ fn emit_checked(
                         node.node_type,
                         NodeType::Text | NodeType::SvgText | NodeType::SvgTSpan
                     ) => {}
+                PropId::NavigationKey
+                    if namespace == nodes::HTML
+                        && outlet.is_some_and(|key| value.as_str() != Some(key)) =>
+                {
+                    page.covered = true;
+                    if node.props.bool(PropId::Inert) != Some(true) {
+                        attrs.push_str(" inert");
+                    }
+                }
                 PropId::NavigationKey => {}
                 PropId::SemanticTag => {}
                 PropId::NavigationBack if value.as_str() == Some("") => {}
