@@ -202,6 +202,21 @@ totals; the residual has no independent growth ceiling. A retained one-byte seed
 passes consistent attribution through the production ratchet and requires both
 total ceilings to refuse it.
 
+The unused-feature device ratchet compares stripped executables with a
+current-main control built with the same Rust toolchain and iOS SDK. Keep the
+control in a separate output directory and set `EXACT_IMAGE_MAIN_PRODUCTS`
+to its capture. Each app's entry includes `executable`, `link_map`,
+`executable_bytes` and the `content_sha256` printed by the ratchet. The check
+requires equal executable and Mach-O section sizes and the same live symbol
+names and sizes. It ignores the `LC_UUID` payload. Moving a line is fine when
+the changed bytes are in the line or column fields of Rust source-location
+records. These are 24-byte anonymous linker atoms in `__DATA_CONST,__const`
+with a rebased pointer to a Rust filename.
+With a stored digest alone, the check requires content identity. If it
+refuses, inspect the reported sections and symbols. Rebuild a separate
+control if its capture is stale, and keep optional code in link units
+selected by the plan when it adds bytes or symbols.
+
 ```sh
 cargo test -p exact-apple-tool --test ratchets current_device_products_stay_within_their_ceilings -- --ignored
 cargo test -p exact-apple-tool --test resident token_edits_link_no_device_release_bytes -- --ignored

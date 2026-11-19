@@ -1,111 +1,366 @@
 use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+    process::Command,
+};
 
-pub fn digest(bytes: &[u8]) -> Result<String, String> {
-    let mut bytes = bytes.to_vec();
-    let word = |bytes: &[u8], at: usize| -> Result<u32, String> {
-        Ok(u32::from_le_bytes(
-            bytes
-                .get(at..at + 4)
-                .ok_or("truncated Mach-O; rebuild the device product")?
-                .try_into()
-                .unwrap(),
-        ))
-    };
-    if word(&bytes, 0)? != 0xfeedfacf {
-        return Err("expected a little-endian 64-bit Mach-O; build a device product".into());
+type Comparison<T> = Result<T, String>;
+
+fn field<const N: usize>(bytes: &[u8], at: usize) -> Comparison<[u8; N]> {
+    bytes
+        .get(at..at + N)
+        .map(|field| field.try_into().unwrap())
+        .ok_or_else(|| "truncated Mach-O; rebuild the device product".into())
+}
+
+fn word(bytes: &[u8], at: usize) -> Comparison<u32> {
+    Ok(u32::from_le_bytes(field(bytes, at)?))
+}
+
+fn quad(bytes: &[u8], at: usize) -> Comparison<u64> {
+    Ok(u64::from_le_bytes(field(bytes, at)?))
+}
+
+#[derive(Clone, Copy)]
+struct Section {
+    address: u64,
+    size: u64,
+    offset: Option<usize>,
+}
+
+impl Section {
+    fn file_offset(self, address: u64, length: u64) -> Option<usize> {
+        let delta = address.checked_sub(self.address)?;
+        (delta.checked_add(length)? <= self.size).then_some(self.offset? + delta as usize)
     }
-    let commands = word(&bytes, 16)?;
-    let end = 32usize
-        .checked_add(word(&bytes, 20)? as usize)
-        .filter(|end| *end <= bytes.len())
-        .ok_or("invalid Mach-O load commands; rebuild the device product")?;
-    let (mut at, mut found) = (32usize, false);
-    for _ in 0..commands {
-        let command = word(&bytes, at)?;
-        let size = word(&bytes, at + 4)? as usize;
-        if size < 8 || at.checked_add(size).is_none_or(|next| next > end) {
-            return Err("invalid Mach-O command; rebuild the device product".into());
+
+    fn contains_offset(self, at: usize) -> bool {
+        self.offset
+            .is_some_and(|start| at >= start && ((at - start) as u64) < self.size)
+    }
+}
+
+struct Image {
+    bytes: Vec<u8>,
+    sections: BTreeMap<String, Section>,
+}
+
+impl Image {
+    fn read(mut bytes: Vec<u8>) -> Comparison<Self> {
+        if word(&bytes, 0)? != 0xfeedfacf {
+            return Err("expected a little-endian 64-bit Mach-O; build a device product".into());
         }
-        if command == 0x1b {
-            if found || size != 24 {
-                return Err("expected one LC_UUID; rebuild the device product".into());
+        let commands = word(&bytes, 16)?;
+        let end = 32usize
+            .checked_add(word(&bytes, 20)? as usize)
+            .filter(|end| *end <= bytes.len())
+            .ok_or("invalid Mach-O load commands; rebuild the device product")?;
+        let (mut at, mut found) = (32usize, false);
+        let mut sections = BTreeMap::new();
+        for _ in 0..commands {
+            let command = word(&bytes, at)?;
+            let size = word(&bytes, at + 4)? as usize;
+            if size < 8 || at.checked_add(size).is_none_or(|next| next > end) {
+                return Err("invalid Mach-O command; rebuild the device product".into());
             }
-            bytes[at + 8..at + 24].fill(0);
-            found = true;
+            match command {
+                0x1b => {
+                    if found || size != 24 {
+                        return Err("expected one LC_UUID; rebuild the device product".into());
+                    }
+                    bytes[at + 8..at + 24].fill(0);
+                    found = true;
+                }
+                0x19 => {
+                    for (name, section) in
+                        Self::segment_sections(&bytes[at..at + size], bytes.len())?
+                    {
+                        if sections.insert(name, section).is_some() {
+                            return Err(
+                                "duplicate Mach-O section; rebuild the device product".into()
+                            );
+                        }
+                    }
+                }
+                _ => {}
+            }
+            at += size;
         }
-        at += size;
+        if !found || at != end || sections.is_empty() {
+            return Err(
+                "expected one LC_UUID, complete commands and sections; rebuild the device product"
+                    .into(),
+            );
+        }
+        Ok(Self { bytes, sections })
     }
-    if !found || at != end {
-        return Err(
-            "expected one LC_UUID and complete commands; rebuild the device product".into(),
-        );
+
+    fn segment_sections(command: &[u8], file_len: usize) -> Comparison<Vec<(String, Section)>> {
+        const HEADER: usize = 72;
+        const RECORD: usize = 80;
+        let count = word(command, 64)? as usize;
+        if command.len() != HEADER + RECORD * count {
+            return Err("invalid Mach-O segment size; rebuild the device product".into());
+        }
+        fn name(bytes: &[u8]) -> Comparison<&str> {
+            let end = bytes
+                .iter()
+                .position(|byte| *byte == 0)
+                .unwrap_or(bytes.len());
+            std::str::from_utf8(&bytes[..end]).map_err(|error| error.to_string())
+        }
+        let mut result = Vec::new();
+        for record in command[HEADER..].chunks_exact(RECORD) {
+            let key = format!("{},{}", name(&record[16..32])?, name(&record[..16])?);
+            let address = quad(record, 32)?;
+            let size = quad(record, 40)?;
+            let offset = match word(record, 64)? & 0xff {
+                // S_ZEROFILL, S_GB_ZEROFILL, S_THREAD_LOCAL_ZEROFILL have no file bytes.
+                1 | 0xc | 0x12 => None,
+                _ => {
+                    let offset = word(record, 48)? as usize;
+                    if (offset as u64)
+                        .checked_add(size)
+                        .is_none_or(|end| end > file_len as u64)
+                    {
+                        return Err(format!(
+                            "section {key} exceeds file; rebuild the device product"
+                        ));
+                    }
+                    Some(offset)
+                }
+            };
+            result.push((
+                key,
+                Section {
+                    address,
+                    size,
+                    offset,
+                },
+            ));
+        }
+        Ok(result)
     }
-    Ok(format!("{:x}", Sha256::digest(bytes)))
+
+    fn section_at(&self, offset: usize) -> &str {
+        self.sections
+            .iter()
+            .find(|(_, section)| section.contains_offset(offset))
+            .map_or("outside sections", |(name, _)| name)
+    }
+
+    fn location_fields(&self, path: &Path, symbols: &[Symbol<'_>]) -> Comparison<BTreeSet<usize>> {
+        let Some(data) = self.sections.get("__DATA_CONST,__const") else {
+            return Ok(BTreeSet::new());
+        };
+        let output = Command::new("xcrun")
+            .args(["dyld_info", "-fixups"])
+            .arg(path)
+            .output()
+            .map_err(|error| error.to_string())?;
+        if !output.status.success() {
+            return Err(format!(
+                "read dyld fixups for {}: {}",
+                path.display(),
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+        let mut rebases = BTreeMap::new();
+        let fixups = std::str::from_utf8(&output.stdout).map_err(|error| error.to_string())?;
+        for line in fixups.lines() {
+            let fields: Vec<_> = line.split_whitespace().collect();
+            if let ["__DATA_CONST", "__const", address, "rebase", target] = fields.as_slice() {
+                rebases.insert(hex(address)?, hex(target)?);
+            }
+        }
+        let mut fields = BTreeSet::new();
+        for symbol in symbols {
+            // The pinned Rust compiler emits a 24-byte anonymous atom: a rebased
+            // string pointer, its length, then two u32s for the line and column.
+            if symbol.size != 24 || !symbol.name.starts_with(b"l_anon.") {
+                continue;
+            }
+            let Some(offset) = data.file_offset(symbol.address, symbol.size) else {
+                continue;
+            };
+            let Some(&target) = rebases.get(&symbol.address) else {
+                continue;
+            };
+            let length = quad(&self.bytes, offset + 8)?;
+            let filename = self
+                .sections
+                .iter()
+                .filter(|(key, _)| key.starts_with("__TEXT,"))
+                .find_map(|(_, section)| section.file_offset(target, length))
+                .map(|start| &self.bytes[start..start + length as usize]);
+            if offset % 8 == 0
+                && filename.is_some_and(|name| {
+                    name.ends_with(b".rs") && name.iter().all(|&byte| byte.is_ascii_graphic())
+                })
+                && word(&self.bytes, offset + 16)? != 0
+                && word(&self.bytes, offset + 20)? != 0
+            {
+                fields.insert(offset + 16);
+            }
+        }
+        Ok(fields)
+    }
 }
 
-#[cfg(target_os = "macos")]
-#[test]
-fn product_identity_refuses_code_and_constants_and_accepts_uuid_only() {
-    use std::{fs, process::Command};
-    let out = exact_apple_tool::root().join("target/lane/product-identity-seeds");
-    fs::create_dir_all(&out).unwrap();
-    let mut products = vec![];
-    for (name, code) in [
-        ("base", "int main(void) { return 0; }"),
-        (
-            "function",
-            "int added_function(void) { return 7; } int main(void) { return 0; }",
-        ),
-        (
-            "constant",
-            "const char added_constant[] = \"extra constant\"; int main(void) { return 0; }",
-        ),
-    ] {
-        let source = out.join(format!("{name}.c"));
-        let product = out.join(name);
-        fs::write(&source, code).unwrap();
-        let compiled = Command::new("xcrun")
-            .args([
-                "--sdk",
-                "iphoneos",
-                "clang",
-                "-target",
-                "arm64-apple-ios16.0",
-                "-Oz",
-                "-Wl,-no_adhoc_codesign",
-            ])
-            .arg(&source)
-            .arg("-o")
-            .arg(&product)
-            .output()
-            .unwrap();
-        assert!(
-            compiled.status.success(),
-            "{}",
-            String::from_utf8_lossy(&compiled.stderr)
-        );
-        assert!(Command::new("xcrun")
-            .arg("strip")
-            .arg(&product)
-            .status()
-            .unwrap()
-            .success());
-        products.push(fs::read(product).unwrap());
-    }
-    let baseline = digest(&products[0]).unwrap();
-    for (kind, bytes) in ["function", "constant"].into_iter().zip(&products[1..]) {
-        assert_ne!(
-            digest(bytes).unwrap(),
-            baseline,
-            "{kind} seed must be refused"
-        );
-        eprintln!("product identity refuses added {kind}");
-    }
-    let mut uuid = products[0].clone();
-    let mut at = 32;
-    while u32::from_le_bytes(uuid[at..at + 4].try_into().unwrap()) != 0x1b {
-        at += u32::from_le_bytes(uuid[at + 4..at + 8].try_into().unwrap()) as usize;
-    }
-    uuid[at + 8] ^= 1;
-    assert_eq!(digest(&uuid).unwrap(), baseline, "UUID alone must pass");
+#[derive(Clone, Copy)]
+struct Symbol<'a> {
+    address: u64,
+    size: u64,
+    name: &'a [u8],
 }
+
+fn hex(value: &str) -> Comparison<u64> {
+    value
+        .strip_prefix("0x")
+        .and_then(|value| u64::from_str_radix(value, 16).ok())
+        .ok_or_else(|| format!("expected a hexadecimal address or size, got {value:?}"))
+}
+
+fn symbols(map: &[u8]) -> Comparison<Vec<Symbol<'_>>> {
+    // A literal symbol name can contain arbitrary bytes. Compare them losslessly.
+    let mut lines = map.split(|&byte| byte == b'\n');
+    if !lines.any(|line| line == b"# Symbols:") {
+        return Err("link map lacks live symbols; rebuild the device product".into());
+    }
+    let mut symbols = Vec::new();
+    for line in lines
+        .skip(1)
+        .take_while(|line| !line.starts_with(b"# ") && !line.is_empty())
+    {
+        let mut fields = line.splitn(3, |&byte| byte == b'\t');
+        let (Some(address), Some(size), Some(name)) = (
+            fields.next(),
+            fields.next(),
+            fields.next().and_then(|rest| {
+                let close = rest.iter().position(|&byte| byte == b']')?;
+                rest[close + 1..].strip_prefix(b" ")
+            }),
+        ) else {
+            return Err(format!(
+                "invalid live symbol row: {:?}; rebuild the device product",
+                String::from_utf8_lossy(line)
+            ));
+        };
+        let number = |bytes| {
+            hex(std::str::from_utf8(bytes)
+                .map_err(|error| error.to_string())?
+                .trim())
+        };
+        symbols.push(Symbol {
+            address: number(address)?,
+            size: number(size)?,
+            name,
+        });
+    }
+    if symbols.is_empty() {
+        return Err("link map has no live symbols; rebuild the device product".into());
+    }
+    Ok(symbols)
+}
+
+fn symbol_counts<'a>(symbols: &[Symbol<'a>]) -> BTreeMap<(&'a [u8], u64), usize> {
+    let mut counts = BTreeMap::new();
+    for symbol in symbols {
+        *counts.entry((symbol.name, symbol.size)).or_default() += 1;
+    }
+    counts
+}
+
+pub fn digest(bytes: &[u8]) -> Comparison<String> {
+    Ok(format!(
+        "{:x}",
+        Sha256::digest(Image::read(bytes.to_vec())?.bytes)
+    ))
+}
+
+pub struct Artifact<'a> {
+    pub executable: &'a Path,
+    pub link_map: &'a Path,
+}
+
+pub fn compare(control: Artifact<'_>, candidate: Artifact<'_>) -> Comparison<String> {
+    let read = |path| fs::read(path).map_err(|error| format!("read {path:?}: {error}"));
+    let before = Image::read(read(control.executable)?)?;
+    let after = Image::read(read(candidate.executable)?)?;
+    let before_map = read(control.link_map)?;
+    let after_map = read(candidate.link_map)?;
+    let before_symbols = symbols(&before_map)?;
+    let after_symbols = symbols(&after_map)?;
+    let mut failures = Vec::new();
+    if before.bytes.len() != after.bytes.len() {
+        failures.push(format!(
+            "executable size {} -> {} bytes",
+            before.bytes.len(),
+            after.bytes.len()
+        ));
+    }
+    for name in before
+        .sections
+        .keys()
+        .chain(after.sections.keys())
+        .collect::<BTreeSet<_>>()
+    {
+        let was = before.sections.get(name).map(|section| section.size);
+        let now = after.sections.get(name).map(|section| section.size);
+        if was != now {
+            failures.push(format!("section {name} size {was:?} -> {now:?} bytes"));
+        }
+    }
+    let was = symbol_counts(&before_symbols);
+    let now = symbol_counts(&after_symbols);
+    for &(name, size) in was.keys().chain(now.keys()).collect::<BTreeSet<_>>() {
+        let was = was.get(&(name, size)).copied().unwrap_or(0);
+        let now = now.get(&(name, size)).copied().unwrap_or(0);
+        if was != now {
+            let kind = if now > was { "added" } else { "removed" };
+            failures.push(format!(
+                "{kind} symbol {} ({size} bytes, {} entries)",
+                String::from_utf8_lossy(name),
+                was.abs_diff(now)
+            ));
+        }
+    }
+    if !failures.is_empty() {
+        return Err(failures.join("\n"));
+    }
+    if before.bytes == after.bytes {
+        return Ok("content-identical".into());
+    }
+
+    let was = before.location_fields(control.executable, &before_symbols)?;
+    let now = after.location_fields(candidate.executable, &after_symbols)?;
+    let mut allowed = 0;
+    let mut outside = BTreeMap::new();
+    let mut first = None;
+    for (offset, (a, b)) in before.bytes.iter().zip(&after.bytes).enumerate() {
+        if a == b {
+            continue;
+        }
+        let field = offset & !7;
+        if was.contains(&field) && now.contains(&field) {
+            allowed += 1;
+        } else {
+            *outside.entry(after.section_at(offset)).or_insert(0) += 1;
+            first.get_or_insert(offset);
+        }
+    }
+    if let Some(first) = first {
+        return Err(format!(
+            "bytes differ outside source locations: {outside:?}; first file offset {first:#x}"
+        ));
+    }
+    Ok(format!(
+        "same size and symbols; {allowed} bytes of source locations differ (__DATA_CONST,__const)"
+    ))
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[path = "identity_tests.rs"]
+mod tests;

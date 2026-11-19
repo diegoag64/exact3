@@ -43,10 +43,18 @@ final class HostListener {
     deinit { accepting?.cancel(); reading?.cancel(); if client >= 0 { Darwin.close(client) }; if server >= 0 { Darwin.close(server) }; exact_host_free(state) }
     func settled(_ done: @escaping () -> Void) {
         DispatchQueue.main.async { [self] in
-            host.layoutIfNeeded(); host.take()
+            host.layoutIfNeeded()
+            host.take()
+
 #if ALERTS
-            if host.dialogues.moving {DispatchQueue.main.asyncAfter(deadline:.now()+0.01) {self.settled(done)};return}
+            if host.dialogues.moving {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) {
+                    self.settled(done)
+                }
+                return
+            }
 #endif
+
             if host.acknowledgement == nil { done() }
             else { host.afterPresentation = { [self] in host.afterPresentation = nil; done() } }
         }
@@ -177,8 +185,12 @@ final class HostListener {
                             var address = target
                             if exact_host_alert_action(state, session, &address) { host.hostWitness.delivered() }
                         }
-                    }, finished: finish) { platform = true; return }
+                    }, finished: finish) {
+                        platform = true
+                        return
+                    }
 #endif
+
                     guard let control = host.views[node.uint32Value] as? UIControl else {
                         rejectWrongKind("press", target, "use the test id of a control"); return
                     }
@@ -220,10 +232,16 @@ final class HostListener {
                 field.text = action["text"] as? String; field.sendActions(for: .editingChanged); platform = true
             } else if action["back"] as? Bool == true {
 #if NAVIGATION
-                if let nav = host.navigation.values.first, nav.viewControllers.count > 1 { nav.popViewController(animated: false); platform = true }
-                else { _ = exact_session_back(host.session!); _ = exact_session_run(host.session!) }
+                if let nav = host.navigation.values.first, nav.viewControllers.count > 1 {
+                    nav.popViewController(animated: false)
+                    platform = true
+                } else {
+                    _ = exact_session_back(host.session!)
+                    _ = exact_session_run(host.session!)
+                }
 #else
-                _ = exact_session_back(host.session!); _ = exact_session_run(host.session!)
+                _ = exact_session_back(host.session!)
+                _ = exact_session_run(host.session!)
 #endif
             } else if let target = action["inputTarget"] as? String, action.keys.contains("scroll") {
                 // Move UIKit's scroll view and flush the offset captured by its delegate.
@@ -336,13 +354,16 @@ final class HostListener {
                     guard let view = host.views[id] as? SceneImageView, let node = snapshot.node(id) else { return nil }
                     var row = view.readback()
                     row["sceneSource"] = stringBytes { exact_images_snapshot_source(snapshot.raw, id, $0) }
-                    row["node"] = id; row["sceneSize"] = [node.width, node.height]
+                    row["node"] = id
+                    row["sceneSize"] = [node.width, node.height]
                     return row
                 }
                 try JSONSerialization.data(withJSONObject: rows).write(to: URL(fileURLWithPath: path + ".images.json"), options: .atomic)
             }
 #endif
-            var bytes = try JSONSerialization.data(withJSONObject: value); bytes.append(10)
+
+            var bytes = try JSONSerialization.data(withJSONObject: value)
+            bytes.append(10)
             try FileHandle(fileDescriptor: client, closeOnDealloc: false).write(contentsOf: bytes)
         } catch { NSLog("listener answer refused: %@", String(describing: error)) }
     }

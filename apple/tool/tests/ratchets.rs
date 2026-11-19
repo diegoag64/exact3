@@ -223,6 +223,7 @@ fn unchanged_feature_free_product(
     product: &build::Product,
 ) -> Result<Option<exact_apple_tool::ledger::Ledger>> {
     use sha2::{Digest, Sha256};
+    use std::{fs, path::Path};
     let stored: serde_json::Value = serde_json::from_str(include_str!("images/main-products.json"))
         .map_err(|error| error.to_string())?;
     let control = std::env::var_os("EXACT_IMAGE_MAIN_PRODUCTS")
@@ -232,12 +233,11 @@ fn unchanged_feature_free_product(
         .map(|text| serde_json::from_str::<serde_json::Value>(&text))
         .transpose()
         .map_err(|error| error.to_string())?;
-    let baseline = control
-        .as_ref()
-        .and_then(|products| products.get(app))
+    let captured = control.as_ref().and_then(|products| products.get(app));
+    let baseline = captured
         .or_else(|| stored.get(app))
         .ok_or_else(|| format!("{app} has no device baseline; record its product"))?;
-    let bytes = std::fs::read(&product.executable).map_err(|e| e.to_string())?;
+    let bytes = fs::read(&product.executable).map_err(|e| e.to_string())?;
     let digest = identity::digest(&bytes)?;
     let recorded_bytes = baseline["executable_bytes"]
         .as_u64()
@@ -249,23 +249,58 @@ fn unchanged_feature_free_product(
         "{app}: executable {} bytes, bundle {} bytes; content sha256 {digest}, baseline {recorded_digest}; raw sha256 {:x}",
         product.executable_bytes, product.bundle_bytes, Sha256::digest(&bytes)
     );
-    if product.executable_bytes != recorded_bytes || digest != recorded_digest {
-        return Err(format!(
-            "{app} changes unused-feature release payload (LC_UUID excluded): executable {} bytes, baseline {recorded_bytes}, difference {:+} bytes; select optional link units by use",
-            product.executable_bytes,
-            product.executable_bytes as i64 - recorded_bytes as i64
-        ).into());
+    if captured.is_none() {
+        if product.executable_bytes != recorded_bytes || digest != recorded_digest {
+            return Err(format!(
+                "{app} changes the stored executable ({} bytes, baseline {recorded_bytes}); compare against a separate current-main device capture with EXACT_IMAGE_MAIN_PRODUCTS",
+                product.executable_bytes
+            ).into());
+        }
+        eprintln!("{app}: content-identical to the stored device baseline (LC_UUID excluded)");
+        return Ok(None);
     }
-    eprintln!("{app}: content-identical to the device baseline (LC_UUID excluded)");
-    // A byte-identical current-main product also supplies its pre-strip symbol attribution.
-    // Local symbol folding may differ from a recorded ledger without changing shipped bytes.
-    baseline["link_map"]
-        .as_str()
-        .map(|path| {
-            let map = std::fs::read(path).map_err(|e| e.to_string())?;
-            exact_apple_tool::ledger::of_link_map(&map, product.executable_bytes)
-        })
-        .transpose()
+
+    let reference_path = |field| {
+        baseline[field]
+            .as_str()
+            .map(Path::new)
+            .ok_or_else(|| format!("{app} device capture needs {field}; rebuild the control"))
+    };
+    let executable = reference_path("executable")?;
+    let link_map = reference_path("link_map")?;
+    let product_map = product
+        .bundle
+        .parent()
+        .ok_or("product has no build directory")?
+        .join("link.map");
+    for (reference, candidate) in [
+        (executable, product.executable.as_path()),
+        (link_map, product_map.as_path()),
+    ] {
+        let canonical =
+            |path| fs::canonicalize(path).map_err(|error| format!("read {path:?}: {error}"));
+        if canonical(reference)? == canonical(candidate)? {
+            return Err(format!("{app}: control and candidate share {reference:?}; build them into separate directories").into());
+        }
+    }
+    let reference_bytes = fs::read(executable).map_err(|error| error.to_string())?;
+    if reference_bytes.len() as u64 != recorded_bytes
+        || identity::digest(&reference_bytes)? != recorded_digest
+    {
+        return Err(format!(
+            "{app}: control executable differs from its capture; rebuild current main"
+        )
+        .into());
+    }
+    let accepted = identity::compare(
+        identity::Artifact { executable, link_map },
+        identity::Artifact { executable: &product.executable, link_map: &product_map },
+    ).map_err(|error| format!("{app} changes unused-feature release payload:\n{error}\nInspect the changed sections and select optional link units by use."))?;
+    eprintln!("{app}: {accepted} (LC_UUID excluded)");
+
+    // Use the qualified control's pre-strip attribution for the component ceilings.
+    let map = fs::read(link_map).map_err(|error| error.to_string())?;
+    exact_apple_tool::ledger::of_link_map(&map, recorded_bytes).map(Some)
 }
 
 #[path = "ratchet_inputs/identity.rs"]

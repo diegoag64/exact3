@@ -4,6 +4,12 @@ use exact_engine_interim::{Answering, Declared, Interim};
 use exact_image_api::*;
 use exact_scene_images as scene;
 use std::collections::BTreeMap;
+
+#[doc(hidden)]
+pub const SEED_DUPLICATE: u8 = 1;
+#[doc(hidden)]
+pub const SEED_KEEP_CLEARED: u8 = 2;
+
 pub struct ImageScene {
     pub producer: scene::Producer,
     session: u64,
@@ -128,7 +134,9 @@ impl ImageScene {
             })
             .unwrap_or(false)
     }
-    /// Tests seed duplicate sizes and retention of cleared sizes on this path.
+
+    /// `SEED` is 0 in a product. The acceptance tests run `SEED_DUPLICATE` and
+    /// `SEED_KEEP_CLEARED` through the same path.
     pub fn sizes<S: Answering, const SEED: u8>(
         &self,
         engine: &mut Interim<S>,
@@ -144,7 +152,8 @@ impl ImageScene {
                     if size.session != self.session {
                         return Verdict::WrongSession;
                     }
-                    let present = !size.source.is_empty(); // An empty source clears the dimensions.
+                    // An empty source clears the dimensions.
+                    let present = !size.source.is_empty();
                     let measured = if present {
                         [size.width, size.height]
                             .iter()
@@ -184,7 +193,8 @@ impl ImageScene {
                         continue;
                     }
                     let dimensions = present.then_some((size.width, size.height));
-                    if seen // Check conflicts even for unchanged dimensions.
+                    // Check conflicts even for unchanged dimensions.
+                    if seen
                         .insert(size.node, dimensions)
                         .is_some_and(|old| old != dimensions)
                     {
@@ -238,10 +248,6 @@ impl ImageScene {
         })
     }
 }
-#[doc(hidden)]
-pub const SEED_DUPLICATE: u8 = 1;
-#[doc(hidden)]
-pub const SEED_KEEP_CLEARED: u8 = 2;
 
 /// A hostless image host drives the same companion that the Apple session selects.
 pub struct Imaged<S: Answering = Declared> {
