@@ -1,6 +1,10 @@
 import {fileImports, fileSystem, refusal, refuse} from './file-layer.mjs';
 
 const absent = 0xffffffffffffffffn;
+// The least time between two allowance reads that no refusal asked for. The allowance moves
+// with the origin's other storage and the browser's quota, never with the store's own
+// writes, and neither changes at a commit's rate; a read under way costs a commit 0.2 ms.
+const stale = 1000;
 const kinds = [null, 'KeyOutOfBounds', 'ReservedKey', 'BatchOutOfBounds', 'Superseded', 'Busy',
   'Full', 'HostFailure', 'NotAByteStore', 'UnsupportedFormat', 'CannotRecover'];
 function uint(value, max = absent) {
@@ -9,7 +13,7 @@ function uint(value, max = absent) {
 }
 export function serve(scope, makeFiles = fileSystem, imports = fileImports) {
   const directory = makeFiles(scope);
-  let files, wasm, handle, rows, remaining, preparation;
+  let files, wasm, handle, rows, remaining, preparation, read;
   const view = (ptr, count) => new Uint8Array(wasm.memory.buffer, ptr >>> 0, count >>> 0);
   const fields = () => new BigUint64Array(wasm.memory.buffer, wasm.details(handle) >>> 0, 3);
   const host = {
@@ -75,6 +79,7 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports) {
         return null;
       }
       await files.load(wasm.pool());
+      read = performance.now();
       check(destroy ? wasm.destroy(handle) : wasm.open(handle, epoch), !destroy);
       served();
       if (!destroy) return files.info;
@@ -174,10 +179,13 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports) {
         scope.postMessage({id, ok: false, refusal: refusal(error)});
       }
       preparation = undefined;
-      // The allowance is read again after each reply but an accepted commit's, off the
-      // next request's path, and before the next request when this one met a refusal,
-      // which may be the quota's. Read after a commit it costs the next one 0.4 ms.
-      const fresh = (refused || data?.op !== 'commit') && files?.refresh().catch(() => {});
+      // The allowance is read again before the next request when this one met a refusal,
+      // which may be the quota's, and after another reply but an accepted commit's once
+      // the last read is `stale`, off the next request's path.
+      const now = performance.now();
+      if (!files || !(refused || (data?.op !== 'commit' && now - read >= stale))) return;
+      read = now;
+      const fresh = files.refresh().catch(() => {});
       if (refused) await fresh;
     });
   };

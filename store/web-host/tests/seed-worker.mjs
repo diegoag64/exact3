@@ -16,13 +16,30 @@ if (defect === 'stale-lookup') {
   };
 }
 const memoryScope = {navigator};
-// An origin with a quota the page sets, which holds this store and nothing else.
-const quota = {limit: 0, refused: 0};
+// The worker's clock, which a test stops and moves. A seeded clock is a second later at
+// each reading, so every read of the allowance looks a second old.
+let clock;
+const now = performance.now.bind(performance);
+performance.now = () => defect === 'quota-stale' ? (clock = (clock ?? 0) + 1000) : clock ?? now();
+// The allowance reads the worker began: all of them, and those begun while a commit the
+// page announced was still owed its reply.
+const reads = {started: 0, pending: 0};
+const commits = new Set();
+let owed = 0, readAt = 0;
+const began = () => {
+  reads.started++;
+  if (owed) reads.pending++;
+  readAt = performance.now();
+};
+const estimate = navigator.storage.estimate?.bind(navigator.storage);
+if (estimate) navigator.storage.estimate = () => (began(), estimate());
+// An origin with a quota the page sets, which holds this store and what else the page says.
+const quota = {limit: 0, refused: 0, other: 0};
 let refusedLast = false;
 const charged = () => [...current?.handles.values() ?? []].reduce((sum, handle) => sum + handle.getSize(), 0);
 const quotaScope = {FileSystemFileHandle, navigator: {storage: {
   getDirectory: () => navigator.storage.getDirectory(),
-  estimate: async () => ({quota: quota.limit, usage: charged()}),
+  estimate: async () => (began(), {quota: quota.limit, usage: charged() + quota.other}),
 }}};
 const browserFiles = fileSystem(defect === 'memory' ? memoryScope : defect?.startsWith('quota') ? quotaScope : self);
 const volatileFiles = fileSystem(memoryScope);
@@ -169,6 +186,10 @@ serve({
     }
     refusedLast = defect === 'quota-refused' && (!reply.ok || reply.preparation !== undefined);
     self.postMessage(reply, transfers);
+    const commit = commits.delete(reply.id);
+    if (commit && owed) owed--;
+    // A worker that reads again after an accepted commit's reply too.
+    if (defect === 'quota-commit' && commit && reply.ok && performance.now() - readAt >= 1000) current.refresh();
   },
 }, makeFiles, imports);
 
@@ -176,7 +197,16 @@ self.onmessage = async event => {
   const {data} = event;
   if (data.op === 'quota') {
     if (data.limit) quota.limit = data.limit;
+    if (data.other) quota.other = data.other;
     self.postMessage({id: data.id, ok: true, value: quota.refused});
+  } else if (data.op === 'clock') {
+    clock = (clock ?? now()) + data.add;
+    self.postMessage({id: data.id, ok: true, value: null});
+  } else if (data.op === 'reads') {
+    // Answers the counts since the last asking, and takes the number of commits to come.
+    self.postMessage({id: data.id, ok: true, value: {...reads, ...(data.held && {allowance: current.info.allowance})}});
+    reads.started = reads.pending = 0;
+    owed = data.commits ?? 0;
   } else if (data.op === 'probe') {
     const files = await browserFiles(data.name, true);
     try {
@@ -228,6 +258,7 @@ self.onmessage = async event => {
     self.postMessage({id: data.id, held: true});
   } else {
     if (data.count) counts = {calls: {}, copies: 0, bytes: 0, readBytes: 0};
+    if (data.op === 'commit') commits.add(data.id);
     dispatch(event);
   }
 };

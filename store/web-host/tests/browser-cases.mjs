@@ -643,8 +643,10 @@ async function quota(name, seed, between) {
     }
     if (accepted < 40) throw Error(`quota floor: ${accepted} puts accepted`);
     await store.call('quota', {limit: 4 * limit});
-    // An accepted call that is no commit reads the figure again after its reply.
+    // An accepted call that is no commit, a second after the last read, reads the figure
+    // again after its reply.
     if (between) {
+      await store.call('clock', {add: 1000});
       await store.call('maintain');
       if (!(await put(key)).ok) throw Error('a raised quota was not read between calls');
     }
@@ -654,6 +656,75 @@ async function quota(name, seed, between) {
     await met('raised quota');
     await store.call('close');
     return accepted;
+  } finally { store.stop(); }
+}
+
+// When the worker reads its allowance (INTERFACE.md, "Sequencing"): at open; awaited after
+// a refusal; and after another reply only when the last read is a second old, never after
+// an accepted commit's. `real` runs the browser's own estimate and clock, and then moves
+// the clock; the other legs run an origin and a clock the page sets throughout.
+async function allowanceReads(name, seed, real) {
+  const store = worker(seed);
+  const put = key => store.send('commit', {bytes: batch(edits(key, 1, contents(9))), strict: true});
+  const commits = 64, other = 10_000;
+  try {
+    if (!real) {
+      await store.call('quota', {limit: 1 << 20});
+      await store.call('clock', {add: 0});
+    }
+    await store.call('reads');
+    const began = performance.now();
+    await open(store, name, 1n);
+    const opened = (await store.call('reads', {commits})).started;
+    if (opened < 1) throw Error('the allowance was not read at open');
+    // The contract's cadence: one maintenance call after each commit. The page posts the
+    // whole run at once, so until the last commit is answered one is queued or under way.
+    const run = await Promise.all(Array.from({length: commits}, (_, key) => [put(key), store.send('maintain', {count: true})]).flat());
+    const elapsed = performance.now() - began;
+    let quiet = 0;
+    for (const [index, reply] of run.entries()) {
+      if (!reply.ok || reply.preparation) throw Error(`the run's call ${index} was refused`);
+      const {write, truncate, flush} = reply.counts?.calls ?? {};
+      if (index % 2 && reply.value === false && !write && !truncate && !flush) quiet++;
+    }
+    if (quiet < commits) throw Error(`maintenance floor: ${quiet} of ${commits} calls changed no file`);
+    const ran = await store.call('reads');
+    // The page's time since before the open bounds the worker's since its read at open.
+    if (ran.pending > (real ? Math.floor(elapsed / 1000) : 0)) {
+      throw Error(`an allowance read began on a commit's path: ${ran.pending} in ${commits} commits`);
+    }
+    // The reads begun since the last asking, and the figure the worker answers the module.
+    const reads = async () => Object.values(await store.call('reads', {held: true}));
+    const [, , before] = await reads();
+    if (real) {
+      // The browser's estimate, read once more a second later on the worker's clock.
+      await store.call('clock', {add: 1000});
+      await reads();
+      await store.call('maintain');
+      const [started, , figure] = await reads();
+      same([started, typeof figure], [1, 'bigint'], 'a second later the browser\'s estimate is read once');
+      await store.call('close');
+      return {opened, run: ran};
+    }
+    // The origin's other storage grows. The next reply other than an accepted commit's
+    // that comes 1,000 ms after the last read begins the read that sees it.
+    await store.call('quota', {other});
+    await store.call('clock', {add: 999});
+    same(await store.call('maintain'), false, 'maintenance within the second');
+    same(await reads(), [0, 0, before], 'the allowance was read again within a second of the last read');
+    await store.call('clock', {add: 1});
+    if (!(await put(commits)).ok) throw Error('a commit a second after the last read was refused');
+    same((await reads())[0], 0, 'an accepted commit\'s reply began an allowance read');
+    same(await store.call('maintain'), false, 'maintenance a second after the last read');
+    const [started, , seen] = await reads();
+    if (seen !== before - BigInt(other)) throw Error('the origin\'s other usage was not seen a second after the last read');
+    same(started, 1, 'reads a second after the last read');
+    // A refusal is followed by a read before the next request, whatever the clock says.
+    await store.call('quota', {other: 2 * other});
+    same((await store.send('commit', {bytes: batch([]), strict: 1})).refusal?.kind, 'HostFailure', 'a commit without a durability');
+    same(await reads(), [1, 0, before - BigInt(2 * other)], 'the allowance read before the request after a refusal');
+    await store.call('close');
+    return {opened, run: ran};
   } finally { store.stop(); }
 }
 
@@ -697,6 +768,13 @@ export async function browserCases(expected) {
   faults.push(await seeded(() => quota('quota-once-seed', 'quota-once'), 'a raised quota was never seen'));
   await quota('quota-between', 'quota', true);
   faults.push(await seeded(() => quota('quota-refused-seed', 'quota-refused', true), 'a raised quota was not read between calls'));
+  const reads = {
+    platform: await allowanceReads('reads-platform', 'none', true),
+    set: await allowanceReads('reads-set', 'quota'),
+  };
+  faults.push(await seeded(() => allowanceReads('reads-stale-seed', 'quota-stale'), 'an allowance read began on a commit\'s path'));
+  faults.push(await seeded(() => allowanceReads('reads-commit-seed', 'quota-commit'), 'an accepted commit\'s reply began an allowance read'));
+  faults.push(await seeded(() => allowanceReads('reads-refused-seed', 'quota-refused'), 'the origin\'s other usage was not seen a second after the last read'));
   await interruptedRewrite();
   await reopen('reopen-close', undefined, false);
   await reopen('reopen-kill', undefined, true);
@@ -721,7 +799,7 @@ export async function browserCases(expected) {
     same(late, [`${storeName('lost-free')}/p3`, `${storeName('recovery-refusals')}/p0`], 'a name was made after the first open');
     same(names.removed, [], 'a name was removed');
     if (names.made < 300) throw Error(`name floor: ${names.made} names made at first opens`);
-    return {faults, maintenance, writers, opfs, fallback, batches, names: {made: names.made, late: late.length, busy, admitted, removed: 0, handed: names.handed, emptied: names.emptied}};
+    return {faults, maintenance, writers, opfs, fallback, batches, reads, names: {made: names.made, late: late.length, busy, admitted, removed: 0, handed: names.handed, emptied: names.emptied}};
   } finally { store.stop(); memory.stop(); }
 }
 

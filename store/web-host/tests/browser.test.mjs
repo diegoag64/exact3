@@ -95,9 +95,15 @@ for (const engine of ['chromium', 'firefox', 'webkit']) {
         expect(result.checks[build].names.admitted).toBeGreaterThanOrEqual(40);
         for (const fault of ['the pool at its bound did not recover after the take-back',
           'an admitted call met the quota', 'a raised quota was never seen',
-          'a raised quota was not read between calls']) {
+          'a raised quota was not read between calls', 'an allowance read began on a commit\'s path',
+          'an accepted commit\'s reply began an allowance read',
+          'the origin\'s other usage was not seen a second after the last read']) {
           expect(result.checks[build].faults).toContain(fault);
         }
+        // In 64 commits, each followed by a maintenance call, no allowance read began on a
+        // commit's path, with the browser's own estimate and clock and with the page's.
+        expect(result.checks[build].reads.platform.run.pending).toBe(0);
+        expect(result.checks[build].reads.set).toEqual({opened: 1, run: {started: 0, pending: 0}});
       }
       console.log(`${engine} browser checks ${JSON.stringify(result)} ${(performance.now() - started).toFixed(1)} ms`);
     } finally {
