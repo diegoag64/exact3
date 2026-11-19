@@ -11,7 +11,7 @@ use exact_engine_api::{
     Answered, CallFailure, CapabilityInfo, Cause, Engine, Event, Question, Reply, Ticket, Verdict,
     Viewport, Work,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 /// Work as a carrier records it. An app call is kept as work whose method is [`CALL`] and
 /// whose URL is its source, its body its arguments, so that it is ticketed, waited on,
@@ -19,6 +19,10 @@ use std::path::{Path, PathBuf};
 /// is asked it.
 type Seen = Work<CapabilityInfo>;
 pub(crate) const CALL: &str = "call";
+struct Abandoned {
+    capability: CapabilityInfo,
+    why: api::Requested,
+}
 /// A call to ask the carrier: the engine it came from (see [`State::called`]), its ticket,
 /// source and arguments.
 pub(crate) struct Asked {
@@ -52,7 +56,15 @@ impl<C: Clone> Books<C> {
     fn take<E: Carries<Capability = C>>(
         &mut self,
         engine: &mut E,
+        generation: Option<u64>,
     ) -> (Vec<Seen>, Vec<Ticket>, Vec<Ticket>) {
+        let info = |capability: &C| {
+            let mut info = E::info(capability);
+            if let Some(generation) = generation {
+                info.generation = generation;
+            }
+            info
+        };
         let mut released = vec![];
         for w in engine.take_work() {
             let Work {
@@ -64,7 +76,7 @@ impl<C: Clone> Books<C> {
                 body,
                 forced,
             } = w;
-            let info = E::info(&capability);
+            let info = info(&capability);
             let seen = Work {
                 capability: info.clone(),
                 target,
@@ -80,7 +92,7 @@ impl<C: Clone> Books<C> {
         }
         let mut calls = vec![];
         for call in engine.take_calls() {
-            let info = E::info(&call.capability);
+            let info = info(&call.capability);
             let seen = Work {
                 capability: info.clone(),
                 target: call.target,
@@ -139,6 +151,15 @@ pub(crate) struct State<E: Engine> {
     /// moves nothing (LLP 1172.005 E12): its checkpoint is the one before it.
     digests: Vec<(u64, u64)>,
     books: Books<E::Capability>,
+    /// The interim host calls Reopen to relaunch before it replays its own journal.
+    pub(super) hosted_replay: bool,
+    /// Before the first restore, keep the engine's native release generation.
+    restore_generation: Option<u64>,
+    abandoned: HashMap<Ticket, HashMap<u64, Abandoned>>,
+    #[cfg(test)]
+    generation_seed: Option<tests::GenerationSeed>,
+    #[cfg(test)]
+    authorization_counts: std::cell::Cell<[usize; 4]>,
     /// Released and cancelled since an engine client's last take.
     work: Vec<Seen>,
     cancelled: Vec<Ticket>,
@@ -185,6 +206,13 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             ignore_cursor: false,
             digests,
             books,
+            hosted_replay: false,
+            restore_generation: None,
+            abandoned: HashMap::new(),
+            #[cfg(test)]
+            generation_seed: None,
+            #[cfg(test)]
+            authorization_counts: std::cell::Cell::new([0; 4]),
             work,
             cancelled,
             name,
@@ -245,19 +273,20 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                 Ok(answered) => Answer::Answered(answered),
                 Err(verdict) => Answer::Verdict(verdict),
             },
-            // The engine judges a capability this session issued; one it did not is refused.
             Op::Answer {
                 capability,
                 reply: r,
-            } => match self.books.held.get(&capability.ticket) {
-                Some((held, seen)) if seen.capability == capability => {
+            } => match self.authorize(&capability) {
+                Ok(held) => {
                     let held = held.clone();
                     self.books.outstanding.remove(&capability.ticket);
                     reply = Some(r.clone());
                     Answer::Verdict(self.engine.deliver(&held, r))
                 }
-                Some(_) => Answer::Verdict(Verdict::WrongSession),
-                None => Answer::Verdict(Verdict::UnknownCapability),
+                Err(Verdict::StaleGeneration) => {
+                    return Ok(Answer::Verdict(Verdict::StaleGeneration));
+                }
+                Err(verdict) => Answer::Verdict(verdict),
             },
             Op::TakeWork => Answer::Work(std::mem::take(&mut self.work)),
             Op::TakeCancelled => Answer::Tickets(std::mem::take(&mut self.cancelled)),
@@ -338,6 +367,52 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         }
         Ok(answer)
     }
+
+    fn authorize(&self, claimed: &CapabilityInfo) -> Result<&E::Capability, Verdict> {
+        let same_holder = |expected: &CapabilityInfo| {
+            claimed.session == expected.session
+                && claimed.owner == expected.owner
+                && claimed.kind == expected.kind
+        };
+        #[cfg(test)]
+        use tests::AuthorizationStep;
+        #[cfg(test)]
+        self.count_authorization(AuthorizationStep::Held);
+        let held = self.books.held.get(&claimed.ticket);
+        if let Some((authority, seen)) = held.filter(|(_, seen)| same_holder(&seen.capability)) {
+            #[cfg(test)]
+            self.count_authorization(AuthorizationStep::Compare);
+            if claimed.generation == seen.capability.generation {
+                return Ok(authority);
+            }
+        }
+        let archived_ticket = || {
+            #[cfg(test)]
+            self.count_authorization(AuthorizationStep::Archive);
+            self.abandoned.get(&claimed.ticket)
+        };
+        #[cfg(test)]
+        if self.generation_seed == Some(tests::GenerationSeed::LookupArchiveTwice) {
+            std::hint::black_box(archived_ticket());
+        }
+        let abandoned = archived_ticket().and_then(|releases| {
+            #[cfg(test)]
+            self.count_authorization(AuthorizationStep::ArchivedGeneration);
+            releases.get(&claimed.generation)
+        });
+        if abandoned.is_some_and(|release| same_holder(&release.capability)) {
+            return Err(Verdict::StaleGeneration);
+        }
+        Err(held.map_or(Verdict::UnknownCapability, |_| Verdict::WrongSession))
+    }
+
+    #[cfg(test)]
+    fn count_authorization(&self, step: tests::AuthorizationStep) {
+        let mut counts = self.authorization_counts.get();
+        counts[step as usize] += 1;
+        self.authorization_counts.set(counts);
+    }
+
     /// Journal the turns the last request caused, and take the work they released.
     fn absorb(&mut self, mut reply: Option<Reply>) {
         let turns = self.engine.turns(self.turns());
@@ -372,7 +447,8 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                 last.1 = before.difference(&self.shown).cloned().collect();
             }
         }
-        let (released, cancelled, calls) = self.books.take(&mut self.engine);
+        let (released, cancelled, calls) =
+            self.books.take(&mut self.engine, self.restore_generation);
         self.work.extend(released);
         self.cancelled.extend(cancelled);
         self.asked.extend(calls);
@@ -472,13 +548,18 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         let message = format!("no checkpoint {id} on this session's journal");
         let (n, cursor) =
             (self.located(id)).ok_or(Refused::new(Code::UnknownCheckpoint, message))?;
-        self.restored(n, cursor)
+        self.restored(n, cursor, (!self.hosted_replay).then_some(id))
     }
     /// [`State::rebuild`] from the app's files as they stood at turn `n` and between-turn
     /// call `cursor`: the design as opened, which the replay's token edits write again, and
     /// the source as opened with the typed edits before `cursor` applied, which the replay
     /// skips. Each file is written back as it was when the replay is refused.
-    fn restored(&mut self, n: usize, cursor: usize) -> Result<Answer, Refused> {
+    fn restored(
+        &mut self,
+        n: usize,
+        cursor: usize,
+        restore: Option<&str>,
+    ) -> Result<Answer, Refused> {
         let not = |message: String| Refused::new(Code::NotReproduced, message);
         let outside = "the session's edits changed its app, and a session outside the app's `.exact` directory keeps no copy of it";
         let source = self.app.as_ref().map(|app| app.join("app.contract"));
@@ -522,7 +603,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         for (_, path, _, _, at) in &files {
             write(path, at)?;
         }
-        let rebuilt = self.rebuild(n, cursor);
+        let rebuilt = self.rebuild(n, cursor, restore);
         for (typed, path, opened, written, _) in files {
             if rebuilt.is_err() {
                 write(&path, &written)?;
@@ -583,7 +664,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         let opened = kept.as_ref().map_or(before.clone(), |k| k.0.clone());
         self.source = Some((opened, before));
         self.between.push((self.journal.len(), op.clone()));
-        match self.restored(self.journal.len(), self.between.len()) {
+        match self.restored(self.journal.len(), self.between.len(), None) {
             Ok(_) => Ok(Answer::StyleSet(Ok(edit.diff))),
             Err(r) => {
                 self.between.pop();
@@ -609,26 +690,39 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
     }
     /// Replay to turn `n` and between-turn call `cursor`, from the app the engine's maker
     /// reads, and take the result if it reproduces the journal.
-    fn rebuild(&mut self, n: usize, cursor: usize) -> Result<Answer, Refused> {
+    fn rebuild(
+        &mut self,
+        n: usize,
+        cursor: usize,
+        restore: Option<&str>,
+    ) -> Result<Answer, Refused> {
         let not = |message: String| Refused::new(Code::NotReproduced, message);
-        let (fresh, books) = self.replay(n, cursor).map_err(not)?;
-        let (mut was, now) = (self.engine.turns(0), fresh.turns(0));
-        was.truncate(n);
+        let (fresh, mut books) = self.replay(n, cursor).map_err(not)?;
+        let (was, now) = (self.engine.turns(0), fresh.turns(0));
+        let (prefix, suffix) = was.split_at(n.min(was.len()));
         let changed = "; the app or the engine changed since";
-        if let Some(i) = (0..n.max(now.len())).find(|&i| was.get(i) != now.get(i)) {
-            let (now, was) = (now.get(i), was.get(i));
+        if let Some(i) = (0..n.max(now.len())).find(|&i| prefix.get(i) != now.get(i)) {
+            let (now, was) = (now.get(i), prefix.get(i));
             return Err(not(format!(
                 "turn {i} replays as {now:?}, not {was:?}{changed}"
             )));
         }
-        let old = |t| self.books.held.get(t).map(|h| &h.1);
-        if let Some((t, (_, seen))) = books.held.iter().find(|(t, h)| old(t) != Some(&h.1)) {
+        for (t, (_, seen)) in &mut books.held {
+            let old = self.books.held.get(t);
+            if let Some((previous, released)) = old {
+                if seen.capability == E::info(previous) {
+                    seen.capability.generation = released.capability.generation;
+                    if seen == released {
+                        continue;
+                    }
+                }
+            }
             return Err(not(format!(
                 "request {t} replays as {seen:?}, not {:?}{changed}",
-                old(t)
+                old.map(|h| &h.1)
             )));
         }
-        let url = was.last().map_or(String::new(), |t| t.url.clone());
+        let url = prefix.last().map_or(String::new(), |t| t.url.clone());
         if fresh.url() != url {
             return Err(not(format!(
                 "the replay ends at {}, not {url}{changed}",
@@ -636,6 +730,32 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             )));
         }
         let board = self.replay_board(cursor)?;
+        if let Some(checkpoint) = restore {
+            let latest = self.restore_generation.unwrap_or_else(|| {
+                self.books
+                    .held
+                    .values()
+                    .map(|(_, work)| work.capability.generation)
+                    .max()
+                    .unwrap_or(1)
+            });
+            let generation = latest.checked_add(1).ok_or_else(|| {
+                not("the session used all release generations; start a new session".into())
+            })?;
+            for release in self.abandoned_requests(&books, n, suffix, checkpoint) {
+                self.abandoned
+                    .entry(release.capability.ticket)
+                    .or_default()
+                    .insert(release.capability.generation, release);
+            }
+            let generation = Some(generation);
+            #[cfg(test)]
+            let generation = match self.generation_seed {
+                Some(tests::GenerationSeed::KeepStamp) => self.restore_generation,
+                _ => generation,
+            };
+            self.restore_generation = generation;
+        }
         self.board = board;
         (self.engine, self.books) = (fresh, books);
         self.state_schema = None;
@@ -693,7 +813,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                     Op::SetStyle { .. } | Op::Studio { .. } => {}
                     _ => unreachable!("only presentation operations and edits are recorded"),
                 }
-                books.take(&mut engine);
+                books.take(&mut engine, None);
             }
             if i == n {
                 break;
@@ -719,7 +839,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                     return Err(format!("turn {i}'s input was not recorded"))
                 }
             }
-            books.take(&mut engine);
+            books.take(&mut engine, None);
         }
         Ok((engine, books))
     }

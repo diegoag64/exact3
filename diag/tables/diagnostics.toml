@@ -25,7 +25,7 @@
 # 41: a control with no name, or `press` on no control, does not compile: two
 # reasons a control has no name and one for `press` (LLP 1172.024 V11).
 [budget]
-ids = 42 # Inherited-dial computation adds one diagnostic to the 41 admitted ids.
+ids = 43 # A reply for a release abandoned by restore has its own refusal.
 
 [[diagnostic]]
 id = "cli.missing-verb"
@@ -349,6 +349,23 @@ rule = """
 The engine answers each input, delivery and question with a verdict, and
 refuses a URL no route matches. Anything but acceptance is reported with the
 engine's verdict and its fix; a refused input commits nothing.
+"""
+
+[[diagnostic]]
+id = "session.stale-generation"
+layer = "session"
+class = "finding"
+severity = "error"
+title = "The restore abandoned this request's release"
+rule = """
+A host or client holding a request capability across a restore can get this
+finding when it delivers a reply for an abandoned release. A restore keeps
+releases in its replayed prefix. `exact answer <ticket>` selects the current
+capability when it runs. The CLI command alone cannot produce this refusal.
+
+Discard the old reply and use `exact requests` to find current work. A reused
+ticket may name a new request with its own reply. `exact why <ticket>` shows
+the restore that abandoned the old release.
 """
 
 [[diagnostic]]

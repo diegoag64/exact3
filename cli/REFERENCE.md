@@ -1527,7 +1527,7 @@ Arguments:
 Global flags: --json, --strict, --help.
 Side effects: none.
 Progress: none. Cancellation: instant.
-Refusals: session.no-app, session.not-running, session.conflicting-arguments, session.refused, and the parser's.
+Refusals: session.no-app, session.not-running, session.conflicting-arguments, session.refused, session.stale-generation, and the parser's.
 `exact explain <id>` explains a refusal.
 ```
 

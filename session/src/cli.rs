@@ -589,6 +589,15 @@ pub fn answer(request: &Request) -> Outcome {
         let ticket = capability.ticket;
         match verdict(client, Op::Answer { capability, reply })? {
             Verdict::Accepted => settle(client, from),
+            Verdict::StaleGeneration => Err(record(
+                ids::SESSION_STALE_GENERATION,
+                format!("answering {ticket}: the session abandoned this release by restoring a checkpoint"),
+                Fix::command(
+                    "Discard the old reply. Find a current request and answer it with its own reply.",
+                    Applicability::MachineApplicable,
+                    ["exact", "requests"],
+                ),
+            )),
             v => Err(engine_refused(&format!("answering {ticket}"), v)),
         }
     })

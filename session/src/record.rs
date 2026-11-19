@@ -1,7 +1,7 @@
 //! The record's reader (LLP 1172.025 A3): each turn the journal holds, with what the
 //! engine's provenance adds, as `record` prints it; and `why`, answered from those
-//! records and nothing else. Neither runs a turn nor moves a checkpoint.
-use super::{Entry, State};
+//! records and the session's restore history. Neither runs a turn nor moves a checkpoint.
+use super::{Abandoned, Books, Entry, State};
 use crate::api::Op;
 use crate::api::{Absent, Excluded, Mount, Noded};
 use crate::api::{Cited, Code, Commit, Handler, How, Input, Issued, Range, Recorded};
@@ -9,6 +9,7 @@ use crate::api::{Refused, Requested, Settled, Stated, Why, Written};
 use crate::{Provenance, Resolved};
 use exact_engine_api::{Answered, Cause, Event, Question, Reply, Turn, Verdict};
 use exact_engine_interim::{Declaration, Detail};
+use std::collections::HashMap;
 
 /// What `why` answers today, for a refusal to name.
 const ANSWERS: &str = "`why` answers a request ticket (`<n>`, or `<session>/<n>`), a state path, or a node by test id or `node <n>`";
@@ -252,19 +253,128 @@ impl<E: crate::Carries + Resolved + Provenance> State<E> {
             .find_map(|k| self.engine.declared(k, target))
     }
 
+    /// Retain the provenance of releases removed from the journal by this restore.
+    pub(super) fn abandoned_requests(
+        &self,
+        retained: &Books<E::Capability>,
+        n: usize,
+        suffix: &[Turn],
+        checkpoint: &str,
+    ) -> Vec<Abandoned> {
+        let mut omitted: HashMap<_, _> = self
+            .books
+            .held
+            .iter()
+            .filter(|(ticket, _)| !retained.held.contains_key(ticket))
+            .map(|(&ticket, (_, seen))| (ticket, (seen, None)))
+            .collect();
+        if omitted.is_empty() {
+            return vec![];
+        }
+        for (i, turn) in suffix.iter().enumerate() {
+            let i = n + i;
+            for ticket in &turn.released {
+                if let Some((_, origin @ None)) = omitted.get_mut(ticket) {
+                    let detail = self.engine.detail(turn.index).unwrap_or_default();
+                    let (input, handler) = self.input(i, &turn.cause, &detail);
+                    let cursor = self.between.iter().filter(|(at, _)| *at <= i).count();
+                    let issued = Cited {
+                        turn: turn.index,
+                        checkpoint: self.checkpoint_at(i + 1, cursor),
+                        input,
+                    };
+                    *origin = Some((issued, handler));
+                }
+            }
+        }
+        let restored = Cited {
+            turn: n as u64,
+            checkpoint: checkpoint.into(),
+            input: Input::Other {
+                kind: "restore".into(),
+            },
+        };
+        omitted
+            .into_iter()
+            .map(|(ticket, (seen, origin))| {
+                let (issued, handler) = origin.unwrap_or_else(|| {
+                    let issued = Cited {
+                        turn: self.turns(),
+                        checkpoint: self.checkpoint(),
+                        input: Input::Other {
+                            kind: "release without a recorded turn".into(),
+                        },
+                    };
+                    (issued, Handler::Absent)
+                });
+                let why = Requested {
+                    ticket,
+                    issued,
+                    handler,
+                    from: self.declared_target(&seen.target),
+                    settled: Some(Settled {
+                        how: How::Cancelled,
+                        by: restored.clone(),
+                        because: format!("abandoned generation {}", seen.capability.generation),
+                    }),
+                };
+                Abandoned {
+                    capability: seen.capability.clone(),
+                    why,
+                }
+            })
+            .collect()
+    }
+
     /// `why <subject>`, from the whole record.
     pub(super) fn why(&mut self, subject: &str) -> Result<Why, String> {
-        let all = self.record(&Range::Since(None)).map_err(|r| r.message)?;
-        let ticket = match subject.split_once('/') {
-            Some((session, n)) if n.parse::<u64>().is_ok() && session != self.name => {
-                let mine = &self.name;
-                let theirs =
-                    format!("request {n} is session {session}'s, not this session's ({mine})");
-                return Err(format!("{theirs}; ask `why` in that session's app"));
+        let ticket_ref = |s: &str| -> Option<(u64, Option<u64>)> {
+            match s.split_once('@') {
+                Some((ticket, generation)) => {
+                    Some((ticket.parse().ok()?, Some(generation.parse().ok()?)))
+                }
+                None => Some((s.parse().ok()?, None)),
             }
-            Some((_, n)) => n.parse::<u64>().ok(),
-            None => subject.parse::<u64>().ok(),
         };
+        let (session, reference) = match subject.split_once('/') {
+            Some((session, reference)) => (Some(session), reference),
+            None => (None, subject),
+        };
+        let requested = ticket_ref(reference);
+        let qualified = requested.is_some_and(|(_, generation)| generation.is_some());
+        let found = |e: &mut E| match e.sync(Question::Find {
+            test_id: subject.into(),
+        }) {
+            Ok(Answered::Node(node)) => node,
+            _ => None,
+        };
+        if let Some(node) = qualified.then(|| found(&mut self.engine)).flatten() {
+            let all = self.record(&Range::Since(None)).map_err(|r| r.message)?;
+            return self.node(&all, subject, node);
+        }
+        if let Some(session) = session.filter(|&s| requested.is_some() && s != self.name) {
+            let mine = &self.name;
+            let theirs =
+                format!("request {reference} is session {session}'s, not this session's ({mine})");
+            return Err(format!("{theirs}; ask `why` in that session's app"));
+        }
+        let ticket =
+            requested.and_then(|(ticket, generation)| generation.is_none().then_some(ticket));
+        if let Some((ticket, generation)) = requested {
+            if let Some(releases) = self.abandoned.get(&ticket) {
+                let release = match generation {
+                    Some(generation) => releases.get(&generation),
+                    None => releases
+                        .iter()
+                        .max_by_key(|(generation, _)| *generation)
+                        .map(|(_, release)| release),
+                };
+                if let Some(release) = release {
+                    return Ok(Why::Request(release.why.clone()));
+                }
+            }
+        }
+        let all = self.record(&Range::Since(None)).map_err(|r| r.message)?;
         let node = subject
             .strip_prefix("node ")
             .and_then(|n| n.parse::<u32>().ok());
@@ -272,17 +382,11 @@ impl<E: crate::Carries + Resolved + Provenance> State<E> {
             || all
                 .iter()
                 .any(|t| t.writes.iter().any(|w| w.path == subject));
-        let found = |e: &mut E| match e.sync(Question::Find {
-            test_id: subject.into(),
-        }) {
-            Ok(Answered::Node(node)) => node,
-            _ => None,
-        };
         match (ticket, node) {
             (Some(t), _) => request(&all, t, |target| self.declared_target(target)),
             (None, Some(node)) => self.node(&all, subject, node),
             (None, None) if path => self.state(&all, subject),
-            (None, None) => match found(&mut self.engine) {
+            (None, None) => match (!qualified).then(|| found(&mut self.engine)).flatten() {
                 Some(node) => self.node(&all, subject, node),
                 None if self.engine.excluded(subject).is_some() => self.absent(&all, subject),
                 None => self.state(&all, subject),

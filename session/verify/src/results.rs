@@ -242,7 +242,7 @@ impl Checks {
         walked
             .varied
             .push("late, duplicate, and newer-first delivery through the one-shot door".into());
-        let detail = format!("{} late schedules, {} duplicate deliveries, {} newer-first pairs and {} retired-capability deliveries", self.late, self.duplicates, self.pairs, self.retired);
+        let mut detail = format!("{} late schedules, {} duplicate deliveries, {} newer-first pairs and {} retired-capability deliveries", self.late, self.duplicates, self.pairs, self.retired);
         if let Some(why) = &self.violation {
             return Claim::unknown(Fact::SingleResults, "a Contract completion step that selects a held capability and can deliver it twice or after supersession".into(), format!("{why}; {detail}"));
         }
@@ -256,7 +256,10 @@ impl Checks {
                 Err(why) => return Claim::unknown(
                     Fact::SingleResults, format!("a replayable restore delivery ({why})"), detail,
                 ),
-                Ok(None) => {}
+                Ok(None) => {
+                    detail.push_str("; one restore replay refused the old release as StaleGeneration");
+                    walked.fixed.push("The restore delivery uses the session's Answer operation. A Contract completion step for a held capability is still missing.".into());
+                }
             }
         }
         if let Some(why) = &self.gaps {
@@ -380,7 +383,7 @@ impl Restart {
                     self.older, self.newer, before, after,
                 )),
                 (Answer::Verdict(Verdict::Accepted), _, _) => Some(format!("the session accepted a retired reply for {} after it restored and opened {}", self.target, self.newer)),
-                (Answer::Verdict(Verdict::Cancelled | Verdict::Consumed | Verdict::UnknownCapability | Verdict::WrongSession | Verdict::StaleGeneration), Ok(before), Ok(after)) if before == after => None,
+                (Answer::Verdict(Verdict::StaleGeneration), Ok(before), Ok(after)) if before == after => None,
                 (result, _, _) => return Err(format!("the restore replay did not settle as an unchanged refusal: {result:?}")),
             };
             Ok((changed, false))

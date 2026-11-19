@@ -1,37 +1,79 @@
 //! The session's diagnostic ids, each produced by its fixture through the built `exact`:
 //! the fixture's `command` lines run in a copy of its input, each `exact` line as one
-//! process and each `cp <from> <to>` as a copy. Every line but the last passes; the last
+//! process and each `cp <from> <to>` as a copy. Comments describe additional fixture
+//! steps. Every command but the last passes; the last
 //! gives exactly the fixture's record, from a verb whose row lists it. Run with
 //! `EXACT_BLESS=1` to write the records `exact` now produces.
 mod support;
 
-use exact_diag::catalog::ENTRIES;
+use exact_diag::catalog::{Entry, ENTRIES};
 use serde_json::Value;
+use std::path::Path;
 use support::{exact, Scratch};
 
-fn check(entry: &exact_diag::catalog::Entry) -> Result<(), String> {
-    let name = entry.id.name;
-    let scratch = Scratch::new(name);
-    let dir = scratch.0.join("in");
+fn run_commands(dir: &Path, command: &str) -> Result<Value, String> {
+    let mut lines = command
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .peekable();
+    let mut last = Value::Null;
+    while let Some(line) = lines.next() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        match words.as_slice() {
+            ["cp", from, to] => drop(std::fs::copy(dir.join(from), dir.join(to)).unwrap()),
+            ["exact", rest @ ..] => last = exact(dir, rest)?,
+            _ => return Err(format!("neither `exact` nor `cp`: {line}")),
+        }
+        if words[0] == "exact" && last["verdict"] != "pass" && lines.peek().is_some() {
+            return Err(format!("`{line}` did not pass: {last}"));
+        }
+    }
+    Ok(last)
+}
+
+fn install_input(entry: &Entry, dir: &Path) -> Result<String, String> {
     for file in entry.input {
         let path = dir.join(file.path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, file.bytes).unwrap();
     }
     let command = entry.input.iter().find(|f| f.path == "command");
-    let command = String::from_utf8_lossy(command.ok_or("no command")?.bytes).into_owned();
-    let lines: Vec<&str> = command.lines().collect();
-    let mut last = Value::Null;
-    for (i, line) in lines.iter().enumerate() {
-        let words: Vec<&str> = line.split_whitespace().collect();
-        match words.as_slice() {
-            ["cp", from, to] => drop(std::fs::copy(dir.join(from), dir.join(to)).unwrap()),
-            ["exact", rest @ ..] => last = exact(&dir, rest)?,
-            _ => return Err(format!("line {}: neither `exact` nor `cp`", i + 1)),
+    Ok(String::from_utf8_lossy(command.ok_or("no command")?.bytes).into_owned())
+}
+
+fn check(entry: &Entry) -> Result<(), String> {
+    let name = entry.id.name;
+    let scratch = Scratch::new(name);
+    let dir = scratch.0.join("in");
+    let command = install_input(entry, &dir)?;
+    let stale_generation = name == exact_diag::ids::SESSION_STALE_GENERATION.name;
+    if stale_generation {
+        let backend = scratch.0.join("backend");
+        let front = exact_session::default_dir(&dir).unwrap();
+        let make = exact_session::interim_for(&dir, &backend);
+        exact_session::start_for(Some(&dir), &backend, make, Default::default())?;
+        support::proxy(&front, &backend, support::Seed::RestoreBeforeAnswer);
+        let client = exact_session::client::Client::connect(&front).unwrap();
+        assert!(matches!(
+            client.call(exact_session::api::Op::Url),
+            Ok(exact_session::api::Answer::Url(_))
+        ));
+    }
+    let last = run_commands(&dir, &command)?;
+    if stale_generation {
+        let why = exact(&dir, &["why", "1"])?;
+        let text = why["result"]["text"].as_str().unwrap_or_default();
+        if !text.contains("restore to ") || !text.contains("abandoned generation 1") {
+            return Err(format!(
+                "why did not name the restore that abandoned the request: {why}"
+            ));
         }
-        let failed = words[0] == "exact" && last["verdict"] != "pass";
-        if failed && i + 1 < lines.len() {
-            return Err(format!("`{line}` did not pass: {last}"));
+        let listed = exact(&dir, &["requests"])?;
+        let repaired = exact(&dir, &["answer", "1", "--failed", "fresh"])?;
+        if listed["verdict"] != "pass" || repaired["verdict"] != "pass" {
+            return Err(format!(
+                "finding and answering the current request failed: {listed}; {repaired}"
+            ));
         }
     }
     if dir.join(".exact").exists() {
@@ -65,6 +107,25 @@ fn check(entry: &exact_diag::catalog::Entry) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+#[test]
+fn stale_generation_example_explains_the_required_restore() {
+    let scratch = Scratch::new("answer-without-restore");
+    let entry = ENTRIES
+        .iter()
+        .find(|entry| entry.id.name == exact_diag::ids::SESSION_STALE_GENERATION.name)
+        .expect("the stale-generation diagnostic has a fixture");
+    let command = install_input(entry, &scratch.0).unwrap();
+    let answer = run_commands(&scratch.0, &command).unwrap();
+    assert_eq!(answer["verdict"], "pass", "{answer}");
+
+    let explanation = entry.explain();
+    assert!(
+        explanation.contains("The CLI command alone cannot produce this refusal.")
+            && explanation.contains("# After answer selects the capability, the fixture restores"),
+        "`exact answer` passed without a restore, but the example did not explain why"
+    );
 }
 
 /// The refusals a verb's row lists, as `exact ops` prints them.

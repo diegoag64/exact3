@@ -14,6 +14,136 @@ fn notes(id: u64) -> Result<exact_engine_interim::Interim, String> {
 }
 
 #[test]
+fn why_finds_a_mounted_test_id_before_a_generation_reference() {
+    use exact_session::api::Why;
+
+    let scratch = Scratch::new("why-generation-id");
+    let path = scratch.0.join("app.contract");
+    std::fs::write(
+        &path,
+        r#"
+shape Item
+  title: string
+
+source load() as shape Item
+  url "https://fixture.example/item"
+
+component App
+  resource item = load() as shape Item else empty()
+  view
+    column
+      text item.title testId="1@1"
+      text "Mounted" testId="list/1@2"
+"#,
+    )
+    .unwrap();
+    let dir = scratch.0.join("session");
+    exact_session::start_for(
+        None,
+        &dir,
+        move || exact_engine_interim::Interim::new(&path, 7),
+        Default::default(),
+    )
+    .unwrap();
+    let mut client = Client::connect(&dir).unwrap();
+    assert!(matches!(client.call(Op::Url), Ok(Answer::Url(_))));
+    let before_open = client.checkpoint();
+    client.open("/").unwrap();
+    let old = client.take_work().remove(0).capability;
+    assert_eq!((old.ticket, old.generation), (1, 1));
+    let mounted = |client: &mut Client, subject: &str| {
+        let why = client.call(Op::Why(subject.into())).unwrap();
+        assert!(
+            matches!(&why, Answer::Why(Ok(why)) if matches!(why.as_ref(), Why::Node(node) if node.subject == subject)),
+            "{subject}: {why:?}"
+        );
+    };
+    mounted(&mut client, "list/1@2");
+    mounted(&mut client, "1@1");
+    assert!(matches!(
+        client.call(Op::Reopen(before_open)),
+        Ok(Answer::Url(_))
+    ));
+    client.open("/").unwrap();
+    mounted(&mut client, "1@1");
+    let why = client.call(Op::Why("session/1@1".into())).unwrap();
+    assert!(
+        matches!(&why, Answer::Why(Ok(why)) if matches!(why.as_ref(), Why::Request(request) if request.ticket == old.ticket)),
+        "{why:?}"
+    );
+    let foreign = client.call(Op::Why("other/1@1".into())).unwrap();
+    assert!(
+        matches!(&foreign, Answer::Why(Err(message)) if message.contains("ask `why` in that session")),
+        "{foreign:?}"
+    );
+}
+
+#[test]
+fn a_standalone_start_refuses_an_answer_held_across_a_restore() {
+    let scratch = Scratch::new("standalone-restore");
+    let mut client = scratch.session();
+    assert!(matches!(client.call(Op::Url), Ok(Answer::Url(_))));
+    let empty = client.checkpoint();
+    client.open("/").unwrap();
+    let old = client.take_work().remove(0).capability;
+    assert!(matches!(client.call(Op::Reopen(empty)), Ok(Answer::Url(_))));
+    client.open("/").unwrap();
+    let current = client.take_work().remove(0).capability;
+    assert_eq!(old.ticket, current.ticket);
+    assert_eq!(client.deliver(&old, list()), Verdict::StaleGeneration);
+    assert_eq!(client.deliver(&current, list()), Verdict::Accepted);
+}
+
+#[test]
+fn interim_host_relaunch_and_typed_edit_keep_a_held_reply_usable() {
+    use exact_session_host::{Answered, Applied, Host, Record};
+    use exact_session_host_interim::Interim;
+
+    let scratch = Scratch::new("host-replay-reply");
+    for (name, edit) in [("relaunch", false), ("typed-edit", true)] {
+        let mut host = Interim::launch(&app(), &scratch.0.join(name)).unwrap();
+        let open = |host: &mut Interim| host.send(Record::Open("/".into())).result.unwrap();
+        let requests = |host: &mut Interim| {
+            let Answered::Requests(mut work) = host.send(Record::Requests).result.unwrap() else {
+                panic!("interim host did not list requests");
+            };
+            assert_eq!(work.len(), 1);
+            work.remove(0)
+        };
+        open(&mut host);
+        let old = requests(&mut host);
+        if edit {
+            let edited = host.send(Record::SetStyle {
+                test_id: "not-found".into(),
+                property: "gap".into(),
+                value: "9".into(),
+            });
+            assert!(matches!(
+                edited.result,
+                Ok(Answered::StyleSet(Applied::Replayed))
+            ));
+        } else {
+            assert!(matches!(
+                host.send(Record::Relaunch).result,
+                Ok(Answered::Relaunched)
+            ));
+            open(&mut host);
+        }
+        assert_eq!(requests(&mut host), old, "{name} changed the held request");
+        let answered = host.send(Record::Reply {
+            capability: old.capability,
+            reply: list(),
+        });
+        assert!(
+            matches!(answered.result, Ok(Answered::Replied(Verdict::Accepted))),
+            "{name}: {:?}",
+            answered.result
+        );
+        host.send(Record::Close).result.unwrap();
+    }
+}
+
+#[test]
 fn a_capability_delivered_through_another_session_is_refused() {
     let scratch = Scratch::new("identity");
     let a = Client::connect(&scratch.start_with("a", || notes(3)));
@@ -275,4 +405,216 @@ fn refusal_recovery_replays_at_its_presentation_cursor() {
     ));
     assert_eq!(client.refuse(ack), Verdict::Accepted);
     assert_eq!(client.take_revision().unwrap().unwrap(), recovered);
+}
+
+/// The checkpoint precedes the press, so repeating the press releases different work.
+#[test]
+fn an_answer_cannot_cross_the_restore_that_abandoned_its_release() {
+    let scratch = Scratch::new("abandoned-release");
+    let app = scratch.0.join("app");
+    std::fs::create_dir(&app).unwrap();
+    std::fs::write(
+        app.join("app.contract"),
+        r#"
+shape Item
+  title: string
+
+source load(id: string) as shape Item
+  url "https://fixture.example/{id}"
+
+component Results
+  state key = ""
+  state moved = 0
+  resource item = load(key) when key != "" as shape Item else empty()
+  action release
+    key = "item"
+  action move
+    moved = moved + 1
+  view
+    column
+      button press=release testId="release"
+        text "Release"
+      button press=move testId="move"
+        text "Move"
+      text "restore"
+      text item.title testId="item"
+      text `${moved}`
+"#,
+    )
+    .unwrap();
+    let dir = scratch.0.join("session");
+    let make = exact_session::interim_for(&app, &dir);
+    exact_session::start_for(Some(&app), &dir, make, Default::default()).unwrap();
+    let mut client = Client::connect(&dir).unwrap();
+    let press = |client: &mut Client, test_id: &str| {
+        use exact_engine_api::{Answered, Event, Question};
+        let Ok(Answered::Node(Some(node))) = client.sync(Question::Find {
+            test_id: test_id.into(),
+        }) else {
+            panic!("missing button {test_id}");
+        };
+        assert!(matches!(
+            client.call(Op::Input(Event::Press { node })),
+            Ok(Answer::Verdict(Verdict::Accepted))
+        ));
+    };
+    let reply = |title| exact_engine_api::Reply::Response {
+        status: 200,
+        headers: vec![],
+        body: serde_json::to_vec(&serde_json::json!({"title": title})).unwrap(),
+    };
+    client.open("/").unwrap();
+    let start = client.checkpoint();
+    press(&mut client, "release");
+    let old = client.take_work().remove(0).capability;
+    press(&mut client, "move");
+    assert!(matches!(
+        client.call(Op::Reopen(start.clone())),
+        Ok(Answer::Url(_))
+    ));
+    press(&mut client, "move");
+    let second_restore = client.checkpoint();
+    assert_ne!(start, second_restore);
+    press(&mut client, "release");
+    let new = client.take_work().remove(0).capability;
+    assert_eq!(old.ticket, new.ticket);
+    let checkpoint = client.checkpoint();
+    let outstanding = client.outstanding();
+    let before = client.call(Op::Screen).unwrap();
+    assert!(format!("{before:?}").contains("restore"));
+    let turns = client.turns(0);
+    let first = client.deliver(&old, reply("Earlier reply"));
+    let second = client.deliver(&old, reply("Earlier reply"));
+    let after = client.call(Op::Screen).unwrap();
+    let stayed = client.checkpoint() == checkpoint;
+    let same_turns = client.turns(0) == turns;
+    let same_work = client.outstanding() == outstanding;
+    let effects = client.take_work();
+    let cancelled = client.take_cancelled();
+    assert!(matches!(
+        client.call(Op::Reopen(checkpoint)),
+        Ok(Answer::Url(_))
+    ));
+    assert_eq!(
+        client.take_work(),
+        outstanding,
+        "the restore retains the release"
+    );
+    let current = client.deliver(&new, reply("Current reply"));
+    let duplicate = client.deliver(&new, reply("Current reply"));
+    eprintln!("old {first:?}, old again {second:?}, new {current:?}, new again {duplicate:?}");
+    assert_eq!(
+        (first, second),
+        (Verdict::StaleGeneration, Verdict::StaleGeneration)
+    );
+    assert_eq!(format!("{before:?}"), format!("{after:?}"));
+    assert!(stayed && same_turns && same_work && effects.is_empty() && cancelled.is_empty());
+    assert_eq!((current, duplicate), (Verdict::Accepted, Verdict::Consumed));
+    assert!(format!("{:?}", client.call(Op::Screen).unwrap()).contains("Current reply"));
+
+    let spent = client.checkpoint();
+    assert!(matches!(
+        client.call(Op::Reopen(spent.clone())),
+        Ok(Answer::Url(_))
+    ));
+    assert_eq!(client.deliver(&new, reply("Duplicate")), Verdict::Consumed);
+
+    let before_refusal = client.checkpoint();
+    let source = app.join("app.contract");
+    let original = std::fs::read(&source).unwrap();
+    std::fs::write(&source, "invalid source").unwrap();
+    let refused = client.call(Op::Reopen(second_restore.clone())).unwrap_err();
+    std::fs::write(&source, original).unwrap();
+    assert_eq!(refused.code, Code::NotReproduced);
+    assert_eq!(client.checkpoint(), before_refusal);
+    let subject = format!("{}@{}", new.ticket, new.generation);
+    assert!(matches!(
+        client.call(Op::Why(subject)),
+        Ok(Answer::Why(Err(_)))
+    ));
+    assert_eq!(client.deliver(&new, reply("Duplicate")), Verdict::Consumed);
+
+    assert!(matches!(
+        client.call(Op::Reopen(second_restore.clone())),
+        Ok(Answer::Url(_))
+    ));
+    assert_eq!(
+        client.deliver(&new, reply("Abandoned")),
+        Verdict::StaleGeneration
+    );
+    press(&mut client, "release");
+    let newest = client.take_work().remove(0).capability;
+    assert_eq!(newest.ticket, old.ticket);
+    for (held, at) in [(&old, start), (&new, second_restore.clone())] {
+        assert_eq!(
+            client.deliver(held, reply("Abandoned")),
+            Verdict::StaleGeneration
+        );
+        let subject = format!("{}@{}", held.ticket, held.generation);
+        let Ok(Answer::Why(Ok(why))) = client.call(Op::Why(subject)) else {
+            panic!("missing the abandoned release's explanation");
+        };
+        let text = why.to_string();
+        assert!(
+            text.contains(&format!(
+                "restore to {at} abandoned generation {}",
+                held.generation
+            )),
+            "{text}"
+        );
+    }
+    let Ok(Answer::Why(Ok(why))) = client.call(Op::Why(old.ticket.to_string())) else {
+        panic!("missing the latest abandoned release's explanation");
+    };
+    assert!(why.to_string().contains(&second_restore));
+    assert_eq!(client.deliver(&newest, reply("Newest")), Verdict::Accepted);
+}
+
+#[test]
+fn source_and_design_edit_replay_keep_the_capability_of_a_retained_release() {
+    use exact_engine_api::Question;
+
+    let scratch = Scratch::new("release-edit");
+    let app = scratch.0.join("app");
+    support::copy_app(&app);
+    let dir = scratch.0.join("session");
+    let make = exact_session::interim_for(&app, &dir);
+    exact_session::start_for(Some(&app), &dir, make, Default::default()).unwrap();
+    let mut client = Client::connect(&dir).unwrap();
+    assert!(matches!(client.call(Op::Url), Ok(Answer::Url(_))));
+    let empty = client.checkpoint();
+    client.open("/").unwrap();
+    assert_eq!(client.take_work().len(), 1);
+    assert!(matches!(client.call(Op::Reopen(empty)), Ok(Answer::Url(_))));
+    client.open("/").unwrap();
+    let opened = client.checkpoint();
+    let work = client.take_work();
+    let edit = client.call(Op::SetStyle {
+        test_id: "not-found".into(),
+        property: "gap".into(),
+        value: "9".into(),
+    });
+    assert!(matches!(edit, Ok(Answer::StyleSet(Ok(_)))), "{edit:?}");
+    assert_eq!(client.outstanding(), work);
+    let token = client.sync(Question::SetToken {
+        name: "note.ink".into(),
+        value: "#b91c1c".into(),
+    });
+    assert!(token.is_ok(), "{token:?}");
+    let edited = client.checkpoint();
+    assert_ne!(opened, edited);
+    assert!(matches!(
+        client.call(Op::Reopen(edited)),
+        Ok(Answer::Url(_))
+    ));
+    assert_eq!(client.outstanding(), work);
+    assert!(matches!(
+        client.call(Op::Reopen(opened)),
+        Ok(Answer::Url(_))
+    ));
+    assert_eq!(client.take_work(), work);
+    assert_eq!(
+        client.deliver(&work[0].capability, list()),
+        Verdict::Accepted
+    );
 }

@@ -774,7 +774,7 @@ args = [
 side_effects = []
 progress = "none"
 cancellation = "instant"
-refusals = ["session.no-app", "session.not-running", "session.conflicting-arguments", "session.refused"]
+refusals = ["session.no-app", "session.not-running", "session.conflicting-arguments", "session.refused", "session.stale-generation"]
 refused = '{ "type": "object", "description": "Refused once the session answered: the checkpoint it stands at.", "additionalProperties": false, "required": ["checkpoint"], "properties": { "checkpoint": { "type": "string" } } }'
 output = '''
 {

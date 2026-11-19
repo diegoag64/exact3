@@ -972,6 +972,56 @@ Its record:
 It has no machine-applicable fix: its fixes are steps to complete.
 ```
 
+<a id="session.stale-generation"></a>
+## `session.stale-generation`
+
+The restore abandoned this request's release. finding, error; emitted by session.
+
+```text
+A host or client holding a request capability across a restore can get this
+finding when it delivers a reply for an abandoned release. A restore keeps
+releases in its replayed prefix. `exact answer <ticket>` selects the current
+capability when it runs. The CLI command alone cannot produce this refusal.
+
+Discard the old reply and use `exact requests` to find current work. A reused
+ticket may name a new request with its own reply. `exact why <ticket>` shows
+the restore that abandoned the old release.
+
+Failing input:
+  --- app.contract
+  shape Item
+    title: string
+  source load() as shape Item
+    url "https://fixture.example/item"
+  component App
+    resource item = load() as shape Item else empty()
+    view
+      text item.title testId="item"
+  $ exact open /
+# After answer selects the capability, the fixture restores the checkpoint
+# before open, then opens / again to reissue ticket 1 before delivery.
+exact answer 1 --failed delayed
+
+Its record:
+  error[session.stale-generation] finding: The restore abandoned this request's release
+    answering 1: the session abandoned this release by restoring a checkpoint
+    lost      Nothing ran.
+    fix       Discard the old reply. Find a current request and answer it with its own reply.: exact requests [machine-applicable]
+    doc       diag/REFERENCE.md#session.stale-generation
+
+Repaired, by its machine-applicable fix:
+  --- app.contract
+  shape Item
+    title: string
+  source load() as shape Item
+    url "https://fixture.example/item"
+  component App
+    resource item = load() as shape Item else empty()
+    view
+      text item.title testId="item"
+  $ exact requests
+```
+
 <a id="session.conflicting-arguments"></a>
 ## `session.conflicting-arguments`
 

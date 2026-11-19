@@ -1,6 +1,196 @@
 use super::*;
 use exact_engine_api::{Acknowledgement, Viewport};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum GenerationSeed {
+    KeepStamp,
+    LookupArchiveTwice,
+}
+
+pub(super) enum AuthorizationStep {
+    Held,
+    Compare,
+    Archive,
+    ArchivedGeneration,
+}
+
+fn reissue(state: &mut State<exact_engine_interim::Interim>) -> (Vec<Seen>, Vec<Seen>) {
+    let checkpoint = state.checkpoint();
+    let open = |state: &mut State<exact_engine_interim::Interim>| {
+        assert!(matches!(
+            state.handle(Op::Open("/".into())),
+            Ok(Answer::Opened(Ok(_)))
+        ));
+        let Answer::Work(work) = state.handle(Op::TakeWork).unwrap() else {
+            panic!("the session did not return its work");
+        };
+        work
+    };
+    let old = open(state);
+    assert!(matches!(
+        state.handle(Op::Reopen(checkpoint)),
+        Ok(Answer::Url(_))
+    ));
+    (old, open(state))
+}
+
+fn answer(
+    state: &mut State<exact_engine_interim::Interim>,
+    capability: &CapabilityInfo,
+) -> Verdict {
+    let answer = Op::Answer {
+        capability: capability.clone(),
+        reply: Reply::Response {
+            status: 200,
+            headers: vec![],
+            body: b"[]".to_vec(),
+        },
+    };
+    let Answer::Verdict(verdict) = state.handle(answer).unwrap() else {
+        panic!("Answer did not give a verdict");
+    };
+    verdict
+}
+
+fn abandoned_answer(seed: Option<GenerationSeed>) -> Result<(), Verdict> {
+    let mut state = State::new(make().unwrap(), Box::new(make), None, String::new());
+    state.generation_seed = seed;
+    let (old, current) = reissue(&mut state);
+    assert_eq!(old[0].capability.ticket, current[0].capability.ticket);
+    let verdict = answer(&mut state, &old[0].capability);
+    match verdict {
+        Verdict::StaleGeneration => Ok(()),
+        other => Err(other),
+    }
+}
+
+#[test]
+fn an_abandoned_generation_is_refused() {
+    assert_eq!(abandoned_answer(None), Ok(()));
+}
+
+#[test]
+fn seeded_restore_that_keeps_the_stamp_accepts_the_abandoned_reply() {
+    let result = abandoned_answer(Some(GenerationSeed::KeepStamp));
+    println!(
+        "abandoned reply must be refused as StaleGeneration, but the seed returned {result:?}"
+    );
+    assert_eq!(result, Err(Verdict::Accepted));
+}
+
+fn requests(count: usize, seed: Option<GenerationSeed>) -> exact_engine_interim::Compiled {
+    use std::fmt::Write;
+    let mut source = r#"
+shape Item
+  title: string
+
+source load(id: string) as shape Item[]
+  url "https://fixture.example/{id}"
+
+component App
+"#
+    .to_owned();
+    for i in 0..count {
+        writeln!(
+            source,
+            "  resource items{i} = load(\"{i}\") as shape Item[] else empty()"
+        )
+        .unwrap();
+    }
+    source.push_str("  view\n    column\n");
+    for i in 0..count {
+        writeln!(
+            source,
+            "      for item in items{i} key=item.title\n        text item.title"
+        )
+        .unwrap();
+    }
+    let dir = std::env::temp_dir().join(format!(
+        "exs-generation-{count}-{seed:?}-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let app = dir.join("app.contract");
+    std::fs::write(&app, source).unwrap();
+    let compiled = exact_engine_interim::Compiled::new(&app);
+    std::fs::remove_dir_all(dir).unwrap();
+    compiled.unwrap()
+}
+
+fn compare_answers(
+    count: usize,
+    seed: Option<GenerationSeed>,
+) -> Result<(), (&'static str, [usize; 4])> {
+    let app = requests(count, seed);
+    let make = move || exact_engine_interim::Interim::compiled(&app, 7);
+    let mut state = State::new(make().unwrap(), Box::new(make), None, String::new());
+    state.generation_seed = seed;
+    let (old, current) = reissue(&mut state);
+    assert_eq!(
+        (old.len(), current.len()),
+        (count, count),
+        "admitted releases"
+    );
+    assert_eq!(state.books.outstanding.len(), count);
+    let (old, current) = (&old[0].capability, &current[0].capability);
+    let foreign = CapabilityInfo {
+        session: 8,
+        ..current.clone()
+    };
+    let unknown = CapabilityInfo {
+        ticket: current.ticket + count as u64,
+        ..current.clone()
+    };
+    for (kind, capability, verdict, bound) in [
+        ("abandoned", old, Verdict::StaleGeneration, [1, 1, 1, 1]),
+        (
+            "unknown",
+            &unknown,
+            Verdict::UnknownCapability,
+            [1, 0, 1, 0],
+        ),
+        ("foreign", &foreign, Verdict::WrongSession, [1, 0, 1, 1]),
+        ("current", current, Verdict::Accepted, [1, 1, 0, 0]),
+        ("spent", current, Verdict::Consumed, [1, 1, 0, 0]),
+    ] {
+        state.authorization_counts.set([0; 4]);
+        let turns = state.turns();
+        let start = std::time::Instant::now();
+        let observed = answer(&mut state, capability);
+        let elapsed = start.elapsed();
+        let observed_work = state.authorization_counts.get();
+        let ran = state.turns() - turns;
+        println!("{count} releases: {kind} {observed:?}, held/comparison/archive/archived generation {observed_work:?}, {ran} turns, {elapsed:?}");
+        assert_eq!(observed, verdict);
+        if verdict == Verdict::StaleGeneration {
+            assert_eq!(ran, 0);
+            assert!(state.work.is_empty() && state.cancelled.is_empty());
+            assert_eq!(state.books.outstanding.len(), count);
+        }
+        if observed_work != bound {
+            return Err((kind, observed_work));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn answer_authorization_counts_held_and_archived_lookups() {
+    for count in [8, 64] {
+        assert_eq!(compare_answers(count, None), Ok(()));
+    }
+}
+
+#[test]
+fn seeded_repeated_archive_lookup_exceeds_the_answer_bound() {
+    for count in [8, 64] {
+        assert_eq!(
+            compare_answers(count, Some(GenerationSeed::LookupArchiveTwice)),
+            Err(("abandoned", [1, 1, 2, 1]))
+        );
+    }
+}
+
 fn make() -> Result<exact_engine_interim::Interim, String> {
     exact_engine_interim::Interim::new(
         &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/notes/app.contract"),

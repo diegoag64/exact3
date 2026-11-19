@@ -107,6 +107,8 @@ pub enum Seed {
     NamesTheWrongTurn,
     /// A reopen replays to the checkpoint before the one asked, and says it reached it.
     ReopensOneShort,
+    /// A second client restores and reissues work while `answer` holds the first capability.
+    RestoreBeforeAnswer,
     /// Answered work stays in the outstanding list.
     KeepsAnswered,
     /// A wait that missed reports its condition held.
@@ -326,6 +328,23 @@ fn relay(
             Some(Answer::Answered(Answered::Node(Some(node)))) => Some(node),
             _ => None,
         };
+        if seed == Seed::RestoreBeforeAnswer && op.get("answer").is_some() {
+            let checkpoint = {
+                let mut memory = memory_of.lock().unwrap();
+                let first = !std::mem::replace(&mut memory.ran, true);
+                first.then(|| memory.checkpoints[0].clone())
+            };
+            if let Some(checkpoint) = checkpoint {
+                assert!(matches!(
+                    inject(Op::Reopen(checkpoint)),
+                    Some(Answer::Url(_))
+                ));
+                assert!(matches!(
+                    inject(Op::Open("/".into())),
+                    Some(Answer::Opened(Ok(_)))
+                ));
+            }
+        }
         if seed == Seed::ScrollTwice && op["input"].get("Scroll").is_some() {
             if let Some(node) = target("more") {
                 inject(Op::Input(Event::Press { node }));

@@ -49,7 +49,7 @@ impl Interim {
             .map_err(|e| format!("copy {} to {}: {e}", app.display(), dir.display()))?;
         let source = std::fs::read(copy.join("app.contract")).map_err(|e| e.to_string())?;
         let session = &exact_session::default_dir(&copy).map_err(|e| e.to_string())?;
-        let started = exact_session::start(session, exact_session::interim_for(&copy, session))?;
+        let started = exact_session::embed(session, exact_session::interim_for(&copy, session))?;
         if !matches!(started, exact_session::Started::New(_)) {
             return Err(format!("a session already runs at {}", session.display()));
         }

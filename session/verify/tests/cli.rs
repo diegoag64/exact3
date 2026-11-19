@@ -378,11 +378,11 @@ fn seeded_request_without_a_presentation_check_is_refused() {
 }
 
 #[test]
-fn one_time_results_are_probed_and_a_stale_restored_reply_names_its_replay_gap() {
+fn one_time_results_are_probed_and_restore_refuses_a_stale_reply() {
     let good = Copy::of("tests/apps/results-once", "results-once");
-    let bad = Copy::of("tests/apps/results-stale", "results-stale");
+    let restored = Copy::of("tests/apps/results-stale", "results-stale");
     let held = run(&good.0, &["verify", "--depth", "1"]);
-    let stale = run(&bad.0, &["verify", "--depth", "1"]);
+    let stale = run(&restored.0, &["verify", "--depth", "1"]);
     let held = fact(&held, "single-results");
     let stale = fact(&stale, "single-results");
     results_held(held).unwrap();
@@ -391,13 +391,20 @@ fn one_time_results_are_probed_and_a_stale_restored_reply_names_its_replay_gap()
         detail.contains("late") && detail.contains("duplicate") && detail.contains("newer-first"),
         "{held}"
     );
+    println!("{stale}");
+    results_held(stale).unwrap();
     let detail = stale["detail"].as_str().unwrap();
     assert!(
-        detail.contains("retired reply changed") && detail.contains("Earlier reply"),
+        detail.contains("one restore replay refused the old release as StaleGeneration"),
         "{stale}"
     );
-    assert_eq!(stale["verdict"], "unknown", "{stale}");
-    assert!(stale["obligation"].as_str().unwrap().contains("Contract completion step"), "{stale}");
+    assert!(stale["obligation"].is_null(), "{stale}");
+    assert!(
+        stale["evidence"]
+            .to_string()
+            .contains("A Contract completion step for a held capability is still missing"),
+        "{stale}"
+    );
 }
 
 #[test]

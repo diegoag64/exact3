@@ -280,7 +280,7 @@ impl Display for Cited {
     }
 }
 
-/// How a request settled, by the turn that settled it; none while it is outstanding.
+/// How a request settled, by a turn or a restore checkpoint; none while it is outstanding.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settled {
     pub how: How,
@@ -354,7 +354,7 @@ pub struct Excluded {
     pub reads: Vec<Stated>,
 }
 
-/// `why`'s answer, from the record and nothing else.
+/// `why`'s answer, from the record and the session's restore history.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Why {
@@ -374,6 +374,13 @@ impl Display for Why {
                 writeln!(f, "  handler {}; asked from {}", r.handler, absent(&r.from))?;
                 match &r.settled {
                     None => writeln!(f, "  outstanding"),
+                    Some(Settled {
+                        how: How::Cancelled,
+                        by,
+                        because,
+                    }) if matches!(&by.input, Input::Other { kind } if kind == "restore") => {
+                        writeln!(f, "  restore to {} {because}", by.checkpoint)
+                    }
                     Some(Settled { how, by, because }) => {
                         let how = match how {
                             How::Completed => "completed",

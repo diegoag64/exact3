@@ -301,10 +301,7 @@ impl Handle {
     }
 }
 
-/// Start the session that keeps its state under `dir`, building its engine with `make`
-/// (again for each reopen), or attach to the one already there. A session under
-/// `<app>/.exact` acts for `<app>`: it keeps the design file its edits write as it was, so
-/// a reopen rebuilds the app each checkpoint names.
+/// Start or attach to a session with its own restore authority.
 pub fn start<E, F>(dir: &Path, make: F) -> Result<Started, String>
 where
     E: Carries + Resolved + Provenance + 'static,
@@ -313,8 +310,27 @@ where
     start_with(dir, make, Hosts::default())
 }
 
-/// [`start`], holding the hosts `hosts` launches as well as the engine.
+/// Start the interim host's embedded engine, whose reopen prepares the host's replay.
+#[doc(hidden)]
+pub fn embed<E, F>(dir: &Path, make: F) -> Result<Started, String>
+where
+    E: Carries + Resolved + Provenance + 'static,
+    F: Fn() -> Result<E, String> + Send + 'static,
+{
+    start_in(dir, make, Hosts::default(), true)
+}
+
+/// Start a session holding the hosts `hosts` launches. Under `<app>/.exact`, it acts for
+/// `<app>` and keeps the design file its edits write so it can restore earlier checkpoints.
 pub fn start_with<E, F>(dir: &Path, make: F, hosts: Hosts) -> Result<Started, String>
+where
+    E: Carries + Resolved + Provenance + 'static,
+    F: Fn() -> Result<E, String> + Send + 'static,
+{
+    start_in(dir, make, hosts, false)
+}
+
+fn start_in<E, F>(dir: &Path, make: F, hosts: Hosts, hosted_replay: bool) -> Result<Started, String>
 where
     E: Carries + Resolved + Provenance + 'static,
     F: Fn() -> Result<E, String> + Send + 'static,
@@ -323,7 +339,7 @@ where
         .parent()
         .filter(|p| p.ends_with(".exact"))
         .and_then(Path::parent);
-    start_for(app, dir, make, hosts)
+    start_engine(app, dir, make, hosts, hosted_replay)
 }
 
 /// Start with an explicit app, independently of where the session keeps its state.
@@ -337,13 +353,27 @@ where
     E: Carries + Resolved + Provenance + 'static,
     F: Fn() -> Result<E, String> + Send + 'static,
 {
+    start_engine(app, dir, make, hosts, false)
+}
+
+fn start_engine<E, F>(
+    app: Option<&Path>,
+    dir: &Path,
+    make: F,
+    hosts: Hosts,
+    hosted_replay: bool,
+) -> Result<Started, String>
+where
+    E: Carries + Resolved + Provenance + 'static,
+    F: Fn() -> Result<E, String> + Send + 'static,
+{
     begin(app, dir, hosts, move |begun, ready| {
         let engine = match make() {
             Ok(engine) => engine,
             Err(e) => return ready.send(Err(e)).unwrap_or(()),
         };
         let _ = ready.send(Ok(()));
-        begun.run(engine, Box::new(make), None)
+        begun.run(engine, Box::new(make), None, hosted_replay)
     })
 }
 
@@ -389,7 +419,7 @@ fn start_chosen(
         };
         if !calls(&plain, &app) {
             let _ = ready.send(Ok(()));
-            return begun.run(plain, Box::new(move || interim(&app)), None);
+            return begun.run(plain, Box::new(move || interim(&app)), None, false);
         }
         drop(plain);
         let make = move || calling(&app);
@@ -399,7 +429,7 @@ fn start_chosen(
         };
         let carried = carry(carrying(&from), begun.tell.clone());
         let _ = ready.send(Ok(()));
-        begun.run(engine, Box::new(make), Some(carried))
+        begun.run(engine, Box::new(make), Some(carried), false)
     })
 }
 
@@ -420,6 +450,7 @@ impl Begun {
         engine: E,
         make: Box<dyn Fn() -> Result<E, String>>,
         carried: Option<carried::Hostless>,
+        hosted_replay: bool,
     ) {
         let Begun {
             app,
@@ -435,6 +466,7 @@ impl Begun {
         let hosts = hosts::Running::new(hosts, &dir, app);
         let name = dir.file_name().map(|n| n.to_string_lossy().into_owned());
         let mut state = state::State::new(engine, make, app, name.unwrap_or_default());
+        state.hosted_replay = hosted_replay;
         state.board_config = Some(board_config);
         let closing = serve(state, (hosts, verifier), inbox, tell, carried);
         drop(ending);
