@@ -168,7 +168,7 @@ fn hourly_with_no_linux_rows_exits_successfully_without_a_record() {
         .unwrap();
     assert!(output.status.success(), "{output:?}");
     assert_eq!(output.stdout, b"hourly: no commands are due on Linux\n");
-    assert!(output.stderr.is_empty(), "{output:?}");
+    assert_eq!(output.stderr, b"hourly prune: skipped because no private targets are live\n");
     assert!(!cache.exists());
     assert!(!root.path().join("unwanted").exists());
 }

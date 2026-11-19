@@ -1,6 +1,8 @@
 //! Workspace and unit checks run in place, after warming, under declared resources.
 pub(crate) mod artifacts;
 pub(crate) mod schedule;
+#[cfg(unix)]
+mod storage;
 use crate::gate::tree_id;
 use crate::process::{capture, shell, tail, Output};
 use crate::units::{Platform, Units};
@@ -153,13 +155,54 @@ const WORKSPACE: [&str; 3] = [
     "cargo clippy --workspace --all-targets --keep-going -- -D warnings",
     "cargo fmt --all -- --check",
 ];
+pub(crate) const STORAGE_NAME: &str = "hourly";
+const PREBUILT_ARTIFACTS: &str = "prebuilt-artifacts";
+
+fn shared_products(root: &std::path::Path) -> PathBuf {
+    root.join("target").join(STORAGE_NAME).join(PREBUILT_ARTIFACTS)
+}
+
+fn row_directory(command: &Command, unit: Option<&crate::units::Unit>) -> String {
+    let (check, build_prepare) = timings::identity(command, unit);
+    let tool_build = unit.and_then(|u| u.tool_build.as_deref());
+    crate::tree::digest(
+        [check, build_prepare.unwrap_or_default(), tool_build.unwrap_or_default()]
+            .into_iter()
+            .chain(command.units.iter().map(String::as_str))
+            .map(str::as_bytes),
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Pruning {
+    BeforeRun,
+    Skip,
+    Only,
+}
 
 /// Runs this host's assigned rows and writes the record to `cache/hourly/<revision>.json`.
 pub fn hourly(
     root: &std::path::Path,
     cache: &std::path::Path,
 ) -> Result<Option<(Record, PathBuf)>, String> {
-    hourly_on(root, cache, Platform::host()?)
+    hourly_with_pruning(root, cache, Pruning::BeforeRun)
+}
+
+pub fn hourly_with_pruning(
+    root: &std::path::Path,
+    cache: &std::path::Path,
+    pruning: Pruning,
+) -> Result<Option<(Record, PathBuf)>, String> {
+    let platform = Platform::host()?;
+    #[cfg(unix)]
+    {
+        hourly_on(root, cache, platform, pruning, storage::MIN_FREE_BYTES)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (root, cache, platform, pruning);
+        Err("hourly requires Linux or macOS; retry there".into())
+    }
 }
 
 #[cfg(test)]
@@ -167,29 +210,74 @@ pub(crate) fn hourly_fixture(
     root: &std::path::Path,
     cache: &std::path::Path,
 ) -> Result<(Record, PathBuf), String> {
-    Ok(hourly_on(root, cache, Platform::Macos)?.expect("macOS has workspace commands"))
+    Ok(hourly_on(root, cache, Platform::Macos, Pruning::BeforeRun, 0)?
+        .expect("macOS has workspace commands"))
 }
 
+#[cfg(unix)]
 fn hourly_on(
     root: &std::path::Path,
     cache: &std::path::Path,
     platform: Platform,
+    pruning: Pruning,
+    minimum_free: u64,
 ) -> Result<Option<(Record, PathBuf)>, String> {
-    let workers =
-        setting("EXACT_HOURLY_WORKERS", || worker_count(std::thread::available_parallelism()))?;
-    let test_threads = setting("EXACT_HOURLY_TEST_THREADS", || {
-        setting("RUST_TEST_THREADS", || worker_count(std::thread::available_parallelism()))
-    })?;
-    hourly_run_for(
-        root,
-        cache,
-        platform,
-        workers,
-        test_threads,
+    let root = root.canonicalize().map_err(|e| e.to_string())?;
+    let _lock = storage::lock(&root)?;
+    let units = Units::load(&root, None)?;
+    let commands = commands_for(&units, platform);
+    let layout = Dispatch::new(&units, &commands);
+    let running = pruning != Pruning::Only && !commands.is_empty();
+    let capacity = running.then(worker_settings).transpose()?;
+    let records = cache.join(STORAGE_NAME);
+    if pruning != Pruning::Skip {
+        let live: std::collections::HashSet<_> =
+            layout.targets.iter().flatten().map(String::as_str).collect();
+        if live.is_empty() {
+            eprintln!("hourly prune: skipped because no private targets are live");
+        } else if let Some(directory) = storage::open(&root)? {
+            let protected = [
+                ("Cargo target directory", units.target.as_path()),
+                ("Cargo build directory", units.build.as_path()),
+                ("hourly record directory", records.as_path()),
+                ("receipt directory", &cache.join("receipts")),
+                ("qualification record directory", &cache.join("qualifications")),
+                ("qualification input directory", &cache.join("qualification-inputs")),
+                ("failed qualification directory", &cache.join("failed-qualifications")),
+                ("shared preparation directory", &shared_products(&root)),
+            ];
+            let pruned = storage::prune(directory, &live, &protected).map_err(|e| {
+                format!("hourly-prune: cannot prune target/hourly ({e}). Check the reported path before retrying.")
+            })?;
+            if pruning == Pruning::Only && !pruned.partial.is_empty() {
+                return Err("hourly-prune: some stale targets remain at volume boundaries. Move the mounted volumes outside target/hourly and retry.".into());
+            }
+        }
+    }
+    let Some(capacity) = capacity else {
+        return Ok(None);
+    };
+    storage::check_free_space(&root, minimum_free)?;
+    record_run(
+        &root,
+        &records,
+        &units,
+        commands,
+        capacity,
         |root, units, commands, start, class| {
-            parallel(root, units, commands, start, workers, test_threads, class)
+            dispatch(root, units, commands, start, capacity, class, layout)
         },
     )
+    .map(Some)
+}
+
+fn worker_settings() -> Result<(usize, usize), String> {
+    let workers =
+        setting("EXACT_HOURLY_WORKERS", || worker_count(std::thread::available_parallelism()))?;
+    let threads = setting("EXACT_HOURLY_TEST_THREADS", || {
+        setting("RUST_TEST_THREADS", || worker_count(std::thread::available_parallelism()))
+    })?;
+    Ok((workers, threads))
 }
 
 fn worker_count(count: std::io::Result<std::num::NonZeroUsize>) -> Result<usize, String> {
@@ -233,45 +321,41 @@ fn hourly_run(
     test_threads: usize,
     run: impl FnOnce(&std::path::Path, &Units, &mut [Command], Instant, ProcessorClass) -> bool,
 ) -> Result<(Record, PathBuf), String> {
-    Ok(hourly_run_for(root, cache, Platform::Macos, workers, test_threads, run)?
-        .expect("macOS has workspace commands"))
+    let root = root.canonicalize().map_err(|e| e.to_string())?;
+    let units = Units::load(&root, None)?;
+    let commands = commands_for(&units, Platform::Macos);
+    record_run(&root, &cache.join(STORAGE_NAME), &units, commands, (workers, test_threads), run)
 }
 
-fn hourly_run_for(
+fn record_run(
     root: &std::path::Path,
-    cache: &std::path::Path,
-    platform: Platform,
-    workers: usize,
-    test_threads: usize,
+    directory: &std::path::Path,
+    units: &Units,
+    mut commands: Vec<Command>,
+    (workers, test_threads): (usize, usize),
     run: impl FnOnce(&std::path::Path, &Units, &mut [Command], Instant, ProcessorClass) -> bool,
-) -> Result<Option<(Record, PathBuf)>, String> {
-    let root = root.canonicalize().map_err(|e| e.to_string())?;
-    let revision = capture(&root, &["git", "rev-parse", "HEAD"], &[], None)?.trim().to_string();
-    let (tree, _) = tree_id(&root, None)?;
-    let units = Units::load(&root, None)?;
-    let mut commands = commands_for(&units, platform);
-    if commands.is_empty() {
-        return Ok(None);
-    }
+) -> Result<(Record, PathBuf), String> {
+    let revision = capture(root, &["git", "rev-parse", "HEAD"], &[], None)?.trim().to_string();
+    let (tree, _) = tree_id(root, None)?;
     crate::gate::deps_files(
         &units.build,
         crate::BUILD_FILES,
         Instant::now() + Duration::from_secs(30),
     )?;
     let start = Instant::now();
-    let load_before = capture(&root, &["uptime"], &[], None)?.trim().to_string();
+    let load_before = capture(root, &["uptime"], &[], None)?.trim().to_string();
     for command in &mut commands {
         command.status = "not_started".into();
     }
-    let processor_class = ProcessorClass::detect(&root);
-    let interrupted = run(&root, &units, &mut commands, start, processor_class);
+    let processor_class = ProcessorClass::detect(root);
+    let interrupted = run(root, units, &mut commands, start, processor_class);
     for log in commands.iter_mut().filter_map(|c| c.log_tail.as_mut()) {
         if let Some((end, _)) = log.char_indices().nth(LOG_LIMIT) {
             log.truncate(end);
         }
     }
     let makespan_seconds = start.elapsed().as_secs_f64();
-    let load_after = capture(&root, &["uptime"], &[], None)?.trim().to_string();
+    let load_after = capture(root, &["uptime"], &[], None)?.trim().to_string();
     let awaited_rows: Vec<_> = commands
         .iter()
         .filter(|c| c.status == "awaited")
@@ -330,15 +414,14 @@ fn hourly_run_for(
         processor_class,
         commands,
     };
-    let directory = cache.join("hourly");
-    std::fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(directory).map_err(|e| e.to_string())?;
     let path = directory.join(format!("{}.json", record.revision));
     write_json(&path, &record)?;
     eprintln!("hourly: {} passed, {} failed, {} refused, {} skipped; makespan {:.3} s; processor {:.3} s; quiet {:.3} s", record.passed_count, record.failed_count, record.refused_count, record.skipped_count, record.makespan_seconds, record.processor_seconds, record.quiet_seconds);
     for (publisher, count) in &record.refused_by_publisher {
         eprintln!("hourly: {count} readers refused by publisher {publisher}");
     }
-    Ok(Some((record, path)))
+    Ok((record, path))
 }
 
 #[cfg(test)]
@@ -586,6 +669,10 @@ fn unit_for<'a>(units: &'a Units, command: &Command) -> Option<&'a crate::units:
     units.units.iter().filter(|u| command.units.contains(&u.id)).max_by_key(|u| u.gate())
 }
 
+fn shared_preparation(unit: Option<&crate::units::Unit>, early: bool) -> bool {
+    !early && unit.is_none_or(|u| u.build_prepare.is_none() && u.tool_build.is_none())
+}
+
 fn prepare_shared(
     root: &std::path::Path,
     units: &Units,
@@ -600,7 +687,7 @@ fn prepare_shared(
     for (i, command) in commands.iter_mut().enumerate() {
         let unit = unit_for(units, command);
         // Preparation belongs to the row's admitted execution, not compilation.
-        if early[i] || unit.is_some_and(|u| u.build_prepare.is_some() || u.tool_build.is_some()) {
+        if !shared_preparation(unit, early[i]) {
             plans.push(None);
             continue;
         }
@@ -629,7 +716,7 @@ fn prepare_shared(
                 {
                     command.dispatch_work.build_requests += 1;
                 }
-                let native_artifacts = root.join("target/hourly/prebuilt-artifacts");
+                let native_artifacts = shared_products(root);
                 let plan = artifacts::Plan::build(
                     root,
                     check,
@@ -790,12 +877,8 @@ fn compilation_job(
                     .enumerate()
                     .filter(|(i, _)| {
                         let unit = unit_for(units, &commands[*i]);
-                        !early[*i]
-                            && unit.is_none_or(|u| {
-                                !product_phase(u)
-                                    && u.build_prepare.is_none()
-                                    && u.tool_build.is_none()
-                            })
+                        shared_preparation(unit, early[*i])
+                            && !unit.is_some_and(product_phase)
                             && artifact_key(
                                 unit,
                                 unit.map_or(commands[*i].command.as_str(), |u| &u.check),
@@ -809,6 +892,59 @@ fn compilation_job(
     }
 }
 
+struct Dispatch {
+    jobs: Vec<schedule::Job>,
+    early: Vec<bool>,
+    targets: Vec<Option<String>>,
+}
+
+impl Dispatch {
+    fn new(units: &Units, commands: &[Command]) -> Self {
+        let jobs = jobs_for(units, commands);
+        let mut names = std::collections::HashSet::new();
+        let (early, targets) = commands
+            .iter()
+            .zip(&jobs)
+            .map(|(command, job)| {
+                let early = early_row(units, command, job);
+                let unit = unit_for(units, command);
+                let check = unit.map_or(command.command.as_str(), |u| &u.check);
+                let declared =
+                    unit.is_some_and(|u| u.builds.is_some() && !artifacts::undeclared(u));
+                let private = unit.is_some_and(|u| product_phase(u) && u.prepare.is_none())
+                    || early && artifacts::Plan::key(check).is_some()
+                    || !declared
+                        && shared_preparation(unit, early)
+                        && artifact_key(unit, check).is_some();
+                let target = private.then(|| {
+                    let name = row_directory(command, unit);
+                    assert!(names.insert(name.clone()), "duplicate hourly target directory {name}");
+                    name
+                });
+                (early, target)
+            })
+            .unzip();
+        Self { jobs, early, targets }
+    }
+}
+
+#[doc(hidden)]
+pub fn planned_private_targets(
+    root: &std::path::Path,
+    platform: Platform,
+) -> Result<BTreeMap<String, Vec<String>>, String> {
+    let units = Units::load(root, None)?;
+    let commands = commands_for(&units, platform);
+    let layout = Dispatch::new(&units, &commands);
+    Ok(layout
+        .targets
+        .into_iter()
+        .zip(commands)
+        .filter_map(|(name, row)| name.map(|name| (name, row.units)))
+        .collect())
+}
+
+#[cfg(test)]
 fn parallel(
     root: &std::path::Path,
     units: &Units,
@@ -818,8 +954,22 @@ fn parallel(
     test_threads: usize,
     processor_class: ProcessorClass,
 ) -> bool {
+    let layout = Dispatch::new(units, commands);
+    dispatch(root, units, commands, start, (workers, test_threads), processor_class, layout)
+}
+
+fn dispatch(
+    root: &std::path::Path,
+    units: &Units,
+    commands: &mut [Command],
+    start: Instant,
+    (workers, test_threads): (usize, usize),
+    processor_class: ProcessorClass,
+    Dispatch { mut jobs, early, targets }: Dispatch,
+) -> bool {
     let deadline = start + Duration::from_secs(365 * 24 * 3600);
     let target = root.join("target");
+    let hourly = target.join(STORAGE_NAME);
     let storage =
         match std::fs::create_dir_all(&target).and_then(|()| tempfile::tempdir_in(&target)) {
             Ok(storage) => storage,
@@ -831,9 +981,6 @@ fn parallel(
                 return false;
             }
         };
-    let mut jobs = jobs_for(units, commands);
-    let early: Vec<_> =
-        jobs.iter().zip(commands.iter()).map(|(j, c)| early_row(units, c, j)).collect();
     for (command, job) in commands.iter_mut().zip(&jobs) {
         command.resources = job.exclusive.clone();
         command.shared_resources = job.reads.clone();
@@ -935,15 +1082,9 @@ fn parallel(
                 let send = send.clone();
                 let mut plan = plans[i].clone();
                 let is_early = early[i];
+                let target = targets[i].as_ref().map(|name| hourly.join(name));
                 let simulator = jobs[i].exclusive.iter().any(|r| r == "simulator");
                 let test_threads = if simulator { 1 } else { test_threads };
-                let resource = jobs[i]
-                    .exclusive
-                    .iter()
-                    .find(|r| r.starts_with("cache:"))
-                    .or_else(|| jobs[i].exclusive.first())
-                    .cloned()
-                    .unwrap_or_else(|| "private".into());
                 let shared_products = jobs[i]
                     .exclusive
                     .iter()
@@ -977,15 +1118,8 @@ fn parallel(
                             guard.native_cache = unit.is_some_and(|u| u.exclusive.iter().any(|r| r.starts_with("cache:apple-") || r == "cache:carrier"));
                             guard.prebuilt = unit.map_or_else(Vec::new, |u| u.prebuilt.clone());
                             guard.publishes = unit.and_then(|u| u.publishes.clone());
-                            if unit.is_some_and(|u| product_phase(u) && u.prepare.is_none())
-                                || is_early && unit.is_some_and(|u| artifacts::Plan::key(&u.check).is_some())
-                                || plan.is_some() && !unit.is_some_and(|u| u.builds.is_some() && !artifacts::undeclared(u))
-                            {
-                                guard.own_target(
-                                    &root
-                                        .join("target/hourly")
-                                        .join(crate::tree::digest([format!("{resource}:{i}").as_bytes()])),
-                                );
+                            if let Some(target) = &target {
+                                guard.own_target(target);
                             }
                             let mut preparation_error = None;
                             if unit.is_some_and(|u| u.build_prepare.is_some() || u.tool_build.is_some()) || is_early && unit.is_some_and(|u| artifact_key(Some(u), &u.check).is_some()) {
@@ -1002,10 +1136,10 @@ fn parallel(
                                     command.processor_seconds += output.cpu_ms as f64 / 1000.0;
                                     if !output.success { command.exit_code = output.code; return Err(failure_log(&output.log, "build-prepare: ")); }
                                     }
-                                    let target = root.join("target/hourly").join(crate::tree::digest([format!("{resource}:{i}").as_bytes()]));
                                     if artifacts::Plan::key(&unit.check).is_some() && unit.prepare.is_none() {
                                         #[cfg(debug_assertions)] { command.dispatch_work.build_requests += 1; }
-                                        let built = artifacts::Plan::build(root, &unit.check, &storage_path.join(format!("early-{i}")), deadline, is_early.then_some(target.as_path()))?;
+                                        let private = target.as_deref().filter(|_| is_early);
+                                        let built = artifacts::Plan::build(root, &unit.check, &storage_path.join(format!("early-{i}")), deadline, private)?;
                                         command.processor_seconds += built.build_cpu as f64 / 1000.0;
                                         Ok(Some(built))
                                     } else {

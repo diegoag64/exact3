@@ -821,7 +821,10 @@ grow = [
   [102, "Retain parser diagnostics and cancellation, preserve package judgments, and report skipped checks and preview cleanup."],
   [110, "Replay model and workspace changes at landing, share the writer count, validate durations, and bound admission probes with actionable refusals."],
   [31, "Run queue admission and static revision checks without starting unit or generator commands."],
-  [120, "Select hourly commands in order by platform, keep Linux timing separate, and record Linux gate processor misses."]
+  [120, "Select hourly commands in order by platform, keep Linux timing separate, and record Linux gate processor misses."],
+  [273, "Key private hourly targets by command, prune unowned entries under a checkout lock, and check space before dispatch."],
+  [145, "Claim stale entries on the same volume, protect configured paths, validate unit and target identities, and measure the dispatch volume."],
+  [-8, "Replace claims and restores with an in-place hourly prune that protects configured destinations by identity."]
 ]
 
 [[piece]]

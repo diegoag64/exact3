@@ -204,6 +204,7 @@ pub(crate) struct Units {
     pub(crate) metadata_seconds: f64,
     /// Cargo's build directory; every compiler a check starts lists its `<profile>/deps`.
     pub(crate) build: PathBuf,
+    pub(crate) target: PathBuf,
     pub(crate) copy_rows: BTreeMap<String, Vec<(String, toml::Value)>>,
     /// Paths declared by any unit naming a package; they select all its units.
     pub(crate) inputs: BTreeMap<String, BTreeSet<String>>,
@@ -309,7 +310,7 @@ impl Units {
     ) -> Result<Self, String> {
         let root = &root.canonicalize().map_err(|e| format!("{}: {e}", root.display()))?;
         let start = Instant::now();
-        let (packages, build) = packages(root, deadline)?;
+        let (packages, target, build) = packages(root, deadline)?;
         let metadata_seconds = start.elapsed().as_secs_f64();
         let mut units = Vec::new();
         let rows = read(root, SETTINGS)?.unwrap_or_default();
@@ -430,6 +431,12 @@ impl Units {
                 ..Unit::default()
             });
         }
+        let mut ids = BTreeSet::new();
+        let duplicates: BTreeSet<_> =
+            units.iter().map(|u| u.id.as_str()).filter(|id| !ids.insert(*id)).collect();
+        if !duplicates.is_empty() {
+            return Err(format!("duplicate unit ids {duplicates:?}; give each row a unique name"));
+        }
         #[cfg(test)]
         let work = crate::work::SelectionWork::default();
         if units.iter().any(|u| u.cargo_inputs) {
@@ -493,6 +500,7 @@ impl Units {
             inputs,
             metadata_seconds,
             build,
+            target,
             copy_rows,
             exception,
             selection_margin_ms,
@@ -795,10 +803,11 @@ fn unit(
     }
 }
 
-type Packages = (BTreeMap<String, Package>, PathBuf);
+type Packages = (BTreeMap<String, Package>, PathBuf, PathBuf);
 fn packages(root: &Path, deadline: Option<Instant>) -> Result<Packages, String> {
     if !root.join("Cargo.toml").exists() {
-        return Ok((BTreeMap::new(), PathBuf::new()));
+        let target = std::env::var_os("CARGO_TARGET_DIR").map(|path| root.join(path));
+        return Ok((BTreeMap::new(), target.unwrap_or_default(), PathBuf::new()));
     }
     #[cfg(test)]
     let (workspace, fixture) = (root, crate::tests::metadata_fixture(root, deadline)?);
@@ -844,10 +853,12 @@ fn packages(root: &Path, deadline: Option<Instant>) -> Result<Packages, String> 
             },
         );
     }
-    let build = metadata.build_directory.unwrap_or(metadata.target_directory);
+    let target = metadata.target_directory;
+    let build = metadata.build_directory.unwrap_or_else(|| target.clone());
     #[cfg(test)]
-    let build = workspace.join(build.strip_prefix(root).unwrap_or(&build));
-    Ok((packages, build))
+    let [target, build] =
+        [target, build].map(|path| workspace.join(path.strip_prefix(root).unwrap_or(&path)));
+    Ok((packages, target, build))
 }
 
 fn toml_files(root: &Path, directory: &str) -> Result<Vec<String>, String> {

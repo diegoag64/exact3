@@ -566,6 +566,65 @@ includes the revision, tree, host and each command's unit ids, status, exit
 code, seconds and diagnostic tail. When Linux has nothing due, it prints one
 line, writes no record and exits 0.
 
+Each hourly invocation holds `exact-hourly.lock` in the checkout's Git
+directory through pruning, dispatch and record publication. A second hourly
+invocation on that checkout refuses while the lock is held. Before dispatch,
+hourly lists `target/hourly/` once and keeps the private targets of this host's
+selected commands and the shared `prebuilt-artifacts` directory. When none of
+the selected commands has a private target, hourly reports that it skipped
+pruning. A private target uses a SHA-256 digest of the command, preparation
+commands and grouped unit ids. Existing directories keyed by schedule position
+become stale when this naming takes effect.
+
+Pruning removes stale directories with 64-character lowercase hexadecimal
+names. It unlinks recognized symbolic links without opening their targets,
+including links inside a stale directory. The walker stops at volume
+boundaries. On Linux `openat2` with `RESOLVE_NO_XDEV` also stops at same-volume
+bind mounts. Use real directories on the same volume for `target/` and
+`target/hourly/`. Pruning guards against an incorrect root, an empty selection,
+foreign names, symbolic links, volume boundaries, configured destinations and
+concurrent hourly runs. The checkout lock is the only coordination, so a process
+running as the same user can still move, replace or mount entries in
+`target/hourly/` during pruning. Before deleting anything, hourly compares
+the device and inode of each deletion candidate with the ancestor chains of
+the configured Cargo, cache and shared preparation destinations. Each stale
+directory is opened by name relative to the hourly directory, emptied through
+its descriptor, then removed. After an interruption the next prune can finish
+the directory under its original name.
+
+The one-line stderr summary gives the directory outcomes and the approximate
+change in available space.
+
+- Removed directories contribute to the removal count.
+- Entries left alone include foreign names and top-level volume boundaries.
+  Recognized top-level symbolic links are unlinked outside the directory counts.
+- A partly removed directory gives the path where pruning stopped at a volume
+  boundary. Pruning continues with the other entries.
+
+Use `--no-prune` to skip pruning or `--prune-only` to prune and exit without
+dispatching or writing a record. A partly removed directory makes
+`--prune-only` exit nonzero after the summary. An ordinary run proceeds
+to dispatch.
+
+The live set takes one insertion per selected private target. If the root has
+E entries and the walk visits R descendants, pruning visits E + R entries
+and opens one listing for the root and one per walked directory. Live
+directories contribute only their entries in the root. Candidate
+identification reads metadata at most once per root entry. Each configured
+destination uses one metadata probe per ancestor prefix examined, with one
+link read per symbolic link followed. Pruning measures free space twice.
+
+After pruning and before dispatch, hourly requires 32 GiB available to the
+invoking user on the filesystem holding `target/hourly/`. Before that directory
+exists, it measures `target/` if present, otherwise the checkout root. Live row
+directories and configured Cargo directories on other volumes fall outside this
+measurement. A refusal gives the available and required bytes. This initial floor is a headroom estimate for
+an existing cache. Adjust `MIN_FREE_BYTES` in `loop/src/hourly/storage.rs`
+when a full run's peak writes have been measured. The check also applies to
+`--no-prune`. On a full volume, run an already-built runner from the
+worktree root with `target/debug/exact-loop hourly --prune-only`, because
+`scripts/hourly` builds the runner first.
+
 The log holds at most 8,000 characters, with generated reasons at the head.
 Recognised diagnostics are `error:` or `error[` at the start of a line or after
 `: `, `"level":"error"`, `panicked at`, a test line ending in `... FAILED`, and

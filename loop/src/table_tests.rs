@@ -526,7 +526,7 @@ fn js_tool_helper_has_a_declared_hourly_row() {
 }
 
 #[test]
-fn coincident_copied_locations_charge_both_commands() {
+fn coincident_copied_locations_are_refused_before_pricing() {
     let repo = crate::tests::Repo::new();
     repo.write("one", "first input");
     repo.write("two", "second input");
@@ -548,18 +548,8 @@ measured_ms = 16000
 budget_ms = 32000
 "#,
     );
-    let report = crate::measure::selections(repo.directory.path(), Some(30000)).unwrap();
-    assert_eq!(report["passed"], false, "{report}");
-    let failures = report["failures"].as_array().unwrap();
-    assert_eq!(failures.len(), 2, "{failures:?}");
-    assert!(
-        failures
-            .iter()
-            .all(|failure| failure.as_str().unwrap().starts_with(
-                "copied/demo.toml#a.b: copied declaration selects 32000 measured ms;"
-            )),
-        "{failures:?}"
-    );
+    let error = crate::measure::selections(repo.directory.path(), Some(30000)).unwrap_err();
+    assert!(error.starts_with("duplicate unit ids {\"copied/demo.toml#a.b\"}"), "{error}");
 }
 
 #[test]

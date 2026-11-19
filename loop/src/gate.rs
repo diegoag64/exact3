@@ -834,6 +834,9 @@ const LOCK: &str = ".cargo-build-lock";
 pub(crate) fn deps_files(build: &Path, limit: usize, deadline: Instant) -> Result<usize, String> {
     let mut fullest = 0;
     for profile in std::fs::read_dir(build).into_iter().flatten().flatten().map(|p| p.path()) {
+        if profile.file_name().is_some_and(|name| name == crate::hourly::STORAGE_NAME) {
+            continue;
+        }
         let deps = profile.join("deps");
         let count = std::fs::read_dir(&deps).map_or(0, |d| d.take(limit.saturating_add(1)).count());
         if count > limit {

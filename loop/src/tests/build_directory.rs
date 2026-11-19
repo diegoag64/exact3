@@ -105,3 +105,16 @@ fn a_gate_reusing_every_pass_leaves_the_build_directory_alone() {
     assert_eq!(next.cost.units_reused, first.cost.units_run);
     assert!(retained.exists(), "receipt reuse touched the build directory");
 }
+
+#[test]
+fn cargo_dependency_cleanup_skips_foreign_hourly_entries() {
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path();
+    for dir in ["fixture-profile/deps", "hourly/deps"] {
+        fs::create_dir_all(root.join(dir)).unwrap();
+        fs::write(root.join(dir).join("keep"), "fixture").unwrap();
+    }
+    crate::gate::deps_files(root, 0, Instant::now() + Duration::from_secs(1)).unwrap();
+    assert!(!root.join("fixture-profile/deps").exists());
+    assert_eq!(fs::read_to_string(root.join("hourly/deps/keep")).unwrap(), "fixture");
+}

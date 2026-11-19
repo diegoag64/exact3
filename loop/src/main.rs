@@ -1,11 +1,11 @@
 use exact_loop::checks::{check, default_deny, CheckOptions};
-use exact_loop::hourly::hourly;
+use exact_loop::hourly::{hourly_with_pruning, Pruning};
 use exact_loop::queue::{self, SubmitOptions};
 use exact_loop::{gate_report, GateOptions};
 use std::path::PathBuf;
 use std::time::Duration;
 
-const USAGE: &str = "usage: gate [--all] [--base REF] [--budget-ms N] [--build-budget-ms N] | gate selections [--margin-ms N] | gate measure ROW... [--check] | gate check [--range A..B] [--summary] | exact-loop locks | queue check BRANCH [--message-file FILE] [--admission] | queue submit BRANCH --message-file FILE | hourly";
+const USAGE: &str = "usage: gate [--all] [--base REF] [--budget-ms N] [--build-budget-ms N] | gate selections [--margin-ms N] | gate measure ROW... [--check] | gate check [--range A..B] [--summary] | exact-loop locks | queue check BRANCH [--message-file FILE] [--admission] | queue submit BRANCH --message-file FILE | hourly [--no-prune | --prune-only]";
 
 fn execute() -> Result<serde_json::Value, String> {
     let mut args = std::env::args().skip(1).peekable();
@@ -79,7 +79,15 @@ fn execute() -> Result<serde_json::Value, String> {
     let mut owner_override = None;
     let mut summary = false;
     let mut admission = false;
+    let mut pruning = Pruning::BeforeRun;
     while let Some(arg) = args.next() {
+        if operation == "hourly" && matches!(arg.as_str(), "--no-prune" | "--prune-only") {
+            if pruning != Pruning::BeforeRun {
+                return Err("hourly accepts one of --no-prune and --prune-only".into());
+            }
+            pruning = if arg == "--no-prune" { Pruning::Skip } else { Pruning::Only };
+            continue;
+        }
         if arg == "--admission" {
             if !dry {
                 return Err("--admission requires queue check".into());
@@ -164,7 +172,11 @@ fn execute() -> Result<serde_json::Value, String> {
             Ok(serde_json::to_value(&result).unwrap())
         }
         "hourly" => {
-            let Some((record, path)) = hourly(&options.root, &options.cache)? else {
+            let Some((record, path)) = hourly_with_pruning(&options.root, &options.cache, pruning)?
+            else {
+                if pruning == Pruning::Only {
+                    return Ok(serde_json::Value::Null);
+                }
                 return Ok("hourly: no commands are due on Linux".into());
             };
             let mut value = serde_json::to_value(&record).unwrap();
@@ -176,8 +188,18 @@ fn execute() -> Result<serde_json::Value, String> {
 }
 
 fn main() {
-    let value = execute().unwrap_or_else(|reason| serde_json::json!({"schema": 1, "passed": false,
-        "failures": [{"unit": "operation", "command": "scripts/gate", "reason": format!("check-failed: {reason}")}]}));
+    let value = execute().unwrap_or_else(|reason| {
+        let command = if std::env::args().nth(1).as_deref() == Some("hourly") {
+            "scripts/hourly"
+        } else {
+            "scripts/gate"
+        };
+        serde_json::json!({"schema": 1, "passed": false,
+            "failures": [{"unit": "operation", "command": command, "reason": format!("check-failed: {reason}")}]})
+    });
+    if value.is_null() {
+        return;
+    }
     if let Some(message) = value.as_str() {
         println!("{message}");
         return;
