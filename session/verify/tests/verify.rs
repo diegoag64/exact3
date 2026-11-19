@@ -119,6 +119,27 @@ fn notes_reaches_each_route_and_names_each_control() {
     assert_eq!((w.merge, w.cut, Evidence::of(w.clone()).kind()), (Merge::Key, 0, "tested"));
 }
 
+fn image_routes_are_read(r: &Receipt) -> Result<(), String> {
+    let controls = r.claim(Fact::Controls);
+    let routes = r.claim(Fact::Reachability);
+    let reached = routes.to_string();
+    if controls.verdict() != "held"
+        || routes.verdict() != "held"
+        || !reached.contains("details by `open /details`")
+        || walk(r, Fact::Controls)?.states <= 2
+    {
+        return Err(format!("{controls}\n{routes}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn the_scene_walk_reads_an_image_beside_a_named_control_on_two_routes() {
+    let r = receipt(&fixture("image-routes"), &Options::default());
+    image_routes_are_read(&r).unwrap();
+    println!("{r}");
+}
+
 /// A list whose edge action removes it: the walk scrolls it to its end, which hides it, and no
 /// input panics the engine. The scroll reaches a state; it is not refused.
 #[test]
@@ -171,10 +192,8 @@ fn hourly_the_routed_fixture_at_the_default_bound() {
     assert_eq!(walk(&r, Fact::Controls).unwrap().states, 293);
 }
 
-/// Caltrain opens each route with its calls answered in one fixed world. Its scene has a row
-/// for every kind, but the walk reads the core scene, whose kinds leave out the images
-/// feature's, so no state has a scene the walk can read: its controls are unknown, and so are
-/// its routes, which the walk reads from the scene's entries, each naming that.
+/// Caltrain opens each route with its calls answered in one fixed world. Its images can be
+/// read, and the next refusal belongs to the scene's colour records.
 #[test]
 fn caltrain_reaches_home_through_its_answers() {
     let mut adapter = exact_engine_carrier::Adapter(caltrain_data::Caltrain);
@@ -188,7 +207,7 @@ fn caltrain_reaches_home_through_its_answers() {
 fn caltrain_claims(r: &Receipt) {
     states_every_fact(r).unwrap();
     assert!(r.to_string().contains("app call answers ("), "{r}");
-    let unread = "the scene has no kind for Image";
+    let unread = "the scene cannot carry this colour space or platform role";
     let reachability = r.claim(Fact::Reachability).to_string();
     assert!(
         reachability.contains("unknown; needs a scene at `/` the walk can read"),
@@ -345,4 +364,43 @@ fn the_receipt_serializes_each_claim_with_its_evidence() {
     assert_eq!(controls["evidence"]["kind"], "tested");
     assert_eq!(json["claims"][0]["verdict"], "held");
     assert_eq!(json["claims"][1]["verdict"], "unknown");
+}
+
+fn refuses_unread_scene(r: &Receipt) -> Result<(), String> {
+    let mut failed = vec![];
+    for fact in [Fact::Controls, Fact::Reachability, Fact::Requests] {
+        let claim = serde_json::to_value(r.claim(fact)).unwrap();
+        let named =
+            claim["assumes"].as_array().unwrap().iter().any(|why| {
+                why.as_str().is_some_and(|s| s.contains("colour space or platform role"))
+            });
+        if claim["verdict"] != "unknown" || !named {
+            failed.push(format!(
+                "{fact} {} without the unread colour record: {claim}",
+                claim["verdict"]
+            ));
+        }
+    }
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(failed.join("\n"))
+    }
+}
+
+#[test]
+fn an_unread_scene_keeps_its_claims_unknown_even_when_both_routes_were_seen() {
+    let r = receipt(&fixture("unread-scene"), &Options::default());
+    assert!(walk(&r, Fact::NoRuntimeError).unwrap().states > 2);
+    refuses_unread_scene(&r).unwrap();
+}
+
+#[test]
+fn seeded_skipping_the_unread_scene_is_refused_by_the_same_check() {
+    let r = receipt(&fixture("unread-scene"), &seeded(Seed::SceneSkipsUnread));
+    let rejected = refuses_unread_scene(&r).unwrap_err();
+    for fact in [Fact::Controls, Fact::Reachability, Fact::Requests] {
+        assert!(rejected.contains(&format!("{fact} \"held\"")), "{rejected}");
+    }
+    println!("seed refused: the unread colour record was hidden and three claims reported held");
 }

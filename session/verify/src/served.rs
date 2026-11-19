@@ -55,6 +55,7 @@ fn seeded() -> Option<crate::Seed> {
         "termination-omits-render" if cfg!(debug_assertions) => {
             Some(crate::Seed::TerminationOmitsRender)
         }
+        "scene-skips-unread" if cfg!(debug_assertions) => Some(crate::Seed::SceneSkipsUnread),
         "timer-skips-deadline" if cfg!(debug_assertions) => Some(crate::Seed::TimerSkipsDeadline),
         "url-uses-live" if cfg!(debug_assertions) => Some(crate::Seed::UrlUsesLive),
         _ => None,

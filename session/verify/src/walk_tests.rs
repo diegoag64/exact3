@@ -10,7 +10,8 @@ fn timer_law(seed: Option<Seed>) -> Result<(), String> {
     let compiled = Compiled::new(&app)?;
     let plan = compiled.plan();
     let projection = urls::Projection::new(plan)?;
-    let context = Context { router: "", journal: &Journal::default(), urls: &projection, plan };
+    let journal = Journal::default();
+    let context = Context::new("", &journal, &projection, plan);
     let make = || Interim::compiled(&compiled, crate::SESSION);
     let mut errors = vec![];
     for budget in [1, 8] {

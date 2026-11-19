@@ -9,12 +9,8 @@ fn cold_open_law(seed: Option<Seed>) -> Result<(), String> {
     let compiled = Compiled::new(&app)?;
     let plan = compiled.plan();
     let projection = Projection::new(plan)?;
-    let context = walk::Context {
-        router: "nav",
-        journal: &crate::child::Journal::default(),
-        urls: &projection,
-        plan,
-    };
+    let journal = crate::child::Journal::default();
+    let context = walk::Context::new("nav", &journal, &projection, plan);
     let mut failures = vec![];
     for budget in [1, 8] {
         let mut world = World::new(None);

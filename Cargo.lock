@@ -1304,6 +1304,7 @@ dependencies = [
  "exact-route",
  "exact-runner",
  "exact-scene",
+ "exact-scene-images",
  "exact-session",
  "exact-session-host",
  "exact-session-verify-api",

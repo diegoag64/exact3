@@ -102,6 +102,8 @@ pub enum Seed {
     ResultRedirectsDuplicate,
     /// Omits render work from the missing compiler obligation.
     TerminationOmitsRender,
+    /// Drops the refusal of an unread scene before reporting claims.
+    SceneSkipsUnread,
     /// Skips the engine's next due timer.
     TimerSkipsDeadline,
     #[cfg(test)]
@@ -193,7 +195,7 @@ fn walked(
         (true, Some(answers)) => World::new(Some(answers)),
         (true, None) => World::new(Some(Box::new(Process::start(carrying(app)?())?))),
     };
-    let context = walk::Context { router: &router, journal: &journal, urls: &url_projection, plan };
+    let context = walk::Context::new(&router, &journal, &url_projection, plan);
     let walk = match (calls, options.seed, options.built) {
         (_, _, Built::Host(build)) => {
             let bytes = plan.encode();
@@ -217,8 +219,7 @@ fn walked(
         replay::replay(app, carrying.clone(), (path, panics), (&router, &journal), options.seed)
     };
     let urls = walk.urls.claim(&walk.walked, &replay, app, carrying.clone(), plan);
-    let requests =
-        walk.requests.claim(&walk.walked, &replay, app, carrying.clone(), &context, calls);
+    let requests = walk.requests.claim(&walk, &replay, app, carrying.clone(), &context, calls);
     let single_results = walk.results.claim(&walk.walked, app, carrying.clone(), &context, calls);
     let claims = facts::claims(&walk, &routes, &replay, options, [urls, requests, single_results]);
     let properties =

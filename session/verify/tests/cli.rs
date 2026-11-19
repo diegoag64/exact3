@@ -758,3 +758,28 @@ fn hourly_app_call_failure_covers_a_release_that_a_later_reply_cancels() {
         println!("{why}");
     }
 }
+
+#[test]
+fn verify_reads_image_routes_and_names_unread_records_without_moving_the_session() {
+    for (fixture, expected) in [("image-routes", "held"), ("unread-scene", "unknown")] {
+        let app = Copy::of(&format!("tests/apps/{fixture}"), fixture);
+        let opened = run_any(&app.0, &["open", "/"]);
+        let before = opened["result"]["checkpoint"].as_str().expect("the app opened");
+        let receipt = run(&app.0, &["verify", "--depth", "1"]);
+        let claims = receipt["result"]["claims"].as_array().unwrap();
+        for fact in ["controls", "reachability", "requests"] {
+            let claim = claims.iter().find(|c| c["fact"] == fact).unwrap();
+            assert_eq!(claim["verdict"], expected, "{claim}");
+            if expected == "unknown" {
+                assert!(
+                    claim["assumes"].as_array().unwrap().iter().any(|why| why
+                        .as_str()
+                        .is_some_and(|s| s.contains("colour space or platform role"))),
+                    "{claim}"
+                );
+            }
+        }
+        let after = run_any(&app.0, &["checkpoint"]);
+        assert_eq!(after["result"]["checkpoint"], before);
+    }
+}

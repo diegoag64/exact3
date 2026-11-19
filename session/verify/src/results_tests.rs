@@ -20,8 +20,8 @@ fn arrivals_law(seed: Option<Seed>) -> Result<(), String> {
         let compiled = Compiled::new(&app)?;
         let plan = compiled.plan();
         let projection = Projection::new(plan)?;
-        let context =
-            walk::Context { router: "", journal: &Journal::default(), urls: &projection, plan };
+        let journal = Journal::default();
+        let context = walk::Context::new("", &journal, &projection, plan);
         let opts = Options { depth: 1, budget: 1, seed, ..Options::default() };
         let make = || Interim::compiled(&compiled, crate::SESSION);
         let start = Instant::now();
@@ -77,8 +77,8 @@ fn app_arrival_law(seed: Option<Seed>) -> Result<(), String> {
         let compiled = Compiled::new(&app)?;
         let plan = compiled.plan();
         let projection = Projection::new(plan)?;
-        let ctx =
-            walk::Context { router: "", journal: &Journal::default(), urls: &projection, plan };
+        let journal = Journal::default();
+        let ctx = walk::Context::new("", &journal, &projection, plan);
         let opts = Options { depth: 1, budget: 1, seed, ..Options::default() };
         let make = || {
             exact_engine_interim::Calling::<exact_engine_calls::AppSources>::compiled(

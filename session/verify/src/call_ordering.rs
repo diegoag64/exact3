@@ -164,8 +164,8 @@ impl Checks {
     where
         E: Engine + Carries + Provenance + Resolved + Inspect,
     {
-        let observe = |engine: &E, work: &Released<_>| {
-            walk::observe(engine, work.key(), fork.ctx.router).map(|state| state.key)
+        let observe = |engine: &mut E, work: &Released<_>| {
+            walk::observe(engine, work.key(), fork.ctx).map(|state| state.key)
         };
         let key = fork.key.take();
         let before = retired

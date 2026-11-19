@@ -1,5 +1,5 @@
 //! In the failure world, one live HTTP release receives a failure at the end of its turn.
-use crate::api::{Claim, Counterexample, Evidence, Fact, Walked};
+use crate::api::{Claim, Counterexample, Evidence, Fact};
 use crate::world::{Released, World};
 use crate::{facts, replay, walk, Seed};
 use contract_syntax::Step;
@@ -121,11 +121,13 @@ impl Checks {
                         ));
                     }
                     self.outcomes += 1;
-                    if seed == Some(Seed::RequestSkipsPresentation) || fork.failure_read(target)? {
+                    if seed == Some(Seed::RequestSkipsPresentation)
+                        || fork.failure_read(target, ctx.schema)?
+                    {
                         return Ok((true, 0));
                     }
                     let key = if kind == FailureKind::Network {
-                        walk::observe(&fork, replayed.key(), ctx.router)?.key
+                        walk::observe(&mut fork, replayed.key(), ctx)?.key
                     } else {
                         0
                     };
@@ -177,14 +179,14 @@ impl Checks {
 
     pub fn claim(
         &self,
-        walked: &Walked,
+        walk: &walk::Walk,
         replay: facts::Replay<'_>,
         app: &Path,
         carrying: Carrying,
         ctx: &walk::Context<'_>,
         calls: bool,
     ) -> Claim {
-        let mut walked = walked.clone();
+        let mut walked = walk.walked.clone();
         walked.varied.push("each live HTTP capability receives one Network, Timeout, Refused, Status or Decode failure in a separate fork".into());
         walked.fixed.retain(|x| !x.starts_with("HTTP answers"));
         walked.fixed.push("one failure per path; every other HTTP reply is withheld; inspect the settled scene before more input; a release already cancelled at the turn boundary gets no failure".into());
@@ -196,6 +198,9 @@ impl Checks {
         }
         let evidence = Evidence::of(walked);
         let mut obligations = vec![];
+        if !walk.scene_limits.is_empty() {
+            obligations.push("a scene that can offer inputs from every reached state".into());
+        }
         let mut missing = vec![];
         for (kind, at) in &self.missing_words {
             let word = match kind {
@@ -222,11 +227,17 @@ impl Checks {
         #[cfg(test)]
         let candidates = candidates
             .flat_map(|failure| std::iter::repeat_n(failure, 1 + usize::from(self.extra_witness)));
+        let limits: Vec<_> = self
+            .gap
+            .iter()
+            .chain(&self.app.gap)
+            .map(|why| format!("unread outcome in a failure probe: {why}"))
+            .collect();
         let mut network_gap = None;
         for failure in candidates {
             let detail = format!("{} {} ({}) failed with Network, and its settled scene had no active failure presentation; {coverage}{failed}", failure.method, failure.url, failure.target);
             match failure.reproduce(replay, app, carrying.clone(), ctx) {
-                Ok(test) => return Claim::refuted(Fact::Requests, evidence, test, detail, vec![]),
+                Ok(test) => return Claim::refuted(Fact::Requests, evidence, test, detail, limits),
                 Err(why) => {
                     network_gap.get_or_insert((why, detail));
                 }
@@ -243,7 +254,8 @@ impl Checks {
                 .push(format!("a settled failure presentation the session can inspect ({why})"));
         }
         if !obligations.is_empty() {
-            return Claim::unknown(Fact::Requests, obligations.join("; "), coverage);
+            return Claim::unknown(Fact::Requests, obligations.join("; "), coverage)
+                .assuming(&limits);
         }
         Claim::held(Fact::Requests, evidence, coverage, vec![])
     }

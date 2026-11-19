@@ -193,7 +193,7 @@ impl Checks {
             .get(redirect.unwrap_or(ticket))
             .ok_or_else(|| Fault::Gap(format!("ticket {ticket} was not replayed")))?;
         let capability = request.capability.clone();
-        let before = (!live).then(|| walk::observe(engine, work.key(), ctx.router)).transpose()?;
+        let before = (!live).then(|| walk::observe(engine, work.key(), ctx)).transpose()?;
         let before_turns = engine.turns(0).len() as u64;
         #[cfg(test)]
         {
@@ -210,7 +210,7 @@ impl Checks {
         world.settle(engine, work)?;
         if let Some(before) = before {
             self.retired += 1;
-            let after = walk::observe(engine, work.key(), ctx.router)?;
+            let after = walk::observe(engine, work.key(), ctx)?;
             let effects = engine
                 .turns(before_turns)
                 .into_iter()

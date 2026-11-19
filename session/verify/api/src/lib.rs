@@ -237,6 +237,12 @@ impl Claim {
         Claim { fact, outcome: Outcome::Unknown { obligation }, detail, assumes: vec![] }
     }
 
+    /// Further limits of the observation used by this claim.
+    pub fn assuming(mut self, assumptions: &[String]) -> Self {
+        self.assumes.extend_from_slice(assumptions);
+        self
+    }
+
     pub fn fact(&self) -> Fact {
         self.fact
     }

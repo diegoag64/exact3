@@ -8,7 +8,10 @@
 //! the shown tree in reading order, each node by depth, kind, flags, role, label and text.
 //! It is not shown to determine the engine's state (a resource's kept answer is not in it),
 //! so merging by it is not sound (LLP 1172.024 V2).
-use exact_scene::{flag, Label, Producer, Snapshot, Tables, Text};
+use exact_engine_interim::{Answering, Interim};
+use exact_plan::Plan;
+use exact_scene as core;
+use exact_scene_images as images;
 use std::collections::BTreeMap;
 
 /// Outstanding HTTP work by ticket: method, URL, target and body.
@@ -34,18 +37,165 @@ pub struct Observed {
     pub presses: Vec<u32>,
     /// The lists and scroll views a scroll reaches: not covered.
     pub scrolls: Vec<u32>,
-    /// Why the scene could not be read, when it could not: the state has a URL and a route,
-    /// and no controls the walk can see.
+    /// A refusal leaves the URL, with neither a scene route nor offered controls.
     pub unread: Option<String>,
 }
 
-/// The tables as a consumer holds them, so that names and roles are read by the scene's own
-/// reader.
-pub fn snapshot(tables: Tables) -> Result<Snapshot, String> {
-    let whole = Producer::new(1, 1)?.walked(tables)?;
-    let mut snapshot = Snapshot::default();
-    snapshot.apply(&whole.ok_or("the scene published nothing")?)?;
-    Ok(snapshot)
+/// The plan selects the reader once for every fork of the walk.
+#[derive(Clone, Copy)]
+pub enum Schema {
+    Core,
+    Images,
+}
+
+impl Schema {
+    pub fn of(plan: &Plan) -> Self {
+        if plan.nodes.iter().any(|node| node.node_type == exact_kernel::NodeType::Image as u8) {
+            Self::Images
+        } else {
+            Self::Core
+        }
+    }
+
+    pub fn read<S: Answering>(self, engine: &mut Interim<S>) -> Result<Snapshot, String> {
+        match self {
+            Self::Core => {
+                let tables = engine.walk()?.ok_or("the app has no root")?;
+                let revision = core::Producer::new(1, 1)?.next(tables)?;
+                let mut shown = core::Snapshot::default();
+                shown.apply(&revision.ok_or("the scene published nothing")?)?;
+                Ok(Snapshot::Core(shown))
+            }
+            Self::Images => engine.image_scene(|kernel, engine| {
+                let facts = engine.scene_facts();
+                let facts = images::Facts {
+                    visits: facts.visits,
+                    routes: facts.routes,
+                    ..Default::default()
+                };
+                let tables = images::walk(kernel, &facts)?;
+                let revision = images::Producer::new(1, 1)?.next(tables)?;
+                let mut shown = images::Snapshot::default();
+                shown.apply(&revision.ok_or("the image scene published nothing")?)?;
+                Ok(Snapshot::Images(shown))
+            })?,
+        }
+    }
+}
+
+pub enum Snapshot {
+    Core(core::Snapshot),
+    Images(images::Snapshot),
+}
+
+#[derive(Default)]
+struct Surface {
+    route: Option<u32>,
+    controls: Vec<Control>,
+    presses: Vec<u32>,
+    scrolls: Vec<u32>,
+    #[cfg(test)]
+    reads: Reads,
+}
+
+#[cfg(test)]
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Reads {
+    entries: usize,
+    nodes: usize,
+    image_boxes: usize,
+}
+
+impl Snapshot {
+    pub fn visible(&self) -> Vec<u32> {
+        match self {
+            Self::Core(shown) => {
+                shown.reading_order().into_iter().filter(|&n| !shown.inert(n)).collect()
+            }
+            Self::Images(shown) => {
+                shown.reading_order().into_iter().filter(|&n| !shown.inert(n)).collect()
+            }
+        }
+    }
+
+    fn project<const REVISIT: bool>(
+        &self,
+        url: &str,
+        text: &mut String,
+        scrollable: Vec<u32>,
+        append_state: impl FnOnce(&mut String),
+    ) -> Result<Surface, String> {
+        let mut surface = Surface::default();
+        let at = url.split('#').next().unwrap_or_default();
+        // Both generated schemas expose the same readers over their own typed rows.
+        macro_rules! read {
+            ($shown:ident, $scene:ident, $image_kind:expr) => {{
+                use $scene::{flag, Label, Text};
+                for (entry, shown_url) in $shown.entries() {
+                    #[cfg(test)]
+                    {
+                        surface.reads.entries += 1;
+                    }
+                    let (order, presentation) = (entry.order, entry.presentation);
+                    *text += &format!("entry {order} {presentation} {shown_url} {}\n", entry.route);
+                    if shown_url == at && entry.route != 0 {
+                        surface.route = Some(entry.route);
+                    }
+                }
+                append_state(text);
+                surface.scrolls = scrollable.into_iter().filter(|&n| !$shown.inert(n)).collect();
+                let order = $shown.all_reading_order();
+                #[cfg(test)]
+                let repeat = order.first().copied().filter(|_| REVISIT);
+                let nodes = order.into_iter();
+                #[cfg(test)]
+                let nodes = nodes.chain(repeat);
+                for node in nodes {
+                    #[cfg(test)]
+                    {
+                        surface.reads.nodes += 1;
+                    }
+                    let n = $shown.item(node).ok_or("a node in reading order has no record")?.node;
+                    let mut depth = 0;
+                    let mut at = node;
+                    while let Some(p) = $shown.parent(at) {
+                        (depth, at) = (depth + 1, p);
+                    }
+                    let role = $shown.role(node).map(|r| format!("{r:?}").to_lowercase());
+                    let role = role.unwrap_or_else(|| "absent".into());
+                    let label = $shown.row::<Label>(node).map(|(_, l)| l.as_str());
+                    let shows = $shown.row::<Text>(node).map(|(_, t)| t.as_str());
+                    let inert = $shown.inert(node);
+                    *text += &format!(
+                        "node {depth} {} {} {role} {label:?} {shows:?} {inert}\n",
+                        n.kind, n.flags
+                    );
+                    if Some(n.kind) == $image_kind {
+                        #[cfg(test)]
+                        {
+                            surface.reads.image_boxes += 1;
+                        }
+                        // Its role and label above give the name or decorative mark.
+                        let (x, y, w, h) = (n.x, n.y, n.width, n.height);
+                        *text += &format!("image box {x} {y} {w} {h}\n");
+                    }
+                    if n.flags & (flag::PRESSABLE | flag::EDITABLE) == 0 || inert {
+                        continue;
+                    }
+                    let name = $shown.name(node).unwrap_or_default();
+                    surface.controls.push(Control { node, role, name });
+                    if n.flags & flag::PRESSABLE != 0 && $shown.takes_input(node) {
+                        surface.presses.push(node);
+                    }
+                }
+            }};
+        }
+        match self {
+            Self::Core(shown) => read!(shown, core, None),
+            Self::Images(shown) => read!(shown, images, Some(images::Kind::Image as u32)),
+        }
+        Ok(surface)
+    }
 }
 
 /// FNV-1a.
@@ -64,59 +214,37 @@ pub fn observe(
     scrollable: Vec<u32>,
 ) -> Result<Observed, String> {
     let mut text = format!("url {url}\n");
-    let (shown, unread) = match shown {
-        Ok(shown) => (shown, None),
-        Err(why) => (Snapshot::default(), Some(why)),
+    let append_state = |text: &mut String| {
+        // The router's value names visits by id, which the key does not depend on: the entries
+        // above stand for it.
+        let mut state = BTreeMap::new();
+        state.extend(writes);
+        state.remove(router);
+        for (slot, value) in &state {
+            *text += &format!("write {slot} = {value}\n");
+        }
+        let mut work: Vec<_> = work.into_values().collect();
+        work.sort();
+        for (method, url, target, body) in work {
+            *text += &format!("work {method} {url} for {target} {body:?}\n");
+        }
     };
-    text += &format!("unread {}\n", unread.is_some());
-    let at = url.split('#').next().unwrap_or_default();
-    let mut route = None;
-    for (entry, shown_url) in shown.entries() {
-        let (order, presentation) = (entry.order, entry.presentation);
-        text += &format!("entry {order} {presentation} {shown_url} {}\n", entry.route);
-        if shown_url == at && entry.route != 0 {
-            route = Some(entry.route);
+    let (surface, unread) = match shown {
+        Ok(shown) => {
+            text += "unread false\n";
+            (shown.project::<false>(&url, &mut text, scrollable, append_state)?, None)
         }
-    }
-    // The router's value names visits by id, which the key does not depend on: the entries
-    // above stand for it.
-    let mut state = BTreeMap::new();
-    state.extend(writes);
-    state.remove(router);
-    for (slot, value) in &state {
-        text += &format!("write {slot} = {value}\n");
-    }
-    let mut work: Vec<_> = work.into_values().collect();
-    work.sort();
-    for (method, url, target, body) in work {
-        text += &format!("work {method} {url} for {target} {body:?}\n");
-    }
-    let (mut controls, mut presses) = (vec![], vec![]);
-    let read = unread.is_none();
-    let scrolls = scrollable.into_iter().filter(|&n| !(read && shown.inert(n))).collect();
-    for node in shown.all_reading_order() {
-        let n = shown.item(node).ok_or("a node in reading order has no record")?.node;
-        let mut depth = 0;
-        let mut at = node;
-        while let Some(p) = shown.parent(at) {
-            (depth, at) = (depth + 1, p);
+        Err(why) => {
+            text += "unread true\n";
+            append_state(&mut text);
+            (Surface { scrolls: scrollable, ..Default::default() }, Some(why))
         }
-        let role = shown.role(node).map(|r| format!("{r:?}").to_lowercase());
-        let role = role.unwrap_or_else(|| "absent".into());
-        let label = shown.row::<Label>(node).map(|(_, l)| l.as_str());
-        let shows = shown.row::<Text>(node).map(|(_, t)| t.as_str());
-        let inert = shown.inert(node);
-        text +=
-            &format!("node {depth} {} {} {role} {label:?} {shows:?} {inert}\n", n.kind, n.flags);
-        if n.flags & (flag::PRESSABLE | flag::EDITABLE) == 0 || inert {
-            continue;
-        }
-        let name = shown.name(node).unwrap_or_default();
-        controls.push(Control { node, role, name });
-        if n.flags & flag::PRESSABLE != 0 && shown.takes_input(node) {
-            presses.push(node);
-        }
-    }
+    };
+    let Surface { route, controls, presses, scrolls, .. } = surface;
     let key = digest(text.as_bytes());
     Ok(Observed { key, url, route, controls, presses, scrolls, unread })
 }
+
+#[cfg(test)]
+#[path = "key_tests.rs"]
+mod tests;

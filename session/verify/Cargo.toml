@@ -20,6 +20,7 @@ exact-plan = { path = "../../plan" }
 exact-route = { path = "../../route" }
 exact-runner = { path = "../../runner", features = ["observe"] }
 exact-scene = { path = "../../scene" }
+exact-scene-images = { path = "../../scene/images" }
 exact-session = { path = ".." }
 exact-session-host = { path = "../host" }
 exact-session-verify-api = { path = "api" }

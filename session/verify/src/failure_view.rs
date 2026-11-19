@@ -80,10 +80,14 @@ impl Demand for Observer {
     }
 }
 
-pub fn failure_read<S: Answering>(engine: &Interim<S>, target: Target) -> Result<bool, String> {
-    let shown = crate::key::snapshot(engine.walk()?.ok_or("the failed state has no scene")?)?;
+pub fn failure_read<S: Answering>(
+    engine: &mut Interim<S>,
+    target: Target,
+    schema: crate::key::Schema,
+) -> Result<bool, String> {
+    let shown = schema.read(engine)?;
     engine.read_development(|runner, plan, _| {
-        for node in shown.reading_order().into_iter().filter(|&node| !shown.inert(node)) {
+        for node in shown.visible() {
             let Some((site, _)) = runner.site_of(node) else { continue };
             let row = plan.node(site);
             let observed = runner

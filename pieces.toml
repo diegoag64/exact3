@@ -608,6 +608,7 @@ grow = [
   [59, "Try replayable Network witnesses in walk order and retain obligations for failure outcomes without a test word."],
   [26, "Probe calls live at release and reuse the turn cursor and the previous unchanged projection during replay."],
   [3, "Record the named refusal when a held reply crosses a session restore."],
+  [196, "Read the plan’s image scene, retain unread record kinds in the claims, and count visits in development tests."],
 ]
 
 [[piece]]

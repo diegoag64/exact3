@@ -48,6 +48,8 @@ pub fn claims(
         reachability(walk, routes, &refute),
     ];
     claims.extend(outcomes);
+    let mut claims: Vec<_> =
+        claims.into_iter().map(|claim| claim.assuming(&walk.scene_limits)).collect();
     claims.push(termination(options.seed));
     if seeded(Seed::OmitsFact) {
         claims.retain(|claim| claim.fact() != Fact::SingleResults);
@@ -193,6 +195,13 @@ fn reachability(walk: &Walk, routes: &[Route], refute: &Refute) -> Claim {
         });
         let detail =
             format!("every declared route is reached: {}", how.collect::<Vec<_>>().join(", "));
+        if !walk.scene_limits.is_empty() {
+            return Claim::unknown(
+                Fact::Reachability,
+                "the active scene at every reached state".into(),
+                detail,
+            );
+        }
         return Claim::held(Fact::Reachability, Evidence::of(walk.walked.clone()), detail, assumes);
     };
     let names = unreached.iter().map(|r| r.name.as_str()).collect::<Vec<_>>().join(", ");

@@ -102,7 +102,7 @@ impl Checks {
                     }
                     self.outcomes += 1;
                     Ok(seed == Some(Seed::RequestSkipsPresentation)
-                        || engine.failure_read(target)?)
+                        || engine.failure_read(target, ctx.schema)?)
                 };
                 match ctx.probe(&at, run).and_then(|result| result) {
                     Ok(true) => {}

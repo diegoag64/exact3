@@ -120,7 +120,14 @@ impl crate::walk::Inspect for Panics {
     fn deadline(&self) -> Option<exact_engine_api::Deadline> {
         exact_engine_api::Deadlines::deadline(&self.0)
     }
-    fn failure_read(&self, target: crate::requests::Target) -> Result<bool, String> {
-        crate::requests::failure_read(&self.0, target)
+    fn scene(&mut self, schema: crate::key::Schema) -> Result<crate::key::Snapshot, String> {
+        schema.read(&mut self.0)
+    }
+    fn failure_read(
+        &mut self,
+        target: crate::requests::Target,
+        schema: crate::key::Schema,
+    ) -> Result<bool, String> {
+        crate::requests::failure_read(&mut self.0, target, schema)
     }
 }

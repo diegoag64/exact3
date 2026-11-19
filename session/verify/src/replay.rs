@@ -157,7 +157,7 @@ pub(crate) fn observe(client: &mut Client, router: &str) -> Result<key::Observed
     let shown = revision.and_then(|r| {
         let mut shown = exact_scene::Snapshot::default();
         shown.apply(&r.ok_or("the session published no revision")?)?;
-        Ok(shown)
+        Ok(key::Snapshot::Core(shown))
     });
     // The key is all a replay reads; what the state offers is the walk's.
     let writes = writes.map(|w| (w.slot, w.value));

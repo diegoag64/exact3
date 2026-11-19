@@ -20,8 +20,8 @@ fn failure_law(seed: Option<Seed>) -> Result<(), String> {
         let compiled = Compiled::new(&app)?;
         let plan = compiled.plan();
         let projection = Projection::new(plan)?;
-        let context =
-            walk::Context { router: "", journal: &Journal::default(), urls: &projection, plan };
+        let journal = Journal::default();
+        let context = walk::Context::new("", &journal, &projection, plan);
         let opts = Options { depth: 0, budget: 1, seed, ..Options::default() };
         let make = || Interim::compiled(&compiled, crate::SESSION);
         let start = Instant::now();
@@ -88,8 +88,8 @@ fn app_failure_law(seed: Option<Seed>, dependent: bool) -> Result<(), String> {
         let compiled = Compiled::new(&app)?;
         let plan = compiled.plan();
         let projection = Projection::new(plan)?;
-        let ctx =
-            walk::Context { router: "", journal: &Journal::default(), urls: &projection, plan };
+        let journal = Journal::default();
+        let ctx = walk::Context::new("", &journal, &projection, plan);
         let opts = Options { depth: 0, budget: 1, seed, ..Options::default() };
         let make = || {
             exact_engine_interim::Calling::<exact_engine_calls::AppSources>::compiled(
@@ -107,7 +107,7 @@ fn app_failure_law(seed: Option<Seed>, dependent: bool) -> Result<(), String> {
             walk::walk(&make, &mut World::new(Some(Box::new(answer))), &["/".into()], &ctx, &opts)?;
         let checks = &walked.requests;
         let claim = checks.claim(
-            &walked.walked,
+            &walked,
             &|_, _| Err("the passing fixture needs no replay".into()),
             &dir.0,
             exact_session::built_carrier(),
@@ -182,8 +182,8 @@ fn witness_work(seed: Option<Seed>) -> Result<(), String> {
         let compiled = Compiled::new(&app)?;
         let plan = compiled.plan();
         let projection = Projection::new(plan)?;
-        let ctx =
-            walk::Context { router: "", journal: &Journal::default(), urls: &projection, plan };
+        let journal = Journal::default();
+        let ctx = walk::Context::new("", &journal, &projection, plan);
         let options = Options { depth: 0, budget: 1, seed, ..Options::default() };
         let make = || Interim::compiled(&compiled, crate::SESSION);
         let timer = Instant::now();
@@ -194,14 +194,8 @@ fn witness_work(seed: Option<Seed>) -> Result<(), String> {
             attempts.set(attempts.get() + 1);
             Err("the fixture refuses the prefix replay".into())
         };
-        let claim = checks.claim(
-            &walked.walked,
-            &prefix,
-            &dir.0,
-            exact_session::built_carrier(),
-            &ctx,
-            false,
-        );
+        let claim =
+            checks.claim(&walked, &prefix, &dir.0, exact_session::built_carrier(), &ctx, false);
         let actual = (checks.outcomes, checks.network.len() as u64, attempts.get());
         let expected = (5 * releases, releases, releases);
         println!(

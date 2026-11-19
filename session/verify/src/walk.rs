@@ -19,7 +19,12 @@ use std::time::Instant;
 pub trait Inspect {
     fn scrollable(&self) -> Vec<u32>;
     fn deadline(&self) -> Option<Deadline>;
-    fn failure_read(&self, target: requests::Target) -> Result<bool, String>;
+    fn scene(&mut self, schema: key::Schema) -> Result<key::Snapshot, String>;
+    fn failure_read(
+        &mut self,
+        target: requests::Target,
+        schema: key::Schema,
+    ) -> Result<bool, String>;
 }
 
 impl Inspect for Interim {
@@ -29,8 +34,15 @@ impl Inspect for Interim {
     fn deadline(&self) -> Option<Deadline> {
         Deadlines::deadline(self)
     }
-    fn failure_read(&self, target: requests::Target) -> Result<bool, String> {
-        requests::failure_read(self, target)
+    fn scene(&mut self, schema: key::Schema) -> Result<key::Snapshot, String> {
+        schema.read(self)
+    }
+    fn failure_read(
+        &mut self,
+        target: requests::Target,
+        schema: key::Schema,
+    ) -> Result<bool, String> {
+        requests::failure_read(self, target, schema)
     }
 }
 
@@ -41,8 +53,15 @@ impl<S: Answering> Inspect for Calling<S> {
     fn deadline(&self) -> Option<Deadline> {
         Deadlines::deadline(self)
     }
-    fn failure_read(&self, target: requests::Target) -> Result<bool, String> {
-        requests::failure_read(self, target)
+    fn scene(&mut self, schema: key::Schema) -> Result<key::Snapshot, String> {
+        schema.read(self)
+    }
+    fn failure_read(
+        &mut self,
+        target: requests::Target,
+        schema: key::Schema,
+    ) -> Result<bool, String> {
+        requests::failure_read(self, target, schema)
     }
 }
 
@@ -100,6 +119,7 @@ pub struct Walk {
     /// Each input sequence whose last input the engine refused, with why.
     pub declined: Vec<(Vec<Input>, String)>,
     pub walked: Walked,
+    pub scene_limits: Vec<String>,
     pub urls: urls::Checks,
     pub requests: requests::Checks,
     pub results: results::Checks,
@@ -139,9 +159,19 @@ pub struct Context<'a> {
     pub journal: &'a Journal,
     pub urls: &'a urls::Projection<'a>,
     pub plan: &'a exact_plan::Plan,
+    pub schema: key::Schema,
 }
 
-impl Context<'_> {
+impl<'a> Context<'a> {
+    pub fn new(
+        router: &'a str,
+        journal: &'a Journal,
+        urls: &'a urls::Projection<'a>,
+        plan: &'a exact_plan::Plan,
+    ) -> Self {
+        Self { router, journal, urls, plan, schema: key::Schema::of(plan) }
+    }
+
     pub fn probe<T>(&self, name: &str, run: impl FnOnce() -> T) -> Result<T, String> {
         if let Some(why) = self.journal.panicked(name) {
             return Err(format!("the engine panicked ({why})"));
@@ -160,7 +190,7 @@ impl Found {
         make: &M,
         world: &mut World,
         path: Vec<Input>,
-        (router, journal): (&str, &Journal),
+        ctx: &Context<'_>,
     ) -> Result<Ran<E>, String>
     where
         E: Engine + Carries + Resolved + Provenance + Inspect,
@@ -168,13 +198,13 @@ impl Found {
     {
         // A fork that ended an earlier process (a release build's child) is not run again.
         let named = crate::facts::joined(&path);
-        if let Some(message) = journal.panicked(&named) {
+        if let Some(message) = ctx.journal.panicked(&named) {
             self.panicked.push((path, message.clone()));
             return Ok(None);
         }
-        journal.fork(&named);
-        let ran = catch_unwind(AssertUnwindSafe(|| run(make, world, &path, router)));
-        journal.done();
+        ctx.journal.fork(&named);
+        let ran = catch_unwind(AssertUnwindSafe(|| run(make, world, &path, ctx)));
+        ctx.journal.done();
         match ran {
             Ok(ran) => Ok(ran?.map(|reached| (path, reached)).into()),
             Err(panic) => {
@@ -191,7 +221,7 @@ impl Found {
     /// Keep a state, unless the walk merges it with one it has or its budget is spent.
     fn visit<E, M>(
         &mut self,
-        (path, Fork { observed, engine, released }): (Vec<Input>, Fork<E>),
+        (path, Fork { mut observed, engine, released }): (Vec<Input>, Fork<E>),
         (make, world, ctx): (&M, &mut World, &Context<'_>),
         options: &Options,
     ) where
@@ -208,6 +238,9 @@ impl Found {
             return;
         }
         self.queue.push_back(self.states.len());
+        if options.seed == Some(crate::Seed::SceneSkipsUnread) {
+            observed.unread = None;
+        }
         let state = Seen { path, observed, deadline };
         self.urls.check(&engine, &state, make, world, ctx, options.seed);
         self.requests.check::<E, M>(&state, &released, make, world, ctx, options.seed);
@@ -235,10 +268,9 @@ where
 {
     let start = Instant::now();
     let mut found = Found::default();
-    let router = (ctx.router, ctx.journal);
     for url in roots {
         let path = vec![Input::Open(url.clone())];
-        match found.run(make, world, path, router)? {
+        match found.run(make, world, path, ctx)? {
             Some(Ok(reached)) => found.visit(reached, (make, world, ctx), options),
             Some(Err(why)) => found.refused.push((url.clone(), why)),
             None => {}
@@ -271,7 +303,7 @@ where
             let mut path = found.states[at].path.clone();
             path.push(input);
             // An input the engine did not accept changed nothing, so it reaches no state.
-            match found.run(make, world, path.clone(), router)? {
+            match found.run(make, world, path.clone(), ctx)? {
                 Some(Ok(reached)) => found.visit(reached, (make, world, ctx), options),
                 Some(Err(why)) => found.declined.push((path, why)),
                 None => {}
@@ -310,12 +342,20 @@ where
         walked.fixed.push("the clock moves only to the next deadline".into());
         walked.varied.push("advance to the next engine deadline for declared timers".into());
     }
+    let scene_limits = states
+        .iter()
+        .filter_map(|s| s.observed.unread.as_deref())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .map(|why| format!("unread scene part: {why}"))
+        .collect();
     Ok(Walk {
         states,
         refused,
         panicked,
         declined,
         walked,
+        scene_limits,
         urls,
         requests,
         results,
@@ -331,7 +371,7 @@ fn run<E, M>(
     make: &M,
     world: &mut World,
     path: &[Input],
-    router: &str,
+    ctx: &Context<'_>,
 ) -> Result<Result<Fork<E>, String>, String>
 where
     E: Engine + Carries + Resolved + Provenance + Inspect,
@@ -342,22 +382,22 @@ where
         Ok(work) => work,
         Err(why) => return Ok(Err(why)),
     };
-    let observed = observe(&engine, released.key(), router)?;
+    let observed = observe(&mut engine, released.key(), ctx)?;
     Ok(Ok(Fork { observed, engine, released }))
 }
 
-pub fn observe<E>(engine: &E, work: key::Work, router: &str) -> Result<Observed, String>
+pub fn observe<E>(engine: &mut E, work: key::Work, ctx: &Context<'_>) -> Result<Observed, String>
 where
     E: Engine + Resolved + Inspect,
 {
-    let tables = engine.resolved().and_then(|t| t.ok_or("the app has no root".into()));
+    let shown = engine.scene(ctx.schema);
     let writes = engine.turns(0).into_iter().flat_map(|t| t.writes);
     key::observe(
         engine.url(),
-        tables.and_then(key::snapshot),
+        shown,
         writes.map(|w| (w.slot, w.value)),
         work,
-        router,
+        ctx.router,
         engine.scrollable(),
     )
 }
