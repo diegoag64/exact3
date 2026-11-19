@@ -39,33 +39,45 @@ fn one_simulator() -> usize {
 
 #[cfg(test)]
 pub(super) fn next(jobs: &[Job], pending: &[usize], active: &[usize]) -> Option<usize> {
-    next_counted(jobs, pending, active, false, || {})
+    next_counted(jobs, pending, active, false, || true)
 }
 pub(super) fn next_counted(
     jobs: &[Job],
     pending: &[usize],
     active: &[usize],
     _seed_excess: bool,
-    mut visit: impl FnMut(),
+    mut visit: impl FnMut() -> bool,
 ) -> Option<usize> {
     let alone = |i: usize| jobs[i].quiet || jobs[i].exclusive.iter().any(|r| r == "checkout");
     if active.iter().any(|&i| alone(i)) {
         return None;
     }
-    pending
+    let mut cancelled = false;
+    let mut probe = || {
+        cancelled = !visit();
+        !cancelled
+    };
+    let selected = pending
         .iter()
         .copied()
-        .filter(|&i| {
-            visit();
+        .take_while(|_| {
+            if !probe() {
+                return false;
+            }
             #[cfg(debug_assertions)]
             if _seed_excess {
                 for _ in 0..100 {
                     for job in jobs {
+                        if !probe() {
+                            return false;
+                        }
                         std::hint::black_box(job);
-                        visit();
                     }
                 }
             }
+            true
+        })
+        .filter(|&i| {
             (!alone(i) || active.is_empty())
                 && active.iter().all(|&j| {
                     !jobs[i].exclusive.iter().any(|r| jobs[j].reads.contains(r))
@@ -88,7 +100,12 @@ pub(super) fn next_counted(
                 .cmp(&jobs[b].publishes)
                 .then_with(|| jobs[a].seconds.total_cmp(&jobs[b].seconds))
                 .then_with(|| b.cmp(&a))
-        })
+        });
+    if cancelled {
+        None
+    } else {
+        selected
+    }
 }
 
 #[cfg(test)]

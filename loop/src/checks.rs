@@ -201,7 +201,7 @@ pub(crate) fn for_gate(
                 let command = format!("scripts/gate --base {}", change.0);
                 use crate::hourly::timings;
                 for refusal in
-                    timings::refusals(units, &inputs, changed, || previous(timings::FILE))?
+                    timings::refusals(units, &inputs, changed, || previous(timings::FILE), &work)?
                 {
                     report.finding(refusal.file, 1, "hourly-timing", &command);
                     let finding = report.findings.last_mut().unwrap();

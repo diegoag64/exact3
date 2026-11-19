@@ -1,5 +1,5 @@
-use super::format::revision_refusals;
-use crate::{hourly::timings::FILE, tests::Repo};
+use super::format::{revision_refusals, revision_refusals_with_work};
+use crate::{hourly::timings::FILE, pieces::REPLAY, tests::Repo};
 
 const FIRST: &str = "loop/tables/units/first.toml";
 const SECOND: &str = "copied/second.toml";
@@ -33,6 +33,269 @@ fn fixture() -> Repo {
 
 fn changed(repo: &Repo) {
     repo.write(FIRST, "check = 'false # first'\nbuild_prepare = 'true # build'\nbuilds = 'fixture'\nhourly_seconds = 13\ngate = false\npaths = ['leaf']\n");
+}
+
+fn replay_ceilings(seconds: &str, measured: &str) -> String {
+    format!(
+        "[seconds]\nceiling = 11\ngrow = [{seconds}]\n\
+         [shared_writers]\nceiling = 50\ngrow = []\n\
+         [measured_seconds]\nceiling = 10\ngrow = [{measured}]\n"
+    )
+}
+
+fn replay_fixture() -> (Repo, String) {
+    let repo = fixture();
+    let records = std::fs::read_to_string(repo.directory.path().join(FILE)).unwrap();
+    let records = records.replace(
+        OLD,
+        r#"{"command":"cargo test -p leaf --lib critical","seconds":10,"build_seconds":0,"evidence":"apportioned"}"#,
+    ) + "{\"command\":\"cargo test -p leaf --lib parallel\",\"seconds\":1,\"build_seconds\":0,\"evidence\":\"apportioned\"}\n";
+    repo.write(
+        FIRST,
+        "check = 'cargo test -p leaf --lib critical'\ngate = false\npaths = ['leaf']\nexclusive = ['fixture']\n",
+    );
+    repo.write(
+        SECOND,
+        "[[copy]]\ncheck = 'cargo test -p leaf --lib parallel'\ngate = false\npaths = ['leaf']\n",
+    );
+    repo.write(FILE, &records);
+    repo.write(REPLAY, &replay_ceilings("", ""));
+    repo.commit();
+    (repo, records)
+}
+
+#[test]
+fn a_model_only_edit_replays_with_the_changed_worker_cap() {
+    let (repo, _) = replay_fixture();
+    let path = "loop/src/hourly/replay.rs";
+    let model = |workers| format!("const WORKERS: usize = {workers};\n");
+    repo.write(path, &model(18));
+    repo.commit();
+    let control = revision_refusals(&repo, |repo| {
+        repo.write(path, &format!("{}\n", model(18)));
+    });
+    assert!(control.is_empty(), "{control:?}");
+
+    let mut work = crate::work::Work::default();
+    work.replay_workers = Some(1);
+    let failures = revision_refusals_with_work(
+        &repo,
+        |repo| repo.write(path, &model(1)),
+        std::rc::Rc::new(work),
+    );
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert_eq!(failures[0].unit, "revision:hourly-timing");
+    assert!(failures[0].reason.contains("17.000 s above the 11 s ceiling"), "{failures:?}");
+}
+
+#[test]
+fn a_manifest_only_edit_replays_with_a_retained_reading() {
+    let (repo, records) = replay_fixture();
+    repo.write(
+        FILE,
+        &(records + "{\"command\":\"cargo test -p extra\",\"seconds\":20,\"build_seconds\":0}\n"),
+    );
+    repo.write(
+        "extra/Cargo.toml",
+        "[package]\nname = 'extra'\nversion = '0.1.0'\nedition = '2021'\n",
+    );
+    repo.write("extra/src/lib.rs", "");
+    repo.commit();
+    let failures = revision_refusals(&repo, |repo| {
+        repo.write(
+            "Cargo.toml",
+            "[workspace]\nmembers = ['leaf', 'app', 'spare', 'extra']\nresolver = '2'\n",
+        );
+    });
+    assert_eq!(failures.len(), 2, "{failures:?}");
+    assert!(
+        failures.iter().all(|f| {
+            f.unit == "revision:hourly-timing"
+                && f.append.is_none()
+                && f.reason.contains("20.000 s")
+        }),
+        "{failures:?}"
+    );
+}
+
+#[test]
+fn replay_counts_only_real_shared_writers_and_prints_exact_growth() {
+    let (repo, _) = replay_fixture();
+    let ceilings = |growth| {
+        format!(
+            "[seconds]\nceiling = 50\n\
+             [shared_writers]\nceiling = 0\ngrow = [{growth}]\n\
+             [measured_seconds]\nceiling = 50\n"
+        )
+    };
+    let control = revision_refusals(&repo, |repo| {
+        repo.write(REPLAY, &ceilings("[1, 'first writer']"));
+        repo.write(
+            FIRST,
+            "check = 'cargo test -p leaf --lib critical'\ngate = false\npaths = ['leaf']\nexclusive = ['build-directory']\n",
+        );
+    });
+    assert!(control.is_empty(), "{control:?}");
+    let failures = revision_refusals(&repo, |repo| {
+        repo.write(
+            SECOND,
+            "[[copy]]\ncheck = 'cargo test -p leaf --lib parallel'\ngate = false\npaths = ['leaf']\nexclusive = ['build-directory']\n",
+        );
+    });
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    let failure = &failures[0];
+    assert_eq!(failure.unit, "revision:hourly-timing");
+    for text in [REPLAY, "[shared_writers]", "2 shared writers", "1 writer ceiling", "append [1, "]
+    {
+        assert!(failure.reason.contains(text), "{failure:?}");
+    }
+    let accepted = revision_refusals(&repo, |repo| {
+        repo.write(REPLAY, &ceilings("[1, 'first writer'], [1, 'second writer']"));
+    });
+    assert!(accepted.is_empty(), "{accepted:?}");
+}
+
+#[test]
+fn replay_charges_the_larger_temperature_against_additive_time_ceilings() {
+    for (compile, winner, reading, growth) in [(3, "warm", 19, [3, 2]), (12, "cold", 24, [8, 7])] {
+        let repo = fixture();
+        repo.command(&["git", "rm", FIRST]);
+        let recorded = std::fs::read_to_string(repo.directory.path().join(FILE)).unwrap();
+        let mut records = String::new();
+        for line in recorded.lines() {
+            let mut row: serde_json::Value = serde_json::from_str(line).unwrap();
+            row["seconds"] = 0.into();
+            if row["command"] == FMT {
+                row["build_seconds"] = compile.into();
+            }
+            records.push_str(&format!("{row}\n"));
+        }
+        for (index, (resources, seconds, late)) in [
+            ("'b'", 8, false),
+            ("'c', 'build-directory'", 6, true),
+            ("'a', 'build-directory'", 6, true),
+            ("'c'", 3, false),
+            ("'c', 'b'", 7, false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let command = format!("cargo test -p leaf --lib row_{index}");
+            let prepare =
+                if late { "builds = 'prepare its row'\nbuild_prepare = 'true'\n" } else { "" };
+            repo.write(
+                &format!("loop/tables/units/row-{index}.toml"),
+                &format!("check = '{command}'\ngate = false\npaths = ['leaf']\nexclusive = [{resources}]\n{prepare}"),
+            );
+            let mut row =
+                serde_json::json!({"command": command, "seconds": seconds, "build_seconds": 0});
+            if late {
+                row["build_prepare"] = "true".into();
+            }
+            records.push_str(&format!("{row}\n"));
+        }
+        repo.write(FILE, &records);
+        repo.commit();
+        let ceilings = |full: &str, measured: &str| {
+            format!(
+                "[seconds]\nceiling = 15\ngrow = [[2, 'add'], [-1, 'remove']{full}]\n\
+             [measured_seconds]\nceiling = 15\ngrow = [[2, 'add']{measured}]\n\
+             [shared_writers]\nceiling = 2\n"
+            )
+        };
+        let failures = revision_refusals(&repo, |repo| repo.write(REPLAY, &ceilings("", "")));
+        assert_eq!(failures.len(), 2, "{failures:?}");
+        for (failure, (section, growth)) in
+            failures.iter().zip(["seconds", "measured_seconds"].into_iter().zip(growth))
+        {
+            let reason = format!("[{section}] {winner} replay reads {reading}.000 s");
+            assert!(failure.reason.contains(&reason), "{failure:?}");
+            assert!(failure.reason.contains(&format!("append [{growth}, ")), "{failure:?}");
+        }
+        let accepted = revision_refusals(&repo, |repo| {
+            repo.write(
+                REPLAY,
+                &ceilings(
+                    &format!(", [{}, 'critical path']", growth[0]),
+                    &format!(", [{}, 'measured path']", growth[1]),
+                ),
+            )
+        });
+        assert!(accepted.is_empty(), "{accepted:?}");
+    }
+}
+
+#[test]
+#[cfg(debug_assertions)]
+fn the_gate_refuses_excess_visits_within_a_simulation() {
+    let (repo, _) = replay_fixture();
+    let mut work = crate::work::Work::default();
+    work.seed_replay_scans = true;
+    let work = std::rc::Rc::new(work);
+    let failures = revision_refusals_with_work(
+        &repo,
+        |repo| repo.write(REPLAY, &format!("{}\n# Replay again.\n", replay_ceilings("", ""))),
+        work.clone(),
+    );
+    assert_eq!(failures.len(), 2, "{failures:?}");
+    for failure in &failures {
+        assert_eq!(failure.unit, "revision:hourly-timing");
+        assert!(
+            failure.reason.contains("163 admission visits exceed the 162 visit limit"),
+            "{failure:?}"
+        );
+    }
+    assert_eq!(work.counts().replay_admission_visits, 326);
+}
+
+#[test]
+fn replay_blocks_a_critical_timing_append_and_accepts_its_growth() {
+    let (repo, records) = replay_fixture();
+    let failures = revision_refusals(&repo, |repo| {
+        repo.write(
+            FILE,
+            &(records + "{\"command\":\"cargo test -p leaf --lib critical\",\"seconds\":13.25,\"build_seconds\":0}\n"),
+        );
+    });
+    assert_eq!(failures.len(), 2, "{failures:?}");
+    for (failure, (section, growth)) in
+        failures.iter().zip([("seconds", 3), ("measured_seconds", 4)])
+    {
+        assert_eq!(failure.unit, "revision:hourly-timing");
+        for text in [REPLAY, "13.250", &format!("[{section}]"), &format!("[{growth}, ")] {
+            assert!(failure.reason.contains(text), "{failure:?}");
+        }
+    }
+    let accepted = revision_refusals(&repo, |repo| {
+        repo.write(REPLAY, &replay_ceilings("[3, 'critical row']", "[4, 'measured row']"));
+    });
+    assert!(accepted.is_empty(), "{accepted:?}");
+    let lowered = revision_refusals(&repo, |repo| {
+        repo.write(REPLAY, &replay_ceilings("[3, 'critical row']", "[3, 'measured row']"));
+    });
+    assert_eq!(lowered.len(), 1, "{lowered:?}");
+    assert!(lowered[0].reason.contains("[measured_seconds]"), "{lowered:?}");
+}
+
+#[test]
+fn replay_accepts_an_off_path_timing_append_until_ownership_serializes_it() {
+    let (repo, records) = replay_fixture();
+    let accepted = revision_refusals(&repo, |repo| {
+        repo.write(
+            FILE,
+            &(records + "{\"command\":\"cargo test -p leaf --lib parallel\",\"seconds\":3,\"build_seconds\":0}\n"),
+        );
+    });
+    assert!(accepted.is_empty(), "{accepted:?}");
+    let serialized = revision_refusals(&repo, |repo| {
+        repo.write(
+            SECOND,
+            "[[copy]]\ncheck = 'cargo test -p leaf --lib parallel'\ngate = false\npaths = ['leaf']\nexclusive = ['fixture']\n",
+        );
+    });
+    assert_eq!(serialized.len(), 1, "{serialized:?}");
+    assert!(serialized[0].reason.contains("13.000"), "{serialized:?}");
+    assert!(serialized[0].reason.contains("[seconds]"), "{serialized:?}");
 }
 
 fn check(repo: &Repo, change: impl FnOnce(&Repo), expected: &[&str]) {
@@ -215,6 +478,7 @@ fn editing_workspace_commands_checks_the_schedule() {
 fn unrelated_and_nested_copy_edits_read_no_timing_input() {
     let repo = fixture();
     repo.write(FILE, "{bad json}\n");
+    repo.write(REPLAY, &replay_ceilings("", ""));
     repo.commit();
     let work = std::rc::Rc::new(crate::work::Work::default());
     let root = repo.directory.path();
@@ -224,9 +488,13 @@ fn unrelated_and_nested_copy_edits_read_no_timing_input() {
     for path in ["leaf/readme.md", "copied/notes/example.toml"] {
         #[cfg(debug_assertions)]
         let before = work.counts();
-        assert!(crate::hourly::timings::refusals(&units, &inputs, &[path.into()], || panic!(
-            "read base timings"
-        ))
+        assert!(crate::hourly::timings::refusals(
+            &units,
+            &inputs,
+            &[path.into()],
+            || panic!("read base timings"),
+            &work,
+        )
         .unwrap()
         .is_empty());
         #[cfg(debug_assertions)]
@@ -287,6 +555,25 @@ fn malformed_timings_print_a_reproducer_that_reads_them() {
     options.base = base.into();
     let reproduced = crate::gate(&options);
     assert!(reproduced.failures.iter().any(|f| f.reason == failure.reason), "{reproduced:?}");
+}
+
+#[test]
+fn invalid_durations_name_the_timing_line_before_replay() {
+    for (seconds, build_seconds) in [("1e20", "0"), ("0", "1e20"), ("-1", "0"), ("0", "1e400")] {
+        let (repo, records) = replay_fixture();
+        let line = records.lines().count() + 1;
+        let failures = revision_refusals(&repo, |repo| {
+            repo.write(FILE, &format!(
+                "{records}{{\"command\":\"retained row\",\"seconds\":{seconds},\"build_seconds\":{build_seconds}}}\n"
+            ));
+        });
+        assert_eq!(failures.len(), 1, "{seconds}, {build_seconds}: {failures:?}");
+        assert_eq!(failures[0].unit, "revision:hourly-timing");
+        assert!(failures[0].reason.contains(&format!("{FILE}:{line}:")), "{failures:?}");
+        if build_seconds != "1e400" {
+            assert!(failures[0].reason.contains("86400"), "{failures:?}");
+        }
+    }
 }
 
 #[test]

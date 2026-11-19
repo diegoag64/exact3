@@ -113,8 +113,8 @@ The artifact-execution partition blocks with a single generated dispatcher case.
 The dispatcher law at eightfold sizes has its own hourly row.
 Revision checks price the real table on every change. The table row keeps the
 tier and pricing refusal fixtures blocking. The full policy, source-wide tool
-audit, exhaustive oracle, schedule replay and scaled work checks run in the
-hourly table row.
+audit, exhaustive oracle, schedule validation and scaled work checks run in
+the hourly table row.
 Owner coverage has a separate blocking command because it reads tracked names
 and `owners.toml`. The bound in `loop/tables/loop-exception.toml` is a rule for the
 `loop` path alone: the blocking rows it selects that not every path selects (its
@@ -420,6 +420,8 @@ present.
 squash message; the wrapper infers the owner from `lane/<owner>`. A 22-minute lease in
 Git's common directory covers the build and test bounds and serializes submissions; a live lock cannot be stolen.
 A checked-out `main` refuses.
+On the landing machine, invoke the queue from a detached checkout of current
+`main` so the compiled gate uses its landing policy.
 
 `queue check` previews the refusals the invoking checkout's queue can decide
 at the main and branch tips it observes. Give it the squash message to preview
@@ -691,9 +693,18 @@ overlapping a writer.
 
 The replay uses current command grouping, prerequisite order, resource ownership,
 quiet admission and simulator capacity. Put one JSON object per line in `recorded.jsonl`.
-An identity consists of the command and its `build_prepare` text. The gate checks
-every identity in the grouped schedule if a unit declaration, Cargo manifest or
-lockfile, timing file, or source that defines the schedule or command text changes.
+An identity consists of the command and its `build_prepare` text. These paths
+trigger the timing audit and ceiling replay:
+
+- `loop/tables/units.toml`, the unit files in `loop/tables/units/`, and top-level
+  `copied/*.toml` declare the jobs and resource limits.
+- `Cargo.toml` and `Cargo.lock` at any depth can change workspace membership
+  and its generated package jobs, even when those jobs have retained readings.
+- `loop/src/hourly.rs`, `loop/src/gate.rs`, and `loop/src/units.rs` group and
+  construct the jobs. `loop/src/hourly/{artifacts,replay,schedule,timings}.rs`
+  determine artifact ownership, admission and the timing projection.
+- `loop/src/hourly/{recorded.jsonl,replay-ceilings.toml}` supply the readings and bounds.
+
 Other edits skip the timing audit. Each missing row carries an apportioned JSON
 line in the gate failure's `append.line` and its destination in `append.file`.
 Read the line as raw text, for example with `jq -r '.failures[].append.line // empty'`.
@@ -704,14 +715,29 @@ measured reading for an apportioned identity. A measurement wins in either line 
 after a merge. Two readings of the same evidence kind for an identity refuse the
 merge and name both lines. Timings default to measured. The historical dispatcher
 comparison looks up the same identity in the fixed `dispatcher-baseline.jsonl` record.
+Each phase accepts finite durations from zero through 86,400 seconds (one day).
+The audit names the first invalid line. It caps the sum of recorded phases at
+2⁵² seconds (2³¹ on 32-bit hosts) to keep rounded replay growth representable.
 
-Append `[amount, "reason"]` to the relevant `grow` array in
-`replay-ceilings.toml`. Its `seconds` and `shared_writers` tables each sum
-the base and all growths. Git's union merge keeps independent additions,
+The gate uses the greater of the warm and cold readings for each time ceiling.
+The full time ceiling covers all readings, and the measured time ceiling covers
+measured readings alone. The gate also counts real jobs with exclusive ownership
+of the shared build directory, excluding synthetic compilation. A refusal prints
+the higher time or the writer count and the integer entry to append to that
+ceiling's `grow` array. Each ceiling sums its base and every `[amount, "reason"]`
+entry. Git's union merge keeps independent additions,
 and the queue checks that changed union files contain both parents’ additions. For
 ceiling files, a deletion or replacement can land only when the other parent leaves
-that file alone. A time ceiling more than 60 s above its reading prints a fold
-notice.
+that file alone. The hourly replay prints a fold notice for each full-schedule
+reading more than 60 s below the full time ceiling.
+
+For N jobs including shared compilation and E prerequisite edges, each
+simulation allows 2N(N + E) probes across eligibility, prerequisites and
+resource admission. A simulation stops at its first excess probe or when no
+remaining job can start. The audit parses each current timing line once and
+runs up to four simulations. A changed timing record also gets one forward
+comparison of its base and current lines. Development gate verdicts report
+timing lines and admission probes in `work_counts`.
 
 The replay prints the warm and cold completion times, measured-only projections,
 simulator share and critical paths. `APPORTIONED_ROWS` lists the active
@@ -721,8 +747,8 @@ simulator holder, an early reader, overlapping readers and writers, and
 serialization that prevents independent builders from starting beside shared
 compilation.
 
-The table pricing and tier fixtures block. The exhaustive table policy and
-schedule replay run in the hourly table-check partition.
+The table pricing and tier fixtures block. The hourly table-check partition
+also tests the replay's resource admission.
 
 ### Lock freshness
 

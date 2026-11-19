@@ -73,10 +73,11 @@ fn rows(text: &str) -> Result<Rows, String> {
 }
 
 pub(crate) const REPLAY: &str = "loop/src/hourly/replay-ceilings.toml";
+pub(crate) const REPLAY_SECTIONS: [&str; 3] = ["seconds", "shared_writers", "measured_seconds"];
 pub(crate) fn replay_bounds(text: &str) -> Result<[usize; 3], String> {
     let table: Table = toml::from_str(text).map_err(|e| format!("{REPLAY}: {e}"))?;
     let mut bounds = [0; 3];
-    for (bound, name) in bounds.iter_mut().zip(["seconds", "shared_writers", "measured_seconds"]) {
+    for (bound, name) in bounds.iter_mut().zip(REPLAY_SECTIONS) {
         let error = |reason| format!("{REPLAY}#{name}: {reason}");
         let row = table
             .get(name)

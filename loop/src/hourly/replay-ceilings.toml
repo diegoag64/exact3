@@ -5,7 +5,21 @@ grow = [
   [-1337, "Independent catalogue publication and separate simulator rows shorten the recorded cold completion."],
   [675, "The painted navigation row adds field and dismissal walks, and the replay includes current web control and route rows."],
   [113, "The integrated store and toolchain rows extend the cold replay."],
+  [-173, "The emitted web control walk changes its preparation and shortens the cold path."],
+  [-145, "The web control ownership check changes where it builds and shortens the cold path."],
+  [2, "The toolchain publish split adds a stream check beside the whole publish file."],
+  [13, "The store browser tests add a shared writer and preparation on the cold path."],
+  [3, "The store reader's compound development and release check extends the cold path."],
+  [-20, "The shorter dead-holder reading moves the simulator path and shrinks shared compilation."],
+  [2, "The Caltrain Home check adds simulator admission and shared compilation work."],
+  [38, "The Hello carrier check changes the order of simulator readers after catalogue publication."],
+  [291, "The apportioned app-call run delays the resident catalogue publisher on their shared Apple catalogue resource."],
+  [624, "The measured app-call run supersedes its apportioned duration on the same catalogue path."],
+  [1, "The development web store check adds work to the shared build-directory tail."],
+  [-38, "The locked session library subset shortens the shared build-directory tail."],
+  [153, "The apportioned scene admission and recorded Canvas simulator rows queue behind the simulator readers."],
   [-118, "The resident app-call row releases the shared catalogue and reuses one boot."],
+  [-751, "Against the attributed app-call growth above, releasing the catalogue shortens the cold replay by 869 s in all."],
 ]
 
 [shared_writers]
@@ -14,6 +28,7 @@ grow = [
   [4, "The current web control and route rows add four shared writers."],
   [2, "The integrated store and toolchain rows add shared writers."],
   [2, "The toolchain seed row and the whole publish file as its own hourly row each build what they run."],
+  [5, "The store browser tests, store reader, development web store, session CLI walks and Linux store calibration add shared writers."],
 ]
 
 [measured_seconds]
@@ -21,5 +36,16 @@ ceiling = 4015
 grow = [
   [545, "Measured painted navigation, web control and route readings extend the cold replay."],
   [113, "The integrated store and toolchain readings extend the measured cold replay."],
+  [-10, "The emitted web control walk changes its preparation on the measured path."],
+  [-141, "The web control ownership check changes where it builds on the measured path."],
+  [2, "The toolchain publish split adds a measured stream check beside the whole publish file."],
+  [13, "The store browser tests add a shared writer and preparation on the measured path."],
+  [-21, "The shorter dead-holder reading moves the measured simulator path and shrinks shared compilation."],
+  [4, "The Caltrain Home reading changes the measured simulator path and compilation."],
+  [41, "The Hello carrier reading changes the measured order of simulator readers."],
+  [560, "The measured app-call run delays the resident catalogue publisher and changes the measured simulator path."],
+  [1, "The development web store reading adds work to the measured shared build-directory tail."],
+  [-45, "The apportioned locked session library subset replaces a measured shared build-directory row."],
   [-125, "One resident app-call simulator lease replaces eight boots in the measured replay."],
+  [-404, "Against the attributed app-call growth above, the single boot shortens the measured replay by 529 s in all."],
 ]

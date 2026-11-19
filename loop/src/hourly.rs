@@ -618,6 +618,7 @@ fn prepare_shared(
     (plans, false)
 }
 
+mod replay;
 pub(crate) mod timings;
 
 fn jobs_for(units: &Units, commands: &[Command]) -> Vec<schedule::Job> {
@@ -834,6 +835,7 @@ fn parallel(
                     {
                         visits += 1;
                     }
+                    true
                 }) else {
                     break;
                 };

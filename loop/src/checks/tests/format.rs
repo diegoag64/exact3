@@ -28,6 +28,14 @@ pub(super) fn channel() -> String {
 
 /// The gate's revision-check failures for `change`, committed over the fixture's head.
 pub(super) fn revision_refusals(repo: &Repo, change: impl FnOnce(&Repo)) -> Vec<Finding> {
+    revision_refusals_with_work(repo, change, std::rc::Rc::default())
+}
+
+pub(super) fn revision_refusals_with_work(
+    repo: &Repo,
+    change: impl FnOnce(&Repo),
+    work: std::rc::Rc<crate::work::Work>,
+) -> Vec<Finding> {
     let base = git(repo, &["rev-parse", "HEAD"]);
     change(repo);
     repo.commit();
@@ -47,7 +55,7 @@ pub(super) fn revision_refusals(repo: &Repo, change: impl FnOnce(&Repo)) -> Vec<
         Some(&units),
         None,
         None,
-        std::rc::Rc::default(),
+        work,
     );
     failures
 }

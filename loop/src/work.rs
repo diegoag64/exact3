@@ -10,6 +10,8 @@ pub struct Counts {
     pub revision_check_file_visits: u64,
     pub main_history_calls: u64,
     pub changed_input_projections: u64,
+    pub replay_admission_visits: u64,
+    pub replay_timing_lines: u64,
 }
 
 #[cfg(test)]
@@ -34,6 +36,10 @@ pub(crate) struct Work {
     pub(crate) discovery_elapsed: std::time::Duration,
     #[cfg(test)]
     pub(crate) seed_exhaustive_reads: bool,
+    #[cfg(test)]
+    pub(crate) replay_workers: Option<usize>,
+    #[cfg(test)]
+    pub(crate) seed_replay_scans: bool,
     listings: std::cell::RefCell<std::collections::BTreeMap<String, String>>,
     #[cfg(debug_assertions)]
     counts: std::cell::RefCell<Counts>,

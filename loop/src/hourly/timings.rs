@@ -1,4 +1,5 @@
-use super::{commands_for, unit_for, Command};
+use super::{commands_for, replay::Projection, unit_for, Command};
+use crate::pieces::{replay_bounds, REPLAY, REPLAY_SECTIONS};
 use crate::tree::Inputs;
 use crate::units::{Unit, Units};
 use crate::AppendLine;
@@ -7,6 +8,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) const FILE: &str = "loop/src/hourly/recorded.jsonl";
 pub(super) const RECORDED: &str = include_str!("recorded.jsonl");
+const MAX_PHASE_SECONDS: f64 = 86_400.0;
+// Leave room for rounding the sum to an integer in both the ceiling and TOML growth types.
+const MAX_RECORD_SECONDS: f64 = (1_u64 << if usize::BITS < 64 { 31 } else { 52 }) as f64;
 
 #[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -82,20 +86,23 @@ pub(super) fn collisions(units: &Units, commands: &[Command]) -> Vec<String> {
     failures
 }
 
-fn changes_schedule(path: &str) -> bool {
+fn changes_replay_input(path: &str) -> bool {
     matches!(
         path,
-        FILE | crate::units::SETTINGS
+        FILE | REPLAY
+            | crate::units::SETTINGS
             | "loop/src/hourly.rs"
+            | "loop/src/hourly/artifacts.rs"
+            | "loop/src/hourly/replay.rs"
             | "loop/src/hourly/schedule.rs"
             | "loop/src/hourly/timings.rs"
             | "loop/src/gate.rs"
             | "loop/src/units.rs"
-    ) || crate::units::file_unit(path).is_some()
+    ) || matches!(path.rsplit('/').next(), Some("Cargo.toml" | "Cargo.lock"))
+        || crate::units::file_unit(path).is_some()
         || path
             .strip_prefix("copied/")
             .is_some_and(|file| file.ends_with(".toml") && !file.contains('/'))
-        || matches!(path.rsplit('/').next(), Some("Cargo.toml" | "Cargo.lock"))
 }
 
 pub(crate) struct Refusal<'a> {
@@ -109,22 +116,23 @@ pub(crate) fn refusals<'a>(
     inputs: &Inputs,
     changed: &[String],
     previous: impl FnOnce() -> Result<String, String>,
+    work: &crate::work::Work,
 ) -> Result<Vec<Refusal<'a>>, String> {
-    if !changed.iter().any(|p| changes_schedule(p)) {
+    if !changed.iter().any(|p| changes_replay_input(p)) {
         return Ok(Vec::new());
     }
     // Repositories without a replay have no timing index to maintain.
-    if !inputs.contains_key(FILE)
-        && !inputs.contains_key(crate::pieces::REPLAY)
-        && !changed.iter().any(|p| p == FILE)
-    {
+    let ceilings = inputs.get(REPLAY);
+    let replay = ceilings.is_some() || changed.iter().any(|p| p == REPLAY);
+    if !inputs.contains_key(FILE) && !replay && !changed.iter().any(|p| p == FILE) {
         return Ok(Vec::new());
     }
     let refusal = |reason| Refusal { file: FILE, reason, append: None };
     let bytes = inputs.get(FILE).map(|input| input.bytes()).transpose()?.unwrap_or_default();
-    let parsed = std::str::from_utf8(bytes)
-        .map_err(|e| format!("{FILE}: {e}"))
-        .and_then(|text| Timings::parse(text, || {}).map(|timings| (text, timings)));
+    let parsed = std::str::from_utf8(bytes).map_err(|e| format!("{FILE}: {e}")).and_then(|text| {
+        Timings::parse(text, || work.add(|counts| counts.replay_timing_lines += 1))
+            .map(|timings| (text, timings))
+    });
     let (text, timings) = match parsed {
         Ok(parsed) => parsed,
         Err(reason) => return Ok(vec![refusal(reason)]),
@@ -145,10 +153,17 @@ pub(crate) fn refusals<'a>(
         }
     }
     let mut missing = BTreeSet::new();
+    let mut rows = Vec::new();
     for scheduled in &commands {
         let unit = unit_for(units, scheduled);
         let id = identity(scheduled, unit);
-        if timings.get(id).is_some() || !missing.insert(id) {
+        if let Some(timing) = timings.get(id) {
+            if replay {
+                rows.push(timing);
+            }
+            continue;
+        }
+        if !missing.insert(id) {
             continue;
         }
         let (command, build_prepare) = id;
@@ -171,19 +186,59 @@ pub(crate) fn refusals<'a>(
             }),
         });
     }
+    if replay {
+        let bounds = ceilings
+            .ok_or_else(|| "restore the replay ceiling tables".into())
+            .and_then(|input| input.bytes())
+            .and_then(|bytes| std::str::from_utf8(bytes).map_err(|error| error.to_string()))
+            .and_then(replay_bounds);
+        let complete = refusals.is_empty();
+        let mut report = |reason| refusals.push(Refusal { file: REPLAY, reason, append: None });
+        match bounds {
+            Ok([full_limit, writer_limit, measured_limit]) if complete => {
+                let (early, [full, measured]) =
+                    Projection::from_record(units, &commands, &timings, &rows);
+                let [full_section, writer_section, measured_section] = REPLAY_SECTIONS;
+                let writers = full.shared_writers().count();
+                let writer_overrun = (writers > writer_limit).then(|| {
+                    let growth = writers - writer_limit;
+                    format!("[{writer_section}] {writers} shared writers above the {writer_limit} writer ceiling; append [{growth}, \"Name the rows that add shared writers\"] to [{writer_section}].grow")
+                });
+                for reason in full
+                    .overrun(&early, full_section, full_limit, work)
+                    .into_iter()
+                    .chain(writer_overrun)
+                    .chain(measured.overrun(&early, measured_section, measured_limit, work))
+                {
+                    report(reason);
+                }
+            }
+            Err(reason) => report(reason),
+            _ => {}
+        }
+    }
     Ok(refusals)
 }
 
 impl Timings {
     pub(crate) fn parse(text: &str, mut count: impl FnMut()) -> Result<Self, String> {
         let mut rows = BTreeMap::<_, Readings>::new();
+        let mut total = 0.0;
         for (i, line) in text.lines().enumerate() {
             count();
             let n = i + 1;
             let timing: Timing =
                 serde_json::from_str(line).map_err(|e| format!("{FILE}:{n}: {e}"))?;
-            if timing.seconds < 0.0 || timing.build_seconds < 0.0 {
-                return Err(format!("{FILE}:{n}: record nonnegative phase durations"));
+            for (phase, seconds) in
+                [("seconds", timing.seconds), ("build_seconds", timing.build_seconds)]
+            {
+                if !(0.0..=MAX_PHASE_SECONDS).contains(&seconds) {
+                    return Err(format!("{FILE}:{n}: record finite {phase} from 0 through {MAX_PHASE_SECONDS} seconds, got {seconds}"));
+                }
+                total += seconds;
+            }
+            if total > MAX_RECORD_SECONDS {
+                return Err(format!("{FILE}:{n}: phase totals exceed {MAX_RECORD_SECONDS} seconds and cannot be used for replay growth; check the timing values"));
             }
             let id = (timing.command.clone(), timing.build_prepare.clone());
             let readings = rows.entry(id).or_default();

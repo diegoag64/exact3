@@ -209,9 +209,10 @@ fn dispatcher_law(tools: bool, published: bool, size: u64) {
     let visits = |seed| {
         let mut count = 0;
         let mut pending: Vec<_> = (0..jobs.len()).collect();
-        while let Some(i) =
-            hourly::schedule::next_counted(&jobs, &pending, &[], seed, || count += 1)
-        {
+        while let Some(i) = hourly::schedule::next_counted(&jobs, &pending, &[], seed, || {
+            count += 1;
+            true
+        }) {
             pending.retain(|&j| j != i);
         }
         count
