@@ -1,0 +1,14 @@
+# closes: An ignore file already in `.exact` is left as it is.
+# test: Launch.test_exact_directory_the_record_makes_is_ignored
+# expect: an ignore file already there was rewritten
+--- a/toolchain/src/local.rs
++++ b/toolchain/src/local.rs
+@@ -205,7 +205,7 @@ pub(crate) fn keep(origin: impl AsRef<Path>, cache: &Path, app: &Path) {
+     if let Some(record) = record(origin.as_ref(), cache) {
+         let _ = fs::create_dir_all(app.join(".exact"));
+         let own = fs::symlink_metadata(app.join(".exact")).is_ok_and(|m| m.is_dir());
+-        let rule = own.then(|| File::create_new(app.join(".exact/.gitignore")));
++        let rule = own.then(|| File::create(app.join(".exact/.gitignore")));
+         let _ = rule.map(|made| made.and_then(|mut f| f.write_all(b"*\n")));
+         if let Ok(mut file) = File::create_new(&new) {
+             let kept = file.write_all(record.as_bytes());

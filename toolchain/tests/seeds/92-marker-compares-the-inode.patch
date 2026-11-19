@@ -1,0 +1,14 @@
+# closes: A cache entry copied with its attributes kept is the entry as installed.
+# test: Launch.test_copied_cache_launches
+# expect: a copied cache did not launch
+--- a/toolchain/src/cache.rs
++++ b/toolchain/src/cache.rs
+@@ -160,7 +160,7 @@ pub fn fast(root: &Path, hash: &str) -> Result<bool> {
+     let mut files = BTreeMap::new();
+     stamps(root, root, &mut files)?;
+     names(&files, &marker.files)?;
+-    let kept = |s: &Stamp| (s.bytes, s.mode & 0o111 != 0, s.modified.0);
++    let kept = |s: &Stamp| (s.bytes, s.mode & 0o111 != 0, s.modified.0, s.inode);
+     let (was, is) = (marker.files.values().map(kept), files.values().map(kept));
+     Ok(marker.hash == hash && was.eq(is))
+ }

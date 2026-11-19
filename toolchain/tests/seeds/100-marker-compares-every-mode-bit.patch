@@ -1,0 +1,14 @@
+# closes: A cache restored under another umask is the entry as installed.
+# test: Launch.test_restore_under_another_umask_launches
+# expect: a cache restored under umask 077 did not launch
+--- a/toolchain/src/cache.rs
++++ b/toolchain/src/cache.rs
+@@ -160,7 +160,7 @@ pub fn fast(root: &Path, hash: &str) -> Result<bool> {
+     let mut files = BTreeMap::new();
+     stamps(root, root, &mut files)?;
+     names(&files, &marker.files)?;
+-    let kept = |s: &Stamp| (s.bytes, s.mode & 0o111 != 0, s.modified.0);
++    let kept = |s: &Stamp| (s.bytes, s.mode, s.modified.0);
+     let (was, is) = (marker.files.values().map(kept), files.values().map(kept));
+     Ok(marker.hash == hash && was.eq(is))
+ }

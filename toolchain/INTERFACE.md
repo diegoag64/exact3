@@ -13,7 +13,8 @@ The archive is `<sha256>.tar.gz`; its manifest cannot contain its own hash.
 packs prepared files. `exact-bootstrap APP ORIGIN CACHE [--verify] -- ARGS...`
 selects the app's pin and supplies the installed environment. Warm admission
 compares a last-written completion marker with file metadata, without reading
-payloads or the archive. `--verify` hashes
+payloads or the archive; an entry whose metadata disagrees is compared byte for
+byte with its retained archive before it launches. `--verify` hashes
 the core and installed parts. Contributor commands ignore the pin.
 `exact --static-web build APP --out DIRECTORY` preserves the existing builder's
 arguments and output; `exact --session APP DIRECTORY` starts the separate

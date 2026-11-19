@@ -3,12 +3,12 @@
 # expect: a launch left the temporary file it made
 --- a/toolchain/src/local.rs
 +++ b/toolchain/src/local.rs
-@@ -198,7 +198,7 @@
-     if let (Some(record), Ok(mut file)) = (record(origin.as_ref(), cache), made) {
-         let kept = file.write_all(record.as_bytes());
-         let moved = kept.and_then(|_| fs::rename(&new, app.join(RECORD)));
--        let _ = moved.or_else(|_| fs::remove_file(new));
-+        let _ = moved;
+@@ -208,7 +208,7 @@
+         if let Ok(mut file) = File::create_new(&new) {
+             let kept = file.write_all(record.as_bytes());
+             let moved = kept.and_then(|_| fs::rename(&new, app.join(RECORD)));
+-            let _ = moved.or_else(|_| fs::remove_file(new));
++            let _ = moved;
+         }
      }
  }
- 

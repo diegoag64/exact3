@@ -1,0 +1,14 @@
+# closes: An `.exact` that is a link is given no ignore file.
+# test: Launch.test_linked_exact_directory_is_given_no_ignore_file
+# expect: a record kept through a linked `.exact` left
+--- a/toolchain/src/local.rs
++++ b/toolchain/src/local.rs
+@@ -204,7 +204,7 @@ pub(crate) fn keep(origin: impl AsRef<Path>, cache: &Path, app: &Path) {
+     let new = app.join(format!("{RECORD}.{}.{now}", std::process::id()));
+     if let Some(record) = record(origin.as_ref(), cache) {
+         let _ = fs::create_dir_all(app.join(".exact"));
+-        let own = fs::symlink_metadata(app.join(".exact")).is_ok_and(|m| m.is_dir());
++        let own = fs::metadata(app.join(".exact")).is_ok_and(|m| m.is_dir());
+         let rule = own.then(|| File::create_new(app.join(".exact/.gitignore")));
+         let _ = rule.map(|made| made.and_then(|mut f| f.write_all(b"*\n")));
+         if let Ok(mut file) = File::create_new(&new) {

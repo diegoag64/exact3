@@ -1,0 +1,14 @@
+# closes: An entry found as pinned is given a marker of its own files.
+# test: Launch.test_copy_that_resets_times_is_settled_by_its_bytes
+# expect: a settled copy was hashed again
+--- a/toolchain/src/lib.rs
++++ b/toolchain/src/lib.rs
+@@ -292,7 +292,7 @@ pub fn install(f: &Fetch, app: &Path) -> Result<Installed> {
+         }
+         if !cache::fast(&directory, &f.hash)? {
+             let archive_bytes = settle(&directory, &f.hash, &f.target)?;
+-            let _ = cache::restamp(&directory, &f.hash, archive_bytes);
++            let _ = archive_bytes;
+         }
+         return Ok(Installed {
+             directory,

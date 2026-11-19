@@ -1,0 +1,14 @@
+# closes: A cache that cannot be written launches after its bytes are compared.
+# test: Launch.test_read_only_copy_is_hashed_at_each_launch
+# expect: a read-only copy did not launch
+--- a/toolchain/src/lib.rs
++++ b/toolchain/src/lib.rs
+@@ -292,7 +292,7 @@ pub fn install(f: &Fetch, app: &Path) -> Result<Installed> {
+         }
+         if !cache::fast(&directory, &f.hash)? {
+             let archive_bytes = settle(&directory, &f.hash, &f.target)?;
+-            let _ = cache::restamp(&directory, &f.hash, archive_bytes);
++            cache::restamp(&directory, &f.hash, archive_bytes)?;
+         }
+         return Ok(Installed {
+             directory,

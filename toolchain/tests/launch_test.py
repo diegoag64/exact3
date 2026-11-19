@@ -29,6 +29,28 @@ def held_at(point, argv, env, act, cwd=None):
     return subprocess.CompletedProcess(argv, pending.returncode, out, "".join(seen) + err)
 
 
+def pin_of(s):
+    return json.loads(s.app_file.read_text())["toolchain"].removeprefix("sha256:")
+
+
+def hashed(result):
+    """Installed bytes a launch compared with its pinned archive (counted in development)."""
+    return sum(int(line.split()[2]) for line in result.stderr.splitlines() if line.startswith("toolchain-hash "))
+
+
+def read_as_earlier(entry):
+    """The marker as the reader before this one takes it: these fields of every file, each compared in full."""
+    complete = json.loads((entry / ".complete.json").read_bytes())
+    assert set(complete) == {"hash", "archive_bytes", "files"} and complete["files"], complete
+    for name, stamp in complete["files"].items():
+        at = (entry / name).lstat()
+        part = lambda ns: [ns // 10**9, ns % 10**9]
+        earlier = dict(bytes=at.st_size, mode=at.st_mode, modified=part(at.st_mtime_ns),
+                       changed=part(at.st_ctime_ns), device=at.st_dev, inode=at.st_ino)
+        assert stamp == earlier, f"an earlier toolchain refuses this marker at {name}: {stamp}, not {earlier}"
+    return complete
+
+
 def unchecked(s, app, origin, cache, what):
     """A launch refused because no record matches and the origin does not resolve; it writes nothing."""
     before = snapshot(app)
@@ -339,19 +361,251 @@ class Launch(unittest.TestCase):
             (s.app / RECORD).unlink()
             argv = [str(arg) for arg in (BINS / "exact-bootstrap", s.app, s.origin, s.cache, "--", "version")]
             temporary = lambda: list((s.app / ".exact").glob(f"{RECORD.name}.*"))
-            # Another's file at the temporary name, which is the launching process's: creating the
-            # record's file fails, and nothing is removed.
+            # A file a killed launch left, at the id this launch runs under: the record is kept all
+            # the same, and the file is left as it was.
             place = lambda: (s.app / f"{RECORD}.{os.getpid()}").write_bytes(b"theirs")
             first = subprocess.run(argv, env=s.env, capture_output=True, text=True, preexec_fn=place)
-            assert passed(first) == "pinned fixture ran\n" and not (s.app / RECORD).exists(), first
+            assert passed(first) == "pinned fixture ran\n", first
+            assert (s.app / RECORD).is_file(), "a file left at the launch's id kept its record from being written"
             assert [path.read_bytes() for path in temporary()] == [b"theirs"], (
-                f"cleanup removed a file the launch did not make: {temporary()}")
+                f"a launch removed a file it did not make, or left one: {temporary()}")
             # A later failure: a directory that is not empty holds the record's name, so the rename
             # fails, and the temporary file this launch made is removed.
-            temporary()[0].unlink()
+            temporary()[0].unlink(), (s.app / RECORD).unlink()
             (s.app / RECORD / "held").mkdir(parents=True)
             assert passed(launch(s, s.app, s.origin, s.cache)) == "pinned fixture ran\n"
             assert not temporary(), f"a launch left the temporary file it made: {temporary()}"
+
+    def test_copied_cache_launches(self):
+        with tempfile.TemporaryDirectory() as folder:
+            s, root = self.warm(folder)
+            restored, pin = root / "restored", json.loads(s.app_file.read_text())["toolchain"].removeprefix("sha256:")
+            # Attributes kept: names, sizes, modes and modification times. Every file is a new inode.
+            passed(command("cp", "-a", s.cache, restored))
+            shutil.rmtree(s.cache)
+            archive, away = restored / f"{pin}.tar.gz", root / "archive-away"
+
+            def by_marker(run):
+                """With its archive away an entry launches by its marker or not at all."""
+                archive.rename(away)
+                try:
+                    return run()
+                finally:
+                    away.rename(archive)
+
+            # The record names a cache by its path, so the copy is checked in full once, with its
+            # origin resolving; after that it launches from the record with the origin away.
+            first = by_marker(lambda: launch(s, s.app, s.origin, restored))
+            assert first.returncode == 0, f"a copied cache did not launch: {first.stderr.strip()}"
+            assert "using cached pin" in first.stderr and first.stdout == "pinned fixture ran\n", first
+            assert json.loads((s.app / RECORD).read_bytes()) == [str(s.origin), str(restored)]
+            s.origin.rename(root / "origin-away")
+            again = lambda: (by_marker(lambda: warm_launch(s, s.app, s.origin, restored)),
+                             warm_launch(s, s.app, s.origin, restored, "--verify"))
+            again()
+            exact, marker = restored / pin / "bin" / "exact", restored / pin / ".complete.json"
+            was, text = exact.stat(), exact.read_bytes()
+
+            def put(data=text, mode=was.st_mode & 0o7777, modified=was.st_mtime_ns):
+                exact.write_bytes(data)
+                exact.chmod(mode)
+                os.utime(exact, ns=(was.st_atime_ns, modified))
+
+            # A restore that keeps whole seconds only, and a marker written with the fields an
+            # earlier toolchain compared (here of other files), are both the entry as installed.
+            put(modified=was.st_mtime_ns // 10**9 * 10**9)
+            again()
+            complete = json.loads(marker.read_bytes())
+            for stamp in complete["files"].values():
+                stamp.update(changed=[1, 1], device=1, inode=1, modified=[stamp["modified"][0], 7])
+            marker.write_text(json.dumps(complete))
+            again()
+            # Mode bits a restore's umask takes away are not compared; the executable bit is.
+            put(mode=0o700)
+            again()
+            changes = (("its size", dict(data=text + b"\n")), ("its mode", dict(mode=0o644)),
+                       ("its bytes a second later", dict(data=text.replace(b"ran", b"RAN"), modified=was.st_mtime_ns + 10**9)))
+            for name, change in changes:
+                put(**change)
+                result = launch(s, s.app, s.origin, restored)
+                assert result.returncode != 0, f"a cache entry launched with {name} changed"
+                refused(result, "toolchain.manifest-mismatch")
+                put()
+                again()
+
+    def test_marker_is_the_one_an_earlier_toolchain_reads(self):
+        with tempfile.TemporaryDirectory() as folder:
+            s, root = self.warm(folder)
+            entry = s.cache / pin_of(s)
+            complete = read_as_earlier(entry)
+            # The reverse: the same fields as another writer serialises them launch here unhashed.
+            (entry / ".complete.json").write_text(json.dumps(complete, indent=1))
+            assert hashed(launch(s, s.app, s.origin, s.cache)) == 0
+            warm_launch(s, s.app, s.origin, s.cache)
+
+    def test_restore_under_another_umask_launches(self):
+        with tempfile.TemporaryDirectory() as folder:
+            s, _ = fresh(folder)
+            root = s.app.parent
+            passed(s.publish(FIRST))
+            under = lambda mask, *argv: command("sh", "-c", f'umask {mask}; exec "$@"', "sh", *argv, env=s.env)
+            passed(under("002", BINS / "exact-bootstrap", s.app, s.origin, s.cache, "--", "version"))
+            listed = (s.cache / pin_of(s) / "manifest.json").stat().st_mode & 0o7777
+            assert listed == 0o644, f"the installed manifest's mode came from the umask: {listed:o}"
+            for mask in ("022", "077"):
+                restored = root / f"restored-{mask}"
+                restored.mkdir()
+                pipe = 'tar -cf - -C "$1" . | tar -xf - --no-same-permissions -C "$2"'
+                passed(under(mask, "sh", "-c", pipe, "sh", s.cache, restored))
+                # Without its archive an entry launches by the marker or not at all.
+                (restored / f"{pin_of(s)}.tar.gz").unlink()
+                first = launch(s, s.app, s.origin, restored)
+                assert first.returncode == 0, f"a cache restored under umask {mask} did not launch: {first.stderr.strip()}"
+                assert first.stdout == "pinned fixture ran\n" and hashed(first) == 0, first
+                warm_launch(s, s.app, s.origin, restored)
+
+    def copy_with_times_reset(self, s, name):
+        """`cp -r` gives every file the time of the copy; here one instant, as a store that clamps times."""
+        copy = s.app.parent / name
+        passed(command("cp", "-r", s.cache, copy))
+        for path in copy.rglob("*"):
+            os.utime(path, (10**9, 10**9))
+        entry = copy / pin_of(s)
+        return copy, entry, sum(file["bytes"] for file in json.loads((entry / "manifest.json").read_bytes())["files"].values())
+
+    def test_copy_that_resets_times_is_settled_by_its_bytes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            s, root = self.warm(folder)
+            copy, entry, payload = self.copy_with_times_reset(s, "copy")
+            archive, away = copy / f"{pin_of(s)}.tar.gz", root / "archive-away"
+            names = sorted(path.name for path in copy.iterdir())
+            first = launch(s, s.app, s.origin, copy)
+            assert first.returncode == 0, f"a copy that reset its times did not launch: {first.stderr.strip()}"
+            assert first.stdout == "pinned fixture ran\n", first
+            if COUNTS:
+                assert hashed(first) == payload, f"the first launch hashed {hashed(first)} of {payload} payload bytes"
+            assert sorted(path.name for path in copy.iterdir()) == names, "the marker's rewrite left a file in the cache"
+            settled = (entry / ".complete.json").read_bytes()
+            # The marker now records the copy: with the archive away only the fast path can launch.
+            archive.rename(away)
+            for _ in range(2):
+                again = launch(s, s.app, s.origin, copy)
+                assert again.returncode == 0, f"a settled copy was hashed again: {again.stderr.strip()}"
+                assert again.stdout == "pinned fixture ran\n" and hashed(again) == 0, again
+            warm_launch(s, s.app, s.origin, copy)
+            # The rewritten marker is the one an installation of these files would have written.
+            read_as_earlier(entry)
+            # A name the marker does not have is refused before anything is hashed or read.
+            (entry / "bin" / "extra").write_bytes(b"#!/bin/sh\n")
+            extra = launch(s, s.app, s.origin, copy)
+            assert not extra.stdout and hashed(extra) == 0, f"an entry with an extra file ran or was hashed: {extra}"
+            refused_naming(extra, "toolchain.manifest-mismatch", "bin/extra is extra")
+            (entry / "bin" / "extra").unlink()
+            away.rename(archive)
+            # A same-size rewrite, its time the rewrite's own: the bytes decide, and name the file.
+            exact = entry / "bin" / "exact"
+            text = exact.read_bytes()
+            for name, data, what in (("its bytes", text.replace(b"ran", b"RAN"), "bin/exact differs in bytes"),
+                                     ("its size", text + b"\n", "bin/exact differs in size")):
+                exact.write_bytes(data)
+                changed = launch(s, s.app, s.origin, copy)
+                assert not changed.stdout, f"an entry launched with {name} changed: {changed.stdout}"
+                refused_naming(changed, "toolchain.manifest-mismatch", what)
+                assert "remove this cache entry" in changed.stderr, changed.stderr
+                assert (entry / ".complete.json").read_bytes() == settled, f"a refusal for {name} rewrote the marker"
+            exact.write_bytes(text)
+            assert passed(launch(s, s.app, s.origin, copy)) == "pinned fixture ran\n"
+            exact.unlink()
+            refused_naming(launch(s, s.app, s.origin, copy), "toolchain.manifest-mismatch", "bin/exact is absent")
+
+    @unittest.skipUnless(COUNTS, "bytes are counted in development")
+    def test_settling_compares_each_payload_byte_once_at_two_sizes(self):
+        """The law: a launch by the marker compares no byte; an entry whose metadata is not as its
+        marker has it compares its payload once, P bytes, and none at the launches after."""
+        sizes = []
+        for files in (1, 64):
+            with tempfile.TemporaryDirectory() as folder:
+                s, _ = fresh(folder, files=files)
+                passed(s.publish(FIRST))
+                assert hashed(s.bootstrap("version")) == 0, "an installation compared what it had just written"
+                assert hashed(launch(s, s.app, s.origin, s.cache)) == 0, "a launch by the marker compared bytes"
+                copy, entry, payload = self.copy_with_times_reset(s, "copy")
+                counts = [hashed(launch(s, s.app, s.origin, copy)) for _ in range(3)]
+                assert counts == [payload, 0, 0], f"{files} files: compared {counts}, not [{payload}, 0, 0]"
+                sizes.append(payload)
+        assert sizes[1] >= 8 * sizes[0], f"the two sizes are not eightfold apart: {sizes}"
+
+    @unittest.skipUnless(os.geteuid(), "a superuser writes a read-only cache")
+    def test_read_only_copy_is_hashed_at_each_launch(self):
+        with tempfile.TemporaryDirectory() as folder:
+            s, root = self.warm(folder)
+            copy, entry, payload = self.copy_with_times_reset(s, "sealed")
+            marker = (entry / ".complete.json").read_bytes()
+            sealed = [copy, *(path for path in copy.rglob("*") if path.is_dir())]
+            for path in sealed:
+                path.chmod(0o555)
+            try:
+                for _ in range(2):
+                    result = launch(s, s.app, s.origin, copy)
+                    assert result.returncode == 0, f"a read-only copy did not launch: {result.stderr.strip()}"
+                    assert result.stdout == "pinned fixture ran\n", result
+                    if COUNTS:
+                        assert hashed(result) == payload, f"a read-only copy launched with {hashed(result)} of {payload} bytes hashed"
+                assert (entry / ".complete.json").read_bytes() == marker
+            finally:
+                for path in sealed:
+                    path.chmod(0o755)
+
+    def test_linked_exact_directory_is_given_no_ignore_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            s, root = self.warm(folder)
+            shutil.rmtree(s.app / ".exact")
+            (root / "elsewhere").mkdir()
+            (s.app / ".exact").symlink_to(root / "elsewhere")
+            self.recorded(s, s.app, s.origin, s.cache)
+            left = sorted(path.name for path in (root / "elsewhere").iterdir())
+            assert left == [RECORD.name], f"a record kept through a linked `.exact` left {left} in its target"
+
+    @unittest.skipUnless(hasattr(os, "lchmod") and os.geteuid(), "no link here can be made unreadable to this account")
+    def test_link_the_walk_cannot_read_is_refused(self):
+        with tempfile.TemporaryDirectory() as folder:
+            s, root = self.warm(folder)
+            (s.app / RECORD).unlink()
+            (root / "locked").symlink_to(root)
+            os.lchmod(root / "locked", 0)
+            before = snapshot(s.app), snapshot(s.cache)
+            result = launch(s, s.app, s.origin, root / "locked" / "cache")
+            assert result.returncode != 0 and not result.stdout, (
+                f"a launch ran from a cache spelt through a link it could not read: {result.stdout.strip()}")
+            refused(result, "toolchain.io")
+            assert "ermission denied" in result.stderr and before == (snapshot(s.app), snapshot(s.cache)), result.stderr
+
+    def test_cache_path_that_is_not_text_leaves_nothing_in_the_app(self):
+        with tempfile.TemporaryDirectory() as folder:
+            s, root = self.warm(folder)
+            named = os.fsdecode(os.fsencode(root) + b"/cach\xff")
+            try:
+                os.rename(s.cache, named)
+            except OSError as error:
+                self.skipTest(f"this filesystem keeps no name outside UTF-8: {error}")
+            (root / "spelt").symlink_to(named)
+            shutil.rmtree(s.app / ".exact")
+            assert passed(launch(s, s.app, s.origin, root / "spelt")) == "pinned fixture ran\n"
+            left = sorted(str(path.relative_to(s.app)) for path in s.app.rglob("*") if path != s.app_file)
+            assert not left, f"a launch that could keep no record left files in its app: {left}"
+
+    def test_exact_directory_the_record_makes_is_ignored(self):
+        with tempfile.TemporaryDirectory() as folder:
+            s, root = self.warm(folder)
+            ignore = s.app / ".exact" / ".gitignore"
+            for name, cache in (("beside the app", s.cache), ("under the app", s.app / ".exact" / "toolchain")):
+                shutil.rmtree(s.app / ".exact")
+                self.recorded(s, s.app, s.origin, cache)
+                assert ignore.is_file() and ignore.read_text() == "*\n", f"`.exact` is not ignored, its cache {name}"
+            ignore.write_text("kept\n")
+            (s.app / RECORD).unlink()
+            self.recorded(s, s.app, s.origin, s.cache)
+            assert ignore.read_text() == "kept\n", "an ignore file already there was rewritten"
 
     def test_fresh_app_with_a_warm_cache_and_an_absent_origin_is_refused(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -1,0 +1,15 @@
+# closes: The installed manifest is 0644 whatever the umask.
+# test: Launch.test_restore_under_another_umask_launches
+# expect: the installed manifest's mode came from the umask
+--- a/toolchain/src/cache.rs
++++ b/toolchain/src/cache.rs
+@@ -25,7 +25,8 @@ pub fn write_tree(
+     let listed = serde_json::to_vec(manifest).map_err(io)?;
+     let listed = ("manifest.json".to_string(), (listed, false));
+     // Every mode is set, the manifest's too, so none is left to the umask.
+-    for (name, (content, exec)) in files.into_iter().chain([listed]) {
++    fs::write(root.join(listed.0), listed.1 .0).map_err(io)?;
++    for (name, (content, exec)) in files {
+         let path = root.join(name);
+         fs::create_dir_all(path.parent().expect("a payload has a parent")).map_err(io)?;
+         fs::write(&path, content).map_err(io)?;

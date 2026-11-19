@@ -290,7 +290,10 @@ pub fn install(f: &Fetch, app: &Path) -> Result<Installed> {
             local::apart(&f.origin, [&f.cache, &found], app, true)?;
             local::keep(&f.origin, &found, app);
         }
-        cache::check(&directory, &f.hash)?;
+        if !cache::fast(&directory, &f.hash)? {
+            let archive_bytes = settle(&directory, &f.hash, &f.target)?;
+            let _ = cache::restamp(&directory, &f.hash, archive_bytes);
+        }
         return Ok(Installed {
             directory,
             fetched_bytes: 0,
@@ -380,22 +383,27 @@ fn pin_from(manifest: &serde_json::Value) -> Result<String> {
     Ok(hash.to_string())
 }
 
-/// Full archive and payload hashing remains an explicit operation.
+/// Full archive and payload hashing is an explicit operation, and what settles an entry
+/// whose metadata is not as its marker has it.
 pub fn verify(f: &Fetch, app: &Path) -> Result<Installed> {
     let installed = install(f, app)?;
-    let bytes = fs::read(installed.directory.with_extension("tar.gz")).map_err(io)?;
-    let (expected_manifest, files) = unpack(&bytes, &f.hash, &f.target)?;
-    if manifest(&installed.directory)? != expected_manifest {
-        return Err(refuse(
-            "toolchain.manifest-mismatch",
-            "installed manifest differs from the archive",
-        ));
+    settle(&installed.directory, &f.hash, &f.target)?;
+    Ok(installed)
+}
+/// The entry against the archive kept beside it, whose own hash is the pin: the manifest,
+/// the file set, then every byte. Returns the archive's size. Nothing here names an origin.
+fn settle(directory: &Path, hash: &str, target: &str) -> Result<u64> {
+    let bytes = fs::read(directory.with_extension("tar.gz")).map_err(io)?;
+    let (expected_manifest, files) = unpack(&bytes, hash, target)?;
+    if manifest(directory)? != expected_manifest {
+        return Err(cache::differs("manifest.json", "differs in bytes"));
     }
-    cache::check_manifest(&installed.directory, &expected_manifest)?;
+    cache::check_manifest(directory, &expected_manifest)?;
     for (name, (expected, _)) in files {
-        if fs::read(installed.directory.join(&name)).map_err(io)? != expected {
-            return Err(refuse("toolchain.manifest-mismatch", name));
+        release::observe("hash", "installed", expected.len());
+        if fs::read(directory.join(&name)).map_err(io)? != expected {
+            return Err(cache::differs(&name, "differs in bytes"));
         }
     }
-    Ok(installed)
+    Ok(bytes.len() as u64)
 }

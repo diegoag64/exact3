@@ -115,6 +115,17 @@ def update_result(output, schema):
     return result
 
 
+def waits_for_lock(pending):
+    """A release build prints no stage line: its wait is seen as x86-64 Linux's flock call."""
+    if sys.platform != "linux":
+        pending.kill(), pending.communicate()
+        raise unittest.SkipTest("a release build's wait for a lock is read from /proc/<pid>/syscall, which only Linux has")
+    syscall, deadline = Path(f"/proc/{pending.pid}/syscall"), time.monotonic() + 5
+    while syscall.read_text().split()[0] != "73":
+        assert pending.poll() is None and time.monotonic() < deadline, f"{pending.args[0]} did not wait for the lock"
+        time.sleep(0.005)
+
+
 def abort_waiting(argv, directory, env):
     lock = os.open(directory, os.O_RDONLY)
     try:
@@ -128,15 +139,7 @@ def abort_waiting(argv, directory, env):
                           else "toolchain-read qualification ")
                 assert pending.stderr.readline().startswith(marker)
             else:
-                # x86-64 Linux's flock syscall. Development uses stage output.
-                syscall = Path(f"/proc/{pending.pid}/syscall")
-                deadline = time.monotonic() + 3
-                while pending.poll() is None and time.monotonic() < deadline:
-                    if syscall.read_text().split()[0] == "73":
-                        break
-                    time.sleep(0.005)
-                else:
-                    raise AssertionError(f"{argv[0]} did not wait for the directory lock")
+                waits_for_lock(pending)
         finally:
             pending.terminate()
             assert pending.wait(timeout=10) < 0
@@ -368,12 +371,7 @@ def held(argv, directory, env, act, cwd=None):
             first = pending.stderr.readline()
             assert first.startswith(("toolchain-app-lock", "toolchain-read qualification ")), first
         else:
-            # x86-64 Linux's flock syscall.
-            syscall = Path(f"/proc/{pending.pid}/syscall")
-            deadline = time.monotonic() + 5
-            while syscall.read_text().split()[0] != "73":
-                assert pending.poll() is None and time.monotonic() < deadline, "did not wait for the lock"
-                time.sleep(0.005)
+            waits_for_lock(pending)
         act()
     finally:
         os.close(lock)
@@ -593,6 +591,8 @@ def warm_launch(s, app, origin, cache, *flags):
     assert "://" in str(origin) or "using cached pin" in result.stderr, result
     looked = [line for line in result.stderr.splitlines() if line.startswith(("toolchain-resolve", "toolchain-read"))]
     assert looked == [], f"a warm launch looked at its origin: {looked}"
+    work = [line for line in result.stderr.splitlines() if line.startswith("toolchain-hash")]
+    assert "--verify" in flags or work == [], f"a warm launch hashed what it ran: {work}"
 
 
 def absent_origin(s, root):

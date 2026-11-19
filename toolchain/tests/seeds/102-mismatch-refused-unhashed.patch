@@ -1,0 +1,15 @@
+# closes: An entry whose metadata is not as its marker has it is settled by its bytes.
+# test: Launch.test_copy_that_resets_times_is_settled_by_its_bytes
+# expect: a copy that reset its times did not launch
+--- a/toolchain/src/lib.rs
++++ b/toolchain/src/lib.rs
+@@ -290,7 +290,8 @@ pub fn install(f: &Fetch, app: &Path) -> Result<Installed> {
+             local::apart(&f.origin, [&f.cache, &found], app, true)?;
+             local::keep(&f.origin, &found, app);
+         }
+-        if !cache::fast(&directory, &f.hash)? {
++        cache::check(&directory, &f.hash)?;
++        if false {
+             let archive_bytes = settle(&directory, &f.hash, &f.target)?;
+             let _ = cache::restamp(&directory, &f.hash, archive_bytes);
+         }

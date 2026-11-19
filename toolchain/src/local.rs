@@ -142,7 +142,8 @@ fn identity(path: &Path) -> Result<Option<(u64, u64)>> {
 /// Every directory a spelling looks a name up in on its way, a link followed one component
 /// at a time, and last the directory it names (or its deepest existing ancestor). A step to
 /// `..` is no lookup the directory's writer decides, so it is not counted. A link met past
-/// the bound of lookups is refused, never left unread.
+/// the bound of lookups is refused, never left unread. A name that could not be read as a
+/// link is stepped into, and the identity read there fails if it was one.
 fn entered(spelt: &Path) -> Result<Vec<(u64, u64)>> {
     let parts = |path: &Path| path.iter().rev().map(PathBuf::from).collect::<Vec<_>>();
     let (mut at, mut rest, mut seen) = (PathBuf::new(), parts(spelt), Vec::new());
@@ -192,13 +193,25 @@ pub(crate) fn checked(origin: &str, cache: &Path, app: &Path) -> bool {
 /// Writes the record when the app can be written, as a new file beside it and a rename, so
 /// a link at either name is never followed; an app that cannot be written takes the full
 /// check at each launch. Only a new file this call made is removed when a later step fails.
+/// Nothing is made before the record is formed, so a cache whose path is not text leaves
+/// nothing in the app. The new file's name holds the process id and a reading of the clock,
+/// so one left behind (only by a kill between its creation and the rename) never holds the
+/// name a later launch takes. An `.exact` without a `.gitignore` is given one that ignores
+/// everything in it, as the session gives the directory when it makes it; an `.exact` that
+/// is a link is given none, since its target is not this app's to mark.
 pub(crate) fn keep(origin: impl AsRef<Path>, cache: &Path, app: &Path) {
-    let new = app.join(format!("{RECORD}.{}", std::process::id()));
-    let made = fs::create_dir_all(app.join(".exact")).and_then(|_| File::create_new(&new));
-    if let (Some(record), Ok(mut file)) = (record(origin.as_ref(), cache), made) {
-        let kept = file.write_all(record.as_bytes());
-        let moved = kept.and_then(|_| fs::rename(&new, app.join(RECORD)));
-        let _ = moved.or_else(|_| fs::remove_file(new));
+    let now = std::time::UNIX_EPOCH.elapsed().map_or(0, |t| t.as_nanos());
+    let new = app.join(format!("{RECORD}.{}.{now}", std::process::id()));
+    if let Some(record) = record(origin.as_ref(), cache) {
+        let _ = fs::create_dir_all(app.join(".exact"));
+        let own = fs::symlink_metadata(app.join(".exact")).is_ok_and(|m| m.is_dir());
+        let rule = own.then(|| File::create_new(app.join(".exact/.gitignore")));
+        let _ = rule.map(|made| made.and_then(|mut f| f.write_all(b"*\n")));
+        if let Ok(mut file) = File::create_new(&new) {
+            let kept = file.write_all(record.as_bytes());
+            let moved = kept.and_then(|_| fs::rename(&new, app.join(RECORD)));
+            let _ = moved.or_else(|_| fs::remove_file(new));
+        }
     }
 }
 

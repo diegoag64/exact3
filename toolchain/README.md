@@ -41,9 +41,14 @@ race, both succeed, and the one whose rename loses checks and uses the winner's
 entry. A stage left by a crash is removed by the next fetching install once it
 is an hour old.
 Warm reuse reads the small completion marker and compares the file set, sizes,
-modes, device/inode identities and nanosecond modification/change timestamps.
-It never reads or hashes cached payloads or the archive. This refuses missing
-files, partial installs and changes reflected in metadata; it does not
+executable bits and modification times in whole seconds: what a copy of the
+cache with its attributes kept still has, so a copied, moved or restored cache
+launches. That path never reads or hashes cached payloads or the archive. When
+the comparison disagrees (a copy that reset its times), every file is compared
+once with the archive kept beside the entry: an entry as pinned gets a marker of
+its own files and launches, and anything else is refused by the first file's
+name and what differed. A missing or extra file and a partial install are
+refused without hashing. The fast path does not
 authenticate the local cache against someone able to rewrite its marker or
 preserve metadata, or detect storage corruption invisible to metadata.
 `--verify` before `--` explicitly rehashes the core and any already-installed
