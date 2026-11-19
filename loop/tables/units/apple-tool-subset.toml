@@ -1,0 +1,21 @@
+exclusive = ["build-directory"]
+
+check = "cargo test -p exact-apple-tool -- --skip schema_operations_cover_records_and_every_ordered_pair"
+
+gate = true
+
+budget_ms = 900
+
+measured_ms = 414
+
+readings_ms = [413, 406, 405, 405, 414]
+
+# Existing-harness profile: 109 tests use 3022 processor ms without a build.
+
+# Both images and image_resident run the same two network tests: 1894 ms combined.
+
+package = "exact-apple-tool"
+
+paths = ["tools/browser/cargo.rs", "apple", "session", "cli", "apps/notes", "apps/apple-text", "kernel/tables/schema.json", "scene/tables/scene.json", "engine/images", "engine/api/images", "engine/api/src/images.rs", "engine/interim/src/images.rs", "engine/interim/src/image_access.rs", "scene/images", "vector/tests/arguments", "loop/tables/units"]
+
+reason = "The complete tool suite blocks in two partitions. Cold iOS workspace creation and named filesystem refusals run without the SDK or a simulator, also on session and CLI changes. Link selection and field audits read the scene and kernel tables; the exhaustive row-reader product separately selects the Apple and scene paths it executes."

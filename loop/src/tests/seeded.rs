@@ -85,7 +85,7 @@ pub(crate) fn omissions(units: &Units, table: &str) -> Result<Vec<String>, Strin
         let id = match (row.unit, row.file, row.check) {
             (Some(unit), None, None) if unit.starts_with("default:") => unit,
             (None, Some(file), Some(check)) => {
-                let file_of = |u: &&units::Unit| u.id.split_once('#').is_some_and(|(f, _)| f == file);
+                let file_of = |u: &&units::Unit| u.source.as_deref() == Some(&file);
                 match units.units.iter().filter(file_of).filter(|u| u.check == check).collect::<Vec<_>>()[..] {
                     [unit] => unit.id.clone(),
                     [] => return Err(format!("stale seed exemption: no row of {file} runs {check:?}; correct its check or remove it")),
@@ -121,43 +121,44 @@ pub(crate) fn omissions(units: &Units, table: &str) -> Result<Vec<String>, Strin
 fn unseedable_cargo_units_require_a_named_reason() {
     let repo = Repo::new();
     repo.write("leaf/Cargo.toml", "[package]\nname = \"leaf\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[lib]\ntest = false\n");
-    repo.write("loop/tables/units.toml", "[[unit]]\ncheck = 'cargo test -p app --doc'\ngate = true\nbudget_ms = 1000\npackage = 'app'\n");
+    repo.write_units(
+        "---\ncheck = 'cargo test -p app --doc'\ngate = true\nbudget_ms = 1000\npackage = 'app'\n",
+    );
     let units = repo.units();
-    assert_eq!(omissions(&units, "").unwrap(), ["default:leaf", "loop/tables/units.toml#unit[0]"]);
+    assert_eq!(omissions(&units, "").unwrap(), ["default:leaf", "row-000"]);
     assert!(omissions(&units, "[[exemption]]\nunit = \"default:leaf\"\nreason = \"\"\n").is_err());
     assert!(omissions(
         &units,
         "[[exemption]]\nunit = \"default:leaf\"\nreason = \"No test harness.\"\n"
     )
     .unwrap()
-    .contains(&"loop/tables/units.toml#unit[0]".into()));
+    .contains(&"row-000".into()));
 }
 
 const DOC: &str = "check = 'cargo test -p app --doc'\ngate = true\nbudget_ms = 1000\nmeasured_ms = 500\npackage = 'app'\n";
-const EXEMPT_DOC: &str = "[[exemption]]\nfile = \"loop/tables/units.toml\"\ncheck = \"cargo test -p app --doc\"\nreason = \"Rustdoc.\"\n";
+const EXEMPT_DOC: &str = "[[exemption]]\nfile = \"loop/tables/units/app-doc.toml\"\ncheck = \"cargo test -p app --doc\"\nreason = \"Rustdoc.\"\n";
 
 #[test]
 fn an_exemption_survives_a_row_inserted_above_it() {
     let repo = Repo::new();
-    repo.write("loop/tables/units.toml", &format!("[[unit]]\n{DOC}"));
+    repo.write("loop/tables/units/app-doc.toml", DOC);
     assert_eq!(omissions(&repo.units(), EXEMPT_DOC).unwrap(), Vec::<String>::new());
     let spare = DOC.replace("app", "spare");
-    repo.write("loop/tables/units.toml", &format!("[[unit]]\n{spare}[[unit]]\n{DOC}"));
-    assert_eq!(omissions(&repo.units(), EXEMPT_DOC).unwrap(), ["loop/tables/units.toml#unit[0]"]);
+    repo.write("loop/tables/units/a-spare.toml", &spare);
+    assert_eq!(omissions(&repo.units(), EXEMPT_DOC).unwrap(), ["a-spare"]);
 }
 
 #[test]
-fn an_exemption_refuses_a_stale_an_ambiguous_or_a_positional_name() {
+fn an_exemption_refuses_a_stale_or_positional_name() {
     let repo = Repo::new();
-    repo.write("loop/tables/units.toml", &format!("[[unit]]\n{DOC}"));
+    repo.write("loop/tables/units/app-doc.toml", DOC);
     let stale = EXEMPT_DOC.replace("--doc", "--doc --no-fail-fast");
     assert!(omissions(&repo.units(), &stale).unwrap_err().starts_with("stale seed exemption"));
-    let elsewhere = EXEMPT_DOC.replace("loop/tables/units.toml", "copied/app.toml");
+    let elsewhere = EXEMPT_DOC.replace("loop/tables/units/app-doc.toml", "copied/app.toml");
     assert!(omissions(&repo.units(), &elsewhere).unwrap_err().starts_with("stale seed exemption"));
-    let positional = "[[exemption]]\nunit = \"loop/tables/units.toml#unit[0]\"\nreason = \"Rustdoc.\"\n";
+    let positional =
+        "[[exemption]]\nunit = \"loop/tables/units.toml#unit[0]\"\nreason = \"Rustdoc.\"\n";
     assert!(omissions(&repo.units(), positional).unwrap_err().contains("by file and check"));
-    repo.write("loop/tables/units.toml", &format!("[[unit]]\n{DOC}[[unit]]\n{DOC}"));
-    assert!(omissions(&repo.units(), EXEMPT_DOC).unwrap_err().contains("more than one row"));
 }
 
 #[test]

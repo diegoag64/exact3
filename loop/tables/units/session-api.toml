@@ -1,0 +1,13 @@
+check = "cargo test -p exact-session-api"
+
+gate = true
+
+budget_ms = 400
+
+measured_ms = 181
+
+package = "exact-session-api"
+
+reason = "The complete package suite blocks changes to its declared inputs."
+
+readings_ms = [147, 124, 181, 129, 132]

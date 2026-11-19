@@ -19,11 +19,13 @@ fn operation_errors_start_with_their_kind() {
 fn measure_writes_five_readings_and_only_budget_values_and_failed_checks_write_nothing() {
     let root = tempfile::tempdir().unwrap();
     support::isolate_cargo(root.path());
-    std::fs::create_dir_all(root.path().join("loop/tables")).unwrap();
+    let units = root.path().join("loop/tables/units");
+    std::fs::create_dir_all(&units).unwrap();
     std::fs::write(root.path().join("input"), "fixture").unwrap();
-    let path = root.path().join("loop/tables/units.toml");
-    let text = "# preserve bytes\n[[unit]]\ncheck = 'true' # unchanged\ngate = true\npaths = ['input']\nmeasured_ms  =  17 # reading\nbudget_ms = 100 # headroom\n\n[[unit]]\ncheck = 'exit 7'\ngate = true\npaths = ['input']\nmeasured_ms = 17\nbudget_ms = 100\n";
+    let path = units.join("measure-pass.toml");
+    let text = "# preserve bytes\ncheck = 'true' # unchanged\ngate = true\npaths = ['input']\nmeasured_ms  =  17 # reading\nbudget_ms = 100 # headroom\n";
     std::fs::write(&path, text).unwrap();
+    std::fs::write(units.join("measure-fail.toml"), text.replace("'true'", "'exit 7'")).unwrap();
     let run = |ids: &[&str], check: bool| {
         let mut command = support::command_in(env!("CARGO_BIN_EXE_exact-loop"), root.path());
         command.args(["gate", "measure"]).args(ids);
@@ -32,7 +34,7 @@ fn measure_writes_five_readings_and_only_budget_values_and_failed_checks_write_n
         }
         command.output().unwrap()
     };
-    let id = "loop/tables/units.toml#unit[0]";
+    let id = "measure-pass";
     let dry = run(&[id], true);
     assert!(dry.status.success(), "{}", String::from_utf8_lossy(&dry.stdout));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
@@ -45,15 +47,38 @@ fn measure_writes_five_readings_and_only_budget_values_and_failed_checks_write_n
     let largest = readings.iter().map(|v| v.as_u64().unwrap()).max().unwrap();
     assert_eq!(row["measured_ms"], largest);
     assert_eq!(row["budget_ms"], (2 * largest).max(1).div_ceil(100) * 100);
+    assert_eq!(row["unit"], id);
     let expected = text.replacen("  17 # reading", &format!("  {largest} # reading"), 1).replacen(
         "100 # headroom",
         &format!("{} # headroom", row["budget_ms"]),
         1,
     );
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
-    let failed = run(&["loop/tables/units.toml#unit[1]"], false);
+    let actual = std::fs::read_to_string(&path).unwrap();
+    assert!(actual.starts_with(&expected));
+    let recorded: toml::Table = toml::from_str(&actual).unwrap();
+    assert_eq!(
+        serde_json::to_value(&recorded["readings_ms"]).unwrap().as_array().unwrap(),
+        readings
+    );
+    let damaged = actual.replacen(
+        &format!("  {largest} # reading"),
+        &format!("  {} # reading", largest + 1),
+        1,
+    );
+    std::fs::write(&path, damaged).unwrap();
+    let refused = support::command_in(env!("CARGO_BIN_EXE_exact-loop"), root.path())
+        .args(["gate", "selections"])
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&refused.stdout);
+    assert!(
+        !refused.status.success() && error.contains("measure-pass: readings_ms maximum"),
+        "{error}"
+    );
+    std::fs::write(&path, &actual).unwrap();
+    let failed = run(&["measure-fail"], false);
     assert!(!failed.status.success());
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), actual);
     std::fs::write(
         &path,
         text.replace("measured_ms  =  17 # reading\n", "")
@@ -81,4 +106,19 @@ fn check_json_has_no_selection_counters() {
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert!(report["budgets"].is_object(), "{report}");
     assert!(report.get("selection_work").is_none(), "{report}");
+}
+
+#[test]
+fn the_unavailable_integrate_operation_returns_usage() {
+    let root = tempfile::tempdir().unwrap();
+    let result = support::command_in(env!("CARGO_BIN_EXE_exact-loop"), root.path())
+        .arg("integrate")
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    let verdict: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert!(
+        verdict["failures"][0]["reason"].as_str().unwrap().starts_with("check-failed: usage:"),
+        "{verdict}"
+    );
 }

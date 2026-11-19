@@ -1,0 +1,15 @@
+check = "cargo test -p contract --release --lib portable_"
+
+gate = true
+
+budget_ms = 800
+
+measured_ms = 353
+
+package = "contract"
+
+paths = ["contract/cli/src/map.rs", "engine/interim/src/build.rs", "apps/hello", "apps/notes"]
+
+reason = "The optimized portable table comparison keeps every mapped node, write, corruption refusal and seeded change blocking."
+
+readings_ms = [278, 353, 235, 203, 196]

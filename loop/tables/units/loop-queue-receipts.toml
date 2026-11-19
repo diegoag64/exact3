@@ -1,0 +1,15 @@
+check = "cargo test -p exact-loop --test queue_receipts -- blocking_queue_"
+
+gate = true
+
+budget_ms = 2000
+
+measured_ms = 958
+
+readings_ms = [720, 958, 778, 705, 730]
+
+package = "exact-loop"
+
+paths = ["loop"]
+
+reason = "An unmoved main reuses the worktree pass, and the queue refuses to land a different tree from the one verified."

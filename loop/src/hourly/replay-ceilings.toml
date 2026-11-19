@@ -1,0 +1,15 @@
+[seconds]
+ceiling = 7346
+grow = [
+  [283, "The calibrated vectors row lengthens the critical path beside the independent compile matrix."],
+  [-1337, "Independent catalogue publication and separate simulator rows shorten the recorded cold completion."],
+]
+
+[shared_writers]
+ceiling = 100
+grow = [
+]
+
+[measured_seconds]
+ceiling = 4015
+grow = []

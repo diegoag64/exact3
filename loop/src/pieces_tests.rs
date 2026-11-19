@@ -1,4 +1,13 @@
 use super::*;
+
+fn concurrent(base: &str, main: &str, branch: &str) -> Result<(), String> {
+    super::concurrent(&rows(base)?, &rows(main)?, &rows(branch)?)
+}
+
+fn merged(base: &str, main: &str, branch: &str, output: &str) -> Result<(), String> {
+    super::merged(&rows(base)?, &rows(main)?, &rows(branch)?, &rows(output)?)
+}
+
 use crate::tests::Repo;
 
 fn piece(growths: &str) -> String {

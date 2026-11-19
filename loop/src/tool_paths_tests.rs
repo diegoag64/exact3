@@ -285,15 +285,12 @@ fn fixed_lookup_in_another_package_selects_the_hourly_audit_and_invalidates_poli
         .unwrap();
     let repo = crate::tests::Repo::new();
     let root = repo.directory.path();
-    repo.write(
-        "loop/tables/units.toml",
-        &format!(
-            "[[unit]]\ncheck = 'true # policy'\ngate = true\nbudget_ms = 100\npaths = {:?}\n\n\
-             [[unit]]\ncheck = 'true # audit'\ngate = false\npaths = {:?}\n\n\
-             [[unit]]\ncheck = 'true # spare'\ngate = false\npackage = 'spare'\n",
-            policy.paths, auditor.paths
-        ),
-    );
+    repo.write_units(&format!(
+        "---\ncheck = 'true # policy'\ngate = true\nbudget_ms = 100\npaths = {:?}\n\n\
+             ---\ncheck = 'true # audit'\ngate = false\npaths = {:?}\n\n\
+             ---\ncheck = 'true # spare'\ngate = false\npackage = 'spare'\n",
+        policy.paths, auditor.paths
+    ));
     repo.commit();
     let units = Units::load(root, None).unwrap();
     let key = || {
@@ -340,10 +337,9 @@ fn tool_path_audit_refuses_every_profile_seed_through_the_inventory() {
     for (name, source) in sources {
         repo.write(&format!("spare/src/{name}"), source);
     }
-    repo.write(
-        "loop/tables/units.toml",
+    repo.write_units(
         r#"
-[[unit]]
+---
 check = "cargo test -p spare --lib"
 gate = false
 package = "spare"

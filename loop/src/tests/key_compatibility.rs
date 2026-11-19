@@ -5,8 +5,7 @@ use crate::tests::receipts::fixture;
 fn optimized_keys_equal_existing_receipts_for_every_fixture_unit() {
     let repo = fixture(true);
     repo.write("leaf-before.txt", "a sibling sorts before the directory\n");
-    let original =
-        std::fs::read_to_string(repo.directory.path().join("loop/tables/units.toml")).unwrap();
+    let original = repo.units_text();
     for (path, bytes) in [
         ("leaf/src/lib.rs", "working bytes\n"),
         ("leaf/new.txt", "untracked\n"),
@@ -18,10 +17,11 @@ fn optimized_keys_equal_existing_receipts_for_every_fixture_unit() {
                 repo.command(&["git", "add", path]);
             }
             for dot in [false, true] {
-                repo.write(
-                    "loop/tables/units.toml",
-                    &if dot { original.replace("data/leaf.txt", ".") } else { original.clone() },
-                );
+                repo.write_units(&if dot {
+                    original.replace("data/leaf.txt", ".")
+                } else {
+                    original.clone()
+                });
                 let trees = crate::gate::tree_id(repo.directory.path(), None).unwrap();
                 let inputs = Inputs::load_with(
                     repo.directory.path(),
@@ -115,6 +115,8 @@ fn compatibility_digest(receipts: &str, gate: &str, units: &str) -> String {
             (units, "\n    pub(crate) fn selection_packages"),
             (units, "\n    pub(crate) fn undeclared("),
             (units, "\npub(crate) fn control("),
+            (units, "\npub(crate) fn file_unit("),
+            (units, "\n    pub(crate) fn reads_unit_file("),
             (LOCK, "\npub(crate) fn project("),
             (gate, "\npub(crate) fn text("),
             (gate, "\npub(crate) fn build_command("),

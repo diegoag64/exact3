@@ -1,0 +1,15 @@
+builds = "Preparation compiles shared artifacts or selects generated inputs consumed by this check."
+
+check = "EXACT_WEB_FEED_HOURLY=1 bun test web/tests/browser.test.mjs --test-name-pattern 'feed hourly'"
+
+exclusive = ["build-directory", "browser", "bun-install"]
+
+prepare = "bun install --frozen-lockfile"
+
+gate = false
+
+package = "exact-static-web"
+
+paths = ["web", "apps/web-fixture/feed", "engine", "model", "runner"]
+
+reason = "Every feed word through four events and the closed fixture product compare Chrome with Engine::deliver, including cache, styles, gates and repeated keys."

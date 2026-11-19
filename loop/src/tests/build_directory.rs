@@ -11,7 +11,7 @@ fn doctest_reading(repo: &Repo, files: usize, build_files: usize) -> (Verdict, u
     }
     let options = GateOptions { remeasure: Some("all".into()), build_files, ..repo.options() };
     let verdict = gate(&options);
-    let row = verdict.unit_times.iter().find(|t| t.unit.ends_with("units.toml#unit[0]"));
+    let row = verdict.unit_times.iter().find(|t| t.unit.ends_with("row-000"));
     let reading = row.map_or(0, |t| t.measured_ms);
     println!("{} files: {reading} ms processor", fs::read_dir(&deps).unwrap().count());
     (verdict, reading)
@@ -23,8 +23,9 @@ fn unread_dependency_files_leave_a_doctest_verdict_unchanged() {
     let repo = Repo::new();
     let example = "/// ```compile_fail\n/// let value: u8 = \"text\";\n/// ```\n";
     repo.write("leaf/src/lib.rs", &format!("{}pub fn example() {{}}\n", example.repeat(20)));
-    let row = "[[unit]]\ncheck = 'cargo test -p leaf --doc'\ngate = true\nbudget_ms = 500\npackage = 'leaf'\n";
-    repo.write("loop/tables/units.toml", row);
+    let row =
+        "---\ncheck = 'cargo test -p leaf --doc'\ngate = true\nbudget_ms = 500\npackage = 'leaf'\n";
+    repo.write_units(row);
     repo.commit();
     repo.write("leaf/edit.txt", "selects the row\n");
     let (_, empty) = doctest_reading(&repo, 0, BUILD_FILES);
@@ -48,9 +49,8 @@ fn a_dependency_directory_past_its_limit_is_removed_only_under_cargos_build_lock
     for name in ["a", "b", "c"] {
         fs::write(deps.join(name), "").unwrap();
     }
-    repo.write(
-        "loop/tables/units.toml",
-        "[[unit]]\ncheck = 'touch target/checked'\ngate = true\nbudget_ms = 1000\npackage = 'leaf'\n",
+    repo.write_units(
+        "---\ncheck = 'touch target/checked'\ngate = true\nbudget_ms = 1000\npackage = 'leaf'\n",
     );
     repo.commit();
     repo.write("leaf/edit.txt", "select the fixture unit");

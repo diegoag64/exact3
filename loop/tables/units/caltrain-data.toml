@@ -1,0 +1,13 @@
+check = "cargo test -p caltrain-data"
+
+gate = true
+
+budget_ms = 400
+
+measured_ms = 187
+
+package = "caltrain-data"
+
+reason = "The complete package suite blocks changes to its declared inputs."
+
+readings_ms = [187, 125, 159, 122, 128]

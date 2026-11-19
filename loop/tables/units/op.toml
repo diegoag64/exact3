@@ -1,0 +1,13 @@
+check = "cargo test -p exact-op"
+
+gate = true
+
+budget_ms = 400
+
+measured_ms = 174
+
+package = "exact-op"
+
+reason = "The complete package suite blocks changes to its declared inputs."
+
+readings_ms = [148, 112, 174, 114, 132]

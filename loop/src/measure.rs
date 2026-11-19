@@ -1,7 +1,7 @@
 //! Processor readings and byte-preserving row updates.
 use crate::gate::build_command;
 use crate::process::{command_output, shell, Output};
-use crate::units::{Unit, Units};
+use crate::units::{file_unit, Unit, Units};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -60,7 +60,7 @@ pub fn measure(root: &Path, ids: &[String], check: bool) -> Result<serde_json::V
             .units
             .iter()
             .find(|u| u.id == *id && !id.starts_with("default:"))
-            .ok_or_else(|| format!("{id}: no declared row; use its file#table[index] id"))?;
+            .ok_or_else(|| format!("{id}: no declared row; use the file stem (or file#table[index] for a copy row)"))?;
         if !done.insert((&unit.prepare, &unit.check)) {
             continue;
         }
@@ -81,7 +81,8 @@ pub fn measure(root: &Path, ids: &[String], check: bool) -> Result<serde_json::V
         for row in units.units.iter().filter(|u| {
             u.prepare == unit.prepare && u.check == unit.check && !u.id.starts_with("default:")
         }) {
-            let (file, at) = row.id.split_once('#').unwrap();
+            let file = row.source.as_deref().unwrap();
+            let at = row.id.strip_prefix(file).and_then(|s| s.strip_prefix('#')).unwrap_or("");
             let raw = std::fs::read_to_string(root.join(file)).map_err(|e| e.to_string())?;
             let doc = files
                 .entry(file.to_string())
@@ -100,6 +101,10 @@ pub fn measure(root: &Path, ids: &[String], check: bool) -> Result<serde_json::V
                 if let Some(decor) = decor {
                     *table[key].as_value_mut().unwrap().decor_mut() = decor;
                 }
+            }
+            if file_unit(file).is_some() {
+                let readings: toml_edit::Array = readings_ms.iter().map(|&ms| ms as i64).collect();
+                table["readings_ms"] = toml_edit::value(readings);
             }
             measurements.push(serde_json::json!({"unit": row.id, "readings_ms": readings_ms, "load_before": loads, "measured_ms": measured_ms, "budget_ms": budget_ms}));
         }

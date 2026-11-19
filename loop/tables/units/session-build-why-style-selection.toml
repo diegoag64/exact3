@@ -1,0 +1,13 @@
+builds = "Preparation compiles shared artifacts or selects generated inputs consumed by this check."
+
+exclusive = ["build-directory"]
+
+check = "EXACT_SESSION_TEST_PREBUILT=1 cargo test -p exact-session --test build_why --test style_selection -- --include-ignored"
+
+prepare = "bun install --frozen-lockfile && cargo build -p exact-cli --bins"
+
+gate = false
+
+paths = ["session", "engine/style", "web", "cli", "tools/browser/launch.mjs"]
+
+reason = "The real browser reads publication causes and unchanged keys, refuses a wrong-input seed, and retains the missing declaration-selection cases; the session transport and source-range checks block in its ordinary suite."

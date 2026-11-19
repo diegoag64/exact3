@@ -1,0 +1,13 @@
+check = "cargo test -p exact-session-ios --lib pool::tests"
+
+gate = true
+
+measured_ms = 462
+
+budget_ms = 1000
+
+readings_ms = [462, 360, 344, 325, 354]
+
+paths = ["session/ios", "session/host/src/lease.rs", "loop/tables/units"]
+
+reason = "The fast pool half refuses dirty reuse, duplicate holders, dead-holder leaks, foreign cleanup, capacity growth and idle leaks; platform cleanup and stage readings run hourly."

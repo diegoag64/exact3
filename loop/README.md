@@ -10,7 +10,7 @@ scripts/gate                       # what this change selects, within 30 s
 scripts/gate --all --budget-ms 3600000
 scripts/gate selections             # all declared prefixes, units and processor sums
 scripts/gate selections --margin-ms 24000
-scripts/gate measure 'loop/tables/units.toml#unit[0]' --check
+scripts/gate measure loop-blocking-table-checks --check
 scripts/gate check --range main..HEAD --summary
 scripts/queue submit lane/loop --message-file target/submission-message.txt
 scripts/hourly
@@ -24,8 +24,18 @@ root, in the working tree, with the caller's environment and the ordinary
 `target/`. It runs the declared command unchanged. Plain Cargo tests have the separate
 build step described below.
 
-Units are declared in two places with one schema: `[[unit]]` rows of
-`loop/tables/units.toml`, and any table with a `check` key in `copied/*.toml`.
+Each `loop/tables/units/<name>.toml` declares one unit. Use a unique
+lowercase name based on the package and check, and keep it when the check
+changes. The gate loads files in name order. The stem identifies the unit in
+records, `measure` and `--remeasure`. Put a blank line between fields so
+independent field edits can merge. Copy records still declare units in
+tables with a `check` in `copied/*.toml`. Shared settings stay in
+`loop/tables/units.toml`.
+
+For measured growth of the loop exception, append one
+`[milliseconds, "reason"]` entry with the changed row and reason. Headroom
+applies to the sum of the base and growth.
+
 The gate reads these keys:
 
 - `check`: the command.
@@ -40,6 +50,9 @@ The gate reads these keys:
   charges the unit. The complete command is one preparation action.
 - `measured_ms`: required on blocking rows, the largest of five process-tree user
   plus system time readings on the shared machine, excluding Cargo preparation.
+- `readings_ms`: the five readings written by `measure` into a unit file.
+  Their maximum must equal `measured_ms`. Historical scalar measurements
+  with no matching readings keep their recorded value.
 - `budget_ms`: required on blocking rows, twice `measured_ms`, rounded up to
   100 ms, within 1..60000 (or the named loop exception). Identical prepare/check
   commands have identical measurements and budgets.
@@ -62,7 +75,7 @@ The gate reads these keys:
 
 Other keys of a copy table are measurements the gate does not read. A table
 with `check` and no `gate`, or any unit with neither `paths` nor `package`,
-is refused by file and table. `units.toml` refuses unknown keys. A workspace
+is refused by its identity. Unit files refuse unknown keys. A workspace
 package that no unit names gets `cargo test -p <name>`, blocking, selected by
 its directory. The record is the tier: no table overrides another's `gate`. A
 suite too slow to block is declared `gate = false`, and its blocking subset is
@@ -128,7 +141,8 @@ deletions and untracked unignored files. A unit is selected when a changed
 path is under one of its paths or in its package. Selection and receipt keys
 use the same reading in `Units::reads`:
 
-- `loop/tables/units.toml`: the unit's own row and global settings.
+- `loop/tables/units/<name>.toml`: its declaring file. Table validators and units declaring `loop/tables/units` read every unit file.
+- `loop/tables/units.toml`: shared settings.
 - `copied/*.toml`: the rows declaring that unit; comments are unread.
 - Root `Cargo.toml`: globals (profiles, patches, resolver and workspace lints),
   its own packages' membership and workspace dependency entries used by their
@@ -629,11 +643,20 @@ excess admission scans, undeclared builds, overlapping writers and a reader
 overlapping a writer.
 
 The replay uses current command grouping, prerequisite order, resource ownership,
-quiet admission and simulator capacity. `recorded.json` holds measured phases.
-`recorded-additions.json` holds one supplemental reading per command and
-`build_prepare` pair. A supplemental row can replace the original reading
-for that pair. Readings are measured unless marked apportioned. A missing key
-names the command to capture.
+quiet admission and simulator capacity. Put one JSON object per line in `recorded.jsonl`.
+An identity consists of the command and its `build_prepare` text. Append a
+new identity and replace the existing line when remeasuring one. Duplicate
+identities refuse the merge and name both lines. A missing identity refuses
+the replay and names the command to capture. Timings default to measured.
+Apportioned timings are marked in the evidence field. The index reads each record once
+per schedule and makes at most one lookup per command for scheduling priority.
+
+Append `[amount, "reason"]` to the relevant `grow` array in
+`replay-ceilings.toml`. Its `seconds` and `shared_writers` tables each sum
+the base and all growths. Git's union merge keeps independent additions,
+and the queue checks the merged sum and entries against both parents of
+the merge. A time ceiling more than 60 s above its reading prints a fold
+notice.
 
 The replay prints the warm and cold completion times, measured-only projections,
 simulator share and critical paths. It refuses omitted rows, a third simulator

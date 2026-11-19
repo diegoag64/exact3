@@ -1,0 +1,14 @@
+# Processor readings_ms = [20654, 20649, 21590, 20739, 21062]
+check = "cargo test -p exact-loop --lib queue::tests -- --skip regressions::"
+
+gate = true
+
+budget_ms = 40200
+
+measured_ms = 20076
+
+package = "exact-loop"
+
+paths = ["loop"]
+
+reason = "Queue correctness blocks changes to the loop; configured commit identity runs hourly."

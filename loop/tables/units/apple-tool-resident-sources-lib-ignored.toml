@@ -1,0 +1,15 @@
+builds = "The platform oracle builds native products and release archives."
+
+check = "cargo test -p exact-apple-tool --lib --test resident_sources prebuilt -- --ignored --test-threads=1"
+
+exclusive = ["build-directory", "cache:apple-simulator", "build:apple-catalogue", "checkout"]
+
+gate = false
+
+package = "exact-apple-tool"
+
+paths = ["apple", "scene", "engine", "session/host"]
+
+requires = ["xcrun --find swiftc"]
+
+reason = "The content-keyed development host rebuilds changed Swift inputs, refuses corrupted cache code and stamps distinct current app plans over shared code. Stage and native-input refusal seeds remain in the blocking Apple tool suite."

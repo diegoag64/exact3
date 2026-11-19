@@ -1,0 +1,15 @@
+builds = "The script can compile generated app or oracle products through Cargo."
+
+check = "bun test web/tests/reach-browser.test.mjs"
+
+exclusive = ["build-directory", "browser"]
+
+gate = false
+
+package = "exact-static-web"
+
+paths = ["web", "apps/web-fixture/reach", "engine", "runner", "plan", "tools/browser/launch.mjs"]
+
+requires = ["command -v bun"]
+
+reason = "A real served paging journey compares the copied runner, including failure and retry, final-page and scroll-anchoring seeds; observer boundary and 2000-row browser containment/window readings run hourly. Fast geometry comparisons and behavioral seeds use the existing blocking event row."

@@ -1,7 +1,7 @@
 //! Input-keyed receipts (LLP 1172.025 B1).
 use crate::tree::digest;
 use crate::under;
-use crate::units::{control, Unit, Units};
+use crate::units::{control, file_unit, Unit, Units, SETTINGS};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -11,8 +11,8 @@ pub(crate) mod history;
 
 // Bump when a passing receipt could mean something different under the new
 // input projection or execution rules. Revision checks use their own cache.
-const GATE_VERSION: &str = "unit-inputs-v9";
-// Receipt compatibility unit-inputs-v9 49e9047e4adc97498ff2c2059cf0d3621635588a6d3d788ed64c121a88dba73e
+const GATE_VERSION: &str = "unit-inputs-v10";
+// Receipt compatibility unit-inputs-v10 4b96aede656ba3f14e8e264cf2b92604d2ac4f8df938de4188cc7b1780d5f093
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Key {
@@ -248,6 +248,9 @@ impl Inputs {
                 names.insert(path.clone());
             }
         }
+        if unit.whole_tables {
+            names.extend(self.entries.keys().filter(|p| file_unit(p).is_some()).cloned());
+        }
         for path in names {
             let entries = &self.entries[&path];
             let values: Vec<_> = if partial(&path) {
@@ -259,14 +262,17 @@ impl Inputs {
                 };
                 vec![value, index]
             } else {
-                let reads = common.contains(&path)
-                    || unit.source.as_deref() == Some(&path)
-                    || declared.iter().any(|p| {
-                        (p.as_str() != "."
-                            || !["pieces.toml", "owners.toml"].contains(&path.as_str()))
-                            && (p.as_str() == "." || under(&path, p))
-                    })
-                    || units.owner(&path).is_some_and(|o| packages.contains(o));
+                let reads = if file_unit(&path).is_some() {
+                    unit.reads_unit_file(&path)
+                } else {
+                    common.contains(&path)
+                        || declared.iter().any(|p| {
+                            (p.as_str() != "."
+                                || !["pieces.toml", "owners.toml"].contains(&path.as_str()))
+                                && (p.as_str() == "." || under(&path, p))
+                        })
+                        || units.owner(&path).is_some_and(|o| packages.contains(o))
+                };
                 if !reads {
                     continue;
                 }
@@ -326,7 +332,7 @@ impl Inputs {
     }
 }
 
-const CONTROL_PATHS: [&str; 3] = ["Cargo.toml", "Cargo.lock", "loop/tables/units.toml"];
+const CONTROL_PATHS: [&str; 3] = ["Cargo.toml", "Cargo.lock", SETTINGS];
 
 pub(crate) fn partial(path: &str) -> bool {
     CONTROL_PATHS.contains(&path) || path.starts_with("copied/") && path.ends_with(".toml")
@@ -361,6 +367,9 @@ impl Units {
         path: &str,
         table: Option<&toml::Value>,
     ) -> Option<String> {
+        if file_unit(path).is_some() {
+            return unit.reads_unit_file(path).then(String::new);
+        }
         if let Some(value) = table.filter(|_| partial(path)) {
             if unit.whole_tables || unit.cargo_inputs && crate::lockfiles::input(path) {
                 return Some(value.to_string());
@@ -422,14 +431,8 @@ impl Units {
                     dependencies.iter().filter(|(k, _)| keys.contains(k.as_str())).collect();
                 return Some(format!("{globals:?}{workspace:?}{membership:?}{dependencies:?}"));
             }
-            let mut declarations = Vec::new();
-            crate::units::visit("", value, &mut declarations);
-            let mut rows: Vec<_> =
-                Self::declaration_rows(unit, &declarations).map(|(_, r)| r.to_string()).collect();
-            rows.sort();
-            let global = if path == "loop/tables/units.toml" {
+            if path == SETTINGS {
                 let mut global = value.as_table().cloned().unwrap_or_default();
-                global.remove("unit");
                 if unit.gate() {
                     if let Some(settings) =
                         global.get_mut("settings").and_then(toml::Value::as_table_mut)
@@ -442,11 +445,14 @@ impl Units {
                         }
                     }
                 }
-                (!global.is_empty()).then(|| toml::Value::Table(global).to_string())
-            } else {
-                None
-            };
-            return (!rows.is_empty() || global.is_some()).then(|| format!("{global:?}{rows:?}"));
+                return (!global.is_empty()).then(|| toml::Value::Table(global).to_string());
+            }
+            let mut declarations = Vec::new();
+            crate::units::visit("", value, &mut declarations);
+            let mut rows: Vec<_> =
+                Self::declaration_rows(unit, &declarations).map(|(_, r)| r.to_string()).collect();
+            rows.sort();
+            return (!rows.is_empty()).then(|| format!("{rows:?}"));
         }
         let packages: BTreeSet<_> = self.selection_packages(unit).collect();
         let explicit = self.receipt_paths(unit).any(|p| {

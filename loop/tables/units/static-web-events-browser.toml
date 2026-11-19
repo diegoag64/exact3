@@ -1,0 +1,13 @@
+builds = "The script can compile generated app or oracle products through Cargo."
+
+check = "bun test web/tests/events-browser.test.mjs web/tests/finite-browser.test.mjs"
+
+exclusive = ["build-directory", "browser"]
+
+gate = false
+
+package = "exact-static-web"
+
+paths = ["web", "apps/web-fixture/events", "engine", "runner", "plan", "tools/browser/launch.mjs"]
+
+reason = "Chrome's own listeners and frames compare eleven accepted event kinds with the copied runner, count a real source request, and refuse wrong payloads, duplicate frame work and beforeinput cancellation. Paging, routed links and native forms retain named dependencies."

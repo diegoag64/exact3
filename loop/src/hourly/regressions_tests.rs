@@ -8,10 +8,10 @@ fn resource_settings_cannot_hide_compound_or_script_cargo_writes_or_quiet() {
         "cargo test --manifest-path leaf/Cargo.toml --target-dir target/private && cargo test -p leaf",
         "sh driver.sh",
     ] {
-        repo.write("loop/tables/units.toml", &format!(r#"
+        repo.write_units(&format!(r#"
 [settings.hourly_resources]
 {command:?} = ["independent"]
-[[unit]]
+---
 check = {command:?}
 gate = false
 paths = ["leaf"]
@@ -38,16 +38,15 @@ fn preparation_and_early_check_share_resource_admission() {
 }
 "#,
     );
-    repo.write(
-        "loop/tables/units.toml",
+    repo.write_units(
         r#"
-[[unit]]
+---
 check = "cargo run --offline -p leaf --bin leaf"
 gate = false
 paths = ["leaf"]
 builds = "The fixture uses its private output directory."
 exclusive = ["cache:held"]
-[[unit]]
+---
 check = "cargo test --offline -p leaf --lib"
 build_prepare = "mkdir target/cache-held && touch target/prepared && rmdir target/cache-held"
 gate = false
@@ -121,10 +120,9 @@ fn real_rows_opening_fixed_target_products_keep_shared_ownership() {
 #[test]
 fn build_preparation_cannot_skip_a_declared_prepare() {
     let repo = Repo::new();
-    repo.write(
-        "loop/tables/units.toml",
+    repo.write_units(
         r#"
-[[unit]]
+---
 check = "true"
 prepare = "exit 7"
 build_prepare = "true"
@@ -151,10 +149,7 @@ fn nested_explicit_target_directory_fallback_keeps_shared_ownership() {
                 "cargo build --offline -p leaf {target} && printf '%s' \"$CARGO_HOME\" > target/cargo-home.used\n"
             ),
         );
-        repo.write(
-            "loop/tables/units.toml",
-            "[[unit]]\ncheck = 'sh nested.sh'\ngate = false\npaths = ['leaf']\n",
-        );
+        repo.write_units("---\ncheck = 'sh nested.sh'\ngate = false\npaths = ['leaf']\n");
         repo.command(&["cargo", "fmt", "--all"]);
         repo.commit();
         let (record, _) = super::hourly_run(
@@ -193,10 +188,9 @@ fn selected_doctest_row(selection: &str) -> super::Command {
         "leaf/src/lib.rs",
         "/// ```\n/// assert_eq!(2 + 2, 5);\n/// ```\npub fn value() -> u8 { 1 }\n",
     );
-    repo.write(
-        "loop/tables/units.toml",
-        &format!("[[unit]]\ncheck = 'cargo test --offline {selection}'\ngate = false\npaths = ['leaf']\n"),
-    );
+    repo.write_units(&format!(
+        "---\ncheck = 'cargo test --offline {selection}'\ngate = false\npaths = ['leaf']\n"
+    ));
     repo.command(&["cargo", "fmt", "--all"]);
     repo.commit();
     let (record, _) = super::hourly_run(
@@ -236,10 +230,9 @@ fn unresolved_artifact_package_selection_is_an_error() {
 #[test]
 fn shell_check_runs_after_build_preparation_without_artifact_derivation() {
     let repo = Repo::new();
-    repo.write(
-        "loop/tables/units.toml",
+    repo.write_units(
         r#"
-[[unit]]
+---
 check = "test -f target/shell-ready && touch target/shell-ran"
 build_prepare = "touch target/shell-ready"
 builds = "The shell preparation supplies the fixture."
@@ -285,28 +278,13 @@ fn early_private_target_cannot_be_overridden_by_nested_cargo() {
 
 #[test]
 fn recorded_replay_fixture_contains_only_row_names_and_durations() {
-    let mut rows: Vec<serde_json::Value> =
-        serde_json::from_str(include_str!("recorded.json")).unwrap();
-    assert_eq!(rows.len(), 255, "the recorded run has 255 commands");
-    let supplemental: Vec<serde_json::Value> =
-        serde_json::from_str(include_str!("recorded-additions.json")).unwrap();
-    let has_evidence = |row: &serde_json::Value| {
-        row.get("evidence")
-            .is_none_or(|value| matches!(value.as_str(), Some("measured" | "apportioned")))
-    };
-    assert!(
-        supplemental.iter().all(has_evidence),
-        "evidence defaults to measured and accepts only measured or apportioned"
-    );
-    let mut unknown_evidence = supplemental[0].clone();
-    unknown_evidence["evidence"] = "unknown".into();
-    assert!(!has_evidence(&unknown_evidence));
-    let mut identities = std::collections::BTreeSet::new();
-    for row in &supplemental {
-        let identity = (row["command"].as_str().unwrap(), row["build_prepare"].as_str());
-        assert!(identities.insert(identity), "duplicate supplemental timing for {identity:?}");
-    }
-    rows.extend(supplemental);
+    let rows: Vec<serde_json::Value> = include_str!("recorded.jsonl")
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(rows.len() >= 255, "the first recorded run had 255 commands");
+    let invalid = r#"{"command":"fixture","seconds":1,"build_seconds":0,"evidence":"unknown"}"#;
+    assert!(crate::hourly::timings::Timings::parse(invalid, || {}).is_err());
     assert!(
         rows.iter().all(|r| r.as_object().unwrap().keys().all(|k| [
             "command",
@@ -334,19 +312,16 @@ fn opens_the_built_tool() {
 }
 "#);
     for (resource, expected) in [("build-directory", "passed"), ("private-fixture", "failed")] {
-        repo.write(
-            "loop/tables/units.toml",
-            &format!(
-                r#"
-[[unit]]
+        repo.write_units(&format!(
+            r#"
+---
 check = "cargo test --offline -p leaf --test tool"
 builds = "The test opens a fixed shared executable."
 exclusive = [{resource:?}]
 gate = false
 paths = ["leaf"]
 "#
-            ),
-        );
+        ));
         repo.command(&["cargo", "fmt", "--all"]);
         repo.commit();
         let (record, _) = super::hourly_run(
@@ -439,10 +414,9 @@ fn preparation_provides_the_cross_package_tool_from_its_private_artifact() {
 }
 "#,
     );
-    repo.write(
-        "loop/tables/units.toml",
+    repo.write_units(
         r#"
-[[unit]]
+---
 check = "cargo test --offline -p leaf --test prepared"
 build_prepare = "cargo build --offline -p app --bin app"
 builds = "The row builds its tool privately."
@@ -507,30 +481,24 @@ fn tool_maps_refuse_unknown_rows_and_opaque_builds() {
 {check:?} = "cargo build --offline -p app --bin app"
 [settings.hourly_builds]
 {check:?} = "The row builds its cross-package tool."
-[[unit]]
+---
 check = {check:?}
 gate = false
 paths = ["leaf"]
 "#
     );
-    repo.write("loop/tables/units.toml", &table);
+    repo.write_units(&table);
     let units = Units::load(repo.directory.path(), None).unwrap();
     assert_eq!(
         units.units[0].tool_build.as_deref(),
         Some("cargo build --offline -p app --bin app")
     );
-    repo.write(
-        "loop/tables/units.toml",
-        &table.replacen(check, "cargo test --offline -p absent --lib", 1),
-    );
+    repo.write_units(&table.replacen(check, "cargo test --offline -p absent --lib", 1));
     assert!(Units::load(repo.directory.path(), None)
         .err()
         .unwrap()
         .contains("name an existing command"));
-    repo.write(
-        "loop/tables/units.toml",
-        &table.replace("cargo build --offline -p app --bin app", "sh opaque.sh"),
-    );
+    repo.write_units(&table.replace("cargo build --offline -p app --bin app", "sh opaque.sh"));
     assert!(Units::load(repo.directory.path(), None)
         .err()
         .unwrap()

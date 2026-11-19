@@ -1,1 +1,5 @@
 pieces.toml merge=union
+loop/src/hourly/recorded.jsonl merge=union
+loop/src/hourly/replay-ceilings.toml merge=union
+# This file holds shared settings and the loop exception grow array.
+loop/tables/units.toml merge=union

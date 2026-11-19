@@ -43,16 +43,34 @@ fn previous(
     let storage = tempfile::tempdir_in(root.join("target")).unwrap();
     let baseline = capture(root, &["git", "merge-base", "HEAD", "main"], &[], None).unwrap();
     let mut original = Vec::new();
-    let sources =
-        std::iter::once("loop/tables/units.toml").chain(units.copy_rows.keys().map(String::as_str));
-    for file in sources {
+    let files = capture(
+        root,
+        &[
+            "git",
+            "ls-tree",
+            "-r",
+            "--name-only",
+            baseline.trim(),
+            "--",
+            "loop/tables/units.toml",
+            "loop/tables/units",
+            "copied",
+        ],
+        &[],
+        None,
+    )
+    .unwrap();
+    for file in files.lines().filter(|f| f.ends_with(".toml")) {
         let raw =
             capture(root, &["git", "show", &format!("{}:{file}", baseline.trim())], &[], None)
                 .unwrap();
         collect(&toml::from_str::<toml::Value>(&raw).unwrap(), &mut original);
     }
-    let recorded: Vec<schedule::Job> =
-        serde_json::from_str(include_str!("../hourly/recorded.json")).unwrap();
+    let recorded: Vec<timings::Timing> = include_str!("../hourly/recorded.jsonl")
+        .lines()
+        .take(255)
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
     let jobs: Vec<_> = commands
         .iter()
         .map(|c| {

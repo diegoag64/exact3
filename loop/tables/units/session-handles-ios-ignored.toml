@@ -1,0 +1,15 @@
+builds = "Preparation compiles shared artifacts or selects generated inputs consumed by this check."
+
+check = "EXACT_SESSION_TEST_PREBUILT=1 cargo test -p exact-session --test handles_ios -- --ignored --nocapture"
+
+exclusive = ["build-directory", "simulator", "build:apple-catalogue"]
+
+prebuilt = ["cache:apple-simulator", "cache:apple-resident"]
+
+prepare = "cargo build -p exact-cli --bins && cargo test -p exact-session --test handles_ios --no-run"
+
+gate = false
+
+paths = ["session", "cli", "apple", "apps/notes", "apps/hello"]
+
+reason = "Notes and hello use pooled simulators to compare handle opens with blocking answers, read every stage, refuse short waits and claims of their held device, and release each lease independently of other pool holders."

@@ -61,11 +61,23 @@ struct Table {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Generator {
-    name: String,
-    command: Vec<String>,
-    outputs: Vec<String>,
+pub(crate) struct Generator {
+    pub(crate) name: String,
+    pub(crate) command: Vec<String>,
+    pub(crate) outputs: Vec<String>,
 }
+
+impl Generator {
+    fn validate(&self) -> Result<(), String> {
+        if self.name.is_empty() || self.command.is_empty() || self.outputs.is_empty() {
+            return Err("generator rows need name, nonempty command argv, and outputs".into());
+        }
+        self.outputs.iter().try_for_each(|path| validate_path(path))
+    }
+}
+
+pub(crate) const REVISION_TABLE: &str = "loop/tables/revision.toml";
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Vendor {
@@ -295,7 +307,7 @@ pub(crate) fn check_inputs(
 
 fn table(inputs: &Inputs) -> Result<Table, String> {
     let parsed: Table = inputs
-        .get("loop/tables/revision.toml")
+        .get(REVISION_TABLE)
         .map(|i| {
             toml::from_str(std::str::from_utf8(i.bytes()?).map_err(|e| e.to_string())?)
                 .map_err(|e| format!("revision table: {e}"))
@@ -324,8 +336,7 @@ pub(crate) fn inspect(
             report.findings.last_mut().unwrap().fix = Some(fix);
         }
     }
-    let table_key =
-        inputs.get("loop/tables/revision.toml").map_or("absent", |i| i.fingerprint.as_str());
+    let table_key = inputs.get(REVISION_TABLE).map_or("absent", |i| i.fingerprint.as_str());
     let scope = inputs::digest([identity.as_bytes(), table_key.as_bytes()]);
     let directory = cache.map(|c| c.join("file-checks").join(scope));
     if let Some(path) = &directory {
@@ -604,13 +615,7 @@ fn generators(
     let view = tempfile::tempdir().map_err(|e| e.to_string())?;
     let target = root.join("target/exact3-generators");
     for generator in table.generator {
-        if generator.name.is_empty() || generator.command.is_empty() || generator.outputs.is_empty()
-        {
-            return Err("generator rows need name, nonempty command argv, and outputs".into());
-        }
-        for path in &generator.outputs {
-            validate_path(path)?;
-        }
+        generator.validate()?;
         inputs::sync_snapshot(inputs, view.path())?;
         let command = generator.command.join(" ");
         let args: Vec<&str> = generator.command.iter().map(String::as_str).collect();

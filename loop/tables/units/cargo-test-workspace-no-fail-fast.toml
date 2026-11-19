@@ -1,0 +1,9 @@
+builds = "The complete workspace includes integration tests that compile helper products."
+
+exclusive = ["build-directory"]
+
+check = "cargo test --workspace --no-fail-fast"
+
+gate = false
+
+paths = ["."]

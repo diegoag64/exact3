@@ -1,0 +1,14 @@
+# Processor readings_ms = [17925, 18395, 17746, 16186, 17604]
+check = "cargo test -p exact-loop --lib tests::day_two"
+
+gate = true
+
+budget_ms = 38600
+
+measured_ms = 19284
+
+package = "exact-loop"
+
+paths = ["loop"]
+
+reason = "Serial correctness partitions retain receipts, selection, queue, leases and ownership; the complete suite and signal subprocess cleanup run hourly."

@@ -1,0 +1,19 @@
+builds = "The script can compile generated app or oracle products through Cargo."
+
+check = "bun test web/tests/styles-browser.test.mjs"
+
+exclusive = ["build-directory", "browser", "bun-install"]
+
+prepare = "bun install --frozen-lockfile"
+
+gate = false
+
+paths = ["web", "tools/browser/launch.mjs", "contract", "kernel/tables/schema.json"]
+
+reason = "The generated style table compares every printed row and retained mutation with Chrome; the recorded style verdicts and hostless lowering remain blocking."
+
+measured_ms = 100187
+
+budget_ms = 200400
+
+readings_ms = [100187, 889, 847, 843, 841]

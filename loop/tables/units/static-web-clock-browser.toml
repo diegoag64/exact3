@@ -1,0 +1,17 @@
+builds = "The script can compile generated app or oracle products through Cargo."
+
+check = "bun test web/tests/clock-browser.test.mjs"
+
+exclusive = ["build-directory", "browser"]
+
+gate = false
+
+package = "exact-static-web"
+
+paths = ["web", "apps/web-fixture/clock", "engine", "model", "runner", "tools/browser/launch.mjs"]
+
+reason = "A real browser compares one-shot deadlines with the runner and refuses five emitted behavioral seeds through the shared browser launcher."
+
+measured_ms = 596
+
+budget_ms = 1200

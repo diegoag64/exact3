@@ -1,0 +1,17 @@
+check = "cargo test -p exact-session-ios --test pool -- --ignored --test-threads=1"
+
+exclusive = ["simulator"]
+
+prebuilt = ["cache:apple-resident"]
+
+simulator_slots = 2
+
+gate = false
+
+package = "exact-session-ios"
+
+paths = ["session/ios", "session/host", "apple"]
+
+requires = ["xcrun --find simctl"]
+
+reason = "The real platform half installs and launches the host, removes a seeded data container, reuses its booted device under 3000 ms and deletes the pool at its last close."

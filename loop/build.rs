@@ -24,6 +24,7 @@ fn main() {
     paths.sort();
     let mut hash = Sha256::new();
     println!("cargo:rerun-if-changed=src");
+    println!("cargo:rerun-if-changed=tables");
     for path in paths {
         println!("cargo:rerun-if-changed={}", path.display());
         let bytes = fs::read(&path).expect("read implementation input");

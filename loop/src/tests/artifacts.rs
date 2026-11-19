@@ -15,10 +15,7 @@ fn undeclared_builds_run_with_private_ownership_and_keep_their_verdict() {
         ("cargo build --offline -p absent", false),
     ] {
         let repo = fixture();
-        repo.write(
-            "loop/tables/units.toml",
-            &format!("[[unit]]\ncheck = {command:?}\ngate = false\npaths = ['leaf']\n"),
-        );
+        repo.write_units(&format!("---\ncheck = {command:?}\ngate = false\npaths = ['leaf']\n"));
         repo.command(&["cargo", "fmt", "--all"]);
         repo.commit();
         let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
@@ -53,8 +50,8 @@ fn environment() {
 #[test]
 fn omitted_by_filter() { panic!("filter lost"); }
 "#);
-    repo.write("loop/tables/units.toml", r#"
-[[unit]]
+    repo.write_units(r#"
+---
 check = "SLICE_VALUE='two words' cargo test --offline -p leaf --test environment environment -- --exact"
 gate = false
 paths = ["leaf"]
@@ -83,15 +80,13 @@ fn declared_relinker_excludes_its_readers_and_missing_ownership_falls_back() {
 }
 "#,
     );
-    repo.write(
-        "loop/tables/units.toml",
-        r#"
-[[unit]]
+    repo.write_units(r#"
+---
 check = "cargo run --offline -p leaf --bin leaf"
 exclusive = ["build-directory"]
 gate = false
 paths = ["leaf"]
-[[unit]]
+---
 check = "mkdir target/artifact-held && cargo build --offline -p leaf --bin leaf && rmdir target/artifact-held && touch target/writer-ran"
 gate = false
 paths = ["leaf"]
@@ -108,11 +103,10 @@ exclusive = ["build-directory"]
     for marker in ["reader-ran", "writer-ran"] {
         assert!(repo.directory.path().join("target").join(marker).is_file());
     }
-    let path = repo.directory.path().join("loop/tables/units.toml");
-    let table = std::fs::read_to_string(path).unwrap();
+    let table = repo.units_text();
     {
         let seed = table.replace("exclusive = [\"build-directory\"]", "exclusive = []");
-        repo.write("loop/tables/units.toml", &seed);
+        repo.write_units(&seed);
         let units = crate::units::Units::load(repo.directory.path(), None).unwrap();
         assert!(
             units.units.iter().any(crate::hourly::artifacts::undeclared),
@@ -161,7 +155,7 @@ fn dispatcher_law(tools: bool, published: bool, size: u64) {
     let mut table = String::new();
     let mut source = String::new();
     for i in 0..size {
-        table.push_str(&format!("[[unit]]\ncheck = 'cargo test --offline -p leaf --lib case_{i} -- --exact'\ngate = false\npaths = ['leaf']\n"));
+        table.push_str(&format!("---\ncheck = 'cargo test --offline -p leaf --lib case_{i} -- --exact'\ngate = false\npaths = ['leaf']\n"));
         source.push_str(&format!("#[test] fn case_{i}() {{ assert_eq!(2 + 2, 4); }}\n"));
         repo.write(&format!("leaf/retained/{i}.txt"), "retained\n");
     }
@@ -181,13 +175,12 @@ fn dispatcher_law(tools: bool, published: bool, size: u64) {
         );
     }
     if published {
-        table =
-            table.replace("gate = false", "gate = false\nprebuilt = ['cache:generated']");
-        table.push_str("[[unit]]\ncheck = 'cargo test --offline -p leaf --lib -- --ignored --exact publish'\ngate = false\npaths = ['leaf']\npublishes = 'cache:generated'\nexclusive = ['cache:generated']\n");
+        table = table.replace("gate = false", "gate = false\nprebuilt = ['cache:generated']");
+        table.push_str("---\ncheck = 'cargo test --offline -p leaf --lib -- --ignored --exact publish'\ngate = false\npaths = ['leaf']\npublishes = 'cache:generated'\nexclusive = ['cache:generated']\n");
         source.push_str("#[test] #[ignore] fn publish() {}\n");
     }
     repo.write("leaf/src/lib.rs", &source);
-    repo.write("loop/tables/units.toml", &table);
+    repo.write_units(&table);
     repo.command(&["cargo", "fmt", "--all"]);
     repo.commit();
     let record = run_artifact_fixture(&repo);
@@ -205,10 +198,7 @@ fn dispatcher_law(tools: bool, published: bool, size: u64) {
         if published {
             assert_eq!(row.shared_resources, ["cache:generated"]);
         } else {
-            assert!(
-                row.shared_resources.is_empty(),
-                "a private row admits no shared directory"
-            );
+            assert!(row.shared_resources.is_empty(), "a private row admits no shared directory");
         }
     }
     let jobs: Vec<hourly::schedule::Job> = record
@@ -242,10 +232,7 @@ fn dispatcher_law(tools: bool, published: bool, size: u64) {
 #[test]
 fn parallel_processor_readings_are_recorded_without_judgment() {
     let repo = fixture();
-    repo.write(
-        "loop/tables/units.toml",
-        "[[unit]]\ncheck = 'true'\ngate = true\npackage = 'leaf'\nbudget_ms = 100\n",
-    );
+    repo.write_units("---\ncheck = 'true'\ngate = true\npackage = 'leaf'\nbudget_ms = 100\n");
     let units = crate::units::Units::load(repo.directory.path(), None).unwrap();
     let unit = units.units.iter().find(|u| u.package.as_deref() == Some("leaf")).unwrap();
     for quiet in [false, true] {
@@ -332,9 +319,7 @@ fn doctest_failures_and_declared_clippy_flags_are_not_lost() {
         "leaf/src/lib.rs",
         "/// ```\n/// assert_eq!(leaf::value(), 2);\n/// ```\npub fn value() -> u8 { 1 }\n",
     );
-    repo.write(
-        "loop/tables/units.toml",
-        "[[unit]]\ncheck = 'cargo test --offline -p leaf'\ngate = false\npaths = ['leaf']\n[[unit]]\ncheck = 'cargo test --offline -p leaf --doc -- --skip value'\ngate = false\npaths = ['leaf']\n",
+    repo.write_units("---\ncheck = 'cargo test --offline -p leaf'\ngate = false\npaths = ['leaf']\n---\ncheck = 'cargo test --offline -p leaf --doc -- --skip value'\ngate = false\npaths = ['leaf']\n",
     );
     repo.command(&["cargo", "fmt", "--all"]);
     repo.commit();
@@ -364,8 +349,8 @@ fn main() {
 }
 "#);
     repo.write("leaf/src/lib.rs", "include!(concat!(env!(\"OUT_DIR\"), \"/value.rs\"));\n#[test] fn first() { assert_eq!(VALUE, 1); }\n#[test] fn second() { assert_eq!(VALUE, 2); }\n");
-    let table = ["first", "second"].iter().enumerate().map(|(i, filter)| format!("[[unit]]\ncheck = 'cargo test --offline -p leaf --lib {filter} -- --exact'\nprepare = 'mkdir -p target && echo {} > target/generated'\ngate = false\npackage = 'leaf'\nbuilds = 'The generator selects the compilation input for this row.'\nquiet = true\nexclusive = ['build-directory']\n", i + 1)).collect::<String>();
-    repo.write("loop/tables/units.toml", &table);
+    let table = ["first", "second"].iter().enumerate().map(|(i, filter)| format!("---\ncheck = 'cargo test --offline -p leaf --lib {filter} -- --exact'\nprepare = 'mkdir -p target && echo {} > target/generated'\ngate = false\npackage = 'leaf'\nbuilds = 'The generator selects the compilation input for this row.'\nquiet = true\nexclusive = ['build-directory']\n", i + 1)).collect::<String>();
+    repo.write_units(&table);
     repo.command(&["cargo", "fmt", "--all"]);
     repo.commit();
     let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
@@ -376,8 +361,7 @@ fn main() {
         assert_eq!(row.status, "passed", "{row:?}");
         assert_eq!(row.test_cases, 1);
     }
-    repo.write(
-        "loop/tables/units.toml",
+    repo.write_units(
         &table.lines().filter(|l| !l.starts_with("builds =")).collect::<Vec<_>>().join("\n"),
     );
     let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
@@ -399,7 +383,7 @@ fn artifacts_restore_toolchain_selection_without_parent_rustup() {
             .unwrap(),
         );
         repo.write("leaf/src/lib.rs", "#[test] fn selected_toolchain() { assert!(!std::env::var(\"RUSTUP_TOOLCHAIN\").unwrap().is_empty()); }\n");
-        repo.write("loop/tables/units.toml", "[[unit]]\ncheck = 'cargo test --offline -p leaf --lib selected_toolchain -- --exact'\ngate = false\npackage = 'leaf'\n");
+        repo.write_units("---\ncheck = 'cargo test --offline -p leaf --lib selected_toolchain -- --exact'\ngate = false\npackage = 'leaf'\n");
         repo.command(&["cargo", "fmt", "--all"]);
         repo.commit();
         let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
@@ -448,9 +432,8 @@ fn binary_and_integration_only_packages_keep_their_test_verdict() {
     repo.write("leaf/Cargo.toml", "[package]\nname='leaf'\nversion='0.1.0'\nedition='2021'\n[dependencies]\nhelper={path='../helper'}\n");
     repo.command(&["cargo", "generate-lockfile", "--offline"]);
     repo.write("leaf/tests/only.rs", "#[test] fn integration() { assert_eq!(2 + 2, 4); }\n");
-    repo.write(
-        "loop/tables/units.toml",
-        "[[unit]]\ncheck = 'cargo test --offline -p leaf'\ngate = false\npaths = ['leaf']\n",
+    repo.write_units(
+        "---\ncheck = 'cargo test --offline -p leaf'\ngate = false\npaths = ['leaf']\n",
     );
     repo.command(&["cargo", "fmt", "--all"]);
     repo.commit();
@@ -476,8 +459,8 @@ fn binary_and_integration_only_packages_keep_their_test_verdict() {
 fn build_preparation_precedes_artifact_execution_and_keeps_failures() {
     let repo = fixture();
     repo.write("leaf/src/lib.rs", "#[test] fn prepared() { assert!(std::path::Path::new(\"../target/build-prepared\").exists()); }\n");
-    let table = "[[unit]]\ncheck = 'cargo test --offline -p leaf --lib prepared -- --exact'\nbuild_prepare = 'cargo build --offline -p leaf && touch target/build-prepared'\nbuilds = 'The warmup compiles the input before the test runs.'\nexclusive = ['build-directory']\ngate = false\npaths = ['leaf']\n";
-    repo.write("loop/tables/units.toml", table);
+    let table = "---\ncheck = 'cargo test --offline -p leaf --lib prepared -- --exact'\nbuild_prepare = 'cargo build --offline -p leaf && touch target/build-prepared'\nbuilds = 'The warmup compiles the input before the test runs.'\nexclusive = ['build-directory']\ngate = false\npaths = ['leaf']\n";
+    repo.write_units(table);
     repo.command(&["cargo", "fmt", "--all"]);
     repo.commit();
     let run = || hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap().0;
@@ -487,7 +470,7 @@ fn build_preparation_precedes_artifact_execution_and_keeps_failures() {
     assert_eq!(row.execution, "artifacts");
     assert_eq!(row.test_cases, 1);
     std::fs::remove_file(repo.directory.path().join("target/build-prepared")).unwrap();
-    repo.write("loop/tables/units.toml", &table.replace("build-directory", "fixture-catalogue"));
+    repo.write_units(&table.replace("build-directory", "fixture-catalogue"));
     let independent = run();
     let early = independent.commands.iter().find(|c| c.command.contains("--lib prepared")).unwrap();
     assert_eq!(early.status, "passed", "{early:?}");
@@ -500,8 +483,7 @@ fn build_preparation_precedes_artifact_execution_and_keeps_failures() {
     assert!(independent.dispatch_work.source_inventories <= 4 * independent.commands.len() as u64);
     assert!(independent.dispatch_work.build_requests <= 2 * independent.commands.len() as u64);
     std::fs::remove_file(repo.directory.path().join("target/build-prepared")).unwrap();
-    repo.write(
-        "loop/tables/units.toml",
+    repo.write_units(
         &table.lines().filter(|l| !l.starts_with("build_prepare")).collect::<Vec<_>>().join("\n"),
     );
     let seed = run();
@@ -510,8 +492,7 @@ fn build_preparation_precedes_artifact_execution_and_keeps_failures() {
         "failed",
         "missing prebuild seed"
     );
-    repo.write(
-        "loop/tables/units.toml",
+    repo.write_units(
         &table.replace("cargo build --offline -p leaf && touch target/build-prepared", "false"),
     );
     let seed = run();
@@ -526,7 +507,7 @@ fn dynamic_library_products_keep_shared_directory_ownership() {
     let manifest = "[package]\nname='leaf'\nversion='0.1.0'\nedition='2021'\n[lib]\ncrate-type=['rlib','dylib']\n";
     repo.write("leaf/Cargo.toml", manifest);
     repo.write("leaf/tests/library.rs", "#[test] fn library() { assert_eq!(leaf::value(), 1); }\n");
-    repo.write("loop/tables/units.toml", "[[unit]]\ncheck = 'cargo test --offline -p leaf --test library'\nexclusive = ['build-directory']\ngate = false\npaths = ['leaf']\n");
+    repo.write_units("---\ncheck = 'cargo test --offline -p leaf --test library'\nexclusive = ['build-directory']\ngate = false\npaths = ['leaf']\n");
     repo.command(&["cargo", "fmt", "--all"]);
     repo.commit();
     let run = || {

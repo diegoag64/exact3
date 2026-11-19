@@ -98,14 +98,11 @@ fn dirty_inputs_never_reuse_a_stale_object_id() {
     let repo = receipts::fixture(false);
     repo.write("data/other.txt", "other target\n");
     repo.write("target/source/input.txt", "ignored input\n");
-    let table = fs::read_to_string(repo.directory.path().join("loop/tables/units.toml")).unwrap();
-    repo.write(
-        "loop/tables/units.toml",
-        &table.replace(
-            "paths = [\"data/leaf.txt\"]",
-            "paths = [\"data/leaf.txt\", \"target/source/input.txt\"]",
-        ),
-    );
+    let table = repo.units_text();
+    repo.write_units(&table.replace(
+        "paths = [\"data/leaf.txt\"]",
+        "paths = [\"data/leaf.txt\", \"target/source/input.txt\"]",
+    ));
     symlink("../data/leaf.txt", repo.directory.path().join("leaf/link.txt")).unwrap();
     repo.commit();
     receipts::all(&repo);

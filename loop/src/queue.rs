@@ -109,20 +109,18 @@ fn integrate(
         return Err("submission changes no paths; submit a branch with a change".into());
     }
     let owners = Owners::parse(&git(&root, &["show", &format!("{main}:owners.toml")])?)?;
-    let packages = if paths.iter().any(|p| owners.shared_file(p)) {
+    let packages = if paths.iter().any(|p| crate::units::file_unit(p).is_some()) {
         Some((revision_packages(&root, &base)?, revision_packages(&root, &submitted)?))
     } else {
         None
     };
     let mut denied = Vec::new();
     for path in &paths {
-        let contents = |revision: &str| -> Result<String, String> {
-            if !owners.shared_file(path)
-                || git(&root, &["ls-tree", revision, "--", path])?.is_empty()
-            {
-                Ok(String::new())
+        let contents = |revision| {
+            if owners.shared_file(path) {
+                revision_text(&root, revision, path)
             } else {
-                capture(&root, &["git", "show", &format!("{revision}:{path}")], &[], None)
+                Ok(String::new())
             }
         };
         for (row, owner) in
@@ -144,16 +142,6 @@ fn integrate(
             denied.join("; ")
         ));
     }
-    let piece_text = |revision: &str| -> Result<String, String> {
-        if git(&root, &["ls-tree", revision, "--", "pieces.toml"])?.is_empty() {
-            Ok(String::new())
-        } else {
-            git(&root, &["show", &format!("{revision}:pieces.toml")])
-        }
-    };
-    let (base_pieces, main_pieces, branch_pieces) =
-        (piece_text(&base)?, piece_text(&main)?, piece_text(&submitted)?);
-    crate::pieces::concurrent(&base_pieces, &main_pieces, &branch_pieces)?;
     verdict.phase_seconds.insert("authorization".into(), start.elapsed().as_secs_f64());
     let phase = Instant::now();
     // Read main's attributes even if the caller edits or removes its copy.
@@ -167,7 +155,16 @@ fn integrate(
     .map_err(|e| {
         format!("merge-conflict: resolve the named paths on the submission and resubmit: {e}")
     })?;
-    crate::pieces::merged(&base_pieces, &main_pieces, &branch_pieces, &piece_text(&tree)?)?;
+    for file in crate::pieces::BOUNDS.into_iter().filter(|f| paths.iter().any(|p| p == f)) {
+        let read = |revision| crate::pieces::records(file, &revision_text(&root, revision, file)?);
+        let (base, main, branch) = (read(&base)?, read(&main)?, read(&submitted)?);
+        crate::pieces::concurrent(&base, &main, &branch)?;
+        crate::pieces::merged(&base, &main, &branch, &read(&tree)?)?;
+    }
+    use crate::hourly::timings::{Timings, FILE};
+    if paths.iter().any(|p| p == FILE) {
+        Timings::parse(&revision_text(&root, &tree, FILE)?, || {})?;
+    }
     let candidate = git(
         &root,
         &["-c", "commit.gpgsign=false", "commit-tree", &tree, "-p", &main, "-m", &options.message],
@@ -241,6 +238,13 @@ fn integrate(
     verdict.landed = Some(candidate);
     verdict.wall_ms = start.elapsed().as_millis() as u64;
     Ok(())
+}
+
+fn revision_text(root: &Path, revision: &str, path: &str) -> Result<String, String> {
+    if git(root, &["ls-tree", revision, "--", path])?.is_empty() {
+        return Ok(String::new());
+    }
+    capture(root, &["git", "show", &format!("{revision}:{path}")], &[], None)
 }
 
 /// Package directories are read from committed manifests, never the caller's files.

@@ -1,0 +1,15 @@
+check = "cargo test -p exact-apple-tool --test navigation_phase -- --ignored --nocapture --test-threads=1 --exact painted_repairs::painted_sheet::a_painted_stack_stays_inside_its_sheet painted_repairs::painted_updates::a_refused_route_preserves_the_painted_outlet painted_repairs::painted_updates::live_and_cold_paint_states_have_the_same_native_result painted_repairs::painted_updates::paint_only_changes_reconcile_the_affected_outlet visit_dialog_follows_its_tab_and_session_dialog_stays_presented"
+
+exclusive = ["simulator"]
+
+prebuilt = ["cache:apple-simulator"]
+
+gate = false
+
+package = "exact-apple-tool"
+
+paths = ["apple", "scene", "engine", "apps/apple-navigation", "apps/apple-tabs"]
+
+requires = ["xcrun --find simctl"]
+
+reason = "Independent UIKit navigation comparisons and painted outlet checks cover scroll clips, appearance, paint-only turns, focused stacks, sheets, Back and system margins."

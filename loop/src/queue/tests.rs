@@ -82,7 +82,7 @@ fn shared_rows(change: &str) {
     let owners = fs::read_to_string(repo.directory.path().join("owners.toml")).unwrap();
     let owners = owners
         .replace("path = \"loop\"\nowner = \"fixture\"", "path = \"loop\"\nowner = \"table\"");
-    repo.write("owners.toml", &format!("{owners}\n[[owner]]\npath = 'pieces.toml'\nowner = 'table'\n[[shared]]\nfile = 'pieces.toml'\narray = 'piece'\nkey = 'path'\n[[shared]]\nfile = 'loop/tables/units.toml'\narray = 'unit'\nkey = 'package'\n"));
+    repo.write("owners.toml", &format!("{owners}\n[[owner]]\npath = 'pieces.toml'\nowner = 'table'\n[[shared]]\nfile = 'pieces.toml'\narray = 'piece'\nkey = 'path'\n"));
     let a = "[[piece]]\npath = 'leaf'\n# Room for the interface.\nceiling = 3\n";
     let b = "[[piece]]\npath = 'loop'\nceiling = 4\n";
     let c = "[[piece]]\npath = 'app'\nceiling = 2\n";
@@ -106,8 +106,8 @@ fn shared_rows(change: &str) {
         "own" => {
             repo.write("pieces.toml", &format!("{a}{b}[[piece]]\npath = 'app'\nceiling = 2\n"));
             repo.write(
-                "loop/tables/units.toml",
-                "[[unit]]\npackage = 'leaf'\ncheck = 'cargo test -p leaf'\ngate = true\nbudget_ms = 1000\n",
+                "loop/tables/units/leaf-test.toml",
+                "package = 'leaf'\ncheck = 'cargo test -p leaf'\ngate = true\nbudget_ms = 1000\n",
             );
         }
         "foreign" => repo.write("pieces.toml", &format!("{a}{}", b.replace("4", "5"))),
@@ -137,7 +137,7 @@ fn shared_rows(change: &str) {
         let expected = if change == "own" {
             vec![
                 "pieces.toml#piece[app]: owners.toml row app allows fixture",
-                "loop/tables/units.toml#unit[leaf]: owners.toml row leaf allows fixture",
+                "loop/tables/units/leaf-test.toml: owners.toml row leaf allows fixture",
             ]
         } else if change == "ceiling" {
             vec!["pieces.toml#piece[leaf]: owners.toml row leaf allows fixture"]

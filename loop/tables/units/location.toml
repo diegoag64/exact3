@@ -1,0 +1,15 @@
+check = "cargo test -p exact-location"
+
+gate = true
+
+budget_ms = 8000
+
+measured_ms = 3969
+
+package = "exact-location"
+
+paths = ["llp/1177.006-the-location-value-trial.research.md"]
+
+reason = "Its trial includes the document that defines it."
+
+readings_ms = [3822, 3672, 3910, 3742, 3969]

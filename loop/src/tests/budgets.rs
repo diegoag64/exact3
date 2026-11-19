@@ -5,11 +5,11 @@ fn table(repo: &Repo, rows: &[(&str, u64)]) {
         .iter()
         .map(|(check, budget)| {
             format!(
-        "[[unit]]\ncheck = {check:?}\ngate = true\npackage = \"leaf\"\nbudget_ms = {budget}\n"
-    )
+                "---\ncheck = {check:?}\ngate = true\npackage = \"leaf\"\nbudget_ms = {budget}\n"
+            )
         })
         .collect::<String>();
-    repo.write("loop/tables/units.toml", &text);
+    repo.write_units(&text);
     repo.commit();
     let previous =
         fs::read_to_string(repo.directory.path().join("leaf/edit.txt")).unwrap_or_default();
@@ -86,9 +86,9 @@ fn descriptor_limit(test: &str, after_build: bool) {
     assert_eq!(failure.reason, "machine-limit: open-file limit reached at 64; raise the limit");
     assert_eq!(verdict.not_started.len(), 2);
     let stopped = &verdict.not_started[0];
-    assert_eq!(stopped.unit, "loop/tables/units.toml#unit[0]");
+    assert_eq!(stopped.unit, "row-000");
     assert_eq!(stopped.command, check);
-    assert_eq!(verdict.not_started[1].unit, "loop/tables/units.toml#unit[1]");
+    assert_eq!(verdict.not_started[1].unit, "row-001");
     assert_eq!(build_ran, after_build);
     if after_build {
         assert_eq!(stopped.reason, format!("test step unstarted: {}", failure.reason));
@@ -131,15 +131,14 @@ fn build_timeout(publish: bool) {
 }
 "#,
     );
-    repo.write(
-        "loop/tables/units.toml",
-        r#"[[unit]]
+    repo.write_units(
+        r#"---
 check = "cargo test -p leaf --lib"
 gate = true
 package = "leaf"
 paths = ["."]
 budget_ms = 100
-[[unit]]
+---
 check = "true # later"
 gate = true
 package = "leaf"
@@ -175,7 +174,7 @@ budget_ms = 200
         assert_eq!(repo.receipts(), 0);
         return;
     }
-    let unit = "loop/tables/units.toml#unit[0]";
+    let unit = "row-000";
     let failure = verdict.failures.iter().find(|failure| failure.unit == unit).unwrap();
     let elapsed = (verdict.cost.build_seconds * 1000.0).round() as u64;
     println!("{}", failure.reason);
@@ -190,7 +189,7 @@ budget_ms = 200
     assert_eq!(elapsed, 1000);
     assert_eq!(verdict.cost.test_seconds, 0.0);
     assert_eq!(verdict.not_started.len(), 1);
-    assert_eq!(verdict.not_started[0].unit, "loop/tables/units.toml#unit[1]");
+    assert_eq!(verdict.not_started[0].unit, "row-001");
     assert_eq!(repo.receipts(), 0);
 }
 
@@ -313,7 +312,7 @@ fn hourly_smallest_of_three_refuses_only_sustained_growth_and_never_masks_failur
 #[test]
 fn one_path_over_budget_is_named_hourly_relief_passes_and_wide_is_only_reported() {
     let repo = Repo::new();
-    repo.write("loop/tables/units.toml", "[[unit]]\ncheck = 'true # own'\ngate = true\nbudget_ms = 16000\npackage = 'leaf'\n[[unit]]\ncheck = 'true # dependent'\ngate = true\nbudget_ms = 15000\npackage = 'app'\nblock_on_dependency_change = true\n");
+    repo.write_units("---\ncheck = 'true # own'\ngate = true\nbudget_ms = 16000\npackage = 'leaf'\n---\ncheck = 'true # dependent'\ngate = true\nbudget_ms = 15000\npackage = 'app'\nblock_on_dependency_change = true\n");
     let units = repo.units();
     let error = units.budget_report().1.join("\n");
     assert!(repo
@@ -325,11 +324,9 @@ fn one_path_over_budget_is_named_hourly_relief_passes_and_wide_is_only_reported(
         error.contains("leaf") && error.contains("31000 ms") && error.contains("dependent"),
         "{error}"
     );
-    let path = repo.directory.path().join("loop/tables/units.toml");
-    repo.write(
-        "loop/tables/units.toml",
-        &fs::read_to_string(path)
-            .unwrap()
+    repo.write_units(
+        &repo
+            .units_text()
             .replace("block_on_dependency_change = true", "block_on_dependency_change = false"),
     );
     let units = repo.units();
@@ -349,10 +346,7 @@ fn one_path_over_budget_is_named_hourly_relief_passes_and_wide_is_only_reported(
     let wide = gate(&options);
     assert!(wide.passed && wide.widened.is_some(), "{wide:?}");
     assert_eq!(wide.checks.unwrap().budgets.unwrap().wide_ms, 32000);
-    repo.write(
-        "loop/tables/units.toml",
-        "[[unit]]\ncheck = 'true'\ngate = true\npackage = 'leaf'\n",
-    );
+    repo.write_units("---\ncheck = 'true'\ngate = true\npackage = 'leaf'\n");
     assert!(repo.gate().failures.iter().any(|f| f.reason.contains("budget_ms")));
 }
 
@@ -399,13 +393,10 @@ fn sleep_and_a_processor_budget_under_contention_pass() {
 #[test]
 fn parallel_scheduling_declarations_are_refused() {
     let repo = Repo::new();
-    for extra in
-        ["parallelism = 2\n[[unit]]", "[[unit]]\npriority = 1", "[[unit]]\nresources = ['shared']"]
-    {
-        repo.write(
-            "loop/tables/units.toml",
-            &format!("{extra}\ncheck = 'true'\ngate = true\nbudget_ms = 1000\npackage = 'leaf'\n"),
-        );
+    for extra in ["parallelism = 2\n---", "---\npriority = 1", "---\nresources = ['shared']"] {
+        repo.write_units(&format!(
+            "{extra}\ncheck = 'true'\ngate = true\nbudget_ms = 1000\npackage = 'leaf'\n"
+        ));
         assert!(repo.gate().failures.iter().any(|f| f.reason.contains("unknown key")));
     }
 }
@@ -414,22 +405,18 @@ fn parallel_scheduling_declarations_are_refused() {
 fn overlapping_non_package_paths_are_bounded_and_identical_commands_count_once() {
     let repo = Repo::new();
     repo.write("data/child/input", "input");
-    let rows = "[[unit]]\ncheck = 'true # parent'\ngate = true\nbudget_ms = 16000\npaths = ['data']\n[[unit]]\ncheck = 'true # child'\ngate = true\nbudget_ms = 15000\npaths = ['data/child']\n";
-    repo.write("loop/tables/units.toml", rows);
+    let rows = "---\ncheck = 'true # parent'\ngate = true\nbudget_ms = 16000\npaths = ['data']\n---\ncheck = 'true # child'\ngate = true\nbudget_ms = 15000\npaths = ['data/child']\n";
+    repo.write_units(rows);
     let errors = repo.units().budget_report().1;
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert!(errors[0].starts_with("data/child: blocking measurements sum to 31000 ms"));
-    repo.write(
-        "loop/tables/units.toml",
+    repo.write_units(
         &rows.replace("gate = true\nbudget_ms = 15000", "gate = false\nbudget_ms = 15000"),
     );
     assert!(repo.units().budget_report().1.is_empty());
-    repo.write(
-        "loop/tables/units.toml",
-        &rows.replace("true # child", "true # parent").replace("15000", "16000"),
-    );
+    repo.write_units(&rows.replace("true # child", "true # parent").replace("15000", "16000"));
     assert!(repo.units().budget_report().1.is_empty());
-    repo.write("loop/tables/units.toml", &rows.replace("true # child", "true # parent"));
+    repo.write_units(&rows.replace("true # child", "true # parent"));
     assert!(repo.units().budget_report().1.iter().any(|e| e.contains("identical commands")));
 }
 
@@ -449,7 +436,7 @@ fn compound_tests_and_build_preparation_leave_only_execution_charged() {
             ],
         ),
     ] {
-        repo.write("loop/tables/units.toml", &format!("[[unit]]\nprepare = {prepare:?}\ncheck = {check:?}\ngate = true\nbudget_ms = 1000\npackage = 'leaf'\n"));
+        repo.write_units(&format!("---\nprepare = {prepare:?}\ncheck = {check:?}\ngate = true\nbudget_ms = 1000\npackage = 'leaf'\n"));
         repo.commit();
         repo.write("leaf/edit.txt", check);
         let mut calls = Vec::new();
@@ -475,19 +462,12 @@ fn compound_tests_and_build_preparation_leave_only_execution_charged() {
 #[test]
 fn measurements_bound_selections_and_explicit_rows_refuse_missing_readings() {
     let repo = Repo::new();
-    let rows = "[[unit]]\ncheck = 'true # one'\ngate = true\nbudget_ms = 20000\nmeasured_ms = 10000\npackage = 'leaf'\n[[unit]]\ncheck = 'true # two'\ngate = true\nbudget_ms = 20000\nmeasured_ms = 10000\npackage = 'leaf'\n";
-    repo.write("loop/tables/units.toml", rows);
+    let rows = "---\ncheck = 'true # one'\ngate = true\nbudget_ms = 20000\nmeasured_ms = 10000\npackage = 'leaf'\n---\ncheck = 'true # two'\ngate = true\nbudget_ms = 20000\nmeasured_ms = 10000\npackage = 'leaf'\n";
+    repo.write_units(rows);
     assert!(repo.units().budget_report().1.is_empty());
-    repo.write(
-        "loop/tables/units.toml",
-        &rows.replace("measured_ms = 10000", "measured_ms = 16000"),
-    );
+    repo.write_units(&rows.replace("measured_ms = 10000", "measured_ms = 16000"));
     assert!(repo.units().budget_report().1.iter().any(|e| e.contains("32000 ms")));
-    fs::write(
-        repo.directory.path().join("loop/tables/units.toml"),
-        rows.replace("measured_ms = 10000\n", ""),
-    )
-    .unwrap();
+    repo.write_unit_fixture(&rows.replace("measured_ms = 10000\n", ""), false);
     assert!(repo.gate().failures.iter().any(|f| f.reason.contains("needs measured_ms")));
 }
 
@@ -495,12 +475,7 @@ fn measurements_bound_selections_and_explicit_rows_refuse_missing_readings() {
 fn remeasurement_ignores_only_requested_receipts_and_records_the_over_budget_seed() {
     let repo = Repo::new();
     table(&repo, &[("true # leaf", 200)]);
-    repo.write(
-        "loop/tables/units.toml",
-        &fs::read_to_string(repo.directory.path().join("loop/tables/units.toml"))
-            .unwrap()
-            .replace("measured_ms = 200", "measured_ms = 100"),
-    );
+    repo.write_units(&repo.units_text().replace("measured_ms = 200", "measured_ms = 100"));
     let mut options = repo.options();
     let output = |ms| process::Output {
         success: true,
@@ -529,9 +504,8 @@ fn a_prepare_miss_still_runs_the_declared_check_and_failure_never_earns_a_receip
     for failing_check in [false, true] {
         let repo = Repo::new();
         table(&repo, &[("true", 200)]);
-        let path = repo.directory.path().join("loop/tables/units.toml");
-        let text = fs::read_to_string(&path).unwrap();
-        repo.write("loop/tables/units.toml", &text.replace("check =", "prepare = 'true'\ncheck ="));
+        let text = repo.units_text();
+        repo.write_units(&text.replace("check =", "prepare = 'true'\ncheck ="));
         let mut calls = 0;
         let verdict = crate::gate::gate_with(&repo.options(), |_, command, _| {
             calls += 1;
@@ -557,7 +531,7 @@ fn a_prepare_miss_still_runs_the_declared_check_and_failure_never_earns_a_receip
 fn nested_copy_changes_bound_ancestors_and_reuse_the_same_projection() {
     for (parent, child) in [("[[copy]]\n", "copy.verification"), ("", "verification")] {
         let repo = Repo::new();
-        repo.write("loop/tables/units.toml", "[[unit]]\ncheck = 'true # validator'\ngate = true\nwhole_tables = true\nbudget_ms = 1000\npaths = ['loop']\n");
+        repo.write_units("---\ncheck = 'true # validator'\ngate = true\nwhole_tables = true\nbudget_ms = 1000\npaths = ['loop']\n");
         let rows = format!("{parent}check = 'true # parent'\ngate = true\nbudget_ms = 16000\npackage = 'leaf'\n[[{child}]]\ncheck = 'true # child'\ngate = true\nbudget_ms = 15000\npackage = 'app'\noracle = 'before'\n");
         repo.write("copied/fixture.toml", &rows);
         repo.commit();
@@ -598,7 +572,7 @@ fn hourly_format_drift_refuses_growth_and_errors_but_accepts_shrinkage() {
         (1, true, false),
     ] {
         let repo = Repo::new();
-        repo.write("loop/tables/units.toml", "[[unit]]\ncheck = 'cargo fmt --all -- --check'\ngate = false\npaths = ['.']\nmax_format_files = 79\n");
+        repo.write_units("---\ncheck = 'cargo fmt --all -- --check'\ngate = false\npaths = ['.']\nmax_format_files = 79\n");
         let (record, _) = crate::hourly::hourly_with(repo.directory.path(), repo.cache.path(), |_, command, _| {
             let fmt = command == "cargo fmt --all -- --check";
             let log = if fmt { (0..count).map(|n| format!("Diff in /tmp/fixture/f{n}.rs:1:\n error => refused,\n-old\n+new\nDiff in /tmp/fixture/f{n}.rs:9:\n-old\n+new\n")).collect::<String>() } else { String::new() };
@@ -712,11 +686,11 @@ fn a_receipt_write_failure_is_attributed_to_the_unit_that_ran() {
         Ok(output)
     });
     assert!(!verdict.passed);
-    assert_eq!(failed(&verdict), ["loop/tables/units.toml#unit[0]"], "{verdict:?}");
+    assert_eq!(failed(&verdict), ["row-000"], "{verdict:?}");
     assert!(verdict.failures[0].reason.contains("cannot write receipt"));
     assert_eq!(verdict.cost.units_run, 2);
     assert!(verdict.not_started.is_empty(), "{verdict:?}");
-    assert_eq!(ran(&verdict), [("loop/tables/units.toml#unit[1]", false)]);
+    assert_eq!(ran(&verdict), [("row-001", false)]);
     assert_eq!(verdict.unit_times.len(), 2);
 }
 

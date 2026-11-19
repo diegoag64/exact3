@@ -14,7 +14,7 @@ fn charged(success: bool, timed_out: bool, ms: u64) -> process::Output {
 #[test]
 fn a_pass_before_an_overrun_is_kept_and_resubmission_resumes() {
     let repo = Repo::new();
-    repo.write("loop/tables/units.toml", "[[unit]]\ncheck = \"true\"\ngate = true\nbudget_ms = 1000\npackage = \"leaf\"\n[[unit]]\ncheck = \"false\"\ngate = true\nbudget_ms = 1000\npackage = \"leaf\"\n");
+    repo.write_units("---\ncheck = \"true\"\ngate = true\nbudget_ms = 1000\npackage = \"leaf\"\n---\ncheck = \"false\"\ngate = true\nbudget_ms = 1000\npackage = \"leaf\"\n");
     repo.commit();
     repo.write("leaf/edit.txt", "edit\n");
     let mut options = repo.options();
@@ -90,15 +90,13 @@ fn malformed_unit_tables_and_unselectable_hourly_rows_are_discovery_errors() {
     let repo = Repo::new();
     for table in [
         "[unit]\ncheck = \"true\"\ngate = true\nbudget_ms = 1000\npaths = [\"leaf\"]\n",
-        "[[unit]]\ncheck = \"true\"\ngate = false\n",
+        "---\ncheck = \"true\"\ngate = false\n",
     ] {
-        repo.write("loop/tables/units.toml", table);
+        repo.write_units(table);
         let verdict = repo.gate();
         assert!(
-            verdict
-                .failures
-                .iter()
-                .any(|f| f.unit == "discovery" && f.reason.contains("loop/tables/units.toml")),
+            verdict.failures.iter().any(|f| f.unit == "discovery"
+                && (f.reason.contains("loop/tables/units") || f.reason.contains("row-000:"))),
             "{verdict:?}"
         );
     }
@@ -107,7 +105,7 @@ fn malformed_unit_tables_and_unselectable_hourly_rows_are_discovery_errors() {
 #[test]
 fn nonzero_exit_and_tree_write_are_both_reported() {
     let repo = Repo::new();
-    repo.write("loop/tables/units.toml", "[[unit]]\ncheck = \"printf '// changed' >> leaf/src/lib.rs; exit 7\"\ngate = true\nbudget_ms = 1000\npackage = \"leaf\"\n");
+    repo.write_units("---\ncheck = \"printf '// changed' >> leaf/src/lib.rs; exit 7\"\ngate = true\nbudget_ms = 1000\npackage = \"leaf\"\n");
     let verdict = repo.gate();
     assert!(failed(&verdict).contains(&"tree-changed"), "{verdict:?}");
     assert!(
@@ -163,10 +161,7 @@ fn a_reused_run_reads_the_tree_again_before_its_verdict() {
     let marker = repo.cache.path().join("generated-once");
     let source = repo.directory.path().join("leaf/src/lib.rs");
     repo.write("generated.txt", "ok\n");
-    repo.write(
-        "loop/tables/units.toml",
-        "[[unit]]\ncheck = \"true\"\ngate = true\nbudget_ms = 1000\npackage = \"leaf\"\n",
-    );
+    repo.write_units("---\ncheck = \"true\"\ngate = true\nbudget_ms = 1000\npackage = \"leaf\"\n");
     repo.write("loop/tables/revision.toml", &format!("[[generator]]\nname = \"edit-on-reuse\"\ncommand = [\"sh\", \"-c\", \"if test -e {}; then printf '// written' >> {}; else touch {}; fi\"]\noutputs = [\"generated.txt\"]\n", marker.display(), source.display(), marker.display()));
     repo.commit();
     repo.write("leaf/edit.txt", "edit\n");
@@ -199,22 +194,20 @@ fn build_derivation_refuses_shell_programs_and_inserts_before_harness_arguments(
         assert_eq!(build_command(command), Some("cargo test -p leaf --no-run".into()));
     }
     let repo = Repo::new();
-    repo.write(
-        "loop/tables/units.toml",
-        "[[unit]]\ncheck = \"cargo test -p leaf && true\"\ngate = true\nbudget_ms = 1000\npackage = \"leaf\"\n",
+    repo.write_units("---\ncheck = \"cargo test -p leaf && true\"\ngate = true\nbudget_ms = 1000\npackage = \"leaf\"\n",
     );
     let verdict = repo.gate();
     assert!(verdict.passed, "{verdict:?}");
     assert!(verdict
         .unit_times
         .iter()
-        .any(|u| u.unit.ends_with("#unit[0]") && u.build_seconds == 0.0));
+        .any(|u| u.unit.ends_with("row-000") && u.build_seconds == 0.0));
 }
 
 #[test]
 fn build_deadline_refuses_a_slow_build_with_its_output() {
     let repo = Repo::new();
-    repo.write("loop/tables/units.toml", "[[unit]]\ncheck = \"cargo test -p leaf\"\ngate = true\nbudget_ms = 1000\npackage = \"leaf\"\n[[unit]]\ncheck = \"true\"\ngate = true\nbudget_ms = 1000\npackage = \"leaf\"\n");
+    repo.write_units("---\ncheck = \"cargo test -p leaf\"\ngate = true\nbudget_ms = 1000\npackage = \"leaf\"\n---\ncheck = \"true\"\ngate = true\nbudget_ms = 1000\npackage = \"leaf\"\n");
     repo.commit();
     repo.write("leaf/edit.txt", "edit\n");
     let mut options = repo.options();
@@ -239,7 +232,7 @@ fn build_deadline_refuses_a_slow_build_with_its_output() {
 #[test]
 fn a_build_finishing_on_its_last_poll_leaves_a_unit_failure_and_final_tree_read() {
     let repo = Repo::new();
-    repo.write("loop/tables/units.toml", "[[unit]]\ncheck = \"cargo test -p leaf --lib\"\ngate = true\nbudget_ms = 1000\npackage = \"leaf\"\n[[unit]]\ncheck = \"cargo test -p leaf --tests\"\ngate = true\nbudget_ms = 1000\npackage = \"leaf\"\n[[unit]]\ncheck = \"true\"\ngate = true\nbudget_ms = 1000\npackage = \"leaf\"\n");
+    repo.write_units("---\ncheck = \"cargo test -p leaf --lib\"\ngate = true\nbudget_ms = 1000\npackage = \"leaf\"\n---\ncheck = \"cargo test -p leaf --tests\"\ngate = true\nbudget_ms = 1000\npackage = \"leaf\"\n---\ncheck = \"true\"\ngate = true\nbudget_ms = 1000\npackage = \"leaf\"\n");
     repo.commit();
     repo.write("leaf/edit.txt", "edit\n");
     let mut options = repo.options();
@@ -256,7 +249,7 @@ fn a_build_finishing_on_its_last_poll_leaves_a_unit_failure_and_final_tree_read(
         verdict
             .failures
             .iter()
-            .any(|f| f.unit.ends_with("#unit[1]") && f.reason.contains("budget-exceeded")),
+            .any(|f| f.unit.ends_with("row-001") && f.reason.contains("budget-exceeded")),
         "{verdict:?}"
     );
     assert!(!failed(&verdict).contains(&"discovery"));
@@ -272,10 +265,8 @@ fn prepare_supplies_the_build_input_once_and_doctests_run_as_declared() {
         fs::create_dir_all(input.parent().unwrap()).unwrap();
         let marker = repo.cache.path().join("prepared");
         repo.write("leaf/src/lib.rs", "include!(\"../../target/input.rs\");\n");
-        repo.write(
-            "loop/tables/units.toml",
-            &format!(
-                r#"[[unit]]
+        repo.write_units(&format!(
+            r#"---
 prepare = "test ! -e {} && touch {} && echo 'pub fn value() {{}}' > {}"
 check = "cargo test -p leaf {flag}"
 gate = true
@@ -283,11 +274,10 @@ budget_ms = 1000
 package = "leaf"
 paths = ["."]
 "#,
-                marker.display(),
-                marker.display(),
-                input.display()
-            ),
-        );
+            marker.display(),
+            marker.display(),
+            input.display()
+        ));
         repo.commit();
         repo.write("leaf/edit.txt", "edit\n");
         let verdict = repo.gate();
@@ -300,7 +290,7 @@ paths = ["."]
 fn requirements_are_present_absent_or_refused_on_blocking_units() {
     let repo = Repo::new();
     repo.write("Cargo.toml", "[workspace]\nmembers = [\"leaf\"]\nresolver = \"2\"\n");
-    repo.write("loop/tables/units.toml", "[[unit]]\ncheck = \"true\"\ngate = false\npaths = [\"leaf\"]\nrequires = [\"command -v sh\", \"test -f leaf/src/lib.rs\"]\n[[unit]]\ncheck = \"exit 9\"\ngate = false\npaths = [\"leaf\"]\nrequires = [\"command -v exact_missing_fixture_tool\", \"test -f leaf/missing\"]\n");
+    repo.write_units("---\ncheck = \"true\"\ngate = false\npaths = [\"leaf\"]\nrequires = [\"command -v sh\", \"test -f leaf/src/lib.rs\"]\n---\ncheck = \"exit 9\"\ngate = false\npaths = [\"leaf\"]\nrequires = [\"command -v exact_missing_fixture_tool\", \"test -f leaf/missing\"]\n");
     let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
     assert!(record.commands.iter().any(|c| c.command == "true" && c.exit_code == Some(0)));
     let skipped = record.commands.iter().find(|c| c.command == "exit 9").unwrap();
@@ -314,9 +304,7 @@ fn requirements_are_present_absent_or_refused_on_blocking_units() {
     let verdict = gate(&options);
     let json = serde_json::to_value(&verdict).unwrap();
     assert_eq!(json["skipped"].as_array().unwrap().len(), 1, "{verdict:?}");
-    repo.write(
-        "loop/tables/units.toml",
-        "[[unit]]\ncheck = \"true\"\ngate = true\nbudget_ms = 1000\npaths = [\"leaf\"]\nrequires = [\"sh\"]\n",
+    repo.write_units("---\ncheck = \"true\"\ngate = true\nbudget_ms = 1000\npaths = [\"leaf\"]\nrequires = [\"sh\"]\n",
     );
     assert!(Units::load(repo.directory.path(), None).err().unwrap().contains("blocking"));
 }
@@ -347,7 +335,7 @@ fn explicit_doctest_rows_refuse_executable_and_compile_fail_mutations() {
         ),
     ] {
         let repo = Repo::new();
-        repo.write("loop/tables/units.toml", "[[unit]]\ncheck = 'cargo test -p leaf --doc'\ngate = true\nbudget_ms = 1000\npackage = 'leaf'\n");
+        repo.write_units("---\ncheck = 'cargo test -p leaf --doc'\ngate = true\nbudget_ms = 1000\npackage = 'leaf'\n");
         repo.commit();
         repo.write("leaf/src/lib.rs", seed);
         let refused = repo.gate();

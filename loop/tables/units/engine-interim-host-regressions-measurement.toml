@@ -1,0 +1,17 @@
+exclusive = ["build-directory"]
+
+check = "cargo test -p exact-engine-interim --test host --test regressions --test measurement"
+
+gate = true
+
+budget_ms = 900
+
+measured_ms = 435
+
+package = "exact-engine-interim"
+
+paths = ["tools/browser/cargo.rs", "engine/api", "engine/interim", "engine/slice", "apps/notes"]
+
+reason = "The host, regression and measurement suites block; the requirements row already runs presenter on the same package inputs, so that harness runs once. The complete interim suite remains hourly."
+
+readings_ms = [435, 141, 141, 140, 140]

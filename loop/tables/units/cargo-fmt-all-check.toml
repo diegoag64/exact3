@@ -1,0 +1,19 @@
+check = "cargo fmt --all -- --check"
+
+exclusive = ["build-directory"]
+
+builds = "The shell command and its preparation retain Cargo build ownership."
+
+gate = false
+
+paths = ["."]
+
+max_format_files = 79
+
+reason = "Whole-tree formatting may shrink from the recorded 79 files; added lines remain formatted in the gate. Operational failures and growth still fail."
+
+measured_ms = 4051
+
+budget_ms = 8200
+
+readings_ms = [3829, 3822, 4042, 4051, 3864]

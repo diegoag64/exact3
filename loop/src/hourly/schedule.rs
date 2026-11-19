@@ -1,27 +1,22 @@
 //! Admission is longest first; exclusive resources and quiet rows bound overlap.
-#[derive(Clone, serde::Deserialize)]
+#[derive(Clone)]
 pub(super) struct Job {
+    #[cfg(test)]
     pub command: String,
     pub seconds: f64,
-    #[serde(default)]
     pub exclusive: Vec<String>,
-    #[serde(default)]
     pub quiet: bool,
-    #[serde(default)]
     pub reads: Vec<String>,
-    #[serde(skip)]
     pub after: Vec<usize>,
-    #[serde(skip)]
     pub publishes: bool,
-    #[serde(skip, default = "one_simulator")]
     pub simulator_slots: usize,
-    #[serde(default = "default_simulators")]
     pub simulator_limit: usize,
 }
 
 impl Default for Job {
     fn default() -> Self {
         Self {
+            #[cfg(test)]
             command: String::new(),
             seconds: 0.0,
             exclusive: vec![],

@@ -1,0 +1,13 @@
+check = "cargo test -p exact-apple-tool --test simulator -- --ignored applier_schema_comparison"
+
+exclusive = ["simulator", "target/skelios/simulator-notes-development"]
+
+prebuilt = ["cache:apple-simulator"]
+
+gate = false
+
+package = "exact-apple-tool"
+
+paths = ["apple", "scene", "engine"]
+
+reason = "Every schema operation and seeded pairs and triples compare UIKit with the scene reader and a fresh mount; all singles and ordered pairs validate hostlessly in the blocking Apple tool suite."

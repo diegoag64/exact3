@@ -4,21 +4,17 @@ fn trust_units(repo: &Repo) {
     let table = fs::read_to_string(repo.directory.path().join("owners.toml")).unwrap();
     repo.write(
         "owners.toml",
-        &format!(
-            "{}\n[[shared]]\nfile='loop/tables/units.toml'\narray='unit'\nkey='package'\n",
-            table.replace(
-                "path = \"loop\"\nowner = \"fixture\"",
-                "path = \"loop\"\nowner = \"table\""
-            )
-        ),
+        &table
+            .replace("path = \"loop\"\nowner = \"fixture\"", "path = \"loop\"\nowner = \"table\""),
     );
+    repo.write("loop/tables/units/global.toml", "check = 'true'\ngate = false\npaths = ['leaf']\n");
     repo.commit();
     let base = git(repo.directory.path(), &["rev-parse", "HEAD"]).unwrap();
     repo.command(&["git", "update-ref", "refs/heads/main", &base]);
 }
 
 fn unit(package: &str, check: &str) -> String {
-    format!("[[unit]]\npackage='{package}'\ncheck='{check}'\ngate=true\nbudget_ms=1000\n")
+    format!("package='{package}'\ncheck='{check}'\ngate=true\nbudget_ms=1000\n")
 }
 
 #[test]
@@ -49,19 +45,21 @@ fn unowned_path_can_land_with_recorded_override_and_new_owner() {
 #[test]
 fn removed_package_row_uses_the_merge_base_manifest() {
     let (repo, options, _) = setup();
-    repo.write("loop/tables/units.toml", &unit("spare", "cargo test -p spare"));
+    repo.write("loop/tables/units/package-test.toml", &unit("spare", "cargo test -p spare"));
     trust_units(&repo);
     repo.write("Cargo.toml", "[workspace]\nmembers=['leaf','app']\nresolver='2'\n");
     repo.command(&["git", "rm", "-qr", "spare"]);
-    repo.write("loop/tables/units.toml", "");
+    repo.command(&["git", "rm", "loop/tables/units/package-test.toml"]);
     repo.command(&["cargo", "generate-lockfile", "--offline"]);
     repo.commit();
     let result = submit(&options);
     assert!(result.passed, "{result:?}");
     assert!(
-        result.authorized_rows.iter().any(
-            |r| r == "loop/tables/units.toml#unit[spare]: owners.toml row spare allows fixture"
-        ),
+        result
+            .authorized_rows
+            .iter()
+            .any(|r| r
+                == "loop/tables/units/package-test.toml: owners.toml row spare allows fixture"),
         "{result:?}"
     );
 }
@@ -76,7 +74,10 @@ fn branch_only_package_resolves_without_callers_manifest() {
         "Cargo.toml",
         "[workspace]\nmembers=['leaf','app','spare','spare/new']\nresolver='2'\n",
     );
-    repo.write("loop/tables/units.toml", &unit("new-package", "cargo test -p new-package"));
+    repo.write(
+        "loop/tables/units/package-test.toml",
+        &unit("new-package", "cargo test -p new-package"),
+    );
     repo.command(&["cargo", "generate-lockfile", "--offline"]);
     repo.commit();
     let base = git(repo.directory.path(), &["rev-parse", "main"]).unwrap();
@@ -87,7 +88,7 @@ fn branch_only_package_resolves_without_callers_manifest() {
         result
             .authorized_rows
             .iter()
-            .any(|r| r.contains("#unit[spare/new]: owners.toml row spare allows fixture")),
+            .any(|r| r.contains("package-test.toml: owners.toml row spare allows fixture")),
         "{result:?}"
     );
 }
@@ -99,9 +100,9 @@ fn dirty_caller_manifest_cannot_reassign_a_foreign_package_row() {
         .unwrap()
         .replace("path = \"spare\"\nowner = \"fixture\"", "path = \"spare\"\nowner = \"foreign\"");
     repo.write("owners.toml", &owners);
-    repo.write("loop/tables/units.toml", &unit("spare", "cargo test -p spare"));
+    repo.write("loop/tables/units/package-test.toml", &unit("spare", "cargo test -p spare"));
     trust_units(&repo);
-    repo.write("loop/tables/units.toml", &unit("spare", "cargo test -p spare --lib"));
+    repo.write("loop/tables/units/package-test.toml", &unit("spare", "cargo test -p spare --lib"));
     repo.commit();
     repo.write("spare/Cargo.toml", "[package]\nname='disguised'\nversion='0.1.0'\n");
     repo.write("leaf/disguise/Cargo.toml", "[package]\nname='spare'\nversion='0.1.0'\n");
@@ -119,13 +120,13 @@ fn dirty_caller_manifest_cannot_reassign_a_foreign_package_row() {
 fn unresolved_unit_package_refuses_by_row_even_with_override() {
     let (repo, mut options, _) = setup();
     trust_units(&repo);
-    repo.write("loop/tables/units.toml", &unit("absent", "true"));
+    repo.write("loop/tables/units/package-test.toml", &unit("absent", "true"));
     repo.commit();
     options.owner_override = Some("An override cannot resolve a package.".into());
     let result = submit(&options);
     assert!(result.gate.is_none(), "{result:?}");
     assert!(
-        result.failures[0].reason.contains("unit[0]")
+        result.failures[0].reason.contains("package-test.toml")
             && result.failures[0].reason.contains("absent"),
         "{result:?}"
     );

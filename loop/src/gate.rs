@@ -416,6 +416,9 @@ fn run(
         return Err("interrupted: completed receipts remain; retry scripts/gate".into());
     }
     let units = units?;
+    if let Some(id) = options.remeasure.as_ref().filter(|id| id.contains("units.toml#unit[")) {
+        return Err(format!("{id}: use the stem of the unit file instead of its old position"));
+    }
     let owners =
         crate::units::read(&root, "owners.toml")?.map(|text| Owners::parse(&text)).transpose()?;
     let prose = |path: &str| {

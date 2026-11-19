@@ -101,12 +101,14 @@ mod budget_work {
             }
             for unit in &baseline.units {
                 let mut unit = unit.clone();
-                if let Some(file) = &mut unit.source {
+                if let Some(file) = unit.source.as_mut().filter(|_| unit.id.starts_with("copied/"))
+                {
                     let renamed = copy(file);
                     unit.id = format!("{renamed}{}", &unit.id[file.len()..]);
                     *file = renamed;
                 } else {
                     unit.id = namespace(&unit.id);
+                    unit.source = unit.source.as_deref().map(&path);
                 }
                 unit.package = unit.package.as_deref().map(namespace);
                 unit.check = command(&unit.check);
@@ -140,10 +142,10 @@ mod budget_work {
                 let path = format!("outside/{i:04}");
                 repo.write(&path, "external input");
                 rows.push_str(&format!(
-                    "[[unit]]\ncheck = 'true # row {i}'\npackage = 'leaf'\ngate = true\npaths = [{path:?}]\nmeasured_ms = 1\nbudget_ms = 100\n"
+                    "---\ncheck = 'true # row {i}'\npackage = 'leaf'\ngate = true\npaths = [{path:?}]\nmeasured_ms = 1\nbudget_ms = 100\n"
                 ));
             }
-            repo.write("loop/tables/units.toml", &rows);
+            repo.write_units(&rows);
             let units = Units::load(root, None).unwrap();
             let start = Instant::now();
             let (budget, errors) = units.budget_report();
@@ -187,7 +189,7 @@ mod budget_work {
 
     #[test]
     fn budget_discovery_work_is_bounded() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let baseline = Units::load(root, None).unwrap();
         let mut base_work = 0;
         let mut base_cases = 0;
@@ -234,16 +236,15 @@ mod budget_work {
 }
 
 fn blocking_checks(name: &str) -> Vec<String> {
-    let table: toml::Value = toml::from_str(include_str!("../tables/units.toml")).unwrap();
-    table["unit"]
-        .as_array()
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    super::toml_files(root, "loop/tables/units")
         .unwrap()
-        .iter()
-        .filter(|r| {
-            r.get("package").and_then(|p| p.as_str()) == Some(name)
-                && r["gate"].as_bool() == Some(true)
+        .into_iter()
+        .filter_map(|file| {
+            let text = super::read(root, &file).unwrap().unwrap();
+            let unit: super::Unit = toml::from_str(&text).unwrap();
+            (unit.package.as_deref() == Some(name) && unit.gate()).then_some(unit.check)
         })
-        .map(|r| r["check"].as_str().unwrap().into())
         .collect()
 }
 
@@ -278,16 +279,15 @@ fn blocking_apple_row_keeps_its_full_library() {
 #[test]
 fn blocking_selection_margin_refuses_a_seeded_overlap_and_deduplicates_commands() {
     let repo = crate::tests::Repo::new();
-    let table = "[[unit]]\ncheck = 'true # own'\ngate = true\npackage = 'leaf'\nmeasured_ms = 16000\nbudget_ms = 32000\n[[unit]]\ncheck = 'true # dependent'\ngate = true\npackage = 'app'\npaths = ['leaf']\nmeasured_ms = 9000\nbudget_ms = 18000\n";
-    repo.write("loop/tables/units.toml", table);
+    let table = "---\ncheck = 'true # own'\ngate = true\npackage = 'leaf'\nmeasured_ms = 16000\nbudget_ms = 32000\n---\ncheck = 'true # dependent'\ngate = true\npackage = 'app'\npaths = ['leaf']\nmeasured_ms = 9000\nbudget_ms = 18000\n";
+    repo.write_units(table);
     let report = crate::measure::selections(repo.directory.path(), Some(24000)).unwrap();
     assert_eq!(report["passed"], false);
     let leaf =
         report["selections"].as_array().unwrap().iter().find(|r| r["path"] == "leaf").unwrap();
     assert_eq!(leaf["measured_ms"], 25000);
     assert_eq!(leaf["units"].as_array().unwrap().len(), 2);
-    repo.write(
-        "loop/tables/units.toml",
+    repo.write_units(
         &table.replace("gate = true\npackage = 'app'", "gate = false\npackage = 'app'"),
     );
     assert_eq!(
@@ -298,7 +298,7 @@ fn blocking_selection_margin_refuses_a_seeded_overlap_and_deduplicates_commands(
         .replace("true # dependent", "true # own")
         .replace("9000", "16000")
         .replace("18000", "32000");
-    repo.write("loop/tables/units.toml", &shared);
+    repo.write_units(&shared);
     let report = crate::measure::selections(repo.directory.path(), Some(24000)).unwrap();
     assert_eq!(report["passed"], true, "{report}");
 }
@@ -631,8 +631,7 @@ fn budget_and_selection_match_the_exhaustive_walk() {
     for file in ["leaf/deleted.txt", "leaf/from.txt", "spare/edit.txt", "loop/input"] {
         repo.write(file, file);
     }
-    repo.write(
-        "loop/tables/units.toml",
+    repo.write_units(
         r#"
 [settings]
 selection_margin_ms = 8000
@@ -642,35 +641,35 @@ measured_ms = 31000
 headroom_percent = 1
 reason = "Fixture checks the exception before the ordinary margin."
 
-[[unit]]
+---
 check = "true # everywhere"
 paths = ["."]
 gate = true
 measured_ms = 4000
 budget_ms = 8000
 
-[[unit]]
+---
 check = "true # loop"
 paths = ["loop"]
 gate = true
 measured_ms = 32000
 budget_ms = 60000
 
-[[unit]]
+---
 check = "true # duplicate"
 package = "leaf"
 gate = true
 measured_ms = 5000
 budget_ms = 10000
 
-[[unit]]
+---
 check = "true # duplicate"
 package = "spare"
 gate = true
 measured_ms = 6000
 budget_ms = 12000
 
-[[unit]]
+---
 check = "true # hourly"
 package = "leaf"
 gate = false
@@ -761,6 +760,29 @@ budget_ms = 10000
     });
     assert!(seed.1.iter().all(|e| !e.contains("copied declaration selects")), "{seed:?}");
     assert_ne!(seed, expected, "the oracle must reject a missing copied ancestor");
+}
+
+#[test]
+fn loop_budget_message_and_legacy_walk_include_growth_before_headroom() {
+    let repo = crate::tests::Repo::new();
+    repo.write(
+        "loop/tables/units.toml",
+        "[settings.loop_exception]\nname='fixture'\nmeasured_ms=32000\ngrow=[[3000,'added check']]\nheadroom_percent=10\nreason='fixture'\n",
+    );
+    let row = |ms| {
+        format!("check = 'true'\ngate=true\npaths=['loop']\nmeasured_ms={ms}\nbudget_ms=50000\n")
+    };
+    let report = |ms| {
+        repo.write("loop/tables/units/loop-check.toml", &row(ms));
+        let units = Units::load(repo.directory.path(), None).unwrap();
+        let result = units.budget_report().1;
+        assert_eq!(result, super::legacy::Walk(&units).report().1);
+        result
+    };
+    assert!(report(38000).is_empty());
+    assert!(report(39000)
+        .iter()
+        .any(|e| e.contains("bound 38500 ms (35000 ms including growth + 10%)")));
 }
 
 #[test]

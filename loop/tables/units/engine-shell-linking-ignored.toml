@@ -1,0 +1,13 @@
+builds = "The linking oracle invokes Cargo with its product build settings."
+
+exclusive = ["build-directory"]
+
+check = "cargo test -p exact-engine-shell --test linking -- --ignored --nocapture"
+
+gate = false
+
+paths = ["engine/shell", "engine/interim", "engine/host", "engine/api", "runner", "kernel", "scene", "apps/hello"]
+
+reason = "The optimized host comparison remains red hourly: router trait-drop and collection symbols are retained; it also measures stripped sizes."
+
+awaited = { reason = "The shell is built over the copied instance tree: its region update reaches collection code whatever the plan holds, and one router symbol it keeps is drop glue.", until = "The engine's end state is decided at M2 (LLP 1177 §8 item 14)." }

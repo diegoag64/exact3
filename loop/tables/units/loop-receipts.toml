@@ -1,0 +1,14 @@
+# Processor readings_ms = [31989, 30272, 30621, 32507, 28843]
+check = "cargo test -p exact-loop --lib tests::receipts"
+
+gate = true
+
+budget_ms = 72100
+
+measured_ms = 36033
+
+package = "exact-loop"
+
+paths = ["loop"]
+
+reason = "Receipt reuse and refusal block changes to the loop; the hourly no-receipt audit is separate."

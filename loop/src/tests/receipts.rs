@@ -3,28 +3,25 @@ use super::*;
 pub(crate) fn fixture(block: bool) -> Repo {
     let repo = Repo::new();
     repo.write("data/leaf.txt", "input\n");
-    repo.write(
-        "loop/tables/units.toml",
-        &format!(
-            r#"[[unit]]
+    repo.write_units(&format!(
+        r#"---
 check = "test -s leaf/src/lib.rs"
 gate = true
 budget_ms = 1000
 package = "leaf"
 paths = ["data/leaf.txt"]
-[[unit]]
+---
 check = "test -s app/src/lib.rs"
 gate = true
 budget_ms = 1000
 package = "app"
 block_on_dependency_change = {block}
-[[unit]]
+---
 check = "true"
 gate = false
 package = "spare"
 "#
-        ),
-    );
+    ));
     repo.commit();
     repo
 }
@@ -81,9 +78,8 @@ fn undeclared(path: &str) {
             "[workspace]\nmembers = ['leaf', 'app']\nexclude = ['spare']\nresolver = '2'\n",
         );
         repo.write("leaf/Cargo.toml", "[package]\nname = 'leaf'\nversion = '0.1.0'\nedition = '2021'\n[dependencies]\nspare = { path = '../spare' }\n");
-        let table =
-            fs::read_to_string(repo.directory.path().join("loop/tables/units.toml")).unwrap();
-        repo.write("loop/tables/units.toml", table.rsplit_once("[[unit]]").unwrap().0);
+        let table = repo.units_text();
+        repo.write_units(table.rsplit_once("---").unwrap().0);
     }
     repo.write(path, "before\n");
     repo.command(&["cargo", "generate-lockfile", "--offline"]);
@@ -157,8 +153,8 @@ fn a_control_file_invalidates_every_receipt() {
 #[test]
 fn a_dot_path_invalidates_on_an_unread_change() {
     let repo = fixture(false);
-    let table = fs::read_to_string(repo.directory.path().join("loop/tables/units.toml")).unwrap();
-    repo.write("loop/tables/units.toml", &table.replace("data/leaf.txt", "."));
+    let table = repo.units_text();
+    repo.write_units(&table.replace("data/leaf.txt", "."));
     repo.commit();
     all(&repo);
     repo.write("notes.md", "changed\n");
@@ -306,10 +302,8 @@ fn a_tool_version_change_invalidates_the_receipt() {
 fn a_shared_command_runs_once_and_receipts_cover_each_units_inputs() {
     for check in ["true", "false"] {
         let repo = fixture(false);
-        let table =
-            fs::read_to_string(repo.directory.path().join("loop/tables/units.toml")).unwrap();
-        repo.write(
-            "loop/tables/units.toml",
+        let table = repo.units_text();
+        repo.write_units(
             &table
                 .replace("test -s leaf/src/lib.rs", check)
                 .replace("test -s app/src/lib.rs", check),
@@ -374,9 +368,7 @@ fn ignored_descendants_are_inputs_of_a_declared_directory() {
     repo.write(".gitignore", "target/\ndata/readings/\n");
     repo.write("data/tracked.txt", "tracked\n");
     repo.write("data/readings/ignored.txt", "settled\n");
-    repo.write(
-        "loop/tables/units.toml",
-        "[[unit]]\ncheck = 'grep -qx settled data/readings/ignored.txt'\ngate = true\nbudget_ms = 1000\npackage = 'leaf'\npaths = ['data']\n[[unit]]\ncheck = 'true'\ngate = false\npackage = 'app'\n[[unit]]\ncheck = 'true'\ngate = false\npackage = 'spare'\n",
+    repo.write_units("---\ncheck = 'grep -qx settled data/readings/ignored.txt'\ngate = true\nbudget_ms = 1000\npackage = 'leaf'\npaths = ['data']\n---\ncheck = 'true'\ngate = false\npackage = 'app'\n---\ncheck = 'true'\ngate = false\npackage = 'spare'\n",
     );
     repo.commit();
     assert_eq!(all(&repo).cost.units_run, 1);

@@ -82,7 +82,7 @@ fn unreadable_lock_diff_selects_every_blocking_unit() {
 #[test]
 fn cargo_inputs_read_all_manifests_and_locks_and_reuse_after_source_edits() {
     let repo = Repo::new();
-    repo.write("loop/tables/units.toml", "[[unit]]\ncheck = 'true'\ngate = true\ncargo_inputs = true\npaths = ['loop']\nbudget_ms = 100\n");
+    repo.write_units("---\ncheck = 'true'\ngate = true\ncargo_inputs = true\npaths = ['loop']\nbudget_ms = 100\n");
     repo.commit();
     let run = || {
         let mut options = repo.options();

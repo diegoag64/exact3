@@ -4,7 +4,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 type Rows = Vec<(String, String)>;
-type PackagePath<'a> = &'a dyn Fn(&str) -> Option<String>;
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -32,7 +31,7 @@ pub struct Owner {
 
 impl Owners {
     pub(crate) fn shared_file(&self, file: &str) -> bool {
-        self.shared.iter().any(|s| s.matches(file))
+        crate::units::file_unit(file).is_some() || self.shared.iter().any(|s| s.matches(file))
     }
     pub fn parse(text: &str) -> Result<Self, String> {
         let owners: Self = toml::from_str(text).map_err(|e| format!("owners.toml: {e}"))?;
@@ -64,29 +63,30 @@ impl Owners {
         package: impl Fn(&str, bool) -> Option<String>,
     ) -> Result<Vec<(String, String)>, String> {
         let mut paths = vec![(file.to_string(), file.to_string())];
-        if let Some(spec) = self.shared.iter().find(|s| s.matches(file)) {
-            if spec.key == "package" {
-                for (text, old) in [(before, true), (after, false)] {
-                    if let Ok(table) = toml::from_str::<toml::Value>(text) {
-                        for (i, row) in table
-                            .get(&spec.array)
-                            .and_then(|v| v.as_array())
-                            .into_iter()
-                            .flatten()
-                            .enumerate()
-                        {
-                            if let Some(name) = row.get("package").and_then(|v| v.as_str()) {
-                                if package(name, old).is_none() {
-                                    return Err(format!("ownership: {file}#{}[{i}]: package {name:?} does not resolve in the {} revision; correct its package or manifest", spec.array, if old {"base"} else {"submitted"}));
-                                }
-                            }
-                        }
-                    }
+        if crate::units::file_unit(file).is_some() {
+            paths.clear();
+            for (text, old) in [(before, true), (after, false)] {
+                if text.is_empty() {
+                    continue;
+                }
+                let row: toml::Table = toml::from_str(text).map_err(|e| format!("{file}: {e}"))?;
+                let path = match row.get("package") {
+                    Some(name) => name.as_str().and_then(|name| package(name, old)).ok_or_else(|| {
+                        let revision = if old { "base" } else { "submitted" };
+                        format!("ownership: {file}: package {name} does not resolve in the {revision} revision; correct its package or manifest")
+                    })?,
+                    None => file.into(),
+                };
+                let entry = (file.to_string(), path);
+                if !paths.contains(&entry) {
+                    paths.push(entry);
                 }
             }
-            if let Some(rows) =
-                spec.changes(before, after, &|n| package(n, true), &|n| package(n, false))
-            {
+            if paths.is_empty() {
+                paths.push((file.into(), file.into()));
+            }
+        } else if let Some(spec) = self.shared.iter().find(|s| s.matches(file)) {
+            if let Some(rows) = spec.changes(before, after) {
                 paths =
                     rows.into_iter().map(|p| (format!("{file}#{}[{p}]", spec.array), p)).collect();
             }
@@ -111,15 +111,9 @@ impl Shared {
         })
     }
 
-    fn changes(
-        &self,
-        before: &str,
-        after: &str,
-        old_package: PackagePath<'_>,
-        new_package: PackagePath<'_>,
-    ) -> Option<Vec<String>> {
-        let (old_prefix, old) = self.rows(before, old_package)?;
-        let (new_prefix, new) = self.rows(after, new_package)?;
+    fn changes(&self, before: &str, after: &str) -> Option<Vec<String>> {
+        let (old_prefix, old) = self.rows(before)?;
+        let (new_prefix, new) = self.rows(after)?;
         if old_prefix != new_prefix {
             return None;
         }
@@ -160,7 +154,7 @@ impl Shared {
         Some(changed.into_iter().collect())
     }
 
-    fn rows(&self, text: &str, package: PackagePath<'_>) -> Option<(String, Rows)> {
+    fn rows(&self, text: &str) -> Option<(String, Rows)> {
         let mut table: toml::Table = toml::from_str(text).ok()?;
         let value = table.remove(&self.array).unwrap_or(toml::Value::Array(Vec::new()));
         let rows = value.as_array()?;
@@ -188,7 +182,6 @@ impl Shared {
         for (i, row) in rows.iter().enumerate() {
             let row = row.as_table()?;
             let known = match self.array.as_str() {
-                "unit" => crate::units::KEYS.to_string(),
                 "owner" => "path owner prose".into(),
                 "piece" => {
                     "path check seeded interface interim ceiling grow exception reason".into()
@@ -199,14 +192,7 @@ impl Shared {
             if row.keys().any(|k| !known.split_whitespace().any(|key| key == k)) {
                 return None;
             }
-            let path = if self.key == "package" {
-                match row.get("package").and_then(|p| p.as_str()) {
-                    Some(name) => package(name)?,
-                    None => row.get("paths")?.as_array()?.first()?.as_str()?.to_string(),
-                }
-            } else {
-                row.get(&self.key)?.as_str()?.to_string()
-            };
+            let path = row.get(&self.key)?.as_str()?.to_string();
             validate_path(&path).ok()?;
             result.push((path, format!("{row:?}\n{}", chunks[i])));
         }

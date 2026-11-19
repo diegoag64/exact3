@@ -1,0 +1,15 @@
+check = "cargo test -p exact-loop --lib queue::tests::regressions"
+
+gate = true
+
+budget_ms = 23900
+
+measured_ms = 11930
+
+package = "exact-loop"
+
+paths = ["loop"]
+
+reason = "Queue ownership and record-before-ref regressions block changes to the loop."
+
+readings_ms = [9870, 11930, 10996, 11486, 10821]

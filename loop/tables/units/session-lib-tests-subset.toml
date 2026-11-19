@@ -1,0 +1,23 @@
+builds = "Preparation compiles shared artifacts or selects generated inputs consumed by this check."
+
+exclusive = ["build-directory"]
+
+check = "EXACT_SESSION_TEST_PREBUILT=1 cargo test -p exact-session --lib --tests -- --skip notes_cli --skip record_cli"
+
+quiet = true
+
+prepare = "cargo build -p exact-cli --bins && cargo test -p exact-session --no-run"
+
+gate = true
+
+budget_ms = 11200
+
+measured_ms = 5553
+
+package = "exact-session"
+
+paths = ["session", "cli", "engine", "apps/notes", "apps/forma-starter/app.contract", "apps/forma-starter/app.forma", "apps/forma-starter/app.json"]
+
+reason = "All retained session seeds and the positive named-host notes walk block. The duplicate positive engine CLI notes walk and the two-session whole-record control run hourly; the engine slice, record seeds and host isolation remain blocking. Prepared binaries are immutable per harness; one schema listing serves every envelope check."
+
+readings_ms = [5420, 5553, 5360, 5431, 5351]

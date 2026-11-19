@@ -223,7 +223,7 @@ impl Units {
                 }
             }
         }
-        for unit in self.units.iter().filter(|u| u.source.is_some()) {
+        for unit in self.units.iter().filter(|u| u.id.starts_with("copied/")) {
             let file = unit.source.as_deref().unwrap();
             let at = &unit.id[file.len() + 1..];
             let ancestors = std::iter::once(at).chain(
@@ -311,7 +311,7 @@ impl Units {
             let own_ms = self.budget_sum(&own);
             let e = self.exception.as_ref().unwrap();
             if own_ms > e.bound_ms() {
-                loop_error = Some(format!("loop: its own rows sum to {own_ms} ms; bound {} ms ({} ms + {}%); move a partition hourly, or restate measured_ms with a reason", e.bound_ms(), e.measured_ms, e.headroom_percent));
+                loop_error = Some(e.exceeded(own_ms));
             }
             let sum = self.budget_sum(&every);
             record("loop", sum, own_ms, &mut every.into_iter());

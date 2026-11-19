@@ -1,51 +1,39 @@
 use super::super::super::{self as hourly, schedule, Command};
 use crate::units::Units;
-use serde::Deserialize;
 
-#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-enum Evidence {
-    #[default]
-    Measured,
-    Apportioned,
+use crate::hourly::timings::{Evidence, Timing, Timings, FILE, RECORDED};
+
+const CEILINGS: &str = include_str!("replay-ceilings.toml");
+const FOLD_MARGIN_SECONDS: f64 = 60.0;
+
+fn limits(text: &str) -> (u64, u64) {
+    (bound(text, "seconds"), bound(text, "shared_writers"))
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Timing {
-    command: String,
-    #[serde(default)]
-    build_prepare: Option<String>,
-    seconds: f64,
-    build_seconds: f64,
-    #[serde(default)]
-    evidence: Evidence,
+fn bound(text: &str, name: &str) -> u64 {
+    let rows = crate::pieces::records(crate::pieces::REPLAY, text).unwrap();
+    rows[&format!("{}#{name}", crate::pieces::REPLAY)].total.unwrap() as u64
 }
 
 fn recorded_duration<'a>(
-    timings: &'a [Timing],
+    timings: &'a Timings,
     command: &str,
     build_prepare: Option<&str>,
 ) -> Result<&'a Timing, String> {
-    timings.iter().rev().find(|t| t.command == command && t.build_prepare.as_deref() == build_prepare)
+    timings.get(command, build_prepare)
         .ok_or_else(|| format!("recorded duration missing for {command}; build_prepare={build_prepare:?}; record fresh phase durations"))
 }
 
 #[test]
 fn changed_preparation_requires_a_fresh_recorded_duration() {
-    let timings = [Timing {
-        command: "true".into(),
-        build_prepare: Some("true".into()),
-        seconds: 1.0,
-        build_seconds: 2.0,
-        evidence: Evidence::Measured,
-    }];
+    let timings = Timings::parse(
+        r#"{"command":"true","build_prepare":"true","seconds":1,"build_seconds":2}"#,
+        || {},
+    )
+    .unwrap();
     assert!(recorded_duration(&timings, "true", Some("true")).is_ok());
-    let refusal = recorded_duration(&timings, "true", Some("false")).err();
-    assert!(
-        refusal.as_deref().is_some_and(|r| r.contains("true")),
-        "changed preparation reused its duration"
-    );
+    let refusal = recorded_duration(&timings, "true", Some("false")).err().unwrap();
+    assert!(refusal.contains("build_prepare=Some(\"false\")"));
 }
 
 type Run = (usize, f64, f64);
@@ -226,17 +214,20 @@ fn print_critical_paths(jobs: &[schedule::Job], runs: &[Run], durations: &[f64],
 pub(super) fn acceptance() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let units = Units::load(root, None).unwrap();
-    let commands: Vec<Command> = hourly::commands_for(&units);
-    let mut timings: Vec<Timing> = serde_json::from_str(include_str!("recorded.json")).unwrap();
-    assert_eq!(timings.len(), 255);
-    timings.extend(
-        serde_json::from_str::<Vec<Timing>>(include_str!("recorded-additions.json")).unwrap(),
-    );
+    check_replay(&units, RECORDED, CEILINGS);
+}
+
+fn check_replay(units: &Units, records: &str, ceilings: &str) {
+    let commands: Vec<Command> = hourly::commands_for(units);
+    let timings = Timings::parse(records, || {}).unwrap();
+    let (ceiling, writers) = limits(ceilings);
+    let measured_ceiling = bound(ceilings, "measured_seconds") as f64;
+    let ceiling = ceiling as f64;
     let preparation =
-        |c: &Command| hourly::unit_for(&units, c).and_then(|u| u.build_prepare.as_deref());
-    let mut jobs = hourly::jobs_for(&units, &commands);
+        |c: &Command| hourly::unit_for(units, c).and_then(|u| u.build_prepare.as_deref());
+    let mut jobs = hourly::jobs_with_timings(units, &commands, &timings);
     let early: Vec<_> =
-        commands.iter().zip(&jobs).map(|(c, j)| hourly::early_row(&units, c, j)).collect();
+        commands.iter().zip(&jobs).map(|(c, j)| hourly::early_row(units, c, j)).collect();
     let missing: Vec<_> = commands
         .iter()
         .filter_map(|c| recorded_duration(&timings, &c.command, preparation(c)).err())
@@ -247,33 +238,21 @@ pub(super) fn acceptance() {
         .iter()
         .map(|c| recorded_duration(&timings, &c.command, preparation(c)).unwrap())
         .collect();
-    let retired: Vec<_> = timings
-        .iter()
-        .filter(|t| {
-            !commands
-                .iter()
-                .any(|c| c.command == t.command && preparation(c) == t.build_prepare.as_deref())
-        })
-        .map(|t| (&t.command, &t.build_prepare))
-        .collect();
-    let superseded = timings
-        .iter()
-        .enumerate()
-        .filter(|(i, t)| {
-            timings[i + 1..]
-                .iter()
-                .any(|later| later.command == t.command && later.build_prepare == t.build_prepare)
-        })
+    let current: std::collections::BTreeSet<_> =
+        commands.iter().map(|c| (c.command.as_str(), preparation(c))).collect();
+    let retired = timings
+        .values()
+        .filter(|t| !current.contains(&(t.command.as_str(), t.build_prepare.as_deref())))
         .count();
-    let retired = retired.into_iter().collect::<std::collections::BTreeSet<_>>().len();
-    assert_eq!(rows.len() + retired + superseded, timings.len());
+    assert_eq!(rows.len() + retired, timings.values().count());
     println!(
-        "REPLAY_COVERAGE original=255 supplemental={} retired={retired} superseded={superseded} current={}",
-        timings.len() - 255,
+        "REPLAY_COVERAGE recorded={} retired={} current={}",
+        records.lines().count(),
+        retired,
         rows.len()
     );
     for (i, (command, job)) in commands.iter().zip(&mut jobs).enumerate() {
-        let unit = hourly::unit_for(&units, command);
+        let unit = hourly::unit_for(units, command);
         if !early[i]
             && !unit.is_some_and(hourly::product_phase)
             && hourly::artifact_key(unit, unit.map_or(command.command.as_str(), |u| &u.check))
@@ -301,7 +280,7 @@ pub(super) fn acceptance() {
         )
         .unwrap()
     );
-    jobs.push(hourly::compilation_job(&units, &commands, &jobs, &early));
+    jobs.push(hourly::compilation_job(units, &commands, &jobs, &early));
     jobs.last_mut().unwrap().command = "shared Cargo compilation".into();
     for cold in [false, true] {
         let compile_for = |estimates| {
@@ -313,7 +292,7 @@ pub(super) fn acceptance() {
                 .filter(|(i, timing)| {
                     (estimates || timing.evidence == Evidence::Measured)
                         && !early[*i]
-                        && hourly::unit_for(&units, &commands[*i])
+                        && hourly::unit_for(units, &commands[*i])
                             .is_none_or(|u| u.build_prepare.is_none())
                 })
                 .map(|(_, t)| t.build_seconds)
@@ -325,7 +304,7 @@ pub(super) fn acceptance() {
             .iter()
             .enumerate()
             .map(|(i, t)| {
-                let unit = hourly::unit_for(&units, &commands[i]);
+                let unit = hourly::unit_for(units, &commands[i]);
                 if unit.is_some_and(|u| u.warm) {
                     0.0
                 } else {
@@ -355,8 +334,6 @@ pub(super) fn acceptance() {
         *measured.last_mut().unwrap() = measured_compile;
         let measured_runs = replay(&measured_jobs, &measured, &early, measured_compile);
         // Both ceilings round up the cold replay of the merged table.
-        let measured_ceiling = 4015.0;
-        let ceiling = 6292.0;
         println!("REPLAY_MAKESPAN {temperature} {:.6}", finish(&runs));
         println!(
             "MEASURED_REPLAY {temperature} {:.6} apportioned={apportioned}",
@@ -366,17 +343,21 @@ pub(super) fn acceptance() {
         assert!(accepts(&measured_jobs, &measured, &measured_runs, &early, measured_ceiling));
         accepts_simulator_chain(&measured_jobs, &measured).unwrap();
         let makespan = finish(&runs);
+        if ceiling - makespan > FOLD_MARGIN_SECONDS {
+            println!("REPLAY_FOLD replay-ceilings.toml {ceiling}s exceeds the {makespan:.3}s reading by more than {FOLD_MARGIN_SECONDS}s");
+        }
         assert!(
             jobs.iter()
                 .take(rows.len())
                 .filter(|j| j.exclusive.iter().any(|r| r == "build-directory"))
                 .count()
-                <= 100 // The typed simulator and native navigation checks own their builds.
+                <= writers as usize
         );
         assert!(jobs
             .iter()
             .enumerate()
-            .all(|(i, j)| early.get(i) != Some(&true) || j.reads.is_empty()));
+            .all(|(i, j)| early.get(i) != Some(&true)
+                || !j.reads.iter().any(|r| r == "build-directory")));
         let mut restored = measured_jobs.clone();
         for job in restored.iter_mut().filter(|j| j.exclusive.iter().any(|r| r == "simulator")) {
             job.exclusive.push("serial-simulator-builds".into());
@@ -470,5 +451,175 @@ pub(super) fn acceptance() {
             finish(&serialized)
         );
         assert!(!accepts(&serial, &durations, &serialized, &early, ceiling), "global builder serialization refuses the declared early admission even when makespan is unchanged");
+    }
+}
+
+#[test]
+fn replay_records_merge_both_ways() {
+    merge_records(false);
+}
+
+#[test]
+fn replay_refuses_the_old_array_and_restated_scalars_by_path() {
+    merge_records(true);
+}
+
+fn merge_records(legacy: bool) {
+    use std::fs;
+    use std::time::Instant;
+
+    let repo = crate::tests::Repo::new();
+    let root = repo.directory.path();
+    let timing = if legacy { "loop/src/hourly/recorded-additions.json" } else { FILE };
+    let ceiling = if legacy {
+        "loop/src/hourly/replay_tests.rs"
+    } else {
+        "loop/src/hourly/replay-ceilings.toml"
+    };
+    let units = "loop/tables/units.toml";
+    let readme = "loop/README.md";
+    let checkout = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let attributes = fs::read_to_string(checkout.join(".gitattributes")).unwrap();
+    let (base_seconds, base_writers) = limits(CEILINGS);
+    let base_measured = bound(CEILINGS, "measured_seconds");
+    repo.write(".gitattributes", if legacy { "pieces.toml merge=union\n" } else { &attributes });
+    let row = |branch: &str, tier: &str, seconds| {
+        format!(
+            r#"{{"command":"cargo test -p leaf --lib merge_{tier}_{branch}","seconds":{seconds},"build_seconds":0}}"#
+        )
+    };
+    let first = row("base", "hourly", 0);
+    let old_unit =
+        |branch: &str| format!("check = 'true # {branch}'\ngate = false\npaths = ['leaf']\n");
+    let write = |addition: Option<(&str, u64)>| {
+        if legacy {
+            let extra =
+                addition.map_or(String::new(), |(b, s)| format!(",\n{}", row(b, "hourly", s)));
+            repo.write(timing, &format!("[\n{first}{extra}\n]\n"));
+            let (branch, seconds) = addition.unwrap_or(("base", 0));
+            repo.write(ceiling, &format!("let ceiling = {}.0;\n", 7346 + seconds));
+            repo.write(
+                units,
+                &(old_unit("base") + &addition.map_or(String::new(), |_| old_unit(branch))),
+            );
+            let readme = root.join(readme);
+            fs::write(
+                readme,
+                format!(
+                    "The recorded replay has {} commands and {} shared writers.\n",
+                    267 + u64::from(addition.is_some()),
+                    100 + seconds
+                ),
+            )
+            .unwrap();
+        } else {
+            let extra = addition.map_or(String::new(), |(b, s)| {
+                format!("{}\n{}\n", row(b, "hourly", s), row(b, "blocking", 1))
+            });
+            repo.write(timing, &format!("{RECORDED}{extra}"));
+            let (seconds, writers, budget) = addition.map_or_else(Default::default, |(b, s)| {
+                (
+                    format!("  [{}, '{b} duration'],\n", s + 10),
+                    format!("  [2, '{b} writers'],\n"),
+                    format!("  [{s}, '{b} measurement'],\n"),
+                )
+            });
+            repo.write(ceiling, &format!(
+                "[seconds]\nceiling = {base_seconds}\ngrow = [\n{seconds}]\n\n[shared_writers]\nceiling = {base_writers}\ngrow = [\n{writers}]\n\n[measured_seconds]\nceiling = {base_measured}\ngrow = []\n"
+            ));
+            if let Some((branch, measured)) = addition {
+                for (tier, blocking) in [("hourly", false), ("blocking", true)] {
+                    let price = if blocking {
+                        format!("measured_ms = {measured}\nbudget_ms = 100\n")
+                    } else {
+                        String::new()
+                    };
+                    repo.write(&format!("loop/tables/units/{branch}-{tier}.toml"), &format!(
+                        "check = 'cargo test -p leaf --lib merge_{tier}_{branch}'\ngate = {blocking}\npaths = ['leaf']\n{price}"));
+                }
+            }
+            repo.write(units, &format!("[settings.loop_exception]\nname = 'fixture'\nreason = 'fixture'\nmeasured_ms = 40000\nheadroom_percent = 10\ngrow = [\n{budget}]\n"));
+            repo.write(readme, include_str!("../../README.md"));
+        }
+    };
+    write(None);
+    repo.commit();
+    repo.command(&["git", "branch", "lane"]);
+    for (branch, seconds) in [("main", 2), ("lane", 3)] {
+        repo.command(&["git", "checkout", "-q", branch]);
+        write(Some((branch, seconds)));
+        repo.commit();
+    }
+    let git = |args: &[&str]| {
+        let mut cmd = crate::test_environment::command_in("git", root);
+        cmd.args(args).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1");
+        crate::process::program(cmd, Instant::now() + crate::tests::FIXTURE_WAIT).unwrap()
+    };
+    let queue = git(&["merge-tree", "--write-tree", "lane", "main"]);
+    let merge = git(&["-c", "commit.gpgsign=false", "merge", "--no-edit", "main"]);
+    if legacy {
+        for result in [queue, merge] {
+            assert!(!result.success, "old records merged unexpectedly");
+            for path in [timing, ceiling, units, readme] {
+                assert!(
+                    result.log.contains(&format!("Merge conflict in {path}")),
+                    "missing conflict for {path}: {}",
+                    result.log
+                );
+            }
+            println!("{}", result.log);
+        }
+        return;
+    }
+    assert!(queue.success && merge.success, "queue: {}\nmerge: {}", queue.log, merge.log);
+    let merged = git(&["rev-parse", "HEAD^{tree}"]);
+    assert_eq!(queue.log.trim(), merged.log.trim(), "the merges must produce the same tree");
+    let mut actual = Units::load(checkout, None).unwrap();
+    let fixture = Units::load(root, None).unwrap();
+    let rows: Vec<_> = fixture
+        .units
+        .into_iter()
+        .filter(|unit| unit.check.starts_with("cargo test -p leaf --lib merge_"))
+        .collect();
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows.iter().filter(|row| !row.gate()).count(), 2);
+    assert_eq!(rows.iter().filter(|row| row.gate()).map(|row| row.price()).sum::<u64>(), 5);
+    assert_eq!(rows.iter().filter_map(|row| row.budget_ms).sum::<u64>(), 200);
+    assert_eq!(fixture.exception.unwrap().bound_ms(), 44006);
+    actual.units.extend(rows);
+    let ceilings = fs::read_to_string(root.join(ceiling)).unwrap();
+    assert_eq!(limits(&ceilings), (base_seconds + 25, base_writers + 4));
+    check_replay(&actual, &fs::read_to_string(root.join(timing)).unwrap(), &ceilings);
+}
+
+#[test]
+fn replay_timing_index_bounds_work_and_refuses_duplicate_records() {
+    use std::time::Instant;
+    for retained in [8, 64] {
+        let start = Instant::now();
+        let mut rows: Vec<_> = (0..retained)
+            .map(|i| format!(r#"{{"command":"test {i}","seconds":1,"build_seconds":2}}"#))
+            .collect();
+        let replacement = r#"{"command":"test 0","seconds":5,"build_seconds":1}"#;
+        let mut visits = 0;
+        let timings = Timings::parse(&rows.join("\n"), || visits += 1).unwrap();
+        assert_eq!(timings.values().count(), retained);
+        assert_eq!(visits, retained);
+        let duplicate = format!("{}\n{replacement}", rows.join("\n"));
+        let reason = Timings::parse(&duplicate, || {}).err().unwrap();
+        assert!(reason.contains(&format!("{FILE}:1 and {FILE}:{}", retained + 1)), "{reason}");
+        let mut repeated = 0;
+        for _ in 0..2 {
+            Timings::parse(&rows.join("\n"), || repeated += 1).unwrap();
+        }
+        assert_ne!(repeated, retained, "rebuilding the index repeats work");
+        rows[0] = replacement.into();
+        let timings = Timings::parse(&rows.join("\n"), || {}).unwrap();
+        let chosen = timings.get("test 0", None).unwrap();
+        assert_eq!((chosen.seconds, chosen.build_seconds), (5.0, 1.0));
+        println!(
+            "REPLAY_TIMINGS retained={retained} visits={visits} elapsed_us={}",
+            start.elapsed().as_micros()
+        );
     }
 }

@@ -1,10 +1,10 @@
 use super::*;
 
-const TABLE: &str = "[[unit]]\ncheck = 'true # leaf'\ngate = true\nbudget_ms = 1000\npackage = 'leaf'\n[[unit]]\ncheck = 'true # app'\ngate = true\nbudget_ms = 1000\npackage = 'app'\n[[unit]]\ncheck = 'true # tables'\nwhole_tables = true\ngate = true\nbudget_ms = 1000\npaths = ['loop/tables', 'copied', 'Cargo.toml']\n";
+const TABLE: &str = "---\ncheck = 'true # leaf'\ngate = true\nbudget_ms = 1000\npackage = 'leaf'\n---\ncheck = 'true # app'\ngate = true\nbudget_ms = 1000\npackage = 'app'\n---\ncheck = 'true # tables'\nwhole_tables = true\ngate = true\nbudget_ms = 1000\npaths = ['loop/tables', 'copied', 'Cargo.toml']\n";
 
 fn fixture() -> Repo {
     let repo = Repo::new();
-    repo.write("loop/tables/units.toml", TABLE);
+    repo.write_units(TABLE);
     repo.write("copied/empty.toml", "");
     repo.commit();
     let mut options = repo.options();
@@ -40,12 +40,12 @@ fn check(repo: &Repo, selected: &[&str], rerun: &[&str]) {
 #[test]
 fn row_addition_budget_and_command_changes_only_read_the_changed_row() {
     for edit in [
-        format!("{TABLE}[[unit]]\ncheck = 'true # spare'\ngate = true\nbudget_ms = 1000\npackage = 'spare'\n"),
+        format!("{TABLE}---\ncheck = 'true # spare'\ngate = true\nbudget_ms = 1000\npackage = 'spare'\n"),
         TABLE.replacen("budget_ms = 1000", "budget_ms = 1100", 1),
         TABLE.replace("true # leaf", "true # changed"),
     ] {
         let repo = fixture();
-        repo.write("loop/tables/units.toml", &edit);
+        repo.write_units(&edit);
         let own = if edit.contains("true # spare") { "true # spare" } else if edit.contains("true # changed") { "true # changed" } else { "true # leaf" };
         check(&repo, &[own, "true # tables"], &[own]);
     }
@@ -78,7 +78,7 @@ fn profile_and_global_setting_changes_refuse_every_old_receipt() {
         ("loop/tables/units.toml", format!("[settings.loop_exception]\nname = 'fixture'\nmeasured_ms = 31000\nheadroom_percent = 15\nreason = 'The fixture exercises global settings.'\n{TABLE}")),
     ] {
         let repo = fixture();
-        repo.write(path, &text);
+        if path.ends_with("units.toml") { repo.write_units(&text); } else { repo.write(path, &text); }
         let result = repo.gate();
         assert!(result.passed, "{result:?}");
         assert_eq!(result.cost.units_reused, 0, "{result:?}");
@@ -129,13 +129,13 @@ fn copied_rows_and_explicit_control_readers_keep_unrelated_receipts() {
 
 /// The loop exception as the table states it; the fixture's two loop rows measure 31000 ms.
 const LOOP_EXCEPTION: &str = "[settings.loop_exception]\nname = 'loop-fixture'\nmeasured_ms = 31000\nheadroom_percent = 15\nreason = 'Required correctness partitions exceed the ordinary bound.'\n";
-const LOOP_ROWS: &str = "[[unit]]\ncheck = 'true # first'\ngate = true\nbudget_ms = 32000\nmeasured_ms = 16000\npaths = ['loop']\n[[unit]]\ncheck = 'true # second'\ngate = true\nbudget_ms = 30000\nmeasured_ms = 15000\npaths = ['loop']\n";
+const LOOP_ROWS: &str = "---\ncheck = 'true # first'\ngate = true\nbudget_ms = 32000\nmeasured_ms = 16000\npaths = ['loop']\n---\ncheck = 'true # second'\ngate = true\nbudget_ms = 30000\nmeasured_ms = 15000\npaths = ['loop']\n";
 
 #[test]
 fn a_loop_exception_is_named_on_reuse_and_never_bounds_another_path() {
     let repo = Repo::new();
     let table = &format!("{LOOP_EXCEPTION}{LOOP_ROWS}");
-    repo.write("loop/tables/units.toml", table);
+    repo.write_units(table);
     let mut options = repo.options();
     options.budget = Duration::from_secs(30);
     for _ in 0..2 {
@@ -145,13 +145,13 @@ fn a_loop_exception_is_named_on_reuse_and_never_bounds_another_path() {
         assert_eq!(result.budget_ms, 131300);
     }
     repo.write("data/value", "input");
-    repo.write("loop/tables/units.toml", &table.replace("['loop']", "['data']"));
+    repo.write_units(&table.replace("['loop']", "['data']"));
     let errors = repo.units().budget_report().1;
     assert!(errors
         .iter()
         .any(|e| e.starts_with("data: blocking measurements sum to 31000 ms; ceiling 30000 ms")));
     for frozen in ["headroom_percent = 0", "headroom_percent = 26"] {
-        repo.write("loop/tables/units.toml", &table.replace("headroom_percent = 15", frozen));
+        repo.write_units(&table.replace("headroom_percent = 15", frozen));
         assert!(Units::load(repo.directory.path(), None).is_err(), "{frozen}");
     }
 }
@@ -165,13 +165,13 @@ fn a_measurement_rising_within_the_loop_bound_lands() {
             &format!("{}\nmeasured_ms = {ms}", (ms * 2).div_ceil(100) * 100),
         )
     };
-    repo.write("loop/tables/units.toml", &format!("{LOOP_EXCEPTION}{}", remeasured(15500)));
+    repo.write_units(&format!("{LOOP_EXCEPTION}{}", remeasured(15500)));
     assert_eq!(
         repo.units().budget_report().1,
         Vec::<String>::new(),
         "a true reading within the bound"
     );
-    repo.write("loop/tables/units.toml", &format!("{LOOP_EXCEPTION}{}", remeasured(25000)));
+    repo.write_units(&format!("{LOOP_EXCEPTION}{}", remeasured(25000)));
     assert!(
         repo.units().budget_report().1.iter().any(|e| e.starts_with("loop: ")),
         "a rise past the bound"
@@ -182,18 +182,18 @@ fn a_measurement_rising_within_the_loop_bound_lands() {
 fn a_row_every_path_runs_takes_at_most_a_tenth_of_the_path_bound() {
     let repo = Repo::new();
     let row = |ms: u64| {
-        format!("[[unit]]\ncheck = 'true # everywhere'\ngate = true\nbudget_ms = {}\nmeasured_ms = {ms}\npaths = ['.']\n", ms * 2)
+        format!("---\ncheck = 'true # everywhere'\ngate = true\nbudget_ms = {}\nmeasured_ms = {ms}\npaths = ['.']\n", ms * 2)
     };
-    repo.write("loop/tables/units.toml", &row(3000));
+    repo.write_units(&row(3000));
     assert_eq!(repo.units().budget_report().1, Vec::<String>::new());
-    repo.write("loop/tables/units.toml", &row(24000));
+    repo.write_units(&row(24000));
     let errors = repo.units().budget_report().1;
     assert!(
         errors.iter().any(|e| e.contains("true # everywhere") && e.contains("3000 ms")),
         "{errors:?}"
     );
-    let split = "[[unit]]\ncheck = 'true # whole'\ngate = false\npaths = ['.']\n";
-    repo.write("loop/tables/units.toml", &format!("{split}{}", row(1000)));
+    let split = "---\ncheck = 'true # whole'\ngate = false\npaths = ['.']\n";
+    repo.write_units(&format!("{split}{}", row(1000)));
     assert_eq!(
         repo.units().budget_report().1,
         Vec::<String>::new(),
@@ -204,10 +204,11 @@ fn a_row_every_path_runs_takes_at_most_a_tenth_of_the_path_bound() {
 #[test]
 fn changing_prepare_refuses_the_old_receipt_and_reports_the_failure() {
     let repo = fixture();
-    repo.write(
-        "loop/tables/units.toml",
-        &TABLE.replacen("check = 'true # leaf'", "check = 'true # leaf'\nprepare = 'exit 7'", 1),
-    );
+    repo.write_units(&TABLE.replacen(
+        "check = 'true # leaf'",
+        "check = 'true # leaf'\nprepare = 'exit 7'",
+        1,
+    ));
     let result = repo.gate();
     assert!(!result.passed, "{result:?}");
     assert!(result.failures.iter().any(|f| f.command == "exit 7"));
@@ -238,9 +239,8 @@ fn hourly_settings_select_the_policy_without_invalidating_blocking_checks() {
         "[settings.hourly_resources]\n\"true # leaf\" = ['build-directory']\n",
     ] {
         let repo = fixture();
-        let table =
-            fs::read_to_string(repo.directory.path().join("loop/tables/units.toml")).unwrap();
-        repo.write("loop/tables/units.toml", &(settings.to_string() + &table));
+        let table = repo.units_text();
+        repo.write_units(&(settings.to_string() + &table));
         let result = repo.gate();
         assert!(result.passed, "{result:?}");
         let commands: Vec<_> = result.passed_units.iter().map(|u| u.key.command.as_str()).collect();
@@ -251,11 +251,8 @@ fn hourly_settings_select_the_policy_without_invalidating_blocking_checks() {
         );
     }
     let repo = fixture();
-    let table = fs::read_to_string(repo.directory.path().join("loop/tables/units.toml")).unwrap();
-    repo.write(
-        "loop/tables/units.toml",
-        &("[settings]\nselection_margin_ms = 20000\n".to_string() + &table),
-    );
+    let table = repo.units_text();
+    repo.write_units(&("[settings]\nselection_margin_ms = 20000\n".to_string() + &table));
     let result = repo.gate();
     assert!(result.passed, "{result:?}");
     assert!(
@@ -264,5 +261,24 @@ fn hourly_settings_select_the_policy_without_invalidating_blocking_checks() {
             .iter()
             .any(|u| u.key.command == crate::receipt::component("true # leaf")),
         "blocking-setting seed must still widen"
+    );
+}
+
+#[test]
+fn direct_unit_directory_readers_follow_edits_without_widening_other_units() {
+    let repo = fixture();
+    repo.write(
+        "loop/tables/units/shard-coverage.toml",
+        "check = 'true # shard coverage'\ngate = true\nbudget_ms = 1000\npaths = ['loop/tables/units']\n",
+    );
+    repo.commit();
+    super::receipts::all(&repo);
+    let file = "loop/tables/units/row-000.toml";
+    let row = fs::read_to_string(repo.directory.path().join(file)).unwrap();
+    repo.write(file, &format!("{row}reason = 'An added case.'\n"));
+    check(
+        &repo,
+        &["true # leaf", "true # tables", "true # shard coverage"],
+        &["true # shard coverage"],
     );
 }

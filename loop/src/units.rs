@@ -1,7 +1,7 @@
 //! Units and their selection by changed path (LLP 1172.025 B1).
 //!
-//! A unit is a shell command. It is declared as a `[[unit]]` row of
-//! `loop/tables/units.toml`, or as any table with a `check` key in
+//! A unit is a shell command. It has its own file in
+//! `loop/tables/units/`, or is a table with a `check` key in
 //! `copied/*.toml`; a workspace package no unit names gets `cargo test -p`.
 use crate::process::{capture, shell, tail};
 use crate::work::count_selection;
@@ -17,8 +17,8 @@ mod budget;
 #[path = "units/legacy_tests.rs"]
 mod legacy;
 
-const UNITS: &str = "loop/tables/units.toml";
-pub(crate) const KEYS: &str = "whole_tables cargo_inputs check gate paths package block_on_dependency_change prepare reason requires unavailable_exit awaited budget_ms measured_ms max_format_files exclusive quiet warm builds build_prepare hourly_seconds tool_build publishes prebuilt simulator_slots";
+pub(crate) const SETTINGS: &str = "loop/tables/units.toml";
+const KEYS: &str = "whole_tables cargo_inputs check gate paths package block_on_dependency_change prepare reason requires unavailable_exit awaited budget_ms measured_ms readings_ms max_format_files exclusive quiet warm builds build_prepare hourly_seconds tool_build publishes prebuilt simulator_slots";
 
 type Command<'a> = (Option<&'a str>, &'a str);
 type CopySignature<'a> = [Option<&'a str>; 3];
@@ -45,6 +45,7 @@ pub struct Unit {
     pub hourly_seconds: Option<f64>,
     pub budget_ms: Option<u64>,
     pub measured_ms: Option<u64>,
+    readings_ms: Option<[u64; 5]>,
     pub max_format_files: Option<usize>,
     /// Hourly names held exclusively; `checkout` excludes every other command.
     #[serde(default)]
@@ -74,7 +75,7 @@ pub struct Unit {
     pub package: Option<String>,
     #[serde(default)]
     pub block_on_dependency_change: bool,
-    /// The copy table file that declares the unit, if any.
+    /// The file that declares the unit, if any.
     #[serde(skip)]
     pub(crate) source: Option<String>,
 }
@@ -103,6 +104,12 @@ impl Unit {
     pub(crate) fn hard_over(&self, cpu: u64, wall: u64) -> bool {
         let bound = self.price().saturating_mul(10);
         wall > 120000 || cpu > 5000 && cpu > bound
+    }
+
+    pub(crate) fn reads_unit_file(&self, path: &str) -> bool {
+        self.whole_tables
+            || self.source.as_deref() == Some(path)
+            || self.paths.iter().any(|p| p == "loop/tables/units")
     }
 
     /// True blocks; false is hourly. Discovery refuses a unit without one.
@@ -172,12 +179,22 @@ pub(crate) struct BudgetException {
     pub(crate) name: String,
     /// The loop's own rows' sum when the bound was stated.
     pub(crate) measured_ms: u64,
+    #[serde(default)]
+    grow: Vec<(u64, String)>,
     pub(crate) headroom_percent: u64,
     pub(crate) reason: String,
 }
 impl BudgetException {
+    fn effective_ms(&self) -> u64 {
+        self.measured_ms + self.grow.iter().map(|entry| entry.0).sum::<u64>()
+    }
+
     pub(crate) fn bound_ms(&self) -> u64 {
-        (self.measured_ms * (100 + self.headroom_percent)).div_ceil(100)
+        self.effective_ms().saturating_mul(100 + self.headroom_percent).div_ceil(100)
+    }
+
+    fn exceeded(&self, own: u64) -> String {
+        format!("loop: its own rows sum to {own} ms; bound {} ms ({} ms including growth + {}%); move a partition hourly, or append measured growth with a reason", self.bound_ms(), self.effective_ms(), self.headroom_percent)
     }
 }
 /// A row every path selects may measure a tenth of the per-path bound: every change pays it.
@@ -198,8 +215,6 @@ struct Settings {
 struct Declarations {
     #[serde(default)]
     settings: Settings,
-    #[serde(default)]
-    unit: Vec<toml::Value>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -259,9 +274,9 @@ impl Units {
         let (packages, build) = packages(root, deadline)?;
         let metadata_seconds = start.elapsed().as_secs_f64();
         let mut units = Vec::new();
-        let rows = read(root, UNITS)?.unwrap_or_default();
+        let rows = read(root, SETTINGS)?.unwrap_or_default();
         let rows: Declarations = toml::from_str(&rows)
-            .map_err(|e| format!("{UNITS}: {e}").replace("unknown field", "unknown key"))?;
+            .map_err(|e| format!("{SETTINGS}: {e}").replace("unknown field", "unknown key"))?;
         let settings = rows.settings;
         let selection_margin_ms = settings.selection_margin_ms.unwrap_or(30000);
         let simulator_limit =
@@ -276,39 +291,36 @@ impl Units {
             e.name.trim().is_empty()
                 || e.reason.trim().is_empty()
                 || e.measured_ms <= 30000
+                || e.grow.iter().any(|(ms, reason)| *ms == 0 || reason.trim().is_empty())
+                || e.grow
+                    .iter()
+                    .try_fold(e.measured_ms, |sum, (ms, _)| sum.checked_add(*ms))
+                    .is_none()
                 || !(1..=25).contains(&e.headroom_percent)
         }) {
-            return Err(format!("{UNITS}: settings need a named loop exception with reason, measured_ms over 30000 and headroom_percent within 1..=25"));
+            return Err(format!("{SETTINGS}: settings need a named loop exception with reason, measured_ms over 30000, positive grow entries with reasons, and headroom_percent within 1..=25"));
         }
-        for (index, row) in rows.unit.iter().enumerate() {
-            let at = format!("unit[{index}]");
-            let keys = row.as_table().into_iter().flat_map(|t| t.keys());
-            if let Some(key) = keys
-                .into_iter()
-                .find(|k| !KEYS.split_whitespace().any(|allowed| allowed == k.as_str()))
+        for file in toml_files(root, "loop/tables/units")? {
+            let id = file_unit(&file)
+                .filter(|n| !n.is_empty() && *n != "all")
+                .ok_or_else(|| format!("{file}: choose a unit name"))?;
+            let text = read(root, &file)?.ok_or_else(|| format!("{file}: disappeared"))?;
+            let row: toml::Table = toml::from_str(&text).map_err(|e| format!("{file}: {e}"))?;
+            if let Some(key) =
+                row.keys().find(|k| !KEYS.split_whitespace().any(|allowed| allowed == k.as_str()))
             {
-                let keys = KEYS.replace(' ', ", ");
-                return Err(format!("{UNITS}#{at}: unknown key {key:?}; the keys are {keys}"));
+                return Err(format!("{file}: unknown key {key:?}; see loop/README.md"));
             }
-            units.push(unit(UNITS, &at, row, measuring, &settings)?);
+            units.push(unit(&file, id.into(), &toml::Value::Table(row), measuring, &settings)?);
         }
-        let mut copies = Vec::new();
-        if let Ok(entries) = std::fs::read_dir(root.join("copied")) {
-            for entry in entries {
-                let name = entry.map_err(|e| format!("copied: {e}"))?.file_name();
-                let toml = name.to_str().filter(|n| n.ends_with(".toml"));
-                copies.extend(toml.map(|n| format!("copied/{n}")));
-            }
-        }
-        copies.sort();
         let mut copy_rows = BTreeMap::new();
-        for file in copies {
+        for file in toml_files(root, "copied")? {
             let text = read(root, &file)?.unwrap_or_default();
             let table: toml::Value = toml::from_str(&text).map_err(|e| format!("{file}: {e}"))?;
             let mut rows = Vec::new();
             visit("", &table, &mut rows);
             for (at, row) in &rows {
-                units.push(unit(&file, at, row, measuring, &settings)?);
+                units.push(unit(&file, format!("{file}#{at}"), row, measuring, &settings)?);
             }
             copy_rows.insert(file, rows);
         }
@@ -489,6 +501,7 @@ impl Units {
 
     pub(crate) fn undeclared(&self, path: &str, prose: &impl Fn(&str) -> bool) -> bool {
         !crate::receipt::partial(path)
+            && file_unit(path).is_none()
             && !["pieces.toml", "owners.toml"].contains(&path)
             && !self
                 .owner(path)
@@ -631,16 +644,20 @@ pub(crate) fn visit(at: &str, value: &toml::Value, rows: &mut Vec<(String, toml:
 
 fn unit(
     file: &str,
-    at: &str,
+    id: String,
     table: &toml::Value,
     measuring: bool,
     settings: &Settings,
 ) -> Result<Unit, String> {
-    let id = format!("{file}#{at}");
     let mut unit: Unit = table.clone().try_into().map_err(|e| format!("{id}: {e}"))?;
     unit.tool_build = unit.tool_build.or_else(|| settings.hourly_tools.get(&unit.check).cloned());
     unit.id = id.clone();
-    unit.source = file.starts_with("copied/").then(|| file.to_string());
+    unit.source = Some(file.to_string());
+    if !measuring && unit.readings_ms.is_some_and(|ms| ms.into_iter().max() != unit.measured_ms) {
+        return Err(format!(
+            "{id}: readings_ms maximum must equal measured_ms; remeasure the unit"
+        ));
+    }
     for path in unit.paths.iter_mut().filter(|p| *p != ".") {
         validate_path(path).map_err(|e| format!("{id}: {e}"))?;
         *path = path.trim_end_matches('/').to_string();
@@ -747,13 +764,40 @@ fn packages(root: &Path, deadline: Option<Instant>) -> Result<Packages, String> 
     Ok((packages, build))
 }
 
+fn toml_files(root: &Path, directory: &str) -> Result<Vec<String>, String> {
+    let mut files = Vec::new();
+    match std::fs::read_dir(root.join(directory)) {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = entry.map_err(|e| format!("{directory}: {e}"))?;
+                let name = entry.file_name();
+                if let Some(name) = name.to_str().filter(|n| n.ends_with(".toml")) {
+                    if !entry.file_type().map_err(|e| e.to_string())?.is_file() {
+                        return Err(format!("{directory}/{name}: use a regular file"));
+                    }
+                    files.push(format!("{directory}/{name}"));
+                }
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => return Err(format!("{directory}: {e}")),
+    }
+    files.sort();
+    Ok(files)
+}
+
+pub(crate) fn file_unit(path: &str) -> Option<&str> {
+    let name = path.strip_prefix("loop/tables/units/")?.strip_suffix(".toml")?;
+    (!name.contains('/')).then_some(name)
+}
+
 /// A change to one of these can affect any unit.
 pub(crate) fn control(path: &str) -> bool {
     let files = ["Cargo.lock", "rust-toolchain", "rust-toolchain.toml", "package.json", "bun.lock"];
     files.contains(&path)
         || path.starts_with(".cargo/")
         || ["scripts/gate", "scripts/hourly", "scripts/queue"].contains(&path)
-        || (path.starts_with("loop/tables/") && path != UNITS)
+        || (path.starts_with("loop/tables/") && path != SETTINGS && file_unit(path).is_none())
 }
 
 fn inherited(value: &toml::Value, keys: &mut BTreeSet<String>) {

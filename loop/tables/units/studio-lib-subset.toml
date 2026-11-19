@@ -1,0 +1,13 @@
+check = "cargo test -p exact-studio --lib -- --skip hourly_"
+
+gate = true
+
+package = "exact-studio"
+
+paths = ["studio", "session/host", "session/src", "apps/notes"]
+
+reason = "Exact Studio's board on the engine host over the notes app, and the five seeded boards its check refuses."
+
+measured_ms = 938
+
+budget_ms = 1900

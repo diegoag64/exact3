@@ -1,0 +1,13 @@
+check = "cargo test -p exact-loop --lib hourly::artifact_tests -- --skip hourly::artifact_tests::dispatcher_law_counts_commands_and_artifacts_at_eightfold_sizes"
+
+gate = true
+
+paths = ["loop", "tools/browser/cargo.rs"]
+
+measured_ms = 14281
+
+budget_ms = 28600
+
+# Mac figures retained until this partition is remeasured there.
+
+reason = "Direct artifacts, build ownership and guards, one counted dispatch, quiet processor budgets and host worker settings retain their failure seeds in the blocking loop selection."

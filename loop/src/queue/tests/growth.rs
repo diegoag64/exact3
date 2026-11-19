@@ -158,24 +158,6 @@ fn union_scalar_format_seed_is_invalid_toml() {
 }
 
 #[test]
-fn union_units_collapse_headers_and_can_accept_hybrids() {
-    let a = "[[unit]]\ncheck='true'\ngate=true\npaths=['leaf']\nbudget_ms=100\nmeasured_ms=50\n";
-    let b = "[[unit]]\ncheck='false'\ngate=false\npaths=['spare']\n";
-    let (repo, _) = branches("loop/tables/units.toml", "", a, b);
-    let tree = git(repo.directory.path(), &["merge-tree", "--write-tree", "main", "HEAD"]).unwrap();
-    let text =
-        git(repo.directory.path(), &["show", &format!("{tree}:loop/tables/units.toml")]).unwrap();
-    repo.write("loop/tables/units.toml", &text);
-    let error = crate::units::Units::load(repo.directory.path(), None).err().unwrap();
-    assert!(error.contains("duplicate key"), "{error}");
-    // Interleaved duplicate fields refuse, but a valid hybrid silently changes a command's inputs.
-    repo.write("loop/tables/units.toml", &format!("{a}check='false'\n{b}"));
-    assert!(crate::units::Units::load(repo.directory.path(), None).is_err());
-    repo.write("loop/tables/units.toml", &a.replace("['leaf']", "['spare']"));
-    assert!(crate::units::Units::load(repo.directory.path(), None).is_ok());
-}
-
-#[test]
 fn union_apple_scalar_edits_duplicate_keys() {
     let before = "applier_lines=10\nswift_lines=20\n";
     let (repo, _) = branches(
@@ -202,4 +184,69 @@ fn a_fold_alone_lands_through_the_queue() {
     assert!(result.passed, "{result:?}");
     let merged = git(repo.directory.path(), &["show", "main:pieces.toml"]).unwrap();
     assert_eq!(crate::pieces::ceilings(&merged).unwrap()["leaf"], 12);
+}
+
+#[test]
+fn replay_and_exception_growth_refuse_a_fold_with_a_surviving_entry() {
+    let replay = "[shared_writers]\nceiling = 5\ngrow = []\n\n[seconds]\nceiling = 10\n";
+    let exception = "[settings.loop_exception]\nname = 'fixture'\nmeasured_ms = 40000\nheadroom_percent = 10\nreason = 'fixture'\n";
+    for (path, original, entry, changed, larger) in [
+        (
+            "loop/src/hourly/replay-ceilings.toml",
+            replay,
+            "[2, 'retained']",
+            "ceiling = 10",
+            "ceiling = 12",
+        ),
+        (
+            "loop/tables/units.toml",
+            exception,
+            "[2, 'retained']",
+            "measured_ms = 40000",
+            "measured_ms = 40002",
+        ),
+    ] {
+        let with = |entries: &str| format!("{original}grow = [\n{entries}]\n");
+        let base = with(&format!("  {entry},\n"));
+        let folded = with("").replace(changed, larger);
+        let edited = base.replace("retained", "reworded");
+        let appended = with(&format!("  {entry},\n  {},\n", entry.replace("retained", "new")));
+        for (left, right) in [
+            (&folded, &edited),
+            (&edited, &folded),
+            (&folded, &appended),
+            (&appended, &folded),
+            (&appended, &appended),
+        ] {
+            let (repo, options) = branches(path, &base, left, right);
+            let root = repo.directory.path();
+            let before = git(root, &["rev-parse", "main"]).unwrap();
+            let result = submit_with(&options, |_, _| panic!("damaged bounds reached the gate"));
+            assert!(!result.passed && result.gate.is_none(), "{result:?}");
+            assert!(result.failures[0].reason.contains(path), "{result:?}");
+            assert_eq!(git(root, &["rev-parse", "main"]).unwrap(), before);
+        }
+    }
+}
+
+#[test]
+fn recorded_timings_refuse_two_remeasurements_of_one_command() {
+    let file = crate::hourly::timings::FILE;
+    let row = |seconds, builds| {
+        format!("{{\"command\":\"fixture\",\"seconds\":{seconds},\"build_seconds\":{builds}}}\n")
+    };
+    for (left, right) in [(row(3, 1), row(1, 3)), (row(1, 3), row(3, 1))] {
+        let (repo, options) = branches(file, &row(1, 1), &left, &right);
+        let root = repo.directory.path();
+        let before = git(root, &["rev-parse", "main"]).unwrap();
+        let result = submit_with(&options, |_, _| panic!("duplicate timings reached the gate"));
+        let reason = &result.failures[0].reason;
+        assert!(
+            reason.contains("fixture")
+                && reason.contains(&format!("{file}:1"))
+                && reason.contains(&format!("{file}:2")),
+            "{result:?}"
+        );
+        assert_eq!(git(root, &["rev-parse", "main"]).unwrap(), before);
+    }
 }

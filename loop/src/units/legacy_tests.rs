@@ -35,6 +35,9 @@ impl<'a> Walk<'a> {
     }
 
     fn reads(&self, unit: &Unit, path: &str) -> bool {
+        if super::file_unit(path).is_some() {
+            return unit.reads_unit_file(path);
+        }
         let mut packages: BTreeSet<_> = unit.package.as_deref().into_iter().collect();
         if let Some(name) = unit.package.as_deref().filter(|_| unit.block_on_dependency_change) {
             packages.extend(self.dependencies(name));
@@ -56,6 +59,7 @@ impl<'a> Walk<'a> {
 
     fn declared(&self, path: &str) -> bool {
         partial(path)
+            || super::file_unit(path).is_some()
             || matches!(path, "pieces.toml" | "owners.toml")
             || self
                 .owner(path)
@@ -212,9 +216,8 @@ impl<'a> Walk<'a> {
                     common.into_iter().partition(|i| !everywhere.contains(i));
                 common = wide;
                 own = self.price(&local);
-                let bound = (e.measured_ms * (100 + e.headroom_percent)).div_ceil(100);
-                if own > bound {
-                    errors.push(format!("loop: its own rows sum to {own} ms; bound {bound} ms ({} ms + {}%); move a partition hourly, or restate measured_ms with a reason", e.measured_ms, e.headroom_percent));
+                if own > e.bound_ms() {
+                    errors.push(e.exceeded(own));
                 }
             }
             let sum = self.price(&common);
@@ -225,7 +228,7 @@ impl<'a> Walk<'a> {
             cases.push((path, sum + own));
         }
         for unit in &self.0.units {
-            if let Some(file) = &unit.source {
+            if let Some(file) = unit.source.as_ref().filter(|_| unit.id.starts_with("copied/")) {
                 let sum = self.price(&self.copied(file, &unit.id[file.len() + 1..]));
                 if sum > margin {
                     errors.push(format!("{}: copied declaration selects {sum} measured ms; ceiling 30000 ms; margin {margin} ms; split its blocking subset", unit.id));

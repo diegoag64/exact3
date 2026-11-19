@@ -1,0 +1,13 @@
+builds = "The script can compile generated app or oracle products through Cargo."
+
+check = "bun trials/web-copy-cut/run.mjs"
+
+exclusive = ["browser", "bun-install", "build:trial:web-copy-cut"]
+
+prepare = "bun install --frozen-lockfile"
+
+gate = false
+
+paths = ["trials/web-copy-cut", "web", "apps/hello", "apps/web-fixture/counter", "apps/web-fixture/products", "host/web-js", "host/web"]
+
+reason = "Step 2a rebuilds the cut copy and compares the same browser cases over twenty cold loads per document."

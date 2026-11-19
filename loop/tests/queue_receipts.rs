@@ -77,7 +77,7 @@ fn a_failed_qualification_prints_the_saved_unit_verdict() {
     let cache = tempfile::tempdir().unwrap();
     let root = repo.path();
     support::isolate_cargo(root);
-    fs::create_dir_all(root.join("loop/tables")).unwrap();
+    fs::create_dir_all(root.join("loop/tables/units")).unwrap();
     fs::write(root.join(".gitignore"), "target/\n").unwrap();
     fs::write(root.join("input"), "before\n").unwrap();
     fs::write(
@@ -93,12 +93,11 @@ fn a_failed_qualification_prints_the_saved_unit_verdict() {
         "echo first-fixture-failure \"$PWD/input\"; exit 7",
         "echo second-fixture-failure \"$HOME/private-fixture\"; exit 8",
     ];
-    fs::write(
-        root.join("loop/tables/units.toml"),
-        rows.iter().map(|check| format!(
-            "[[unit]]\ncheck = {check:?}\ngate = true\npaths = ['input']\nbudget_ms = 100\nmeasured_ms = 50\n"
-        )).collect::<String>(),
-    ).unwrap();
+    for (i, check) in rows.iter().enumerate() {
+        fs::write(root.join(format!("loop/tables/units/row-{i}.toml")),
+            format!("check = {check:?}\ngate = true\npaths = ['input']\nbudget_ms = 100\nmeasured_ms = 50\n"),
+        ).unwrap();
+    }
     let deny = cache.path().join("deny.txt");
     fs::write(&deny, "# fixture rules\n").unwrap();
     git(root, &["init", "-q", "-b", "main"]);
@@ -269,23 +268,22 @@ fn queue_timing(record: &serde_json::Value, verdict: &serde_json::Value) -> Resu
     Ok(())
 }
 
-const PATH_ROWS: &str = r#"[[unit]]
-check = 'test -s app/src/lib.rs'
+const APP_UNIT: &str = "loop/tables/units/app-check.toml";
+const PATH_ROW: &str = r#"check = 'test -s app/src/lib.rs'
 gate = true
 budget_ms = 1000
 measured_ms = 500
 paths = ['app/src/lib.rs']
 "#;
 
-const FIXTURE_ROWS: &str = r#"[[unit]]
-check = 'test -s app/src/lib.rs'
+const APP_ROW: &str = r#"check = 'test -s app/src/lib.rs'
 gate = true
 budget_ms = 1000
 measured_ms = 500
 package = "app"
+"#;
 
-[[unit]]
-check = 'test -s loop/src/lib.rs'
+const LOOP_ROW: &str = r#"check = 'test -s loop/src/lib.rs'
 gate = true
 budget_ms = 1000
 measured_ms = 500
@@ -311,7 +309,8 @@ struct LandingFixture {
 
 impl LandingFixture {
     fn new() -> Self {
-        Self::with_inputs(FIXTURE_ROWS, |fixture| {
+        Self::with_inputs(APP_ROW, |fixture| {
+            fixture.write("loop/tables/units/loop-check.toml", LOOP_ROW);
             fixture.write("Cargo.toml", "[workspace]\nmembers = ['app', 'loop']\nresolver = '2'\n");
             fixture.write("Cargo.lock", FIXTURE_LOCK);
             for (directory, package) in [("app", "app"), ("loop", "fixture-loop")] {
@@ -327,15 +326,15 @@ impl LandingFixture {
     }
 
     fn with_path_inputs() -> Self {
-        Self::with_inputs(PATH_ROWS, |_| {})
+        Self::with_inputs(PATH_ROW, |_| {})
     }
 
-    fn with_inputs(rows: &str, write_inputs: impl FnOnce(&Self)) -> Self {
+    fn with_inputs(row: &str, write_inputs: impl FnOnce(&Self)) -> Self {
         let fixture = Self { directory: tempfile::tempdir().unwrap() };
         let root = fixture.root();
         support::isolate_cargo(root);
         fixture.write(".gitignore", "target/\n");
-        fixture.write("loop/tables/units.toml", rows);
+        fixture.write(APP_UNIT, row);
         fixture.write("app/src/lib.rs", "pub fn value() -> u8 { 1 }\n");
         write_inputs(&fixture);
         fixture.write(
@@ -449,7 +448,7 @@ fn qualification_reuses_each_kind_of_same_tree_edit() {
     for (case, path, text, selected) in [
         ("crate", "app/src/lib.rs", "pub fn value() -> u8 { 2 }\n".to_string(), 1),
         ("loop", "loop/src/lib.rs", "pub fn value() -> u8 { 2 }\n".to_string(), 1),
-        ("table", "loop/tables/units.toml", FIXTURE_ROWS.replace("1000", "1200"), 2),
+        ("unit file", APP_UNIT, APP_ROW.replace("1000", "1200"), 1),
         (
             "workspace",
             "Cargo.toml",
@@ -515,13 +514,13 @@ fn qualification_refuses_receipts_for_changed_inputs_and_commands() {
         (
             "app/src/lib.rs",
             "pub fn value() -> u8 { 3 }\n".to_string(),
-            "loop/tables/units.toml#unit[0]",
+            "app-check",
             "re-run: inputs",
         ),
         (
-            "loop/tables/units.toml",
-            FIXTURE_ROWS.replace("test -s app", "test -r app"),
-            "loop/tables/units.toml#unit[0]",
+            APP_UNIT,
+            APP_ROW.replace("test -s app", "test -r app"),
+            "app-check",
             "re-run: command, inputs",
         ),
     ] {
@@ -572,20 +571,18 @@ fn landing_work(
 
 #[test]
 fn queue_work_after_main_moves_is_bounded_by_changed_inputs() {
-    let affected = "loop/tables/units.toml#unit[2]";
-    let second = "loop/tables/units.toml#unit[3]";
-    let substituted = "loop/tables/units.toml#unit[4]";
+    let affected = "data-0";
+    let second = "data-1";
+    let substituted = "data-2";
     for (selected, seed) in [(8, None), (64, None), (8, Some(second)), (8, Some(substituted))] {
         let fixture = LandingFixture::new();
-        let mut rows = FIXTURE_ROWS.to_string();
         for index in 0..selected - 2 {
             let path = format!("data/input-{index}");
             fixture.write(&path, "original\n");
-            rows.push_str(&format!(
-                "\n[[unit]]\ncheck = 'test -s {path}'\ngate = true\npaths = [{path:?}]\nbudget_ms = 1000\nmeasured_ms = 500\n"
+            fixture.write(&format!("loop/tables/units/data-{index}.toml"), &format!(
+                "check = 'test -s {path}'\ngate = true\npaths = [{path:?}]\nbudget_ms = 1000\nmeasured_ms = 500\n"
             ));
         }
-        fixture.write("loop/tables/units.toml", &rows);
         let base = fixture.commit(fixture.root());
         git(fixture.root(), &["update-ref", "refs/heads/main", &base]);
         fixture.write(
@@ -833,8 +830,8 @@ fn blocking_queue_verified_tree_refuses_an_ignored_input() {
         .join("integration");
     fs::write(integration.join("app/generated.txt"), "fixture\n").unwrap();
     fixture.write(
-        "loop/tables/units.toml",
-        &format!("{PATH_ROWS}\n[[unit]]\ncheck = 'test ! -e app/generated.txt || grep -qx fixture app/generated.txt'\ngate = true\nbudget_ms = 1000\nmeasured_ms = 500\npaths = ['app/generated.txt']\n"),
+        "loop/tables/units/generated.toml",
+        "check = 'test ! -e app/generated.txt || grep -qx fixture app/generated.txt'\ngate = true\nbudget_ms = 1000\nmeasured_ms = 500\npaths = ['app/generated.txt']\n",
     );
     fixture.write("app/src/lib.rs", "pub fn value() -> u8 { 2 }\n");
     fixture.commit(fixture.root());
@@ -879,8 +876,8 @@ fn only_declared_paths_used_by_blocking_rows_add_ignored_files() {
         fixture.write("data/trial/generated.txt", "hourly preparation\n");
         let package = if shared { "package = 'app'\n" } else { "" };
         fixture.write(
-            "loop/tables/units.toml",
-            &format!("{FIXTURE_ROWS}\n[[unit]]\ncheck = 'true'\ngate = false\npaths = ['data/trial']\n{package}"),
+            "loop/tables/units/trial.toml",
+            &format!("check = 'true'\ngate = false\npaths = ['data/trial']\n{package}"),
         );
         fixture.write("app/src/lib.rs", "pub fn value() -> u8 { 2 }\n");
         fixture.commit(fixture.root());

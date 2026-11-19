@@ -1,0 +1,15 @@
+check = "cargo test -p exact-explore"
+
+gate = true
+
+budget_ms = 500
+
+measured_ms = 210
+
+package = "exact-explore"
+
+paths = ["model/golden/mutation.schedule"]
+
+reason = "It includes a golden schedule from the model."
+
+readings_ms = [136, 110, 210, 113, 130]

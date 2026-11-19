@@ -2,7 +2,17 @@ use std::{fs, path::Path, process::Command};
 
 pub fn assert_ignored_shards(root: &Path, prefix: &str, except: &[&str]) {
     let started = std::time::Instant::now();
-    let table = fs::read_to_string(root.join("loop/tables/units.toml")).unwrap();
+    let mut files: Vec<_> = fs::read_dir(root.join("loop/tables/units"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "toml"))
+        .collect();
+    files.sort();
+    let table = files
+        .iter()
+        .map(|path| fs::read_to_string(path).unwrap())
+        .collect::<Vec<_>>()
+        .join("\n");
     let prefix = format!("check = \"{prefix} -- ");
     let list = |args: &[&str]| -> Vec<String> {
         let output = Command::new(std::env::current_exe().unwrap())

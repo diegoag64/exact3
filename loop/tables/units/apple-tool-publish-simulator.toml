@@ -1,0 +1,15 @@
+check = "cargo test -p exact-apple-tool --test hourly_prebuild -- --ignored --exact simulator_catalogue"
+
+builds = "Prepares the simulator archives once for tests that link or stage their own bundles."
+
+exclusive = ["cache:apple-simulator", "build:apple-catalogue"]
+
+publishes = "cache:apple-simulator"
+
+gate = false
+
+paths = ["apple", "engine", "scene"]
+
+requires = ["xcrun --sdk iphonesimulator --show-sdk-path"]
+
+reason = "The simulator archive publisher stamps the catalogue after compiling against the simulator SDK. It needs no device lease."

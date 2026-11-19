@@ -7,11 +7,6 @@ array = "piece"
 key = "path"
 
 [[shared]]
-file = "loop/tables/units.toml"
-array = "unit"
-key = "package"
-
-[[shared]]
 file = "owners.toml"
 array = "owner"
 key = "path"

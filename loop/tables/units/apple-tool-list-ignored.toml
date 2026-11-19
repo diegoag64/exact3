@@ -1,0 +1,19 @@
+check = "cargo test -p exact-apple-tool --test list -- --ignored"
+
+exclusive = ["simulator"]
+
+prebuilt = ["cache:apple-simulator"]
+
+gate = false
+
+package = "exact-apple-tool"
+
+paths = ["apple", "scene", "engine/interim", "apps/apple-list"]
+
+requires = ["xcrun --find simctl"]
+
+reason = "The list fixture on a dedicated simulator: pages asked at a hand-built UITableView's offsets over a drag and a fling, one wake for the debounce, none after the search closes or while idle for five seconds; three seeds refused. It reads the published simulator catalogue."
+
+measured_ms = 288000
+
+budget_ms = 576000

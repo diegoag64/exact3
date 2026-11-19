@@ -1,0 +1,15 @@
+check = "cargo test -p exact-apple-tool --test hourly_prebuild -- --ignored --exact device_catalogue"
+
+builds = "Prepares the device archives once for tests that link or stage their own bundles."
+
+exclusive = ["cache:apple-device", "build:apple-catalogue"]
+
+publishes = "cache:apple-device"
+
+gate = false
+
+paths = ["apple", "engine", "scene"]
+
+requires = ["xcrun --sdk iphoneos --show-sdk-path"]
+
+reason = "The unsigned device archive publisher stamps the catalogue after compiling against the iPhone SDK."

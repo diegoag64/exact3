@@ -1,0 +1,11 @@
+exclusive = ["build-directory"]
+
+check = "cargo test -p exact-engine-shell"
+
+gate = false
+
+package = "exact-engine-shell"
+
+paths = ["tools/browser/cargo.rs", "engine/shell", "engine/host", "engine/slice", "engine/interim", "engine/api", "apps/notes", "apps/web-fixture", "apps/hello", "explore-runner", "runner", "semantics/corpus/shell"]
+
+reason = "Full copied-runner comparisons, 2,338 asynchronous and 36 instance schedules with four ownership mutations run hourly; bounded door, demand, refusal and delivered-slice comparisons block."

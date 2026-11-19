@@ -1,7 +1,7 @@
 # Gate commands without a Cargo test harness must state their acceptance path.
 # A row is named by its control file and its exact check command; a default unit by `unit = "default:<package>"`.
 [[exemption]]
-file = "loop/tables/units.toml"
+file = "loop/tables/units/scene-navigation.toml"
 check = "env RUSTFLAGS='--cfg exact_native --cfg exact_typography' cargo test -p exact-scene --test navigation -- --exact presented_stack::cold_and_live_tab_urls_publish_the_router_stack presented_stack::first_second_and_opening_the_current_url_publish_no_extra_revision"
 reason = "The environment selects the native catalogue. The blocking harness refuses a duplicate revision, and the hourly partition runs the selected-stack mutations through the same assertion."
 
@@ -16,21 +16,21 @@ check = "cargo run -p contract-difftest -- gate"
 reason = "Runs the recorded differential corpus through cargo run; expectation mismatches fail the command."
 
 [[exemption]]
-file = "loop/tables/units.toml"
+file = "loop/tables/units/caltrain-logic.toml"
 check = "cargo test -p caltrain-logic"
 reason = "Its library declares test = false; no Cargo test harness executes a seeded test."
 
 [[exemption]]
-file = "loop/tables/units.toml"
+file = "loop/tables/units/hello-data.toml"
 check = "cargo test -p hello-data"
 reason = "Its library declares test = false; no Cargo test harness executes a seeded test."
 
 [[exemption]]
-file = "loop/tables/units.toml"
+file = "loop/tables/units/session-verify-api-doc.toml"
 check = "cargo test -p exact-session-verify-api --doc"
 reason = "Rustdoc compiles its one compile-fail example rather than running a Rust test harness; the example is seen failing when `Proof`'s field is made public, and explicit_doctest_rows_refuse_executable_and_compile_fail_mutations seeds both refusal paths through the gate."
 
 [[exemption]]
-file = "loop/tables/units.toml"
+file = "loop/tables/units/markdown-doc.toml"
 check = "cargo test -p exact-markdown --doc --no-fail-fast"
 reason = "Rustdoc compiles examples rather than a Rust test harness; explicit_doctest_rows_refuse_executable_and_compile_fail_mutations seeds both refusal paths through the gate."

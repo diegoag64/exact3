@@ -1,0 +1,13 @@
+builds = "The standalone trial compiles in its own workspace and target directory."
+
+exclusive = ["build:trial:single-source"]
+
+check = "cd trials/single-source && bun test compiler.test.mjs boundaries.test.mjs"
+
+prepare = "cd trials/single-source && bun install --frozen-lockfile && bun compiler.mjs && cargo build -p single-source-trial"
+
+gate = false
+
+paths = ["trials"]
+
+reason = "A standalone trial outside the workspace; generate its targets and build its native transport before the tests."

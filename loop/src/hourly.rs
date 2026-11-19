@@ -536,14 +536,19 @@ fn prepare_shared(
     (plans, false)
 }
 
+pub(crate) mod timings;
+
 fn jobs_for(units: &Units, commands: &[Command]) -> Vec<schedule::Job> {
-    let mut recorded: Vec<schedule::Job> =
-        serde_json::from_str(include_str!("hourly/recorded.json"))
-            .expect("recorded scheduling fixture");
-    recorded.extend(
-        serde_json::from_str::<Vec<schedule::Job>>(include_str!("hourly/recorded-additions.json"))
-            .expect("supplemental scheduling fixture"),
-    );
+    let recorded =
+        timings::Timings::parse(timings::RECORDED, || {}).expect("recorded scheduling timings");
+    jobs_with_timings(units, commands, &recorded)
+}
+
+fn jobs_with_timings(
+    units: &Units,
+    commands: &[Command],
+    recorded: &timings::Timings,
+) -> Vec<schedule::Job> {
     let publishers: std::collections::BTreeMap<_, _> = commands
         .iter()
         .enumerate()
@@ -554,6 +559,7 @@ fn jobs_for(units: &Units, commands: &[Command]) -> Vec<schedule::Job> {
         .map(|c| {
             let unit = unit_for(units, c);
             schedule::Job {
+                #[cfg(test)]
                 command: c.command.clone(),
                 simulator_limit: units.simulator_limit,
                 reads: unit.map_or_else(Vec::new, |u| u.prebuilt.clone()),
@@ -565,10 +571,12 @@ fn jobs_for(units: &Units, commands: &[Command]) -> Vec<schedule::Job> {
                     .collect(),
                 simulator_slots: unit.and_then(|u| u.simulator_slots).unwrap_or(1),
                 seconds: unit.and_then(|u| u.hourly_seconds).unwrap_or_else(|| {
-                    recorded.iter().rev().find(|j| j.command == c.command).map_or_else(
-                        || unit.and_then(|u| u.measured_ms).unwrap_or(0) as f64 / 1000.0,
-                        |j| j.seconds,
-                    )
+                    recorded
+                        .get(&c.command, unit.and_then(|u| u.build_prepare.as_deref()))
+                        .map_or_else(
+                            || unit.and_then(|u| u.measured_ms).unwrap_or(0) as f64 / 1000.0,
+                            |j| j.seconds,
+                        )
                 }),
                 exclusive: units
                     .units

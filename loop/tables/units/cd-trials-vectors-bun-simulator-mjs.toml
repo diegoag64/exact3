@@ -1,0 +1,15 @@
+builds = "The standalone trial compiles in its own workspace and target directory."
+
+check = "cd trials/vectors && bun simulator.mjs"
+
+exclusive = ["bun-install","simulator","build:trial:vectors"]
+
+prepare = "bun install --frozen-lockfile"
+
+gate = false
+
+paths = ["trials/vectors"]
+
+requires = ["xcrun --find simctl"]
+
+reason = "The vector view against Chrome's raster and a hand-built view on two simulators it creates and deletes (2x and 3x, light and dark), with its four drawing seeds (LLP 1177.019)."

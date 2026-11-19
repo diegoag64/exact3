@@ -56,26 +56,25 @@ mod platform_tests {
     #[test]
     fn real_shell_resources_quiet_failure_and_tree_writes_use_the_same_runner() {
         let repo = Repo::new();
-        repo.write(
-            "loop/tables/units.toml",
+        repo.write_units(
             r#"
-[[unit]]
+---
 check = "mkdir -p target && mkdir target/held && rmdir target/held && exit 7"
 gate = false
 paths = ["leaf"]
 exclusive = ["cache:held"]
-[[unit]]
+---
 check = "mkdir -p target && mkdir target/held && rmdir target/held && touch target/completed"
 gate = false
 paths = ["leaf"]
 exclusive = ["cache:held"]
 quiet = true
-[[unit]]
+---
 check = "mkdir -p target && mkdir target/held && rmdir target/held && touch target/completed"
 gate = false
 paths = ["leaf"]
 exclusive = ["cache:second"]
-[[unit]]
+---
 check = "test ! -d target/held"
 gate = false
 paths = ["leaf"]
@@ -110,10 +109,9 @@ quiet = true
             2
         );
         assert!(record.processor_seconds > 0.0);
-        repo.write(
-            "loop/tables/units.toml",
+        repo.write_units(
             r#"
-[[unit]]
+---
 check = "echo changed >> leaf/src/lib.rs"
 gate = false
 paths = ["leaf"]
@@ -141,16 +139,15 @@ mod warm_tests {
             "leaf/src/main.rs",
             "fn main() { std::fs::write(\"target/warm-observed\", \"ready\").unwrap(); }\n",
         );
-        repo.write(
-            "loop/tables/units.toml",
+        repo.write_units(
             r#"
-[[unit]]
+---
 check = "cargo build --offline --workspace --bins --tests"
 gate = false
 paths = ["."]
 quiet = true
 warm = true
-[[unit]]
+---
 check = "target/debug/warm-tool"
 gate = false
 paths = ["leaf"]
@@ -162,16 +159,15 @@ paths = ["leaf"]
         assert!(record.passed, "{record:?}");
         assert!(repo.directory.path().join("target/warm-observed").exists());
         assert_eq!(record.commands.iter().filter(|c| c.command.ends_with("/warm-tool")).count(), 1);
-        repo.write(
-            "loop/tables/units.toml",
+        repo.write_units(
             r#"
-[[unit]]
+---
 check = "cargo build --offline --manifest-path absent/Cargo.toml"
 gate = false
 paths = ["."]
 quiet = true
 warm = true
-[[unit]]
+---
 check = "touch target/continued"
 gate = false
 paths = ["leaf"]
@@ -215,22 +211,21 @@ mod resource_tests {
     #[test]
     fn a_ready_publisher_precedes_a_reader_of_its_write_resource() {
         let repo = Repo::new();
-        repo.write(
-            "loop/tables/units.toml",
+        repo.write_units(
             r#"
-[[unit]]
+---
 check = "cargo test --offline -p leaf --lib -- --exact archive"
 gate = false
 paths = ["leaf"]
 publishes = "cache:archive"
 exclusive = ["cache:archive"]
-[[unit]]
+---
 check = "cargo test --offline -p leaf --lib -- --exact resident"
 gate = false
 paths = ["leaf"]
 publishes = "cache:resident"
 exclusive = ["cache:archive", "cache:resident"]
-[[unit]]
+---
 check = "cargo test --offline -p leaf --lib -- --exact use_archive"
 gate = false
 paths = ["leaf"]
@@ -287,21 +282,20 @@ fn read_again() {
 }
 "#,
         );
-        repo.write(
-            "loop/tables/units.toml",
+        repo.write_units(
             r#"
-[[unit]]
+---
 check = "cargo test --offline -p leaf --lib -- --ignored --exact publish"
 gate = false
 paths = ["leaf"]
 exclusive = ["cache:fixture"]
 publishes = "cache:fixture"
-[[unit]]
+---
 check = "cargo test --offline -p leaf --lib -- --ignored --exact read"
 gate = false
 paths = ["leaf"]
 prebuilt = ["cache:fixture"]
-[[unit]]
+---
 check = "cargo test --offline -p leaf --lib -- --ignored --exact read_again"
 gate = false
 paths = ["leaf"]
@@ -392,14 +386,14 @@ prebuilt = ["cache:fixture"]
 "#,
         );
         let table = r#"
-[[unit]]
+---
 check = "cargo run --offline -p spare --bin spare"
 gate = false
 paths = ["leaf"]
 builds = "This resource builds without the shared build directory."
 exclusive = ["independent-product"]
 "#;
-        repo.write("loop/tables/units.toml", table);
+        repo.write_units(table);
         repo.command(&["cargo", "fmt", "--all"]);
         repo.commit();
         let check = "cargo run --offline -p spare --bin spare";
@@ -432,10 +426,7 @@ exclusive = ["independent-product"]
                 "ready"
             );
         }
-        repo.write(
-            "loop/tables/units.toml",
-            &table.replace("independent-product", "build-directory"),
-        );
+        repo.write_units(&table.replace("independent-product", "build-directory"));
         assert_eq!(admitted(), None, "a shared resource cannot start during compilation");
     }
 }

@@ -3,15 +3,14 @@ use super::*;
 #[test]
 fn preparation_at_the_test_deadline_starts_no_build_or_check() {
     let repo = Repo::new();
-    repo.write(
-        "loop/tables/units.toml",
-        r#"[[unit]]
+    repo.write_units(
+        r#"---
 prepare = "true"
 check = "cargo test -p leaf"
 gate = true
 budget_ms = 1000
 package = "leaf"
-[[unit]]
+---
 check = "true"
 gate = true
 budget_ms = 1000
@@ -44,19 +43,18 @@ package = "leaf"
 fn declared_unavailable_exit_is_skipped_and_other_nonzero_exits_fail() {
     let repo = Repo::new();
     repo.write("Cargo.toml", "[workspace]\nmembers = [\"leaf\"]\nresolver = \"2\"\n");
-    repo.write(
-        "loop/tables/units.toml",
-        r#"[[unit]]
+    repo.write_units(
+        r#"---
 check = "echo 'unavailable: fixture prerequisite'; exit 77"
 gate = false
 package = "leaf"
 unavailable_exit = 77
-[[unit]]
+---
 check = "echo 'broken fixture'; exit 7"
 gate = false
 package = "leaf"
 unavailable_exit = 77
-[[unit]]
+---
 check = "echo 'unavailable: fixture prerequisite'; exit 77"
 gate = false
 package = "leaf"
@@ -74,10 +72,7 @@ package = "leaf"
 fn interruption_during_the_second_of_four_commands_leaves_two_unstarted() {
     let repo = Repo::new();
     repo.write("Cargo.toml", "[workspace]\nmembers = [\"leaf\"]\nresolver = \"2\"\n");
-    repo.write(
-        "loop/tables/units.toml",
-        "[[unit]]\ncheck = \"true\"\ngate = false\npackage = \"leaf\"\n",
-    );
+    repo.write_units("---\ncheck = \"true\"\ngate = false\npackage = \"leaf\"\n");
     let mut calls = 0;
     let (record, path) =
         hourly::hourly_with(repo.directory.path(), repo.cache.path(), |_, _, _| {
@@ -111,12 +106,12 @@ fn interruption_during_the_second_of_four_commands_leaves_two_unstarted() {
 #[test]
 fn requirements_resolve_the_configured_executable_in_the_working_tree() {
     let repo = Repo::new();
-    repo.write("loop/tables/units.toml", r#"[[unit]]
+    repo.write_units(r#"---
 check = "true"
 gate = false
 package = "leaf"
 requires = ['CHARON=target/configured; test -n "$CHARON" && test -x "$CHARON"']
-[[unit]]
+---
 check = "false"
 gate = false
 package = "leaf"
@@ -147,20 +142,17 @@ requires = ['unset CHARON; PATH=target; command -v charon >/dev/null && test -n 
 fn repeated_preparation_is_refused_by_the_same_gate_path() {
     let repo = Repo::new();
     let marker = repo.cache.path().join("prepared");
-    repo.write(
-        "loop/tables/units.toml",
-        &format!(
-            r#"[[unit]]
+    repo.write_units(&format!(
+        r#"---
 prepare = "test ! -e {} && touch {}"
 check = "true"
 gate = true
 budget_ms = 1000
 package = "leaf"
 "#,
-            marker.display(),
-            marker.display()
-        ),
-    );
+        marker.display(),
+        marker.display()
+    ));
     repo.commit();
     repo.write("leaf/edit.txt", "edit\n");
     let mut prepares = 0;
@@ -219,20 +211,19 @@ fn extraction_rows_accept_a_configured_path_and_refuse_path_only_installations()
 fn interruption_during_the_first_of_three_units_leaves_two_unstarted() {
     for interrupted_step in ["prepare", "cargo test -p leaf --no-run", "cargo test -p leaf"] {
         let repo = Repo::new();
-        repo.write(
-            "loop/tables/units.toml",
-            r#"[[unit]]
+        repo.write_units(
+            r#"---
 prepare = "prepare"
 check = "cargo test -p leaf"
 gate = true
 budget_ms = 1000
 package = "leaf"
-[[unit]]
+---
 check = "later"
 gate = true
 budget_ms = 1000
 package = "leaf"
-[[unit]]
+---
 check = "last"
 gate = true
 budget_ms = 1000
@@ -260,7 +251,7 @@ package = "leaf"
         assert!(!verdict.passed);
         assert!(verdict.passed_units.is_empty());
         assert_eq!(verdict.failures.len(), 1, "{verdict:?}");
-        assert!(verdict.failures[0].unit.ends_with("#unit[0]"));
+        assert!(verdict.failures[0].unit.ends_with("row-000"));
         assert_eq!(verdict.failures[0].command, interrupted_step);
         assert!(verdict.failures[0].reason.starts_with("interrupted"), "{verdict:?}");
         assert_eq!(
@@ -288,7 +279,7 @@ fn an_awaited_red_row_is_listed_apart_and_an_awaited_pass_fails() {
         "pub fn value() -> u8 {\n    1\n}\n#[test]\nfn valid() {\n    assert_eq!(value(), 1);\n}\n";
     repo.write("leaf/src/lib.rs", formatted);
     let row = |check: &str, awaited: &str| {
-        format!("[[unit]]\ncheck = \"{check}\"\ngate = false\npackage = \"leaf\"\n{awaited}")
+        format!("---\ncheck = \"{check}\"\ngate = false\npackage = \"leaf\"\n{awaited}")
     };
     let awaited = "awaited = { reason = \"fixture design\", until = \"fixture decision\" }\n";
     // Seeds: an awaited row with no reason, an empty reason, and a blocking awaited row.
@@ -296,13 +287,13 @@ fn an_awaited_red_row_is_listed_apart_and_an_awaited_pass_fails() {
         row("exit 3", "awaited = { until = \"fixture decision\" }\n"),
         row("exit 3", "awaited = { reason = \" \", until = \"fixture decision\" }\n"),
         row("exit 3", "awaited = { reason = \"fixture design\", until = \"\" }\n"),
-        format!("[[unit]]\ncheck = \"exit 3\"\ngate = true\nbudget_ms = 1000\nmeasured_ms = 1\npackage = \"leaf\"\n{awaited}"),
+        format!("---\ncheck = \"exit 3\"\ngate = true\nbudget_ms = 1000\nmeasured_ms = 1\npackage = \"leaf\"\n{awaited}"),
     ] {
-        repo.write("loop/tables/units.toml", &table);
+        repo.write_units(&table);
         let refusal = Units::load(repo.directory.path(), None).err().unwrap_or_default();
         assert!(refusal.contains("awaited"), "{table}: {refusal}");
     }
-    repo.write("loop/tables/units.toml", &(row("exit 3", awaited) + &row("exit 4", "")));
+    repo.write_units(&(row("exit 3", awaited) + &row("exit 4", "")));
     let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
     let red = record.commands.iter().find(|c| c.command == "exit 3").unwrap();
     // Seed: an awaited row silently counted as passed.
@@ -312,7 +303,7 @@ fn an_awaited_red_row_is_listed_apart_and_an_awaited_pass_fails() {
     assert_eq!(record.awaited.len(), 1);
     assert_eq!(record.awaited[0].command, "exit 3");
     assert_eq!(record.awaited[0].awaited.until, "fixture decision");
-    repo.write("loop/tables/units.toml", &row("exit 3", awaited).replace("exit 3", "true"));
+    repo.write_units(&row("exit 3", awaited).replace("exit 3", "true"));
     let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
     assert_eq!(record.awaited_count, 0);
     assert!(record.awaited.is_empty());
@@ -320,7 +311,7 @@ fn an_awaited_red_row_is_listed_apart_and_an_awaited_pass_fails() {
     let ended = record.commands.iter().find(|c| c.command == "true").unwrap();
     assert_eq!(ended.status, "failed");
     assert!(ended.log_tail.as_deref().unwrap().contains("remove its `awaited`"));
-    repo.write("loop/tables/units.toml", &row("exit 3", awaited));
+    repo.write_units(&row("exit 3", awaited));
     let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
     assert!(record.passed, "only awaited rows are red: {record:?}");
 }
