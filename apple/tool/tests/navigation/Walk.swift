@@ -462,6 +462,15 @@ extension FrameObserver {
             guard let field = h.views.values.compactMap({ $0 as? UITextField }).first(where: { $0.accessibilityLabel == name }),
                   field.becomeFirstResponder() else { throw NSError(domain: "walk cannot focus \(name)", code: 1) }
         }
+#if CLOCK
+        func wakeClock() {
+            guard let session = h.session else { return }
+            // Deliver the deadline through the same entry and take as the timer.
+            if !exact_session_wake(session, hostNow() + 60_000) { h.refuse(h.sessionError()) }
+            h.take()
+        }
+        if step["wake-before-edit"] != nil { wakeClock() }
+#endif
 #if NATIVE_HINTS
         if let count = step["fill"].flatMap(Int.init) {
             let useLabel = h.seeded("field-fills-label")
@@ -549,8 +558,8 @@ extension FrameObserver {
                 if let count = step["fill"].flatMap(Int.init) {
                     let checkpoint = walk.count - 1
                     walk[checkpoint]["afterRefusedEdit"] = edit.text
+                    walk[checkpoint]["editRefusal"] = h.failure?.text
                     DispatchQueue.main.async {
-                        self.walk[checkpoint]["editRefusal"] = h.failure?.text
                         for _ in 0..<count { h.runPosted() }
                     }
                 }
@@ -581,11 +590,7 @@ extension FrameObserver {
         }
 #endif
 #if CLOCK
-        if step["wake"] != nil, let session = h.session {
-            // Deliver the deadline now, through the same entry and take as the timer.
-            if !exact_session_wake(session, hostNow() + 60_000) { h.refuse(h.sessionError()) }
-            h.take()
-        }
+        if step["wake"] != nil { wakeClock() }
 #endif
 #if ALERTS
         if let name = step["show-dialog"] {

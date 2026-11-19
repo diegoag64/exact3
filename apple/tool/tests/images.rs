@@ -51,6 +51,8 @@ fn loader_checks(flights_only: bool) -> Result<()> {
         "-parse-as-library",
         "-D",
         "DEVELOPMENT",
+        "-D",
+        "IMAGE_CONTROL_HIT",
         "-O",
         "-target",
         "arm64-apple-ios16.0-simulator",

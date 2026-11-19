@@ -51,11 +51,20 @@ impl ImageSession {
 
     #[cfg(any(feature = "reports", test))]
     fn post(&mut self, target: Target, event: Event) -> bool {
-        let earlier = match self.base.engine() {
-            Ok(e) => e.engine.posted().drain(..).map(Pending::Engine),
+        let engine = match self.base.engine() {
+            Ok(engine) => engine,
             Err(error) => return self.record(Err(error)),
         };
-        self.pending.extend(earlier);
+        // Admit against the engine's queue before moving any of its earlier inputs.
+        let verdict = engine.post(event);
+        if verdict != Verdict::Queued {
+            return self.record(Err(format!(
+                "post {verdict:?}; retry input when the queue has room"
+            )));
+        }
+        let posted = engine.engine.posted();
+        let event = posted.pop_back().expect("queued input was appended");
+        self.pending.extend(posted.drain(..).map(Pending::Engine));
         self.pending.push_back(Pending::Shown(target, event));
         true
     }

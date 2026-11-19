@@ -1,4 +1,19 @@
 use super::*;
+
+#[test]
+fn image_hit_selection_follows_control_ancestry() {
+    let nested = contract::compile(include_str!(
+        "../tests/scene_admission/image-button.contract"
+    ))
+    .unwrap();
+    assert!(image_control_hit(&nested));
+
+    let siblings =
+        contract::compile_path(&crate::root().join("apps/apple-images/app.contract")).unwrap();
+    assert!(native(&siblings, "Image") && native(&siblings, "Button"));
+    assert!(!image_control_hit(&siblings));
+}
+
 #[test]
 fn hello_links_core_and_notes_links_only_its_admitted_capabilities() {
     for (app, expected) in [("hello", vec![]), ("notes", vec!["requests", "router"])] {

@@ -106,6 +106,11 @@ fn feature_bytes_follow_the_image_plan() -> Result<()> {
             &path,
         ) {
             Ok(product) => {
+                let symbols = product.bundle.with_file_name("symbols.txt");
+                let symbols = fs::read_to_string(symbols).map_err(|e| e.to_string())?;
+                if symbols.contains("SceneImageViewC5point6inside4with") {
+                    errors.push(format!("{name}: linked the image-in-control hit override"));
+                }
                 errors.extend(failures(
                     name,
                     &product,

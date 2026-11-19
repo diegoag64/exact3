@@ -6,6 +6,13 @@ final class ScopedPaintLayer: CALayer {
 }
 
 extension SessionView {
+    func needsColourScopes(_ revision: Revision) -> Bool {
+        if seeded("scope-attempts-without-rows") { return true }
+        // A publication omitting the last scope still has an installed override to clear.
+        return !revision.scopes.isEmpty
+            || (!installedColourScopes.isEmpty && !seeded("scope-skips-last-removal"))
+    }
+
     func presentColourScopes(_ revision: Revision, mounted: [UInt32]) {
         guard let snapshot else { return }
         var removed = Set(revision.removals.filter { $0.table == SceneTable.colourscope.rawValue }

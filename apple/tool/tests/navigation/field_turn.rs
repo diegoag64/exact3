@@ -295,9 +295,17 @@ fn field_queue_settles_editor() -> Result<()> {
                     "e",
                     vec![
                         json!({"press":"Arm clock"}),
-                        json!({"edit":"hello!", "wake":"now"}),
+                        json!({"edit":"hello!", "wake-before-edit":"now"}),
                     ],
                     "hello!",
+                ),
+                (
+                    "edit-before-clock",
+                    vec![
+                        json!({"press":"Arm clock"}),
+                        json!({"edit":"hello!", "wake":"now"}),
+                    ],
+                    "CANCEL",
                 ),
                 (
                     "real-clock",
@@ -333,8 +341,8 @@ fn field_queue_settles_editor() -> Result<()> {
                                 .as_str()
                                 .is_some_and(|s| s.contains("QueueFull"))
                     }
-                    // Posted edits wait for runPosted. The explicit clock wake runs immediately.
                     "e" => shown_label(state, "Order: Clock, edit"),
+                    "edit-before-clock" => shown_label(state, "Order: Edit, clock"),
                     "real-clock" => shown_label(state, "Order: Clock"),
                     "f" => {
                         prior["editsDuringBar"].as_u64().unwrap_or(0) > 0

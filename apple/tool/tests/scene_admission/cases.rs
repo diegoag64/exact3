@@ -743,6 +743,57 @@ fn native_tabs_keep_their_scene_catalogue() -> Result<()> {
 }
 
 #[test]
+#[ignore = "links and presents an image inside a UIKit button"]
+fn a_button_receives_the_hit_at_its_images_corner() -> Result<()> {
+    build::prebuild(true)?;
+    let fixture = root().join(format!("target/scene-image-control-{}", std::process::id()));
+    fs::create_dir_all(&fixture).unwrap();
+    let source = fixture.join("app.contract");
+    fs::write(&source, include_str!("image-button.contract")).unwrap();
+    let mut device = pool::Device::lease(
+        Holder::current("scene-image-control", &fixture)?,
+        "org.exact.skeleton.scene-admission.release",
+        true,
+        |_| Ok(()),
+    )?;
+    let result = (|| -> Result<()> {
+        for development in [false, true] {
+            let product = build::build_app_from(
+                Options {
+                    simulator: true,
+                    development,
+                    reference: false,
+                },
+                "scene-admission",
+                &source,
+            )?;
+            let symbols = fs::read_to_string(product.bundle.with_file_name("symbols.txt"))
+                .map_err(|e| e.to_string())?;
+            assert!(symbols.contains("SceneImageViewC5point6inside4with"));
+            device.install(&product)?;
+            for (seed, expected) in std::iter::once(("", "Picture control"))
+                .chain(development.then_some(("image-takes-control-hit", "image")))
+            {
+                let (tree, _) = launch(
+                    &mut device,
+                    &product,
+                    "scene-image-control.json",
+                    &["--image-corner", "--applier-seed", seed],
+                    None,
+                )?;
+                assert_eq!(tree["imageCornerHit"], expected, "{tree}");
+                eprintln!("development={development} seed={seed:?}: the corner hit {expected}");
+            }
+        }
+        Ok(())
+    })();
+    let deleted = device.delete();
+    result?;
+    deleted?;
+    Ok(())
+}
+
+#[test]
 #[ignore = "compares UIKit's retained button with a cold snapshot after scope removal"]
 fn whole_snapshot_clears_absent_scopes() -> Result<()> {
     build::prebuild(true)?;
@@ -798,7 +849,40 @@ fn whole_snapshot_clears_absent_scopes() -> Result<()> {
                 "development={development}: the retained button kept its override: {whole}"
             ));
         }
+        let last = &whole["last"];
+        let restored = |row: &Value| row["after"] == row["cold"] && row["next"] == row["cold"];
+        let quiet = |row: &Value| {
+            row["nextWork"] == json!([0, 0, 0]) && row["coldWork"] == json!([0, 0, 0])
+        };
+        assert_eq!(last["before"], whole["before"], "{whole}");
+        assert_eq!(last["retained"], true, "{last}");
+        assert_eq!(last["cold"], whole["cold"], "{whole}");
+        assert!(restored(last), "{last}");
         if development {
+            // One last row is read and one affected node visited. Cold and later
+            // unscoped publications perform zero attempts, reads or visits.
+            assert_eq!(last["removalWork"], json!([1, 1, 1]), "{last}");
+            assert!(quiet(last), "{last}");
+            for seed in ["scope-skips-last-removal", "scope-attempts-without-rows"] {
+                let (row, _) = launch(
+                    &mut device,
+                    &product,
+                    "scene-admission-last-scope-seed.json",
+                    &["--scope-whole", "--applier-seed", seed],
+                    None,
+                )?;
+                let seeded = &row["scopeMounts"]["last"];
+                assert_eq!(seeded["cold"], last["cold"], "{seed}: {seeded}");
+                if seed == "scope-skips-last-removal" {
+                    assert_eq!(seeded["after"], last["before"], "{seeded}");
+                    assert!(!restored(seeded), "{seeded}");
+                } else {
+                    assert!(restored(seeded), "{seeded}");
+                    assert_eq!(seeded["nextWork"][0], 1, "{seeded}");
+                    assert!(!quiet(seeded), "{seeded}");
+                }
+                eprintln!("{seed} refused: {seeded}");
+            }
             let (row, _) = launch(
                 &mut device,
                 &product,

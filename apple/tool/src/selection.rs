@@ -244,6 +244,20 @@ pub fn reports(plan: &exact_plan::Plan) -> bool {
 pub fn clock(plan: &exact_plan::Plan) -> bool {
     !plan.timers.is_empty()
 }
+/// An image below a pressable control must pass the hit to that control.
+pub(crate) fn image_control_hit(plan: &exact_plan::Plan) -> bool {
+    use exact_kernel::NodeType;
+    plan.nodes
+        .iter()
+        .filter(|node| node.node_type == NodeType::Image as u8)
+        .any(|image| {
+            std::iter::successors(image.parent, |parent| plan.node(*parent).parent).any(|parent| {
+                let node_type = plan.node(parent).node_type;
+                node_type == NodeType::Control as u8 || node_type == NodeType::Pressable as u8
+            })
+        })
+}
+
 /// Optional native image roots are absent from an app that selects no image.
 pub fn image_roots(symbols: &str) -> Vec<&'static str> {
     [

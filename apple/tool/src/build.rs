@@ -331,6 +331,7 @@ fn build_at(
     let mut document_head = resident.is_some();
     let mut landmarks = resident.is_some();
     let mut colour_scopes = resident.is_some();
+    let mut image_control_hit = false;
     let mut scene_admission = resident.is_some();
     let mut alerts = resident.is_some();
     let mut visual_effects = resident.is_some();
@@ -349,6 +350,8 @@ fn build_at(
             }
         }
         images = resident.is_some() || crate::selection::native(&plan, "Image");
+        image_control_hit =
+            images && (resident.is_some() || crate::selection::image_control_hit(&plan));
         accessibility = resident.is_some() || crate::selection::accessibility(&plan);
 
         visual_effects |= crate::selection::visual_effects(&plan);
@@ -793,6 +796,7 @@ fn build_at(
         (development && app == "apple-alerts", "ALERTS_ACCEPTANCE"),
         (development && app == "apple-fields", "FIELDS_ACCEPTANCE"),
         (images, "IMAGES"),
+        (image_control_hit, "IMAGE_CONTROL_HIT"),
         (vectors, "VECTORS"),
         (
             vectors && development && app.starts_with("apple-vectors"),

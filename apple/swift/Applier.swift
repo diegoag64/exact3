@@ -59,7 +59,7 @@ final class SessionView: UIView {
     var backSink: ((UInt32) -> Void)?
     var revisionWork: [String: [UInt32]] = [:]
 #if COLOUR_SCOPES
-    var scopeTraversals = [0, 0, 0]
+    var scopeTraversals: [Int] = []
 #endif
     var operationWork: [String: Int] = [:]
     var navigationTrace: [[String: Any]] = []
@@ -418,10 +418,6 @@ final class SessionView: UIView {
 #if DEVELOPMENT
         revisionWork = [:]
 #endif
-#if DEVELOPMENT && COLOUR_SCOPES
-        scopeTraversals = [0, 0, 0]
-        worked("scope-attempt", 0)
-#endif
         guard let snapshot = snapshot else { return }
 #if NAVIGATION
         guard revision.entries.allSatisfy({ $0.presentation == ScenePresentation.push.rawValue }) else {
@@ -434,7 +430,14 @@ final class SessionView: UIView {
         guard revision.nodes.allSatisfy({ SceneKind(rawValue: $0.kind) != nil && Int($0.children_offset) + Int($0.children_count) <= revision.children.count }) else { throw NSError(domain: "invalid node or child range; republish valid scene records", code: 1) }
         var geometry: [UInt32] = [], replaced: [UInt32] = [], generations: [UInt32] = [], reordered: [UInt32] = []; var gates = Set<UInt32>()
 #if COLOUR_SCOPES
-        var reparented: [UInt32] = []
+        let appliesScopes = needsColourScopes(revision)
+        var reparented: [UInt32]? = appliesScopes ? [] : nil
+#if DEVELOPMENT
+        if appliesScopes {
+            scopeTraversals = [0, 0, snapshot.all.count]
+            worked("scope-attempt", 0)
+        }
+#endif
 #endif
         for n in revision.nodes {
             let old = snapshot.node(n.node), children = Array(revision.children[Int(n.children_offset)..<Int(n.children_offset) + Int(n.children_count)])
@@ -446,19 +449,14 @@ final class SessionView: UIView {
             for child in children where snapshot.parent(child) != Int64(n.node) {
                 geometry.append(child)
 #if COLOUR_SCOPES
-                reparented.append(child)
+                reparented?.append(child)
 #endif
             }
             if snapshot.children(n.node) != children { reordered += snapshot.children(n.node) + children }
         }
         let movedRoots = revision.children.prefix(Int(revision.header.roots)).filter { snapshot.parent($0) >= 0 }
         geometry += movedRoots
-        let oldRoots = snapshot.all.filter {
-#if DEVELOPMENT && COLOUR_SCOPES
-            scopeTraversals[2] += 1
-#endif
-            return snapshot.parent($0) < 0
-        }
+        let oldRoots = snapshot.all.filter { snapshot.parent($0) < 0 }
         let rootsChanged = oldRoots != Array(revision.children.prefix(Int(revision.header.roots)))
 #if NAVIGATION
         let removedEntries = Set(revision.removals.filter { $0.table == SceneTable.entry.rawValue }.map { $0.key })
@@ -498,7 +496,11 @@ final class SessionView: UIView {
             _ = exact_snapshot_seed_base(snapshot.raw, revision.raw)
         } else {
 #if DEVELOPMENT && COLOUR_SCOPES
-            try snapshot.applyMeasuring(revision, &scopeTraversals)
+            if appliesScopes {
+                try snapshot.applyMeasuring(revision, &scopeTraversals)
+            } else {
+                try snapshot.apply(revision)
+            }
 #else
             try snapshot.apply(revision)
 #endif
@@ -539,10 +541,14 @@ final class SessionView: UIView {
         }
 #if COLOUR_SCOPES
         var created: [UInt32] = []
-        for id in touched {
-            let previous = views[id]
-            update(id)
-            if let view = views[id], view !== previous { created.append(id) }
+        if appliesScopes {
+            for id in touched {
+                let previous = views[id]
+                update(id)
+                if let view = views[id], view !== previous { created.append(id) }
+            }
+        } else {
+            for id in touched { update(id) }
         }
 #else
         for id in touched { update(id) }
@@ -655,7 +661,9 @@ final class SessionView: UIView {
         }
 #endif
 #if COLOUR_SCOPES
-        presentColourScopes(revision, mounted: created + replaced + reparented + movedRoots + entryScope)
+        if let reparented {
+            presentColourScopes(revision, mounted: created + replaced + reparented + movedRoots + entryScope)
+        }
 #endif
 #if ACCESSIBILITY
         announceModal()

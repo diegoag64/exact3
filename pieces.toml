@@ -456,6 +456,7 @@ grow = [
   [-1, "Keep the whole-window appearance seed in the mounted simulator fixture."],
   [295, "Validate recorded Canvas 2D commands, refuse unsupported UIKit canvases during the build, and measure Core Graphics replay in the selected fixture."],
   [150, "Select strict scroll identity and ordered companion input, including mixed queue capacity and clock delivery."],
+  [42, "Check capacity before transferring companion inputs, skip unscoped publications, and select the image hit override by plan ancestry"],
   [33, "Restore multiline layout in the resident Swift listener and Rust session after source-location changes become admissible"],
 ]
 # +21 buys shared Swift source/debug/object remapping and a strict generated-path ledger; Rust catalogue paths use the release wrapper.

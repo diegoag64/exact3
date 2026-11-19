@@ -362,6 +362,55 @@ fn companion_press_precedes_later_engine_inputs_even_at_capacity() {
     }
 }
 
+#[test]
+fn companion_edit_refuses_a_full_engine_queue_at_post() {
+    check_full_queue(|host, target, text| unsafe {
+        exact_images_text(host.0, &target, text.as_ptr(), text.len())
+    })
+    .unwrap();
+    let seed = check_full_queue(|host, target, text| {
+        let session = host.session();
+        let queued = session.base.engine().unwrap().engine.posted();
+        session
+            .pending
+            .extend(queued.drain(..).map(Pending::Engine));
+        session.pending.push_back(Pending::Shown(
+            target,
+            Event::Text {
+                node: target.node,
+                text: std::str::from_utf8(text).unwrap().into(),
+            },
+        ));
+        true
+    });
+    assert_eq!(seed, Err("the companion accepted an edit at capacity"));
+    eprintln!("queue seed refused: {}", seed.unwrap_err());
+}
+
+fn check_full_queue(
+    edit: impl FnOnce(&mut Host, Target, &[u8]) -> bool,
+) -> Result<(), &'static str> {
+    let mut host = Host::new();
+    let target = host.target("replace");
+    let before = host.turns().len();
+    let session = host.session();
+    let engine = session.base.engine().unwrap();
+    let event = Event::Press { node: target.node };
+    while engine.post(event.clone()) == Verdict::Queued {}
+    let count = engine.engine.posted().len();
+    assert_eq!(count, 16);
+    if edit(&mut host, target, b"Refused") {
+        return Err("the companion accepted an edit at capacity");
+    }
+    let session = host.session();
+    assert!(session.base.image_error().contains("QueueFull"));
+    assert!(session.pending.is_empty());
+    assert_eq!(session.base.engine().unwrap().engine.posted().len(), count);
+    assert!(unsafe { drain_input(host.0) });
+    assert_eq!(host.turns().len() - before, count);
+    Ok(())
+}
+
 fn wake_after_press(
     wake: unsafe extern "C" fn(*mut c_void, f64) -> bool,
 ) -> Result<(), &'static str> {

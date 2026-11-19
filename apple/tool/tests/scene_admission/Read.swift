@@ -158,6 +158,15 @@ final class SceneAdmissionObserver {
     func observation(_ controller: ScreenController) -> [String: Any] {
         guard let session = controller.sessions.first, let window = controller.view.window else { return [:] }
         var row: [String: Any] = ["admission": session.admissionObservation(window), "rotationError": rotationError as Any]
+#if IMAGES
+        if CommandLine.arguments.contains("--image-corner"),
+           let image = session.views.values.compactMap({ $0 as? SceneImageView }).first,
+           image.isUserInteractionEnabled, image.bounds.width > 1, image.bounds.height > 1 {
+            let point = image.convert(CGPoint(x: 1, y: 1), to: window)
+            let hit = window.hitTest(point, with: nil)
+            row["imageCornerHit"] = hit === image ? "image" : hit?.accessibilityLabel ?? ""
+        }
+#endif
         if openedAlert, let alert = controller.presentedViewController as? UIAlertController {
             row["alert"] = ["title": alert.title ?? "", "actions": alert.actions.map { $0.title ?? "" }]
         }
@@ -235,6 +244,7 @@ private func scopeMounts(_ host: SessionView) throws -> [String: Any] {
         var paintGeneration: UInt32 = 1
         var button = false
         var overrides = false
+        var rootScopes = true
     }
     let schema = host.snapshot!.header
     let light: UInt32 = 1, dark: UInt32 = 2, painted: UInt32 = 3
@@ -270,11 +280,14 @@ private func scopeMounts(_ host: SessionView) throws -> [String: Any] {
             "top_left_x": 0, "top_left_y": 0, "top_right_x": 0, "top_right_y": 0,
             "bottom_left_x": 0, "bottom_left_y": 0, "bottom_right_x": 0, "bottom_right_y": 0,
         ]
-        let removals = [
+        var removals = [
             old?.keepsDarkScope == true && !shape.keepsDarkScope ? (dark, UInt32(1)) : nil,
             replaced ? (painted, old!.paintGeneration) : nil,
         ].compactMap { $0 }.map { id, generation in
             ["key": UInt64(generation) << 32 | UInt64(id), "table": UInt64(SceneTable.node.rawValue)]
+        }
+        if old?.overrides == true && !shape.overrides {
+            removals.append(["key": UInt64(painted), "table": UInt64(SceneTable.colourscope.rawValue)])
         }
         let empty = ["texts", "labels", "roles", "fonts", "slops", "entries", "sites", "stacking",
                      "colours", "clips", "headings", "typography", "fields", "dialogs", "dialogparts",
@@ -286,7 +299,7 @@ private func scopeMounts(_ host: SessionView) throws -> [String: Any] {
                              "whole": old == nil ? 1 : 0, "roots": roots.count] as [String: Any]
         fixture["nodes"] = rows
         fixture["children"] = children
-        var scopes = old == nil ? roots.map { scope($0, $0 == dark ? .dark : .light) } : []
+        var scopes = old == nil && shape.rootScopes ? roots.map { scope($0, $0 == dark ? .dark : .light) } : []
         if shape.overrides { scopes.append(scope(painted, .dark, accent: 0xaa2211ff)) }
         fixture["scopes"] = scopes
         fixture["paints"] = shape.paintParent != nil && (old?.paintParent == nil || replaced) ? [paint] : []
@@ -326,9 +339,32 @@ private func scopeMounts(_ host: SessionView) throws -> [String: Any] {
         let refused = face(button)
         try live.apply(revision(end, wholeAt: 2))
         try cold.apply(revision(end))
+
+        func work(_ branch: SessionView) -> [Int] {
+#if DEVELOPMENT
+            return ["scope-attempt", "scope-read", "scope-visit"].map { branch.revisionWork[$0]?.count ?? 0 }
+#else
+            return []
+#endif
+        }
+        let only = Shape(paintParent: light, button: true, overrides: true, rootScopes: false)
+        let none = Shape(paintParent: light, button: true, rootScopes: false)
+        let last = mounted(), plain = mounted()
+        defer { last.removeFromSuperview(); plain.removeFromSuperview() }
+        try last.apply(revision(only))
+        let lastButton = last.views[painted]!
+        let lastBefore = face(lastButton)
+        try last.apply(revision(none, after: only))
+        let lastAfter = face(lastButton)
+        let removalWork = work(last)
+        try last.apply(revision(none, wholeAt: 3))
+        try plain.apply(revision(none))
         return ["before": before, "refused": refused, "refusal": refusal,
                 "after": face(button), "cold": face(cold.views[painted]!),
-                "retained": live.views[painted] === button]
+                "retained": live.views[painted] === button,
+                "last": ["before": lastBefore, "after": lastAfter, "next": face(lastButton),
+                         "cold": face(plain.views[painted]!), "retained": last.views[painted] === lastButton,
+                         "removalWork": removalWork, "nextWork": work(last), "coldWork": work(plain)]]
     }
     func colour(_ shape: Shape, after old: Shape?) throws -> [Int] {
         let branch = mounted()
