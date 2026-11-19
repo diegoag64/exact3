@@ -156,9 +156,10 @@ function emitted(site, seed, mutate, walk = false) {
   };
   const raise = () => { throw Error('refused replacement'); };
   const location = {
-    origin, hash: '',
-    get pathname() { return current().url.split('?')[0]; },
-    get search() { const q = current().url.split('?')[1]; return q ? '?' + q : ''; },
+    origin,
+    get hash() { return new URL(current().url, origin).hash; },
+    get pathname() { return new URL(current().url, origin).pathname; },
+    get search() { return new URL(current().url, origin).search; },
   };
   const view = (e, index) => ({ index, key: e.key, id: e.id, url: origin + e.url, getState: () => (e.record === undefined ? undefined : structuredClone(e.record)) });
   const fire = (name, event) => {
@@ -211,16 +212,69 @@ function emitted(site, seed, mutate, walk = false) {
     },
     go(delta) { traverse(b.at + delta); },
   };
-  function traverse(index, request) {
+  function arrival(index) {
     if (!b.entries[index]) return;
     if (index === b.at) return;
-    const from = view(current(), b.at), destination = b.entries[index];
-    fire('navigate', { ...departure('traverse', destination.url), destination: view(destination, index),
-      userInitiated: !request, info: request?.options?.info });
+    const from = view(current(), b.at);
     b.at = index;
     lastReceipt = { navigationType: 'traverse', from };
     fire('currententrychange', lastReceipt);
     blockReceipt = false;
+  }
+  function traverse(index, request, announce) {
+    if (!b.entries[index] || index === b.at) return;
+    const destination = b.entries[index];
+    fire('navigate', { ...departure('traverse', destination.url), destination: view(destination, index),
+      userInitiated: announce?.[5] ?? !request, canIntercept: announce?.[6] ?? false,
+      isTrusted: announce?.[7], info: request?.options?.info });
+    arrival(index);
+  }
+  async function replay(trace, toolbarOffset) {
+    const starts = trace.filter(([kind]) => kind === 'submit');
+    if (queued.length !== starts.length) return null;
+    const requests = new Map(starts.map(([,label], i) => [label, queued[i]]));
+    const keys = new Map(starts.map(([,label,key]) => [key, requests.get(label).key]));
+    if (new Set(queued.map(request => request.key)).size !== keys.size ||
+        starts.some(([,label,key]) => keys.get(key) !== requests.get(label).key)) return null;
+    const indexFor = key => b.entries.findIndex(entry => entry.key === keys.get(key));
+    const toolbar = trace.find(([kind,type,token]) => kind === 'navigate' && type === 'traverse' && token === null);
+    if (toolbar) {
+      const index = indexFor(starts[0][2]) + toolbarOffset;
+      if (!b.entries[index]) return null;
+      keys.set(toolbar[3], b.entries[index].key);
+    }
+    const results = [];
+    const terminal = new Set(trace.filter(([type]) => type === 'committed' || type === 'committed rejected')
+      .map(([,label]) => requests.get(label)));
+    queued = queued.filter(request => !terminal.has(request));
+    if (terminal.has(active)) active = null;
+    for (const [kind, a, c, d, , userInitiated, canIntercept, isTrusted] of trace) {
+      if (kind === 'navigate' && a === 'traverse') {
+        const index = indexFor(d), entry = b.entries[index];
+        assert.ok(entry, 'recorded navigate target exists');
+        fire('navigate', { ...departure('traverse', entry.url), destination: view(entry, index),
+          userInitiated, canIntercept, isTrusted, info: requests.get(c)?.options?.info });
+      } else if (kind === 'currententrychange' && a === 'traverse') {
+        const index = indexFor(c), entry = b.entries[index];
+        assert.ok(entry, 'recorded current entry exists');
+        assert.notEqual(index, b.at, 'recorded entry change moves the browser');
+        const before = turns, address = entry.url;
+        arrival(index);
+        results.push({ person: toolbar?.[3] === c, turns: turns - before, address,
+          top: root.querySelector('[data-testid=top]').textContent });
+      } else if (['committed','finished','committed rejected','finished rejected'].includes(kind)) {
+        const [phase, rejected] = kind.split(' ');
+        const promise = requests.get(a)[phase];
+        if (rejected) promise.reject(new DOMException('recorded traversal rejection', c));
+        else {
+          const index = indexFor(c);
+          promise.resolve(view(b.entries[index], index));
+        }
+        // Promise reactions can run before the next browser dispatch.
+        await Promise.resolve();
+      }
+    }
+    return results;
   }
   function reject(request) {
     request.committed.reject(Error('refused traversal'));
@@ -365,9 +419,24 @@ function emitted(site, seed, mutate, walk = false) {
       } else if (kind === 'silent') {
         const [request] = queued.splice(arg, 1);
         if (request) forgotten.push(request.serial);
-      } else if (kind === 'person') traverse(b.at + arg);
+      } else if (kind === 'person') traverse(b.at + arg, undefined, mode);
+      else if (kind === 'fragment') {
+        const from = view(current(), b.at), url = location.pathname + location.search + '#fragment';
+        fire('navigate', { ...departure('push', url), canIntercept: true, hashChange: true });
+        b.entries.length = ++b.at;
+        b.entries.push({ key: 'k' + b.keys++, id: b.keys, url });
+        fire('currententrychange', { navigationType: 'push', from });
+      } else if (kind === 'cache') {
+        for (const f of windowListeners.pagehide ?? []) f({persisted:true});
+        for (const f of windowListeners.pageshow ?? []) f({persisted:true});
+      }
       else await event([kind, arg, mode]);
       await tick();
+    },
+    replay: async (trace, toolbarOffset) => {
+      const result = await replay(trace, toolbarOffset);
+      await tick();
+      return result;
     },
     details: () => ({
       at: b.at, submitted: nextSerial, forgotten: forgotten.slice(), turns, publications, entryWrites: entryWrites.slice(),

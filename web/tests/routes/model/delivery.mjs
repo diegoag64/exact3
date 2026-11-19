@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {once, random} from '../../support/differential.mjs';
+import {once} from '../../support/differential.mjs';
+import {browserGenerated, browserNamed, evidence, scriptCases, sources} from './delivery-schedules.mjs';
 import awaited from './delivery-awaited.json';
 
 const previous = name => readFileSync(new URL(`./ffdc3387/route-${name}.js`, import.meta.url), 'utf8');
@@ -91,53 +92,12 @@ function instrument(source, id, profile, archived, seed) {
   return once(source, 'function turn(body){', 'function turn(body){globalThis.countTurn();');
 }
 
-const A = (id, returns) => ['action', id, returns];
-const receipt = (index = 0, mode) => ['receipt', index, mode];
-const reject = (index = 0) => ['reject', index];
-const person = n => ['person', n];
-const prefix = [A('push-a'), A('push-b')];
-const row = (name, fixture, events) => ({name, fixture, events});
-const named = [
-  row('cache-earlier-listener-edit', 'scalar', [...prefix, ['pageshow','go-a'], A('edit7'), receipt()]),
-  row('saved-push', 'saved', [A('push-a'), A('save'), A('push-b'), A('saved-push'), receipt()]),
-  row('saved-replace', 'saved', [A('push-a'), A('save'), A('push-b'), A('saved-replace'), receipt()]),
-  row('whole-router', 'tabs', [A('push-a'), A('save'), A('push-b'), A('saved'), receipt(), person(1)]),
-  row('swallowed-then-toolbar', 'tabs', [...prefix, A('back'), receipt(0,'swallowed'), A('push-x'), A('push-y'), A('back'), receipt(), person(-1)]),
-  row('neither-then-toolbar', 'tabs', [...prefix, A('back'), ['silent',0], A('push-x'), A('push-y'), A('back'), receipt(), person(-2)]),
-  row('folded-then-refused', 'tabs', [...prefix, A('back'), A('back'), reject(), receipt()]),
-  row('absent-then-push', 'tabs', [...prefix, A('back','absent'), A('push-x'), receipt()]),
-  row('absent-then-fold', 'tabs', [...prefix, A('back','absent'), A('back'), receipt(), receipt()]),
-  row('throw', 'tabs', [...prefix, A('back','throw')]),
-  row('push-release-late-receipt', 'tabs', [...prefix, A('back'), A('push-x'), receipt()]),
-  row('replace-release-late-receipt', 'tabs', [...prefix, A('back'), A('replace-x'), receipt()]),
-  row('late-rejection', 'tabs', [...prefix, A('back'), receipt(0,'hold-result'),
-    A('push-x'), A('push-y'), A('back'), ['reject-delivered'], receipt()]),
-  row('toolbar-before-authored-rejection', 'tabs', [...prefix, A('back'), A('back'), person(-1), reject()]),
-  row('same-key', 'tabs', [...prefix, A('back'), A('push-x'), A('back'), A('back'), receipt(), receipt(1), receipt()]),
-  row('superseded-edit-reload', 'scalar', [...prefix, A('go-a'), A('push-x'), A('edit7'), receipt(), ['reload']]),
-  row('kept-edit-departing-entry', 'scalar', [...prefix, A('go-a'), A('edit7'), receipt()]),
-  row('toolbar-control', 'tabs', [...prefix, person(-1), person(1)]),
-  row('authored-receipt-control', 'tabs', [...prefix, A('back'), receipt()]),
-  row('immediate-receipt', 'tabs', [...prefix, A('back','now')]),
-  row('edit-control', 'scalar', [...prefix, A('edit7')]),
-];
-
-function generated(seed) {
-  const draw = random(seed), pick = list => list[draw() % list.length];
-  const fixture = pick(['scalar','tabs','saved']);
-  const actions = fixture === 'saved' ? [...pushes, ...saved.filter(a=>a.id!=='saved')]
-    : [...shared, ...(fixture === 'tabs' ? ['back','back','home','other'].map(id=>({id})) : [])];
-  const length = 1 + draw() % 10;
-  const events = Array.from({length}, (_, i) => {
-    const id = pick(actions).id;
-    const index = draw() % 3;
-    return pick([A(id), A(id), A(id), A(id, 'now'), A(id, 'throw'), A(id, 'absent'),
-      receipt(), receipt(index,'swallowed'), receipt(0,'hold-result'), reject(index), ['silent',index],
-      ['reject-delivered'], person(-1), person(1), A('edit'+(i+1)), ['pageshow'], ['pageshow',id]]);
-  });
-  // Repeatable starting history leaves up to eight generated steps for delayed deliveries.
-  return row('seed-' + seed, fixture, [...prefix.slice(0, Math.max(0, length - 8)), ...events.slice(0, 8)]);
-}
+const actionIds = actions => actions.map(({id}) => id);
+const authored = {
+  scalar: actionIds(shared),
+  tabs: [...actionIds(shared), 'back', 'back', 'home', 'other'],
+  saved: actionIds([...pushes, ...saved.filter(a => a.id !== 'saved')]),
+};
 
 const forward = state => state.entries.slice(state.at+1).map(e=>e.url);
 const unique = xs => [...new Set(xs)];
@@ -147,10 +107,27 @@ async function walk(make, events) {
   const frames = [page.details()], failures = {};
   const fail = (id, i) => { failures[id] ??= i; };
   const edits = new Map();
-  let offered = 0, accepted = 0;
+  let offered = 0, accepted = 0, replayed = 0;
+  const mismatches = [];
   for (const [i, event] of events.entries()) {
     const before = frames.at(-1);
-    await page.browser(event);
+    const [kind, arg, mode] = event;
+    if (kind === 'browser-replay') {
+      let receipts = await page.replay(evidence.get(arg), mode);
+      if (!receipts) {
+        mismatches.push({trace:arg, keys:before.owed.map(([,key]) => key)});
+        // Older implementations can submit fewer requests. Deliver the requests they made
+        // with the measured single-request schedule when there is one.
+        if (before.owed.length === 1) receipts = await page.replay(evidence.get('chromium/single'));
+      } else replayed++;
+      for (const receipt of receipts ?? []) {
+        if (receipt.person && (receipt.turns !== 1 || receipt.top !== receipt.address)) fail('person', i);
+        if (!receipt.person && receipt.turns !== 0) fail('agreement', i);
+      }
+    } else if (kind === 'person' && mode) {
+      const announce = evidence.get(mode).find(([type]) => type === 'navigate');
+      await page.browser(['person', arg, announce]);
+    } else await page.browser(kind === 'reload' ? ['reload'] : event);
     const after = page.details();
     frames.push(after);
     if (event[0] === 'action' || event[0] === 'pageshow' && event[1]) {
@@ -178,7 +155,7 @@ async function walk(make, events) {
         fail('kept', i);
     }
   }
-  return {failures, frames, offered, accepted};
+  return {failures, frames, offered, accepted, replayed, mismatches};
 }
 
 function compareForward(actual, control, events) {
@@ -189,7 +166,7 @@ function compareForward(actual, control, events) {
     const a = actual.frames[i], b = control.frames[i];
     if (a.at !== b.at || JSON.stringify(a.entries.map(e=>e.url)) !== JSON.stringify(b.entries.map(e=>e.url))) continue;
     let j = i + 1;
-    while (j < events.length && ['receipt','reject','silent','reject-delivered'].includes(events[j][0])) j++;
+    while (j < events.length && ['receipt','reject','silent','reject-delivered','browser-replay'].includes(events[j][0])) j++;
     const after = actual.frames[j], before = control.frames[j];
     if (after.owed.length || before.owed.length || after.top !== before.top) continue;
     if (forward(before).some((url, n, list) =>
@@ -198,68 +175,55 @@ function compareForward(actual, control, events) {
   }
 }
 
-export async function delivery(make) {
-  const started = performance.now();
-  const length = Number(process.env.EXACT_ROUTE_MODEL_LENGTH ?? 2);
-  const count = Number(process.env.EXACT_ROUTE_DELIVERY_COUNT ?? (length >= 3 ? 2000 : 24));
-  assert.ok(Number.isInteger(count) && count >= 24);
-  const results = {};
-  const rows = [];
-  const groups = new Map();
-  const fixtures = new Map();
-  const baseline = ['previous', 'current'];
-  const observed = [];
-  const profiles = ['development','release'];
-  function factory(id, profile, version, seed = '') {
-    const key = JSON.stringify([id, profile, version, seed]);
-    if (!fixtures.has(key)) fixtures.set(key, () => make(id, profile, version + seed,
-      source => instrument(source, id, profile, version === 'previous', seed)));
-    return fixtures.get(key);
+function totals() {
+  return {walks:0, failing:0, offered:0, accepted:0, replayed:0, mismatches:0, invariants:{}};
+}
+
+function countWalk(result, run, events) {
+  result.walks++;
+  result.offered += run.offered;
+  result.accepted += run.accepted;
+  result.replayed += run.replayed;
+  result.mismatches += run.mismatches.length;
+  if (Object.keys(run.failures).length) result.failing++;
+  for (const [law, at] of Object.entries(run.failures)) {
+    const witness = events.slice(0, at + 1);
+    result.invariants[law] ??= {count:0, witness};
+    const total = result.invariants[law];
+    total.count++;
+    if (witness.length < total.witness.length) total.witness = witness;
   }
-  const cases = [...named, ...Array.from({length: count}, (_, seed) => generated(seed))];
-  for (const profile of profiles) {
-    for (const version of baseline) results[version+'/'+profile] = {walks:0, failing:0, offered:0, accepted:0, invariants:{}};
-    for (const {name, fixture, events} of cases) {
+}
+
+async function walkSet(cases, factory, count, browser) {
+  const results = {}, rows = [], failures = [], mismatches = [];
+  for (const profile of ['development','release']) {
+    const previousTotal = results['previous/'+profile] = totals();
+    const currentTotal = results['current/'+profile] = totals();
+    for (const item of cases) {
+      const {name, fixture, events, required} = item;
+      const measured = sources(item);
       assert.ok(events.length <= 10);
-      const control = await walk(factory(fixture, profile, 'previous'), events);
+      const previous = await walk(factory(fixture, profile, 'previous'), events);
       const current = await walk(factory(fixture, profile, 'current'), events);
-      compareForward(current, control, events);
-      if (name === 'saved-push' || name === 'saved-replace') {
+      compareForward(current, previous, events);
+      if (name === 'saved-push' || name === 'saved-replace')
         assert.deepEqual(forward(current.frames.at(-1)), ['/b'], name + ' keeps the original Forward entry');
-      }
-      if (!name.startsWith('seed-')) rows.push({profile, name,
-        previous:Object.keys(control.failures).sort(), current:Object.keys(current.failures).sort(),
-        end:[control,current].map(run => {
-          const state = run.frames.at(-1);
-          return [state.top,state.entries[state.at].url,state.value,state.remembered,forward(state)];
-        })});
-      for (const law of Object.keys(current.failures)) observed.push([profile, name, law]);
-      for (const [version, run] of [['previous',control], ['current',current]]) {
-        const key = version+'/'+profile, result = results[key];
-        const laws = Object.entries(run.failures);
-        result.walks++;
-        result.offered += run.offered;
-        result.accepted += run.accepted;
-        if (laws.length) result.failing++;
-        for (const [law, at] of laws) {
-          const witness = events.slice(0, at+1);
-          result.invariants[law] ??= {count:0, witness};
-          result.invariants[law].count++;
-          if (witness.length < result.invariants[law].witness.length) result.invariants[law].witness = witness;
-          const fingerprint = JSON.stringify([key, fixture, law]);
-          const group = groups.get(fingerprint) ?? {count:0, witness};
-          group.count++;
-          if (witness.length < group.witness.length) group.witness = witness;
-          groups.set(fingerprint, group);
-        }
-      }
+      if (required && current.mismatches.length) mismatches.push({profile, name, fixture, ...current.mismatches[0]});
+      if (!name.startsWith('seed-')) rows.push({profile, name, evidence:measured,
+        previous:Object.keys(previous.failures).sort(), current:Object.keys(current.failures).sort(),
+        replayed:[previous.replayed,current.replayed], archivedDifferences:previous.mismatches});
+      for (const [law, at] of Object.entries(current.failures))
+        failures.push({profile, name, law, fixture, evidence:measured, witness:events.slice(0, at + 1)});
+      countWalk(previousTotal, previous, events);
+      countWalk(currentTotal, current, events);
     }
-    for (const [name, seed, laws] of [
+    if (browser) for (const [name, seed, laws] of [
       ['toolbar-control', 'toolbar', {person:2, agreement:2}],
       ['edit-control', 'kept', {kept:2}],
       ['authored-receipt-control', 'memory', {memory:3}],
     ]) {
-      const {fixture,events} = named.find(row=>row.name===name);
+      const {fixture,events} = browserNamed.find(row=>row.name===name);
       const control = await walk(factory(fixture,profile,'current'),events);
       assert.deepEqual(control.failures, {}, name + ' accepts without the seed');
       const seeded = await walk(factory(fixture,profile,'current',seed),events);
@@ -267,16 +231,39 @@ export async function delivery(make) {
     }
   }
   for (const [name, result] of Object.entries(results)) {
-    assert.equal(result.walks, count + named.length, name + ' visits every delivery walk');
+    assert.equal(result.walks, cases.length, name + ' visits every delivery walk');
     assert.ok(result.accepted >= count && result.accepted >= 0.9 * result.offered,
       `${name} accepts ${result.accepted} of ${result.offered} authored requests and edits`);
   }
-  const unexpected = observed.filter(([profile, name, law]) => !awaited[profile+'/'+name]?.includes(law));
-  console.info('ROUTE_DELIVERY ' + JSON.stringify({results, rows,
-    groups:[...groups], unexpected, seeds:6, ms:Math.round(performance.now()-started)}));
-  const unexpectedWalks = unexpected.map(([profile, name, law]) => {
-    const {fixture, events} = cases.find(row => row.name === name);
-    return {profile, name, law, fixture, events};
-  });
-  assert.deepEqual(unexpectedWalks, [], 'every new delivery failure');
+  return {results, rows, failures, mismatches};
+}
+
+export async function delivery(make) {
+  const started = performance.now();
+  const length = Number(process.env.EXACT_ROUTE_MODEL_LENGTH ?? 2);
+  const count = Number(process.env.EXACT_ROUTE_DELIVERY_COUNT ?? (length >= 3 ? 2000 : 24));
+  assert.ok(Number.isInteger(count) && count >= 24);
+  const fixtures = new Map();
+  function factory(id, profile, version, seed = '') {
+    const key = JSON.stringify([id, profile, version, seed]);
+    if (!fixtures.has(key)) fixtures.set(key, () => make(id, profile, version + seed,
+      source => instrument(source, id, profile, version === 'previous', seed)));
+    return fixtures.get(key);
+  }
+  const browserCases = [...browserNamed, ...Array.from({length:count}, (_, seed) => browserGenerated(seed))];
+  const browser = await walkSet(browserCases, factory, count, true);
+  console.info('ROUTE_DELIVERY_BROWSER ' + JSON.stringify({...browser, seeds:6, ms:Math.round(performance.now()-started)}));
+  if (length >= 3) {
+    const informational = await walkSet(scriptCases(count, authored), factory, count, false);
+    console.info('ROUTE_DELIVERY_PAGE_SCRIPT ' + JSON.stringify(informational));
+  }
+  assert.deepEqual(browser.mismatches.slice(0, 12), [], 'required browser traces replay against the emitted session');
+  const names = new Set(browserCases.map(row => row.name));
+  const actual = browser.failures.map(({profile, name, law}) => profile + '/' + name + '/' + law).sort();
+  const expected = Object.entries(awaited).flatMap(([law, {named, seeds}]) => {
+    for (const name of named) assert.ok(names.has(name), 'awaited browser walk exists: ' + name);
+    return [...named, ...seeds.filter(seed => seed < count).map(seed => 'seed-' + seed)]
+      .flatMap(name => ['development/' + name + '/' + law, 'release/' + name + '/' + law]);
+  }).sort();
+  assert.deepEqual(actual, expected, 'the measured browser failures match the ledger');
 }
