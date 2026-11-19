@@ -465,7 +465,7 @@ fn seeded_routes_ceiling_refuses_growth() {
 // The released Notes page checks the absent PATCH and the titles sent after a load or an edit.
 // Rollback, write-graph seeds and awaited destinations extend the browser matrix.
 // Tab keyboard journeys check native reachability in cold HTML and both publication modes.
-const ROUTES_CHECK_CEILING: usize = 11587; // Cold handoff, validation, timers and href witnesses.
+const ROUTES_CHECK_CEILING: usize = 11942; // Cold document selection, visit inputs, press work, timer gates and reload checks.
 fn ceiling(lines: usize) {
     assert!(
         lines <= ROUTES_CHECK_CEILING,

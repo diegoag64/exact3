@@ -196,8 +196,12 @@ pub(crate) fn validates(plan: &Plan, id: u32) -> bool {
             return false;
         }
     }
-    crate::resource::guarded(plan, Some(d.body))
-        || crate::active::walk(plan, vec![d.body]).iter().any(|i| {
+    validation_candidate(plan, d.body)
+}
+
+pub(crate) fn validation_candidate(plan: &Plan, body: Code) -> bool {
+    crate::resource::guarded(plan, Some(body))
+        || crate::active::walk(plan, vec![body]).iter().any(|i| {
             i.op == Opcode::Call
                 && matches!(
                     exact_plan::Stdlib::from_wire(i.args[0] as u8),
@@ -205,6 +209,83 @@ pub(crate) fn validates(plan: &Plan, id: u32) -> bool {
                 )
         })
 }
+
+pub(crate) fn scalar_may_refuse(
+    plan: &Plan,
+    body: Code,
+    actions: impl Iterator<Item = Code>,
+) -> bool {
+    if crate::resource::guarded(plan, Some(body)) {
+        return true;
+    }
+    // Contract bounds toFixed's digits at admission. A range count can still
+    // trap unless its operand and every possible writer stay within the VM bound.
+    let ops = crate::active::walk(plan, vec![body]);
+    let is_range = |op: &exact_runner::vm::Instruction| {
+        op.op == Opcode::Call && op.args[0] == exact_plan::Stdlib::Range as u64
+    };
+    let mut ranges = ops.iter().enumerate().filter(|(_, op)| is_range(op));
+    let Some((at, _)) = ranges.next() else {
+        return false;
+    };
+    if ranges.next().is_some()
+        || ops.iter().any(|op| {
+            !is_range(op)
+                && !matches!(
+                    op.op,
+                    Opcode::Number
+                        | Opcode::LoadSlot
+                        | Opcode::LoadDerive
+                        | Opcode::Field
+                        | Opcode::Return
+                )
+        })
+    {
+        return true;
+    }
+    let Some(count) = at.checked_sub(1).map(|i| &ops[i]) else {
+        return true;
+    };
+    if count.op != Opcode::LoadSlot {
+        return !range_literal(count);
+    }
+    let slot = count.args[0];
+    let initial = instructions(plan.code(plan.slots[slot as usize].init)).next();
+    !initial.is_some_and(|op| op.is_ok_and(|op| range_literal(&op)))
+        || actions
+            .into_iter()
+            .any(|action| !bounded_range_writes(plan, action, slot))
+}
+
+fn range_literal(op: &exact_runner::vm::Instruction) -> bool {
+    op.op == Opcode::Number
+        && op.number.fract() == 0.0
+        && (0.0..=f64::from(exact_runner::vm::MAX_LIST_STEPS)).contains(&op.number)
+}
+
+fn bounded_range_writes(plan: &Plan, action: Code, slot: u64) -> bool {
+    let ops = instructions(plan.code(action))
+        .map(Result::unwrap)
+        .collect::<Vec<_>>();
+    let stores =
+        |op: &exact_runner::vm::Instruction| op.op == Opcode::StoreSlot && op.args[0] == slot;
+    !ops.iter().any(stores)
+        || !ops.iter().any(|op| {
+            matches!(
+                op.op,
+                Opcode::Jump
+                    | Opcode::JumpIfFalse
+                    | Opcode::JumpIfNone
+                    | Opcode::Map
+                    | Opcode::Filter
+            )
+        }) && ops
+            .iter()
+            .enumerate()
+            .filter(|(_, op)| stores(op))
+            .all(|(at, _)| at.checked_sub(1).is_some_and(|i| range_literal(&ops[i])))
+}
+
 #[cfg(test)]
 #[path = "derive_tests.rs"]
 mod tests;

@@ -39,23 +39,42 @@ pub(crate) fn eligible(plan: &Plan) -> bool {
             .routes
             .iter()
             .any(|r| r.render == exact_plan::RenderPolicy::Request)
-        // A cold entry has the current route projection only. Expressions
-        // that inspect or compute a router value need the routed session.
-        && !active::walk(plan, codes_for(plan, true)).iter().any(|op| {
-            op.op == Opcode::Call
+}
+
+// A cold entry has the current route projection only.
+fn needs_router(plan: &Plan, timers: &[&exact_plan::TimersRow]) -> bool {
+    let mut codes = node_codes(plan, true);
+    codes.extend(timers.iter().flat_map(|t| timer_codes(plan, t)));
+    let ops = active::walk(plan, codes);
+    let routed = |op: &vm::Instruction| {
+        writes_router(plan, op)
+            || op.op == Opcode::Call
                 && matches!(
                     Stdlib::from_wire(op.args[0] as u8),
                     Some(
-                        Stdlib::Stack | Stdlib::Push | Stdlib::Replace | Stdlib::Go
-                            | Stdlib::Open | Stdlib::Select | Stdlib::Back
+                        Stdlib::Stack
+                            | Stdlib::Push
+                            | Stdlib::Replace
+                            | Stdlib::Go
+                            | Stdlib::Open
+                            | Stdlib::Select
+                            | Stdlib::Back
                     )
                 )
-        })
-        && plan.handlers.iter().all(|h| {
-            h.event == exact_plan::EventKind::Navigate
-                || !active::access(plan, plan.action(h.action).body, Opcode::StoreSlot)
-                    .contains(&plan.router.unwrap().0)
-        })
+    };
+    if ops.iter().any(routed) {
+        return true;
+    }
+    let writes = written_slots(&ops);
+    plan.derives.iter().filter(|d| d.owner.is_none()).any(|d| {
+        crate::derive::validation_candidate(plan, d.body)
+            && !active::access(plan, d.body, Opcode::LoadSlot).is_disjoint(&writes)
+            && active::walk(plan, vec![d.body]).iter().any(routed)
+    })
+}
+
+fn writes_router(plan: &Plan, op: &vm::Instruction) -> bool {
+    op.op == Opcode::StoreSlot && plan.router.is_some_and(|id| u64::from(id.0) == op.args[0])
 }
 
 /// One cold document owns a region; the continuation owns navigation thereafter.
@@ -85,9 +104,10 @@ pub(crate) fn split(
     let (head, rest) = script
         .split_once("const view=")
         .ok_or("region view opening")?;
-    let (_, tail) = rest
+    let (full_view, tail) = rest
         .split_once(";const sourceNames=")
         .ok_or("region view closing")?;
+    let mut region_files = Files::new();
     let mut templates = BTreeMap::new();
     let mut selections = BTreeMap::new();
     let table = plan.route_table();
@@ -133,12 +153,20 @@ pub(crate) fn split(
         let helpers = page.view_helpers.definitions(false, false)?;
         let tables = local.member_tables.as_deref().unwrap_or_default();
         let view = format!("(()=>{{{tables}{helpers}return ({view});}})()");
-        templates.insert(name.clone(), chunk(files, &view));
+        templates.insert(name.clone(), chunk(&mut region_files, &view));
         selections.insert(name, selected);
     }
     let paths = serde_json::to_string(&templates).unwrap();
     let load = format!("const regionPaths={paths},regionViews=new Map(),regionLoads=new Map();async function regionLoad(name){{if(regionViews.has(name))return;if(!regionLoads.has(name))regionLoads.set(name,fetch(regionPaths[name]).then(x=>{{if(!x.ok)throw Error('Region HTTP '+x.status);return x.text()}}).then(code=>{{regionViews.set(name,eval(code));}}));return regionLoads.get(name);}}async function regionInput(raw,owner,signal){{await regionLoad(routeURL(raw).row.name);signal.throwIfAborted();traversing='link';try{{routeInput(raw,owner);}}finally{{traversing=false;}}}}");
-    let view = "()=>{const name=routeTop()[1];if(!regionViews.has(name))throw Error('Region not loaded: '+name);return regionViews.get(name)();}";
+    let view = if active::walk(plan, codes_for(plan, true))
+        .iter()
+        .any(|op| writes_router(plan, op))
+    {
+        // A routed press can reach a view that a link has not requested.
+        format!("()=>{{const local=regionViews.get(routeTop()[1]);return local?local():({full_view})();}}")
+    } else {
+        "()=>{const name=routeTop()[1];if(!regionViews.has(name))throw Error('Region not loaded: '+name);return regionViews.get(name)();}".into()
+    };
     let shared = format!("{head}{load}const view={view};const sourceNames={tail}");
     let shared = hook(
         &shared,
@@ -190,8 +218,7 @@ pub(crate) fn split(
             .strip_suffix("})")
             .ok_or("region continuation return")?
     );
-    let kernel = chunk(files, &continuation);
-    census.regions = Some(serde_json::json!({"templates":&templates,"continuation":&kernel}));
+    let kernel = chunk(&mut region_files, &continuation);
     let rows = plan
         .routes
         .iter()
@@ -200,6 +227,7 @@ pub(crate) fn split(
     let manifest = serde_json::to_string(&rows)
         .unwrap()
         .replace('<', "\\u003c");
+    let mut loaded = false;
     for (url, file) in documents {
         let original = String::from_utf8(files[file].clone()).map_err(|e| e.to_string())?;
         let Some((before, rest)) = original.split_once("<script>") else {
@@ -221,10 +249,15 @@ pub(crate) fn split(
             .facts
             .authored_tab_keys
             .clone_from(&plan.facts.authored_tab_keys);
-        let cold = if url.contains("__exact_") {
+        let dynamic_url = url.contains("__exact_");
+        let timers = cold_timers(&selected_plan, &runner, dynamic_url);
+        if needs_router(&selected_plan, &timers) {
+            continue;
+        }
+        let cold = if dynamic_url {
             None
         } else {
-            scalar::script(&selected_plan, &runner)?
+            scalar::script(&selected_plan, &runner, &timers)?
         };
         let script = match cold {
             Some(js) if js.is_empty() => String::new(),
@@ -235,13 +268,15 @@ pub(crate) fn split(
             None => dynamic(
                 &selected_plan,
                 &runner,
-                url.contains("__exact_"),
+                dynamic_url,
+                &timers,
                 &kernel,
                 &paths,
                 &manifest,
                 &census.title,
             )?,
         };
+        loaded |= !script.is_empty();
         if script.is_empty()
             && !url.contains('?')
             && !plan.query_params.is_empty()
@@ -257,11 +292,13 @@ pub(crate) fn split(
                 &selected_plan,
                 &runner,
                 true,
+                &timers,
                 &kernel,
                 &paths,
                 &manifest,
                 &census.title,
             )?;
+            loaded = true;
             shells.push(shell.clone());
             files.insert(shell.clone(), format!("{before}{code}{after}").into_bytes());
             let mut rows: Vec<serde_json::Value> =
@@ -287,13 +324,19 @@ pub(crate) fn split(
             format!("{before}{script}{after}").into_bytes(),
         );
     }
+    if loaded {
+        census.regions = Some(serde_json::json!({"templates":&templates,"continuation":&kernel}));
+        files.append(&mut region_files);
+    }
     Ok(shells)
 }
 
 pub(crate) fn continues(plan: &Plan, runner: &Runner<()>) -> Result<bool, String> {
     let mut selected = Plan::new(plan);
     selected.facts.route_arms = Some(selection(plan, runner));
-    Ok(!scalar::script(&selected, runner)?.is_some_and(|js| js.is_empty()))
+    let timers = cold_timers(&selected, runner, false);
+    Ok(needs_router(&selected, &timers)
+        || !scalar::script(&selected, runner, &timers)?.is_some_and(|js| js.is_empty()))
 }
 
 fn top(plan: &Plan, runner: &Runner<()>) -> Result<Value, String> {
@@ -462,52 +505,82 @@ fn only_route_names(plan: &Plan, gate: Code, router: u64) -> bool {
 
 fn cold_timers<'a>(
     plan: &'a Plan,
-    runner: &'a Runner<()>,
+    runner: &Runner<()>,
     dynamic_url: bool,
-) -> impl Iterator<Item = &'a exact_plan::TimersRow> {
-    let writers = std::cell::OnceCell::new();
+) -> Vec<&'a exact_plan::TimersRow> {
+    if plan.timers.is_empty() {
+        return Vec::new();
+    }
+    let varying_url = dynamic_url || !plan.query_params.is_empty();
+    let mut waiting = plan
+        .timers
+        .iter()
+        .enumerate()
+        .map(|(i, t)| (i, false_gate_slots(plan, runner, t.gate, varying_url)))
+        .collect::<Vec<_>>();
+    let mut writers = written_slots(&active::walk(plan, node_codes(plan, true)));
+    let mut live = vec![false; waiting.len()];
+    // Only a timer reached from a true or unknown gate can write a slot.
+    loop {
+        let before = waiting.len();
+        waiting.retain(|(i, reads)| {
+            if reads
+                .as_ref()
+                .is_some_and(|reads| reads.is_disjoint(&writers))
+            {
+                return true;
+            }
+            let action = plan.action(plan.timers[*i].action);
+            writers.extend(active::access(plan, action.body, Opcode::StoreSlot));
+            live[*i] = true;
+            false
+        });
+        if waiting.len() == before {
+            break;
+        }
+    }
     plan.timers
         .iter()
-        .filter(move |t| !inactive_timer(plan, runner, t.gate, dynamic_url, &writers))
+        .zip(live)
+        .filter_map(|(t, enabled)| enabled.then_some(t))
+        .collect()
 }
 
-fn inactive_timer(
+fn written_slots(ops: &[vm::Instruction]) -> BTreeSet<u32> {
+    ops.iter()
+        .filter(|op| op.op == Opcode::StoreSlot)
+        .map(|op| op.args[0] as u32)
+        .collect()
+}
+
+fn false_gate_slots(
     plan: &Plan,
     runner: &Runner<()>,
     gate: Code,
-    dynamic_url: bool,
-    writers: &std::cell::OnceCell<BTreeSet<u64>>,
-) -> bool {
-    let Ok(result) = evaluate_with(plan, runner, gate, Some(&TimerReads)) else {
-        return false;
-    };
+    varying_url: bool,
+) -> Option<BTreeSet<u32>> {
+    let result = evaluate_with(plan, runner, gate, Some(&TimerReads)).ok()?;
     if result.value != Value::Bool(false) {
-        return false;
+        return None;
     }
     let router = plan.router.map(|id| u64::from(id.0));
-    let stable_route = !dynamic_url || router.is_some_and(|id| only_route_names(plan, gate, id));
-    let fixed_slot = |id| {
+    let stable_route = !varying_url || router.is_some_and(|id| only_route_names(plan, gate, id));
+    let mut reads = BTreeSet::new();
+    let mut track = |id| {
         if Some(id) == router {
             return stable_route;
         }
-        !writers
-            .get_or_init(|| {
-                active::walk(plan, codes_for(plan, true))
-                    .iter()
-                    .filter(|op| op.op == Opcode::StoreSlot)
-                    .map(|op| op.args[0])
-                    .collect()
-            })
-            .contains(&id)
+        reads.insert(id as u32);
+        true
     };
     // Follow the loads the VM actually took through the guard. Settled derives
     // supply their values as usual and contribute their transitive dependencies.
-    result.reads.iter().all(|&(op, id)| match op {
-        Opcode::LoadSlot => fixed_slot(id),
+    let known = result.reads.iter().all(|&(op, id)| match op {
+        Opcode::LoadSlot => track(id),
         Opcode::LoadDerive => active::walk(plan, vec![plan.derives[id as usize].body])
             .iter()
             .all(|op| match op.op {
-                Opcode::LoadSlot => fixed_slot(op.args[0]),
+                Opcode::LoadSlot => track(op.args[0]),
                 Opcode::LoadItem | Opcode::LoadIndex | Opcode::LoadBound | Opcode::LoadParam => {
                     false
                 }
@@ -515,7 +588,8 @@ fn inactive_timer(
                 _ => true,
             }),
         _ => false,
-    })
+    });
+    known.then_some(reads)
 }
 
 const LOADER: &str = include_str!("region-loader.js");
@@ -529,13 +603,14 @@ fn dynamic(
     plan: &Plan,
     runner: &Runner<()>,
     dynamic_url: bool,
+    timers: &[&exact_plan::TimersRow],
     kernel: &str,
     paths: &str,
     manifest: &str,
     title: &str,
 ) -> Result<String, String> {
     let mut cold_plan = exact_plan::Plan::clone(plan);
-    cold_plan.timers = cold_timers(plan, runner, dynamic_url).cloned().collect();
+    cold_plan.timers = timers.iter().map(|&timer| timer.clone()).collect();
     let mut cold_plan = Plan::new(&cold_plan);
     cold_plan.facts.route_arms = plan.facts.route_arms.clone();
     cold_plan
@@ -660,6 +735,22 @@ pub(crate) fn codes(plan: &Plan) -> Vec<Code> {
 }
 
 fn codes_for(plan: &Plan, cold: bool) -> Vec<Code> {
+    let mut codes = node_codes(plan, cold);
+    if cold {
+        codes.extend(
+            plan.timers
+                .iter()
+                .flat_map(|timer| timer_codes(plan, timer)),
+        );
+    }
+    codes
+}
+
+fn timer_codes(plan: &Plan, timer: &exact_plan::TimersRow) -> [Code; 3] {
+    [timer.gate, timer.key, plan.action(timer.action).body]
+}
+
+fn node_codes(plan: &Plan, cold: bool) -> Vec<Code> {
     let mut codes = Vec::new();
     for n in plan
         .nodes
@@ -683,13 +774,6 @@ fn codes_for(plan: &Plan, cold: bool) -> Vec<Code> {
             .filter(|r| included(plan, r.parent, r.arm))
             .flat_map(|r| [r.subject, r.key]),
     );
-    if cold {
-        codes.extend(
-            plan.timers
-                .iter()
-                .flat_map(|t| [t.gate, t.key, plan.action(t.action).body]),
-        );
-    }
     codes
 }
 

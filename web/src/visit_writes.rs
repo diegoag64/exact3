@@ -45,19 +45,19 @@ fn sensitive(plan: &Plan, site: usize, node: &exact_plan::NodesRow) -> bool {
         return false;
     }
     property(PropId::Autocomplete, |value| {
-        value.eq_ignore_ascii_case("off")
-            || value.split_ascii_whitespace().any(|token| {
-                let token = token.to_ascii_lowercase();
-                token.starts_with("cc-")
-                    || matches!(
-                        token.as_str(),
-                        "one-time-code"
-                            | "current-password"
-                            | "new-password"
-                            | "transaction-currency"
-                            | "transaction-amount"
-                    )
-            })
+        value.split_ascii_whitespace().any(|token| {
+            let token = token.to_ascii_lowercase();
+            token.starts_with("cc-")
+                || matches!(
+                    token.as_str(),
+                    "off"
+                        | "one-time-code"
+                        | "current-password"
+                        | "new-password"
+                        | "transaction-currency"
+                        | "transaction-amount"
+                )
+        })
     })
 }
 

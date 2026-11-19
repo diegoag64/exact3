@@ -178,6 +178,51 @@ component Stack
         "      text top(push(nav, \"/detail\")).name testId=\"computed\"\n      if top(nav).name",
     );
     let cold_validation = include_str!("cold-validation.contract");
+    let router_validation = include_str!("cold-router-validation.contract");
+    let detail_router = include_str!("cold-detail-router.contract");
+    let unsplit_detail_router = detail_router.replace("render=request", "render=build");
+    let detail_back = include_str!("cold-detail-back.contract");
+    let detail_push = detail_back
+        .replace("component ColdDetailBack", "    other \"/other\" render=request\ncomponent ColdDetailBack")
+        .replace("  view\n", "  action visitOther\n    nav = push(nav, \"/other\")\n  view\n")
+        .replace("      else\n", "      else if top(nav).name == \"other\"\n        text \"Other\" testId=\"other\"\n      else\n        button press=visitOther testId=\"visit-other\"\n          text \"Visit other\"\n");
+    let refusing_router_validation =
+        router_validation.replace("divisor / stack(nav).length", "1 / (2 - divisor)");
+    let mut format_cases = Vec::new();
+    for (kind, derive, shown) in [
+        ("fixed", "divisor.toFixed(2)", "ratio"),
+        ("range", "range(divisor)", "`${ratio.length}`"),
+    ] {
+        let button = "        button press=accept";
+        let source = router_validation
+            .replace("divisor / stack(nav).length", derive)
+            .replace(
+                button,
+                &format!("        text {shown} testId=\"result\"\n{button}"),
+            );
+        for size in [8, 64] {
+            let retained = "        text \"Retained\" testId=\"retained\"\n".repeat(size);
+            let source = source.replace(button, &format!("{retained}{button}"));
+            format_cases.push((format!("entry-format-{kind}-{size}"), source));
+        }
+        if kind == "range" {
+            format_cases.push((
+                "entry-format-invalid-range".into(),
+                source.replace("divisor = 2", "divisor = -1"),
+            ));
+        } else {
+            format_cases.push((
+                "entry-format-overwork-seed".into(),
+                source.replace("render=request", "render=build").replace(
+                    button,
+                    &format!(
+                        "{}{button}",
+                        "        text \"Retained\" testId=\"retained\"\n".repeat(64)
+                    ),
+                ),
+            ));
+        }
+    }
     let whole_validation = cold_validation.replace("render=request", "render=build");
     let cold_fragment = include_str!("cold-fragment.contract");
     let encoded_fragment = cold_fragment.replace(
@@ -195,6 +240,13 @@ component Stack
     let cold_controls = [
         ("split-visit-password", r#"type="password""#),
         ("split-visit-off", r#"autocomplete="off""#),
+        ("split-visit-off-case", r#"autocomplete="oFF""#),
+        ("split-visit-off-padded", r#"autocomplete=" off ""#),
+        ("split-visit-off-mixed", r#"autocomplete=" OfF ""#),
+        (
+            "split-visit-off-token",
+            r#"autocomplete="section-login OFF name""#,
+        ),
         (
             "split-visit-code",
             r#"autocomplete="section-login ONE-TIME-CODE""#,
@@ -223,6 +275,22 @@ component Stack
         ),
     ]
     .map(|(name, property)| (name, cold_visit.replace(r#"type="password""#, property)));
+    let timer_gates = include_str!("cold-timer-gates.contract");
+    let timer_cycle = include_str!("cold-timer-cycle.contract");
+    let mut extra_timers = (1..8)
+        .map(|i| format!("  task pending{i} when armed\n    after(40, tick)\n"))
+        .collect::<String>();
+    extra_timers.push_str("  action follow");
+    let many_timer_gates = timer_gates.replace("  action follow", &extra_timers);
+    let timer_cascade = timer_cycle.replace(
+        "    presses = presses + 1",
+        "    presses = presses + 1\n    armed = true",
+    );
+    let query_timer = timer_gates.replace(
+        "when armed",
+        r#"when searchParam(top(nav), "run") == "yes""#,
+    );
+    let query_timer_seed = query_timer.replace(r#"== "yes""#, r#"== "no""#);
     for (name, source) in [
         ("ready", ready),
         ("ready-double", &double),
@@ -233,13 +301,29 @@ component Stack
         ("split-scroll", &cold),
         ("split-marker", &split_marker),
         ("split-visit-derived", &cold_visit_graph),
+        (
+            "entry-visit-reload",
+            include_str!("cold-visit-reload.contract"),
+        ),
         ("cold-computed-route", &cold_computed_route),
         ("cold-fragment-unrelated", cold_fragment),
         ("cold-fragment-encoded", &encoded_fragment),
         ("cold-fragment-raw", &raw_fragment),
         ("cold-fragment-local", &local_fragment),
         ("split-cold-validation", cold_validation),
+        ("entry-router-validation", router_validation),
+        ("entry-detail-router", detail_router),
+        ("entry-detail-router-seed", &unsplit_detail_router),
+        ("entry-detail-back", detail_back),
+        ("entry-detail-push", &detail_push),
+        ("entry-router-validation-seed", &refusing_router_validation),
         ("split-cold-timer", include_str!("cold-timer.contract")),
+        ("entry-timer-self", timer_gates),
+        ("entry-timer-many", &many_timer_gates),
+        ("entry-timer-cycle", timer_cycle),
+        ("entry-timer-cascade", &timer_cascade),
+        ("entry-timer-query", &query_timer),
+        ("entry-timer-query-seed", &query_timer_seed),
         ("cold-whole-validation", &whole_validation),
         ("window", &window),
         ("window-many", &window_many),
@@ -285,6 +369,11 @@ component Stack
         cold_controls
             .iter()
             .map(|(name, source)| (*name, source.as_str())),
+    )
+    .chain(
+        format_cases
+            .iter()
+            .map(|(name, source)| (name.as_str(), source.as_str())),
     ) {
         fs::write(app.join("app.contract"), source).unwrap();
         for (mode, development) in [("dev", true), ("release", false)] {
@@ -310,11 +399,13 @@ component Stack
                 publication.join("index.html").is_file(),
                 "{name}/{mode}: missing entry"
             );
-            assert_eq!(
-                publication.join("regions").is_dir(),
-                name.starts_with("split") && !development,
-                "{name}/{mode}: unexpected region selection"
-            );
+            if !name.starts_with("entry-") {
+                assert_eq!(
+                    publication.join("regions").is_dir(),
+                    name.starts_with("split") && !development,
+                    "{name}/{mode}: unexpected region selection"
+                );
+            }
             if name.starts_with("split") && !development {
                 let regions = &built.result["regions"];
                 for path in [&regions["continuation"], &regions["templates"]["other"]] {

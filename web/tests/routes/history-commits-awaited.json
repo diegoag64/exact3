@@ -110,6 +110,8 @@
   "repeat/release/split/2/element/pane/live": "repeat restore writes each pending pane once",
   "repeat/release/split/2/element/pane/freeze": "repeat restore writes each pending pane once",
   "repeat/release/split/2/element/rows/move": "repeat restore settles every owned offset",
+  "reloaded draft edited/release": "the draft typed since reload survives the handoff",
+  "reloaded draft declaration entered/release": "the draft typed since reload survives the handoff",
   "sensitive authored path parameter/dev": "sensitive values stay out of the path parameter",
   "sensitive authored path parameter/release": "sensitive values stay out of the path parameter",
   "sensitive authored query parameter/dev": "sensitive values stay out of the query parameter",

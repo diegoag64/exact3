@@ -367,10 +367,50 @@ async function coldHandoff({page, frame, wait, server}, derived = false) {
   assert.deepEqual(page.errors(), []);
 }
 
+function draftReload(replacement) {
+  return async ({page, frame, wait}) => {
+    const original = 'first draft';
+    const saved = () => page.evaluate('navigation.currentEntry.getState()?.visitState?.[0]');
+    await type(page, 'draft', original);
+    await click(page, 'detail');
+    assert.equal(await wait(page, "location.pathname==='/detail' && Boolean(matrix.node('other'))"), true,
+      'the ordinary draft reaches Detail');
+    assert.equal(await saved(), original, 'Detail stamps the first draft');
+    await page.reload();
+    await frame(page);
+    assert.equal(await saved(), original, 'the reloaded entry retains its earlier record');
+    if (replacement !== undefined) await type(page, 'draft', replacement);
+    await click(page, 'other');
+    assert.equal(await wait(page, "location.pathname==='/other' && matrix.text('live')!==null"), true,
+      'the reloaded Detail link opens Other');
+    const expected = replacement ?? original;
+    assert.equal(await page.evaluate("matrix.text('live')"), expected,
+      replacement === undefined ? 'an untouched reload keeps the recorded draft' : 'the draft typed since reload survives the handoff');
+    assert.equal(await saved(), expected, 'Other stamps the visible draft');
+    assert.deepEqual(page.errors(), []);
+  };
+}
+
 export function visitPrivacyTests(test, run, record, attachProbe, deadline) {
-  for (const kind of ['password','off','code','current','new','card','currency','amount','computed-type','computed-autocomplete']) {
+  for (const kind of ['password','off','off-case','off-padded','off-mixed','off-token','code','current','new','card','currency','amount','computed-type','computed-autocomplete']) {
     const fixture = 'split-visit-'+kind;
     record(coldHandoff, 'release', {fixture}, `cold handoff excludes ${kind}/release`);
+    record(async ({page, wait}) => {
+      const value = 'typed-development-input';
+      await type(page, 'draft', value);
+      assert.equal(await contains(page, value), false, 'the development entry keeps the typed value private');
+      await click(page, 'detail');
+      assert.equal(await wait(page, "location.pathname==='/detail' && matrix.text('live')!==null"), true);
+      assert.equal(await contains(page, value), false, 'the development link keeps the typed value private');
+      assert.deepEqual(page.errors(), []);
+    }, 'dev', {fixture}, `cold handoff excludes ${kind}/dev`);
+  }
+  for (const mode of ['dev','release']) {
+    for (const [variant, replacement] of [
+      ['untouched',undefined], ['edited','second draft'], ['declaration entered','declared draft'],
+    ]) {
+      record(draftReload(replacement), mode, {fixture:'entry-visit-reload'}, `reloaded draft ${variant}/${mode}`);
+    }
   }
   record(context=>coldHandoff(context, true), 'release', {fixture:'split-visit-derived'},
     'cold handoff excludes a transitive copy/release');
