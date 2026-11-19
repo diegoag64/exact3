@@ -376,20 +376,18 @@ fn papercut_row_boundaries_duplicates_and_unknown_keys_fall_back_to_the_file_own
         (a.to_string(), format!("{a}unknown=1\n"), "table"),
         (format!("{a}{b}"), format!("{b}{a}"), "table"),
     ] {
-        let rows = owners.authorize("pieces.toml", [&before, &after], &owners, || unreachable!(), |_, _| None).unwrap();
-        assert_eq!(rows[0].1, expected, "{rows:?}");
+        let rows = owners.authorize("pieces.toml", [Ok(before), Ok(after)], Some(&owners), || unreachable!(), |_, _| None);
+        assert_eq!(rows[0].as_ref().unwrap().1, expected, "{rows:?}");
     }
     let base = "[[shared]]\nfile='pieces.toml'\narray='piece'\nkey='path'\n[[owner]]\npath='p'\nowner='piece'\n";
-    let rows = owners
-        .authorize(
-            "owners.toml",
-            [base, &format!("{base}[[owner]]\npath='p/sub'\nowner='piece'\n")],
-            &owners,
-            || unreachable!(),
-            |_, _| None,
-        )
-        .unwrap();
-    assert_eq!(rows[0].1, "piece", "{rows:?}");
+    let rows = owners.authorize(
+        "owners.toml",
+        [Ok(base.into()), Ok(format!("{base}[[owner]]\npath='p/sub'\nowner='piece'\n"))],
+        Some(&owners),
+        || unreachable!(),
+        |_, _| None,
+    );
+    assert_eq!(rows[0].as_ref().unwrap().1, "piece", "{rows:?}");
 }
 
 mod regressions;
@@ -425,4 +423,20 @@ fn ownership_and_message_refusals_precede_discovery_and_select_no_units() {
         );
     }
     assert!(!repo.cache.path().join("queue").exists());
+}
+
+#[test]
+fn a_gate_pass_without_revision_checks_cannot_land() {
+    let (repo, options, main) = setup();
+    let result = submit_with(&options, |o, _| {
+        let (tree, index) = crate::gate::tree_id(&o.root, None).unwrap();
+        GateReport {
+            verdict: crate::Verdict { passed: true, tree: Some(tree), ..Default::default() },
+            index,
+            ..Default::default()
+        }
+    });
+    assert!(!result.passed && result.landed.is_none(), "{result:?}");
+    assert!(result.failures[0].reason.contains("no revision checks"), "{result:?}");
+    assert_eq!(git(repo.directory.path(), &["rev-parse", "main"]).unwrap(), main);
 }

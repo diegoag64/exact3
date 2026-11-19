@@ -431,7 +431,7 @@ fn copy_tables_accept_measurements_and_refuse_a_check_without_a_tier() {
     repo.write_units("---\ncheck = \"true\"\ngate = false\ntier = 1\n");
     repo.write("copied/fixture.toml", "");
     let error = Units::load(repo.directory.path(), None).err().unwrap();
-    assert!(error.contains("unknown key \"tier\""), "{error}");
+    assert!(error.contains("unknown field `tier`"), "{error}");
     let verdict = repo.gate();
     assert_eq!(failed(&verdict), ["discovery"], "{verdict:?}");
 }

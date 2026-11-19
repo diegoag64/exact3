@@ -79,6 +79,16 @@ impl Generator {
 }
 
 pub(crate) const REVISION_TABLE: &str = "loop/tables/revision.toml";
+pub(crate) const PRIVACY_EXEMPTIONS: &str = exemptions::FILE;
+
+pub(crate) fn check_schema(file: &str, text: &str) -> Result<(), String> {
+    match file {
+        REVISION_TABLE => toml::from_str::<Table>(text).map(|_| ()),
+        PRIVACY_EXEMPTIONS => toml::from_str::<exemptions::Table>(text).map(|_| ()),
+        _ => unreachable!(),
+    }
+    .map_err(|e| crate::table_error(file, e))
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -138,6 +148,7 @@ pub(crate) fn for_gate(
     deny: &Option<PathBuf>,
     cache: &Path,
     units: Option<&Units>,
+    integration_commands: Option<bool>,
     deadline: Option<Instant>,
     work: std::rc::Rc<crate::work::Work>,
 ) -> (Option<CheckReport>, Vec<Finding>) {
@@ -203,8 +214,13 @@ pub(crate) fn for_gate(
                     report.finding(&file, line, category, &command);
                     report.findings.last_mut().unwrap().fix = Some(fix);
                 }
-                report.passed = report.findings.is_empty();
             }
+            if integration_commands.is_none_or(|allowed| {
+                allowed && report.findings.is_empty() && report.unchecked.is_empty()
+            }) {
+                generators(root, &inputs, &mut report, deadline)?;
+            }
+            report.passed = report.findings.is_empty();
             Ok(report)
         });
     match report {
@@ -255,6 +271,7 @@ pub fn check(options: &CheckOptions) -> Result<CheckReport, String> {
     let root = options.root.canonicalize().map_err(|e| e.to_string())?;
     let inputs = inputs::inventory(&root, None)?;
     let mut report = check_inputs(options, &inputs, None, None, &crate::work::Work::default())?;
+    generators(&root, &inputs, &mut report, None)?;
     let units = Units::load(&root, None)?;
     report.declare(&units, &inputs, None)?;
     report.wall_ms = start.elapsed().as_millis() as u64;
@@ -315,7 +332,6 @@ pub(crate) fn check_inputs(
     for finding in &mut report.findings {
         finding.command = reproduce.join(" ");
     }
-    generators(root, inputs, &mut report, deadline)?;
     report.passed = report.findings.is_empty();
     report.wall_ms = start.elapsed().as_millis() as u64;
     Ok(report)
@@ -326,7 +342,7 @@ fn table(inputs: &Inputs) -> Result<Table, String> {
         .get(REVISION_TABLE)
         .map(|i| {
             toml::from_str(std::str::from_utf8(i.bytes()?).map_err(|e| e.to_string())?)
-                .map_err(|e| format!("revision table: {e}"))
+                .map_err(|e| crate::table_error(REVISION_TABLE, e))
         })
         .transpose()?
         .unwrap_or_default();

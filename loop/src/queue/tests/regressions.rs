@@ -137,17 +137,15 @@ fn whitespace_between_rows_requires_an_owner() {
     let owners = Owners::parse("[[owner]]\npath='p'\nowner='piece'\n[[owner]]\npath='pieces.toml'\nowner='table'\n[[shared]]\nfile='pieces.toml'\narray='piece'\nkey='path'\n").unwrap();
     let a = "[[piece]]\npath='p/a'\nceiling=2\n";
     let b = "[[piece]]\npath='p/b'\nceiling=2\n";
-    let rows = owners
-        .authorize(
-            "pieces.toml",
-            [&format!("{a}{b}"), &format!("{a}\n{b}")],
-            &owners,
-            || unreachable!(),
-            |_, _| None,
-        )
-        .unwrap();
+    let rows = owners.authorize(
+        "pieces.toml",
+        [Ok(format!("{a}{b}")), Ok(format!("{a}\n{b}"))],
+        Some(&owners),
+        || unreachable!(),
+        |_, _| None,
+    );
     assert!(!rows.is_empty(), "whitespace must not authorize an empty row set");
-    assert!(rows[0].0.contains("owners.toml row p allows piece"), "{rows:?}");
+    assert!(rows[0].as_ref().unwrap().0.contains("owners.toml row p allows piece"), "{rows:?}");
 }
 
 #[test]
@@ -163,7 +161,7 @@ fn a_record_directory_becoming_unwritable_respects_the_ref_boundary() {
             fs::set_permissions(hook, fs::Permissions::from_mode(0o755)).unwrap();
         }
         let result = submit_with(&options, |o, submitted| {
-            let run = crate::gate::integrated_gate(o, submitted);
+            let run = crate::gate::integrated_gate(o, submitted, false, None);
             assert!(run.verdict.passed, "{run:?}");
             if !during_ref_update {
                 fs::set_permissions(&records, fs::Permissions::from_mode(0o555)).unwrap();

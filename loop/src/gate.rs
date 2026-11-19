@@ -64,6 +64,8 @@ pub struct Verdict {
     pub work_counts: crate::work::Counts,
     pub overhead_seconds: BTreeMap<String, f64>,
     pub checks: Option<CheckReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_run: Option<String>,
     pub cost: Cost,
     pub unit_times: Vec<UnitTime>,
     #[serde(default)]
@@ -89,6 +91,14 @@ pub struct GateReport {
     pub diagnostics: Vec<String>,
     #[serde(skip)]
     pub(crate) index: String,
+}
+
+impl GateReport {
+    pub(crate) fn interruption(&self) -> Option<&str> {
+        self.verdict.failures.iter().find_map(|failure| {
+            failure.reason.starts_with("interrupted:").then_some(failure.reason.as_str())
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -163,23 +173,30 @@ pub fn gate(options: &GateOptions) -> Verdict {
 }
 
 pub fn gate_report(options: &GateOptions) -> GateReport {
-    evaluate(options, None)
+    evaluate(options, Invocation::Qualification, false)
 }
 
-pub(crate) fn integrated_gate(options: &GateOptions, submitted: &str) -> GateReport {
-    evaluate(options, Some(submitted))
+pub(crate) fn integrated_gate(
+    options: &GateOptions,
+    revision: &str,
+    dry: bool,
+    refused: Option<&str>,
+) -> GateReport {
+    evaluate(options, Invocation::Integration { revision, refused }, dry)
 }
 
 #[derive(Clone, Copy)]
 pub(crate) enum Invocation<'a> {
     Qualification,
-    Integration(&'a str),
+    Integration {
+        revision: &'a str,
+        refused: Option<&'a str>,
+    },
     #[cfg(test)]
     Fixture,
 }
 
-fn evaluate(options: &GateOptions, submitted: Option<&str>) -> GateReport {
-    let invocation = submitted.map_or(Invocation::Qualification, Invocation::Integration);
+fn evaluate(options: &GateOptions, invocation: Invocation<'_>, dry: bool) -> GateReport {
     let execute = |root: &Path, command: &str, budget| {
         let start = Instant::now();
         crate::process::shell_until(root, command, || start.elapsed() >= budget)
@@ -193,7 +210,11 @@ fn evaluate(options: &GateOptions, submitted: Option<&str>) -> GateReport {
         let mut value = serde_json::to_value(&report).unwrap();
         remove_absolute_paths(&mut value, &paths);
         report = serde_json::from_value(value).unwrap();
-        if let Err(error) = save_failure(&options.cache, &mut report) {
+        let cancelled =
+            matches!(invocation, Invocation::Integration { .. }) && report.interruption().is_some();
+        if let Err(error) =
+            if dry || cancelled { Ok(()) } else { save_failure(&options.cache, &mut report) }
+        {
             report.verdict.record = None;
             report.verdict.failures.push(Finding {
                 unit: "qualification-record".into(),
@@ -351,11 +372,13 @@ pub(crate) fn run_gate(
         {
             let seconds = discovery_allowance(options.budget).as_secs_f64();
             f.reason = format!("budget-exceeded: discovery ran out of time after {seconds} s; retry when the machine is less busy");
-        } else if !kinds.split_whitespace().any(|kind| f.reason.starts_with(kind)) {
+        } else if !f.reason.starts_with(crate::TABLE_SCHEMA)
+            && !kinds.split_whitespace().any(|kind| f.reason.starts_with(kind))
+        {
             f.reason = format!("check-failed: {}", f.reason);
         }
     }
-    verdict.passed = verdict.failures.is_empty();
+    verdict.passed = verdict.failures.is_empty() && verdict.not_run.is_none();
     report
 }
 
@@ -419,6 +442,10 @@ fn run(
         verdict.overhead_seconds.insert("cargo_metadata".into(), units.metadata_seconds);
     }
     let range = format!("{}..HEAD", options.base);
+    let landing = match invocation {
+        Invocation::Integration { refused, .. } => Some(refused),
+        _ => None,
+    };
     let (checks, failures) = verdict.timed("revision_checks", || {
         checks::for_gate(
             &root,
@@ -428,10 +455,26 @@ fn run(
             &options.deny,
             &options.cache,
             units.as_ref().ok(),
+            landing.map(|refused| refused.is_none() && units.is_ok()),
             Some(deadline),
             work.clone(),
         )
     });
+    if let Some(refused) = landing {
+        let mut reasons = refused.into_iter().collect::<Vec<_>>();
+        if !failures.is_empty() {
+            reasons.push("integrated revision checks refused");
+        }
+        if checks.as_ref().is_some_and(|report| !report.unchecked.is_empty()) {
+            reasons.push("privacy categories were unchecked");
+        }
+        if units.is_err() {
+            reasons.push("unit discovery refused");
+        }
+        if !reasons.is_empty() {
+            verdict.not_run = Some(reasons.join("; "));
+        }
+    }
     verdict.changed = changed;
     verdict.checks = checks;
     verdict.failures.extend(failures);
@@ -439,6 +482,9 @@ fn run(
         return Err("interrupted: completed receipts remain; retry scripts/gate".into());
     }
     let units = units?;
+    if verdict.not_run.is_some() {
+        return Ok(());
+    }
     if let Some(id) = options.remeasure.as_ref().filter(|id| id.contains("units.toml#unit[")) {
         return Err(format!("{id}: use the stem of the unit file instead of its old position"));
     }
@@ -489,7 +535,8 @@ fn run(
     })?;
     selected.sort_by_key(|u| (u.price(), &u.id));
     let (tools, tool_digests) = verdict.timed("tools", || tools(&root, Some(deadline)))?;
-    let prior: Option<Qualification> = if let Invocation::Integration(revision) = invocation {
+    let prior: Option<Qualification> = if let Invocation::Integration { revision, .. } = invocation
+    {
         read_json(&qualification_path(&options.cache, revision)).unwrap_or_else(|_| {
             report.diagnostics.push("qualification-provenance-read: cannot read qualification inputs; remove the cache entry and qualify again".into());
             None
@@ -545,7 +592,7 @@ fn run(
                 });
             }
         }
-        if matches!(invocation, Invocation::Integration(_)) {
+        if matches!(invocation, Invocation::Integration { .. }) {
             let mut rerun = crate::receipt::rerun(prior.as_ref(), unit, &key, &changed_tools);
             if let Some(prior) = prior.as_ref().filter(|q| {
                 q.base != base && q.tree != before.0 && key.inputs_changed(rerun.qualified.as_ref())

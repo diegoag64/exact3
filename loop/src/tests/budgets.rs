@@ -397,7 +397,7 @@ fn parallel_scheduling_declarations_are_refused() {
         repo.write_units(&format!(
             "{extra}\ncheck = 'true'\ngate = true\nbudget_ms = 1000\npackage = 'leaf'\n"
         ));
-        assert!(repo.gate().failures.iter().any(|f| f.reason.contains("unknown key")));
+        assert!(repo.gate().failures.iter().any(|f| f.reason.contains("unknown field")));
     }
 }
 

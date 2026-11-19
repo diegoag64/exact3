@@ -5,7 +5,7 @@
 //! `copied/*.toml`; a workspace package no unit names gets `cargo test -p`.
 use crate::process::{capture, tail, Output};
 use crate::work::count_selection;
-use crate::{under, validate_path};
+use crate::{table_error, under, validate_path};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -19,7 +19,6 @@ mod legacy;
 
 pub(crate) const SETTINGS: &str = "loop/tables/units.toml";
 pub(crate) const EXCEPTION: &str = "loop/tables/loop-exception.toml";
-const KEYS: &str = "whole_tables cargo_inputs check gate paths package block_on_dependency_change prepare reason requires unavailable_exit awaited budget_ms measured_ms readings_ms max_format_files exclusive quiet warm builds build_prepare hourly_seconds tool_build publishes prebuilt simulator_slots";
 
 type Command<'a> = (Option<&'a str>, &'a str);
 type CopySignature<'a> = [Option<&'a str>; 3];
@@ -30,6 +29,7 @@ pub(crate) fn copy_signature(row: &toml::Value) -> CopySignature<'_> {
 
 /// The keys the gate reads; other keys of a copy table are measurements.
 #[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Unit {
     #[serde(skip)]
     pub id: String,
@@ -39,6 +39,8 @@ pub struct Unit {
     #[serde(default)]
     pub(crate) cargo_inputs: bool,
     pub check: String,
+    #[serde(rename = "reason")]
+    _reason: Option<serde::de::IgnoredAny>,
     pub prepare: Option<String>,
     /// Compilation completed before admission; never generates check inputs.
     pub build_prepare: Option<String>,
@@ -285,8 +287,7 @@ impl Units {
         let metadata_seconds = start.elapsed().as_secs_f64();
         let mut units = Vec::new();
         let rows = read(root, SETTINGS)?.unwrap_or_default();
-        let rows: Declarations = toml::from_str(&rows)
-            .map_err(|e| format!("{SETTINGS}: {e}").replace("unknown field", "unknown key"))?;
+        let rows: Declarations = toml::from_str(&rows).map_err(|e| table_error(SETTINGS, e))?;
         let settings = rows.settings;
         let selection_margin_ms = settings.selection_margin_ms.unwrap_or(30000);
         let simulator_limit =
@@ -298,7 +299,7 @@ impl Units {
             return Err("selection_margin_ms must be within 1..30000".into());
         }
         let exception: Option<BudgetException> = read(root, EXCEPTION)?
-            .map(|text| toml::from_str(&text).map_err(|e| format!("{EXCEPTION}: {e}")))
+            .map(|text| toml::from_str(&text).map_err(|e| table_error(EXCEPTION, e)))
             .transpose()?;
         if exception.as_ref().is_some_and(|e| {
             e.name.trim().is_empty()
@@ -321,13 +322,8 @@ impl Units {
                         && part.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())))
                 .ok_or_else(|| format!("{file}: choose a unit name matching [a-z][a-z0-9]*(-[a-z0-9]+)* other than all"))?;
             let text = read(root, &file)?.ok_or_else(|| format!("{file}: disappeared"))?;
-            let row: toml::Table = toml::from_str(&text).map_err(|e| format!("{file}: {e}"))?;
-            if let Some(key) =
-                row.keys().find(|k| !KEYS.split_whitespace().any(|allowed| allowed == k.as_str()))
-            {
-                return Err(format!("{file}: unknown key {key:?}; see loop/README.md"));
-            }
-            units.push(unit(&file, id.into(), &toml::Value::Table(row), measuring, &settings)?);
+            let (row, has_requires) = parse_unit(&file, &text)?;
+            units.push(unit(&file, id.into(), row, has_requires, measuring, &settings)?);
         }
         let mut identities = HashMap::new();
         for unit in &units {
@@ -343,7 +339,15 @@ impl Units {
             let mut rows = Vec::new();
             visit("", &table, &mut rows);
             for (at, row) in &rows {
-                units.push(unit(&file, format!("{file}#{at}"), row, measuring, &settings)?);
+                let id = format!("{file}#{at}");
+                units.push(unit(
+                    &file,
+                    id.clone(),
+                    decode_copy_unit(&id, row)?,
+                    row.get("requires").is_some(),
+                    measuring,
+                    &settings,
+                )?);
             }
             copy_rows.insert(file, rows);
         }
@@ -663,14 +667,49 @@ pub(crate) fn visit(at: &str, value: &toml::Value, rows: &mut Vec<(String, toml:
     }
 }
 
+fn parse_unit(file: &str, text: &str) -> Result<(Unit, bool), String> {
+    let unit = toml::from_str(text).map_err(|e| table_error(file, e))?;
+    let table: toml::Table = toml::from_str(text).map_err(|e| table_error(file, e))?;
+    Ok((unit, table.contains_key("requires")))
+}
+
+fn decode_copy_unit(id: &str, row: &toml::Value) -> Result<Unit, String> {
+    #[derive(Deserialize)]
+    struct CopyVerification {
+        #[serde(flatten)]
+        unit: Unit,
+    }
+    row.clone().try_into::<CopyVerification>().map(|row| row.unit).map_err(|e| table_error(id, e))
+}
+
+pub(crate) fn check_schema(file: &str, text: &str) -> Result<(), String> {
+    match file {
+        SETTINGS => {
+            toml::from_str::<Declarations>(text).map(|_| ()).map_err(|e| table_error(file, e))
+        }
+        EXCEPTION => {
+            toml::from_str::<BudgetException>(text).map(|_| ()).map_err(|e| table_error(file, e))
+        }
+        _ if file_unit(file).is_some() => parse_unit(file, text).map(|_| ()),
+        _ => {
+            let table: toml::Value = toml::from_str(text).map_err(|e| table_error(file, e))?;
+            let mut rows = Vec::new();
+            visit("", &table, &mut rows);
+            rows.iter().try_for_each(|(at, row)| {
+                decode_copy_unit(&format!("{file}#{at}"), row).map(|_| ())
+            })
+        }
+    }
+}
+
 fn unit(
     file: &str,
     id: String,
-    table: &toml::Value,
+    mut unit: Unit,
+    has_requires: bool,
     measuring: bool,
     settings: &Settings,
 ) -> Result<Unit, String> {
-    let mut unit: Unit = table.clone().try_into().map_err(|e| format!("{id}: {e}"))?;
     unit.tool_build = unit.tool_build.or_else(|| settings.hourly_tools.get(&unit.check).cloned());
     unit.id = id.clone();
     unit.source = Some(file.to_string());
@@ -694,7 +733,7 @@ fn unit(
         _ if unit.check.trim().is_empty() => Some("check is empty"),
         (Some(true), _) if !measuring && unit.budget_ms.is_none_or(|b| b == 0 || b > 60000 && unit.package.as_deref() != Some("exact-loop")) => Some("a blocking row needs budget_ms within 1..60000, or exact-loop under its named exception"),
         (Some(true), _) if !measuring && unit.measured_ms.is_none() => Some("a blocking row needs measured_ms; run scripts/gate measure <row id>"),
-        (Some(true), _) if table.get("requires").is_some() || unit.unavailable_exit.is_some() => {
+        (Some(true), _) if has_requires || unit.unavailable_exit.is_some() => {
             Some("a blocking unit may not declare requires or unavailable_exit; install its tools everywhere or declare it hourly")
         }
         (Some(true), _) if unit.awaited.is_some() => {

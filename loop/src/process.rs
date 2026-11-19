@@ -48,21 +48,36 @@ impl Drop for Group {
     }
 }
 
-#[cfg(unix)]
-struct Interrupts(std::sync::Arc<std::sync::atomic::AtomicBool>, Vec<signal_hook::SigId>);
+pub(crate) struct Interrupts(
+    #[cfg(unix)] std::sync::Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(unix)] Vec<signal_hook::SigId>,
+);
 
-#[cfg(unix)]
 impl Interrupts {
-    fn new() -> std::io::Result<Self> {
-        let mut interrupts = Self(std::sync::Arc::default(), Vec::with_capacity(2));
-        for signal in [libc::SIGINT, libc::SIGTERM] {
-            interrupts.1.push(signal_hook::flag::register(signal, interrupts.0.clone())?);
+    pub(crate) fn new() -> std::io::Result<Self> {
+        #[cfg(unix)]
+        {
+            let mut interrupts = Self(std::sync::Arc::default(), Vec::with_capacity(2));
+            for signal in [libc::SIGINT, libc::SIGTERM] {
+                interrupts.1.push(signal_hook::flag::register(signal, interrupts.0.clone())?);
+            }
+            Ok(interrupts)
         }
-        Ok(interrupts)
+        #[cfg(not(unix))]
+        Ok(Self())
     }
 
+    #[cfg(unix)]
     fn pending(&self) -> bool {
         self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub(crate) fn check(&self) -> Result<(), String> {
+        #[cfg(unix)]
+        if self.pending() {
+            return Err("interrupted: retry the command".into());
+        }
+        Ok(())
     }
 }
 

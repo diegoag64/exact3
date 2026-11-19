@@ -12,6 +12,7 @@ scripts/gate selections             # all declared prefixes, units and processor
 scripts/gate selections --margin-ms 24000
 scripts/gate measure loop-blocking-table-checks --check
 scripts/gate check --range main..HEAD --summary
+scripts/queue check lane/loop --message-file target/submission-message.txt
 scripts/queue submit lane/loop --message-file target/submission-message.txt
 scripts/hourly
 cargo test -p exact-loop --no-fail-fast
@@ -332,8 +333,9 @@ Read and write errors in qualification inputs and unavailable history are
 diagnostics. The history read has a one-second allowance per submission. The
 receipt store and the queue's landing record remain required.
 
-Revision checks and units are independent: both always run and both are
-reported. The verdict carries `passed_units` (run or reused), `failures`,
+A direct gate reports revision checks and units independently. An integrated
+run can mark units as not run when admission, discovery or revision checks
+refuse. The verdict carries `passed_units` (run or reused), `failures`,
 `not_started`, `hourly`, `skipped`, the changed paths, the tree id and the check report.
 `unit_times` reports charged processor `measured_ms` and actual build and test seconds for executed units, including
 failures. `cost` totals build seconds, test seconds (charged preparation and checks only),
@@ -419,18 +421,43 @@ squash message; the wrapper infers the owner from `lane/<owner>`. A 22-minute le
 Git's common directory covers the build and test bounds and serializes submissions; a live lock cannot be stolen.
 A checked-out `main` refuses.
 
+`queue check` previews the refusals the invoking checkout's queue can decide
+at the main and branch tips it observes. Give it the squash message to preview
+that message, or omit it to use the branch tip's message. It reports independent
+ownership, merge, message and revision findings in one verdict. A refusal during
+admission or revision checks stops unit execution. The verdict says why under
+`gate.not_run`, or under `gate_not_run` when integration could not start.
+The preview retries removal of its temporary worktree once. If removal still
+fails, the verdict reports the leftover worktree under `cleanup`. Admission
+determines the exit status. The preview can write file and revision check
+cache entries, passing unit receipts and Git objects that can stay
+unreferenced after cleanup. Submission reuses receipts for identical unit
+inputs. Submission alone takes the queue lease and can publish a landing
+qualification record and advance main.
+
+Completed unit receipts and revision check entries survive cancellation.
+Cancellation during the gate follows the preview's worktree cleanup path or
+releases the submission lease and can leave the detached persistent
+integration worktree and Git objects. Landing qualifications and ref updates
+require acceptance at publication.
+
 The queue authorizes the changes from main to the merged tree. Main's
 `owners.toml` governs the shared tables and ordinary paths.
 Its `[[shared]]` list declares each shared file, array and identifying key.
 A piece, owner or copy row uses its path; a unit uses its package's directory,
 or its first declared path. Package names resolve from tracked manifests read
 with `git show`. Unit rows use the manifests and owners from main on the old
-side and from the merged tree on the new side. Missing or ambiguous packages refuse authorization by row, including
-when an override is supplied. The caller's manifests cannot authorize a row.
+side and from the merged tree on the new side. A malformed manifest is reported
+alongside permissions resolved from the other manifests. Missing or ambiguous
+packages refuse authorization by row, including when an override is supplied. The caller's manifests cannot authorize a row.
 Each changed or removed row is authorized against
 the longest owning prefix, and `authorized_rows` names that owner row.
-Surviving rows keep their order. Changes outside rows, unknown schema keys and
-reordering require the file's owner. A whitespace separator changed beside an
+Surviving rows keep their order. Changes outside rows and reordering require
+the file's owner. The schema preflight reports parser diagnostics from unit
+tables, copy records and revision check tables. A deliberate extension of
+those schemas needs the parser to land first. The schema preflight excludes
+`pieces.toml`, which has separate ownership, union and growth checks. A
+whitespace separator changed beside an
 added, removed or edited row belongs to that row; a standalone whitespace change
 requires its existing row's owner. A piece's ceiling and its explaining
 comment belong to its row. Copy records admit measurement keys and nested
@@ -439,11 +466,15 @@ without an owner when the submission adds their first ownership declaration.
 The queue merges main and the
 submission with `git merge-tree --write-tree`, and commits the merged tree
 once, with main as its only parent and with the
-operator's Git identity. A conflict bounces with its paths; the queue resolves
-nothing. The integration worktree persists under the cache,
+operator's Git identity. A conflict bounces with its paths.
+`checks_not_run` lists the checks that await a resolved tree. The integration
+worktree persists under the cache,
 one per repository, so its build state stays warm; each submission checks out
-the merged candidate once. It then always runs the gate on the merged tree, whose revision
-checks cover the squash message, and lands by compare-and-swap only when the
+the merged candidate once. The queue and gate built by the invoking checkout
+judge the integrated tree. Both verbs scan the squash message and, when they
+reach the source scan, the integrated sources. Each uses one absolute
+deny-list path resolved from the invoking process. Submission can stop at the
+message before it reaches the source scan. Submission lands by compare-and-swap only when the
 gate passes, no privacy category is unchecked, and both verified trees
 match the merge tree. A mismatch names the worktree or index and its differing
 paths. A refusal leaves branch refs,
@@ -451,13 +482,13 @@ the caller's files and main unchanged. Qualification records live under the
 cache's `qualifications/`, keyed by revision. The qualification record and queue stdout copy the
 gate's `budget_misses`, and the landing summary counts them. The queue runs the
 gate once; a failed gate refuses the candidate without a retry.
-Refusal reasons start
-with their kind: `budget-exceeded`, `unit-failed`, `check-failed`, `ownership` or
-`merge-conflict`; cancellation retains `interrupted`.
+Refusal reasons start with a kind such as `budget-exceeded`, `unit-failed`,
+`check-failed`, `ownership`, `merge-conflict`, `message`, `table-schema` or
+`interrupted`.
 Their `cost`, also on queue stdout,
 records build seconds, test seconds, commands run and unit rows reused.
-Queue `phase_seconds` separates authorization, merge, integration and gate;
-stdout also includes the final ref update. This queue performs no fetch or push.
+Queue `phase_seconds` separates authorization, merge, integration and gate.
+The submission verdict also includes the final ref update.
 The qualification record is written once, before main moves, with `wall_ms`
 measured up to that write. A landing prints wall time through the ref update
 and units run and reused to stderr. Nothing pushes.

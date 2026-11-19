@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Table {
+pub(super) struct Table {
     #[serde(default)]
     exemption: Vec<Row>,
 }
@@ -28,14 +28,16 @@ pub struct Count {
     pub exempted_lines: usize,
 }
 
+pub(super) const FILE: &str = "loop/tables/privacy-exemptions.toml";
+
 pub(super) fn apply(inputs: &Inputs, report: &mut CheckReport) -> Result<(), String> {
-    let path = "loop/tables/privacy-exemptions.toml";
+    let path = FILE;
     let text = inputs
         .get(path)
         .map(|input| input.bytes().map(|b| String::from_utf8_lossy(b).into_owned()))
         .transpose()?
         .unwrap_or_default();
-    let table: Table = toml::from_str(&text).map_err(|e| format!("privacy exemptions: {e}"))?;
+    let table: Table = toml::from_str(&text).map_err(|e| crate::table_error(path, e))?;
     let mut removed = BTreeSet::new();
     for (index, row) in table.exemption.into_iter().enumerate() {
         validate_path(&row.path)?;

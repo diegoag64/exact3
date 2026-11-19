@@ -46,6 +46,7 @@ pub(super) fn revision_refusals(repo: &Repo, change: impl FnOnce(&Repo)) -> Vec<
         repo.cache.path(),
         Some(&units),
         None,
+        None,
         std::rc::Rc::default(),
     );
     failures

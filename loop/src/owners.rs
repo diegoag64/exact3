@@ -3,7 +3,8 @@ use crate::{under, units::Unit, validate_path};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-type Rows = Vec<(String, String)>;
+type Row = (String, String);
+type Rows = Vec<Row>;
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -34,7 +35,8 @@ impl Owners {
         crate::units::file_unit(file).is_some() || self.shared.iter().any(|s| s.matches(file))
     }
     pub fn parse(text: &str) -> Result<Self, String> {
-        let owners: Self = toml::from_str(text).map_err(|e| format!("owners.toml: {e}"))?;
+        let owners: Self =
+            toml::from_str(text).map_err(|e| crate::table_error("owners.toml", e))?;
         let mut seen = BTreeSet::new();
         for row in &owners.owner {
             validate_path(&row.path)?;
@@ -58,49 +60,88 @@ impl Owners {
     pub(crate) fn authorize(
         &self,
         file: &str,
-        [before, after]: [&str; 2],
-        merged: &Self,
+        [before, after]: [Result<String, String>; 2],
+        merged: Option<&Self>,
         submission: impl FnOnce() -> Result<String, String>,
         package: impl Fn(&str, bool) -> Option<String>,
-    ) -> Result<Vec<(String, String)>, String> {
+    ) -> Vec<Result<Row, String>> {
         if crate::units::file_unit(file).is_some() {
-            let parse = |text: &str| match text {
-                "" => Ok(Unit::default()),
-                _ => toml::from_str(text).map_err(|e| format!("ownership: {file}: {e}")),
-            };
-            let (before, after) = (parse(before)?, parse(after)?);
-            let measurement = after.measurement();
-            if measurement != before.measurement()
-                && measurement != parse(&submission()?)?.measurement()
-            {
-                return Err(format!("merge-conflict: {file}: remeasure the command atop main"));
-            }
-            let mut rows = Vec::new();
-            for (revision, unit, owners) in [("main", before, self), ("merged", after, merged)] {
-                if unit.check.is_empty() {
-                    continue;
+            let parse = |text: &str| {
+                if text.is_empty() {
+                    return Ok(Unit::default());
                 }
+                // Ownership uses the fields that identify the row and its measured command.
+                let row = (|| {
+                    let mut row: toml::Table = toml::from_str(text)?;
+                    row.retain(|key, _| {
+                        matches!(
+                            key,
+                            "check"
+                                | "prepare"
+                                | "budget_ms"
+                                | "measured_ms"
+                                | "readings_ms"
+                                | "package"
+                                | "paths"
+                        )
+                    });
+                    toml::Value::Table(row).try_into::<Unit>()
+                })();
+                row.map_err(|e| format!("ownership: {file}: {e}"))
+            };
+            let before = before.and_then(|text| parse(&text));
+            let after = after.and_then(|text| parse(&text));
+            let mut rows = Vec::new();
+            if let (Ok(before), Ok(after)) = (&before, &after) {
+                let measurement = after.measurement();
+                if measurement != before.measurement() {
+                    match submission().and_then(|text| parse(&text)) {
+                        Ok(unit) if measurement == unit.measurement() => {}
+                        Ok(_) => rows.push(Err(format!(
+                            "merge-conflict: {file}: remeasure the command atop main"
+                        ))),
+                        Err(reason) => rows.push(Err(reason)),
+                    }
+                }
+            }
+            for (revision, unit, owners) in
+                [("main", before, Some(self)), ("merged", after, merged)]
+            {
+                let unit = match unit {
+                    Ok(unit) => unit,
+                    Err(reason) => {
+                        rows.push(Err(reason));
+                        continue;
+                    }
+                };
+                let Some(owners) = owners.filter(|_| !unit.check.is_empty()) else { continue };
                 let path = match unit.package {
                     Some(name) => package(&name, revision == "main").ok_or_else(|| {
                         format!("ownership: {file}: package {name} does not resolve in {revision}; correct its package or manifest")
-                    })?,
+                    }),
                     None => unit.paths.into_iter().next().ok_or_else(|| {
                         format!("ownership: {file}: declare a package or a first path")
-                    })?,
+                    }),
                 };
-                rows.push(owners.permission(file, path.trim_end_matches('/')));
+                rows.push(path.map(|path| owners.permission(file, path.trim_end_matches('/'))));
             }
             rows.dedup();
-            return Ok(rows);
+            return rows;
         }
+        let (before, after) = match (before, after) {
+            (Ok(before), Ok(after)) => (before, after),
+            (before, after) => {
+                return [before, after].into_iter().filter_map(Result::err).map(Err).collect()
+            }
+        };
         let shared = self.shared.iter().find(|spec| spec.matches(file));
-        if let Some((spec, rows)) = shared.and_then(|s| Some((s, s.changes(before, after)?))) {
-            return Ok(rows
+        if let Some((spec, rows)) = shared.and_then(|s| Some((s, s.changes(&before, &after)?))) {
+            return rows
                 .into_iter()
-                .map(|p| self.permission(&format!("{file}#{}[{p}]", spec.array), &p))
-                .collect());
+                .map(|p| Ok(self.permission(&format!("{file}#{}[{p}]", spec.array), &p)))
+                .collect();
         }
-        Ok(vec![self.permission(file, file)])
+        vec![Ok(self.permission(file, file))]
     }
 
     fn permission(&self, label: &str, path: &str) -> (String, String) {

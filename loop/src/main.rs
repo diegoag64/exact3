@@ -1,11 +1,11 @@
 use exact_loop::checks::{check, default_deny, CheckOptions};
 use exact_loop::hourly::hourly;
-use exact_loop::queue::{submit, SubmitOptions};
+use exact_loop::queue::{self, SubmitOptions};
 use exact_loop::{gate_report, GateOptions};
 use std::path::PathBuf;
 use std::time::Duration;
 
-const USAGE: &str = "usage: gate [--all] [--base REF] [--budget-ms N] [--build-budget-ms N] | gate selections [--margin-ms N] | gate measure ROW... [--check] | gate check [--range A..B] [--summary] | exact-loop locks | queue submit BRANCH --message TEXT | hourly";
+const USAGE: &str = "usage: gate [--all] [--base REF] [--budget-ms N] [--build-budget-ms N] | gate selections [--margin-ms N] | gate measure ROW... [--check] | gate check [--range A..B] [--summary] | exact-loop locks | queue check BRANCH [--message-file FILE] | queue submit BRANCH --message-file FILE | hourly";
 
 fn execute() -> Result<serde_json::Value, String> {
     let mut args = std::env::args().skip(1).peekable();
@@ -46,13 +46,15 @@ fn execute() -> Result<serde_json::Value, String> {
             args.iter().any(|a| a == "--check"),
         );
     }
-    let branch = if operation == "queue" {
-        if args.next().as_deref() != Some("submit") {
-            return Err(USAGE.into());
-        }
-        Some(args.next().ok_or("submit needs a branch")?)
+    let (branch, dry) = if operation == "queue" {
+        let dry = match args.next().as_deref() {
+            Some("check") => true,
+            Some("submit") => false,
+            _ => return Err(USAGE.into()),
+        };
+        (Some(args.next().ok_or("queue needs a branch")?), dry)
     } else {
-        None
+        (None, false)
     };
     let current = std::env::current_dir().map_err(|e| e.to_string())?;
     let mut options = GateOptions {
@@ -77,8 +79,8 @@ fn execute() -> Result<serde_json::Value, String> {
     let mut owner_override = None;
     let mut summary = false;
     while let Some(arg) = args.next() {
-        let flag = (operation.as_str(), arg.as_str());
-        if matches!(flag, ("check", "--summary") | ("gate", "--all")) {
+        if matches!((operation.as_str(), arg.as_str()), ("check", "--summary") | ("gate", "--all"))
+        {
             summary |= arg == "--summary";
             options.all |= arg == "--all";
             continue;
@@ -87,7 +89,8 @@ fn execute() -> Result<serde_json::Value, String> {
         match (operation.as_str(), arg.as_str()) {
             (_, "--root") => options.root = value.into(),
             (_, "--cache") => options.cache = current.join(value),
-            ("gate" | "check" | "queue", "--deny") => options.deny = Some(current.join(value)),
+            ("queue", "--deny") => options.deny = Some(value.into()),
+            ("gate" | "check", "--deny") => options.deny = Some(current.join(value)),
             ("gate", "--base") => options.base = value,
             ("gate", "--remeasure") => options.remeasure = Some(value),
             ("gate", "--budget-ms" | "--build-budget-ms") => {
@@ -124,15 +127,18 @@ fn execute() -> Result<serde_json::Value, String> {
             Ok(value)
         }
         "queue" => {
-            let result = submit(&SubmitOptions {
+            let use_tip_message = dry && message.is_none();
+            let options = SubmitOptions {
                 root: options.root,
                 branch: branch.unwrap(),
-                message: message.ok_or("submit needs --message or --message-file")?,
-                owner: owner.ok_or("submit needs --owner or a lane/<owner> branch")?,
+                message: message.unwrap_or_default(),
+                owner: owner.unwrap_or_default(),
                 owner_override,
                 cache: options.cache,
                 deny: options.deny,
-            });
+            };
+            let result =
+                if dry { queue::check(&options, use_tip_message) } else { queue::submit(&options) };
             if result.landed.is_some() {
                 eprintln!(
                     "landed: {} ms, {} units run, {} units reused, {} budget misses",

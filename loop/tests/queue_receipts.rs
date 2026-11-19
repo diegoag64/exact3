@@ -1,3 +1,5 @@
+#[path = "queue_receipts/preview.rs"]
+mod preview;
 #[allow(dead_code)]
 mod support;
 use std::collections::BTreeSet;
@@ -22,6 +24,13 @@ fn fixture_command(program: &str, root: &Path) -> std::process::Command {
 }
 
 fn fixture_output(command: &mut std::process::Command) -> std::process::Output {
+    fixture_output_while(command, |_| {})
+}
+
+fn fixture_output_while(
+    command: &mut std::process::Command,
+    mut observe: impl FnMut(u32),
+) -> std::process::Output {
     use std::io::{Read, Seek};
     use std::os::unix::process::CommandExt;
     use std::time::{Duration, Instant};
@@ -37,6 +46,7 @@ fn fixture_output(command: &mut std::process::Command) -> std::process::Output {
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(120);
     let status = loop {
+        observe(child.id());
         if let Some(status) = child.try_wait().unwrap() {
             break status;
         }
@@ -269,6 +279,13 @@ fn queue_timing(record: &serde_json::Value, verdict: &serde_json::Value) -> Resu
 }
 
 const APP_UNIT: &str = "loop/tables/units/app-check.toml";
+const COUNTED_ROW: &str = r#"check = 'printf . >> "$EXACT_LOOP_FIXTURE_MARKER" && test -s app/src/lib.rs'
+gate = true
+budget_ms = 1000
+measured_ms = 500
+paths = ['app']
+"#;
+
 const PATH_ROW: &str = r#"check = 'test -s app/src/lib.rs'
 gate = true
 budget_ms = 1000
@@ -369,10 +386,45 @@ impl LandingFixture {
         self.root().join("target/cache")
     }
 
+    fn marker(&self) -> std::path::PathBuf {
+        self.root().join("target/unit-executions")
+    }
+
+    fn unit_executions(&self) -> usize {
+        match fs::read(self.marker()) {
+            Ok(bytes) => bytes.len(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(error) => panic!("{error}"),
+        }
+    }
+
     fn write(&self, path: &str, text: &str) {
         let path = self.root().join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
+    }
+
+    fn add_owner(&self, path: &str, owner: &str) {
+        let current = fs::read_to_string(self.root().join("owners.toml")).unwrap();
+        self.write(
+            "owners.toml",
+            &format!("{current}[[owner]]\npath = {path:?}\nowner = {owner:?}\n"),
+        );
+    }
+
+    fn base_at_tip(&self) {
+        let base = self.commit(self.root());
+        git(self.root(), &["update-ref", "refs/heads/main", &base]);
+    }
+
+    fn refuse(&self, verb: &str) -> serde_json::Value {
+        let output = self.output(
+            &self.submit_root(),
+            &["queue", verb, "lane/fixture", "--message", "The fixture qualifies."],
+            |_| {},
+        );
+        assert!(!output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+        serde_json::from_slice(&output.stdout).unwrap()
     }
 
     fn commit(&self, root: &Path) -> String {
@@ -407,17 +459,22 @@ impl LandingFixture {
         args: &[&str],
         configure: impl FnOnce(&mut std::process::Command),
     ) -> std::process::Output {
-        let mut command = fixture_command(env!("CARGO_BIN_EXE_exact-loop"), root);
+        let mut command = self.command(root, args);
         configure(&mut command);
-        fixture_output(
-            command
-                .args(args)
-                .arg("--cache")
-                .arg(self.cache())
-                .arg("--deny")
-                .arg(self.root().join("target/deny.txt"))
-                .env("CARGO_TARGET_DIR", root.join("target")),
-        )
+        fixture_output(&mut command)
+    }
+
+    fn command(&self, root: &Path, args: &[&str]) -> std::process::Command {
+        let mut command = fixture_command(env!("CARGO_BIN_EXE_exact-loop"), root);
+        command
+            .args(args)
+            .arg("--cache")
+            .arg(self.cache())
+            .arg("--deny")
+            .arg(self.root().join("target/deny.txt"))
+            .env("CARGO_TARGET_DIR", root.join("target"))
+            .env("EXACT_LOOP_FIXTURE_MARKER", self.marker());
+        command
     }
 
     fn qualify(&self) -> serde_json::Value {

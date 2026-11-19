@@ -42,6 +42,23 @@ fn write_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
     Ok(())
 }
 
+const TABLE_SCHEMA: &str = "table-schema:";
+
+const TABLE_EXTENSION: &str =
+    "If this field is a deliberate extension of the table, land the parser first, then the tables that use it.";
+
+fn table_error(file: &str, error: toml::de::Error) -> String {
+    let extension = ["unknown field ", "unknown variant "]
+        .iter()
+        .any(|prefix| error.message().starts_with(prefix));
+    let diagnostic = format!("{TABLE_SCHEMA} {file}: {error}");
+    if extension {
+        format!("{}\n{TABLE_EXTENSION}", diagnostic.trim_end())
+    } else {
+        diagnostic
+    }
+}
+
 /// Whether `path` is `directory` or inside it.
 fn under(path: &str, directory: &str) -> bool {
     directory.is_empty()
