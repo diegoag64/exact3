@@ -3051,8 +3051,8 @@ exact verify: Check the facts every app gets, hostless, and print a receipt of t
 
 Usage: exact verify [--depth <integer>] [--states <integer>] [--handle]
 
-A bounded walk checks errors, controls, reachability, cold URLs, HTTP
-failures and single results. A receipt names evidence and unknown obligations.
+A bounded walk checks errors, controls, reachability, cold URLs, and failure
+and reply order for HTTP and app calls. The receipt names evidence and gaps.
 Exhaustive walks merge and cut no paths within their depth.
 In app.test.contract, use `at`, `before data`, and taps or text inputs.
 After the final tap, `expect no requests` checks for zero releases.

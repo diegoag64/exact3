@@ -7,6 +7,8 @@
 //! counterexample before the claim is reported.
 #![forbid(unsafe_code)]
 mod authored;
+mod call_failures;
+mod call_ordering;
 mod child;
 mod facts;
 mod failure_view;
@@ -92,6 +94,10 @@ pub enum Seed {
     UrlUsesLive,
     /// Reports a hidden failure as presented.
     RequestSkipsPresentation,
+    /// Skips calls cancelled by a reply after their release.
+    CallSkipsLaterCancelled,
+    /// Lets the first missing failure hide a replayable one.
+    RequestStopsAtFirstFailure,
     /// A duplicate uses another release's live capability.
     ResultRedirectsDuplicate,
     /// Omits render work from the missing compiler obligation.
@@ -104,6 +110,10 @@ pub enum Seed {
     ResultExtraArrival,
     #[cfg(test)]
     RequestExtraFailure,
+    #[cfg(test)]
+    RequestExtraWitness,
+    #[cfg(test)]
+    CallExtraFailure,
     #[cfg(test)]
     UrlExtraOpen,
 }
@@ -228,6 +238,8 @@ fn walked(
     ];
     if calls {
         world.push("each app call is answered by the app's carrier once per source and arguments, and that answer is kept".into());
+        world.push("the app-call failure world withholds carrier replies from the selected release batch onward and delivers one protocol failure".into());
+        world.push("the app-call ordering world holds selected calls for late, duplicate and newer-first delivery and tries one same-identity root pair across an engine restore".into());
     }
     let name = app.canonicalize().map_err(|e| e.to_string())?;
     let name = name.file_name().map(|n| n.to_string_lossy().to_string());

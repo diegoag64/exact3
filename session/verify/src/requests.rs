@@ -19,8 +19,12 @@ const FAILURES: [FailureKind; 5] = [
     FailureKind::Decode,
 ];
 
-fn reply(kind: FailureKind) -> Reply {
-    Reply::Failed { kind, message: "the verification world failed this request".into() }
+fn reply(kind: FailureKind, url: &str) -> Reply {
+    let message = match kind {
+        FailureKind::Network => format!("fetch failed (driver fault): {url}"),
+        _ => format!("the verification world returned {kind:?} for {url}"),
+    };
+    Reply::Failed { kind, message }
 }
 
 #[derive(Default)]
@@ -28,23 +32,29 @@ pub struct Checks {
     requests: u64,
     outcomes: u64,
     cancelled: u64,
-    first: Option<Failure>,
+    network: Vec<Failure>,
+    missing_words: Vec<(FailureKind, String)>,
     gap: Option<String>,
+    app: crate::call_failures::Checks,
     #[cfg(test)]
     forks: u64,
     #[cfg(test)]
     replayed_inputs: u64,
+    #[cfg(test)]
+    extra_witness: bool,
 }
 
 struct Failure {
     path: Vec<walk::Input>,
     base: u64,
     key: u64,
-    kind: FailureKind,
+    ticket: u64,
     target: String,
     method: String,
     url: String,
+    headers: Vec<(String, String)>,
     body: Vec<u8>,
+    forced: bool,
 }
 
 impl Checks {
@@ -60,6 +70,11 @@ impl Checks {
         E: Engine + Carries + Resolved + Provenance + walk::Inspect,
         M: Fn() -> Result<E, String>,
     {
+        #[cfg(test)]
+        {
+            self.extra_witness = seed == Some(Seed::RequestExtraWitness);
+        }
+        self.app.check(seen, &released.calls, make, world, ctx, seed);
         for ticket in &released.latest {
             let Some(request) = released.pending.get(ticket) else {
                 self.cancelled += 1;
@@ -95,7 +110,7 @@ impl Checks {
                         return Err("the replay released a different request".into());
                     }
                     let before = fork.turns(0).len() as u64;
-                    let verdict = fork.deliver(&work.capability, reply(kind));
+                    let verdict = fork.deliver(&work.capability, reply(kind, &work.url));
                     replayed.latest.clear();
                     world.settle(&mut fork, &mut replayed)?;
                     if verdict != Verdict::Accepted
@@ -109,8 +124,12 @@ impl Checks {
                     if seed == Some(Seed::RequestSkipsPresentation) || fork.failure_read(target)? {
                         return Ok((true, 0));
                     }
-                    let observed = walk::observe(&fork, replayed.key(), ctx.router)?;
-                    Ok((false, observed.key))
+                    let key = if kind == FailureKind::Network {
+                        walk::observe(&fork, replayed.key(), ctx.router)?.key
+                    } else {
+                        0
+                    };
+                    Ok((false, key))
                 };
                 let settled = if let Some(why) = ctx.journal.panicked(&name) {
                     Err(format!("the engine panicked ({why})"))
@@ -121,17 +140,33 @@ impl Checks {
                     result.unwrap_or_else(|_| Err("the engine panicked".into()))
                 };
                 match settled {
-                    Ok((false, key)) if self.first.is_none() => {
-                        self.first = Some(Failure {
+                    Ok((false, key)) if kind == FailureKind::Network => {
+                        if seed == Some(Seed::RequestStopsAtFirstFailure)
+                            && !self.missing_words.is_empty()
+                        {
+                            continue;
+                        }
+                        self.network.push(Failure {
                             path: seen.path.clone(),
                             base: seen.observed.key,
                             key,
-                            kind,
+                            ticket: *ticket,
                             target: request.target.clone(),
                             method: request.method.clone(),
                             url: request.url.clone(),
+                            headers: request.headers.clone(),
                             body: request.body.clone(),
+                            forced: request.forced,
                         });
+                    }
+                    Ok((false, _)) if !self.missing_words.iter().any(|(k, _)| *k == kind) => {
+                        self.missing_words.push((
+                            kind,
+                            format!(
+                                "{name} ({} {} for {})",
+                                request.method, request.url, request.target
+                            ),
+                        ));
                     }
                     Err(why) if self.gap.is_none() => self.gap = Some(format!("{name}: {why}")),
                     _ => {}
@@ -153,32 +188,62 @@ impl Checks {
         walked.varied.push("each live HTTP capability receives one Network, Timeout, Refused, Status or Decode failure in a separate fork".into());
         walked.fixed.retain(|x| !x.starts_with("HTTP answers"));
         walked.fixed.push("one failure per path; every other HTTP reply is withheld; inspect the settled scene before more input; a release already cancelled at the turn boundary gets no failure".into());
-        let evidence = Evidence::of(walked);
-        let coverage = format!("{} failure outcomes delivered for {} live HTTP releases; {} already cancelled at their release boundary", self.outcomes, self.requests, self.cancelled);
-        if let Some(failure) = &self.first {
-            let detail = format!("{} {} ({}) failed with {:?}, and its settled scene had no active failure presentation; {coverage}", failure.method, failure.url, failure.target, failure.kind);
-            return match failure.reproduce(replay, app, carrying, ctx) {
-                Ok(test) => Claim::refuted(Fact::Requests, evidence, test, detail, vec![]),
-                Err(why) => Claim::unknown(
-                    Fact::Requests,
-                    format!("a replayable failure-presentation test ({why})"),
-                    detail,
-                ),
-            };
-        }
-        if let Some(why) = &self.gap {
-            return Claim::unknown(
-                Fact::Requests,
-                format!("a settled failure presentation the session can inspect ({why})"),
-                coverage,
-            );
-        }
+        let mut coverage = format!("{} failure outcomes delivered for {} live HTTP releases; {} already cancelled at their release boundary", self.outcomes, self.requests, self.cancelled);
         if calls {
-            return Claim::unknown(
-                Fact::Requests,
-                "declared app-call failure fixtures and a session test step to deliver them".into(),
-                coverage,
-            );
+            walked.varied.push("each live app call receives one UnknownSource, BadArguments or Unavailable failure in a separate fork".into());
+            walked.fixed.push("cached carrier answers before the chosen app-call release batch; all other app-call answers withheld from that batch onward".into());
+            coverage += &format!("; {} app-call failure outcomes delivered for {} live app-call releases; {} already cancelled at their release boundary", self.app.outcomes, self.app.releases, self.app.cancelled);
+        }
+        let evidence = Evidence::of(walked);
+        let mut obligations = vec![];
+        let mut missing = vec![];
+        for (kind, at) in &self.missing_words {
+            let word = match kind {
+                FailureKind::Timeout => "timeout",
+                FailureKind::Refused => "refused",
+                FailureKind::Status => "status",
+                FailureKind::Decode => "decode",
+                FailureKind::Network => unreachable!("fail fetch already expresses Network"),
+            };
+            obligations
+                .push(format!("a Contract `fail fetch … as {word}` step to deliver {kind:?}"));
+            missing.push(at.clone());
+        }
+        for (kind, at) in &self.app.missing {
+            obligations.push(format!("a Contract `fail call` step to deliver {kind:?}"));
+            missing.push(at.clone());
+        }
+        let failed = if missing.is_empty() {
+            String::new()
+        } else {
+            format!("; no active failure presentation after {}", missing.join("; "))
+        };
+        let candidates = self.network.iter();
+        #[cfg(test)]
+        let candidates = candidates
+            .flat_map(|failure| std::iter::repeat_n(failure, 1 + usize::from(self.extra_witness)));
+        let mut network_gap = None;
+        for failure in candidates {
+            let detail = format!("{} {} ({}) failed with Network, and its settled scene had no active failure presentation; {coverage}{failed}", failure.method, failure.url, failure.target);
+            match failure.reproduce(replay, app, carrying.clone(), ctx) {
+                Ok(test) => return Claim::refuted(Fact::Requests, evidence, test, detail, vec![]),
+                Err(why) => {
+                    network_gap.get_or_insert((why, detail));
+                }
+            }
+        }
+        if let Some((why, detail)) = network_gap {
+            obligations.push(format!("a replayable Network failure-presentation test ({why})"));
+            coverage = detail;
+        } else {
+            coverage.push_str(&failed);
+        }
+        for why in self.gap.iter().chain(&self.app.gap) {
+            obligations
+                .push(format!("a settled failure presentation the session can inspect ({why})"));
+        }
+        if !obligations.is_empty() {
+            return Claim::unknown(Fact::Requests, obligations.join("; "), coverage);
         }
         Claim::held(Fact::Requests, evidence, coverage, vec![])
     }
@@ -201,12 +266,6 @@ impl Failure {
         carrying: Carrying,
         ctx: &walk::Context<'_>,
     ) -> Result<crate::api::Replayed, String> {
-        if self.kind != FailureKind::Network {
-            return Err(format!(
-                "Contract's `fail fetch` can replay a network failure; {:?} needs a test step",
-                self.kind
-            ));
-        }
         let target =
             Target::of(ctx.plan, &self.target).ok_or("the failure target is undeclared")?;
         let witness = crate::failure_view::witness(ctx.plan, target)
@@ -217,6 +276,7 @@ impl Failure {
         }
         let mut steps = replay::test_steps(&base.inputs)?;
         let trigger = steps.pop().ok_or("the release has no triggering input")?;
+        steps.insert(0, "before data".into());
         steps.push(format!("fail fetch {} times 1", replay::quote(&self.url)));
         steps.push(trigger);
         steps.push(format!("expect tree has {}", replay::quote(witness)));
@@ -243,21 +303,27 @@ impl Failure {
                 let Answer::Work(work) = call(Op::TakeWork)? else {
                     return Err("no released HTTP work".into());
                 };
+                let Answer::Tickets(cancelled) = call(Op::TakeCancelled)? else {
+                    return Err("no cancelled HTTP work".into());
+                };
                 if let Some(prefix) = pending {
-                    if let Some(w) = work.iter().find(|w| w.url.starts_with(prefix)) {
-                        if (w.url.as_str(), w.method.as_str(), w.target.as_str(), w.body.as_slice())
-                            != (
-                                self.url.as_str(),
-                                self.method.as_str(),
-                                self.target.as_str(),
-                                self.body.as_slice(),
-                            )
+                    let cancelled: std::collections::BTreeSet<_> = cancelled.into_iter().collect();
+                    if let Some(w) = work.iter().find(|w| {
+                        w.url.starts_with(prefix) && !cancelled.contains(&w.capability.ticket)
+                    }) {
+                        if w.url != self.url
+                            || w.method != self.method
+                            || w.target != self.target
+                            || w.headers != self.headers
+                            || w.body != self.body
+                            || w.forced != self.forced
+                            || w.capability.ticket != self.ticket
                         {
                             return Err("the fixture failed a different request".into());
                         }
                         let delivered = call(Op::Answer {
                             capability: w.capability.clone(),
-                            reply: reply(self.kind),
+                            reply: reply(FailureKind::Network, &w.url),
                         })?;
                         if !matches!(delivered, Answer::Verdict(Verdict::Accepted)) {
                             return Err(format!(

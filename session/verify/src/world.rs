@@ -2,10 +2,10 @@
 //! E20) is answered by the app's carrier the first time its source and arguments are asked,
 //! and that answer is reused for every later ask: one fixed world.
 use crate::key;
-use exact_engine_api::{CallFailure, CallFailureKind, Engine, Reply, Work};
+use exact_engine_api::{Call, CallFailure, CallFailureKind, Engine, Reply, Work};
 use exact_engine_carrier::{Asked, Carrier, Heard};
 use exact_session::Carries;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::process::Command;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -74,8 +74,69 @@ pub struct Released<C> {
     pub latest: Vec<u64>,
     pub retired: BTreeMap<u64, Work<C>>,
     pub earlier: BTreeMap<u64, u64>,
+    pub calls: CallReleases<C>,
     last_by_target: BTreeMap<String, u64>,
     last: Option<u64>,
+}
+
+pub struct CallReleases<C> {
+    pub latest: Vec<u64>,
+    pub all: BTreeMap<u64, Call<C>>,
+    pub cancelled: BTreeSet<u64>,
+    pub cancelled_at_release: BTreeSet<u64>,
+    pub held: BTreeSet<u64>,
+    pub earlier: BTreeMap<u64, u64>,
+    last_by_target: BTreeMap<String, u64>,
+    stop_at: Option<u64>,
+    stopped: bool,
+    hold: Option<u64>,
+    #[cfg(test)]
+    pub answered: u64,
+}
+
+impl<C> Default for CallReleases<C> {
+    fn default() -> Self {
+        Self {
+            latest: vec![],
+            all: BTreeMap::new(),
+            cancelled: BTreeSet::new(),
+            cancelled_at_release: BTreeSet::new(),
+            held: BTreeSet::new(),
+            earlier: BTreeMap::new(),
+            last_by_target: BTreeMap::new(),
+            stop_at: None,
+            stopped: false,
+            hold: None,
+            #[cfg(test)]
+            answered: 0,
+        }
+    }
+}
+
+impl<C> CallReleases<C> {
+    /// Replay with carrier answers up to the batch that releases this call.
+    pub fn stop_at(ticket: u64) -> Self {
+        Self { stop_at: Some(ticket), ..Self::default() }
+    }
+
+    pub fn holding(ticket: u64, earlier: Option<u64>) -> Self {
+        Self { hold: earlier, ..Self::stop_at(ticket) }
+    }
+
+    fn record(&mut self, ticket: u64, call: Call<C>, sibling: Option<u64>) {
+        if let Some(earlier) = self.last_by_target.insert(call.target.clone(), ticket).or(sibling) {
+            self.earlier.insert(ticket, earlier);
+        }
+        if self.cancelled.contains(&ticket) {
+            self.cancelled_at_release.insert(ticket);
+        }
+        self.latest.push(ticket);
+        self.all.insert(ticket, call);
+    }
+}
+
+pub fn same_call<A, B>(a: &Call<A>, b: &Call<B>) -> bool {
+    a.target == b.target && a.source == b.source && a.args == b.args
 }
 
 impl<C> Default for Released<C> {
@@ -85,6 +146,7 @@ impl<C> Default for Released<C> {
             latest: vec![],
             retired: BTreeMap::new(),
             earlier: BTreeMap::new(),
+            calls: CallReleases::default(),
             last_by_target: BTreeMap::new(),
             last: None,
         }
@@ -143,30 +205,54 @@ impl World {
                 let info = E::info(&w.capability);
                 work.release(info.ticket, w);
             }
-            for ticket in engine.take_cancelled() {
+            let cancelled = engine.take_cancelled();
+            for &ticket in &cancelled {
                 work.cancel(ticket);
+                work.calls.held.remove(&ticket);
+            }
+            if self.answers.is_some() {
+                work.calls.cancelled.extend(cancelled);
             }
             let calls = engine.take_calls();
             if calls.is_empty() {
                 return Ok(());
             }
+            work.calls.stopped |= work.calls.stop_at.is_some_and(|ticket| {
+                calls.iter().any(|call| E::info(&call.capability).ticket == ticket)
+            });
+            let mut sibling = None;
             for call in calls {
-                let asked = (call.source.clone(), call.args.clone());
-                let reply = match (self.kept.get(&asked), self.answers.as_mut()) {
-                    (Some(kept), _) => kept.clone(),
-                    (None, Some(answers)) => answers.answer(&call.source, &call.args),
-                    (None, None) => {
-                        return Err(format!(
-                            "the app called `{}`, and this world answers no call",
-                            call.source
-                        ))
+                let ticket = E::info(&call.capability).ticket;
+                if !work.calls.cancelled.contains(&ticket) {
+                    if work.calls.stopped || work.calls.hold == Some(ticket) {
+                        work.calls.held.insert(ticket);
+                    } else {
+                        let reply = self.answer(&call)?;
+                        engine.deliver(&call.capability, reply);
+                        #[cfg(test)]
+                        {
+                            work.calls.answered += 1;
+                        }
                     }
-                };
-                self.kept.insert(asked, reply.clone());
-                engine.deliver(&call.capability, reply);
+                }
+                work.calls.record(ticket, call, sibling);
+                sibling = Some(ticket);
             }
         }
         Err(format!("the app's calls did not settle within {ROUNDS} rounds"))
+    }
+
+    pub fn answer<C>(&mut self, call: &Call<C>) -> Result<Reply, String> {
+        let asked = (call.source.clone(), call.args.clone());
+        if let Some(kept) = self.kept.get(&asked) {
+            return Ok(kept.clone());
+        }
+        let answers = self.answers.as_mut().ok_or_else(|| {
+            format!("the app called `{}`, and this world answers no call", call.source)
+        })?;
+        let reply = answers.answer(&call.source, &call.args);
+        self.kept.insert(asked, reply.clone());
+        Ok(reply)
     }
 
     /// What the walk does not vary, as its evidence names it.

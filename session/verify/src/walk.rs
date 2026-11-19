@@ -4,7 +4,7 @@
 //! state is reached by building a fresh engine and replaying its inputs from launch.
 use crate::child::Journal;
 use crate::key::{self, Observed};
-use crate::world::{Released, World};
+use crate::world::{CallReleases, Released, World};
 use crate::{requests, results, urls, Options};
 use exact_engine_api::{Deadline, Deadlines, Engine, Event, ScrollMotion, Verdict};
 use exact_engine_interim::{Answering, Calling, Interim};
@@ -139,6 +139,18 @@ pub struct Context<'a> {
     pub journal: &'a Journal,
     pub urls: &'a urls::Projection<'a>,
     pub plan: &'a exact_plan::Plan,
+}
+
+impl Context<'_> {
+    pub fn probe<T>(&self, name: &str, run: impl FnOnce() -> T) -> Result<T, String> {
+        if let Some(why) = self.journal.panicked(name) {
+            return Err(format!("the engine panicked ({why})"));
+        }
+        self.journal.fork(name);
+        let result = catch_unwind(AssertUnwindSafe(run));
+        self.journal.done();
+        result.map_err(|_| "the engine panicked".into())
+    }
 }
 
 impl Found {
@@ -358,9 +370,22 @@ pub fn drive<E>(
 where
     E: Engine + Carries + Provenance,
 {
+    drive_calls(engine, world, path, CallReleases::default())
+}
+
+pub fn drive_calls<E>(
+    engine: &mut E,
+    world: &mut World,
+    path: &[Input],
+    calls: CallReleases<E::Capability>,
+) -> Result<Result<Released<E::Capability>, String>, String>
+where
+    E: Engine + Carries + Provenance,
+{
     let mut work = Released::default();
+    work.calls = calls;
+    let mut next_turn = 0;
     for (i, input) in path.iter().enumerate() {
-        let before = engine.turns(0).len();
         let verdict = match input {
             Input::Open(url) => match engine.open(url) {
                 Ok(_) => Verdict::Accepted,
@@ -368,10 +393,16 @@ where
             },
             other => post(engine, other.event().ok_or("an open after launch")?),
         };
-        let turn = engine.turns(before as u64).first().map(|t| (t.index, t.verdict));
+        let turns = engine.turns(next_turn);
+        let turn = turns.first().map(|t| (t.index, t.verdict));
+        next_turn += turns.len() as u64;
         let turned = turn.map(|t| t.1);
         work.latest.clear();
+        work.calls.latest.clear();
         world.settle(engine, &mut work)?;
+        if i + 1 < path.len() {
+            next_turn += engine.turns(next_turn).len() as u64;
+        }
         if verdict != Verdict::Accepted || turned != Some(Verdict::Accepted) {
             let refusal = turn.and_then(|(index, _)| engine.detail(index)?.refusal);
             let why = refusal

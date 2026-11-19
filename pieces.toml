@@ -600,6 +600,10 @@ grow = [
   [420, "Deliver HTTP packets late, twice and newer-first, compare refused deliveries with the state before them, and expose a capability replay gap across restore."],
   [14, "State the input and total-work analysis needed for a compile-time termination verdict."],
   [71, "Offer the next declared timer deadline, retain pending time in the merge key, and replay clock inputs."],
+  [201, "Replay each live app call with every protocol failure and inspect the resulting presentation."],
+  [318, "Schedule app-call completions after a turn, twice, in reverse order, and across one engine restore."],
+  [59, "Try replayable Network witnesses in walk order and retain obligations for failure outcomes without a test word."],
+  [26, "Probe calls live at release and reuse the turn cursor and the previous unchanged projection during replay."],
   [3, "Record the named refusal when a held reply crosses a session restore."],
 ]
 

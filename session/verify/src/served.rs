@@ -43,6 +43,12 @@ fn seeded() -> Option<crate::Seed> {
         "request-skips-presentation" if cfg!(debug_assertions) => {
             Some(crate::Seed::RequestSkipsPresentation)
         }
+        "call-skips-later-cancelled" if cfg!(debug_assertions) => {
+            Some(crate::Seed::CallSkipsLaterCancelled)
+        }
+        "request-stops-at-first-failure" if cfg!(debug_assertions) => {
+            Some(crate::Seed::RequestStopsAtFirstFailure)
+        }
         "result-redirects-duplicate" if cfg!(debug_assertions) => {
             Some(crate::Seed::ResultRedirectsDuplicate)
         }

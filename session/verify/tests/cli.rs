@@ -75,8 +75,11 @@ struct Copy(PathBuf);
 
 impl Copy {
     fn of(from: &str, name: &str) -> Copy {
-        let to =
-            std::env::temp_dir().join(format!("exact-verify-cli-{name}-{}", std::process::id()));
+        Self::in_dir(from, name, &std::env::temp_dir())
+    }
+
+    fn in_dir(from: &str, name: &str, dir: &Path) -> Copy {
+        let to = dir.join(format!("exact-verify-cli-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&to);
         exact_session::copy_app(&Path::new(env!("CARGO_MANIFEST_DIR")).join(from), &to).unwrap();
         Copy(to)
@@ -293,10 +296,10 @@ fn an_option_like_edit_replays_as_a_value() {
 fn fact<'a>(receipt: &'a Value, name: &str) -> &'a Value {
     receipt["result"]["claims"]
         .as_array()
-        .unwrap()
+        .unwrap_or_else(|| panic!("no claims: {receipt}"))
         .iter()
         .find(|claim| claim["fact"] == name)
-        .unwrap()
+        .unwrap_or_else(|| panic!("no {name} claim: {receipt}"))
 }
 
 #[test]
@@ -550,4 +553,208 @@ fn seeded_skipping_the_due_timer_is_refused() {
     let why = timer_counterexample(fact(&receipt, "controls")).unwrap_err();
     assert!(why.contains("held") && why.contains("across 1 states"), "{why}");
     println!("{why}");
+}
+
+fn call_app(fixture: &str, name: &str) -> Copy {
+    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let app = Copy::in_dir(&format!("tests/apps/{fixture}"), name, &here.join("../../target"));
+    let data = here.join("tests/apps/call-data");
+    std::os::unix::fs::symlink(data, app.0.join("data")).unwrap();
+    app
+}
+
+fn failure_world(held: &Value, hidden: &Value) -> Result<(), String> {
+    let obligation = hidden["obligation"].as_str().unwrap_or_default();
+    if held["verdict"] == "held"
+        && held["evidence"]["kind"] == "tested"
+        && held["detail"].as_str().unwrap_or_default().contains("3 app-call failure outcomes")
+        && hidden["verdict"] == "unknown"
+        && hidden["detail"].as_str().unwrap_or_default().contains("no active failure presentation")
+        && obligation.contains("fail call")
+        && ["UnknownSource", "BadArguments", "Unavailable"]
+            .iter()
+            .all(|kind| obligation.contains(kind))
+    {
+        Ok(())
+    } else {
+        Err(format!("failure-world receipts: shown={held}; hidden={hidden}"))
+    }
+}
+
+#[test]
+#[ignore = "hourly: builds the fixture carriers"]
+fn hourly_app_call_failures_read_the_settled_scene() {
+    let good = call_app("call-shown", "call-failure-good");
+    let bad = call_app("call-hidden", "call-failure-bad");
+    let shown = run(&good.0, &["verify", "--depth", "0"]);
+    let hidden = run(&bad.0, &["verify", "--depth", "0"]);
+    let (shown, hidden) = (fact(&shown, "requests"), fact(&hidden, "requests"));
+    println!("shown={shown}\nhidden={hidden}");
+    failure_world(shown, hidden).unwrap();
+}
+
+#[test]
+#[ignore = "hourly: builds the fixture carrier"]
+fn hourly_seeded_app_call_without_a_presentation_check_is_refused() {
+    if !cfg!(debug_assertions) || std::env::var_os("EXACT_VERIFY_TEST_BINARY").is_some() {
+        return;
+    }
+    let bad = call_app("call-hidden", "call-failure-seeded");
+    let normal = run(&bad.0, &["verify", "--depth", "0"]);
+    run_any(&bad.0, &["close"]);
+    let seeded =
+        run_seeded(&bad.0, &["verify", "--depth", "0"], Some("request-skips-presentation"));
+    let (normal, seeded) = (fact(&normal, "requests"), fact(&seeded, "requests"));
+    let why = failure_world(seeded, seeded).unwrap_err();
+    assert_eq!(normal["verdict"], "unknown", "{normal}");
+    assert_eq!(seeded["verdict"], "held", "{why}");
+    assert!(why.contains("3 app-call failure outcomes delivered"), "{why}");
+    println!("{why}");
+}
+
+fn app_ordering(held: &Value, stale: &Value) -> Result<(), String> {
+    let held_detail = held["detail"].as_str().unwrap_or_default();
+    let stale_detail = stale["detail"].as_str().unwrap_or_default();
+    if held["verdict"] == "held"
+        && held["evidence"]["kind"] == "tested"
+        && held_detail.contains("app-call schedules")
+        && held_detail.contains("1 superseded")
+        && stale["verdict"] == "unknown"
+        && stale_detail.contains("a retired app-call reply landed after engine restore")
+        && stale_detail.contains(r#"item = ["old"]"#)
+        && stale["obligation"].as_str().unwrap_or_default().contains("Contract completion step")
+    {
+        Ok(())
+    } else {
+        Err(format!("ordering-world receipts: held={held}; stale={stale}"))
+    }
+}
+
+#[test]
+#[ignore = "hourly: builds the fixture carriers"]
+fn hourly_app_call_ordering_uses_retired_capabilities() {
+    let good = call_app("call-once", "call-once");
+    let bad = call_app("call-stale", "call-stale");
+    let held = run(&good.0, &["verify", "--depth", "1"]);
+    let stale = run(&bad.0, &["verify", "--depth", "1"]);
+    let (held, stale) = (fact(&held, "single-results"), fact(&stale, "single-results"));
+    println!("held={held}\nstale={stale}");
+    app_ordering(held, stale).unwrap();
+    assert_eq!(run_any(&good.0, &["open", "/"])["exit_code"], 0);
+    assert_eq!(run_any(&good.0, &["press", "replace"])["exit_code"], 0);
+    let waited = run_any(&good.0, &["wait", "item", "--shows", "Replacement", "--within", "5000"]);
+    assert_eq!(waited["exit_code"], 0, "{waited}");
+    assert_eq!(
+        run_any(&good.0, &["show", "item"])["result"]["texts"],
+        serde_json::json!(["Replacement"])
+    );
+    let before = run_any(&good.0, &["checkpoint"]);
+    let receipt = run(&good.0, &["verify", "--depth", "1"]);
+    assert_eq!(fact(&receipt, "single-results")["verdict"], "held");
+    let after = run_any(&good.0, &["checkpoint"]);
+    assert_eq!(before["result"]["checkpoint"], after["result"]["checkpoint"]);
+}
+
+#[test]
+#[ignore = "hourly: builds the fixture carrier"]
+fn hourly_seeded_app_call_duplicate_sent_to_a_live_call_is_refused() {
+    if !cfg!(debug_assertions) || std::env::var_os("EXACT_VERIFY_TEST_BINARY").is_some() {
+        return;
+    }
+    let app = call_app("call-once", "call-ordering-seeded");
+    let seeded =
+        run_seeded(&app.0, &["verify", "--depth", "1"], Some("result-redirects-duplicate"));
+    let seeded = fact(&seeded, "single-results");
+    let why = app_ordering(seeded, seeded).unwrap_err();
+    assert!(why.contains("duplicate app-call reply changed the state"), "{why}");
+    assert!(why.contains("(Accepted)"), "{why}");
+    println!("{why}");
+}
+
+fn failure_witness(held: &Value, unresolved: &Value, reproduced: &Value) -> Result<(), String> {
+    let obligation = unresolved["obligation"].as_str().unwrap_or_default();
+    let witness = reproduced["counterexample"]["test_contract"].as_str().unwrap_or_default();
+    if held["verdict"] == "held"
+        && held["evidence"]["kind"] == "tested"
+        && unresolved["verdict"] == "unknown"
+        && ["Timeout", "Refused", "Status", "Decode"].iter().all(|kind| obligation.contains(kind))
+        && reproduced["verdict"] == "false"
+        && reproduced["evidence"]["kind"] == "tested"
+        && reproduced["counterexample"]["checkpoint"].is_string()
+        && witness.contains("before data")
+        && witness
+            .contains("fail fetch \"https://fixture.example/second\" times 1\n  tap \"start\"")
+        && witness.contains("expect tree has \"second-failure\"")
+    {
+        Ok(())
+    } else {
+        Err(format!(
+            "failure witnesses: held={held}; unresolved={unresolved}; reproduced={reproduced}"
+        ))
+    }
+}
+
+#[test]
+fn failure_witness_tries_a_replay_even_after_an_outcome_with_no_test_word() {
+    let good = Copy::of("tests/apps/request-shown", "witness-shown");
+    let bad = Copy::of("tests/apps/request-outcomes", "witness-hidden");
+    let held = run(&good.0, &["verify", "--depth", "0"]);
+    let shallow = run(&bad.0, &["verify", "--depth", "0"]);
+    let deeper = run(&bad.0, &["verify", "--depth", "1"]);
+    let (held, shallow, deeper) =
+        (fact(&held, "requests"), fact(&shallow, "requests"), fact(&deeper, "requests"));
+    println!("held={held}\nunresolved={shallow}\nreproduced={deeper}");
+    failure_witness(held, shallow, deeper).unwrap();
+}
+
+#[test]
+fn seeded_an_unexpressible_failure_cannot_mask_a_replayable_witness() {
+    if !cfg!(debug_assertions) || std::env::var_os("EXACT_VERIFY_TEST_BINARY").is_some() {
+        return;
+    }
+    let good = Copy::of("tests/apps/request-shown", "witness-held-seeded");
+    let bad = Copy::of("tests/apps/request-outcomes", "witness-hidden-seeded");
+    let held = run(&good.0, &["verify", "--depth", "0"]);
+    let shallow =
+        run_seeded(&bad.0, &["verify", "--depth", "0"], Some("request-stops-at-first-failure"));
+    let deeper = run(&bad.0, &["verify", "--depth", "1"]);
+    let (held, shallow, deeper) =
+        (fact(&held, "requests"), fact(&shallow, "requests"), fact(&deeper, "requests"));
+    let why = failure_witness(held, shallow, deeper).unwrap_err();
+    assert_eq!(deeper["verdict"], "unknown", "{why}");
+    assert!(deeper["counterexample"].is_null(), "{why}");
+    assert!(deeper["detail"].as_str().unwrap().contains("10 failure outcomes delivered"), "{why}");
+    println!("{why}");
+}
+
+fn all_live_releases_fail(claim: &Value) -> Result<(), String> {
+    let detail = claim["detail"].as_str().unwrap_or_default();
+    if claim["verdict"] == "held"
+        && detail.contains("9 app-call failure outcomes delivered for 3 live app-call releases")
+    {
+        Ok(())
+    } else {
+        Err(format!("the earlier release was live when issued: {claim}"))
+    }
+}
+
+#[test]
+#[ignore = "hourly: builds the fixture carrier"]
+fn hourly_app_call_failure_covers_a_release_that_a_later_reply_cancels() {
+    let app = call_app("call-cancelled-later", "call-cancelled-later");
+    let envelope = run(&app.0, &["verify", "--depth", "0"]);
+    let claim = fact(&envelope, "requests");
+    println!("{claim}");
+    all_live_releases_fail(claim).unwrap();
+    if cfg!(debug_assertions) && std::env::var_os("EXACT_VERIFY_TEST_BINARY").is_none() {
+        run_any(&app.0, &["close"]);
+        let seeded =
+            run_seeded(&app.0, &["verify", "--depth", "0"], Some("call-skips-later-cancelled"));
+        let why = all_live_releases_fail(fact(&seeded, "requests")).unwrap_err();
+        assert!(
+            why.contains("6 app-call failure outcomes delivered for 2 live app-call releases"),
+            "{why}"
+        );
+        println!("{why}");
+    }
 }

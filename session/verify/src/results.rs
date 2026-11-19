@@ -21,6 +21,7 @@ pub struct Checks {
     violation: Option<String>,
     root: BTreeMap<(u64, String), (String, String)>,
     restart: Option<Restart>,
+    pub(crate) app: crate::call_ordering::Checks,
     #[cfg(test)]
     forks: u64,
     #[cfg(test)]
@@ -34,7 +35,7 @@ struct Restart {
     target: String,
 }
 
-enum Fault {
+pub(crate) enum Fault {
     Gap(String),
     Landed(String),
 }
@@ -43,6 +44,17 @@ impl From<String> for Fault {
     fn from(value: String) -> Self {
         Self::Gap(value)
     }
+}
+
+pub(crate) fn retired_verdict(verdict: Verdict) -> bool {
+    matches!(
+        verdict,
+        Verdict::Cancelled
+            | Verdict::Consumed
+            | Verdict::UnknownCapability
+            | Verdict::WrongSession
+            | Verdict::StaleGeneration
+    )
 }
 
 impl Checks {
@@ -58,6 +70,7 @@ impl Checks {
         E: Engine + Carries + Resolved + Provenance + walk::Inspect,
         M: Fn() -> Result<E, String>,
     {
+        self.app.check(seen, &work.calls, make, world, ctx, options);
         for &ticket in &work.latest {
             let Some(newer) = work.get(ticket) else {
                 continue;
@@ -208,16 +221,7 @@ impl Checks {
                     "{kind} reply changed the state for ticket {ticket} ({verdict:?})"
                 )));
             }
-            if !retired
-                || !matches!(
-                    verdict,
-                    Verdict::Cancelled
-                        | Verdict::Consumed
-                        | Verdict::UnknownCapability
-                        | Verdict::WrongSession
-                        | Verdict::StaleGeneration
-                )
-            {
+            if !retired || !retired_verdict(verdict) {
                 return Err(Fault::Gap(format!("ticket {ticket} settled with {verdict:?}")));
             }
         } else if verdict != Verdict::Accepted {
@@ -243,6 +247,11 @@ impl Checks {
             .varied
             .push("late, duplicate, and newer-first delivery through the one-shot door".into());
         let mut detail = format!("{} late schedules, {} duplicate deliveries, {} newer-first pairs and {} retired-capability deliveries", self.late, self.duplicates, self.pairs, self.retired);
+        if calls {
+            walked.varied.push("app-call replies late, twice, and newer-first through the one-shot door; one retired capability across an engine restore".into());
+            walked.fixed.push("app calls use the kept carrier reply; pair each release with its preceding same-target call or a preceding call in its release batch; withhold other calls from the selected batch onward; the restore pair shares a session identity and uses two different root arguments".into());
+            detail += &format!("; {}", self.app.coverage());
+        }
         if let Some(why) = &self.violation {
             return Claim::unknown(Fact::SingleResults, "a Contract completion step that selects a held capability and can deliver it twice or after supersession".into(), format!("{why}; {detail}"));
         }
@@ -269,11 +278,24 @@ impl Checks {
                 detail,
             );
         }
-        if calls {
+        if let Some(why) = &self.app.violation {
             return Claim::unknown(
                 Fact::SingleResults,
-                "declared app-call replies and a session test step to delay and reorder them"
-                    .into(),
+                "a Contract completion step that can hold and redeliver an app call by its captured capability".into(),
+                format!("{why}; {detail}"),
+            );
+        }
+        if let Some(why) = &self.app.restore {
+            return Claim::unknown(
+                Fact::SingleResults,
+                "a Contract completion step that carries a captured app-call capability and reply across engine restore".into(),
+                format!("{why}; {detail}"),
+            );
+        }
+        if let Some(why) = &self.app.gap {
+            return Claim::unknown(
+                Fact::SingleResults,
+                format!("an admitted app-call completion schedule ({why})"),
                 detail,
             );
         }
