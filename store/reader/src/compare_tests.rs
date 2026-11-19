@@ -49,11 +49,7 @@ enum Observed {
 impl Observed {
     fn agrees(&self, outcome: &Outcome) -> bool {
         match (self, outcome) {
-            (Self::RunReadRefused, Outcome::CannotRecover(Rule::RunBlock))
-            | (
-                Self::Open(Outcome::Unsupported { format: 1 }),
-                Outcome::CannotRecover(Rule::ReservedLogCount),
-            ) => true,
+            (Self::RunReadRefused, Outcome::CannotRecover(Rule::RunBlock)) => true,
             (_, Outcome::CannotRecover(Rule::RunBlock)) => false,
             (Self::Open(expected), actual) => expected == actual,
             _ => false,

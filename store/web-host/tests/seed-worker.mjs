@@ -16,7 +16,15 @@ if (defect === 'stale-lookup') {
   };
 }
 const memoryScope = {navigator};
-const browserFiles = fileSystem(defect === 'memory' ? memoryScope : self);
+// An origin with a quota the page sets, which holds this store and nothing else.
+const quota = {limit: 0, refused: 0};
+let refusedLast = false;
+const charged = () => [...current?.handles.values() ?? []].reduce((sum, handle) => sum + handle.getSize(), 0);
+const quotaScope = {FileSystemFileHandle, navigator: {storage: {
+  getDirectory: () => navigator.storage.getDirectory(),
+  estimate: async () => ({quota: quota.limit, usage: charged()}),
+}}};
+const browserFiles = fileSystem(defect === 'memory' ? memoryScope : defect?.startsWith('quota') ? quotaScope : self);
 const volatileFiles = fileSystem(memoryScope);
 let counts;
 // The open store's files, and the manifest slots as they were when a test closed its handles.
@@ -29,10 +37,16 @@ function makeFiles() {
     if (!files) return null;
     current = files;
     if (defect === 'small' || defect === 'small-stuck') {
-      // A pool of one file, which the store outgrows at its first open.
+      // A pool of four files, which the store fills at its first freeze.
       const load = files.load;
-      files.load = () => load(1);
-      if (defect === 'small-stuck') files.grow = async () => {};
+      files.load = () => load(4);
+    }
+    // An allowance that counts the pool's units as room, one read only at load, and one
+    // read again only after a refusal.
+    if (defect === 'quota-units') files.refresh = async () => { files.info.allowance = BigInt(quota.limit); };
+    if (defect === 'quota-once' || defect === 'quota-refused') {
+      const refresh = files.refresh;
+      files.refresh = async () => { if (files.info.allowance === null || refusedLast) await refresh(); };
     }
     if (defect === 'second') {
       const load = files.load;
@@ -58,7 +72,15 @@ function imports(files, view) {
   // truncating it to nothing. Raw file 2 holds the first log.
   if (defect === 'needed') host.write = (file, at, ptr, count) => file > 2 && at === 0n ? -4 : write(file, at, ptr, count);
   if (defect === 'finished') host.truncate = (file, length) => file > 1 && length === 0n ? 0 : truncate(file, length);
-  if (defect === 'cleanup') host.truncate = (file, length) => file > 1 && length === 0n ? -4 : truncate(file, length);
+  if (defect === 'cleanup' || defect === 'small-stuck') host.truncate = (file, length) => file > 1 && length === 0n ? -4 : truncate(file, length);
+  if (defect?.startsWith('quota')) {
+    // The browser charges every byte of every file, the pool's units among them.
+    host.write = (file, at, ptr, count) => {
+      const grows = Number(at) + count - Number(host.len(file));
+      if (grows > 0 && charged() + grows > quota.limit) return quota.refused++, -3;
+      return write(file, at, ptr, count);
+    };
+  }
   if (defect === 'unfenced') {
     // The writer check reads both slots. Answer it from the copies this writer last saw.
     const {len, read} = host;
@@ -84,6 +106,8 @@ function imports(files, view) {
   }
   const counted = Object.fromEntries(Object.entries(host).map(([name, call]) => [name, (...args) => {
     if (counts) counts.calls[name] = (counts.calls[name] ?? 0) + 1;
+    // A pool file's unit, written at its start: a hand-out.
+    if (counts && name === 'write' && args[1] === 0n && args[3] === 4096) counts.units = (counts.units ?? 0) + 1;
     return call(...args);
   }]));
   const read = counted.read;
@@ -143,13 +167,17 @@ serve({
       reply.counts = counts;
       counts = undefined;
     }
+    refusedLast = defect === 'quota-refused' && (!reply.ok || reply.preparation !== undefined);
     self.postMessage(reply, transfers);
   },
 }, makeFiles, imports);
 
 self.onmessage = async event => {
   const {data} = event;
-  if (data.op === 'probe') {
+  if (data.op === 'quota') {
+    if (data.limit) quota.limit = data.limit;
+    self.postMessage({id: data.id, ok: true, value: quota.refused});
+  } else if (data.op === 'probe') {
     const files = await browserFiles(data.name, true);
     try {
       await files.load(8);

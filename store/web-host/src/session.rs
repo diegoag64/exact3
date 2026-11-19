@@ -4,7 +4,6 @@ use crate::{
     pool::{Pool, FILES, PIECE},
 };
 use exact_store_api::{Durability, Refusal, Store, StoreDirectory, Value};
-use exact_store_files::FileRequests;
 use exact_store_web::{Options, WebDirectory, WebStore};
 use std::num::NonZeroU64;
 
@@ -17,8 +16,9 @@ pub struct Session {
     pool: Files,
     dir: Directory,
     store: Option<Handle>,
-    /// How serving the store's file requests went in the last call the store accepted.
-    served: Result<u32, Refusal>,
+    /// How serving the store's file requests went in the last call the store accepted, and
+    /// whether the pool owes more of them.
+    served: Result<bool, Refusal>,
     input: Vec<u8>,
     answers: Vec<Option<Value>>,
     fields: [u64; 3],
@@ -78,9 +78,11 @@ impl Session {
         self.store.as_ref().ok_or_else(closed)
     }
 
-    fn serve<T>(&mut self, result: &Result<T, Refusal>) {
-        if let Some(store) = &self.store {
-            self.served = self.pool.after(result, store.finished(), store.needed());
+    /// One step of the store's file requests after a call it accepted. A commit made the
+    /// writer check. A maintenance call may not have, so the step is preceded by `claim`.
+    fn serve(&mut self, accepted: bool, claim: fn(&mut Handle) -> Result<(), Refusal>) {
+        if let Some(store) = &mut self.store {
+            self.served = self.pool.serve(accepted, store, 1, claim);
         }
     }
 }
@@ -96,7 +98,7 @@ pub extern "C" fn session_new() -> Box<Session> {
         dir: Directory::new(pool.clone()),
         pool,
         store: None,
-        served: Ok(0),
+        served: Ok(false),
         input: Vec::new(),
         answers: Vec::new(),
         fields: [0; 3],
@@ -156,19 +158,11 @@ pub extern "C" fn pool() -> usize {
     FILES
 }
 
-/// Reads the pool file the worker made because the pool was too small.
-#[no_mangle]
-pub extern "C" fn grow(session: &mut Session) -> u32 {
-    let result = session.pool.scan(pool_files());
-    session.status(result)
-}
-
-/// Reports how serving the file requests went in the last accepted call, with the count of
-/// pool files it lacked.
+/// Reports how serving the file requests went in the last accepted call.
 #[no_mangle]
 pub extern "C" fn served(session: &mut Session) -> u32 {
-    let result = std::mem::replace(&mut session.served, Ok(0));
-    session.report(result.map(|short| [short.into(), 0, 0]))
+    let result = std::mem::replace(&mut session.served, Ok(false));
+    session.status(result.map(drop))
 }
 
 #[no_mangle]
@@ -176,7 +170,7 @@ pub extern "C" fn open(session: &mut Session, epoch: u64) -> u32 {
     if session.store.is_some() {
         return session.status(Err(Refusal::Busy));
     }
-    match session.pool.open(&session.dir, pool_files(), epoch) {
+    match session.pool.open(&session.dir, pool_files(), epoch, 1) {
         Ok((store, served)) => {
             session.store = Some(store);
             session.served = served;
@@ -262,7 +256,7 @@ pub extern "C" fn commit(session: &mut Session, strict: u32) -> u32 {
             .ok_or_else(closed)?
             .commit(&batch, durability)
     })();
-    session.serve(&result);
+    session.serve(result.is_ok(), |_| Ok(()));
     session.status(result)
 }
 
@@ -272,10 +266,11 @@ pub extern "C" fn maintain(session: &mut Session) -> u32 {
         .store
         .as_mut()
         .ok_or_else(closed)
-        .and_then(Store::maintain)
-        .map(|more| [more.into(), 0, 0]);
-    session.serve(&result);
-    session.report(result)
+        .and_then(Store::maintain);
+    session.serve(result.is_ok(), Handle::claim);
+    // The caller comes again while the pool owes a step this reply had no room for.
+    let owed = matches!(session.served, Ok(true));
+    session.report(result.map(|more| [(more || owed).into(), 0, 0]))
 }
 
 #[no_mangle]
@@ -288,20 +283,6 @@ pub extern "C" fn space(session: &mut Session) -> u32 {
         ]
     });
     session.report(result)
-}
-
-fn descriptor(files: &[u32]) -> u64 {
-    ((files.len() as u64) << 32) | files.as_ptr() as u64
-}
-
-#[no_mangle]
-pub extern "C" fn needed(session: &Session) -> u64 {
-    descriptor(session.store.as_ref().map_or(&[], FileRequests::needed))
-}
-
-#[no_mangle]
-pub extern "C" fn finished(session: &Session) -> u64 {
-    descriptor(session.store.as_ref().map_or(&[], FileRequests::finished))
 }
 
 #[no_mangle]

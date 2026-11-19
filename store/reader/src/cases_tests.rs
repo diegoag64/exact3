@@ -722,12 +722,12 @@ fn slots(c: &mut Cases) {
         Outcome::Unsupported { format: 1 },
     );
 
-    let wrong = |manifest: Manifest, rule| {
+    let wrong = |manifest: Manifest, want| {
         let mut files = dir([(1, manifest.slot())]);
         files.extend((2..6).map(|n| (n, log.clone())));
-        (files, cannot(rule))
+        (files, want)
     };
-    for (name, manifest, rule) in [
+    for (name, manifest, want) in [
         (
             "three logs",
             Manifest {
@@ -735,7 +735,7 @@ fn slots(c: &mut Cases) {
                 logs: vec![2, 3, 4],
                 ..live(7)
             },
-            Rule::ReservedLogCount,
+            Outcome::Unsupported { format: 1 },
         ),
         (
             "a run and no log",
@@ -744,7 +744,7 @@ fn slots(c: &mut Cases) {
                 logs: vec![],
                 ..live(7)
             },
-            Rule::NoManifest,
+            cannot(Rule::NoManifest),
         ),
         (
             "a log at the next file number",
@@ -752,7 +752,7 @@ fn slots(c: &mut Cases) {
                 logs: vec![3],
                 ..live(7)
             },
-            Rule::NoManifest,
+            cannot(Rule::NoManifest),
         ),
         (
             "a manifest slot as its log",
@@ -760,7 +760,7 @@ fn slots(c: &mut Cases) {
                 logs: vec![1],
                 ..live(7)
             },
-            Rule::NoManifest,
+            cannot(Rule::NoManifest),
         ),
         (
             "one log twice",
@@ -768,7 +768,7 @@ fn slots(c: &mut Cases) {
                 logs: vec![2, 2],
                 ..live(7)
             },
-            Rule::NoManifest,
+            cannot(Rule::NoManifest),
         ),
         (
             "no file to reserve",
@@ -776,7 +776,7 @@ fn slots(c: &mut Cases) {
                 next: 2,
                 ..reservation()
             },
-            Rule::NoManifest,
+            cannot(Rule::NoManifest),
         ),
         (
             "a log that begins after its first commit",
@@ -784,10 +784,10 @@ fn slots(c: &mut Cases) {
                 first: 0,
                 ..live(7)
             },
-            Rule::NoManifest,
+            cannot(Rule::NoManifest),
         ),
     ] {
-        let (files, want) = wrong(manifest, rule);
+        let (files, want) = wrong(manifest, want);
         c.add(&format!("a manifest that names {name}"), files, want);
     }
 

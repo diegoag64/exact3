@@ -77,7 +77,6 @@ fn the_cases_reach_every_outcome_and_rule() {
     for rule in [
         Rule::NoManifest,
         Rule::Manifest,
-        Rule::ReservedLogCount,
         Rule::Missing,
         Rule::Header,
         Rule::FirstUnit,

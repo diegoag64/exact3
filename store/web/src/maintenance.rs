@@ -269,6 +269,15 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
             .saturating_add(self.frozen_extent.saturating_sub(UNIT))
     }
 
+    /// The writer check alone. A maintenance call makes it only before it writes, so a
+    /// host makes it here before it serves a file request after one.
+    pub fn claim(&mut self) -> Result<(), Refusal> {
+        if self.stopped.is_none() {
+            self.stopped = self.check_writer().err();
+        }
+        self.stopped.clone().map_or(Ok(()), Err)
+    }
+
     pub(crate) fn maintenance_step(&mut self, force: bool) -> Result<Slice, Refusal> {
         if let Some(refusal) = &self.stopped {
             return Err(refusal.clone());
@@ -317,6 +326,13 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         {
             return Ok(Slice::Waiting);
         }
+        // A superseded writer's host may hold this file's number over another file.
+        required_writer(
+            files,
+            self.state,
+            #[cfg(test)]
+            self.defect,
+        )?;
         rewrite.slice(
             files,
             self.run.as_ref(),

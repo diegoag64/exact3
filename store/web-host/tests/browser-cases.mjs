@@ -292,14 +292,12 @@ async function cycle(name, seed) {
   const store = worker(seed);
   try {
     await open(store, name, 1n, small);
-    const next = await store.call('needed');
-    same(next.length, 2, 'first two file requests');
     for (let i = 1; i <= 25; i++) await commit(store, [row(i)]);
     const result = await settle(store, 'needed file was never opened', 100);
-    const gone = await store.call('finished');
-    if (!gone.includes(2)) throw Error('freeze did not finish its prior log');
+    // The first log is taken back, and the next log, the run and two files ahead are held.
     const names = await listing(name);
-    if (names.includes(2) || !next.every(file => names.includes(file))) throw Error('finished file was never removed');
+    if (names.includes(2)) throw Error('finished file was never removed');
+    same(names, [0, 1, 3, 4, 5, 6], 'the files held after a cycle');
     same((await store.call('space')).reclaimable, 0n, 'space still charges reclaimed files');
     same(await range(store), Array.from({length: 25}, (_, i) => row(i + 1)), 'published run rows');
     await store.call('close');
@@ -320,7 +318,7 @@ async function inventory(name, seed) {
     await store.call('close');
     await plant(name, 20, Uint8Array.of(31));
     await open(store, name);
-    await store.call('maintain');
+    await settle(store, 'the pool never took back what the open found');
     if ((await listing(name)).includes(20)) throw Error('inventory omitted a numbered file');
     same(await get(store, [1]), [1], 'inventory reclamation lost a row');
     await store.call('close');
@@ -552,34 +550,106 @@ async function batchViews(name, seed) {
   } finally { store.stop(); }
 }
 
-// A pool too small for the store. The worker makes one more name after each call that
-// lacked a file and says so in that reply, and the store goes on with what it is given.
-async function grown(name, seed) {
+// A pool of four files. The store's first freeze asks for a fifth numbered file, which is
+// answered busy and makes no name. The take-back after the publish frees a pool file, the
+// hand-out goes through, and the store's rows are whole.
+async function bounded(name, seed) {
   const store = worker(seed);
   try {
     const opened = await store.send('open', {name, epoch: 1n, options: small});
-    same([opened.ok, opened.made], [true, 4], 'a first open with one pool file makes its three names and one more');
-    let made = 0;
+    same([opened.ok, opened.value.made, opened.preparation], [true, 6, undefined], 'a first open over a pool of four');
+    let busy = 0;
     const send = async (op, fields) => {
       const reply = await store.send(op, fields);
       if (!reply.ok) throw Error(`${op} refused: ${reply.refusal.kind}`);
-      made += reply.made ?? 0;
+      if (reply.preparation?.kind === 'Busy') busy++;
       return reply.value;
     };
     for (let i = 1; i <= 25; i++) await send('commit', {bytes: batch([row(i)]), strict: true});
     for (let steps = 0; await send('maintain'); steps++) {
-      if (steps > 200) throw Error('the small pool never gave the store its files');
+      if (steps > 200) throw Error('the pool at its bound never settled');
     }
-    same(await range(store), Array.from({length: 25}, (_, i) => row(i + 1)), 'rows over a pool that grew');
-    const late = names.late.filter(made => made.startsWith(`${storeName(name)}/`));
-    if (!made || late.length !== made) throw Error(`replies said ${made} names and the worker made ${late}`);
+    if (!busy) throw Error('the pool at its bound was never busy');
+    same(await range(store), Array.from({length: 25}, (_, i) => row(i + 1)), 'rows over a pool at its bound');
+    same(await listing(name), [0, 1, 3, 4, 5, 6], 'the pool at its bound did not recover after the take-back');
     await store.call('close');
     const {held, free} = await pool(name);
-    same(held.length - 2 + free.length, 2 + made, 'the pool files after it grew');
-    await open(store, name, 1n, small);
-    same(await range(store), Array.from({length: 25}, (_, i) => row(i + 1)), 'rows reopened over a pool that grew');
+    same([held.length, free], [6, []], 'the six names of a pool of four');
+    same((await open(store, name, 1n, small)).made, 0, 'names made at a later open');
+    same(await range(store), Array.from({length: 25}, (_, i) => row(i + 1)), 'rows reopened over a pool at its bound');
     await store.call('close');
-    return made;
+    return busy;
+  } finally { store.stop(); }
+}
+
+// What an open does when the browser has lost a name (LLP 1172.026.004.000 §1). A lost slot
+// refuses, since it may have held the newer manifest. A lost pool file that was free is
+// made again and the store opens whole. All ten names lost is a new store.
+async function lostNames(store) {
+  const fresh = async (name, lose) => {
+    await open(store, name);
+    await commit(store, [row(1)]);
+    await store.call('close');
+    const directory = await dir(name), before = await pool(name);
+    for (const lost of lose(before)) await directory.removeEntry(lost);
+    const after = (await pool(name)).held.length + (await pool(name)).free.length;
+    const reply = await store.send('open', {name, epoch: 1n});
+    return {reply, made: (await pool(name)).held.length + (await pool(name)).free.length - after};
+  };
+  for (const slot of ['0', '1']) {
+    const {reply, made} = await fresh(`lost-slot-${slot}`, () => [slot]);
+    same(reply.refusal, {kind: 'CannotRecover', duringRepair: false, reason: `manifest file ${slot} is missing`}, `slot ${slot} lost`);
+    same(made, 0, 'an open refused for a lost slot made a name');
+  }
+  const free = await fresh('lost-free', ({free}) => [free[0]]);
+  same([free.reply.ok, free.reply.value.made, free.made], [true, 1, 1], 'a lost free pool file is made again');
+  same(await get(store, [1]), [1], 'a lost free pool file lost a row');
+  await store.call('close');
+  const all = await fresh('lost-all', ({held, free}) => [...held.map(([, , file]) => file), ...free]);
+  same([all.reply.ok, all.reply.value.made], [true, 10], 'ten lost names open as a new store');
+  same(await range(store), [], 'the known exposure: a store whose ten names are lost opens empty');
+  await store.call('close');
+}
+
+// The allowance (LLP 1172.026.004 §5) on an origin whose quota the page sets and which
+// charges every byte. The stated allowance leaves out the unit of every pool file, so no
+// call the store admits meets the quota. A quota raised after a refusal is seen.
+async function quota(name, seed, between) {
+  const store = worker(seed);
+  const put = async key => (await store.send('commit', {bytes: batch(edits(key, 1, contents(9))), strict: true}));
+  try {
+    const limit = 90_000;
+    await store.call('quota', {limit});
+    const {allowance} = await open(store, name, 1n);
+    if (seed === 'quota') same(allowance, BigInt(limit - 8 * UNIT), 'the allowance leaves out the unit of each pool file');
+    // The test worker counts each write it refused for the quota.
+    const met = async reason => {
+      if (await store.call('quota')) throw Error(`an admitted call met the ${reason}`);
+    };
+    let accepted = 0, key = 0;
+    for (let attempts = 0; ; attempts++) {
+      if (attempts > 5000) throw Error('the quota was never reached');
+      const reply = await put(key);
+      if (reply.ok) { accepted++; key++; continue; }
+      await met('quota');
+      if (reply.refusal.kind === 'Full') break;
+      if (reply.refusal.kind !== 'Busy') throw Error(`a put under the quota was refused: ${reply.refusal.kind} ${reply.refusal.reason ?? ''}`);
+      try { await settle(store, 'maintenance under the quota never settled'); }
+      catch (error) { await met('quota'); throw error; }
+    }
+    if (accepted < 40) throw Error(`quota floor: ${accepted} puts accepted`);
+    await store.call('quota', {limit: 4 * limit});
+    // An accepted call that is no commit reads the figure again after its reply.
+    if (between) {
+      await store.call('maintain');
+      if (!(await put(key)).ok) throw Error('a raised quota was not read between calls');
+    }
+    // The refused put read the figure again after its reply. The next one asks the host.
+    const raised = [(await put(key)).ok, (await put(key)).ok];
+    if (!raised[1]) throw Error('a raised quota was never seen');
+    await met('raised quota');
+    await store.call('close');
+    return accepted;
   } finally { store.stop(); }
 }
 
@@ -616,8 +686,13 @@ export async function browserCases(expected) {
   };
   await interruptedDestroy();
   const maintenance = await cycle('cycle-real');
-  const grew = await grown('small-pool', 'small');
-  faults.push(await seeded(() => grown('small-pool-seed', 'small-stuck'), 'the small pool never gave the store its files'));
+  const busy = await bounded('small-pool', 'small');
+  faults.push(await seeded(() => bounded('small-pool-seed', 'small-stuck'), 'the pool at its bound did not recover after the take-back'));
+  const admitted = await quota('quota-real', 'quota');
+  faults.push(await seeded(() => quota('quota-units-seed', 'quota-units'), 'an admitted call met the quota'));
+  faults.push(await seeded(() => quota('quota-once-seed', 'quota-once'), 'a raised quota was never seen'));
+  await quota('quota-between', 'quota', true);
+  faults.push(await seeded(() => quota('quota-refused-seed', 'quota-refused', true), 'a raised quota was not read between calls'));
   await interruptedRewrite();
   await reopen('reopen-close', undefined, false);
   await reopen('reopen-kill', undefined, true);
@@ -631,17 +706,18 @@ export async function browserCases(expected) {
     await memory.call('close');
     await refusalImages('refusal-files', store);
     await rejections('recovery-refusals', store);
+    await lostNames(store);
     await formatRefusal(store, 'short-slots', true);
     await formatRefusal(store, 'run-missing-longest-key', false);
     const batches = [];
     for (const size of [1000, 8000]) batches.push(await countMany(size, 'none'));
     // After an open of a directory was answered, no worker asked for a name to be made in it
-    // or removed from it. The one exception is the pool name this page removed itself.
-    const late = names.late.filter(made => !made.includes('small-pool'));
-    same(late, [`${storeName('recovery-refusals')}/p0`], 'a name was made after the first open');
+    // or removed from it. The exceptions are the names this page removed itself.
+    const late = names.late.filter(made => !made.includes('lost-all')).sort();
+    same(late, [`${storeName('lost-free')}/p3`, `${storeName('recovery-refusals')}/p0`], 'a name was made after the first open');
     same(names.removed, [], 'a name was removed');
     if (names.made < 300) throw Error(`name floor: ${names.made} names made at first opens`);
-    return {faults, maintenance, writers, opfs, fallback, batches, names: {made: names.made, late: late.length, grew, removed: 0, handed: names.handed, emptied: names.emptied}};
+    return {faults, maintenance, writers, opfs, fallback, batches, names: {made: names.made, late: late.length, busy, admitted, removed: 0, handed: names.handed, emptied: names.emptied}};
   } finally { store.stop(); memory.stop(); }
 }
 
@@ -668,12 +744,10 @@ async function interruptedRewrite() {
   try {
     await open(first, name);
     await populate(first, 4000);
-    const [, run] = await first.call('needed');
     for (let step = 0; step < 40; step++) {
       same(await first.call('maintain'), true, 'rewrite still in progress');
     }
-    same((await first.call('needed'))[0], run, 'replacement still unpublished');
-    same(await first.call('finished'), [], 'unpublished rewrite retains its input');
+    same(await listing(name), [0, 1, 2, 3, 4, 5, 6], 'an unpublished rewrite keeps its input beside its output');
     first.stop();
     await retryOpen(second, name, 2n);
     same(await get(second, keyFor(3999)), contents(41), 'abort recovered the strict batch');
@@ -736,7 +810,9 @@ export async function poolCosts() {
     const start = performance.now();
     const reply = await store.send(op, {...fields, count: true});
     if (!reply.ok) throw Error(`${op} refused: ${reply.refusal.kind}`);
-    return {value: reply.value, calls: reply.counts.calls, made: reply.made ?? 0, ms: performance.now() - start};
+    // No maintenance reply holds more than one of the pool's steps, and so one of its flushes.
+    if (op === 'maintain' && (reply.counts.calls.truncate ?? 0) + (reply.counts.units ?? 0) > 1) throw Error('a maintenance reply held two pool steps');
+    return {value: reply.value, calls: reply.counts.calls, made: reply.value?.made ?? 0, ms: performance.now() - start};
   };
   try {
     const opening = {name: 'pool-costs', epoch: 1n, options: small};
@@ -751,13 +827,18 @@ export async function poolCosts() {
         reclaim = await timed('maintain');
         if (steps > 200) throw Error('pool cost cycle never reclaimed');
       }
-      for (let more = reclaim.value; more;) more = (await timed('maintain')).value;
-      return [freeze, reclaim];
+      let later = 0;
+      for (let more = reclaim.value; more;) {
+        const next = await timed('maintain');
+        later += next.calls.truncate ?? 0;
+        more = next.value;
+      }
+      return [freeze, reclaim, later];
     };
-    const [freeze, reclaim] = await cycle(1);
-    const [, reclaimTwo] = await cycle(26);
-    same([freeze.calls.truncate, reclaim.calls.truncate, reclaimTwo.calls.truncate], [undefined, 1, 2],
-      'a freeze takes nothing back, the first publish one file and the next two');
+    const [freeze, reclaim, none] = await cycle(1);
+    const [, reclaimTwo, second] = await cycle(26);
+    same([freeze.calls.truncate, reclaim.calls.truncate, none, reclaimTwo.calls.truncate, second], [undefined, 1, 0, 1, 1],
+      'a freeze takes nothing back, the first publish one file, and the next two in two replies');
     await store.call('close');
     const laterOpen = await timed('open', opening);
     same([firstOpen.made, laterOpen.made], [10, 0], 'names made at a first open and at a later one');
@@ -765,6 +846,44 @@ export async function poolCosts() {
     const strip = ({calls, made, ms}) => ({calls, made, ms});
     return {firstOpen: strip(firstOpen), laterOpen: strip(laterOpen), freeze: strip(freeze), reclaim: strip(reclaim), reclaimTwo: strip(reclaimTwo)};
   } finally { store.stop(); }
+}
+
+// What taking a pool file back costs by its length: the truncate to nothing and the flush
+// after it, the least and the median of three, in milliseconds.
+export async function takeBacks() {
+  const body = async ({data: bytes}) => {
+    const root = await navigator.storage.getDirectory(), times = [];
+    const file = await (await root.getFileHandle('take-back', {create: true})).createSyncAccessHandle();
+    try {
+      const piece = new Uint8Array(1 << 20).fill(165);
+      for (let run = 0; run < 3; run++) {
+        for (let at = 0; at < bytes; at += piece.length) file.write(piece, {at});
+        file.flush();
+        const start = performance.now();
+        file.truncate(0);
+        const truncated = performance.now();
+        file.flush();
+        times.push([performance.now() - start, truncated - start]);
+      }
+      times.sort((a, b) => a[0] - b[0]);
+      postMessage({bytes, least: times[0][0], median: times[1][0], medianTruncate: times[1][1]});
+    } catch (error) { postMessage({bytes, error: String(error)}); } finally {
+      file.close();
+      await root.removeEntry('take-back');
+    }
+  };
+  const url = URL.createObjectURL(new Blob([`onmessage = ${body}`], {type: 'text/javascript'}));
+  const rows = [];
+  for (const mib of [1, 16, 200]) {
+    const measuring = new Worker(url);
+    rows.push(await new Promise((resolve, reject) => {
+      measuring.onmessage = ({data}) => resolve(data);
+      measuring.onerror = reject;
+      measuring.postMessage(mib << 20);
+    }));
+    measuring.terminate();
+  }
+  return rows;
 }
 
 export async function workLaw() {

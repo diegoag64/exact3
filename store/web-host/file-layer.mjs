@@ -58,11 +58,11 @@ function memoryFile() {
 // made once, at the first open: the module then holds each numbered file in a pool file.
 const fixed = index => index < 2 ? String(index) : `p${index - 2}`;
 
-async function namesOf(directory) {
+async function namesOf(directory, count) {
   const found = new Map();
   for await (const [name, file] of directory.entries()) {
     const index = name[0] === 'p' ? Number(name.slice(1)) + 2 : Number(name);
-    if (file.kind !== 'file' || index !== (index >>> 0) || fixed(index) !== name) refuse('NotAByteStore');
+    if (file.kind !== 'file' || !(index < count) || fixed(index) !== name) refuse('NotAByteStore');
     found.set(index, file);
   }
   return found;
@@ -83,9 +83,8 @@ export function fileSystem(scope) {
     const handles = new Map();
     const files = {
       handles,
-      // The names this worker made. After a first open that completed it makes none.
-      made: 0,
-      info: {storage: opfs ? 'opfs' : 'memory', allowance: null, persisted: false, durable: false},
+      // `made` is the names this open made: every fixed name at a first open, and none after.
+      info: {storage: opfs ? 'opfs' : 'memory', allowance: null, persisted: false, durable: false, made: 0},
       async acquire(index, entry) {
         if (handles.has(index)) return;
         if (!opfs) {
@@ -100,7 +99,7 @@ export function fileSystem(scope) {
           // as unverified even on a persisted origin.
           await directory.getFileHandle(fixed(index), {create: true});
           entry = await directory.getFileHandle(fixed(index));
-          files.made++;
+          files.info.made++;
         }
         try { handles.set(index, await entry.createSyncAccessHandle()); }
         catch (error) {
@@ -109,38 +108,50 @@ export function fileSystem(scope) {
           throw error;
         }
       },
-      // The pool was too small: one more name, which later opens find.
-      grow: () => files.acquire(handles.size),
       release() {
         for (const [index, handle] of handles) if (index !== 0) handle.close();
         handles.get(0)?.close();
         handles.clear();
       },
+      // The allowance in the store's bytes: what the origin has left and what the fixed
+      // files hold, less one unit for each pool file. The browser charges a pool file's
+      // unit and the store does not count it, so no hand-out can meet the quota.
+      async refresh() {
+        const {quota, usage} = (opfs && await storage.estimate?.()) || {};
+        if (!handles.size || !Number.isSafeInteger(quota) || !Number.isSafeInteger(usage)) return;
+        let held = -unit * (handles.size - 2);
+        for (const handle of handles.values()) held += handle.getSize();
+        files.info.allowance = BigInt(Math.max(0, quota - usage + held));
+      },
       async load(pool) {
         let found = saved;
         if (opfs) {
           const lease = await existing(() => directory.getFileHandle('0'));
-          const initial = lease ? null : await namesOf(directory);
-          if (initial?.size && !initial.has(0)) refuse('CannotRecover', {reason: 'manifest file 0 is missing'});
-          await files.acquire(0, lease ?? initial?.get(0));
-          found = await namesOf(directory);
-          if (!found.has(1) && (found.size !== 1 || handles.get(0).getSize() !== 0)) {
-            refuse('CannotRecover', {reason: 'manifest file 1 is missing'});
+          // A directory with names and no slot 0 has lost it, and is not made whole again.
+          let listed = lease ? null : await namesOf(directory, 2 + pool);
+          if (listed?.size && !listed.has(0)) refuse('CannotRecover', {reason: 'manifest file 0 is missing'});
+          await files.acquire(0, lease ?? listed?.get(0));
+          // The names are listed under the lease. A directory found empty, whose slot 0 is
+          // still empty, has no other name.
+          found = listed?.size === 0 && !handles.get(0).getSize() ? listed : await namesOf(directory, 2 + pool);
+          // A slot that is missing beside a slot with bytes may have held the newer manifest.
+          // Opening from the other would drop every commit made since, so the open is refused.
+          // Slot 1 is made before any pool file, so only a directory that is new lacks it.
+          if (!found.has(1)) {
+            if (found.size > 1 || handles.get(0).getSize() !== 0) refuse('CannotRecover', {reason: 'manifest file 1 is missing'});
+            await files.acquire(1);
           }
         }
-        // A name that is missing is made again, empty: a file the manifest names is then
-        // missing from the pool, and the store refuses to open.
-        const count = Math.max(2 + pool, ...[...found.keys()].map(index => index + 1));
-        for (let index = 0; index < count; index++) await files.acquire(index, opfs && found.get(index));
+        // A pool file's name that is missing is made again, empty: a file the manifest names
+        // is then missing from the pool, and the store refuses to open.
+        // The handles open together. Every one is settled before a failure is reported, so
+        // the release that follows closes each that opened.
+        const opened = await Promise.allSettled(Array.from({length: 2 + pool}, (_, index) => files.acquire(index, opfs && found.get(index))));
+        const failed = opened.find(result => result.status === 'rejected');
+        if (failed) throw failed.reason;
         if (!opfs) return;
-        const [estimate, persisted] = await Promise.all([storage.estimate?.(), storage.persisted?.()]);
-        const {quota, usage} = estimate ?? {};
+        const [persisted] = await Promise.all([storage.persisted?.(), files.refresh()]);
         files.info.persisted = persisted ?? null;
-        if (Number.isSafeInteger(quota) && Number.isSafeInteger(usage)) {
-          let allowance = BigInt(Math.max(0, quota - usage));
-          for (const handle of handles.values()) allowance += BigInt(handle.getSize());
-          files.info.allowance = allowance;
-        }
       },
     };
     return files;

@@ -9,9 +9,8 @@ function uint(value, max = absent) {
 }
 export function serve(scope, makeFiles = fileSystem, imports = fileImports) {
   const directory = makeFiles(scope);
-  let files, wasm, handle, rows, remaining, preparation, made = 0;
+  let files, wasm, handle, rows, remaining, preparation;
   const view = (ptr, count) => new Uint8Array(wasm.memory.buffer, ptr >>> 0, count >>> 0);
-  const words = (ptr, count) => new Uint32Array(wasm.memory.buffer, ptr >>> 0, count);
   const fields = () => new BigUint64Array(wasm.memory.buffer, wasm.details(handle) >>> 0, 3);
   const host = {
     ...imports(() => files, view),
@@ -42,10 +41,6 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports) {
     }
     refuse(kind, detail);
   }
-  function requests(which) {
-    const descriptor = BigInt.asUintN(64, wasm[which](handle));
-    return words(Number(descriptor & 0xffffffffn), Number(descriptor >> 32n));
-  }
   function release() {
     if (handle) wasm.session_drop(handle);
     handle = 0;
@@ -54,16 +49,10 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports) {
     files = undefined;
   }
   // The module serves the store's file requests inside each call the store accepts, from
-  // its pool. This reads how that went. A pool that was too small gets one more name here,
-  // and the next accepted call uses it.
-  async function served() {
-    try {
-      check(wasm.served(handle));
-      if (fields()[0] === 0n) return;
-      await files.grow();
-      made++;
-      check(wasm.grow(handle));
-    } catch (error) { preparation = refusal(error); }
+  // its pool. This reads how that went.
+  function served() {
+    try { check(wasm.served(handle)); }
+    catch (error) { preparation = refusal(error); }
   }
   async function open({name, epoch, options}, destroy) {
     if (files) refuse('Busy', destroy ? {} : {duringRepair: false});
@@ -86,9 +75,8 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports) {
         return null;
       }
       await files.load(wasm.pool());
-      made = files.made;
       check(destroy ? wasm.destroy(handle) : wasm.open(handle, epoch), !destroy);
-      await served();
+      served();
       if (!destroy) return files.info;
       release();
       return null;
@@ -142,13 +130,13 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports) {
         if (typeof strict !== 'boolean') throw TypeError('commit needs a durability');
         packet(bytes);
         check(wasm.commit(handle, Number(strict)));
-        await served();
+        served();
         return null;
       }
       case 'maintain': {
         check(wasm.maintain(handle));
         const more = fields()[0] !== 0n;
-        await served();
+        served();
         return more;
       }
       case 'space': {
@@ -156,8 +144,6 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports) {
         const [disk, reclaimable, allowance] = fields();
         return {disk, reclaimable, allowance: allowance === absent ? null : allowance};
       }
-      case 'needed':
-      case 'finished': return Array.from(requests(op));
       case 'backpressure_count':
         check(wasm.backpressure_count(handle));
         return fields()[0];
@@ -179,15 +165,20 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports) {
   scope.onmessage = ({data}) => {
     const id = data?.id;
     queue = queue.then(async () => {
+      let refused = true;
       try {
         const value = await dispatch(data);
-        scope.postMessage({id, ok: true, value, ...(preparation && {preparation}), ...(made && {made})}, transfers(value));
+        scope.postMessage({id, ok: true, value, ...(preparation && {preparation})}, transfers(value));
+        refused = preparation !== undefined;
       } catch (error) {
         scope.postMessage({id, ok: false, refusal: refusal(error)});
-      } finally {
-        preparation = undefined;
-        made = 0;
       }
+      preparation = undefined;
+      // The allowance is read again after each reply but an accepted commit's, off the
+      // next request's path, and before the next request when this one met a refusal,
+      // which may be the quota's. Read after a commit it costs the next one 0.4 ms.
+      const fresh = (refused || data?.op !== 'commit') && files?.refresh().catch(() => {});
+      if (refused) await fresh;
     });
   };
 }

@@ -21,6 +21,10 @@ enum Slot {
     Empty,
     /// Free, with bytes that are no unit. It is emptied and flushed before its next unit.
     Stale,
+    /// Chosen for this number by a hand-out that was refused. Its unit is to be written.
+    Chosen(FileNumber),
+    /// The number's unit is written and its flush was refused. The store has not the file.
+    Written(FileNumber),
     Holds(FileNumber),
 }
 
@@ -34,7 +38,10 @@ pub(crate) enum Seed {
     FreedByUnit,
     UncheckedUnit,
     ReusesHeld,
+    SecondUnit,
+    HandsOutFirst,
     Unclaimed,
+    Unchecked,
     ExtraCall,
     UnalignedPieces,
 }
@@ -48,6 +55,9 @@ struct State<F> {
 }
 
 pub struct Pool<F>(Rc<RefCell<State<F>>>);
+
+/// A numbered file to take back, or to hand out in the pool file given.
+type Step = (FileNumber, Option<usize>);
 
 impl<F> Clone for Pool<F> {
     fn clone(&self) -> Self {
@@ -138,35 +148,63 @@ impl<F: FileLayer> State<F> {
         Ok((raw, UNIT as u64))
     }
 
-    /// Gives the store a numbered file: a free pool file, empty, then its unit, flushed.
-    /// Returns false when no pool file is free.
-    fn give(&mut self, number: FileNumber) -> Result<bool, FileRefusal> {
-        if self.slots.contains(&Slot::Holds(number)) {
-            return Ok(true);
+    /// The pool file a hand-out of `number` goes on in: the one a refused hand-out chose,
+    /// else a free one, an empty one before any other.
+    fn choice(&self, number: FileNumber) -> Option<usize> {
+        // The seed takes the pool file that holds the first log.
+        if self.seeded(Seed::ReusesHeld) && self.slots[0] == Slot::Holds(FIRST) {
+            return Some(0);
         }
         let free = |want: Slot| self.slots.iter().position(|&slot| slot == want);
-        let mut slot = free(Slot::Empty).or_else(|| free(Slot::Stale));
-        if self.seeded(Seed::ReusesHeld) {
-            slot = Some(0);
-        }
-        let Some(slot) = slot else {
-            return Ok(false);
-        };
+        free(Slot::Written(number))
+            .or_else(|| free(Slot::Chosen(number)))
+            .filter(|_| !self.seeded(Seed::SecondUnit))
+            .or_else(|| free(Slot::Empty))
+            .or_else(|| free(Slot::Stale))
+    }
+
+    /// One step of a hand-out, with one flush. A pool file not known to be empty is emptied.
+    /// An empty one gets the unit and then holds the number. The pool file is its number's
+    /// from before the unit's write, whatever is then refused: the retry goes on in the same
+    /// pool file, so one number never has two units.
+    fn give(&mut self, number: FileNumber, slot: usize) -> Result<(), FileRefusal> {
         let file = FIRST + slot as FileNumber;
-        if self.slots[slot] != Slot::Empty {
-            // A unit written before this truncate is flushed could outlive it, over old bytes.
-            self.raw.truncate(file, 0)?;
-            if !self.seeded(Seed::UnitOverStaleBytes) {
-                self.raw.flush(file)?;
+        match self.slots[slot] {
+            Slot::Written(_) => {}
+            Slot::Empty => {
+                self.slots[slot] = Slot::Chosen(number);
+                self.raw.write(file, 0, &unit(number))?;
+                self.slots[slot] = Slot::Written(number);
+            }
+            _ => {
+                // A unit written before this truncate is flushed could outlive it, over old bytes.
+                self.raw.truncate(file, 0)?;
+                if !self.seeded(Seed::UnitOverStaleBytes) {
+                    self.raw.flush(file)?;
+                }
+                self.slots[slot] = Slot::Empty;
+                return Ok(());
             }
         }
-        self.slots[slot] = Slot::Stale;
-        self.raw.write(file, 0, &unit(number))?;
         if !self.seeded(Seed::UnflushedUnit) {
             self.raw.flush(file)?;
         }
         self.slots[slot] = Slot::Holds(number);
-        Ok(true)
+        Ok(())
+    }
+
+    /// The next step the store's requests ask for: a finished file to take back, or else a
+    /// needed file and the pool file to hand it out in. Busy when no pool file is free.
+    fn owed(&self, asked: &impl FileRequests) -> Result<Option<Step>, Refusal> {
+        let held = |number: &&FileNumber| self.slots.contains(&Slot::Holds(**number));
+        if let Some(&number) = asked.finished().iter().find(held) {
+            return Ok(Some((number, None)));
+        }
+        let Some(&number) = asked.needed().iter().find(|number| !held(number)) else {
+            return Ok(None);
+        };
+        let slot = self.choice(number).ok_or(Refusal::Busy)?;
+        Ok(Some((number, Some(slot))))
     }
 
     /// Takes back a finished file: emptied and flushed, its pool file is free.
@@ -215,42 +253,67 @@ impl<F: FileLayer> Pool<F> {
         Ok(())
     }
 
-    /// Serves the store's file requests after an operation the store accepted. Its writer
-    /// check passed in that call and nothing has run since, so this host holds the writer's
-    /// claim. After a refusal it prepares no file. Returns how many pool files it lacked.
-    pub(crate) fn after<T>(
+    /// Serves the store's file requests after an operation the store accepted, in at most
+    /// `steps` steps of one flush each, and returns whether more is owed. Which pool file
+    /// holds which number is this host's memory, and it is the writer's only while the
+    /// writer's claim holds: `claim` is the store's writer check, made before the first
+    /// step unless the accepted call made it. After a refusal the pool prepares no file.
+    pub(crate) fn serve<S: FileRequests>(
         &self,
-        accepted: &Result<T, Refusal>,
-        finished: &[FileNumber],
-        needed: &[FileNumber],
-    ) -> Result<u32, Refusal> {
-        let mut pool = self.0.borrow_mut();
-        if accepted.is_err() && !pool.seeded(Seed::Unclaimed) {
-            return Ok(0);
+        accepted: bool,
+        store: &mut S,
+        steps: usize,
+        claim: impl FnOnce(&mut S) -> Result<(), Refusal>,
+    ) -> Result<bool, Refusal> {
+        if !accepted && !self.0.borrow().seeded(Seed::Unclaimed) {
+            return Ok(false);
         }
-        let mut short = 0;
-        for &number in finished {
-            pool.take_back(number).map_err(failed)?;
+        let mut next = self.0.borrow().owed(store)?;
+        if next.is_some() && !self.0.borrow().seeded(Seed::Unchecked) {
+            claim(store)?;
         }
-        for &number in needed {
-            short += u32::from(!pool.give(number).map_err(failed)?);
+        for _ in 0..steps {
+            let Some((number, slot)) = next else { break };
+            let mut pool = self.0.borrow_mut();
+            match slot {
+                Some(slot) => pool.give(number, slot),
+                None => pool.take_back(number),
+            }
+            .map_err(failed)?;
+            next = pool.owed(store)?;
         }
-        Ok(short)
+        Ok(next.is_some())
     }
 
-    /// An open: the inventory, the reserved first log, the store's open, then its requests.
+    /// An open: the inventory, the reserved first log, the store's open, then `steps` steps
+    /// of its requests.
     pub(crate) fn open<H: Host<Files = Self> + 'static>(
         &self,
         dir: &WebDirectory<H>,
         files: usize,
         epoch: Epoch,
-    ) -> Result<(WebStore<Self>, Result<u32, Refusal>), OpenFailure> {
+        steps: usize,
+    ) -> Result<(WebStore<Self>, Result<bool, Refusal>), OpenFailure> {
         self.scan(files)?;
         if let Some(first) = dir.bootstrap_file(Path::new(""))? {
-            self.0.borrow_mut().give(first).map_err(failed)?;
+            // A manifest that reserves a log above 2 is valid and names no file, so every
+            // other numbered file is debris, taken back before the log is handed out. With
+            // no manifest the reserved log is 2, and the store's open says what the files are.
+            let held = self.present();
+            let takes = first > FIRST
+                && !held.contains(&first)
+                && !self.0.borrow().seeded(Seed::HandsOutFirst);
+            let debris = &held[if takes { 2 } else { held.len() }..];
+            self.serve(true, &mut Asked(debris, &[first]), usize::MAX, |_| Ok(()))
+                .map_err(|refusal| match refusal {
+                    Refusal::Busy => {
+                        Refusal::CannotRecover("no pool file is free for the first log".into())
+                    }
+                    refusal => refusal,
+                })?;
         }
-        let store = dir.open_checked(Path::new(""), epoch)?;
-        let served = self.after(&Ok(()), store.finished(), store.needed());
+        let mut store = dir.open_checked(Path::new(""), epoch)?;
+        let served = self.serve(true, &mut store, steps, |_| Ok(()));
         Ok((store, served))
     }
 
@@ -259,10 +322,24 @@ impl<F: FileLayer> Pool<F> {
         &self,
         dir: &WebDirectory<H>,
         files: usize,
-    ) -> Result<Result<u32, Refusal>, Refusal> {
+    ) -> Result<Result<bool, Refusal>, Refusal> {
         self.scan(files)?;
         let requests: Requests = dir.destroy_checked(Path::new(""))?;
-        Ok(self.after(&Ok(()), requests.finished(), &[]))
+        let mut asked = Asked(requests.finished(), &[]);
+        Ok(self.serve(true, &mut asked, usize::MAX, |_| Ok(())))
+    }
+}
+
+/// Finished files to take back and needed files to hand out.
+pub(crate) struct Asked<'a>(pub &'a [FileNumber], pub &'a [FileNumber]);
+
+impl FileRequests for Asked<'_> {
+    fn needed(&self) -> &[FileNumber] {
+        self.1
+    }
+
+    fn finished(&self) -> &[FileNumber] {
+        self.0
     }
 }
 

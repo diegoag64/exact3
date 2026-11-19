@@ -7,7 +7,7 @@ use exact_store_faults::{
     Rule, Step, Subject,
 };
 use exact_store_files::{FileInventory, FileLayer, FileRequests, Refusal as FileRefusal};
-use pool::{Seed, FILES, PIECE, UNIT};
+use pool::{Asked, Seed, FILES, PIECE, UNIT};
 use rig::{Rig, Served};
 use std::collections::BTreeSet;
 
@@ -38,16 +38,13 @@ fn put(key: u8) -> Batch {
     Batch::new([Operation::Put(vec![key], vec![key])]).unwrap()
 }
 
-const SEEDS: [Seed; 9] = [
+const SEEDS: [Seed; 6] = [
     Seed::Sound,
     Seed::UnflushedUnit,
     Seed::UnitOverStaleBytes,
     Seed::FreedByUnit,
     Seed::UncheckedUnit,
     Seed::ReusesHeld,
-    Seed::Unclaimed,
-    Seed::ExtraCall,
-    Seed::UnalignedPieces,
 ];
 
 /// The explorer's subject: the store over a pool whose large writes are cut into pieces of
@@ -165,6 +162,7 @@ fn hourly_the_pool_survives_the_log_schedules() {
     };
     log_schedules::<2>(32, limits);
     log_schedules::<{ PIECE / UNIT }>(2, LIMITS);
+    println!("pool lost names: {:?}", lost_names(1, false).unwrap());
 }
 
 #[test]
@@ -222,27 +220,36 @@ fn crash_images(crash: &exact_store_faults::Crash, search: (usize, usize)) -> Ve
         .collect()
 }
 
+#[derive(Default)]
 struct Cycle {
     cuts: usize,
     images: usize,
     distinct: usize,
     held: usize,
     calls: Vec<usize>,
+    /// Those of `calls` the pool made to hand a file out or take one back.
+    served: Vec<usize>,
 }
 
 /// The store's maintenance schedule (commits, a freeze, a rewrite in slices, a publish and
 /// a reclaim, with commits between) through the pool. Every raw file call of the store and
 /// of the pool's own steps is a crash point, and `fail_at` refuses one of them for space.
+/// A refused call of the store ends the schedule. A refused step of the pool, when `retry`,
+/// does not: the worker's reply carries it, the next accepted call retries, and the
+/// schedule runs on to its reclaim with every later raw call a crash point.
 fn cycle(
     source: &Image,
     seed: Seed,
     fail_at: Option<usize>,
+    retry: bool,
     seen: &mut BTreeSet<Image>,
 ) -> Result<Cycle, String> {
     let rig = Rig::new(Files::from_image(source.clone()), 2 * UNIT, seed);
     if let Some(call) = fail_at {
         rig.disk.fail_at(call, FileRefusal::NoSpace);
     }
+    rig.retried.set(retry.then_some(0));
+    rig.steps.set((usize::MAX, REPLY_STEPS.get()));
     let store = match rig.open_in(&rig.rewriting(1200), 1) {
         Ok(store) => store,
         Err(failure) if fail_at.is_some() => {
@@ -250,42 +257,40 @@ fn cycle(
             for image in crash_images(&rig.disk.crash(), (1, 0)) {
                 reopened(&image, seed, 1)?;
             }
-            return Ok(Cycle {
-                cuts: 0,
-                images: 0,
-                distinct: 0,
-                held: 0,
-                calls: Vec::new(),
-            });
+            return Ok(Cycle::default());
         }
         Err(failure) => return Err(failure.refusal.to_string()),
     };
     rig.trace.borrow_mut().cuts = Some(Vec::new());
     let (_, old_run) = named(source);
     let search = if fail_at.is_some() { (1, 0) } else { (12, 3) };
-    let mut report = Cycle {
-        cuts: 0,
-        images: 0,
-        distinct: 0,
-        held: 0,
-        calls: Vec::new(),
-    };
+    let mut report = Cycle::default();
+    let mut owed = (Vec::new(), Vec::new());
+    let mut flushes = 0;
     crash_schedules::maintenance_cycle(
         &rig.disk,
         store,
-        fail_at.is_some(),
+        fail_at.is_some() && !retry,
         (),
         |store| {
             rig.trace.borrow_mut().cuts.as_mut().unwrap().clear();
             let before = rig.calls().total() as usize;
+            let flushed = rig.trace.borrow().pool_flushes;
             let result = store.maintain();
             let mut trace = rig.trace.borrow_mut();
+            flushes = flushes.max(trace.pool_flushes - flushed);
             crash_schedules::Slice {
                 phase: (),
                 before,
                 cuts: std::mem::take(trace.cuts.as_mut().unwrap()),
                 result,
-                reclaimed: store.store.finished().contains(&old_run),
+                reclaimed: {
+                    owed = (
+                        store.store.finished().to_vec(),
+                        store.store.needed().to_vec(),
+                    );
+                    store.store.finished().contains(&old_run)
+                },
                 frozen: trace.manifest_logs == 2,
             }
         },
@@ -311,10 +316,29 @@ fn cycle(
     if rig.short.get() != 0 {
         return Err("the pool was too small".into());
     }
-    if fail_at.is_none() {
+    if retry {
+        if rig.retried.get() != Some(1) {
+            return Err(format!("the pool refused {:?} steps", rig.retried.get()));
+        }
+    }
+    if fail_at.is_none() || retry {
+        // The calls after the cycle's last take the steps it left, a refused one among them.
+        let mut asked = Asked(&owed.0, &owed.1);
+        if rig.serve(true, &mut asked, usize::MAX, |_| Ok(())) != Ok(false) {
+            return Err("the pool's last steps were refused".into());
+        }
+        report.images += 1;
+        reopened(&rig.disk.crash().resolve("-").unwrap(), seed, 1)?;
         taken_back_files_are_empty(&rig)?;
     }
+    if flushes > 1 {
+        return Err(format!(
+            "a maintenance reply held {flushes} of the pool's flushes"
+        ));
+    }
     report.held = rig.held.get();
+    let served = rig.trace.borrow().served.clone();
+    report.served = served.into_iter().map(|call| call as usize).collect();
     Ok(report)
 }
 
@@ -328,30 +352,182 @@ fn run_source(seed: Seed) -> Image {
     image
 }
 
-use exact_store_web::Options;
+use exact_store_web::{Options, WebStore};
 
 #[test]
 fn every_maintenance_call_through_the_pool_can_crash_or_refuse() {
     let start = std::time::Instant::now();
     let source = run_source(Seed::Sound);
     let mut seen = BTreeSet::new();
-    let whole = cycle(&source, Seed::Sound, None, &mut seen).unwrap();
+    let whole = cycle(&source, Seed::Sound, None, false, &mut seen).unwrap();
     assert!(
         whole.cuts >= 80 && whole.distinct >= 200,
         "{} {}",
         whole.cuts,
         whole.distinct
     );
-    assert!(whole.held <= FILES - 2, "{} files held at once", whole.held);
+    assert!(whole.held <= HELD, "{} files held at once", whole.held);
     let mut refused = 0;
     for &call in &whole.calls {
-        refused += cycle(&source, Seed::Sound, Some(call), &mut seen)
+        refused += cycle(&source, Seed::Sound, Some(call), false, &mut seen)
             .unwrap()
             .images;
     }
+    let retried = retried_steps(&source, &whole, Seed::Sound, &mut seen).unwrap();
     println!(
-        "pool maintenance cycle: {} crash points, {} images, {} distinct, {} refused calls with {refused} images, at most {} files held, {:?}",
-        whole.cuts, whole.images, whole.distinct, whole.calls.len(), whole.held, start.elapsed()
+        "pool maintenance cycle: {} crash points, {} images, {} distinct, {} refused calls with {refused} images, {} refused pool steps retried with {} images, at most {} files held, {:?}",
+        whole.cuts, whole.images, whole.distinct, whole.calls.len(), retried.0, retried.1, whole.held, start.elapsed()
+    );
+}
+
+/// Two logs, two runs and two files asked for ahead: the most the store holds at once.
+const HELD: usize = 6;
+
+std::thread_local! {
+    /// The pool steps a cycle's worker takes in a reply. The module takes one.
+    static REPLY_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(1) };
+}
+
+#[test]
+fn seeded_worker_that_takes_two_pool_steps_in_a_reply_is_refused() {
+    REPLY_STEPS.set(2);
+    let source = run_source(Seed::Sound);
+    let finding = cycle(&source, Seed::Sound, None, false, &mut BTreeSet::new()).err();
+    let expected = "a maintenance reply held 2 of the pool's flushes";
+    assert_eq!(finding.as_deref(), Some(expected));
+}
+
+/// The module's open takes one pool step and each later reply one more (W10). After a
+/// first open the reply that hands out the last file makes the writer check's two lengths
+/// and two reads, one write and one flush, and an idle call with nothing owed makes no call.
+#[test]
+fn an_open_and_each_reply_after_it_take_one_pool_step() {
+    let rig = Rig::new(Files::default(), PIECE, Seed::Sound);
+    rig.steps.set((1, 1));
+    let mut store = rig.open(1).unwrap();
+    assert_eq!(rig.pool.present(), [0, 1, 2, 3]);
+    let calls = |before: rig::Calls| {
+        let after = rig.calls();
+        [
+            after.lengths - before.lengths,
+            after.reads - before.reads,
+            after.writes - before.writes,
+            after.trims - before.trims,
+            after.flushes - before.flushes,
+        ]
+    };
+    let before = rig.calls();
+    assert_eq!(store.maintain(), Ok(false));
+    assert_eq!(
+        (rig.pool.present(), calls(before)),
+        (vec![0, 1, 2, 3, 4], [2, 2, 1, 0, 1])
+    );
+    let before = rig.calls();
+    assert_eq!((store.maintain(), calls(before)), (Ok(false), [0; 5]));
+}
+
+/// Each write, truncate and flush of a hand-out and of a take-back in the cycle, refused
+/// for space. The call the store accepted stands, the next accepted call retries the step,
+/// and the cycle runs on: every later crash image reopens to rows the model allows, with
+/// each numbered file in one pool file. Returns the steps refused and the images reopened.
+fn retried_steps(
+    source: &Image,
+    whole: &Cycle,
+    seed: Seed,
+    seen: &mut BTreeSet<Image>,
+) -> Result<(usize, usize), String> {
+    let steps = whole
+        .calls
+        .iter()
+        .filter(|call| whole.served.contains(call));
+    let mut count = (0, 0);
+    for &call in steps {
+        let report = cycle(source, seed, Some(call), true, seen)
+            .map_err(|finding| format!("pool step at raw call {call} refused: {finding}"))?;
+        if report.held > HELD {
+            return Err(format!("{} files held at once", report.held));
+        }
+        count = (count.0 + 1, count.1 + report.images);
+    }
+    // The write and the flush of a hand-out after the freeze, and the truncate and the
+    // flush of a take-back after the publish, at least.
+    if count.0 < 4 {
+        return Err(format!("only {} pool steps were refused", count.0));
+    }
+    Ok(count)
+}
+
+/// An open as the worker makes it, over the fixed names an image holds (`load` in
+/// `file-layer.mjs`). A slot that is missing beside a file with bytes may have held the
+/// newer manifest, so the worker refuses; `one_slot` is a worker that opens from the other.
+/// Any other missing name is made again, empty.
+fn worker_open(names: &Image, one_slot: bool) -> Result<Rows, String> {
+    let lone = names.len() == 1 && names.get(&0).is_some_and(|slot| slot.is_empty());
+    if !names.is_empty() && !names.contains_key(&0) && !one_slot {
+        return Err("manifest file 0 is missing".into());
+    }
+    if !names.is_empty() && !names.contains_key(&1) && !lone && !one_slot {
+        return Err("manifest file 1 is missing".into());
+    }
+    reopened(names, Seed::Sound, 1)
+}
+
+/// Every subset of the ten names lost, from one image in `step` of those the cycle's cuts
+/// leave. Losing all ten opens a new store, which is the first open's known exposure.
+/// Anything less is refused or opens with the rows the whole directory holds, never an
+/// older state. Returns the opens that were whole, refused and new.
+fn lost_names(step: usize, one_slot: bool) -> Result<[usize; 3], String> {
+    let source = run_source(Seed::Sound);
+    let mut seen = BTreeSet::from([Image::new(), source.clone()]);
+    cycle(&source, Seed::Sound, None, false, &mut seen)?;
+    let mut count = [0; 3];
+    for mut names in seen.into_iter().step_by(step) {
+        for raw in 0..2 + FILES as u32 {
+            names.entry(raw).or_default();
+        }
+        // An image that does not open whole is a crash image the store refuses anyway.
+        let Ok(whole) = worker_open(&names, false) else {
+            continue;
+        };
+        for lost in 1..1u32 << names.len() {
+            let mut left = names.clone();
+            left.retain(|raw, _| lost & (1 << raw) == 0);
+            match worker_open(&left, one_slot) {
+                Err(_) => count[1] += 1,
+                Ok(rows) if left.is_empty() && rows.is_empty() => count[2] += 1,
+                Ok(rows) if rows == whole && !left.is_empty() => count[0] += 1,
+                Ok(_) => {
+                    return Err(format!(
+                        "an open after names {lost:#b} were lost read an older state"
+                    ))
+                }
+            }
+        }
+    }
+    Ok(count)
+}
+
+#[test]
+fn an_open_after_any_names_are_lost_refuses_or_reads_every_acknowledged_row() {
+    let start = std::time::Instant::now();
+    let [whole, refused, new] = lost_names(4, false).unwrap();
+    println!(
+        "pool lost names: {whole} opens whole, {refused} refused, {new} new stores, {:?}",
+        start.elapsed()
+    );
+    assert!(
+        whole >= 2_000 && refused >= 20_000 && new >= 20,
+        "{whole} {refused} {new}"
+    );
+}
+
+#[test]
+fn seeded_worker_that_opens_from_one_slot_is_refused() {
+    let finding = lost_names(4, true).unwrap_err();
+    println!("{finding}");
+    assert!(
+        finding.ends_with("were lost read an older state"),
+        "{finding}"
     );
 }
 
@@ -366,11 +542,30 @@ fn taken_back_files_are_empty(rig: &Rig) -> Result<(), String> {
 }
 
 #[test]
+fn seeded_pool_that_writes_a_second_unit_after_a_refused_hand_out_is_refused() {
+    let source = run_source(Seed::Sound);
+    let mut seen = BTreeSet::new();
+    let whole = cycle(&source, Seed::Sound, None, false, &mut seen).unwrap();
+    let finding = retried_steps(&source, &whole, Seed::SecondUnit, &mut seen).unwrap_err();
+    println!("{finding}");
+    assert!(
+        finding.ends_with("refused: store cannot recover: two pool files hold one file number"),
+        "{finding}"
+    );
+}
+
+#[test]
 fn seeded_pool_that_frees_a_file_by_its_unit_is_refused() {
     let source = run_source(Seed::Sound);
-    let finding = cycle(&source, Seed::FreedByUnit, None, &mut BTreeSet::new())
-        .err()
-        .expect("the cycle accepted the seed");
+    let finding = cycle(
+        &source,
+        Seed::FreedByUnit,
+        None,
+        false,
+        &mut BTreeSet::new(),
+    )
+    .err()
+    .expect("the cycle accepted the seed");
     assert_eq!(finding, "a pool file taken back still holds bytes");
     assert_eq!(destroyed(Seed::FreedByUnit).unwrap_err(), finding);
 }
@@ -412,6 +607,50 @@ fn destroyed(seed: Seed) -> Result<usize, String> {
     failure.map_or(Ok(count), Err)
 }
 
+/// A destroy whose take-backs never ran, in a pool with no free file. The tombstone names
+/// no file, so the next open takes the old files back before it hands out the first log.
+fn opened_after_a_destroy_over_a_full_pool(seed: Seed) -> Result<Rows, String> {
+    let rig = Rig::new(Files::default(), PIECE, Seed::Sound);
+    let mut store = rig.open(1).unwrap();
+    store.commit(&put(1), Durability::Strict).unwrap();
+    drop(store);
+    let mut disk = rig.disk.clone();
+    for (raw, number) in (2 + 3..2 + FILES as u32).zip(30..) {
+        disk.create(raw).unwrap();
+        disk.write(raw, 0, &text_unit(1, number)).unwrap();
+        disk.write(raw, UNIT as u64, b"old").unwrap();
+        disk.flush(raw).unwrap();
+    }
+    let full = Rig::new(
+        Files::from_image(disk.crash().resolve("-").unwrap()),
+        PIECE,
+        seed,
+    );
+    full.pool.scan(FILES).unwrap();
+    assert_eq!(full.pool.present().len(), 2 + FILES);
+    exact_store_web::WebDirectory::new(full.clone())
+        .destroy_checked(std::path::Path::new(""))
+        .unwrap();
+    reopened(&full.disk.crash().resolve("-").unwrap(), seed, 2)
+}
+
+#[test]
+fn an_open_takes_back_what_a_destroy_left_before_it_hands_out_the_first_log() {
+    assert_eq!(
+        opened_after_a_destroy_over_a_full_pool(Seed::Sound),
+        Ok(vec![])
+    );
+}
+
+#[test]
+fn seeded_pool_that_hands_out_the_first_log_before_it_takes_back_is_refused() {
+    let finding = opened_after_a_destroy_over_a_full_pool(Seed::HandsOutFirst).unwrap_err();
+    assert_eq!(
+        finding,
+        "store cannot recover: no pool file is free for the first log"
+    );
+}
+
 #[test]
 fn a_destroy_through_the_pool_can_crash_or_refuse_at_every_call() {
     let images = destroyed(Seed::Sound).unwrap();
@@ -432,7 +671,8 @@ fn handed_out(seed: Seed) -> Result<usize, &'static str> {
     rig.pool.scan(FILES).unwrap();
     assert_eq!(rig.pool.present(), [0, 1]);
     rig.trace.borrow_mut().cuts = Some(Vec::new());
-    assert_eq!(rig.pool.after(&Ok(()), &[], &[5]), Ok(0));
+    let whole = |asked: &mut Asked| rig.pool.serve(true, asked, usize::MAX, |_| Ok(()));
+    assert_eq!(whole(&mut Asked(&[], &[5])), Ok(false));
     let cuts = rig.trace.borrow_mut().cuts.take().unwrap();
     let mut images = 0;
     for (crash, returned) in cuts
@@ -546,7 +786,8 @@ fn superseded_host(seed: Seed) -> Result<(), &'static str> {
     );
     let first = Rig::new(disk.clone(), PIECE, seed);
     let directory = exact_store_web::WebDirectory::new(first.clone());
-    let (mut stale, served) = first.pool.open(&directory, FILES, 1).map_err(|_| "open")?;
+    let opened = first.pool.open(&directory, FILES, 1, usize::MAX);
+    let (mut stale, served) = opened.map_err(|_| "open")?;
     assert!(served.is_err() && first.pool.present() == [0, 1, 2, 3]);
     let mut second = Rig::new(disk.clone(), PIECE, Seed::Sound)
         .open(2)
@@ -561,7 +802,7 @@ fn superseded_host(seed: Seed) -> Result<(), &'static str> {
             recorded: 2
         })
     ));
-    let _ = first.pool.after(&refused, stale.finished(), stale.needed());
+    let _ = first.serve(refused.is_ok(), &mut stale, usize::MAX, |_| Ok(()));
     if disk.crash() != before {
         return Err("a superseded writer's host prepared a file");
     }
@@ -572,6 +813,83 @@ fn superseded_host(seed: Seed) -> Result<(), &'static str> {
         [(vec![2], vec![2])]
     );
     Ok(())
+}
+
+/// A superseded writer's maintenance. A call that owes no work makes no writer check and
+/// no file call, so the host makes the check before it serves the request it still owes,
+/// and serves nothing. A rewrite slice makes the check before it writes.
+fn superseded_maintenance(seed: Seed) -> Result<(), &'static str> {
+    let control = Rig::new(Files::default(), PIECE, Seed::Sound);
+    drop(control.open(1).unwrap());
+    let (call, ..) = *control.trace.borrow().writes.last().unwrap();
+    let disk = Files::default();
+    disk.fail_at(call as usize, FileRefusal::Host("refused".into()));
+    let first = Rig::new(disk.clone(), PIECE, seed);
+    let directory = exact_store_web::WebDirectory::new(first.clone());
+    let opened = first.pool.open(&directory, FILES, 1, usize::MAX);
+    let (mut stale, served) = opened.map_err(|_| "open")?;
+    assert!(served.is_err() && first.pool.present() == [0, 1, 2, 3]);
+    let second = Rig::new(disk.clone(), PIECE, Seed::Sound);
+    let mut live = second.open(2).map_err(|_| "takeover")?;
+    live.commit(&put(2), Durability::Strict).unwrap();
+    let before = (disk.crash(), first.calls());
+    assert_eq!(stale.maintain(), Ok(false));
+    assert_eq!(
+        first.calls(),
+        before.1,
+        "an idle maintenance call made a file call"
+    );
+    let served = first.serve(true, &mut stale, usize::MAX, WebStore::claim);
+    if disk.crash() != before.0 {
+        return Err("a superseded writer's host served a request after idle maintenance");
+    }
+    assert!(matches!(served, Err(Refusal::Superseded { .. })));
+    drop((stale, live));
+
+    // The first writer is in a rewrite when the second takes over and finishes its own.
+    let disk = Files::default();
+    let first = Rig::new(disk.clone(), 2 * UNIT, Seed::Sound);
+    let mut stale = first.open_in(&first.rewriting(1200), 1).unwrap();
+    let rows = (1..=8).map(|key| Operation::Put(vec![key], vec![key; 700]));
+    stale
+        .commit(&Batch::new(rows).unwrap(), Durability::Strict)
+        .unwrap();
+    while first.trace.borrow().manifest_logs != 2 {
+        assert_eq!(stale.maintain(), Ok(true));
+    }
+    // Slices until one writes its whole budget, so the next goes on with the same block.
+    while first.trace.borrow().writes.last().unwrap().3 != 1200 {
+        assert_eq!(stale.maintain(), Ok(true));
+    }
+    let second = Rig::new(disk.clone(), 2 * UNIT, Seed::Sound);
+    let mut live = second.open_in(&second.rewriting(1200), 2).unwrap();
+    while live.maintain().unwrap() {}
+    let before = disk.crash();
+    let slice = stale.store.maintain();
+    if disk.crash() != before {
+        return Err("a superseded writer's rewrite slice wrote a file");
+    }
+    assert!(
+        matches!(slice, Err(Refusal::Superseded { .. })),
+        "{slice:?}"
+    );
+    drop((stale, live));
+    let image = disk.crash().resolve("-").unwrap();
+    assert_eq!(reopened(&image, Seed::Sound, 3).unwrap().len(), 8);
+    Ok(())
+}
+
+#[test]
+fn a_superseded_writers_maintenance_writes_and_serves_nothing() {
+    assert_eq!(superseded_maintenance(Seed::Sound), Ok(()));
+}
+
+#[test]
+fn seeded_host_that_serves_after_maintenance_without_the_writer_check_is_refused() {
+    assert_eq!(
+        superseded_maintenance(Seed::Unchecked),
+        Err("a superseded writer's host served a request after idle maintenance")
+    );
 }
 
 #[test]
@@ -691,7 +1009,9 @@ fn counted(seed: Seed) -> Result<(), String> {
     let pool = Rig::new(Files::default(), PIECE, seed);
     let step = |finished: &[u32], needed: &[u32]| {
         let before = pool.calls();
-        assert_eq!(pool.pool.after(&Ok(()), finished, needed), Ok(0));
+        let mut asked = Asked(finished, needed);
+        let served = pool.pool.serve(true, &mut asked, usize::MAX, |_| Ok(()));
+        assert_eq!(served, Ok(false));
         let after = pool.calls();
         assert_eq!(after.lengths + after.reads, before.lengths + before.reads);
         [
@@ -737,7 +1057,10 @@ fn pieces(seed: Seed) -> Result<usize, String> {
     let piece = 2 * UNIT;
     let rig = Rig::new(Files::default(), piece, seed);
     rig.pool.scan(FILES).unwrap();
-    assert_eq!(rig.pool.after(&Ok(()), &[], &[2]), Ok(0));
+    let served = rig
+        .pool
+        .serve(true, &mut Asked(&[], &[2]), usize::MAX, |_| Ok(()));
+    assert_eq!(served, Ok(false));
     let mut file = rig.pool.clone();
     let mut calls = 0;
     for (at, length) in [
@@ -793,14 +1116,126 @@ fn seeded_pool_that_cuts_a_write_inside_a_unit_is_refused() {
     );
 }
 
+/// The pool makes no name after the first open. With no pool file free a hand-out is
+/// answered busy and makes no file call, and it goes through once a file is taken back.
 #[test]
-fn a_pool_that_is_too_small_says_so_and_takes_one_more_file() {
+fn a_hand_out_at_the_bound_is_busy_until_a_file_is_taken_back() {
     let rig = Rig::new(Files::default(), PIECE, Seed::Sound);
     rig.pool.scan(FILES).unwrap();
     let numbers: Vec<u32> = (2..3 + FILES as u32).collect();
-    assert_eq!(rig.pool.after(&Ok(()), &[], &numbers), Ok(1));
+    let whole = |asked: &mut Asked| rig.pool.serve(true, asked, usize::MAX, |_| Ok(()));
+    assert_eq!(whole(&mut Asked(&[], &numbers)), Err(Refusal::Busy));
     assert_eq!(rig.pool.present().len(), 2 + FILES);
-    rig.pool.scan(FILES + 1).unwrap();
-    assert_eq!(rig.pool.after(&Ok(()), &[], &numbers), Ok(0));
-    assert_eq!(rig.pool.present().len(), 3 + FILES);
+    let calls = rig.calls();
+    assert_eq!(whole(&mut Asked(&[], &numbers)), Err(Refusal::Busy));
+    assert_eq!(rig.calls(), calls);
+    assert_eq!(whole(&mut Asked(&[2], &numbers[1..])), Ok(false));
+    let held: BTreeSet<u32> = rig.pool.present().into_iter().collect();
+    assert_eq!(held, (0..2).chain(3..3 + FILES as u32).collect());
+    assert_eq!(rig.disk.present().len(), FILES);
+}
+
+/// Strict commits and the maintenance they ask for on a host that holds `limit` bytes
+/// across its ten names and charges every one, a pool file's unit included, as a browser
+/// does. It states `stated` as its allowance. Returns the commits admitted before the
+/// store answers full.
+fn charged(limit: u64, stated: u64) -> Result<u32, String> {
+    let rig = Rig::new(Files::default(), PIECE, Seed::Sound);
+    rig.trace.borrow_mut().limit = Some(limit);
+    rig.allowance.set(Some(stated));
+    rig.retried.set(Some(0));
+    let met = |call: &str| match rig.trace.borrow().over {
+        0 => Ok(()),
+        _ => Err(format!("{call} the store admitted met the host's limit")),
+    };
+    let mut store = rig.open_in(&rig.rewriting(4096), 1);
+    met("an open")?;
+    let store = store.as_mut().map_err(|error| format!("open: {error:?}"))?;
+    let mut admitted = 0;
+    for key in 0..=u8::MAX {
+        let row = Operation::Put(vec![key], vec![key; 600]);
+        let batch = Batch::new([row]).unwrap();
+        for attempt in 0.. {
+            let result = store.commit(&batch, Durability::Strict);
+            met("a commit")?;
+            match result {
+                Ok(()) => break,
+                Err(Refusal::Full) => return Ok(admitted),
+                Err(Refusal::Busy) if attempt < 8 => {}
+                Err(refusal) => return Err(format!("a commit was refused: {refusal:?}")),
+            }
+            for _ in 0..1_000 {
+                let more = store.maintain();
+                met("a maintenance call")?;
+                if !more.map_err(|refusal| format!("maintenance: {refusal:?}"))? {
+                    break;
+                }
+            }
+        }
+        admitted += 1;
+    }
+    Err("the store never answered full".into())
+}
+
+/// The allowance leaves out the unit of every pool file (LLP 1172.026.004 §5), so on a host
+/// that charges raw bytes no call the store admits meets the host's limit, whatever the
+/// limit. The module states the host's figure less eight units.
+#[test]
+fn no_admitted_call_meets_the_limit_of_a_host_that_charges_raw_bytes() {
+    let units = (FILES * UNIT) as u64;
+    let mut admitted = 0;
+    for limit in (60_000..200_000).step_by(1_000) {
+        admitted += charged(limit, limit - units).unwrap();
+    }
+    println!("pool on a host that charges raw bytes: 140 limits, {admitted} commits admitted");
+    assert!(admitted > 5_000, "{admitted} commits admitted");
+}
+
+#[test]
+fn seeded_host_that_states_its_raw_limit_as_the_allowance_is_refused() {
+    let finding = (60_000..200_000)
+        .step_by(1_000)
+        .find_map(|limit| charged(limit, limit).err());
+    println!("pool on a host that states its raw limit: {finding:?}");
+    let expected = "the store admitted met the host's limit";
+    assert!(
+        finding
+            .as_deref()
+            .is_some_and(|found| found.ends_with(expected)),
+        "{finding:?}"
+    );
+}
+
+/// The browser's least figures (LLP 1172.026.004 §5): the engine's and the pool's units.
+/// A host that holds 49,930 bytes admits a strict row of 300 bytes under a 40-byte key and
+/// one that holds a byte less does not, and the store emptied again is 4,412 numbered
+/// bytes and one unit for each of the four files it holds.
+#[test]
+fn the_least_host_that_admits_a_put_holds_the_engines_figure_and_eight_units() {
+    let units = (FILES * UNIT) as u64;
+    let row = Batch::new([Operation::Put(vec![7; 40], vec![9; 300])]).unwrap();
+    let put = |limit: u64| {
+        let rig = Rig::new(Files::default(), PIECE, Seed::Sound);
+        rig.trace.borrow_mut().limit = Some(limit);
+        rig.allowance.set(Some(limit - units));
+        let mut store = rig.open_in(&rig.rewriting(4096), 1).unwrap();
+        let result = store.commit(&row, Durability::Strict);
+        (rig, store, result)
+    };
+    assert_eq!(put(17_162 + units - 1).2, Err(Refusal::Full));
+    let (rig, mut store, result) = put(17_162 + units);
+    assert_eq!(result, Ok(()));
+    let delete = Batch::new([Operation::Delete(vec![7; 40])]).unwrap();
+    assert_eq!(store.commit(&delete, Durability::Strict), Ok(()));
+    while store.maintain().unwrap() {}
+    let mut disk = rig.disk.clone();
+    let held: u64 = disk
+        .present()
+        .into_iter()
+        .map(|file| disk.len(file).unwrap())
+        .sum();
+    assert_eq!(
+        (rig.trace.borrow().over, held),
+        (0, 4_412 + 4 * UNIT as u64)
+    );
 }

@@ -246,7 +246,7 @@ fn unfinished_run_flush_cannot_publish_a_replacement() {
         let reason = "replacement run flush refused";
         if refuse {
             disk.fail_at(
-                before.total() as usize + 2,
+                before.total() as usize + 6,
                 FileRefusal::Host(reason.into()),
             );
         }

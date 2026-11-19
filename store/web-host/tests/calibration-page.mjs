@@ -47,8 +47,8 @@ function worker(trace) {
 }
 
 function accept(reply) {
-  // A reply that made a name after the first open is the pool grown, which this fixture never needs.
-  if (!reply.ok || reply.preparation || reply.made) {
+  // A reply with `preparation` is a pool step refused, which this fixture never meets.
+  if (!reply.ok || reply.preparation) {
     throw Error(JSON.stringify(reply, (_, value) => typeof value === 'bigint' ? String(value) : value));
   }
   return reply.value;
@@ -73,9 +73,8 @@ export async function exercise({trace, full, largeTail}) {
   const expected = [];
   const fields = full ? {...openFields, options: {...options, sliceBytes: 32768}} : openFields;
   try {
-    const {made, ...opened} = await store.call('first-open', 'open', fields);
-    if (opened.ok && made !== 10) throw Error(`the first open made ${made} names`);
-    const {storage, durable} = accept(opened);
+    const {storage, durable, made} = accept(await store.call('first-open', 'open', fields));
+    if (made !== 10) throw Error(`the first open made ${made} names`);
     if (storage !== 'opfs' || durable !== false) throw Error('expected real OPFS with unverified durability');
     for (const [label, count, strict, size] of commits) {
       const length = full && label === 'strict-large' ? 330 : count;
@@ -87,11 +86,9 @@ export async function exercise({trace, full, largeTail}) {
     while (await call(`maintain-${++steps}`, 'maintain')) {
       if (steps >= 200) throw Error('rewrite did not settle');
     }
-    const finished = await call('finished', 'finished');
     const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle(openFields.name);
     const present = [];
     for await (const name of dir.keys()) present.push(name);
-    if (!finished.includes(2)) throw Error('frozen log was never reclaimed');
     // The fixed names of the first open, and no other: the pool made none and removed none.
     if (present.sort().join() !== '0,1,p0,p1,p2,p3,p4,p5,p6,p7') throw Error(`unexpected names ${present}`);
     const extra = row(expected.length + 1, 8);
@@ -114,7 +111,7 @@ export async function exercise({trace, full, largeTail}) {
       compare([[large[0], value]], [large]);
       await call('split-close', 'close');
     }
-    return {steps, rows: expected.length, finished, present};
+    return {steps, rows: expected.length, present};
   } finally { store.stop(); }
 }
 

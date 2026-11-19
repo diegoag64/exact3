@@ -41,6 +41,16 @@ pub struct Trace {
     pub manifest_logs: u32,
     /// Each write issued to a raw file: the call's number, the file, the offset and the length.
     pub writes: Vec<(u64, FileNumber, u64, usize)>,
+    /// The numbers of the writes, truncates and flushes the pool made to serve the store's
+    /// requests.
+    pub served: Vec<u64>,
+    /// The flushes among them.
+    pub pool_flushes: u64,
+    /// The bytes the host holds across every name, a pool file's unit included, and the
+    /// calls it refused because they would have passed that.
+    pub limit: Option<u64>,
+    pub over: u32,
+    serving: bool,
 }
 
 /// The fixed names as raw files: 0 and 1 the slots, the pool from 2.
@@ -57,6 +67,10 @@ impl Raw {
         }
         let mut trace = self.trace.borrow_mut();
         count(&mut trace.calls);
+        if trace.serving && changes {
+            let call = trace.calls.total();
+            trace.served.push(call);
+        }
         if let Some(cuts) = trace.cuts.as_mut() {
             cuts.push(self.disk.crash());
         }
@@ -85,6 +99,18 @@ impl FileLayer for Raw {
         if file < 2 {
             trace.manifest_logs = u32::from_le_bytes(bytes[52..56].try_into().unwrap());
         }
+        if let Some(limit) = trace.limit {
+            let mut disk = self.disk.clone();
+            let mut length = |file| disk.len(file).unwrap_or(0);
+            let (old, mut held) = (length(file), 0);
+            for other in self.disk.present() {
+                held += length(other);
+            }
+            if held - old + old.max(at + bytes.len() as u64) > limit {
+                trace.over += 1;
+                return Err(FileRefusal::NoSpace);
+            }
+        }
         drop(trace);
         self.disk.write(file, at, bytes)
     }
@@ -96,6 +122,9 @@ impl FileLayer for Raw {
 
     fn flush(&mut self, file: FileNumber) -> Result<(), FileRefusal> {
         self.call(file, true, |calls| calls.flushes += 1);
+        let mut trace = self.trace.borrow_mut();
+        trace.pool_flushes += u64::from(trace.serving);
+        drop(trace);
         self.disk.flush(file)
     }
 }
@@ -106,10 +135,21 @@ pub struct Rig {
     pub disk: Files,
     pub pool: Pool<Raw>,
     pub trace: Rc<RefCell<Trace>>,
-    /// Pool files a serve lacked, summed.
+    /// The serves that found no pool file free for a needed file.
     pub short: Rc<Cell<u32>>,
     /// The most numbered files the pool held at once.
     pub held: Rc<Cell<usize>>,
+    /// When set, a pool step refused after the store accepted a call is counted here and the
+    /// call's own answer stands, as the worker replies. The next accepted call retries.
+    pub retried: Rc<Cell<Option<u32>>>,
+    /// The pool files this worker holds.
+    pub files: Rc<Cell<usize>>,
+    /// The pool steps in an open's reply and in a commit's or a maintenance call's. The
+    /// module takes one in each. The checks that read an open's whole inventory take every
+    /// step in the open.
+    pub steps: Rc<Cell<(usize, usize)>>,
+    /// What the host states as its allowance.
+    pub allowance: Rc<Cell<Option<u64>>>,
 }
 
 impl Host for Rig {
@@ -128,7 +168,7 @@ impl Host for Rig {
     }
 
     fn allowance(&self, _: &Pool<Raw>) -> Option<u64> {
-        None
+        self.allowance.get()
     }
 }
 
@@ -147,14 +187,36 @@ impl Rig {
             trace,
             short: Rc::default(),
             held: Rc::default(),
+            retried: Rc::default(),
+            files: Rc::new(Cell::new(FILES)),
+            steps: Rc::new(Cell::new((usize::MAX, 1))),
+            allowance: Rc::default(),
         }
     }
 
-    fn served(&self, served: Result<u32, Refusal>) -> Result<(), Refusal> {
+    fn served(&self, served: Result<bool, Refusal>) -> Result<bool, Refusal> {
         self.held
             .set(self.held.get().max(self.pool.present().len() - 2));
-        self.short.set(self.short.get() + served?);
-        Ok(())
+        match (served, self.retried.get()) {
+            (Err(Refusal::Busy), _) => self.short.set(self.short.get() + 1),
+            (Err(_), Some(count)) => self.retried.set(Some(count + 1)),
+            (served, _) => return served,
+        }
+        Ok(false)
+    }
+
+    /// The pool's `serve`, with its raw calls marked in the trace.
+    pub fn serve<S: FileRequests>(
+        &self,
+        accepted: bool,
+        store: &mut S,
+        steps: usize,
+        claim: impl FnOnce(&mut S) -> Result<(), Refusal>,
+    ) -> Result<bool, Refusal> {
+        self.trace.borrow_mut().serving = true;
+        let served = self.pool.serve(accepted, store, steps, claim);
+        self.trace.borrow_mut().serving = false;
+        served
     }
 
     /// The worker's open. A pool step refused after the store accepted fails the open here,
@@ -164,8 +226,10 @@ impl Rig {
         directory: &WebDirectory<Rig>,
         epoch: Epoch,
     ) -> Result<Served, OpenFailure> {
-        let opened = self.pool.open(directory, FILES, epoch);
-        self.served(Ok(0))?;
+        let opened = self
+            .pool
+            .open(directory, self.files.get(), epoch, self.steps.get().0);
+        self.served(Ok(false))?;
         let (store, served) = opened?;
         self.served(served)?;
         Ok(Served {
@@ -190,7 +254,7 @@ impl Rig {
 
     pub fn destroy(&self) -> Result<(), Refusal> {
         let served = self.pool.destroy(&WebDirectory::new(self.clone()), FILES)?;
-        self.served(served)
+        self.served(served).map(drop)
     }
 
     pub fn calls(&self) -> Calls {
@@ -206,13 +270,17 @@ pub struct Served {
 }
 
 impl Served {
-    fn serve<T>(&self, result: Result<T, Refusal>) -> Result<T, Refusal> {
+    /// One step of the store's requests after a call, as the module's session takes it.
+    fn serve<T>(
+        &mut self,
+        result: &Result<T, Refusal>,
+        claim: fn(&mut WebStore<Pool<Raw>>) -> Result<(), Refusal>,
+    ) -> Result<bool, Refusal> {
+        let steps = self.rig.steps.get().1;
         let served = self
             .rig
-            .pool
-            .after(&result, self.store.finished(), self.store.needed());
-        self.rig.served(served)?;
-        result
+            .serve(result.is_ok(), &mut self.store, steps, claim);
+        self.rig.served(served)
     }
 }
 
@@ -235,12 +303,14 @@ impl Store for Served {
 
     fn commit(&mut self, batch: &Batch, durability: Durability) -> Result<(), Refusal> {
         let result = self.store.commit(batch, durability);
-        self.serve(result)
+        self.serve(&result, |_| Ok(()))?;
+        result
     }
 
     fn maintain(&mut self) -> Result<bool, Refusal> {
         let result = self.store.maintain();
-        self.serve(result)
+        let owed = self.serve(&result, WebStore::claim)?;
+        result.map(|more| more || owed)
     }
 
     fn space(&self) -> Result<Space, Refusal> {

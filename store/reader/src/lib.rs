@@ -58,8 +58,6 @@ pub enum Rule {
     NoManifest,
     /// §6: the selected manifest states what the text excludes.
     Manifest,
-    /// §6: a count of logs above two is reserved.
-    ReservedLogCount,
     /// §6: a live manifest names a file that is missing or empty.
     Missing,
     /// §4: a named file's header is damaged or of another kind.
@@ -301,7 +299,7 @@ fn slot(bytes: &[u8], _seed: Seed) -> Slot {
         return Slot::Torn;
     }
     if count > 2 {
-        return Slot::Refused(Outcome::CannotRecover(Rule::ReservedLogCount));
+        return Slot::Refused(Outcome::Unsupported { format: 1 });
     }
     manifest(bytes, count).map_or(Slot::Torn, Slot::Valid)
 }

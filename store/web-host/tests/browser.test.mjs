@@ -77,7 +77,7 @@ for (const engine of ['chromium', 'firefox', 'webkit']) {
         const dev = await import('/dev/tests/browser-cases.mjs');
         const checks = {release: await release.browserCases(expected), development: await dev.browserCases(expected)};
         const law = await dev.workLaw();
-        return {checks, law, ...(measure ? {costs: await release.poolCosts(), readings: await release.readings(), openRates: await release.openRates()} : {})};
+        return {checks, law, ...(measure ? {costs: await release.poolCosts(), takeBacks: await release.takeBacks(), readings: await release.readings(), openRates: await release.openRates()} : {})};
       }, {expected: reference(), measure: process.env.EXACT_STORE_READINGS === '1'});
       // The superseded writer is refused over the origin's files on both builds: six claims
       // with its handles gone, five with them returned, and the seeded worker is caught.
@@ -88,10 +88,16 @@ for (const engine of ['chromium', 'firefox', 'webkit']) {
         // Without handles the writer's host could not read. With them it reads the epoch.
         expect(gone.twoHandles ? [] : gone.refusals).toEqual(gone.twoHandles ? [] : ['HostFailure', 'HostFailure']);
         expect(returned.refusals).toEqual(['Superseded', 'Superseded']);
-        // A pool of one file grew by three names, each said in a reply, and a worker that
-        // cannot grow it is refused.
-        expect(result.checks[build].names).toMatchObject({late: 1, removed: 0, grew: 3});
-        expect(result.checks[build].faults).toContain('the small pool never gave the store its files');
+        // A pool of four files was busy at its bound and recovered after a take-back, with
+        // no name made. The two names made late are the ones the page itself removed.
+        expect(result.checks[build].names).toMatchObject({late: 2, removed: 0});
+        expect(result.checks[build].names.busy).toBeGreaterThan(0);
+        expect(result.checks[build].names.admitted).toBeGreaterThanOrEqual(40);
+        for (const fault of ['the pool at its bound did not recover after the take-back',
+          'an admitted call met the quota', 'a raised quota was never seen',
+          'a raised quota was not read between calls']) {
+          expect(result.checks[build].faults).toContain(fault);
+        }
       }
       console.log(`${engine} browser checks ${JSON.stringify(result)} ${(performance.now() - started).toFixed(1)} ms`);
     } finally {
@@ -122,11 +128,13 @@ test('the optional store fits its source and shipped byte ceilings, including se
   expect(() => check({...size, lines: 401})).toThrow('JavaScript exceeds 400 lines');
   expect(() => check({...size, wasmBrotli: 65537 - size.jsBrotli})).toThrow('store publication exceeds 64 KiB Brotli');
   // The working budget, under the ceiling. The pool of files and its unit cost 2,711 bytes
-  // against the build before them, which was 40,808.
+  // against the build before them, which was 40,808. The writer check before a rewrite
+  // slice and before a pool step, the pool step retried in its own file, the refusal of a
+  // lost slot name and the allowance read again after a reply cost 1,058 more.
   const lean = ({wasmBrotli, jsBrotli}) => {
-    if (wasmBrotli + jsBrotli > 44032) throw Error('store publication exceeds its 43 KiB share');
+    if (wasmBrotli + jsBrotli > 45056) throw Error('store publication exceeds its 44 KiB share');
   };
-  expect(() => lean({...size, wasmBrotli: 44033 - size.jsBrotli})).toThrow('43 KiB share');
+  expect(() => lean({...size, wasmBrotli: 45057 - size.jsBrotli})).toThrow('44 KiB share');
   console.log(`store publication ${JSON.stringify(size)}`);
   check(size);
   lean(size);
