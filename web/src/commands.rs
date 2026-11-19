@@ -13,10 +13,26 @@ const HOOKS: &[(&str, &str)] = &[
 ];
 const HELPER: &str = "let dialogCommands=[],dialogEffects=[];function prepareDialogs(){dialogEffects=dialogCommands.map(id=>{const e=[...r.querySelectorAll('[id]')].find(e=>e.id===id);if(!e||typeof e.showModal!=='function')throw Error('showModal target '+id+' needs a live dialog');return e;});}function releaseDialogs(){for(const e of dialogEffects)if(!e.open)e.showModal();}";
 
-pub(crate) fn enabled(plan: &Plan) -> bool {
-    *plan.facts.commands.get_or_init(|| enabled_fact(plan))
+#[derive(Default)]
+pub(crate) struct Selection {
+    browser: bool,
+    pub window: bool,
 }
-fn enabled_fact(plan: &Plan) -> bool {
+
+pub(crate) fn enabled(plan: &Plan) -> bool {
+    selected(plan).browser
+}
+pub(crate) fn selected<'a>(plan: &'a Plan) -> &'a Selection {
+    plan.facts.commands.get_or_init(|| {
+        let mut seen = Selection::default();
+        for name in reached(plan) {
+            seen.window |= name == "setMode";
+            seen.browser |= name != "setMode";
+        }
+        seen
+    })
+}
+fn reached<'a>(plan: &'a Plan) -> impl Iterator<Item = &'a str> {
     let codes: Vec<Code> = plan
         .handlers
         .iter()
@@ -29,10 +45,17 @@ fn enabled_fact(plan: &Plan) -> bool {
         .chain(plan.timers.iter().map(|t| plan.action(t.action).body))
         .collect();
     crate::active::walk(plan, codes)
-        .iter()
-        .any(|i| i.op == Opcode::Command)
+        .into_iter()
+        .filter(|i| i.op == Opcode::Command)
+        .map(|i| plan.str(exact_plan::StrId(i.args[0] as u32)))
 }
 pub(crate) fn lower(plan: &Plan, name: &str, args: &[String]) -> Result<String, String> {
+    if name == "setMode" {
+        let [axis, value] = args else {
+            return Err("setMode needs an axis and a value".into());
+        };
+        return Ok(crate::window_mode::setter(plan, axis, value));
+    }
     let Some((_, tag)) = ROWS.iter().find(|(command, _)| *command == name) else {
         return Err(format!("browser Command {name} needs its declared web lowering; use a supported browser command"));
     };

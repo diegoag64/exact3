@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, firefox } from 'playwright-core';
+import { windowModeTests } from './mode-pins/window-browser.mjs';
 
 const suites = { chromium, firefox };
 let directory, server;
@@ -360,7 +361,7 @@ test('the mode fixture and its nested readers match the engine through cold and 
               expect(await values(cold, rows, false)).toEqual(Object.fromEntries(Object.entries(want).map(([id, reading]) => [id, reading && { ...reading, selection: null }])));
               if (step < 2) await page.locator('[data-testid=flip]').click({ timeout: 6000 });
             }
-            if (fixture === 'nested') expect(await page.locator('[data-testid=authored]').textContent()).toBe('const stamp=JSON.stringify(prepared);');
+            if (fixture === 'nested') expect(await page.locator('[data-testid=authored]').textContent({ timeout: 6000 })).toBe('const stamp=JSON.stringify(prepared);');
             if (why) {
               const accepted = expected[2].mode;
               await page.locator('[data-testid=mode]').evaluate((node, good) => {
@@ -1292,3 +1293,5 @@ test('spacing pins and sibling labels use no colour carrier', async () => {
     await page.close();
   });
 }, 120000);
+
+windowModeTests(publish, inBrowsers, () => ({ directory, server }));

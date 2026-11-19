@@ -174,18 +174,28 @@ impl Hooks {
         self.selected.then(|| missing(name)).map_or(Ok(()), Err)
     }
 
-    pub(crate) fn binding_changed(&self, mut dom: String) -> Result<String, String> {
-        if !self.selected {
-            return Ok(dom);
+    pub(crate) fn binding_changed(&self, mut dom: String, retire: &str) -> Result<String, String> {
+        if self.selected {
+            row_controls(&mut dom, self)?;
         }
-        row_controls(&mut dom, self)?;
         if self.select {
             hook(&mut dom, DEFER_SELECT)?;
             hook(&mut dom, INVALIDATE_OPTION)?;
+        }
+        if self.select || !retire.is_empty() {
             let removal = if self.readers { RETIRE.1 } else { RETIRE.0 };
             let drop = include(self.readers, "controlDrop(node);");
-            let invalidation = format!("for(const node of old.values()){{if(parent.localName==='select')parent._choices=null;{drop}node.remove();}}");
-            let name = "option removal invalidation";
+            let clear = include(
+                self.select,
+                "if(parent.localName==='select')parent._choices=null;",
+            );
+            let invalidation =
+                format!("for(const node of old.values()){{{clear}{drop}{retire}node.remove();}}");
+            let name = if self.select {
+                "option removal invalidation"
+            } else {
+                "mode pin retirement"
+            };
             hook(&mut dom, (removal, &invalidation, name))?;
         }
         Ok(dom)

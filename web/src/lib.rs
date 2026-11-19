@@ -40,6 +40,7 @@ pub(crate) mod turn_work;
 pub(crate) mod url_inputs;
 pub(crate) mod viewport_list;
 mod visit_writes;
+mod window_mode;
 
 use std::{
     collections::BTreeMap,
@@ -316,7 +317,9 @@ fn prepare_inner(
     })?;
     inputs.extend(assets.clone());
     let snapshot = snapshot::Snapshot::read(manifest.get("web"), &app, &mut inputs)?;
-    let base_live = resource::live(&plan, snapshot.is_some());
+    let literal_mode =
+        !options.development && options.fragment.is_none() && window_mode::bare(&plan).is_some();
+    let base_live = resource::live(&plan, snapshot.is_some()) && !literal_mode;
     let shadow_candidate = resource::has_live_shadow(&plan);
     admission::admit(
         &plan,
@@ -421,18 +424,21 @@ fn prepare_inner(
             && options.fragment.is_none()
             && (!options.development || all_tabs.enabled)
             && snapshot.is_none()
+            && !window_mode::enabled(&plan)
             && native_route::prove(&plan, url);
         census.native = native && !options.development;
         if census.native {
             census.mixed = true;
         }
-        let page = projection::boot(compiled.clone(), url)
+        let mut page = projection::boot(compiled.clone(), url)
             .and_then(|mut runner| {
                 if let Some(snapshot) = &snapshot {
                     snapshot.settle(&mut runner, census)?;
                 }
-                let publishes_runtime =
-                    !routed || routes::varies(&plan, url) || resource::sources::platforms(&plan);
+                let publishes_runtime = !routed
+                    || routes::varies(&plan, url)
+                    || resource::sources::platforms(&plan)
+                    || window_mode::enabled(&plan);
                 let activates = !census.native && publishes_runtime;
                 let current;
                 let tabs = if all_tabs.enabled && plan.router.is_some() {
@@ -511,6 +517,21 @@ fn prepare_inner(
             census.edit_mode_css.insert(file.clone(), mode_css.clone());
         }
         let layout_css = census.layout_defaults.css() + &mode_css;
+        if page.viewport_activation {
+            page.html = resource::sources::paint_guard(
+                &plan,
+                std::mem::take(&mut page.html),
+                census.fragment.is_none(),
+                page.viewport_reads.as_ref(),
+            )
+            .map_err(|why| {
+                refusal(
+                    diagnostic::STATIC,
+                    why,
+                    "Preserve the platform activation guard",
+                )
+            })?;
+        }
         let covering = if page.covered {
             output::COVERING_CSS
         } else {
@@ -546,19 +567,6 @@ fn prepare_inner(
                 )
             }
         };
-        let html = resource::sources::paint_guard(
-            &plan,
-            html,
-            options.fragment.is_none(),
-            page.viewport_reads.as_ref(),
-        )
-        .map_err(|why| {
-            refusal(
-                diagnostic::STATIC,
-                why,
-                "Preserve the platform activation guard",
-            )
-        })?;
 
         if !page.control_needs.union.is_empty() {
             control_needs.insert(file.clone(), page.control_needs);

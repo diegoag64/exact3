@@ -114,6 +114,104 @@ fn seeded_static_mode_pin_ignored_by_the_emitter_fails_its_css_check() {
 
 const FLIP: &str = "      button \"Flip\" press=flip testId=\"flip\"\n";
 const PIN: &str = "-exact-mode=(on ? \"density=roomy\" : \"density=compact\")";
+const WINDOW_PRESS: &str = "  action flip\n    setMode(\"density\", \"roomy\")\n";
+
+#[test]
+#[ignore = "browser publication matrix"]
+fn window_modes_publish_engine_readings() {
+    let out = std::path::PathBuf::from(
+        std::env::var_os("EXACT_MODE_PINS_OUT").expect("browser publication directory"),
+    );
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("app");
+    let mut refusals = Vec::new();
+    for placement in ["plain", "scroll", "route", "tabs", "viewport"] {
+        for size in [8, 512] {
+            for pins in [false, true] {
+                let mut source = String::from("component App\n  state on = false\n  state quiet = false\n  action flip\n    setMode(\"density\", on ? \"compact\" : \"roomy\")\n    on = not on\n  action idle\n    quiet = not quiet\n  view\n    column gap=\"space\" testId=\"reader\"\n      button \"Flip\" press=flip testId=\"flip\"\n      button \"Idle\" press=idle testId=\"idle\"\n");
+                if matches!(placement, "route" | "tabs") {
+                    let header = if placement == "tabs" {
+                        "routes nav\n  tab home \"/\"\n  tab other \"/other\"\n\n"
+                    } else {
+                        "routes nav\n  tab home \"/\"\n\n"
+                    };
+                    source.insert_str(0, header);
+                    if placement == "tabs" {
+                        let root = "    column gap=\"space\" testId=\"reader\"";
+                        assert_eq!(source.matches(root).count(), 1);
+                        source = source.replacen(
+                        root,
+                        r#"    main navigationKey=`${top(nav).id}` gap="space" testId="reader""#,
+                        1,
+                    );
+                    }
+                }
+                if placement == "viewport" {
+                    let root = "component App\n";
+                    assert_eq!(source.matches(root).count(), 1);
+                    source = source.replacen(
+                        root,
+                        "shape Window\n  width: number\ncomponent App\n  resource viewport = exactViewport() as shape Window\n",
+                        1,
+                    );
+                    source.push_str("      text `${viewport.width}`\n");
+                    if !pins {
+                        source.push_str(
+                            "      for row in [\"Viewport row\"] key=row\n        text row\n",
+                        );
+                    }
+                }
+                let mut ids = vec!["reader"];
+                if pins {
+                    source.push_str("      column -exact-mode=\"density=compact\" gap=\"space\" testId=\"same\"\n      column -exact-mode=\"tone=strong\" gap=\"space\" testId=\"other\"\n      for item in [\"Row\"] key=item\n        column -exact-mode=(item == \"Row\" ? \"density=compact\" : \"density=roomy\") gap=\"space\" testId=\"row\"\n");
+                    ids.extend(["same", "other", "row"]);
+                }
+                source.push_str("      column testId=\"retained\"\n");
+                let scroll = placement == "scroll";
+                let indent = if scroll {
+                    source.push_str("        scroll height=40 overflow=\"auto\"\n");
+                    "          "
+                } else {
+                    "        "
+                };
+                for index in 0..size - 1 - usize::from(scroll) {
+                    let text = if index == 0 {
+                        "for(const node of old.values())node.remove();".into()
+                    } else {
+                        index.to_string()
+                    };
+                    source.push_str(&format!(
+                        "{indent}text \"{text}\" testId=\"retained-{index}\"\n"
+                    ));
+                }
+                fixture(&app, &source);
+                std::fs::write(
+                    app.join("app.forma"),
+                    DESIGN.replace(
+                        "compact | roomy\n",
+                        "compact | roomy\n  tone = soft | strong\n",
+                    ),
+                )
+                .unwrap();
+                let label = format!("window-{placement}-{size}-{pins}");
+                let expected = readings(&app, &ids);
+                std::fs::write(out.join(format!("{label}.json")), expected.to_string()).unwrap();
+                for development in [false, true] {
+                    let result = exact_static_web::build(&exact_static_web::Build {
+                        app: app.clone(),
+                        out: out.join(format!("{label}-{development}")),
+                        development,
+                        fragment: None,
+                    });
+                    if result.exit_code != 0 {
+                        refusals.push(format!("{label}/{development}: {:?}", result.findings));
+                    }
+                }
+            }
+        }
+    }
+    assert!(refusals.is_empty(), "{}", refusals.join("\n"));
+}
 
 #[test]
 #[ignore = "browser publication matrix"]
@@ -1319,3 +1417,6 @@ fn publication_difference(name: &str, bytes: &[u8]) -> Option<String> {
 
 #[path = "mode-pins/repairs.rs"]
 mod repairs;
+
+#[path = "mode-pins/window.rs"]
+mod window;

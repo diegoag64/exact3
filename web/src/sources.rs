@@ -252,8 +252,8 @@ mod tests {
         ))
         .unwrap();
         let plan = crate::plan::Plan::new(&plan);
-        let runtime = include_str!("mutation.js");
-        assert!(super::wire(&plan, runtime.into()).is_ok());
+        let runtime = crate::mutation::full_transaction();
+        assert!(super::wire(&plan, runtime.clone()).is_ok());
         for anchor in ["function gates(){", "function commitView(){"] {
             for replacement in [String::new(), anchor.repeat(2)] {
                 assert!(super::wire(&plan, runtime.replace(anchor, &replacement)).is_err());
@@ -265,8 +265,8 @@ mod tests {
         let plan =
             contract::compile(include_str!("../../apps/web-fixture/sources/app.contract")).unwrap();
         let plan = crate::plan::Plan::new(&plan);
-        let runtime = include_str!("mutation.js");
-        assert!(super::wire(&plan, runtime.into()).is_ok());
+        let runtime = crate::mutation::full_transaction();
+        assert!(super::wire(&plan, runtime.clone()).is_ok());
         for hook in [
             "release();scan(true);verdict='Accepted';",
             "forced.clear();scan(false);verdict=",
@@ -933,33 +933,12 @@ pub(crate) fn platform_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Check
     Ok(format!("{{platform:{{read:()=>[{body}],key:v=>{key},valid:v=>{validation}}},value:{initial},enabled:{enabled},pending:false,failed:false,failure:null,active:null,gate:()=>{gate}}}"))
 }
 /// Hide the mount only while the measured answers differ from the snapshot.
-const PAINT_READY: &str = "platformFirst();r._viewportReveal?.();";
-pub(crate) fn before_paint(plan: &Plan, script: String) -> Checked<String> {
-    if !platforms(plan) {
-        return Ok(script);
-    }
-    let script = crate::active::events::replace_once(
-        &script,
-        "adopt(r,view());",
-        "document.currentScript.remove();adopt(r,view());",
-    )?;
-    crate::active::events::replace_once(
-        &script,
-        "turn(()=>{});})();</script>",
-        &[PAINT_READY, "})();</script>"].concat(),
-    )
-}
 pub(crate) fn paint_guard(
     plan: &Plan,
-    html: String,
+    content: String,
     document: bool,
     painted: Option<&exact_runner::viewport_reads::Reads>,
 ) -> Checked<String> {
-    match html.matches(PAINT_READY).count() {
-        0 => return Ok(html),
-        1 => (),
-        _ => return Err("platform first-paint guard needs exactly one activation; mount each session separately".into()),
-    }
     if !document {
         return Err(
             "an embedded mount does not measure itself yet; publish a standalone document".into(),
@@ -996,7 +975,7 @@ pub(crate) fn paint_guard(
     };
     let guard = format!("<script>(()=>{{const root=document.currentScript.parentElement,guard=document.createElement('style');guard.dataset.exactViewportPending='';guard.textContent='@media screen{{body,body *{{visibility:hidden!important}}}}';const check=()=>{{const v=[{inputs}];if(!v.every(n=>Number.isInteger(n)&&n>=0))return;if({condition})document.head.append(guard);else guard.remove();}},reveal=()=>{{guard.remove();clearTimeout(timer);removeEventListener('resize',check);removeEventListener('error',reveal);delete root._viewportReveal;}},timer=setTimeout(reveal,1000);root._viewportReveal=reveal;addEventListener('error',reveal);addEventListener('resize',check);check();document.currentScript.remove();}})();</script>");
 
-    crate::active::events::replace_once(&html, "<body>", &format!("<body>{guard}"))
+    Ok(guard + &content)
 }
 fn viewport_comparison(
     media: &exact_runner::viewport_reads::Media,
@@ -1135,8 +1114,8 @@ mod viewport_tests {
         let compiled =
             contract::compile(include_str!("../tests/fixtures/viewport/data.contract")).unwrap();
         let plan = Plan::new(&compiled);
-        let runtime = include_str!("mutation.js");
-        assert!(platform_wire(&plan, runtime.into()).is_ok());
+        let runtime = crate::mutation::full_transaction();
+        assert!(platform_wire(&plan, runtime.clone()).is_ok());
         for anchor in [
             "if(hidden)return 'OwnerGone';if(entry.status!==",
             "resources.forEach((r,index)=>{if(!r.enabled)",
@@ -1163,28 +1142,16 @@ mod viewport_tests {
         }
     }
     #[test]
-    fn seeded_viewport_paint_hooks_require_one_activation_and_one_document_body() {
+    fn viewport_paint_guard_prefixes_the_document_content() {
         let compiled =
             contract::compile(include_str!("../tests/fixtures/viewport/data.contract")).unwrap();
         let plan = Plan::new(&compiled);
-        let source = "adopt(r,view());turn(()=>{});})();</script>";
-        let script = before_paint(&plan, source.into()).unwrap();
-        for anchor in ["adopt(r,view());", "turn(()=>{});})();</script>"] {
-            for replacement in [String::new(), anchor.repeat(2)] {
-                let error = before_paint(&plan, source.replace(anchor, &replacement)).unwrap_err();
-                assert!(error.contains(anchor));
-            }
-        }
-        assert!(paint_guard(&plan, format!("<body>{script}"), true, None)
-            .unwrap()
-            .contains("root._viewportReveal=reveal"));
-        assert!(paint_guard(&plan, format!("<body><body>{script}"), true, None).is_err());
-        assert!(paint_guard(&plan, script.clone(), true, None).is_err());
-        assert!(paint_guard(&plan, format!("{script}{script}"), false, None).is_err());
-        assert_eq!(
-            paint_guard(&plan, "<body>CSS only".into(), true, None).unwrap(),
-            "<body>CSS only"
-        );
+        let content = "Authored &lt;body&gt; and platformFirst();r._viewportReveal?.();";
+        let guarded = paint_guard(&plan, content.into(), true, None).unwrap();
+        assert!(guarded.starts_with("<script>"));
+        assert!(guarded.ends_with(content));
+        let seed = paint_guard(&plan, content.into(), false, None).unwrap_err();
+        assert!(seed.contains("publish a standalone document"));
     }
     #[test]
     fn seeded_viewport_routed_gate_requires_its_anchor() {

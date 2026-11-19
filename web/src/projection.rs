@@ -29,11 +29,13 @@ pub(crate) fn escape(text: &str) -> String {
 #[derive(Default)]
 pub(crate) struct Page {
     pub html: String,
+    pub root_mode: String,
     pub activation: String,
     pub shape_data: String,
     pub control_needs: crate::control::Needs,
     pub control_hooks: Option<crate::control::Hooks>,
     pub(crate) view_helpers: crate::expr::Helpers,
+    pub viewport_activation: bool,
     pub viewport_reads: Option<exact_runner::viewport_reads::Reads>,
     pub root_height: bool,
     pub covered: bool,
@@ -98,6 +100,7 @@ pub(crate) fn project(
     }
     let mut page = Page {
         head: runner.head(),
+        root_mode: crate::window_mode::initial(plan, runner),
         ..Page::default()
     };
     census.layout_defaults = styles::LayoutDefaults::default();
@@ -120,6 +123,12 @@ pub(crate) fn project(
             &handlers,
         ));
     }
+    let literal_mode = if !live && census.fragment.is_none() {
+        crate::window_mode::bare(plan)
+    } else {
+        None
+    };
+    census.literal_window = literal_mode.is_some();
     let covers = live
         && census.fragment.is_none()
         && !census.split_regions
@@ -186,6 +195,8 @@ pub(crate) fn project(
                 page.activation = crate::turn_work::rows(&page.activation).map_err(unsupported)?;
             }
         }
+    } else if let Some(tuple) = literal_mode {
+        page.activation = crate::window_mode::bare_script(plan, tuple, &page.root_mode);
     } else {
         page.activation = page.active.script(plan, context.census);
     }
@@ -319,9 +330,15 @@ fn emit_checked(
     let tag = heading.as_deref().unwrap_or(tag);
     let pressable = node.node_type == NodeType::Pressable && tag == "button";
     let reset = if pressable { RESET } else { "" };
-    let css = styles(&node, site.0, plan, census)
-        .map(|css| format!("{reset}{css}"))
-        .map_err(|e| unsupported(format!("Node {} needs {e}", site.0)).range(range.clone()))?;
+    let css = styles(
+        &node,
+        site.0,
+        plan,
+        census,
+        census.literal_window.then_some(runner),
+    )
+    .map(|css| format!("{reset}{css}"))
+    .map_err(|e| unsupported(format!("Node {} needs {e}", site.0)).range(range.clone()))?;
     page.paired_shadow |= styles::paired_shadow(node.style);
     if *live && !page.paired_shadow {
         census.mounted_shadows.insert(site.0 as usize);
@@ -457,7 +474,10 @@ fn emit_checked(
         }
         census.record(key, "markup");
     }
-    if !*live
+    if census.literal_window && plan.node(site).handlers.len == 1 {
+        census.record("handler 0".into(), "script");
+        attrs.push_str(" data-m");
+    } else if !*live
         && !census.native
         && page
             .active
@@ -552,6 +572,7 @@ fn styles(
     site: u32,
     plan: &crate::plan::Plan,
     census: &mut crate::census::Census,
+    mode_runner: Option<&Runner<()>>,
 ) -> Result<String, String> {
     let mut css =
         nodes::default_css(node.node_type, node.style.mask.has(StyleId::OverflowY)).to_owned();
@@ -568,7 +589,25 @@ fn styles(
         }
         let key = format!("style {site}:{}", id.name());
         census.want(key.clone());
-        css.push_str(&styles::declaration(node.style, id, plan)?);
+        let token = mode_runner.and_then(|runner| runner.row_token(node.id, id));
+        let binding = || crate::mode::style(plan, &plan.node(exact_plan::NodesId(site)), id);
+        let declaration = if let Some(((_, value, _, _), binding)) =
+            token.and_then(|token| Some((token, binding()?)))
+        {
+            let tuples = (0..exact_runner::bridge::tuples(plan)).collect();
+            crate::mode::leaf(
+                plan,
+                &binding,
+                &exact_plan::Value::str(&value),
+                &tuples,
+                census,
+            )?
+            .0
+            .text
+        } else {
+            styles::declaration(node.style, id, plan)?
+        };
+        css.push_str(&declaration);
         census.record(key, "markup");
     }
     Ok(css)

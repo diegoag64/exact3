@@ -17,8 +17,8 @@ fn seeded_control_hooks_require_each_anchor_exactly_once() {
         let hooks = Hooks::for_plan(&plan);
         let anchor = "if(row.tag!=='input')node.onclick=row.press?node._door:null;";
         let dom = events::wire(&plan, &row_runtime(), anchor).unwrap();
-        let dom = crate::bindings::dom(&dom, false, false, false).unwrap();
-        hooks.binding_changed(dom.clone()).unwrap();
+        let dom = crate::bindings::dom(&dom, false, "", false).unwrap();
+        hooks.binding_changed(dom.clone(), "").unwrap();
         let mut anchors = vec![
             "if(!node.composing&&node.value!==node.model)node.value=node.model;",
             "if(row.tag==='input'",
@@ -45,7 +45,7 @@ fn seeded_control_hooks_require_each_anchor_exactly_once() {
             for replacement in [String::new(), anchor.repeat(2)] {
                 assert!(
                     hooks
-                        .binding_changed(dom.replacen(anchor, &replacement, 1))
+                        .binding_changed(dom.replacen(anchor, &replacement, 1), "")
                         .is_err(),
                     "{anchor}"
                 );
@@ -61,7 +61,7 @@ fn seeded_control_transaction_hooks_require_each_anchor_once() {
     let plan = Plan::new(&compiled);
     let hooks = Hooks::for_plan(&plan);
     assert!(!hooks.mount().is_empty());
-    let runtime = include_str!("mutation.js");
+    let runtime = crate::mutation::full_transaction();
     hooks.platform_ended(runtime.to_owned()).unwrap();
     for (anchor, diagnostic) in [
         ("patch(r,prepared);", "dirty controlled input publication"),

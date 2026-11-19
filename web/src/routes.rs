@@ -181,6 +181,7 @@ pub(crate) fn enabled(plan: &Plan) -> bool {
             .any(|h| h.event == exact_plan::EventKind::Navigate)
             || expanded(plan) && client(plan)
             || crate::admission::clock::enabled(plan)
+            || crate::window_mode::enabled(plan)
             || plan
                 .routes
                 .iter()
@@ -326,6 +327,7 @@ pub(crate) fn stateful(plan: &Plan) -> bool {
         || (expanded(plan) && client(plan) && retained(plan) && !plan.handlers.is_empty())
         || crate::admission::clock::enabled(plan)
         || joined(plan)
+        || crate::window_mode::enabled(plan)
         || (!plan.handlers.is_empty()
             && plan.resources.len() == 1
             && plan.mutations.len() == 1
@@ -545,10 +547,7 @@ pub(crate) fn expanded(plan: &Plan) -> bool {
             })
         })
 }
-fn route_template(source: &str, tabs: bool) -> String {
-    select_template(source, "tabs", tabs)
-}
-fn select_template(source: &str, choice: &str, selected: bool) -> String {
+pub(crate) fn select_template(source: &str, choice: &str, selected: bool) -> String {
     let start = format!("/*{choice}{{*/");
     let end = format!("/*}}{choice}*/");
     let mut out = String::new();
@@ -659,7 +658,7 @@ fn route_session(
     visit: bool,
     private: bool,
 ) -> Result<String, String> {
-    let session = route_template(source, tabs);
+    let session = select_template(source, "tabs", tabs);
     let session = select_template(&session, "private-visit", private);
     let session = checked_route_hooks(
         select_template(&session, "visit", visit),
@@ -675,7 +674,7 @@ fn route_session(
     }
 }
 pub(crate) fn development(plan: &Plan) -> String {
-    route_template(include_str!("route-dev.js"), expanded(plan))
+    select_template(include_str!("route-dev.js"), "tabs", expanded(plan))
 }
 #[test]
 fn seeded_route_retirement_requires_one_confirmation_hook() {

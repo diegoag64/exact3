@@ -96,7 +96,7 @@ fn seeded_source_hooks_refuse_duplicate_and_missing_anchors() {
     ))
     .unwrap();
     let plan = crate::plan::Plan::new(&plan);
-    let runtime = include_str!("../../src/mutation.js");
+    let runtime = crate::mutation::full_transaction();
     for hook in [
         "release();scan(true);verdict='Accepted';",
         "forced.clear();scan(false);verdict=",
@@ -408,8 +408,7 @@ fn seeded_requests_clock_release_hook_is_required_once() {
     let plan =
         contract::compile(include_str!("../../../apps/web-fixture/clock/app.contract")).unwrap();
     let plan = crate::plan::Plan::new(&plan);
-    let runtime =
-        include_str!("../../src/mutation.js").replace("/*clock.release*/", "tick(timing);");
+    let runtime = crate::mutation::full_transaction().replace("/*clock.release*/", "tick(timing);");
     assert!(wire(&plan, runtime.clone()).is_ok());
     let hook = "tick(timing);release();scan(true);verdict='Accepted';";
     assert_eq!(runtime.matches(hook).count(), 1);

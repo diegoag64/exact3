@@ -46,7 +46,8 @@ pub(crate) struct Facts {
     pub(crate) writable: OnceCell<BTreeSet<u32>>,
     /// Whether any reachable code does arithmetic (`resource::guarded`).
     pub(crate) guarded: OnceCell<bool>,
-    pub(crate) commands: OnceCell<bool>,
+    pub(crate) commands: OnceCell<crate::commands::Selection>,
+    pub(crate) dynamic_setter: Cell<bool>,
     pub(crate) changing_mode: OnceCell<bool>,
     pub(crate) ink_boundaries: OnceCell<Result<Vec<crate::mode::Ink>, String>>,
     pub(crate) live_shadow: bool,

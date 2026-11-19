@@ -37,6 +37,10 @@ pub(crate) fn changing(plan: &Plan) -> bool {
     })
 }
 
+pub(crate) fn retained(plan: &Plan) -> bool {
+    changing(plan) || crate::window_mode::enabled(plan)
+}
+
 fn parent(plan: &Plan, node: &exact_plan::NodesRow) -> Option<NodesId> {
     let (mut at, mut arm) = (node.parent, node.arm);
     while let (None, Some(id)) = (at, arm) {
@@ -63,11 +67,13 @@ fn chain(plan: &Plan, site: NodesId) -> Vec<Pin> {
 }
 
 pub(crate) fn folded(plan: &Plan, site: NodesId) -> Option<u32> {
-    chain(plan, site)
-        .into_iter()
-        .try_fold(0, |base, (_, code)| {
-            bridge::pinned(plan, &literal(plan, code)?, base)
-        })
+    let pins = chain(plan, site);
+    if crate::window_mode::varies(plan, &pins) {
+        return None;
+    }
+    pins.into_iter().try_fold(0, |base, (_, code)| {
+        bridge::pinned(plan, &literal(plan, code)?, base)
+    })
 }
 
 pub(crate) fn has_pin(plan: &Plan, site: NodesId) -> bool {
@@ -109,6 +115,25 @@ pub(crate) fn attached_children(plan: &Plan, site: NodesId) -> Vec<NodesId> {
         .collect()
 }
 
+pub(crate) fn paint(node: &str, tuple: &str, guard: &str) -> String {
+    format!("if({guard}{node}.getAttribute('data-exact-mode')!=={tuple}){node}.setAttribute('data-exact-mode',{tuple});")
+}
+
+pub(crate) fn child_runtime(window: bool) -> String {
+    let (own, child) = if window {
+        (
+            "  if(row.mode)mountPin(node,row.mode);\n  if(!row.pins)return;\n",
+            "if(child)mountPin(child,tuple);".into(),
+        )
+    } else {
+        ("", paint("child", "tuple", "child&&"))
+    };
+    format!(
+        "function pinChildren(node,row){{\n{own}{}    {child}\n  }}\n}}\n",
+        include_str!("mode-children.js")
+    )
+}
+
 pub(crate) fn words(plan: &Plan, mut tuple: u32) -> Vec<String> {
     let mut words = Vec::new();
     for axis in plan.axes.iter().rev() {
@@ -127,21 +152,26 @@ fn compose_at(
     pins: &[Pin],
     base: u32,
     tuples: &mut Tuples,
+    indexed: bool,
 ) -> Lowered<String> {
     let Some((&(owner, code), rest)) = pins.split_first() else {
         tuples.insert(base);
-        return Ok(quote(&words(plan, base).join(" ")));
+        return Ok(if indexed {
+            base.to_string()
+        } else {
+            quote(&words(plan, base).join(" "))
+        });
     };
     let invalid = || "mode pin needs a declared axis and value in every arm".to_owned();
     let (js, traps) = finite(plan, code, &scope.owner(plan, owner)?, &mut |value| {
         let next = bridge::pinned(plan, value.as_str().ok_or_else(invalid)?, base);
         let next = next.ok_or_else(invalid)?;
-        compose_at(plan, scope, rest, next, tuples)
+        compose_at(plan, scope, rest, next, tuples, indexed)
     })?;
     if !traps {
         return Ok(js);
     }
-    let fallback = compose_at(plan, scope, rest, base, tuples)?;
+    let fallback = compose_at(plan, scope, rest, base, tuples, indexed)?;
     Ok(format!(
         "(()=>{{try{{return {js}}}catch{{return {fallback}}}}})()"
     ))
@@ -149,7 +179,14 @@ fn compose_at(
 
 pub(crate) fn compose(plan: &Plan, site: NodesId, scope: &Scope) -> Lowered<(String, Tuples)> {
     let mut tuples = Tuples::new();
-    compose_at(plan, scope, &chain(plan, site), 0, &mut tuples).map(|js| (js, tuples))
+    let pins = chain(plan, site);
+    if !crate::window_mode::varies(plan, &pins) {
+        return compose_at(plan, scope, &pins, 0, &mut tuples, false).map(|js| (js, tuples));
+    }
+    let choices = (0..bridge::tuples(plan))
+        .map(|base| compose_at(plan, scope, &pins, base, &mut tuples, true))
+        .collect::<Lowered<Vec<_>>>()?;
+    Ok((format!("[{}]", choices.join(",")), tuples))
 }
 
 fn read(plan: &Plan, b: &BindingsRow, value: &Value, tuple: u32) -> Lowered<ResolvedStyle> {
@@ -369,24 +406,35 @@ pub(crate) fn leaf(
     }
     let namespace = census.fragment_mode.as_deref().unwrap_or("--exact-mode-");
     let var = format!("{namespace}{token}");
+    let mut fallback = String::new();
     for (tuple, css) in arms {
         let css = css.strip_prefix(&prefix).ok_or_else(refuse)?;
         let value = css.strip_suffix(';').ok_or_else(refuse)?;
         if value.contains(';') || keywords.contains(&value) {
             return Err(refuse());
         }
+        if census.literal_window && tuple == first_tuple {
+            fallback = format!(",{value}");
+            continue;
+        }
         let words = words(plan, tuple);
+        let operator = if census.literal_window { "=" } else { "~=" };
         let selector: String = axes
             .iter()
             .rev()
-            .map(|i| format!("[data-exact-mode~={}]", quote(&words[*i])))
+            .map(|i| format!("[data-exact-mode{operator}{}]", quote(&words[*i])))
             .collect();
+        let selector = if census.fragment_mode.is_some() && crate::window_mode::enabled(plan) {
+            format!(":scope{selector},{selector}")
+        } else {
+            selector
+        };
         let rule = format!("{selector}{{{var}:{}}}", value.replace('<', "\\3c "));
         let old = census.mode_css.insert((selector, token), rule.clone());
         if old.is_some_and(|old| old != rule) {
             return Err(refuse());
         }
     }
-    first.text = format!("{property}:var({var});");
+    first.text = format!("{property}:var({var}{fallback});");
     Ok((first, true))
 }

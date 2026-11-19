@@ -24,6 +24,7 @@ pub(crate) fn eligible(plan: &Plan) -> bool {
         && plan.resources.is_empty()
         && plan.mutations.is_empty()
         && !crate::commands::enabled(plan)
+        && !crate::window_mode::enabled(plan)
         && plan.slots.iter().all(|s| s.owner.is_none() && !s.persist)
         && plan.slots.iter().enumerate().all(|(i, s)| {
             plan.router == Some(exact_plan::SlotsId(i as u32))

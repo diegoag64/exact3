@@ -21,21 +21,26 @@ pub(crate) fn link_color(plan: &Plan, b: &exact_plan::BindingsRow, tag: &str) ->
         )
 }
 pub(crate) fn live(plan: &Plan, snapshot: bool) -> bool {
-    !snapshot
-        && (crate::mode::changing(plan)
-            || props::live(plan)
-            || crate::projection::nodes::controlled(plan)
-            || crate::commands::enabled(plan)
-            || crate::active::events::multiple(plan)
-            || crate::admission::clock::enabled(plan)
-            || !plan.resources.is_empty()
-            || !plan.mutations.is_empty()
-            || crate::routes::enabled(plan)
-            || crate::active::events::reach::enabled(plan)
-            || plan
-                .handlers
-                .iter()
-                .any(|h| h.event == exact_plan::EventKind::Submit))
+    !snapshot && (crate::window_mode::enabled(plan) || ordinary_live(plan))
+}
+fn turns(plan: &Plan) -> bool {
+    crate::mode::changing(plan)
+        || props::live(plan)
+        || crate::projection::nodes::controlled(plan)
+        || crate::commands::enabled(plan)
+        || crate::active::events::multiple(plan)
+        || crate::admission::clock::enabled(plan)
+        || !plan.mutations.is_empty()
+        || plan
+            .handlers
+            .iter()
+            .any(|h| h.event == exact_plan::EventKind::Submit)
+}
+pub(crate) fn ordinary_live(plan: &Plan) -> bool {
+    turns(plan)
+        || !plan.resources.is_empty()
+        || crate::routes::enabled(plan)
+        || crate::active::events::reach::enabled(plan)
 }
 /// Whether the page runs each action as a transactional turn (several writes, forced
 /// refreshes): mutations, deadlines and list edges select that turn.
@@ -56,27 +61,20 @@ pub(crate) fn has_live_shadow(plan: &Plan) -> bool {
 }
 fn transactional_fact(plan: &Plan) -> bool {
     plan.facts.live_shadow
-        || crate::mode::changing(plan)
+        || crate::window_mode::enabled(plan)
+        || turns(plan)
         || sources::platforms(plan)
-        || props::live(plan)
-        || crate::projection::nodes::controlled(plan)
-        || !plan.mutations.is_empty()
+        || sources::keyed(plan)
         || plan
             .slots
             .iter()
             .any(|s| s.owner.is_some() && sources::delayed(plan, s))
-        || crate::active::events::multiple(plan)
-        || sources::keyed(plan)
-        || crate::admission::clock::enabled(plan)
         || plan.handlers.iter().any(|h| {
             matches!(
                 h.event,
-                exact_plan::EventKind::Reachend
-                    | exact_plan::EventKind::Navigate
-                    | exact_plan::EventKind::Submit
+                exact_plan::EventKind::Reachend | exact_plan::EventKind::Navigate
             )
         })
-        || crate::commands::enabled(plan)
 }
 // Only reachable arithmetic can make a finite input non-finite.
 pub(crate) fn guarded(plan: &Plan, root: Option<Code>) -> bool {
@@ -240,6 +238,7 @@ fn nested(
             .and_then(|shapes| shapes.site(id).map(|site| (shapes, site)));
         let node_site = id;
         let node_id = NodesId(id as u32);
+        let retained_modes = mode::retained(plan);
         let folded = crate::mode::folded(plan, node_id);
         let boundary = folded.is_none() && mode::has_pin(plan, node_id);
         let (mode, tuples) = match folded {
@@ -272,8 +271,14 @@ fn nested(
         let pressable = node.node_type == NodeType::Pressable as u8 && tag == "button";
         let (mut attrs, mut styles, mut text, mut press, mut inert) =
             (vec![], vec![], None, "null".to_string(), String::new());
-        if boundary && !crate::mode::attached(plan, node_id) {
-            attrs.push(format!("'data-exact-mode':{mode}"));
+        let mut pin = String::new();
+        if boundary && !mode::attached(plan, node_id) {
+            if crate::window_mode::floating_pins(plan) {
+                census.mode_children = true;
+                pin = format!(",mode:{mode}");
+            } else {
+                attrs.push(format!("'data-exact-mode':{mode}"));
+            }
         }
         let pins = crate::mode::attached_children(plan, node_id)
             .into_iter()
@@ -527,15 +532,13 @@ fn nested(
         let mut choice = String::new();
         if let Some(site) = census.sites.get_mut(id) {
             if let Some(selection) = crate::provenance::selection_expression(site, scope)? {
-                if crate::mode::changing(plan) {
+                if retained_modes {
                     choice = format!(",selection:()=>{selection}");
                 } else {
                     attrs.push(format!("'data-selection':{selection}"));
                 }
             }
-            if let Some(tuple) =
-                folded.filter(|_| !tokens.is_empty() && crate::mode::changing(plan))
-            {
+            if let Some(tuple) = folded.filter(|_| !tokens.is_empty() && retained_modes) {
                 site["tuple"] = crate::mode::words(plan, tuple).join(" ").into();
             }
             site["site"]["tokens"] = serde_json::json!(tokens.into_iter().collect::<Vec<_>>());
@@ -766,7 +769,7 @@ fn nested(
             |(_, site)| format!("'n'+s[{}]+k", site.level),
         );
         let row = format!(
-            "{{tag:'{tag}'{}{},key:{key},attrs:{{{}}},{content}{interaction}{event}{inert}{scroll_frame}{choice}{pins}}}",
+            "{{tag:'{tag}'{}{},key:{key},attrs:{{{}}},{content}{interaction}{event}{inert}{scroll_frame}{choice}{pins}{pin}}}",
             if namespace == crate::projection::nodes::SVG {
                 format!(",ns:{}", quote(namespace))
             } else {

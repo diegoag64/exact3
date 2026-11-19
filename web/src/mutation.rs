@@ -15,10 +15,10 @@ pub(crate) fn script(
     development: bool,
     authored: Option<&Plan>,
 ) -> Checked<()> {
-    let local = !development
+    let local = (!development || crate::window_mode::enabled(plan) && plan.axes.len() == 1)
         && (crate::projection::nodes::controlled(plan)
             || plan.facts.live_shadow
-            || crate::mode::changing(plan))
+            || crate::mode::retained(plan))
         && plan.fetches.is_empty()
         && plan.resources.is_empty()
         && plan.mutations.is_empty()
@@ -56,7 +56,7 @@ pub(crate) fn script(
     plan.facts.derive_cache.set(derives);
     plan.facts
         .binding_graph
-        .set(bindings || crate::resource::sources::platforms(plan) || crate::mode::changing(plan));
+        .set(bindings || crate::resource::sources::platforms(plan) || crate::mode::retained(plan));
     let instances = crate::bindings::scoped(plan)
         || authored.map_or_else(
             || {
@@ -269,10 +269,8 @@ pub(crate) fn script(
     };
     let runtime = if plan.facts.cold_region.is_some() {
         include_str!("region-turn.js").to_owned()
-    } else if local {
-        trim_local_transaction(include_str!("mutation.js"))?
     } else {
-        include_str!("mutation.js").to_owned()
+        transaction_template(include_str!("mutation.js"), local)?
     }
     .replace(
         "/*finite*/",
@@ -287,6 +285,8 @@ pub(crate) fn script(
     } else {
         runtime
     };
+    let runtime =
+        crate::window_mode::turn(plan, runtime, crate::routes::commit_call(routed, visit))?;
     let runtime = crate::leaf_updates::turn(plan, runtime)?;
     let runtime =
         crate::active::events::replace_once(&runtime, "/*turn.validate*/", &derive_validation)?;
@@ -391,8 +391,14 @@ pub(crate) fn script(
     }
     let count_platform = development && crate::resource::sources::platforms(plan);
     let count_scans = count_platform && !viewport_lists;
+    let window_pins = census.mode_children && crate::window_mode::floating_pins(plan);
+    let pins = match (census.mode_children, window_pins) {
+        (false, _) => "",
+        (true, true) => "if(row.pins||row.mode)pinChildren(node,row);",
+        (true, false) => "if(row.pins)pinChildren(node,row);",
+    };
     let dom = if plan.facts.binding_graph.get() || mode_sheet {
-        crate::bindings::dom(&dom, mode_sheet, census.mode_children, count_scans)?
+        crate::bindings::dom(&dom, mode_sheet, pins, count_scans)?
     } else {
         dom
     };
@@ -409,7 +415,13 @@ pub(crate) fn script(
         dom = hook(&dom, ROWS, &format!("{ROWS}$work.patchRows++;"))?;
     }
     let dom = crate::head::patch(authored.unwrap_or(plan), dom, census)?;
-    let dom = controls.binding_changed(dom)?;
+    let dom = if window_pins {
+        crate::window_mode::dom(plan, dom)?
+    } else {
+        dom
+    };
+    let retire = if window_pins { "dropPins(node);" } else { "" };
+    let dom = controls.binding_changed(dom, retire)?;
     js.push_str(&dom.replace(
         "node._press=row.press;",
         if crate::routes::joined(plan) {
@@ -426,10 +438,19 @@ pub(crate) fn script(
     js = crate::viewport_list::adopt(plan, js)?;
     js = crate::leaf_updates::wire(plan, js)?;
     if census.mode_children {
-        js.push_str(include_str!("mode-children.js"));
+        js.push_str(&crate::mode::child_runtime(window_pins));
     }
 
+    js.push_str(&crate::window_mode::runtime(
+        plan,
+        &page.root_mode,
+        census.fragment.is_some(),
+        window_pins,
+    ));
     if development {
+        if local {
+            js.push_str("const work=[],cancelled=[],capabilities=[],deliveries=[],book=new Map(),wake=null,complete=()=>'UnknownCapability',land=()=>verdict='Accepted',schedule=()=>{};let sample=()=>performance.now();");
+        }
         js.push_str(include_str!("mutation-dev.js"));
     }
     if routed && development {
@@ -525,10 +546,21 @@ pub(crate) fn script(
         if routed {
             js.push_str("r.routeCheck.open=raw=>{const result=hostOpen(raw);if(result.Err)throw result.Err;return verdict;};");
         }
-        js.push_str("adopt(r,view());if(!globalThis.exactSessionCold)turn(()=>{});})();</script>");
-    } else {
-        js.push_str("adopt(r,view());turn(()=>{});})();</script>");
     }
+    let platform = crate::resource::sources::platforms(plan);
+    if platform {
+        js.push_str("document.currentScript.remove();");
+    }
+    js.push_str("adopt(r,view());");
+    if development {
+        js.push_str("if(!globalThis.exactSessionCold)");
+    }
+    js.push_str(if platform {
+        "platformFirst();r._viewportReveal?.();})();</script>"
+    } else {
+        "turn(()=>{});})();</script>"
+    });
+    page.viewport_activation = platform;
     census.handler_count(plan, census.emitted_handlers - emitted_start)?;
     if census.refusals.is_empty() && instances {
         view = crate::routes::instances(
@@ -551,8 +583,7 @@ pub(crate) fn script(
     head.push_str(&js);
     let equality =
         plan.facts.cold_region.is_none() || !plan.facts.derive_functions.borrow().is_empty();
-    page.activation =
-        crate::resource::sources::before_paint(plan, crate::expr::script(plan, head, equality)?)?;
+    page.activation = crate::expr::script(plan, head, equality)?;
     page.control_hooks = Some(controls);
     page.shape_data = shapes.data();
     Ok(())
@@ -597,48 +628,36 @@ fn route_turn(plan: &Plan, mut runtime: String, visit: bool) -> Checked<String> 
     }
     Ok(runtime)
 }
-#[test]
-fn seeded_routed_turn_disallows_absent_and_duplicate_template_points() {
-    let plan = contract::compile("component App\n  view\n    text \"Gate\"\n").unwrap();
-    let runtime = include_str!("mutation.js");
-    let plan = crate::plan::Plan::new(&plan);
-    for visit in [false, true] {
-        assert!(route_turn(&plan, runtime.into(), visit).is_ok());
-        for anchor in [
-            "sync();gates();",
-            "commitView();",
-            "function commitView(){patch(r,prepared);}",
-            "return {slots:read(),",
-            "restore(saved.slots);",
-        ] {
-            for replacement in [String::new(), anchor.repeat(2)] {
-                assert!(
-                    route_turn(&plan, runtime.replace(anchor, &replacement), visit)
-                        .unwrap_err()
-                        .contains(anchor)
-                );
-            }
-        }
-    }
-}
 
 const MEMBER_TARGET: &str = "hostTargets[0][e.resource]";
 fn host_runtime(plan: &Plan, visit: bool, census: &Census) -> Checked<String> {
-    let modes = crate::mode::changing(plan);
+    let window = crate::window_mode::enabled(plan);
+    let modes = crate::mode::retained(plan);
     let leaves = modes && crate::leaf_updates::enabled(plan);
+    let previous = if window {
+        "hostStamp?.rows"
+    } else {
+        "hostStamp"
+    };
+    let result = if window { "rows" } else { "stamp" };
     let (stamp, selection) = if modes {
         (if leaves {
-            "  const leaves=Array.from(leafPaint,([node,row])=>[node,hostModeEntries.get(node._row),row]);\n  hostCommit();\n  const changed=hostModeChanged(leaves), next=hostModeStamp(prepared,hostStamp,true);\n  const stamp=changed&&next===hostStamp?{...next}:next;\n"
+            format!("  const leaves=Array.from(leafPaint,([node,row])=>[node,hostModeEntries.get(node._row),row]);\n  hostCommit();\n  const changed=hostModeChanged(leaves), next=hostModeStamp(prepared,{previous},true);\n  const {result}=changed&&next==={previous}?{{...next}}:next;\n")
         } else {
-            "  const clean=typeof leafPaint==='undefined'||!leafPaint.size;\n  hostCommit();\n  const stamp=hostModeStamp(prepared,hostStamp,clean);\n"
+            format!("  const clean=typeof leafPaint==='undefined'||!leafPaint.size;\n  hostCommit();\n  const {result}=hostModeStamp(prepared,{previous},clean);\n")
         }, "      const entry=hostSites[n.dataset.site],css=hostProperties[property],selection=n._row?.selection?JSON.parse(n._row.selection())[property]:undefined;\n")
     } else {
-        ("  const stamp=JSON.stringify(prepared);\n  hostCommit();\n",
+        ("  const stamp=JSON.stringify(prepared);\n  hostCommit();\n".to_owned(),
          "      const entry=hostSites[n.dataset.site],css=hostProperties[property],selection=n.dataset.selection?JSON.parse(n.dataset.selection)[property]:undefined;\n")
+    };
+    let stamp = if window {
+        stamp + "  const stamp=rows===hostStamp?.rows&&modeTuple===hostStamp.mode?hostStamp:{rows,mode:modeTuple};\n"
+    } else {
+        stamp
     };
     let mut runtime = [
         include_str!("host-dev-start.js"),
-        stamp,
+        &stamp,
         include_str!("host-dev.js"),
         selection,
         include_str!("host-dev-style.js"),
@@ -757,92 +776,23 @@ fn unread_router(plan: &Plan, router: exact_plan::SlotsId) -> bool {
     })
 }
 
-// Local pages omit delivery definitions and helpers over empty tables.
-// The empty-table helpers' turn calls are removed with their definitions.
-const LOCAL_UNUSED: &[&str] = &[
-    "function reconcile(",
-    "const requestFor=",
-    "const encode=",
-    "/*finite*/function scalar(",
-    "function array(",
-    "function field(",
-    "function basis(",
-    "function sync(",
-    "function idle(",
-    "function scan(",
-    "function send(",
-    "function gates(",
-    "function carry(",
-    "function release(",
-    "function schedule(",
-    "function decodeReply(",
-    "function jsonError(",
-    "function conclude(",
-    "function deliver(",
-    "function complete(",
-    "function land(",
-    "const session=",
-];
-const LOCAL_HOOKS: &[(&str, &str)] = &[
-    ("ticket=0,", ""),
-    ("pumping=false,wake=null,", ""),
-    ("sample=/*clock.sample*/()=>performance.now(),", ""),
-    ("for(const m of ended)reconcile(m);sync();gates();", ""),
-    ("release();scan(true);", ""),
-    ("scan(false);", ""),
-    ("schedule();return verdict;", "return verdict;"),
-];
-fn trim_local_transaction(source: &str) -> Checked<String> {
-    let mut source = source.to_owned();
-    for prefix in LOCAL_UNUSED
+// Local turns omit delivery and scheduling from the same turn template.
+const DELIVERY_MARKERS: [&str; 3] = ["/*delivery{*/", "/*}else{*/", "/*}delivery*/"];
+pub(crate) fn transaction_template(source: &str, local: bool) -> Checked<String> {
+    if DELIVERY_MARKERS
         .iter()
-        .copied()
-        .chain(["addEventListener('pagehide',event=>{"])
+        .any(|marker| source.matches(marker).count() != 30)
     {
-        let rows = source
-            .lines()
-            .filter(|line| line.starts_with(prefix))
-            .collect::<Vec<_>>();
-        if rows.len() != 1 {
-            return Err(format!(
-                "Local transactions need one {prefix} declaration; restore its runtime row"
-            ));
-        }
-        let replacement = if prefix.starts_with("addEventListener") {
-            "addEventListener('pagehide',event=>{if(event.persisted)return;hidden=true;verdict='Accepted';});"
-        } else if prefix.starts_with("/*finite*/") {
-            "/*finite*/"
-        } else {
-            ""
-        };
-        source = crate::active::events::replace_once(&source, rows[0], replacement)?;
+        return Err("Restore the delivery alternatives in the transaction template".into());
     }
-    for &(from, to) in LOCAL_HOOKS {
-        source = crate::active::events::replace_once(&source, from, to)?;
-    }
-    Ok(source)
+    Ok(crate::routes::select_template(source, "delivery", !local))
 }
-#[test]
-fn seeded_local_control_selection_requires_each_declared_row_and_hook() {
-    let source = include_str!("mutation.js");
-    let selected = trim_local_transaction(source).unwrap();
-    for prefix in LOCAL_UNUSED {
-        assert!(!selected.lines().any(|line| line.starts_with(prefix)));
-        let row = source
-            .lines()
-            .find(|line| line.starts_with(prefix))
-            .unwrap();
-        for replacement in [String::new(), format!("{row}\n{row}")] {
-            let error = trim_local_transaction(&source.replace(row, &replacement)).unwrap_err();
-            assert!(error.contains(prefix), "{error}");
-        }
-    }
-    for &(hook, _) in LOCAL_HOOKS {
-        for replacement in [String::new(), hook.repeat(2)] {
-            assert!(
-                trim_local_transaction(&source.replace(hook, &replacement)).is_err(),
-                "{hook}"
-            );
-        }
-    }
+
+#[cfg(test)]
+pub(crate) fn full_transaction() -> String {
+    transaction_template(include_str!("mutation.js"), false).unwrap()
 }
+
+#[cfg(test)]
+#[path = "mutation_template_tests.rs"]
+mod template_tests;

@@ -68,7 +68,7 @@ pub(crate) fn sites(
     let bytes = map.selection_table(&encoded, app)?;
     let table = exact_style::SelectionTable::read(&bytes, &encoded)?;
     let mut modes = serde_json::Map::new();
-    if crate::mode::changing(plan) {
+    if crate::mode::retained(plan) {
         let count = exact_runner::bridge::tuples(plan);
         for (id, token) in plan.theme.iter().enumerate() {
             let tuples = (0..count)
