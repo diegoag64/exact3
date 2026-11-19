@@ -41,4 +41,4 @@ name = "all-host"
 path = "tests/fixtures/all_host.rs"
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_native)', 'cfg(exact_vectors)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_native)', 'cfg(exact_vectors)', 'cfg(exact_app_calls)'] }

@@ -340,3 +340,25 @@ impl Deadlines for Interim {
         })
     }
 }
+
+/// The calling engine lends the selected timer the same clock and deadline as the core engine.
+impl<S: Answering> Deadlines for Calling<S> {
+    fn live_clock(&mut self, now_ms: Box<dyn FnMut() -> f64>) -> Verdict {
+        let me = self.interim();
+        let Some(runner) = me.runner.as_mut() else {
+            return Verdict::Ended;
+        };
+        runner.set_live_clock(Some(now_ms));
+        me.input = Interim::live_input;
+        Verdict::Accepted
+    }
+
+    fn deadline(&self) -> Option<Deadline> {
+        let runner = self.runner.as_ref()?;
+        Some(Deadline {
+            at_ms: runner.timer_due_ms()?,
+            now_ms: runner.now_ms(),
+            tolerance_ms: runner.timer_tolerance_ms(),
+        })
+    }
+}

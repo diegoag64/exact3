@@ -20,3 +20,6 @@ contract = { path = "../../contract/cli" }
 [[example]]
 name = "calls-host"
 path = "examples/calls_host.rs"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_app_calls)'] }

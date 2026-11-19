@@ -2,12 +2,18 @@
 //! own, and its end heard once.
 use crate::{Answered, Asked, MARK};
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::net::Shutdown;
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
+use std::process::{Child, Command, Stdio};
+use std::sync::{mpsc, Arc};
 
 /// What the session hears from a carrier.
 #[derive(Debug, PartialEq)]
 pub enum Heard {
     Answered(Answered),
+    /// The writer stopped. Drain the reader through Ended before failing pending calls.
+    WriteFailed(String),
     /// Its output closed, or carried a marked line that is not an answer: it answers no
     /// more, and what it was asked is unanswered.
     Ended(String),
@@ -16,23 +22,37 @@ pub enum Heard {
 /// A running carrier. Dropping it ends the process.
 pub struct Carrier {
     child: Child,
-    input: ChildStdin,
+    input: UnixStream,
+    ask: mpsc::Sender<Asked>,
 }
 
 impl Carrier {
     /// Start `command` and hear each answer, then its end, through `heard`.
     pub fn start(
         mut command: Command,
-        heard: impl Fn(Heard) + Send + 'static,
+        heard: impl Fn(Heard) + Send + Sync + 'static,
     ) -> Result<Self, String> {
-        command.stdin(Stdio::piped()).stdout(Stdio::piped());
+        let (input, stdin) = UnixStream::pair().map_err(|e| e.to_string())?;
+        let mut writer = input.try_clone().map_err(|e| e.to_string())?;
+        command.stdin(OwnedFd::from(stdin)).stdout(Stdio::piped());
         let mut child = command
             .spawn()
             .map_err(|e| format!("the carrier did not start: {e}"))?;
-        let (input, output) = (child.stdin.take(), child.stdout.take());
-        let (Some(input), Some(output)) = (input, output) else {
-            return Err("the carrier's pipes were not opened".into());
-        };
+        let output = child.stdout.take().expect("piped output");
+        let (ask, requests) = mpsc::channel::<Asked>();
+        let heard = Arc::new(heard);
+        let writing = heard.clone();
+        std::thread::spawn(move || {
+            for request in requests {
+                let line = serde_json::to_string(&request).expect("a call encodes");
+                if let Err(error) = writeln!(writer, "{line}").and_then(|()| writer.flush()) {
+                    writing(Heard::WriteFailed(format!(
+                        "the carrier does not read: {error}"
+                    )));
+                    return;
+                }
+            }
+        });
         std::thread::spawn(move || {
             for line in BufReader::new(output).lines() {
                 let Ok(line) = line else { break };
@@ -50,19 +70,25 @@ impl Carrier {
             }
             heard(Heard::Ended("its output closed".into()));
         });
-        Ok(Self { child, input })
+        Ok(Self { child, input, ask })
     }
 
-    /// Ask a call; refused when the carrier no longer reads.
+    /// Queue a call on this carrier's writer without waiting for standard input.
     pub fn ask(&mut self, asked: &Asked) -> Result<(), String> {
-        let line = serde_json::to_string(asked).expect("a call encodes");
-        let written = writeln!(self.input, "{line}").and_then(|()| self.input.flush());
-        written.map_err(|e| format!("the carrier does not read: {e}"))
+        self.ask
+            .send(asked.clone())
+            .map_err(|_| "the carrier's writer has stopped".into())
+    }
+
+    /// Stop the process while leaving the reader to report answers already written.
+    pub fn interrupt(&mut self) {
+        let _ = self.input.shutdown(Shutdown::Write);
+        let _ = self.child.kill();
     }
 
     /// End the process and say how it ended.
     pub fn end(mut self) -> String {
-        let _ = self.child.kill();
+        self.interrupt();
         match self.child.wait() {
             Ok(status) => status.to_string(),
             Err(e) => e.to_string(),
@@ -72,7 +98,7 @@ impl Carrier {
 
 impl Drop for Carrier {
     fn drop(&mut self) {
-        let _ = self.child.kill();
+        self.interrupt();
         let _ = self.child.wait();
     }
 }

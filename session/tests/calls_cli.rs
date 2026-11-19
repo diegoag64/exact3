@@ -323,3 +323,95 @@ fn caltrain_home_and_its_carrier_through_exact() {
     assert_eq!(result.map(drop), Ok(()));
     assert!(ended, "the carrier {pid} outlived its session");
 }
+
+#[test]
+fn a_carrier_that_stops_reading_leaves_host_records_and_close_responsive() {
+    use exact_session::{
+        api::{Answer, Op},
+        client::Client,
+        Hosts, Started,
+    };
+    use exact_session_host::Record;
+    use std::io::Write;
+    use std::os::unix::net::UnixStream;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let scratch = Scratch::new("calls-blocked-input");
+    let app = &scratch.0;
+    let source = format!(
+        r#"shape Label
+  title: string
+component App
+  resource first = greet("first") as shape Label
+  resource second = greet("{}") as shape Label
+  view
+    column
+      text first.title
+      text second.title
+"#,
+        "x".repeat(256 * 1024)
+    );
+    std::fs::write(app.join("app.contract"), source).unwrap();
+    std::fs::write(
+        app.join("app.json"),
+        include_str!("../ios/tests/call-fixture/app.json"),
+    )
+    .unwrap();
+    let marker = app.join("read");
+    let read = marker.clone();
+    let carrying: exact_session::Carrying = Arc::new(move |_| {
+        let read = read.clone();
+        Ok(Box::new(move || {
+            let mut command = std::process::Command::new("/bin/sh");
+            command.args(["-c", "read -r line; : > \"$1\"; exec sleep 8", "carrier"]);
+            command.arg(&read);
+            command
+        }))
+    });
+    let dir = exact_session::default_dir(app).unwrap();
+    let hosts = Hosts::default().carrier(
+        "engine",
+        Arc::new(|app, dir| {
+            Ok(Box::new(exact_session_host_interim::Interim::launch(
+                app, dir,
+            )?))
+        }),
+    );
+    let Started::New(session) = exact_session::start_app(&dir, app, hosts, carrying).unwrap()
+    else {
+        panic!("a new session");
+    };
+    let mut opening = UnixStream::connect(exact_session::socket(&dir)).unwrap();
+    writeln!(
+        opening,
+        "{}",
+        serde_json::to_string(&exact_session::api::Request {
+            seq: 1,
+            op: Op::Open("/".into()),
+        })
+        .unwrap()
+    )
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !marker.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let stream = UnixStream::connect(exact_session::socket(&dir)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let client = Client::over(stream).unwrap();
+    let host = client.call(Op::Host {
+        host: "engine".into(),
+        record: serde_json::to_value(Record::Url).unwrap(),
+    });
+    let closed = client.call(Op::Close);
+    if closed.is_err() {
+        let _ = exact_session::close(&dir);
+    }
+    session.join();
+    assert!(marker.exists(), "the carrier read its first call");
+    assert!(matches!(host, Ok(Answer::Host(_))), "host record: {host:?}");
+    assert!(matches!(closed, Ok(Answer::Closed(_))), "close: {closed:?}");
+}

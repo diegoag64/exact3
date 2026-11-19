@@ -510,3 +510,7 @@ func platformColour(_ view: UIView?) -> String? {
     guard colour.getRed(&r, green: &g, blue: &b, alpha: &a) else { return nil }
     return "#" + [r,g,b,a].map { String(format: "%02x", Int((max(0, min(1, $0))*255).rounded())) }.joined()
 }
+
+#if !APP_CALLS
+typealias ResidentListener = HostListener
+#endif

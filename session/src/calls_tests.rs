@@ -329,3 +329,42 @@ fn caltrain_seeded_a_failed_call_reported_as_a_commit_refusal_with_no_source_nam
     let refused = unanswered_names_its_source("plain", |_, _| false).unwrap_err();
     assert!(refused.contains("CommitRefused"), "{refused}");
 }
+
+#[test]
+fn start_for_without_a_carrier_fails_released_calls_immediately() {
+    use std::os::unix::net::UnixStream;
+    use std::time::Duration;
+
+    let dir = std::env::temp_dir().join(format!("exact-calls-unavailable-{}", std::process::id()));
+    let application = app("caltrain");
+    let crate::Started::New(session) =
+        crate::start_for(Some(&application), &dir, make, crate::Hosts::default()).unwrap()
+    else {
+        panic!("a new session");
+    };
+    let stream = UnixStream::connect(crate::socket(&dir)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let client = crate::client::Client::over(stream).unwrap();
+    let opened = client.call(Op::Open("/".into()));
+    let inspection = opened.is_ok().then(|| client.call(Op::Calls));
+    crate::close(&dir).unwrap();
+    session.join();
+
+    assert!(matches!(opened, Ok(Answer::Opened(Ok(_)))), "{opened:?}");
+    let Some(Ok(Answer::Calls(calls))) = inspection else {
+        panic!("the call listing: {inspection:?}");
+    };
+    assert!(
+        calls.iter().all(|call| call.settled != "outstanding"),
+        "{calls:?}"
+    );
+    assert!(
+        calls.iter().any(|call| call.source == "defaultLocation"
+            && call
+                .settled
+                .starts_with("failed: defaultLocation: no app carrier is configured")),
+        "{calls:?}"
+    );
+}

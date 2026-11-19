@@ -102,7 +102,7 @@ pub(super) fn prepare(simulator: bool) -> Result<()> {
     let pending = path.with_extension(format!("building-{}", std::process::id()));
     fs::create_dir(&pending).map_err(|e| e.to_string())?;
     let _cleanup = prebuilt::Building(pending.clone());
-    for archive in super::prebuild_piece(simulator, false)? {
+    for archive in super::prebuild_piece(simulator, false, false)? {
         let relative = archive
             .strip_prefix(root().join(SKELIOS))
             .map_err(|e| e.to_string())?;

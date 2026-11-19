@@ -48,7 +48,7 @@ impl DataSource for Declared {
     }
 }
 #[doc = "The interim's data source: [`Declared`] for a plan whose sources the runner answers itself,\nor one for a plan with app sources (LLP 1172.005 E20). A host picks it by constructor, from\nthe plan ([`Interim::app_sources`]), so a host whose plan has none links no other."]
-pub trait Answering: DataSource + Sized {
+pub trait Answering: DataSource + Sized + TicketHistory {
     #[doc = "Whether this source issues calls; the hooks below run only where it does, so the engine\nover [`Declared`] compiles to what it was before them."]
     const CALLS: bool;
     fn fresh() -> Self;
@@ -434,7 +434,7 @@ impl<S: Answering> Interim<S> {
         if let Some(runner) = &self.runner {
             self.scene.retain(runner.kernel());
         }
-        let (released, cancelled) = self.effects();
+        let (released, cancelled) = self.turn_effects(&cause);
         let assignments = self
             .runner
             .as_mut()
@@ -526,13 +526,13 @@ impl<S: Answering> Interim<S> {
                 });
             }
             for (ticket, status) in &mut at.issued {
-                if *status == Verdict::Queued && !runner.holds(*ticket) {
+                if Self::ticket_cancelled(runner, *ticket, *status) {
                     *status = Verdict::Cancelled;
                     cancelled.push(*ticket);
                 }
             }
         }
-        at.cancelled.extend(&cancelled);
+        Self::keep_cancelled(at, self.runner.as_mut(), &cancelled);
         (released, cancelled)
     }
     fn texts(&self, node: Node) -> Result<Vec<String>, Verdict> {
@@ -678,7 +678,7 @@ macro_rules! engine {
         self.turn(Cause::Deliver(ticket), |me| {
             match me.at.issued.get_mut(&ticket) {
                 _ if session != me.session => return Verdict::WrongSession,
-                None => return Verdict::UnknownCapability,
+                None => return me.past_ticket(ticket),
                 Some(status) if *status != Verdict::Queued => return *status,
                 Some(status) => *status = Verdict::Consumed,
             }
@@ -838,3 +838,16 @@ mod vector_access;
 
 #[cfg(exact_native)]
 mod presented_stack;
+
+mod calling_host;
+
+#[cfg(exact_app_calls)]
+extern crate self as exact_engine_interim;
+#[cfg(exact_app_calls)]
+#[path = "../../calls/src/source.rs"]
+mod app_sources_catalogue;
+#[cfg(exact_app_calls)]
+pub use app_sources_catalogue::AppSources;
+
+mod ticket_history;
+pub use ticket_history::TicketHistory;

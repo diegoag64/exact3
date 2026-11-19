@@ -1,0 +1,9 @@
+check = "cargo test -p exact-session-ios --lib -- --ignored --nocapture --test-threads=1 --exact resident_tests::caltrain::resident_hello_starts_no_carrier"
+hourly_seconds = 67.06
+exclusive = ["simulator"]
+prebuilt = ["cache:apple-resident"]
+gate = false
+package = "exact-session-ios"
+paths = ["session/ios", "session/host", "engine", "apple", "scene", "apps/hello"]
+requires = ["xcrun --find simctl"]
+reason = "Hello presents on a pooled simulator and reports zero app-source carrier starts."

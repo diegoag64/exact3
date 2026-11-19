@@ -94,7 +94,7 @@ impl Listener {
                     Some(verdict) => verdict,
                     None => s
                         .engine()?
-                        .turns(0)
+                        .press_turns()
                         .pop()
                         .map_or(Verdict::Idle, |t| t.verdict),
                 };
@@ -381,3 +381,22 @@ session_constructor!(
     PlatformStyledMeasure,
     boot_styled
 );
+
+#[cfg(exact_app_calls)]
+mod calls;
+#[cfg(exact_app_calls)]
+mod calls_wire;
+
+#[cfg(exact_app_calls)]
+use calls::PressTurns;
+#[cfg(not(exact_app_calls))]
+trait PressTurns {
+    fn press_turns(&self) -> Vec<exact_engine_api::Turn>;
+}
+#[cfg(not(exact_app_calls))]
+impl<E: Engine> PressTurns for exact_loader::Loaded<E> {
+    #[inline(always)]
+    fn press_turns(&self) -> Vec<exact_engine_api::Turn> {
+        self.turns(0)
+    }
+}

@@ -1,4 +1,4 @@
-check = "cargo test -p exact-session-ios --lib -- --ignored --test-threads=1 --exact resident_tests::dead_holder_reopens_the_same_session"
+check = "cargo test -p exact-session-ios --lib -- --ignored --test-threads=1 --exact resident_tests::dead_holder_reopens_the_same_session resident_tests::dead_test_holder_deletes_only_its_device"
 
 exclusive = ["simulator"]
 
@@ -14,4 +14,4 @@ paths = ["apple", "session/ios", "session/host", "engine", "scene", "loader", "a
 
 requires = ["xcrun --find simctl"]
 
-reason = "The list fixture's walk, engine against iOS, with a live development clock refused; retained token, resident launch and lifecycle seeds create and delete dedicated simulators. Hostless session and carrier seeds remain blocking."
+reason = "A dead ordinary holder is cleaned before reuse. A dead test holder is deleted without touching the outside device with its name."

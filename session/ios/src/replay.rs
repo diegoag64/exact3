@@ -1,8 +1,11 @@
 use super::*;
+use exact_apple_tool::calls_wire::{AppCallExchange, AppCallRequest};
+use exact_engine_api::{Call, Reply};
 use exact_session_host::{Applied, ScrollPosition, Through, Verdict, Work};
 
 type Request = Work<CapabilityInfo>;
 pub(super) type Reached = (String, Vec<Request>);
+pub(super) type PendingCalls = BTreeMap<Ticket, Call<CapabilityInfo>>;
 
 #[derive(Clone, Debug, PartialEq)]
 enum Outcome {
@@ -37,7 +40,13 @@ impl Outcome {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Entry {
+pub(super) enum Entry {
+    Record(Recorded),
+    AppCall(Call<CapabilityInfo>, Reply, Verdict),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Recorded {
     record: Record,
     outcome: Outcome,
     request: Option<Request>,
@@ -74,6 +83,18 @@ pub(super) fn compare(
         return Err(refused("the edit changes the final outstanding work"));
     }
     Ok(())
+}
+
+fn remember_calls(available: &mut PendingCalls, batch: AppCallExchange) {
+    available.extend(
+        batch
+            .released
+            .into_iter()
+            .map(|call| (call.capability.ticket, call)),
+    );
+    for ticket in batch.cancelled {
+        available.remove(&ticket);
+    }
 }
 
 impl Ios {
@@ -141,11 +162,11 @@ impl Ios {
 
     fn remember_event(&mut self, record: Record, answer: &Answered, request: Option<Request>) {
         if let Some(outcome) = Outcome::read(&record, answer) {
-            self.journal.push(Entry {
+            self.journal.push(Entry::Record(Recorded {
                 record,
                 outcome,
                 request,
-            });
+            }));
         }
     }
 
@@ -161,7 +182,7 @@ impl Ios {
         let restored = self.play_events(&journal, &publications, |_, _, _| Ok(()));
         self.journal = journal;
         self.kept_publications = publications;
-        restored?;
+        let pending = restored?;
         let reached = self.reached()?;
         compare(&previous, &reached)?;
         if previous
@@ -187,6 +208,7 @@ impl Ios {
                 (current.capability.ticket, (logical, current.capability))
             })
             .collect();
+        self.adopt_calls(pending);
         Ok(())
     }
 
@@ -215,7 +237,7 @@ impl Ios {
         &mut self,
         journal: &[Entry],
         after: impl FnMut(&mut Self, &Record, &Answered) -> Result<(), Box<Diagnostic>>,
-    ) -> Result<(), Box<Diagnostic>> {
+    ) -> Result<PendingCalls, Box<Diagnostic>> {
         self.play_events(journal, &[], after)
     }
 
@@ -224,41 +246,15 @@ impl Ios {
         journal: &[Entry],
         publications: &[(usize, Value)],
         mut after: impl FnMut(&mut Self, &Record, &Answered) -> Result<(), Box<Diagnostic>>,
-    ) -> Result<(), Box<Diagnostic>> {
+    ) -> Result<PendingCalls, Box<Diagnostic>> {
         let mut publications = publications.iter().peekable();
+        let mut calls = BTreeMap::new();
         for (index, entry) in journal.iter().enumerate() {
-            let rebound;
-            let record = match &entry.record {
-                Record::Reply { capability, reply } => {
-                    let ticket = capability.ticket;
-                    let missing = || {
-                        refused(format!(
-                            "replay event {index} cannot match recorded request {ticket}"
-                        ))
-                    };
-                    let request = entry.request.as_ref().ok_or_else(missing)?;
-                    let Answered::Requests(work) = self.replay_answer(&Record::Requests)? else {
-                        return Err(missing());
-                    };
-                    let fresh = work
-                        .into_iter()
-                        .find(|row| row.capability.ticket == ticket && same_request(request, row))
-                        .ok_or_else(missing)?;
-                    rebound = Record::Reply {
-                        capability: fresh.capability,
-                        reply: reply.clone(),
-                    };
-                    &rebound
+            match entry {
+                Entry::Record(record) => self.play_record(index, record, &mut after)?,
+                Entry::AppCall(call, reply, verdict) => {
+                    self.play_call(call, reply, *verdict, &mut calls)?;
                 }
-                record => record,
-            };
-            let answer = self.replay_answer(record)?;
-            after(self, record, &answer)?;
-            if Outcome::read(record, &answer).as_ref() != Some(&entry.outcome) {
-                return Err(refused(format!(
-                    "replay event {index} returned {answer:?}. Expected {:?}",
-                    entry.outcome
-                )));
             }
             while let Some((_, wire)) = publications.next_if(|(point, _)| *point == index + 1) {
                 let answer = self.exchange_wire(wire)?;
@@ -269,6 +265,85 @@ impl Ios {
                 }
             }
         }
+        if self.carrier.is_some() {
+            remember_calls(&mut calls, self.call_exchange(AppCallRequest::Take)?);
+        }
+        Ok(calls)
+    }
+
+    fn play_record(
+        &mut self,
+        index: usize,
+        entry: &Recorded,
+        after: &mut impl FnMut(&mut Self, &Record, &Answered) -> Result<(), Box<Diagnostic>>,
+    ) -> Result<(), Box<Diagnostic>> {
+        let rebound;
+        let record = match &entry.record {
+            Record::Reply { capability, reply } => {
+                let ticket = capability.ticket;
+                let missing = || {
+                    refused(format!(
+                        "replay event {index} cannot match recorded request {ticket}"
+                    ))
+                };
+                let request = entry.request.as_ref().ok_or_else(missing)?;
+                let Answered::Requests(work) = self.replay_answer(&Record::Requests)? else {
+                    return Err(missing());
+                };
+                let fresh = work
+                    .into_iter()
+                    .find(|row| row.capability.ticket == ticket && same_request(request, row))
+                    .ok_or_else(missing)?;
+                rebound = Record::Reply {
+                    capability: fresh.capability,
+                    reply: reply.clone(),
+                };
+                &rebound
+            }
+            record => record,
+        };
+        let answer = self.replay_answer(record)?;
+        after(self, record, &answer)?;
+        if Outcome::read(record, &answer).as_ref() != Some(&entry.outcome) {
+            return Err(refused(format!(
+                "replay event {index} returned {answer:?}. Expected {:?}",
+                entry.outcome
+            )));
+        }
+        Ok(())
+    }
+
+    fn play_call(
+        &mut self,
+        old: &Call<CapabilityInfo>,
+        reply: &Reply,
+        verdict: Verdict,
+        available: &mut PendingCalls,
+    ) -> Result<(), Box<Diagnostic>> {
+        let take = self.call_exchange(AppCallRequest::Take)?;
+        remember_calls(available, take);
+        let fresh = available
+            .remove(&old.capability.ticket)
+            .filter(|fresh| {
+                fresh.target == old.target && fresh.source == old.source && fresh.args == old.args
+            })
+            .ok_or_else(|| {
+                refused(format!(
+                    "replay could not match app call {} to {}",
+                    old.capability.ticket, old.source
+                ))
+            })?;
+        let next = self.call_exchange(AppCallRequest::Deliver {
+            capability: fresh.capability,
+            reply: reply.clone(),
+        })?;
+        if next.verdict != Some(verdict) {
+            return Err(refused(format!(
+                "replay app call {} to {} returned {:?}, expected {verdict:?}",
+                old.capability.ticket, old.source, next.verdict
+            )));
+        }
+        remember_calls(available, next);
         Ok(())
     }
 }

@@ -1,5 +1,46 @@
 use super::*;
 
+#[path = "app_calls_tests.rs"]
+mod app_calls;
+#[path = "caltrain_tests.rs"]
+mod caltrain;
+
+#[test]
+fn unpresentable_app_source_plan_is_refused_before_build() {
+    let scratch = caltrain::Scratch::new();
+    let app = scratch.0.join("input");
+    let out = scratch.0.join("output");
+    fs::create_dir_all(&app).unwrap();
+    fs::write(
+        app.join("app.json"),
+        include_str!("../tests/call-fixture/app.json"),
+    )
+    .unwrap();
+    let refusal = |style: &str| {
+        fs::write(
+            app.join("app.contract"),
+            format!(
+                "shape Label\n  title: string\n\ncomponent App\n  resource first = greet() as shape Label\n  view\n    column {style}\n      text first.title\n"
+            ),
+        )
+        .unwrap();
+        let error = Ios::launch("refuse-plan", &app, &out)
+            .err()
+            .expect("the plan is refused");
+        assert!(!out.exists(), "refusal created the host output");
+        error
+    };
+    assert_eq!(
+        refusal(r##"accent-color="#123456""##),
+        r#"UIKit cannot present [(0, "accent_color")]; remove those styles or add their scene and applier translation"#
+    );
+    let without_style = refusal("");
+    assert!(
+        without_style.contains("app sources greet need a data carrier"),
+        "{without_style}"
+    );
+}
+
 #[test]
 #[ignore = "refuses a seeded endpoint after leasing a real simulator"]
 fn failed_launch_releases_device_and_lease() {
@@ -12,6 +53,8 @@ fn failed_launch_releases_device_and_lease() {
         &name,
         &exact_apple_tool::root().join("apps/notes"),
         &root,
+        true,
+        exact_session::CarrierStarts::default(),
         || socket.clone(),
     );
     let error = launched
@@ -245,23 +288,6 @@ fn resident_check(hello: bool) {
 }
 
 #[test]
-fn resident_caltrain_names_the_first_refusal_and_site() {
-    let scratch = std::env::temp_dir().join(format!("resident-caltrain-{}", std::process::id()));
-    let result = Ios::launch(
-        "caltrain-check",
-        &exact_apple_tool::root().join("apps/caltrain"),
-        &scratch,
-    );
-    let refusal = result.err().expect("Caltrain needs an app-source carrier");
-    eprintln!("{refusal}");
-    assert!(refusal.contains("open ios com.exact.caltrain: app-source `"));
-    assert!(
-        refusal.contains("app.contract:") && refusal.contains("supply an iOS app-source carrier")
-    );
-    assert!(!scratch.exists(), "refusal creates no host resources");
-}
-
-#[test]
 fn resident_missing_design_names_the_operation_token_and_fix() {
     let source = exact_apple_tool::root().join("apps/hello/app.contract");
     let error = design::prepare(Path::new("unused"), &source, None, "ink", "#ffffff").unwrap_err();
@@ -279,7 +305,15 @@ fn crash_holder_child() {
     let out =
         PathBuf::from(std::env::var_os("EXACT_IOS_CRASH_DIR").expect("run the parent crash check"));
     let id = std::env::var("EXACT_IOS_CRASH_SESSION").unwrap();
-    let mut host = Ios::launch(&id, &exact_apple_tool::root().join("apps/hello"), &out).unwrap();
+    let app = exact_apple_tool::root().join("apps/hello");
+    let disposable = std::env::var_os("EXACT_IOS_CRASH_TEST_DEVICE").is_some();
+    let scratch = disposable.then(|| caltrain::Scratch::at(out.clone()));
+    let mut host = if let Some(scratch) = &scratch {
+        scratch.launch_from(&id, &app)
+    } else {
+        Ios::launch(&id, &app, &out)
+    }
+    .unwrap();
     assert!(host.send(Record::Open("/".into())).result.is_ok());
     let marker = host
         .device
@@ -309,6 +343,16 @@ fn crash_holder_child() {
 #[test]
 #[ignore = "kills its own holder process and reclaims its real simulator"]
 fn dead_holder_reopens_the_same_session() {
+    crash_and_reopen(false);
+}
+
+#[test]
+#[ignore = "kills a test holder and reaps its simulator by id through the machine pool"]
+fn dead_test_holder_deletes_only_its_device() {
+    crash_and_reopen(true);
+}
+
+fn crash_and_reopen(disposable: bool) {
     use std::{
         os::unix::fs::FileTypeExt,
         process::{Child, Command, Stdio},
@@ -338,8 +382,14 @@ fn dead_holder_reopens_the_same_session() {
         exact_session_host::lease::now_ms()
     ));
     fs::create_dir_all(&out).unwrap();
-    let _keeper = Ios::launch(&format!("keep-{}", std::process::id()), &app, &out).unwrap();
-    let child = Command::new(std::env::current_exe().unwrap())
+    let _keeper = (!disposable)
+        .then(|| Ios::launch(&format!("keep-{}", std::process::id()), &app, &out).unwrap());
+    let _scratch = disposable.then(|| caltrain::Scratch::at(out.clone()));
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    if disposable {
+        command.env("EXACT_IOS_CRASH_TEST_DEVICE", "1");
+    }
+    let child = command
         .args(["--ignored", "--exact", "resident_tests::crash_holder_child"])
         .env("EXACT_IOS_CRASH_DIR", &out)
         .env("EXACT_IOS_CRASH_SESSION", &id)
@@ -367,12 +417,20 @@ fn dead_holder_reopens_the_same_session() {
         std::thread::sleep(Duration::from_millis(20));
     };
     let path = PathBuf::from(ready["socket"].as_str().unwrap());
-    assert!(path
-        .to_string_lossy()
-        .starts_with(&format!("/tmp/ex3-ios-{id}")));
+    let owned = if disposable {
+        path == out.join("host.sock")
+    } else {
+        path.to_string_lossy()
+            .starts_with(&format!("/tmp/ex3-ios-{id}"))
+    };
+    assert!(owned);
     child.socket = Some(path);
     child.child.kill().unwrap();
     child.child.wait().unwrap();
+    if disposable {
+        assert_test_device_reaped(&id, &app, ready["device"].as_str().unwrap());
+        return;
+    }
     let mut next = Ios::launch(&id, &app, &out).unwrap();
     assert_ne!(&next.socket, child.socket.as_ref().unwrap());
     assert_eq!(next.device_id(), ready["device"].as_str());
@@ -384,6 +442,85 @@ fn dead_holder_reopens_the_same_session() {
             .as_deref(),
         ready["process"].as_str()
     );
+}
+
+fn assert_test_device_reaped(id: &str, app: &Path, dead: &str) {
+    let simctl = |args: &[&str]| {
+        exact_apple_tool::run(
+            "xcrun",
+            &exact_apple_tool::strings(&[&["simctl"], args].concat()),
+        )
+        .unwrap()
+    };
+    let devices =
+        || -> Value { serde_json::from_str(&simctl(&["list", "devices", "-j"])).unwrap() };
+    let list = devices();
+    let (runtime, device) = list["devices"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .find_map(|(runtime, rows)| {
+            rows.as_array()?
+                .iter()
+                .find(|row| row["udid"] == dead)
+                .map(|row| (runtime, row))
+        })
+        .expect("the killed test held a simulator");
+    assert_eq!(device["state"], "Booted");
+    let registry = exact_session_host::lease::Registry::machine().unwrap();
+    assert!(
+        registry.list().unwrap().iter().any(|lease| {
+            lease.resource == format!("simulator:pool:{dead}")
+                && lease.holder.session == id
+                && !lease.alive
+        }),
+        "the killed test left a dead machine lease"
+    );
+
+    struct Foreign(String);
+    impl Drop for Foreign {
+        fn drop(&mut self) {
+            let _ = exact_apple_tool::run(
+                "xcrun",
+                &exact_apple_tool::strings(&["simctl", "delete", &self.0]),
+            );
+        }
+    }
+    let foreign = Foreign(simctl(&[
+        "create",
+        device["name"].as_str().unwrap(),
+        device["deviceTypeIdentifier"].as_str().unwrap(),
+        runtime,
+    ]));
+    let scratch = caltrain::Scratch::new();
+    let mut next = scratch.launch_from(id, app).unwrap();
+    let has = |list: &Value, id: &str| {
+        list["devices"][runtime]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["udid"] == id)
+    };
+    let list = devices();
+    assert!(
+        !has(&list, dead),
+        "the next acquisition reaps the dead device"
+    );
+    assert!(
+        has(&list, &foreign.0),
+        "the outside device with the same name survives"
+    );
+    assert!(!registry
+        .list()
+        .unwrap()
+        .iter()
+        .any(|l| l.resource == format!("simulator:pool:{dead}")));
+    let live = next.device_id().unwrap().to_string();
+    assert!(matches!(
+        next.send(Record::Close).result,
+        Ok(Answered::Closed)
+    ));
+    assert!(!has(&devices(), &live), "close deletes the test device");
 }
 
 #[test]

@@ -23,4 +23,4 @@ toml = "0.8"
 exact-kernel = { path = "../kernel" }
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_native)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_native)', 'cfg(exact_app_calls)'] }

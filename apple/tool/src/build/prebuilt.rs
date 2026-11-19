@@ -12,7 +12,7 @@ pub(super) fn links() -> (String, String) {
             let mut swift = "import UIKit\nfunc appLinks() -> UnsafeMutableRawPointer {\n let links = exact_links_create()!\n".to_string();
             $(header += concat!("void exact_links_", stringify!($name), "(void *);\n");
               swift += concat!(" exact_links_", stringify!($name), "(links)\n");)*
-            // The resident host presents every app, so it reads accessibility state too.
+            // The resident host reads accessibility through scene receipts.
             header += "void exact_links_accessibility_receipts(void *);\n";
             swift += " exact_links_accessibility_receipts(links)\n";
             swift += " return links\n}\n";
@@ -32,10 +32,30 @@ pub fn key() -> Result<String> {
 }
 
 fn key_with(read: impl Fn(&Path) -> std::io::Result<Vec<u8>>) -> Result<String> {
+    selected_key(false, read)
+}
+
+pub(super) fn archive(calls: bool) -> &'static str {
+    if calls {
+        "rust-app-calls"
+    } else {
+        "rust-vectors-native"
+    }
+}
+
+fn selected_key(calls: bool, read: impl Fn(&Path) -> std::io::Result<Vec<u8>>) -> Result<String> {
+    let mut packages = vec!["exact-apple-development", "exact-apple-tool"];
+    if calls {
+        packages.push("exact-engine-calls");
+    }
     input_key(
-        &["exact-apple-development", "exact-apple-tool"],
+        &packages,
         "iphonesimulator",
-        "arm64-apple-ios16.0-simulator;resident-all-v1",
+        if calls {
+            "arm64-apple-ios16.0-simulator;resident-app-calls-v1"
+        } else {
+            "arm64-apple-ios16.0-simulator;resident-all-v1"
+        },
         read,
     )
 }
@@ -210,8 +230,13 @@ fn workspace(work: &Path) -> Result<()> {
 }
 
 /// A cache miss announces compilation; a hit never enters the compilation stage.
-pub fn prepare(mut stage: impl FnMut(&str) -> Result<()>) -> Result<PathBuf> {
-    let key = key()?;
+pub fn prepare(stage: impl FnMut(&str) -> Result<()>) -> Result<PathBuf> {
+    prepare_for(false, stage)
+}
+
+fn prepare_for(calls: bool, mut stage: impl FnMut(&str) -> Result<()>) -> Result<PathBuf> {
+    let identity = || selected_key(calls, |file| fs::read(file));
+    let key = identity()?;
     let cache = cache()?;
     fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
     let host = cache.join(&key);
@@ -219,7 +244,7 @@ pub fn prepare(mut stage: impl FnMut(&str) -> Result<()>) -> Result<PathBuf> {
         validate(&host, &key)?;
         return Ok(host);
     }
-    if super::catalogue::declared("cache:apple-resident") {
+    if !calls && super::catalogue::declared("cache:apple-resident") {
         return Err(Failure::environment(format!(
             "resident simulator host {key} was not published; rerun the resident_host publisher"
         )));
@@ -231,7 +256,7 @@ pub fn prepare(mut stage: impl FnMut(&str) -> Result<()>) -> Result<PathBuf> {
     workspace(&work)?;
     let _work = Building(work.clone());
     stage("compile")?;
-    prebuild_piece(true, true)?;
+    prebuild_piece(true, true, calls)?;
     let product = app_product_at(
         Options {
             simulator: true,
@@ -241,8 +266,9 @@ pub fn prepare(mut stage: impl FnMut(&str) -> Result<()>) -> Result<PathBuf> {
         "host",
         false,
         false,
-        Some(("host", &work)),
+        Some(("host", &work, calls)),
         &root().join("apple/development/app.contract"),
+        BuildAction::Link,
     )?;
     for file in ["hello.plan", "hello.sites", "hello.selections"] {
         fs::remove_file(product.bundle.join(file)).map_err(|e| e.to_string())?;
@@ -255,7 +281,7 @@ pub fn prepare(mut stage: impl FnMut(&str) -> Result<()>) -> Result<PathBuf> {
     )
     .map_err(|e| e.to_string())?;
     // A source edit during construction cannot publish an executable under an earlier key.
-    if self::key()? != key {
+    if identity()? != key {
         return Err("development host inputs changed during rebuild; retry open ios".into());
     }
     fs::rename(&pending, &host).map_err(|e| e.to_string())?;
@@ -276,11 +302,11 @@ pub(super) fn stamp_with(
     let manifest = contract::Manifest::read(app)?;
     let (plan, map) = contract::compile_path_mapped(source)
         .map_err(|e| format!("app compilation refused: {e:?}"))?;
-    let refusals = crate::selection::style_refusals(&plan);
-    if !refusals.is_empty() {
-        return Err(format!("UIKit cannot present {refusals:?}; remove those styles or add their scene and applier translation").into());
-    }
-    let host = prepare(&mut stage)?;
+    resident::check_styles(&plan)?;
+    let vector_data = exact_vector::bake(&plan)?;
+    let bytes = plan.encode();
+    let calls = !Interim::app_sources(&bytes)?.is_empty();
+    let host = prepare_for(calls, &mut stage)?;
     stage("bundle assembly")?;
     fs::create_dir_all(out).map_err(|e| e.to_string())?;
     let bundle = out.join("Hello.app");
@@ -295,9 +321,8 @@ pub(super) fn stamp_with(
         plist_with_network(&identifier, &manifest.name, true),
     )
     .map_err(|e| e.to_string())?;
-    let bytes = plan.encode();
     fs::write(bundle.join("hello.plan"), &bytes).map_err(|e| e.to_string())?;
-    vectors::bake(&plan, &bundle)?;
+    fs::write(bundle.join("vectors.bin"), vector_data).map_err(|e| e.to_string())?;
     fs::write(
         bundle.join("hello.sites"),
         map.development_table(&bytes, app)?,

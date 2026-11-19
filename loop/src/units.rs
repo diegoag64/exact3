@@ -87,6 +87,9 @@ pub struct Unit {
 pub struct Awaited {
     pub reason: String,
     pub until: String,
+    /// When present, only this complete output line from the check marks the row awaited.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diagnostic: Option<String>,
 }
 
 impl Unit {
@@ -699,6 +702,9 @@ fn unit(
         }
         _ if unit.awaited.as_ref().is_some_and(|a| a.reason.trim().is_empty() || a.until.trim().is_empty()) => {
             Some("awaited needs a nonempty reason and until: the recorded cause and the event that ends it")
+        }
+        _ if unit.awaited.as_ref().and_then(|a| a.diagnostic.as_ref()).is_some_and(|d| d.trim().is_empty() || d.contains(['\n', '\r'])) => {
+            Some("awaited diagnostic must be one nonempty output line")
         }
         _ if unit.requires.iter().any(|r| r.trim().is_empty()) => Some("requires must contain nonempty commands"),
         _ if unit.unavailable_exit.is_some_and(|c| !(1..=255).contains(&c)) => Some("unavailable_exit must be a nonzero shell exit code (1..255)"),

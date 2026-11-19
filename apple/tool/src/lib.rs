@@ -25,8 +25,8 @@ pub fn root() -> PathBuf {
         .expect("workspace exists")
 }
 
-/// Runs a build step. A tool that will not start is the environment's failure; a refusal is a
-/// defect in the sources it was given.
+/// Runs a tool with the supplied arguments. A launch error is an environment failure.
+/// A nonzero exit retains the command, status and output for the caller.
 pub fn run(program: &str, args: &[String]) -> Result<String> {
     let output = Command::new(program)
         .args(args)
@@ -111,6 +111,18 @@ pub fn envelope(verb: &str, started: Instant, result: Result<Outcome>) -> Envelo
 
 /// Handler for the proposed `build ios hello` operation-table row.
 pub fn build_request(request: &Request) -> Outcome {
+    build_request_from(
+        request,
+        &root().join("apps/hello/app.contract"),
+        build::prebuild,
+    )
+}
+
+fn build_request_from(
+    request: &Request,
+    source: &Path,
+    prebuild: fn(bool) -> Result<()>,
+) -> Outcome {
     let result = (|| {
         target(request, "build")?;
         let options = build::Options {
@@ -118,10 +130,7 @@ pub fn build_request(request: &Request) -> Outcome {
             development: request.flag("development"),
             reference: request.flag("reference"),
         };
-        if !options.reference {
-            build::prebuild(options.simulator)?;
-        }
-        build::outcome(&build::build(options)?)
+        build::outcome(&build::build_preparing(options, source, prebuild)?)
     })();
     result.unwrap_or_else(Failure::outcome)
 }
@@ -232,3 +241,6 @@ pub fn qualification_outcome(evidence: serde_json::Value, artifacts: Vec<Artifac
 #[cfg(test)]
 #[path = "lib_tests.rs"]
 mod tests;
+
+#[path = "../../development/src/calls_wire.rs"]
+pub mod calls_wire;

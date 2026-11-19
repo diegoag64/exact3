@@ -15,7 +15,7 @@ fn body(name: &str) -> Vec<u8> {
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/apple-list/data");
     std::fs::read(data.join(name)).unwrap()
 }
-fn node(e: &mut Interim, id: &str) -> Option<Node> {
+fn node(e: &mut impl Engine, id: &str) -> Option<Node> {
     match e.sync(Question::Find { test_id: id.into() }) {
         Ok(Answered::Node(n)) => n,
         other => panic!("{id}: {other:?}"),
@@ -33,7 +33,11 @@ fn present(e: &mut Interim, shown: &mut Option<Snapshot>) {
         assert_eq!(e.acknowledge(ack), Verdict::Accepted);
     }
 }
-fn answer(e: &mut Interim, work: &Asked, name: &str) -> Verdict {
+fn answer(
+    e: &mut impl Engine<Capability = exact_engine_interim::Capability>,
+    work: &Asked,
+    name: &str,
+) -> Verdict {
     let reply = Reply::Response {
         status: 200,
         headers: vec![],
@@ -202,14 +206,27 @@ fn debounce(
     wait: &dyn Fn(f64),
     seed: Option<&str>,
 ) -> Result<Vec<String>, String> {
-    let mut e = app();
+    debounce_on(app(), now, wait, seed)
+}
+
+fn debounce_on<E: Deadlines<Capability = exact_engine_interim::Capability>>(
+    mut e: E,
+    now: Rc<dyn Fn() -> f64>,
+    wait: &dyn Fn(f64),
+    seed: Option<&str>,
+) -> Result<Vec<String>, String> {
     e.open("/").unwrap();
     let first = e.take_work();
     assert_eq!(answer(&mut e, &first[0], "page-1.json"), Verdict::Accepted);
+    let h = e.take_revision().unwrap().expect("the first frame").header;
+    assert_eq!(
+        e.acknowledge(Acknowledgement::new(h.session, h.revision, h.generation)),
+        Verdict::Accepted
+    );
     let clock = now.clone();
     assert_eq!(e.live_clock(Box::new(move || clock())), Verdict::Accepted);
     let field = node(&mut e, "search").unwrap();
-    let typed = |e: &mut Interim, text: &str| {
+    let typed = |e: &mut E, text: &str| {
         assert_eq!(
             e.post(Event::Text {
                 node: field,
@@ -225,41 +242,46 @@ fn debounce(
     let start = now();
     typed(&mut e, "a");
     wait(start + 100.0);
+    let before_second = now();
     typed(&mut e, "ab");
     let due = e.deadline().ok_or("typing armed no deadline")?;
-    if (due.at_ms - (start + 400.0)).abs() > 20.0 {
+    let after_second = now();
+    if due.at_ms < before_second + 280.0 || due.at_ms > after_second + 320.0 {
         return Err(format!(
-            "due at {} for a second keystroke at {}",
-            due.at_ms,
-            start + 100.0
+            "due at {} for a second keystroke between {before_second} and {after_second}",
+            due.at_ms
         ));
     }
-    let wake = |e: &mut Interim| {
+    let wake = |e: &mut E| {
         let d = e.deadline();
+        let sampled = now();
         let by = match (seed, d) {
             (Some("settles"), _) => None,
-            (_, Some(d)) => Some((now() - d.now_ms).max(0.0)),
+            (_, Some(d)) => Some((sampled - d.now_ms).max(0.0)),
             (_, None) => Some(0.0),
         };
         assert_eq!(e.post(Event::Clock { by_ms: by }), Verdict::Queued);
         let verdict = e.run();
         (
+            sampled,
             verdict,
             e.take_work().into_iter().map(|w| w.url).collect::<Vec<_>>(),
         )
     };
-    // A wake that comes early, as a stale one would, moves the clock and asks nothing.
     wait(due.at_ms - 50.0);
-    let (verdict, early) = wake(&mut e);
-    if !early.is_empty() {
-        return Err(format!("an early wake asked {early:?}"));
+    let (sampled, verdict, asked) = wake(&mut e);
+    if sampled >= due.at_ms {
+        return Err(MISSED_EARLY_WAKE.into());
     }
     if verdict != Verdict::Accepted {
         return Err(format!("the early wake was {verdict:?}"));
     }
+    if !asked.is_empty() {
+        return Err(format!("an early wake asked {asked:?}"));
+    }
     let due = e.deadline().ok_or("the early wake dropped the deadline")?;
     wait(due.at_ms);
-    let (verdict, asked) = wake(&mut e);
+    let (_, verdict, asked) = wake(&mut e);
     if verdict != Verdict::Accepted || asked != ["https://list.example/search/ab"] {
         return Err(format!(
             "the wake at the deadline was {verdict:?}, asked {asked:?}"
@@ -281,6 +303,22 @@ fn fake() -> (Rc<dyn Fn() -> f64>, impl Fn(f64)) {
     })
 }
 
+const MISSED_EARLY_WAKE: &str = "the clock did not sample before the debounce deadline";
+
+#[test]
+fn a_late_sample_does_not_satisfy_the_early_wake_check() {
+    let (now, wait) = fake();
+    let waits = Cell::new(0);
+    let overslept = |to| {
+        waits.set(waits.get() + 1);
+        wait(to + if waits.get() == 2 { 100.0 } else { 0.0 });
+    };
+    assert_eq!(
+        debounce(now, &overslept, None).unwrap_err(),
+        MISSED_EARLY_WAKE
+    );
+}
+
 #[test]
 fn a_live_clock_debounce_asks_once_after_the_last_keystroke() {
     let (now, wait) = fake();
@@ -289,6 +327,12 @@ fn a_live_clock_debounce_asks_once_after_the_last_keystroke() {
 /// The same check on the machine's clock, sleeping to each deadline.
 #[test]
 fn a_live_clock_debounce_on_the_machines_clock() {
+    on_machine_clock(|now, wait| debounce(now, wait, None));
+}
+
+fn on_machine_clock(
+    mut check: impl FnMut(Rc<dyn Fn() -> f64>, &dyn Fn(f64)) -> Result<Vec<String>, String>,
+) {
     let started = std::time::Instant::now();
     let now: Rc<dyn Fn() -> f64> = Rc::new(move || started.elapsed().as_secs_f64() * 1000.0);
     let clock = now.clone();
@@ -298,8 +342,19 @@ fn a_live_clock_debounce_on_the_machines_clock() {
             std::thread::sleep(std::time::Duration::from_secs_f64(left / 1000.0));
         }
     };
-    assert_eq!(debounce(now, &wait, None).unwrap().len(), 1);
+    for _ in 0..3 {
+        match check(now.clone(), &wait) {
+            Ok(asked) => {
+                assert_eq!(asked.len(), 1);
+                return;
+            }
+            Err(error) if error == MISSED_EARLY_WAKE => continue,
+            Err(error) => panic!("{error}"),
+        }
+    }
+    panic!("three attempts: {MISSED_EARLY_WAKE}");
 }
+
 #[test]
 fn seeded_a_wake_that_settles_past_the_clock_is_refused() {
     let (now, wait) = fake();
@@ -356,4 +411,105 @@ fn a_seek_clock_ignores_the_machines_clock() {
     assert_eq!(e.post(Event::Clock { by_ms: Some(1.0) }), Verdict::Queued);
     assert_eq!(e.run(), Verdict::Accepted);
     assert_eq!(urls(&mut e), ["https://list.example/search/a"]);
+}
+
+#[test]
+fn a_calling_engine_arms_the_same_live_deadline() {
+    use exact_engine_interim::{Calling, Declared, Links, DEFAULT_VIEWPORT};
+    struct Styled;
+    impl StyledPlatform for Styled {
+        fn measure(&self, _: &Measurement<'_>) -> Metrics {
+            Metrics {
+                width: 40.,
+                height: 17.,
+                baseline: 14.,
+            }
+        }
+    }
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/apple-list/app.contract");
+    let plan = contract::compile_path(&path).unwrap().encode();
+    on_machine_clock(|now, wait| {
+        let engine = Calling::<Declared>::from_styled_plan_inputs::<true>(
+            &plan,
+            7,
+            Box::new(Styled),
+            DEFAULT_VIEWPORT,
+            Links::ALL,
+        )
+        .unwrap();
+        debounce_on(engine, now, wait, None)
+    });
+}
+
+fn check_styled_metrics(reported_height: f32) -> Result<(), String> {
+    use exact_engine_interim::{Calling, Declared, Links, DEFAULT_VIEWPORT};
+
+    struct Probe {
+        seen: Rc<Cell<bool>>,
+        height: f32,
+    }
+    impl StyledPlatform for Probe {
+        fn measure(&self, request: &Measurement<'_>) -> Metrics {
+            for run in request
+                .runs
+                .iter()
+                .filter(|run| run.text == "Styled witness")
+            {
+                assert_eq!(run.style.font_size, 31.);
+                assert_eq!(run.style.font_weight, 800);
+                self.seen.set(true);
+            }
+            Metrics {
+                width: 67.,
+                height: self.height,
+                baseline: 24.,
+            }
+        }
+    }
+
+    let plan = contract::compile(
+        r#"component App
+  view
+    column
+      text "Styled witness" font-size=31 font-weight=800 testId="witness"
+"#,
+    )
+    .unwrap();
+    let seen = Rc::new(Cell::new(false));
+    let mut engine = Calling::<Declared>::from_styled_plan_inputs::<false>(
+        &plan.encode(),
+        7,
+        Box::new(Probe {
+            seen: seen.clone(),
+            height: reported_height,
+        }),
+        DEFAULT_VIEWPORT,
+        Links::ALL,
+    )
+    .unwrap();
+    engine.open("/").unwrap();
+    let witness = node(&mut engine, "witness").unwrap();
+    let mut snapshot = Snapshot::default();
+    snapshot
+        .apply(&engine.take_revision().unwrap().unwrap())
+        .unwrap();
+    let height = snapshot.item(witness).unwrap().node.height;
+    if !seen.get() {
+        return Err("the callback did not receive the styled witness".into());
+    }
+    if height != 47. {
+        return Err(format!(
+            "styled witness was laid out at {height} points, expected 47"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn the_calling_engine_lays_out_the_styled_witness_with_the_returned_metrics() {
+    check_styled_metrics(47.).unwrap();
+    assert_eq!(
+        check_styled_metrics(35.).unwrap_err(),
+        "styled witness was laid out at 35 points, expected 47",
+    );
 }

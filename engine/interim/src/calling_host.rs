@@ -1,0 +1,61 @@
+use super::*;
+
+impl<S: Answering> Calling<S> {
+    /// The latest engine turn, without reading the retained journal.
+    pub fn latest_turn(&self) -> Option<&Turn> {
+        self.at.turns.last()
+    }
+
+    /// The retained turns from `from`, borrowed by the development call listener.
+    pub fn call_turns(&self, from: u64) -> &[Turn] {
+        self.at.turns.get(from as usize..).unwrap_or_default()
+    }
+
+    /// Construct the calling engine with the host's resolved-run and paragraph measurer.
+    /// The host selects the input handler from its plan, as for the regular constructor.
+    pub fn from_styled_plan_inputs<const INPUTS: bool>(
+        plan: &[u8],
+        session: u64,
+        platform: Box<dyn StyledPlatform>,
+        viewport: Viewport,
+        links: impl Into<Linked>,
+    ) -> Result<Self, String> {
+        let platform: std::rc::Rc<dyn StyledPlatform> = platform.into();
+        Interim::planned(
+            Plan::decode(plan).map_err(|e| e.to_string())?,
+            session,
+            Box::new(move || Box::new(host::StyledMeasure(platform.clone()))),
+            viewport,
+            links.into(),
+            Self::selected_input::<INPUTS>(),
+        )
+        .map(Self)
+    }
+
+    /// Construct the calling engine with an unstyled measurer and the selected input handler.
+    pub fn from_plan_inputs<const INPUTS: bool>(
+        plan: &[u8],
+        session: u64,
+        platform: Box<dyn Platform>,
+        viewport: Viewport,
+        links: impl Into<Linked>,
+    ) -> Result<Self, String> {
+        Interim::calling_with_input(
+            plan,
+            session,
+            platform,
+            viewport,
+            links,
+            Self::selected_input::<INPUTS>(),
+        )
+        .map(Self)
+    }
+
+    fn selected_input<const INPUTS: bool>() -> Input<S> {
+        if INPUTS {
+            Interim::input
+        } else {
+            |_, _, _| Verdict::AppRefused
+        }
+    }
+}

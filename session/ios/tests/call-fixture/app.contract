@@ -1,0 +1,27 @@
+shape Label
+  title: string
+
+component App
+  state name = "First"
+  resource first = greet(name) as shape Label
+  resource next = nearest(first.title) when not pending(first) and not failed(first) as shape Label
+  action replace
+    name = name == "Replacement" ? "First" : "Replacement"
+  action stop
+    name = "Terminate"
+  view
+    column
+      button press=replace testId="replace" opacity=1
+        text "Replace"
+      button press=stop testId="stop"
+        text "Stop carrier"
+      if failed(first)
+        text "Failed" testId="first"
+      else if pending(first)
+        text "Waiting" testId="first"
+      else
+        text first.title testId="first"
+      if pending(first) or failed(first) or pending(next) or failed(next)
+        text "Finding nearest" testId="next"
+      else
+        text next.title testId="next"

@@ -358,6 +358,9 @@ fn run_one(
     }
     let before = source_key(root);
     let mut interrupted = false;
+    let awaited = unit.and_then(|u| u.awaited.as_ref());
+    let diagnostic = awaited.and_then(|a| a.diagnostic.as_deref());
+    let mut matched_diagnostic = false;
     let result: Result<Output, String> = (|| {
         if let Some(unit) = unit.filter(|_| !prepared) {
             unit.missing_requirements(|step| {
@@ -373,6 +376,16 @@ fn run_one(
             let mut execute = |step: &str| {
                 let output = execute(root, step, unbounded)?;
                 command.processor_seconds += output.cpu_ms as f64 / 1000.0;
+                if step == unit.map_or(command.command.as_str(), |u| u.check.as_str())
+                    && unit.and_then(|u| u.prepare.as_deref()) != Some(step)
+                {
+                    matched_diagnostic = diagnostic.is_some_and(|line| {
+                        !output.success
+                            && !output.timed_out
+                            && output.code.is_some()
+                            && output.log.lines().any(|l| l == line)
+                    });
+                }
                 Ok(output)
             };
             let mut output = match unit.filter(|_| !prepared) {
@@ -427,8 +440,8 @@ fn run_one(
         }
         Err(reason) => interrupted = record_error(command, reason),
     }
-    if let Some(awaited) = unit.and_then(|u| u.awaited.as_ref()) {
-        if command.status == "failed" {
+    if let Some(awaited) = awaited {
+        if command.status == "failed" && (diagnostic.is_none() || matched_diagnostic) {
             command.status = "awaited".into();
         } else if command.status == "passed" {
             command.status = "failed".into();
@@ -552,7 +565,9 @@ fn prepare_shared(
                 if record_error(command, reason) {
                     return (plans, true);
                 }
-                if command.status == "failed" && unit.is_some_and(|u| u.awaited.is_some()) {
+                if command.status == "failed"
+                    && unit.and_then(|u| u.awaited.as_ref()).is_some_and(|a| a.diagnostic.is_none())
+                {
                     command.status = "awaited".into();
                 }
                 plans.push(None);

@@ -680,12 +680,13 @@
     "slots": 2
   },
   {
-    "command": "cargo test -p exact-session-ios --lib -- --ignored --test-threads=1 --exact resident_tests::dead_holder_reopens_the_same_session",
+    "command": "cargo test -p exact-session-ios --lib -- --ignored --test-threads=1 --exact resident_tests::dead_holder_reopens_the_same_session resident_tests::dead_test_holder_deletes_only_its_device",
     "writes": [],
     "simctl": [
       "boot",
       "create"
-    ]
+    ],
+    "slots": 2
   },
   {
     "command": "cargo test -p exact-session-ios --test pool -- --ignored --test-threads=1",

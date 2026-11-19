@@ -112,3 +112,13 @@ fn reject_swift(app: &Path, directory: &Path) -> Result<()> {
     }
     Ok(())
 }
+
+/// Refuse styles the resident catalogue cannot present, before building a carrier or bundle.
+pub fn check_styles(plan: &exact_plan::Plan) -> Result<()> {
+    let refusals = crate::selection::style_refusals(plan);
+    if refusals.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("UIKit cannot present {refusals:?}; remove those styles or add their scene and applier translation").into())
+    }
+}

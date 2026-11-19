@@ -537,7 +537,6 @@ pub fn requests(request: &Request) -> Outcome {
             |w: &Work<CapabilityInfo>| format!("{} {} {}\n", w.capability.ticket, w.method, w.url);
         let mut text: String = work.iter().map(line).collect();
         let outstanding: Vec<Value> = work.iter().map(released).collect();
-        // A host's app calls are not carried yet; the engine's are the session's carrier's.
         let calls = match r.host {
             Some(_) => vec![],
             None => ask(client, Op::Calls, pick!(Answer::Calls, c => c))?,

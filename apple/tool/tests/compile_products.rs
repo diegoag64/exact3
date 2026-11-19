@@ -1,5 +1,101 @@
 use exact_apple_tool::{build, Result};
 
+#[test]
+fn caltrain_release_names_the_missing_app_source_carrier() {
+    use std::{env, fs, path::PathBuf, process::Command};
+
+    let Some(out) = env::var_os("EXACT_CALTRAIN_RELEASE_GUARD").map(PathBuf::from) else {
+        let out = exact_apple_tool::root()
+            .join("target")
+            .join(format!("caltrain-release-guard-{}", std::process::id()));
+        assert!(!out.exists(), "staging directory already exists");
+        let child = Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "--nocapture",
+                "caltrain_release_names_the_missing_app_source_carrier",
+            ])
+            .env("EXACT_CALTRAIN_RELEASE_GUARD", &out)
+            .env("EXACT_HOURLY_PRODUCTS", &out)
+            .env_remove("EXACT_HOURLY_SHARED_PRODUCTS")
+            .output()
+            .unwrap();
+        if out.exists() {
+            fs::remove_dir_all(out).unwrap();
+        }
+        assert!(
+            child.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&child.stdout),
+            String::from_utf8_lossy(&child.stderr)
+        );
+        return;
+    };
+
+    let options = build::Options {
+        simulator: false,
+        development: false,
+        reference: false,
+    };
+    let compile_out = out.join("compile-only/device-caltrain-release");
+    let product_out = out.join("device-caltrain-release");
+    let release_diagnostic = |names: &str| {
+        format!("iOS release cannot answer app-source calls from {names}. Build a plan without app sources until a device carrier is available.")
+    };
+    let check = |refusal: &str| -> std::result::Result<(), String> {
+        let names = refusal
+            .strip_prefix("iOS release cannot answer app-source calls from ")
+            .and_then(|line| {
+                line.strip_suffix(
+                    ". Build a plan without app sources until a device carrier is available.",
+                )
+            })
+            .ok_or_else(|| format!("unexpected release diagnostic: {refusal}"))?;
+        let mut names: Vec<_> = names.split(", ").collect();
+        names.sort_unstable();
+        if names
+            != [
+                "board",
+                "defaultLocation",
+                "nearest",
+                "search",
+                "station",
+                "stations",
+            ]
+        {
+            return Err(format!("wrong app sources: {names:?}"));
+        }
+        if compile_out.exists() || product_out.exists() {
+            return Err("the release refusal leaves a product directory".into());
+        }
+        Ok(())
+    };
+    check(
+        &build::compile_app(options, "caltrain")
+            .unwrap_err()
+            .to_string(),
+    )
+    .unwrap();
+    check(
+        &build::build_app(options, "caltrain")
+            .unwrap_err()
+            .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        check(&release_diagnostic("defaultLocation")).unwrap_err(),
+        r#"wrong app sources: ["defaultLocation"]"#
+    );
+    fs::create_dir_all(&product_out).unwrap();
+    assert_eq!(
+        check(&release_diagnostic(
+            "board, defaultLocation, nearest, search, station, stations"
+        ))
+        .unwrap_err(),
+        "the release refusal leaves a product directory"
+    );
+}
+
 macro_rules! product {
     ($app:literal, $reference:literal, $device_release:ident, $device_development:ident,
      $simulator_release:ident, $simulator_development:ident) => {
@@ -35,14 +131,22 @@ product!(
 product!(@case notes_device_release, "notes", false, false, false);
 product!(@case notes_simulator_release, "notes", false, true, false);
 product!(@case notes_simulator_development, "notes", false, true, true);
-product!(@case notes_device_development_seed_input, "notes", false, false, true);
 
 #[test]
 #[ignore = "compiles Notes with the device SDK and exercises the geometry seed"]
 fn notes_device_development() -> Result<()> {
-    notes_device_development_seed_input()?;
+    build::compile_app(
+        build::Options {
+            simulator: false,
+            development: true,
+            reference: false,
+        },
+        "notes",
+    )?;
     #[cfg(target_os = "macos")]
-    notes_device_development_refuses_simulator_only_observation();
+    if std::env::var_os("EXACT_NOTES_OBSERVATION_SEED").is_none() {
+        notes_device_development_refuses_simulator_only_observation();
+    }
     Ok(())
 }
 
@@ -118,9 +222,12 @@ exec /usr/bin/xcrun "${args[@]}"
             "--ignored",
             "--exact",
             "--nocapture",
-            "notes_device_development_seed_input",
+            "notes_device_development",
         ])
         .env("PATH", path)
+        .env("EXACT_NOTES_OBSERVATION_SEED", "1")
+        .env("EXACT_HOURLY_PRODUCTS", tools.join("products"))
+        .env_remove("EXACT_HOURLY_SHARED_PRODUCTS")
         .output()
         .unwrap();
     fs::remove_dir_all(tools).unwrap();

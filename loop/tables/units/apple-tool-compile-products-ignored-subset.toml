@@ -1,4 +1,4 @@
-check = "cargo test -p exact-apple-tool --test compile_products -- --ignored --test-threads=6 --nocapture --skip notes_device_development_seed_input"
+check = "cargo test -p exact-apple-tool --test compile_products -- --ignored --test-threads=6 --nocapture"
 
 builds = "One Cargo test harness shares the Swift module cache across the SDK matrix."
 

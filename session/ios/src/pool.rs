@@ -35,6 +35,8 @@ struct Row {
     alternate: Option<String>,
     container: Option<PathBuf>,
     idle: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    disposable: bool,
 }
 impl Row {
     fn resource(&self) -> String {
@@ -103,6 +105,10 @@ impl<B: Simctl> Pool<B> {
         serde_json::from_str(&self.sim.run(&["list", "devices", "-j"])?).map_err(|e| e.to_string())
     }
     fn device<'a>(&self, row: &Row, list: &'a Value) -> Result<Option<&'a Value>, String> {
+        // A test device may only be reaped after its creation returned an id.
+        if row.disposable && row.id.is_empty() {
+            return Ok(None);
+        }
         let found = list["devices"]
             .as_object()
             .ok_or("simulator list has no devices")?
@@ -191,6 +197,7 @@ impl<B: Simctl> Pool<B> {
         holder: Holder,
         app: &str,
         now: u64,
+        disposable: bool,
         mut stage: impl FnMut(&str) -> Result<(), String>,
     ) -> Result<(Row, Claim), String> {
         let _lock = self.lock()?;
@@ -217,10 +224,12 @@ impl<B: Simctl> Pool<B> {
             {
                 busy.push(lease.contention());
                 count += 1;
-            } else if row.idle != 0 && now.saturating_sub(row.idle) >= IDLE_MS {
+            } else if row.disposable || row.idle != 0 && now.saturating_sub(row.idle) >= IDLE_MS {
                 self.delete(&row, device)?;
             } else {
-                free.push((row, device.clone()));
+                if !disposable {
+                    free.push((row, device.clone()));
+                }
                 count += 1;
             }
         }
@@ -232,7 +241,7 @@ impl<B: Simctl> Pool<B> {
         } else {
             if count >= LIMIT {
                 return Err(format!(
-                    "simulator pool limit {LIMIT}: {}; close an iOS host before opening another",
+                    "simulator pool limit {LIMIT}: {}; close existing iOS hosts to free a device slot",
                     busy.join("; ")
                 ));
             }
@@ -243,6 +252,7 @@ impl<B: Simctl> Pool<B> {
                 alternate: None,
                 container: None,
                 idle: 0,
+                disposable,
             };
             let (runtime, device) = list["devices"]
                 .as_object()
@@ -288,12 +298,18 @@ impl<B: Simctl> Pool<B> {
     fn release(&self, row: &mut Row, claim: &mut Claim, now: u64) -> Result<(), String> {
         let _lock = self.lock()?;
         let list = self.devices()?;
-        self.device(row, &list)?
+        let device = self
+            .device(row, &list)?
             .ok_or("leased simulator is missing; inspect its ownership")?;
-        self.clean(row)?;
-        row.idle = now;
-        self.save(row)?;
-        claim.release()?;
+        if row.disposable {
+            claim.release()?;
+            self.delete(row, device)?;
+        } else {
+            self.clean(row)?;
+            row.idle = now;
+            self.save(row)?;
+            claim.release()?;
+        }
         let live = self
             .registry
             .list()?
@@ -322,10 +338,11 @@ impl Device {
     pub fn lease(
         holder: Holder,
         app: &str,
+        disposable: bool,
         stage: impl FnMut(&str) -> Result<(), String>,
     ) -> Result<Self, String> {
         let pool = Pool::machine()?;
-        let (row, claim) = pool.take(holder, app, now_ms(), stage)?;
+        let (row, claim) = pool.take(holder, app, now_ms(), disposable, stage)?;
         Ok(Self {
             id: row.id.clone(),
             pool,
@@ -459,4 +476,4 @@ impl Drop for Device {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

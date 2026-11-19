@@ -39,7 +39,7 @@ pub fn catalogue_archive(simulator: bool, directory: &str, piece: &str) -> Resul
         .join(format!("libexact_apple_{piece}.a")))
 }
 
-fn prebuild_piece(simulator: bool, resident: bool) -> Result<Vec<PathBuf>> {
+fn prebuild_piece(simulator: bool, resident: bool, calls: bool) -> Result<Vec<PathBuf>> {
     let mut archives = if resident {
         vec![]
     } else {
@@ -90,8 +90,16 @@ fn prebuild_piece(simulator: bool, resident: bool) -> Result<Vec<PathBuf>> {
         *args
             .iter_mut()
             .find(|a| a.as_str() == "target/skelios/rust-native")
-            .unwrap() = "target/skelios/rust-vectors-native".into();
-        *args.last_mut().unwrap() = "build.rustflags=['--cfg','exact_typography','--cfg','exact_native','--cfg','exact_vectors','--cfg','exact_vector_images']".into();
+            .unwrap() = format!("target/skelios/{}", prebuilt::archive(calls));
+        let flags = if calls {
+            ",'--cfg','exact_app_calls'"
+        } else {
+            ""
+        };
+        *args.last_mut().unwrap() = format!("build.rustflags=['--cfg','exact_typography','--cfg','exact_native','--cfg','exact_vectors','--cfg','exact_vector_images'{flags}]");
+        if calls {
+            args.extend(strings(&["--features", "app-calls"]));
+        }
     } else {
         for package in ["session", "images"] {
             typography_args[3] = format!("exact-apple-{package}");
@@ -116,7 +124,11 @@ pub fn build(options: Options) -> Result<Product> {
 }
 
 pub fn build_app(options: Options, app: &str) -> Result<Product> {
-    app_product(options, app, true, false)
+    build_app_from(
+        options,
+        app,
+        &root().join(format!("apps/{app}/app.contract")),
+    )
 }
 mod catalogue;
 mod images;
@@ -133,11 +145,12 @@ pub fn build_resident_from(session: &str, out: &Path, source: &Path) -> Result<P
 }
 fn app_product(options: Options, app: &str, transport: bool, unused: bool) -> Result<Product> {
     let source = root().join(format!("apps/{app}/app.contract"));
-    app_product_at(options, app, transport, unused, None, &source)
+    let action = BuildAction::Link;
+    app_product_at(options, app, transport, unused, None, &source, action)
 }
 /// Build an app source and the manifest beside it with the same selected archives.
 pub fn build_app_from(options: Options, app: &str, source: &Path) -> Result<Product> {
-    app_product_at(options, app, true, false, None, source)
+    app_product_at(options, app, true, false, None, source, BuildAction::Link)
 }
 fn product_directory(name: &str) -> PathBuf {
     let shared = format!("target/skelios/{name}");
@@ -148,23 +161,39 @@ fn product_directory(name: &str) -> PathBuf {
     }
     root().join(shared)
 }
+enum BuildAction {
+    Compile,
+    Link,
+    PrepareAndLink(fn(bool) -> Result<()>),
+}
+
+pub(crate) fn build_preparing(
+    options: Options,
+    source: &Path,
+    prebuild: fn(bool) -> Result<()>,
+) -> Result<Product> {
+    let action = BuildAction::PrepareAndLink(prebuild);
+    app_product_at(options, "hello", true, false, None, source, action)
+}
+
 fn app_product_at(
     options: Options,
     app: &str,
     transport: bool,
     unused: bool,
-    resident: Option<(&str, &Path)>,
+    resident: Option<(&str, &Path, bool)>,
     source: &Path,
+    action: BuildAction,
 ) -> Result<Product> {
-    build_at(options, app, transport, unused, resident, source, false)?
+    build_at(options, app, transport, unused, resident, source, action)?
         .ok_or_else(|| "product build ended before linking".into())
 }
 
 /// Compile the selected Swift and C sources with the target SDK, without linking an app.
 pub fn compile_app(options: Options, app: &str) -> Result<()> {
     let source = root().join(format!("apps/{app}/app.contract"));
-    build_at(options, app, true, false, None, &source, true)?;
-    Ok(())
+    let action = BuildAction::Compile;
+    build_at(options, app, true, false, None, &source, action).map(drop)
 }
 
 fn build_at(
@@ -172,10 +201,11 @@ fn build_at(
     app: &str,
     transport: bool,
     unused: bool,
-    resident: Option<(&str, &Path)>,
+    resident: Option<(&str, &Path, bool)>,
     source: &Path,
-    compile_only: bool,
+    action: BuildAction,
 ) -> Result<Option<Product>> {
+    let compile_only = matches!(action, BuildAction::Compile);
     let app_dir = source
         .parent()
         .ok_or("app source needs a parent directory")?;
@@ -192,6 +222,43 @@ fn build_at(
     } else {
         "release"
     };
+    let compiled = if reference {
+        None
+    } else {
+        let tool = "exact-apple-tool";
+        let fix = ["cargo", "run", "-p", tool, "--", "build", platform];
+        let compiled = contract::compile_path_mapped(source)
+            .map_err(|e| Failure::finding(format!("app compilation refused: {e:?}"), &fix))?;
+        let bytes = compiled.0.encode();
+        if !development {
+            let sources = Interim::app_sources(&bytes)?;
+            if !sources.is_empty() {
+                return Err(Failure::finding(format!("iOS release cannot answer app-source calls from {}. Build a plan without app sources until a device carrier is available.", sources.join(", ")), &fix));
+            }
+        } else if resident.is_none() {
+            let sources = Interim::app_sources(&bytes)?;
+            if !sources.is_empty() {
+                return Err(Failure::finding(format!("iOS standalone development cannot answer app-source calls from {}. Open the app in a resident iOS session.", sources.join(", ")), &["exact", "open", "ios", "/"]));
+            }
+        }
+        let refusals = crate::selection::style_refusals(&compiled.0);
+        if !refusals.is_empty() {
+            return Err(format!(
+                "UIKit cannot present {}; remove those styles or add their scene and applier translation",
+                refusals.iter().map(|(node, name)| format!("{name} on plan node {node}")).collect::<Vec<_>>().join(", ")
+            )
+            .into());
+        }
+        let vector_data = (resident.is_some() || crate::selection::native(&compiled.0, "Svg"))
+            .then(|| exact_vector::bake(&compiled.0))
+            .transpose()?;
+        Some((compiled, bytes, vector_data))
+    };
+    if !reference {
+        if let BuildAction::PrepareAndLink(prebuild) = action {
+            prebuild(simulator)?;
+        }
+    }
     let app = if reference { "reference" } else { app };
     let archive_root = if compile_only || reference || resident.is_some() {
         root().join("target/skelios")
@@ -203,7 +270,7 @@ fn build_at(
     let name = format!("{platform}-{app}-{flavor}");
     let matrix = compile_only.then(|| product_directory("compile-only"));
     let out = resident
-        .map(|(_, out)| out.to_path_buf())
+        .map(|(_, out, _)| out.to_path_buf())
         .or_else(|| matrix.as_ref().map(|root| root.join(&name)))
         .unwrap_or_else(|| product_directory(&name));
     let swift_cache_root = matrix.as_deref().unwrap_or(&out);
@@ -217,7 +284,9 @@ fn build_at(
     let sdk = sdk_tool("xcrun", &strings(&["--sdk", sdk_name, "--show-sdk-path"]))?;
     let identifier = format!(
         "org.exact.skeleton.{app}.{flavor}{}",
-        resident.map(|(id, _)| format!(".{id}")).unwrap_or_default()
+        resident
+            .map(|(id, _, _)| format!(".{id}"))
+            .unwrap_or_default()
     );
     let executable = bundle.join("Hello");
     let (
@@ -248,26 +317,10 @@ fn build_at(
     let mut hrefs = resident.is_some();
     let mut viewport = resident.is_some();
     let mut sources = vec![root().join("apple/swift/App.swift")];
-    if reference {
-        sources.push(root().join("apple/swift/Reference.swift"));
-    } else {
-        let (plan, map) = contract::compile_path_mapped(source).map_err(|e| {
-            Failure::finding(
-                format!("app compilation refused: {e:?}"),
-                &[
-                    "cargo",
-                    "run",
-                    "-p",
-                    "exact-apple-tool",
-                    "--",
-                    "build",
-                    platform,
-                ],
-            )
-        })?;
-        vectors = resident.is_some() || crate::selection::native(&plan, "Svg");
-        if vectors {
-            vectors::bake(&plan, &bundle)?;
+    if let Some(((plan, map), bytes, vector_data)) = compiled {
+        vectors = vector_data.is_some();
+        if let Some(bytes) = vector_data {
+            fs::write(bundle.join("vectors.bin"), bytes).map_err(|e| e.to_string())?;
             sources.push(root().join("apple/vectors/Host.swift"));
             if development && app.starts_with("apple-vectors") {
                 sources.push(root().join("apple/tool/tests/vectors/Checks.swift"));
@@ -324,15 +377,6 @@ fn build_at(
             sources.push(root().join("apple/tool/tests/alerts/Checks.swift"));
         }
         typography |= crate::selection::typography(&plan) || native_hints;
-        let refusals = crate::selection::style_refusals(&plan);
-        if !refusals.is_empty() {
-            return Err(format!(
-                "UIKit cannot present {}; remove those styles or add their scene and applier translation",
-                refusals.iter().map(|(node, name)| format!("{name} on plan node {node}")).collect::<Vec<_>>().join(", ")
-            )
-            .into());
-        }
-        let bytes = plan.encode();
         let ((mut header, mut registry), router) = if resident.is_some() {
             (prebuilt::links(), true)
         } else {
@@ -600,13 +644,15 @@ fn build_at(
                 .map(|name| root().join(format!("apple/tests/swift/{name}.swift"))),
             );
         }
+    } else {
+        sources.push(root().join("apple/swift/Reference.swift"));
     }
     let bridge = if reference {
         "#include \"Clock.h\"\n"
     } else {
         "#include \"Session.h\"\n#include \"Links.h\"\n#include \"Clock.h\"\n"
     };
-    let bridge = if resident.is_some() {
+    let mut bridge = if resident.is_some() {
         format!(
             "{bridge}#include \"{}\"\n",
             root().join("apple/development/Host.h").display()
@@ -614,6 +660,13 @@ fn build_at(
     } else {
         bridge.into()
     };
+    if resident.is_some_and(|(_, _, calls)| calls) {
+        sources.push(root().join("apple/development/AppCalls.swift"));
+        bridge += &format!(
+            "#include \"{}\"\n",
+            root().join("apple/development/AppCalls.h").display()
+        );
+    }
     fs::write(out.join("Bridge.h"), bridge).map_err(|e| e.to_string())?;
     let mut args = strings(&[
         "--sdk",
@@ -735,6 +788,9 @@ fn build_at(
             args.extend(strings(&["-D", flag]));
         }
     }
+    if resident.is_some_and(|(_, _, calls)| calls) {
+        args.extend(strings(&["-D", "APP_CALLS"]));
+    }
     if simulator || notes_checks {
         sources.push(root().join("apple/swift/Observation.swift"));
     }
@@ -776,7 +832,9 @@ fn build_at(
     args.extend(
         sources
             .iter()
-            .filter(|path| !compile_only || path.extension().is_none_or(|extension| extension != "a"))
+            .filter(|path| {
+                !compile_only || path.extension().is_none_or(|extension| extension != "a")
+            })
             .map(|path| path.display().to_string()),
     );
     if compile_only {
@@ -815,7 +873,9 @@ fn build_at(
         } else {
             "rust"
         };
-        let catalogue = if vectors && images && resident.is_none() {
+        let catalogue = if let Some((_, _, calls)) = resident {
+            prebuilt::archive(calls).into()
+        } else if vectors && images {
             format!("{catalogue}-images")
         } else {
             catalogue.into()

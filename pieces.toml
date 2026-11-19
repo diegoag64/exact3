@@ -418,6 +418,13 @@ grow = [
   [-15, "The keyboard and platform callbacks share the engine queue, and field values follow the changed-row pass."],
   [-14, "Remove the queue reader and reconcile dirty fields after the host completes its scheduled inputs."],
   [41, "Track delivered UIKit text, settle disabled composition commits, and post retired dialog closes once the pending dismissal answer is consumed."],
+  [331, "The resident simulator selects a separate call listener and exchanges typed replies through its presented engine."],
+  [34, "Admit the compiled plan and bake vector data before the build request can prepare its native catalogue."],
+  [53, "Cache the last app-call result and accept a replacement connection after a lost response."],
+  [16, "Seed an independent UIKit tap to qualify discovery before a Mac observation."],
+  [67, "Select the app-call listener and its Swift transport beside the ordinary listener, and isolate the selected Rust engine and press reader."],
+  [21, "Classify an already settled call before it enters a native delivery turn."],
+  [-2, "Keep the resident listener aliases in development sources, outside the shared Swift app."],
   [20, "Apply authored reading direction to UIKit paragraphs and fields and deliver picture hits to the owning control."],
 ]
 # +21 buys shared Swift source/debug/object remapping and a strict generated-path ledger; Rust catalogue paths use the release wrapper.
@@ -519,6 +526,10 @@ grow = [
   [36, "Bind state waits to the running plan's schema before evaluating its positional values."],
   [-45, "Decode state observations with one cursor and delete the second decoder."],
   [-35, "Counterexample command rendering moved to the CLI that owns its argument grammar."],
+  [76, "A resident host carries typed calls through the shared process lifecycle and retires pending work by ticket or generation."],
+  [35, "Expose a session-owned development count of successful starts at the carrier launcher."],
+  [13, "Apply carrier write failures without discarding answers already queued by its reader."],
+  [2, "Settle calls released by the hostless entry when no carrier is configured."],
 ]
 # +4 (alist1) buys `scroll --to <px>` (session/src/cli.rs).
 ceiling = 5202 # 3897: +15 records the app once for engine edits, hosts and board copies; +5 retains the named refusal for an unregistered host. Includes the qualified 516 lines for handles and stages.
@@ -651,6 +662,9 @@ grow = [
   [74, "Accepted native router changes carry the selected stack to the core, image and vector scene publishers."],
   [53, "Native publication reads retained stack roots for chrome and checks declared tab membership before commit."],
   [4, "The merged engine includes the lane's optional state-schema reader alongside main's native presentation changes."],
+  [72, "The selected calling engine uses styled platform measurement and the same live clock and deadline as the ordinary engine."],
+  [87, "Separate pending and finished tickets in the calling engine and count its actual cancellation visits."],
+  [-3, "Borrow the last calling turn directly for the selected listener."],
 ]
 # +39: the development screen read and the state read (root paths in, persisted values out),
 # generic over the engine so an app that never asks links none of it; the evaluator is the session's.
@@ -671,7 +685,9 @@ interface = "engine/api/src/lib.rs"
 # answer against its source row's type.
 # 199 -> 168 (-31): the adapter moved to the carrier piece (engine/carrier).
 ceiling = 168
-grow = []
+grow = [
+  [29, "Record finished call verdicts by ticket and instrument the selected engine history seed."],
+]
 
 [[piece]]
 path = "engine/carrier"
@@ -682,7 +698,9 @@ interface = "engine/carrier/src/lib.rs"
 # engine/calls), the serve loop a carrier's main runs, the session's end of the pipe, and
 # the build of a generated main over the app's data crate, cached by its inputs' digest.
 ceiling = 335
-grow = []
+grow = [
+  [23, "Each carrier writes on an interruptible worker and reports failures through the answer channel."],
+]
 
 [[piece]]
 path = "engine/worker"
@@ -748,6 +766,7 @@ grow = [
   [12, "retain the command output and explain incomplete processor accounting after a wall-bound stop"],
   [-109, "Use standalone unit files and shared record checks, retain timing evidence and explicit unit-directory readers, and retire the provisional integrate verb."],
   [-2, "Replace per-record merge checks with line preservation and keep each unit tied to its owners, inputs, and measured command."],
+  [20, "Match a declared awaited diagnostic against the check output and keep preparation failures distinct."],
   [174, "Audit grouped hourly jobs and timing identity collisions, retain base records, and print verbatim repairs."],
 ]
 
@@ -1037,6 +1056,12 @@ grow = [
   [3, "Required formatting makes both listener refusal fields visible in the carrier's diagnostic branch."],
   [125, "Restore a refused native open by replaying the accepted inputs and token publications, and preserve outstanding capability identities."],
   [5, "Count only publication attempts that belong to the open being checked."],
+  [10, "A resident acceptance check owns a private simulator pool and leases through the ordinary launch path."],
+  [207, "The resident host routes work through its carrier, retires it with the host and replays recorded replies."],
+  [16, "Delete disposable device leases through the machine pool and pass the development start observer to the carrier launcher."],
+  [78, "Retry the same unacknowledged app-call exchange and keep its cursor with the listener."],
+  [30, "Decode the full response before accepting the sequence or revising the Mac session."],
+  [22, "Keep unmatched replayed calls with the replacement until its carrier can adopt them."],
 ]
 # +10: shared launch entry and launched design revision.
 

@@ -111,7 +111,8 @@ impl Ios {
             if self.seed == "reload-kept" {
                 let product = self.product.edit(name, value).map_err(refused)?;
                 self.restart(Some(product)).map_err(refused)?;
-                self.play(&self.journal.clone(), |_, _, _| Ok(()))?;
+                let pending = self.play(&self.journal.clone(), |_, _, _| Ok(()))?;
+                self.adopt_calls(pending);
             }
             let mut wire = serde_json::to_value(&record).map_err(refused)?;
             wire["set_token"]["publication"] = serde_json::json!(publication);
@@ -243,12 +244,13 @@ impl Ios {
         let previous_seed = std::mem::take(&mut self.started_seed);
         let previous = self.active.replace(product);
         let stream = self.stream.take();
+        let call_cursor = std::mem::take(&mut self.call_cursor);
         let pid = std::mem::take(&mut self.pid);
         let at = std::mem::take(&mut self.at);
         let journal = std::mem::take(&mut self.journal);
         let result = (|| {
             self.start().map_err(refused)?;
-            self.play(&journal, |_candidate, _record, _answer| {
+            let pending = self.play(&journal, |_candidate, _record, _answer| {
                 #[cfg(test)]
                 if matches!(_record, Record::Type { .. })
                     && matches!(
@@ -307,9 +309,13 @@ impl Ios {
             {
                 return Err(Self::unrecorded_field(*id));
             }
-            accept(self, answer, reached)
+            accept(self, answer, reached).map(|answer| (answer, pending))
         })();
         self.journal = journal;
+        let result = result.map(|(answer, pending)| {
+            self.adopt_calls(pending);
+            answer
+        });
         if let Err(error) = result {
             let device = self.device.as_mut().unwrap();
             let retired = device.uninstall(&candidate_id, self.pid);
@@ -319,6 +325,7 @@ impl Ios {
             }
             self.active = previous;
             self.stream = stream;
+            self.call_cursor = call_cursor;
             self.pid = 0;
             self.at = Revisions::default();
             let candidate_socket = std::mem::replace(&mut self.socket, previous_socket);

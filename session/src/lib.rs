@@ -32,7 +32,7 @@ mod hosts;
 mod observed;
 mod state;
 
-pub use carried::{built as built_carrier, Carrying, Starts};
+pub use carried::{built as built_carrier, CarrierChannel, CarrierStarts, Carrying, Starts};
 pub use hosts::Hosts;
 /// What serves `verify` (LLP 1172.025 A8): given the app's directory and the walk's depth and
 /// states, the receipt as a handle's verdict. It
@@ -397,7 +397,7 @@ fn start_chosen(
             Ok(engine) => engine,
             Err(e) => return ready.send(Err(e)).unwrap_or(()),
         };
-        let carried = carried::Carried::new(carrying(&from), begun.tell.clone());
+        let carried = carry(carrying(&from), begun.tell.clone());
         let _ = ready.send(Ok(()));
         begun.run(engine, Box::new(make), Some(carried))
     })
@@ -419,7 +419,7 @@ impl Begun {
         self,
         engine: E,
         make: Box<dyn Fn() -> Result<E, String>>,
-        carried: Option<carried::Carried>,
+        carried: Option<carried::Hostless>,
     ) {
         let Begun {
             app,
@@ -430,22 +430,13 @@ impl Begun {
             ending,
             tell,
         } = self;
-        // A plan with no app source issues no call, so this carrier is never started.
-        let worker_calls = tell.clone();
-        let none = || carried::Carried::new(Err("the app has no app source".into()), tell);
         let app = app.as_deref();
         let board_config = (dir.join("board"), hosts.clone());
         let hosts = hosts::Running::new(hosts, &dir, app);
         let name = dir.file_name().map(|n| n.to_string_lossy().into_owned());
         let mut state = state::State::new(engine, make, app, name.unwrap_or_default());
         state.board_config = Some(board_config);
-        let closing = serve(
-            state,
-            (hosts, verifier),
-            inbox,
-            worker_calls,
-            carried.unwrap_or_else(none),
-        );
+        let closing = serve(state, (hosts, verifier), inbox, tell, carried);
         drop(ending);
         // A close leaves nothing of the session's: its hosts' directories went as each
         // closed, and the socket with `ending`. Anything else here is not the session's.
@@ -540,7 +531,7 @@ enum Msg {
     Attach(usize, UnixStream),
     Detach(usize),
     /// What the carrier of this generation said.
-    Carried(u64, exact_engine_carrier::Heard),
+    Carried(carried::Notice),
 }
 
 fn accept(listener: UnixListener, calls: mpsc::Sender<Msg>, closed: Arc<AtomicBool>) {
@@ -640,11 +631,12 @@ fn serve<E: Carries + Resolved + Provenance>(
     (mut hosts, verifier): (hosts::Running, Option<Verifier>),
     inbox: mpsc::Receiver<Msg>,
     calls: mpsc::Sender<Msg>,
-    mut carried: carried::Carried,
+    mut carried: Option<carried::Hostless>,
 ) -> Option<(mpsc::Sender<Reply>, Reply)> {
     let (mut waiting, mut streams, mut closing) = (Vec::<Waiting>::new(), BTreeMap::new(), None);
     let mut handles = handles::Handles::default();
     let mut held = Vec::<Held>::new();
+    let mut carrier_key = 0;
     let reply = |checkpoint: String, seq, result| Reply {
         seq,
         checkpoint,
@@ -707,9 +699,11 @@ fn serve<E: Carries + Resolved + Provenance>(
                 handles.wait(seq, handle, within_ms, tell, state.checkpoint())
             }
             Ok(Msg::Attach(id, stream)) => drop(streams.insert(id, stream)),
-            Ok(Msg::Carried(generation, heard)) => {
-                for (epoch, ticket, reply) in carried.heard(generation, heard) {
-                    state.called(epoch, ticket, reply);
+            Ok(Msg::Carried(notice)) => {
+                if let Some(carried) = carried.as_mut() {
+                    for ((epoch, ticket), reply) in carried.heard(notice) {
+                        state.called(epoch, ticket, reply);
+                    }
                 }
             }
             Ok(Msg::Detach(id)) => drop(streams.remove(&id)),
@@ -772,7 +766,7 @@ fn serve<E: Carries + Resolved + Provenance>(
                     }
                     op => (op.and_then(|op| state.handle(op)), None),
                 };
-                ask(&mut state, &mut carried);
+                ask(&mut state, &mut carried, &mut carrier_key);
                 if host.is_none() && state.calling() {
                     let by = Instant::now() + HOLD;
                     held.push(Held {
@@ -790,7 +784,7 @@ fn serve<E: Carries + Resolved + Provenance>(
             Err(Woke::Timeout) => {}
             Err(Woke::Disconnected) => break,
         }
-        ask(&mut state, &mut carried);
+        ask(&mut state, &mut carried, &mut carrier_key);
         let quiet = !state.calling();
         let now = Instant::now();
         for h in held.extract_if(.., |h| quiet || h.by <= now) {
@@ -853,18 +847,37 @@ fn serve<E: Carries + Resolved + Provenance>(
     closing.map(|(tell, seq, checkpoint)| (tell, reply(checkpoint, seq, result)))
 }
 
+fn carry(starts: Result<Starts, String>, tell: mpsc::Sender<Msg>) -> carried::Hostless {
+    carried::Hostless::new(starts, CarrierStarts::default(), move |notice| {
+        drop(tell.send(Msg::Carried(notice)))
+    })
+}
+
 /// Hand the calls the engine released to the carrier, and deliver what fails at once, until
 /// nothing more is released.
 fn ask<E: Carries + Resolved + Provenance>(
     state: &mut state::State<E>,
-    carried: &mut carried::Carried,
+    carried: &mut Option<carried::Hostless>,
+    key: &mut u64,
 ) {
     loop {
         let asked = state.take_asked();
         if asked.is_empty() {
             return;
         }
-        for (epoch, ticket, reply) in carried.ask(asked) {
+        let replies: Vec<_> = asked
+            .into_iter()
+            .flat_map(|asked| {
+                let capability = (asked.epoch, asked.ticket);
+                let Some(carrier) = carried.as_mut() else {
+                    let why = "no app carrier is configured; start the session with the app's data carrier";
+                    return vec![(capability, carried::failed(&asked.source, why))];
+                };
+                *key += 1;
+                carrier.ask(*key, capability, asked.source, asked.args)
+            })
+            .collect();
+        for ((epoch, ticket), reply) in replies {
             state.called(epoch, ticket, reply);
         }
     }

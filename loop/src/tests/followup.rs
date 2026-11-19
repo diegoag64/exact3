@@ -324,3 +324,52 @@ fn an_awaited_red_row_is_listed_apart_and_an_awaited_pass_fails() {
     let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
     assert!(record.passed, "only awaited rows are red: {record:?}");
 }
+
+#[test]
+fn an_awaited_refusal_can_require_its_exact_diagnostic_from_the_check() {
+    let repo = Repo::new();
+    repo.write("Cargo.toml", "[workspace]\nmembers = [\"leaf\"]\nresolver = \"2\"\n");
+    repo.write("leaf/src/lib.rs", "compile_error!(\"known refusal\");\n");
+    let awaited =
+        r#"awaited = { reason = "fixture", until = "the fix", diagnostic = "known refusal" }"#;
+    let row = |prepare: &str, check: &str| {
+        format!("---\n{prepare}check = \"{check}\"\ngate = false\npackage = \"leaf\"\n{awaited}\n")
+    };
+    let exact = "echo 'known refusal'; exit 1";
+    let partial = "echo 'known refusal plus another failure'; exit 1";
+    let unexpectedly_passes = "echo 'known refusal'";
+    let simulator = "echo 'simulator refused boot'; exit 1";
+    let skipped_check = "echo 'the check never ran'; exit 2";
+    let broken_build = "cargo test -p leaf --lib";
+    repo.write_units(
+        &[
+            row("", exact),
+            row("", partial),
+            row("", simulator),
+            row("", unexpectedly_passes),
+            row("prepare = \"echo 'known refusal'; exit 1\"\n", skipped_check),
+            row("", broken_build),
+        ]
+        .concat(),
+    );
+    let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
+    for (check, status) in [
+        (exact, "awaited"),
+        (partial, "failed"),
+        (simulator, "failed"),
+        (unexpectedly_passes, "failed"),
+        (skipped_check, "failed"),
+        (broken_build, "failed"),
+    ] {
+        let command = record
+            .commands
+            .iter()
+            .find(|c| {
+                c.command == check
+                    || c.command.lines().last().and_then(|s| s.strip_prefix("check: "))
+                        == Some(check)
+            })
+            .unwrap_or_else(|| panic!("missing check {check}: {:?}", record.commands));
+        assert_eq!(command.status, status, "{command:?}");
+    }
+}

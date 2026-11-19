@@ -80,7 +80,7 @@ final class ScreenController: UIViewController {
     var carriers: [TransportOwner] = []
 #endif
 #if RESIDENT
-    var listener: HostListener?
+    var listener: ResidentListener?
 #endif
 #if VECTOR_ACCEPTANCE
     var vectorChecks: VectorProductChecks?
@@ -131,7 +131,7 @@ final class ScreenController: UIViewController {
         }
 #if RESIDENT
         if let first = sessions.first, let path = argument("--host-socket") {
-            do { listener = try HostListener(first, path) } catch { first.refuse(String(describing: error)) }
+            do { listener = try ResidentListener(first, path) } catch { first.refuse(String(describing: error)) }
         }
 #endif
 #if VECTOR_ACCEPTANCE

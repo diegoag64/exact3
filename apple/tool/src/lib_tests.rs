@@ -37,3 +37,62 @@ fn terminating_an_exited_process_is_done_and_a_refused_signal_is_not() {
     let refused = terminate(1).unwrap_err().to_string();
     assert!(refused.contains("Operation not permitted"), "{refused}");
 }
+
+#[test]
+fn build_request_checks_the_plan_before_prebuilding() {
+    const PREBUILD: &str = "catalogue preparation reached";
+    fn prebuild_probe(_: bool) -> Result<()> {
+        Err(PREBUILD.into())
+    }
+
+    let request = Request {
+        verb: "build",
+        host: Some("ios"),
+        target: Some("hello".into()),
+        flags: [
+            ("simulator", true),
+            ("development", false),
+            ("reference", false),
+        ]
+        .into(),
+        args: Default::default(),
+        argv: Vec::new(),
+        cwd: root(),
+    };
+    let refusing = root().join("apps/caltrain/app.contract");
+    let accepted = root().join("apps/hello/app.contract");
+    let refused = build_request_from(&request, &refusing, prebuild_probe);
+    let [finding] = refused.findings.as_slice() else {
+        panic!("{:?}", refused.findings);
+    };
+    assert!(
+        finding
+            .message
+            .starts_with("iOS release cannot answer app-source calls from "),
+        "{finding:?}"
+    );
+    let real = build_request_from(&request, &refusing, build::prebuild);
+    assert_eq!(real.findings[0].message, finding.message);
+    let staging = root().join(format!("target/build-admission-{}", std::process::id()));
+    fs::create_dir(&staging).unwrap();
+    fs::copy(
+        accepted.with_file_name("app.json"),
+        staging.join("app.json"),
+    )
+    .unwrap();
+    let unsupported = staging.join("app.contract");
+    fs::write(
+        &unsupported,
+        "component Hello\n  view\n    text \"Hello\" accent-color=\"#123456\"\n",
+    )
+    .unwrap();
+    let invalid = build_request_from(&request, &unsupported, prebuild_probe);
+    fs::remove_dir_all(staging).unwrap();
+    assert_eq!(
+        invalid.findings[0].message,
+        "UIKit cannot present accent_color on plan node 0; remove those styles or add their scene and applier translation"
+    );
+
+    let prepared = build_request_from(&request, &accepted, prebuild_probe);
+    assert_eq!(prepared.findings[0].message, PREBUILD);
+}

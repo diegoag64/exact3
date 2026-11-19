@@ -1,8 +1,8 @@
 //! The engine's side: every app source answers `Later` (LLP 1172.005 step 7), its call leaves
 //! as work for the host's carrier, and its value lands through the door, checked against the
 //! source row's type.
-use exact_engine_api::{CallFailure, CallFailureKind, Reply, Ticket, Write};
-use exact_engine_interim::{http, Answering};
+use exact_engine_api::{CallFailure, CallFailureKind, Reply, Ticket, Verdict, Write};
+use exact_engine_interim::{http, Answering, TicketHistory};
 use exact_plan::{Plan, Value};
 use exact_runner::{
     agent, Answer, DataError, DataSource, FailureKind, Outcome, Request, RequestOut, Response,
@@ -25,9 +25,41 @@ pub struct AppSources {
     /// Targets a value landed in, since the turn's record last read them.
     landed: Vec<String>,
     refused: BTreeMap<Ticket, String>,
+    finished: BTreeMap<Ticket, Verdict>,
+    #[cfg(exact_app_calls)]
+    keep_finished: std::cell::Cell<bool>,
+    #[cfg(exact_app_calls)]
+    ticket_visits: std::cell::Cell<usize>,
+}
+
+impl TicketHistory for AppSources {
+    fn finished_ticket(&mut self, ticket: Ticket, verdict: Verdict) {
+        if verdict == Verdict::Cancelled {
+            self.issued.remove(&ticket);
+        }
+        self.finished.insert(ticket, verdict);
+    }
+    fn ticket_verdict(&self, ticket: Ticket) -> Option<Verdict> {
+        self.finished.get(&ticket).copied()
+    }
+    #[cfg(exact_app_calls)]
+    fn keep_finished_tickets(&self) -> bool {
+        self.keep_finished.get()
+    }
+
+    #[cfg(exact_app_calls)]
+    fn visit_ticket(&self) {
+        self.ticket_visits.set(self.ticket_visits.get() + 1);
+    }
 }
 
 impl AppSources {
+    #[cfg(exact_app_calls)]
+    pub fn take_ticket_visits(&self, seed: bool) -> usize {
+        self.keep_finished.set(seed);
+        self.ticket_visits.take()
+    }
+
     /// Why the delivery to `ticket` was refused, when its answer did not fit its call.
     pub fn refusal(&self, ticket: Ticket) -> Option<&str> {
         self.refused.get(&ticket).map(String::as_str)

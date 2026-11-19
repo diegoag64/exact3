@@ -74,8 +74,9 @@ The gate reads these keys:
   other nonzero exits fail. A timeout always fails. Blocking units refuse both
   keys; their prerequisites must be available everywhere.
 - `awaited`: hourly-only, `{ reason = "...", until = "..." }`, both nonempty:
-  the row is red for the recorded reason until the named event. Blocking rows
-  refuse it.
+  the row is red for the recorded reason until the named event. An optional
+  `diagnostic` requires that exact output line from the failed check. Preparation,
+  build and timeout failures then stay failed. Blocking rows refuse `awaited`.
 
 Other keys of a copy table are measurements the gate does not read. A table
 with `check` and no `gate`, or any unit with neither `paths` nor `package`,
@@ -506,7 +507,7 @@ lines starting with `(fail)` or `fatal:`.
 If the first diagnostic would fall outside the tail, the record keeps up to
 three lines starting there, at most 512 characters per line, followed by an
 omission marker and a disjoint tail, and otherwise keeps just the tail.
-A failing `awaited` row has status `awaited`: the record lists it with its reason
+A row that fails as declared has status `awaited`: the record lists it with its reason
 and event in `awaited`, counts it in `awaited_count`, and counts it neither passed
 nor failed, so a record whose only red rows are awaited passes. An awaited row that
 passes fails, naming the event, until its `awaited` is removed.

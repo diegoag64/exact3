@@ -6,6 +6,9 @@ license.workspace = true
 publish = false
 [lib]
 crate-type = ["staticlib", "rlib"]
+[features]
+app-calls = ["dep:serde"]
+
 [dependencies]
 exact-style = { path = "../../engine/style" }
 exact-style-api = { path = "../../engine/style/api" }
@@ -15,6 +18,7 @@ exact-engine-api = { path = "../../engine/api" }
 exact-scene = { path = "../../scene" }
 exact-session-host = { path = "../../session/host" }
 exact-loader = { path = "../../loader" }
+serde = { version = "1", features = ["derive"], optional = true }
 serde_json = "1"
 exact-engine-interim = { path = "../../engine/interim", features = ["state-schema"] }
 exact-plan = { path = "../../plan" }
@@ -22,4 +26,4 @@ exact-kernel = { path = "../../kernel" }
 sha2 = "0.10"
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_native)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_native)', 'cfg(exact_app_calls)'] }

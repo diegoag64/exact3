@@ -87,8 +87,3 @@ pub(super) fn swift(
     run_swift(&args, cache)?;
     Ok(archive)
 }
-pub(super) fn bake(plan: &exact_plan::Plan, bundle: &Path) -> Result<()> {
-    let bytes = exact_vector::bake(plan)?;
-    fs::write(bundle.join("vectors.bin"), bytes).map_err(|e| e.to_string())?;
-    Ok(())
-}

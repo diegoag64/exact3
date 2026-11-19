@@ -1,6 +1,6 @@
 //! The Apple session drives only the engine interface (LLP 1172.005).
 use exact_engine_api::*;
-use exact_engine_interim::Interim;
+use exact_engine_selected::Interim;
 use exact_loader::{faults::Faults, Exchange, Loaded};
 use exact_scene::{Array, Header, Metrics, Revision, Target};
 use std::{collections::BTreeMap, ffi::c_void, ptr, slice};
@@ -351,3 +351,9 @@ impl Session {
 
 #[cfg(exact_native)]
 mod native;
+
+#[cfg(exact_app_calls)]
+#[path = "app_calls.rs"]
+mod exact_engine_selected;
+#[cfg(not(exact_app_calls))]
+use exact_engine_interim as exact_engine_selected;

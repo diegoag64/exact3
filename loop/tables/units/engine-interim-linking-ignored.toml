@@ -8,6 +8,6 @@ gate = false
 
 package = "exact-engine-interim"
 
-paths = ["engine/interim", "contract/cli/src/map.rs"]
+paths = ["engine/interim", "engine/calls/src/source.rs", "contract/cli/src/map.rs"]
 
 reason = "Optimized binary construction exceeds the blocking gate budget and checks reader and text measurer stripping with a retained development seed."

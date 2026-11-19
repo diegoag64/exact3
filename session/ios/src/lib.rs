@@ -14,6 +14,7 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
+mod carrier;
 mod design;
 mod edit;
 mod pool;
@@ -27,6 +28,8 @@ pub struct Ios {
     active: Option<build::Product>,
     retiring: Option<(String, i32)>,
     journal: Vec<replay::Entry>,
+    carrier: Option<carrier::Carrier>,
+    call_cursor: carrier::Exchange,
     kept_publications: Vec<(usize, Value)>,
     restored_capabilities: BTreeMap<Ticket, (CapabilityInfo, CapabilityInfo)>,
     source: Option<String>,
@@ -65,18 +68,28 @@ impl Ios {
     }
     /// Launch the app. Output and the lease live under `root/session`.
     pub fn launch(session: &str, app: &Path, root: &Path) -> Result<Self, String> {
-        Self::launch_on(session, app, root, || {
-            PathBuf::from(format!(
-                "/tmp/ex3-ios-{session}-{}-{}.sock",
-                std::process::id(),
-                exact_session_host::lease::now_ms()
-            ))
-        })
+        Self::launch_on(
+            session,
+            app,
+            root,
+            false,
+            exact_session::CarrierStarts::default(),
+            || {
+                PathBuf::from(format!(
+                    "/tmp/ex3-ios-{session}-{}-{}.sock",
+                    std::process::id(),
+                    exact_session_host::lease::now_ms()
+                ))
+            },
+        )
     }
+    /// Admitted plans with app sources select the calling engine and the session carrier.
     fn launch_on(
         session: &str,
         app: &Path,
         root: &Path,
+        disposable_device: bool,
+        starts_seen: exact_session::CarrierStarts,
         endpoint: impl FnOnce() -> PathBuf,
     ) -> Result<Self, String> {
         exact_session_host::stage::advance(root, "bundle assembly")?;
@@ -87,19 +100,20 @@ impl Ios {
         if !id.split('.').all(valid) {
             return Err("open ios: invalid app.id; repair ASCII labels in app.json".into());
         }
-        let (plan, map) =
-            contract::compile_path_mapped(&app.join("app.contract")).map_err(|e| e.to_string())?;
-        if let Some(name) = checked(Product::app_sources(&plan.encode()))?.first() {
-            let resource = plan.resources.iter().find(|r| plan.str(r.source) == name);
-            let resource = resource.ok_or("app source has no resource site")?;
-            let declared = map.declared(plan.str(resource.name));
-            let (file, site) = declared.ok_or("app source has no declared site")?;
-            let file = file.strip_prefix(app).unwrap_or(file).display();
-            let at = format!("{file}:{}:{}", site.line, site.col);
-            return Err(format!(
-                "open ios {id}: app-source `{name}` at {at}; supply an iOS app-source carrier"
-            ));
-        }
+        let plan = contract::compile_path(&app.join("app.contract")).map_err(|e| e.to_string())?;
+        checked(build::resident::check_styles(&plan))?;
+        let names = checked(Product::app_sources(&plan.encode()))?;
+        let carrier = if names.is_empty() {
+            None
+        } else {
+            let starts = exact_session::built_carrier()(app).map_err(|error| {
+                format!(
+                    "open ios {id}: app sources {} need a data carrier. {error}",
+                    names.join(", ")
+                )
+            })?;
+            Some(carrier::Carrier::new(starts, starts_seen))
+        };
         let out = root.join(session);
         fs::create_dir_all(&out).map_err(|e| e.to_string())?;
         let lease = out.join("lease.json");
@@ -110,9 +124,10 @@ impl Ios {
                 exact_session_host::stage::advance(root, name).map_err(Into::into)
             }))?;
             exact_session_host::stage::advance(root, "simulator lease")?;
-            let mut device = pool::Device::lease(holder, &product.identifier, |name| {
-                exact_session_host::stage::advance(root, name)
-            })?;
+            let mut device =
+                pool::Device::lease(holder, &product.identifier, disposable_device, |name| {
+                    exact_session_host::stage::advance(root, name)
+                })?;
             exact_apple_tool::simulator::record_lease(&lease, session, Some(&device.id))?;
             let socket = endpoint();
             if socket.exists() {
@@ -133,6 +148,8 @@ impl Ios {
                 active: None,
                 retiring: None,
                 journal: vec![],
+                carrier,
+                call_cursor: Default::default(),
                 kept_publications: vec![],
                 restored_capabilities: BTreeMap::new(),
                 source: None,
@@ -217,6 +234,7 @@ impl Ios {
         checked(stream.set_read_timeout(Some(Duration::from_secs(15))))?;
         checked(stream.set_write_timeout(Some(Duration::from_secs(15))))?;
         self.stream = Some(BufReader::new(stream));
+        self.call_cursor = Default::default();
         self.started_seed = seed.into();
         Ok(())
     }
@@ -360,6 +378,9 @@ impl Ios {
                 .ok_or("device closed")?
                 .stop(self.pid)?;
         }
+        if let Some(carrier) = self.carrier.as_mut() {
+            carrier.retire();
+        }
         self.pid = 0;
         self.stream = None;
         self.at = Revisions::default();
@@ -393,6 +414,9 @@ impl Ios {
         self.stream = None;
         let device = self.device.as_mut().ok_or("device already closed")?;
         checked(device.delete())?;
+        if let Some(carrier) = self.carrier.as_mut() {
+            carrier.retire();
+        }
         fs::remove_file(&self.lease).map_err(|e| e.to_string())?;
         let _ = fs::remove_file(&self.socket);
         self.device = None;
@@ -433,7 +457,7 @@ impl Host for Ios {
                 Record::SetToken { .. } => self.edit_token(record),
                 Record::SetStyle { .. } => self.edit_style(record, None, |_, answer, _| Ok(answer)),
                 Record::Close => self.close().map_err(refused),
-                _ => self.record_event(record),
+                _ => self.record_with_calls(record),
             }
         };
         Answer {

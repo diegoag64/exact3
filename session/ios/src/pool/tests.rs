@@ -85,6 +85,7 @@ impl Fixture {
                 Holder::current(name, Path::new("fixture")).unwrap(),
                 "host.app",
                 now,
+                false,
                 |_| Ok(()),
             )
             .unwrap()
@@ -123,6 +124,7 @@ fn pool_stage_acceptance_and_kept_boot_seed() {
             Holder::current("next", Path::new("app")).unwrap(),
             "next.app",
             4,
+            false,
             |s| {
                 stages.push(s.to_owned());
                 Ok(())
@@ -193,6 +195,7 @@ fn seeded_duplicate_session_and_unbounded_pool_are_refused() {
             Holder::current("third", Path::new("app")).unwrap(),
             "app",
             3,
+            true,
             |_| Ok(()),
         )
         .err()
@@ -241,6 +244,7 @@ fn seeded_foreign_device_and_forged_container_are_never_touched() {
             Holder::current("new", Path::new("app")).unwrap(),
             "app",
             IDLE_MS + 2,
+            false,
             |_| Ok(()),
         )
         .err()
@@ -308,6 +312,7 @@ fn an_unavailable_device_still_counts_toward_the_bound() {
             Holder::current("third", Path::new("app")).unwrap(),
             "app",
             3,
+            false,
             |_| Ok(())
         )
         .is_err());
@@ -327,6 +332,21 @@ fn last_close_recovers_an_interrupted_device_id_record() {
     assert_eq!(f.effects("delete"), 2);
     assert!(f.pool.rows().unwrap().is_empty());
     assert!(f.pool.registry.list().unwrap().is_empty());
+}
+
+#[test]
+fn a_test_creation_intent_without_an_id_cannot_adopt_a_same_name_device() {
+    let f = Fixture::new("test-intent");
+    let (mut row, claim) = f.take("previous", 1);
+    drop(claim);
+    let outside = std::mem::take(&mut row.id);
+    row.disposable = true;
+    f.pool.save(&row).unwrap();
+    let (mut next, mut claim) = f.take("next", 2);
+    assert_ne!(next.id, outside);
+    f.pool.release(&mut next, &mut claim, 3).unwrap();
+    assert!(f.pool.sim.0.borrow().devices.contains_key(&outside));
+    assert_eq!(f.effects("delete"), 1);
 }
 
 #[path = "../../tests/support/shard_list.rs"]
