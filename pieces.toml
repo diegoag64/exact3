@@ -1228,7 +1228,9 @@ interface = "store/api/src/lib.rs"
 check = "cargo test -p exact-store-web"
 seeded = "cargo test -p exact-store-web seeded_"
 ceiling = 3000
-grow = []
+grow = [
+    [-6, "Publish a freeze in one call and retain the split cut only as a test seed"],
+]
 
 [[piece]]
 path = "store/web-host"

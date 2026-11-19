@@ -521,36 +521,23 @@ fn callers_can_leave_all_slices_to_maintenance() {
     assert_eq!(store.get(&[3]), Ok(None));
 }
 
-const STALE_CUT: &str = "the freeze published a log for an older cut";
-
-fn freeze_between_commits(defect: Defect) -> Result<(), &'static str> {
+#[test]
+fn freeze_keeps_commits_that_arrive_before_the_host_opens_the_log() {
     let dir = Path::new("");
-    let mut driver = directory(TestHost::default(), defect);
+    let mut driver = Driver::new(TestHost::default());
     driver.inner.options.rewrite_floor = 1;
     let mut disk = driver.prepare(dir);
     let mut store = driver.inner.open(dir, 1).unwrap();
     let original = store.state;
     let row = |key| Batch::new([Operation::Put(vec![key], vec![key])]).unwrap();
     store.commit(&row(1), Durability::Strict).unwrap();
-    serve(&disk, &store, true);
     assert_eq!(store.maintain(), Ok(true));
-    assert!(store.prepared_log.is_some());
     assert_eq!(manifest::latest(&mut disk).unwrap().unwrap().1, original);
     store.commit(&row(2), Durability::Relaxed).unwrap();
-    assert_eq!(store.maintain(), Ok(true)); // Certifies the old log through row 2.
-    store.commit(&Batch::default(), Durability::Strict).unwrap();
-    assert_eq!(store.maintain(), Ok(true)); // Prepares the log for the later cut.
-    if store.state != original {
-        return Err(STALE_CUT);
-    }
-    let before = Driver::new(TestHost::with_disk(Files::from_image(
-        disk.crash().resolve("-").unwrap(),
-    )));
-    let old = before.open(dir, 1).unwrap();
-    assert_eq!(old.state.log, original.log);
-    assert_eq!(old.get(&[2]), Ok(Some(vec![2])));
-    assert_eq!(store.maintain(), Ok(true)); // Publishes the fresh log.
+    serve(&disk, &store, true);
+    assert_eq!(store.maintain(), Ok(true));
     assert_eq!(store.state.frozen, original.log);
+    store.commit(&row(3), Durability::Strict).unwrap();
     let after = Driver::new(TestHost::with_disk(Files::from_image(
         disk.crash().resolve("-").unwrap(),
     )));
@@ -558,21 +545,5 @@ fn freeze_between_commits(defect: Defect) -> Result<(), &'static str> {
     assert_eq!(reopened.state, store.state);
     assert_eq!(reopened.get(&[1]), Ok(Some(vec![1])));
     assert_eq!(reopened.get(&[2]), Ok(Some(vec![2])));
-    store.commit(&row(3), Durability::Strict).unwrap();
-    assert_eq!(store.get(&[3]), Ok(Some(vec![3])));
-    Ok(())
-}
-
-#[test]
-fn freeze_keeps_commits_that_move_its_cut_between_slices() {
-    assert_eq!(freeze_between_commits(Defect::None), Ok(()));
-}
-
-#[test]
-fn seeded_freeze_publishes_a_log_for_an_old_cut() {
-    assert_eq!(
-        freeze_between_commits(Defect::StalePreparedLog),
-        Err(STALE_CUT)
-    );
-    println!("{STALE_CUT}");
+    assert_eq!(reopened.get(&[3]), Ok(Some(vec![3])));
 }

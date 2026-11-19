@@ -14,7 +14,7 @@ const POINT: &str = "point lookup read more than one run block";
 const RANGE: &str = "200-row range read more than twenty run blocks";
 const COMMIT: &str = "strict commit below pressure exceeded six file calls";
 const OPEN: &str = "open exceeded its manifest, run metadata and log reads";
-const FLUSH: &str = "one maintenance slice flushed more than one file";
+const FLUSH: &str = "maintenance exceeded its flush budget";
 const SLICE_CALLS: &str = "maintenance exceeded its file call budget";
 const SLICE: &str = "maintenance wrote past its slice";
 const AMPLIFICATION: &str = "churn exceeded 16 bytes written per logical byte";
@@ -47,6 +47,18 @@ impl Slices {
         for _ in 0..65_536 {
             volume.serve(store);
             let prior = store.state.run;
+            let freeze = store.owes_work() && store.rewrite.is_none() && store.retired.is_none();
+            let budget = store.options.slice_bytes as u64;
+            let (flush_limit, write_limit, call_limit) = if freeze {
+                let flushes = 2 + u64::from(store.log.through != store.log.number);
+                (
+                    flushes,
+                    format::UNIT + manifest::MAX_BYTES as u64,
+                    7 + flushes,
+                )
+            } else {
+                (1, budget, 4 * (budget / (format::UNIT - 4)) + 11)
+            };
             let before = volume.counts.get();
             let start = Instant::now();
             let more = store.maintain().unwrap();
@@ -59,14 +71,13 @@ impl Slices {
             self.peak_bytes = self.peak_bytes.max(written);
             self.peak_calls = self.peak_calls.max(calls);
             self.peak_flushes = self.peak_flushes.max(flushes);
-            let budget = store.options.slice_bytes as u64;
-            if flushes > 1 {
+            if flushes > flush_limit {
                 return Err(FLUSH);
             }
-            if written > budget.max(format::UNIT) {
+            if written > write_limit {
                 return Err(SLICE);
             }
-            if calls > 4 * (budget / (format::UNIT - 4)) + 11 {
+            if calls > call_limit {
                 return Err(SLICE_CALLS);
             }
             if prior != store.state.run {

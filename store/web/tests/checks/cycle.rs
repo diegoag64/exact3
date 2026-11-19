@@ -107,10 +107,14 @@ fn schedule(
             } else {
                 Phase::Freeze
             };
+            let prior = (store.state, store.log.end, store.log.through);
             let before = driver.host.counts.get().total() as usize;
             driver.host.trace.replace(Some(Vec::new()));
             let result = store.maintain();
             let cuts = driver.host.trace.take().unwrap();
+            if phase == Phase::Freeze && result.is_err() {
+                assert_eq!((store.state, store.log.end, store.log.through), prior);
+            }
             let reclaimed = phase == Phase::Reclaim && store.retired.is_none();
             Slice {
                 phase,
@@ -201,6 +205,13 @@ fn seeded_commit_in_unnamed_log() {
         cycle_fault(Defect::UnnamedLog),
         Err(Finding::Rows(Phase::Commit))
     );
+}
+
+#[test]
+fn seeded_freeze_publishes_without_flushing_the_old_log() {
+    let result = cycle_fault(Defect::FreezeWithoutOldFlush);
+    println!("{result:?}");
+    assert_eq!(result, Err(Finding::Open(Phase::Freeze)));
 }
 
 #[test]

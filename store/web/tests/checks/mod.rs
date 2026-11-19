@@ -65,7 +65,8 @@ pub(super) enum Defect {
     BlockFlushOnly,
     TwoFlushSlice,
     ExtraTakeoverFlush,
-    StalePreparedLog,
+    StallFreeze,
+    FreezeWithoutOldFlush,
     SkipResumedRow,
 }
 

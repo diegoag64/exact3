@@ -138,7 +138,8 @@ pub struct WebStore<F> {
     run: Option<run::Run>,
     frozen: Rows,
     frozen_extent: u64,
-    prepared_log: Option<log::Log>,
+    #[cfg(test)]
+    prepared_cut: Option<u64>,
     rewrite: Option<Rewrite>,
     retired: Option<Retired>,
     options: Options,
@@ -403,7 +404,8 @@ impl<H: Host> WebDirectory<H> {
             run,
             frozen,
             frozen_extent,
-            prepared_log: None,
+            #[cfg(test)]
+            prepared_cut: None,
             finished_cursor: 0,
             options: self.options,
             commit_slice_limit: self.commit_slice_limit,

@@ -401,44 +401,37 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
             #[cfg(test)]
             self.defect,
         )?;
-        if self.prepared_log.is_none()
-            && !file_ready(
-                files,
-                file,
-                #[cfg(test)]
-                self.defect,
-            )?
-        {
+        if !file_ready(
+            files,
+            file,
+            #[cfg(test)]
+            self.defect,
+        )? {
             return Ok(Slice::Waiting);
         }
-        if self.log.through != self.log.number {
-            let end = boundary(self.log.end)?;
-            files.flush(old).map_err(file_error)?;
-            self.log.end = end;
-            self.log.through = self.log.number;
+        #[cfg(test)]
+        if self.defect == super::checks::Defect::StallFreeze
+            && self.prepared_cut.replace(self.log.number) != Some(self.log.number)
+        {
+            // Separate calls require a stable cut while commits can advance it.
             return Ok(Slice::More);
         }
-        let prepared = self.prepared_log.filter(|log| {
-            #[cfg(test)]
-            if self.defect == super::checks::Defect::StalePreparedLog {
-                return true;
-            }
-            log.number == self.log.number
-        });
-        let log = match prepared {
-            Some(log) => log,
-            _ => {
-                // A commit between slices can move the cut. The prepared log is
-                // still unnamed, so replacing its header cannot retire any record.
-                let log = log::initialize(files, file, self.state.epoch, self.log.number)?;
-                #[cfg(test)]
-                if self.defect == super::checks::Defect::TwoFlushSlice {
-                    files.flush(file).map_err(file_error)?;
-                }
-                self.prepared_log = Some(log);
-                return Ok(Slice::More);
-            }
+        let flush_old = self.log.through != self.log.number;
+        #[cfg(test)]
+        let flush_old = flush_old && self.defect != super::checks::Defect::FreezeWithoutOldFlush;
+        let end = if flush_old {
+            let end = boundary(self.log.end)?;
+            files.flush(old).map_err(file_error)?;
+            end
+        } else {
+            self.log.end
         };
+        let log = log::initialize(files, file, self.state.epoch, self.log.number)?;
+        #[cfg(test)]
+        if self.defect == super::checks::Defect::TwoFlushSlice {
+            files.flush(file).map_err(file_error)?;
+        }
+        // The header certifies this cut. Publish it before another append can move it.
         let publish_log = true;
         #[cfg(test)]
         let publish_log = publish_log && self.defect != super::checks::Defect::UnnamedLog;
@@ -453,10 +446,9 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         } else {
             self.slot
         };
-        self.prepared_log = None;
         self.rewrite = Some(Rewrite::new(output, self.log.number));
         self.frozen = std::mem::take(&mut self.rows);
-        self.frozen_extent = self.log.end;
+        self.frozen_extent = end;
         self.state = state;
         self.slot = slot;
         self.log = log;

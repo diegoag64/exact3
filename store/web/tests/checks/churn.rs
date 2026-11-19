@@ -13,7 +13,7 @@ pub(super) struct Volume {
 #[derive(Default)]
 struct FlushTrace {
     pending: BTreeMap<FileNumber, u64>,
-    last: Option<(FileNumber, u64)>,
+    flushed: Vec<(FileNumber, u64)>,
 }
 
 impl Volume {
@@ -117,7 +117,8 @@ impl FileLayer for Volume {
         }
         if let Some(trace) = &self.flush_trace {
             let mut trace = trace.borrow_mut();
-            trace.last = Some((file, trace.pending.remove(&file).unwrap_or(0)));
+            let bytes = trace.pending.remove(&file).unwrap_or(0);
+            trace.flushed.push((file, bytes));
         }
         Ok(())
     }
@@ -361,6 +362,179 @@ fn hourly_scheduled_commits_at_512000_rows() {
     );
 }
 
+const STALLED_FREEZE: &str = "the freeze did not publish on the first served call";
+
+fn interleaved_freeze(
+    rows: u32,
+    width: u32,
+    strict_every: u32,
+    cadence: u32,
+    defect: Defect,
+) -> Result<(), &'static str> {
+    let (mut store, volume) = settled_run(rows, 40, 300);
+    store.defect = defect;
+    let mut due = None;
+    let mut calls = 0;
+    let mut published = None;
+    let mut peak = 0;
+    let mut first_busy = None;
+    let mut busy = 0;
+    let mut run = store.state.run.unwrap();
+    let run_bytes = run.length;
+    let mut freezes = 0;
+    let mut rewrites = 0;
+    let start = Instant::now();
+    let attempts = if strict_every == 0 { 100_000 } else { 30_000 };
+    for commit in 1..=attempts {
+        let strict = strict_every != 0 && commit % strict_every == 0;
+        let batch = Batch::new((0..width).map(|i| {
+            let row = ((commit - 1) * width + i) % rows;
+            Operation::Put(key(row, 40), vec![42; 300])
+        }))
+        .unwrap();
+        let pressured = store.uncompacted() > store.options.backpressure_bytes;
+        let before = volume.counts.get();
+        let prior_number = store.log.number;
+        let started = pressured.then(Instant::now);
+        let result = store.commit(
+            &batch,
+            if strict {
+                Durability::Strict
+            } else {
+                Durability::Relaxed
+            },
+        );
+        if !pressured {
+            if result == Err(Refusal::Busy) {
+                return Err("a commit under the extent bound returned busy");
+            }
+            assert_eq!(result, Ok(()));
+            assert_eq!(
+                volume.counts.get().total() - before.total(),
+                5 + u64::from(strict)
+            );
+        } else if result == Err(Refusal::Busy) {
+            assert_eq!(store.log.number, prior_number);
+            let after = volume.counts.get();
+            let file_calls = after.total() - before.total();
+            let written = after.written_bytes - before.written_bytes;
+            let flushes = after.flushes - before.flushes;
+            let budget = store.options.slice_bytes as u64;
+            assert!(file_calls <= 4 + 4 * (budget / (format::UNIT - 4)) + 11);
+            assert!(written <= budget && flushes <= 3);
+            if first_busy.is_none() {
+                println!(
+                    "first busy: {rows} rows, width {width}, one call per {cadence} commits, attempt {commit} | {file_calls} file calls, {written} B written, {flushes} flushes, {:?}",
+                    started.unwrap().elapsed()
+                );
+            }
+            first_busy.get_or_insert(commit);
+            busy += 1;
+        } else {
+            assert_eq!(result, Ok(()));
+        }
+        peak = peak.max(store.uncompacted());
+        if store.owes_work() {
+            due.get_or_insert(commit);
+        }
+        if commit % cadence == 0 && (busy == 0 || published == Some(1)) {
+            volume.serve(&store);
+            let before = volume.counts.get();
+            let freeze_due =
+                store.owes_work() && store.rewrite.is_none() && store.retired.is_none();
+            let flush_old = store.log.through != store.log.number;
+            let call = Instant::now();
+            store.maintain().unwrap();
+            peak = peak.max(store.uncompacted());
+            if freeze_due {
+                if store.state.frozen.is_some() {
+                    published.get_or_insert(calls + 1);
+                    freezes += 1;
+                    let after = volume.counts.get();
+                    let flushes = 2 + u64::from(flush_old);
+                    assert_eq!(after.total() - before.total(), 7 + flushes);
+                    assert_eq!(after.flushes - before.flushes, flushes);
+                    assert_eq!(
+                        after.written_bytes - before.written_bytes,
+                        format::UNIT + manifest::MAX_BYTES as u64
+                    );
+                    if freezes == 1 {
+                        println!(
+                            "freeze call: {} file calls, {flushes} flushes, {:?}",
+                            7 + flushes,
+                            call.elapsed()
+                        );
+                    }
+                } else if published.is_some() {
+                    return Err(STALLED_FREEZE);
+                } else {
+                    calls += 1;
+                }
+            }
+        }
+        if store.state.run != Some(run) {
+            run = store.state.run.unwrap();
+            rewrites += 1;
+        }
+        if (strict_every != 1 && rewrites > 0)
+            || (busy != 0 && published != Some(1))
+            || commit == attempts
+        {
+            println!(
+                "interleaved freeze: {rows} rows, width {width}, strict every {strict_every}, one call per {cadence} commits | due {due:?}, published {published:?}, peak {peak} B, first busy {first_busy:?}, {busy} busy, {commit} attempts, run {run_bytes} B, {freezes} freezes, {rewrites} rewrites | {:?}",
+                start.elapsed()
+            );
+            return if published != Some(1) {
+                println!("{STALLED_FREEZE}");
+                Err(STALLED_FREEZE)
+            } else if rewrites == 0 {
+                Err("the replacement run did not publish within the attempt budget")
+            } else {
+                assert_eq!(store.get(&key(0, 40)), Ok(Some(vec![42; 300])));
+                Ok(())
+            };
+        }
+    }
+    unreachable!("the last attempt reports the schedule");
+}
+
+fn interleaved_freezes(rows: u32) {
+    let mut failures = Vec::new();
+    for (width, strict_every) in [(1, 1), (1, 0), (100, 20)] {
+        for cadence in [1, 2] {
+            if let Err(reason) =
+                interleaved_freeze(rows, width, strict_every, cadence, Defect::None)
+            {
+                failures.push((width, strict_every, cadence, reason));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{rows} rows: {failures:?}");
+}
+
+#[test]
+fn freezes_between_arriving_commits() {
+    for rows in [1_000, 64_000] {
+        interleaved_freezes(rows);
+    }
+}
+
+#[test]
+#[ignore = "interleaved freezes at 512,000 retained rows"]
+fn hourly_freezes_between_arriving_commits() {
+    interleaved_freezes(512_000);
+}
+
+#[test]
+fn seeded_arriving_commits_stall_a_split_freeze() {
+    for rows in [1_000, 64_000] {
+        assert_eq!(
+            interleaved_freeze(rows, 1, 1, 1, Defect::StallFreeze),
+            Err(STALLED_FREEZE)
+        );
+    }
+}
+
 fn disk_reading(volume: &Volume, rows: u32, key_len: usize, value_len: usize) {
     let disk = volume.bytes.borrow().values().map(Vec::len).sum::<usize>();
     let live = rows as usize * (key_len + value_len);
@@ -451,15 +625,16 @@ fn rewrite_flush_law(rows: u32, defect: Defect) -> Result<(), &'static str> {
         let calls = after.total() - before.total();
         let written = after.written_bytes - before.written_bytes;
         let flushes = after.flushes - before.flushes;
-        let flush = trace.borrow_mut().last.take();
-        assert_eq!(flushes, u64::from(flush.is_some()));
+        let flushed = std::mem::take(&mut trace.borrow_mut().flushed);
+        assert_eq!(flushes, flushed.len() as u64);
+        assert!(flushes <= if phase == "freeze" { 3 } else { 1 });
         assert!(calls <= 43 && written <= 32 * 1024);
         let work = phases.entry(phase).or_default();
         work.calls += calls;
         work.peak_calls = work.peak_calls.max(calls);
         work.peak_time = work.peak_time.max(elapsed);
         work.peak_write = work.peak_write.max(written);
-        if let Some((file, covered)) = flush {
+        for (file, covered) in flushed {
             work.peak_flush = work.peak_flush.max(covered);
             if Some(file) == run_file {
                 peak_run_flush = peak_run_flush.max(covered);
