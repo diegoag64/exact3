@@ -836,6 +836,12 @@ fn runs(c: &mut Cases) {
         with_run(&large, merged(&large, &[5]), &[&idle]),
         over(&many(), 9, &[5]),
     );
+    let packed = run_of(&[vec![put("a", "1"), put("bbbb", "2")]], 2 | (4 << 48), 9);
+    c.add(
+        "a run records a maximum key that is not a block's first key",
+        with_run(&packed, merged(&packed, &[5]), &[&idle]),
+        over(&rows(&[("a", "1"), ("bbbb", "2")]), 9, &[5]),
+    );
     let empty = run(&[], 9);
     assert_eq!(empty.bytes.len(), 52);
     let mut log = Log::new(7, 10);
@@ -968,6 +974,11 @@ fn runs(c: &mut Cases) {
                 9,
             ),
             Rule::RunBlock,
+        ),
+        (
+            "a maximum key length that is shorter than a key in the block",
+            run_of(&[block(&[("a", "1"), ("bbbb", "2")])], 2 | (1 << 48), 9),
+            Rule::RunFooter,
         ),
         (
             "a row count that is not its rows",

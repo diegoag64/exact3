@@ -474,6 +474,7 @@ fn pressure_seeds(seeds: u64, cycles: usize) {
         let mut driver = Driver::new(TestHost::default());
         driver.inner.options.backpressure_bytes = exact_store_api::MAX_BATCH_BYTES as u64 + 1;
         driver.inner.options.slice_bytes = 512 * 1024;
+        driver.inner = driver.inner.with_commit_slice_limit(64);
         let disk = driver.prepare(dir);
         let mut found = driver.inner.open(dir, 1).unwrap();
         let reference = exact_store_memory::Directories::default();
@@ -569,4 +570,139 @@ fn late_space_refusal_can_recover_the_whole_batch() {
         kept,
         "the fault model did not retain any whole refused write"
     );
+}
+
+const RESUMED_ROWS: &str = "a partial rewrite changed the reference view";
+
+fn compare_small_slices(rows: u8, defect: Defect) -> Result<usize, &'static str> {
+    let path = Path::new("resume");
+    let mut driver = Driver::new(TestHost::default());
+    driver.inner.options = Options {
+        rewrite_floor: 1,
+        slice_bytes: manifest::MAX_BYTES,
+        rewrite_ratio: NonZeroU64::new(1024).unwrap(),
+        ..Options::default()
+    };
+    let disk = driver.prepare(path);
+    let mut store = driver.open(path, 1).unwrap();
+    let memory = exact_store_memory::Directories::default();
+    let mut expected = memory.open(path, 1).unwrap();
+    let read = |store: &dyn Store| {
+        let mut rows = Vec::new();
+        store
+            .range(ALL, &mut |key, value| {
+                rows.push((key.to_vec(), value.to_vec()));
+                true
+            })
+            .map(|_| rows)
+    };
+    let compare = |actual: &WebStore<CountedFiles>, model: &dyn Store| {
+        if read(actual) == Ok(read(model).unwrap()) {
+            Ok(())
+        } else {
+            Err(RESUMED_ROWS)
+        }
+    };
+    let commit = |actual: &mut WebStore<CountedFiles>,
+                  expected: &mut exact_store_memory::Memory,
+                  ops: Vec<Operation>,
+                  mode| {
+        let batch = Batch::new(ops).unwrap();
+        assert_eq!(actual.commit(&batch, mode), Ok(()));
+        assert_eq!(expected.commit(&batch, mode), Ok(()));
+        compare(actual, expected)
+    };
+    let key = |i| vec![i; 40];
+    let put = |i, byte, size| Operation::Put(key(i), vec![byte; size]);
+    commit(
+        &mut store,
+        &mut expected,
+        (1..=rows)
+            .map(|i| put(i, i, if i == 2 { 5_003 } else { 300 }))
+            .collect(),
+        Durability::Strict,
+    )?;
+    let mut comparisons = 1;
+    for _ in 0..1536 {
+        serve(&disk, &store, true);
+        let owed = store.maintain().unwrap();
+        compare(&store, &expected)?;
+        comparisons += 1;
+        if !owed {
+            break;
+        }
+    }
+    let previous = store.state.run.unwrap();
+    commit(
+        &mut store,
+        &mut expected,
+        vec![put(1, 90, 300), Operation::Delete(key(3))],
+        Durability::Strict,
+    )?;
+    store.defect = defect;
+    comparisons += 1;
+    let mut resume_steps = 0;
+    let mut edits = 0;
+    let mut settled = false;
+    for _ in 0..1536 {
+        serve(&disk, &store, true);
+        let writing = store
+            .rewrite
+            .as_ref()
+            .is_some_and(|rewrite| rewrite.offset > 0 && rewrite.ready().is_none());
+        let owed = store.maintain().unwrap();
+        compare(&store, &expected)?;
+        comparisons += 1;
+        if writing {
+            resume_steps += 1;
+            if resume_steps % 11 == 0 && edits < 3 {
+                edits += 1;
+                commit(
+                    &mut store,
+                    &mut expected,
+                    vec![put(rows + edits, 91 + edits, 50)],
+                    if edits % 2 == 0 {
+                        Durability::Relaxed
+                    } else {
+                        Durability::Strict
+                    },
+                )?;
+                comparisons += 1;
+            }
+        }
+        if !owed {
+            settled = true;
+            break;
+        }
+    }
+    assert!(settled, "rewrite still owes work at the slice limit");
+    assert_ne!(store.state.run, Some(previous));
+    assert!(
+        resume_steps >= 32 && edits == 3,
+        "{resume_steps} resumed, {edits} interleaved"
+    );
+    driver.close(store).unwrap();
+    let store = driver.open(path, 2).unwrap();
+    compare(&store, &expected)?;
+    comparisons += 1;
+    println!("{rows} rows at a 132-byte slice: {comparisons} comparisons, {resume_steps} resumed slices, {edits} interleaved commits");
+    Ok(comparisons)
+}
+
+#[test]
+fn minimum_slices_match_the_reference_during_resume() {
+    for rows in [8, 64] {
+        assert!(compare_small_slices(rows, Defect::None).unwrap() >= 32);
+    }
+}
+
+#[test]
+fn seeded_partial_rewrite_loses_a_resumed_row() {
+    for rows in [8, 64] {
+        assert_eq!(
+            compare_small_slices(rows, Defect::SkipResumedRow),
+            Err(RESUMED_ROWS)
+        );
+        println!("{rows} rows: {RESUMED_ROWS}");
+    }
 }

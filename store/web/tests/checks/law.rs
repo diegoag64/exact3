@@ -85,7 +85,8 @@ fn measure(rows: u32, defect: Defect) -> Result<(), &'static str> {
     assert_eq!(
         counts.get(),
         Calls {
-            lengths: 3,
+            // The known manifests and live log, plus the two requested numbers.
+            lengths: 5,
             ..Calls::default()
         }
     );

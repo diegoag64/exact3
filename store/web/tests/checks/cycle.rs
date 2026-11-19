@@ -27,8 +27,21 @@ struct Cut {
     views: Vec<View>,
 }
 
-fn put(key: u8, bytes: usize) -> Operation {
-    Operation::Put(vec![key], vec![key; bytes])
+fn key(byte: u8) -> Vec<u8> {
+    vec![byte; 40]
+}
+
+fn put(byte: u8, bytes: usize) -> Operation {
+    Operation::Put(key(byte), vec![byte; bytes])
+}
+
+fn starting_rows() -> impl Iterator<Item = (Vec<u8>, Value)> {
+    (1..=7).map(|byte| {
+        (
+            key(byte),
+            vec![byte; if byte == 1 || byte == 7 { 5_003 } else { 1_500 }],
+        )
+    })
 }
 
 fn write(store: &mut impl Store, edits: impl IntoIterator<Item = Operation>, mode: Durability) {
@@ -51,12 +64,14 @@ fn source() -> Image {
     let mut store = directory.inner.open(Path::new(DIR), 1).unwrap();
     write(
         &mut store,
-        [put(1, 10), put(2, 1_500), put(3, 1_500)],
+        starting_rows().map(|(key, value)| Operation::Put(key, value)),
         Durability::Strict,
     );
     for _ in 0..10 {
         serve(&disk, &store, true);
         if !store.maintain().unwrap() {
+            assert!(store.run.as_ref().unwrap().blocks.len() >= 5);
+            assert_eq!(store.get(&key(1)), Ok(Some(vec![1; 5_003])));
             // Keep unused preopened files out of the reusable contents.
             return disk.crash().resolve("-").unwrap();
         }
@@ -87,12 +102,12 @@ impl Verification {
             driver.close(first).unwrap();
             let mut second = driver.open(dir, 1).map_err(|_| Finding::Open(cut.phase))?;
             assert_eq!(found, rows(&second).unwrap());
-            write(&mut second, [put(9, 3)], Durability::Strict);
+            write(&mut second, [put(12, 3)], Durability::Strict);
             let image = driver.prepare(dir).crash().resolve("-").unwrap();
             let fresh = Driver::new(TestHost::with_disk(Files::from_image(image)));
             let reopened = fresh.open(dir, 1).unwrap();
             let mut expected = found;
-            expected.insert(vec![9], vec![9; 3]);
+            expected.insert(key(12), vec![12; 3]);
             assert_eq!(rows(&reopened), Ok(expected));
         }
         Ok(count)
@@ -114,23 +129,34 @@ fn schedule(
     driver.inner.options.slice_bytes = 1200;
     let dir = Path::new(DIR);
     let mut store = driver.open(dir, 1).unwrap();
+    let mut accepted: View = starting_rows().collect();
+    let replacement = vec![90; 6_503];
     write(
         &mut store,
-        [Operation::Delete(vec![1]), put(4, 600)],
+        [
+            Operation::Put(key(1), replacement.clone()),
+            Operation::Delete(key(2)),
+            put(8, 600),
+        ],
         Durability::Strict,
     );
-    let mut accepted: View = [
-        (vec![2], vec![2; 1_500]),
-        (vec![3], vec![3; 1_500]),
-        (vec![4], vec![4; 600]),
-    ]
-    .into_iter()
-    .collect();
+    accepted.insert(key(1), replacement);
+    accepted.remove(&key(2));
+    accepted.insert(key(8), vec![8; 600]);
     let mut views = vec![accepted.clone()];
-    write(&mut store, [put(5, 20)], Durability::Relaxed);
-    accepted.insert(vec![5], vec![5; 20]);
+    probe(
+        Cut {
+            phase: Phase::Commit,
+            crash: disk.crash(),
+            views: views.clone(),
+        },
+        None,
+    )?;
+    write(&mut store, [put(9, 20)], Durability::Relaxed);
+    accepted.insert(key(9), vec![9; 20]);
     views.push(accepted.clone());
-    for slice in 0..24 {
+    let mut interleaved = 0;
+    for _ in 0..96 {
         serve(&disk, &store, false);
         let phase = if store.retired.is_some() {
             Phase::Reclaim
@@ -187,29 +213,37 @@ fn schedule(
                 )?;
             }
         }
-        if slice == 0 {
-            write(&mut store, [put(6, 20)], Durability::Strict);
-            accepted.insert(vec![6], vec![6; 20]);
+        if store.state.frozen.is_none() || interleaved == 2 {
+            if phase == Phase::Reclaim && store.retired.is_none() {
+                assert_eq!(interleaved, 2);
+                assert!(fail_at.is_none(), "scheduled refusal did not occur");
+                return Ok(());
+            }
+            continue;
+        }
+        if interleaved == 0 {
+            write(
+                &mut store,
+                [Operation::Delete(key(1)), put(10, 20)],
+                Durability::Strict,
+            );
+            accepted.remove(&key(1));
+            accepted.insert(key(10), vec![10; 20]);
             views = vec![accepted.clone()];
-        } else if slice == 1 {
-            write(&mut store, [put(7, 20)], Durability::Relaxed);
-            accepted.insert(vec![7], vec![7; 20]);
+        } else {
+            write(&mut store, [put(11, 20)], Durability::Relaxed);
+            accepted.insert(key(11), vec![11; 20]);
             views.push(accepted.clone());
         }
-        if slice <= 1 {
-            probe(
-                Cut {
-                    phase: Phase::Commit,
-                    crash: disk.crash(),
-                    views: views.clone(),
-                },
-                None,
-            )?;
-        }
-        if phase == Phase::Reclaim && store.retired.is_none() {
-            assert!(fail_at.is_none(), "scheduled refusal did not occur");
-            return Ok(());
-        }
+        interleaved += 1;
+        probe(
+            Cut {
+                phase: Phase::Commit,
+                crash: disk.crash(),
+                views: views.clone(),
+            },
+            None,
+        )?;
     }
     panic!("cycle failed to settle");
 }

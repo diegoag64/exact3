@@ -8,6 +8,8 @@ const POINT: &str = "point lookup read more than one run block";
 const RANGE: &str = "200-row range read more than three run blocks";
 const COMMIT: &str = "strict commit below pressure exceeded six file calls";
 const OPEN: &str = "open exceeded its manifest, run metadata and log reads";
+const FLUSH: &str = "one maintenance slice flushed more than one file";
+const SLICE_CALLS: &str = "maintenance exceeded its file call budget";
 const SLICE: &str = "maintenance wrote past its slice";
 const AMPLIFICATION: &str = "churn exceeded 16 bytes written per logical byte";
 
@@ -18,7 +20,10 @@ fn batch(keys: std::ops::Range<u32>, byte: u8) -> Batch {
 #[derive(Default)]
 struct Slices {
     publications: usize,
+    slices: usize,
     peak_bytes: u64,
+    peak_calls: u64,
+    peak_flushes: u64,
     peak_time: Duration,
 }
 
@@ -32,14 +37,27 @@ impl Slices {
         for _ in 0..4096 {
             serve(disk, store, true);
             let prior = store.state.run;
-            let before = driver.host.counts.get().written_bytes;
+            let before = driver.host.counts.get();
             let start = Instant::now();
             let more = store.maintain().unwrap();
             self.peak_time = self.peak_time.max(start.elapsed());
-            let written = driver.host.counts.get().written_bytes - before;
+            let after = driver.host.counts.get();
+            let flushes = after.flushes - before.flushes;
+            let written = after.written_bytes - before.written_bytes;
+            let calls = after.total() - before.total();
+            self.slices += 1;
             self.peak_bytes = self.peak_bytes.max(written);
-            if written > driver.options.slice_bytes as u64 + format::UNIT {
+            self.peak_calls = self.peak_calls.max(calls);
+            self.peak_flushes = self.peak_flushes.max(flushes);
+            let budget = driver.options.slice_bytes as u64;
+            if flushes > 1 {
+                return Err(FLUSH);
+            }
+            if written > budget.max(format::UNIT) {
                 return Err(SLICE);
+            }
+            if calls > 4 * (budget / (format::UNIT - 4)) + 11 {
+                return Err(SLICE_CALLS);
             }
             if prior != store.state.run {
                 self.publications += 1;
@@ -126,13 +144,37 @@ fn law(rows: u32, defect: Defect) -> Result<(), &'static str> {
         range_reads = range_reads.max(read.reads);
     }
 
+    let blocks = &store.run.as_ref().unwrap().blocks;
+    for reverse in [false, true] {
+        for (limit, visited, reads) in [(1, 1, 1), (usize::MAX, 314, 2)] {
+            counts.set(Calls::default());
+            let mut delivered = 0;
+            store
+                .range(
+                    Range {
+                        lo: Bound::Included(&blocks[0].first),
+                        hi: Bound::Excluded(&blocks[2].first),
+                        reverse,
+                        limit,
+                    },
+                    &mut |_, _| {
+                        delivered += 1;
+                        true
+                    },
+                )
+                .unwrap();
+            assert_eq!(delivered, visited);
+            assert_eq!((counts.get().total(), counts.get().reads), (reads, reads));
+        }
+    }
+
     // Give the commit work to defer, while remaining below the pressure bound.
     let trigger = driver
         .options
         .rewrite_floor
         .max(file.length / driver.options.rewrite_ratio.get());
     let mut added = 0;
-    while store.uncompacted() <= trigger {
+    while store.log.record_bytes <= trigger {
         let end = (added + BATCH).min(rows);
         assert!(end > added);
         store
@@ -192,7 +234,7 @@ fn law(rows: u32, defect: Defect) -> Result<(), &'static str> {
         .rewrite_floor
         .max(store.state.run.unwrap().length / driver.options.rewrite_ratio.get());
     let extra = (trigger
-        .saturating_sub(store.uncompacted())
+        .saturating_sub(store.log.record_bytes)
         .saturating_sub(4096)
         / (ENTRY + 1))
         .min(rows.into()) as u32;
@@ -207,49 +249,62 @@ fn law(rows: u32, defect: Defect) -> Result<(), &'static str> {
     let live = store.live();
     let run = store.state.run.unwrap();
     let log_bytes = disk.clone().len(live).unwrap();
+    // Capture identical replay input for both epochs, including the relaxed appends.
+    disk.clone().flush(live).unwrap();
     let run_image = disk.crash().resolve("-").unwrap();
     let footer = &run_image[&run.number][run.length as usize - 32..];
     let index_at = format::u64_at(footer, 0).unwrap();
     let index_len = format::u32_at(footer, 8).unwrap() as usize;
     driver.close(store).unwrap();
-    if matches!(defect, Defect::ExtraRunReadOnOpen) {
-        driver.inner.defect = defect;
-    }
-    let counts = &driver.host.counts;
-    counts.set(Calls::default());
-    driver.host.read_trace.replace(Some(Vec::new()));
-    let open_time = Instant::now();
-    let store = driver.inner.open(dir, 1).unwrap();
-    let open_wall = open_time.elapsed();
-    let open = counts.get();
-    let mut run_reads = Vec::new();
-    let mut replay_bytes = 0;
-    for (file, offset, size) in driver.host.read_trace.take().unwrap() {
-        if file == run.number {
-            run_reads.push((offset, size));
-        } else if file == live {
-            replay_bytes += size as u64;
-        } else if file > 1 {
+    println!("{rows} rows | get: {} block, {point_time:?} | range: {range_reads} blocks, {range_time:?} | strict: {} calls, {strict_time:?} | slices: {} calls to maintain, peak {} file calls, {} B, {} flush, {:?} | churn: {} cycles, {churn_bytes} B + {charged_padding} B padding, {amplification:.3} B/B, {churn_wall:?}",
+        point.reads, strict.total(), churn.slices + initial.slices,
+        churn.peak_calls.max(initial.peak_calls), churn.peak_bytes.max(initial.peak_bytes),
+        churn.peak_flushes.max(initial.peak_flushes), churn.peak_time.max(initial.peak_time),
+        churn.publications);
+    let mut openings = Vec::new();
+    for epoch in [1, 2] {
+        let host = TestHost::with_disk(Files::from_image(run_image.clone()));
+        let fresh = directory(host, defect);
+        let counts = &fresh.host.counts;
+        fresh.host.read_trace.replace(Some(Vec::new()));
+        let open_time = Instant::now();
+        let store = fresh.inner.open(dir, epoch).unwrap();
+        let open_wall = open_time.elapsed();
+        let open = counts.get();
+        let mut run_reads = Vec::new();
+        let mut replay_bytes = 0;
+        for (file, offset, size) in fresh.host.read_trace.take().unwrap() {
+            if file == run.number {
+                run_reads.push((offset, size));
+            } else if file == live {
+                replay_bytes += size as u64;
+            } else if file > 1 {
+                return Err(OPEN);
+            }
+        }
+        let publish = u64::from(epoch == 2);
+        if run_reads != [(0, 16), (run.length - 32, 32), (index_at, index_len)]
+            || replay_bytes > 2 * log_bytes
+            || (open.lengths, open.writes, open.flushes) != (4, publish, 1 + publish)
+            || open.written_bytes != publish * manifest::MAX_BYTES as u64
+            || open.read_bytes > 264 + 48 + index_len as u64 + 2 * log_bytes
+            || open.trims > 2
+        {
             return Err(OPEN);
         }
+        assert_eq!(store.get(&0u32.to_be_bytes()), Ok(Some(vec![42; 16])));
+        assert_eq!(store.state.epoch, epoch);
+        let memtable: usize = store
+            .rows
+            .map
+            .iter()
+            .map(|(key, value)| key.len() + value.as_ref().map_or(0, Vec::len))
+            .sum();
+        println!("{rows} rows | open epoch {epoch}: {} file calls, {} B read, {} B written, {} flushes, {open_wall:?} | logs: {log_bytes} B, memtable: {memtable} B",
+            open.total(), open.read_bytes, open.written_bytes, open.flushes);
+        openings.push((open.read_bytes, memtable));
     }
-    if run_reads != [(0, 16), (run.length - 32, 32), (index_at, index_len)]
-        || replay_bytes > 2 * log_bytes
-        || (open.lengths, open.writes, open.flushes) != (4, 0, 1)
-        || open.read_bytes > 264 + 48 + index_len as u64 + 2 * log_bytes
-    {
-        return Err(OPEN);
-    }
-    assert_eq!(store.get(&0u32.to_be_bytes()), Ok(Some(vec![42; 16])));
-    let memtable = store
-        .rows
-        .map
-        .iter()
-        .map(|(key, value)| key.len() + value.as_ref().map_or(0, Vec::len))
-        .sum::<usize>();
-    println!("{rows} rows | get: {} block, {point_time:?} | range: {range_reads} blocks, {range_time:?} | strict: {} calls, {strict_time:?} | peak slice: {} B, {:?} | open: {} calls, {} B, {open_wall:?} | logs: {log_bytes} B, memtable: {memtable} B | churn: {} cycles, {churn_bytes} B + {charged_padding} B padding, {amplification:.3} B/B, {churn_wall:?}",
-        point.reads, strict.total(), churn.peak_bytes.max(initial.peak_bytes),
-        churn.peak_time.max(initial.peak_time), open.total(), open.read_bytes, churn.publications);
+    assert_eq!(openings[0], openings[1]);
     Ok(())
 }
 
@@ -275,6 +330,8 @@ fn seeded_excess_run_work() {
             (Defect::BelowBoundMaintenance, COMMIT),
             (Defect::ExtraRunReadOnOpen, OPEN),
             (Defect::OversizeSlice, SLICE),
+            (Defect::TwoFlushSlice, FLUSH),
+            (Defect::ExtraTakeoverFlush, OPEN),
             (Defect::RewriteTooSoon, AMPLIFICATION),
         ] {
             let found = law(rows, defect);

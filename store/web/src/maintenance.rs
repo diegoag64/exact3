@@ -1,4 +1,4 @@
-use super::format::{damage, file_error, header, Checksum, ENTRY_HEADER, UNIT};
+use super::format::{boundary, damage, file_error, header, Checksum, ENTRY_HEADER, UNIT};
 use super::run::{self, Block, BlockBuilder, Cursor, Run};
 use super::{advance, log, publish, required_writer, Rows, WebStore};
 use exact_store_api::Refusal;
@@ -17,6 +17,8 @@ pub(crate) struct Rewrite {
     pub(crate) offset: u64,
     last: u64,
     rows: u64,
+    max_key: usize,
+    flushed: bool,
     stage: Stage,
     after: Vec<u8>,
     cursor: Cursor,
@@ -34,6 +36,8 @@ impl Rewrite {
             file,
             last,
             rows: 0,
+            max_key: 0,
+            flushed: false,
             offset: 0,
             stage: Stage::Rows,
             after: Vec::new(),
@@ -70,6 +74,13 @@ impl Rewrite {
         } else {
             budget
         };
+        #[cfg(test)]
+        if defect == super::checks::Defect::SkipResumedRow
+            && self.written > 0
+            && self.written < self.pending.len()
+        {
+            self.cursor.advance();
+        }
         let mut output = budget;
         let mut input = budget;
         let after = self.after.clone();
@@ -142,6 +153,7 @@ impl Rewrite {
                             continue;
                         }
                         self.block.push(key, value);
+                        self.max_key = self.max_key.max(key.len());
                         self.rows = self.rows.checked_add(1).ok_or(Refusal::Full)?;
                     }
                     let charge = ENTRY_HEADER
@@ -174,7 +186,8 @@ impl Rewrite {
                     index_at,
                     index_len,
                 } => {
-                    let (footer, checksum) = run::footer(index_at, index_len, self.rows, self.last);
+                    let (footer, checksum) =
+                        run::footer(index_at, index_len, self.rows, self.max_key, self.last);
                     self.stage = Stage::Ready { checksum };
                     self.pending = footer;
                 }
@@ -197,7 +210,7 @@ impl Rewrite {
 }
 
 pub(crate) struct Retired {
-    files: [Option<FileNumber>; 2],
+    pub(crate) files: [Option<FileNumber>; 2],
     rows: Rows,
     blocks: Vec<Block>,
 }
@@ -231,14 +244,26 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         if self.defect == super::checks::Defect::RewriteTooSoon && self.log.end > UNIT {
             return true;
         }
-        let run = self.run.as_ref().map_or(0, |run| run.file.length);
         self.rewrite.is_some()
             || self.retired.is_some()
-            || self.log.end.saturating_sub(UNIT)
-                > self
-                    .options
-                    .rewrite_floor
-                    .max(run / self.options.rewrite_ratio.get())
+            || self.uncompacted() > self.options.backpressure_bytes
+            || self.record_rewrite_due()
+    }
+
+    pub(crate) fn record_rewrite_due(&self) -> bool {
+        let run = self.run.as_ref().map_or(0, |run| run.file.length);
+        let record_bytes = self.log.record_bytes;
+        #[cfg(test)]
+        let record_bytes = if self.defect == super::checks::Defect::PaddedTrigger {
+            self.log.end.saturating_sub(UNIT)
+        } else {
+            record_bytes
+        };
+        record_bytes
+            > self
+                .options
+                .rewrite_floor
+                .max(run / self.options.rewrite_ratio.get())
     }
 
     pub(crate) fn uncompacted(&self) -> u64 {
@@ -263,12 +288,11 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         }
         if let Some(retired) = &mut self.retired {
             if retired.slice(self.options.slice_bytes) {
-                let present = self.files.get_mut().present();
-                self.quota.refresh(&present);
-                self.requests.finished.retain(|file| present.contains(file));
+                let finished = retired.files;
+                self.prune_finished()?;
                 self.requests
                     .finished
-                    .extend(retired.files.into_iter().flatten());
+                    .extend(finished.into_iter().flatten());
                 self.retired = None;
             }
             return Ok(if self.owes_work() {
@@ -278,20 +302,7 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
             });
         }
         if self.rewrite.is_none() {
-            if self.requests.needed.len() != 2 {
-                return Err(Refusal::Full);
-            }
-            let file = self.requests.needed[0];
-            if !file_ready(
-                self.files.get_mut(),
-                file,
-                #[cfg(test)]
-                self.defect,
-            )? {
-                return Ok(Slice::Waiting);
-            }
-            self.freeze(file)?;
-            return Ok(Slice::More);
+            return self.freeze_step();
         }
         let rewrite = self.rewrite.as_mut().expect("rewrite present");
         let files = self.files.get_mut();
@@ -328,8 +339,34 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         Ok(Slice::More)
     }
 
-    fn freeze(&mut self, file: FileNumber) -> Result<(), Refusal> {
-        let output = self.requests.needed[1];
+    fn prune_finished(&mut self) -> Result<(), Refusal> {
+        let finished = &mut self.requests.finished;
+        let count = finished.len();
+        if count == 0 {
+            return Ok(());
+        }
+        // Each publication can add two finished files. Probe at most two older ones.
+        let mut absent = [None; 2];
+        let files = self.files.get_mut();
+        let probes = count.min(absent.len());
+        for (offset, missing) in absent.iter_mut().take(probes).enumerate() {
+            let index = (self.finished_cursor + offset) % count;
+            if super::space::present_length(files, finished[index])?.is_none() {
+                *missing = Some(index);
+            }
+        }
+        absent.sort_unstable();
+        for index in absent.into_iter().flatten().rev() {
+            self.quota.forget_removed(finished.swap_remove(index));
+        }
+        self.finished_cursor = (self.finished_cursor + probes) % finished.len().max(1);
+        Ok(())
+    }
+
+    fn freeze_step(&mut self) -> Result<Slice, Refusal> {
+        let [file, output] = self.requests.needed[..] else {
+            return Err(Refusal::Full);
+        };
         let next = output.checked_add(1).ok_or(Refusal::Full)?;
         let old = self.live();
         let state = super::Manifest {
@@ -344,9 +381,44 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
             #[cfg(test)]
             self.defect,
         )?;
-        // The split is evidence that the old log's entire prefix was flushed.
-        files.flush(old).map_err(file_error)?;
-        let log = log::initialize(files, file, self.state.epoch, self.log.number)?;
+        if self.prepared_log.is_none()
+            && !file_ready(
+                files,
+                file,
+                #[cfg(test)]
+                self.defect,
+            )?
+        {
+            return Ok(Slice::Waiting);
+        }
+        if self.log.through != self.log.number {
+            let end = boundary(self.log.end)?;
+            files.flush(old).map_err(file_error)?;
+            self.log.end = end;
+            self.log.through = self.log.number;
+            return Ok(Slice::More);
+        }
+        let prepared = self.prepared_log.filter(|log| {
+            #[cfg(test)]
+            if self.defect == super::checks::Defect::StalePreparedLog {
+                return true;
+            }
+            log.number == self.log.number
+        });
+        let log = match prepared {
+            Some(log) => log,
+            _ => {
+                // A commit between slices can move the cut. The prepared log is
+                // still unnamed, so replacing its header cannot retire any record.
+                let log = log::initialize(files, file, self.state.epoch, self.log.number)?;
+                #[cfg(test)]
+                if self.defect == super::checks::Defect::TwoFlushSlice {
+                    files.flush(file).map_err(file_error)?;
+                }
+                self.prepared_log = Some(log);
+                return Ok(Slice::More);
+            }
+        };
         let publish_log = true;
         #[cfg(test)]
         let publish_log = publish_log && self.defect != super::checks::Defect::UnnamedLog;
@@ -361,6 +433,7 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         } else {
             self.slot
         };
+        self.prepared_log = None;
         self.rewrite = Some(Rewrite::new(output, self.log.number));
         self.frozen = std::mem::take(&mut self.rows);
         self.frozen_extent = self.log.end;
@@ -369,11 +442,11 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         self.log = log;
         self.requests.needed = vec![output];
         self.requests.needed.extend(upcoming(next, false));
-        Ok(())
+        Ok(Slice::More)
     }
 
     fn publish_run(&mut self, file: run::File) -> Result<(), Refusal> {
-        let rewrite = self.rewrite.as_ref().expect("rewrite ready");
+        let rewrite = self.rewrite.as_mut().expect("rewrite ready");
         let next = self
             .state
             .next
@@ -392,11 +465,15 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
             #[cfg(test)]
             self.defect,
         )?;
-        let flush = true;
-        #[cfg(test)]
-        let flush = flush && self.defect != super::checks::Defect::RunBeforeFlush;
-        if flush {
-            files.flush(file.number).map_err(file_error)?;
+        if !rewrite.flushed {
+            let flush = true;
+            #[cfg(test)]
+            let flush = flush && self.defect != super::checks::Defect::RunBeforeFlush;
+            if flush {
+                files.flush(file.number).map_err(file_error)?;
+            }
+            rewrite.flushed = true;
+            return Ok(());
         }
         let slot = publish(
             files,
@@ -413,6 +490,7 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         let run = self.run.replace(Run {
             file,
             blocks: rewrite.blocks,
+            max_key: rewrite.max_key,
         });
         self.retired = Some(Retired {
             files: [self.state.frozen, self.state.run.map(|run| run.number)],

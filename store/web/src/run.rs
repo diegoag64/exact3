@@ -1,7 +1,7 @@
 use crate::format::{
     checksum, damage, decode_entry, encode_entry, file_error, kind, u32_at, u64_at, word,
 };
-use exact_store_api::{validate_key, Bound, Range, Refusal, MAX_BATCH_BYTES};
+use exact_store_api::{validate_key, Bound, Range, Refusal, MAX_BATCH_BYTES, MAX_KEY_BYTES};
 use exact_store_files::{FileLayer, FileNumber};
 
 pub(crate) const BLOCK_BYTES: usize = 4096;
@@ -10,6 +10,7 @@ const FOOTER: usize = 32;
 const CHECKSUM: usize = 4;
 use crate::format::ENTRY_HEADER;
 const INDEX_HEADER: usize = 14;
+const ROW_BITS: u32 = 48;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct File {
@@ -21,6 +22,7 @@ pub(crate) struct File {
 pub(crate) struct Run {
     pub(crate) file: File,
     pub(crate) blocks: Vec<Block>,
+    pub(crate) max_key: usize,
 }
 
 pub(crate) struct Block {
@@ -54,7 +56,7 @@ impl Run {
         files
             .read(file.number, footer_at, &mut footer)
             .map_err(file_error)?;
-        let (index_at, index_length, rows) = (|| {
+        let (index_at, index_length, shape) = (|| {
             let index_at = u64_at(&footer, 0)?;
             let index_length = u32_at(&footer, 8)?;
             if u32_at(&footer, 28)? != file.checksum
@@ -78,9 +80,29 @@ impl Run {
             .read(file.number, index_at, &mut index)
             .map_err(file_error)?;
         let index = payload(&index, true).ok_or_else(|| damage("run index checksum failed"))?;
+        let rows = shape & ((1 << ROW_BITS) - 1);
+        let max_key = (shape >> ROW_BITS) as usize;
         let blocks = decode_index(index, index_at, rows)
             .ok_or_else(|| damage("run index failed validation"))?;
-        Ok(Self { file, blocks })
+        let max_key = if rows != 0 && max_key == 0 {
+            MAX_KEY_BYTES
+        } else {
+            max_key
+        };
+        if max_key > MAX_KEY_BYTES || blocks.iter().any(|block| block.first.len() > max_key) {
+            return Err(damage("run maximum key length is invalid"));
+        }
+        Ok(Self {
+            file,
+            blocks,
+            max_key,
+        })
+    }
+
+    pub(crate) fn data_bytes(&self) -> u64 {
+        self.blocks
+            .last()
+            .map_or(0, |block| block.offset + u64::from(block.length) - HEADER)
     }
 
     pub(crate) fn block_for(&self, key: &[u8]) -> Option<usize> {
@@ -254,11 +276,19 @@ pub(crate) fn append_checksum(bytes: &mut Vec<u8>) -> u32 {
     crc
 }
 
-pub(crate) fn footer(index_at: u64, index_len: u32, rows: u64, last: u64) -> (Vec<u8>, u32) {
+pub(crate) fn footer(
+    index_at: u64,
+    index_len: u32,
+    rows: u64,
+    max_key: usize,
+    last: u64,
+) -> (Vec<u8>, u32) {
     let mut bytes = Vec::with_capacity(FOOTER);
     bytes.extend(index_at.to_le_bytes());
     bytes.extend(index_len.to_le_bytes());
-    bytes.extend(rows.to_le_bytes());
+    // The index has a 32-bit byte length, so 48 bits suffice for the row count.
+    let shape = rows | ((max_key as u64) << ROW_BITS);
+    bytes.extend(shape.to_le_bytes());
     bytes.extend(last.to_le_bytes());
     let crc = append_checksum(&mut bytes);
     (bytes, crc)

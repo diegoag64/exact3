@@ -21,12 +21,13 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::num::NonZeroU64;
 use std::path::Path;
+use std::rc::Rc;
 
 pub trait Host {
     type Files: FileLayer + FileInventory;
 
     /// Acquires the directory's already-open file handles under host exclusion.
-    /// The file layer sees handles opened later and reports a current inventory.
+    /// The file layer sees handles opened later. Its inventory may be a snapshot at open.
     fn files(&self, dir: &Path) -> Result<Self::Files, Refusal>;
     /// Claims this epoch for the lifetime of the file handles, or returns Busy
     /// if another live handle to the directory already claims it.
@@ -55,8 +56,9 @@ impl Default for Options {
 }
 
 pub struct WebDirectory<H> {
-    host: H,
+    host: Rc<H>,
     options: Options,
+    commit_slice_limit: usize,
     #[cfg(test)]
     defect: checks::Defect,
 }
@@ -64,8 +66,9 @@ pub struct WebDirectory<H> {
 impl<H> WebDirectory<H> {
     pub fn new(host: H) -> Self {
         Self {
-            host,
+            host: Rc::new(host),
             options: Options::default(),
+            commit_slice_limit: 1,
             #[cfg(test)]
             defect: checks::Defect::None,
         }
@@ -86,6 +89,12 @@ impl<H> WebDirectory<H> {
             options,
             ..Self::new(host)
         })
+    }
+    /// Limits the maintenance slices one pressured commit may run. The default
+    /// is one. Zero leaves all maintenance to the caller.
+    pub fn with_commit_slice_limit(mut self, limit: usize) -> Self {
+        self.commit_slice_limit = limit;
+        self
     }
 }
 
@@ -108,6 +117,15 @@ impl From<Refusal> for OpenFailure {
 struct Rows {
     map: BTreeMap<Vec<u8>, Option<Value>>,
     put_bytes: u64,
+    key_lengths: BTreeMap<usize, usize>,
+}
+
+impl Rows {
+    fn max_key(&self) -> usize {
+        self.key_lengths
+            .last_key_value()
+            .map_or(0, |(&length, _)| length)
+    }
 }
 
 pub struct WebStore<F> {
@@ -119,12 +137,15 @@ pub struct WebStore<F> {
     run: Option<run::Run>,
     frozen: Rows,
     frozen_extent: u64,
+    prepared_log: Option<log::Log>,
     rewrite: Option<Rewrite>,
     retired: Option<Retired>,
     options: Options,
+    commit_slice_limit: usize,
     stopped: Option<Refusal>,
     requests: Requests,
-    quota: space::Quota,
+    finished_cursor: usize,
+    quota: space::Quota<F>,
     backpressure_count: u64,
     #[cfg(test)]
     defect: checks::Defect,
@@ -207,11 +228,10 @@ impl<H: Host> WebDirectory<H> {
         Ok(requests(&present, &[], live))
     }
 
-    pub fn open_checked(
-        &self,
-        dir: &Path,
-        epoch: Epoch,
-    ) -> Result<WebStore<H::Files>, OpenFailure> {
+    pub fn open_checked(&self, dir: &Path, epoch: Epoch) -> Result<WebStore<H::Files>, OpenFailure>
+    where
+        H: 'static,
+    {
         let mut files = self.host.files(dir)?;
         let present = files.present();
         if !present.contains(&0) || !present.contains(&1) {
@@ -250,8 +270,8 @@ impl<H: Host> WebDirectory<H> {
             .copied()
             .filter(|&file| file > 1 && file != live && !state.names(file))
             .collect();
-        let allowance = self.host.allowance(&files);
-        let quota = space::Quota::open(&mut files, allowance, &finished)?;
+        let host = Rc::clone(&self.host);
+        let quota = space::Quota::open(&mut files, move |files| host.allowance(files), &finished)?;
         let run = state
             .run
             .map(|file| run::Run::open(&mut files, file, state.first - 1))
@@ -292,7 +312,7 @@ impl<H: Host> WebDirectory<H> {
             frozen = rows;
         }
         let head = log::head(&mut files, live, state.log.is_none())?;
-        let (log, rows) = if let Some(head) = head {
+        let (log, rows, stopped) = if let Some(head) = head {
             self.check_epoch(epoch, head.epoch)?;
             if head.first != first {
                 return Err(damage("live log starts at the wrong commit").into());
@@ -307,18 +327,18 @@ impl<H: Host> WebDirectory<H> {
                 #[cfg(test)]
                 self.defect,
             )?;
-            (
-                log::repair(
-                    &mut files,
-                    live,
-                    head.extent,
-                    keep,
-                    log,
-                    #[cfg(test)]
-                    self.defect,
-                )?,
-                rows,
-            )
+            match log::repair(
+                &mut files,
+                live,
+                head.extent,
+                keep,
+                log,
+                #[cfg(test)]
+                self.defect,
+            )? {
+                Some(log) => (log, rows, None),
+                None => (log, rows, Some(Refusal::Full)),
+            }
         } else {
             let bootstrap_epoch = 0;
             #[cfg(test)]
@@ -344,9 +364,12 @@ impl<H: Host> WebDirectory<H> {
             (
                 log::initialize(&mut files, live, bootstrap_epoch, 0)?,
                 Rows::default(),
+                None,
             )
         };
-        if epoch != state.epoch || state.log.is_none() {
+        if stopped.is_none() && (epoch != state.epoch || state.log.is_none()) {
+            #[cfg(test)]
+            let takeover = epoch > state.epoch && state.log.is_some();
             state = advance(state, epoch, Some(live))?;
             slot = publish(
                 &mut files,
@@ -355,8 +378,20 @@ impl<H: Host> WebDirectory<H> {
                 #[cfg(test)]
                 self.defect,
             )?;
+            #[cfg(test)]
+            if takeover && self.defect == checks::Defect::ExtraTakeoverFlush {
+                files.flush(slot).map_err(file_error)?;
+            }
         }
         let rewrite = state.frozen.map(|_| Rewrite::new(next, first - 1));
+        let requests = if stopped.is_none() {
+            Requests {
+                needed: upcoming(next, state.frozen.is_some()),
+                finished,
+            }
+        } else {
+            Requests::default()
+        };
         Ok(WebStore {
             quota,
             backpressure_count: 0,
@@ -368,14 +403,14 @@ impl<H: Host> WebDirectory<H> {
             run,
             frozen,
             frozen_extent,
+            prepared_log: None,
+            finished_cursor: 0,
             options: self.options,
+            commit_slice_limit: self.commit_slice_limit,
             rewrite,
             retired: None,
-            stopped: None,
-            requests: Requests {
-                needed: upcoming(next, state.frozen.is_some()),
-                finished,
-            },
+            stopped,
+            requests,
             #[cfg(test)]
             defect: self.defect,
         })
@@ -433,7 +468,7 @@ fn fence(requested: Epoch, recorded: Epoch) -> Result<(), Refusal> {
     Ok(())
 }
 
-impl<H: Host> StoreDirectory for WebDirectory<H> {
+impl<H: Host + 'static> StoreDirectory for WebDirectory<H> {
     type Handle = WebStore<H::Files>;
 
     fn open(&self, dir: &Path, epoch: Epoch) -> Result<Self::Handle, Refusal> {
@@ -490,6 +525,20 @@ fn apply<'a>(rows: &mut Rows, entries: impl IntoIterator<Item = (&'a [u8], Optio
             .flatten();
         rows.put_bytes -= space::put_bytes(key, prior.as_deref());
         rows.put_bytes += space::put_bytes(key, value);
+        match (prior.is_some(), value.is_some()) {
+            (false, true) => *rows.key_lengths.entry(key.len()).or_default() += 1,
+            (true, false) => {
+                let count = rows
+                    .key_lengths
+                    .get_mut(&key.len())
+                    .expect("counted key length");
+                *count -= 1;
+                if *count == 0 {
+                    rows.key_lengths.remove(&key.len());
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -526,7 +575,7 @@ fn append_error(error: exact_store_files::Refusal) -> Refusal {
 
 impl<F: FileLayer + FileInventory> WebStore<F> {
     fn live(&self) -> FileNumber {
-        self.state.log.expect("open store has a live log")
+        self.state.log.unwrap_or(self.state.next - 1)
     }
 
     fn check_writer(&mut self) -> Result<(), Refusal> {
@@ -550,7 +599,7 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         let live = self.live();
         let files = self.files.get_mut();
         let number = self.log.number.checked_add(1).ok_or(Refusal::Full)?;
-        let (bytes, crc) = log::encode(batch, &self.log, number);
+        let (bytes, crc, record_bytes) = log::encode(batch, &self.log, number);
         let end = self
             .log
             .end
@@ -577,6 +626,7 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         }
         self.log = log::Log {
             end: next,
+            record_bytes: self.log.record_bytes + record_bytes,
             number,
             through,
             previous: crc,
@@ -625,21 +675,39 @@ impl<F: FileLayer + FileInventory> Store for WebStore<F> {
         if self.defect == checks::Defect::BelowBoundMaintenance && self.owes_work() {
             self.maintenance_step(false)?;
         }
-        while self.uncompacted() > self.options.backpressure_bytes {
-            match self.maintenance_step(true) {
-                Ok(Slice::Waiting) => return Err(Refusal::Busy),
-                Ok(Slice::More | Slice::Idle) => waited = true,
-                Err(Refusal::Full) => {
-                    let refusal = Refusal::HostFailure(
-                        "space ran out during maintenance; reopen before retrying the commit"
-                            .into(),
-                    );
-                    self.stopped = Some(refusal.clone());
-                    return Err(refusal);
+        let flush_only = durability == Durability::Strict && batch.entries().next().is_none();
+        #[cfg(test)]
+        let flush_only = flush_only && self.defect != checks::Defect::BlockFlushOnly;
+        if !flush_only {
+            let limit = self.commit_slice_limit;
+            #[cfg(test)]
+            let limit = if self.defect == checks::Defect::UnboundedCommit {
+                usize::MAX
+            } else {
+                limit
+            };
+            for _ in 0..limit {
+                if self.uncompacted() <= self.options.backpressure_bytes {
+                    break;
                 }
-                Err(error) => return Err(error),
+                match self.maintenance_step(true) {
+                    Ok(Slice::Waiting) => return Err(Refusal::Busy),
+                    Ok(Slice::More | Slice::Idle) => waited = true,
+                    Err(Refusal::Full) => {
+                        let refusal = Refusal::HostFailure(
+                            "space ran out during maintenance; reopen before retrying the commit"
+                                .into(),
+                        );
+                        self.stopped = Some(refusal.clone());
+                        return Err(refusal);
+                    }
+                    Err(error) => return Err(error),
+                }
+                self.reserve(reservation)?;
             }
-            self.reserve(reservation)?;
+            if self.uncompacted() > self.options.backpressure_bytes {
+                return Err(Refusal::Busy);
+            }
         }
         let result = self.append(batch, durability);
         #[cfg(test)]

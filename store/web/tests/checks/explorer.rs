@@ -27,6 +27,15 @@ impl<const DEFECT: u8> Subject for SubjectStore<DEFECT> {
         };
         let store =
             directory(TestHost::with_disk(files), defect).open_checked(Path::new(""), epoch);
+        // The explorer models writer admission. A readable stopped handle
+        // still refused to open a writer.
+        let store = store.and_then(|store| match store.stopped {
+            Some(refusal) => Err(OpenFailure {
+                refusal,
+                during_repair: true,
+            }),
+            None => Ok(store),
+        });
         store.map(Self).map_err(|failure| {
             let error = match failure.refusal {
                 Refusal::CannotRecover(_) => return OpenError::CannotRecover,
@@ -509,4 +518,82 @@ fn seeded_first_epoch_published_before_its_log_flush() {
             recorded: 9
         })
     );
+}
+
+fn full_repair(full_extension: bool, defect: Defect) -> Result<(), &'static str> {
+    let dir = Path::new("");
+    let source = Driver::new(TestHost::default());
+    let mut handle = source.open(dir, 1).unwrap();
+    let batch = Batch::new([Operation::Put(vec![1], vec![7])]).unwrap();
+    handle.commit(&batch, Durability::Strict).unwrap();
+    let mut disk = source.prepare(dir);
+    if !full_extension {
+        disk.truncate(2, 2 * format::UNIT).unwrap();
+        disk.flush(2).unwrap();
+    }
+    let image = disk.crash().resolve("-").unwrap();
+    let control = Driver::new(TestHost::with_disk(Files::from_image(image.clone())));
+    control.open(dir, 2).unwrap();
+    let calls = control.host.counts.get().total();
+
+    let disk = Files::from_image(image.clone());
+    let driver = directory(TestHost::with_disk(disk.clone()), defect);
+    let before = disk.crash();
+    disk.fail_at(
+        calls as usize - if full_extension { 3 } else { 2 },
+        FileRefusal::NoSpace,
+    );
+    let mut handle = match driver.open(dir, 2) {
+        Ok(handle) => handle,
+        Err(Refusal::Full) => return Err("space refusal during safe repair hid a readable store"),
+        Err(error) => panic!("unexpected open refusal: {error}"),
+    };
+    assert_eq!(driver.host.counts.get().writes, 0);
+    assert_eq!(handle.get(&[1]), Ok(Some(vec![7])));
+    assert_eq!(
+        handle.get_many(&[&[1], &[2]]),
+        Ok(vec![Some(vec![7]), None])
+    );
+    let mut rows = Vec::new();
+    handle
+        .range(ALL, &mut |key, value| {
+            rows.push((key.to_vec(), value.to_vec()));
+            true
+        })
+        .unwrap();
+    assert_eq!(rows, [(vec![1], vec![7])]);
+    let calls = driver.host.counts.get();
+    assert_eq!(
+        handle.commit(&Batch::default(), Durability::Strict),
+        Err(Refusal::Full)
+    );
+    assert_eq!(handle.maintain(), Err(Refusal::Full));
+    assert_eq!(driver.host.counts.get(), calls);
+    assert_eq!(disk.crash(), before);
+    driver.close(handle).unwrap();
+    assert_eq!(driver.open(dir, 1).unwrap().get(&[1]), Ok(Some(vec![7])));
+    Ok(())
+}
+
+#[test]
+fn safe_repair_on_a_full_disk_still_opens_for_reads() {
+    for full_extension in [false, true] {
+        assert_eq!(
+            full_repair(full_extension, Defect::None),
+            Ok(()),
+            "zero extension refused: {full_extension}"
+        );
+    }
+}
+
+#[test]
+fn seeded_safe_repair_hides_a_readable_store() {
+    for full_extension in [false, true] {
+        let reason = "space refusal during safe repair hid a readable store";
+        assert_eq!(
+            full_repair(full_extension, Defect::HideFullRepair),
+            Err(reason)
+        );
+        println!("{reason}, zero extension refused: {full_extension}");
+    }
 }

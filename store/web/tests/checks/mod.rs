@@ -1,3 +1,4 @@
+mod churn;
 mod conformance;
 mod cycle;
 mod explorer;
@@ -48,6 +49,19 @@ pub(super) enum Defect {
     RewriteTooSoon,
     InventoryReadiness,
     PrematureEpoch,
+    StaleSpace,
+    StaleQuota,
+    HideFullRepair,
+    WideReservation,
+    StaleAllowance,
+    DeleteReservation,
+    PaddedTrigger,
+    UnboundedCommit,
+    BlockFlushOnly,
+    TwoFlushSlice,
+    ExtraTakeoverFlush,
+    StalePreparedLog,
+    SkipResumedRow,
 }
 
 type Writers = Rc<RefCell<BTreeSet<Epoch>>>;
@@ -278,9 +292,10 @@ impl StoreDirectory for Driver {
 fn directory(host: TestHost, defect: Defect) -> Driver {
     Driver {
         inner: WebDirectory {
-            host,
+            host: Rc::new(host),
             defect,
             options: Options::default(),
+            commit_slice_limit: 1,
         },
     }
 }

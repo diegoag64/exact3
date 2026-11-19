@@ -560,7 +560,7 @@ fn run(bytes: &[u8], manifest: &Manifest, rows: &mut Rows, seed: Seed) -> Result
     let footer = footer_at.and_then(|at| bytes.get(at..)).and_then(sealed);
     let fields =
         footer.and_then(|f| Some((u64_at(f, 0)?, u32_at(f, 8)?, u64_at(f, 12)?, u64_at(f, 20)?)));
-    let (Some(footer_at), Some((index_at, index_len, count, last))) = (footer_at, fields) else {
+    let (Some(footer_at), Some((index_at, index_len, shape, last))) = (footer_at, fields) else {
         return refuse(Rule::RunFooter);
     };
     if u64::try_from(bytes.len()) != Ok(manifest.run_len)
@@ -578,7 +578,9 @@ fn run(bytes: &[u8], manifest: &Manifest, rows: &mut Rows, seed: Seed) -> Result
     else {
         return refuse(Rule::RunIndex);
     };
+    let (count, max_key) = (shape & (u64::MAX >> 16), shape >> 48);
     let (mut at, mut found) = (16usize, 0u64);
+    let mut longest = 0;
     let mut greatest: Option<Vec<u8>> = None;
     while !index.is_empty() {
         let entry = (|| {
@@ -612,6 +614,7 @@ fn run(bytes: &[u8], manifest: &Manifest, rows: &mut Rows, seed: Seed) -> Result
             let Some(value) = value.filter(|_| greatest.as_deref().is_none_or(|g| g < key)) else {
                 return refuse(Rule::RunBlock);
             };
+            longest = longest.max(key.len() as u64);
             rows.insert(key.to_vec(), value.to_vec());
             greatest = Some(key.to_vec());
             found += 1;
@@ -621,7 +624,7 @@ fn run(bytes: &[u8], manifest: &Manifest, rows: &mut Rows, seed: Seed) -> Result
     if at != index_at {
         return refuse(Rule::RunIndex);
     }
-    if found != count {
+    if found != count || (max_key != 0 && max_key != longest) {
         return refuse(Rule::RunFooter);
     }
     Ok(last)

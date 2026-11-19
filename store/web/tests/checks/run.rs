@@ -83,7 +83,7 @@ fn run_writer_matches_the_format() {
     let offset = bytes.len() as u64;
     crate::run::append_checksum(&mut index);
     bytes.extend(&index);
-    bytes.extend(crate::run::footer(offset, index.len() as u32, 1, 1).0);
+    bytes.extend(crate::run::footer(offset, index.len() as u32, 1, 0, 1).0);
     assert_eq!(bytes, *image_with_run()[&3]);
 }
 

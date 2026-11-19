@@ -13,6 +13,7 @@ const MAX_ENTRIES: usize = MAX_BATCH_BYTES * 7;
 #[derive(Clone, Copy)]
 pub(crate) struct Log {
     pub(crate) end: u64,
+    pub(crate) record_bytes: u64,
     pub(crate) number: u64,
     pub(crate) through: u64,
     pub(crate) previous: u32,
@@ -75,13 +76,14 @@ pub(crate) fn initialize(
     files.flush(file).map_err(file_error)?;
     Ok(Log {
         end: UNIT,
+        record_bytes: 0,
         number,
         through: number,
         previous: checksum(&[&first]),
     })
 }
 
-pub(crate) fn encode(batch: &Batch, log: &Log, number: u64) -> (Vec<u8>, u32) {
+pub(crate) fn encode(batch: &Batch, log: &Log, number: u64) -> (Vec<u8>, u32, u64) {
     let length: usize = batch
         .entries()
         .map(|(key, value)| 6 + key.len() + value.map_or(0, <[u8]>::len))
@@ -98,9 +100,10 @@ pub(crate) fn encode(batch: &Batch, log: &Log, number: u64) -> (Vec<u8>, u32) {
     }
     let crc = checksum(&[&bytes]);
     bytes.extend(crc.to_le_bytes());
+    let record_bytes = bytes.len() as u64;
     let first = (UNIT - log.end % UNIT) as usize;
     if bytes.len() <= first {
-        return (bytes, crc);
+        return (bytes, crc, record_bytes);
     }
     let extra = (bytes.len() - first).div_ceil(PAGE - 8) * 8;
     let mut framed = Vec::with_capacity(bytes.len() + extra);
@@ -109,7 +112,7 @@ pub(crate) fn encode(batch: &Batch, log: &Log, number: u64) -> (Vec<u8>, u32) {
         framed.extend([0; 8]);
         framed.extend(part);
     }
-    (framed, crc)
+    (framed, crc, record_bytes)
 }
 
 struct Reader<'a, F> {
@@ -252,6 +255,7 @@ pub(crate) fn validate(
     };
     let mut log = Log {
         end: UNIT,
+        record_bytes: 0,
         number: head.first - 1,
         through: head.first - 1,
         previous: head.previous,
@@ -286,6 +290,7 @@ pub(crate) fn validate(
         super::apply(&mut rows, edits);
         log = Log {
             end: record.end,
+            record_bytes: log.record_bytes + (PREFIX + record.prefix.length + 4) as u64,
             number: record.prefix.number,
             through: record.prefix.through,
             previous: record.crc,
@@ -328,7 +333,7 @@ pub(crate) fn repair(
     keep: u64,
     mut log: Log,
     #[cfg(test)] defect: super::checks::Defect,
-) -> Result<Log, OpenFailure> {
+) -> Result<Option<Log>, OpenFailure> {
     let aligned = boundary(log.end)?;
     let repair = |error| OpenFailure {
         refusal: file_error(error),
@@ -337,15 +342,26 @@ pub(crate) fn repair(
     if extent > keep {
         files.truncate(file, keep).map_err(repair)?;
     }
-    if aligned != keep {
-        files.truncate(file, aligned).map_err(repair)?;
+    let certification = (|| {
+        if aligned != keep {
+            files.truncate(file, aligned)?;
+        }
+        files.flush(file)
+    })();
+    match certification {
+        Ok(()) => {}
+        #[cfg(test)]
+        Err(FileRefusal::NoSpace) if defect == super::checks::Defect::HideFullRepair => {
+            return Err(repair(FileRefusal::NoSpace));
+        }
+        Err(FileRefusal::NoSpace) => return Ok(None),
+        Err(error) => return Err(repair(error)),
     }
-    files.flush(file).map_err(repair)?;
     log.end = aligned;
     #[cfg(test)]
     if defect == super::checks::Defect::StaleOpenThrough {
-        return Ok(log);
+        return Ok(Some(log));
     }
     log.through = log.number;
-    Ok(log)
+    Ok(Some(log))
 }

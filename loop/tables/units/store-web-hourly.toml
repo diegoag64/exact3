@@ -1,7 +1,7 @@
 check = "cargo test --release -p exact-store-web -- --ignored --nocapture"
-measured_ms = 38980
-budget_ms = 78000
-readings_ms = [38980, 36997, 36581, 36637, 36637]
+measured_ms = 131825
+budget_ms = 263700
+readings_ms = [129801, 130871, 131825, 130224, 131140]
 
 gate = false
 
@@ -11,4 +11,4 @@ package = "exact-store-web"
 
 block_on_dependency_change = true
 
-reason = "The explorer runs 64 generated scripts with higher search limits. The reference checks 200 scripts and 24 pressure scripts, and the run law reaches 512,000 rows."
+reason = "The explorer runs 64 generated scripts with higher search limits. The reference checks 200 scripts and 24 pressure scripts. The grouped law and both one-row strict churn shapes reach 512,000 rows."

@@ -1,29 +1,48 @@
-use crate::format::{file_error, ENTRY_HEADER, UNIT};
+use crate::format::{boundary, file_error, ENTRY_HEADER, UNIT};
 use crate::manifest::MAX_BYTES;
 use crate::WebStore;
-use exact_store_api::{Batch, Durability, Refusal, Space, MAX_KEY_BYTES};
-use exact_store_files::{FileInventory, FileLayer, FileNumber};
+use exact_store_api::{Batch, Durability, Refusal, Space};
+use exact_store_files::{FileInventory, FileLayer, FileNumber, Refusal as FileRefusal};
+use std::collections::BTreeMap;
 
-pub(crate) struct Quota {
+pub(crate) fn present_length(
+    files: &mut impl FileLayer,
+    file: FileNumber,
+) -> Result<Option<u64>, Refusal> {
+    match files.len(file) {
+        Ok(length) => Ok(Some(length)),
+        Err(FileRefusal::NotFound) => Ok(None),
+        Err(error) => Err(file_error(error)),
+    }
+}
+
+type Allowance<F> = Box<dyn Fn(&F) -> Option<u64>>;
+
+pub(crate) struct Quota<F> {
     allowance: Option<u64>,
-    retired: Vec<(FileNumber, u64)>,
+    ask: Option<Allowance<F>>,
+    retired: BTreeMap<FileNumber, u64>,
     retired_bytes: u64,
 }
 
-impl Quota {
+impl<F: FileLayer> Quota<F> {
     pub(crate) fn open(
-        files: &mut impl FileLayer,
-        allowance: Option<u64>,
+        files: &mut F,
+        ask: impl Fn(&F) -> Option<u64> + 'static,
         finished: &[FileNumber],
     ) -> Result<Self, Refusal> {
+        let allowance = ask(files);
         let mut quota = Self {
             allowance,
-            retired: Vec::new(),
+            ask: allowance.map(|_| Box::new(ask) as Allowance<F>),
+            retired: BTreeMap::new(),
             retired_bytes: 0,
         };
         if allowance.is_some() {
             for &file in finished {
-                quota.retire(file, files.len(file).map_err(file_error)?);
+                if let Some(length) = present_length(files, file)? {
+                    quota.retire(file, length);
+                }
             }
         }
         Ok(quota)
@@ -31,18 +50,29 @@ impl Quota {
 
     pub(crate) fn retire(&mut self, file: FileNumber, bytes: u64) {
         if self.allowance.is_some() {
-            self.retired.push((file, bytes));
+            self.retired.insert(file, bytes);
             self.retired_bytes = self.retired_bytes.saturating_add(bytes);
         }
     }
 
-    pub(crate) fn refresh(&mut self, present: &[FileNumber]) {
-        self.retired.retain(|(file, _)| present.contains(file));
-        self.retired_bytes = self
-            .retired
-            .iter()
-            .map(|(_, bytes)| *bytes)
-            .fold(0, u64::saturating_add);
+    pub(crate) fn forget_removed(&mut self, file: FileNumber) {
+        if let Some(length) = self.retired.remove(&file) {
+            self.retired_bytes = self.retired_bytes.saturating_sub(length);
+        }
+    }
+
+    fn refresh(&mut self, files: &mut impl FileLayer) -> Result<(), Refusal> {
+        let mut still_held = BTreeMap::new();
+        let mut bytes = 0u64;
+        for &file in self.retired.keys() {
+            if let Some(length) = present_length(files, file)? {
+                still_held.insert(file, length);
+                bytes = bytes.saturating_add(length);
+            }
+        }
+        self.retired = still_held;
+        self.retired_bytes = bytes;
+        Ok(())
     }
 }
 
@@ -52,30 +82,36 @@ pub(crate) fn put_bytes(key: &[u8], value: Option<&[u8]>) -> u64 {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Reservation {
-    append: u64,
+    record: u64,
     puts: u64,
+    max_key: usize,
+    strict: bool,
 }
 
 impl Reservation {
     fn new(batch: &Batch, durability: Durability) -> Self {
-        let (edits, puts) = batch.entries().fold((0, 0), |(edits, puts), (key, value)| {
-            let put = put_bytes(key, value);
-            let edit = if value.is_some() {
-                put
-            } else {
-                (ENTRY_HEADER + key.len()) as u64
-            };
-            (edits + edit, puts + put)
-        });
-        let record = edits + 32;
-        let append = record
-            + 8 * record.div_ceil(UNIT - 8)
-            + if durability == Durability::Strict {
-                UNIT - 1
-            } else {
-                0
-            };
-        Self { append, puts }
+        let mut reservation = Self {
+            record: 32,
+            puts: 0,
+            max_key: 0,
+            strict: durability == Durability::Strict,
+        };
+        for (key, value) in batch.entries() {
+            reservation.record += (ENTRY_HEADER + key.len() + value.map_or(0, <[u8]>::len)) as u64;
+            reservation.puts += put_bytes(key, value);
+            if value.is_some() {
+                reservation.max_key = reservation.max_key.max(key.len());
+            }
+        }
+        reservation
+    }
+
+    fn end(self, start: u64) -> Result<u64, Refusal> {
+        let first = UNIT - start % UNIT;
+        let frames = self.record.saturating_sub(first).div_ceil(UNIT - 8);
+        start
+            .checked_add(self.record + 8 * frames)
+            .ok_or(Refusal::Full)
     }
 }
 
@@ -89,36 +125,94 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         if self.defect == crate::checks::Defect::IgnoreAllowance {
             return Ok(());
         }
-        let (Some(allowance), Some(Reservation { append, puts })) =
-            (self.quota.allowance, reservation)
-        else {
+        let (Some(allowance), Some(reservation)) = (self.quota.allowance, reservation) else {
             return Ok(());
         };
-        let run = self.run.as_ref().map_or(0, |run| run.file.length);
-        let data = run
+        let log_only = reservation.puts == 0;
+        #[cfg(test)]
+        let log_only = log_only && self.defect != crate::checks::Defect::DeleteReservation;
+        let end = reservation.end(self.log.end)?;
+        let charge = if log_only {
+            let disk = self.file_space()?.disk;
+            let live = self.live();
+            let length = self.files.get_mut().len(live).map_err(file_error)?;
+            disk.saturating_add(end.saturating_sub(length))
+        } else {
+            self.rewrite_charge(reservation, end)?
+        };
+        let retired = if log_only {
+            0
+        } else {
+            self.quota.retired_bytes
+        };
+        if charge.saturating_add(retired) <= allowance {
+            return Ok(());
+        }
+        #[cfg(test)]
+        let ask = self.defect != crate::checks::Defect::StaleAllowance;
+        #[cfg(not(test))]
+        let ask = true;
+        if ask {
+            self.quota.allowance = self
+                .quota
+                .ask
+                .as_ref()
+                .and_then(|ask| ask(self.files.get_mut()));
+        }
+        let Some(allowance) = self.quota.allowance else {
+            return Ok(());
+        };
+        if !log_only && charge.saturating_add(self.quota.retired_bytes) > allowance {
+            #[cfg(test)]
+            if self.defect == crate::checks::Defect::StaleQuota {
+                return Err(Refusal::Full);
+            }
+            self.quota.refresh(self.files.get_mut())?;
+        }
+        let retired = if log_only {
+            0
+        } else {
+            self.quota.retired_bytes
+        };
+        if charge.saturating_add(retired) > allowance {
+            return Err(Refusal::Full);
+        }
+        Ok(())
+    }
+
+    fn rewrite_charge(&self, reservation: Reservation, end: u64) -> Result<u64, Refusal> {
+        let (run, retained_data, retained_key) = self.run.as_ref().map_or((0, 0, 0), |run| {
+            (run.file.length, run.data_bytes(), run.max_key)
+        });
+        let data = retained_data
             .saturating_add(self.frozen.put_bytes)
             .saturating_add(self.rows.put_bytes)
-            .saturating_add(puts);
+            .saturating_add(reservation.puts);
+        let key = retained_key
+            .max(self.frozen.max_key())
+            .max(self.rows.max_key())
+            .max(reservation.max_key);
+        #[cfg(test)]
+        let key = if self.defect == crate::checks::Defect::WideReservation {
+            exact_store_api::MAX_KEY_BYTES
+        } else {
+            key
+        };
         // Each pair of consecutive blocks needs at least 4,092 data bytes.
         let blocks = 2 * (data / (UNIT - 4)) + 2;
         let output = data
-            .saturating_add(blocks * (MAX_KEY_BYTES as u64 + 18))
+            .saturating_add(blocks * (key as u64 + 18))
             .saturating_add(52);
-        let charge = (2 * MAX_BYTES as u64 + UNIT)
-            .saturating_add(self.log.end)
+        let end = if reservation.strict {
+            boundary(end)?
+        } else {
+            end
+        };
+        Ok((2 * MAX_BYTES as u64 + UNIT)
+            .saturating_add(end)
             .saturating_add(self.frozen_extent)
             .saturating_add(run)
-            .saturating_add(output)
-            .saturating_add(append);
-        if charge.saturating_add(self.quota.retired_bytes) > allowance {
-            if !self.quota.retired.is_empty() {
-                self.quota.refresh(&self.files.get_mut().present());
-            }
-            if charge.saturating_add(self.quota.retired_bytes) > allowance {
-                return Err(Refusal::Full);
-            }
-        }
-        Ok(())
+            .saturating_add(output))
     }
 
     pub(crate) fn file_space(&self) -> Result<Space, Refusal> {
@@ -127,8 +221,28 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
             allowance: self.quota.allowance,
             ..Space::default()
         };
-        for number in files.present() {
-            let length = files.len(number).map_err(file_error)?;
+        let mut numbers = files.present();
+        numbers.extend([0, 1, self.live()]);
+        numbers.extend(self.state.frozen);
+        numbers.extend(self.state.run.map(|run| run.number));
+        numbers.extend(self.requests.needed.iter().copied());
+        numbers.extend(self.requests.finished.iter().copied());
+        numbers.extend(
+            self.retired
+                .iter()
+                .flat_map(|retired| retired.files)
+                .flatten(),
+        );
+        numbers.sort_unstable();
+        numbers.dedup();
+        for number in numbers {
+            #[cfg(test)]
+            if self.defect == crate::checks::Defect::StaleSpace {
+                files.len(number).map_err(file_error)?;
+            }
+            let Some(length) = present_length(&mut *files, number)? else {
+                continue;
+            };
             space.disk = space.disk.checked_add(length).ok_or(Refusal::Full)?;
             if self.requests.finished.contains(&number) {
                 space.reclaimable = space.reclaimable.checked_add(length).ok_or(Refusal::Full)?;
