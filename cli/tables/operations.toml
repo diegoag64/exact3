@@ -79,13 +79,14 @@ refusals = [
 # Raised by the hostless verify (LLP 1172.025 A8): one verb, `verify`, its page, its two
 # bounded arguments and its line in the list, inside the help-byte budget's reserve.
 [budget]
-verbs = 37 # Machine leases and session handles; the provenance lookup; verify; lookup.
+verbs = 38 # The directory toolchain update adds one operation.
 # +1428 buys scroll and clock: two input pages, arguments, named refusals and list entries.
 # +1000 reserves the provenance page and inspection fields.
 # +36 buys `requests` saying it lists app calls (LLP 1172.005 E20).
 # +772 buys `lookup` (LLP 1172.025 A4, LLP 1172.020 E10): its page and its line in the list.
 # +192 buys `why` for a node and an absent test id (LLP 1172.025 A3): its page names them.
-help_bytes = 27841 # +5446: measured board operations, their refusals and checkpoint.
+# +5446 buys the measured board operations, their refusals and checkpoint.
+help_bytes = 28448 # +607 buys the update page and its entry in the list.
 
 [[flag]]
 name = "json"
@@ -1696,6 +1697,34 @@ output = '''
         "assumes": { "type": "array", "items": { "type": "string" } }
       }
     }
+  }
+}
+'''
+
+[[operation]]
+verb = "update"
+summary = "Move the app's toolchain pin to the qualified release."
+description = """
+Reads the signed head from the directory in EXACT_TOOLCHAIN_ORIGIN.
+Verifies the selected pack before changing app.json. A check reads only the head."""
+handler = "crate::ops::update::run"
+hosts = []
+flags = [{ name = "check", help = "Report the qualified pin without changing app.json." }]
+side_effects = ["writes-files"]
+progress = "none"
+cancellation = "per-file"
+refusals = []
+output = '''
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["status", "previous", "toolchain", "commit", "sequence"],
+  "properties": {
+    "status": {"enum": ["available", "current", "updated"]},
+    "previous": {"type": "string"},
+    "toolchain": {"type": "string"},
+    "commit": {"type": "string"},
+    "sequence": {"type": "integer"}
   }
 }
 '''

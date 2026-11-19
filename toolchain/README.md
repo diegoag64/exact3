@@ -80,8 +80,43 @@ or missing referenced archive refuses retention before deletion.
 
 `commits/<commit>.json` records the core hash, part hashes, target, tool versions,
 sizes and packing sequence. `pack.json` selects the latest complete record.
-A later publishing step would read that record, its hash-named archives and the
-bootstrap, verify their identities and qualification, then sign and host them.
-The two reading rows use this same origin. The browser hello row reads its screen
-without a target; the real notes control still reads its authored test id.
-No signing, external origin or publishing step is implemented here.
+The publisher verifies the queue qualification, the record and each archive
+before it moves the directory origin's signed head (LLP 1172.025.001).
+
+```text
+exact-toolchain-publish PACK QUALIFICATIONS ORIGIN COMMIT HEAD_SHA256_OR_ABSENT PRIVATE_KEY_DER
+exact update --check
+exact update
+```
+
+Create the directory origin before publishing. Pass the SHA-256 of its current
+`head.json`, or `absent` for the first publication. Keep the PKCS#8 signing
+key outside the checkout. Build the bootstrap, CLI and publisher with
+`EXACT_TOOLCHAIN_PUBLIC_KEY_HEX` set to the 32-byte Ed25519 public key in hex.
+A debug build without a compiled pin can use `EXACT_TOOLCHAIN_DEV_PUBLIC_KEY_HEX`
+for a development origin. Set `EXACT_TOOLCHAIN_ORIGIN` to the directory for
+`exact update`. The bootstrap takes that directory as its existing `ORIGIN`
+argument and accepts `-- update [--check]` even for a pack predating the verb.
+
+An exact repeat reports current. A signed move to an older pack at a higher
+sequence is applied as a withdrawal. To republish a retained release, pass
+the publication origin as PACK and supply the original qualification. An
+app staying on its existing pin can
+still run the verified cache, and the bootstrap names the cached pin.
+
+## Hosted origin
+
+- **Static-host adapter (about 120 source lines).** Read the existing head
+  and its entity tag. Use the tag in the conditional head put and require
+  absence on the first put. Require absence when writing immutable objects
+  and compare the bytes if they already exist.
+- **Hourly signing (about 40 source lines).** The hourly job reads the
+  integrated commit's required scope results. When they pass, it signs
+  with the production key held in the deployment secret store. Only that
+  job has the credential to move the head.
+- **Public address (one origin setting).** Publish
+  `/toolchain/x86_64-unknown-linux-gnu/head.json` on the chosen static
+  host. Distribute the origin and the public key with the bootstrap.
+- **Deployment decisions (three approvals).** Select the public hostname,
+  the production signing key and its custodian, and the qualification
+  scopes required before the hourly job can publish.

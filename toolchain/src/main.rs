@@ -1,6 +1,9 @@
 //! The native bootstrap verifies a pin before executing its toolchain.
 use exact_toolchain::*;
-use std::{path::PathBuf, process::Command};
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+};
 fn run() -> Result<i32> {
     let args: Vec<String> = std::env::args_os()
         .skip(1)
@@ -52,9 +55,38 @@ fn run() -> Result<i32> {
             code: "toolchain.io",
             reason: e.to_string(),
         })?;
+    let origin = if args[1].contains("://") {
+        args[1].clone()
+    } else {
+        std::path::absolute(&args[1])
+            .map_err(|e| Refusal {
+                code: "toolchain.io",
+                reason: e.to_string(),
+            })?
+            .into_os_string()
+            .into_string()
+            .map_err(|_| Refusal {
+                code: "toolchain.argument-encoding",
+                reason: "use a UTF-8 origin path".into(),
+            })?
+    };
+    if args[split + 1] == "update" {
+        let check = match &args[split + 2..] {
+            [] => false,
+            [flag] if flag == "--check" => true,
+            _ => {
+                return Err(Refusal {
+                    code: "toolchain.usage",
+                    reason: "use APP ORIGIN CACHE -- update [--check]".into(),
+                })
+            }
+        };
+        println!("{}", update(&app, Path::new(&origin), check)?.text());
+        return Ok(0);
+    }
     let f = Fetch {
         hash: pin(&app)?,
-        origin: args[1].clone(),
+        origin,
         cache: PathBuf::from(&args[2]),
         target: TARGET.into(),
     };
@@ -64,6 +96,9 @@ fn run() -> Result<i32> {
         install(&f)?
     };
     eprintln!("toolchain: fetched_bytes={}", installed.fetched_bytes);
+    if installed.fetched_bytes == 0 && !f.origin.contains("://") {
+        eprintln!("toolchain: using cached pin sha256:{}", f.hash);
+    }
     let directory = installed.directory.canonicalize().map_err(|e| Refusal {
         code: "toolchain.io",
         reason: e.to_string(),

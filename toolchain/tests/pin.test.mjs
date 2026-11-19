@@ -13,3 +13,12 @@ test('manifest schema accepts content pins and refuses seeded malformed pins',()
     expect(validate({...base,toolchain},schema,'',schema).some(x=>x.includes('toolchain'))).toBe(true);
   }
 });
+
+test('a pin and its accepted head pass the same manifest validation as a legacy pin',()=>{
+  const base={name:'Hello',app:{id:'com.exact.hello',name:'Hello'},toolchain:'sha256:'+'a'.repeat(64)};
+  const head_sha256='b'.repeat(64);
+  expect(validate({...base,toolchainRelease:{sequence:2,head_sha256}},schema,'',schema)).toEqual([]);
+  for(const toolchainRelease of [{sequence:0,head_sha256},{sequence:2,head_sha256:'bad'},{sequence:2},null]){
+    expect(validate({...base,toolchainRelease},schema,'',schema).some(x=>x.includes('toolchainRelease'))).toBe(true);
+  }
+});

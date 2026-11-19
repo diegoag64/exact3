@@ -19,8 +19,14 @@ the core and installed parts. Contributor commands ignore the pin.
 arguments and output; `exact --session APP DIRECTORY` starts the separate
 resident. Session launches and release child walks select that explicit mode.
 
-Source ceiling: 826 code lines across the piece, including the interface.
+`ReleaseHead` and `ReleaseReceipt` define the signed stream and the app's
+sequence floor (LLP 1172.025.001). `exact-toolchain-publish` advances a
+directory head conditionally. `update(app, origin, check)` runs the same
+admission for the bootstrap and CLI with the compiled public key.
+
+Source ceilings are recorded in `pieces.toml` and LLP 1172.025.001.
 Acceptance: `cargo test -p exact-toolchain`; retained mutations are in
 `tests/archive.rs`. Packing and fifteen-run readings are hourly; manifest,
 part and cache checks block. `pack.py` builds only a clean commit under a local
-origin in the home directory. Nothing is published.
+origin in the home directory. The blocking directory publication check runs
+from `loop/tables/units/toolchain-publish.toml`.

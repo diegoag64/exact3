@@ -80,3 +80,23 @@ impl std::fmt::Display for Refusal {
 }
 impl std::error::Error for Refusal {}
 pub type Result<T> = std::result::Result<T, Refusal>;
+
+/// The signed directory stream pointer (LLP 1172.025.001).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReleaseHead {
+    pub sequence: u64,
+    pub target: String,
+    pub commit: String,
+    pub record_sha256: String,
+    pub core_sha256: String,
+    pub signature: String,
+}
+
+/// The floor persisted in the same app manifest write as its toolchain pin.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ReleaseReceipt {
+    pub sequence: u64,
+    pub head_sha256: String,
+}

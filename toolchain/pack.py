@@ -46,7 +46,8 @@ def pack(origin, hourly=False):
     commit = command("git", "rev-parse", "HEAD")
     if hourly and commit != command("git", "rev-parse", "main"):
         raise SystemExit("toolchain.not-main: run the hourly pack on the integrated main tree")
-    env = dict(os.environ, CARGO_BUILD_JOBS="48")
+    env = os.environ.copy()
+    env.setdefault("CARGO_BUILD_JOBS", "48")
     subprocess.run(["cargo", "build", "--target-dir", str(ROOT / "target"), "--locked", "--release",
                     "-p", "exact-cli", "--bin", "exact"], cwd=ROOT, env=env, check=True)
     subprocess.run(["cargo", "build", "--target-dir", str(ROOT / "target"), "--locked", "--release", "--target", "x86_64-unknown-linux-musl",

@@ -47,6 +47,7 @@ Verbs:
   leases           List machine leases across sessions and worktrees.
   handles          List this session's long work and its verdicts.
   verify           Check the facts every app gets, hostless, and print a receipt of their evidence.
+  update           Move the app's toolchain pin to the qualified release.
 
 Hosts: web, ios, macos, android, linux, windows, watchos, tvos. Each verb's help names the hosts it runs on.
 
@@ -3273,6 +3274,64 @@ Its result, when it passes:
       "type": "array"
     }
   },
+  "type": "object"
+}
+```
+
+## `update`
+
+```text
+exact update: Move the app's toolchain pin to the qualified release.
+
+Usage: exact update [--check]
+
+Reads the signed head from the directory in EXACT_TOOLCHAIN_ORIGIN.
+Verifies the selected pack before changing app.json. A check reads only the head.
+
+Hosts: none; it takes no host.
+Target: none.
+Flags:
+  --check  Report the qualified pin without changing app.json.
+Global flags: --json, --strict, --help.
+Side effects: writes-files.
+Progress: none. Cancellation: per-file.
+Refusals: the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "commit": {
+      "type": "string"
+    },
+    "previous": {
+      "type": "string"
+    },
+    "sequence": {
+      "type": "integer"
+    },
+    "status": {
+      "enum": [
+        "available",
+        "current",
+        "updated"
+      ]
+    },
+    "toolchain": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "status",
+    "previous",
+    "toolchain",
+    "commit",
+    "sequence"
+  ],
   "type": "object"
 }
 ```

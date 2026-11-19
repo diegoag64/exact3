@@ -1432,10 +1432,12 @@ version = "0.1.0"
 dependencies = [
  "exact-toolchain-api",
  "flate2",
+ "ring",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tar",
+ "tempfile",
  "ureq",
 ]
 

@@ -2,6 +2,8 @@
 pub use exact_toolchain_api::*;
 mod cache;
 mod parts;
+pub mod release;
+mod update;
 use flate2::{read::MultiGzDecoder, Compression, GzBuilder};
 pub use parts::*;
 use sha2::{Digest, Sha256};
@@ -11,6 +13,7 @@ use std::{
     io::{Read, Write},
     path::Path,
 };
+pub use update::{update, Status, Update};
 
 const LIMIT: u64 = 512 * 1024 * 1024;
 pub const TARGET: &str = "x86_64-unknown-linux-gnu";
@@ -283,11 +286,13 @@ pub fn install(f: &Fetch) -> Result<Installed> {
             fetched_bytes: 0,
         });
     }
-    let bytes = {
+    let bytes = if !f.origin.contains("://") {
+        release::read_blob(Path::new(&f.origin), &f.hash)?
+    } else {
         if !f.origin.starts_with("http://127.0.0.1:") {
             return Err(refuse(
                 "toolchain.origin-invalid",
-                "this local origin must use http://127.0.0.1:PORT",
+                "use a directory or http://127.0.0.1:PORT",
             ));
         }
         let agent: ureq::Agent = ureq::Agent::config_builder()
@@ -356,6 +361,9 @@ pub fn install(f: &Fetch) -> Result<Installed> {
 pub fn pin(app: &Path) -> Result<String> {
     let manifest: serde_json::Value =
         serde_json::from_slice(&fs::read(app.join("app.json")).map_err(io)?).map_err(io)?;
+    pin_from(&manifest)
+}
+fn pin_from(manifest: &serde_json::Value) -> Result<String> {
     let hash = manifest
         .get("toolchain")
         .and_then(|v| v.as_str())

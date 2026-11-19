@@ -118,7 +118,12 @@ fn every_verb_passes_with_an_envelope_its_schema_accepts() {
     // session, in session/tests/notes_cli.rs, with its envelope checked by these schemas.
     let session =
         |op: &exact_cli::spec::OpSpec| op.refusals.iter().any(|id| id.name.starts_with("session."));
-    for op in OPERATIONS.iter().filter(|op| !session(op)) {
+    // The update envelope comes from the built command and a signed origin
+    // in toolchain/tests/publish_test.py.
+    for op in OPERATIONS
+        .iter()
+        .filter(|op| !session(op) && op.verb != "update")
+    {
         if !covered.contains(op.verb) {
             failures.push(format!("no case runs `{}`", op.verb));
         }

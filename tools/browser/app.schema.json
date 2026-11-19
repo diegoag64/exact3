@@ -13,6 +13,16 @@
       "pattern": "^sha256:[0-9a-f]{64}$",
       "description": "The content hash of the web toolchain archive (LLP 1172.025 A1). The bootstrap requires it; in-tree contributor commands use their checkout."
     },
+    "toolchainRelease": {
+      "type": "object",
+      "description": "The accepted signed toolchain head, written with the pin by the updater (LLP 1172.025.001).",
+      "additionalProperties": false,
+      "required": ["sequence", "head_sha256"],
+      "properties": {
+        "sequence": { "type": "integer", "minimum": 1 },
+        "head_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    },
     "frame_health": {
       "type": "object",
       "description": "Frame callback timing: core collects bounded counters on existing app clocks from launch, off never collects. Without a mode, a development build collects from launch and a production build only while the frame-health card shows. Presentation remains unobserved.",

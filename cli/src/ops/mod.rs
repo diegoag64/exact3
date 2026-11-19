@@ -5,6 +5,7 @@ pub mod explain;
 pub mod fix;
 pub mod help;
 pub mod operations;
+pub mod update;
 pub mod verify;
 pub mod version;
 

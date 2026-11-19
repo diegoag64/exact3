@@ -302,7 +302,10 @@ interface = "cli/op/src/lib.rs"
 # +4 refuses invalid UTF-8 before selecting parts.
 # +7 prepares the launch alias for explicit session mode and verifier children.
 ceiling = 5788 # +13 routes explicit sessions through their alias for release child walks and prepares first verify.
-grow = [[47, "The CLI encodes typed counterexamples as runnable arguments and qualifies positional targets against its operation table."]]
+grow = [
+  [47, "The CLI encodes typed counterexamples as runnable arguments and qualifies positional targets against its operation table."],
+  [23, "Dispatch the signed directory-origin update and report the proposed or accepted toolchain."],
+]
 # +29: table-driven board commands and shared carrier registration; measured below the +220 budget.
 
 [[piece]]
@@ -1074,7 +1077,9 @@ seeded = "cargo test -p exact-toolchain seeded_"
 interface = "toolchain/api/src/lib.rs"
 # Packing, manifest admission, verified cache and the native bootstrap, optional build tools.
 ceiling = 826 # Lowered to the measured manifest, parts, cache and bootstrap source.
-grow = []
+grow = [
+  [656, "Authenticate the qualified head, publish immutable packs conditionally, and update the app pin and sequence together."],
+]
 [[piece]]
 path = "vector"
 check = "cargo test -p exact-vector"

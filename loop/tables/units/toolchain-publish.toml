@@ -1,0 +1,9 @@
+prepare = "cargo build -p exact-cli -p exact-toolchain --bins"
+check = "python3 toolchain/tests/publish_test.py target/debug"
+measured_ms = 2074
+budget_ms = 4200
+readings_ms = [2004, 2000, 1985, 1990, 2074]
+
+gate = true
+paths = ["toolchain", "cli/src", "cli/tables", "cli/build.rs", "cli/Cargo.toml"]
+reason = "The built publisher, bootstrap and update verb exercise a directory origin, signed heads, atomic refusal and a competing publisher."
