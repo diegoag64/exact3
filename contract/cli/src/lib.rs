@@ -779,9 +779,9 @@ pub type Warned = (
 );
 
 /// [`compile_path_all_unchecked`], with the warnings beside the result
-/// (LLP 1116 D6): every one the checked file earns, at most
-/// [`contract_lower::MAX_WARNINGS`], whether lowering then succeeded or
-/// refused. A file the type checker refuses has none.
+/// (LLP 1116 D6). Ordinary lowering advice has the
+/// [`contract_lower::MAX_WARNINGS`] cap. Termination findings on admitted
+/// plans are reported once per site. A file the type checker refuses has none.
 pub fn compile_path_all_warned(path: &Path, mapped: bool) -> Warned {
     compile_path_all_warned_with(path, mapped, false)
 }

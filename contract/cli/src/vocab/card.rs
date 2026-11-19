@@ -472,8 +472,8 @@ mod tests {
         format!("{file}\ncomponent App\n{body}  view\n{shown}")
     }
 
-    /// Whether `app` compiles with no error and no warning.
-    fn problems(app: &str) -> Vec<String> {
+    /// Check that the snippet compiles and has only its expected warnings.
+    fn problems(app: &str, list_warnings: usize) -> Vec<String> {
         let dir = std::env::temp_dir().join(format!("exact-how-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("app.contract");
@@ -487,8 +487,16 @@ mod tests {
                     .map(|e| format!("[{}] {} (line {})", e.id, e.message, e.span.line)),
             );
         }
+        let (termination, other): (Vec<_>, Vec<_>) = warnings
+            .iter()
+            .partition(|w| w.id == "lower-termination-bound");
+        if termination.len() != list_warnings {
+            out.push(format!(
+                "expected {list_warnings} list-step warnings, got {termination:?}"
+            ));
+        }
         out.extend(
-            warnings
+            other
                 .iter()
                 .map(|w| format!("warning [{}] {}", w.id, w.message)),
         );
@@ -504,8 +512,12 @@ mod tests {
             match h.kind.as_str() {
                 "contract" => {
                     let app = framed(&h.code);
+                    let list_warnings = usize::from(matches!(
+                        h.title.as_str(),
+                        "reading and writing data" | "a dated record"
+                    ));
                     failures.extend(
-                        problems(&app)
+                        problems(&app, list_warnings)
                             .into_iter()
                             .map(|p| format!("`{}`: {p}\n{app}", h.title)),
                     );

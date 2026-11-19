@@ -265,6 +265,7 @@ fn every_contract_example_in_the_guides_compiles_and_every_test_parses() {
     let path = dir.join("app.contract");
     let (mut compiled, mut parsed) = (0, 0);
     let mut failures = Vec::new();
+    let mut termination = std::collections::BTreeMap::new();
     for block in blocks() {
         // A diagnostic's line is the block's, so the document line is the
         // fence's plus it.
@@ -314,7 +315,17 @@ fn every_contract_example_in_the_guides_compiles_and_every_test_parses() {
                     std::fs::write(&path, &block.body).unwrap();
                     let warnings = contract::compile_path_all_warned(&path, false).1;
                     for e in warnings.iter().filter(|w| !contract::information(w)) {
-                        failures.push(format!("{}: [{}] {}", at(e.span.line), e.id, e.message));
+                        if e.id == "lower-termination-bound" {
+                            let guide = block
+                                .doc
+                                .file_name()
+                                .unwrap()
+                                .to_string_lossy()
+                                .into_owned();
+                            *termination.entry(guide).or_insert(0) += 1;
+                        } else {
+                            failures.push(format!("{}: [{}] {}", at(e.span.line), e.id, e.message));
+                        }
                     }
                 }
             }
@@ -336,6 +347,25 @@ fn every_contract_example_in_the_guides_compiles_and_every_test_parses() {
         }
     }
     std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        termination,
+        [
+            ("dates-and-days.md", 4),
+            ("edit-sheet.md", 2),
+            ("editable-rows.md", 3),
+            ("keyboard-and-focus.md", 1),
+            ("list-rows.md", 2),
+            ("long-lists.md", 1),
+            ("motion.md", 1),
+            ("random-and-shuffle.md", 1),
+            ("responsive-columns.md", 4),
+            ("tools.md", 2),
+        ]
+        .into_iter()
+        .map(|(name, count)| (name.to_owned(), count))
+        .collect(),
+        "list-step warnings in the complete guide examples",
+    );
     assert!(compiled > 0 && parsed > 0, "no examples found");
     assert!(
         failures.is_empty(),
@@ -423,6 +453,7 @@ pub(crate) fn patterns() -> Vec<PathBuf> {
 #[test]
 fn every_pattern_compiles_with_expected_diagnostics() {
     let mut failures = Vec::new();
+    let mut termination = std::collections::BTreeMap::new();
     let all = patterns();
     assert!(all.len() >= 5, "docs/patterns has {} patterns", all.len());
     for dir in &all {
@@ -438,8 +469,22 @@ fn every_pattern_compiles_with_expected_diagnostics() {
             failures.extend(all.iter().map(at));
         }
         let warnings = contract::compile_path_all_warned(&path, false).1;
-        failures.extend(warnings.iter().map(at));
+        for warning in &warnings {
+            if warning.id == "lower-termination-bound" {
+                *termination.entry(name.clone()).or_insert(0) += 1;
+            } else {
+                failures.push(at(warning));
+            }
+        }
     }
+    assert_eq!(
+        termination,
+        [("list-detail", 6), ("rest", 5), ("site", 8), ("tabs", 7)]
+            .into_iter()
+            .map(|(name, count)| (name.to_owned(), count))
+            .collect(),
+        "list-step warnings in the complete starter patterns",
+    );
     assert!(
         failures.is_empty(),
         "{} failures in docs/patterns:\n{}",

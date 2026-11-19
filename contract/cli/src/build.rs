@@ -86,7 +86,7 @@ fn options(args: &[String]) -> Option<Options<'_>> {
 }
 
 /// `--entry`: the named widget's plan, from `app.json` beside the input.
-fn build_entry(input: &str, kind: &str, output: &str, json: bool) -> ExitCode {
+fn build_entry(input: &str, kind: &str, output: &str, json: bool, errors_only: bool) -> ExitCode {
     let dir = Path::new(input)
         .parent()
         .filter(|d| !d.as_os_str().is_empty())
@@ -116,18 +116,31 @@ fn build_entry(input: &str, kind: &str, output: &str, json: bool) -> ExitCode {
             1,
         );
     };
+    let warnings: Vec<_> = if errors_only {
+        Vec::new()
+    } else {
+        contract_lower::termination::plan_warnings(&entry.plan)
+            .into_iter()
+            .map(|finding| {
+                let mut warning = contract::CompileError::warning(finding);
+                warning.file = Some(Path::new(input).into());
+                warning
+            })
+            .collect()
+    };
     let bytes = entry.plan.encode();
     if let Err(error) = write_output(output, &bytes) {
         return report(&error, json, 1);
     }
     if json {
-        return report_all(&[], &[], true, 0);
+        return report_all(&[], &warnings, true, 0);
     }
     println!(
         "{input}: entry {kind}, {} nodes, {} bytes",
         entry.plan.nodes.len(),
         bytes.len()
     );
+    print_warnings(&warnings);
     ExitCode::SUCCESS
 }
 
@@ -232,7 +245,13 @@ pub(super) fn run(args: &[String]) -> ExitCode {
         );
     }
     if let (Some(kind), Some(output)) = (options.entry, options.output) {
-        return build_entry(options.input, kind, output, options.json);
+        return build_entry(
+            options.input,
+            kind,
+            output,
+            options.json,
+            options.errors_only,
+        );
     }
     if !options.stdin {
         return build(&options);

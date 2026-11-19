@@ -24,8 +24,9 @@
 # 38: `verify` adds one, a fact the app does not hold (LLP 1172.025 A8).
 # 41: a control with no name, or `press` on no control, does not compile: two
 # reasons a control has no name and one for `press` (LLP 1172.024 V11).
+# 43: a reply for a release abandoned by restore has its own refusal.
 [budget]
-ids = 43 # A reply for a release abandoned by restore has its own refusal.
+ids = 44 # Admission reports sites whose list-step work may exceed the meter.
 
 [[diagnostic]]
 id = "cli.missing-verb"
@@ -571,3 +572,18 @@ class = "finding"
 severity = "error"
 title = "An inherited dial supplies no value to compute with"
 rule = "An inherited dial leaves presentation unsaid. An expression cannot compute with a platform-owned value: author the dial, or use it directly (LLP 1172.020 E3)."
+
+[[diagnostic]]
+id = "lower-termination-bound"
+layer = "lower"
+class = "finding"
+severity = "warning"
+title = "An evaluation may exceed the list-step limit"
+rule = """
+An action, derive or render evaluation with work that may exceed 65,536 list
+steps gets a warning (LLP 1172.024 V4). The warning identifies the site and
+the input whose size has no established bound, or the upper bound computed
+from the plan. The warning shows a cap for each kind of work it identifies.
+Slice a list before iterating, cap the count with `min` before `range`, or
+slice text before splitting. The plan is still emitted.
+"""

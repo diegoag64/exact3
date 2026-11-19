@@ -1640,3 +1640,48 @@ Its record:
 
 It has no machine-applicable fix: its fixes are steps to complete.
 ```
+
+<a id="lower-termination-bound"></a>
+## `lower-termination-bound`
+
+An evaluation may exceed the list-step limit. finding, warning; emitted by lower.
+
+```text
+An action, derive or render evaluation with work that may exceed 65,536 list
+steps gets a warning (LLP 1172.024 V4). The warning identifies the site and
+the input whose size has no established bound, or the upper bound computed
+from the plan. The warning shows a cap for each kind of work it identifies.
+Slice a list before iterating, cap the count with `min` before `range`, or
+slice text before splitting. The plan is still emitted.
+
+Failing input:
+  --- app.contract
+  shape Entry
+    id: number
+  
+  source count() as shape Entry[]
+    url "https://bounds.example/entries"
+  
+  component Bounds
+    resource size = count() as shape Entry[] else empty()
+    state result = 0
+    action compute
+      result = range(size.length).map(x => range(size.length).map(y => x + y).length).length
+    view
+      column
+        text `${result}` testId="result"
+        button press=compute testId="compute"
+          text "Compute"
+
+Its record:
+  warning[lower-termination-bound] finding: An evaluation may exceed the list-step limit
+    The reply to `size` can change the list-step work in action `compute`. The compiler cannot establish that it stays within 65,536 steps. Cap a list before iterating with `items.slice(0, 1)`. Cap a range count with `range(min(count, 1))`.
+    at        app.contract:10:3 (bytes 192..198)
+    expected  At most 65,536 list steps in one evaluation.
+    actual    The number of steps depends on the length of the reply to size.
+    lost      The compiler cannot establish a bound on this evaluation.
+    fix       Cap the range count with min or cap the list with a slice: exact explain lower-termination-bound [a step to complete]
+    doc       diag/REFERENCE.md#lower-termination-bound
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```

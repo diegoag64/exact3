@@ -92,6 +92,7 @@ mod swipe_rows;
 mod symbols;
 mod tables;
 pub mod tags;
+pub mod termination;
 mod theme;
 mod timers;
 mod tips;
@@ -103,7 +104,6 @@ pub mod warning_rank;
 pub use shorthands::style_values;
 pub mod vocab;
 mod warnings;
-
 pub use dataset::{data_words, hatch_words};
 pub use error::LowerError;
 pub(crate) use error::{err, err_one};
@@ -146,7 +146,6 @@ pub fn join_package_designs(
 ) -> (Option<exact_forma::Design>, Vec<LowerError>) {
     theme::packages::merge(design, packages)
 }
-
 /// What the build refuses of a folded joined design's package tokens: a
 /// name, a pair or a dial that isn't theirs to name (LLP 1121 D11).
 pub fn package_references(
@@ -157,7 +156,6 @@ pub fn package_references(
 ) -> Vec<LowerError> {
     theme::packages::references(folding, packages, all, identities)
 }
-
 /// Package `band`'s `line` as a joined design numbers it, and a message's
 /// `line N` in a band as its file's line (LLP 1121 D11).
 pub fn package_band_line(band: usize, line: u32) -> u32 {
@@ -168,6 +166,9 @@ pub fn package_band_line(band: usize, line: u32) -> u32 {
 pub fn package_unband(message: &str) -> String {
     theme::packages::unband(message)
 }
+pub use termination::{
+    termination_bounds, Assumptions, Bound, Input, Inputs, Site, SiteBound, LIST_STEP_LIMIT,
+};
 /// What a design is checked against (LLP 1121 D2): the schema's roles.
 pub use theme::retained::{
     before_view, first_refusal, offer_design_scan, retention_only, take_design_scan,
@@ -403,6 +404,7 @@ pub fn lower_all(
             &text_styles,
             asset_warnings,
         ));
+        termination::append_warnings(&result, checked, out);
     }
     // A control with no name (LLP 1172.024 V11) follows lowering's own refusals.
     let unnamed = warnings::refusals(checked);
@@ -1477,7 +1479,6 @@ impl<'a> Lowerer<'a> {
         Ok(())
     }
 }
-
 /// @ref LLP 1121 D7, D12 — whether an app can name a design token outside its
 /// views, so its plan keeps every token (or its design's `exports`) for the
 /// bindings: the one test for "an app with generated bindings". It has a
@@ -1494,7 +1495,6 @@ pub fn names_tokens_outside_views(file: &File, root: &contract_types::ComponentT
             .any(|s| !exact_plan::runner_owned_source(s))
         || !native::module_tags(file).is_empty()
 }
-
 /// The isolated defaults preparation; absent from ordinary builds.
 #[cfg(exact_layout_trial)]
 pub mod layout_trial;
