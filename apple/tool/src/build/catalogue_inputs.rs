@@ -666,7 +666,13 @@ pub(super) fn settings(
     for (name, value) in std::env::vars_os().collect::<BTreeMap<_, _>>() {
         bypass = bypass.or_else(|| environment_bypass(&name, &value, tool_roots));
         if name == "DYLD_FALLBACK_LIBRARY_PATH" {
-            for path in loader_overrides(workspace, Path::new(&sysroot), &value) {
+            let executable = std::env::current_exe().ok();
+            for path in loader_overrides(
+                workspace,
+                Path::new(&sysroot),
+                &value,
+                executable.as_deref(),
+            ) {
                 frame(&mut hash, name.as_encoded_bytes());
                 frame(&mut hash, path.as_os_str().as_encoded_bytes());
             }
@@ -893,8 +899,23 @@ fn cargo_home(workspace: &Path) -> Option<PathBuf> {
 }
 
 // Cargo and rustup add their host executable and default loader directories to this variable.
-fn loader_overrides(workspace: &Path, sysroot: &Path, value: &OsStr) -> Vec<PathBuf> {
+fn loader_overrides(
+    workspace: &Path,
+    sysroot: &Path,
+    value: &OsStr,
+    executable: Option<&Path>,
+) -> Vec<PathBuf> {
     let mut paths: Vec<_> = std::env::split_paths(value).collect();
+    let prepared = workspace.join("target/hourly/prebuilt-artifacts");
+    if paths.first().is_some_and(|path| {
+        path.starts_with(&prepared) && executable.and_then(Path::parent) == Some(path.as_path())
+    }) {
+        // The dispatcher prefixes the test's own dependency directory and joins its inherited value.
+        paths.remove(0);
+        if paths == [PathBuf::new()] {
+            paths.clear();
+        }
+    }
     if let Some(home) = std::env::var_os("HOME") {
         let defaults = [
             PathBuf::from(home).join("lib"),

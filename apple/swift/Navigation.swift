@@ -129,6 +129,15 @@ extension SessionView: UINavigationControllerDelegate {
     }
 #endif
     func layoutEntries() {
+#if DEVELOPMENT && OBSERVATION
+        let countCoverWork = argument("--viewport-cover-work") != nil
+#if VIEWPORT
+        func readCover() -> Bool {
+            if countCoverWork { operationWork["cover-flag-reads", default: 0] += 1 }
+            return viewportCover
+        }
+#endif
+#endif
 #if NATIVE_HINTS
         let tabbedDelta = snapshot?.header.whole == 0 && snapshot?.entries.contains { $0.presented_stack != 0 } == true
         var orderParents: Set<ObjectIdentifier> = []
@@ -138,8 +147,17 @@ extension SessionView: UINavigationControllerDelegate {
             var frame = bounds
             if let (parent, rect) = placed {
                 frame = parent.convert(rect, to: self); frame.size.width = min(frame.width, max(0, bounds.maxX-frame.minX))
-#if CANVAS && VIEWPORT
-                let chrome = viewportCover && !seeded("measure-caltrain-home-hidden-bar") ? 0 :
+#if DEVELOPMENT && OBSERVATION
+                if countCoverWork { operationWork["placed-outlets", default: 0] += 1 }
+#endif
+#if VIEWPORT
+#if DEVELOPMENT && OBSERVATION
+                let cover = readCover()
+                if countCoverWork && seeded("repeats-cover-read") { _ = readCover() }
+#else
+                let cover = viewportCover
+#endif
+                let chrome = cover && !seeded("measure-caltrain-home-hidden-bar") ? 0 :
                     nav.navigationBar.frame.maxY + nav.view.safeAreaInsets.bottom
                 frame.size.height = min(frame.height + chrome, max(0, bounds.maxY - frame.minY))
 #else

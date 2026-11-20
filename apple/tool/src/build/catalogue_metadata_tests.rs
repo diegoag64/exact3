@@ -1,6 +1,28 @@
 use super::*;
 
 #[test]
+fn dispatched_test_loader_prefix_leaves_explicit_overrides_keyed() {
+    let workspace = root();
+    let directory = workspace.join("target/hourly/prebuilt-artifacts/debug/deps");
+    let executable = directory.join("catalogue-test");
+    let sysroot = workspace.join("toolchain");
+    let overrides = |paths: &[&Path], binary: &Path| {
+        let value = std::env::join_paths(paths).unwrap();
+        loader_overrides(&workspace, &sysroot, &value, Some(binary))
+    };
+    assert!(overrides(&[&directory, Path::new("")], &executable).is_empty());
+    let caller = workspace.join("caller-libraries");
+    assert_eq!(
+        overrides(&[&directory, &caller], &executable),
+        [caller.clone()]
+    );
+    assert_eq!(
+        overrides(&[&caller, Path::new("")], &workspace.join("catalogue-test")),
+        [caller, PathBuf::new()]
+    );
+}
+
+#[test]
 fn release_metadata_refuses_resolution_overrides() {
     let release = include_str!("../../release.toml");
     let tool_roots = [Path::new(""), Path::new("")];

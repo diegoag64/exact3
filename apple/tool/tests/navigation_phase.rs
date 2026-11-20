@@ -1,10 +1,12 @@
 //! Painted tab roots and URL entry are held to the hostless engine on the simulator.
-#[path = "navigation/painted_repairs.rs"]
-mod painted_repairs;
-#[path = "navigation/field_turn.rs"]
-mod field_turn;
 #[path = "navigation/dismissal.rs"]
 mod dismissal;
+#[path = "navigation/field_turn.rs"]
+mod field_turn;
+#[path = "navigation/painted_repairs.rs"]
+mod painted_repairs;
+#[path = "navigation/viewport_work.rs"]
+mod viewport_work;
 use exact_apple_tool::{
     build::{self, Options, Product},
     root,
@@ -422,6 +424,13 @@ fn compare(row: &Value, expected: &[Value]) -> Vec<Finding> {
     }
     failures
 }
+fn presented_count(state: &Value, presses: usize) -> Option<&Value> {
+    let label = format!("Count: {presses}");
+    state["labels"].as_array().unwrap().iter().find(|value| {
+        value["text"] == label && value["shown"] == true && value["ink"].as_u64().unwrap_or(0) > 0
+    })
+}
+
 #[test]
 #[ignore = "compares seven painted tab layouts in both publications and appearances"]
 fn painted_tab_roots_match_the_hostless_engine() -> Result<()> {
@@ -471,7 +480,7 @@ fn painted_tab_roots_match_the_hostless_engine() -> Result<()> {
                 set_appearance(&device, style)?;
                 let row = walk(&mut device, &product, "/", &steps, "")?;
                 let states = row["walk"].as_array().unwrap();
-                let first_frame = &states[0]["stack"]["frame"];
+                let viewport = &row["sessions"][0]["viewport"];
                 let mut expected = oracle.clone();
                 for (i, state) in states.iter().enumerate() {
                     let fill = if i >= 2 {
@@ -482,17 +491,12 @@ fn painted_tab_roots_match_the_hostless_engine() -> Result<()> {
                     let visible = fill != "transparent";
                     let stack = &state["stack"];
                     let expected_parent = if visible { "SceneBox" } else { "SessionView" };
-                    let label = format!("Count: {}", [0, 1, 1, 2, 2][i]);
-                    let count = state["labels"].as_array().unwrap().iter().find(|v| {
-                        v["text"] == label
-                            && v["shown"] == true
-                            && v["ink"].as_u64().unwrap_or(0) > 0
-                    });
+                    let presses = [0, 1, 1, 2, 2][i];
+                    let count = presented_count(state, presses);
                     let context = format!("{name} {style} development={development} state {i}");
                     for (name, actual, expected) in [
                         ("parent", &stack["parent"], &json!(expected_parent)),
-                        ("frame", &stack["frame"], first_frame),
-                        ("width", &stack["frame"][2], &row["contentArea"][2]),
+                        ("frame", &stack["frame"], viewport),
                         ("backing", &stack["backing"], &json!(u64::from(!visible))),
                     ] {
                         if actual != expected {
@@ -500,14 +504,6 @@ fn painted_tab_roots_match_the_hostless_engine() -> Result<()> {
                                 "{context} {name}: actual {actual}, expected {expected}"
                             ));
                         }
-                    }
-                    if stack["frame"][3].as_f64().unwrap_or(0.)
-                        < row["contentArea"][3].as_f64().unwrap()
-                    {
-                        failures.push(format!(
-                            "{context} height: actual {}, expected at least {}",
-                            stack["frame"][3], row["contentArea"][3]
-                        ));
                     }
                     if let Some(count) = count {
                         let frame = count["frame"].as_array().unwrap();
@@ -528,7 +524,7 @@ fn painted_tab_roots_match_the_hostless_engine() -> Result<()> {
                         }
                     } else {
                         failures.push(format!(
-                            "{context} presented count label: actual none, expected {label}"
+                            "{context} presented count label: actual none, expected Count: {presses}"
                         ));
                     }
                     if visible {
@@ -556,11 +552,23 @@ fn painted_tab_roots_match_the_hostless_engine() -> Result<()> {
                         .into_iter()
                         .map(|e| format!("{name} {style} development={development}: {e}")),
                 );
+                if development && style == "light" && name == "cover" {
+                    let hidden_bar = "measure-caltrain-home-hidden-bar";
+                    let seed = walk(&mut device, &product, "/", &[], hidden_bar)?;
+                    let actual = &seed["walk"][0]["stack"]["frame"];
+                    let expected = &seed["sessions"][0]["viewport"];
+                    assert!(
+                        (0..3).all(|axis| actual[axis] == expected[axis])
+                            && actual[3].as_f64().unwrap() < expected[3].as_f64().unwrap(),
+                        "hidden bar seed: frame {actual}, expected shorter than {expected}"
+                    );
+                    eprintln!("hidden bar seed: frame {actual}, expected {expected}");
+                }
                 if development && style == "light" && (name == "both" || name == "golden") {
                     let (seed, reason) = if name == "golden" {
                         ("root-paint-dropped", "root-paint")
                     } else {
-                        ("root-paint-in-front", "content")
+                        ("root-paint-in-front", "presented count label")
                     };
                     let seeded = walk(&mut device, &product, "/", &[], seed)?;
                     assert_eq!(
@@ -569,8 +577,12 @@ fn painted_tab_roots_match_the_hostless_engine() -> Result<()> {
                     );
                     let refused = compare(&seeded, &expected[..1]);
                     assert!(
-                        refused.iter().any(|f| f.assertion == reason),
-                        "{seed}: {refused:?}"
+                        if name == "both" {
+                            presented_count(&seeded["walk"][0], 0).is_none()
+                        } else {
+                            refused.iter().any(|f| f.assertion == reason)
+                        },
+                        "{seed}: expected to refuse {reason}, findings {refused:?}"
                     );
                     eprintln!("{seed}: refused for {reason} with the same transparent backing");
                 }
@@ -1435,8 +1447,13 @@ fn dialog_close_delivers_to_the_presented_generation() -> Result<()> {
     let source = source_with(include_str!("navigation/visit_dialog.contract"), "dialog-generation", "", false, false);
     let mut revision = serde_json::to_value(exact_scene::Revision::default()).unwrap();
     let schema: Value = serde_json::from_str(include_str!("../../../scene/tables/scene.json")).unwrap();
+    let plan = contract::compile_path(&source).unwrap();
+    let images = exact_apple_tool::selection::native(&plan, "Image");
     for table in schema["tables"].as_array().unwrap() {
-        revision.as_object_mut().unwrap().insert(table["rows"].as_str().unwrap().into(), json!([]));
+        if table["feature"] == "native" || images && table["feature"] == "images" {
+            let rows = table["rows"].as_str().unwrap();
+            revision[rows] = json!([]);
+        }
     }
     let mut device = Simulator::named(&format!("dialog-generation-{}", std::process::id()))?;
     let result = (|| -> Result<()> {
@@ -1471,6 +1488,6 @@ fn ignored_painted_navigation_shards_cover_the_harness() {
     shard_list::assert_ignored_shards(
         &root(),
         "cargo test -p exact-apple-tool --test navigation_phase",
-        &[],
+        &["viewport_work::viewport_cover_reads_follow_placed_outlets"],
     );
 }

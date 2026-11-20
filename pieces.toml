@@ -576,6 +576,7 @@ grow = [
   [12, "Read catalogue dependency metadata without compiler-only settings and refuse a release configuration that changes resolution."],
   [3, "Refuse the development selection record by name on iOS."],
   [10, "Keep simulator fixtures unwind-safe while remembering bundles for a fresh restart."],
+  [38, "Reuse exact Apple catalogue inputs in the tier and count UIKit cover-flag reads in development."],
 ]
 # +21 buys shared Swift source/debug/object remapping and a strict generated-path ledger; Rust catalogue paths use the release wrapper.
 # +318 buys the accessibility presenter, linked only by use: Accessibility.swift and its

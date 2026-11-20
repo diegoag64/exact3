@@ -114,6 +114,7 @@ extension FrameObserver {
                     "shown": shown, "selected": v.accessibilityTraits.contains(.selected)]
             }
             var reading: [String: Any] = ["labels": labels, "refusal": h.failure?.text ?? "", "milliseconds": (CACurrentMediaTime()-walkStart)*1000]
+            if argument("--viewport-cover-work") != nil { reading["outlets"] = h.navigation.count }
 #if ALERTS
             reading["modal"] = controller.presentedViewController != nil
             reading["alert"] = controller.presentedViewController is UIAlertController
@@ -179,6 +180,9 @@ extension FrameObserver {
                 return (name, hit?.accessibilityLabel ?? "")
             }, uniquingKeysWith: { first, _ in first })
 #if DEVELOPMENT
+            if walkNext > 0, let size = steps[walkNext - 1]["measure-viewport-outlets"].flatMap(Int.init) {
+                reading["viewport-work"] = try measureViewportWork(h, size)
+            }
             reading["work"] = h.operationWork; h.operationWork = [:]
 #endif
 #if TABS_ACCEPTANCE
@@ -205,6 +209,39 @@ extension FrameObserver {
     }
 
 #if DEVELOPMENT
+    private func measureViewportWork(_ host: SessionView, _ size: Int) throws -> [String: Any] {
+        guard let snapshot = host.snapshot, size == 1 || size == 8 else {
+            throw NSError(domain: "viewport work needs a presented snapshot and 1 or 8 outlets", code: 1)
+        }
+        let entryNodes = Set(snapshot.entries.map(\.node))
+        let outlets = snapshot.all.filter { !entryNodes.contains($0) }.prefix(size)
+        guard outlets.count == size else {
+            throw NSError(domain: "viewport work has fewer than \(size) placed nodes", code: 1)
+        }
+        let navigation = host.navigation, work = host.operationWork
+#if ROUTED_PAINT
+        let ancestors = host.navigationAncestors
+#endif
+        host.navigation = Dictionary(uniqueKeysWithValues: outlets.map {
+            ($0, UINavigationController(rootViewController: UIViewController()))
+        })
+        defer {
+            host.navigation.values.forEach { $0.view.removeFromSuperview() }
+            host.navigation = navigation
+#if ROUTED_PAINT
+            host.navigationAncestors = ancestors
+#endif
+            host.layoutEntries()
+            host.operationWork = work
+        }
+        host.operationWork = [:]
+        let start = CACurrentMediaTime()
+        host.layoutEntries()
+        return ["placed-outlets": host.operationWork["placed-outlets", default: 0],
+                "cover-flag-reads": host.operationWork["cover-flag-reads", default: 0],
+                "milliseconds": (CACurrentMediaTime() - start) * 1000]
+    }
+
     private func turns(_ h: SessionView) throws -> [[String: Any]] {
         guard let session = h.session else {
             throw NSError(domain: "walk has no session to inspect", code: 1)

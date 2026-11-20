@@ -425,6 +425,14 @@ pub fn operations() -> Vec<Operation> {
 }
 
 pub fn case(ops: &[Operation], sequence: &[usize]) -> Value {
+    case_with_coverage(ops, sequence, |_| {})
+}
+
+fn case_with_coverage(
+    ops: &[Operation],
+    sequence: &[usize],
+    mut covered: impl FnMut(usize),
+) -> Value {
     let mut t = base();
     if sequence
         .iter()
@@ -522,13 +530,11 @@ pub fn case(ops: &[Operation], sequence: &[usize]) -> Value {
                 "viewport" => json!({"environment":{"width":280,"height":500}}),
                 _ => json!({"scroll":true}),
             };
-            let mut step = step;
-            step["operation"] = json!(index);
             revisions.push(step);
+            covered(index);
         } else if let Some(r) = publish(&mut p, &t) {
-            let mut step = serde_json::to_value(r).unwrap();
-            step["operation"] = json!(index);
-            revisions.push(step);
+            revisions.push(serde_json::to_value(r).unwrap());
+            covered(index);
         }
     }
     json!({"name":format!("schema-{}",sequence.iter().map(usize::to_string).collect::<Vec<_>>().join("-")),"revisions":revisions})
@@ -547,14 +553,11 @@ fn schema_operations_cover_records_and_every_ordered_pair() {
             } else {
                 vec![first, second]
             };
-            let c = case(&ops, &seq);
+            let c = case_with_coverage(&ops, &seq, |index| counts[index] += 1);
             let mut held = Snapshot::default();
             let reader = super::reader::Reader::new();
             let mut domain = std::collections::BTreeSet::new();
             for step in c["revisions"].as_array().unwrap() {
-                if let Some(index) = step["operation"].as_u64() {
-                    counts[index as usize] += 1;
-                }
                 if step.get("header").is_some() {
                     domain.extend(held.all_reading_order());
                     let revision: Revision = serde_json::from_value(step.clone()).unwrap();
