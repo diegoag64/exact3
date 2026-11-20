@@ -31,7 +31,15 @@ up_kbps = 750
 
 [profiles.phone]
 status = "pending named physical mid-range Android device; five samples per route with Event Timing, outcome, cache and history evidence"
-browser = "WebPageTest Chrome"
+browser = "Chrome DevTools Protocol over an operator-forwarded HTTP endpoint, in a dedicated tab"
+cpu_slowdown = 1
+viewport = "use the phone's viewport and device pixel ratio"
+commands = [
+  "adb forward tcp:9222 localabstract:chrome_devtools_remote",
+  "adb reverse tcp:8080 tcp:8080",
+  'bun web/tests/bar-driver.mjs --build --attach http://127.0.0.1:9222 --origin http://127.0.0.1:8080 --device "Actual phone model" --output phone-reading.json --record',
+]
+cache = "Bypass the tab cache for cold samples and clear only origin-keyed storage at the serving origin. Enable the cache for repeat visits and require fromDiskCache. Network.clearBrowserCache is browser-wide and is never called."
 device = "required at run: name the mid-range Android phone; refuse an unnamed device"
 rtt_ms = 150
 down_kbps = 1600

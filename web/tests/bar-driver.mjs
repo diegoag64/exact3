@@ -111,7 +111,11 @@ const pause=ms=>new Promise(r=>setTimeout(r,ms));
 export async function until(p,expression,ms=10000){const end=Date.now()+ms;do{try{if(await p.evaluate(expression))return;}catch(e){if(!/context|navigat/i.test(e.message))throw e;}await pause(10);}while(Date.now()<end);throw Error(`Deadline: ${expression}; ${JSON.stringify(await p.evaluate("({url:location.href,body:document.body?.innerText.slice(0,800),errors:self.bar?.errors})"))}`);}
 export const selector=id=>`document.querySelector(${JSON.stringify(`[data-testid="${id}"]`)})`;
 export async function frames(p){await p.evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');}
-export async function pageFor(profile, {observe=true}={}) {
+export async function pageFor(profile, {observe=true, attached, read}={}) {
+  if (attached) {
+    const {withAttachedPage}=await import('./bar-attached.mjs');
+    return withAttachedPage(attached,profile,observe?observation:'',read);
+  }
   const browser=await cdpBrowser({needs:['perf','bfcache']});
   const {targetId,sessionId}=await browser.page();const events=[];
   const listener=m=>{if(m.sessionId===sessionId)events.push(m);};browser.cdp.listeners.push(listener);
@@ -147,12 +151,12 @@ export async function input(p,id,keyboard,typeValue) {
     await p.call('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',clickCount:1,...box});
   }
 }
-async function presented(p,step,expected) {
+export async function presented(p,step,expected) {
   const e=selector(step.outcome??step.target);
   await until(p, `(${expected??`!!${e}`})&&!!${e}?.getClientRects().length&&getComputedStyle(${e}).visibility!=='hidden'`);await frames(p);
   return p.evaluate(`({time:performance.now(),text:${e}?.textContent,value:${e}?.value})`);
 }
-function outcomeFor(route,iteration) {
+export function outcomeFor(route,iteration) {
   if(route.name==='counter')return `${selector('counter-value')}?.textContent===${JSON.stringify(String(iteration+1))}`;
   if(route.name==='product')return `${selector('cart-value')}?.textContent===${JSON.stringify(`${iteration+1} ${iteration?'objects':'object'} in your cart`)}`;
   if(route.name==='live')return `${selector('live-mark-state')}?.textContent===${JSON.stringify(iteration?'Unmarked':'Marked')}`;
@@ -328,10 +332,10 @@ async function remeasureRepeat(row,profile,route,server,requests,result) {
   }
   row.repeat=row.repeats[0];
 }
-export function servePublication(site) {
+export function servePublication(site, port=0) {
   const files=filesIn(site),table=JSON.parse(files.get('routes.json'));
   const requests=[];
-  const server=Bun.serve({port:0,hostname:'127.0.0.1',fetch(req){
+  const server=Bun.serve({port,hostname:'127.0.0.1',fetch(req){
     const url=new URL(req.url);requests.push(url.pathname+url.search);if(url.pathname==='/favicon.ico')return new Response(null,{status:204});
     const row=files.has(url.pathname.slice(1))?{document:url.pathname.slice(1)}:documentFor(table,url.pathname+url.search);
     const bytes=files.get(row.document);if(!bytes)return new Response('Missing publication file',{status:500});
@@ -430,7 +434,10 @@ export async function buildPublication() {
   if(await child.exited!==0){rmSync(parent,{recursive:true,force:true});throw Error('The bar publication failed; fix its compiler or emitter diagnostic');}
   return {site,close:()=>rmSync(parent,{recursive:true,force:true})};
 }
-if(import.meta.main){
+if (import.meta.main && process.argv.includes('--attach')) {
+  const {attachedMain}=await import('./bar-attached.mjs');
+  process.exitCode=await attachedMain(process.argv.slice(2));
+} else if(import.meta.main){
   const args=process.argv.slice(2);
   const arg=name=>args.includes(name)?args[args.indexOf(name)+1]:undefined;
   const profile=arg('--profile');
