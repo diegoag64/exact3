@@ -13,6 +13,7 @@ mod maintenance;
 mod open_law;
 mod reads;
 mod replay_law;
+mod reserved;
 mod room;
 mod rows;
 mod run;
@@ -114,6 +115,9 @@ pub(super) enum Defect {
     ReplayByExtent,
     /// A run's deletes never owe its merge down.
     DeletesStay,
+    /// A slot that states a reserved count of runs is read as torn, as before the
+    /// reservation: the open falls back to the other slot.
+    ReservedRunsTorn,
     /// A replay that verifies each record twice and copies each entry through a scratch.
     ReplayTwice,
     /// A replay into a memtable with one of its seeds (`Rows::seeded`): 3, each entry
@@ -323,7 +327,9 @@ impl Driver {
         slots.retain(|&file, _| file <= 1);
         let mut snapshot = Files::from_image(slots);
         // The driver opens handles outside the store call, with independent call indices.
-        let first = manifest::latest(&mut snapshot).ok().map(Manifests);
+        let first = manifest::latest(&mut snapshot, Defect::None)
+            .ok()
+            .map(Manifests);
         for number in [Some(0), Some(1), first.and_then(|read| read.first_log())]
             .into_iter()
             .flatten()

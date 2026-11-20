@@ -1,12 +1,18 @@
 use super::format::{checksum, damage, file_error, header, kind, u32_at, u64_at};
 use super::run;
+#[cfg(test)]
+use crate::checks::Defect;
 use exact_store_api::{Epoch, Refusal};
 use exact_store_files::{FileLayer, FileNumber, Refusal as FileRefusal};
 
-/// The most runs a manifest lists.
+/// The most runs this build writes in a manifest, and the most it reads.
 pub(crate) const MAX_RUNS: usize = 4;
-/// A slot: 40 bytes to the list of runs, 16 for each run, the count of logs, 16 logs,
-/// the first commit and the checksum.
+/// The most runs a slot of format 1 states (LLP 1172.026.004.000 §6): a manifest with a
+/// run names a log, and eight runs leave room for none. A count above `MAX_RUNS` is
+/// reserved for a later build.
+const FORMAT_RUNS: usize = 7;
+/// A slot: 40 bytes to the list of runs, 16 for each run, the count of logs, 4 for each
+/// log, the first commit and the checksum. Four runs and sixteen logs fill it.
 pub(crate) const MAX_BYTES: usize = 40 + MAX_RUNS * 16 + 4 + 16 * 4 + 12;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -37,14 +43,15 @@ impl Manifest {
     }
 }
 
-/// Where a slot's checksum is and how many runs and logs it counts, once the counts are
-/// in bounds, the checksum holds and zeros follow it.
-fn payload_end(bytes: &[u8]) -> Option<(usize, usize, usize)> {
+/// Where a slot's checksum is and how many runs and logs it counts, once the counts fit
+/// the slot, the checksum holds and zeros follow it. Counts fit when the runs are at most
+/// `most`, the logs at most 16 and the checksum they place ends inside the slot.
+fn payload_end(bytes: &[u8], most: usize) -> Option<(usize, usize, usize)> {
     let runs = u32_at(bytes, 36)? as usize;
-    let logs_at = 40 + runs.min(MAX_RUNS) * 16;
+    let logs_at = 40 + runs.min(most) * 16;
     let logs = u32_at(bytes, logs_at)? as usize;
     let end = logs_at + 12 + logs.min(16) * 4;
-    (runs <= MAX_RUNS
+    (runs <= most
         && logs <= 16
         && checksum(&[bytes.get(..end)?]) == u32_at(bytes, end)?
         && bytes[end + 4..].iter().all(|&byte| byte == 0))
@@ -112,7 +119,7 @@ enum Slot {
     Foreign,
 }
 
-fn read(files: &mut impl FileLayer, slot: FileNumber) -> Result<Slot, Refusal> {
+fn read(files: &mut impl FileLayer, slot: FileNumber, most: usize) -> Result<Slot, Refusal> {
     let extent = match files.len(slot) {
         Err(FileRefusal::NotFound) => return Ok(Slot::Torn),
         length => length.map_err(file_error)?,
@@ -132,10 +139,13 @@ fn read(files: &mut impl FileLayer, slot: FileNumber) -> Result<Slot, Refusal> {
         Ok(_) | Err(Refusal::CannotRecover(_)) => return Ok(Slot::Torn),
         Err(error) => return Err(error),
     }
-    let Some((end, runs, logs)) = payload_end(bytes).filter(|_| extent == MAX_BYTES as u64) else {
+    let Some((end, runs, logs)) = payload_end(bytes, most).filter(|_| extent == MAX_BYTES as u64)
+    else {
         return Ok(Slot::Torn);
     };
-    if logs > 2 {
+    // Counts this build does not read are reserved, and what else the slot states is
+    // not read: the open is refused, whatever the other slot holds.
+    if runs > MAX_RUNS || logs > 2 {
         return Err(Refusal::UnsupportedFormat { version: 1 });
     }
     Ok(decode(bytes, end, runs, logs).map_or(Slot::Torn, Slot::Valid))
@@ -143,9 +153,14 @@ fn read(files: &mut impl FileLayer, slot: FileNumber) -> Result<Slot, Refusal> {
 
 pub(crate) fn latest(
     files: &mut impl FileLayer,
+    #[cfg(test)] defect: Defect,
 ) -> Result<Option<(FileNumber, Manifest)>, Refusal> {
-    let a = read(files, 0)?;
-    let b = read(files, 1)?;
+    let most = FORMAT_RUNS;
+    // The seed: a slot that states more runs than this build reads is torn.
+    #[cfg(test)]
+    let most = [most, MAX_RUNS][usize::from(defect == Defect::ReservedRunsTorn)];
+    let a = read(files, 0, most)?;
+    let b = read(files, 1, most)?;
     use Slot::*;
     match (a, b) {
         (Valid(a), Valid(b)) if a.generation > b.generation => Ok(Some((0, a))),

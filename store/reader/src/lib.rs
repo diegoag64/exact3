@@ -103,6 +103,9 @@ pub(crate) enum Seed {
     OtherMagic,
     #[cfg(test)]
     MovedLogCount,
+    /// A reserved count of runs is read as torn, so the other slot decides.
+    #[cfg(test)]
+    ReservedRunsTorn,
     #[cfg(test)]
     SmallerBlock,
     #[cfg(test)]
@@ -291,8 +294,17 @@ fn slot(bytes: &[u8], _seed: Seed) -> Slot {
         Head::Good(MANIFEST) if bytes.len() == SLOT => {}
         _ => return Slot::Torn,
     }
-    // The count of logs is read where the stated count of runs puts it.
-    let Some(runs) = u32_at(bytes, 36).filter(|&runs| runs <= 4) else {
+    // The counts fit the slot when the runs are at most 7, the logs at most 16 and the
+    // checksum they place ends inside it. The count of logs is read where the stated
+    // count of runs puts it.
+    let most = 7;
+    #[cfg(test)]
+    let most = if _seed == Seed::ReservedRunsTorn {
+        4
+    } else {
+        most
+    };
+    let Some(runs) = u32_at(bytes, 36).filter(|&runs| runs <= most) else {
         return Slot::Torn;
     };
     let runs = runs as usize;
@@ -319,7 +331,9 @@ fn slot(bytes: &[u8], _seed: Seed) -> Slot {
     {
         return Slot::Torn;
     }
-    if count > 2 {
+    // Counts of runs of 5 to 7 and of logs of 3 to 16 are reserved: this reader reads
+    // four runs and two logs, and what else such a slot states is not read.
+    if runs > 4 || count > 2 {
         return Slot::Refused(Outcome::Unsupported { format: 1 });
     }
     manifest(bytes, runs, count).map_or(Slot::Torn, Slot::Valid)

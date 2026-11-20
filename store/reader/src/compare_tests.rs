@@ -498,6 +498,16 @@ fn compare(image: &Image) -> Result<(), Difference> {
     if std::env::var_os("EXACT_STORE_COUNT_COMPARISONS").is_some() {
         println!("compared image");
     }
+    // A writer of this build states at most four runs and two logs (§6), so no image it
+    // leaves, at any crash, holds a slot that states a reserved count.
+    for number in [0, 1] {
+        let bytes = image.get(&number).map_or(&[][..], |bytes| bytes.as_slice());
+        let reserved = Outcome::Unsupported { format: 1 };
+        assert!(
+            !matches!(crate::slot(bytes, Seed::Sound), crate::Slot::Refused(by) if by == reserved),
+            "a writer of this build left a slot that states a reserved count"
+        );
+    }
     compare_inputs(image, image, image, read)
 }
 
@@ -942,6 +952,48 @@ fn seed_finding(seed: Seed, image: &Image) -> Difference {
     compare_inputs(image, image, image, read).unwrap();
     compare_inputs(image, image, image, |files| read_seeded(files, seed))
         .expect_err("crash comparison accepted the seeded reader")
+}
+
+/// The cases of a reserved count of runs, on which the store and the reader agree.
+fn reserved_cases() -> Vec<&'static crate::cases_tests::Case> {
+    let cases = crate::cases_tests::cases().iter();
+    let reserved = |case: &&crate::cases_tests::Case| {
+        case.want == Outcome::Unsupported { format: 1 } && case.name.starts_with("a slot that")
+    };
+    let cases: Vec<_> = cases.filter(reserved).collect();
+    assert_eq!(cases.len(), 14);
+    cases
+}
+
+fn case_image(case: &crate::cases_tests::Case) -> Image {
+    let files = case.files().into_iter();
+    files
+        .map(|(number, bytes)| (number, bytes.into()))
+        .collect()
+}
+
+#[test]
+fn seeded_reader_that_reads_a_reserved_count_of_runs_as_torn_differs_from_the_store() {
+    for case in reserved_cases() {
+        let image = case_image(case);
+        compare_inputs(&image, &image, &image, read).unwrap();
+        let seeded = |files: &crate::Files| read_seeded(files, Seed::ReservedRunsTorn);
+        let difference = compare_inputs(&image, &image, &image, seeded);
+        let refused = Observed::Open(Outcome::Unsupported { format: 1 });
+        assert!(
+            matches!(&difference, Err(Difference::Recovery { reader, store })
+                if *store == refused && *reader != Outcome::Unsupported { format: 1 }),
+            "{}: {difference:?}",
+            case.name
+        );
+    }
+    println!("reserved runs seed: the comparison refuses the seeded reader on 14 slots");
+}
+
+#[test]
+#[should_panic(expected = "a writer of this build left a slot that states a reserved count")]
+fn seeded_writer_that_states_a_reserved_count_of_runs_is_refused() {
+    let _ = compare(&case_image(reserved_cases()[0]));
 }
 
 #[test]

@@ -544,7 +544,13 @@ fn freeze_keeps_commits_that_arrive_before_the_host_opens_the_log() {
     let row = |key| Batch::new([Operation::Put(vec![key], vec![key])]).unwrap();
     store.commit(&row(1), Durability::Strict).unwrap();
     assert_eq!(store.maintain(), Ok(true));
-    assert_eq!(manifest::latest(&mut disk).unwrap().unwrap().1, original);
+    assert_eq!(
+        manifest::latest(&mut disk, Defect::None)
+            .unwrap()
+            .unwrap()
+            .1,
+        original
+    );
     store.commit(&row(2), Durability::Relaxed).unwrap();
     serve(&disk, &store, true);
     assert_eq!(store.maintain(), Ok(true));

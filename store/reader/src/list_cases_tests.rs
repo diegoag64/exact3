@@ -424,27 +424,6 @@ fn manifests(c: &mut Cases) {
     };
     let torn = cannot(Rule::NoManifest);
     assert_eq!(files[&0].len(), 184);
-    c.add("a slot that names five runs", files.clone(), torn.clone());
-    let mut beside = files.clone();
-    let four = Manifest {
-        generation: 5,
-        ..naming(&named[..4], &[8], 10)
-    };
-    beside.insert(1, four.slot());
-    let rows = [("r1", "1"), ("r2", "1"), ("r3", "1"), ("r4", "1")];
-    c.add(
-        "a slot that names five runs beside an older slot that names four",
-        beside,
-        Outcome::Store(Store {
-            debris: vec![3, 9, 10],
-            ..holding(&rows, 9, &[7, 6, 5, 4], &[8])
-        }),
-    );
-    c.add(
-        "a slot that names five runs and three logs",
-        with(slot(&named, &[8, 9, 10])),
-        torn.clone(),
-    );
     c.add(
         "a manifest that names four runs and three logs",
         with(slot(&named[..4], &[8, 9, 10])),
@@ -477,6 +456,110 @@ fn manifests(c: &mut Cases) {
             &format!("a manifest that names {name}"),
             with(slot),
             torn.clone(),
+        );
+    }
+}
+
+/// §6, "What a slot's counts may be": a count of runs of 5 to 7 fits the slot beside the
+/// logs the sum leaves room for, and is reserved. A slot that states one under a right
+/// checksum refuses the read as format 1, whatever the other slot holds. Under a wrong
+/// checksum, or with counts that do not fit, it is torn and the other slot decides.
+fn reserved(c: &mut Cases) {
+    let idle = Log::new(7, 14);
+    let runs: Vec<Run> = (0..8u8)
+        .map(|i| layer(&[put(&format!("r{i}"), "1")], 1 + 2 * u64::from(i)))
+        .collect();
+    // Runs 9 down to 2, the newest first: 9 ends at commit 15 and 8 at commit 13.
+    let named: Vec<(u32, &Run)> = (2..10).zip(&runs).rev().collect();
+    let mut files = listed(&named[1..], &[(10, &idle)], 14);
+    files.insert(9, runs[7].bytes.clone());
+    files.remove(&0);
+    let slot = |runs: &[(u32, &Run)], logs: &[u32]| naming(runs, logs, 16).slot();
+    // The store before run 9 was listed: runs 8 to 5 under log 10, through commit 13.
+    let four = |generation| Manifest {
+        generation,
+        ..naming(&named[1..5], &[10], 14)
+    };
+    let rows = [("r3", "1"), ("r4", "1"), ("r5", "1"), ("r6", "1")];
+    let older = Outcome::Store(Store {
+        debris: vec![2, 3, 4, 9],
+        ..holding(&rows, 13, &[8, 7, 6, 5], &[10])
+    });
+    let beside = |slot: Vec<u8>, generation: Option<u64>| {
+        let mut files = files.clone();
+        files.insert(0, slot);
+        files.extend(generation.map(|generation| (1, four(generation).slot())));
+        files
+    };
+    let unsupported = Outcome::Unsupported { format: 1 };
+    for (count, word) in [(5, "five"), (6, "six"), (7, "seven")] {
+        let stated = slot(&named[..count], &[10]);
+        assert_eq!(stated.len(), 184);
+        for (place, generation) in [
+            ("", None),
+            (" beside an older slot that names four", Some(5)),
+            (" beside a newer slot that names four", Some(7)),
+        ] {
+            c.add(
+                &format!("a slot that names {word} runs{place}"),
+                beside(stated.clone(), generation),
+                unsupported.clone(),
+            );
+        }
+    }
+    // A slot that is no byte store's file decides nothing beside a reserved one.
+    let mut foreign = beside(slot(&named[..5], &[10]), None);
+    foreign.insert(1, b"another file".to_vec());
+    c.add(
+        "a slot that names five runs beside a foreign slot",
+        foreign,
+        unsupported.clone(),
+    );
+    // The most logs that fit beside each count, which fill the slot.
+    for (count, logs, name) in [
+        (5, 3, "five runs and three logs"),
+        (5, 12, "five runs and twelve logs"),
+        (6, 8, "six runs and eight logs"),
+        (7, 4, "seven runs and four logs"),
+    ] {
+        let logs: Vec<u32> = (10..10 + logs).collect();
+        let stated = slot(&named[..count], &logs);
+        assert_eq!(stated.len(), 184);
+        c.add(
+            &format!("a slot that names {name} beside an older slot that names four"),
+            beside(stated, Some(5)),
+            unsupported.clone(),
+        );
+    }
+    let five = slot(&named[..5], &[10]);
+    let flipped = |at: usize| {
+        let mut bytes = five.clone();
+        bytes[at] ^= 1;
+        bytes
+    };
+    // Eight runs fill the slot with no log, and seven leave room for four.
+    let mut five_logs = slot(&named[..7], &[10, 11, 12, 13]);
+    five_logs[152] = 5;
+    let mut longer = five.clone();
+    longer.push(0);
+    for (name, slot) in [
+        ("five runs under a checksum that fails", flipped(140)),
+        ("five runs and has a damaged run", flipped(47)),
+        ("five runs and has a byte after its checksum", flipped(183)),
+        ("five runs and is 185 bytes", longer),
+        ("eight runs and no log", slot(&named, &[])),
+        ("seven runs and states five logs", five_logs),
+    ] {
+        assert!(slot.len() >= 184);
+        c.add(
+            &format!("a slot that names {name} beside an older slot that names four"),
+            beside(slot.clone(), Some(5)),
+            older.clone(),
+        );
+        c.add(
+            &format!("a slot that names {name}"),
+            beside(slot, None),
+            cannot(Rule::NoManifest),
         );
     }
 }
@@ -540,5 +623,6 @@ pub(crate) fn lists(c: &mut Cases) {
     filters(c);
     orders(c);
     manifests(c);
+    reserved(c);
     small_pages(c);
 }

@@ -389,7 +389,12 @@ const ANSWERS: &str = "a read through the list answered other rows";
 /// A settled store of `runs` runs under the laws' keys. Row `n` is put by the run
 /// `n % runs` levels above the oldest, and each run above the oldest deletes every eighth
 /// row of the run below it.
-fn layered(runs: u32, each: u32, options: Options, defect: Defect) -> (Volume, WebStore<Volume>) {
+pub(super) fn layered(
+    runs: u32,
+    each: u32,
+    options: Options,
+    defect: Defect,
+) -> (Volume, WebStore<Volume>) {
     let volume = Volume::new();
     let mut directory = WebDirectory::with_options(volume.clone(), options).unwrap();
     directory.defect = defect;
@@ -661,7 +666,7 @@ fn relisted(
     let (volume, store) = layered(2, 20, Options::default(), Defect::None);
     drop(store);
     let mut files = volume.clone();
-    let (slot, mut state) = manifest::latest(&mut files).unwrap().unwrap();
+    let (slot, mut state) = manifest::latest(&mut files, Defect::None).unwrap().unwrap();
     state.generation += 1;
     edit(&mut state);
     manifest::write(&mut files, 1 - slot, state).unwrap();
@@ -738,7 +743,7 @@ fn unfiltered(defect: Defect) -> Result<(Option<Value>, Result<(), Refusal>), Re
     assert_eq!(u32_at(&bytes, footer + 36), Some(sum));
     volume.bytes.borrow_mut().insert(run.number, bytes);
     let mut files = volume.clone();
-    let (slot, mut state) = manifest::latest(&mut files).unwrap().unwrap();
+    let (slot, mut state) = manifest::latest(&mut files, Defect::None).unwrap().unwrap();
     state.generation += 1;
     state.runs[0] = Some(crate::run::File {
         checksum: sum,

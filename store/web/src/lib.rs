@@ -250,10 +250,18 @@ impl Manifests {
 }
 
 impl<H: Host> WebDirectory<H> {
+    fn latest(&self, files: &mut H::Files) -> Result<Option<(FileNumber, Manifest)>, Refusal> {
+        manifest::latest(
+            files,
+            #[cfg(test)]
+            self.defect,
+        )
+    }
+
     /// With both manifest handles open, reads the manifests.
     pub fn read_manifests(&self, dir: &Path) -> Result<Manifests, Refusal> {
         let mut files = self.host.files(dir)?;
-        Ok(Manifests(manifest::latest(&mut files)?))
+        Ok(Manifests(self.latest(&mut files)?))
     }
 
     /// Publishes the empty directory and returns the host's removal requests.
@@ -266,7 +274,7 @@ impl<H: Host> WebDirectory<H> {
         if !present.contains(&0) || !present.contains(&1) {
             return Err(Refusal::Busy.into());
         }
-        let latest = manifest::latest(&mut files)?;
+        let latest = self.latest(&mut files)?;
         let Some((slot, state)) = latest else {
             check_empty(&mut files, &present)?;
             return Ok(requests(&present, &[2], 2));
@@ -316,7 +324,7 @@ impl<H: Host> WebDirectory<H> {
         }
         let latest = match read {
             Some(read) => read.0,
-            None => manifest::latest(&mut files)?,
+            None => self.latest(&mut files)?,
         };
         let (mut slot, mut state) = match latest {
             Some((slot, state)) => (slot, state),
@@ -626,8 +634,12 @@ fn required_writer(
     state: Manifest,
     #[cfg(test)] defect: checks::Defect,
 ) -> Result<(), Refusal> {
-    let (_, current) =
-        manifest::latest(files)?.ok_or_else(|| damage("neither manifest is valid"))?;
+    let latest = manifest::latest(
+        files,
+        #[cfg(test)]
+        defect,
+    )?;
+    let (_, current) = latest.ok_or_else(|| damage("neither manifest is valid"))?;
     fence(state.epoch, current.epoch)?;
     #[cfg(test)]
     if defect == checks::Defect::UnnamedLog

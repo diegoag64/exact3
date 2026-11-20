@@ -283,6 +283,40 @@ fn seeded_reader_that_does_not_check_a_filter_opens_a_run_with_a_wrong_one() {
     assert!(failed.iter().all(|name| name.starts_with("a filter")));
 }
 
+#[test]
+fn seeded_reader_that_reads_a_reserved_count_of_runs_as_torn_opens_the_older_store() {
+    // The four runs the other slot names, with the run only the reserved slot names
+    // among the debris a host may remove.
+    let mut older = store(&[("r3", "1"), ("r4", "1"), ("r5", "1"), ("r6", "1")], 13);
+    older.runs.extend([8, 7, 6, 5]);
+    older.logs = [10].into();
+    older.debris.extend([2, 3, 4, 9]);
+    let older = Outcome::Store(older);
+    let failed = refuses(
+        Seed::ReservedRunsTorn,
+        "a slot that names five runs beside an older slot that names four",
+        older.clone(),
+        "a slot that names five runs under a checksum that fails beside an older slot that names four",
+    );
+    for count in ["five", "six", "seven"] {
+        let named = format!("a slot that names {count} runs");
+        let alone = read_seeded(&case(&named).files(), Seed::ReservedRunsTorn);
+        assert_eq!(alone, cannot(Rule::NoManifest), "{named}");
+        let newer = format!("{named} beside a newer slot that names four");
+        let newer = read_seeded(&case(&newer).files(), Seed::ReservedRunsTorn);
+        assert_eq!(newer, older, "{named}");
+    }
+    let foreign = case("a slot that names five runs beside a foreign slot").files();
+    let foreign = read_seeded(&foreign, Seed::ReservedRunsTorn);
+    assert_eq!(foreign, Outcome::NotAByteStore);
+    // Each count alone and beside either slot, one beside a foreign slot, and the four
+    // that fill the slot.
+    assert_eq!(failed.len(), 14, "{failed:?}");
+    assert!(failed
+        .iter()
+        .all(|name| name.starts_with("a slot that names")));
+}
+
 /// No input panics: every case's directory, cut, overwritten and spliced at random.
 #[test]
 fn no_damaged_directory_panics() {
