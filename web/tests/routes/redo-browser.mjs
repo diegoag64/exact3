@@ -8,7 +8,7 @@ import { site } from '../routed-turn-differential/browser.mjs';
 import { runner } from '../routed-turn-differential/run.mjs';
 import { tabs } from './forward-fallback.mjs';
 import { contract } from './model/emitted.mjs';
-import { SHOP, TABS, redoScalar, redoDraft, savedDraft } from './model/sequences.mjs';
+import { SHOP, TABS, redoScalar, redoDraft, savedDraft, passwordDraft } from './model/sequences.mjs';
 
 const settled = page => page.evaluate(() =>
   new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
@@ -130,7 +130,21 @@ async function visitEdit(page, expected = 'typed') {
   const field = page.locator('[data-testid=draft]:not([inert] [data-testid=draft])');
   await field.fill('typed');
   assert.equal(await field.inputValue(), expected);
+  await field.focus();
+  const departed = await page.evaluate(() => {
+    const entry = navigation.currentEntry, state = entry.getState();
+    const root = state.router.stack[0][0], previous = state.kept[root];
+    const kept = {...state.kept, [root]:['departing row fixture']};
+    navigation.updateCurrentEntry({state:{...state, kept, visitState:['old value']}});
+    return {key:entry.key, kept, previous, root};
+  });
+  assert.ok(Array.isArray(departed.previous), 'the entry already held a root visit row');
+  assert.notDeepEqual(departed.previous, departed.kept[departed.root]);
   await traverse(page, -1, 2);
+  const record = await page.evaluate(key => navigation.entries().find(entry => entry.key === key).getState(), departed.key);
+  assert.ok(record.focus?.length, 'the departed entry recorded focus');
+  assert.deepEqual(record.kept, departed.kept, 'departure capture preserves the current kept rows');
+  assert.equal('visitState' in record, false, 'departure capture removes legacy visitState');
   const visible = await traverse(page, 1, 3);
   assert.deepEqual(visible.stack.map(([,path]) => path), ['/', '/a', '/b', '/a']);
   const recreated = await field.inputValue();
@@ -142,6 +156,43 @@ const shownDraft = page => page.locator('[data-testid=draft]:not([inert] [data-t
 
 const draftSource = contract(SHOP, 'expanded', redoDraft);
 const draftMount = '            Draft()';
+const withAutocomplete = expression => draftSource +
+  `    input autocomplete=${expression} aria-label="Another field" testId="autocomplete-field"\n`;
+const loopSource = once(once(draftSource,
+  '  action bump\n', '  action stepBack\n    nav = back(nav)\n  action bump\n'),
+  '      h1 "Route"\n', '      button press=stepBack testId="back"\n        text "Back"\n      h1 "Route"\n');
+const inAutocompleteLoop = (items, expression) => once(loopSource,
+  '    input value=draft input=edit aria-label="Draft" testId="draft"\n',
+  '    column\n      input value=draft input=edit aria-label="Draft" testId="draft"\n' +
+  `      for token in ${items} key=token\n        input autocomplete=${expression} aria-label="Another field" testId="autocomplete-field"\n`);
+const autocompleteLoops = [
+  ['choice', '["email", "name"]', '(token == "email" ? "email" : "name")'],
+  ['item', '["email", "name"]', 'token'],
+  ['unbounded', '["name", draft]', 'token'],
+];
+const autocompleteCases = [
+  ['ordinary', '(draft == "" ? "email" : "name")', 'email', 'name', true],
+  ['password-arm', '(draft == "" ? "email" : "current-password")', 'email', 'current-password', false],
+  ['unbounded', 'draft', '', 'edited draft', false],
+];
+const selectCases = ['off', 'name'];
+const withSelect = token => draftSource +
+  `    select autocomplete="${token}" aria-label="Choice" testId="autocomplete-select"\n      option "Option"\n`;
+const fieldSelection = (id, before, after, keeps) => async page => {
+  const field = control(page, id).last();
+  assert.equal(await field.getAttribute('autocomplete'), before, 'the browser shows the declared field');
+  const source = await page.evaluate(() => fetch(location.href).then(response => response.text()));
+  for (const helper of ['function keptCopy()', 'function keptLoad('])
+    assert.equal(source.includes(helper), keeps, 'the publication selects ' + helper);
+  await shownDraft(page).fill('edited draft');
+  assert.equal(await field.getAttribute('autocomplete'), after, 'the live field shows the new token');
+  const entry = await page.evaluate(() => navigation.currentEntry.getState());
+  assert.deepEqual(entry.kept, keeps ? {[entry.router.stack.at(-1)[0]]:['edited draft']} : undefined,
+    'the edited entry keeps only its eligible row');
+  await page.reload();
+  assert.equal(await shownDraft(page).inputValue(), keeps ? 'edited draft' : '', 'reload uses the selected row policy');
+  return {keeps, before, after};
+};
 const visitMount = [
   '      for t in nav.tabs key=t.name',
   '        for e in t.stack key=e.id',
@@ -149,6 +200,25 @@ const visitMount = [
   '            text e.name',
   draftMount,
 ].join('\n');
+const sensitiveTabs = contract(TABS, 'expanded', passwordDraft);
+const sensitiveSelectedTab = once(sensitiveTabs, visitMount, [
+  '      for e in stack(nav) key=e.id',
+  '        column navigationKey=`${e.id}`',
+  '          text e.name',
+  '          Draft()',
+].join('\n'));
+const sensitiveTabDraft = mounted => async page => {
+  const home = (await read(page)).stack.at(-1);
+  await shownDraft(page).fill('tab draft');
+  await press(page, 'tab-other');
+  assert.equal((await read(page)).tab, 'other', 'the other tab opens');
+  await press(page, 'tab-home');
+  assert.deepEqual((await read(page)).stack.at(-1), home, 'Home returns to the same visit');
+  const draft = await shownDraft(page).inputValue();
+  assert.equal(draft, mounted ? 'tab draft' : '', 'the draft follows its mounted instance');
+  await assertValueFree(page, ['tab draft'], false);
+  return {mounted,draft};
+};
 const betweenPanels = once(draftSource, visitMount, visitMount.split('\n').map((line, i) =>
   i === 0 ? line + '\n        for panel in ["left", "right"] key=panel' : '  ' + line).join('\n'));
 const insidePanels = once(draftSource, draftMount,
@@ -209,6 +279,71 @@ const republishDraft = (fixture, compatible) => async (page, _, publication) => 
   }
   return {paths, draft};
 };
+
+const republishAutocomplete = fixture => async (page, outside, publication) => {
+  const result = await republishDraft(fixture, true)(page, outside, publication);
+  await press(page, 'back');
+  await page.waitForFunction(() => location.pathname === '/a');
+  assert.equal((await read(page)).index, 1, 'app Back returns to the original A entry');
+  assert.equal((await traverse(page, 1, 2)).address, '/b', 'Forward returns to the preserved B entry');
+  return result;
+};
+
+const discardOldRow = html => once(html, 'const state=historyEntry().getState();',
+  'const state=historyEntry().getState();if(state?.kept)void state.kept[state.router.stack.at(-1)[0]]?.[0];');
+const dirtyFirstStamp = html => once(html, 'try{navigation.updateCurrentEntry({state});',
+  `try{if(fields.router&&state.kept===undefined&&historyEntry().getState()?.kept){
+    navigation.addEventListener('currententrychange',()=>navigation.updateCurrentEntry({state}),{once:true});
+    navigation.updateCurrentEntry({state:{...state,visitState:['first write fixture']}});
+  }else navigation.updateCurrentEntry({state});`);
+
+async function publishPassword(page, _, publication) {
+  const entries = () => page.evaluate(() => navigation.entries().map(entry => ({key:entry.key,state:entry.getState()})));
+  await press(page, 'pushA');
+  await shownDraft(page).fill('previous entry');
+  await press(page, 'pushB');
+  await shownDraft(page).fill('current entry');
+  const [, earlier, current] = await entries();
+  assert.deepEqual(current.state.kept[current.state.router.stack.at(-1)[0]], ['current entry']);
+  assert.deepEqual(earlier.state.kept[earlier.state.router.stack.at(-1)[0]], ['previous entry']);
+  publication.publish('sensitive-republication');
+  await page.addInitScript(() => {
+    const write = navigation.updateCurrentEntry.bind(navigation);
+    window.routeWrites = [];
+    navigation.updateCurrentEntry = update => {
+      const submitted = {key:navigation.currentEntry.key, state:structuredClone(update.state)};
+      window.routeWrites.push(submitted);
+      const result = write(update);
+      submitted.committed = true;
+      return result;
+    };
+    const read = NavigationHistoryEntry.prototype.getState;
+    window.oldRowReads = 0;
+    NavigationHistoryEntry.prototype.getState = function () {
+      const state = read.call(this);
+      for (const row of Object.values(state?.kept ?? {})) {
+        if (!Array.isArray(row)) continue;
+        for (const [slot, value] of row.entries()) Object.defineProperty(row, slot, {
+          get() { window.oldRowReads++; return value; },
+        });
+      }
+      return state;
+    };
+  });
+  await page.reload();
+  assert.equal(await control(page, 'publication-password').getAttribute('type'), 'password');
+  assert.equal(await shownDraft(page).inputValue(), '', 'the sensitive publication does not restore the recorded draft');
+  assert.equal(await page.evaluate(() => window.oldRowReads), 0, 'the sensitive publication never reads an old row');
+  const first = await page.evaluate(() => window.routeWrites[0]);
+  assert.equal(first?.committed, true, 'the first submitted write succeeds');
+  assert.equal(first.key, current.key, 'the first write cleans the current entry');
+  assert.equal(first.state.kept, undefined, 'the first write removes the old rows');
+  assert.equal(first.state.visitState, undefined, 'the first write has no legacy values');
+  assert.notEqual(first.state.scope, current.state.scope, 'removing the kept layout changes the fingerprint');
+  assert.deepEqual(first.state.router.stack.map(visit => visit[2]), ['/','/b'], 'the new scope constructs the cold route chain');
+  assert.deepEqual((await entries())[1], earlier, 'the unvisited entry retains its original record');
+  return {draft:'', router:['/','/b'], firstWrite:first.key === current.key};
+}
 
 async function visitJump(page, depth = 2) {
   for (let i=0; i<depth; i++) await press(page, i%2 ? 'pushB' : 'pushA');
@@ -418,19 +553,19 @@ export function ancestorPassword(event, fieldHandler, owner = 'visit', multiple 
     component.replace('    count = count + value.length', '    draft = value') + '  view\n' + field);
 }
 
-async function assertValueFree(page, values) {
+async function assertValueFree(page, values, departure = true) {
   const entries = await page.evaluate(() => ({
-    entries: navigation.entries().map(entry => entry.getState()),
-    current: navigation.currentEntry.getState(),
+    entries: navigation.entries().map(entry => ({key:entry.key,url:new URL(entry.url).pathname,record:entry.getState()})),
+    current: navigation.currentEntry.key,
     history: history.state,
   }));
-  for (const record of entries.entries) {
+  for (const {record} of entries.entries) {
     assert.ok(record.router?.stack.length, 'the entry keeps its router');
     assert.equal(typeof record.scope, 'string');
     const {scope, router, focus, focusFrame, focusVisit, scroll, ...other} = record;
     assert.deepEqual(other, {}, 'entry keeps only routing and presentation');
   }
-  assert.ok(entries.entries.some(record => record.focus?.length && record.scroll),
+  if (departure) assert.ok(entries.entries.some(({record}) => record.focus?.length && record.scroll),
     'the departing entry keeps the captured focus and scroll');
   for (const value of values) assert.ok(!JSON.stringify(entries).includes(value), 'entry excludes ' + value);
   return entries;
@@ -466,13 +601,24 @@ export const ancestorJourney = (event, value, {controlOnly = false, multiple = f
   assert.equal(await field.inputValue(), value, 'the password field receives the edit');
   assert.equal(observed, !multiple && ['input','composition'].includes(event) ? '' : event + ':' + value,
     'the browser delivers the authored payload');
+  const values = [event + ':' + value, ...(value.length > 1 ? [value] : [])];
+  const before = controlOnly ? null : await assertValueFree(page, values, false);
   await field.focus();
   await press(page, 'pushA');
   if (controlOnly || process.env.EXACT_PRIVACY_TRACE) {
     const entries = await page.evaluate(() => navigation.entries().map(entry => entry.getState()));
     console.info(JSON.stringify({event, observed, entries}));
   }
-  if (!controlOnly) await assertValueFree(page, [event + ':' + value, ...(value.length > 1 ? [value] : [])]);
+  if (before) {
+    const after = await assertValueFree(page, values);
+    assert.notEqual(after.current, before.current, 'the push reaches a distinct destination entry');
+    const addresses = snapshot => snapshot.entries.map(({key,url,record}) => [key,url,record.router.stack.at(-1)[2]]);
+    assert.deepEqual(addresses(before), [[before.current,'/','/']], 'the edited entry still names Home');
+    assert.deepEqual(addresses(after), [[before.current,'/','/'], [after.current,'/a','/a']],
+      'the original and destination entries name their router tops');
+    assert.ok(after.entries[0].record.focus?.length && after.entries[0].record.scroll,
+      'the original entry holds the departure capture');
+  }
   return {event, observed};
 };
 
@@ -780,6 +926,11 @@ export function redoBrowserTests({test, afterAll}) {
       {id:'scalar-edit', source:contract(SHOP, 'scalar', redoScalar), entries:['/', '/a', '/b', '/x', '/c']},
       {id:'visit-positional', source:positional, entries:['/', '/a']},
       {id:'visit-edit', source:contract(SHOP, 'expanded', redoDraft), entries:['/', '/a', '/b']},
+      ...autocompleteLoops.map(([name, items, expression]) =>
+        ({id:'autocomplete-loop-' + name, source:inAutocompleteLoop(items, expression), entries:['/', '/a', '/b']})),
+      ...autocompleteCases.map(([name, expression]) =>
+        ({id:'autocomplete-' + name, source:withAutocomplete(expression), entries:['/']})),
+      ...selectCases.map(token => ({id:'autocomplete-select-' + token, source:withSelect(token), entries:['/']})),
       {id:'repeat-panels', source:betweenPanels, entries:['/', '/a']},
       {id:'repeat-editors', source:insidePanels, entries:['/', '/a']},
       {id:'guarded-stack', source:guardedStack, entries:['/', '/a']},
@@ -791,6 +942,9 @@ export function redoBrowserTests({test, afterAll}) {
       {id:'visit-marker', source:once(contract(SHOP, 'expanded', redoDraft), '    draft = value',
         '    draft = value + "/*owner-kept{*/"'), entries:['/', '/a', '/b']},
       {id:'visit-privacy', source:contract(SHOP, 'expanded', {...redoDraft,privateDraft:true}, true), entries:['/', '/a']},
+      {id:'sensitive-republication', source:contract(SHOP, 'expanded', passwordDraft), entries:['/', '/a', '/b']},
+      {id:'sensitive-tabs-mounted', source:sensitiveTabs, entries:['/']},
+      {id:'sensitive-tabs-unmounted', source:sensitiveSelectedTab, entries:['/']},
       {id:'private-initializer', source:privateInitializer(data.url.origin + '/private-reply'), entries:['/', '/a']},
       {id:'visit-reload', source:contract([...TABS, ['b', '/b', 'home']], 'expanded', redoDraft), entries:['/', '/a', '/b', '/other']},
       {id:'visit-scroller', source:contract([...TABS, ['b', '/b', 'home']], 'expanded', redoDraft, true), entries:['/', '/a', '/b', '/other']},
@@ -829,6 +983,9 @@ export function redoBrowserTests({test, afterAll}) {
         'function keptBegin(){structuredClone(keptRows);'), 'idle does no kept work'],
       ['visit-edit', '/', counts(16), 'visit-row-copy-seed', html => once(html, 'function keptBegin(){',
         'function keptBegin(){structuredClone(Object.values(keptRows)[0]);'), 'idle does no kept work'],
+      ['visit-edit', '/', page => visitEdit(page), 'visit-capture-kept-seed', html => once(html,
+        'writing=true;', 'if(!fields.router)state.kept=keptCopy();writing=true;'),
+        'departure capture preserves the current kept rows'],
       ['repeat-panels', '/', repeatedEditors, 'repeat-panels-seed',
         html => once(html, 'slice(0,routeDepth[slot])', 'slice(0,routeDepth[slot]).filter((_,i)=>i!==1)'),
         'repeated editors have separate instance values'],
@@ -840,12 +997,34 @@ export function redoBrowserTests({test, afterAll}) {
         'for(let i=undo.length;i--;)undo[i]();', ''), 'a refused write restores the live own value'],
       ['sensitive-ancestor-eligible-seed', '/', ancestorJourney('key', 's'), 'sensitive-ancestor-eligible-seed',
         eligibleSeed, 'entry keeps only routing and presentation'],
+      [ancestorId('key', false), '/', ancestorJourney('key', 'y'), 'sensitive-ancestor-refused-push',
+        html => once(html, 'function routeMove(op,live,raw,d,arrival){routeCapture();',
+          'function routeMove(op,live,raw,d,arrival){routeCapture();if(raw==="/a")throw Error("refused push fixture");'),
+        'the push reaches a distinct destination entry'],
+      ['autocomplete-select-name', '/', fieldSelection('autocomplete-select', 'off', 'off', false),
+        'autocomplete-skipped-select-seed', html => once(once(html,
+          'autocomplete="name"', 'autocomplete="off"'), 'autocomplete:"name"', 'autocomplete:"off"'),
+        'the publication selects function keptCopy()'],
     ] : [];
     for (const [fixture, entry, journey, label = fixture, mutate, refusal] of [['shop', '/', shopTrip], ['known-cost', '/a', knownCost],
       ['scalar-edit', '/', scalarEdit], ['visit-edit', '/', page => visitEdit(page)],
       ['visit-marker', '/', page => visitEdit(page, 'typed/*owner-kept{*/')],
       ['scalar-edit', '/', eviction, 'eviction'],
       ...(engine === 'chromium' ? [['scalar-edit', '/', refusedPopReload, 'refused-pop-reload'],
+        ['autocomplete-loop-choice', '/', republishAutocomplete('autocomplete-loop-item'), 'autocomplete-loop-republication'],
+        ['autocomplete-loop-choice', '/', republishAutocomplete('autocomplete-loop-unbounded'), 'autocomplete-loop-republication-seed',
+          undefined, 'an unrelated region keeps the stack and the draft'],
+        ['autocomplete-loop-unbounded', '/', fieldSelection('autocomplete-field', '', 'edited draft', false)],
+        ...autocompleteCases.map(([name, , before, after, keeps]) =>
+          ['autocomplete-' + name, '/', fieldSelection('autocomplete-field', before, after, keeps)]),
+        ...selectCases.map(token => ['autocomplete-select-' + token, '/', fieldSelection('autocomplete-select', token, token, token === 'name')]),
+        ['visit-edit', '/', publishPassword, 'sensitive-republication'],
+        ['visit-edit', '/', publishPassword, 'sensitive-read-and-discard-seed', discardOldRow,
+          'the sensitive publication never reads an old row'],
+        ['visit-edit', '/', publishPassword, 'sensitive-dirty-first-write-seed', dirtyFirstStamp,
+          'the first write has no legacy values'],
+        ['sensitive-tabs-mounted', '/', sensitiveTabDraft(true)],
+        ['sensitive-tabs-unmounted', '/', sensitiveTabDraft(false)],
         ['saved-router-draft', '/', savedRouterDraft], ['visit-positional', '/', positionalSlots],
         ...[2,16].map(depth => ['visit-edit', '/', page => visitJump(page,depth), 'visit-jump-'+depth]),
         ['repeat-panels', '/', repeatedEditors], ['repeat-editors', '/', repeatedEditors],

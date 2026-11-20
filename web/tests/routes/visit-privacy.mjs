@@ -92,6 +92,7 @@ async function legacy({page, frame, toolbar}) {
   const inject = () => page.evaluate(`(() => {
     const state = navigation.currentEntry.getState();
     state.visitState = [ ${JSON.stringify(legacyValue)}];
+    state.kept = {0: ['old kept row']};
     navigation.updateCurrentEntry({state});
   })()`);
   await type(page, 'ordinary', 'kept alongside legacy value');
@@ -101,8 +102,15 @@ async function legacy({page, frame, toolbar}) {
   assert.equal(await model(page, 'draft'), '', 'startup ignores the legacy password slot');
   assert.equal(await contains(page, legacyValue), false, 'startup replaces the legacy current stamp');
   assert.equal(await inputValue(page, 'ordinary'), '', 'the ordinary root slot also starts from its declaration');
+  const departing = await page.evaluate('navigation.currentEntry.key');
+  await page.evaluate("void matrix.node('ordinary').focus()");
   await inject();
   await push(page);
+  const departed = await page.evaluate(`navigation.entries().find(entry=>entry.key===${JSON.stringify(departing)}).getState()`);
+  assert.notEqual(await page.evaluate('navigation.currentEntry.key'), departing, 'the push leaves the original entry');
+  assert.ok(departed.focus?.length, 'the departed entry recorded focus');
+  assert.deepEqual(['visitState', 'kept'].filter(field => field in departed), [],
+    'departure capture removes old value fields');
   await toolbar(page, -1);
   assert.equal(await model(page, 'draft'), '', 'traversal ignores the legacy password slot');
   assert.equal(await contains(page, legacyValue), false, 'traversal replaces the legacy current stamp');
@@ -197,31 +205,42 @@ function keyedPath(record) {
 }
 
 async function olderEntry({page, frame, server, site, root}) {
+  const departure = await page.evaluate('navigation.currentEntry.key');
+  const departed = () => page.evaluate(`navigation.entries().find(entry=>entry.key===${JSON.stringify(departure)}).getState()`);
   await type(page, 'password', 'unvisited-legacy-value');
   assert.equal(await contains(page, 'unvisited-legacy-value'), true, 'the legacy entry contains the seeded value');
   await push(page);
+  const old = await departed();
+  assert.ok(old.visitState?.includes('unvisited-legacy-value'), 'the earlier publication carries the seeded value at departure');
   server.site = site(root);
   server.seed = false;
   await page.reload();
   await frame(page);
   assert.equal(await page.evaluate('location.pathname'), '/items/b');
-  const retained = await page.evaluate("navigation.entries().some(entry=>entry!==navigation.currentEntry&&entry.getState()?.visitState?.includes('unvisited-legacy-value'))");
-  assert.equal(retained, true, 'an unvisited entry is never rewritten');
+  assert.deepEqual(await departed(), old, 'an unvisited entry is never rewritten');
 }
 
 function releaseSwitch(direction) {
   return async ({page, frame, server, site, root}) => {
-    await type(page, 'password', 'release-switch-value');
-    await type(page, 'ordinary', 'kept across versions');
-    assert.equal(await page.evaluate('(()=>{const values=navigation.currentEntry.getState().visitState;return Object.keys(values).length===values.length})()'),
-      true, 'both releases read a dense visit record');
+    const password = 'release-switch-value';
+    const checkEntry = async () => {
+      const fields = await page.evaluate('Object.keys(navigation.currentEntry.getState())');
+      assert.deepEqual(fields.filter(field => field === 'visitState' || field === 'kept'), [],
+        'both releases keep slot values out of the entry');
+    };
+    await type(page, 'password', password);
+    await type(page, 'ordinary', 'before publication switch');
+    assert.equal(await display(page), `before publication switch:${password.length}`);
+    await checkEntry();
     const main = process.env.EXACT_VISIT_MAIN_CASES;
     assert.ok(main, 'set EXACT_VISIT_MAIN_CASES to the main history matrix');
     server.site = site(direction === 'rollback' ? main : root);
     server.seed = false;
     await page.reload();
     await frame(page);
-    assert.equal(await display(page), 'kept across versions:7', 'both releases read a dense visit record');
+    assert.equal(await display(page), ':7', 'both releases initialize the root slots on reload');
+    assert.equal(await page.evaluate('location.pathname'), '/items/a');
+    await checkEntry();
     assert.equal(await inputValue(page, 'password'), 'initial');
     assert.deepEqual(page.errors(), [], 'activation succeeds across releases');
   };
@@ -437,6 +456,15 @@ export function visitPrivacyTests(test, run, record, attachProbe, deadline) {
       }, deadline);
     }
     test(`history commits legacy sensitive stamp/${mode}`, () => run(legacy, mode, scalarOptions), deadline);
+    for (const field of ['visitState', 'kept']) {
+      test(`history commits legacy sensitive stamp departure seed ${field}/${mode}`, async () => {
+        const seed = html => attachProbe(html, 'writing=true;',
+          `if(!fields.router)state.${field}=old.${field};`, true);
+        await assert.rejects(() => run(legacy, mode, {...scalarOptions, seed}),
+          error => error.code==='ERR_ASSERTION' && error.message.split('\n',1)[0]==='departure capture removes old value fields'
+            && error.actual?.length===1 && error.actual[0]===field);
+      }, deadline);
+    }
     test(`history commits sensitive restore seed/${mode}`, async () => {
       const seed = html => attachProbe(html, 'adopt(r,view());',
         'if(start.visitState){const slots=read();slots[0]=start.visitState[0];restore(slots);}', true);
@@ -481,15 +509,20 @@ export function visitPrivacyTests(test, run, record, attachProbe, deadline) {
       record(keyedPath(kind), mode, {fixture:'visit-keyed-records'}, `sensitive keyed ${kind}/${mode}`);
     }
     const main = process.env.EXACT_VISIT_MAIN_CASES;
-    record(olderEntry, mode, {...scalarOptions, root:main, seed:html=>stamp(html, 'v[0]=read()[0];')},
+    const legacyStamp = html => {
+      const seeded = stamp(html, 'v[0]=read()[0];');
+      return main ? seeded : attachProbe(seeded, 'writing=true;',
+        'if(!fields.router&&"visitState"in old)state.visitState=old.visitState;', true);
+    };
+    record(olderEntry, mode, {...scalarOptions, root:main, seed:legacyStamp},
       `sensitive unvisited stamp/${mode}`);
     if (process.env.EXACT_VISIT_MAIN_CASES) {
       test(`history commits sensitive rollback/${mode}`, () => run(releaseSwitch('rollback'), mode, graphOptions), deadline);
       test(`history commits sensitive upgrade/${mode}`, () => run(releaseSwitch('upgrade'), mode, {...graphOptions, root:process.env.EXACT_VISIT_MAIN_CASES}), deadline);
-      test(`history commits sensitive sparse rollback seed/${mode}`, async () => {
+      test(`history commits sensitive value-bearing rollback seed/${mode}`, async () => {
         await assert.rejects(
-          () => run(releaseSwitch('rollback'), mode, {...graphOptions, seed:html=>stamp(html, 'delete v[0];')}),
-          error=>error.code==='ERR_ASSERTION' && error.message.split('\n',1)[0]==='both releases read a dense visit record');
+          () => run(releaseSwitch('rollback'), mode, {...graphOptions, seed:html=>stamp(html, 'v[0]=read()[0];')}),
+          error=>error.code==='ERR_ASSERTION' && error.message.split('\n',1)[0]==='both releases keep slot values out of the entry');
       }, deadline);
     }
   }

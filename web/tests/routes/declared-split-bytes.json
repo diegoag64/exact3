@@ -8,12 +8,12 @@
     "development": {
       "baseline": {
         "document": {
-          "bytes": 86200,
-          "brotli": 19691
+          "bytes": 86164,
+          "brotli": 19731
         },
         "script": {
-          "bytes": 83439,
-          "brotli": 19248
+          "bytes": 83403,
+          "brotli": 19256
         },
         "style": {
           "bytes": 146,
@@ -22,12 +22,12 @@
       },
       "split": {
         "document": {
-          "bytes": 91277,
-          "brotli": 20873
+          "bytes": 91241,
+          "brotli": 20893
         },
         "script": {
-          "bytes": 87660,
-          "brotli": 20283
+          "bytes": 87624,
+          "brotli": 20257
         },
         "style": {
           "bytes": 941,
@@ -37,11 +37,11 @@
       "delta": {
         "document": {
           "bytes": 5077,
-          "brotli": 1182
+          "brotli": 1162
         },
         "script": {
           "bytes": 4221,
-          "brotli": 1035
+          "brotli": 1001
         },
         "style": {
           "bytes": 795,
@@ -50,12 +50,12 @@
       },
       "modalFixture": {
         "document": {
-          "bytes": 92114,
-          "brotli": 21065
+          "bytes": 92078,
+          "brotli": 21055
         },
         "script": {
-          "bytes": 88497,
-          "brotli": 20474
+          "bytes": 88461,
+          "brotli": 20473
         },
         "style": {
           "bytes": 941,
@@ -66,12 +66,12 @@
     "release": {
       "baseline": {
         "document": {
-          "bytes": 46091,
-          "brotli": 11914
+          "bytes": 46055,
+          "brotli": 11903
         },
         "script": {
-          "bytes": 43330,
-          "brotli": 11445
+          "bytes": 43294,
+          "brotli": 11442
         },
         "style": {
           "bytes": 146,
@@ -80,12 +80,12 @@
       },
       "split": {
         "document": {
-          "bytes": 50948,
-          "brotli": 13037
+          "bytes": 50912,
+          "brotli": 13055
         },
         "script": {
-          "bytes": 47331,
-          "brotli": 12407
+          "bytes": 47295,
+          "brotli": 12425
         },
         "style": {
           "bytes": 941,
@@ -95,11 +95,11 @@
       "delta": {
         "document": {
           "bytes": 4857,
-          "brotli": 1123
+          "brotli": 1152
         },
         "script": {
           "bytes": 4001,
-          "brotli": 962
+          "brotli": 983
         },
         "style": {
           "bytes": 795,
@@ -108,12 +108,12 @@
       },
       "modalFixture": {
         "document": {
-          "bytes": 51634,
-          "brotli": 13243
+          "bytes": 51598,
+          "brotli": 13219
         },
         "script": {
-          "bytes": 48017,
-          "brotli": 12613
+          "bytes": 47981,
+          "brotli": 12601
         },
         "style": {
           "bytes": 941,

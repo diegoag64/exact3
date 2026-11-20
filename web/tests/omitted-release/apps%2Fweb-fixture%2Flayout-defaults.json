@@ -2,9 +2,9 @@
   "apps/web-fixture/layout-defaults": {
     "exit": 0,
     "files": {
-      "404.html": "ab24826bd5cb51831fc0a99720077707b8892089432181132b2d3b7a4cbe4cf1",
-      "index.html": "ab24826bd5cb51831fc0a99720077707b8892089432181132b2d3b7a4cbe4cf1",
-      "rebuilt/index.html": "14edfe7eb97b9cb48d1835beebe38be4f298c351e6bbd2c8174e31df8676fab7",
+      "404.html": "2c0ece5b0af3d78a0213f241f05674a5023854b4f22c58173447817b416cbfcb",
+      "index.html": "2c0ece5b0af3d78a0213f241f05674a5023854b4f22c58173447817b416cbfcb",
+      "rebuilt/index.html": "7a92e8ad6fa0998777a6fcc408ed138f2c1d69022f1e684805920a76a14f1e7b",
       "routes.json": "ee123d2636b95803328b62d98da9a8e3f12e9946456ec7ed6ba6cf69e6b56428"
     },
     "inputs_sha256": "dae4da9d14328b71efd558132bafd05783e5f8d3cbd0586b1148ab8e0bc2973d"

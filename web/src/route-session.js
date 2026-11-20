@@ -71,10 +71,10 @@ function readRecord(){
   return host;
 }
 function writeRecord(fields){
-  const previous=published?(record=readRecord()):current(),state={/*cold-continuation{*/scope:routeScope,/*}else{*//*}cold-continuation*/...previous,...fields};
-  if(fields.router){/*owner-kept{*//*}else{*/delete state.kept;/*}owner-kept*/delete state.visitState;}
+  const old=published?record=readRecord():current(),state={/*cold-continuation{*/scope:routeScope,/*}else{*//*}cold-continuation*/...old,...fields};
+  /*owner-kept{*//*}else{*/delete state.kept;/*}owner-kept*/delete state.visitState;
   writing=true;
-  try{navigation.updateCurrentEntry({state});if(record===previous)record=state;}finally{writing=false;}
+  try{navigation.updateCurrentEntry({state});if(record===old)record=state;}finally{writing=false;}
 }
 const start=current(),routeScope=start.scope||scopeKey+crypto.randomUUID(),routeAddress=()=>location.pathname+location.search;
 function stamp(url,push){

@@ -367,6 +367,8 @@ grow = [
   [152, "Rebuild the development reader index from the live light DOM, distinguish extra records from reentrant DOM writes, and keep drawing and fragment presentation ownership. The merge accounts for one additional line."],
   [117, "Follow private initializer inputs, recover a matching arrival row under its new id, and identify kept positions by declared routes, slot names and bounded types."],
   [39, "Classify drawer refusals and bound worker and resolution listener ownership across unmount and cached return."],
+  [20, "Classify finite field alternatives in their lexical scope and keep unresolved sensitive controls out of history rows. The web piece is 23714 counted source lines."],
+  [1, "Classify finite loop items in field properties. The web piece is 23878 counted source lines."],
   [259, "Retain the published script and input roles, bind prepared paint to accepted revisions, hash the staged source, and check theme-bound readers and printed declarations."],
   [11, "Confine full style reconciliation to kept edits and keep ordinary publication on its existing patch path."],
   [-180, "Use mounted elements to find kept style readers and remove the reader index and full patch path."],

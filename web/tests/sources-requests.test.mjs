@@ -284,9 +284,19 @@ test('numeric request bytes match the runner through a typed local server',async
       expect(actual.url).toBe(row.request.url);
       if(row.history) {
         html=row.history;const page=await browser.newPage();
-        try {await page.goto(server.url.href);expect(await page.locator('[data-testid=number]').textContent()).toBe(row.number);
-          const state=await page.evaluate(()=>({state:navigation.currentEntry.getState(),stored:localStorage.length}));
-          expect(state.state.visitState).toContain(Number(row.number));expect(state.stored).toBe(0);
+        try {
+          await page.goto(server.url.href);
+          // The scalar fixture shows the request's number and stores only route metadata.
+          expect(await page.getByTestId('number').textContent()).toBe(row.number);
+          const {record, historyState, stores} = await page.evaluate(() => ({
+            record: navigation.currentEntry.getState(),
+            historyState: history.state,
+            stores: [sessionStorage.length, localStorage.length],
+          }));
+          expect(Object.keys(record).sort()).toEqual(['router', 'scope']);
+          expect(record.router.stack.at(-1)[2]).toBe('/');
+          expect(historyState).toBeNull();
+          expect(stores).toEqual([0, 0]);
         } finally {await page.close();}
       }
     }

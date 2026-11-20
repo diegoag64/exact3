@@ -17,5 +17,5 @@
 # The route session releases refused requests and consumes superseded receipts.
 # A guarded corrective receipt carries pending arrival work through one shared entry. +209 raw bytes.
 raw = 68004
-# A guarded corrective receipt carries pending arrival work through one shared entry. +49 Brotli bytes.
-brotli = 14137
+# The entry writer removes retired value fields on departure. The shorter script adds 3 Brotli bytes.
+brotli = 14140

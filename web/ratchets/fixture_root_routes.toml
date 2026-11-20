@@ -2,6 +2,7 @@
 # One ceiling mechanism for every cold document and its complete delivered closure.
 # The route continuation retains entry focus and resets the document on new navigation; its address changes cold-document compression.
 [fixture_root_routes]
+# Every entry write drops retired value fields. The shorter route writer and its continuation address change Brotli output.
 # The route scope admits records from compatible publications. The continuation address changes its callers’ compression.
 # Capturing focus before the first routed patch changes the shared continuation address.
 # The cold press handles failed transfers and retires its handlers at handoff.
@@ -22,7 +23,7 @@
 "counter/index.html" = { raw = 5383, brotli = 2025, closure_raw = 5383, closure_brotli = 2025, script = 3505, script_brotli = 1543 }
 "docs/index.html" = { raw = 33310, brotli = 9144, closure_raw = 33625, closure_brotli = 9321, script = 0, script_brotli = 0 }
 # The document links the continuation that guards corrective writes and carries pending arrival work.
-"form/index.html" = { raw = 16067, brotli = 4415, closure_raw = 16067, closure_brotli = 4415, script = 14075, script_brotli = 4047 }
+"form/index.html" = { raw = 16067, brotli = 4419, closure_raw = 16067, closure_brotli = 4415, script = 14075, script_brotli = 4047 }
 # The document links the continuation that guards corrective writes and carries pending arrival work.
 "head/10.html" = { raw = 11640, brotli = 3922, closure_raw = 11955, closure_brotli = 4099, script = 8938, script_brotli = 3272 }
 "head/11.html" = { raw = 2622, brotli = 598, closure_raw = 2622, closure_brotli = 598, script = 0, script_brotli = 0 }
@@ -32,7 +33,7 @@
 # The document links the continuation that guards corrective writes and carries pending arrival work.
 "head/14.html" = { raw = 11653, brotli = 3927, closure_raw = 11968, closure_brotli = 4104, script = 8938, script_brotli = 3272 }
 # The document links the continuation that guards corrective writes and carries pending arrival work.
-"head/15.html" = { raw = 11654, brotli = 3930, closure_raw = 11969, closure_brotli = 4107, script = 8938, script_brotli = 3272 }
+"head/15.html" = { raw = 11654, brotli = 3931, closure_raw = 11969, closure_brotli = 4107, script = 8938, script_brotli = 3272 }
 "head/16.html" = { raw = 2385, brotli = 579, closure_raw = 2385, closure_brotli = 579, script = 0, script_brotli = 0 }
 # The document links the continuation that guards corrective writes and carries pending arrival work.
 "head/8.html" = { raw = 11636, brotli = 3927, closure_raw = 11951, closure_brotli = 4104, script = 8938, script_brotli = 3272 }
@@ -44,4 +45,4 @@
 "products/index.html" = { raw = 3042, brotli = 642, closure_raw = 3042, closure_brotli = 642, script = 0, script_brotli = 0 }
 # The document links the continuation that guards corrective writes and carries pending arrival work.
 "routes/3.html" = { raw = 23125, brotli = 6006, closure_raw = 23125, closure_brotli = 6006, script = 20066, script_brotli = 5533 }
-"routes/4.html" = { raw = 21837, brotli = 6082, closure_raw = 21837, closure_brotli = 6082, script = 19973, script_brotli = 5771 }
+"routes/4.html" = { raw = 21837, brotli = 6104, closure_raw = 21837, closure_brotli = 6082, script = 19973, script_brotli = 5771 }

@@ -36,7 +36,49 @@ const push64 = Array.from({ length: 64 }, (_, i) => ['push', i % 2 ? '/a' : '/b'
 const currentRecord = w => w.browser.entries[w.browser.at].rec;
 const count = SCALAR_SCHEMA.roots[0], saved = ['saved','number'], scratch = ['scratch','string'];
 export const redoScalar = { ...SCALAR_SCHEMA, journey: 'scalar' };
-export const redoDraft = { ...SCALAR_SCHEMA, journey: 'draft' };
+export const redoDraft = { ...SCALAR_SCHEMA, journey: 'draft', own: [['draft','string']], ownInitial: {draft:''} };
+export const passwordDraft = { ...redoDraft, sensitiveField: true };
+export const draftRepublication = [
+  'a sensitive republication starts on the URL without reading the previous draft',
+  {routes:SHOP, schema:redoDraft},
+  [['cold','/'], ['push','/a'], ['draft','previous entry'], ['push','/b'], ['draft','current entry'],
+    ['publish',SHOP,passwordDraft], ['reload']],
+  w => {
+    const record = currentRecord(w), previous = w.browser.entries[1].rec;
+    return [see(w).stack, see(w).own, keptReads(w), record.kept ?? null,
+      previous.kept?.[1]?.draft, previous.scope !== record.scope];
+  },
+  [['/','/b'], '', [], null, 'previous entry', true],
+];
+export const legacyValue = ['legacy value'];
+const legacyEntry = {visitState:legacyValue, kept:{0:['old row']}};
+export const legacyDeparture = [
+  'a sensitive departure removes obsolete values from the entry',
+  {routes:SHOP, schema:passwordDraft},
+  [['cold','/'], ['legacy-entry', legacyEntry], ['focus-bump'], ['push','/a']],
+  w => {
+    const {visitState, kept, focus} = w.browser.entries[0].rec;
+    return [visitState, kept, focus?.key];
+  },
+  [undefined, undefined, 'bump'],
+];
+export const legacyStamp = [
+  'a stamp removes obsolete values from the current entry',
+  {routes:SHOP, schema:passwordDraft},
+  [['cold','/'], ['legacy-entry', legacyEntry], ['bump']],
+  w => {
+    const {visitState, kept} = currentRecord(w);
+    return [visitState, kept];
+  },
+  [undefined, undefined],
+];
+export const identicalDraft = [
+  'an identical republication adopts its stack and draft',
+  {routes:SHOP, schema:redoDraft},
+  [['cold','/'], ['push','/a'], ['push','/b'], ['draft','saved in B'], ['publish',SHOP,redoDraft], ['reload']],
+  w => [see(w).stack, see(w).own],
+  [['/','/a','/b'], 'saved in B'],
+];
 export const savedDraft = { ...redoDraft, savedJourney: true };
 export const forwardJumpEvents = [['cold','/'], ['push','/a'], ['push','/b'],
   ['draft','jump draft'], ['traverse',-2], ['traverse',2]];
@@ -449,6 +491,7 @@ export const privateDraft = {
 
 // These readers inspect visit values and record reads the emitted comparison cannot observe.
 export const keptSequences = [
+  draftRepublication, identicalDraft, legacyDeparture, legacyStamp,
   ['turn counts exclude inputs that deliver no turn', { routes: SHOP }, [['cold', '/']],
     (w) => [['traverse', -1], ['confirm'], ['replace', '/a'], ['bump']].map((event) => {
       apply(w, event);

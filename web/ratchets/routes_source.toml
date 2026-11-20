@@ -39,4 +39,6 @@
 # The visit work emitter uses one development selector.
 # Visit rows and the saved router analysis add 232 measured lines.
 # Declared split scroll assembly and stable kept layouts add 118 measured lines.
-lines = 2757
+# Finite field alternatives and unresolved element classification add 22 measured lines.
+# One line selects finite loop items for sensitivity classification at publication.
+lines = 2780

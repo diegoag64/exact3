@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { isDeepStrictEqual } from 'node:util';
 import { world, run, apply, see, broken, visitsOf, topOf, TODAY, RULE, SAME, GO, FORM } from './session.mjs';
-import { sequences, keptSequences, leakedValue, PRIVATE_VALUES, TABS, WORDS, TRIPS, AWAY, ALPHABET, SHOP, savedDraftEvents, forwardJumpEvents } from './sequences.mjs';
+import { sequences, keptSequences, leakedValue, PRIVATE_VALUES, TABS, WORDS, TRIPS, AWAY, ALPHABET, SHOP, savedDraftEvents, forwardJumpEvents, draftRepublication, identicalDraft, legacyDeparture, legacyValue } from './sequences.mjs';
 
 import { splitChecks } from './split.mjs';
 
@@ -16,7 +16,7 @@ splitChecks(TODAY);
 export const selects = (plan) => ({
   session: plan.routed && (plan.navigates || plan.parameters || plan.scalarVisit),
   tabs: plan.roots > 1 || plan.ownedSlots || plan.callsBackOrSelect,
-  entryValues: !plan.sensitiveField && Boolean(plan.eligibleOwnSlots),
+  entryValues: Boolean(plan.eligibleOwnSlots),
   elementScroll: plan.scrollers > 0,
   retainedScroll: plan.scrollers > 0 && plan.roots > 1 && plan.tabStacksMounted,
   visitFrames: plan.visitFrames > 0,
@@ -27,7 +27,6 @@ const selections = [
   ['a page without a visit frame tracks no panes', { routed: true, navigates: true, roots: 1, visitFrames: 0 }, 'visitFrames', false],
   ['a page that declares no split ships none', { routed: true, navigates: true, roots: 2, declaresSplit: false }, 'split', false],
   ['a page with an eligible visit-owned slot keeps its value on entries', { routed: true, navigates: true, roots: 1, eligibleOwnSlots: 1 }, 'entryValues', true],
-  ['a sensitive page keeps no eligible visit-owned slot', { routed: true, navigates: true, roots: 1, eligibleOwnSlots: 1, sensitiveField: true }, 'entryValues', false],
   ['a tabbed page with mounted stacks and a scroller links retained scrolling', { routed: true, navigates: true, roots: 2, scrollers: 1, tabStacksMounted: true }, 'retainedScroll', true],
 ];
 
@@ -48,12 +47,37 @@ for (const [name, options, events, read, expected] of [...sequences, ...keptSequ
       const w = world({ ...options, rules });
       for (const event of events) {
         apply(w, event);
-        const law = (event[0].startsWith('edit') || ['host-state', 'entry-next'].includes(event[0])) ? null : broken(w);
+        const law = (event[0].startsWith('edit') || ['host-state', 'legacy-entry', 'entry-next'].includes(event[0])) ? null : broken(w);
         if (law && !(label === 'today' && law.startsWith(expected?.todayBreaks))) throw Error(`after ${JSON.stringify(event)}: ${law}`);
       }
       assert.deepEqual(read(w), both ? decided(label) : expected);
     } catch (error) { fail(`${name} [${label}]`, error.message.split('\n').slice(0, 6).join('\n     ')); }
   }
+}
+{
+  const [name, options, events, read, expected] = draftRepublication;
+  const actual = read(run(world({...options, rules:{...TODAY, seed:'stale-publication-keys'}}), events));
+  assert.equal(actual[1], 'current entry', 'the stale model restores the previous draft');
+  assert.throws(() => assert.deepEqual(actual, expected, name),
+    error => error.code === 'ERR_ASSERTION' && error.message.split('\n',1)[0] === name);
+  console.info('SEED stale-publication-keys refused: the old layout restored the previous draft');
+}
+{
+  const [name, options, events, read, expected] = legacyDeparture;
+  const actual = read(run(world({...options, rules:{...TODAY, seed:'retain-legacy-capture'}}), events));
+  assert.deepEqual(actual, [legacyValue, undefined, 'bump']);
+  assert.throws(() => assert.deepEqual(actual, expected, name),
+    error => error.code === 'ERR_ASSERTION' && error.message.split('\n',1)[0] === name);
+  console.info('SEED retain-legacy-capture refused: the departed entry kept its legacy value');
+}
+{
+  const [name, options, events, read, expected] = identicalDraft;
+  const missing = events.map(event => event[0] === 'publish' ? ['publish', event[1], {...event[2], ownInitial:{}}] : event);
+  const actual = read(run(world(options), missing));
+  assert.deepEqual(actual, [['/','/b'], undefined]);
+  assert.throws(() => assert.deepEqual(actual, expected, name),
+    error => error.code === 'ERR_ASSERTION' && error.message.split('\n',1)[0] === name);
+  console.info('SEED missing draft declaration refused: reload lost the middle visit and the edited draft');
 }
 function savedRouter(rules) {
   const w = world({ routes: SHOP, ownInitial:{draft:''}, rules });

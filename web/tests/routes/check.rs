@@ -440,6 +440,7 @@ fn routes_check_stays_under_its_line_ceiling() {
         "web/tests/routes/history-commits-scalar-password.contract",
         "web/tests/routes/history-commits-expanded-password.contract",
         "web/tests/routes/visit-privacy.mjs",
+        "web/tests/routes/sensitive_fields.rs",
         "web/tests/routes/cold-entry.mjs",
         "web/tests/cold-entries.rs",
         "web/tests/cold-entries/generate.mjs",
@@ -534,9 +535,22 @@ fn seeded_routes_ceiling_refuses_growth() {
     ceiling(ROUTES_CHECK_CEILING);
     assert!(std::panic::catch_unwind(|| ceiling(ROUTES_CHECK_CEILING + 1)).is_err());
 }
+// Native 8- and 64-entry cost trials, alternate selections and retirement seeds add 95 lines.
+// Scalar pop, duplicate visits, reload, authored markers and held input extend the same browser matrix.
+// Repeat restoration, recovery legs and seeded window counts extend the same matrix.
+// Cold visit labels, Back, and binding work extend the browser check.
+// Retained pane ownership and restored document paths are exercised in both publication modes.
+// Landing, expiry and ownership journeys measure the accepted visit and ordinary keyed patch.
+// The delivery case and seed cover a retained tab in both publication modes.
+// The released Notes page checks the absent PATCH and the titles sent after a load or an edit.
+// Rollback, write-graph seeds and awaited destinations extend the browser matrix.
+// Tab keyboard journeys check native reachability in cold HTML and both publication modes.
+// Reload against an independently built publication and traverse foreign entries in Chromium.
+// Reload or evict from an older entry, then measure scoped startup reads and visit identity.
 // The route comparison and its seeds add 711 lines to 15934.
 // The scroll ownership journeys, record checks and awaited rows add 515 lines.
-const ROUTES_CHECK_CEILING: usize = 17160;
+// Finite fields, departure cleanup and slot ownership extend the integrated browser checks.
+const ROUTES_CHECK_CEILING: usize = 17427;
 fn ceiling(lines: usize) {
     assert!(
         lines <= ROUTES_CHECK_CEILING,

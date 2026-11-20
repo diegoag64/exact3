@@ -28,25 +28,43 @@ pub(crate) fn indices(
 pub(crate) type Excluded = OnceCell<Result<Vec<bool>, String>>;
 
 pub(crate) fn has_sensitive_field(plan: &Plan) -> bool {
-    plan.nodes
+    // Classification may lower expressions, but it must not select page helpers.
+    let probe = Plan::new(plan);
+    probe
+        .nodes
         .iter()
         .enumerate()
-        .any(|(site, node)| sensitive(plan, site, &node))
+        .any(|(site, node)| sensitive(&probe, site, &node))
 }
 
 fn sensitive(plan: &Plan, site: usize, node: &exact_plan::NodesRow) -> bool {
-    let property = |id, test: fn(&str) -> bool| {
-        props::has_prop(plan, site, id)
-            && props::literal(plan, site, id).as_deref().is_none_or(test)
-    };
-    if node.node_type == NodeType::TextInput as u8 {
-        if property(PropId::Type, |value| value.eq_ignore_ascii_case("password")) {
-            return true;
+    let could_be_input = if node.node_type == NodeType::TextInput as u8 {
+        true
+    } else {
+        match crate::projection::nodes::plan_element(plan, node) {
+            Ok((tag, _)) if tag == "select" => false,
+            Ok((tag, _)) if tag != "input" => return false,
+            _ => true,
         }
-    } else if !crate::projection::nodes::plan_element(plan, node)
-        .is_ok_and(|(tag, _)| tag == "input" || tag == "select")
-    {
-        return false;
+    };
+    let property = |id, test: fn(&str) -> bool| {
+        props::binding(plan, site, id).is_some_and(|binding| {
+            let mut scope = props::site_scope(plan, node.parent, node.arm);
+            scope.finite_items = true;
+            crate::expr::finite(
+                plan,
+                binding.expr,
+                &scope,
+                &mut |value| match value.as_str() {
+                    Some(value) if !test(value) => Ok(String::new()),
+                    _ => Err("field can be sensitive".into()),
+                },
+            )
+            .is_err()
+        })
+    };
+    if could_be_input && property(PropId::Type, |value| value.eq_ignore_ascii_case("password")) {
+        return true;
     }
     // HTML autofill processing step 8 falls back to the default for a token
     // list ending in off. Excluding it here also covers ambiguous lists.
@@ -70,9 +88,10 @@ fn sensitive(plan: &Plan, site: usize, node: &exact_plan::NodesRow) -> bool {
 }
 
 fn excluded(plan: &Plan) -> Result<Vec<bool>, String> {
+    let probe = Plan::new(plan);
     let mut private = vec![false; plan.actions.len()];
     for (site, node) in plan.nodes.iter().enumerate() {
-        if !node.handlers.is_empty() && sensitive(plan, site, &node) {
+        if !node.handlers.is_empty() && sensitive(&probe, site, &node) {
             for handler in node.handlers.iter() {
                 private[plan.handler(handler).action.0 as usize] = true;
             }
@@ -406,3 +425,7 @@ impl Graph {
 #[cfg(test)]
 #[path = "visit_writes_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../tests/routes/sensitive_fields.rs"]
+mod sensitive_fields;

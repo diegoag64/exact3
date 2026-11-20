@@ -94,24 +94,24 @@ export function move(T, nav, op, raw) {
 // form: 'scalar' keeps every slot with the browser entry; 'expanded' keeps root slots with the
 // session and a visit's own slot with the visit, in memory.
 export const SCALAR_SCHEMA = { roots: [['count','number']], exclusions: [] };
-function publicationLabel(routes, form, schema, rules) {
-  const {roots, exclusions = [], query = []} = schema;
+function publicationFacts(routes, form, schema, rules) {
+  const {roots, exclusions = [], query = [], ownInitial = {}, sensitiveField = false} = schema;
+  const ownNames = Object.keys(ownInitial), ownKeys = sensitiveField ? [] : ownNames;
   const layout = rules.kept === 'form' && form === 'scalar' && roots.length > exclusions.length
     ? rules.seed === 'slot-count' ? roots.length : [roots, exclusions]
-    : schema.own ?? null;
-  return JSON.stringify([routes, query, form, layout]);
+    : ownKeys.length ? schema.own ?? ownKeys : null;
+  return { T: table(routes), publication: JSON.stringify([routes, query, form, layout]),
+    sensitiveField, ownInitial, ownNames, ownKeys };
 }
 // `initial` declares session slots and `ownInitial` declares the slots each visit owns.
 // Only the current rule uses the form to decide how values are kept.
-export function world({ routes, form = 'expanded', rules = TODAY, initial = {}, schema = SCALAR_SCHEMA, ownInitial = {},
-  sensitiveField = false, privateSlots = [],
-  tabFocus = true, autofocus = [], width = 899, modal = [], split = [] }) {
+export function world({ routes, form = 'expanded', rules = TODAY, initial = {}, schema = SCALAR_SCHEMA,
+  ownInitial = schema.ownInitial, sensitiveField = schema.sensitiveField, privateSlots = [],
+  tabFocus = true, autofocus = [], width = 899, modal = [], split = [], captureScroll = true }) {
   return {
-    T: table(routes), nextTable: null, publication: publicationLabel(routes, form, schema, rules),
-    form, rules, initial, ownInitial, sensitiveField, privateSlots,
-    ownNames: Object.keys(ownInitial),
-    ownKeys: sensitiveField ? [] : Object.keys(ownInitial),
-    tabFocus, autofocus, width, modal, split,
+    ...publicationFacts(routes, form, {...schema, ownInitial, sensitiveField}, rules), incoming: null,
+    form, rules, initial, privateSlots,
+    tabFocus, autofocus, width, modal, split, captureScroll,
     browser: { entries: [], at: -1, keys: 0, queue: [], active: null }, scopes: 0, s: null,
     screen: { focus: null, win: 0, own: {}, shared: {}, overlay: false, landing: null, waiting: null },
     log: [], reads: 0, turns: { delivered: 0, refused: 0 },
@@ -184,6 +184,7 @@ function stamp(w) {
   const foreign = s.foreign === e.key || (e.rec?.publication && e.rec.publication !== s.publication);
   const previous = w.rules.adopt === 'checked' && foreign ? null : e.rec;
   e.rec = { ...previous, scope: s.scope, publication: s.publication, router: clone(s.nav) };
+  delete e.rec.visitState;
   s.foreign = null;
   s.releasedAt = null;
   if (byOwner(w)) {
@@ -206,7 +207,8 @@ function stamp(w) {
 function capture(w) {
   const s = w.s, top = topOf(s.nav), e = current(w), f = w.screen.focus;
   if (!s.published || s.awaited || (byOwner(w) && e.url !== top.url)) return;
-  if (w.screen.waiting !== e.key) {
+  const before = e.rec;
+  if (w.captureScroll && w.screen.waiting !== e.key) {
     e.rec = { ...e.rec, scroll: { visit: top.id, win: w.screen.win, own: w.screen.own[top.id] ?? 0, shared: { ...w.screen.shared } } };
     const list = splitList(w);
     if (list && list.id !== top.id && facts(w, list.id).shown)
@@ -214,6 +216,10 @@ function capture(w) {
   }
   // A keyed path names the frame that owns it, so a recreated visit can take the record.
   if (f) e.rec = { ...e.rec, focus: { key: f.key, pane: f.pane, visit: top.id } };
+  if (e.rec !== before) {
+    if (w.rules.seed !== 'retain-legacy-capture') delete e.rec.visitState;
+    if (byOwner(w) && !w.ownKeys.length) delete e.rec.kept;
+  }
   const leaked = { 'capture-private-kept': 'secret', 'capture-derived-kept': 'derived' }[w.rules.seed];
   if (leaked) e.rec.focus = { ...e.rec.focus, key: s.locals[top.id][leaked] };
   note(w, 'capture', e.key);
@@ -230,7 +236,10 @@ function retire(w) {
 
 // ---- A document starts on the current entry: a cold open, a reload, or a return after eviction.
 function boot(w) {
-  w.T = w.nextTable ?? w.T;
+  if (w.incoming) {
+    Object.assign(w, w.incoming);
+    w.incoming = null;
+  }
   const e = current(w), foreign = w.rules.adopt === 'checked' && e.rec && (!e.rec.scope || e.rec.publication !== w.publication);
   const rec = foreign ? {} : e.rec ?? {};
   const scalar = scalarKept(w);
@@ -610,6 +619,9 @@ export function apply(w, [kind, a, b]) {
     const entry = current(w);
     entry.rec = a === 'foreign' ? {...entry.rec,scope:'foreign',kept:{count:42}} : {host:true};
     wake(w);
+  } else if (kind === 'legacy-entry') {
+    const entry = current(w);
+    entry.rec = clone({...entry.rec, ...a});
   } else if (kind === 'link') { // A routed link: the browser makes the entry, then the session follows.
     capture(w);
     const [path, fragment] = a.split('#');
@@ -628,8 +640,8 @@ export function apply(w, [kind, a, b]) {
       receive(w, from);
     }
   } else if (kind === 'publish') {
-    w.nextTable = table(a);
-    w.publication = publicationLabel(a, w.form, b ?? SCALAR_SCHEMA, w.rules);
+    if (w.rules.seed !== 'stale-publication-keys')
+      w.incoming = publicationFacts(a, w.form, b ?? SCALAR_SCHEMA, w.rules);
   } else if (kind === 'entry-next') {
     const {router} = current(w).rec;
     const later = w.browser.entries.slice(b0.at + 1).some(entry => entry.rec?.router?.next > a);

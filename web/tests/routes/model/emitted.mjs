@@ -7,13 +7,14 @@
 // The route check crate publishes all fixtures before the comparison runs.
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
+import { isDeepStrictEqual } from 'node:util';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { Node } from '../../saves-hostless.mjs';
 import { world, apply, run, see, topOf, TODAY, RULE, SAME, GO, FORM, SCALAR_SCHEMA } from './session.mjs';
 import { once } from '../../support/differential.mjs';
-import { privateDraft, sequences, SHOP, TABS, WORDS, TRIPS, AWAY, redoScalar, redoDraft, savedDraft, savedDraftEvents, forwardJumpEvents } from './sequences.mjs';
+import { privateDraft, sequences, SHOP, TABS, WORDS, TRIPS, AWAY, redoScalar, redoDraft, savedDraft, savedDraftEvents, forwardJumpEvents, draftRepublication, identicalDraft, passwordDraft, legacyDeparture, legacyStamp, legacyValue } from './sequences.mjs';
 import { delivery, deliveryFixtures } from './delivery.mjs';
 
 const here = import.meta.dirname, repo = resolve(here, '../../../..');
@@ -123,6 +124,8 @@ fixture(SCALAR, 'scalar');
 fixture(SHOP, 'scalar', scalarWitnessSchema);
 fixture(SHOP, 'expanded', savedDraft);
 fixture(SHOP, 'expanded', sensitiveDraft);
+fixture(SHOP, 'expanded', redoDraft);
+fixture(SHOP, 'expanded', passwordDraft);
 const SINGLE = [['home', '/']];
 fixture(SINGLE, 'scalar');
 fixture(TABS, 'expanded', undefined, true);
@@ -187,6 +190,7 @@ export function contract(rows, form, schema, scroll) {
     ...(journey === 'draft' && rows.some(([name, , parent]) => name === 'other' && parent === undefined)
       ? ['      button press=pick("other") testId="tab-other"', '        text "Other"'] : []),
     '      button appearance="none" press=bump testId="bump"', '        text `${count}`', '      button press=idle testId="idle"', '        text "Idle"', '      h1 "Route"',
+    ...(schema.sensitiveField ? ['      input type="password" aria-label="Password" testId="publication-password"'] : []),
     ...(actions.length ? ['      text secret testId="private-model"', '      text top(nav).url testId="route"',
       '      input type="password" value=secret input=editSecret aria-label="Password"'] : []),
     ...actions.flatMap((_, i) => [`      button press=witness${i} testId="witness${i}"`, '        text "Apply"']),
@@ -199,7 +203,7 @@ export function contract(rows, form, schema, scroll) {
     ...(journey === 'draft' ? [
       '            Draft()',
       'component Draft',
-      '  state draft = ""',
+      ...schema.own.map(([name]) => `  state ${name} = ${JSON.stringify(schema.ownInitial[name])}`),
       '  action edit(value: string)',
       '    draft = value',
       ...(schema.privateDraft ? [
@@ -515,6 +519,7 @@ function emitted(site, seed, mutate, walk = false, trip = false, authored = fals
     else if (kind === 'host-state') navigation.updateCurrentEntry({ state: a === 'foreign'
       ? {...current().record, scope:current().record.scope + '-other', kept:{count:42}}
       : {host:true} });
+    else if (kind === 'legacy-entry') navigation.updateCurrentEntry({state:{...current().record, ...a}});
     else if (kind === 'tick') return tick();
     else if (kind === 'repeat' && lastReceipt) fire('currententrychange',lastReceipt);
     else if (kind === 'link') {
@@ -647,7 +652,7 @@ function emitted(site, seed, mutate, walk = false, trip = false, authored = fals
     see: () => ({
       url: current().url, at: b.at, entries: b.entries.map((e) => e.url),
       live: hook ? structuredClone(hook.frame().visits) : router(current().record.router).tabs.flatMap(([, stack])=>stack),
-      records: b.entries.map((e) => (e.record?.router ? { mine: e.record.scope === scope(), router: router(e.record.router), kept: e.record.kept } : null)),
+      records: b.entries.map((e) => (e.record?.router ? { mine: e.record.scope === scope(), router: router(e.record.router), kept: e.record.kept, visitState: e.record.visitState } : null)),
     }),
   };
 }
@@ -655,13 +660,13 @@ function emitted(site, seed, mutate, walk = false, trip = false, authored = fals
 // The same reading of a model world.
 export function modelled(w) {
   const b = w.browser, scope = b.entries[b.at].rec?.scope;
-  const positions = kept => !w.ownKeys.length || !kept ? kept : Object.fromEntries(Object.entries(kept).map(([id,row]) => [
-    id, w.ownKeys.map(slot => row[slot]),
+  const positions = kept => !kept ? kept : Object.fromEntries(Object.entries(kept).map(([id,row]) => [
+    id, row && typeof row === 'object' ? Object.values(row) : row,
   ]));
   const router = (nav) => ({ tab: nav.tab, tabs: nav.tabs.map((t) => [t.name, t.stack.map((v) => v && [v.id, v.url])]), next: nav.next });
   return {
     url: b.entries[b.at].url, at: b.at, entries: b.entries.map((e) => e.url), live: w.s.nav.tabs.flatMap((t) => t.stack).map((v) => [v.id, v.url]),
-    records: b.entries.map((e) => (e.rec?.router ? { mine: e.rec.scope === scope, router: router(e.rec.router), kept: positions(e.rec.kept) } : null)),
+    records: b.entries.map((e) => (e.rec?.router ? { mine: e.rec.scope === scope, router: router(e.rec.router), kept: positions(e.rec.kept), visitState: e.rec.visitState } : null)),
   };
 }
 
@@ -675,15 +680,15 @@ async function differs(work, rows, form, events, rules = TODAY, seed = false, sc
     return path === '/a' ? 'pushA' : 'pushB';
   });
   const page = emitted(site, seed, mutate, false, false, authored);
-  const {initial, ownInitial} = modelOptions;
+  const {initial} = modelOptions;
   const modelInitial = {count:0, ...initial};
-  const w = world({ ...modelOptions, routes:rows, form, rules, schema, initial:modelInitial,
-    ownInitial:schema.journey === 'draft' ? {draft:ownInitial?.draft ?? ''} : {} });
+  const w = world({ ...modelOptions, routes:rows, form, rules, schema, initial:modelInitial, captureScroll:false,
+    ownInitial:schema.ownInitial });
   const focus = events.some(([kind]) => kind === 'focus-bump');
   for (const [i, given] of events.entries()) {
     const event = !schema.journey && ['set', 'draft'].includes(given[0]) ? ['bump'] : given;
     try {
-      await page.event(event[0] === 'publish' ? ['publish', publication(work, event[1], form, event[2])] : event);
+      await page.event(event[0] === 'publish' ? ['publish', publication(work, event[1], form, event[2], undefined, profile)] : event);
       apply(w, event);
     } catch (error) { return { at: i, event, error: error.message }; }
     const a = page.see(), m = modelled(w);
@@ -733,6 +738,19 @@ async function compareOwnerWords(work, failures, length) {
     const sensitive = await differs(work, SHOP, 'expanded', [...forward, ['reload']], TODAY, false,
       sensitiveDraft, null, {...options, sensitiveField:true}, profile);
     if (sensitive) failures.push({name:`${profile} sensitive page recreates without a draft`, ...sensitive});
+    for (const [name, options, events] of [draftRepublication, identicalDraft, legacyDeparture, legacyStamp]) {
+      const difference = await differs(work, SHOP, 'expanded', events, TODAY, false, options.schema, null, options, profile);
+      if (difference) failures.push({name:`${profile} ${name}`, ...difference});
+    }
+    const [, cleanup, departure] = legacyDeparture;
+    const dirty = await differs(work, SHOP, 'expanded', departure, TODAY, false, cleanup.schema,
+      source => once(source, 'delete state.visitState;', `delete state.visitState;if(!fields.router)state.visitState=${JSON.stringify(legacyValue)};`),
+      cleanup, profile);
+    if (dirty?.at !== departure.length - 1 || !dirty.emitted ||
+        !isDeepStrictEqual(JSON.parse(dirty.emitted).records[0].visitState, legacyValue) ||
+        JSON.parse(dirty.model).records[0].visitState !== undefined)
+      failures.push({name:`${profile} seed puts a legacy value on the departed entry`, ...dirty});
+    else console.info(`ROUTE_SEED ${profile} legacy value refused on the departed entry`);
     const jump = await compare(forwardJumpEvents);
     if (jump) failures.push({name:`${profile} Forward jump restores the recorded row`, ...jump});
     else {
@@ -1190,7 +1208,7 @@ async function compare(work) {
   for (const name of Object.keys(awaiting)) if (!found.has(name))
     unexpected.push({name,error:'the route check passed or its awaited witness changed'});
   for (const f of unexpected) console.error(`DIFFERS ${f.name}\n  after ${f.at}: ${JSON.stringify(f.event)}\n  emitted ${f.emitted ?? f.error}\n  model   ${f.model ?? ''}`);
-  console.info(JSON.stringify({ sequences: comparable.length, skipped: sequences.length - comparable.length, publications: fixtures.size, focusSequences: 2, seeds: seeds + 14 + (trips ? 2 : 0) + Object.keys(redoWitnesses).length, words, keptWords, trips, differences: unexpected.length, awaited: found.size, ms: Math.round(performance.now() - start) }));
+  console.info(JSON.stringify({ sequences: comparable.length, skipped: sequences.length - comparable.length, publications: fixtures.size, focusSequences: 2, seeds: seeds + 16 + (trips ? 2 : 0) + Object.keys(redoWitnesses).length, words, keptWords, trips, differences: unexpected.length, awaited: found.size, ms: Math.round(performance.now() - start) }));
   process.exit(unexpected.length ? 1 : 0);
 }
 

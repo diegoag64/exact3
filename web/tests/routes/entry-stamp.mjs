@@ -59,7 +59,7 @@ export function stampTests(test,run,mode,wait,deadline) {
   test(`history commits merges live entry state/${mode}`,
     ()=>run(({page})=>hostStamp(page),mode,{fixture:'scalar-pop',seed:editFromEntryListener}),deadline);
   test(`history commits merges live entry state seed/${mode}`,async()=>{
-    const seed = html => once(editFromEntryListener(html),'published?(record=readRecord()):current()','current()');
+    const seed = html => once(editFromEntryListener(html),'published?record=readRecord():current()','current()');
     await assert.rejects(()=>run(({page})=>hostStamp(page),mode,{fixture:'scalar-pop',seed}),
       error=>error.code==='ERR_ASSERTION'&&error.message.startsWith('a rare write merges the live browser state'));
   },deadline);
