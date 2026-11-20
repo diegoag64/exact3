@@ -3,7 +3,7 @@
 //! waits for more calls than its charge at the store's size. The worker's loop is
 //! modelled here as it is written in `session.mjs`: after a commit's reply, maintenance
 //! calls while the session's debt is owed, then the next write.
-use crate::debt::{rate, Debt, Seed, FLAT, THIRD};
+use crate::debt::{rate, share, Debt, Seed, FLAT, THIRD};
 use crate::pool::{Pool, FILES, PIECE, UNIT};
 use exact_store_api::{Batch, Durability, Epoch, Operation, Refusal, Store, StoreDirectory};
 use exact_store_files::{FileLayer, FileNumber, Refusal as FileRefusal};
@@ -13,14 +13,25 @@ use std::{cell::Cell, cell::RefCell, path::Path, rc::Rc};
 /// The worker's fixed names as files in memory. The crash model's disk holds 16 MiB a
 /// file, which a store of 64,000 rows passes.
 #[derive(Clone, Default)]
-struct Names(Rc<RefCell<[Vec<u8>; FILES + 2]>>);
+struct Names(Rc<RefCell<[Vec<u8>; FILES + 2]>>, Rc<Cell<(bool, u64)>>);
+
+impl Names {
+    /// Counts a file call, and says whether the origin has no room for a pool file's unit.
+    fn call(&self) -> bool {
+        let (full, calls) = self.1.get();
+        self.1.set((full, calls + 1));
+        full
+    }
+}
 
 impl FileLayer for Names {
     fn len(&mut self, file: FileNumber) -> Result<u64, FileRefusal> {
+        self.call();
         Ok(self.0.borrow()[file as usize].len() as u64)
     }
 
     fn read(&mut self, file: FileNumber, at: u64, out: &mut [u8]) -> Result<(), FileRefusal> {
+        self.call();
         let files = self.0.borrow();
         let bytes = files[file as usize].get(at as usize..at as usize + out.len());
         out.copy_from_slice(bytes.ok_or(FileRefusal::ShortRead)?);
@@ -28,6 +39,10 @@ impl FileLayer for Names {
     }
 
     fn write(&mut self, file: FileNumber, at: u64, bytes: &[u8]) -> Result<(), FileRefusal> {
+        // A hand-out writes a pool file's unit at its start.
+        if self.call() && file > 1 && at == 0 && bytes.len() == UNIT {
+            return Err(FileRefusal::NoSpace);
+        }
         let (file, at) = (&mut self.0.borrow_mut()[file as usize], at as usize);
         file.resize(file.len().max(at + bytes.len()), 0);
         file[at..at + bytes.len()].copy_from_slice(bytes);
@@ -35,11 +50,13 @@ impl FileLayer for Names {
     }
 
     fn truncate(&mut self, file: FileNumber, length: u64) -> Result<(), FileRefusal> {
+        self.call();
         self.0.borrow_mut()[file as usize].resize(length as usize, 0);
         Ok(())
     }
 
     fn flush(&mut self, _: FileNumber) -> Result<(), FileRefusal> {
+        self.call();
         Ok(())
     }
 }
@@ -71,28 +88,56 @@ impl Host for Origin {
 /// call, and the debt.
 struct Session {
     pool: Pool<Names>,
+    names: Names,
     directory: WebDirectory<Origin>,
+    options: Options,
     allowance: Rc<Cell<Option<u64>>>,
     store: WebStore<Pool<Names>>,
     debt: Debt,
+    /// How the pool step of the last accepted call went, as the module's `served`.
+    served: Result<bool, Refusal>,
+    /// What the maintenance calls have paid: what each wrote, and a unit where less.
+    paid: u64,
+    /// The bytes the files held when the last commit was charged.
+    sized: u64,
 }
 
 impl Session {
     fn open(seed: Seed, options: Options) -> Self {
-        let pool = Pool::new(Names::default(), PIECE);
-        let allowance = Rc::new(Cell::new(None));
+        Self::over(seed, options, None, FILES)
+    }
+
+    /// A store over a pool of `files` files, on an origin that states `allowance`.
+    fn over(seed: Seed, options: Options, allowance: Option<u64>, files: usize) -> Self {
+        let names = Names::default();
+        let pool = Pool::new(names.clone(), PIECE);
+        let allowance = Rc::new(Cell::new(allowance));
         let origin = Origin(pool.clone(), allowance.clone());
         let directory = WebDirectory::with_options(origin, options).unwrap();
-        let (store, _) = pool.open(&directory, FILES, 1, 1).unwrap();
+        let (store, served) = pool.open(&directory, files, 1, 1).unwrap();
         let mut debt = Debt::default();
         debt.seed = seed;
         Self {
             pool,
+            names,
             directory,
+            options,
             allowance,
             store,
             debt,
+            served,
+            paid: 0,
+            sized: 0,
         }
+    }
+
+    /// The origin has room for a pool file's unit, or none.
+    fn room(&self, room: bool) {
+        self.names.1.set((!room, self.names.1.get().1));
+    }
+
+    fn file_calls(&self) -> u64 {
+        self.names.1.get().1
     }
 
     /// A close and an open of the same files, as a worker started again: a new debt.
@@ -109,26 +154,34 @@ impl Session {
         }
     }
 
+    /// The module's `commit`: the call's answer stands, whatever its pool step met.
     fn commit(&mut self, batch: &Batch, durability: Durability) -> Result<(), Refusal> {
         let result = self.store.commit(batch, durability);
+        let (pace, size) = (self.store.written(), self.pool.held());
+        self.sized = size;
         match result {
-            Ok(()) => self.debt.charge(self.store.written(), self.pool.held()),
-            Err(Refusal::Busy) => self.debt.refuse(self.store.written(), self.pool.held()),
+            Ok(()) => self.debt.charge(pace, size),
+            Err(Refusal::Busy) => self.debt.refuse(pace, size, share(batch, &self.options)),
             Err(_) => {}
         }
-        self.pool
-            .serve(result.is_ok(), &mut self.store, 1, |_| Ok(()))?;
+        self.served = self
+            .pool
+            .serve(result.is_ok(), &mut self.store, 1, |_| Ok(()));
         result
     }
 
+    /// The module's `maintain`.
     fn maintain(&mut self) -> Result<bool, Refusal> {
+        let before = self.store.written().maintained;
         let result = self.store.maintain();
-        let owed = self
+        self.served = self
             .pool
             .serve(result.is_ok(), &mut self.store, 1, WebStore::claim);
-        let more = result.map(|more| more || owed == Ok(true));
-        self.debt
-            .pay(self.store.written(), more.as_ref().ok().copied());
+        let more = result.map(|more| more || self.served == Ok(true));
+        let step = matches!(&self.served, Err(refusal) if *refusal != Refusal::Busy);
+        let pace = self.store.written();
+        self.paid += (pace.maintained - before).max(UNIT as u64);
+        self.debt.pay(pace, more.as_ref().ok().copied(), step);
         more
     }
 
@@ -144,6 +197,23 @@ impl Session {
             }
         }
         calls
+    }
+
+    /// The worker's loop once a reply is posted and no request arrives (`session.mjs`):
+    /// the calls the debt owes, then, 250 ms later, those of a store left alone, until
+    /// one owes nothing more. A call that is refused, or whose pool step is, is the last
+    /// and arms no rest. `forgets` is a worker that drops a refused pool step.
+    fn left_alone(&mut self, forgets: bool) -> u64 {
+        let (mut calls, mut alone) = (0, false);
+        loop {
+            alone |= !self.debt.owed();
+            let more = self.maintain();
+            calls += 1;
+            let refused = more.is_err() || (self.served.is_err() && !forgets);
+            if refused || calls == 1 << 12 || (alone && more == Ok(false)) {
+                return calls;
+            }
+        }
     }
 }
 
@@ -164,6 +234,11 @@ enum Shape {
     /// Relaxed batches of 1,000 puts of a 3-byte key and no value, which reach the
     /// bound on entries with little extent.
     Entries,
+    /// Relaxed batches of four rows of 64 KiB, so records are all but the whole extent.
+    Large,
+    /// Strict batches of 100 new rows that also put again 20 rows of an earlier batch
+    /// and delete 10 of its others, so the runs above the oldest owe merges down.
+    Churn,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -185,14 +260,27 @@ struct Fill {
     written: u64,
     /// The caller's maintenance calls after the last write until nothing is owed.
     settle: u64,
+    /// The commits that found the store at rest.
+    rests: u64,
+    /// The most calls behind a commit beyond one for each slice of its charge.
+    spare: u64,
 }
 
 fn batch(shape: Shape, from: u64, rows: u64) -> Batch {
+    let key = |row: u64| format!("{row:040}").into_bytes();
     let put = |row: u64| match shape {
         Shape::Entries => Operation::Put(row.to_be_bytes()[5..].to_vec(), Vec::new()),
-        _ => Operation::Put(format!("{row:040}").into_bytes(), vec![row as u8; 300]),
+        Shape::Large => Operation::Put(key(row), vec![row as u8; 64 << 10]),
+        _ => Operation::Put(key(row), vec![row as u8; 300]),
     };
-    Batch::new((from..from + rows).map(put)).unwrap()
+    // Batch `k` puts again rows 0 to 19 of batch `k / 2` and deletes ten of its rows from
+    // 50 or from 60, so each of those is deleted once and by a later batch.
+    let (earlier, turn) = (from / rows / 2 * rows, from / rows % 2);
+    let churn = (0..20)
+        .map(|row| put(earlier + row))
+        .chain((0..10).map(|row| Operation::Delete(key(earlier + 50 + 10 * turn + row))))
+        .filter(|_| shape == Shape::Churn && from > 0);
+    Batch::new((from..from + rows).map(put).chain(churn)).unwrap()
 }
 
 /// Fills an empty store to `rows` by commits sent back to back, and checks the wait of
@@ -207,14 +295,27 @@ fn fill(
 ) -> Result<Vec<Fill>, String> {
     let mut store = Session::open(seed, Options::default());
     let (size, durability, logical) = match shape {
-        Shape::Batches => (100, Durability::Strict, 340),
+        Shape::Batches | Shape::Churn => (100, Durability::Strict, 340),
         Shape::Rows => (1, Durability::Strict, 340),
         Shape::Relaxed => (100, Durability::Relaxed, 340),
         Shape::Entries => (1000, Durability::Relaxed, 3),
+        Shape::Large => (4, Durability::Relaxed, 40 + (64 << 10)),
     };
-    let (mut fill, mut fills, mut waits, mut held) = (Fill::default(), Vec::new(), Vec::new(), 0);
+    let (mut fill, mut fills, mut waits) = (Fill::default(), Vec::new(), Vec::new());
+    // The charge for a byte, as the store's size at its last rest sets it: read at the
+    // first commit and at each commit that finds the store at rest.
+    let (mut short, mut price) = (None, 0);
+    // Counted: a call writes two thirds of a slice at least where it merges rows larger
+    // than a slice, or drops the rows a later batch put again or deleted.
+    let slice = match shape {
+        Shape::Large | Shape::Churn => SLICE * 2 / 3,
+        _ => SLICE,
+    };
+    let spare = SPARE;
     for from in (0..rows).step_by(size as usize) {
         let before = store.store.written();
+        let (paid, rested) = (store.paid, store.debt.resting() || from == 0);
+        fill.rests += u64::from(rested);
         match store.commit(&batch(shape, from, size), durability) {
             Ok(()) => {}
             Err(Refusal::Busy) => {
@@ -224,15 +325,25 @@ fn fill(
         }
         let after = store.store.written();
         let took = (after.added - before.added).max(after.shared - before.shared);
-        // The charge is read where the store rests, so the most its files held bounds it.
-        held = store.pool.held().max(held);
-        let charge = took * if flat { FLAT } else { rate(held) };
+        let held = store.sized;
+        if rested {
+            price = if flat { FLAT } else { rate(held) };
+        }
+        let charge = took * price;
         let calls = store.own();
         let wait = store.store.written().maintained - after.maintained;
-        if wait >= charge + SLICE || calls > charge.div_ceil(SLICE) + SPARE {
+        let most = charge.div_ceil(slice) + spare;
+        if wait >= charge + SLICE || calls > most {
             return Err(format!(
-                "a commit that took {took} bytes of the bounds in a store of {held} was followed by {calls} calls and {wait} bytes, where its charge allows {} calls",
-                charge.div_ceil(SLICE) + SPARE
+                "a commit that took {took} bytes of the bounds in a store of {held} was followed by {calls} calls and {wait} bytes, where its charge allows {most} calls"
+            ));
+        }
+        fill.spare = fill.spare.max(calls.saturating_sub(charge.div_ceil(slice)));
+        // Where work is still owed after the calls, they paid the commit's whole charge.
+        let paid = store.paid - paid;
+        if calls > 0 && !store.debt.resting() && paid < charge && short.is_none() {
+            short = Some(format!(
+                "a commit that took {took} bytes of the bounds in a store of {held} was followed by {calls} calls that paid {paid} bytes with work still owed, where its charge is {charge}"
             ));
         }
         waits.push(calls);
@@ -251,13 +362,16 @@ fn fill(
             fills.push(fill.clone());
         }
     }
+    if let Some(short) = short {
+        return Err(short);
+    }
     while store.maintain().map_err(|refusal| refusal.to_string())? {
         fill.settle += 1;
     }
     // What is in flight after the last write: one merge, of at most the rows the store
     // holds, a flush of both logs into the newest level and that level's merge into the
     // next, 96 MiB at the default targets, and the calls that write no row.
-    let settled = (rows * 346 * 51 / 50 + (96 << 20)) / SLICE + 64;
+    let settled = (rows * (logical + 6) * 51 / 50 + (96 << 20)) / SLICE + 64;
     if fill.settle > settled {
         return Err(format!(
             "{fill:?}: the store owed more than {settled} calls"
@@ -272,8 +386,13 @@ fn fill(
             true
         })
         .map_err(|refusal| refusal.to_string())?;
-    if count != rows {
-        return Err(format!("the store holds {count} rows of {rows}"));
+    // A churned fill deleted ten rows in each batch but its first.
+    let kept = match shape {
+        Shape::Churn => rows - 10 * (rows / size - 1),
+        _ => rows,
+    };
+    if count != kept {
+        return Err(format!("the store holds {count} rows of {kept}"));
     }
     if fill.pressed != 0 {
         return Err(format!("{fill:?}: a write ran maintenance"));
@@ -324,6 +443,29 @@ fn writes_sent_back_to_back_are_slowed_and_not_refused() {
     }
     // A debt charged by extent alone is refused at 92,000 of these rows.
     paced(Shape::Entries, &[64_000, 512_000]);
+}
+
+/// Values of 64 KiB, at the bytes of 64,000 rows of 340, and a fill whose batches put
+/// again and delete earlier rows: neither is refused, and each wait is its charge.
+#[test]
+fn large_values_and_churned_rows_are_slowed_and_not_refused() {
+    paced(Shape::Large, &[332]);
+    paced(Shape::Churn, &[6_400, 64_000]);
+}
+
+#[test]
+#[ignore = "hourly"]
+fn hourly_large_values_and_churned_rows_are_slowed_and_not_refused() {
+    // The bytes of 512,000 rows of 340, and a store that grows tenfold under churn.
+    paced(Shape::Large, &[2_656]);
+    paced(Shape::Churn, &[100_000, 1_000_000]);
+}
+
+#[test]
+fn seeded_debt_that_reads_its_charge_once_is_refused() {
+    let refused = refused(Shape::Batches, Seed::RateOnce);
+    println!("a charge read at the first commit alone: {refused}");
+    assert!(refused.contains("with work still owed"), "{refused}");
 }
 
 #[test]
@@ -391,19 +533,8 @@ fn seeded_debt_that_charges_by_extent_alone_is_refused() {
 /// reads the fall when a commit passes the figure it had, and its flush is then refused
 /// as full. Once the origin states no allowance, the calls after the next commit are
 /// returned.
-fn refused_call(seed: Seed) -> Result<u64, String> {
-    let pool = Pool::new(Names::default(), PIECE);
-    let allowance = Rc::new(Cell::new(Some(7 << 19)));
-    let directory = WebDirectory::new(Origin(pool.clone(), allowance.clone()));
-    let (store, _) = pool.open(&directory, FILES, 1, 1).unwrap();
-    let mut store = Session {
-        pool,
-        directory,
-        allowance,
-        store,
-        debt: Debt::default(),
-    };
-    store.debt.seed = seed;
+fn refused_call(seed: Seed, page: bool) -> Result<u64, String> {
+    let mut store = Session::over(seed, Options::default(), Some(7 << 19), FILES);
     store.allowance.set(Some(0));
     let (strict, mut from) = (Durability::Strict, 0);
     while store
@@ -425,6 +556,11 @@ fn refused_call(seed: Seed) -> Result<u64, String> {
         return Err("the worker would call again after a refused call".into());
     }
     store.allowance.set(None);
+    // A maintenance request that is accepted pays the debt like any call: the worker's
+    // own calls go on after its reply.
+    if page && (store.maintain() != Ok(true) || !store.debt.owed()) {
+        return Err("an accepted maintenance request left the worker stopped".into());
+    }
     let commit = store.commit(&batch(Shape::Batches, from, 100), strict);
     commit.map_err(|refusal| refusal.to_string())?;
     match store.own() {
@@ -435,19 +571,26 @@ fn refused_call(seed: Seed) -> Result<u64, String> {
 
 #[test]
 fn a_refused_maintenance_call_leaves_its_work_owed() {
-    let calls = refused_call(Seed::Sound).unwrap();
+    let calls = refused_call(Seed::Sound, false).unwrap();
     println!("calls after the commit that follows a refused call: {calls}");
+    refused_call(Seed::Sound, true).unwrap();
+}
+
+#[test]
+fn seeded_debt_that_stays_stopped_after_an_accepted_call_is_refused() {
+    let refused = refused_call(Seed::StaysStopped, true).unwrap_err();
+    assert!(refused.contains("left the worker stopped"), "{refused}");
 }
 
 #[test]
 fn seeded_debt_that_rests_after_a_refused_call_is_refused() {
-    let refused = refused_call(Seed::RefusalRests).unwrap_err();
+    let refused = refused_call(Seed::RefusalRests, false).unwrap_err();
     assert!(refused.contains("was charged nothing"), "{refused}");
 }
 
 /// A store closed with its logs at their bound and a flush unfinished, and opened again.
 /// The commits sent before one is accepted, by a caller that posts no maintenance.
-fn reopened_over_the_bound(seed: Seed) -> Result<u64, String> {
+fn reopened_over_the_bound(seed: Seed, empty: bool) -> Result<u64, String> {
     let mut store = Session::open(seed, Options::default());
     let relaxed = Durability::Relaxed;
     let mut from = 0;
@@ -468,53 +611,56 @@ fn reopened_over_the_bound(seed: Seed) -> Result<u64, String> {
         match store.commit(&batch(Shape::Relaxed, from, 100), relaxed) {
             Ok(()) if sent > 2 => return Err(format!("the commit was sent {sent} times")),
             Ok(()) => return Ok(sent),
-            Err(Refusal::Busy) => store.own(),
+            Err(Refusal::Busy) => {}
             Err(refusal) => return Err(refusal.to_string()),
         };
+        // An empty strict commit over the bound is accepted and makes no room.
+        if empty {
+            let flush = store.commit(&Batch::new([]).unwrap(), Durability::Strict);
+            flush.map_err(|refusal| refusal.to_string())?;
+        }
+        store.own();
     }
     Err("the commit was never accepted".into())
 }
 
 #[test]
 fn a_commit_refused_at_a_bound_of_the_logs_is_accepted_when_sent_again() {
-    assert_eq!(reopened_over_the_bound(Seed::Sound), Ok(2));
+    assert_eq!(reopened_over_the_bound(Seed::Sound, false), Ok(2));
+    assert_eq!(reopened_over_the_bound(Seed::Sound, true), Ok(2));
+}
+
+#[test]
+fn seeded_debt_that_an_accepted_commit_clears_is_refused() {
+    let refused = reopened_over_the_bound(Seed::CommitClears, true).unwrap_err();
+    println!("a refused commit's charge cleared by the empty strict commit behind it: {refused}");
+    assert!(refused.contains("was sent"), "{refused}");
 }
 
 #[test]
 fn seeded_debt_that_owes_nothing_for_a_refused_commit_is_refused() {
-    let refused = reopened_over_the_bound(Seed::BusyOwesNothing).unwrap_err();
+    let refused = reopened_over_the_bound(Seed::BusyOwesNothing, false).unwrap_err();
     println!("a store opened over its bound, its refused commit owing nothing: {refused}");
     assert!(refused.contains("never accepted"), "{refused}");
 }
 
-/// A store whose pool takes no step, as one with no pool file free: its freeze waits for
-/// a file that no call hands out. A commit refused at the bound of the logs is then
-/// followed by calls that write nothing: they end within the charge of a flush, a unit
-/// a call.
+/// A store over a pool of two files, which hold its two logs: no call can hand out the
+/// file its flush writes, since no pool file is free and none is finished. The worker
+/// makes every call here as it does, with its pool step. A commit refused at the bound
+/// of the logs is then followed by calls that write nothing: they end within the charge
+/// of a flush, a unit a call, and the commit sent again is answered.
 fn refused_with_no_file(seed: Seed) -> Result<u64, String> {
-    let mut store = Session::open(seed, Options::default());
+    let mut store = Session::over(seed, Options::default(), None, 2);
     let (relaxed, mut from) = (Durability::Relaxed, 0);
-    let mut commit = |store: &mut Session, from| {
-        let result = store
-            .store
-            .commit(&batch(Shape::Relaxed, from, 100), relaxed);
-        // The commits before the refused one are charged nothing, as before an open.
-        if result.is_err() {
-            store.debt.refuse(store.store.written(), store.pool.held());
-        }
-        result
-    };
-    while commit(&mut store, from).is_ok() {
+    while store.commit(&batch(Shape::Relaxed, from, 100), relaxed) == Ok(()) {
+        store.own();
         from += 100;
     }
-    let (mut calls, most) = (0, rate(store.pool.held()) * THIRD / UNIT as u64);
-    while store.debt.owed() && calls < 1 << 20 {
-        let more = store.store.maintain();
-        let pace = store.store.written();
-        store.debt.pay(pace, more.as_ref().ok().copied());
-        calls += 1;
+    let (calls, most) = (store.own(), rate(store.pool.held()) * THIRD / UNIT as u64);
+    if store.served != Err(Refusal::Busy) || from < 6_000 {
+        return Err(format!("{from} rows: the pool had a file free"));
     }
-    if commit(&mut store, from) != Err(Refusal::Busy) {
+    if store.commit(&batch(Shape::Relaxed, from, 100), relaxed) != Err(Refusal::Busy) {
         return Err("the store did not wait for a file".into());
     }
     if calls == 0 || calls > most {
@@ -538,4 +684,120 @@ fn seeded_debt_that_owes_calls_while_the_logs_are_near_a_bound_is_refused() {
         refused.contains("was followed by 1048576 calls"),
         "{refused}"
     );
+}
+
+/// A store whose freeze is owed on an origin with no room for a pool file's unit, so its
+/// flush waits for a file that every hand-out is refused. The worker's calls behind each
+/// commit and once it is left alone, and the file calls a second rest would make; then
+/// the origin has room, and the store settles behind the next commit.
+fn out_of_room(seed: Seed, forgets: bool) -> Result<(u64, u64), String> {
+    let mut store = Session::open(seed, Options::default());
+    store.room(false);
+    let strict = Durability::Strict;
+    let put = |store: &mut Session, from| {
+        let commit = store.commit(&batch(Shape::Batches, from, 100), strict);
+        commit.map_err(|refusal| refusal.to_string())
+    };
+    // 6,400 rows are more than the 2 MiB of records at which a store at rest is charged.
+    for from in (0..6_400).step_by(100) {
+        put(&mut store, from)?;
+        let calls = if from < 6_300 {
+            store.own()
+        } else {
+            store.left_alone(forgets)
+        };
+        // Two at most: one empties the pool file a refused hand-out chose, and the next
+        // is refused its unit.
+        if calls > 2 {
+            return Err(format!(
+                "a commit on an origin with no room for a pool file was followed by {calls} calls of the worker's own"
+            ));
+        }
+    }
+    if store.served != Err(Refusal::Full) || store.store.maintain() != Ok(true) {
+        return Err("the store did not wait for a file the origin refused".into());
+    }
+    let (calls, stopped) = (store.file_calls(), store.debt.owed());
+    if stopped {
+        return Err("the worker would call again with no request".into());
+    }
+    store.room(true);
+    put(&mut store, 6_400)?;
+    let settled = store.left_alone(forgets);
+    if store.maintain() != Ok(false) {
+        return Err(format!(
+            "{settled} calls left work owed once the origin had room"
+        ));
+    }
+    Ok((settled, calls))
+}
+
+#[test]
+fn a_refused_pool_step_is_the_last_call_of_a_store_left_alone() {
+    let (settled, calls) = out_of_room(Seed::Sound, false).unwrap();
+    println!("an origin with no room for a pool file: one call behind each commit, {calls} file calls in all, and {settled} calls once it had room");
+}
+
+#[test]
+fn seeded_debt_that_drops_a_refused_pool_step_is_refused() {
+    let refused = out_of_room(Seed::StepDropped, false).unwrap_err();
+    println!("a debt that drops a refused pool step: {refused}");
+    assert!(refused.contains("was followed by"), "{refused}");
+}
+
+#[test]
+fn seeded_worker_that_drops_a_refused_pool_step_is_refused() {
+    let refused = out_of_room(Seed::Sound, true).unwrap_err();
+    println!("a worker left alone that drops a refused pool step: {refused}");
+    assert!(refused.contains("was followed by 4096 calls"), "{refused}");
+}
+
+/// A store at rest whose logs hold half of a bound, sent a batch of more than the other
+/// half: the times the commit is sent before it is accepted, by a caller that posts no
+/// maintenance and sends it again as soon as it is answered.
+fn refused_for_its_size(seed: Seed, shape: Shape) -> Result<u64, String> {
+    let mut store = Session::open(seed, Options::default());
+    let relaxed = Durability::Relaxed;
+    if store.maintain() != Ok(false) || !store.debt.resting() {
+        return Err("a new store was not at rest".into());
+    }
+    // 4,500 rows are 1.5 MiB of records, and 13,000 entries are over half of 24,576.
+    let (rows, size) = match shape {
+        Shape::Entries => (13_000, 1_000),
+        _ => (4_500, 100),
+    };
+    for from in (0..rows).step_by(size as usize) {
+        let commit = store.commit(&batch(shape, from, size), relaxed);
+        commit.map_err(|refusal| refusal.to_string())?;
+        if store.own() != 0 {
+            return Err("a store at rest under two thirds of a bound was charged".into());
+        }
+    }
+    let large = batch(shape, rows, rows + size);
+    for sent in 1..=64 {
+        match store.commit(&large, relaxed) {
+            Ok(()) => return Ok(sent),
+            Err(Refusal::Busy) => store.own(),
+            Err(refusal) => return Err(refusal.to_string()),
+        };
+    }
+    Err("a commit refused for its own size was sent 64 times and not accepted".into())
+}
+
+#[test]
+fn a_commit_refused_for_its_own_size_is_accepted_when_sent_again() {
+    for shape in [Shape::Relaxed, Shape::Entries] {
+        let sent = refused_for_its_size(Seed::Sound, shape).unwrap();
+        println!("{shape:?}: a commit of more than half of a bound, over logs that hold half, was sent {sent} times");
+        assert!(sent <= 2, "{shape:?}: sent {sent} times");
+    }
+}
+
+#[test]
+fn seeded_debt_that_owes_nothing_for_a_commit_refused_for_its_size_is_refused() {
+    for shape in [Shape::Relaxed, Shape::Entries] {
+        let refused = refused_for_its_size(Seed::OwnSizeOwesNothing, shape);
+        println!("{shape:?}: a commit refused for its own size that owes nothing: {refused:?}");
+        assert!(!matches!(refused, Ok(sent) if sent <= 2), "{refused:?}");
+    }
 }

@@ -54,6 +54,21 @@ const began = read => {
   flying++;
   return read().finally(() => flying--);
 };
+// The worker's rest, once a test holds it: the timer `serve` arms when its queue is empty
+// runs when the page says that many milliseconds have passed with no request.
+const timeout = self.setTimeout.bind(self), cancel = self.clearTimeout.bind(self);
+let holds = false, resting, left = false;
+// A seeded worker arms no rest once its origin has room again.
+self.setTimeout = (run, delay) => !holds ? timeout(run, delay) : defect === 'debt-pool-unarmed' && !room ? undefined : (resting = {run, delay});
+self.clearTimeout = token => token === resting ? (resting = undefined) : cancel(token);
+// An estimate that takes two seconds of the clock a test stepped. A seeded one moves the
+// clock once the worker has stamped its read, as a worker that stamps a read's start sees it.
+const slow = () => {
+  if (defect === 'quota-own-slow') clock += 2000;
+  let late = Promise.resolve();
+  for (let hop = 0; hop < 12; hop++) late = late.then(() => {});
+  if (defect === 'quota-own-late') late.then(() => { clock += 2000; });
+};
 const estimate = navigator.storage.estimate?.bind(navigator.storage);
 if (estimate) navigator.storage.estimate = () => began(estimate);
 // An origin with a quota the page sets, which holds this store and what else the page says.
@@ -62,7 +77,7 @@ let refusedLast = false;
 const charged = () => [...current?.handles.values() ?? []].reduce((sum, handle) => sum + handle.getSize(), 0);
 const quotaScope = {FileSystemFileHandle, navigator: {storage: {
   getDirectory: () => navigator.storage.getDirectory(),
-  estimate: () => began(async () => ({quota: quota.limit, usage: charged() + quota.other})),
+  estimate: () => began(async () => (slow(), {quota: quota.limit, usage: charged() + quota.other})),
 }}};
 const browserFiles = fileSystem(defect === 'memory' ? memoryScope : defect?.startsWith('quota') ? quotaScope : self);
 const volatileFiles = fileSystem(memoryScope);
@@ -138,6 +153,9 @@ function imports(files, view) {
   if (defect === 'needed') host.write = (file, at, ptr, count) => file > 2 && at === 0n ? -4 : write(file, at, ptr, count);
   if (defect === 'finished') host.truncate = (file, length) => file > 1 && length === 0n ? 0 : truncate(file, length);
   if (defect === 'cleanup' || defect === 'small-stuck') host.truncate = (file, length) => file > 1 && length === 0n ? -4 : truncate(file, length);
+  // Armed, the origin has no room for a pool file's unit: every hand-out is refused, or
+  // as many as the page said, after which it has room.
+  if (defect?.startsWith('debt-pool')) host.write = (file, at, ptr, count) => armed && file > 1 && at === 0n && count === 4096 ? (--room || (armed = false), -3) : write(file, at, ptr, count);
   if (defect?.startsWith('quota')) {
     // The browser charges every byte of every file, the pool's units among them.
     host.write = (file, at, ptr, count) => {
@@ -175,6 +193,7 @@ function imports(files, view) {
       thrown = true;
       throw new DOMException('the file call threw', 'InvalidStateError');
     }
+    if (name !== 'files' && name !== 'allowance') fileCalls++;
     if (name === 'write') wrote += args[3];
     // A pool step is a truncate, or a unit written at a pool file's start.
     if (name === 'truncate' || (name === 'write' && args[1] === 0n && args[3] === 4096)) steps++;
@@ -238,16 +257,26 @@ WebAssembly.instantiateStreaming = async (response, {host}) => {
       last = letter;
       if (letter === 'c' && flying) overlap++;
       const tag = call(...args);
-      if (letter === 'm') more = !tag && new BigUint64Array(wasm.memory.buffer, wasm.details(args[0]), 1)[0] !== 0n;
+      if (letter === 'm') going = more = !tag && new BigUint64Array(wasm.memory.buffer, wasm.details(args[0]), 1)[0] !== 0n;
       unanswered = letter === 'm' && tag !== 0;
       pace?.push([letter === 'm' && !owes ? 's' : letter, wrote, steps]);
       return tag;
     };
     return {instance: {exports: {...wasm, commit: logged('c', wasm.commit), maintain: logged('m', wasm.maintain),
       get: logged('g', wasm.get),
-      // The pool step of the worker's first call of its own is refused as full, once.
-      served: session => defect.startsWith('debt-step') && owes && !stepped && pace?.at(-1)?.[0] === 'm'
-        ? (stepped = stepRefused = true, pace.push(['p', 0, 0]), 6) : (stepRefused &&= pace?.at(-1)?.[0] !== 'c', last = 's', wasm.served(session)),
+      // The pool step of the worker's first call of its own is refused as full, once. A
+      // seeded worker does not see the refused step of a call made since a rest passed,
+      // and one does not see that of a call made behind a request.
+      served: session => {
+        const letter = pace?.at(-1)?.[0];
+        if (defect.startsWith('debt-step') && owes && !stepped && letter === 'm') return stepped = stepRefused = true, pace.push(['p', 0, 0]), 6;
+        stepRefused &&= letter !== 'c';
+        last = 's';
+        const tag = wasm.served(session);
+        if (tag) going = false;
+        if (tag && defect.startsWith('debt-pool')) pace?.push(['p', 0, 0]);
+        return defect === (left ? 'debt-pool-forgets' : 'debt-pool-rearms') ? 0 : tag;
+      },
       debt: session => (last = 'd', owes = defect === 'debt-none' ? 0 : defect === 'debt-all' && more ? 1 : wasm.debt(session))}}};
   }
   if (defect !== 'batch-views' && defect !== 'batch-views-missing') return product;
@@ -269,10 +298,13 @@ let dispatch;
 // The pace log a test asked for, the bytes the module's current call wrote and the pool
 // steps it took, whether its last maintenance call owed more and what it last said of the
 // debt.
-let pace, wrote = 0, steps = 0, more = false, owes = 0;
+let pace, wrote = 0, steps = 0, more = false, owes = 0, fileCalls = 0;
+// Whether the worker's last maintenance call leaves a store left alone another: it owed
+// more, and neither it nor its pool step was refused.
+let going = false;
 // Whether the page armed the fault of the worker's own call, whether that call threw, and
 // the calls into the module since.
-let armed = false, thrown = false, entered = 0;
+let armed = false, thrown = false, entered = 0, room = Infinity;
 // Whether a seed has refused a pool step, and whether no commit has entered the module since.
 let stepped = false, stepRefused = false;
 // The module's call the worker made last, by its letter in the pace log: `d` its question
@@ -333,15 +365,38 @@ self.onmessage = async event => {
   } else if (data.op === 'clock') {
     clock = (clock ?? now()) + data.add;
     self.postMessage({id: data.id, ok: true, value: null});
+  } else if (data.op === 'mute') {
+    // Never answered: what a worker that hangs looks like to the page.
+  } else if (data.op === 'rest') {
+    // Holds the worker's rest from here on, lets `ms` pass with no request, and answers
+    // whether a rest was armed and whether it ran.
+    holds = true;
+    // A reply that met a refusal is posted before the read behind it, and the worker arms
+    // its rest after that read: the answer waits for the reads under way and one turn more,
+    // unless the page says `now`, where its next message must arrive behind the first call.
+    while (flying) await new Promise(resolve => timeout(resolve, 1));
+    if (!data.now) await new Promise(resolve => timeout(resolve, 0));
+    const armed = resting !== undefined, ran = armed && data.ms >= resting.delay;
+    if (ran) {
+      const {run} = resting;
+      resting = undefined;
+      left = true;
+      run();
+    }
+    self.postMessage({id: data.id, ok: true, value: {armed, ran}});
   } else if (data.op === 'arm') {
-    armed = true;
+    armed = !data.off;
+    room = data.after ?? Infinity;
     self.postMessage({id: data.id, ok: true, value: {entered}});
   } else if (data.op === 'order') {
     // Answers the calls since the last asking.
     self.postMessage({id: data.id, ok: true, value: order.splice(0)});
   } else if (data.op === 'pace') {
-    // Answers the log since the last asking and whether the debt is still being paid.
-    self.postMessage({id: data.id, ok: true, value: {log: pace ?? [], owed: owes !== 0, overlap}});
+    // Answers the log since the last asking and whether the debt is still being paid. The
+    // worker goes on behind a read it waits for, so the answer waits for that read too.
+    for (let read = flying; flying || read; read = 0) await new Promise(resolve => timeout(resolve, 1));
+    // And whether a store left alone has another call to make, and the file calls so far.
+    self.postMessage({id: data.id, ok: true, value: {log: pace ?? [], owed: owes !== 0, overlap, going, files: fileCalls}});
     pace = [];
     overlap = 0;
   } else if (data.op === 'reads') {
@@ -400,6 +455,7 @@ self.onmessage = async event => {
     self.postMessage({id: data.id, held: true});
   } else {
     if (data.count) counts = {calls: {}, copies: 0, bytes: 0, readBytes: 0};
+    left = false;
     if (data.op === 'commit') commits.add(data.id);
     if (data.op === 'get') pace?.push(['a', 0]);
     dispatch(event);

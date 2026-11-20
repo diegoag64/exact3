@@ -13,7 +13,7 @@ function uint(value, max = absent) {
 }
 export function serve(scope, makeFiles = fileSystem, imports = fileImports, waits = data => data?.op === 'commit', rest = 250) {
   const directory = makeFiles(scope);
-  let files, wasm, handle, rows, remaining, preparation, read;
+  let files, wasm, handle, rows, remaining, preparation, read, reading;
   const view = (ptr, count) => new Uint8Array(wasm.memory.buffer, ptr >>> 0, count >>> 0);
   const fields = () => new BigUint64Array(wasm.memory.buffer, wasm.details(handle) >>> 0, 3);
   const host = {
@@ -186,10 +186,17 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports, wait
     // which may be the quota's, and after another reply but an accepted commit's once
     // the last read is `stale`, off the next request's path.
     if (!files || !(refused || (data?.op !== 'commit' && performance.now() - read >= stale))) return;
+    // A read under way began before the refusal: the one waited for begins after it.
+    if (refused) await reading;
     const fresh = reread();
     if (refused) await fresh;
   }
-  const reread = () => (read = performance.now(), files.refresh().catch(() => {}));
+  // One read at a time, stamped when it completes: an estimate that takes a second is
+  // then followed by a second of calls, where a stamp at its start asked for it again.
+  const reread = () => reading ??= files.refresh().catch(() => {}).then(() => {
+    reading = undefined;
+    read = performance.now();
+  });
 
   // The debt (LLP 1172.026.004 §5). After a reply, while the module says its commits owe
   // maintenance, the worker makes maintenance calls of its own, each with its pool step,
@@ -211,15 +218,17 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports, wait
   // `close`, and the module is not entered again. No reply follows these calls, so the
   // allowance is read here, and the loop waits for the read: in place of a call when the
   // last read is `stale`, the call then asked for again as `fresh`, and after a call the
-  // module refused, which may be the quota's.
+  // module refused, which may be the quota's. A call that is refused, or whose pool step
+  // is, is the last until a request: a store left alone ends there, and no rest is armed.
   function own(fresh) {
     try {
       if (!(wasm.debt(handle) || alone) || (waiting.length && !waits(waiting[0]))) return false;
       if (!fresh && performance.now() - read >= stale) return reread();
-      if (wasm.maintain(handle)) return alone = false, reread();
-      alone &&= fields()[0] !== 0n;
-      served();
-      return true;
+      const refused = wasm.maintain(handle), more = fields()[0] !== 0n;
+      if (!refused) served();
+      if (refused || preparation) settled = !(alone = false);
+      alone &&= more;
+      return refused ? reread() : true;
     } catch (error) {
       files.failed = {kind: 'HostFailure', reason: `the worker's own maintenance call did not return (${error}): close the store and open it again`};
     }
@@ -235,6 +244,8 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports, wait
         // A pool step refused in a call of the worker's own may be the quota's: the
         // request behind it reserves against the allowance read after it.
         if (preparation && files) await reread();
+        // A request served behind a refused call arms the rest again.
+        settled = false;
         await answer(waiting.shift());
       } else break;
     }

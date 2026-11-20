@@ -2,7 +2,7 @@ prepare = "bun install --frozen-lockfile && cargo build -p exact-store-web-host 
 check = "EXACT_STORE_READINGS=1 bun test store/web-host/tests/browser.test.mjs"
 
 gate = false
-hourly_seconds = 260.0
+hourly_seconds = 325.0
 
 paths = ["store/web-host", "store/api", "store/files", "store/memory", "store/web", "tools/browser/launch.mjs", "tools/browser/agent-playwright.mjs"]
 

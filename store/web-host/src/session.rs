@@ -1,5 +1,5 @@
 use crate::{
-    debt::Debt,
+    debt::{share, Debt},
     files::{pool_files, visit, WorkerFiles},
     packet::{invalid, Packet},
     pool::{Pool, FILES, PIECE},
@@ -21,6 +21,7 @@ pub struct Session {
     /// whether the pool owes more of them.
     served: Result<bool, Refusal>,
     debt: Debt,
+    options: Options,
     input: Vec<u8>,
     answers: Vec<Option<Value>>,
     fields: [u64; 3],
@@ -102,6 +103,7 @@ pub extern "C" fn session_new() -> Box<Session> {
         store: None,
         served: Ok(false),
         debt: Debt::default(),
+        options: Options::default(),
         input: Vec::new(),
         answers: Vec::new(),
         fields: [0; 3],
@@ -141,16 +143,15 @@ pub extern "C" fn options(
             return Err(Refusal::Busy);
         }
         let level_ratio = NonZeroU64::new(level_ratio).ok_or_else(invalid)?;
-        session.dir = Directory::with_options(
-            session.pool.clone(),
-            Options {
-                slice_bytes,
-                freeze_bytes,
-                level_ratio,
-                backpressure_bytes,
-                ..Options::default()
-            },
-        )?;
+        let options = Options {
+            slice_bytes,
+            freeze_bytes,
+            level_ratio,
+            backpressure_bytes,
+            ..Options::default()
+        };
+        session.dir = Directory::with_options(session.pool.clone(), options)?;
+        session.options = options;
         Ok(())
     })();
     session.status(result)
@@ -259,7 +260,11 @@ pub extern "C" fn commit(session: &mut Session, strict: u32) -> u32 {
         let result = store.commit(&batch, durability);
         match result {
             Ok(()) => session.debt.charge(store.written(), session.pool.held()),
-            Err(Refusal::Busy) => session.debt.refuse(store.written(), session.pool.held()),
+            Err(Refusal::Busy) => session.debt.refuse(
+                store.written(),
+                session.pool.held(),
+                share(&batch, &session.options),
+            ),
             Err(_) => {}
         }
         result
@@ -280,9 +285,11 @@ pub extern "C" fn maintain(session: &mut Session) -> u32 {
     let owed = matches!(session.served, Ok(true));
     let more = result.map(|more| more || owed);
     if let Some(store) = &session.store {
+        // A hand-out with no pool file free is no file call's refusal: a take-back frees one.
+        let step = matches!(&session.served, Err(refusal) if *refusal != Refusal::Busy);
         session
             .debt
-            .pay(store.written(), more.as_ref().ok().copied());
+            .pay(store.written(), more.as_ref().ok().copied(), step);
     }
     session.report(more.map(|more| [more.into(), 0, 0]))
 }
@@ -292,6 +299,14 @@ pub extern "C" fn maintain(session: &mut Session) -> u32 {
 #[no_mangle]
 pub extern "C" fn debt(session: &Session) -> u32 {
     (session.store.is_some() && session.debt.owed()).into()
+}
+
+/// The charge for a byte in a store whose files hold `size` bytes, for the checks of a
+/// development build. A release has no such export.
+#[cfg(debug_assertions)]
+#[no_mangle]
+pub extern "C" fn rate(size: u64) -> u64 {
+    crate::debt::rate(size)
 }
 
 #[no_mangle]

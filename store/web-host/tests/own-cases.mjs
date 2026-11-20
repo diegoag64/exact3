@@ -5,7 +5,28 @@
 // is 17,400 to 21,700 bytes, and a fall that leaves it under that store's freeze and over
 // what a store needs for one row, which is one of 5,700 to 9,800 bytes from 19,000.
 const ROOM = 19000, DROP = 7500;
-export function ownCases({worker, open, batch, edits, contents, keyFor, get, drained, settle, units}) {
+export function ownCases({worker, open, batch, edits, contents, keyFor, get, range, drained, settle, summary, units}) {
+  const letters = log => log.map(([letter]) => letter).join('');
+  // Every case here holds the worker's rest before its open and says when it passes, so
+  // none depends on how soon the page's next request arrives. This lets 250 ms pass with
+  // no request and waits, in polls, until the calls of the store left alone have ended:
+  // the last left it no other, and two polls saw none. It stops at more than `most` calls.
+  async function leftAlone(store, most = Infinity, limit = 20000) {
+    const {armed, ran} = await store.call('rest', {ms: 250});
+    let calls = 0, log = '', files;
+    for (let polls = 0, quiet = 0; ran && quiet < 2 && calls <= most; polls++) {
+      if (polls > limit) throw Error(`a store left alone still made calls after ${limit} polls: ${summary(log)}`);
+      const state = await store.call('pace');
+      const made = state.log.filter(([letter]) => letter === 's' || letter === 'm').length;
+      // Once its calls have ended, a store left alone makes no file call.
+      if (quiet && state.files !== files) throw Error(`a store left alone made a file call after its last call: ${summary(log)}`);
+      [calls, log, files] = [calls + made, log + letters(state.log), state.files];
+      quiet = made || state.going ? 0 : quiet + 1;
+      if (made) await new Promise(resolve => setTimeout(resolve, 1));
+    }
+    return {armed, ran, calls, log, files};
+  }
+
   // A pool step refused in a call of the worker's own (INTERFACE.md): the commit behind it is
   // served after the allowance is read again, and its reply carries the refusal. The seed
   // refuses the step of the first such call as full; the read is the browser's own.
@@ -33,28 +54,25 @@ export function ownCases({worker, open, batch, edits, contents, keyFor, get, dra
   // the calls a page's `maintain` to idle makes on that other worker, and owes nothing.
   async function alone(name, seed) {
     const burst = async store => {
+      await store.call('rest');
       await open(store, `${name}-${store === left ? 'left' : 'never'}`);
       await store.call('pace');
       for (let at = 0; at < 16000; at += 100) {
         const reply = await store.send('commit', {bytes: batch(edits(at, 100, contents(5))), strict: true});
         if (!reply.ok) throw Error(`a commit of a burst was refused: ${reply.refusal.kind}`);
-        await new Promise(resolve => setTimeout(resolve, 5));
+        // Five milliseconds pass with no request, and the worker's calls of that pause end.
+        await store.call('rest', {ms: 5});
+        await drained(store).then(log => wrote.set(store, (wrote.get(store) ?? 0) + log.reduce((sum, [, bytes]) => sum + bytes, 0)));
       }
-      return (await drained(store)).reduce((sum, [, wrote]) => sum + wrote, 0);
+      return wrote.get(store);
     };
+    const wrote = new Map();
     const left = worker(seed), never = worker('rest-never');
     try {
-      const [wrote, alike] = [await burst(left), await burst(never)];
-      if (wrote > alike) throw Error(`a burst wrote ${wrote} bytes for its pauses, and ${alike} without`);
-      // Nothing is posted to the store until its own calls have stopped for half a second.
-      let own = 0;
-      for (let quiet = 0; quiet < 5;) {
-        await new Promise(resolve => setTimeout(resolve, 100));
-        const {log} = await left.call('pace');
-        const calls = log.filter(([letter]) => letter === 's').length;
-        own += calls;
-        quiet = calls ? 0 : quiet + 1;
-      }
+      const [paused, alike] = [await burst(left), await burst(never)];
+      if (paused > alike) throw Error(`a burst wrote ${paused} bytes for its pauses, and ${alike} without`);
+      // Nothing is posted to the store until its own calls have ended.
+      const {calls: own} = await leftAlone(left);
       const {disk} = await left.call('space');
       const [after, page] = [await settle(left, 'a settled store owed work'), await settle(never, 'a burst never settled', 100000)];
       if (after.steps !== 1 || own !== page.steps) {
@@ -63,7 +81,7 @@ export function ownCases({worker, open, batch, edits, contents, keyFor, get, dra
       if ((await never.call('space')).disk !== disk) throw Error('a store left alone settled to other bytes');
       await left.call('close');
       await never.call('close');
-      return {wrote, own, disk: Number(disk)};
+      return {wrote: paused, own, disk: Number(disk)};
     } finally { left.stop(); never.stop(); }
   }
 
@@ -76,6 +94,7 @@ export function ownCases({worker, open, batch, edits, contents, keyFor, get, dra
     try {
       // A slice is a unit, and the second commit leaves a store at rest a flush of some 870
       // calls that no debt asks for.
+      await store.call('rest');
       await open(store, name, 1n, {sliceBytes: 4096, freezeBytes: 256n, levelRatio: 8n, backpressureBytes: 8n << 20n});
       // The worker's clock is stopped, so that it waits for no allowance read between calls.
       await store.call('clock', {add: 0});
@@ -84,13 +103,14 @@ export function ownCases({worker, open, batch, edits, contents, keyFor, get, dra
       await put(6400, 3000);
       let log = '';
       const read = async () => log += (await store.call('pace')).log.map(([letter]) => letter).join('').replace(/e/g, '');
-      for (let i = 0; i < 400 && !log.includes('s'); i++) {
-        await new Promise(resolve => setTimeout(resolve, 5));
-        await read();
-      }
-      await get(store, keyFor(1));
-      for (let i = 0; i < 10 && !/gss/.test(log); i++) {
-        await new Promise(resolve => setTimeout(resolve, 100));
+      // The rest passes and the read is posted behind it, in one turn of the page: the
+      // worker has made the first call of a store left alone when the read arrives.
+      const [{ran}] = await Promise.all([store.call('rest', {ms: 250, now: true}), get(store, keyFor(1))]);
+      if (!ran) throw Error('no rest was armed behind a commit of a store at rest');
+      // The calls begin again when the rest has passed behind the read.
+      await store.call('rest', {ms: 250});
+      for (let i = 0; i < 100 && !/gss/.test(log); i++) {
+        await new Promise(resolve => setTimeout(resolve, 10));
         await read();
       }
       const short = log.replace(/([ms])\1*/g, run => `${run[0]}${run.length}`);
@@ -170,24 +190,22 @@ export function ownCases({worker, open, batch, edits, contents, keyFor, get, dra
   }
 
   // The same read with the browser's own estimate and clock. A store is left alone more
-  // than a second after its open and the call that settled it: a commit's reply begins no
-  // read, and the worker reads once before the call it makes 250 ms later.
+  // than a second after its open: a commit's reply begins no read, and the worker reads
+  // once before the call it makes when its rest has passed.
   async function ownRead(name) {
     const store = worker('none');
     const wait = time => new Promise(resolve => setTimeout(resolve, time));
     try {
+      await store.call('rest');
       await open(store, name);
+      // The call of a store left alone after its open leaves it at rest.
+      await leftAlone(store);
       await wait(1500);
       await store.call('reads');
       const reply = await store.send('commit', {bytes: batch(edits(0, 1, contents(7))), strict: true});
       const after = (await store.call('reads')).started;
-      let started = 0;
-      // Until the read begins, and half a second more for a second one.
-      for (let quiet = 0, waited = 0; quiet < 5 && waited < 100; waited++) {
-        await wait(100);
-        started += (await store.call('reads')).started;
-        if (started) quiet++;
-      }
+      await leftAlone(store);
+      const {started} = await store.call('reads');
       if (!reply.ok || after || started !== 1) throw Error(`a store left alone a second after its open began ${after} and ${started} allowance reads`);
       if ((await get(store, keyFor(0)))?.[0] !== 7) throw Error('the handle did not answer a read after its own allowance read');
       await store.call('close');
@@ -195,5 +213,119 @@ export function ownCases({worker, open, batch, edits, contents, keyFor, get, dra
     } finally { store.stop(); }
   }
 
-  return {stepRefused, alone, aloneRead, fallen, ownRead};
+  // A pool step refused for room in the worker's own calls (INTERFACE.md). The origin has
+  // no room for a pool file's unit, so a flush waits for a file that every hand-out is
+  // refused. A call whose pool step is refused is the worker's last until a request: two
+  // at most follow a commit, one that empties the pool file a refused hand-out chose and
+  // one refused its unit; no rest is armed behind them; and behind a read the store left
+  // alone makes two at most and then no file call. With room again the store settles,
+  // and a request served behind a refused call arms the rest again.
+  async function outOfRoom(name, seed) {
+    const store = worker(seed);
+    const put = at => store.send('commit', {bytes: batch(edits(at, 100, contents(4))), strict: true});
+    try {
+      await store.call('rest');
+      await open(store, name);
+      await store.call('pace');
+      await store.call('arm');
+      // 6,400 rows pass the 2 MiB of records at which a store at rest is charged.
+      const replies = await Promise.all(Array.from({length: 64}, (_, at) => put(at * 100)));
+      if (!replies.every(reply => reply.ok)) throw Error('a commit on an origin with no room for a pool file was refused');
+      const log = letters(await drained(store));
+      const behind = Math.max(...log.split('c').map(calls => calls.replace(/[^ms]/g, '').length));
+      if (!log.includes('p')) throw Error(`no pool step was refused: ${summary(log)}`);
+      if (behind > 2) throw Error(`a commit on an origin with no room was followed by ${behind} calls of the worker's own: ${summary(log)}`);
+      if ((await store.call('rest', {ms: 250})).armed) throw Error(`a rest was armed behind a refused call of the worker's own: ${summary(log)}`);
+      let files = 0;
+      for (const turn of [1, 2]) {
+        await get(store, keyFor(0));
+        const alone = await leftAlone(store, 2);
+        if (!alone.ran) throw Error('no rest was armed behind a read');
+        if (alone.calls < 1 || alone.calls > 2) throw Error(`a store left alone on an origin with no room made ${alone.calls} calls at turn ${turn}: ${summary(alone.log)}`);
+        if ((await store.call('rest', {ms: 250})).armed) throw Error(`a rest was armed behind a refused call of a store left alone: ${summary(alone.log)}`);
+        files = alone.files;
+      }
+      // The origin refuses two hand-outs more and then has room: one behind the page's own
+      // call, which lets the worker's calls go on, and one behind the first of two commits
+      // posted together. The second waits while that call is refused and is served behind
+      // it, and its own calls are accepted: a rest is armed behind it.
+      await store.send('maintain');
+      await store.call('arm', {after: 2});
+      const last = await Promise.all([put(6400), put(6500)]);
+      if (!last.every(reply => reply.ok)) throw Error('a commit was refused once the origin had room');
+      const tail = letters(await drained(store));
+      if (!/ce*m+pe*ce*m/.test(tail)) throw Error(`no call was refused while a commit waited: ${summary(tail)}`);
+      const settled = await leftAlone(store);
+      if (!settled.ran) throw Error(`no rest was armed behind a commit served after a refused call: ${summary(tail)}`);
+      const after = await settle(store, 'a store whose origin had room again owed work');
+      if (after.steps !== 1) throw Error(`a store left alone once its origin had room owed ${after.steps - 1} calls after ${settled.calls}`);
+      if ((await range(store, 6601)).length !== 6600) throw Error('rows after an origin had no room');
+      await store.call('close');
+      return {behind, files, settled: settled.calls};
+    } finally { store.stop(); }
+  }
+
+  // A commit refused for its own size (INTERFACE.md): a store at rest whose logs hold half
+  // of the bound on records, sent a batch of more than the other half by a caller that
+  // posts no maintenance and sends it again as soon as it is answered. It is charged with
+  // what the logs hold and its own share, so the worker's calls make its room: two sends.
+  async function ownSize(name, seed) {
+    const store = worker(seed);
+    const put = (at, count) => store.send('commit', {bytes: batch(edits(at, count, contents(3))), strict: false});
+    try {
+      await store.call('rest');
+      await open(store, name);
+      await store.call('pace');
+      // A store just opened is at rest once a call of its own has owed nothing.
+      await leftAlone(store);
+      const filled = await Promise.all(Array.from({length: 45}, (_, at) => put(at * 100, 100)));
+      if (!filled.every(reply => reply.ok)) throw Error('a commit under half of the bound was refused');
+      if ((await drained(store)).some(([letter]) => letter === 'm')) throw Error('a store at rest under two thirds of a bound was charged');
+      for (let sent = 1; ; sent++) {
+        const reply = await put(4500, 4600);
+        if (reply.ok && sent > 2 || sent > 8) throw Error(`a commit refused for its own size was sent ${sent} times`);
+        if (reply.ok) {
+          if ((await range(store, 9101)).length !== 9100) throw Error('rows after a commit refused for its own size');
+          await store.call('close');
+          return sent;
+        }
+        if (reply.refusal.kind !== 'Busy') throw Error(`a commit over half of the bound was refused: ${reply.refusal.kind}`);
+      }
+    } finally { store.stop(); }
+  }
+
+  // A slow estimate (INTERFACE.md), on an origin and a clock the page sets: one that takes
+  // two seconds of the worker's clock is awaited once before the calls of a debt, since
+  // the read is stamped when it completes; stamped when it began, it preceded every call.
+  async function slowRead(name, seed) {
+    const store = worker(seed);
+    try {
+      await store.call('rest');
+      await store.call('quota', {limit: 1 << 30});
+      await store.call('clock', {add: 0});
+      await open(store, name, 1n, {sliceBytes: 4096, freezeBytes: 256n, levelRatio: 8n, backpressureBytes: 8n << 20n});
+      await store.call('clock', {add: 1000});
+      await store.call('pace');
+      const reply = await store.send('commit', {bytes: batch(edits(0, 6400, contents(6))), strict: true});
+      if (!reply.ok) throw Error(`a commit before a slow estimate was refused: ${reply.refusal.kind}`);
+      const log = letters(await drained(store));
+      const [calls, reads] = [log.replace(/[^m]/g, '').length, log.replace(/[^e]/g, '').length];
+      if (calls < 100) throw Error(`calls floor: a debt of ${calls} calls: ${summary(log)}`);
+      if (reads !== 1) throw Error(`the worker awaited ${reads} allowance reads in the ${calls} calls of one debt`);
+      await store.call('close');
+      return {calls, reads};
+    } finally { store.stop(); }
+  }
+
+  // The instrument's own seed: a worker that never answers a request fails the case that
+  // waits for it, with what was pending and what it answered last.
+  async function unanswered() {
+    const store = worker('none', 300);
+    try {
+      await store.call('rest');
+      await store.call('mute');
+    } finally { store.stop(); }
+  }
+
+  return {stepRefused, alone, aloneRead, fallen, ownRead, outOfRoom, ownSize, slowRead, unanswered};
 }

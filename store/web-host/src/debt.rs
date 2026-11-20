@@ -1,14 +1,16 @@
 //! The maintenance a session owes for the commits it accepted, LLP 1172.026.004 §5.
 use crate::pool::UNIT;
-use exact_store_web::Pace;
+use exact_store_api::{Batch, ENTRY_HEADER_BYTES};
+use exact_store_web::{Options, Pace};
 
 /// The bytes of maintenance a commit is charged for each byte it took of the bounds of
 /// the logs: `BASE`, and one more for each `PER` bytes the store's files held when it
-/// last left its rest. `BASE` is the flush: at most 10 MiB, the logs at two thirds of
-/// their bound and a newest run of 8 MiB, written in the third that is left. `PER` is a
+/// last left its rest. `BASE` is the flush: at most 10 MiB, the 2 MiB of records at two
+/// thirds of their bound and a newest run of 8 MiB, written in the 1 MiB that is left,
+/// which is 1 MiB of extent where a commit's records are all of its extent. `PER` is a
 /// merge into the oldest run, which is the size of the store and must fit in the log the
 /// list and the bounds leave it.
-pub(crate) const BASE: u64 = 9;
+pub(crate) const BASE: u64 = 10;
 pub(crate) const PER: u64 = 11 << 20;
 
 /// What a commit refused at a bound of the logs is charged for: a third of the default
@@ -43,6 +45,19 @@ pub(crate) enum Seed {
     /// A commit refused at a bound of the logs owes calls while the logs are near it,
     /// however many.
     BusyOwesAll,
+    /// A pool step that a file call refused is dropped: its call counts as one that
+    /// owes more.
+    StepDropped,
+    /// A commit refused for its own size, over logs under two thirds of a bound, owes
+    /// nothing.
+    OwnSizeOwesNothing,
+    /// The charge for a byte is read at the first commit and never again, so a store
+    /// that grew keeps an empty store's.
+    RateOnce,
+    /// An accepted commit clears what a refused commit owes.
+    CommitClears,
+    /// A maintenance call that succeeds after a refused one leaves the worker stopped.
+    StaysStopped,
 }
 
 /// What a session's maintenance may still have to write. `seen` is the store's pace as
@@ -56,8 +71,10 @@ pub(crate) struct Debt {
     resting: bool,
     /// The charge for a byte, read at the first commit and at each one of a store at rest.
     rate: u64,
-    /// What a commit refused at a bound of the logs still owes, while they are near it.
+    /// What a commit refused at a bound of the logs still owes, while they are near it
+    /// with `share`, that commit's own part of the bound.
     pressed: u64,
+    share: u64,
     /// A maintenance call was refused: the worker makes none until the next commit.
     stopped: bool,
     seen: Pace,
@@ -65,8 +82,22 @@ pub(crate) struct Debt {
     pub(crate) seed: Seed,
 }
 
-fn near(pace: Pace) -> bool {
-    3 * pace.held > 2 * Pace::FULL
+/// Whether the logs, with a batch of `share` parts more, are past two thirds of a bound.
+fn near(pace: Pace, share: u64) -> bool {
+    3 * (pace.held + share) > 2 * Pace::FULL
+}
+
+/// A batch's part of the bound it takes most of, in parts of `Pace::FULL`: its records of
+/// the bytes an open replays, or its entries of the entries.
+pub(crate) fn share(batch: &Batch, options: &Options) -> u64 {
+    let part = |held: u64, bound: u64| held.saturating_mul(Pace::FULL) / bound.max(1);
+    let entry = |(key, value): (&[u8], Option<&[u8]>)| {
+        (ENTRY_HEADER_BYTES + key.len() + value.map_or(0, <[u8]>::len)) as u64
+    };
+    let (bytes, entries) = batch.entries().fold((0, 0), |(bytes, entries), edit| {
+        (bytes + entry(edit), entries + 1)
+    });
+    part(bytes, options.replay_bytes).max(part(entries, options.replay_entries))
 }
 
 impl Debt {
@@ -80,15 +111,20 @@ impl Debt {
     /// After a commit the store accepted, with the bytes its files hold: what it took of
     /// the bounds is charged, less what maintenance wrote inside it under the log's bound.
     pub(crate) fn charge(&mut self, pace: Pace, size: u64) {
-        if self.resting || self.rate == 0 {
+        if (self.resting && !self.seeded(Seed::RateOnce)) || self.rate == 0 {
             self.rate = rate(size);
             #[cfg(test)]
             if self.seed == Seed::Flat {
                 self.rate = FLAT;
             }
         }
-        self.resting &= !near(pace);
-        (self.pressed, self.stopped) = (0, false);
+        self.resting &= !near(pace, 0);
+        self.stopped = false;
+        // What a refused commit owes stays owed while the logs are near the bound: an
+        // accepted one, as an empty strict commit over the bound is, made no room.
+        if self.seeded(Seed::CommitClears) {
+            self.pressed = 0;
+        }
         if !self.resting && !self.seeded(Seed::PaysNothing) {
             // By what the commit took of the bound nearest: its extent, which is at least
             // its records, or its entries where they are the larger share of their bound.
@@ -105,16 +141,24 @@ impl Debt {
         self.seen = pace;
     }
 
-    /// After a commit the store answered busy. At a bound of the logs it is charged a
-    /// flush, owed while the logs are near the bound, so the commit sent again finds room.
-    pub(crate) fn refuse(&mut self, pace: Pace, size: u64) {
-        if near(pace) && !self.seeded(Seed::BusyOwesNothing) {
+    /// After a commit the store answered busy, with the batch's `share` of the bound.
+    /// Where the logs with that batch are past two thirds of a bound it is charged a
+    /// flush, owed while they are, so the commit sent again finds room where a flush
+    /// makes it.
+    pub(crate) fn refuse(&mut self, pace: Pace, size: u64, share: u64) {
+        let share = if self.seeded(Seed::OwnSizeOwesNothing) {
+            0
+        } else {
+            share
+        };
+        if near(pace, share) && !self.seeded(Seed::BusyOwesNothing) {
             let rate = if self.rate == 0 {
                 rate(size)
             } else {
                 self.rate
             };
-            (self.pressed, self.resting, self.stopped) = (rate * THIRD, false, false);
+            (self.pressed, self.share) = (rate * THIRD, share);
+            (self.resting, self.stopped) = (false, false);
         }
     }
 
@@ -122,7 +166,17 @@ impl Debt {
     /// by a unit where it wrote less, so the calls one commit causes are bounded. One
     /// that owes nothing more clears the debt and leaves the store at rest. One that was
     /// refused changes neither: the work is still owed, and the next commit is charged.
-    pub(crate) fn pay(&mut self, pace: Pace, more: Option<bool>) {
+    /// So is one whose pool step a file call refused, which `step` says: the origin has
+    /// no room for the file the store waits for, and a call more would be refused the same.
+    pub(crate) fn pay(&mut self, pace: Pace, more: Option<bool>, step: bool) {
+        let more = if step && !self.seeded(Seed::StepDropped) {
+            None
+        } else {
+            more
+        };
+        if more.is_some() && !self.seeded(Seed::StaysStopped) {
+            self.stopped = false;
+        }
         let wrote = (pace.maintained - self.seen.maintained).max(UNIT as u64);
         let wrote = if self.seeded(Seed::PaysAll) { 0 } else { wrote };
         match more {
@@ -133,7 +187,7 @@ impl Debt {
                 } else {
                     wrote
                 };
-                self.pressed = if near(pace) {
+                self.pressed = if near(pace, self.share) {
                     self.pressed.saturating_sub(wrote)
                 } else {
                     0
@@ -143,6 +197,11 @@ impl Debt {
             _ => (self.owed, self.resting, self.pressed) = (0, true, 0),
         }
         self.seen = pace;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn resting(&self) -> bool {
+        self.resting
     }
 
     /// Whether the worker owes a call of its own before the next commit.

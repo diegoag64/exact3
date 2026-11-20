@@ -118,6 +118,23 @@ for (const engine of ['chromium', 'firefox', 'webkit']) {
           'a raised quota was not read after a call of the worker\'s own was refused']) {
           expect(result.checks[build].faults).toContain(fault);
         }
+        // On an origin with no room for a pool file's unit, two calls at most followed a
+        // commit and no rest was armed behind them, and one was armed behind the commit
+        // served after the last refusal; a commit of more than half of a bound
+        // over logs that held half was accepted the second time it was sent; and an estimate
+        // that took two seconds of the worker's clock was awaited once in the calls of a
+        // debt. A worker that does not see a refused pool step, left alone or behind a
+        // request, one whose module says no debt is owed, one whose read is stamped at its
+        // start and one that answers nothing are caught.
+        expect(result.checks[build].pace.room.behind).toBeLessThanOrEqual(2);
+        expect(result.checks[build].pace.size).toBe(2);
+        expect(result.checks[build].pace.slow.reads).toBe(1);
+        for (const fault of ['a store left alone on an origin with no room made', 'a rest was armed behind a refused call',
+          'no rest was armed behind a commit served after a refused call',
+          'a commit refused for its own size was sent', 'allowance reads in the',
+          'the worker answered nothing for 300 ms with 1 requests pending (mute) after rest ok']) {
+          expect(result.checks[build].faults).toContain(fault);
+        }
         for (const fault of ['a module without debt', 'the worker answered 1 of 4 requests',
           'after its own call failed the worker answered "a success"']) {
           expect(result.checks[build].faults).toContain(fault);
@@ -144,7 +161,8 @@ for (const engine of ['chromium', 'firefox', 'webkit']) {
           expect(result.checks[build].faults).toContain(fault);
         }
         // In 64 commits, each followed by a maintenance call, no allowance read began on a
-        // commit's path, with the browser's own estimate and clock and with the page's.
+        // commit's path, with the browser's own estimate and with the page's, on a clock
+        // the page holds still.
         expect(result.checks[build].reads.platform.run.pending).toBe(0);
         expect(result.checks[build].reads.set).toEqual({opened: 1, run: {started: 0, pending: 0}});
       }
@@ -204,11 +222,14 @@ test('the optional store fits its source and shipped byte ceilings, including se
   // the store, the pool's count of the bytes it holds, the refusals the debt keeps, the
   // worker's settling of a store left alone and its read of the allowance behind a refused
   // step cost 757 more, inside that share (LLP 1172.026.004 §5). Its reads of the allowance
-  // before a call of its own and after one that was refused cost 105 more, inside it.
+  // before a call of its own and after one that was refused cost 105 more, inside it. A
+  // refused pool step taken as a refused call, the charge of a commit refused for its own
+  // size, a rest that is not armed behind a refused call and an allowance read stamped
+  // when it completes, one at a time, cost 362 more, which raises the share to 56 KiB.
   const lean = ({wasmBrotli, jsBrotli}) => {
-    if (wasmBrotli + jsBrotli > 56320) throw Error('store publication exceeds its 55 KiB share');
+    if (wasmBrotli + jsBrotli > 57344) throw Error('store publication exceeds its 56 KiB share');
   };
-  expect(() => lean({...size, wasmBrotli: 56321 - size.jsBrotli})).toThrow('55 KiB share');
+  expect(() => lean({...size, wasmBrotli: 57345 - size.jsBrotli})).toThrow('56 KiB share');
   console.log(`store publication ${JSON.stringify(size)}`);
   check(size);
   lean(size);
