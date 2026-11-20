@@ -43,7 +43,14 @@ pub(crate) struct Page {
     pub paired_shadow: bool,
     pub head: exact_runner::head::Head,
     pub elements: BTreeMap<String, Range>,
+    pub region_links: Vec<String>,
     active: crate::active::Active,
+}
+
+pub(crate) fn record_region_link(links: &mut Vec<String>, href: &str) {
+    if href.starts_with('/') && !href.starts_with("//") {
+        links.push(href.split('#').next().unwrap().into());
+    }
 }
 
 struct Context<'a> {
@@ -310,7 +317,15 @@ pub(crate) fn project(
                 Some(key) => ColdOutlet::Known(key),
                 None => ColdOutlet::Absent,
             };
-        emit(node, &index.to_string(), runner, &mut page, &mut context)?;
+        let collect_links = context.census.split_regions;
+        emit(
+            node,
+            &index.to_string(),
+            runner,
+            &mut page,
+            &mut context,
+            collect_links,
+        )?;
     }
     if live {
         if !context.census.emitted_live || context.census.refusals.is_empty() {
@@ -372,8 +387,9 @@ fn emit(
     runner: &Runner<()>,
     page: &mut Page,
     context: &mut Context<'_>,
+    collect_links: bool,
 ) -> Result<(), Box<Diagnostic>> {
-    match emit_checked(node, path, runner, page, context) {
+    match emit_checked(node, path, runner, page, context, collect_links) {
         Ok(()) => Ok(()),
         Err(d) => {
             let site = runner.site_of(node.id).unwrap().0 .0;
@@ -383,7 +399,14 @@ fn emit(
                 .unwrap_or(&d.message);
             context.census.refuse(format!("node:{site}"), message);
             for (index, child) in node.child_nodes().enumerate() {
-                emit(child, &format!("{path}/{index}"), runner, page, context)?;
+                emit(
+                    child,
+                    &format!("{path}/{index}"),
+                    runner,
+                    page,
+                    context,
+                    collect_links,
+                )?;
             }
             Ok(())
         }
@@ -396,6 +419,7 @@ fn emit_checked(
     runner: &Runner<()>,
     page: &mut Page,
     context: &mut Context<'_>,
+    mut collect_links: bool,
 ) -> Result<(), Box<Diagnostic>> {
     let Context {
         plan,
@@ -516,6 +540,7 @@ fn emit_checked(
             exact_kernel::Range::of(node.props).min
         ));
     }
+    let mut region_link = None;
     for (id, value) in node.props.iter() {
         let key = format!("property {}:{}", site.0, id.name());
         census.want(key.clone());
@@ -538,6 +563,7 @@ fn emit_checked(
                         && outlet.covers(plan, site, value.as_str(), census.pattern_cover) =>
                 {
                     page.covered = true;
+                    collect_links = false;
                     if node.props.bool(PropId::Inert) != Some(true) {
                         attrs.push_str(" inert");
                     }
@@ -566,6 +592,9 @@ fn emit_checked(
                             .into());
                     }
                     attrs.push_str(&format!(" href=\"{}\"", escape(&href)));
+                    if collect_links {
+                        region_link = Some(href);
+                    }
                 }
                 PropId::AccessibilityRole
                     if node.node_type == NodeType::Pressable
@@ -587,12 +616,17 @@ fn emit_checked(
                 PropId::AccessibilityRole | PropId::AccessibilityHeadingLevel
                     if heading.is_some() => {}
                 PropId::FontShorthand if heading.is_some() => {}
-                _ => attrs.push_str(
-                    &props::attribute_at(plan, runner, node, id, value, (tag, namespace), ids)
-                        .map_err(|e| {
+                _ => {
+                    let attr =
+                        props::attribute_at(plan, runner, node, id, value, (tag, namespace), ids)
+                            .map_err(|e| {
                             unsupported(format!("Node {} needs {e}", site.0)).range(range.clone())
-                        })?,
-                ),
+                        })?;
+                    if id == PropId::Inert && !attr.is_empty() {
+                        collect_links = false;
+                    }
+                    attrs.push_str(&attr);
+                }
             }
             Ok(())
         })();
@@ -660,6 +694,9 @@ fn emit_checked(
         page.html.push_str(&format!(" style=\"{}\"", escape(&css)));
     }
     page.html.push('>');
+    if let Some(href) = region_link.filter(|_| collect_links) {
+        record_region_link(&mut page.region_links, &href);
+    }
     if tag == "select" {
         page.html.push_str(&format!(
             "<option data-k=\"b{}\" data-control-blank role=\"none\" hidden disabled{}></option>",
@@ -688,8 +725,9 @@ fn emit_checked(
         return Ok(());
     }
     if let Some(markup) = markup {
+        let links = collect_links.then_some(&mut page.region_links);
         page.html
-            .push_str(&markup.html(live.then_some(site.0 as usize)));
+            .push_str(&markup.html(live.then_some(site.0 as usize), links));
     } else if matches!(
         node.node_type,
         NodeType::Text | NodeType::SvgText | NodeType::SvgTSpan
@@ -698,7 +736,14 @@ fn emit_checked(
             .push_str(&escape(node.props.str(PropId::Text).unwrap_or("")));
     }
     for (index, child) in node.child_nodes().enumerate() {
-        emit(child, &format!("{path}/{index}"), runner, page, context)?;
+        emit(
+            child,
+            &format!("{path}/{index}"),
+            runner,
+            page,
+            context,
+            collect_links,
+        )?;
     }
     page.html.push_str(&format!("</{tag}>"));
     if let Some(script) = literal_press {

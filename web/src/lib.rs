@@ -427,6 +427,7 @@ fn prepare_inner(
     census.split_regions = !options.development && split_regions;
     let mut control_needs = BTreeMap::new();
     let mut readonly_sites = std::collections::BTreeSet::new();
+    let mut region_links = BTreeMap::new();
     for (url, file) in &routes {
         census.mode_css.clear();
         census.defer_cover = !routed || split_regions;
@@ -600,6 +601,9 @@ fn prepare_inner(
         for (path, range) in page.elements {
             elements.insert(format!("{url}#{path}"), range);
         }
+        if !page.region_links.is_empty() {
+            region_links.insert(file.clone(), page.region_links);
+        }
         document_files.insert(file.clone());
         files.insert(file.clone(), html.into_bytes());
     }
@@ -624,13 +628,14 @@ fn prepare_inner(
         }
     }
     if census.split_regions {
-        let shells = regions::split(&plan, &routes, &mut files, census).map_err(|why| {
-            refusal(
-                diagnostic::STATIC,
-                why,
-                "Restore the region emission boundary",
-            )
-        })?;
+        let shells =
+            regions::split(&plan, &routes, &region_links, &mut files, census).map_err(|why| {
+                refusal(
+                    diagnostic::STATIC,
+                    why,
+                    "Restore the region emission boundary",
+                )
+            })?;
         if all_tabs.enabled {
             tabs_by_document.extend(
                 shells

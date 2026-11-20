@@ -1,5 +1,10 @@
 //! Constant reader pieces lower into the same elements and rows as ordinary text.
-use crate::{lowering::Expr, plan::Plan, projection::escape, resource::quote};
+use crate::{
+    lowering::Expr,
+    plan::Plan,
+    projection::{escape, record_region_link},
+    resource::quote,
+};
 use exact_kernel::PropId;
 use exact_plan::{BindingKind, NodesId};
 use std::collections::BTreeMap;
@@ -19,7 +24,17 @@ impl Node {
             children: vec![],
         }
     }
-    fn html(&self, site: Option<usize>, serial: &mut usize) -> String {
+    fn html(
+        &self,
+        site: Option<usize>,
+        serial: &mut usize,
+        links: &mut Option<&mut Vec<String>>,
+    ) -> String {
+        if let Some(links) = links.as_deref_mut() {
+            if let Some(href) = self.attrs.get("href") {
+                record_region_link(links, href);
+            }
+        }
         let n = *serial;
         *serial += 1;
         let key = site.map_or(String::new(), |site| format!(" data-k=\"m{site}-{n}\""));
@@ -37,7 +52,7 @@ impl Node {
             self.text.as_deref().map(escape).unwrap_or_default(),
             self.children
                 .iter()
-                .map(|n| n.html(site, serial))
+                .map(|n| n.html(site, serial, links))
                 .collect::<String>(),
             self.tag
         )
@@ -68,11 +83,11 @@ pub(crate) struct Content {
     nodes: Vec<Node>,
 }
 impl Content {
-    pub(crate) fn html(&self, site: Option<usize>) -> String {
+    pub(crate) fn html(&self, site: Option<usize>, mut links: Option<&mut Vec<String>>) -> String {
         let mut serial = 0;
         self.nodes
             .iter()
-            .map(|n| n.html(site, &mut serial))
+            .map(|n| n.html(site, &mut serial, &mut links))
             .collect()
     }
     pub(crate) fn rows(&self, site: usize) -> String {

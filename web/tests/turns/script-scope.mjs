@@ -7,7 +7,7 @@ const globals = new Set(`
   HTMLElement HTMLInputElement IntersectionObserver MutationObserver Node ResizeObserver
   TextDecoder TextEncoder
   addEventListener cancelAnimationFrame clearTimeout console crypto document fetch
-  getComputedStyle globalThis history innerHeight innerWidth location matchMedia navigation
+  getComputedStyle globalThis history innerHeight innerWidth location matchMedia navigation navigator origin
   performance queueMicrotask removeEventListener requestAnimationFrame scrollTo setTimeout
   structuredClone window self scrollX scrollY eval
   decodeURIComponent encodeURIComponent isFinite parseFloat parseInt

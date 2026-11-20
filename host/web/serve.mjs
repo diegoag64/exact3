@@ -42,6 +42,7 @@ const PUBLIC_FILES = new Set([
 // `/stages/`: the core's staged capabilities, named by digest (LLP 1047.000).
 // `/modules/`: the app's native-module web executor (LLP 1024 D3), page code.
 const PUBLIC_TREES = ['/assets/', '/deck/', '/shaders/', '/rust/', '/gpu/', '/stages/', '/modules/', '/plans/', '/activities/'];
+const REGION_TEMPLATE = /^\/regions\/[0-9a-f]{64}\.js$/;
 const REQUIRED_BUILD_FILES = ['app.plan', 'app.wasm', 'exact.json', 'glue.js', 'navigation.js', 'index.html', 'manifest.json'];
 // An origin's update streams (LLP 1030.000 D7; `tools/browser/origin.mjs`):
 // `.exact/blobs/<sha256>` and `.exact/<channel>/<compatibility id>/…` — the
@@ -341,7 +342,7 @@ export function staticFile(dist, pathname) {
   const parts = route.split('/').filter(Boolean);
   const update = route.startsWith(UPDATE_TREE);
   if (parts.some((part, i) => part.startsWith('.') && !(update && i === 0)) && !PUBLIC_FILES.has(route)) return null;
-  if (!PUBLIC_FILES.has(route) && !update && !PUBLIC_TREES.some((tree) => route.startsWith(tree))) return null;
+  if (!PUBLIC_FILES.has(route) && !update && !REGION_TEMPLATE.test(route) && !PUBLIC_TREES.some((tree) => route.startsWith(tree))) return null;
   // A complete current build is authoritative even when it lacks an optional
   // route (notably GPU files). Consult previous only while the current root
   // itself is absent; otherwise two apps' artifacts could be mixed.
@@ -893,7 +894,8 @@ export async function serveBuildTree(dist, req, res, { pinned = null, pages = nu
     encoding = ['br', 'gzip'].find(name => accepted.has(name) && compression.get(digest, name)) ?? null;
     void compression.warm(digest, body);
   }
-  const headers = { 'content-type': type, 'cache-control': 'no-cache', etag: `"${digest}${encoding ? `-${encoding}` : ''}"`,
+  const headers = { 'content-type': type, 'cache-control': REGION_TEMPLATE.test(r.route) ? webCacheControl(r) : 'no-cache',
+    etag: `"${digest}${encoding ? `-${encoding}` : ''}"`,
     ...(COMPRESSIBLE.has(type) || negotiated ? { vary: [negotiated && 'Accept', COMPRESSIBLE.has(type) && 'Accept-Encoding'].filter(Boolean).join(', ') } : {}), ...(encoding ? { 'content-encoding': encoding } : {}) };
   if (matchesETag(req.headers['if-none-match'], headers.etag)) {
     const { 'content-type': _, 'content-encoding': __, ...validators } = headers;
@@ -997,7 +999,7 @@ export function webContentType(route) {
  * never stored; every other name — the page, its install pages, a local
  * build's canonical files — is revalidated against its ETag each load. */
 export function webCacheControl(found) {
-  if (found.immutable || /^\/\.exact\/blobs\/[0-9a-f]{64}$/.test(found.route)
+  if (found.immutable || REGION_TEMPLATE.test(found.route) || /^\/\.exact\/blobs\/[0-9a-f]{64}$/.test(found.route)
     || /^\/\.exact\/[^/.]+\/[^/.]+\/releases\/[^/.]+\.json$/.test(found.route)) return 'public, max-age=31536000, immutable';
   return found.route.startsWith(UPDATE_TREE) && !INSTALL_PUBLIC.includes(found.route) ? 'no-store' : 'no-cache';
 }

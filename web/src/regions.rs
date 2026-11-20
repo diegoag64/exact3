@@ -81,6 +81,7 @@ fn writes_router(plan: &Plan, op: &vm::Instruction) -> bool {
 pub(crate) fn split(
     plan: &Plan,
     documents: &[(String, String)],
+    links: &BTreeMap<String, Vec<String>>,
     files: &mut Files,
     census: &mut Census,
 ) -> Result<Vec<String>, String> {
@@ -219,14 +220,27 @@ pub(crate) fn split(
             .ok_or("region continuation return")?
     );
     let kernel = chunk(&mut region_files, &continuation);
-    let rows = plan
-        .routes
-        .iter()
-        .map(|r| serde_json::json!([plan.str(r.name), plan.str(r.pattern), r.notfound]))
-        .collect::<Vec<_>>();
-    let manifest = serde_json::to_string(&rows)
-        .unwrap()
-        .replace('<', "\\u003c");
+    let manifest = |compact: bool| {
+        let rows = plan
+            .routes
+            .iter()
+            .map(|r| {
+                let mut row = vec![
+                    serde_json::json!(plan.str(r.name)),
+                    serde_json::json!(plan.str(r.pattern)),
+                ];
+                if !compact || r.notfound {
+                    row.push(serde_json::json!(r.notfound));
+                }
+                row
+            })
+            .collect::<Vec<_>>();
+        serde_json::to_string(&rows)
+            .unwrap()
+            .replace('<', "\\u003c")
+    };
+    let full_manifest = manifest(false);
+    let mut press_manifest = None;
     let mut loaded = false;
     for (url, file) in documents {
         let original = String::from_utf8(files[file].clone()).map_err(|e| e.to_string())?;
@@ -254,6 +268,18 @@ pub(crate) fn split(
         if needs_router(&selected_plan, &timers) {
             continue;
         }
+        let press = links.get(file).is_some_and(|hrefs| {
+            hrefs.iter().any(|href| {
+                table
+                    .matches_pattern(href)
+                    .is_some_and(|route| route.name != name)
+            })
+        });
+        let manifest = if press {
+            press_manifest.get_or_insert_with(|| manifest(true))
+        } else {
+            &full_manifest
+        };
         let cold = if dynamic_url {
             None
         } else {
@@ -262,7 +288,7 @@ pub(crate) fn split(
         let script = match cold {
             Some(js) if js.is_empty() => String::new(),
             Some(js) => {
-                let loader = loader_from(LOADER, &kernel, &paths, &manifest)?;
+                let loader = loader(&kernel, &paths, manifest, press)?;
                 format!("<script>(()=>{{const r=document.currentScript.parentElement,regionState={{slots:[],entry:location.pathname+location.search}};{js}{loader}}})();</script>")
             }
             None => dynamic(
@@ -272,8 +298,9 @@ pub(crate) fn split(
                 &timers,
                 &kernel,
                 &paths,
-                &manifest,
+                manifest,
                 &census.title,
+                press,
             )?,
         };
         loaded |= !script.is_empty();
@@ -295,8 +322,9 @@ pub(crate) fn split(
                 &timers,
                 &kernel,
                 &paths,
-                &manifest,
+                manifest,
                 &census.title,
+                press,
             )?;
             loaded = true;
             shells.push(shell.clone());
@@ -599,6 +627,20 @@ fn loader_from(source: &str, kernel: &str, paths: &str, routes: &str) -> Result<
     hook(&js, "/*region.routes*/", routes)
 }
 
+fn loader(kernel: &str, paths: &str, routes: &str, press: bool) -> Result<String, String> {
+    let mut js = loader_from(LOADER, kernel, paths, routes)?;
+    js.truncate(js.trim_end().len());
+    if press {
+        js.push_str("r.onkeydown=r.onpointerdown=null");
+    }
+    js.push_str("},handler(){if(!activate)throw Error('Region navigation needs precommit handlers');activate();}});};\nnavigation.addEventListener('navigate',regionDoor);");
+    if press {
+        js.push_str(include_str!("region-press.js").trim_end());
+    }
+    js.push('\n');
+    Ok(js)
+}
+
 fn dynamic(
     plan: &Plan,
     runner: &Runner<()>,
@@ -608,6 +650,7 @@ fn dynamic(
     paths: &str,
     manifest: &str,
     title: &str,
+    press: bool,
 ) -> Result<String, String> {
     let mut cold_plan = exact_plan::Plan::clone(plan);
     cold_plan.timers = timers.iter().map(|&timer| timer.clone()).collect();
@@ -684,7 +727,7 @@ fn dynamic(
     if let Some(hooks) = &page.control_hooks {
         retire.push_str(hooks.retire());
     }
-    let loader = loader_from(LOADER, kernel, paths, manifest)?;
+    let loader = loader(kernel, paths, manifest, press)?;
     Ok(format!(
         "<script>(()=>{{const regionState={{slots:[],entry:location.pathname+location.search}};{body}{bridge}regionState.retire=()=>{{{retire}r.removeEventListener('submit',regionState.submit);}};{loader}}})();</script>"
     ))
