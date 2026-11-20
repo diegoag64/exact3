@@ -499,5 +499,59 @@ export function ownCases({worker, open, batch, edits, contents, keyFor, get, ran
     } finally { store.stop(); }
   }
 
-  return {stepRefused, alone, aloneRead, fallen, ownRead, outOfRoom, ownSize, slowRead, unanswered, fallenFreeze, opened, retried, retriedOnItsOwnClock};
+  // Work in flight is done when no request waits (INTERFACE.md). With the rest held and a
+  // slice of one unit, relaxed batches of entries are posted one at a time, each once the
+  // worker has gone quiet behind the last: sixteen of 1,000 and then four of 100, the last
+  // of which leaves the logs past two thirds of the bound on entries, 24,576, and is
+  // charged. Behind its reply the worker pays that charge, `m`, and then goes on with no
+  // request waiting, `f`, until a call owes nothing more: a maintenance request then finds
+  // the store at rest, which no rest brought it to. The same again, and one commit more is
+  // posted while those calls are made: `k` is a commit's arrival, and none enters the
+  // module behind more than one call made after it arrived.
+  async function idle(name, seed) {
+    const store = worker(seed);
+    const put = async (at, count) => {
+      const reply = await store.send('commit', {bytes: batch(edits(at, count, new Uint8Array(0))), strict: false});
+      if (!reply.ok) throw Error(`a commit of a store under its bounds was refused at ${at}`);
+    };
+    // To one commit of 100 short of two thirds, at gaps, and then that commit.
+    const cross = async from => {
+      let log = '';
+      for (let at = 0; at < 16300; at += at < 16000 ? 1000 : 100) {
+        await put(from + at, at < 16000 ? 1000 : 100);
+        log += letters(await drained(store));
+      }
+      await put(from + 16300, 100);
+      return log;
+    };
+    const count = (log, letter) => log.split(letter).length - 1;
+    try {
+      await store.call('rest', {ms: 0});
+      await open(store, name, 1n, {sliceBytes: 4096, freezeBytes: 1n << 20n, levelRatio: 8n, backpressureBytes: 8n << 20n});
+      await store.call('clock', {add: 0});
+      let log = await cross(0);
+      const gap = letters(await drained(store));
+      const [paid, calls] = [count(gap, 'm'), count(gap, 'f')];
+      const {ran} = await store.call('rest', {ms: 0});
+      const owed = await store.call('maintain');
+      if (ran || owed || !calls || !paid) throw Error(`a store past two thirds of a bound was not at rest once no request waited: behind the ${paid} calls its commit was charged the worker made ${calls} and a maintenance request found ${owed ? 'more' : 'nothing'} owed: ${summary(gap)}`);
+      log += gap + await cross(20000);
+      // Once the charge is paid and 128 calls more are made, or the calls have ended.
+      let tail = '';
+      for (let state = {owed: true}; state.owed && count(tail, 'f') < 128;) tail += letters((state = await store.call('pace')).log);
+      await put(36400, 100);
+      tail += letters(await drained(store));
+      const ahead = Math.max(...(log + tail).split('k').slice(1).map(behind => count(behind.split('c')[0], 'f') + count(behind.split('c')[0], 'm')));
+      const after = tail.slice(tail.lastIndexOf('c') + 1);
+      if (ahead > 1) throw Error(`a commit entered the module behind ${ahead} calls made after it arrived: ${summary(tail)}`);
+      // Its charge, 128,000 bytes, is met from half of what those 128 calls wrote.
+      if (count(after, 'f') && count(after, 'm')) throw Error(`a commit behind work written ahead waited for ${count(after, 'm')} calls of its charge: ${summary(tail)}`);
+      await store.call('close');
+      // The calls no request waited for, the most ahead of a commit, and those behind the
+      // commit posted among them: of its charge, and with no request waiting.
+      return {calls, ahead, charged: count(after, 'm'), behind: count(after, 'f')};
+    } finally { store.stop(); }
+  }
+
+  return {stepRefused, alone, aloneRead, fallen, ownRead, outOfRoom, ownSize, slowRead, unanswered, fallenFreeze, opened, retried, retriedOnItsOwnClock, idle};
 }

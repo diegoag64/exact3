@@ -210,7 +210,8 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports, wait
   // flush a memtable a third the size and write the newest run that much more often.
   // An open over logs past two thirds of a bound owes the calls too: they begin behind its
   // reply, after the request posted with it, `ahead`. `retry` is 1 behind a refused call
-  // and 2 once one more was tried.
+  // and 2 once one more was tried. Where the module says 2, work is in flight that a
+  // threshold owes: the worker makes one call when no request waits, a commit included.
   const waiting = [], turn = new MessageChannel();
   let serving = false, alone = false, settled = true, timer, retry = 0, ahead;
   const arrivals = () => new Promise(resolve => {
@@ -226,7 +227,8 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports, wait
   // is, is the last until a request or the retry: a store left alone ends there, and no rest is armed.
   function own(fresh) {
     try {
-      if (!(wasm.debt(handle) || alone) || (waiting.length && !waits(waiting[0], ahead))) return false;
+      const owed = wasm.debt(handle);
+      if (!(owed || alone) || (waiting.length && !(owed === 1 && waits(waiting[0], ahead)))) return false;
       if (!fresh && performance.now() - read >= stale) return reread();
       const refused = wasm.maintain(handle), more = fields()[0] !== 0n;
       if (!refused) served();

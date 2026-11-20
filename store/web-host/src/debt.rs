@@ -1,6 +1,6 @@
 //! The maintenance a session owes for the commits it accepted, LLP 1172.026.004 §5.
 use crate::pool::UNIT;
-use exact_store_api::{Batch, ENTRY_HEADER_BYTES};
+use exact_store_api::{Batch, Refusal, ENTRY_HEADER_BYTES};
 use exact_store_web::{Options, Pace};
 
 /// The bytes of maintenance a commit is charged for each byte it took of the bounds of
@@ -60,6 +60,18 @@ pub(crate) enum Seed {
     StaysStopped,
     /// An open owes nothing, whatever its logs hold: the worker waits for its rest.
     OpenOwesNothing,
+    /// A call that no commit waited for pays nothing ahead, so a commit behind it waits
+    /// for its whole charge with that work already written.
+    AheadUnpaid,
+    /// Work is in flight behind every commit, a store at rest included: the worker
+    /// settles in every pause, and freezes its log at a third of a bound.
+    FliesAtRest,
+    /// All of what a call wrote with nothing owed is met against the charges behind it,
+    /// so a fill with pauses is refused sooner than one with none.
+    AheadWhole,
+    /// Work stays in flight behind a refused call or a refused pool step: the worker
+    /// calls on with no request.
+    FliesOn,
 }
 
 /// What a session's maintenance may still have to write. `seen` is the store's pace as
@@ -79,6 +91,14 @@ pub(crate) struct Debt {
     share: u64,
     /// A maintenance call was refused: the worker makes none until the next commit.
     stopped: bool,
+    /// A commit was charged and no call since has owed nothing more, been refused or met
+    /// a pool step that was: the work is owed by a threshold, and the worker makes a call
+    /// when no request waits.
+    flight: bool,
+    /// Half of what such calls wrote with nothing owed: the charges behind them are met
+    /// from it. The other half is kept, since a freeze taken in a pause holds a commit
+    /// less than one taken behind the next commit, and its flush is that much sooner.
+    ahead: u64,
     seen: Pace,
     #[cfg(test)]
     pub(crate) seed: Seed,
@@ -122,6 +142,7 @@ impl Debt {
         }
         self.resting &= !near(pace, 0);
         self.stopped = false;
+        self.flight |= !self.resting || self.seeded(Seed::FliesAtRest);
         // What a refused commit owes stays owed while the logs are near the bound: an
         // accepted one, as an empty strict commit over the bound is, made no room.
         if self.seeded(Seed::CommitClears) {
@@ -139,6 +160,8 @@ impl Debt {
             let charge = self.rate * (pace.added - self.seen.added).max(entries);
             let inside = pace.maintained - self.seen.maintained;
             self.owed = (self.owed + charge).saturating_sub(inside);
+            let met = self.owed.min(self.ahead);
+            (self.owed, self.ahead) = (self.owed - met, self.ahead - met);
         }
         self.seen = pace;
     }
@@ -179,7 +202,11 @@ impl Debt {
     /// refused changes neither: the work is still owed, and the next commit is charged.
     /// So is one whose pool step a file call refused, which `step` says: the origin has
     /// no room for the file the store waits for, and a call more would be refused the same.
-    pub(crate) fn pay(&mut self, pace: Pace, more: Option<bool>, step: bool) {
+    /// A step with no pool file free is no file call's refusal: a take-back frees one. It
+    /// ends the calls no request waits for, as it ends a rest.
+    pub(crate) fn pay(&mut self, pace: Pace, more: Option<bool>, step: Option<&Refusal>) {
+        self.flight &= step.is_none() || self.seeded(Seed::FliesOn);
+        let step = step.is_some_and(|refusal| *refusal != Refusal::Busy);
         let more = if step && !self.seeded(Seed::StepDropped) {
             None
         } else {
@@ -192,6 +219,11 @@ impl Debt {
         let wrote = if self.seeded(Seed::PaysAll) { 0 } else { wrote };
         match more {
             Some(true) => {
+                let free = self.owed == 0 && self.pressed == 0 && self.flight;
+                if free && !self.seeded(Seed::AheadUnpaid) {
+                    let wrote = pace.maintained - self.seen.maintained;
+                    self.ahead += wrote / if self.seeded(Seed::AheadWhole) { 1 } else { 2 };
+                }
                 self.owed = self.owed.saturating_sub(wrote);
                 let wrote = if self.seeded(Seed::BusyOwesAll) {
                     0
@@ -205,7 +237,10 @@ impl Debt {
                 };
             }
             None if !self.seeded(Seed::RefusalRests) => self.stopped = true,
-            _ => (self.owed, self.resting, self.pressed) = (0, true, 0),
+            _ => {
+                (self.owed, self.resting, self.pressed) = (0, true, 0);
+                (self.flight, self.ahead) = (false, 0);
+            }
         }
         self.seen = pace;
     }
@@ -218,5 +253,16 @@ impl Debt {
     /// Whether the worker owes a call of its own before the next commit.
     pub(crate) fn owed(&self) -> bool {
         !self.stopped && (self.owed > 0 || self.pressed > 0)
+    }
+
+    /// What the worker is told: 1 where a commit waits for a call, 2 where work is in
+    /// flight that no request waits for, and 0 where the store is left to its rest.
+    pub(crate) fn state(&self) -> u32 {
+        let stopped = self.stopped && !self.seeded(Seed::FliesOn);
+        match (self.owed(), self.flight && !stopped) {
+            (true, _) => 1,
+            (false, true) => 2,
+            (false, false) => 0,
+        }
     }
 }

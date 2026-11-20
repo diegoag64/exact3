@@ -7,13 +7,13 @@ use crate::debt::{rate, share, Debt, Seed, FLAT, THIRD};
 use crate::pool::{Pool, FILES, PIECE, UNIT};
 use exact_store_api::{Batch, Durability, Epoch, Operation, Refusal, Store, StoreDirectory};
 use exact_store_files::{FileLayer, FileNumber, Refusal as FileRefusal};
-use exact_store_web::{Host, Options, WebDirectory, WebStore};
+use exact_store_web::{Host, Options, Pace, WebDirectory, WebStore};
 use std::{cell::Cell, cell::RefCell, path::Path, rc::Rc};
 
 /// The worker's fixed names as files in memory. The crash model's disk holds 16 MiB a
 /// file, which a store of 64,000 rows passes.
 #[derive(Clone, Default)]
-struct Names(Rc<RefCell<[Vec<u8>; FILES + 2]>>, Rc<Cell<(bool, u64)>>);
+pub(super) struct Names(Rc<RefCell<[Vec<u8>; FILES + 2]>>, Rc<Cell<(bool, u64)>>);
 
 impl Names {
     /// Counts a file call, and says whether the origin has no room for a pool file's unit.
@@ -86,24 +86,27 @@ impl Host for Origin {
 
 /// The module's session: the store over the pool, one pool step after each accepted
 /// call, and the debt.
-struct Session {
-    pool: Pool<Names>,
+pub(super) struct Session {
+    pub(super) pool: Pool<Names>,
     names: Names,
     directory: WebDirectory<Origin>,
     options: Options,
     allowance: Rc<Cell<Option<u64>>>,
-    store: WebStore<Pool<Names>>,
-    debt: Debt,
+    pub(super) store: WebStore<Pool<Names>>,
+    pub(super) debt: Debt,
     /// How the pool step of the last accepted call went, as the module's `served`.
     served: Result<bool, Refusal>,
     /// What the maintenance calls have paid: what each wrote, and a unit where less.
     paid: u64,
     /// The bytes the files held when the last commit was charged.
     sized: u64,
+    /// The flushes published, one for each freeze: the calls that left the logs holding
+    /// less.
+    pub(super) flushes: u64,
 }
 
 impl Session {
-    fn open(seed: Seed, options: Options) -> Self {
+    pub(super) fn open(seed: Seed, options: Options) -> Self {
         Self::over(seed, options, None, FILES)
     }
 
@@ -129,6 +132,7 @@ impl Session {
             served,
             paid: 0,
             sized: 0,
+            flushes: 0,
         }
     }
 
@@ -157,7 +161,7 @@ impl Session {
     }
 
     /// The module's `commit`: the call's answer stands, whatever its pool step met.
-    fn commit(&mut self, batch: &Batch, durability: Durability) -> Result<(), Refusal> {
+    pub(super) fn commit(&mut self, batch: &Batch, durability: Durability) -> Result<(), Refusal> {
         let result = self.store.commit(batch, durability);
         let (pace, size) = (self.store.written(), self.pool.held());
         self.sized = size;
@@ -173,23 +177,28 @@ impl Session {
     }
 
     /// The module's `maintain`.
-    fn maintain(&mut self) -> Result<bool, Refusal> {
-        let before = self.store.written().maintained;
+    pub(super) fn maintain(&mut self) -> Result<bool, Refusal> {
+        let Pace {
+            maintained: before,
+            held,
+            ..
+        } = self.store.written();
         let result = self.store.maintain();
+        self.flushes += u64::from(self.store.written().held < held);
         self.served = self
             .pool
             .serve(result.is_ok(), &mut self.store, 1, WebStore::claim);
         let more = result.map(|more| more || self.served == Ok(true));
-        let step = matches!(&self.served, Err(refusal) if *refusal != Refusal::Busy);
         let pace = self.store.written();
         self.paid += (pace.maintained - before).max(UNIT as u64);
+        let step = self.served.as_ref().err();
         self.debt.pay(pace, more.as_ref().ok().copied(), step);
         more
     }
 
     /// The worker's own calls after a reply: while the debt is owed. A refused one is
     /// its last until the next commit.
-    fn own(&mut self) -> u64 {
+    pub(super) fn own(&mut self) -> u64 {
         let mut calls = 0;
         while self.debt.owed() {
             let _ = self.maintain();
@@ -205,7 +214,7 @@ impl Session {
     /// the calls the debt owes, then, 250 ms later, those of a store left alone, until
     /// one owes nothing more. A call that is refused, or whose pool step is, is the last
     /// and arms no rest. `forgets` is a worker that drops a refused pool step.
-    fn left_alone(&mut self, forgets: bool) -> u64 {
+    pub(super) fn left_alone(&mut self, forgets: bool) -> u64 {
         let (mut calls, mut alone) = (0, false);
         loop {
             alone |= !self.debt.owed();
@@ -280,7 +289,7 @@ const SLICE: u64 = 32 * 1024;
 const SPARE: u64 = 6;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Shape {
+pub(super) enum Shape {
     /// Strict batches of 100 rows.
     Batches,
     /// Strict commits of one row.
@@ -322,7 +331,7 @@ struct Fill {
     spare: u64,
 }
 
-fn batch(shape: Shape, from: u64, rows: u64) -> Batch {
+pub(super) fn batch(shape: Shape, from: u64, rows: u64) -> Batch {
     let key = |row: u64| format!("{row:040}").into_bytes();
     let put = |row: u64| match shape {
         Shape::Entries => Operation::Put(row.to_be_bytes()[5..].to_vec(), Vec::new()),
@@ -609,7 +618,7 @@ fn refused_call(seed: Seed, page: bool) -> Result<u64, String> {
     if store.maintain() != Err(Refusal::Full) {
         return Err("a flush the allowance does not hold was not refused as full".into());
     }
-    if store.debt.owed() {
+    if store.debt.state() != 0 {
         return Err("the worker would call again after a refused call".into());
     }
     store.allowance.set(None);
@@ -637,6 +646,16 @@ fn a_refused_maintenance_call_leaves_its_work_owed() {
 fn seeded_debt_that_stays_stopped_after_an_accepted_call_is_refused() {
     let refused = refused_call(Seed::StaysStopped, true).unwrap_err();
     assert!(refused.contains("left the worker stopped"), "{refused}");
+}
+
+/// Work in flight ends at a refused call and at a pool step with no file free: the
+/// worker asks the module before each call, and a seeded debt still says 2.
+#[test]
+fn seeded_debt_that_flies_on_behind_a_refused_call_or_step_is_refused() {
+    let refused = refused_call(Seed::FliesOn, false).unwrap_err();
+    assert!(refused.contains("call again after a refused"), "{refused}");
+    let refused = refused_with_no_file(Seed::FliesOn).unwrap_err();
+    assert!(refused.contains("no request and no file free"), "{refused}");
 }
 
 #[test]
@@ -716,6 +735,9 @@ fn refused_with_no_file(seed: Seed) -> Result<u64, String> {
     let (calls, most) = (store.own(), rate(store.pool.held()) * THIRD / UNIT as u64);
     if store.served != Err(Refusal::Busy) || from < 6_000 {
         return Err(format!("{from} rows: the pool had a file free"));
+    }
+    if store.debt.state() == 2 {
+        return Err("the worker would call on with no request and no file free".into());
     }
     if store.commit(&batch(Shape::Relaxed, from, 100), relaxed) != Err(Refusal::Busy) {
         return Err("the store did not wait for a file".into());

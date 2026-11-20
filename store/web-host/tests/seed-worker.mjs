@@ -307,7 +307,9 @@ WebAssembly.instantiateStreaming = async (response, {host}) => {
       const tag = call(...args);
       if (letter === 'm') going = more = !tag && new BigUint64Array(wasm.memory.buffer, wasm.details(args[0]), 1)[0] !== 0n;
       unanswered = letter === 'm' && tag !== 0;
-      pace?.push([letter === 'm' && !owes ? 's' : letter, wrote, steps]);
+      // In the case of work done with no request waiting, `f` is a call made while the
+      // module said work was in flight and no commit waited.
+      pace?.push([letter === 'm' && !owes ? 's' : letter === 'm' && owes === 2 && defect.startsWith('debt-idle') ? 'f' : letter, wrote, steps]);
       return tag;
     };
     return {instance: {exports: {...wasm, commit: logged('c', wasm.commit), maintain: logged('m', wasm.maintain),
@@ -326,7 +328,8 @@ WebAssembly.instantiateStreaming = async (response, {host}) => {
         return defect === (left ? 'debt-pool-forgets' : 'debt-pool-rearms') ? 0 : tag;
       },
       // A seeded module owes nothing at an open, whatever its logs hold, until a commit.
-      debt: session => (last = 'd', owes = defect === 'debt-none' || (defect === 'debt-open-waits' && !committed) ? 0 : defect === 'debt-all' && more ? 1 : wasm.debt(session))}}};
+      // One never says work is in flight, so its worker waits for its rest.
+      debt: session => (last = 'd', owes = defect === 'debt-none' || (defect === 'debt-open-waits' && !committed) ? 0 : defect === 'debt-all' && more ? 1 : wasm.debt(session) % (defect === 'debt-idle-waits' ? 2 : 3))}}};
   }
   if (defect !== 'batch-views' && defect !== 'batch-views-missing') return product;
   return {instance: {exports: {...wasm, get_many(session) {
@@ -511,6 +514,7 @@ self.onmessage = async event => {
     left = false;
     if (data.op === 'commit') commits.add(data.id);
     if (data.op === 'get') pace?.push(['a', 0]);
+    if (data.op === 'commit' && defect?.startsWith('debt-idle')) pace?.push(['k', 0]);
     dispatch(event);
   }
 };

@@ -14,6 +14,7 @@ use std::collections::BTreeSet;
 #[allow(dead_code)]
 #[path = "../../../web/tests/checks/crash_schedules.rs"]
 mod crash_schedules;
+mod even;
 mod lengths;
 mod pace;
 mod read_only;

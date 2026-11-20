@@ -167,6 +167,13 @@ for (const engine of ['chromium', 'firefox', 'webkit']) {
           'stayed unsettled though its room returned', 'behind the one retry a timer was armed']) {
           expect(result.checks[build].faults).toContain(fault);
         }
+        // Past two thirds of a bound, the worker's calls with no request waiting left the
+        // store at rest with its rest held, and no commit entered the module behind more
+        // than one of them; a worker that waits for its rest is caught.
+        const {idle} = result.checks[build].pace;
+        expect(idle.calls).toBeGreaterThan(0);
+        expect(idle.ahead).toBeLessThanOrEqual(1);
+        expect(result.checks[build].faults).toContain('charged the worker made 0 and a maintenance request found more owed');
         for (const fault of ['a module without debt', 'the worker answered 1 of 4 requests',
           'after its own call failed the worker answered "a success"']) {
           expect(result.checks[build].faults).toContain(fault);
@@ -297,11 +304,13 @@ test('the optional store fits its source and shipped byte ceilings, including se
   // its files' load and a memory directory made after acceptance cost 163 more, inside it.
   // The allowance asked before a freeze and a merge begin, an open that owes a flush where
   // its logs are past two thirds of a bound, and the one call tried again behind a refused
-  // one cost 207 more, inside it: 14 fewer in the module and 221 in the worker.
+  // one cost 207 more, inside it: 14 fewer in the module and 221 in the worker. Work in
+  // flight that is done when no request waits, half of it counted against the charges
+  // behind it, costs 92 more, which raises the share to 57 KiB.
   const lean = ({wasmBrotli, jsBrotli}) => {
-    if (wasmBrotli + jsBrotli > 57344) throw Error('store publication exceeds its 56 KiB share');
+    if (wasmBrotli + jsBrotli > 58368) throw Error('store publication exceeds its 57 KiB share');
   };
-  expect(() => lean({...size, wasmBrotli: 57345 - size.jsBrotli})).toThrow('56 KiB share');
+  expect(() => lean({...size, wasmBrotli: 58369 - size.jsBrotli})).toThrow('57 KiB share');
   console.log(`store publication ${JSON.stringify(size)}`);
   check(size);
   lean(size);

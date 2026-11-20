@@ -288,8 +288,7 @@ pub extern "C" fn maintain(session: &mut Session) -> u32 {
     let owed = matches!(session.served, Ok(true));
     let more = result.map(|more| more || owed);
     if let Some(store) = &session.store {
-        // A hand-out with no pool file free is no file call's refusal: a take-back frees one.
-        let step = matches!(&session.served, Err(refusal) if *refusal != Refusal::Busy);
+        let step = session.served.as_ref().err();
         session
             .debt
             .pay(store.written(), more.as_ref().ok().copied(), step);
@@ -297,11 +296,16 @@ pub extern "C" fn maintain(session: &mut Session) -> u32 {
     session.report(more.map(|more| [more.into(), 0, 0]))
 }
 
-/// Whether the session owes maintenance for its commits. The worker makes maintenance
-/// calls of its own after a reply while it does, before it serves the next commit.
+/// What the session owes for its commits. At 1 the worker makes maintenance calls of its
+/// own after a reply, before it serves the next commit. At 2 work is in flight that a
+/// threshold owes: the worker makes one call when no request waits, and any request
+/// goes ahead of the next.
 #[no_mangle]
 pub extern "C" fn debt(session: &Session) -> u32 {
-    (session.store.is_some() && session.debt.owed()).into()
+    match session.store {
+        Some(_) => session.debt.state(),
+        None => 0,
+    }
 }
 
 /// The charge for a byte in a store whose files hold `size` bytes, for the checks of a
