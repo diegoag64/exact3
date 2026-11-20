@@ -6,8 +6,9 @@
 # Measured history continuation and kept argument template spellings.
 # The route session shares its departure, entry update and arrival in the continuation.
 # One departure capture precedes the first routed patch.
-# The shared route continuation guards corrective writes and carries pending arrival work.
-"@continuation" = { raw = 37006, brotli = 11171 }
+# Deferred routes without requests omit delivery. The continuation keeps
+# visit ID reservation and Forward restoration (01304884) and entry cleanup (049ceb3e).
+"@continuation" = { raw = 30052, brotli = 9287 }
 "counter" = { raw = 8531, brotli = 1673 }
 "docs" = { raw = 49320, brotli = 11262 }
 "form" = { raw = 9344, brotli = 1884 }

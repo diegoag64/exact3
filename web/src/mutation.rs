@@ -26,21 +26,25 @@ pub(crate) fn script(
     };
     let hover = kinds.contains(&exact_plan::EventKind::Hover);
     let retire = if cold { hover } else { plan_hover };
-    let local = ((!development || crate::window_mode::enabled(plan) && plan.axes.len() == 1)
-        && (crate::projection::nodes::controlled(plan)
-            || plan.facts.live_shadow
-            || crate::mode::retained(plan))
-        && !crate::commands::enabled(plan)
-        && plan.router.is_none_or(|router| {
-            plan.facts.live_shadow && !crate::routes::enabled(plan) && unread_router(plan, router)
-        })
-        || crate::commands::selected(plan).scheme && !crate::commands::browser(plan)
-        || plan_hover)
-        && plan.fetches.is_empty()
-        && plan.resources.is_empty()
-        && plan.mutations.is_empty()
-        && (plan.timers.is_empty() || plan_hover)
-        && !cold;
+    let no_requests =
+        plan.fetches.is_empty() && plan.resources.is_empty() && plan.mutations.is_empty();
+    let deferred_local = census.split_regions && !cold && no_requests;
+    let local = deferred_local
+        || ((!development || crate::window_mode::enabled(plan) && plan.axes.len() == 1)
+            && (crate::projection::nodes::controlled(plan)
+                || plan.facts.live_shadow
+                || crate::mode::retained(plan))
+            && !crate::commands::enabled(plan)
+            && plan.router.is_none_or(|router| {
+                plan.facts.live_shadow
+                    && !crate::routes::enabled(plan)
+                    && unread_router(plan, router)
+            })
+            || crate::commands::selected(plan).scheme && !crate::commands::browser(plan)
+            || plan_hover)
+            && no_requests
+            && (plan.timers.is_empty() || plan_hover)
+            && !cold;
     if !development
         && plan.router.is_some()
         && !crate::routes::stateful(plan)
@@ -168,8 +172,7 @@ pub(crate) fn script(
         } else {
             js.push_str(&crate::routes::prelude(plan, page.covered));
         }
-        let private = !excluded.is_empty() || !visit_bounds.is_empty();
-        let session = crate::routes::session(plan, &excluded, private)?;
+        let session = crate::routes::session(plan, deferred_local)?;
         if census.split_regions {
             page.region_edits.push(Edit::template(
                 js.len(),

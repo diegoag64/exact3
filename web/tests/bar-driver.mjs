@@ -7,6 +7,7 @@ import {cpus} from 'node:os';
 import {execFileSync} from 'node:child_process';
 import {cdpBrowser} from '../../tools/browser/launch.mjs';
 import {documentFor} from './routes-publication.mjs';
+import {barPath, inputKinds, loadMetrics, readBar, readingsPath, recordLab} from './bar-readings.mjs';
 
 const root=resolve(import.meta.dir,'../..');
 const compress=b=>b.length ? brotliCompressSync(b,{params:{[constants.BROTLI_PARAM_QUALITY]:11,[constants.BROTLI_PARAM_LGWIN]:22}}).length : 0;
@@ -64,6 +65,26 @@ export function summarize(values) {
   if(!values.length||values.some(n=>!Number.isFinite(n)))throw Error('missing finite reading');
   const v=[...values].sort((a,b)=>a-b);return {median:v[Math.floor(v.length/2)],min:v[0],max:v.at(-1),spread:v.at(-1)-v[0]};
 }
+export function timingFailures(row, previous, measures) {
+  const label = `${row.route}/${row.profile}`;
+  if (!previous) return [`${label}: no recorded reading`];
+  const failures = [];
+  for (const metric of [...loadMetrics, ...inputKinds]) {
+    const median = row[metric]?.median;
+    if (median === undefined) continue;
+    const measured = metric === 'evaluation_ms' && row.profile === 'mobile_lab'
+      ? measures.evaluation.mobile_lab_median_ms[row.route] : undefined;
+    const ceiling = measured ?? previous[metric]?.ceiling;
+    if (!Number.isFinite(ceiling)) failures.push(`${label}/${metric}: missing ceiling`);
+    else if (median > ceiling) failures.push(`${label}/${metric}: ${median} > ${ceiling}`);
+  }
+  return failures;
+}
+export function nominalInputFindings(row, macTarget) {
+  if (row.profile !== 'mac') return [];
+  return inputKinds.filter(kind => row[kind]?.median > macTarget)
+    .map(kind => `${row.route}/${row.profile}/${kind}: INP ${row[kind].median} > ${macTarget}`);
+}
 export function validateCoverage(bar, profiles, readings) {
   const failures=[];
   for(const route of bar.route)for(const profile of profiles){
@@ -72,7 +93,7 @@ export function validateCoverage(bar, profiles, readings) {
     if(row.samples.length!==bar.measures.lcp.samples)failures.push(`${label}: expected ${bar.measures.lcp.samples} samples`);
     for(const s of row.samples){
       if(!Number.isFinite(s.lcp)||s.lcp<=0||!Number.isFinite(s.cls))failures.push(`${label}: missing vitals`);
-      if(route.measures.includes('inp'))for(const kind of ['keyboard-cold','pointer-cold','keyboard-warm','pointer-warm']){
+      if(route.measures.includes('inp'))for(const kind of inputKinds){
         const i=s.interactions?.find(i=>i.kind===kind);
         if(!i?.outcome)failures.push(`${label}/${kind}: missing presented outcome`);
         if(!i?.event_count||!Number.isFinite(i.duration))failures.push(`${label}/${kind}: missing Event Timing`);
@@ -298,7 +319,7 @@ async function runSample(route,profile,base,tracePath) {
     return sample;
   }finally{if(finish)await finish();await p.close();}
 }
-export async function publicationBytes(files,table,base,limits,record) {
+export async function publicationBytes(files,table,base,limits) {
   const documents=[],failures=[],p=await pageFor({cpu_slowdown:1});
   try {
     const urls=new Map();for(const row of table)if(!row.redirect&&!urls.has(row.document))urls.set(row.document,row.sample_url??row.url??(row.notfound?'/absent':row.pattern.replace(/:[^/]+/g,'unpublished')));
@@ -307,7 +328,7 @@ export async function publicationBytes(files,table,base,limits,record) {
       const names=[document,...p.events.filter(e=>e.method==='Network.responseReceived').map(e=>e.params.response.url).filter(u=>new URL(u).pathname!=='/favicon.ico').map(u=>{const parsed=new URL(u);if(parsed.origin!==base.origin)throw Error(`Outside closure: ${parsed.origin}`);return files.has(parsed.pathname.slice(1))?parsed.pathname.slice(1):documentFor(table,parsed.pathname+parsed.search).document;})];
       const closure=closureFiles(files,document,new URL(url,base).href,names);
       const value={document,url,files:closure,...measureBytes(files,closure)};documents.push(value);
-      if(!record){const cap=limits.fixture_root_routes[document];failures.push(...byteFailures(document,value,{raw:cap?.closure_raw,brotli:cap?.closure_brotli,script:cap?.script,script_brotli:cap?.script_brotli}));}
+      const cap=limits.fixture_root_routes[document];failures.push(...byteFailures(document,value,{raw:cap?.closure_raw,brotli:cap?.closure_brotli,script:cap?.script,script_brotli:cap?.script_brotli}));
       const original=files.get(document);files.set(document,Buffer.concat([original,Buffer.from(' ')]));
       const refused=checkReading(measureBytes(files,closure),value);files.set(document,original);
       if(!refused.includes('raw exceeds ceiling'))failures.push(`${document}: one-byte seed was accepted`);
@@ -315,7 +336,7 @@ export async function publicationBytes(files,table,base,limits,record) {
   }finally{await p.close();}
   for(const name of files.keys())if(name.endsWith('.html')&&!documents.some(d=>d.document===name))failures.push(`${name}: published document has no reading`);
   const app=measureBytes(files,[...documents.flatMap(d=>d.files),...[...files.keys()].filter(n=>n.endsWith('.js'))]);
-  if(!record)failures.push(...byteFailures('app closure',app,limits.fixture_root_app));
+  failures.push(...byteFailures('app closure',app,limits.fixture_root_app));
   return {documents,app,failures};
 }
 async function remeasureRepeat(row,profile,route,server,requests,result) {
@@ -348,7 +369,11 @@ export function servePublication(site, port=0) {
   return {files,table,requests,server};
 }
 export async function run({site=resolve(root,'target/wbar-site'),record=false,only,profile:requested,bytesOnly=false,repeatOnly=false,journeysOnly=false,output=resolve(root,'target/wbar-reading.json')}={}) {
-  const bar=Bun.TOML.parse(readFileSync(resolve(root,'apps/web-fixture/bar.toml'),'utf8'));
+  if (record && (only || requested || bytesOnly || repeatOnly || journeysOnly)) {
+    throw Error('Run the full bar on both lab profiles to use --record');
+  }
+  if ([barPath, readingsPath].includes(resolve(output))) throw Error('Pass a separate JSON receipt path');
+  const bar=readBar(), retained=readBar(readingsPath);
   const limits=Object.assign({},...readdirSync(resolve(root,'web/ratchets')).sort().map(name=>Bun.TOML.parse(readFileSync(resolve(root,'web/ratchets',name),'utf8'))));
   const host=machine();
   const profiles={[host.profile]:host.profile==='mac'?bar.profiles.mac:{cpu_slowdown:1},mobile_lab:bar.profiles.mobile_lab};
@@ -360,13 +385,13 @@ export async function run({site=resolve(root,'target/wbar-site'),record=false,on
   const {files,table,requests,server}=servePublication(site);
   const build_digest=createHash('sha256');for(const [name,bytes] of [...files].sort(([a],[b])=>a.localeCompare(b))){build_digest.update(name);build_digest.update('\0');build_digest.update(bytes);}
   const result={date:new Date().toISOString(),...host,browser:null,samples_per_route_profile:bar.measures.lcp.samples,file_sizes:Object.fromEntries([...files].map(([name,b])=>[name,{raw:b.length,brotli:compress(b)}])),build_digest:build_digest.digest('hex'),bytes:[],readings:[],failures:[],findings:[]};
-  if(!record&&(bar.record?.hardware!==host.hardware||bar.record?.os!==host.os))result.failures.push('Missing reading for this hardware and OS; record five samples under its own profile');
+  if(!record&&!bytesOnly&&(retained.record?.hardware!==host.hardware||retained.record?.os!==host.os))result.failures.push('Missing reading for this hardware and OS; record five samples under its own profile');
   const traceDir=resolve(root,'target/wbar-traces');mkdirSync(traceDir,{recursive:true});
   try{
     const receipt=JSON.parse(readFileSync(resolve(site,'reading.json'),'utf8'));
-    if(receipt.regions){result.code=codeBytes(files,receipt.regions);if(!record)for(const row of result.code){const cap=limits.fixture_root_code?.[row.name];result.failures.push(...byteFailures('code '+row.name,row,{raw:cap?.raw,brotli:cap?.brotli,script:cap?.raw,script_brotli:cap?.brotli}));}}
+    if(receipt.regions){result.code=codeBytes(files,receipt.regions);for(const row of result.code){const cap=limits.fixture_root_code?.[row.name];result.failures.push(...byteFailures('code '+row.name,row,{raw:cap?.raw,brotli:cap?.brotli,script:cap?.raw,script_brotli:cap?.brotli}));}}
     else if(limits.fixture_root_code)result.failures.push('Missing region receipt; rebuild the publication with --build');
-    const publication=await publicationBytes(files,table,server.url,limits,record);
+    const publication=await publicationBytes(files,table,server.url,limits);
     result.documents=publication.documents;result.app_closure=publication.app;result.failures.push(...publication.failures);
     if(bytesOnly){writeFileSync(output,JSON.stringify(result,null,2));console.info(JSON.stringify({output,failures:result.failures}));return result;}
     for(const route of bar.route.filter(r=>!only||r.name===only)){
@@ -382,8 +407,8 @@ export async function run({site=resolve(root,'target/wbar-site'),record=false,on
           catch(e){result.failures.push(`${route.name}/${profile}/${i}: ${e.message}`);}
         }
         if(row.samples.length){
-          for(const metric of ['lcp','cls','parse_ms','evaluation_ms'])row[metric]=summarize(row.samples.map(s=>s[metric]));
-          if(route.measures.includes('inp'))for(const kind of ['keyboard-cold','pointer-cold','keyboard-warm','pointer-warm']){
+          for(const metric of loadMetrics)row[metric]=summarize(row.samples.map(s=>s[metric]));
+          if(route.measures.includes('inp'))for(const kind of inputKinds){
             const values=row.samples.flatMap(s=>s.interactions.filter(i=>i.kind===kind).map(i=>i.duration));
             row[kind]=values.every(Number.isFinite)?summarize(values):{pending:'Event Timing did not report every input'};
           }
@@ -397,34 +422,27 @@ export async function run({site=resolve(root,'target/wbar-site'),record=false,on
         const closure=closureFiles(files,documentFor(table,route.entry_url).document,new URL(route.entry_url,server.url).href,names);
         const value={route:route.name,files:closure,...measureBytes(files,closure)};result.bytes.push(value);
         if(route.name==='counter'&&value.script_brotli>bar.measures.script.counter_target)result.findings.push(`counter: ${value.script_brotli} Brotli script bytes > target ${bar.measures.script.counter_target}`);
-        if(!record)result.failures.push(...byteFailures(route.name,value,(()=>{const c=limits.fixture_root_routes[documentFor(table,route.entry_url).document];return {raw:c?.closure_raw,brotli:c?.closure_brotli,script:route.stateful_regions.length?c?.script:0,script_brotli:route.stateful_regions.length?c?.script_brotli:0};})()));
+        result.failures.push(...byteFailures(route.name,value,(()=>{const c=limits.fixture_root_routes[documentFor(table,route.entry_url).document];return {raw:c?.closure_raw,brotli:c?.closure_brotli,script:route.stateful_regions.length?c?.script:0,script_brotli:route.stateful_regions.length?c?.script_brotli:0};})()));
         if(route.stateful_regions.length===0&&value.script)result.findings.push(`${route.name}: static route delivers ${value.script} raw / ${value.script_brotli} Brotli script bytes`);
       }
       writeFileSync(output,JSON.stringify(result,null,2));
     }
     if(!repeatOnly&&!journeysOnly)result.failures.push(...validateCoverage({...bar,route:bar.route.filter(r=>!only||r.name===only)},Object.keys(selected),result.readings));
     for(const row of result.readings){
-      const route=bar.route.find(r=>r.name===row.route),previous=bar.reading?.find(r=>r.route===row.route&&r.profile===row.profile);
+      const route=bar.route.find(r=>r.name===row.route),previous=retained.reading?.find(r=>r.route===row.route&&r.profile===row.profile);
       if(!row.lcp)continue;
       if(row.profile==='mobile_lab'&&row.lcp.median>bar.measures.lcp.max_ms)result.findings.push(`${row.route}/${row.profile}: LCP ${row.lcp.median} > ${bar.measures.lcp.max_ms}`);
       if(row.cls.median>route.cls_max)result.findings.push(`${row.route}/${row.profile}: CLS ${row.cls.median} > ${route.cls_max}`);
-      if(row.profile===host.profile)for(const kind of ['keyboard-cold','pointer-cold','keyboard-warm','pointer-warm'])if(row[kind]?.median>bar.measures.inp.mac_target_ms)result.findings.push(`${row.route}/${row.profile}/${kind}: INP ${row[kind].median} > ${bar.measures.inp.mac_target_ms}`);
+      result.findings.push(...nominalInputFindings(row,bar.measures.inp.mac_target_ms));
       for(const [i, reading] of row.repeats.entries()){
         if(!reading.back.restored)result.findings.push(`${row.route}/${row.profile}/${i}: Back not restored: ${JSON.stringify(reading.back)}`);
         if(!reading.second.cache)result.findings.push(`${row.route}/${row.profile}/${i}: second visit waits for network`);
       }
-      if(!record){
-        if(!previous)result.failures.push(`${row.route}/${row.profile}: no recorded reading`);
-        else for(const metric of ['lcp','cls','parse_ms','evaluation_ms','keyboard-cold','pointer-cold','keyboard-warm','pointer-warm']){
-          if(!row[metric]?.median&&row[metric]?.median!==0)continue;
-          const ceiling=previous[metric]?.ceiling;
-          if(!Number.isFinite(ceiling))result.failures.push(`${row.route}/${row.profile}/${metric}: missing ceiling`);
-          else if(row[metric].median>ceiling)result.failures.push(`${row.route}/${row.profile}/${metric}: ${row[metric].median} > ${ceiling}`);
-        }
-      }
+      result.failures.push(...timingFailures(row,previous,bar.measures));
     }
   }finally{server.stop(true);}
   writeFileSync(output,JSON.stringify(result,null,2));
+  if(record&&!result.failures.length)recordLab(readingsPath,result,execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).trim());
   console.info(JSON.stringify({output,failures:result.failures,findings:result.findings}));return result;
 }
 export async function buildPublication() {

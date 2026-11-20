@@ -770,8 +770,8 @@ test('an SVG use href does not select the press', () => {
   assert.ok(!entry.includes(press));
 });
 
-test('an authored listener registration string is presented on cold and live arrivals', async () => {
-  const text = "navigation.addEventListener('navigate',regionDoor);";
+test('authored template marker text is presented on cold and live arrivals', async () => {
+  const text = "navigation.addEventListener('navigate',regionDoor); /*route-delivery{*/";
   const site = variant('authored', source.replace('text "Item"', 'text ' + JSON.stringify(text)));
   await drive('chromium', site, async ({page, arrived, origin}) => {
     await page.mouse.down();

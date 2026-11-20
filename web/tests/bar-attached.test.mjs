@@ -118,8 +118,8 @@ function refused(parse) {
 async function seed(from, to) {
   const path = new URL('./bar-attached.mjs', import.meta.url);
   let code = await Bun.file(path).text();
-  for (const [anchor, replacement] of [[from, to], ["'./bar-driver.mjs'", JSON.stringify(new URL('./bar-driver.mjs', path).href)],
-    ["new URL('../../apps/web-fixture/bar.toml', import.meta.url)", `new URL(${JSON.stringify(barPath.href)})`]]) {
+  for (const [anchor, replacement] of [[from, to], ...['./bar-driver.mjs', './bar-readings.mjs']
+    .map(module => [`'${module}'`, JSON.stringify(new URL(module, path).href)])]) {
     expect(code.split(anchor).length).toBe(2);
     code = code.replace(anchor, () => replacement);
   }

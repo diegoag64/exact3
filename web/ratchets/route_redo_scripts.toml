@@ -136,10 +136,10 @@
 "member-owned-version-64-release" = [10642]
 "member-owned-version-8-release" = [10623]
 "member-replace-release" = [9849]
-"member-request-distinct-release" = [1326]
-"member-request-extra-release" = [1325]
+"member-request-distinct-release" = [1327] # The shorter continuation (2f6dceb5) changes the counted startup address. The delivered publication drops 1,953 Brotli bytes.
+"member-request-extra-release" = [1327] # The shorter continuation (2f6dceb5) changes the counted startup address. The delivered publication drops 1,997 Brotli bytes.
 "member-request-group-release" = [1326]
-"member-request-release" = [1327]
+"member-request-release" = [1328] # The shorter continuation (2f6dceb5) changes the counted startup address. The delivered publication drops 1,942 Brotli bytes.
 "member-retire-resource-release" = [10956]
 "member-retire-window-release" = [294, 12804]
 "member-routed-count-release" = [12120]

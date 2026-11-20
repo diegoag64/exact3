@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { recordPhone } from './bar-attached.mjs';
+import { readingsPath, recordLab } from './bar-readings.mjs';
 
 const bar = new URL('../../apps/web-fixture/bar.toml', import.meta.url);
 const driver = new URL('./bar-driver.mjs', import.meta.url);
@@ -11,27 +12,14 @@ const fixture = new URL('./bar-phone-receipt.json', import.meta.url);
 const receipt = JSON.parse(readFileSync(fixture));
 const definition = Bun.TOML.parse(readFileSync(bar, 'utf8'));
 const routes = definition.route.filter(route => receipt.readings.some(row => row.route === route.name));
+const fixtureBar = { ...definition, route: routes,
+  measures: { ...definition.measures, lcp: { ...definition.measures.lcp, samples: receipt.samples_per_route } } };
 const source = `[profiles.phone]
 status = "pending"
 
-[measures.lcp]
-max_ms = ${definition.measures.lcp.max_ms}
-samples = ${receipt.samples_per_route}
-[measures.cls]
-max = ${definition.measures.cls.max}
-no_client_structural_branch_max = ${definition.measures.cls.no_client_structural_branch_max}
-[measures.inp]
-phone_max_ms = ${definition.measures.inp.phone_max_ms}
-[measures.repeat]
-back = ${JSON.stringify(definition.measures.repeat.back)}
-` + routes.map(route => `
-[[route]]
-name = ${JSON.stringify(route.name)}
-measures = ${JSON.stringify(route.measures)}
-client_structural_branch = ${route.client_structural_branch}
-cls_max = ${route.cls_max}
-ratchet_document = ${JSON.stringify(route.ratchet_document)}
-`).join('');
+[record]
+date = "2026-11-20"
+`;
 
 let directory;
 beforeAll(() => { directory = mkdtempSync(join(tmpdir(), 'exact-bar-record-')); });
@@ -47,7 +35,7 @@ function readSummary(path) {
   const result = readFileSync(path, 'utf8');
   const start = result.indexOf('[profiles.phone.reading]');
   if (start < 0) throw Error('phone summary is missing');
-  const lines = result.slice(start).split(/\n(?=\[measures\.)/, 1)[0].trimEnd().split('\n');
+  const lines = result.slice(start).split(/\n(?=\[record\])/, 1)[0].trimEnd().split('\n');
   if (lines.length > 60 || lines.some(line => line.length > 200)) {
     throw Error('phone summary exceeds 60 lines or 200 characters per line');
   }
@@ -97,10 +85,10 @@ function independentRows(readings) {
 }
 
 function checkSummary(write, path) {
-  expect(write(path, receipt, true)).toBe(true);
+  expect(write(path, receipt, true, fixtureBar)).toBe(true);
   const persisted = readFileSync(path);
   const summary = readSummary(path);
-  expect(write(path, receipt, true)).toBe(true);
+  expect(write(path, receipt, true, fixtureBar)).toBe(true);
   if (!readFileSync(path).equals(persisted)) throw Error('recording the same receipt changed bytes');
   return summary;
 }
@@ -132,7 +120,7 @@ test('route verdicts use the table limits and expose a failed cache visit and lo
   counter.interactions[0].duration = definition.measures.inp.phone_max_ms + 1;
   counter.early_presses[0].status = 'lost';
   notfound.repeats[0].back.exact_owned_reasons.push('a present Exact reason');
-  expect(recordPhone(path, altered, true)).toBe(true);
+  expect(recordPhone(path, altered, true, fixtureBar)).toBe(true);
   const [first, last] = readSummary(path).routes;
   expect(first[3]).toBe('1/2');
   expect(first[5]).toEqual([2, 79]);
@@ -144,8 +132,8 @@ test('route verdicts use the table limits and expose a failed cache visit and lo
 function checkRefusal(write, path, input, diagnostic) {
   const before = readFileSync(path);
   let error;
-  try { write(path, input, true); } catch (caught) { error = caught; }
-  if (!readFileSync(path).equals(before)) throw Error('a refused receipt rewrote bar.toml');
+  try { write(path, input, true, fixtureBar); } catch (caught) { error = caught; }
+  if (!readFileSync(path).equals(before)) throw Error('a refused receipt rewrote bar-readings.toml');
   if (diagnostic) expect(error?.message).toContain(diagnostic);
   else expect(error).toBeUndefined();
 }
@@ -162,17 +150,20 @@ test('--record-from refuses non-Android receipts without attaching or building',
   const path = join(directory, 'desktop.json');
   writeFileSync(path, JSON.stringify({ ...receipt, user_agent: 'HeadlessChrome' }));
   const before = readFileSync(bar);
+  const beforeReadings = readFileSync(readingsPath);
   const child = Bun.spawn([process.execPath, driver.pathname, '--record-from', path], {
     stdout: 'pipe', stderr: 'pipe',
   });
   const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
   expect({ out, err, code }).toEqual({ out: expect.stringContaining('User-Agent does not say Android'), err: '', code: 0 });
   expect(readFileSync(bar).equals(before)).toBe(true);
+  expect(readFileSync(readingsPath).equals(beforeReadings)).toBe(true);
 });
 
 async function seededWriter(anchor, replacement) {
   let code = await Bun.file(new URL('./bar-attached.mjs', import.meta.url)).text();
-  for (const [from, to] of [[anchor, replacement], ["'./bar-driver.mjs'", JSON.stringify(driver.href)]]) {
+  for (const [from, to] of [[anchor, replacement], ["'./bar-driver.mjs'", JSON.stringify(driver.href)],
+    ["'./bar-readings.mjs'", JSON.stringify(new URL('./bar-readings.mjs', import.meta.url).href)]]) {
     expect(code.split(from).length).toBe(2);
     code = code.replace(from, () => to);
   }
@@ -194,24 +185,30 @@ test('refusal checks catch writers that ignore the device or Android User-Agent'
   const anchor = "  if (typeof receipt.device !== 'string' || !receipt.device.trim()) throw Error('Pass --device with the name of the Android phone');";
   const withoutDevice = await seededWriter(anchor, "  receipt = { ...receipt, device: receipt.device || 'Unnamed Android' };");
   expect(() => checkRefusal(withoutDevice, freshBar('device-seed'), { ...receipt, device: undefined }, '--device'))
-    .toThrow('a refused receipt rewrote bar.toml');
+    .toThrow('a refused receipt rewrote bar-readings.toml');
   const withoutAndroid = await seededWriter('if (!record || !androidDevice(receipt.user_agent)) return false;',
     'if (!record) return false;');
   expect(() => checkRefusal(withoutAndroid, freshBar('android-seed'), { ...receipt, user_agent: 'HeadlessChrome' }))
-    .toThrow('a refused receipt rewrote bar.toml');
+    .toThrow('a refused receipt rewrote bar-readings.toml');
 });
 
 test('the byte comparison catches a writer whose summary depends on the previous recording', async () => {
   const anchor = 'const addition = phoneSummary(receipt, bar);';
   const mutant = await seededWriter(anchor, anchor +
-    '\n  addition.push("seed_nonce = " + !source.includes("seed_nonce = true"));');
+    '\n  addition.push("seed_nonce = " + !readFileSync(path, "utf8").includes("seed_nonce = true"));');
   expect(() => checkSummary(mutant, freshBar('repeat-seed'))).toThrow('recording the same receipt changed bytes');
 });
 
 test('re-recording replaces a previous raw-sample table and preserves following tables', () => {
   const path = freshBar('legacy');
   const legacy = '[profiles.phone.reading]\nraw_samples = ' + JSON.stringify(readFileSync(fixture, 'utf8')) + '\n\n';
-  writeFileSync(path, source.replace('[measures.lcp]', legacy + '[measures.lcp]'));
+  writeFileSync(path, source.replace('[record]', legacy + '[record]'));
   expect(checkSummary(recordPhone, path).routes).toEqual(independentRows(receipt.readings));
   expect(readFileSync(path, 'utf8')).not.toContain('raw_samples');
+});
+
+test('a failed lab run leaves the readings intact', () => {
+  const path = freshBar('lab-failure');
+  expect(() => recordLab(path, { failures: ['missing sample'] }, 'fixture')).toThrow('lab run with failures');
+  expect(readFileSync(path, 'utf8')).toBe(source);
 });

@@ -868,7 +868,7 @@ pub(crate) fn select_template(source: &str, choice: &str, selected: bool) -> Str
     out.push_str(rest);
     out
 }
-pub(crate) fn session(plan: &Plan, _excluded: &[usize], _private: bool) -> Result<String, String> {
+pub(crate) fn session(plan: &Plan, deferred_local: bool) -> Result<String, String> {
     use exact_kernel::PropId;
     use exact_plan::{BindingKind, EventKind, Opcode, RoutesRow, Stdlib};
     let (root, _) = plan
@@ -926,6 +926,7 @@ pub(crate) fn session(plan: &Plan, _excluded: &[usize], _private: bool) -> Resul
         "route-gates",
         viewport || !plan.resources.is_empty(),
     );
+    let source = select_template(&source, "route-delivery", !deferred_local);
     let source = select_template(&source, "tab-focus", plan.routes.iter().any(|r| r.tab));
     let source = select_template(&source, "path-params", plan.routes.iter().any(parameters));
     let source = select_template(&source, "ancestor", captured_parent || captured_root);

@@ -1,13 +1,39 @@
 import {test, expect} from 'bun:test';
-import {readFileSync} from 'node:fs';
-import {measureBytes, checkReading, codeBytes, codeRequestsFail, summarize, validateCoverage, inputTimings, traceTimes, inputPoint, cacheAccepted, repeatFailures, closureFiles} from './bar-driver.mjs';
+import {measureBytes, checkReading, codeBytes, codeRequestsFail, summarize, validateCoverage, inputTimings, traceTimes, inputPoint, cacheAccepted, repeatFailures, closureFiles, timingFailures, nominalInputFindings} from './bar-driver.mjs';
+import {readBar, readingsPath} from './bar-readings.mjs';
 
-const bar = () => Bun.TOML.parse(readFileSync('apps/web-fixture/bar.toml', 'utf8'));
+test('paired mobile limits allow measured variation and still refuse slower evaluation', () => {
+  const { measures } = readBar();
+  const { reading } = readBar(readingsPath);
+  const route = 'form', profile = 'mobile_lab';
+  const previous = reading.find(row => row.route === route && row.profile === profile);
+  const ceiling = measures.evaluation.mobile_lab_median_ms[route];
+  const row = { route, profile, evaluation_ms: { median: 18.439 } };
+  expect(timingFailures(row, previous, measures)).toEqual([]);
+  expect(timingFailures({ ...row, evaluation_ms: { median: ceiling + 1 } }, previous, measures))
+    .toEqual([`form/mobile_lab/evaluation_ms: ${ceiling + 1} > ${ceiling}`]);
+  expect(timingFailures({ ...row, profile: 'linux_epyc_9454' }, previous, measures))
+    .toEqual([`form/linux_epyc_9454/evaluation_ms: 18.439 > ${previous.evaluation_ms.ceiling}`]);
+});
+test('Linux input evidence retains its ceiling and the Mac uses its nominal target', () => {
+  const { measures } = readBar();
+  const { reading } = readBar(readingsPath);
+  const route = 'counter', profile = 'linux_epyc_9454';
+  const previous = reading.find(row => row.route === route && row.profile === profile);
+  const row = { route, profile, 'keyboard-cold': { median: 16.163 } };
+  expect(nominalInputFindings(row, measures.inp.mac_target_ms)).toEqual([]);
+  expect(nominalInputFindings({ ...row, profile: 'mac' }, measures.inp.mac_target_ms))
+    .toEqual(['counter/mac/keyboard-cold: INP 16.163 > 16']);
+  expect(timingFailures(row, previous, measures)).toEqual([]);
+  expect(timingFailures({ ...row, 'keyboard-cold': { median: 34 } }, previous, measures))
+    .toEqual([`counter/linux_epyc_9454/keyboard-cold: 34 > ${previous['keyboard-cold'].ceiling}`]);
+});
 test('the recorded bar has a complete set of repeat and Back samples', () => {
-  const definition = bar();
+  const definition = readBar();
+  const { reading } = readBar(readingsPath);
   const profiles = definition.measures.lcp.profiles.filter(profile => profile !== 'phone');
   for (const route of definition.route) for (const profile of profiles) {
-    const row = definition.reading.find(row => row.route === route.name && row.profile === profile);
+    const row = reading.find(row => row.route === route.name && row.profile === profile);
     expect(row?.repeat.http_cache, `${route.name}/${profile} HTTP cache`).toHaveLength(definition.measures.lcp.samples);
     expect(row?.repeat.bfcache, `${route.name}/${profile} Back`).toHaveLength(definition.measures.lcp.samples);
   }

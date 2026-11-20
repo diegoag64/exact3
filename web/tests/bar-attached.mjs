@@ -1,14 +1,13 @@
 // Contributor-only browser attachment and phone measurements.
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import {
   buildPublication, frames, input, inputPoint, navigate, outcomeFor, pageFor, presented, repeat,
   selector, servePublication, summarize, until,
 } from './bar-driver.mjs';
+import { barPath, readBar, readingsPath, replaceReadingTables, writeAtomically } from './bar-readings.mjs';
 
-const barPath = fileURLToPath(new URL('../../apps/web-fixture/bar.toml', import.meta.url));
 const timeout = 15000;
 
 export async function openDevTools(url) {
@@ -75,7 +74,7 @@ export function attachedOptions(args) {
   const origin = httpOrigin(value('--origin'), '--origin');
   const output = value('--output');
   if (!output) throw Error('Pass --output with a JSON receipt path');
-  if (resolve(output) === barPath) throw Error('Pass a JSON receipt path separate from bar.toml');
+  if ([barPath, readingsPath].includes(resolve(output))) throw Error('Pass a separate JSON receipt path');
   const profile = args.includes('--profile') ? value('--profile') : 'phone';
   if (!['phone', 'unthrottled'].includes(profile)) throw Error('Choose --profile phone or --profile unthrottled for the local comparison');
   const record = args.includes('--record');
@@ -635,33 +634,19 @@ function phoneSummary(receipt, bar) {
   ];
 }
 
-export function recordPhone(path, receipt, record) {
+export function recordPhone(path, receipt, record, bar = readBar()) {
   if (!record || !androidDevice(receipt.user_agent)) return false;
   if (typeof receipt.device !== 'string' || !receipt.device.trim()) throw Error('Pass --device with the name of the Android phone');
   if (receipt.failures.length) throw Error('Cannot record the phone receipt: ' + receipt.failures.join('; '));
-  const source = readFileSync(path, 'utf8');
-  const bar = Bun.TOML.parse(source);
   const addition = phoneSummary(receipt, bar);
   if (addition.length > 60 || addition.some(line => line.length > 200)) {
     throw Error('Phone summary exceeds 60 lines or 200 characters per line; shorten the summary before recording');
   }
 
-  const lines = source.trimEnd().split('\n');
-  const nextTable = start => lines.findIndex((line, i) => i > start && /^\[[^\]]+\]/.test(line));
-  const profile = lines.indexOf('[profiles.phone]');
-  const profileEnd = nextTable(profile);
-  const status = lines.findIndex((line, i) => i > profile && (profileEnd < 0 || i < profileEnd) && line.startsWith('status = '));
-  if (profile < 0 || status < 0) throw Error('bar.toml must declare a status in [profiles.phone]');
-  lines[status] = `status = ${JSON.stringify('read on ' + receipt.device.trim())}`;
-
-  const previous = lines.indexOf('[profiles.phone.reading]');
-  const start = previous < 0 ? profileEnd : previous;
-  const end = previous < 0 ? start : nextTable(previous);
-  if (start < 0) lines.push('', ...addition);
-  else lines.splice(start, (end < 0 ? lines.length : end) - start, ...addition, '');
-  const result = lines.join('\n').trimEnd() + '\n';
-  Bun.TOML.parse(result);
-  if (result !== source) writeAtomically(path, result);
+  replaceReadingTables(path, new Map([
+    ['profiles.phone', `[profiles.phone]\nstatus = ${JSON.stringify('read on ' + receipt.device.trim())}`],
+    ['profiles.phone.reading', addition.join('\n')],
+  ]));
   return true;
 }
 
@@ -670,20 +655,10 @@ export function recordFromMain(args) {
     throw Error('Run --record-from <receipt> with the JSON receipt from a full phone run');
   }
   const receipt = JSON.parse(readFileSync(args[1], 'utf8'));
-  const recorded = recordPhone(barPath, receipt, true);
+  const recorded = recordPhone(readingsPath, receipt, true);
   console.info(recorded ? `Recorded phone summary on ${receipt.device.trim()}`
     : 'not read: the receipt User-Agent does not say Android');
   return 0;
-}
-
-function writeAtomically(path, content) {
-  const target = path instanceof URL ? fileURLToPath(path) : resolve(path);
-  const temporary = mkdtempSync(resolve(dirname(target), '.bar-write-'));
-  try {
-    const file = resolve(temporary, 'reading');
-    writeFileSync(file, content);
-    renameSync(file, target);
-  } finally { rmSync(temporary, { recursive: true, force: true }); }
 }
 
 function attachReceipt(config, table, files, runSource) {
@@ -698,7 +673,7 @@ function attachReceipt(config, table, files, runSource) {
 }
 
 export async function readAttached(config, site, { launched = false } = {}) {
-  const bar = Bun.TOML.parse(readFileSync(barPath, 'utf8'));
+  const bar = readBar();
   const routes = bar.route.filter(route => !config.route || route.name === config.route);
   if (!routes.length) throw Error(`Unknown bar route ${config.route}`);
   const profile = config.profile === 'phone' ? bar.profiles.phone : { cpu_slowdown: 1 };
@@ -766,7 +741,7 @@ export async function attachedMain(args) {
       : androidDevice(result.user_agent) ? 'Android reading' : notRead('the DevTools User-Agent does not say Android')
       : 'output only';
     writeAtomically(config.output, JSON.stringify(result, null, 2) + '\n');
-    if (!result.failures.length) recordPhone(barPath, result, config.record);
+    if (!result.failures.length) recordPhone(readingsPath, result, config.record);
     if (result.record.startsWith('not read:')) console.info(result.record);
     console.info(JSON.stringify({ output: config.output, failures: result.failures, findings: result.findings }));
     return result.failures.length ? 1 : 0;
