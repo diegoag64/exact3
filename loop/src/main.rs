@@ -167,6 +167,13 @@ fn execute() -> Result<serde_json::Value, String> {
             } else {
                 queue::submit(&options)
             };
+            for miss in result.budget_misses.iter().filter(|miss| miss.stale_declaration()) {
+                let Ok(unit) = shlex::try_quote(&miss.unit) else { continue };
+                eprintln!(
+                    "{} used {} ms processor time (declared {} ms). Run scripts/gate measure {unit}",
+                    miss.unit, miss.observed_ms, miss.measured_ms
+                );
+            }
             if result.landed.is_some() {
                 eprintln!(
                     "landed: {} ms, {} units run, {} units reused, {} budget misses",

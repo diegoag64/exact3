@@ -114,6 +114,12 @@ pub struct BudgetMiss {
     pub confirmation: Option<ProcessorConfirmation>,
 }
 
+impl BudgetMiss {
+    pub fn stale_declaration(&self) -> bool {
+        !self.unit.starts_with("default:") && self.observed_ms > self.measured_ms.saturating_mul(3)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProcessorConfirmation {
     pub observed_ms: u64,
@@ -256,9 +262,13 @@ fn remember_qualification(
     fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
     let keys =
         verdict.passed_units.iter().map(|pass| (pass.unit.clone(), pass.key.clone())).collect();
-    let processor_confirmations =
-        verdict.budget_misses.iter().filter(|miss| miss.confirmation.is_some()).cloned().collect();
-    write_json(&path, &Qualification { base, tree, keys, tools, processor_confirmations })
+    let processor_misses = verdict
+        .budget_misses
+        .iter()
+        .filter(|miss| miss.confirmation.is_some() || miss.stale_declaration())
+        .cloned()
+        .collect();
+    write_json(&path, &Qualification { base, tree, keys, tools, processor_misses })
 }
 
 fn relative_diagnostic(text: &str, paths: &regex::Regex) -> String {
@@ -510,8 +520,10 @@ fn run(
                     read_json::<Qualification>(&qualification_path(&options.cache, revision))
                 {
                     if qualified.base == base && qualified.tree == before.0 {
-                        verdict.budget_misses = qualified.processor_confirmations;
-                        if verdict.budget_misses.len() > 3 {
+                        verdict.budget_misses = qualified.processor_misses;
+                        if verdict.budget_misses.iter().filter(|m| m.confirmation.is_some()).count()
+                            > 3
+                        {
                             report.diagnostics.push(PROCESSOR_LOAD.into());
                         }
                     }
@@ -586,7 +598,7 @@ fn run(
         .iter()
         .filter(|q| q.base == base && q.tree == before.0)
         .flat_map(|q| {
-            q.processor_confirmations
+            q.processor_misses
                 .iter()
                 .filter_map(|miss| q.keys.get(&miss.unit).map(|key| (&miss.unit, (key, miss))))
         })
@@ -623,7 +635,7 @@ fn run(
                 if let Some((qualified, miss)) = retained.get(&unit.id) {
                     if **qualified == key {
                         verdict.budget_misses.push((*miss).clone());
-                        retained_count += 1;
+                        retained_count += usize::from(miss.confirmation.is_some());
                     }
                 }
                 pass(verdict, unit, true, key);
@@ -816,7 +828,7 @@ fn run(
             }
             miss.confirmation =
                 Some(ProcessorConfirmation { observed_ms: unit_ms, deps_files: files, reason });
-        } else if unit_ms > budget_ms || over {
+        } else if unit_ms > budget_ms || unit_ms > unit.price().saturating_mul(3) || over {
             if over && failure.is_none() {
                 defer = Some(verdict.budget_misses.len());
             }

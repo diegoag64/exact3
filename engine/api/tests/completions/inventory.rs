@@ -263,6 +263,11 @@ fn completion_inventory() {
     let table = load();
     let errors = verify(&table);
     assert!(errors.is_empty(), "{}", errors.join("\n"));
+}
+
+#[test]
+fn completion_inventory_compiles_each_selected_configuration() {
+    let table = load();
     let source = std::fs::read_to_string(root().join("engine/api/src/lib.rs")).unwrap();
     let configurations = receivers::configured(&table, &source, "inventory");
     let mut union = BTreeSet::new();

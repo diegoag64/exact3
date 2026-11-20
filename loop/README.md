@@ -189,8 +189,8 @@ Selected units run one at a time, cheapest first by declared `measured_ms`.
 A unit passes when `prepare` and `check` each exit 0 within the hard bounds.
 A landing using the loop exception prints its name in `exceptions` and runs
 within twice its bound plus twice the ordinary bound. A larger caller allowance remains in effect.
-A processor reading over `budget_ms` is a recorded miss, not a failure. The
-verdict's `budget_misses` carries one row per executed overrun: `unit`,
+A processor reading over `budget_ms` or three times the declared measurement
+is recorded in `budget_misses` without failing the unit. Each row gives `unit`,
 `observed_ms`, `measured_ms`, `budget_ms` and `deps_files`, the entry count of
 the fullest dependency directory after the reading. On Linux even a hard
 processor overrun is a miss. On a Mac a successful check that takes more than
@@ -461,9 +461,12 @@ on the integrated tree. It reports `"admission only"` in `gate.not_run`. The
 exit status and `passed` reflect those checks. Unit and generator commands
 wait for qualification, and the preview writes no unit receipts. When there is
 a qualification for the same base and tree, the preview displays its recorded
-processor confirmations in `budget_misses`. Queue qualification preserves the
-same readings when it reuses their receipts. Run each step from the branch's
-warm checkout with current `main` merged in.
+processor confirmations and stale readings in `budget_misses`. Queue
+qualification preserves those readings when it reuses their receipts. The queue
+and previews print a line on stderr for each declared unit whose processor
+reading exceeds three times its declared figure, with the command to measure
+that unit again. Run each step from the branch's warm checkout with current
+`main` merged in.
 
 ```sh
 scripts/queue check "$branch" --owner "$owner" --message-file "$message" --admission &&
@@ -774,9 +777,8 @@ The recorder rewrites the requested entries together once every requested row pa
 and finishes its capture. A warm build that finishes in shared preparation
 produces no capture and fails the refresh.
 
-Limits of the trace. An entry carried over from the command-keyed format has
-no slot count, so the capacity comparison covers a row only once it has been
-re-recorded. A doctest runs while Cargo prepares the row, before the capture
+Limits of the trace. The capacity comparison covers entries with a slot count.
+A doctest runs while Cargo prepares the row, before the capture
 begins, and its writes are not recorded. The guard reads the verb alone: a
 device booted by `simctl bootstatus -b`, or a call that puts `--set` before
 its verb, is not counted as a boot. A unit moved into the blocking tier

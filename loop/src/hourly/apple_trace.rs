@@ -19,7 +19,6 @@ pub(crate) const REFRESH: &str = "scripts/hourly refresh-apple-trace";
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct Observation {
-    #[serde(default)]
     pub id: String,
     pub command: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -52,18 +51,11 @@ impl Observation {
 }
 
 pub(super) fn parse(bytes: &[u8]) -> Result<Vec<Observation>, String> {
-    parse_entries(bytes, false)
-}
-
-fn parse_entries(bytes: &[u8], base: bool) -> Result<Vec<Observation>, String> {
     let observations: Vec<Observation> =
         serde_json::from_slice(bytes).map_err(|e| format!("{FILE}: {e}"))?;
     let mut ids = BTreeSet::new();
     for row in &observations {
         if row.id.is_empty() {
-            if base {
-                continue;
-            }
             return Err(format!("{FILE}: trace entry is missing id; record it by unit id"));
         }
         if !ids.insert(&row.id) {
@@ -126,13 +118,13 @@ pub(crate) fn refusals(
     if !edited && !changed.iter().any(|path| super::timings::unit_file(path)) {
         return Ok(vec![]);
     }
-    let read = |bytes: &[u8], base| {
+    let read = |bytes: &[u8]| {
         work.add(|counts| counts.apple_trace_files += 1);
-        let rows = parse_entries(bytes, base)?;
+        let rows = parse(bytes)?;
         work.add(|counts| counts.apple_trace_rows += rows.len() as u64);
         Ok::<_, String>(rows)
     };
-    let rows = match inputs.get(FILE).map(|input| read(input.bytes()?, false)).transpose() {
+    let rows = match inputs.get(FILE).map(|input| read(input.bytes()?)).transpose() {
         Ok(rows) => rows.unwrap_or_default(),
         Err(reason) => return Ok(vec![reason]),
     };
@@ -155,10 +147,10 @@ pub(crate) fn refusals(
     let base;
     if edited {
         let text = previous()?;
-        match if text.is_empty() { Ok(vec![]) } else { read(text.as_bytes(), true) } {
+        match if text.is_empty() { Ok(vec![]) } else { read(text.as_bytes()) } {
             Ok(entries) => {
                 base = entries;
-                for row in base.iter().filter(|row| !row.id.is_empty()) {
+                for row in &base {
                     if !commands.contains_key(row.id.as_str()) {
                         removed.push(row);
                     } else if !present.contains(row.id.as_str()) {

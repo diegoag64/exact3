@@ -42,12 +42,33 @@ fn admission_preview_shows_the_qualified_processor_verdict_for_the_same_tree() {
     let (repo, queue_options, _) = setup();
     let fixture_command = "mkdir -p target; printf x >> target/runs";
     repo.write_units(&format!(
-        "---\ncheck = {fixture_command:?}\ngate = true\npackage = 'leaf'\nbudget_ms = 100\n"
+        "---\ncheck = {fixture_command:?}\ngate = true\npackage = 'leaf'\nmeasured_ms = 100\nbudget_ms = 500\n"
     ));
     repo.commit();
     let mut options = repo.options();
     options.remeasure = Some("all".into());
     assert!(check_admission(&queue_options, false).budget_misses.is_empty());
+    let mut calls = 0;
+    let soft = crate::gate::run_gate(
+        &options,
+        |root, command, allowance| {
+            let mut output = crate::process::shell(root, command, Instant::now() + allowance)?;
+            if command == fixture_command {
+                calls += 1;
+                output.cpu_ms = 301;
+            }
+            Ok(output)
+        },
+        std::rc::Rc::default(),
+        crate::gate::Invocation::Qualification,
+    );
+    assert!(soft.verdict.passed, "{soft:?}");
+    assert_eq!(calls, 1);
+    assert_eq!(soft.verdict.budget_misses.first().map(|miss| miss.observed_ms), Some(301));
+    let preview = check_admission(&queue_options, false);
+    assert_eq!(preview.budget_misses.len(), 1, "{preview:?}");
+    assert_eq!(preview.budget_misses[0].observed_ms, 301);
+    assert_eq!(preview.gate.unwrap().verdict.cost.units_run, 0);
     for (second_ms, passes) in [(6_500, false), (50, true)] {
         let mut calls = 0;
         let mut work = crate::work::Work::default();

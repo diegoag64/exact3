@@ -1,11 +1,13 @@
-check = "cargo test -p exact-loop --lib hourly::artifact_tests -- --skip hourly::artifact_tests::dispatcher_law_counts_commands_and_artifacts_at_eightfold_sizes"
-measured_ms = 14281
-budget_ms = 28600
+# Linux processor readings are remeasured on the qualifying Mac at landing.
+check = "cargo test -p exact-loop --lib hourly::artifact_tests -- --skip dispatcher_law_counts_commands_and_artifacts_at_eightfold_sizes --skip artifacts_restore_toolchain_selection --skip artifacts_keep_filters_cwd --skip binary_and_integration_only_packages --skip build_preparation_precedes --skip declared_relinker_excludes --skip doctest_failures_and_declared_clippy --skip dynamic_library_products --skip preparations_stay_with_the_generated_input --skip worker_and_test_thread_settings"
+measured_ms = 9193
+budget_ms = 18400
+readings_ms = [7694, 7237, 7278, 8158, 9193]
 
 gate = true
 
-paths = ["loop", "tools/browser/cargo.rs"]
+package = "exact-loop"
 
-# Mac figures retained until this partition is remeasured there.
+paths = ["loop"]
 
-reason = "Direct artifacts, build ownership and guards, one counted dispatch, quiet processor budgets and host worker settings retain their failure seeds in the blocking loop selection."
+reason = "A single dispatch case, the undeclared build refusal and calibrated processor policy block. The complete suite runs hourly."

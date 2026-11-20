@@ -250,20 +250,33 @@ fn blocking_checks(name: &str) -> Vec<String> {
 
 #[test]
 fn blocking_loop_row_keeps_its_correctness_suites() {
-    let checks = blocking_checks("exact-loop");
-    for command in [
-        "cargo test -p exact-loop --lib tests:: -- --skip queue::tests --skip checks::tests --skip day_two:: --skip followup:: --skip receipts:: --skip hourly:: --skip tests::a_gate_that_never_publishes --skip interrupt_and_terminate_reap_the_active_group_without_receipts --test-threads=8",
+    let expected = [
+        // Selection, receipt key compatibility, gate refusals and lock fixtures block.
+        "cargo test -p exact-loop --lib tests:: -- --skip queue::tests --skip checks::tests --skip day_two:: --skip followup:: --skip receipts:: --skip hourly:: --skip tests::a_gate_that_never_publishes --skip interrupt_and_terminate_reap_the_active_group_without_receipts --skip tests::environment:: --skip tests::work_law:: --skip tests::hourly_ --skip tests::lock::cargo_inputs_read_all --skip tests::lock::lockfiles_excess_work --skip failed_record_retention --skip real_processor_overrun --skip linux_gate_records_a_mac_processor_overrun --skip busy_budget_misses --skip a_build_at_its_allowance --skip a_build_that_never_publishes --skip hourly_format_drift --skip hourly_smallest_of_three --skip the_cheapest_measured_unit_runs_first --skip compound_tests_and_build_preparation --skip a_deleted_base_only_input --skip a_loop_exception_is_named --skip an_explicit_unit_file_input --skip copied_rows_and_explicit_control_readers --skip direct_unit_directory_readers --skip hourly_settings_select_the_policy --skip new_workspace_member --skip profile_and_global_setting_changes --skip workspace_dependency_entry_selects --skip nested_copy_changes_bound_ancestors --skip discovery_uses_the_requested_allowance --skip a_dependency_directory_keeps_its_lock_deadline --test-threads=8",
+        // Queue refusal, leases and ownership fixtures block.
+        "cargo test -p exact-loop --lib queue::tests -- --skip regressions:: --skip blank_separated_own_row_ --skip admission_preview_shows_the_qualified_processor_verdict --skip a_fold_alone_lands --skip a_fold_and_an_append --skip command_edits_cannot_pick_up_readings --skip lane_merges_main_then_three_lanes_land --skip recorded_timings_refuse_two_remeasurements --skip union_deletion_cannot_return --skip union_growths_land --skip papercut_rows_own --skip squash_preserves_main_only_paths --skip three_way_merge_preserves_both_edits --test-threads=4",
+        // Privacy, formatting, generator, timing and trace refusal fixtures block.
+        "cargo test -p exact-loop --lib checks::tests -- --skip repository_discovery_counts_owner_and_cargo_input_probes --skip trace_audit_bounds_decoding_and_rename_visits --skip renaming_a_unit_requires_moving_its_trace --skip changing_any_preparation_stales_the_recorded_identity --skip the_gate_prints_appendable_json_for_commands_with_paths --skip appended_timings_supply_evidence_and_retired_identities_are_kept --skip replay_charges_the_larger_temperature --skip replay_accepts_an_off_path --skip a_model_only_edit_replays --skip malformed_timings_print_a_reproducer --skip seeded_adjacent_three_kind_requirement --test-threads=4",
+        // A single dispatch case, the undeclared build refusal and calibrated processor policy block.
+        "cargo test -p exact-loop --lib hourly::artifact_tests -- --skip dispatcher_law_counts_commands_and_artifacts_at_eightfold_sizes --skip artifacts_restore_toolchain_selection --skip artifacts_keep_filters_cwd --skip binary_and_integration_only_packages --skip build_preparation_precedes --skip declared_relinker_excludes --skip doctest_failures_and_declared_clippy --skip dynamic_library_products --skip preparations_stay_with_the_generated_input --skip worker_and_test_thread_settings",
+        // Preparation, requirements, interruption and the awaited diagnostic fixtures block.
+        "cargo test -p exact-loop --lib tests::followup -- --skip an_awaited_red_row_is_listed_apart --skip declared_unavailable_exit_is_skipped --skip extraction_rows_accept_a_configured_path --skip interruption_during_the_first_of_three",
+        // Build and test deadline fixtures guard both preparation phases.
         "cargo test -p exact-loop --lib tests::day_two",
-        "cargo test -p exact-loop --lib tests::followup",
-        "cargo test -p exact-loop --lib queue::tests -- --skip regressions::",
+        // Ownership and record-before-ref regressions guard the landing boundary.
         "cargo test -p exact-loop --lib queue::tests::regressions",
-        "cargo test -p exact-loop --lib checks::tests",
+        // Operation tests guard the declared entry points and formatting.
         "cargo test -p exact-loop --test operation",
+        // Receipt fixtures exercise reuse and invalidation through the gate.
         "cargo test -p exact-loop --lib tests::receipts",
+        // Queue receipt cases guard byte-identical qualification and reuse.
         "cargo test -p exact-loop --test queue_receipts -- blocking_queue_",
-    ] {
-        assert!(checks.iter().any(|c| c == command), "missing correctness partition: {command}");
-    }
+    ];
+    let mut expected = expected.map(String::from);
+    expected.sort_unstable();
+    let mut declared = blocking_checks("exact-loop");
+    declared.sort_unstable();
+    assert_eq!(declared, expected, "the blocking loop partition changed");
 }
 
 #[test]

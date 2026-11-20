@@ -1,11 +1,7 @@
-check = "cargo test -p exact-engine-api"
-measured_ms = 989
-budget_ms = 2000
-readings_ms = [835, 986, 989, 939, 893]
-
-builds = "Compiler probes resolve their exact dependencies from the running Cargo executable fingerprint; retain its original name and shared dependency directory."
-
-exclusive = ["build-directory"]
+check = "cargo test -p exact-engine-api --test completions -- --exact inventory::completion_inventory completion_matrix"
+measured_ms = 354
+budget_ms = 800
+readings_ms = [332, 354, 334, 319, 288]
 
 gate = true
 
@@ -13,4 +9,4 @@ paths = ["engine/api", "llp/1177.008-the-budget-for-the-edges.research.md", "exp
 
 package = "exact-engine-api"
 
-reason = "The completion inventory resolves its protocol paths and the hostless matrix checks every present receiving kind against both engines; missing protocols and identity comparisons remain counted findings."
+reason = "The inventory is checked against the receiver types as built, with the hostless matrix. Reply admission, borrowing and the tests that run the compiler on generated probes run hourly in engine-api-completion-inventory: this path is at its blocking ceiling."

@@ -858,6 +858,7 @@ grow = [
   [118, "Validate Apple trace recordings, migrate command-keyed traces, reuse the locked dispatcher, report coverage, and count rename lookups."],
   [8, "Refuse an Apple trace entry whose id names no hourly unit, at the gate and in both table checks"]
   , [98, "Confirm hard processor overruns after the other commands and show both readings in qualification and admission."],
+  [11, "Display stale processor readings in queue verdicts and retire the command-keyed Apple trace reader."],
 ]
 
 [[piece]]

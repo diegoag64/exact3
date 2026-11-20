@@ -14,7 +14,6 @@ fn fixture() -> Repo {
 }
 
 fn check(repo: &Repo, selected: &[&str], rerun: &[&str]) {
-    repo.command(&["cargo", "generate-lockfile", "--offline"]);
     let result = repo.gate();
     assert!(result.passed, "{result:?}");
     assert!(result.passed_units.iter().all(|p| !p.reused), "stale receipt accepted: {result:?}");
@@ -39,14 +38,16 @@ fn check(repo: &Repo, selected: &[&str], rerun: &[&str]) {
 
 #[test]
 fn row_addition_budget_and_command_changes_only_read_the_changed_row() {
-    for edit in [
-        format!("{TABLE}---\ncheck = 'true # spare'\ngate = true\nbudget_ms = 1000\npackage = 'spare'\n"),
-        TABLE.replacen("budget_ms = 1000", "budget_ms = 1100", 1),
-        TABLE.replace("true # leaf", "true # changed"),
+    let repo = fixture();
+    for (edit, own) in [
+        (
+            format!("{TABLE}---\ncheck = 'true # spare'\ngate = true\nbudget_ms = 1000\npackage = 'spare'\n"),
+            "true # spare",
+        ),
+        (TABLE.replacen("budget_ms = 1000", "budget_ms = 1100", 1), "true # leaf"),
+        (TABLE.replace("true # leaf", "true # changed"), "true # changed"),
     ] {
-        let repo = fixture();
         repo.write_units(&edit);
-        let own = if edit.contains("true # spare") { "true # spare" } else if edit.contains("true # changed") { "true # changed" } else { "true # leaf" };
         check(&repo, &[own, "true # tables"], &[own]);
     }
 }
@@ -60,6 +61,7 @@ fn new_workspace_member_does_not_invalidate_existing_members() {
         "Cargo.toml",
         "[workspace]\nmembers = ['leaf', 'app', 'spare', 'new']\nresolver = '2'\n",
     );
+    repo.command(&["cargo", "generate-lockfile", "--offline"]);
     check(&repo, &["cargo test -p new", "true # tables"], &["cargo test -p new"]);
 }
 
@@ -68,6 +70,7 @@ fn workspace_dependency_entry_selects_its_users_and_their_closure() {
     let repo = fixture();
     repo.write("leaf/Cargo.toml", "[package]\nname = 'leaf'\nversion = '0.1.0'\nedition = '2021'\n[dependencies]\nspare.workspace = true\n");
     repo.write("Cargo.toml", "[workspace]\nmembers = ['leaf', 'app', 'spare']\nresolver = '2'\n[workspace.dependencies]\nspare = { path = 'spare' }\n");
+    repo.command(&["cargo", "generate-lockfile", "--offline"]);
     check(&repo, &["true # leaf", "true # app", "true # tables"], &["true # leaf", "true # app"]);
 }
 

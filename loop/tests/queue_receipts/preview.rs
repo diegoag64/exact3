@@ -4,6 +4,44 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 #[test]
+fn stale_processor_readings_are_printed_once_at_admission_and_landing() {
+    let fixture = LandingFixture::with_inputs(COUNTED_ROW, |_| {});
+    fixture.write("app/src/lib.rs", "pub fn value() -> u8 { 2 }\n");
+    fixture.commit(fixture.root());
+    assert_eq!(fixture.qualify()["cost"]["units_run"], 1);
+    let path = provenance_path(&fixture);
+    let mut qualification: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let message =
+        "app-check used 1501 ms processor time (declared 500 ms). Run scripts/gate measure app-check";
+    for observed in [1500, 1501] {
+        qualification["processor_confirmations"] = serde_json::json!([{
+            "unit": "app-check", "observed_ms": observed, "measured_ms": 500, "budget_ms": 1000
+        }]);
+        fs::write(&path, serde_json::to_vec(&qualification).unwrap()).unwrap();
+        let (output, verdict) = run_preview_message(&fixture, "The fixture qualifies.", true);
+        assert!(output.status.success(), "{verdict}");
+        assert_eq!(verdict["budget_misses"][0]["observed_ms"], observed);
+        let expected = if observed == 1500 { "" } else { message };
+        assert_eq!(String::from_utf8_lossy(&output.stderr).trim(), expected);
+    }
+    let output = fixture.output(
+        &fixture.submit_root(),
+        &["queue", "submit", "lane/fixture", "--message", "The fixture qualifies."],
+        |_| {},
+    );
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+    let verdict: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(verdict["cost"]["units_reused"], 1);
+    let text = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        text.lines().filter(|line| line.contains("scripts/gate measure")).collect::<Vec<_>>(),
+        [message]
+    );
+    assert_eq!(fixture.unit_executions(), 1);
+}
+
+#[test]
 fn queue_check_reports_independent_refusals_in_one_verdict() {
     let fixture = LandingFixture::with_inputs(COUNTED_ROW, |_| {});
     fixture.add_owner(".gitattributes", "fixture");

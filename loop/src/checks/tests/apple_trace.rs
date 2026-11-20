@@ -188,27 +188,12 @@ fn removing_a_unit_retires_its_trace_but_dropping_a_live_entry_is_refused() {
     let failures = revision_refusals(&repo, |repo| trace(repo, &[]));
     assert_eq!(failures.len(), 1, "{failures:?}");
     assert!(failures[0].reason.contains(&format!("{REFRESH} apple-second")), "{failures:?}");
-}
 
-#[test]
-fn command_keyed_base_traces_can_gain_ids_once() {
-    let repo = Repo::new();
-    unit(&repo, "apple-first", "true # first");
-    unit(&repo, "apple-second", "true # second");
-    let legacy = json!([
-        {"command": "true # first", "writes": []},
-        {"command": "true # second", "writes": []},
-    ]);
-    repo.write(FILE, &legacy.to_string());
-    repo.commit();
     let failures = revision_refusals(&repo, |repo| {
-        trace(repo, &[("apple-first", "true # first"), ("apple-second", "true # second")]);
+        repo.write(FILE, &json!([{"command": "true # second", "writes": []}]).to_string());
     });
-    assert!(failures.is_empty(), "{failures:?}");
-
-    let failures = revision_refusals(&repo, |repo| repo.write(FILE, &legacy.to_string()));
     assert_eq!(failures.len(), 1, "{failures:?}");
-    assert!(failures[0].reason.contains("missing id"), "{failures:?}");
+    assert!(failures[0].reason.contains("missing field `id`"), "{failures:?}");
 }
 
 #[test]
