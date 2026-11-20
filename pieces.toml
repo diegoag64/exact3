@@ -1327,6 +1327,7 @@ grow = [
   [-6, "Use manifest validation from resident preflight."],
   [177, "Use registry claims for in-flight simulator operations and bound the pool record lock."],
   [53, "Wait for foreign simulator holders in the hourly tier and reclaim an idle slot for a disposable open."],
+  [2, "Register the pooled UIKit control sequence check."],
   [1, "Refuse a ranged token edit on the native carrier."],
   [17, "This lane adds 14 lines for native source graph and token lookup. Three native lines meet this change on integration."],
   [2, "Account for the ranged write refusal beside the integrated native declaration lookup."],

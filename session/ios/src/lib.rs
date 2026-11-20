@@ -16,6 +16,8 @@ use std::{
     time::{Duration, Instant},
 };
 mod carrier;
+#[cfg(test)]
+mod control_session_tests;
 mod design;
 mod edit;
 mod pool;

@@ -34,6 +34,7 @@ grow = [
   [58, "The UIKit Canvas accent and Caltrain Home coverage rows bring the cold replay to 8977.489 s."],
   [1, "The recorded Canvas row joins the UIKit Canvas accent and Caltrain Home coverage rows at 9092.979 s."],
   [95, "The store's hourly rows run the tests moved out of its blocking units, and the reader's hourly row runs its development tests."],
+  [29, "The UIKit control simulator unit extends the warm replay to 9216.296 seconds."],
 ]
 
 [shared_writers]
