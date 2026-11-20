@@ -33,6 +33,7 @@ grow = [
   [114, "The recorded Canvas row holds the shared build directory for its staged drawer carrier and resident link."],
   [58, "The UIKit Canvas accent and Caltrain Home coverage rows bring the cold replay to 8977.489 s."],
   [1, "The recorded Canvas row joins the UIKit Canvas accent and Caltrain Home coverage rows at 9092.979 s."],
+  [95, "The store's hourly rows run the tests moved out of its blocking units, and the reader's hourly row runs its development tests."],
 ]
 
 [shared_writers]
@@ -51,6 +52,7 @@ grow = [
   [2, "The Canvas composition and Caltrain Home rows build their staged drawer carriers with shared build-directory ownership."],
   [1, "The recorded Canvas row compiles its staged drawing carrier and selected resident archive."],
   [2, "The UIKit Canvas accent and Caltrain Home coverage rows bring the 8977.489 s cold replay to 123 shared writers."],
+  [1, "The store reader's hourly row builds its development tests beside its release comparison."],
 ]
 
 [measured_seconds]
@@ -81,4 +83,5 @@ grow = [
   [1180, "The measured Caltrain Home census and Image, drawer arity and field composition fixtures extend the simulator path."],
   [13, "The app-call checkpoint and idle checks extend the measured simulator path after the Caltrain Home and Canvas rows join it."],
   [57, "The UIKit Canvas accent and Caltrain Home coverage rows bring the measured-only replay to 6844.109 s."],
+  [101, "The store's hourly rows run the tests moved out of its blocking units, and the reader's hourly row runs its development tests."],
 ]

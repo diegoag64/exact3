@@ -421,3 +421,8 @@
 {"command":"cargo test -p exact-apple-tool --test product_paths device_products_reuse_checkout_catalogue -- --ignored --exact --nocapture","seconds":306.4,"build_seconds":0.4,"evidence":"measured"}
 {"command":"cargo test -p exact-session-ios --lib -- --ignored --nocapture --test-threads=1 --exact resident_tests::caltrain::resident_caltrain_home_remaining_coverage","seconds":179.21,"build_seconds":1.58,"evidence":"measured"}
 {"command":"cargo test -p exact-session-ios --test resident_canvas canvas_current_colour_reads_the_authored_accent -- --ignored --nocapture --test-threads=1","seconds":296.695316667,"build_seconds":0.110096291,"evidence":"measured"}
+{"command":"cargo test --release -p exact-store-web-host -- --ignored --nocapture","seconds":97.166,"build_seconds":0.167,"evidence":"measured"}
+{"command":"cargo test -p exact-store-reader -- --skip compare_tests:: && cargo test --release -p exact-store-reader hourly_recovered_images_agree -- --ignored --nocapture","seconds":101.285,"build_seconds":0.177,"evidence":"measured"}
+{"command":"cargo test -p exact-store-files -p exact-store-faults --config profile.dev.package.exact-store-files.opt-level=2 --config profile.dev.package.exact-store-faults.opt-level=2","seconds":0.535,"build_seconds":0.088,"evidence":"measured"}
+{"command":"cargo test --release -p exact-store-reader -- --nocapture","seconds":4.331,"build_seconds":0.089,"evidence":"measured"}
+{"command":"cargo test -p exact-store-web --config profile.dev.package.exact-store-web.opt-level=2 --config profile.dev.package.exact-store-files.opt-level=2 --config profile.dev.package.exact-store-faults.opt-level=2 -- --nocapture","seconds":0.949,"build_seconds":0.096,"evidence":"measured"}

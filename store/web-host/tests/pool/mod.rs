@@ -149,6 +149,7 @@ fn log_schedules<const PIECES: usize>(seeds: u64, limits: Limits) {
 
 /// Pieces of two units, so each commit of a few units is several raw writes.
 #[test]
+#[ignore = "hourly"]
 fn the_pool_survives_the_log_schedules() {
     log_schedules::<2>(2, LIMITS);
 }
@@ -358,6 +359,7 @@ fn run_source(seed: Seed) -> Image {
 use exact_store_web::{Options, WebStore};
 
 #[test]
+#[ignore = "hourly"]
 fn every_maintenance_call_through_the_pool_can_crash_or_refuse() {
     let start = std::time::Instant::now();
     let source = run_source(Seed::Sound);
@@ -511,6 +513,7 @@ fn lost_names(step: usize, one_slot: bool) -> Result<[usize; 3], String> {
 }
 
 #[test]
+#[ignore = "hourly"]
 fn an_open_after_any_names_are_lost_refuses_or_reads_every_acknowledged_row() {
     let start = std::time::Instant::now();
     let [whole, refused, new] = lost_names(4, false).unwrap();

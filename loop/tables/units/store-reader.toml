@@ -1,7 +1,7 @@
-check = "cargo test -p exact-store-reader -- --skip compare_tests:: && cargo test --release -p exact-store-reader -- --nocapture"
-measured_ms = 3393
-budget_ms = 6800
-readings_ms = [3393, 3356, 3372, 3334, 3330]
+check = "cargo test --release -p exact-store-reader -- --nocapture"
+measured_ms = 5813
+budget_ms = 11700
+readings_ms = [5497, 5513, 5505, 5697, 5813]
 
 gate = true
 

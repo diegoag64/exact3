@@ -132,6 +132,7 @@ fn seeded_apply_before_write() {
 }
 
 #[test]
+#[ignore = "hourly: a retry seeded after a refused write and a refused flush"]
 fn seeded_retry_after_refusal() {
     for call in [Call::Write, Call::Flush] {
         reject::<4>(

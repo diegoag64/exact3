@@ -299,6 +299,7 @@ fn every_pair(steps: impl Iterator<Item = usize> + Clone, search: (usize, usize)
 }
 
 #[test]
+#[ignore = "hourly: every cut of a flush ahead of a merge"]
 fn a_flush_ahead_of_a_merge_recovers_at_every_cut() {
     every_pair([1].into_iter(), (12, 3), 40);
 }
@@ -312,6 +313,7 @@ fn hourly_a_flush_ahead_of_a_merge_recovers_at_every_cut() {
 /// A flush into the run a merge holds leaves that merge reading a run its inputs are
 /// not, and its publication loses what the flush put there.
 #[test]
+#[ignore = "hourly: seeded flushes into a sealed run"]
 fn seeded_flush_into_a_sealed_run_is_refused() {
     let found = explore_pair(Chosen::Newest, 1, Defect::FlushIntoSealed, (12, 3));
     println!("a flush into a sealed run: {found:?}");
@@ -343,6 +345,7 @@ fn every_job(search: (usize, usize), floor: usize) {
 }
 
 #[test]
+#[ignore = "hourly: every cut of a job of each kind"]
 fn a_job_of_each_kind_recovers_at_every_cut() {
     every_job((12, 3), 40);
 }
@@ -1002,6 +1005,7 @@ fn window_holds(
 }
 
 #[test]
+#[ignore = "hourly: windows through deletes at 64,000 rows"]
 fn a_window_through_deletes_reads_what_the_policy_leaves_above_the_oldest_run() {
     // Stopped half way and at the end, the deletes are in the logs: a freeze is owed
     // at 8,192 entries, and its flush is under way at the second stop.
@@ -1215,6 +1219,7 @@ fn cache_laws(sizes: &[u32]) {
 }
 
 #[test]
+#[ignore = "hourly: the cache bound across four runs"]
 fn four_runs_hold_index_pages_within_the_one_bound() {
     cache_laws(&[2_000]);
     assert_eq!(cache_law(2_000, Defect::CachePerRun), Err(CACHE));

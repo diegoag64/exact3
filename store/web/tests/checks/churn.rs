@@ -322,6 +322,7 @@ fn scheduled(rows: u32, width: u32, defect: Defect) -> Result<(), (u32, Refusal)
 }
 
 #[test]
+#[ignore = "hourly: scheduled commits through 64,000 rows"]
 fn scheduled_commits_at_1000_and_64000_rows() {
     assert_eq!(Options::default().slice_bytes, 32 << 10);
     let mut failures = Vec::new();
@@ -508,6 +509,7 @@ fn interleaved_freezes(rows: u32) {
 }
 
 #[test]
+#[ignore = "hourly: interleaved freezes through 64,000 rows"]
 fn freezes_between_arriving_commits() {
     for rows in [1_000, 64_000] {
         interleaved_freezes(rows);

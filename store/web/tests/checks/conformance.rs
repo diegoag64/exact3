@@ -529,6 +529,7 @@ fn pressure_seeds(seeds: u64, cycles: usize) {
 }
 
 #[test]
+#[ignore = "hourly: eight generated pressure scripts"]
 fn generated_pressure_against_reference() {
     pressure_seeds(8, 2);
 }
@@ -868,6 +869,7 @@ fn hooked(seeds: u64, defect: Defect) -> Result<JobCensus, exact_store_conforman
 }
 
 #[test]
+#[ignore = "hourly: 32 scripts with jobs at random points"]
 fn jobs_chosen_at_random_points_match_the_reference() {
     let start = std::time::Instant::now();
     let census = hooked(32, Defect::None).unwrap_or_else(|difference| panic!("{difference}"));

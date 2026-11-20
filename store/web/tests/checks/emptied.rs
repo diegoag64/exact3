@@ -995,6 +995,7 @@ const HOST: &str = "the host refused a write or held more than the allowance";
 /// With the newest level's target at a sixty-fourth of the allowance a walk holds a
 /// list of levels, and a flush runs ahead of a merge between them.
 #[test]
+#[ignore = "hourly: nine generated histories with levels"]
 fn a_generated_history_with_levels_ends_emptied_and_takes_a_put() {
     let mut most = [0; 2];
     for allowance in [500_000, 1 << 20, 2_500_000] {

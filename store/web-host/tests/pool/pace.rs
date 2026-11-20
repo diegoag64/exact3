@@ -437,6 +437,7 @@ fn even(marks: &[u64], most: &[u64]) {
 }
 
 #[test]
+#[ignore = "hourly"]
 fn writes_sent_back_to_back_are_slowed_and_not_refused() {
     for shape in [Shape::Rows, Shape::Relaxed] {
         paced(shape, &[8_000, 64_000]);

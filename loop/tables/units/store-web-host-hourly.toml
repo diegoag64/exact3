@@ -1,7 +1,7 @@
-check = "cargo test --release -p exact-store-web-host hourly_ -- --ignored --nocapture"
-measured_ms = 76831
-budget_ms = 153700
-readings_ms = [76831, 74064, 76326, 76709, 76007]
+check = "cargo test --release -p exact-store-web-host -- --ignored --nocapture"
+measured_ms = 238894
+budget_ms = 477800
+readings_ms = [235308, 231547, 234486, 238894, 237433]
 
 gate = false
 
@@ -9,4 +9,4 @@ package = "exact-store-web-host"
 
 paths = ["store/web-host", "store/web"]
 
-reason = "The browser host's pool of files runs 32 generated log scripts and both corruption scripts over the faulting disk with the full explorer limits, and the blocking scripts again at the module's piece of 1 MiB."
+reason = "The browser host's pool of files runs 32 generated log scripts and both corruption scripts over the faulting disk with the full explorer limits, and two generated scripts again at pieces of two units and at the module's piece of 1 MiB. A maintenance cycle crashes and refuses at every raw file call, an open follows every loss of names, and writes sent back to back are paced through 2,000,000 rows."

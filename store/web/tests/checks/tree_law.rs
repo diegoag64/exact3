@@ -301,6 +301,7 @@ fn read_laws(sizes: &[u32], defect: Defect) -> Result<(), &'static str> {
 /// and block once, and a run holds its root and at most its cache's bound, with the cache
 /// at its default, bounded to two pages and to one, and absent.
 #[test]
+#[ignore = "hourly: reads through a tree of 64,000 rows"]
 fn a_read_through_the_tree_reads_each_page_and_block_once() {
     read_laws(&[1_000, 64_000], Defect::None).unwrap();
 }
@@ -395,6 +396,7 @@ fn a_read_through_a_tree_of_six_levels_reads_each_page_and_block_once() {
 }
 
 #[test]
+#[ignore = "hourly: seeded tree work through 64,000 rows"]
 fn seeded_excess_tree_work_is_refused() {
     assert_eq!(
         open_law(&[1_000, 64_000], Defect::ExtraRunReadOnOpen),

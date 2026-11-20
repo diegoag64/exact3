@@ -438,6 +438,7 @@ fn law(sizes: &[u32], shapes: &[(Shape, u32)], options: Options) {
 }
 
 #[test]
+#[ignore = "hourly: three shapes at 2,000 and 16,000 rows"]
 fn a_store_under_the_policy_keeps_its_laws_at_every_size() {
     let shapes = [
         (Shape::Scattered, SETTLED),
@@ -475,6 +476,7 @@ fn hourly_a_store_of_a_million_rows_keeps_its_laws() {
 /// written, a get that reads no filter by the reads', and logs bounded by their extent
 /// alone by the replay's.
 #[test]
+#[ignore = "hourly: seeded policies at 16,000 rows"]
 fn seeded_policies_are_refused_by_their_laws() {
     let found = |rows, shape, options, cadence, defect| {
         history(rows, shape, options, cadence, defect).map(drop)

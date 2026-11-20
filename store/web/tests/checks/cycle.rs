@@ -131,6 +131,7 @@ fn schedule(
 }
 
 #[test]
+#[ignore = "hourly: a crash and a refusal at every call of a maintenance cycle"]
 fn every_maintenance_call_can_crash_or_refuse() {
     let instant = Instant::now();
     let image = source();
@@ -169,6 +170,7 @@ fn cycle_fault(defect: Defect) -> Result<(), Finding> {
 }
 
 #[test]
+#[ignore = "hourly: a seeded maintenance cycle"]
 fn seeded_run_before_flush() {
     assert_eq!(
         cycle_fault(Defect::RunBeforeFlush),
@@ -177,6 +179,7 @@ fn seeded_run_before_flush() {
 }
 
 #[test]
+#[ignore = "hourly: a seeded maintenance cycle"]
 fn seeded_early_reclaim() {
     assert_eq!(
         cycle_fault(Defect::EarlyReclaim),
@@ -185,6 +188,7 @@ fn seeded_early_reclaim() {
 }
 
 #[test]
+#[ignore = "hourly: a seeded maintenance cycle"]
 fn seeded_deleted_key_in_run() {
     assert_eq!(
         cycle_fault(Defect::KeepDeleted),
