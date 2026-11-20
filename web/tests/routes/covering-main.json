@@ -1,6 +1,25 @@
 {
   "stack-0 release /detail/a/more": {
-    "style": "495e1a6f641952ce71d28b6596c81eafe322be70bac180c1660ebb8131841f07",
+    "style": {
+      "visit-home": {
+        "display": "flex",
+        "flex-direction": "column",
+        "position": "relative",
+        "visibility": "hidden"
+      },
+      "visit-homeDetail": {
+        "display": "flex",
+        "flex-direction": "column",
+        "position": "relative",
+        "visibility": "hidden"
+      },
+      "visit-homeMore": {
+        "display": "flex",
+        "flex-direction": "column",
+        "position": "relative",
+        "visibility": "visible"
+      }
+    },
     "script": [
       50199,
       13075
@@ -9,7 +28,32 @@
   },
   "stack-0 release /": "4407573fb405e683d78afc3443f43a2c65cebcdb682551e52e1ed2757a8d635a",
   "stack-2 release /detail/a/more": {
-    "style": "1c4071968faa26708c68c156bb02225dae149860a3095216744109ceeff1dc71",
+    "style": {
+      "visit-home": {
+        "display": "flex",
+        "flex-direction": "column",
+        "position": "relative",
+        "visibility": "hidden"
+      },
+      "visit-homeDetail": {
+        "display": "flex",
+        "flex-direction": "column",
+        "position": "relative",
+        "visibility": "hidden"
+      },
+      "visit-homeMore": {
+        "display": "flex",
+        "flex-direction": "column",
+        "position": "relative",
+        "visibility": "visible"
+      },
+      "visit-other": {
+        "display": "flex",
+        "flex-direction": "column",
+        "position": "relative",
+        "visibility": "hidden"
+      }
+    },
     "script": [
       54146,
       13768
@@ -17,7 +61,26 @@
     "reason": "+68 Brotli guards the corrective write and carries pending arrival work through the stamped entry."
   },
   "stack-0 development /detail/a/more": {
-    "style": "2d7296931adf529d0fb11332bdb107afcd8d5976441f67b1fdc6ab56550b76e7",
+    "style": {
+      "visit-home": {
+        "display": "flex",
+        "flex-direction": "column",
+        "position": "relative",
+        "visibility": "hidden"
+      },
+      "visit-homeDetail": {
+        "display": "flex",
+        "flex-direction": "column",
+        "position": "relative",
+        "visibility": "hidden"
+      },
+      "visit-homeMore": {
+        "display": "flex",
+        "flex-direction": "column",
+        "position": "relative",
+        "visibility": "visible"
+      }
+    },
     "script": [
       88774,
       20886
@@ -25,7 +88,32 @@
   },
   "stack-0 development /": "11dcddad66a134dd82aba90f66e8f27f23e135d4ad561111136bbb47b98a7bd9",
   "stack-2 development /detail/a/more": {
-    "style": "d4f20849633afe86f3a2a8f68d0855b1d89f097aabca94e8eeb05c4ad5522fd1",
+    "style": {
+      "visit-home": {
+        "display": "flex",
+        "flex-direction": "column",
+        "position": "relative",
+        "visibility": "hidden"
+      },
+      "visit-homeDetail": {
+        "display": "flex",
+        "flex-direction": "column",
+        "position": "relative",
+        "visibility": "hidden"
+      },
+      "visit-homeMore": {
+        "display": "flex",
+        "flex-direction": "column",
+        "position": "relative",
+        "visibility": "visible"
+      },
+      "visit-other": {
+        "display": "flex",
+        "flex-direction": "column",
+        "position": "relative",
+        "visibility": "hidden"
+      }
+    },
     "script": [
       94161,
       21635
@@ -41,50 +129,78 @@
   "navigate development /detail": "d0a816709718c51d0021d57575eabbd2a809b9a2762cb2494424a4c4b185dc2d",
   "awaited release /detail/a/more": {
     "cold": {
-      "preview": [
-        true,
-        "hidden"
-      ],
-      "panel": [
-        "rgb(52, 86, 120)",
-        64,
-        "visible"
-      ]
+      "inert": true,
+      "height": 64,
+      "styles": {
+        "authored-inert": {
+          "display": "flex",
+          "flex-direction": "column",
+          "visibility": "hidden"
+        },
+        "panel-other": {
+          "background-color": "rgb(52, 86, 120)",
+          "display": "flex",
+          "flex-direction": "column",
+          "height": "64px",
+          "visibility": "visible"
+        }
+      }
     },
     "active": {
-      "preview": [
-        false,
-        "visible"
-      ],
-      "panel": [
-        "rgb(52, 86, 120)",
-        64,
-        "hidden"
-      ]
+      "inert": false,
+      "height": 64,
+      "styles": {
+        "authored-inert": {
+          "display": "flex",
+          "flex-direction": "column",
+          "visibility": "visible"
+        },
+        "panel-other": {
+          "background-color": "rgb(52, 86, 120)",
+          "display": "flex",
+          "flex-direction": "column",
+          "height": "64px",
+          "visibility": "hidden"
+        }
+      }
     }
   },
   "awaited development /detail/a/more": {
     "cold": {
-      "preview": [
-        true,
-        "hidden"
-      ],
-      "panel": [
-        "rgb(52, 86, 120)",
-        64,
-        "visible"
-      ]
+      "inert": true,
+      "height": 64,
+      "styles": {
+        "authored-inert": {
+          "display": "flex",
+          "flex-direction": "column",
+          "visibility": "hidden"
+        },
+        "panel-other": {
+          "background-color": "rgb(52, 86, 120)",
+          "display": "flex",
+          "flex-direction": "column",
+          "height": "64px",
+          "visibility": "visible"
+        }
+      }
     },
     "active": {
-      "preview": [
-        false,
-        "visible"
-      ],
-      "panel": [
-        "rgb(52, 86, 120)",
-        64,
-        "hidden"
-      ]
+      "inert": false,
+      "height": 64,
+      "styles": {
+        "authored-inert": {
+          "display": "flex",
+          "flex-direction": "column",
+          "visibility": "visible"
+        },
+        "panel-other": {
+          "background-color": "rgb(52, 86, 120)",
+          "display": "flex",
+          "flex-direction": "column",
+          "height": "64px",
+          "visibility": "hidden"
+        }
+      }
     }
   }
 }

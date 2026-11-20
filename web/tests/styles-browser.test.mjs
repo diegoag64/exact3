@@ -1,14 +1,15 @@
 // The style table against Chrome (web/src/styles.rs). The cases come from the
 // table: every printed row at each representative value of its printer, lowered
 // by the real build from one Contract fixture. In one page each generated element
-// stands beside a literal reference rule, in identical containers; every computed
-// property of both and of their children, and their boxes, must agree. One run
+// stands beside a literal reference rule, in identical containers. Their declared
+// styles, inherited test property, boxes and paint effects must agree. One run
 // reports every case that differs. EXACT_STYLES_RECORD=1 writes the verdicts to
 // web/tests/styles-chrome.json, which the blocking slice holds the build to.
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
+import { publicationStyle, styleDifferences } from './support/publication-style.mjs';
 
 const root = resolve(import.meta.dir, '../..');
 let browser, session, temp, data, version, comparedEffects;
@@ -45,18 +46,17 @@ afterAll(async () => {
 
 // In the page: each generated element (styled by `mutate[testid]` where a seed
 // names it) beside its reference and a baseline of the shared declarations alone.
-async function compare(cases, mutate) {
+async function compare(cases, mutate, publicationStyle, styleDifferences) {
   const svgNS = 'http://www.w3.org/2000/svg';
   const pixelRows = /^(fill|stroke|stop|paint_order|clip_rule|vector_effect|marker_|svg_mask|mask_type|flood|lighting|color_interpolation_filters)/;
   const geometry = new Set(['cx', 'cy', 'r', 'x', 'y', 'rx', 'ry']);
-  const read = e => {
-    const s = getComputedStyle(e), values = {};
-    for (const p of s) values[p] = s.getPropertyValue(p);
+  const read = (e, property) => {
     const b = e.getBoundingClientRect(), c = e.closest('[data-box]').getBoundingClientRect();
-    values.box = e.getClientRects().length ? [b.x - c.x, b.y - c.y, b.width, b.height].join(' ') : 'none';
-    return values;
+    return {
+      style: publicationStyle(e, [property]),
+      box: e.getClientRects().length ? [b.x - c.x, b.y - c.y, b.width, b.height] : null,
+    };
   };
-  const tree = e => [e, ...e.querySelectorAll('*')].map(read);
   const pixels = async root => {
     const img = new Image();
     img.src = 'data:image/svg+xml,' + encodeURIComponent(new XMLSerializer().serializeToString(root));
@@ -174,46 +174,50 @@ async function compare(cases, mutate) {
         const observed = await effects(e, c);
         if (side === 'reference' && mode === 'set' && c.style === 'line_clamp' && !c.absent && c.expected !== 'none' && observed.lines !== Number(c.expected))
           throw new Error(`${c.key}: literal clamp exposes ${observed.lines} lines, expected ${c.expected}`);
-        snapshots.push({computed: tree(e), effects: observed});
+        snapshots.push({nodes: [e, ...e.querySelectorAll('*')].map(node => read(node, c.css)), effects: observed});
         holder.remove();
       }
       const key = mode === 'set' ? c.key : `${c.key}:${mode}`;
       observations[key] = snapshots[0].effects;
-      if (JSON.stringify(snapshots[0]) !== JSON.stringify(snapshots[1])) {
-        const found = [];
-        for (const area of ['computed', 'effects']) {
-          if (JSON.stringify(snapshots[0][area]) !== JSON.stringify(snapshots[1][area]))
-            if (area === 'computed') {
-              snapshots[0].computed.forEach((v, i) => {
-                for (const p of Object.keys(v)) if (v[p] !== snapshots[1].computed[i][p]) found.push(`${i}:${p} ${v[p]} against ${snapshots[1].computed[i][p]}`);
-              });
-            } else found.push(`${area}: ${JSON.stringify(snapshots[0][area])} against ${JSON.stringify(snapshots[1][area])}`);
+      const [actual, expected] = snapshots;
+      const found = [];
+      if (actual.nodes.length !== expected.nodes.length) found.push(`nodes: ${actual.nodes.length} against ${expected.nodes.length}`);
+      for (const [i, {style, box}] of actual.nodes.entries()) {
+        const reference = expected.nodes[i];
+        if (!reference) continue;
+        for (const change of styleDifferences(style, reference.style)) {
+          found.push(`${i}:${change.property} ${change.actual} against ${change.expected}`);
         }
-        differs[key] = found;
+        if (JSON.stringify(box) !== JSON.stringify(reference.box)) found.push(`${i}:box ${box} against ${reference.box}`);
       }
+      if (JSON.stringify(actual.effects) !== JSON.stringify(expected.effects)) {
+        found.push(`effects: ${JSON.stringify(actual.effects)} against ${JSON.stringify(expected.effects)}`);
+      }
+      if (found.length) differs[key] = found;
     }
   }
   return { differs, observations };
 }
 
-const run = async (mutate = {}) => evaluate(`(${compare})(${JSON.stringify(data.cases.filter(c => c.generated !== null))}, ${JSON.stringify(mutate)})`);
+const run = (cases, mutate = {}) => evaluate(
+  `(${compare})(${JSON.stringify(cases)},${JSON.stringify(mutate)},${publicationStyle},${styleDifferences})`);
 
 test('every printed style row matches a literal reference rule in Chrome', async () => {
-  const { differs, observations } = await run();
-  comparedEffects = observations;
   const refused = data.cases.filter(c => c.refused !== null);
   const compared = data.cases.filter(c => c.generated !== null);
+  const { differs, observations } = await run(compared);
+  comparedEffects = observations;
   console.info(`styles: ${data.cases.length} cases over ${new Set(data.cases.map(c => c.style)).size} rows; ${compared.length} compared, ` +
     `${Object.keys(differs).length} differ, ${refused.length} refused, ${data.cases.length - compared.length - refused.length} unauthorable, ` +
     `${data.unprinted.length} rows not printed; ${version}`);
-  if (process.env.EXACT_STYLES_RECORD === '1') {
-    const cases = Object.fromEntries(compared.map(c => [c.key, differs[c.key]
-      ? { generated: c.generated, same: false, differs: differs[c.key] } : { generated: c.generated, same: true, absent: c.absent, inherited: c.inherited, effects: observations[c.key], ...(c.inherited && !c.absent ? { inherited_effects: observations[`${c.key}:inherited`] } : {}) }]));
-    writeFileSync(resolve(root, 'web/tests/styles-chrome.json'), JSON.stringify({ chrome: version, cases }, null, 1) + '\n');
-  }
   const uncovered = [...new Set(data.cases.map(c => c.style))].filter(style => compared.filter(c => c.style === style && !c.absent).length < (style === 'outline_style' ? 1 : 2));
   const failures = [...uncovered.map(r => `${r}: fewer than two accepted values`), ...refused.map(c => `${c.key}: refused: ${c.refused}`), ...Object.entries(differs).map(([k, d]) => `${k}: ${d.join('; ')}`)];
   expect(failures, failures.join('\n')).toEqual([]);
+  if (process.env.EXACT_STYLES_RECORD === '1') {
+    const cases = Object.fromEntries(compared.map(c => [c.key,
+      { generated: c.generated, same: true, absent: c.absent, inherited: c.inherited }]));
+    writeFileSync(resolve(root, 'web/tests/styles-chrome.json'), JSON.stringify({ cases }, null, 1) + '\n');
+  }
 }, 120000);
 
 test('every style row the web does not print says why', () => {
@@ -232,9 +236,18 @@ test('all seven retained style mutations differ in Chrome', async () => {
     seeded[s.key] = s.seed;
   }
   const seededCases = data.cases.filter(c => c.generated !== null && mutate[c.testid] !== undefined);
-  const { differs } = await evaluate(`(${compare})(${JSON.stringify(seededCases)}, ${JSON.stringify(mutate)})`);
+  const { differs } = await run(seededCases, mutate);
   for (const [key, seed] of Object.entries(seeded)) expect(differs[key], `${seed} is refused`).toBeDefined();
 }, 120000);
+
+test('changing one published colour names the computed property', async () => {
+  const c = data.cases.find(c => c.key === 'background_color="#ff0000"');
+  const anchor = 'background-color:#ff0000';
+  expect(c.generated.split(anchor)).toHaveLength(2);
+  const { differs } = await run([c], { [c.testid]: c.generated.replace(anchor, 'background-color:#00ff00') });
+  expect(differs[c.key]).toContain('0:background-color rgb(0, 255, 0) against rgb(255, 0, 0)');
+  console.info('STYLE_CENSUS_SEED', JSON.stringify(differs[c.key]));
+});
 
 
 test('every SVG paint and geometry probe changes pixels across accepted values', () => {

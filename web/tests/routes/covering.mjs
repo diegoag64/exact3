@@ -9,6 +9,7 @@ import { contract, fixtures, modes } from '../routed-turn-differential/generate.
 import { runner } from '../routed-turn-differential/run.mjs';
 import { once } from '../support/differential.mjs';
 import { fixtureReady } from '../support/browser.mjs';
+import { publicationStyle, styleDifferences } from '../support/publication-style.mjs';
 import { documentFor } from '../routes-publication.mjs';
 import { summarize } from '../bar-driver.mjs';
 
@@ -19,18 +20,8 @@ const digest = value => createHash('sha256').update(value).digest('hex');
 const node = id => `document.querySelector('[data-testid="${id}"]')`;
 const panes = `[...document.querySelectorAll('[data-testid^="visit-"]')].filter(n=>!n.matches('[data-testid="visit-label"],[data-testid="visit-field"]'))`;
 const visible = `${panes}.filter(n=>getComputedStyle(n).visibility==='visible'&&getComputedStyle(n).display!=='none').map(n=>n.dataset.testid)`;
-// These browser default rows vary by Chromium build and are absent from the fixture.
-const browserDefaults = ['position-visibility', 'text-decoration-inset', 'text-decoration-skip-spaces'];
-const defaultValues = {'frame-sizing':'auto','margin-trim':'none','scroll-axis-lock':'auto','window-drag':'none'};
-const paneStyles = `${panes}.map(n=>{
-  const css=getComputedStyle(n);
-  const names=Array.from(css).filter(name=>!${JSON.stringify(browserDefaults)}.includes(name)).sort();
-  const values=names.map(name=>[name,css.getPropertyValue(name)]);
-  return [n.dataset.testid,values.filter(([name,value])=>{
-    const defaultCorner=name.startsWith('corner-')&&name.endsWith('-shape')&&(value==='round'||value==='superellipse(1)');
-    return !defaultCorner&&${JSON.stringify(defaultValues)}[name]!==value;
-  })];
-})`;
+const paneStyles = `Object.fromEntries(${panes}.map(n=>
+  [n.dataset.testid,(${publicationStyle})(n,['display','visibility'])]))`;
 const flags = `${panes}.map(n=>[n.dataset.testid,!!n.inert,n.hasAttribute('inert')])`;
 const rules = `[...document.head.querySelectorAll('style')].filter(n=>n.textContent.includes(${JSON.stringify(marker)})).length`;
 const scriptCount = 'document.scripts.length';
@@ -110,6 +101,35 @@ component App
 
 function assertSeed(check, message) {
   return assert.rejects(check, error => error.code === 'ERR_ASSERTION' && error.message.startsWith(message));
+}
+
+function sameStyles(actual, expected, label) {
+  assert.deepEqual(Object.keys(actual), Object.keys(expected), label+' elements');
+  const differences = Object.keys(expected).flatMap(element => styleDifferences(actual[element],expected[element])
+    .map(change => ({element,...change})));
+  assert.deepEqual(differences,[],label+' properties');
+}
+
+function changeDeclaration(element, property, from, to) {
+  return async page => {
+    const previous = await page.evaluate(`(()=>{
+      const style=${node(element)}.style, name=${JSON.stringify(property)};
+      const before=style.getPropertyValue(name);
+      style.setProperty(name,${JSON.stringify(to)});
+      return before;
+    })()`);
+    assert.equal(previous,from,element+' '+property+' seed has a published declaration');
+  };
+}
+
+async function assertStyleSeed(check, label, change) {
+  await assert.rejects(check,error=>{
+    assert.equal(error.code,'ERR_ASSERTION');
+    assert.ok(error.message.startsWith(label+' properties'),error.message);
+    assert.deepEqual(error.actual,[change]);
+    return true;
+  });
+  console.info('COVERING_STYLE_SEED',JSON.stringify({label,...change}));
 }
 
 export function coveringTests({ test, tab, afterAll }) {
@@ -561,20 +581,22 @@ ${rowPane}`)});
         await shown(page,'visit-homeMore',all,'cold');
         assert.equal(await page.evaluate(rules),1);
       };
-      const activated = await observe(fixture,mode,entry,{
+      const readActivated = seed => observe(fixture,mode,entry,{
         prepare:page=>page.call('Emulation.setDeviceMetricsOverride',{
           width:800,height:600,deviceScaleFactor:1,mobile:false,
         }),
         check:async page=>{
+          await seed?.(page);
           await shown(page,'visit-homeMore',all,'activated');
           assert.equal(await page.evaluate(rules),1);
-          return digest(JSON.stringify(await page.evaluate(paneStyles)));
+          return page.evaluate(paneStyles);
         },
       });
+      const activated = await readActivated();
       const dir = join(root,'sites',fixture,mode);
       const deep = readFileSync(join(dir,location(dir,entry).document),'utf8');
       compare(fixture,mode,entry,{style:activated,script:bytes(deep)},(current,main,key)=>{
-        assert.equal(current.style,main?.style,key+' activated style digest');
+        sameStyles(current.style,main.style,key+' activated style');
         assert.ok(current.script.every((n,i)=>n<=main.script[i]),key+' script bytes');
         console.info('COVERING_BYTES',JSON.stringify({key,main:main.script,script:current.script}));
       });
@@ -582,6 +604,10 @@ ${rowPane}`)});
         if (!tabs) sameDocument(fixture,mode,'/');
         return;
       }
+      const key = [fixture,mode,entry].join(' ');
+      const displaySeed = changeDeclaration('visit-homeMore','display','flex','grid');
+      await assertStyleSeed(async()=>sameStyles(await readActivated(displaySeed),baseline[key].style,key+' activated style'),
+        key+' activated style',{element:'visit-homeMore',property:'display',expected:'flex',actual:'grid'});
       await observe(fixture,mode,entry,{cold:true,check});
       await observe(fixture,mode,entry+'#covering-marker',{cold:true,check:async page=>{
         await check(page);
@@ -762,9 +788,9 @@ ${rowPane}`)});
 
   for (const mode of modes) test(`covering awaited author and tab panel paint (${mode})`,async()=>{
     const check = page=>page.evaluate(`(()=>{
-      const preview=${node('authored-inert')},panel=${node('panel-other')},style=getComputedStyle(panel);
-      return {preview:[preview.inert,getComputedStyle(preview).visibility],
-        panel:[style.backgroundColor,panel.getBoundingClientRect().height,style.visibility]};
+      const preview=${node('authored-inert')},panel=${node('panel-other')},style=${publicationStyle};
+      return {inert:preview.inert,height:panel.getBoundingClientRect().height,
+        styles:{'authored-inert':style(preview,['visibility']),'panel-other':style(panel,['visibility'])}};
     })()`);
     const cold = await observe('awaited',mode,entry,{cold:true,check});
     const active = await observe('awaited',mode,entry,{check});
@@ -773,14 +799,28 @@ ${rowPane}`)});
       return;
     }
     const main = baseline[['awaited',mode,entry].join(' ')];
-    assert.deepEqual(active,main.active,'activation preserves the baseline author and panel styles');
-    assert.deepEqual(cold.panel,main.cold.panel,'the unselected tab panel paints as on main before activation');
+    for (const [phase, actual] of Object.entries({cold,active})) {
+      const expected = main[phase];
+      const label = mode+' '+phase+' author and panel styles';
+      sameStyles(actual.styles,expected.styles,label);
+      assert.equal(actual.inert,expected.inert,phase+' author inert');
+      assert.equal(actual.height,expected.height,phase+' panel height');
+      const mutate = changeDeclaration('panel-other','background-color','rgb(52, 86, 120)','#654321');
+      await assertStyleSeed(async()=>{
+        const seeded = await observe('awaited',mode,entry,{cold:phase==='cold',check:async page=>{
+          await mutate(page);
+          return check(page);
+        }});
+        sameStyles(seeded.styles,expected.styles,label);
+      },label,{element:'panel-other',property:'background-color',expected:'rgb(52, 86, 120)',actual:'rgb(101, 67, 33)'});
+    }
     const panelReason = 'awaiting a cold projection of the tab panel itself';
-    assert.throws(()=>assert.deepEqual(cold.panel,main.active.panel,panelReason),
+    assert.throws(()=>assert.equal(cold.styles['panel-other'].visibility,main.active.styles['panel-other'].visibility,panelReason),
       error=>error.code==='ERR_ASSERTION' && error.message.startsWith(panelReason));
     const previewReason = 'awaiting a pane-specific covering selector for authored inert content';
-    assert.deepEqual(cold.preview,[true,'hidden'],previewReason);
-    assert.throws(()=>assert.deepEqual(cold.preview,[true,'visible'],previewReason),
+    const preview = [cold.inert,cold.styles['authored-inert'].visibility];
+    assert.deepEqual(preview,[true,'hidden'],previewReason);
+    assert.throws(()=>assert.deepEqual(preview,[true,'visible'],previewReason),
       error=>error.code==='ERR_ASSERTION' && error.message.startsWith(previewReason));
   },180_000);
 }

@@ -2,9 +2,9 @@
 //! every printed row, at each representative value of its printer, authored in
 //! a Contract fixture and lowered by the real build. The hourly comparison
 //! (`web/tests/styles-browser.test.mjs`) sets each generated element beside a
-//! literal reference rule in Chrome and compares every computed property and
-//! the boxes; its verdicts are recorded in `web/tests/styles-chrome.json`. This
-//! blocking slice holds the build's output to those recorded verdicts.
+//! literal reference rule in Chrome and compares the declared styles, tested
+//! property, boxes and paint. This blocking slice holds the build's output to
+//! the verdicts in `web/tests/styles-chrome.json`.
 
 use super::styles::{disposition, Disposition, Printer, STYLES};
 use exact_kernel::StyleId;
