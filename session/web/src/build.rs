@@ -15,6 +15,7 @@ fn step(name: &str, status: BuildStatus, inputs: Vec<BuildInput>) -> BuildStep {
         name: name.into(),
         status,
         inputs,
+        reason: None,
     }
 }
 pub(super) fn launched(target: String, key: String) -> BuildRecord {
@@ -23,6 +24,7 @@ pub(super) fn launched(target: String, key: String) -> BuildRecord {
         key,
         previous_key: None,
         steps: vec![step("publication", BuildStatus::Rebuilt, vec![])],
+        publication: None,
     }
 }
 pub(super) fn edited(record: &mut BuildRecord, key: String, input: Option<BuildInput>) {

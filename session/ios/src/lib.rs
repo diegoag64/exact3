@@ -1,15 +1,19 @@
 //! One development app on an exclusively leased simulator (LLP 1172.025 A2a, A7).
 #![forbid(unsafe_code)]
-use exact_apple_tool::build::{self, resident::Resident as Product};
+use exact_apple_tool::build::{
+    self,
+    resident::{Publication, Resident},
+};
 use exact_diag::{ids, Applicability, Fix};
 use exact_session_host::{
-    About, Answer, Answered, CapabilityInfo, Diagnostic, Host, Record, Revisions, Ticket,
+    About, Answer, Answered, BuildInput, CapabilityInfo, Diagnostic, Host, Record, Revisions,
+    Ticket,
 };
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
     fs,
-    io::{BufReader, Write},
+    io::{BufReader, ErrorKind, Write},
     os::unix::net::UnixStream,
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -24,13 +28,15 @@ use exact_apple_tool::simulator::Simulator;
 pub struct Ios {
     about: About,
     device: Option<pool::Device>,
-    product: Product,
-    active: Option<build::Product>,
+    product: Publication,
+    active: Option<Publication>,
+    open_reused: Option<bool>,
+    reinstalled: bool,
     retiring: Option<(String, i32)>,
     journal: Vec<replay::Entry>,
     carrier: Option<carrier::Carrier>,
     call_cursor: carrier::Exchange,
-    kept_publications: Vec<(usize, Value)>,
+    kept_publications: Vec<KeptPublication>,
     restored_capabilities: BTreeMap<Ticket, (CapabilityInfo, CapabilityInfo)>,
     source: Option<String>,
     design: Option<String>,
@@ -48,9 +54,27 @@ pub struct Ios {
     #[cfg(test)]
     edit_work: std::collections::BTreeMap<String, u64>,
 }
+
+struct KeptPublication {
+    point: usize,
+    wire: Value,
+    input: BuildInput,
+    applied_revision: u64,
+}
+
 fn refused(message: impl ToString) -> Box<Diagnostic> {
     let fix = Fix::command("Check iOS", Applicability::None, ["exact", "help", "open"]);
     Box::new(Diagnostic::new(ids::CLI_INTERNAL, message.to_string()).fix(fix))
+}
+fn listener_disconnected(kind: ErrorKind) -> bool {
+    matches!(
+        kind,
+        ErrorKind::BrokenPipe
+            | ErrorKind::ConnectionReset
+            | ErrorKind::ConnectionAborted
+            | ErrorKind::NotConnected
+            | ErrorKind::UnexpectedEof
+    )
 }
 fn checked<T, E: ToString>(r: Result<T, E>) -> Result<T, String> {
     r.map_err(|e| e.to_string())
@@ -93,7 +117,7 @@ impl Ios {
         endpoint: impl FnOnce() -> PathBuf,
     ) -> Result<Self, String> {
         exact_session_host::stage::advance(root, "bundle assembly")?;
-        checked(Product::check(session, app))?;
+        checked(Resident::check(session, app))?;
         let id = contract::Manifest::read(app)?.id;
         let valid =
             |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
@@ -102,7 +126,7 @@ impl Ios {
         }
         let plan = contract::compile_path(&app.join("app.contract")).map_err(|e| e.to_string())?;
         checked(build::resident::check_styles(&plan))?;
-        let names = checked(Product::app_sources(&plan.encode()))?;
+        let names = checked(Resident::app_sources(&plan.encode()))?;
         let carrier = if names.is_empty() {
             None
         } else {
@@ -115,14 +139,12 @@ impl Ios {
             Some(carrier::Carrier::new(starts, starts_seen))
         };
         let out = root.join(session);
-        fs::create_dir_all(&out).map_err(|e| e.to_string())?;
         let lease = out.join("lease.json");
         let holder = exact_session_host::lease::Holder::current(session, app)?;
-        exact_apple_tool::simulator::record_lease(&lease, session, None)?;
-        let result = (|| {
-            let product = checked(Product::launch_with(session, &out, app, |name| {
-                exact_session_host::stage::advance(root, name).map_err(Into::into)
-            }))?;
+        let product = checked(Resident::launch_with(session, &out, app, |name| {
+            exact_session_host::stage::advance(root, name).map_err(Into::into)
+        }))?;
+        let setup = (|| {
             exact_session_host::stage::advance(root, "simulator lease")?;
             let mut device =
                 pool::Device::lease(holder, &product.identifier, disposable_device, |name| {
@@ -136,46 +158,48 @@ impl Ios {
             }
             exact_session_host::stage::advance(root, "install")?;
             checked(device.install(&product))?;
-            let mut host = Self {
-                about: About {
-                    design: exact_session_host::revision(app)?,
-                    host: "ios".into(),
-                    platform: Some("ios".into()),
-                    refuses: vec![],
-                },
-                device: Some(device),
-                product,
-                active: None,
-                retiring: None,
-                journal: vec![],
-                carrier,
-                call_cursor: Default::default(),
-                kept_publications: vec![],
-                restored_capabilities: BTreeMap::new(),
-                source: None,
-                design: None,
-                pid: 0,
-                stream: None,
-                socket,
-                lease: lease.clone(),
-                witness: lease.with_file_name("witness"),
-                candidate_number: 0,
-                at: Revisions::default(),
-                seed: String::new(),
-                started_seed: String::new(),
-                #[cfg(test)]
-                presentation: Value::Null,
-                #[cfg(test)]
-                edit_work: Default::default(),
-            };
-            exact_session_host::stage::advance(root, "launch")?;
-            host.start()?;
-            Ok(host)
+            Ok((device, socket, exact_session_host::revision(app)?))
         })();
-        if result.is_err() {
-            let _ = fs::remove_file(lease);
-        }
-        result
+        let (device, socket, design) = setup.inspect_err(|_| {
+            let _ = fs::remove_file(&lease);
+        })?;
+        let mut host = Self {
+            about: About {
+                design,
+                host: "ios".into(),
+                platform: Some("ios".into()),
+                refuses: vec![],
+            },
+            device: Some(device),
+            product,
+            active: None,
+            open_reused: None,
+            reinstalled: false,
+            retiring: None,
+            journal: vec![],
+            carrier,
+            call_cursor: Default::default(),
+            kept_publications: vec![],
+            restored_capabilities: BTreeMap::new(),
+            source: None,
+            design: None,
+            pid: 0,
+            stream: None,
+            socket,
+            lease: lease.clone(),
+            witness: lease.with_file_name("witness"),
+            candidate_number: 0,
+            at: Revisions::default(),
+            seed: String::new(),
+            started_seed: String::new(),
+            #[cfg(test)]
+            presentation: Value::Null,
+            #[cfg(test)]
+            edit_work: Default::default(),
+        };
+        exact_session_host::stage::advance(root, "launch")?;
+        host.start()?;
+        Ok(host)
     }
     fn start(&mut self) -> Result<(), String> {
         self.start_with(&self.seed.clone())
@@ -251,9 +275,21 @@ impl Ios {
             .stream
             .as_mut()
             .ok_or_else(|| refused("iOS host is closed; launch a new host"))?;
-        writeln!(stream.get_mut(), "{wire}").map_err(refused)?;
         let mut line = Vec::new();
-        exact_session_host::read_reply(stream, &mut line).map_err(refused)?;
+        let reply = writeln!(stream.get_mut(), "{wire}")
+            .and_then(|()| exact_session_host::read_reply(stream, &mut line));
+        if let Err(error) = reply {
+            if listener_disconnected(error.kind()) {
+                self.stream = None;
+            }
+            return Err(refused(error));
+        }
+        if line.last() != Some(&b'\n') {
+            self.stream = None;
+            return Err(refused(
+                "the iOS listener closed before completing its reply",
+            ));
+        }
         #[cfg(test)]
         self.count_edit_work("replies-bytes", line.len() as u64);
         self.answer_wire(wire, serde_json::from_slice(&line).map_err(refused)?)
@@ -387,11 +423,11 @@ impl Ios {
         Ok(())
     }
     #[cfg(test)]
-    fn restart(&mut self, edited: Option<build::Product>) -> Result<Answered, String> {
+    fn restart(&mut self, edited: Option<Publication>) -> Result<Answered, String> {
         self.stop()?;
         self.reinstall(edited)
     }
-    fn reinstall(&mut self, edited: Option<build::Product>) -> Result<Answered, String> {
+    fn reinstall(&mut self, edited: Option<Publication>) -> Result<Answered, String> {
         self.finish_retirement()?;
         let device = self.device.as_mut().ok_or("device closed")?;
         match fs::remove_file(&self.socket) {
@@ -401,13 +437,19 @@ impl Ios {
         }
         let active = self.active.as_ref().unwrap_or(&self.product);
         device.ensure_uninstalled(&active.identifier, 0)?;
-        self.active = edited;
+        checked(device.install(edited.as_ref().unwrap_or(&self.product)))?;
+        let previous = std::mem::replace(&mut self.active, edited);
         let launch_witness = self.lease.with_file_name("witness");
         if self.witness != launch_witness {
             remove_witness(&std::mem::replace(&mut self.witness, launch_witness));
         }
-        checked(device.install(self.active.as_ref().unwrap_or(&self.product)))?;
-        self.start()?;
+        let previous_open = self.open_reused.take();
+        if let Err(error) = self.start() {
+            self.open_reused = previous_open;
+            self.active = previous;
+            return Err(error);
+        }
+        self.reinstalled = true;
         Ok(Answered::Relaunched)
     }
     fn close(&mut self) -> Result<Answered, String> {
@@ -425,6 +467,47 @@ impl Ios {
     pub fn device_id(&self) -> Option<&str> {
         self.device.as_ref().map(|d| d.id.as_str())
     }
+
+    fn publication(&self) -> &Publication {
+        self.active.as_ref().unwrap_or(&self.product)
+    }
+
+    fn why_build(&self) -> Result<Answered, Box<Diagnostic>> {
+        let refusal = |message: &str| {
+            Box::new(
+                Diagnostic::new(ids::SESSION_WHY_UNANSWERED, message).fix(Fix::command(
+                    "Read how to reopen the host",
+                    Applicability::None,
+                    ["exact", "help", "reopen"],
+                )),
+            )
+        };
+        if self.stream.is_none() {
+            return Err(refusal(
+                "The iOS publication is unavailable; reopen the host",
+            ));
+        }
+        let mut record = self.publication().build().clone();
+        if let Some(name) = self
+            .lease
+            .parent()
+            .and_then(Path::parent)
+            .and_then(Path::file_name)
+            .and_then(|name| name.to_str())
+            .filter(|name| name.starts_with("ios#"))
+        {
+            record.target = format!("{name}/publication");
+        }
+        if let Some(publication) = &mut record.publication {
+            publication.open_reused = self.open_reused;
+            publication.reinstalled = self.reinstalled;
+            if let Some(kept) = self.kept_publications.last() {
+                publication.plan_replaced_in_place = Some(kept.input.clone());
+                publication.live_plan_revision = Some(kept.applied_revision);
+            }
+        }
+        Ok(Answered::Build(record))
+    }
 }
 fn remove_witness(path: &Path) {
     let _ = fs::remove_file(path);
@@ -439,17 +522,7 @@ impl Host for Ios {
             Err(refused("iOS host is closed; launch a new host"))
         } else {
             match record {
-                Record::Build => Err(Box::new(
-                    Diagnostic::new(
-                        ids::SESSION_WHY_UNANSWERED,
-                        "the iOS carrier has no build-target record; read its build output",
-                    )
-                    .fix(Fix::command(
-                        "Read why",
-                        Applicability::None,
-                        ["exact", "help", "why"],
-                    )),
-                )),
+                Record::Build => self.why_build(),
                 Record::Relaunch => self.relaunch().map_err(refused),
                 Record::ReplayDrafts => {
                     Err(refused("replay drafts are private to candidate validation"))

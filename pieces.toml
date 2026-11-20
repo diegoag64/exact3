@@ -462,9 +462,12 @@ grow = [
   [156, "Resolve mounted paint and symbol tint, select scene admissions, measure traversal work and release absent whole-snapshot scopes."],
   [-1, "Keep the whole-window appearance seed in the mounted simulator fixture."],
   [295, "Validate recorded Canvas 2D commands, refuse unsupported UIKit canvases during the build, and measure Core Graphics replay in the selected fixture."],
+  [259, "Record Cargo archive freshness, resident cache selection and the signed app publication beside the product."],
   [150, "Select strict scroll identity and ordered companion input, including mixed queue capacity and clock delivery."],
+  [-61, "Return the build decisions in memory, keep the directory owner with the product, and remove the seal and private design backup"],
   [42, "Check capacity before transferring companion inputs, skip unscoped publications, and select the image hit override by plan ancestry"],
   [33, "Restore multiline layout in the resident Swift listener and Rust session after source-location changes become admissible"],
+  [28, "Share the resident Swift and Rust selections using the existing checksum format, include the resident image hit selection, and initialize the live plan revision."],
 ]
 # +21 buys shared Swift source/debug/object remapping and a strict generated-path ledger; Rust catalogue paths use the release wrapper.
 # +318 buys the accessibility presenter, linked only by use: Accessibility.swift and its
@@ -573,6 +576,7 @@ grow = [
   [16, "Resolve mounted test ids before generation-qualified requests, select embedded replay explicitly, and count restore authorization lookups."],
   [37, "Read why targets from the mounted scene and give a shadowed abandoned request a reachable reference."],
   [662, "Run authored tests in isolated sessions, index typed faults by URL prefix and source, and deliver them through the journaled door before transport."],
+  [8, "Expose the old literal span while keeping existing typed edit callers on their existing return type."],
 ]
 # +4 (alist1) buys `scroll --to <px>` (session/src/cli.rs).
 ceiling = 5202 # 3897: +15 records the app once for engine edits, hosts and board copies; +5 retains the named refusal for an unregistered host. Includes the qualified 516 lines for handles and stages.
@@ -659,6 +663,9 @@ grow = [
   [9, "Both host journals use the same acceptance rule for opens and replies."],
   [14, "A typed state read carries the schema fingerprint alongside its paths."],
   [24, "Bound host replies before the stream reader copies them."],
+  [41, "Build records carry optional publication details and step reasons on the carrier side of the device listener boundary."],
+  [24, "Carry separate open, reinstall, and live plan observations beside the build decisions"],
+  [8, "Report the edit preimage, flag selections, and the applied revision of an in-place plan replacement."],
 ]
 # +113: shared launch registry, Send and host-owned design revisions.
 
@@ -1140,6 +1147,9 @@ grow = [
   [30, "Decode the full response before accepting the sequence or revising the Mac session."],
   [22, "Keep unmatched replayed calls with the replacement until its carrier can adopt them."],
   [22, "The simulator fixture stops the carrier pump at an observed release so it can exercise an in-flight call without waiting for settlement."],
+  [82, "Answer build questions for the accepted iOS publication and retire candidate records on replay refusal."],
+  [21, "Keep old source ranges with accepted plan edits and report the session observations"],
+  [-1, "Remove the second source scan and scope build observations to accepted installations and live listeners."],
 ]
 # +10: shared launch entry and launched design revision.
 
@@ -1159,6 +1169,7 @@ grow = [
   [122, "The carrier retains its publication receipt and accepted edit ranges, and reports page reuse; six existing spare lines cover the rest of the 128-line change"],
   [-2, "Reuse the shared bounded reply reader."],
   [54, "Check whether the present DOM target accepts the requested input and return named refusals before dispatch."],
+  [3, "Declare the optional publication details and step reasons unused by web receipts."],
 ]
 # +29: shared launch entry and revisions of the page's held source and design.
 

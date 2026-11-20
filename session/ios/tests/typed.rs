@@ -1,7 +1,7 @@
 //! Numeric edits observed on UIKit, with the compiler's authored origin beside the value.
 use contract_lower::{style_names::STYLE_NAMES, tags::AttrTarget, vocab::codec};
 use exact_session::{
-    api::{Answer as Said, Op},
+    api::{Answer as Said, Op, Why},
     client::Client,
 };
 use exact_session_host::{
@@ -324,6 +324,20 @@ fn seeded_unwritable_source_preserves_file_checkpoint_and_uikit() {
     let before = session.style("row_gap");
     assert_eq!(before.1, "8px");
     let point = session.client.checkpoint();
+    let build = || {
+        let result = session
+            .client
+            .call(Op::Why("ios/publication".into()))
+            .unwrap();
+        let Said::Why(Ok(why)) = result else {
+            panic!("expected the iOS build answer: {result:?}");
+        };
+        let Why::Build(build) = *why else {
+            panic!("expected a build record: {why:?}");
+        };
+        build
+    };
+    let launched = build();
 
     let permissions = fs::metadata(&source).unwrap().permissions();
     let mut readonly = permissions.clone();
@@ -344,6 +358,15 @@ fn seeded_unwritable_source_preserves_file_checkpoint_and_uikit() {
     let refused: Answer = serde_json::from_value(answer).unwrap();
     let diagnostic = refused.result.unwrap_err();
     assert!(diagnostic.message.contains("app.contract"));
+    assert!(
+        diagnostic.message.contains("Permission denied"),
+        "{diagnostic:?}"
+    );
+    assert_eq!(
+        build(),
+        launched,
+        "the refused installed candidate changed why"
+    );
     let retry = session.record(set_style(case.0, "16"));
     assert!(matches!(retry, Ok(Said::Edited { .. })), "{retry:?}");
     assert_eq!(session.style("row_gap").1, "16px");

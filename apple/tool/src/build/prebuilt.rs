@@ -1,5 +1,7 @@
 //! One simulator resident executable; app inputs are stamped after the cache lookup.
 use super::*;
+use exact_session_host::{BuildInput, BuildPublication, BuildRecord, BuildStatus, BuildStep};
+use publication::{Output, Publication};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
@@ -22,7 +24,7 @@ pub(super) fn links() -> (String, String) {
     apple_links!(emit)
 }
 
-fn digest(bytes: &[u8]) -> String {
+pub(super) fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
@@ -32,32 +34,130 @@ pub fn key() -> Result<String> {
 }
 
 fn key_with(read: impl Fn(&Path) -> std::io::Result<Vec<u8>>) -> Result<String> {
-    selected_key(false, read)
+    Ok(Recipe::new(false).key(read)?.key)
 }
 
-pub(super) fn archive(calls: bool) -> &'static str {
-    if calls {
-        "rust-app-calls"
-    } else {
-        "rust-vectors-native"
-    }
+const SDK: &str = "iphonesimulator";
+pub(super) const TRIPLE: &str = "arm64-apple-ios16.0-simulator";
+const ARCHIVE: &str = "libexact_apple_development.a";
+const LINK: &str = "resident link";
+const CHECKSUM: &str = "executable.sha256";
+
+pub(super) struct Recipe {
+    calls: bool,
 }
 
-fn selected_key(calls: bool, read: impl Fn(&Path) -> std::io::Result<Vec<u8>>) -> Result<String> {
-    let mut packages = vec!["exact-apple-development", "exact-apple-tool"];
-    if calls {
-        packages.push("exact-engine-calls");
+impl Recipe {
+    pub(super) fn new(calls: bool) -> Self {
+        Self { calls }
     }
-    input_key(
-        &packages,
-        "iphonesimulator",
-        if calls {
-            "arm64-apple-ios16.0-simulator;resident-app-calls-v1"
+
+    pub(super) fn archive(&self) -> &'static str {
+        if self.calls {
+            "rust-app-calls"
         } else {
-            "arm64-apple-ios16.0-simulator;resident-all-v1"
-        },
-        read,
-    )
+            "rust-vectors-native"
+        }
+    }
+
+    fn packages(&self) -> &'static [&'static str] {
+        if self.calls {
+            &[
+                "exact-apple-development",
+                "exact-apple-tool",
+                "exact-engine-calls",
+            ]
+        } else {
+            &["exact-apple-development", "exact-apple-tool"]
+        }
+    }
+
+    fn key(&self, read: impl Fn(&Path) -> std::io::Result<Vec<u8>>) -> Result<Identity> {
+        let version = if self.calls {
+            "resident-app-calls-v1"
+        } else {
+            "resident-all-v1"
+        };
+        input_key(self.packages(), SDK, &format!("{TRIPLE};{version}"), read)
+    }
+
+    fn rust_flags(&self) -> String {
+        let calls = if self.calls {
+            ",'--cfg','exact_app_calls'"
+        } else {
+            ""
+        };
+        format!("['--cfg','exact_typography','--cfg','exact_native','--cfg','exact_scene_admission','--cfg','exact_vectors','--cfg','exact_vector_images'{calls}]")
+    }
+
+    pub(super) fn swift_defines(&self) -> impl Iterator<Item = String> {
+        [
+            "RESIDENT",
+            "SCROLL",
+            "REPORTS",
+            "IMAGE_REPORTS",
+            "CLOCK",
+            "HEADING",
+            "BUTTON",
+            "FIELD",
+            "APPEARANCE",
+            "TEXT_STYLES",
+            "TYPOGRAPHY",
+            "NATIVE_HINTS",
+            "ALERTS",
+            "VISUAL_STYLE",
+            "SNAP",
+            "NAV_CHROME",
+            "HREFS",
+            "VIEWPORT",
+            "DOCUMENT_HEAD",
+            "LANDMARKS",
+            "COLOUR_SCOPES",
+            "IMAGES",
+            "IMAGE_CONTROL_HIT",
+            "VECTORS",
+            "ACCESSIBILITY",
+            "IMAGE_ACCESSIBILITY_ACCEPTANCE",
+            "ACCESSIBILITY_ACCEPTANCE",
+            "NAVIGATION",
+            "ROUTED_PAINT",
+            "DEVELOPMENT",
+        ]
+        .into_iter()
+        .chain(self.calls.then_some("APP_CALLS"))
+        .flat_map(|flag| strings(&["-D", flag]))
+    }
+
+    fn selection(&self, sdk: String) -> BTreeMap<String, String> {
+        let swift = strings(&[SWIFT_OPTIMIZATION])
+            .into_iter()
+            .chain(strings(SWIFT_IMAGES))
+            .chain(strings(SWIFT_VECTORS))
+            .chain(strings(SWIFT_NATIVE_HINTS))
+            .chain(strings(SWIFT_SCENE_ADMISSION))
+            .chain(self.swift_defines())
+            .chain(strings(SWIFT_OBSERVATION))
+            .chain(strings(SWIFT_FRAMEWORKS))
+            .collect::<Vec<_>>()
+            .join(" ");
+        BTreeMap::from([
+            ("catalogue".into(), self.archive().into()),
+            ("deployment target".into(), TRIPLE.into()),
+            ("mode".into(), "development".into()),
+            ("sdk".into(), sdk),
+            ("rust flag selection".into(), self.rust_flags()),
+            (
+                "rust features".into(),
+                if self.calls { "app-calls" } else { "default" }.into(),
+            ),
+            ("swift flag selection".into(), swift),
+        ])
+    }
+}
+
+pub(super) struct Identity {
+    pub(super) key: String,
+    sdk: String,
 }
 
 pub(super) fn input_key(
@@ -65,7 +165,7 @@ pub(super) fn input_key(
     sdk_name: &str,
     recipe: &str,
     read: impl Fn(&Path) -> std::io::Result<Vec<u8>>,
-) -> Result<String> {
+) -> Result<Identity> {
     let workspace = root();
     let metadata: serde_json::Value = serde_json::from_str(&run(
         "cargo",
@@ -151,28 +251,9 @@ pub(super) fn input_key(
         ".cargo/config",
         ".cargo/config.toml",
     ]));
-    let files = run("git", &args)?;
     let mut hash = Sha256::new();
-    for file in files.split_terminator('\0').collect::<BTreeSet<_>>() {
-        let path = Path::new(file);
-        if path
-            .components()
-            .any(|c| matches!(c.as_os_str().to_str(), Some("benches" | "target")))
-            || (path.components().any(|c| c.as_os_str() == "tests")
-                && !file.starts_with("apple/tool/tests/accessibility/")
-                && file != "apple/tool/tests/images/MixedChecks.swift")
-            || file.ends_with("_tests.rs")
-            || file.ends_with(".md")
-        {
-            continue;
-        }
-        hash.update((file.len() as u64).to_le_bytes());
-        hash.update(file.as_bytes());
-        let bytes = read(&workspace.join(path))
-            .map_err(|e| format!("host input {file}: {e}; restore the input before rebuilding"))?;
-        hash.update((bytes.len() as u64).to_le_bytes());
-        hash.update(bytes);
-    }
+    let files = run("git", &args)?;
+    hash_files(&mut hash, &workspace, &files, read)?;
     for name in [
         "RUSTFLAGS",
         "CARGO_ENCODED_RUSTFLAGS",
@@ -203,7 +284,43 @@ pub(super) fn input_key(
         hash.update((identity.len() as u64).to_le_bytes());
         hash.update(identity.as_bytes());
     }
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(Identity {
+        key: format!("{:x}", hash.finalize()),
+        sdk: Path::new(&sdk)
+            .file_name()
+            .ok_or("SDK path has no name; repair the selected Xcode SDK")?
+            .to_string_lossy()
+            .into_owned(),
+    })
+}
+
+fn hash_files(
+    hash: &mut Sha256,
+    workspace: &Path,
+    files: &str,
+    read: impl Fn(&Path) -> std::io::Result<Vec<u8>>,
+) -> Result<()> {
+    for file in files.split_terminator('\0').collect::<BTreeSet<_>>() {
+        let path = Path::new(file);
+        if path
+            .components()
+            .any(|c| matches!(c.as_os_str().to_str(), Some("benches" | "target")))
+            || (path.components().any(|c| c.as_os_str() == "tests")
+                && !file.starts_with("apple/tool/tests/accessibility/")
+                && file != "apple/tool/tests/images/MixedChecks.swift")
+            || file.ends_with("_tests.rs")
+            || file.ends_with(".md")
+        {
+            continue;
+        }
+        hash.update((file.len() as u64).to_le_bytes());
+        hash.update(file.as_bytes());
+        let bytes = read(&workspace.join(path))
+            .map_err(|e| format!("host input {file}: {e}; restore the input before rebuilding"))?;
+        hash.update((bytes.len() as u64).to_le_bytes());
+        hash.update(bytes);
+    }
+    Ok(())
 }
 
 fn cache() -> Result<PathBuf> {
@@ -231,18 +348,47 @@ fn workspace(work: &Path) -> Result<()> {
 
 /// A cache miss announces compilation; a hit never enters the compilation stage.
 pub fn prepare(stage: impl FnMut(&str) -> Result<()>) -> Result<PathBuf> {
-    prepare_for(false, stage)
+    Ok(prepare_for(false, stage)?.host)
 }
 
-fn prepare_for(calls: bool, mut stage: impl FnMut(&str) -> Result<()>) -> Result<PathBuf> {
-    let identity = || selected_key(calls, |file| fs::read(file));
-    let key = identity()?;
+struct Prepared {
+    host: PathBuf,
+    key: String,
+    selection: BTreeMap<String, String>,
+    steps: [BuildStep; 2],
+}
+
+fn step(name: &str, status: BuildStatus, reason: impl Into<String>) -> BuildStep {
+    BuildStep {
+        name: name.into(),
+        status,
+        inputs: vec![],
+        reason: Some(reason.into()),
+    }
+}
+
+fn prepare_for(calls: bool, mut stage: impl FnMut(&str) -> Result<()>) -> Result<Prepared> {
+    let recipe = Recipe::new(calls);
+    let identity = || recipe.key(|file| fs::read(file));
+    let Identity { key, sdk } = identity()?;
     let cache = cache()?;
     fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
     let host = cache.join(&key);
     if host.exists() {
         validate(&host, &key)?;
-        return Ok(host);
+        let steps = [ARCHIVE, LINK].map(|name| {
+            step(
+                name,
+                BuildStatus::Reused,
+                format!("restored from catalogue cache {key}"),
+            )
+        });
+        return Ok(Prepared {
+            host,
+            key,
+            selection: recipe.selection(sdk),
+            steps,
+        });
     }
     if !calls && super::catalogue::declared("cache:apple-resident") {
         return Err(Failure::environment(format!(
@@ -256,7 +402,31 @@ fn prepare_for(calls: bool, mut stage: impl FnMut(&str) -> Result<()>) -> Result
     workspace(&work)?;
     let _work = Building(work.clone());
     stage("compile")?;
-    prebuild_piece(true, true, calls)?;
+    let mut rust_args = rust_archive_args(
+        catalogue::target(true),
+        recipe.archive(),
+        "exact-apple-development",
+    );
+    rust_args.extend(strings(&[
+        "--config",
+        &format!("build.rustflags={}", recipe.rust_flags()),
+    ]));
+    if calls {
+        rust_args.extend(strings(&["--features", "app-calls"]));
+    }
+    let archive = if catalogue::compile_resident(&mut rust_args)? {
+        step(
+            ARCHIVE,
+            BuildStatus::Reused,
+            "Cargo reported the selected archive fresh",
+        )
+    } else {
+        step(
+            ARCHIVE,
+            BuildStatus::Rebuilt,
+            "Cargo reported the selected archive out of date or absent",
+        )
+    };
     let product = app_product_at(
         Options {
             simulator: true,
@@ -270,33 +440,46 @@ fn prepare_for(calls: bool, mut stage: impl FnMut(&str) -> Result<()>) -> Result
         &root().join("apple/development/app.contract"),
         BuildAction::Link,
     )?;
+    let link = step(
+        LINK,
+        BuildStatus::Rebuilt,
+        format!("no prebuilt host at catalogue key {key}"),
+    );
     for file in ["hello.plan", "hello.sites", "hello.selections"] {
         fs::remove_file(product.bundle.join(file)).map_err(|e| e.to_string())?;
     }
     resident::copy(&product.bundle, &pending.join("Hello.app"))?;
     fs::copy(work.join("link.map"), pending.join("link.map")).map_err(|e| e.to_string())?;
     fs::write(
-        pending.join("executable.sha256"),
+        pending.join(CHECKSUM),
         digest(&fs::read(&product.executable).map_err(|e| e.to_string())?),
     )
     .map_err(|e| e.to_string())?;
     // A source edit during construction cannot publish an executable under an earlier key.
-    if identity()? != key {
+    if identity()?.key != key {
         return Err("development host inputs changed during rebuild; retry open ios".into());
     }
     fs::rename(&pending, &host).map_err(|e| e.to_string())?;
-    Ok(host)
+
+    Ok(Prepared {
+        host,
+        key,
+        selection: recipe.selection(sdk),
+        steps: [archive, link],
+    })
 }
 
-pub(super) fn stamp(session: &str, out: &Path, source: &Path) -> Result<Product> {
-    stamp_with(session, out, source, |_| Ok(()))
+pub(super) fn stamp(session: &str, out: &Path, source: &Path) -> Result<Publication> {
+    stamp_with(session, Output::claim(out)?, source, |_| Ok(()), None, None)
 }
 pub(super) fn stamp_with(
     session: &str,
-    out: &Path,
+    output: Output<'_>,
     source: &Path,
     mut stage: impl FnMut(&str) -> Result<()>,
-) -> Result<Product> {
+    previous: Option<&Publication>,
+    input: Option<BuildInput>,
+) -> Result<Publication> {
     let app = source.parent().ok_or("app source needs a directory")?;
     resident::Resident::check(session, app)?;
     let manifest = contract::Manifest::read(app)?;
@@ -308,28 +491,40 @@ pub(super) fn stamp_with(
     let vector_data = exact_vector::bake(&plan)?;
     let bytes = plan.encode();
     let calls = !Interim::app_sources(&bytes)?.is_empty();
-    let host = prepare_for(calls, &mut stage)?;
+    let mut plan_step = step(
+        "hello.plan",
+        BuildStatus::Rebuilt,
+        if input.is_some() {
+            "compiled the edited app input"
+        } else {
+            "compiled the app publication"
+        },
+    );
+    plan_step.inputs.extend(input);
+    let prepared = prepare_for(calls, &mut stage)?;
+    let mut steps = Vec::with_capacity(5);
+    steps.push(plan_step);
+    steps.extend(prepared.steps);
     stage("bundle assembly")?;
-    fs::create_dir_all(out).map_err(|e| e.to_string())?;
+    let out = output.path;
     let bundle = out.join("Hello.app");
     if bundle.exists() {
         fs::remove_dir_all(&bundle).map_err(|e| e.to_string())?;
     }
-    resident::copy(&host.join("Hello.app"), &bundle)?;
-    fs::copy(host.join("link.map"), out.join("link.map")).map_err(|e| e.to_string())?;
+    resident::copy(&prepared.host.join("Hello.app"), &bundle)?;
+    fs::copy(prepared.host.join("link.map"), out.join("link.map")).map_err(|e| e.to_string())?;
     let identifier = format!("org.exact.skeleton.{}.development.{session}", manifest.id);
-    fs::write(
-        bundle.join("Info.plist"),
-        plist_with_network(&identifier, &manifest.name, true),
-    )
-    .map_err(|e| e.to_string())?;
+    let plist = plist_with_network(&identifier, &manifest.name, true);
+    fs::write(bundle.join("Info.plist"), &plist).map_err(|e| e.to_string())?;
     fs::write(bundle.join("hello.plan"), &bytes).map_err(|e| e.to_string())?;
     fs::write(bundle.join("vectors.bin"), vector_data).map_err(|e| e.to_string())?;
-    fs::write(
-        bundle.join("hello.sites"),
-        map.development_table(&bytes, app)?,
-    )
-    .map_err(|e| e.to_string())?;
+    let sites = map.development_table(&bytes, app)?;
+    // XST carries the plan digest in its header.
+    let key = format!(
+        "{:x}",
+        sha2::digest::Output::<Sha256>::from_slice(&sites[4..36])
+    );
+    fs::write(bundle.join("hello.sites"), sites).map_err(|e| e.to_string())?;
     fs::write(
         bundle.join("hello.selections"),
         map.selection_table(&bytes, app)?,
@@ -338,6 +533,11 @@ pub(super) fn stamp_with(
     if app.join("assets").is_dir() {
         resident::copy(&app.join("assets"), &bundle.join("assets"))?;
     }
+    steps.push(step(
+        "bundle assembly",
+        BuildStatus::Rebuilt,
+        "stamped the app into the resident bundle",
+    ));
     run(
         "/usr/bin/codesign",
         &[
@@ -347,6 +547,11 @@ pub(super) fn stamp_with(
             bundle.display().to_string(),
         ],
     )?;
+    steps.push(step(
+        "signing",
+        BuildStatus::Rebuilt,
+        "signed the assembled bundle ad hoc",
+    ));
     let executable = bundle.join("Hello");
     let executable_bytes = fs::metadata(&executable).map_err(|e| e.to_string())?.len();
     let ledger = ledger::of_bundle(&out.join("link.map"), &bundle, &executable)?;
@@ -364,11 +569,27 @@ pub(super) fn stamp_with(
         serde_json::to_vec_pretty(&product).map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())?;
-    Ok(product)
+    let record = BuildRecord {
+        target: "ios/publication".into(),
+        key,
+        previous_key: previous.map(|publication| publication.build().key.clone()),
+        steps,
+        publication: Some(BuildPublication {
+            selection: prepared.selection,
+            cache_key: prepared.key,
+            executable_bytes,
+            bundle_bytes,
+            open_reused: None,
+            reinstalled: false,
+            plan_replaced_in_place: None,
+            live_plan_revision: None,
+        }),
+    };
+    Ok(Publication::new(product, record, output))
 }
 
 fn validate(host: &Path, key: &str) -> Result<()> {
-    let expected = fs::read_to_string(host.join("executable.sha256"))
+    let expected = fs::read_to_string(host.join(CHECKSUM))
         .map_err(|e| format!("prebuilt host {key}: {e}; remove this cache entry and rebuild"))?;
     let actual = digest(&fs::read(host.join("Hello.app/Hello")).map_err(|e| e.to_string())?);
     if expected != actual {

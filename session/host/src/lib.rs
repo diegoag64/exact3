@@ -23,6 +23,8 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, BufRead};
 mod build;
 mod launch;
+#[cfg(not(target_os = "ios"))]
+pub use build::BuildPublication;
 pub use build::{BuildInput, BuildRecord, BuildStatus, BuildStep};
 pub use launch::{
     edit_token, revision, revision_of, Copy, Hosts, Launch, Launched, StagedStyle, StyleAccepted,

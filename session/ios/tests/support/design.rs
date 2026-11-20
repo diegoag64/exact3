@@ -14,7 +14,7 @@ fn a_publication_folds_colours_and_the_inverse_without_lowering_logic() {
     let original = contract::compile_path(&source).unwrap();
     fs::write(dir.join("hello.plan"), original.encode()).unwrap();
     for value in ["#b91c1c", "#1d4ed8"] {
-        let (text, bytes) = prepare(&dir, &source, None, "ink", value).unwrap();
+        let (text, bytes, _) = prepare(&dir, &source, None, "ink", value).unwrap();
         let rebuilt =
             contract::with_design_text(&source.with_extension("forma"), text.clone(), || {
                 contract::compile_path(&source)

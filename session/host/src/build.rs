@@ -1,20 +1,57 @@
-//! A publication's existing key and the work its carrier actually performed.
+//! Build decisions for a host publication.
 use serde::{Deserialize, Serialize};
+#[cfg(not(target_os = "ios"))]
+use std::collections::BTreeMap;
 use std::fmt::{self, Display, Formatter};
 
+/// The host target, current and previous publication keys, and the reuse or rebuild steps
+/// the build took. A step carries its reason and any changed inputs known at the decision,
+/// with the old source range where available. A recorded product also carries the selected
+/// catalogue and build recipe (features, flag selections, SDK, deployment target and mode),
+/// cache key and output bytes. Web leaves the product details and step
+/// reasons empty and reports its publication receipt key and changed source ranges.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BuildRecord {
     pub target: String,
-    /// The publication receipt's input key, never another cache key.
+    /// The web publication receipt key or the iOS plan digest.
     pub key: String,
     pub previous_key: Option<String>,
     pub steps: Vec<BuildStep>,
+    // Product build details stay in the desktop carrier.
+    #[cfg(not(target_os = "ios"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publication: Option<BuildPublication>,
+}
+#[cfg(not(target_os = "ios"))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuildPublication {
+    /// The build tool's recipe selections. The Swift entry lists the switches the tool
+    /// chose. The Rust entry gives its configured `build.rustflags` fragment.
+    pub selection: BTreeMap<String, String>,
+    pub cache_key: String,
+    pub executable_bytes: u64,
+    pub bundle_bytes: u64,
+    /// Whether the last accepted open reused the running publication.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_reused: Option<bool>,
+    /// Whether the current install restored a previously built publication.
+    #[serde(default)]
+    pub reinstalled: bool,
+    /// The input that last replaced this publication's running plan in place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_replaced_in_place: Option<BuildInput>,
+    /// The applied revision at which the latest replacement took effect on this installation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_plan_revision: Option<u64>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BuildStep {
     pub name: String,
     pub status: BuildStatus,
     pub inputs: Vec<BuildInput>,
+    #[cfg(not(target_os = "ios"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -25,8 +62,30 @@ pub enum BuildStatus {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BuildInput {
     pub file: String,
-    /// The changed old source range, one-based, end exclusive; absent for binary inputs.
+    /// A range in the source immediately before this edit. Lines and byte columns are
+    /// one-based, and the end is exclusive.
+    /// Absent when the edit has no old range.
     pub range: Option<[u32; 4]>,
+}
+impl Display for BuildInput {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "input {}", self.file)?;
+        if let Some([line, col, end_line, end_col]) = self.range {
+            return write!(
+                f,
+                ":{line}:{col}-{end_line}:{end_col} changed (source before this edit)"
+            );
+        }
+        write!(f, " changed")
+    }
+}
+impl BuildStep {
+    fn reason(&self) -> Option<&str> {
+        #[cfg(not(target_os = "ios"))]
+        return self.reason.as_deref();
+        #[cfg(target_os = "ios")]
+        None
+    }
 }
 impl Display for BuildRecord {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
@@ -39,21 +98,48 @@ impl Display for BuildRecord {
         if let Some(key) = &self.previous_key {
             writeln!(f, "  previous key {key}")?;
         }
+        #[cfg(not(target_os = "ios"))]
+        if let Some(publication) = &self.publication {
+            for (name, value) in &publication.selection {
+                writeln!(f, "  {name} {value}")?;
+            }
+            writeln!(f, "  cache key {}", publication.cache_key)?;
+            writeln!(
+                f,
+                "  bundle {} bytes, executable {} bytes",
+                publication.bundle_bytes, publication.executable_bytes
+            )?;
+            if let Some(reused) = publication.open_reused {
+                let action = if reused {
+                    "open reused the running publication"
+                } else {
+                    "opened the publication"
+                };
+                writeln!(f, "  {action}")?;
+            }
+            if publication.reinstalled {
+                writeln!(f, "  reinstalled the publication")?;
+            }
+            if let Some(input) = &publication.plan_replaced_in_place {
+                writeln!(f, "  plan replaced in place\n    {input}")?;
+            }
+            if let Some(revision) = publication.live_plan_revision {
+                writeln!(f, "  live plan applied revision {revision}")?;
+            }
+        }
         for step in &self.steps {
             let status = match step.status {
                 BuildStatus::Rebuilt => "rebuilt",
                 BuildStatus::Reused => "reused",
             };
             writeln!(f, "  step {} {status}", step.name)?;
-            if step.status == BuildStatus::Rebuilt && step.inputs.is_empty() {
+            if let Some(reason) = step.reason() {
+                writeln!(f, "    {reason}")?;
+            } else if step.status == BuildStatus::Rebuilt && step.inputs.is_empty() {
                 writeln!(f, "    input absent")?;
             }
             for input in &step.inputs {
-                write!(f, "    input {}", input.file)?;
-                if let Some([line, col, end_line, end_col]) = input.range {
-                    write!(f, ":{line}:{col}-{end_line}:{end_col}")?;
-                }
-                writeln!(f, " changed")?;
+                writeln!(f, "    {input}")?;
             }
         }
         Ok(())

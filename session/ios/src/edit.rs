@@ -1,8 +1,8 @@
 use super::*;
-use exact_session::edit::{apply, Refusal};
+use exact_session::edit::{apply_with_span, Refusal};
 #[cfg(test)]
 use exact_session_host::Verdict;
-use exact_session_host::{Applied, ReplayDrafts, StagedStyle, StyleAccepted};
+use exact_session_host::{Applied, BuildInput, ReplayDrafts, StagedStyle, StyleAccepted};
 
 fn edit_refusal(id: exact_diag::Id, reason: impl Into<String>) -> Box<Diagnostic> {
     Box::new(Diagnostic::new(id, reason).fix(Fix::command(
@@ -18,29 +18,14 @@ impl Ios {
     }
 
     pub(super) fn relaunch(&mut self) -> Result<Answered, String> {
-        let design = self.private_source().with_extension("forma");
-        let saved = match fs::read(&design) {
-            Ok(bytes) => Some(bytes),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(format!("reset app.forma: {e}")),
-        };
-        checked(self.product.reset())?;
-        let journal = std::mem::take(&mut self.journal);
-        if let Err(error) = self.stop() {
-            self.journal = journal;
-            let restored = match saved {
-                Some(bytes) => fs::write(&design, bytes),
-                None if design.exists() => fs::remove_file(&design),
-                None => Ok(()),
-            };
-            restored.map_err(|e| format!("{error}; restore design: {e}"))?;
-            return Err(error);
-        }
+        self.stop()?;
+        let answer = self.reinstall(None)?;
+        self.journal.clear();
         self.source = None;
         self.design = None;
         self.kept_publications.clear();
         self.restored_capabilities.clear();
-        self.reinstall(None)
+        Ok(answer)
     }
 
     pub(super) fn edit_style<T>(
@@ -71,7 +56,7 @@ impl Ios {
                 ));
             }
         }
-        let (text, _) = apply(&before, test_id, property, value).map_err(|r| {
+        let (text, _, at) = apply_with_span(&before, test_id, property, value).map_err(|r| {
             let id = if matches!(r, Refusal::Target(_)) {
                 ids::SESSION_NO_TARGET
             } else {
@@ -81,8 +66,12 @@ impl Ios {
         })?;
         #[cfg(test)]
         self.count_edit_work("builds", 1);
+        let change = (before != text).then(|| BuildInput {
+            file: "app.contract".into(),
+            range: Some([at.line, at.col, at.line, at.end_col]),
+        });
         let product = self
-            .replacement(&source, Some(&text), self.design.as_deref())
+            .replacement(&source, Some(&text), self.design.as_deref(), change)
             .map_err(|e| edit_refusal(ids::SESSION_REFUSED, e))?;
         let answer = self.replay_edit(product, &record, accept)?;
         self.source = Some(text);
@@ -100,16 +89,23 @@ impl Ios {
             .map(|text| (source.clone(), text))
             .into_iter()
             .collect::<Vec<_>>();
-        let active = self.active.as_ref().unwrap_or(&self.product);
-        let (text, publication) = contract::with_contract_texts(overlay, || {
+        let active = self.publication();
+        let (text, publication, change) = contract::with_contract_texts(overlay, || {
             design::prepare(&active.bundle, &source, self.design.as_deref(), name, value)
         })
         .map_err(|e| edit_refusal(ids::SESSION_REFUSED, e))?;
-        if let Some(publication) = publication {
+        if let (Some(publication), Some(input)) = (publication, &change) {
             let revision = self.at.applied;
             #[cfg(test)]
             if self.seed == "reload-kept" {
-                let product = self.product.edit(name, value).map_err(refused)?;
+                let product = self
+                    .replacement(
+                        &source,
+                        self.source.as_deref(),
+                        Some(&text),
+                        Some(input.clone()),
+                    )
+                    .map_err(refused)?;
                 self.restart(Some(product)).map_err(refused)?;
                 let pending = self.play(&self.journal.clone(), |_, _, _| Ok(()))?;
                 self.adopt_calls(pending);
@@ -119,14 +115,19 @@ impl Ios {
             let answer = self.exchange_wire(&wire)?;
             if self.at.applied > revision || self.seed == "reload-kept" {
                 if self.seed != "reload-kept" {
-                    self.kept_publications.push((self.journal.len(), wire));
+                    self.kept_publications.push(KeptPublication {
+                        point: self.journal.len(),
+                        wire,
+                        input: input.clone(),
+                        applied_revision: self.at.applied,
+                    });
                 }
                 self.design = Some(text);
                 return Ok(answer);
             }
         }
         let product = self
-            .replacement(&source, self.source.as_deref(), Some(&text))
+            .replacement(&source, self.source.as_deref(), Some(&text), change)
             .map_err(|e| edit_refusal(ids::SESSION_REFUSED, e))?;
         let answer = self.replay_edit(product, &record, |_, answer, _| Ok(answer))?;
         self.design = Some(text);
@@ -138,9 +139,10 @@ impl Ios {
         source: &Path,
         typed: Option<&str>,
         design: Option<&str>,
-    ) -> Result<build::Product, String> {
+        change: Option<BuildInput>,
+    ) -> Result<Publication, String> {
         let launched = &self.product.identifier;
-        let active = self.active.as_ref().unwrap_or(&self.product);
+        let active = self.publication();
         let session = if active.identifier == *launched {
             if launched.ends_with(".edit-a") {
                 "edit-b"
@@ -159,7 +161,7 @@ impl Ios {
             .into_iter()
             .collect();
         contract::with_contract_texts(overlay, || {
-            let stamp = || checked(build::build_resident_from(session, &out, source));
+            let stamp = || checked(active.replace(session, &out, source, change));
             match design {
                 Some(text) => contract::with_design_text(
                     &source.with_extension("forma"),
@@ -204,7 +206,7 @@ impl Ios {
     /// Keep the old process and stream until the candidate satisfies the edit's commit.
     fn replay_edit<T>(
         &mut self,
-        product: build::Product,
+        product: Publication,
         record: &Record,
         accept: impl FnOnce(&mut Self, Answered, replay::Reached) -> Result<T, Box<Diagnostic>>,
     ) -> Result<T, Box<Diagnostic>> {
@@ -216,16 +218,11 @@ impl Ios {
         }
         #[cfg(test)]
         self.count_edit_work("installs", 1);
+        let previous_id = self.publication().identifier.clone();
         let device = self
             .device
             .as_mut()
             .ok_or_else(|| refused("device closed"))?;
-        let previous_id = self
-            .active
-            .as_ref()
-            .unwrap_or(&self.product)
-            .identifier
-            .clone();
         let candidate_id = product.identifier.clone();
         checked(device.install(&product)).map_err(refused)?;
         let socket = self.socket.with_extension(
@@ -356,6 +353,8 @@ impl Ios {
             });
         }
         self.retiring = Some((previous_id, pid));
+        self.open_reused = None;
+        self.reinstalled = false;
         self.kept_publications.clear();
         self.restored_capabilities.clear();
         // The source and the accepted process are already committed. Keep the old slot

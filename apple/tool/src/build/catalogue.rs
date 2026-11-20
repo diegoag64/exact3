@@ -39,6 +39,7 @@ fn input_key(simulator: bool) -> Result<String> {
         target(simulator),
         |path| fs::read(path),
     )
+    .map(|identity| identity.key)
 }
 
 fn directory(simulator: bool, key: &str) -> PathBuf {
@@ -103,7 +104,7 @@ pub(super) fn prepare(simulator: bool) -> Result<()> {
     let pending = path.with_extension(format!("building-{}", std::process::id()));
     fs::create_dir(&pending).map_err(|e| e.to_string())?;
     let _cleanup = prebuilt::Building(pending.clone());
-    for archive in super::prebuild_piece(simulator, false, false)? {
+    for archive in super::prebuild_piece(simulator)? {
         let relative = archive
             .strip_prefix(root().join(SKELIOS))
             .map_err(|e| e.to_string())?;
@@ -124,6 +125,31 @@ pub(super) fn prepare(simulator: bool) -> Result<()> {
 
 pub(super) fn compile(args: &[String]) -> Result<PathBuf> {
     run("cargo", args)?;
+    archive_path(args)
+}
+
+pub(super) fn compile_resident(args: &mut Vec<String>) -> Result<bool> {
+    let archive = archive_path(args)?;
+    args.push("--message-format=json".into());
+    let matches = |message: &serde_json::Value| {
+        message["reason"] == "compiler-artifact"
+            && message["filenames"].as_array().is_some_and(|names| {
+                names
+                    .iter()
+                    .any(|name| name.as_str().map(Path::new) == Some(&archive))
+            })
+    };
+    run("cargo", args)?
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .find(matches)
+        .and_then(|message| message["fresh"].as_bool())
+        .ok_or_else(|| {
+            "Cargo did not report the selected resident archive; rebuild the iOS catalogue".into()
+        })
+}
+
+fn archive_path(args: &[String]) -> Result<PathBuf> {
     let flag = |name| {
         args.windows(2)
             .find(|pair| pair[0] == name)

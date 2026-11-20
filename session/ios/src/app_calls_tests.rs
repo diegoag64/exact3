@@ -58,6 +58,9 @@ fn resident_app_calls() {
             "pending follow-up after replacement",
             adopt_pending_follow_up,
         ),
+        ("exited listener", |host, _| {
+            crate::typed_tests::exited_listener_refuses_build_and_reads(host);
+        }),
     ];
     let mut failed = Vec::new();
     for (index, &(name, check)) in cases.iter().enumerate() {
@@ -80,6 +83,13 @@ fn ordered_answers(host: &mut Ios, _scratch: &caltrain::Scratch) {
         host.exchange(&Record::Open("/".into())),
         Ok(Answered::Opened(Ok(_)))
     ));
+    let Ok(Answered::Build(build)) = host.send(Record::Build).result else {
+        panic!("the calling resident did not answer why");
+    };
+    let selection = build.publication.unwrap().selection;
+    assert_eq!(selection["catalogue"], "rust-app-calls");
+    assert_eq!(selection["rust features"], "app-calls");
+    assert!(selection["swift flag selection"].contains("-D APP_CALLS"));
     shown(host, "first", "Waiting");
     shown(host, "next", "Finding nearest");
     let opened = calls(host, None);

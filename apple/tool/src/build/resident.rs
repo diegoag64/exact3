@@ -1,17 +1,8 @@
-//! Stamp one cached host and retain its launch design.
+//! Stamp one cached host from a private copy of the app.
 use super::*;
-pub struct Resident {
-    launched: Product,
-    source: PathBuf,
-    design: Option<String>,
-    session: String,
-}
-impl std::ops::Deref for Resident {
-    type Target = Product;
-    fn deref(&self) -> &Product {
-        &self.launched
-    }
-}
+use publication::Output;
+pub use publication::Publication;
+pub struct Resident;
 impl Resident {
     pub fn app_sources(bytes: &[u8]) -> Result<Vec<String>> {
         Ok(exact_engine_interim::Interim::app_sources(bytes)?)
@@ -27,7 +18,7 @@ impl Resident {
         reject_swift(app, app)?;
         Ok(())
     }
-    pub fn launch(session: &str, out: &Path, app: &Path) -> Result<Self> {
+    pub fn launch(session: &str, out: &Path, app: &Path) -> Result<Publication> {
         Self::launch_with(session, out, app, |_| Ok(()))
     }
     pub fn launch_with(
@@ -35,45 +26,16 @@ impl Resident {
         out: &Path,
         app: &Path,
         stage: impl FnMut(&str) -> Result<()>,
-    ) -> Result<Self> {
+    ) -> Result<Publication> {
         Self::check(session, app)?;
+        let output = Output::claim(out)?;
         let source = out.join("source/app.contract");
         if source.parent().unwrap().exists() {
             fs::remove_dir_all(source.parent().unwrap()).map_err(|e| e.to_string())?;
         }
         copy(app, source.parent().unwrap())?;
-        let design = match fs::read_to_string(source.with_extension("forma")) {
-            Ok(text) => Some(text),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e.to_string().into()),
-        };
-        let launched = prebuilt::stamp_with(session, out, &source, stage)?;
-        Ok(Self {
-            launched,
-            source,
-            design,
-            session: session.into(),
-        })
+        prebuilt::stamp_with(session, output, &source, stage, None, None)
     }
-    pub fn reset(&mut self) -> Result<()> {
-        if let Some(design) = &self.design {
-            fs::write(self.source.with_extension("forma"), design).map_err(|e| e.to_string())?;
-        }
-        Ok(())
-    }
-    pub fn edit(&mut self, name: &str, value: &str) -> std::result::Result<Product, String> {
-        let mut product = None;
-        contract::forma_params::edit_design_token(&self.source, name, value, |_, _| {
-            let out = self.source.parent().unwrap().with_file_name("edited");
-            product =
-                Some(self::product(&self.session, &out, &self.source).map_err(|e| e.to_string())?);
-            Ok(())
-        })?;
-        product.ok_or("the compiler published no product; rebuild the app".into())
-    }
-}
-fn product(session: &str, out: &Path, source: &Path) -> Result<Product> {
-    prebuilt::stamp(session, out, source)
 }
 pub(super) fn copy(from: &Path, to: &Path) -> Result<()> {
     fs::create_dir_all(to).map_err(|e| e.to_string())?;

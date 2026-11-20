@@ -37,7 +37,7 @@ impl Host for Audited {
         let closing = record == Record::Close;
         let restarting = record == Record::Relaunch;
         if restarting {
-            let active = self.host.active.as_ref().unwrap_or(&self.host.product);
+            let active = self.host.publication();
             let documents = self
                 .host
                 .device

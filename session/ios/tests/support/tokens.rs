@@ -158,7 +158,10 @@ fn token_product_round_trip_and_three_seeds() {
             let product = contract::with_design_text(
                 &source.with_extension("forma"),
                 host.design.clone().unwrap(),
-                || build::build_resident_from(&name, &root.join("comparison"), &source),
+                || {
+                    host.publication()
+                        .replace(&name, &root.join("comparison"), &source, None)
+                },
             )
             .unwrap();
             let mut journal = host.journal.clone();
@@ -183,6 +186,10 @@ fn token_product_round_trip_and_three_seeds() {
             eprintln!("seed {seed} refused: {faults:?}");
         }
         assert_eq!(fs::read(&app).unwrap(), launched);
+        assert_eq!(
+            fs::read(root.join(&name).join("source/app.forma")).unwrap(),
+            launched
+        );
         send(&mut host, Record::Close);
         drop(host);
         fs::remove_dir_all(root).unwrap();

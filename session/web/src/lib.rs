@@ -236,6 +236,7 @@ impl Web {
                 name: "publication".into(),
                 status: exact_session_host::BuildStatus::Reused,
                 inputs: vec![],
+                reason: None,
             }];
             self.opened = false;
             self.design.reset();

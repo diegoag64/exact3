@@ -178,6 +178,7 @@ fn build_target_transport_preserves_its_record_and_refuses_another_target() {
                     .into(),
                     key: "a".repeat(64),
                     previous_key: Some("b".repeat(64)),
+                    publication: None,
                     steps: vec![BuildStep {
                         name: "publication".into(),
                         status: BuildStatus::Rebuilt,
@@ -185,6 +186,7 @@ fn build_target_transport_preserves_its_record_and_refuses_another_target() {
                             file: "app.contract".into(),
                             range: Some([6, 1, 6, 2]),
                         }],
+                        reason: None,
                     }],
                 };
                 Ok(Box::new(RecordedHost {

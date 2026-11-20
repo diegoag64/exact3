@@ -15,6 +15,8 @@ enum Outcome {
     Clock(f64),
     Cancelled(Vec<Ticket>),
     Reply,
+    #[cfg(test)]
+    Build,
 }
 
 impl Outcome {
@@ -43,6 +45,17 @@ impl Outcome {
 pub(super) enum Entry {
     Record(Recorded),
     AppCall(Call<CapabilityInfo>, Reply, Verdict),
+}
+
+#[cfg(test)]
+impl Entry {
+    pub(super) fn journaled_build() -> Self {
+        Self::Record(Recorded {
+            record: Record::Build,
+            outcome: Outcome::Build,
+            request: None,
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -101,6 +114,11 @@ impl Ios {
     pub(super) fn record_event(&mut self, mut record: Record) -> Result<Answered, Box<Diagnostic>> {
         if matches!(record, Record::Open(_)) {
             let answer = self.open_event(&record)?;
+            if matches!(answer, Answered::Opened(Ok(_))) {
+                // A style or token replay presents the accepted candidate before any new open.
+                let already_presented = self.active.is_some() && !self.reinstalled;
+                self.open_reused = Some(self.open_reused.is_some() || already_presented);
+            }
             self.remember_event(record, &answer, None);
             return Ok(answer);
         }
@@ -146,7 +164,7 @@ impl Ios {
             if self.seed == "leaves-refused-open" {
                 return answer;
             }
-            if error.id == ids::SESSION_REFUSED.name {
+            if error.id == ids::SESSION_REFUSED.name && self.stream.is_some() {
                 if let Err(recovery) = self.restore_open(previous) {
                     self.stream = None;
                     self.at = at;
@@ -244,7 +262,7 @@ impl Ios {
     fn play_events(
         &mut self,
         journal: &[Entry],
-        publications: &[(usize, Value)],
+        publications: &[KeptPublication],
         mut after: impl FnMut(&mut Self, &Record, &Answered) -> Result<(), Box<Diagnostic>>,
     ) -> Result<PendingCalls, Box<Diagnostic>> {
         let mut publications = publications.iter().peekable();
@@ -256,8 +274,8 @@ impl Ios {
                     self.play_call(call, reply, *verdict, &mut calls)?;
                 }
             }
-            while let Some((_, wire)) = publications.next_if(|(point, _)| *point == index + 1) {
-                let answer = self.exchange_wire(wire)?;
+            while let Some(kept) = publications.next_if(|kept| kept.point == index + 1) {
+                let answer = self.exchange_wire(&kept.wire)?;
                 if !matches!(answer, Answered::TokenSet(Applied::Kept)) {
                     return Err(refused(
                         "replay did not restore the accepted token publication",

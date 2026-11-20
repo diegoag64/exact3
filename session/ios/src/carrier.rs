@@ -98,9 +98,13 @@ impl Ios {
         let deliver = matches!(request, AppCallRequest::Deliver { .. });
         let inspect = matches!(request, AppCallRequest::Inspect);
         self.call_cursor.pending = Some(request);
-        let answer = self
-            .read_call(&wire, seq)
-            .or_else(|_| self.read_call(&wire, seq))?;
+        let answer = self.read_call(&wire, seq).or_else(|error| {
+            if self.stream.is_some() {
+                self.read_call(&wire, seq)
+            } else {
+                Err(error)
+            }
+        })?;
         let (received, at, batch) = match answer {
             CallResponse::Batch { seq, at, batch } => (seq, at, batch),
             CallResponse::Rejected { error, .. } => {
@@ -153,14 +157,10 @@ impl Ios {
             }
         })();
         if let Err(error) = &result {
-            if matches!(
-                error.kind(),
-                ErrorKind::BrokenPipe
-                    | ErrorKind::ConnectionReset
-                    | ErrorKind::UnexpectedEof
-                    | ErrorKind::TimedOut
-                    | ErrorKind::WouldBlock
-            ) {
+            if listener_disconnected(error.kind())
+                || matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock)
+            {
+                self.stream = None;
                 let stream = UnixStream::connect(&self.socket).map_err(refused)?;
                 stream
                     .set_read_timeout(Some(Duration::from_secs(15)))

@@ -58,6 +58,24 @@ fn seeded_typed_replay_abort_preserves_the_live_session() {
     assert!(matches!(&before.result, Ok(Answered::Style(Some(value))) if value == "8px"));
     let requests = host.send(Record::Requests);
     assert!(matches!(&requests.result, Ok(Answered::Requests(rows)) if !rows.is_empty()));
+    let query = |host: &mut Ios, journal: bool| {
+        let checkpoint = (host.at, host.journal.len());
+        let answer = host.send(Record::Build);
+        assert!(matches!(answer.result, Ok(Answered::Build(_))));
+        if journal {
+            host.journal.push(replay::Entry::journaled_build());
+        }
+        ((host.at, host.journal.len()) == checkpoint)
+            .then(|| serde_json::to_value(answer).unwrap())
+            .ok_or("Record::Build advanced the iOS host journal")
+    };
+    let build = query(&mut host, false).unwrap();
+    assert_eq!(
+        query(&mut host, true).unwrap_err(),
+        "Record::Build advanced the iOS host journal"
+    );
+    assert_eq!(host.journal.pop(), Some(replay::Entry::journaled_build()));
+    eprintln!("journaled build query seed refused");
     let pid = host.pid;
     let records = host.journal.clone();
     let witness = host.lease.with_file_name("witness");
@@ -69,6 +87,10 @@ fn seeded_typed_replay_abort_preserves_the_live_session() {
     let invalid = host.send(edit("not-found", "gap", "red"));
     assert_eq!(invalid.result.unwrap_err().id, "session.refused");
     assert_eq!(invalid.at, before.at);
+    assert_eq!(
+        serde_json::to_value(host.send(Record::Build)).unwrap(),
+        build
+    );
     host.seed = "abort-after-replayed-input".into();
     let aborted = host.send(edit("not-found", "gap", "16"));
     let error = aborted.result.unwrap_err().message;
@@ -87,6 +109,10 @@ fn seeded_typed_replay_abort_preserves_the_live_session() {
         "an aborted candidate overwrote the previous input witness"
     );
     assert!(!host.lease.with_file_name("witness-1").exists());
+    assert_eq!(
+        serde_json::to_value(host.send(Record::Build)).unwrap(),
+        build
+    );
 
     assert_eq!(
         serde_json::to_value(host.send(read.clone())).unwrap(),
@@ -106,6 +132,136 @@ fn seeded_typed_replay_abort_preserves_the_live_session() {
     assert_ne!(host.witness, witness);
     assert_eq!(fs::read_to_string(&host.witness).unwrap(), delivered);
     assert!(!witness.exists());
+    assert!(host.send(Record::Close).result.is_ok());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+#[ignore = "reads why before and after a native replay abort"]
+fn why_preserves_the_publication_on_a_replay_abort() {
+    use exact_session::{
+        api::{Answer as Said, Op, Why},
+        client::Client,
+        Hosts,
+    };
+
+    let root = std::env::temp_dir().join(format!("ex-ios-why-abort-{}", std::process::id()));
+    let app = stage_notes(&root);
+    let dir = exact_session::default_dir(&app).unwrap();
+    let source = app.clone();
+    let hosts = Hosts::default().carrier_with_staged_style(
+        "ios",
+        std::sync::Arc::new(|app, dir| {
+            let mut host = Ios::launch_at(app, dir)?;
+            host.seed = "abort-after-replayed-input".into();
+            Ok(Box::new(host))
+        }),
+    );
+    let started = exact_session::start_for(
+        Some(&app),
+        &dir,
+        move || exact_session::interim(&source),
+        hosts,
+    )
+    .unwrap();
+    assert!(matches!(started, exact_session::Started::New(_)));
+    struct Session(PathBuf);
+    impl Drop for Session {
+        fn drop(&mut self) {
+            exact_session::close(&self.0).unwrap();
+        }
+    }
+    let session = Session(dir);
+    let client = Client::connect(&session.0).unwrap();
+    let send = |record| {
+        let Said::Host(answer) = client
+            .call(Op::Host {
+                host: "ios".into(),
+                record: serde_json::to_value(record).unwrap(),
+            })
+            .unwrap()
+        else {
+            panic!("expected an iOS host answer");
+        };
+        serde_json::from_value::<Answer>(answer).unwrap()
+    };
+    assert!(matches!(
+        send(Record::Open("/notes/1".into())).result,
+        Ok(Answered::Opened(Ok(_)))
+    ));
+    assert!(matches!(
+        send(Record::Type {
+            test_id: "title".into(),
+            text: "preserve this draft".into(),
+        })
+        .result,
+        Ok(Answered::Input {
+            verdict: exact_session_host::Verdict::Accepted,
+            ..
+        })
+    ));
+    assert!(matches!(
+        send(Record::Open("/nowhere".into())).result,
+        Ok(Answered::Opened(Ok(_)))
+    ));
+    let why = || {
+        let Said::Why(Ok(answer)) = client.call(Op::Why("ios/publication".into())).unwrap() else {
+            panic!("expected the live publication after replay");
+        };
+        let Why::Build(build) = *answer else {
+            panic!("expected an iOS build record");
+        };
+        build
+    };
+    let checkpoint = || {
+        assert!(matches!(send(Record::Url).result, Ok(Answered::Url(_))));
+        client.checkpoint()
+    };
+    let before = (why(), checkpoint());
+    let refused = send(edit("not-found", "gap", "16")).result.unwrap_err();
+    assert!(
+        refused
+            .message
+            .contains("replacement replay aborted after accepted input"),
+        "{refused:?}"
+    );
+    assert_eq!((why(), checkpoint()), before);
+    drop(session);
+    fs::remove_dir_all(root).unwrap();
+}
+
+pub(super) fn exited_listener_refuses_build_and_reads(host: &mut Ios) {
+    assert!(matches!(
+        host.send(Record::Build).result,
+        Ok(Answered::Build(_))
+    ));
+    let pid = host.pid;
+    let journal = host.journal.clone();
+    let at = host.at;
+    host.device.as_mut().unwrap().stop(pid).unwrap();
+
+    let failed = host.send(Record::Url).result.unwrap_err();
+    eprintln!("read after app exit: {}", failed.message);
+    let unavailable = host.send(Record::Build).result;
+    assert!(
+        matches!(&unavailable, Err(error) if error.id == ids::SESSION_WHY_UNANSWERED.name),
+        "why answered for an exited app: {unavailable:?}"
+    );
+    let read = host.send(Record::Url).result.unwrap_err();
+    assert!(read.message.contains("host is closed"), "{read:?}");
+    assert!(host.stream.is_none());
+    assert_eq!(host.pid, pid, "a read relaunched the host");
+    assert_eq!((host.at, &host.journal), (at, &journal));
+}
+
+#[test]
+#[ignore = "terminates its app on a real iOS simulator and reads the carrier"]
+fn an_exited_ios_listener_refuses_why_and_the_next_read() {
+    let root = std::env::temp_dir().join(format!("ex-ios-read-exit-{}", std::process::id()));
+    let app = stage_notes(&root);
+    let mut host = Ios::launch("read-exit", &app, &root).unwrap();
+    opened(&mut host, "/notes/1");
+    exited_listener_refuses_build_and_reads(&mut host);
     assert!(host.send(Record::Close).result.is_ok());
     fs::remove_dir_all(root).unwrap();
 }

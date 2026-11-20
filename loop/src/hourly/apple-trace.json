@@ -729,13 +729,24 @@
   },
   {
     "id": "session-ios-typed-replay",
-    "command": "cargo test -p exact-session-ios --lib -- --ignored --test-threads=1 --exact typed_tests::seeded_horizontal_children_do_not_supply_a_vertical_gap typed_tests::seeded_replay_refuses_changed_reply_request_url_and_work typed_tests::seeded_typed_replay_abort_preserves_the_live_session typed_tests::seeded_typed_replay_does_not_restore_an_unreachable_handle typed_tests::seeded_unrecorded_field_value_refuses_replacement typed_tests::typed_replay_work_reports_awaited_binding_bound",
-    "recording": "d46c7d14fd6b7a3ae12057c0ee79fd168e9aa0df2c2b0ddd40f1efe56e8031f0",
+    "command": "cargo test -p exact-session-ios --lib -- --ignored --test-threads=1 --exact typed_tests::an_exited_ios_listener_refuses_why_and_the_next_read typed_tests::seeded_horizontal_children_do_not_supply_a_vertical_gap typed_tests::seeded_replay_refuses_changed_reply_request_url_and_work typed_tests::seeded_typed_replay_abort_preserves_the_live_session typed_tests::seeded_typed_replay_does_not_restore_an_unreachable_handle typed_tests::seeded_unrecorded_field_value_refuses_replacement typed_tests::typed_replay_work_reports_awaited_binding_bound typed_tests::why_preserves_the_publication_on_a_replay_abort",
+    "recording": "14f84c0dc9fd3f50e44bec000807ce54b5a758dded18679669809c3308d9ddca",
     "writes": [],
     "simctl": [
       "boot",
-      "create"
-    ]
+      "bootstatus",
+      "create",
+      "delete",
+      "get_app_container",
+      "install",
+      "keychain",
+      "launch",
+      "list",
+      "pbcopy",
+      "shutdown",
+      "uninstall"
+    ],
+    "slots": 1
   },
   {
     "id": "apple-tool-publish-simulator",

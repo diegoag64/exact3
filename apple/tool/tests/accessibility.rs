@@ -27,7 +27,7 @@ fn the_product_screen_reads_as_a_hand_built_uikit_screen_through_each_state_chan
     )?;
     let mut device = Simulator::named(&format!("aacc1-access-{}", std::process::id()))?;
     let result = (|| -> Result<()> {
-        for (kind, product) in [("app", &product), ("resident", &resident)] {
+        for (kind, product) in [("app", &product), ("resident", &*resident)] {
             device.install(product)?;
             let out = root().join("target/aacc1-accessibility");
             fs::create_dir_all(&out).map_err(|e| e.to_string())?;
@@ -208,7 +208,7 @@ fn images_and_accessibility_share_the_published_state() -> Result<()> {
     )?;
     let mut device = Simulator::named(&format!("image-accessibility-{}", std::process::id()))?;
     let result = (|| -> Result<()> {
-        for (kind, product) in [("release", &release), ("resident", &resident)] {
+        for (kind, product) in [("release", &release), ("resident", &*resident)] {
             device.install(product)?;
             for seed in if kind == "release" {
                 vec!["control"]

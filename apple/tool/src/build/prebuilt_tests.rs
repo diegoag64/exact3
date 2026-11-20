@@ -118,15 +118,11 @@ fn prebuilt_input_change_rebuilds_and_corruption_is_refused() {
     );
     let seed = root().join(format!("target/prebuilt-corruption-{}", std::process::id()));
     fs::create_dir_all(seed.join("Hello.app")).unwrap();
-    fs::copy(
-        first.join("executable.sha256"),
-        seed.join("executable.sha256"),
-    )
-    .unwrap();
+    fs::copy(first.join(CHECKSUM), seed.join(CHECKSUM)).unwrap();
     let mut bytes = fs::read(first.join("Hello.app/Hello")).unwrap();
     bytes[0] ^= 1;
     fs::write(seed.join("Hello.app/Hello"), bytes).unwrap();
-    let error = validate(&seed, "seeded").unwrap_err().to_string();
+    let error = validate(&seed, "seeded").err().unwrap().to_string();
     assert!(
         error.contains("corrupt") && error.contains("rebuild"),
         "{error}"
@@ -275,4 +271,61 @@ exec /usr/bin/xcrun "$@"
             "{name}: SDK compiler invocations must receive only the row's module cache"
         );
     }
+}
+
+fn catalogue_read_law(seed: bool) -> std::result::Result<(), String> {
+    use std::{cell::RefCell, time::Instant};
+    let base = root().join(format!("target/build-record-reads-{}", std::process::id()));
+    let _cleanup = Building(base.clone());
+    fs::create_dir_all(&base).unwrap();
+    let mut failures = vec![];
+    for size in [8, 64] {
+        let candidates = (0..size)
+            .map(|index| format!("input{index}.rs"))
+            .collect::<Vec<_>>();
+        for file in &candidates {
+            fs::write(base.join(file), file).unwrap();
+        }
+        let files = candidates
+            .iter()
+            .map(|file| format!("{file}\0"))
+            .collect::<String>();
+        for (phase, passes) in [("hit", 1), ("miss", 2)] {
+            let started = Instant::now();
+            let reads = RefCell::new(BTreeMap::<PathBuf, usize>::new());
+            for _ in 0..passes + usize::from(seed) {
+                hash_files(&mut Sha256::new(), &base, &files, |file| {
+                    *reads.borrow_mut().entry(file.to_owned()).or_default() += 1;
+                    fs::read(file)
+                })
+                .unwrap();
+            }
+            let reads = reads.into_inner();
+            let total = reads.values().sum::<usize>();
+            eprintln!(
+                "catalogue {phase} at {size} inputs: {total} reads, {} μs",
+                started.elapsed().as_micros()
+            );
+            if reads.len() != size || reads.values().any(|count| *count != passes) {
+                failures.push(format!(
+                    "{phase} at {size} inputs: {total} reads exceed or miss {}",
+                    size * passes
+                ));
+            }
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n"))
+    }
+}
+
+#[test]
+fn build_record_reads_each_catalogue_input_once_per_identity_pass() {
+    catalogue_read_law(false).unwrap();
+    assert_eq!(
+        catalogue_read_law(true).unwrap_err(),
+        "hit at 8 inputs: 16 reads exceed or miss 8\nmiss at 8 inputs: 24 reads exceed or miss 16\nhit at 64 inputs: 128 reads exceed or miss 64\nmiss at 64 inputs: 192 reads exceed or miss 128"
+    );
 }

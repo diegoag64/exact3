@@ -80,6 +80,16 @@ pub fn apply(
     property: &str,
     value: &str,
 ) -> Result<(String, Vec<String>), Refusal> {
+    apply_with_span(text, test_id, property, value).map(|(after, diff, _)| (after, diff))
+}
+
+/// Apply the edit and return the span of the authored literal in `text`.
+pub fn apply_with_span(
+    text: &str,
+    test_id: &str,
+    property: &str,
+    value: &str,
+) -> Result<(String, Vec<String>, contract_syntax::Span), Refusal> {
     use contract_syntax::{Expr, Node};
     let number = typed(property, value)?;
     let file = contract_syntax::parse(text)
@@ -116,7 +126,7 @@ pub fn apply(
     let edited = format!("{}{number}{}", &line[..from], &line[to..]);
     let diff = vec![format!("-{line}"), format!("+{edited}")];
     lines[at.line as usize - 1] = &edited;
-    Ok((lines.join("\n"), diff))
+    Ok((lines.join("\n"), diff, *at))
 }
 
 /// The edit of the app at `app` (its directory), checked: typed, targeted, and compiled.

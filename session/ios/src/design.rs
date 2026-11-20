@@ -1,5 +1,6 @@
 //! Fold a checked design over the launched plan, without lowering app logic.
 use exact_plan::Plan;
+use exact_session_host::BuildInput;
 use std::{fs, path::Path};
 
 pub fn prepare(
@@ -8,7 +9,7 @@ pub fn prepare(
     current: Option<&str>,
     name: &str,
     value: &str,
-) -> Result<(String, Option<Vec<u8>>), String> {
+) -> Result<(String, Option<Vec<u8>>, Option<BuildInput>), String> {
     let design = source.with_extension("forma");
     let before = match current {
         Some(text) => text.to_owned(),
@@ -45,8 +46,25 @@ pub fn prepare(
     };
     let previous = fold(&before)?;
     let fold = fold(&edited.text)?;
+    let changed = (before != edited.text).then(|| {
+        let range = match edited.inverse.as_slice() {
+            [exact_forma::Op::Restore { line, lines, .. }] => lines.last().map(|last| {
+                [
+                    *line,
+                    1,
+                    *line + lines.len() as u32 - 1,
+                    last.len() as u32 + 1,
+                ]
+            }),
+            _ => None,
+        };
+        BuildInput {
+            file: "app.forma".into(),
+            range,
+        }
+    });
     if fold.tokens == previous.tokens {
-        return Ok((edited.text, None));
+        return Ok((edited.text, None, changed));
     }
     let original = Plan::decode(&fs::read(bundle.join("hello.plan")).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
@@ -63,7 +81,7 @@ pub fn prepare(
                 })
         })
     {
-        return Ok((edited.text, None));
+        return Ok((edited.text, None, changed));
     }
     let mut plan = original.clone();
     let mut values = std::collections::BTreeMap::new();
@@ -84,19 +102,19 @@ pub fn prepare(
             .insert(row.value.0, value.clone())
             .is_some_and(|old| old != value)
         {
-            return Ok((edited.text, None));
+            return Ok((edited.text, None, changed));
         }
     }
     if !moved {
-        return Ok((edited.text, None));
+        return Ok((edited.text, None, changed));
     }
     for (id, value) in values {
         plan.strings.set(id as usize, value);
     }
     if plan.structure() != original.structure() {
-        return Ok((edited.text, None));
+        return Ok((edited.text, None, changed));
     }
-    Ok((edited.text, Some(plan.encode())))
+    Ok((edited.text, Some(plan.encode()), changed))
 }
 
 #[cfg(test)]

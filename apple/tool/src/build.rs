@@ -39,18 +39,12 @@ pub fn catalogue_archive(simulator: bool, directory: &str, piece: &str) -> Resul
         .join(format!("libexact_apple_{piece}.a")))
 }
 
-fn prebuild_piece(simulator: bool, resident: bool, calls: bool) -> Result<Vec<PathBuf>> {
-    let mut archives = if resident {
-        vec![]
-    } else {
-        vectors::prebuild(simulator)?
-    };
-    let target = catalogue::target(simulator);
-    let mut args = strings(&[
+fn rust_archive_args(target: &str, catalogue: &str, package: &str) -> Vec<String> {
+    strings(&[
         "rustc",
         "--locked",
         "-p",
-        "exact-apple-session",
+        package,
         "--release",
         "--lib",
         "--target",
@@ -58,10 +52,16 @@ fn prebuild_piece(simulator: bool, resident: bool, calls: bool) -> Result<Vec<Pa
         "--crate-type",
         "staticlib",
         "--target-dir",
-        "target/skelios/rust",
+        &format!("target/skelios/{catalogue}"),
         "--config",
         "apple/tool/release.toml",
-    ]);
+    ])
+}
+
+fn prebuild_piece(simulator: bool) -> Result<Vec<PathBuf>> {
+    let mut archives = vectors::prebuild(simulator)?;
+    let target = catalogue::target(simulator);
+    let mut args = rust_archive_args(target, "rust", "exact-apple-session");
     let mut typography_args = args.clone();
     let directory = typography_args
         .iter_mut()
@@ -79,46 +79,24 @@ fn prebuild_piece(simulator: bool, resident: bool, calls: bool) -> Result<Vec<Pa
         .unwrap() = "target/skelios/rust-native".into();
     *native_args.last_mut().unwrap() =
         "build.rustflags=['--cfg','exact_typography','--cfg','exact_native']".into();
-    if !resident {
-        let mut admission_args = native_args.clone();
-        *admission_args
-            .iter_mut()
-            .find(|a| a.as_str() == "target/skelios/rust-native")
-            .unwrap() = "target/skelios/rust-admission".into();
-        *admission_args.last_mut().unwrap() =
-            "build.rustflags=['--cfg','exact_typography','--cfg','exact_native','--cfg','exact_scene_admission']".into();
-        for mut args in [native_args, admission_args] {
-            for package in ["transport", "session", "images", "inputs", "image-reports"] {
-                args[3] = format!("exact-apple-{package}");
-                archives.push(catalogue::compile(&args)?);
-            }
-        }
-        for package in ["session", "images", "image-reports"] {
-            typography_args[3] = format!("exact-apple-{package}");
-            archives.push(catalogue::compile(&typography_args)?);
-        }
-    } else {
-        args = native_args;
-        *args
-            .iter_mut()
-            .find(|a| a.as_str() == "target/skelios/rust-native")
-            .unwrap() = format!("target/skelios/{}", prebuilt::archive(calls));
-        let flags = if calls {
-            ",'--cfg','exact_app_calls'"
-        } else {
-            ""
-        };
-        *args.last_mut().unwrap() = format!("build.rustflags=['--cfg','exact_typography','--cfg','exact_native','--cfg','exact_scene_admission','--cfg','exact_vectors','--cfg','exact_vector_images'{flags}]");
-        if calls {
-            args.extend(strings(&["--features", "app-calls"]));
+    let mut admission_args = native_args.clone();
+    *admission_args
+        .iter_mut()
+        .find(|a| a.as_str() == "target/skelios/rust-native")
+        .unwrap() = "target/skelios/rust-admission".into();
+    *admission_args.last_mut().unwrap() =
+        "build.rustflags=['--cfg','exact_typography','--cfg','exact_native','--cfg','exact_scene_admission']".into();
+    for mut args in [native_args, admission_args] {
+        for package in ["transport", "session", "images", "inputs", "image-reports"] {
+            args[3] = format!("exact-apple-{package}");
+            archives.push(catalogue::compile(&args)?);
         }
     }
-    let packages = if resident {
-        &["development"][..]
-    } else {
-        &["images", "inputs", "transport", "session", "image-reports"][..]
-    };
-    for package in packages {
+    for package in ["session", "images", "image-reports"] {
+        typography_args[3] = format!("exact-apple-{package}");
+        archives.push(catalogue::compile(&typography_args)?);
+    }
+    for package in ["images", "inputs", "transport", "session", "image-reports"] {
         args[3] = format!("exact-apple-{package}");
         archives.push(catalogue::compile(&args)?);
     }
@@ -142,12 +120,17 @@ mod images;
 mod paths;
 use paths::source_paths;
 pub mod prebuilt;
+mod publication;
 pub mod resident;
 mod vectors;
-pub fn build_resident(session: &str, out: &Path) -> Result<Product> {
+pub fn build_resident(session: &str, out: &Path) -> Result<resident::Publication> {
     build_resident_from(session, out, &root().join("apps/notes/app.contract"))
 }
-pub fn build_resident_from(session: &str, out: &Path, source: &Path) -> Result<Product> {
+pub fn build_resident_from(
+    session: &str,
+    out: &Path,
+    source: &Path,
+) -> Result<resident::Publication> {
     prebuilt::stamp(session, out, source)
 }
 fn app_product(options: Options, app: &str, transport: bool, unused: bool) -> Result<Product> {
@@ -168,6 +151,21 @@ fn product_directory(name: &str) -> PathBuf {
     }
     root().join(shared)
 }
+const SWIFT_OPTIMIZATION: &str = "-Osize";
+const SWIFT_FRAMEWORKS: &[&str] = &[
+    "-framework",
+    "UIKit",
+    "-framework",
+    "QuartzCore",
+    "-framework",
+    "Security",
+];
+const SWIFT_IMAGES: &[&str] = &["-Xcc", "-DIMAGES"];
+const SWIFT_VECTORS: &[&str] = &["-Xcc", "-DVECTORS"];
+const SWIFT_NATIVE_HINTS: &[&str] = &["-Xcc", "-DNATIVE_HINTS"];
+const SWIFT_SCENE_ADMISSION: &[&str] = &["-Xcc", "-DSCENE_ADMISSION"];
+const SWIFT_OBSERVATION: &[&str] = &["-D", "OBSERVATION"];
+
 enum BuildAction {
     Compile,
     Link,
@@ -295,7 +293,7 @@ fn build_at(
     let bundle = out.join("Hello.app");
     fs::create_dir_all(&bundle).map_err(|e| e.to_string())?;
     let (sdk_name, triple) = match simulator {
-        true => ("iphonesimulator", "arm64-apple-ios16.0-simulator"),
+        true => ("iphonesimulator", prebuilt::TRIPLE),
         false => ("iphoneos", "arm64-apple-ios16.0"),
     };
     let sdk = sdk_tool("xcrun", &strings(&["--sdk", sdk_name, "--show-sdk-path"]))?;
@@ -721,7 +719,7 @@ fn build_at(
         sdk_name,
         "swiftc",
         "-parse-as-library",
-        "-Osize",
+        SWIFT_OPTIMIZATION,
         "-whole-module-optimization",
         "-swift-version",
         "5",
@@ -739,10 +737,10 @@ fn build_at(
         args.extend(["-I".into(), directory.display().to_string()]);
     }
     if images {
-        args.extend(strings(&["-Xcc", "-DIMAGES"]));
+        args.extend(strings(SWIFT_IMAGES));
     }
     if vectors {
-        args.extend(strings(&["-Xcc", "-DVECTORS"]));
+        args.extend(strings(SWIFT_VECTORS));
         let archive = vectors::swift(&out, &sdk, triple, development, swift_cache_root)?;
         if !compile_only {
             args.push(archive.display().to_string());
@@ -750,10 +748,10 @@ fn build_at(
         args.extend(["-I".into(), out.display().to_string()]);
     }
     if native_hints {
-        args.extend(strings(&["-Xcc", "-DNATIVE_HINTS"]));
+        args.extend(strings(SWIFT_NATIVE_HINTS));
     }
     if scene_admission {
-        args.extend(strings(&["-Xcc", "-DSCENE_ADMISSION"]));
+        args.extend(strings(SWIFT_SCENE_ADMISSION));
     }
     if !development {
         args.extend(strings(&["-Xfrontend", "-disable-reflection-metadata"]));
@@ -761,91 +759,75 @@ fn build_at(
             args.extend(strings(&["-Xlinker", "-no_function_starts"]));
         }
     }
-    for (needed, flag) in [
-        (resident.is_some(), "RESIDENT"),
-        (scroll, "SCROLL"),
-        (reports, "REPORTS"),
-        (image_reports, "IMAGE_REPORTS"),
-        (clock, "CLOCK"),
-        (
-            sources.iter().any(|p| p.ends_with("TransportHost.swift")),
-            "TRANSPORT",
-        ),
-        (heading, "HEADING"),
-        (button, "BUTTON"),
-        (field, "FIELD"),
-        (appearance, "APPEARANCE"),
-        (text_styles, "TEXT_STYLES"),
-        (typography, "TYPOGRAPHY"),
-        (native_hints, "NATIVE_HINTS"),
-        (alerts, "ALERTS"),
-        (visual_effects, "VISUAL_STYLE"),
-        (snap, "SNAP"),
-        (nav_chrome, "NAV_CHROME"),
-        (hrefs, "HREFS"),
-        (viewport, "VIEWPORT"),
-        (document_head, "DOCUMENT_HEAD"),
-        (landmarks, "LANDMARKS"),
-        (colour_scopes, "COLOUR_SCOPES"),
-        (
-            development && app == "apple-navigation",
-            "NAVIGATION_ACCEPTANCE",
-        ),
-        (appearance_acceptance, "APPEARANCE_ACCEPTANCE"),
-        (development && app == "apple-tabs", "TABS_ACCEPTANCE"),
-        (development && app == "apple-alerts", "ALERTS_ACCEPTANCE"),
-        (development && app == "apple-fields", "FIELDS_ACCEPTANCE"),
-        (images, "IMAGES"),
-        (image_control_hit, "IMAGE_CONTROL_HIT"),
-        (vectors, "VECTORS"),
-        (
-            vectors && development && app.starts_with("apple-vectors"),
-            "VECTOR_ACCEPTANCE",
-        ),
-        (accessibility, "ACCESSIBILITY"),
-        (
-            simulator && images && accessibility,
-            "IMAGE_ACCESSIBILITY_ACCEPTANCE",
-        ),
-        (
-            accessibility && development && (app == "product-tabs" || resident.is_some()),
-            "ACCESSIBILITY_ACCEPTANCE",
-        ),
-        (
-            images && development && app == "apple-images",
-            "IMAGE_ACCEPTANCE",
-        ),
-        (
-            development && app == "apple-list" && resident.is_none(),
-            "LIST_ACCEPTANCE",
-        ),
-        (navigation, "NAVIGATION"),
-        (routed_paint, "ROUTED_PAINT"),
-        (app == "notes", "NOTES"),
-        (development, "DEVELOPMENT"),
-    ] {
-        let resident_feature = resident.is_some()
-            && !matches!(
-                flag,
-                "NOTES"
-                    | "TRANSPORT"
-                    | "IMAGES"
-                    | "IMAGE_ACCEPTANCE"
-                    | "VECTOR_ACCEPTANCE"
-                    | "ACCESSIBILITY_ACCEPTANCE"
-                    | "LIST_ACCEPTANCE"
-                    | "FIELDS_ACCEPTANCE"
-                    | "ALERTS_ACCEPTANCE"
-                    | "APPEARANCE_ACCEPTANCE"
-                    | "NAVIGATION_ACCEPTANCE"
-                    | "TABS_ACCEPTANCE"
-            );
-        if needed || resident_feature {
-            args.extend(strings(&["-D", flag]));
+    if let Some((_, _, calls)) = resident {
+        args.extend(prebuilt::Recipe::new(calls).swift_defines());
+    } else {
+        for (needed, flag) in [
+            (scroll, "SCROLL"),
+            (reports, "REPORTS"),
+            (image_reports, "IMAGE_REPORTS"),
+            (clock, "CLOCK"),
+            (
+                sources.iter().any(|p| p.ends_with("TransportHost.swift")),
+                "TRANSPORT",
+            ),
+            (heading, "HEADING"),
+            (button, "BUTTON"),
+            (field, "FIELD"),
+            (appearance, "APPEARANCE"),
+            (text_styles, "TEXT_STYLES"),
+            (typography, "TYPOGRAPHY"),
+            (native_hints, "NATIVE_HINTS"),
+            (alerts, "ALERTS"),
+            (visual_effects, "VISUAL_STYLE"),
+            (snap, "SNAP"),
+            (nav_chrome, "NAV_CHROME"),
+            (hrefs, "HREFS"),
+            (viewport, "VIEWPORT"),
+            (document_head, "DOCUMENT_HEAD"),
+            (landmarks, "LANDMARKS"),
+            (colour_scopes, "COLOUR_SCOPES"),
+            (
+                development && app == "apple-navigation",
+                "NAVIGATION_ACCEPTANCE",
+            ),
+            (appearance_acceptance, "APPEARANCE_ACCEPTANCE"),
+            (development && app == "apple-tabs", "TABS_ACCEPTANCE"),
+            (development && app == "apple-alerts", "ALERTS_ACCEPTANCE"),
+            (development && app == "apple-fields", "FIELDS_ACCEPTANCE"),
+            (images, "IMAGES"),
+            (image_control_hit, "IMAGE_CONTROL_HIT"),
+            (vectors, "VECTORS"),
+            (
+                vectors && development && app.starts_with("apple-vectors"),
+                "VECTOR_ACCEPTANCE",
+            ),
+            (accessibility, "ACCESSIBILITY"),
+            (
+                simulator && images && accessibility,
+                "IMAGE_ACCESSIBILITY_ACCEPTANCE",
+            ),
+            (
+                accessibility && development && (app == "product-tabs" || resident.is_some()),
+                "ACCESSIBILITY_ACCEPTANCE",
+            ),
+            (
+                images && development && app == "apple-images",
+                "IMAGE_ACCEPTANCE",
+            ),
+            (
+                development && app == "apple-list" && resident.is_none(),
+                "LIST_ACCEPTANCE",
+            ),
+            (navigation, "NAVIGATION"),
+            (routed_paint, "ROUTED_PAINT"),
+            (app == "notes", "NOTES"),
+            (development, "DEVELOPMENT"),
+        ] {
+            if needed {
+                args.extend(strings(&["-D", flag]));
+            }
         }
-    }
-    if resident.is_some_and(|(_, _, calls)| calls) {
-        args.extend(strings(&["-D", "APP_CALLS"]));
     }
     if simulator || notes_checks {
         sources.push(root().join("apple/swift/Observation.swift"));
@@ -865,7 +847,7 @@ fn build_at(
         if !reference {
             sources.push(root().join("apple/swift/AppliedTree.swift"));
         }
-        args.extend(strings(&["-D", "OBSERVATION"]));
+        args.extend(strings(SWIFT_OBSERVATION));
         let mut clock = strings(&[
             "--sdk",
             sdk_name,
@@ -940,7 +922,7 @@ fn build_at(
             "rust"
         };
         let catalogue = if let Some((_, _, calls)) = resident {
-            prebuilt::archive(calls).into()
+            prebuilt::Recipe::new(calls).archive().into()
         } else if vectors && images {
             format!("{catalogue}-images")
         } else {
@@ -966,15 +948,8 @@ fn build_at(
             );
         }
     }
-    args.extend(strings(&[
-        "-framework",
-        "UIKit",
-        "-framework",
-        "QuartzCore",
-        "-framework",
-        "Security",
-        "-liconv",
-    ]));
+    args.extend(strings(SWIFT_FRAMEWORKS));
+    args.push("-liconv".into());
     // LLP 1177.013: re-read on a new OS/device; withdraw below 15 ms paired saving,
     // above 5% unexplained first-commit image growth, or on changed byte/memory cost.
     // Other Apple platforms get no argument: the reading is an iPhone's.
