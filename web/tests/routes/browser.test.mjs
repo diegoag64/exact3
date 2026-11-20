@@ -10,7 +10,7 @@ import {declaredSplitTests} from './declared-split.mjs';
 import {forwardFallbackTests} from './forward-fallback.mjs';
 import {redoBrowserTests} from './redo-browser.mjs';
 import {sameAddressFocusTests} from './same-address-focus.mjs';
-import {detailBackCheck, scrollOwnershipTests} from './scroll-ownership.mjs';
+import {scrollOwnershipAwaited, scrollOwnershipTests} from './scroll-ownership.mjs';
 import assert from 'node:assert/strict';
 import {test as register, beforeAll, afterAll} from 'bun:test';
 import {cdpBrowser} from '../../../tools/browser/launch.mjs';
@@ -18,13 +18,24 @@ import {fixtureDeadlineMs} from '../support/browser.mjs';
 import {emittedTests} from '../routes-publication.mjs';import {keyboardTests} from '../keyboard-browser.mjs';
 
 const awaiting = {
-  // A routed link can capture Home’s offset on Detail before its scheduled reset.
-  "scroll ownership back-to-detail/chromium/development": [42, detailBackCheck],
-  "scroll ownership back-to-detail/chromium/release": [43, detailBackCheck],
-  "scroll ownership back-to-detail/firefox/development": [44, detailBackCheck],
-  "scroll ownership back-to-detail/firefox/release": [45, detailBackCheck],
-  "scroll ownership back-to-detail/webkit/development": [46, detailBackCheck],
-  "scroll ownership back-to-detail/webkit/release": [47, detailBackCheck],
+  ...scrollOwnershipAwaited([
+    // Before a reset's frame, the departure captures the previous screen's offsets.
+    [42, 'back-to-detail'],
+    [48, 'push-then-link-window'],
+    [54, 'push-then-link-pane'],
+    [60, 'tab-then-tab-window'],
+    [66, 'tab-then-tab-pane'],
+    [72, 'tab-then-push-window'],
+    [78, 'tab-then-push-pane'],
+    [84, 'replace-then-link-window'],
+    [90, 'replace-then-link-pane'],
+    [96, 'two-pushes-window'],
+    [102, 'two-pushes-pane'],
+    // Before a restore's frame, the departure overwrites saved offsets with live ones.
+    [108, 'depart-before-restore'],
+    // The reset runs after Tab has scrolled the focused control into view.
+    [114, 'keyboard-no-departure'],
+  ]),
   "foreign route reload settles at the cold window offset/chromium/development/window-only": [38, "foreign reload restores the cold window and element positions"],
   "foreign route reload settles at the cold window offset/chromium/release/window-only": [39, "foreign reload restores the cold window and element positions"],
   "foreign route reload settles at the cold window offset/firefox/development/window-only": [40, "foreign reload restores the cold window and element positions"],

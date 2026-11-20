@@ -488,6 +488,9 @@ fn routes_check_stays_under_its_line_ceiling() {
         "web/tests/routes/same-address-focus.mjs",
         "web/tests/routes/scroll-ownership.mjs",
         "web/tests/routes/scroll-ownership/blur-two-tabs.contract",
+        "web/tests/routes/scroll-ownership/departures-before-placement.contract",
+        "web/tests/routes/scroll-ownership/jump-before-restore.contract",
+        "web/tests/routes/scroll-ownership/keyboard-before-reset.contract",
         "web/tests/routes/scroll-ownership/link-before-reset.contract",
         "web/tests/routes/scroll-ownership/manual-window-back.contract",
         "web/tests/routes/scroll-ownership/saved-same-address.contract",
@@ -550,7 +553,8 @@ fn seeded_routes_ceiling_refuses_growth() {
 // The route comparison and its seeds add 711 lines to 15934.
 // The scroll ownership journeys, record checks and awaited rows add 515 lines.
 // Finite fields, departure cleanup and slot ownership extend the integrated browser checks.
-const ROUTES_CHECK_CEILING: usize = 17427;
+// Held placement journeys, named seeds and awaited offsets extend the browser matrix.
+const ROUTES_CHECK_CEILING: usize = 17923;
 fn ceiling(lines: usize) {
     assert!(
         lines <= ROUTES_CHECK_CEILING,
