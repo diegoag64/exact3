@@ -17,6 +17,9 @@ final class HostListener {
     var accepting: DispatchSourceRead?, reading: DispatchSourceRead?
     var buffer = Data()
     var seed: String { argument("--host-seed") ?? "" }
+#if CANVAS_DEVELOPMENT
+    private var homeRotationError: String?
+#endif
     init(_ host: SessionView, _ path: String) throws {
         self.host = host
         // Open at the first scene's content: a routed plan's navigation, measured before it has a route, else the bounds.
@@ -78,8 +81,18 @@ final class HostListener {
         let record = Data(buffer[..<end]); buffer.removeSubrange(...end)
         settled { [self] in act(record) }
     }
-    func act(_ record: Data) {
+    func act(_ bytes: Data) {
         do {
+#if CANVAS_DEVELOPMENT
+            var record = bytes
+            if seed == "measure-caltrain-home",
+               let command = (try? JSONSerialization.jsonObject(with: record) as? [String: String])?["homeRotate"] {
+                try rotateHome(command)
+                record = try JSONSerialization.data(withJSONObject: ["texts": "caltrain-main"])
+            }
+#else
+            let record = bytes
+#endif
             let actionText = record.withUnsafeBytes { b in stringBytes { exact_host_begin(state, host.session!, b.bindMemory(to: UInt8.self).baseAddress, b.count, $0) } }
             let action = try JSONSerialization.jsonObject(with: Data(actionText.utf8)) as! [String: Any]
             if let error = action["error"] as? String { throw NSError(domain: error, code: 1) }
@@ -356,17 +369,45 @@ final class HostListener {
         send(["inputRefusal": "\(verb) `\(target)`: \(reason)", "missingInput": missing])
     }
 #if CANVAS_DEVELOPMENT
+    private func rotateHome(_ command: String) throws {
+        let mask: UIInterfaceOrientationMask
+        switch command {
+        case "landscape": mask = .landscapeRight
+        case "portrait": mask = .portrait
+        default: throw NSError(domain: "request portrait or landscape", code: 1)
+        }
+        guard let scene = host.window?.windowScene else {
+            throw NSError(domain: "open Home on a mounted window before requesting rotation", code: 1)
+        }
+        homeRotationError = nil
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { [weak self] error in
+            self?.homeRotationError = error.localizedDescription
+        }
+    }
+
     private func homePresentation() -> [String: Any] {
         guard let session = host.session else { return [:] }
         func node(_ id: String) -> UInt32 {
             Array(id.utf8).withUnsafeBufferPointer { exact_canvas_test_node(session, $0.baseAddress, $0.count) }
         }
+        let column = node("column-station")
         return [
-            "header": homeHeader(node("column-station")),
+            "header": homeHeader(column),
+            "scroll": homeScroll(column),
             "departure": homeDeparture(node("dep-mv-north-207")),
             "boards": ["board-north", "board-south"].map { homeBoard(node($0)) },
             "ink": ["brand", "board-north", "deck-toggle", "map-mv"].map { homeInk(node($0), dot: $0 == "map-mv") },
         ]
+    }
+
+    private func homeScroll(_ column: UInt32) -> [String: Any] {
+        guard let marker = host.snapshot?.children(column).first, let view = host.views[marker],
+              let window = view.window,
+              let scroll = sequence(first: view, next: { $0.superview }).first(where: { $0 is UIScrollView }) as? UIScrollView
+        else { return [:] }
+        var reading = host.scrollGeometry(scroll, marker: marker, in: window)
+        reading["rotationError"] = homeRotationError
+        return reading
     }
 
     private func homeInk(_ id: UInt32, dot: Bool) -> [String: String] {

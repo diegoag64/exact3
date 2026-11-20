@@ -984,6 +984,20 @@ final class SessionView: UIView {
 #if APPEARANCE
                 (view as? SceneScroll)?.host = self; (view as? SceneBox)?.host = self
 #endif
+#if SCROLL && VIEWPORT
+                // Viewport layout owns the content origin and any authored safe-area padding.
+                // https://developer.apple.com/documentation/uikit/uiscrollview/contentinsetadjustmentbehavior-swift.property
+                if let scroll = view as? UIScrollView, !seeded("measure-caltrain-home-automatic-insets") {
+                    scroll.contentInsetAdjustmentBehavior = .never
+#if SCENE_ADMISSION_ACCEPTANCE && DEVELOPMENT
+                    operationWork["scroll-inset-writes", default: 0] += 1
+                    if seeded("scroll-inset-extra-write") {
+                        scroll.contentInsetAdjustmentBehavior = .never
+                        operationWork["scroll-inset-writes", default: 0] += 1
+                    }
+#endif
+                }
+#endif
 #if REPORTS || SNAP
                 (view as? UIScrollView)?.delegate = self
 #endif

@@ -244,7 +244,10 @@ impl Ios {
         #[cfg(test)]
         let arguments = if seed.starts_with("count-style-replay") {
             &counted[..]
-        } else if seed == "measure-caltrain-home-hidden-bar" {
+        } else if matches!(
+            seed,
+            "measure-caltrain-home-hidden-bar" | "measure-caltrain-home-automatic-insets"
+        ) {
             &applier[..]
         } else {
             arguments

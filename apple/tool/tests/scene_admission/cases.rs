@@ -42,6 +42,7 @@ fn fixture_compiles_and_names_each_admission() {
         include_str!("header-head.contract"),
         include_str!("scoped-dialogs.contract"),
         include_str!("two-tabs.contract"),
+        include_str!("safe_area.contract"),
     ] {
         contract::compile(fixture).expect("scene admission fixture compiles");
     }

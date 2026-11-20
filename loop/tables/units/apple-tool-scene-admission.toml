@@ -17,4 +17,4 @@ paths = ["apple", "scene", "session/ios/src/pool.rs", "apps/caltrain/app.contrac
 
 requires = ["xcrun --sdk iphonesimulator --show-sdk-path"]
 
-reason = "The simulator reads native metadata, the landmark order, tint, scoped traits and rotated scroll geometry, and compares an in-place scheme change with a cold publication."
+reason = "The simulator reads native metadata, landmark order, tint, scoped traits and scroll geometry through rotation and a requested scroll offset, and compares an in-place scheme change with a cold publication."

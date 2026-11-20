@@ -935,6 +935,9 @@ fn build_at(
         sources.push(root().join("apple/swift/Observation.swift"));
     }
     if simulator {
+        if app == "scene-admission" || (canvas && development) {
+            sources.push(root().join("apple/tool/tests/scene_admission/ScrollGeometry.swift"));
+        }
         if app == "scene-admission" {
             sources.push(root().join("apple/tool/tests/scene_admission/Read.swift"));
             args.extend(strings(&["-D", "SCENE_ADMISSION_ACCEPTANCE"]));

@@ -89,7 +89,13 @@ fn safe_area_padding_matches_uikit() -> Result<()> {
             &source,
         )?;
         device.install(&product)?;
-        let [portrait, landscape, plain] = read_rotation(&mut device, &product, "")?;
+        set_appearance(&device, "light")?;
+        let readings = read_rotation(&mut device, &product, "")?;
+        failures.extend(check_scroll_geometry(&readings, development, "light"));
+        if development {
+            check_inset_work(&readings)?;
+        }
+        let [portrait, landscape, plain, ..] = readings;
         let first = &portrait["admission"];
         let rotated = &landscape["admission"];
         let frames = portrait["viewportFrames"].as_array().unwrap();
@@ -126,8 +132,17 @@ fn safe_area_padding_matches_uikit() -> Result<()> {
                 failures.push(format!("development={development} {orientation}: {error}"));
             }
         }
+        set_appearance(&device, "dark")?;
+        let readings = read_rotation(&mut device, &product, "")?;
+        failures.extend(check_scroll_geometry(&readings, development, "dark"));
         if development {
-            let [portrait, landscape, _] =
+            check_inset_work(&readings)?;
+            let readings = read_rotation(&mut device, &product, "scroll-inset-extra-write")?;
+            let error =
+                check_inset_work(&readings).expect_err("refuse two writes per new scroll view");
+            assert!(error.contains("[2, 2, 4, 4, 4]"), "{error}");
+            eprintln!("scroll-inset-extra-write refused: {error}");
+            let [portrait, landscape, ..] =
                 read_rotation(&mut device, &product, "safe-area-mixed-rotation")?;
             let frames = landscape["viewportFrames"].as_array().unwrap();
             let start = portrait["viewportFrames"].as_array().unwrap().len();
@@ -225,9 +240,86 @@ fn safe_area_padding_matches_uikit() -> Result<()> {
     }
 }
 
-fn read_rotation(device: &mut pool::Device, product: &Product, seed: &str) -> Result<[Value; 3]> {
+fn set_appearance(device: &pool::Device, appearance: &str) -> Result<()> {
+    run(
+        "xcrun",
+        &strings(&["simctl", "ui", &device.id, "appearance", appearance]),
+    )?;
+    Ok(())
+}
+
+fn check_scroll_geometry(
+    readings: &[Value; 5],
+    development: bool,
+    appearance: &str,
+) -> Vec<String> {
+    let mut failures = Vec::new();
+    let phases = [
+        ("portrait", 0),
+        ("landscape", 0),
+        ("plain", 0),
+        ("restored", 0),
+        ("scrolled", 48),
+    ];
+    for ((phase, offset), row) in phases.into_iter().zip(readings) {
+        let geometry = &row["scrollGeometry"];
+        eprintln!("development={development} {appearance} {phase} scroll geometry {geometry}");
+        let top = |frame: &str| geometry["marker"][frame][1].as_f64();
+        let expected_top = top("committed").map(|top| top - f64::from(offset));
+        if geometry["checked"].as_u64().unwrap_or(0) == 0
+            || row["dark"] != (appearance == "dark")
+            || geometry["inset"] != geometry["adjustedInset"]
+            || geometry["offset"] != json!([0, offset])
+            || geometry["committed"] != geometry["presented"]
+            || geometry["window"] != geometry["presented"]
+            || top("presented") != expected_top
+            || phase == "scrolled" && expected_top != Some(-48.)
+            || !geometry["mismatch"].is_null()
+            || !row["rotationError"].is_null()
+        {
+            failures.push(format!(
+                "development={development} {appearance} {phase}: viewport cover must follow committed geometry and explicit scroll offset: {geometry}"
+            ));
+        }
+    }
+    failures
+}
+
+fn check_inset_work(readings: &[Value; 5]) -> std::result::Result<(), String> {
+    let size = |index: usize| {
+        readings[index]["scrollGeometry"]["checked"]
+            .as_u64()
+            .expect("presented nodes counted")
+    };
+    let (large, small) = (size(0), size(2));
+    assert!(
+        large >= 8 * small && small > 0,
+        "{large} and {small} presented nodes"
+    );
+    // One assignment per constructed scroller. Rotations and scrolling retain it.
+    let writes = readings
+        .iter()
+        .map(|row| row["insetWrites"].as_u64().unwrap())
+        .collect::<Vec<_>>();
+    let expected = [1, 1, 2, 2, 2];
+    if writes == expected {
+        eprintln!("scroll inset writes {writes:?}, large {large} nodes, small {small} nodes");
+        Ok(())
+    } else {
+        Err(format!("scroll inset writes {writes:?}, expected {expected:?}; {large} and {small} presented nodes"))
+    }
+}
+
+fn read_rotation(device: &mut pool::Device, product: &Product, seed: &str) -> Result<[Value; 5]> {
+    let started = Instant::now();
     let documents = device.documents(product)?;
-    let names = ["safe-area", "safe-area-landscape", "safe-area-plain"];
+    let names = [
+        "safe-area",
+        "safe-area-landscape",
+        "safe-area-plain",
+        "safe-area-restored",
+        "safe-area-scrolled",
+    ];
     for name in names {
         let path = documents.join(name);
         if path.exists() {
@@ -249,8 +341,12 @@ fn read_rotation(device: &mut pool::Device, product: &Product, seed: &str) -> Re
     )?;
     let readings = names.map(|name| capture(&documents, name));
     device.stop(pid)?;
-    let [portrait, landscape, plain] = readings;
-    Ok([portrait?, landscape?, plain?])
+    eprintln!(
+        "viewport samples ({seed}): {:.1} ms elapsed",
+        started.elapsed().as_secs_f64() * 1000.
+    );
+    let [portrait, landscape, plain, restored, scrolled] = readings;
+    Ok([portrait?, landscape?, plain?, restored?, scrolled?])
 }
 
 fn check_rotation_frames(

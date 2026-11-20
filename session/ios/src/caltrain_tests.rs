@@ -222,7 +222,29 @@ fn run_caltrain_home(check_coverage: bool) {
     );
     if check_coverage {
         check_remaining_coverage(&mut host);
+    } else if host.seed == "measure-caltrain-home" {
+        seed_automatic_insets(&mut host);
     }
+}
+
+fn seed_automatic_insets(host: &mut Ios) {
+    host.seed = "measure-caltrain-home-automatic-insets".into();
+    host.restart(None)
+        .expect("reopen with UIKit's automatic insets");
+    let opened = host.send(Record::Open("/".into()));
+    assert!(matches!(opened.result, Ok(Answered::Opened(Ok(ref url))) if url == "/"));
+    texts(host, "caltrain-main");
+    let reading = &host.presentation["home"]["scroll"];
+    let mut failures = Vec::new();
+    check_home_scroll("automatic-insets seed", "portrait", reading, &mut failures);
+    assert_eq!(failures.len(), 1, "{reading}");
+    assert_eq!(reading["adjustment"], 0, "{reading}");
+    assert_ne!(reading["inset"], reading["adjustedInset"], "{reading}");
+    assert_ne!(
+        reading["marker"]["committed"], reading["marker"]["presented"],
+        "{reading}"
+    );
+    eprintln!("automatic insets refused: {}", failures[0]);
 }
 
 fn check_remaining_coverage(host: &mut Ios) {
@@ -371,6 +393,7 @@ fn capture_home(host: &mut Ios, path: Option<&Path>) {
         fs::create_dir_all(path).expect("create the Caltrain picture directory");
     }
     let device = host.device_id().unwrap().to_owned();
+    let mut failures = Vec::new();
     for appearance in ["light", "dark"] {
         checked(exact_apple_tool::run(
             "xcrun",
@@ -418,6 +441,7 @@ fn capture_home(host: &mut Ios, path: Option<&Path>) {
         }
         texts(host, "caltrain-main");
         let home = &host.presentation["home"];
+        check_home_scroll(appearance, "portrait", &home["scroll"], &mut failures);
         let header = &home["header"];
         let controls = header["controls"]
             .as_array()
@@ -461,20 +485,66 @@ fn capture_home(host: &mut Ios, path: Option<&Path>) {
                 "{appearance} {id} viewport clipped: {board}"
             );
         }
-        let Some(path) = path else { continue };
-        let frame = path.join(format!("caltrain-home.{appearance}.png"));
-        checked(exact_apple_tool::run(
-            "xcrun",
-            &exact_apple_tool::strings(&[
-                "simctl",
-                "io",
-                &device,
-                "screenshot",
-                frame.to_str().unwrap(),
-            ]),
-        ))
-        .unwrap();
+        home_screenshot(&device, path, appearance, "portrait");
+        if host.seed == "measure-caltrain-home" {
+            for (request, state) in [("landscape", "landscape"), ("portrait", "restored")] {
+                host.exchange_wire(&serde_json::json!({ "homeRotate": request }))
+                    .unwrap();
+                let started = Instant::now();
+                let mut stable_since = None;
+                loop {
+                    // The navigation and viewport samples can settle on different display turns.
+                    host.send(Record::Texts("caltrain-main".into()));
+                    let reading = &host.presentation["home"]["scroll"];
+                    let dimension = |index| reading["window"][index].as_f64().unwrap_or(0.);
+                    assert!(reading["rotationError"].is_null(), "{reading}");
+                    let rotated = (dimension(2) > dimension(3)) == (request == "landscape");
+                    if dimension(2) > 0. && rotated && reading["window"] == reading["presented"] {
+                        if stable_since.get_or_insert_with(Instant::now).elapsed()
+                            >= Duration::from_millis(300)
+                        {
+                            check_home_scroll(appearance, state, reading, &mut failures);
+                            break;
+                        }
+                    } else {
+                        stable_since = None;
+                    }
+                    assert!(
+                        started.elapsed() < Duration::from_secs(5),
+                        "{state}: {reading}"
+                    );
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                home_screenshot(&device, path, appearance, state);
+            }
+        }
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+fn check_home_scroll(appearance: &str, state: &str, reading: &Value, failures: &mut Vec<String>) {
+    eprintln!("Home {appearance} {state} scroll geometry {reading}");
+    if reading["checked"].as_u64().unwrap_or(0) == 0
+        || reading["offset"] != serde_json::json!([0, 0])
+        || reading["inset"] != reading["adjustedInset"]
+        || reading["committed"] != reading["presented"]
+        || reading["marker"]["committed"] != reading["marker"]["presented"]
+        || !reading["mismatch"].is_null()
+    {
+        failures.push(format!(
+            "untouched Home must sit at its committed geometry ({appearance} {state}): {reading}"
+        ));
+    }
+}
+
+fn home_screenshot(device: &str, path: Option<&Path>, appearance: &str, state: &str) {
+    let Some(path) = path else { return };
+    let file = path.join(format!("caltrain-home.{appearance}.{state}.png"));
+    checked(exact_apple_tool::run(
+        "xcrun",
+        &exact_apple_tool::strings(&["simctl", "io", device, "screenshot", file.to_str().unwrap()]),
+    ))
+    .unwrap();
 }
 
 fn inside(frame: &Value, container: &Value) -> bool {

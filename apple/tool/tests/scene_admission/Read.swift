@@ -13,6 +13,8 @@ final class SceneAdmissionObserver {
     private var openedAlert = false
     private var settledScope = false
     private var showingPlain = false
+    private var restoringPortrait = false
+    private var scrolled = false
     private var reopened = false
     private weak var presentation: UIViewController?
 #if DEVELOPMENT
@@ -149,6 +151,21 @@ final class SceneAdmissionObserver {
             return true
         }
         let rotates = CommandLine.arguments.contains("--rotate-admission")
+        if restoringPortrait {
+            guard !landscape || rotationError != nil else { return true }
+            if !scrolled {
+                observer.write(name + "-restored", controller)
+                scrolled = true
+                let scroll = controller.sessions.first?.views.values.first { $0 is UIScrollView } as? UIScrollView
+                scroll?.setContentOffset(CGPoint(x: 0, y: 48), animated: false)
+                observer.ticks = 0
+            } else {
+                observer.write(name + "-scrolled", controller)
+                observer.link?.invalidate()
+                observer.link = nil
+            }
+            return true
+        }
         if rotates, !rotating, landscape, rotationError == nil {
             if !portraitRequested {
                 portraitRequested = true
@@ -167,8 +184,9 @@ final class SceneAdmissionObserver {
                 observer.ticks = 0
             } else {
                 observer.write(name + "-plain", controller)
-                observer.link?.invalidate()
-                observer.link = nil
+                restoringPortrait = true
+                request(.portrait, window)
+                observer.ticks = 0
             }
             return true
         }
@@ -197,6 +215,15 @@ final class SceneAdmissionObserver {
     func observation(_ controller: ScreenController) -> [String: Any] {
         guard let session = controller.sessions.first, let window = controller.view.window else { return [:] }
         var row: [String: Any] = ["admission": session.admissionObservation(window), "rotationError": rotationError as Any]
+        if CommandLine.arguments.contains("--safe-area-check"),
+           let scroll = session.views.values.first(where: { $0 is UIScrollView }) as? UIScrollView,
+           let marker = session.views.first(where: { $0.value.accessibilityLabel == "Scroll content" })?.key {
+            row["scrollGeometry"] = session.scrollGeometry(scroll, marker: marker, in: window)
+            row["dark"] = window.traitCollection.userInterfaceStyle == .dark
+#if DEVELOPMENT
+            row["insetWrites"] = session.operationWork["scroll-inset-writes", default: 0]
+#endif
+        }
 #if VIEWPORT
         row["viewportFrames"] = session.viewportFrames
 #endif

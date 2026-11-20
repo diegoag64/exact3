@@ -8,4 +8,4 @@ gate = false
 platform = "macos"
 package = "exact-session-ios"
 paths = ["session/ios", "session/host", "engine", "apple", "scene", "apps/caltrain"]
-reason = "Caltrain Home checks UIKit frames, wrapped departures, both appearance scopes, card masks and coverage, map geometry, tick work and the station change."
+reason = "Caltrain Home checks committed and presented UIKit frames before and after rotation, wrapped departures, both appearance scopes, card masks and coverage, map geometry, tick work and the station change."

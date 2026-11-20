@@ -2,8 +2,8 @@
 # apple/ledger.toml attributes these bytes by group. The shared list-maximum code
 # in 03bfc8d0 changes attribution within these totals.
 # Includes the image paths and the settled navigation, clipping and border projections.
-applier_lines = 2773 # Use the assigned viewport in covered Canvas routes, independent of hidden navigation chrome.
-swift_lines = 3968 # Covered Canvas routes add six selected lines to the navigation applier.
+applier_lines = 2787 # Select inset policy at scroller creation and count writes in simulator acceptance.
+swift_lines = 3982 # The viewport scroll policy and its development seed add fourteen lines.
 
 # While engine/interim stands, hello links copied plan boot, the interim adapter and the general presenter with ordered mounts, input gates and content geometry;
 # the ceiling returns to the M0 figure or below when the shell replaces the interim.
