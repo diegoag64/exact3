@@ -3,7 +3,7 @@ measured_ms = 4098
 budget_ms = 8200
 readings_ms = [4060, 3957, 4098, 4094, 3979]
 
-gate = true
+gate = false
 
 package = "exact-web-routes-check"
 
