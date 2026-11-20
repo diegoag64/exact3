@@ -160,8 +160,8 @@ pub(crate) const fn disposition(id: PropId) -> Disposition {
         P::NavigationBack => Inert("browser history owns Back; the native bar hint emits no element"),
         P::FontShorthand => Elsewhere("the compiler expands font shorthand into its style rows"),
         P::HeadCanonical | P::HeadDescription | P::HeadEdited | P::HeadImage | P::HeadRobots |
-        P::HeadStatus | P::HeadTitle | P::InteractiveWidget => Metadata("document metadata needs its supported head field projection"),
-        P::ViewportFit => Elsewhere("the standalone document owns viewport metadata"),
+        P::HeadStatus | P::HeadTitle => Metadata("document metadata needs its supported head field projection"),
+        P::ViewportFit | P::InteractiveWidget => Elsewhere("the standalone document owns viewport metadata"),
         P::AlertPart => Elsewhere("alert parts supply the dialog label and description"),
         P::NavigationBar => Inert("the browser presents the author's header, not a platform navigation bar"),
         P::NavigationScroll => Inert("the browser scrolls the author's document; no platform bar follows this scroller"),
@@ -861,39 +861,63 @@ fn alert_targets(
     }
     Ok(out)
 }
-/// Document metadata is evaluated at build, never replayed as a DOM attribute.
-pub(crate) fn document(plan: &crate::plan::Plan, mut html: String) -> Result<String, String> {
-    let mut fit = None;
-    for b in plan
-        .bindings
-        .iter()
-        .filter(|b| b.kind == exact_plan::BindingKind::Prop && b.id == PropId::ViewportFit as u16)
-    {
-        let value: String = serde_json::from_str(&lower(plan, b.expr, &Scope::default())?)
-            .map_err(|_| "viewportFit needs constant document metadata")?;
-        if !["auto", "contain", "cover"].contains(&value.as_str()) {
-            return Err(format!(
-                "viewportFit {value:?} is refused; use auto, contain or cover"
-            ));
+pub(crate) fn viewport_meta(plan: &Plan, fragment: bool) -> Result<String, (usize, String)> {
+    let root = plan.nodes.iter().position(|node| node.parent.is_none());
+    let mut content = String::new();
+    for (prop, name, choices) in [
+        (
+            PropId::ViewportFit,
+            "viewport-fit",
+            ["auto", "contain", "cover"],
+        ),
+        (
+            PropId::InteractiveWidget,
+            "interactive-widget",
+            ["resizes-content", "resizes-visual", "overlays-content"],
+        ),
+    ] {
+        if fragment && prop == PropId::ViewportFit {
+            continue;
         }
-        if fit.as_ref().is_some_and(|old| old != &value) {
-            return Err(
-                "viewportFit conflicts across sites; give the document one viewport-fit".into(),
-            );
+        let mut selected = None;
+        for (site, node) in plan.nodes.iter().enumerate() {
+            for binding in node
+                .bindings
+                .iter()
+                .map(|id| plan.binding(id))
+                .filter(|binding| {
+                    binding.kind == exact_plan::BindingKind::Prop && binding.id == prop as u16
+                })
+            {
+                if prop == PropId::InteractiveWidget && (fragment || root != Some(site)) {
+                    return Err((
+                        site,
+                        format!("{name} belongs on the first root of a standalone document"),
+                    ));
+                }
+                let value: String = lower(plan, binding.expr, &Scope::default())
+                    .ok()
+                    .and_then(|value| serde_json::from_str(&value).ok())
+                    .ok_or_else(|| (site, format!("{name} needs constant document metadata")))?;
+                if !choices.contains(&value.as_str())
+                    || selected.as_ref().is_some_and(|old| old != &value)
+                {
+                    return Err((
+                        site,
+                        format!(
+                            "{name} conflicts or has an invalid value {value:?}; choose one of {}",
+                            choices.join(", ")
+                        ),
+                    ));
+                }
+                selected = Some(value);
+            }
         }
-        fit = Some(value);
+        if let Some(value) = selected {
+            content.push_str(&format!(",{name}={value}"));
+        }
     }
-    if let Some(fit) = fit {
-        let anchor = "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">";
-        if html.matches(anchor).count() != 1 {
-            return Err(
-                "viewportFit needs exactly one document viewport meta; use a standalone document"
-                    .into(),
-            );
-        }
-        html=html.replacen(anchor,&format!("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit={fit}\">"),1);
-    }
-    Ok(html)
+    Ok(content)
 }
 
 pub(crate) fn attribute_at(

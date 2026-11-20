@@ -420,6 +420,16 @@ fn prepare_inner(
         shadow_candidate,
         census,
     )?;
+    let viewport_meta = projection::props::viewport_meta(&plan, options.fragment.is_some())
+        .map_err(|(site, why)| {
+            let mut diagnostic = refusal(
+                diagnostic::STATIC,
+                why,
+                "Give the standalone document one constant viewport policy",
+            );
+            diagnostic.range = provenance::range(&map, site, &app).ok();
+            diagnostic
+        });
     census.plan(&plan);
     let mut digest = Sha256::new();
     digest.update(b"exact-static-web-v1\0");
@@ -657,23 +667,20 @@ fn prepare_inner(
         } else {
             ""
         };
+        let viewport_meta = viewport_meta.as_ref().map_err(Clone::clone)?;
         let html = match &options.fragment {
             None => {
                 let mut root_css = format!("{root_css}{layout_css}{covering}");
                 if let Some(scheme) = scheme {
                     root_css.push_str(&format!("html{{color-scheme:{scheme}}}"));
                 }
-                projection::props::document(
-                    &plan,
-                    output::open_document(title, lang, &page, (census.ink_order, &root_css)),
+                output::open_document(
+                    title,
+                    lang,
+                    &page,
+                    (census.ink_order, &root_css),
+                    viewport_meta,
                 )
-                .map_err(|why| {
-                    refusal(
-                        diagnostic::STATIC,
-                        why,
-                        "Give the standalone document one constant viewport-fit",
-                    )
-                })?
             }
             Some(root) => {
                 let scheme = scheme
@@ -777,7 +784,7 @@ fn prepare_inner(
     files.entry("404.html".into()).or_insert_with(|| {
         let mut page = projection::Page::default();
         page.html.push_str("<h1>Not found</h1>");
-        (output::open_document("Not found", lang, &page, ("", "")) + output::DOCUMENT_END)
+        (output::open_document("Not found", lang, &page, ("", ""), "") + output::DOCUMENT_END)
             .into_bytes()
     });
     if options.development {

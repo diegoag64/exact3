@@ -306,6 +306,53 @@ fn root_table_caption_is_native_markup() {
 }
 
 #[test]
+fn standalone_viewport_publishes_the_root_interactive_widget_policy() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::copy(
+        root().join("apps/hello/app.json"),
+        dir.path().join("app.json"),
+    )
+    .unwrap();
+    let source = dir.path().join("app.contract");
+    let write = |policy| {
+        std::fs::write(&source, format!("component App\n  view\n    main viewport-fit=\"cover\" interactive-widget=\"{policy}\"\n      text \"width=device-width,initial-scale=1\"\n")).unwrap();
+    };
+    for development in [false, true] {
+        for policy in ["resizes-content", "resizes-visual", "overlays-content"] {
+            write(policy);
+            let out = dir.path().join(format!("site-{development}-{policy}"));
+            let options = exact_static_web::Build {
+                app: dir.path().into(),
+                out: out.clone(),
+                development,
+                fragment: None,
+            };
+            let accepted = exact_static_web::build(&options);
+            assert_eq!(accepted.exit_code, 0, "{:?}", accepted.findings);
+            let html = std::fs::read_to_string(out.join("index.html")).unwrap();
+            assert_eq!(html.matches("<meta name=\"viewport\"").count(), 1);
+            assert!(html.contains(&format!("viewport-fit=cover,interactive-widget={policy}\"")));
+            assert!(html.contains(">width=device-width,initial-scale=1</"));
+            write("unknown-policy");
+            let refused = exact_static_web::build(&options);
+            assert_ne!(refused.exit_code, 0);
+            assert!(
+                refused.findings.iter().any(|finding| {
+                    finding.id == "web.static-required"
+                        && finding.message.contains("interactive-widget")
+                }),
+                "{:?}",
+                refused.findings
+            );
+            assert_eq!(
+                std::fs::read_to_string(out.join("index.html")).unwrap(),
+                html
+            );
+        }
+    }
+}
+
+#[test]
 fn seeded_unsupported_head_fields_refuse_publication_in_mounted_and_unmounted_arms() {
     for guard in ["true", "false"] {
         let dir = tempfile::tempdir().unwrap();

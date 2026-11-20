@@ -535,23 +535,20 @@ fn seeded_property_hooks_refuse_missing_and_duplicate_anchors() {
     }
 }
 #[test]
-fn seeded_viewport_metadata_refuses_missing_duplicate_and_conflicting_values() {
+fn seeded_viewport_metadata_refuses_conflicting_values() {
     let source = "component Meta\n  view\n    column\n      view viewport-fit=\"cover\"\n";
     let plan = contract::compile(source).unwrap();
     let plan = crate::plan::Plan::new(&plan);
-    let html = "<!doctype html><html><head><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"></head><body></body></html>".to_string();
-    assert!(props::document(&plan, html.clone())
-        .unwrap()
-        .contains("viewport-fit=cover"));
-    let anchor = "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">";
-    for replacement in [String::new(), format!("{anchor}{anchor}")] {
-        assert!(props::document(&plan, html.replacen(anchor, &replacement, 1)).is_err());
-    }
+    assert_eq!(
+        props::viewport_meta(&plan, false).unwrap(),
+        ",viewport-fit=cover"
+    );
     let plan =
         contract::compile(&format!("{source}      view viewport-fit=\"contain\"\n")).unwrap();
     let plan = crate::plan::Plan::new(&plan);
-    assert!(props::document(&plan, html)
+    assert!(props::viewport_meta(&plan, false)
         .unwrap_err()
+        .1
         .contains("conflicts"));
 }
 #[test]

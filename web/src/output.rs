@@ -16,7 +16,13 @@ pub(crate) fn covering_script_if(needed: bool) -> String {
     format!("document.head.insertAdjacentHTML('beforeend','<style>{COVERING_CSS}</style>');")
 }
 
-pub(crate) fn open_document(title: &str, lang: &str, page: &Page, styles: (&str, &str)) -> String {
+pub(crate) fn open_document(
+    title: &str,
+    lang: &str,
+    page: &Page,
+    styles: (&str, &str),
+    viewport: &str,
+) -> String {
     let (order, css) = styles;
     let mode = crate::window_mode::attribute(&page.root_mode);
     let title = page.head.title.as_deref().unwrap_or(title);
@@ -34,7 +40,7 @@ pub(crate) fn open_document(title: &str, lang: &str, page: &Page, styles: (&str,
         page.html
             .split_at(page.html.len() - page.shape_data.len() - page.activation.len())
     };
-    format!("<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\"><title>{}</title><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><link rel=\"icon\" href=\"data:,\">{order}<style>{css}body{{margin:0;font:1rem system-ui,sans-serif}}</style>{description}{}</head><body{mode}>{markup}{launch}{scripts}", escape(lang), escape(title), page.scheme_head)
+    format!("<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\"><title>{}</title><meta name=\"viewport\" content=\"width=device-width,initial-scale=1{viewport}\"><link rel=\"icon\" href=\"data:,\">{order}<style>{css}body{{margin:0;font:1rem system-ui,sans-serif}}</style>{description}{}</head><body{mode}>{markup}{launch}{scripts}", escape(lang), escape(title), page.scheme_head)
 }
 
 #[cfg(test)]
