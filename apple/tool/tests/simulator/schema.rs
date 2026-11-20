@@ -136,6 +136,7 @@ pub fn operations() -> Vec<Operation> {
         clips: _,
         headings: _,
         typography: _,
+        colour_roles: _,
     } = Sides::default();
     let Item {
         node: _,
@@ -599,12 +600,12 @@ fn schema_operations_cover_records_and_every_ordered_pair() {
 fn every_published_field_has_operations_or_a_named_reason() {
     let mut schema: Value =
         serde_json::from_str(include_str!("../../../../scene/tables/scene.json")).unwrap();
-    // Optional image records have their own native schema comparison.
+    // Optional image records have their own comparison. Sparse colour rows are hostless.
     for section in ["tables", "kinds"] {
         schema[section]
             .as_array_mut()
             .unwrap()
-            .retain(|row| row.get("feature").is_none());
+            .retain(|row| row.get("feature").is_none() && row["sparse_extension"] != true);
     }
     let ops = operations();
     let mut fields = 0;

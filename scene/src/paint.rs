@@ -2,8 +2,9 @@
 //! spaces refuse rather than losing their gamut. Raster geometry is a later consumer.
 use crate::walk::{row, takes, Sink};
 use crate::*;
+#[allow(unused_imports)]
 use exact_kernel::{generated::StyleId, ColorValue, Kernel, NodeRef};
-
+#[cfg(not(exact_scene_colours))]
 fn pair(c: ColorValue) -> Refused<(u32, u32)> {
     match c {
         ColorValue::Fixed(c) => Ok((c.0, c.0)),
@@ -17,6 +18,7 @@ pub(crate) fn record<S: Sink>(
     n: &NodeRef<'_>,
     sink: &mut S,
     authored_colour: bool,
+    #[cfg(exact_scene_colours)] roles: &mut ColourRoles,
 ) -> Refusal {
     let (s, node) = (n.style, n.id);
     if !takes::<S, PaintOrder>() && !n.is_root {
@@ -28,38 +30,22 @@ pub(crate) fn record<S: Sink>(
         }
     }
     if !takes::<S, Paint>() {
-        if s.mask.has(StyleId::BackgroundColor)
-            | s.mask.has(StyleId::BorderWidthTop)
-            | s.mask.has(StyleId::BorderWidthRight)
-            | s.mask.has(StyleId::BorderWidthBottom)
-            | s.mask.has(StyleId::BorderWidthLeft)
-            | s.mask.has(StyleId::BorderStyleTop)
-            | s.mask.has(StyleId::BorderStyleRight)
-            | s.mask.has(StyleId::BorderStyleBottom)
-            | s.mask.has(StyleId::BorderStyleLeft)
-            | s.mask.has(StyleId::BorderRadiusTopLeft)
-            | s.mask.has(StyleId::BorderRadiusTopRight)
-            | s.mask.has(StyleId::BorderRadiusBottomRight)
-            | s.mask.has(StyleId::BorderRadiusBottomLeft)
-            | s.mask.has(StyleId::TextColor)
-            | s.mask.has(StyleId::PositionType)
-            | s.mask.has(StyleId::ZIndex)
-            | s.mask.has(StyleId::Opacity)
-            | s.mask.has(StyleId::Isolation)
-            | s.mask.has(StyleId::Transform)
-            | s.mask.has(StyleId::Translate)
-            | s.mask.has(StyleId::Scale)
-            | s.mask.has(StyleId::Rotate)
-        {
+        if crate::needs_paint_tables!(s.mask) {
             return Err("paint facts need their tables; publish through a producer".into());
         }
         return Ok(());
     }
     let env = kernel.env_of(n.id);
     let env = &env;
+    #[cfg(exact_scene_colours)]
+    let text_colour = std::cell::OnceCell::new();
+    #[cfg(exact_scene_colours)]
+    let current = || *text_colour.get_or_init(|| n.text_color());
+    #[cfg(not(exact_scene_colours))]
     let current = || n.text_color();
     if authored_colour {
-        let (light, dark) = pair(current())?;
+        let (light, dark) =
+            self::read_pair!(pair, current(), sink, node, "color", &mut roles.text)?;
         row(sink, TextColour::new(node, light, dark), String::new)?;
     }
     let widths = s.border_widths_in(env);
@@ -72,46 +58,52 @@ pub(crate) fn record<S: Sink>(
     let radii = dimensions
         .map(|d| (d.at_basis(env, n.frame.width).max(0.), d.at_basis(env, n.frame.height).max(0.)));
     let background = if s.background_color.is_some() || s.mask.has(StyleId::BackgroundColor) {
-        pair(s.background_color.unwrap_or_else(current))?
+        self::read_pair!(
+            pair,
+            s.background_color.unwrap_or_else(current),
+            sink,
+            node,
+            "background-color",
+            &mut roles.background
+        )?
     } else {
         (0, 0)
     };
-    if (background.0 | background.1) & 0xff == 0 && widths == [0.; 4] && radii == [(0., 0.); 4] {
+    #[cfg(exact_scene_colours)]
+    let role_background = roles.background != ColourRole::None;
+    #[cfg(not(exact_scene_colours))]
+    let role_background = false;
+    if !role_background
+        && (background.0 | background.1) & 0xff == 0
+        && widths == [0.; 4]
+        && radii == [(0., 0.); 4]
+    {
         return Ok(());
     }
     let mut colours = [(0, 0); 4];
     for (i, c) in s.border_colors(current()).into_iter().enumerate() {
         if widths[i] != 0. {
-            colours[i] = pair(c)?;
+            #[cfg(exact_scene_colours)]
+            let decoded = crate::paint::border(sink, s, roles, i, c)?;
+            #[cfg(not(exact_scene_colours))]
+            let decoded = pair(c)?;
+            colours[i] = decoded;
         }
     }
     let [(tlx, tly), (trx, try_), (brx, bry), (blx, bly)] = radii;
     let [(tl, td), (rl, rd), (bl, bd), (ll, ld)] = colours;
     let [top, right, bottom, left] = widths;
+    #[rustfmt::skip]
     let paint = Paint::new(
-        node,
-        background.0,
-        background.1,
-        top,
-        tl,
-        td,
-        right,
-        rl,
-        rd,
-        bottom,
-        bl,
-        bd,
-        left,
-        ll,
-        ld,
-        tlx,
-        tly,
-        trx,
-        try_,
-        brx,
-        bry,
-        blx,
-        bly,
+        node, background.0, background.1,
+        top, tl, td,
+        right, rl, rd,
+        bottom, bl, bd,
+        left, ll, ld,
+        tlx, tly,
+        trx, try_,
+        brx, bry,
+        blx, bly,
     );
     row(sink, paint, String::new)
 }
@@ -132,3 +124,14 @@ pub(crate) fn order<S: Sink>(kernel: &Kernel, sink: &mut S) -> Refusal {
     }
     Ok(())
 }
+
+macro_rules! read_pair {
+    ($literal:path, $value:expr, $sink:expr, $node:expr, $property:expr, $role:expr) => {{
+        #[cfg(exact_scene_colours)]
+        let pair = crate::paint::pair($sink, $node, $property, || $value, $role);
+        #[cfg(not(exact_scene_colours))]
+        let pair = $literal($value);
+        pair
+    }};
+}
+pub(crate) use read_pair;

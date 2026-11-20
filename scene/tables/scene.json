@@ -1,5 +1,29 @@
 {
   "version": 9,
+  "paint_styles": [
+    "BackgroundColor",
+    "BorderWidthTop",
+    "BorderWidthRight",
+    "BorderWidthBottom",
+    "BorderWidthLeft",
+    "BorderStyleTop",
+    "BorderStyleRight",
+    "BorderStyleBottom",
+    "BorderStyleLeft",
+    "BorderRadiusTopLeft",
+    "BorderRadiusTopRight",
+    "BorderRadiusBottomRight",
+    "BorderRadiusBottomLeft",
+    "TextColor",
+    "PositionType",
+    "ZIndex",
+    "Opacity",
+    "Isolation",
+    "Transform",
+    "Translate",
+    "Scale",
+    "Rotate"
+  ],
   "hosts": [
     {
       "name": "uikit",
@@ -2348,6 +2372,24 @@
         ]
       ],
       "feature": "vectors"
+    },
+    {
+      "name": "ColourRoles",
+      "rows": "colour_roles",
+      "sparse_extension": true,
+      "key": ["node"],
+      "fields": [
+        ["node", "u32"],
+        ["background", "ColourRole", "background-color"],
+        ["top", "ColourRole", "border-top-color"],
+        ["right", "ColourRole", "border-right-color"],
+        ["bottom", "ColourRole", "border-bottom-color"],
+        ["left", "ColourRole", "border-left-color"],
+        ["text", "ColourRole", "color"],
+        ["tint", "ColourRole", "-exact-tint-color"],
+        ["symbol_tint", "ColourRole", "color"],
+        ["inset", "u32", [0, 15], "Inset shading bits in top, right, bottom, left order"]
+      ]
     }
   ],
   "uikit_styles": {

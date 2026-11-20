@@ -158,6 +158,26 @@ final class SceneAdmissionObserver {
     func observation(_ controller: ScreenController) -> [String: Any] {
         guard let session = controller.sessions.first, let window = controller.view.window else { return [:] }
         var row: [String: Any] = ["admission": session.admissionObservation(window), "rotationError": rotationError as Any]
+        if CommandLine.arguments.contains("--inset-colours") {
+            row["insetColours"] = ["Role border", "Literal border"].map { name in
+                session.views.first { $0.value.accessibilityLabel == name }.map { id, view in
+                    session.layers[id]?.sublayers?.compactMap { layer in
+                        (layer as? CAShapeLayer)?.fillColor.map { rgba(UIColor(cgColor: $0), on: view) }
+                    } ?? []
+                } ?? []
+            }
+        }
+        if CommandLine.arguments.contains("--literal-colour-fixture") {
+            let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            row["fixtureAccepted"] = ["literal", "role"].map { name in
+                guard let bytes = try? Data(contentsOf: directory.appendingPathComponent(name + ".json"))
+                else { return "missing" }
+                let raw = bytes.withUnsafeBytes { exact_revision_fixture($0.bindMemory(to: UInt8.self).baseAddress, $0.count) }
+                guard let raw else { return "refused" }
+                _ = Revision(raw)
+                return "accepted"
+            }
+        }
 #if IMAGES
         if CommandLine.arguments.contains("--image-corner"),
            let image = session.views.values.compactMap({ $0 as? SceneImageView }).first,

@@ -764,6 +764,20 @@ fn verify_reads_image_routes_and_names_unread_records_without_moving_the_session
         let before = opened["result"]["checkpoint"].as_str().expect("the app opened");
         let receipt = run(&app.0, &["verify", "--depth", "1"]);
         let claims = receipt["result"]["claims"].as_array().unwrap();
+        let facts: Vec<_> = claims.iter().filter_map(|claim| claim["fact"].as_str()).collect();
+        assert_eq!(
+            facts,
+            [
+                "no-runtime-error",
+                "termination",
+                "urls",
+                "reachability",
+                "controls",
+                "requests",
+                "single-results"
+            ],
+            "{receipt}"
+        );
         for fact in ["controls", "reachability", "requests"] {
             let claim = claims.iter().find(|c| c["fact"] == fact).unwrap();
             assert_eq!(claim["verdict"], expected, "{claim}");
@@ -771,7 +785,7 @@ fn verify_reads_image_routes_and_names_unread_records_without_moving_the_session
                 assert!(
                     claim["assumes"].as_array().unwrap().iter().any(|why| why
                         .as_str()
-                        .is_some_and(|s| s.contains("colour space or platform role"))),
+                        .is_some_and(|s| s.contains("unsupported colour for background-color"))),
                     "{claim}"
                 );
             }

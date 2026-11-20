@@ -656,6 +656,75 @@ fn seeded_frame_refusal_is_not_an_open_success() {
 }
 
 #[test]
+#[ignore = "steps the resident clock on an owned iOS simulator"]
+fn literal_turn_presents_after_a_platform_colour_refusal() {
+    let scratch = caltrain::Scratch::new();
+    let source = scratch.0.join("app");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(
+        source.join("app.json"),
+        r#"{"name":"Colour recovery","app":{"name":"Colour recovery","id":"colour-recovery"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        source.join("app.contract"),
+        r##"component App
+  state step = 0
+  derive ink = step == 0 ? "red" : step == 1 ? "-exact-fill" : "#123456"
+  action tick
+    step = step + 1
+  task timer mount
+    every(1000, tick)
+  view
+    text step == 0 ? "First literal" : step == 1 ? "Role turn" : "Later literal" color=ink
+"##,
+    )
+    .unwrap();
+    let mut host = scratch.launch_from("colour-recovery", &source).unwrap();
+    let opened = host.send(Record::Open("/".into()));
+    assert!(
+        matches!(opened.result, Ok(Answered::Opened(Ok(_)))),
+        "{opened:?}"
+    );
+    let observe = |host: &mut Ios, revision, texts: &[&str], colour| {
+        let answer = host.send(Record::Texts(String::new()));
+        assert!(
+            matches!(answer.result, Ok(Answered::Texts(ref actual)) if actual == texts),
+            "{answer:?}"
+        );
+        assert_eq!(
+            answer.at,
+            Revisions {
+                applied: revision,
+                presented: revision
+            }
+        );
+        let nodes = host.presentation.as_array().unwrap();
+        assert_eq!(nodes.len(), 1, "{nodes:?}");
+        assert_eq!(nodes[0][2], serde_json::json!([texts[0]]));
+        assert_eq!(nodes[0][3], colour);
+    };
+    let tick = |host: &mut Ios| {
+        let answer = host.send(Record::Clock {
+            by_ms: Some(1000.0),
+        });
+        assert!(
+            matches!(answer.result, Ok(Answered::Clocked { .. })),
+            "{answer:?}"
+        );
+    };
+    observe(&mut host, 1, &["First literal"], "#ff0000ff");
+    tick(&mut host);
+    let refusal = concat!(
+        "the scene cannot carry this colour space or platform role; ",
+        "add its colour record before painting it"
+    );
+    observe(&mut host, 1, &["First literal", refusal], "#ff0000ff");
+    tick(&mut host);
+    observe(&mut host, 2, &["Later literal"], "#123456ff");
+}
+
+#[test]
 #[ignore = "refuses cold and live opens on one real iOS simulator"]
 fn a_refused_open_keeps_the_accepted_url() {
     let root = std::env::temp_dir().join(format!("ex-ios-open-{}", std::process::id()));

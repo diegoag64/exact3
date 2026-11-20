@@ -149,7 +149,7 @@ fn facts(kernel: &Kernel) -> Missing {
         {
             add("side record", "styled text runs".into());
         }
-        // The record supports fixed and light/dark colours, not platform or wide-gamut roles.
+        // The record carries named roles, fixed colours and light/dark pairs.
         let mut colours = vec![
             n.style.mask.has(StyleId::TextColor).then(|| n.text_color()),
             n.style.background_color,
@@ -167,7 +167,9 @@ fn facts(kernel: &Kernel) -> Missing {
         for colour in colours.into_iter().flatten() {
             if !matches!(
                 colour,
-                exact_kernel::ColorValue::Fixed(_) | exact_kernel::ColorValue::LightDark(_, _)
+                exact_kernel::ColorValue::Fixed(_)
+                    | exact_kernel::ColorValue::LightDark(_, _)
+                    | exact_kernel::ColorValue::Role(_)
             ) {
                 add("paint fact", format!("colour {colour:?}"));
             }
@@ -302,9 +304,7 @@ fn routed_apps_and_generated_fallback_census() {
         missing.iter().map(|(c, f)| format!("{c}: {f}")).collect::<Vec<_>>().join("; ")
     );
     let runner = start(&generated, "/__scene_census_missing__").unwrap();
-    let refusal = exact_scene_images::walk(runner.kernel(), &exact_scene_images::Facts::default())
-        .unwrap_err();
-    assert!(refusal.contains("colour space or platform role"), "{refusal}");
+    exact_scene_images::walk(runner.kernel(), &exact_scene_images::Facts::default()).unwrap();
     requires(&missing).unwrap();
     // Each seeded category omission must fail the same acceptance path.
     let seeded = missing.iter().filter(|(c, _)| c != "side record").cloned().collect();

@@ -40,9 +40,15 @@ pub struct Check {
 
 /// Records in a revision: rows of every table, and removals.
 pub fn records(r: &Revision) -> usize {
-    let tables = (0..).map_while(Table::of).filter_map(|t| Array::of(t as u32));
-    let rows: usize = tables.map(|a| r.array(a).1).sum();
-    rows + r.removals.len()
+    struct Count<'a>(&'a Revision, usize);
+    impl Visit for Count<'_> {
+        fn side<R: Side>(&mut self) {
+            self.1 += R::rows(self.0).len();
+        }
+    }
+    let mut count = Count(r, r.nodes.len() + r.removals.len());
+    each_side(&mut count);
+    count.1
 }
 
 impl Check {

@@ -299,3 +299,21 @@ fn every_notes_screen_is_drawable() {
         }
     }
 }
+
+#[test]
+fn a_drawing_reader_refuses_the_role_but_the_accessibility_reader_can_read_it() {
+    let app = source("component App\n  view\n    text \"Label\" color=\"CanvasText\"\n");
+    let tables = walk(app.kernel(), &Facts::default()).unwrap();
+    let snapshot = fresh(tables.clone());
+    let expected = "painted does not present platform colour role `CanvasText` for color (node 1)";
+    let refusal = exact_painted::read(&snapshot).unwrap_err();
+    assert!(refusal.contains(expected), "{refusal}");
+    println!("{refusal}");
+    assert_eq!(
+        exact_painted::read_accessibility(&snapshot).unwrap().len(),
+        1
+    );
+    let mut seeded = tables;
+    seeded.sides.colour_roles.clear();
+    assert!(exact_painted::read(&fresh(seeded)).is_ok());
+}

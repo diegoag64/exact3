@@ -123,6 +123,7 @@ fn face_text(s: &Snapshot, node: u32) -> String {
 
 /// Read the applied records at scroll offset zero; live offsets await observations.
 pub fn read(s: &Snapshot) -> Result<Read, String> {
+    s.require_literal_colours("painted")?;
     let accessibility = read_accessibility(s)?;
     let mut display = Vec::new();
     let mut covered = Vec::new();

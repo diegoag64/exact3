@@ -32,20 +32,13 @@ pub fn headers(table: &Value, flavor: u64) -> Value {
     let mut out = select(table, true);
     version(&mut out, table, flavor);
     if flavor < 3 {
-        super::omit_admission(&mut out);
+        super::omit(&mut out, &["tables"], "admission");
     }
     if flavor < 2 {
-        for key in ["tables", "records"] {
-            out[key].as_array_mut().unwrap().retain(|r| r["feature"] != "native");
-        }
+        super::omit(&mut out, &["tables", "records"], "native");
     }
-    for row in out["tables"].as_array_mut().unwrap() {
-        if flavor == 0 {
-            continue;
-        }
-        if let Some(fields) = row["typography_fields"].as_array().cloned() {
-            row["fields"].as_array_mut().unwrap().extend(fields);
-        }
+    if flavor != 0 {
+        super::add_typography(&mut out);
     }
     out
 }

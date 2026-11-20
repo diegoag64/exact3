@@ -192,32 +192,33 @@ fn hourly_the_routed_fixture_at_the_default_bound() {
     assert_eq!(walk(&r, Fact::Controls).unwrap().states, 293);
 }
 
-/// Caltrain opens each route with its calls answered in one fixed world. Its images can be
-/// read, and the next refusal belongs to the scene's colour records.
+/// Caltrain's root scenes offer controls and routes once their app calls have answers.
 #[test]
 fn caltrain_reaches_home_through_its_answers() {
     let mut adapter = exact_engine_carrier::Adapter(caltrain_data::Caltrain);
     let answers: Box<dyn Answers> = Box::new(move |s: &str, a: &[u8]| adapter.answer(s, a));
     let app = tree().join("apps/caltrain");
-    let r =
-        verify(&app, &Options::default(), exact_session::built_carrier(), Some(answers)).unwrap();
-    println!("{r}");
+    let options = Options { depth: 0, ..Options::default() };
+    let r = verify(&app, &options, exact_session::built_carrier(), Some(answers)).unwrap();
     caltrain_claims(&r);
 }
 
 fn caltrain_claims(r: &Receipt) {
+    println!("{r}");
     states_every_fact(r).unwrap();
     assert!(r.to_string().contains("app call answers ("), "{r}");
-    let unread = "the scene cannot carry this colour space or platform role";
     let reachability = r.claim(Fact::Reachability).to_string();
-    assert!(
-        reachability.contains("unknown; needs a scene at `/` the walk can read"),
-        "{reachability}"
-    );
-    assert!(reachability.contains(unread), "{reachability}");
+    for url in ["/", "/stations", "/web-deck", "/no-declared-route/x"] {
+        assert!(reachability.contains(&format!("`open {url}`")), "{reachability}");
+    }
+    assert_eq!(r.claim(Fact::Reachability).verdict(), "held", "{reachability}");
     let controls = r.claim(Fact::Controls).to_string();
-    let needs = format!("unknown; needs a scene for every reached state ({unread}");
-    assert!(controls.contains(&needs), "{controls}");
+    assert_eq!(r.claim(Fact::Controls).verdict(), "held", "{controls}");
+    assert!(controls.contains("34 controls across 4 states"), "{controls}");
+    let requests = r.claim(Fact::Requests).to_string();
+    assert!(requests.contains("needs a replayable failure-presentation test"), "{requests}");
+    assert!(requests.contains("no active failure presentation"), "{requests}");
+    assert!(!r.to_string().contains("unread scene"), "{r}");
 }
 
 /// A copy of Caltrain, whose `data` is the tree's data crate: building its carrier writes
@@ -257,9 +258,8 @@ fn hourly_caltrain_through_its_built_carrier() {
     let copy = std::env::temp_dir().join(format!("exact-verify-caltrain-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&copy);
     caltrain_copy(&copy);
-    let r = receipt(&copy, &Options::default());
+    let r = receipt(&copy, &Options { depth: 0, ..Options::default() });
     let _ = std::fs::remove_dir_all(&copy);
-    println!("{r}");
     caltrain_claims(&r);
 }
 
@@ -372,13 +372,12 @@ fn refuses_unread_scene(r: &Receipt) -> Result<(), String> {
     let mut failed = vec![];
     for fact in [Fact::Controls, Fact::Reachability, Fact::Requests] {
         let claim = serde_json::to_value(r.claim(fact)).unwrap();
-        let named =
-            claim["assumes"].as_array().unwrap().iter().any(|why| {
-                why.as_str().is_some_and(|s| s.contains("colour space or platform role"))
-            });
+        let named = claim["assumes"].as_array().unwrap().iter().any(|why| {
+            why.as_str().is_some_and(|s| s.contains("unsupported colour for background-color"))
+        });
         if claim["verdict"] != "unknown" || !named {
             failed.push(format!(
-                "{fact} {} without the unread colour record: {claim}",
+                "{fact} {} without the unread wide-gamut colour record: {claim}",
                 claim["verdict"]
             ));
         }
@@ -404,5 +403,5 @@ fn seeded_skipping_the_unread_scene_is_refused_by_the_same_check() {
     for fact in [Fact::Controls, Fact::Reachability, Fact::Requests] {
         assert!(rejected.contains(&format!("{fact} \"held\"")), "{rejected}");
     }
-    println!("seed refused: the unread colour record was hidden and three claims reported held");
+    println!("seed refused: the unread wide-gamut colour record was hidden and three claims reported held");
 }

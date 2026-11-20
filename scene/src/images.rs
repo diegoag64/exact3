@@ -3,12 +3,9 @@
 include!(concat!(env!("OUT_DIR"), "/scene-images.rs"));
 #[cfg(exact_typography)]
 include!(concat!(env!("OUT_DIR"), "/scene-images-typography.rs"));
-pub const TYPOGRAPHY_C_HEADER: &str =
-    include_str!(concat!(env!("OUT_DIR"), "/Scene-images-typography.h"));
-pub const TYPOGRAPHY_SWIFT: &str =
-    include_str!(concat!(env!("OUT_DIR"), "/Scene-images-typography.swift"));
-pub const C_HEADER: &str = include_str!(concat!(env!("OUT_DIR"), "/Scene-images.h"));
-pub const SWIFT: &str = include_str!(concat!(env!("OUT_DIR"), "/Scene-images.swift"));
+include!("headers.rs");
+scene_headers!(TYPOGRAPHY_C_HEADER, TYPOGRAPHY_SWIFT, "-images-typography");
+scene_headers!(C_HEADER, SWIFT, "-images");
 pub const ACCESSIBILITY_SWIFT: &str =
     include_str!(concat!(env!("OUT_DIR"), "/SceneAccessibility-images.swift"));
 use std::collections::BTreeMap;
@@ -37,6 +34,7 @@ pub use snapshot::Snapshot;
 pub use walk::{walk, Access, Facts};
 use walk::{walk_into, Sink};
 include!(concat!(env!("OUT_DIR"), "/body-images.rs"));
+#[cfg(not(exact_scene_colours))]
 mod paint {
     pub(crate) use super::native_paint::order;
     pub(crate) fn record<S: super::Sink>(
@@ -61,27 +59,19 @@ mod paint {
     }
 }
 
-pub const VECTORS_C_HEADER: &str =
-    include_str!(concat!(env!("OUT_DIR"), "/Scene-images-vectors.h"));
-pub const VECTORS_SWIFT: &str =
-    include_str!(concat!(env!("OUT_DIR"), "/Scene-images-vectors.swift"));
+scene_headers!(VECTORS_C_HEADER, VECTORS_SWIFT, "-images-vectors");
 
-pub const VECTORS_TYPOGRAPHY_C_HEADER: &str =
-    include_str!(concat!(env!("OUT_DIR"), "/Scene-images-vectors-typography.h"));
-pub const VECTORS_TYPOGRAPHY_SWIFT: &str =
-    include_str!(concat!(env!("OUT_DIR"), "/Scene-images-vectors-typography.swift"));
-pub const VECTORS_NATIVE_C_HEADER: &str =
-    include_str!(concat!(env!("OUT_DIR"), "/Scene-images-vectors-native.h"));
-pub const VECTORS_NATIVE_SWIFT: &str =
-    include_str!(concat!(env!("OUT_DIR"), "/Scene-images-vectors-native.swift"));
+scene_headers!(VECTORS_TYPOGRAPHY_C_HEADER, VECTORS_TYPOGRAPHY_SWIFT, "-images-vectors-typography");
+scene_headers!(VECTORS_NATIVE_C_HEADER, VECTORS_NATIVE_SWIFT, "-images-vectors-native");
 
-pub const VECTORS_ADMISSION_HEADERS: (&str, &str) = (
-    include_str!(concat!(env!("OUT_DIR"), "/Scene-images-vectors-admission.h")),
-    include_str!(concat!(env!("OUT_DIR"), "/Scene-images-vectors-admission.swift")),
-);
+pub const VECTORS_ADMISSION_HEADERS: (&str, &str) = scene_header_pair!("-images-vectors-admission");
 
 #[cfg(exact_native)]
 #[path = "presented_stack.rs"]
 mod presented_stack;
 #[cfg(exact_native)]
 pub use presented_stack::PresentedStack;
+
+#[cfg(exact_scene_colours)]
+#[path = "role_paint.rs"]
+mod paint;

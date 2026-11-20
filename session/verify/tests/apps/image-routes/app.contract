@@ -12,3 +12,5 @@ component App
       button press=increment testId="increment"
         text "Increment"
       text `${count}`
+      if count > 0
+        view width=40 height=20 background-color="-exact-fill"

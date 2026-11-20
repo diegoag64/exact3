@@ -77,6 +77,13 @@ pub(crate) trait Sink {
     fn roots(&mut self, roots: Vec<u32>) -> Refusal;
     fn item(&mut self, item: Item) -> Refusal;
     fn row<R: Side>(&mut self, row: R, text: String) -> Refusal;
+    #[cfg(all(test, exact_scene_colours))]
+    fn read_colour(
+        &mut self,
+        read: impl Fn() -> exact_kernel::ColorValue,
+    ) -> exact_kernel::ColorValue {
+        read()
+    }
 }
 
 pub(crate) fn takes<S: Sink, R: Side>() -> bool {

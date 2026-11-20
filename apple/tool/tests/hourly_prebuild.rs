@@ -3,13 +3,35 @@ use exact_apple_tool::{build, Result};
 #[test]
 #[ignore = "prepares the shared simulator catalogue for hourly readers"]
 fn simulator_catalogue() -> Result<()> {
-    build::prebuild(true)
+    check_catalogue(true)
 }
 
 #[test]
 #[ignore = "prepares the shared device catalogue for hourly readers"]
 fn device_catalogue() -> Result<()> {
-    build::prebuild(false)
+    check_catalogue(false)
+}
+
+fn check_catalogue(simulator: bool) -> Result<()> {
+    use std::path::Path;
+    fn archives(path: &Path) -> std::io::Result<usize> {
+        let mut count = 0;
+        for entry in path.read_dir()? {
+            let entry = entry?;
+            count += if entry.file_type()?.is_dir() {
+                archives(&entry.path())?
+            } else {
+                usize::from(entry.path().extension().is_some_and(|suffix| suffix == "a"))
+            };
+        }
+        Ok(count)
+    }
+    build::prebuild(simulator)?;
+    let archive = build::catalogue_archive(simulator, "rust", "session")?;
+    let count = archives(archive.ancestors().nth(4).unwrap()).map_err(|e| e.to_string())?;
+    assert_eq!(count, 34, "prebuild must publish one set of Apple archives");
+    eprintln!("Apple prebuild: {count} archives (simulator={simulator})");
+    Ok(())
 }
 
 #[test]

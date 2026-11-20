@@ -3,7 +3,11 @@ use crate::walk::{row, Sink};
 use crate::*;
 use exact_kernel::{generated::StyleId, NodeRef, NodeType, PropId};
 
-pub(crate) fn record<S: Sink>(n: &NodeRef<'_>, sink: &mut S) -> Refusal {
+pub(crate) fn record<S: Sink>(
+    n: &NodeRef<'_>,
+    sink: &mut S,
+    #[cfg(exact_scene_colours)] roles: &mut ColourRoles,
+) -> Refusal {
     if n.node_type != NodeType::Image {
         return Ok(());
     }
@@ -24,11 +28,18 @@ pub(crate) fn record<S: Sink>(n: &NodeRef<'_>, sink: &mut S) -> Refusal {
     let tint = if symbol { n.symbol_color_said() } else { s.mask.has(StyleId::TintColor) };
     if fit != 0 || tint {
         let (light, dark) = if tint {
-            crate::native_paint::pair(if symbol {
-                n.text_color()
-            } else {
-                s.tint_color.unwrap_or_else(|| n.text_color())
-            })?
+            crate::native_paint::read_pair!(
+                crate::native_paint::pair,
+                if symbol {
+                    n.text_color()
+                } else {
+                    s.tint_color.unwrap_or_else(|| n.text_color())
+                },
+                sink,
+                n.id,
+                if symbol { "color" } else { "-exact-tint-color" },
+                if symbol { &mut roles.symbol_tint } else { &mut roles.tint }
+            )?
         } else {
             (0, 0)
         };

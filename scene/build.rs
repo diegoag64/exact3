@@ -16,7 +16,7 @@ fn camel(name: &str) -> String {
         let mut c = w.chars();
         c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect::<String>())
     };
-    name.split('-').map(word).collect()
+    name.split(['-', '_']).map(word).collect()
 }
 
 /// A table's spelling as a Swift case: lower case without `-`, quoted, since some (`switch`)
@@ -212,14 +212,25 @@ fn side(t: &Value) -> String {
 fn revision(table: &Value, rust: &mut String, swift: &mut String) {
     let tables = list(&table["tables"]);
     let sides: Vec<&Value> = tables.iter().filter(|t| s(t) != "Node").collect();
-    let c = |t| format!("ExactScene{}", s(t));
-    let by_table = tables.iter().map(|t| (s(&t["rows"]), s(t), c(t), format!("{} rows.", s(t))));
-    let arenas = list(&table["arenas"]).iter();
-    let arenas = arenas.map(|a| (s(a), s(&a["rust"]), s(&a["swift"]).into(), s(&a["doc"]).into()));
-    let arrays: Vec<_> = by_table.chain(arenas).collect();
+    let c = |t: &Value| format!("ExactScene{}", s(t));
+    let by_table = tables.iter().map(|t| {
+        (s(&t["rows"]), s(t), c(t), format!("{} rows.", s(t)), t["sparse_extension"] == true)
+    });
+    let arenas = list(&table["arenas"])
+        .iter()
+        .map(|a| (s(a), s(&a["rust"]), s(&a["swift"]).into(), s(&a["doc"]).into(), false));
+    let mut arrays: Vec<_> = by_table.chain(arenas).collect();
+    arrays.sort_by_key(|a| a.4);
     let names: Vec<Value> = arrays.iter().map(|a| camel(a.0).into()).collect();
     enumeration(rust, swift, "Array", &names);
-    let fields = lines(&arrays, |(f, ty, _, doc)| format!("/// {doc}\npub {f}: Vec<{ty}>,"));
+    let fields = lines(&arrays, |(f, ty, _, doc, sparse)| {
+        let serde = if *sparse {
+            "#[serde(default, skip_serializing_if = \"Vec::is_empty\")]\n"
+        } else {
+            ""
+        };
+        format!("/// {doc}\n{serde}pub {f}: Vec<{ty}>,")
+    });
     let at = lines(&arrays, |a| {
         format!("Array::{} => (self.{f}.as_ptr().cast(), self.{f}.len()),", camel(a.0), f = a.0)
     });
@@ -228,11 +239,12 @@ fn revision(table: &Value, rust: &mut String, swift: &mut String) {
     let each = lines(&sides, |t| format!("v.side::<{}>();", s(t)));
     let derive =
         "#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]";
+    let strict = if arrays.iter().any(|a| a.4) { "" } else { "#[serde(deny_unknown_fields)]" };
     w!(
         rust,
         "/// One revision: a whole snapshot, or a change against the revision `header.base` names.\n\
          /// Rust retains these arrays until the consumer releases the entire revision.\n\
-         {derive}\npub struct Revision {{\npub header: Header,\n{fields}}}\n\
+         {derive}{strict}\npub struct Revision {{\npub header: Header,\n{fields}}}\n\
          impl Revision {{\n/// An array's elements for a C reader: their address and count.\n\
          pub fn array(&self, array: Array) -> (*const u8, usize) {{ match array {{\n{at}}} }}\n\
          /// The bytes a consumer reads: the header and every array.\n\
@@ -247,8 +259,8 @@ fn revision(table: &Value, rust: &mut String, swift: &mut String) {
         .map(|t| format!("{}.map {{ $0.node }} + ", s(&t["rows"])))
         .collect::<String>();
     w!(swift, "extension SceneRevision {{ var presented: [UInt32] {{ {presented}[] }} }}\n");
-    let typed = lines(&arrays, |(f, _, ty, _)| {
-        format!("var {f}: UnsafeBufferPointer<{ty}> {{ rows(.{f}) }}")
+    let typed = lines(&arrays, |(f, _, ty, _, _)| {
+        format!("var {f}: UnsafeBufferPointer<{ty}> {{ rows(.{}) }}", f.replace('_', ""))
     });
     w!(
         swift,
@@ -256,6 +268,27 @@ fn revision(table: &Value, rust: &mut String, swift: &mut String) {
          extension SceneRevision {{\n    private func rows<T>(_ array: SceneArray) -> UnsafeBufferPointer<T> {{\n        var n = 0\n        \
          return UnsafeBufferPointer(start: rows(array, &n)?.assumingMemoryBound(to: T.self), count: n)\n    }}\n{typed}}}\n"
     );
+}
+
+fn colour_roles(table: &Value, kernel: &Value, rust: &mut String) {
+    let row = list(&table["tables"]).iter().find(|t| t["name"] == "ColourRoles").unwrap();
+    let fields = || list(&row["fields"]).iter().filter(|f| f[1] == "ColourRole");
+    let roles = ["none".into()]
+        .into_iter()
+        .chain(list(&kernel["colors"]).iter().map(|role| role[0].clone()))
+        .collect::<Vec<Value>>();
+    enumeration(rust, &mut String::new(), "ColourRole", &roles);
+    let roles = lines(fields(), |f| format!("({:?}, self.{}),", s(&f[2]), s(&f[0])));
+    w!(rust, "impl Default for ColourRole {{ fn default() -> Self {{ Self::None }} }}\n\
+        impl ColourRoles {{\n\
+        /// The authored property and its role, in field order.\n\
+        pub fn roles(&self) -> impl Iterator<Item = (&'static str, ColourRole)> {{\n\
+        [{roles}].into_iter().filter(|&(_, role)| role != ColourRole::None)\n}}\n\
+        #[cold]\npub fn refusal(&self, reader: &str) -> Option<String> {{\n\
+        let (property, role) = self.roles().next()?;\n\
+        let name = role.name();\n\
+        let prefix = if name.starts_with(|c: char| c.is_ascii_lowercase()) {{ \"-exact-\" }} else {{ \"\" }};\n\
+        Some(format!(\"{{reader}} does not present platform colour role `{{prefix}}{{name}}` for {{property}} (node {{}}); select a reader for that role\", self.node))\n}}\n}}\n");
 }
 
 /// The accessibility state an `Authored` row carries, read from the kernel's
@@ -335,27 +368,43 @@ fn camel_lower(name: &str) -> String {
     c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
 }
 
-#[path = "image_body.rs"]
 mod image_body;
 mod native_build;
 mod vector_build;
-fn input(path: &str) {
-    let prefix = if std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ends_with("images") {
-        "../"
-    } else {
-        ""
-    };
-    println!("cargo:rerun-if-changed={prefix}{path}");
-}
 fn main() {
-    println!("cargo:rustc-check-cfg=cfg(exact_typography)");
-    println!("cargo:rustc-check-cfg=cfg(exact_native)");
-    println!("cargo:rustc-check-cfg=cfg(exact_scene_admission)");
-    input("native_build.rs");
-    if std::path::Path::new("../tables/scene.json").is_file() {
+    for cfg in
+        ["typography", "native", "scene_admission", "scene_colours", "vectors", "vector_images"]
+    {
+        println!("cargo:rustc-check-cfg=cfg(exact_{cfg})");
+    }
+    let images = env!("CARGO_PKG_NAME") == "exact-scene-images";
+    println!("cargo:rustc-check-cfg=cfg(exact_scene_images)");
+    if scene_colours() {
+        println!("cargo:rustc-cfg=exact_scene_colours");
+        if images {
+            println!("cargo:rustc-cfg=exact_scene_images");
+        }
+    }
+    let prefix = if images { "../" } else { "" };
+    for path in [
+        "image_body.rs",
+        "native_build.rs",
+        "vector_build.rs",
+        "src/revision.rs",
+        "src/paint.rs",
+        "tables/scene.json",
+        "../kernel/tables/schema.json",
+    ] {
+        println!("cargo:rerun-if-changed={prefix}{path}");
+    }
+    if images {
         env::set_current_dir("..").unwrap();
     }
-    input("tables/scene.json");
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    fs::copy("src/revision.rs", out.join("body-images.rs")).unwrap();
+    let paint = image_body::paint(&fs::read_to_string("src/paint.rs").unwrap())
+        .expect("image colour projection");
+    fs::write(out.join("paint-images.rs"), paint).unwrap();
     let mut table: Value =
         serde_json::from_str(&fs::read_to_string("tables/scene.json").unwrap()).unwrap();
     table["uikit_styles"]["native"] = Value::Array(
@@ -367,9 +416,6 @@ fn main() {
             .map(Value::String)
             .collect(),
     );
-    input("vector_build.rs");
-    println!("cargo:rustc-check-cfg=cfg(exact_vectors)");
-    println!("cargo:rustc-check-cfg=cfg(exact_vector_images)");
     for (flavor, suffix) in [
         (0, "-images-vectors"),
         (1, "-images-vectors-typography"),
@@ -379,39 +425,19 @@ fn main() {
         generate(&vector_build::headers(&table, flavor), suffix);
     }
     table = vector_build::select(&table, env::var_os("CARGO_CFG_EXACT_VECTORS").is_some());
-    input("src/lib.rs");
-    let source = fs::read_to_string("src/lib.rs").unwrap();
-    let body = image_body::body(&source).expect("image scene algorithm selection");
-    fs::write(PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("body-images.rs"), body).unwrap();
-    input("src/paint.rs");
-    let paint = image_body::paint(&fs::read_to_string("src/paint.rs").unwrap())
-        .expect("image colour projection");
-    fs::write(PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("paint-images.rs"), paint)
-        .unwrap();
     for catalogue in ["native", "admission"] {
-        let mut native = table.clone();
-        native["version"] = table[format!("{catalogue}_version")].clone();
+        let mut native = with_typography(&table, catalogue);
         if catalogue == "native" {
-            omit_admission(&mut native);
+            omit(&mut native, &["tables"], "admission");
         }
-        for row in native["tables"].as_array_mut().unwrap() {
-            if let Some(fields) = row["typography_fields"].as_array().cloned() {
-                row["fields"].as_array_mut().unwrap().extend(fields);
-            }
-        }
-        generate(&native, &format!("-images-{catalogue}"));
-        for key in ["roles", "kinds", "tables", "records", "observations"] {
-            native[key].as_array_mut().unwrap().retain(|r| r["feature"] != "images");
-        }
-        generate(&native, &format!("-{catalogue}"));
+        generate_pair(native, &format!("-{catalogue}"));
     }
     let admission = env::var_os("CARGO_CFG_EXACT_SCENE_ADMISSION").is_some();
     if !admission {
-        omit_admission(&mut table);
+        omit(&mut table, &["tables"], "admission");
     }
     if env::var_os("CARGO_CFG_EXACT_NATIVE").is_none() {
-        table["tables"].as_array_mut().unwrap().retain(|r| r["feature"] != "native");
-        table["records"].as_array_mut().unwrap().retain(|r| r["feature"] != "native");
+        omit(&mut table, &["tables", "records"], "native");
         if env::var_os("CARGO_FEATURE_NATIVE_HEADERS").is_none() {
             table["uikit_styles"]["native"] = Value::Array(vec![]);
         }
@@ -419,46 +445,70 @@ fn main() {
         table["typography_version"] =
             table[if admission { "admission_version" } else { "native_version" }].clone();
     }
-    // Typography is an optional catalogue: the core records stay byte-for-byte unchanged.
-    let mut typography = table.clone();
-    typography["version"] = table["typography_version"].clone();
-    for row in typography["tables"].as_array_mut().unwrap() {
+    generate_pair(with_typography(&table, "typography"), "-typography");
+    generate(&table, "-images");
+    omit_images(&mut table);
+    table["version"] = table["core_version"].clone();
+    generate(&table, "");
+}
+
+fn generate_pair(mut table: Value, suffix: &str) {
+    generate(&table, &format!("-images{suffix}"));
+    omit_images(&mut table);
+    generate(&table, suffix);
+}
+
+fn omit_images(table: &mut Value) {
+    omit(table, &["roles", "kinds", "tables", "records", "observations"], "images");
+}
+
+fn omit(table: &mut Value, keys: &[&str], feature: &str) {
+    for key in keys {
+        table[key].as_array_mut().unwrap().retain(|r| r["feature"] != feature);
+    }
+}
+
+fn with_typography(table: &Value, version: &str) -> Value {
+    let mut out = table.clone();
+    out["version"] = table[format!("{version}_version")].clone();
+    add_typography(&mut out);
+    out
+}
+fn add_typography(table: &mut Value) {
+    for row in table["tables"].as_array_mut().unwrap() {
         if let Some(fields) = row["typography_fields"].as_array().cloned() {
             row["fields"].as_array_mut().unwrap().extend(fields);
         }
     }
-    generate(&typography, "-images-typography");
-    for key in ["roles", "kinds", "tables", "records", "observations"] {
-        typography[key].as_array_mut().unwrap().retain(|r| r["feature"] != "images");
-    }
-    generate(&typography, "-typography");
-    generate(&table, "-images");
-    let mut core = table.clone();
-    core["version"] = core["core_version"].clone();
-    for key in ["roles", "kinds", "tables", "records", "observations"] {
-        core[key].as_array_mut().unwrap().retain(|r| r["feature"] != "images");
-    }
-    generate(&core, "");
 }
-
-fn omit_admission(table: &mut Value) {
-    table["tables"].as_array_mut().unwrap().retain(|r| r["feature"] != "admission");
+fn scene_colours() -> bool {
+    env::var("CARGO_CFG_TARGET_OS").expect("Cargo target OS") != "ios"
 }
 fn generate(table: &Value, suffix: &str) {
+    let mut literal = table.clone();
+    literal["tables"].as_array_mut().unwrap().retain(|r| r["sparse_extension"] != true);
+    generate_catalogue(&literal, suffix, false);
+    if scene_colours() {
+        generate_catalogue(table, suffix, true);
+    }
+}
+fn generate_catalogue(table: &Value, suffix: &str, colours: bool) {
     let version = &table["version"];
     let mut rust = format!("pub const SCHEMA: u32 = {version};\n");
     let mut c = String::from("#pragma once\n#include <stdint.h>\n");
     let mut swift = format!(
         "// Generated from scene/tables/scene.json.\nimport CoreGraphics\nimport Foundation\nlet sceneSchema: UInt32 = {version}\n"
     );
-    let enums = [("Tier", "tiers"), ("Role", "roles"), ("Presentation", "presentations")];
-    let more = [("Host", "hosts"), ("Kind", "kinds"), ("Table", "tables"), ("Phase", "phases")];
-    for (name, key) in enums.into_iter().chain(more).chain([("Observed", "observations")]) {
+    let records = [("Tier", "tiers"), ("Role", "roles"), ("Presentation", "presentations")];
+    let tables = [("Host", "hosts"), ("Kind", "kinds"), ("Table", "tables"), ("Phase", "phases")];
+    for (name, key) in records.into_iter().chain(tables).chain([("Observed", "observations")]) {
         enumeration(&mut rust, &mut swift, name, list(&table[key]));
     }
-    input("../kernel/tables/schema.json");
     let kernel: Value =
         serde_json::from_str(&fs::read_to_string("../kernel/tables/schema.json").unwrap()).unwrap();
+    if colours {
+        colour_roles(table, &kernel, &mut rust);
+    }
     let paragraphs = list(&table["tables"]).iter().any(|row| {
         row["name"] == "TextStyle" && list(&row["fields"]).iter().any(|field| field[0] == "clamp")
     });
@@ -605,6 +655,11 @@ fn generate(table: &Value, suffix: &str) {
     let access = access(table, &mut rust);
     revision(table, &mut rust, &mut swift);
     raises(table, &mut rust, &mut swift);
+    let styles = list(&table["paint_styles"])
+        .iter()
+        .map(|style| format!("($mask).has(exact_kernel::generated::StyleId::{})", s(style)));
+    let styles = styles.collect::<Vec<_>>().join(" | ");
+    w!(rust, "macro_rules! needs_paint_tables {{ ($mask:expr) => {{ {styles} }}; }}\npub(crate) use needs_paint_tables;\n");
     swift.push_str(
         r#"func sceneString(_ arena: UnsafeBufferPointer<UInt8>, _ offset: UInt32, _ count: UInt32) -> String {
     String(decoding: UnsafeBufferPointer(rebasing: arena[Int(offset)..<Int(offset + count)]), as: UTF8.self)
@@ -616,12 +671,10 @@ extension ExactSceneNode {
 "#,
     );
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    for (name, text) in [
-        (format!("SceneAccessibility{suffix}.swift"), access),
-        (format!("scene{suffix}.rs"), rust),
-        (format!("Scene{suffix}.h"), c),
-        (format!("Scene{suffix}.swift"), swift),
-    ] {
-        fs::write(out.join(name), text).unwrap();
+    fs::write(out.join(format!("scene{suffix}.rs")), rust).unwrap();
+    if !colours {
+        fs::write(out.join(format!("Scene{suffix}.h")), c).unwrap();
+        fs::write(out.join(format!("Scene{suffix}.swift")), swift).unwrap();
+        fs::write(out.join(format!("SceneAccessibility{suffix}.swift")), access).unwrap();
     }
 }
