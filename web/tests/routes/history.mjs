@@ -5,8 +5,8 @@ import {join} from 'node:path';
 import {documentFor,publication} from '../routes-publication.mjs';
 import {siteFor} from '../routes-browser.mjs';
 import {fixtureReady} from '../support/browser.mjs';
+import {once} from '../support/differential.mjs';
 const settle=p=>p.evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');
-const once=(s,a,b)=>{assert.equal(s.split(a).length,2,'seed anchor '+a);return s.replace(a,b)};
 const active=`[...document.querySelectorAll('[data-testid="'+id+'"]')].find(n=>!n.closest('[inert]'))`;
 async function click(p,id){await p.evaluate(`(()=>{const id=${JSON.stringify(id)},n=${active};if(!n)throw Error('missing '+id);n.focus({preventScroll:true});n.click()})()`);await settle(p)}
 async function traverse(p,n){await p.evaluate(`history.go(${n})`);await settle(p)}
@@ -251,9 +251,9 @@ export function historyTests({test,tab}){
   }finally{if(temp){rmSync(temp,{recursive:true,force:true});temp=sites=null}}
  },120000);
  const rowLoop='for(const row of rows){let node=old.get(row.key);';
- const arrivalFrame='requestAnimationFrame(()=>{const active=document.activeElement;';
+ const arrivalFrame=/(function routeArrive\(visit\)\{[^]*?requestAnimationFrame\(\(\)=>\{)/;
  const rowProbe=(source,seed=false)=>once(once(source,arrivalFrame,
-  arrivalFrame+'r.focusWork.frames++;'),rowLoop,rowLoop+`
+  '$1r.focusWork.frames++;'),rowLoop,rowLoop+`
   if(row.attrs['data-testid']?.startsWith('ordinary-')){
    r.focusWork.rows++;
    if(!Object.hasOwn(row.attrs,'data-route-frame'))Object.defineProperty(row.attrs,'data-route-frame',{

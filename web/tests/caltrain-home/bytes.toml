@@ -1,25 +1,25 @@
 # The scoped startup and declared-scroller recovery are counted in each routed document.
 # The release Home ceiling includes 396 Brotli bytes for listener retirement and the mount hover queue.
 [release."404.html"]
-raw = 289941
-brotli = 27226
+raw = 290150
+brotli = 27270
 
 [release."index.html"]
-raw = 289904
-brotli = 27176
+raw = 290113
+brotli = 27199
 
 [release."stations/index.html"]
-raw = 312846
-brotli = 27813
+raw = 313055
+brotli = 27854
 
 [development."404.html"]
-raw = 603844
-brotli = 40928
+raw = 604053
+brotli = 41005
 
 [development."index.html"]
-raw = 603807
-brotli = 40921
+raw = 604016
+brotli = 40965
 
 [development."stations/index.html"]
-raw = 626749
-brotli = 41365
+raw = 626958
+brotli = 41430

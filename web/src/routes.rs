@@ -1464,7 +1464,7 @@ fn scroll_session(kinds: &[usize], retained: bool, landing: &str) -> Result<Stri
     let session = select_template(source, "route-scroll", !kinds.is_empty());
     Ok([
         session.as_str(),
-        r#"function routeCapture(){if(!published||traversing||/*native-pop{*/pending||/*}else{*//*}native-pop*/publishing)return;
+        r#"function routeCapture(){if(/*native-pop{*/publishing||!published||traversing||pending||routeAddress()!==routeTop()[2]/*}else{*/!published||traversing||publishing/*}native-pop*/)return;
 const node=document.activeElement,focus=routePath(node);"#,
         &capture,
         r#"}

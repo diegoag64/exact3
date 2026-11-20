@@ -13,7 +13,8 @@
 # The route session releases refused requests and consumes superseded receipts.
 # Cold form and live omit unreachable shop arms. Only product patterns add the href helper.
 # Cold slot layouts drop unused slots. Product links accept fragments from decoded queries.
-raw = 347136
-brotli = 93873
-script = 271486
-script_brotli = 74922
+# The shared continuation guards corrective writes and carries pending arrival work.
+raw = 347335
+brotli = 93921
+script = 271685
+script_brotli = 75000 # +78 Brotli includes the guarded continuation and its content address in the inline scripts.

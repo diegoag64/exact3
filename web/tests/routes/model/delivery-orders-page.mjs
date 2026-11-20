@@ -3,6 +3,12 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {Pane} from './emitted.mjs';
 import {once} from '../../support/differential.mjs';
+import {evidence} from './delivery-schedules.mjs';
+
+const interceptable = Object.fromEntries(['push', 'replace'].map(kind => {
+  const event = evidence.get('chromium/' + kind).find(([name, type]) => name === 'navigate' && type === kind);
+  return [kind, event[6]];
+}));
 
 function overwriteRefusedEntry(source) {
   return once(source, 'result.committed.catch(release)',
@@ -10,9 +16,9 @@ function overwriteRefusedEntry(source) {
 }
 
 const mutations = {
-  'settle-late-push': source => once(source, 'if(request){',
-    `if(request){
-      if(!active&&routeTop()[2]==='/x'){stamp('/x',true);routeRestore();return;}`),
+  'forget-arrival-entry': source => once(source, 'if(from===entry)entry=historyEntry();', ''),
+  'stamp-only-receipt': source => once(source, 'if(url&&!active){',
+    'if(url&&!active){stamp(false);return;}if(url&&!active){'),
   'drop-forward-after-back': source => once(source, /routeRestore\(\);\s*\}\);/,
     'routeRestore();navigation.dropForward();});'),
   'push-from-wrong-entry': source => once(source, 'function stamp(url,push){',
@@ -43,18 +49,39 @@ const mutations = {
     const result=navigation.traverseTo(key);
   `),
   'require-traversal-announcement': source => once(source,
-    "navigation.addEventListener('currententrychange',({navigationType})=>{",
+    "navigation.addEventListener('currententrychange',({navigationType,from})=>{",
     `let announced;
     navigation.addEventListener('navigate',event=>{
       if(event.navigationType==='traverse')announced=event.destination.key;
     });
-    navigation.addEventListener('currententrychange',({navigationType})=>{
+    navigation.addEventListener('currententrychange',({navigationType,from})=>{
       if(navigationType==='traverse'){
         if(!announced)return;
         announced=null;
       }
     `),
 };
+
+class OrderedPane extends Pane {
+  get isConnected() { return this.document.body.contains(this); }
+  hasAttribute(name) { return this.getAttribute(name) !== null; }
+  matches(selector) {
+    assert.equal(selector, 'body,[inert],[inert] *');
+    for (let pane = this; pane; pane = pane.parentElement)
+      if (pane.inert || pane.hasAttribute('inert')) return true;
+    return this.tagName === 'body';
+  }
+  querySelector(selector) {
+    const key = /^\[data-k=(\w+)\]$/.exec(selector)?.[1];
+    if (key) return this.querySelectorAll('[data-k]').find(node => node.dataset.k === key) ?? null;
+    if (selector === ':scope>header :is(h1,h2,h3,h4,h5,h6,[role=heading])') {
+      const heading = pane => pane.children.find(node => /^h[1-6]$/.test(node.tagName) ||
+        node.getAttribute('role') === 'heading') ?? pane.children.map(heading).find(Boolean);
+      return this.children.filter(node => node.tagName === 'header').map(heading).find(Boolean) ?? null;
+    }
+    return super.querySelector(selector);
+  }
+}
 
 export function orderedPage(site, seed) {
   const b = { entries: [], at: -1, keys: 0 }, origin = 'https://routes.invalid';
@@ -74,20 +101,20 @@ export function orderedPage(site, seed) {
     get pathname() { return new URL(current().url, origin).pathname; },
     get search() { return new URL(current().url, origin).search; },
   };
-  const view = e => ({
+  const view = e => e.view ??= ({
     get index() { return b.entries.indexOf(e); },
     key: e.key, id: e.id, url: origin + e.url, getState: () => (e.record === undefined ? undefined : structuredClone(e.record)),
     addEventListener(kind, listener) {
       if (kind === 'dispose') {
-        if (!entryListeners.has(e.key)) entryListeners.set(e.key, []);
-        entryListeners.get(e.key).push(listener);
+        if (!entryListeners.has(e)) entryListeners.set(e, []);
+        entryListeners.get(e).push(listener);
       }
     },
   });
   function disposed(entries) {
     for (const entry of entries) {
-      for (const listener of entryListeners.get(entry.key) ?? []) listener({target:view(entry)});
-      entryListeners.delete(entry.key);
+      for (const listener of entryListeners.get(entry) ?? []) listener({target:view(entry)});
+      entryListeners.delete(entry);
     }
   }
   const fire = (name, event) => {
@@ -155,6 +182,12 @@ export function orderedPage(site, seed) {
     },
   };
   const departure = (navigationType, url) => ({ navigationType, canIntercept: false, hashChange: false, downloadRequest: null, sourceElement: null, destination: { url: origin + url }, preventDefault() {}, intercept() {} });
+  function historyDeparture(kind, url) {
+    let handler;
+    fire('navigate', {...departure(kind, url), canIntercept:interceptable[kind],
+      intercept(options) { handler = options.handler; }});
+    return handler;
+  }
   const history = {
     get state() { return current().state ?? null; },
     pushState(state, _, raw) {
@@ -163,7 +196,7 @@ export function orderedPage(site, seed) {
         faults.push('push ' + pushNumber + ' refused at ' + url);
         throw new DOMException('scheduled history push ' + pushNumber, 'SecurityError');
       }
-      fire('navigate', departure('push', url));
+      const handler = historyDeparture('push', url);
       const forward = b.entries.slice(b.at + 1);
       b.entries.length = ++b.at;
       b.entries.push({ key: 'k' + b.keys++, id: b.keys, url, state });
@@ -174,12 +207,16 @@ export function orderedPage(site, seed) {
       const nested = pushAction;
       pushAction = null;
       if (nested) click(nested);
+      handler?.();
     },
     replaceState(state, _, raw) {
       const url = local(raw);
-      fire('navigate', departure('replace', url));
-      Object.assign(current(), { url, state, id: 'r' + b.keys++, record: undefined });
-      fire('currententrychange', { navigationType: 'replace' });
+      const handler = historyDeparture('replace', url);
+      const previous = current();
+      b.entries[b.at] = {key:previous.key, url, state, id:'r' + b.keys++};
+      fire('currententrychange', {navigationType:'replace', from:view(previous)});
+      disposed([previous]);
+      handler?.();
     },
     go(delta) {
       traverse(b.at + delta);
@@ -237,11 +274,11 @@ export function orderedPage(site, seed) {
     submissions = []; attempts = []; settlements = []; faults = []; frames = []; pushNumber = 0; entryListeners = new Map();
     pushFault = pushAction = carrier = unstamped = null;
     const document = { head: { insertAdjacentHTML() {} }, createElement(tag) {
-      const pane = new Pane(tag, this), focus = pane.focus;
+      const pane = new OrderedPane(tag, this), focus = pane.focus;
       pane.focus = (...args) => { focusCount.push(location.pathname); focus.apply(pane, args); };
       return pane;
     }, activeElement: null };
-    root = document.body = new Pane('body', document);
+    root = document.body = new OrderedPane('body', document);
     document.querySelector = () => null;
     document.getElementById = id => root.querySelector('[data-testid='+id+']');
     document.currentScript = { parentElement: root, remove() {} };
@@ -250,7 +287,7 @@ export function orderedPage(site, seed) {
       performance: {now: () => time},
       setTimeout(run, delay = 0, ...args) {
         const id = ++nextTimer, deadline = time + Math.max(0, Number(delay) || 0);
-        timers.set(id, {id, deadline, run:() => run(...args)});
+        if (seed !== 'skip-redirect-timer') timers.set(id, {id, deadline, run:() => run(...args)});
         return id;
       },
       clearTimeout: id => timers.delete(id),
@@ -400,6 +437,7 @@ export function orderedPage(site, seed) {
         top:refusal ? null : root.querySelector('[data-testid=top]').textContent,
         visit:refusal ? null : Number(root.querySelector('[data-testid=visit]').textContent),
         value: Number(root.querySelector('[data-testid=count]')?.textContent),
+        navigations: root.querySelector('[data-testid=navigations]')?.textContent,
         attempts:attempts.slice(), settlements:settlements.slice(), faults:faults.slice(), restored:focusCount.length,
         toolbarTarget:toolbarTarget && {key:toolbarTarget.key, url:toolbarTarget.url},
         traversalSignals:traversalSignals.slice(),

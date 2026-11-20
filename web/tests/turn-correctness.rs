@@ -335,21 +335,20 @@ fn covered_members_fixture_publishes() {
             &panels,
             development,
         ));
-        // Route session byte changes move both baselines by their measured document deltas.
-        // Brotli document measurements with the selected route runtime.
+        // Brotli document ceilings for each selected route runtime.
         for (name, source, release, dev) in [
-            ("member-shared", shared, 11585, 19392),
-            ("member-shared-window", &shared_window, 13602, 21590),
-            ("member-shared-scroller", &shared_scroller, 12563, 20451),
-            ("member-shared-equal", &shared_equal, 11543, 19426),
+            ("member-shared", shared, 11635, 19426),
+            ("member-shared-window", &shared_window, 13663, 21665), // +61 Brotli carries the pending arrival and preserves the newer request.
+            ("member-shared-scroller", &shared_scroller, 12627, 20477), // +64 Brotli carries the pending arrival and preserves the newer request.
+            ("member-shared-equal", &shared_equal, 11593, 19476),
             (
                 "member-routed",
                 include_str!("fixtures/covered-routed.contract"),
-                11678,
-                19545,
+                11746, // +68 Brotli guards the corrective receipt and carries the pending arrival.
+                19591,
             ),
-            ("member-selector-3", &small_selector, 10133, 17351),
-            ("member-selector-12", &large_selector, 10856, 18676),
+            ("member-selector-3", &small_selector, 10180, 17382),
+            ("member-selector-12", &large_selector, 10906, 18765),
         ] {
             let site = publish(&format!("{name}-{mode}"), source, development);
             let actual = site.result["files"]
@@ -360,10 +359,10 @@ fn covered_members_fixture_publishes() {
                 .unwrap()["brotli"]
                 .as_u64()
                 .unwrap();
-            let baseline = if development { dev } else { release };
-            if actual > baseline + 60 {
+            let ceiling = if development { dev } else { release };
+            if actual > ceiling {
                 failures.push(format!(
-                    "{name}-{mode}: {actual} B Brotli exceeds {baseline} + 60 B"
+                    "{name}-{mode}: {actual} B Brotli exceeds {ceiling} B"
                 ));
             }
         }

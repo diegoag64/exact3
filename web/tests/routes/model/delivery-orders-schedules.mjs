@@ -101,6 +101,22 @@ function* failingWrites() {
   }
 }
 
+export function* redirectOrders() {
+  for (const redirect of ['push', 'replace']) {
+    for (let width = 0; width <= 3; width++) {
+      const pushes = history(...['y', 'z', 'r'].slice(0, width));
+      for (let position = 0; position <= width; position++) {
+        for (const receipt of [arrive(), reject()]) {
+          const events = [...abc, action('back-' + redirect), ...pushes.slice(0, position),
+            clock(1000), ...pushes.slice(position), receipt, quiet];
+          yield {...row([redirect, width, position, receipt[0]].join('/'), events, 'order-redirect'),
+            kind:'timer redirect position', redirect};
+        }
+      }
+    }
+  }
+}
+
 export function* generatedOrders() {
   const classes = {
     'early rejection': rejections(),

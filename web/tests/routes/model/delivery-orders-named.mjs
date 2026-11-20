@@ -6,7 +6,7 @@ const xy = history('x', 'y');
 const edit = action('edit7');
 const correction = [...abc, back, toolbar(-2)];
 const refusal = phase => reject(phase, 'AbortError');
-const corrected = (...events) => [...correction, ...events, arrive()];
+const corrected = (...events) => [...abc, back, back, ...events, arrive()];
 const named = (name, events, fixture) => row(name, [...events, quiet], fixture);
 
 export const namedOrders = [
@@ -35,6 +35,15 @@ export const namedOrders = [
   named('held push to an earlier URL as a new visit', [...abc, back, ...history('x', 'b'), arrive()]),
   named('two held pushes and refusal', [...abc, back, ...xy, refusal('committed'), toolbar(-1)]),
   named('two held pushes with late arrival', [...abc, back, ...xy, arrive()]),
+  named('old receipt keeps the newer folded Back', [...abc, back, ...history('x'), action('go-a'), back,
+    arrive(), arrive(1), drain]),
+  named('corrective push bypasses authored navigate', [...abc, back, ...history('x'), arrive()], 'order-presentation'),
+  named('focus capture after a refused Back avoids its source entry', [...abc, ['focus-control', 'edit1'], back,
+    refusal('committed'), ['focus-control', 'edit2'], ...history('x')], 'order-presentation'),
+  named('receipt before the next frame carries the heading landing', [...ab, back, ...history('x'), arrive(),
+    ['frames']], 'order-presentation'),
+  named('Back returns to a kept edit on a discarded entry', [...ab, scalarBack, ...history('x'), edit,
+    ...history('y'), arrive(), action('go-x'), ['kept-value', 7]], 'order-scalar'),
   named('Firefox push stalls original delivery', [['carrier', 'firefox'], ...abc, back, ...xy, arrive(), toolbar(-1)]),
   ...['throw', 'missing', 'committed', 'finished'].map(kind => {
     const synchronous = kind === 'throw' || kind === 'missing';
@@ -58,7 +67,9 @@ export const namedOrders = [
   named('second toolbar interrupts a correction', [...correction, arrive(), toolbar(1), arrive(1), drain]),
   named('initial traversal throws', [...abc, ['refuse-traversal', 'throw'], back]),
   named('initial traversal has no committed', [...abc, ['refuse-traversal', 'missing'], back]),
-  named('intermediate settlement push throws', [...abc, back, ...xy, ['push-fault', 2], arrive()]),
+  named('intermediate settlement push throws', [...abc, back, ...xy, ['push-fault', 1], arrive()]),
+  {...named('redirect push/1/0/arrival', [...abc, action('back-push'), clock(1000), ...history('y'), arrive()],
+    'order-redirect'), redirect:'push'},
   named('nested publication from push listener', [...ab, ['nested-push', 'push-y'], ...history('x')]),
   named('ordinary navigation uses the browser entry', [...ab, fragment, action('replace-r'), reload, toolbar(-1), toolbar(1)]),
   named('native fragment change while Back is held', [...ab, back, ['link','/b#details'], arrive(), drain]),

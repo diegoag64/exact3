@@ -9,8 +9,8 @@
 // A check states each where they differ.
 import { isDeepStrictEqual } from 'node:util';
 
-export const TODAY = { ids: 'document', fallback: 'go', adopt: 'checked', pending: 'one', tabReturn: 'top', kept: 'form' };
-export const RULE = { ids: 'scope', fallback: 'redo', adopt: 'checked', pending: 'one', tabReturn: 'visit', kept: 'owner' };
+export const TODAY = { ids: 'document', fallback: 'go', adopt: 'checked', pending: 'one', supersession: 'write', tabReturn: 'top', kept: 'form' };
+export const RULE = { ids: 'scope', fallback: 'redo', adopt: 'checked', pending: 'one', supersession: 'write', tabReturn: 'visit', kept: 'owner' };
 export const SAME = { ...RULE, fallback: 'same' };
 
 const clone = (v) => structuredClone(v);
@@ -223,7 +223,7 @@ function boot(w) {
   const rec = foreign ? {} : e.rec ?? {};
   const scalar = scalarKept(w);
   const s = w.s = { publication: w.publication, foreign: foreign ? e.key : null,
-    scope: rec.scope ?? 's' + w.scopes++, nav: EMPTY, published: null, awaited: null, superseded: new Set(),
+    scope: rec.scope ?? 's' + w.scopes++, nav: EMPTY, published: null, awaited: null, requests: new Map(),
     drafts: scalar ? new Map() : null, live: [], slots: scalar ? clone(scalarInitial(w)) : null,
     root: scalar ? null : clone(w.initial), locals: {}, left: {}, depth: {}, refused: null };
   w.browser.active = null;
@@ -312,7 +312,6 @@ function commit(w, traversing) {
       if (pub && !traversing && (tabChanged || grew)) pushState(w, top.url); else replaceState(w, top.url);
       s.unaligned = null;
     }
-    if (s.awaited) s.superseded.add(s.awaited);
     s.awaited = null;
     stamp(w);
   }
@@ -327,16 +326,19 @@ function commit(w, traversing) {
 // ---- Receipts. At most one request belongs to the session.
 function request(w, entry) {
   const b = w.browser, s = w.s;
-  const ticket = { key: entry.key, source: current(w).key };
+  const ticket = { key: entry.key, source: current(w).key, visit: topOf(s.nav) };
   s.sealed = [ticket.source, JSON.stringify(current(w).rec)];
   b.queue.push(ticket);
   b.active = s.awaited = ticket;
+  s.requests.set(ticket.key, ticket);
   note(w, 'traverseTo', ticket.key);
 }
 function follow(w) {
   const s = w.s, e = current(w);
   const rec = w.rules.adopt === 'checked' && e.rec?.publication !== s.publication ? {} : e.rec ?? {};
+  if (s.awaited) forget(s, s.awaited);
   s.awaited = null;
+  if (w.rules.supersession === 'write') s.requests.clear();
   s.unaligned = null;
   turn(w, () => {
     let nav = s.nav;
@@ -359,6 +361,7 @@ function restore(w, rec) {
 }
 function settle(w, refused) {
   const s = w.s, e = current(w), top = topOf(s.nav);
+  if (s.awaited) forget(s, s.awaited);
   s.awaited = null;
   s.unaligned = null;
   let saved = e.rec;
@@ -484,18 +487,38 @@ function confirm(w, index = 0, mode) {
   const at = b.entries.findIndex((e) => e.key === ticket.key);
   if (at < 0) { reject(w, ticket); return; }
   if (at === b.at) return;
+  const from = current(w).key;
   b.at = at;
   if (mode === 'lost') return;
-  if (ticket === w.s.awaited) settle(w);
-  else if (w.s.superseded.delete(ticket)) {
-    w.s.unaligned = current(w).key;
+  receive(w, from, w.rules.seed === 'receipt-by-ticket' ? ticket : undefined);
+}
+function forget(s, ticket) {
+  if (s.requests.get(ticket.key) === ticket) s.requests.delete(ticket.key);
+}
+function receive(w, from, seedTicket) {
+  const s = w.s, ticket = seedTicket ?? s.requests.get(current(w).key);
+  if (ticket) forget(s, ticket);
+  if (ticket && ticket === s.awaited) settle(w);
+  else if (ticket) {
+    const top = topOf(s.nav);
+    if (w.rules.supersession === 'stamp') s.unaligned = current(w).key;
+    else if (current(w).url !== top.url) {
+      if (visitsOf(s.nav).includes(ticket.visit)) pushState(w, top.url);
+      else {
+        replaceState(w, top.url);
+        current(w).rec = null;
+      }
+      stamp(w);
+      if (w.screen.landing?.key === from) w.screen.landing.key = current(w).key;
+      return;
+    }
     stamp(w);
     restore(w, current(w).rec);
   } else follow(w);
 }
 function reject(w, ticket) {
   if (ticket === w.browser.active) w.browser.active = null;
-  w.s.superseded.delete(ticket);
+  forget(w.s, ticket);
   if (ticket !== w.s.awaited || w.browser.active) return;
   if (current(w).key === ticket.source) settle(w, ticket);
   else wake(w);
@@ -550,9 +573,14 @@ export function apply(w, [kind, a, b]) {
   } else if (kind === 'traverse') { // Toolbar Back and Forward, and history.go(n).
     if (!b0.entries[b0.at + a]) return w;
     capture(w);
+    const from = current(w).key;
     b0.at += a;
     // `new`: the document was discarded meanwhile, so the destination starts one.
-    if (b === 'new') boot(w); else { b0.active = null; follow(w); }
+    if (b === 'new') boot(w);
+    else {
+      b0.active = null;
+      receive(w, from);
+    }
   } else if (kind === 'publish') {
     w.nextTable = table(a);
     w.publication = publicationLabel(a, w.form, b ?? SCALAR_SCHEMA, w.rules.seed);
@@ -571,7 +599,7 @@ export function apply(w, [kind, a, b]) {
     else {
       if (s.awaited) s.unaligned = s.releasedAt = current(w).key;
       b0.active = s.awaited = null;
-      s.superseded.clear();
+      s.requests.clear();
     }
   } else if (kind === 'set') { // An ordinary turn that writes a root slot.
     wake(w);

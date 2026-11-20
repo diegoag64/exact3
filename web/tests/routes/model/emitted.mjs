@@ -363,6 +363,7 @@ function emitted(site, seed, mutate, walk = false, authored = false) {
     context.self = context;
     if (walk) walkContext = Object.assign(context, {
       countTurn: () => { turns++; }, countPublication: () => { publications++; },
+      dropForward: () => { b.entries.length = b.at + 1; },
     });
     site.script(location.pathname, mutate).runInContext(context);
     hook = root.routeCheck;
@@ -499,7 +500,7 @@ function emitted(site, seed, mutate, walk = false, authored = false) {
     },
     details: () => ({
       at: b.at, submitted: nextSerial, forgotten: forgotten.slice(), turns, publications, entryWrites: entryWrites.slice(),
-      remembered: walkContext.requestsRemembered(),
+      remembered: walkContext.requestsRemembered(), routeVisits: walkContext.routeVisits(),
       owed: queued.map(({serial, key}) => [serial, key]),
       entries: b.entries.map(({key, url, record}) =>
         ({key, url, top: record?.router?.stack.at(-1)?.slice(0, 3), value: record?.visitState?.[0]})),
@@ -611,7 +612,7 @@ async function adverse(work) {
     ['same-address replace', [back,['replace','/a'],['bump']],
       page => [page.see().url,top(page),page.see().records[page.see().at].kept], ['/a','/a',1]],
     ['late receipt from a superseded request', [back,['push','/a/more'],['go','/','hold'],['confirm']],
-      page => [page.see().url,page.see().live.at(-1)[1]], ['/a','/']],
+      page => [page.see().url,page.see().live.at(-1)[1]], ['/','/']],
     ['another lineage of this publication', [['host-state','foreign'],['traverse',-1],['traverse',1]],
       page => page.see().records[2].kept, 42],
     ['external update', [['host-state'],['idle']],
@@ -639,6 +640,9 @@ async function adverse(work) {
     ['same-address replace',
       '(changed||pending&&prev!==top)&&(published',
       'changed&&(published'],
+    ['late receipt from a superseded request',
+      'const url=top[2]!==routeAddress()&&top[2];',
+      'const url=active&&top[2]!==routeAddress()&&top[2];'],
   ];
   for (const [name, anchor, replacement] of mutations) {
     const [,events,read,expected] = cases.find(([label])=>label===name);

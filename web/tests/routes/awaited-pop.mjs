@@ -60,6 +60,7 @@ async function popHistoryWork(page, size, mode) {
     const writes=matrix.recordWrites,receipts=matrix.traversalTiming.length,calls=matrix.calls.length;
     for(let i=1;i<${size};i++)matrix.node('back').click();
     const requested=matrix.requestCount();
+    if(requested!==1)return {requested};
     if(${size}>1)await matrix.deliver();
     const intermediate={writes:matrix.recordWrites-writes,row:matrix.text('retained')};
     while(matrix.pendingRequests())await matrix.deliver();
@@ -123,7 +124,8 @@ async function awaitedPop(page, kind, {click, toolbar, wait}) {
     const wanted = kind === 'person' ? '/' : ['link','other'].includes(kind) ? '/other' : '/alternate';
     assert.deepEqual(await observe(), [wanted,wanted,wanted], 'superseding navigation settles');
     await deliver();
-    assert.deepEqual(await observe(), ['/detail',kind === 'person' ? '/detail' : wanted,kind === 'person' ? '/detail' : wanted],
+    const settled = kind === 'person' ? '/detail' : wanted;
+    assert.deepEqual(await observe(), [settled,settled,settled],
       'a late receipt does not undo the accepted route');
   }
   assert.deepEqual(await page.evaluate('matrix.errors'), []);
@@ -332,6 +334,112 @@ async function supersededDraft(page) {
   assert.deepEqual(await read(),['/items/b','1'],'reload restores the superseded edit');
 }
 
+async function receiptPresentation(page, kind, {frame}, mode) {
+  const read = () => page.evaluate(`({ ...matrix.read(),
+    entry:navigation.currentEntry.getState().router.stack.at(-1)[2],
+    ahead:navigation.entries().length-navigation.currentEntry.index-1 })`);
+  await page.evaluate(`history.scrollRestoration='manual'; matrix.node('push').click()`);
+  await frame(page);
+  await page.evaluate(`matrix.node('draft').focus({preventScroll:true}); matrix.node('scroll').scrollTop=180;
+    scrollTo(0,240); matrix.node('alternate').click();`);
+  await frame(page);
+  const arriving = `navigation.entries().find(e=>new URL(e.url).pathname==='/detail')?.getState()`;
+  const saved = await page.evaluate(arriving);
+  assert.ok(saved.focus.length > 0 && saved.scroll.nodes.some(([, , y]) => y === 180),
+    'the arriving entry has another visit’s focus and scroll');
+  await page.evaluate(`matrix.retiredPane=matrix.node('scroll');`);
+  await page.evaluate(`(${holdRequests})(); matrix.node('back').click();`);
+  if (mode === 'dev') assert.deepEqual(await page.evaluate('document.body.routeCheck.frame().removed'), []);
+  await page.evaluate(`matrix.node('${kind}').click();
+    if (matrix.node('notice').open) matrix.node('notice').close();`);
+  await frame(page);
+  if (mode === 'dev') assert.equal(await page.evaluate('document.body.routeCheck.frame().removed.length'), 1);
+  await page.evaluate(`matrix.node('bump').focus({preventScroll:true});
+    matrix.node('scroll').scrollTop=75; scrollTo(0,110);`);
+  const before = await read();
+  assert.deepEqual([before.active,before.scroll,before.window], ['bump',75,[0,110]]);
+  assert.equal(await page.evaluate('matrix.deliver()'), true, 'the browser delivers the held request');
+  await frame(page);
+  const after = await read();
+  console.info('HISTORY_RECEIPT_PRESENTATION', JSON.stringify({mode,kind,before,after}));
+  const route = '/alternate';
+  assert.deepEqual([after.url,after.view,after.entry], [route,route,route], 'the receipt writes the accepted entry');
+  assert.equal(await page.evaluate('matrix.retiredPane.isConnected'), false, 'the old visit’s pane remains retired');
+  assert.deepEqual([after.active,after.scroll,after.window], [before.active,before.scroll,before.window],
+    'a superseded receipt keeps focus and manual scroll');
+  assert.equal(after.ahead, kind === 'replace' ? 1 : 0);
+  if (kind === 'alternate') assert.deepEqual(await page.evaluate(arriving), saved,
+    'the corrective push preserves the arriving entry’s record');
+  if (mode === 'dev') assert.deepEqual(await page.evaluate('document.body.routeCheck.frame().removed'), []);
+  assert.deepEqual(await page.evaluate('matrix.errors'), []);
+}
+
+async function receiptScalar(page, kind, {frame}) {
+  const click = id => page.evaluate(`matrix.node(${JSON.stringify(id)}).click()`);
+  const read = () => page.evaluate(`[location.pathname,matrix.text('route'),matrix.text('value'),
+    navigation.currentEntry.getState()?.visitState?.[0]]`);
+  await click('next');
+  await click('increment');
+  await click('third');
+  await page.evaluate(`(${holdRequests})()`);
+  await click('to-b');
+  await click('increment');
+  await click(kind);
+  await click('increment');
+  const expected = kind === 'third' ? ['/items/c','/items/c','1',1] : ['/items/d','/items/d','3',3];
+  assert.deepEqual(await read(), expected, 'the accepted visit holds its own edit');
+  assert.equal(await page.evaluate('matrix.deliver()'), true);
+  await frame(page);
+  assert.deepEqual(await read(), expected, 'the receipt stamps eligible kept values on the accepted entry');
+  await page.reload();
+  await frame(page);
+  assert.deepEqual(await read(), expected, 'reload restores the post-navigation edit');
+  assert.deepEqual(await page.evaluate('matrix.errors'), []);
+}
+
+async function receiptWork(page, size, first, second, back, move) {
+  const work = await page.evaluate(`(async()=>{
+    const click=id=>matrix.node(id).click();
+    matrix.fillHistory(${size} - ${move === 'replace' ? 2 : 3});
+    click(${JSON.stringify(first)}); click(${JSON.stringify(second)});
+    (${holdRequests})();
+    click(${JSON.stringify(back)}); click(${JSON.stringify(move)});
+    if(matrix.node('notice')?.open)matrix.node('notice').close();
+    const entries=navigation.entries().length, from=location.pathname, historyCalls=matrix.calls.length;
+    const originalSome=Array.prototype.some;
+    let visits=0, stacks=0, writes=[];
+    Array.prototype.some=function(match,receiver){
+      if(matrix.calls.length!==historyCalls)return originalSome.call(this,match,receiver);
+      const row=this[0];
+      if(typeof row?.[0]==='string'&&Number.isInteger(row[1]?.[0]?.[0]))
+        return originalSome.call(this,(...args)=>{ stacks++; return match.apply(receiver,args); });
+      if(Number.isInteger(row?.[0])&&typeof row[2]==='string')
+        return originalSome.call(this,(...args)=>{ visits++; return match.apply(receiver,args); });
+      return originalSome.call(this,match,receiver);
+    };
+    const update=navigation.updateCurrentEntry;
+    navigation.updateCurrentEntry=function(change){ writes.push([location.pathname,navigation.currentEntry.key]); return update.call(this,change); };
+    matrix.padHistory=${size}; matrix.enumerations=matrix.historicalReads=0;
+    const start=performance.now();
+    try { await matrix.deliver(); } finally {
+      Array.prototype.some=originalSome;
+      navigation.updateCurrentEntry=update; matrix.padHistory=0;
+    }
+    return {entries,from,url:location.pathname,view:matrix.text('route'), enumerations:matrix.enumerations,
+      historicalReads:matrix.historicalReads,visits,stacks,writes,historyCalls:matrix.calls.length-historyCalls,
+      ms:performance.now()-start};
+  })()`);
+  console.info('HISTORY_SUPERSEDED_RECEIPT_WORK',JSON.stringify({size,move,...work}));
+  assert.deepEqual([work.enumerations,work.historicalReads], [0,0], 'superseded receipt reads no retained history');
+  assert.equal(work.url,work.from, 'the receipt settles the accepted URL');
+  assert.equal(work.view,work.url, 'the receipt leaves the accepted view visible');
+  assert.ok(work.visits > 0 && work.visits <= 4, 'one liveness test visits at most four live visits');
+  assert.ok(work.stacks <= 2,'liveness tests at most the two declared stacks');
+  assert.equal(work.entries,size,'the browser has the stated retained history size');
+  assert.equal(work.historyCalls,1,'the receipt makes one URL write');
+  assert.ok(work.writes.length<=3,'the receipt and platform departure captures write at most three records');
+}
+
 async function compoundStamp(page) {
   await page.evaluate("matrix.changeArray=true; matrix.node('increment').click()");
   assert.equal(await page.evaluate("matrix.text('value')"),'7','the ordinary turn presents the in-place edit');
@@ -418,6 +526,36 @@ export function awaitedPopTests(test,run,mode,helpers,deadline) {
   for (const kind of ['two','turn','alternate','replace','other','link','person','native']) {
     test(`history commits awaited pop ${kind}/${mode}`,()=>run(({page})=>awaitedPop(page,kind,helpers),mode),deadline);
   }
+  for (const kind of ['alternate','replace']) {
+    test(`history commits settled receipt presentation ${kind}/${mode}`,
+      ()=>run(({page,frame})=>receiptPresentation(page,kind,{frame},mode),mode),deadline);
+    test(`history commits settled receipt restoration seed ${kind}/${mode}`,async()=>{
+      const seed = html => once(html,/(if\((?:url&&!active|!active&&url)\)\{[\s\S]*?stamp\(url,[^;]+;)/,
+        '$1routeRestore();');
+      await assert.rejects(()=>run(({page,frame})=>receiptPresentation(page,kind,{frame},mode),mode,{seed}),
+        error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]===
+          'a superseded receipt keeps focus and manual scroll');
+    },deadline);
+  }
+  for (const kind of ['third','replace']) {
+    test(`history commits settled receipt scalar ${kind}/${mode}`,
+      ()=>run(({page,frame})=>receiptScalar(page,kind,{frame}),mode,{fixture:'scalar-pop'}),deadline);
+  }
+  if (mode === 'dev') {
+    for (const size of [8,64]) for (const [fixture,first,second,back,push] of [
+      ['ready','push','alternate','back','alternate'], ['window','push','alternate','back','alternate'],
+      ['scalar-pop','next','third','to-b','third'],
+    ]) for (const move of [push,'replace']) {
+      test(`history commits superseded receipt work ${fixture}/${size}/${move}`,
+        ()=>run(({page})=>receiptWork(page,size,first,second,back,move),mode,{fixture}),deadline);
+    }
+    test('history commits superseded receipt work refuses a history scan',async()=>{
+      const seed = html => once(html,/if\((?:url&&!active|!active&&url)\)\{/,
+        '$&navigation.entries()[0].getState();');
+      await assert.rejects(()=>run(({page})=>receiptWork(page,64,'push','alternate','back','alternate'),mode,{seed}),
+        error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]==='superseded receipt reads no retained history');
+    },deadline);
+  }
   test(`history commits stale request rejection/${mode}`,
     ()=>run(({page})=>lateRejection(page),mode),deadline);
   test(`history commits stale request rejection seed/${mode}`,async()=>{
@@ -433,7 +571,7 @@ export function awaitedPopTests(test,run,mode,helpers,deadline) {
       error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]==='a late receipt does not undo the accepted route');
   },deadline);
   for (const [kind, anchor, change, assertion] of [
-    ['host',`record=null;if(navigationType`, `if(navigationType)record=null;if(navigationType`,
+    ['host','record=null;if(navigationType', 'if(navigationType)record=null;if(navigationType',
       'host record changes invalidate the stamp'],
     ['link', 'function stamp(url,push){', "function stamp(url,push){if(traversing==='link')return;",
       'routed link ends the outstanding request'],
@@ -446,7 +584,7 @@ export function awaitedPopTests(test,run,mode,helpers,deadline) {
   }
   test(`history commits awaited pop seed extra requests/${mode}`,async()=>{
     const seed = html => once(html,'if(!pending)routePop(target);',
-      'if(target)routePop(target.entry||target);');
+      'if(target)routePop(pending?navigation.entries()[historyEntry().index-1]:target);');
     await assert.rejects(()=>run(({page})=>popHistoryWork(page,16,mode),mode,{seed}),
       error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]==='a burst submits one initial traversal');
   },deadline);

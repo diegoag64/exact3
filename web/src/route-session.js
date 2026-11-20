@@ -42,7 +42,7 @@ function routeMove(op,current,raw,d,arrival){
   return {row,params,url};
 }/*}else{*//*}ancestor*/
 /*development{*/let routeEntry;/*}else{*//*}development*/
-let nav,published,traversing,publishing=0/*native-pop{*/,pending;const requests=new Map()/*}else{*//*}native-pop*/;
+let nav,published,traversing,publishing=0/*native-pop{*/,entry,pending;const requests=new Map()/*}else{*//*}native-pop*/;
 let record,writing/*route-scroll{*/,foreign/*}else{*//*}route-scroll*/;
 /*kept{*/const routeValues=()=>/*private-visit{*/visitRecord()/*}else{*/read()/*}private-visit*/;
 /*}else{*//*}kept*//*visit-pop{*/const routeDrafts=new WeakMap();

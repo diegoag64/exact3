@@ -137,6 +137,10 @@ component App
     ]);
     let mut compared = 0;
     let mut differences = Vec::new();
+    let mut size_failures = Vec::new();
+    let limits: toml::Value =
+        toml::from_str(include_str!("../ratchets/route_requests.toml")).unwrap();
+    let empty = toml::Table::new();
     for (name, source) in fixtures {
         let source = source.replace("https://requests.example", &origin);
         fs::write(app.join("app.contract"), source).unwrap();
@@ -150,20 +154,28 @@ component App
             });
             assert_eq!(result.exit_code, 0, "{name}/{mode}: {:?}", result.findings);
             fs::write(site.with_extension("json"), result.result.to_string()).unwrap();
+            let docs = limits["route_requests"]
+                .get(&name)
+                .and_then(|fixture| fixture.get(mode))
+                .and_then(toml::Value::as_table)
+                .unwrap_or(&empty);
+            check_bytes(
+                &site,
+                &result.result["files"],
+                docs,
+                origin == "https://requests.example",
+                &mut size_failures,
+            );
             if let Some(control) = &control {
-                let selected = !matches!(
-                    name.as_str(),
-                    "control" | "visit" | "router-visit" | "state-preparation"
-                );
                 compared += compare_publication(
                     &control.join(&name).join(mode),
                     &site,
-                    selected,
+                    |file| docs.contains_key(file),
                     &mut differences,
                 );
             }
-            if name == "requests" && origin == "https://requests.example" {
-                check_bytes(mode, &result.result["files"]);
+            if name == "owners8" && !development {
+                seeded_ordinary_document_differs(&temp.path().join("seed"), &site, docs);
             }
         }
     }
@@ -179,12 +191,13 @@ component App
         );
         println!("{compared} files match the control publication byte for byte");
     }
+    assert!(size_failures.is_empty(), "{}", size_failures.join("\n"));
 }
 
 fn compare_publication(
     control: &Path,
     site: &Path,
-    selected: bool,
+    selected: impl Fn(&str) -> bool,
     differences: &mut Vec<String>,
 ) -> usize {
     let files = |path: &Path| {
@@ -206,7 +219,7 @@ fn compare_publication(
     );
     let mut compared = 0;
     for name in actual {
-        if selected && name == "routes/1.html" {
+        if selected(&name) {
             continue;
         }
         compared += 1;
@@ -217,29 +230,70 @@ fn compare_publication(
     compared
 }
 
-fn check_bytes(mode: &str, files: &serde_json::Value) {
-    let caps: toml::Value =
-        toml::from_str(include_str!("../ratchets/route_requests.toml")).unwrap();
-    let caps = &caps["route_requests"];
-    let detail = files
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|file| file["file"] == "routes/1.html")
-        .expect("the detail document publishes");
-    let within = |key: &str, count: u64| count <= caps[mode][key].as_integer().unwrap() as u64;
-    for key in ["raw", "brotli"] {
-        let count = detail[key]
-            .as_u64()
-            .expect("the publisher counts document bytes");
-        assert!(
-            within(key, count),
-            "{mode} detail {key}: {count} exceeds {}",
-            caps[mode][key]
-        );
-        assert!(!within(
-            key,
-            caps[mode][key].as_integer().unwrap() as u64 + 1
-        ));
+fn check_bytes(
+    site: &Path,
+    files: &serde_json::Value,
+    limits: &toml::Table,
+    measure: bool,
+    failures: &mut Vec<String>,
+) {
+    let mut selected = 0;
+    for file in files.as_array().unwrap() {
+        let name = file["file"].as_str().unwrap();
+        if !name.ends_with(".html") {
+            continue;
+        }
+        let carries_receipt = fs::read_to_string(site.join(name))
+            .unwrap()
+            .contains("function routePop({key}){");
+        let cap = limits.get(name);
+        assert_eq!(carries_receipt, cap.is_some(), "{} {name}", site.display());
+        let Some(cap) = cap else { continue };
+        selected += 1;
+        if !measure {
+            continue;
+        }
+        for (index, key) in ["raw", "brotli"].into_iter().enumerate() {
+            let count = file[key].as_u64().unwrap();
+            let limit = cap[index].as_integer().unwrap() as u64;
+            if count > limit {
+                failures.push(format!(
+                    "{} {name} {key}: {count} exceeds {limit}",
+                    site.display()
+                ));
+            }
+        }
     }
+    assert_eq!(
+        selected,
+        limits.len(),
+        "{} publishes each ratcheted document",
+        site.display()
+    );
+}
+
+fn seeded_ordinary_document_differs(control: &Path, site: &Path, limits: &toml::Table) {
+    let detail = "routes/1.html";
+    let receipt = site.with_extension("json");
+    let publication: serde_json::Value =
+        serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
+    fs::copy(receipt, control.with_extension("json")).unwrap();
+    for row in publication["files"].as_array().unwrap() {
+        let name = row["file"].as_str().unwrap();
+        let file = control.join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let mut bytes = fs::read(site.join(name)).unwrap();
+        if name == detail {
+            bytes.extend_from_slice(b"<!-- Different release detail -->");
+        }
+        fs::write(file, bytes).unwrap();
+    }
+    let mut differences = Vec::new();
+    compare_publication(
+        control,
+        site,
+        |file| limits.contains_key(file),
+        &mut differences,
+    );
+    assert_eq!(differences, [site.join(detail).display().to_string()]);
 }

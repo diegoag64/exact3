@@ -7,7 +7,7 @@ import {createHash} from 'node:crypto';
 import {entryIdentity, observedEntry, readingSeed, writeReadings} from './delivery-orders-readings.mjs';
 import {site} from './emitted.mjs';
 import {orderedPage} from './delivery-orders-page.mjs';
-import {abc, arrive, back, generatedOrders, history, quiet, row, toolbar} from './delivery-orders-schedules.mjs';
+import {abc, arrive, back, generatedOrders, history, quiet, redirectOrders, row, toolbar} from './delivery-orders-schedules.mjs';
 import {namedOrders} from './delivery-orders-named.mjs';
 
 const path = url => url?.split('#')[0];
@@ -176,6 +176,9 @@ async function replay(create, walk, reading = false) {
     const addressed = before.entries[before.at];
     let outcome = 'delivered';
     if (kind === 'quiet') quiet(before);
+    else if (kind === 'kept-value') {
+      if (before.top !== '/x' || before.value !== arg) fail('I22', 'Back lost the kept edit on /x', before);
+    }
     else if (kind === 'drain') {
       const seen = new Set();
       for (let remaining = before.entries.length + 1; remaining > 0; remaining--) {
@@ -202,6 +205,16 @@ async function replay(create, walk, reading = false) {
     delivered(kind, outcome);
     if (walk.toolbar?.at === at) delivered(arg < 0 ? 'inserted Back' : 'inserted Forward', outcome);
     if (kind !== 'drain') followNew(before, after, kind);
+    if (kind === 'advance' && walk.redirect) {
+      const pushedEntry = walk.redirect === 'push';
+      assert.equal(after.top, '/x', 'the scheduled authored redirect runs');
+      assert.equal(after.at, before.at + Number(pushedEntry), 'the timer performs the stated history operation');
+      assert.ok(entryForVisit(after.entries[after.at], after.visit, '/x'), 'the redirect stamps its visit');
+      delivered('timer ' + walk.redirect, 'delivered');
+      goal = {source:'author', visit:after.visit, url:after.top};
+      acceptHistory('action', walk.redirect + '-x', before, after);
+      if (pushedEntry) pushed.set(after.visit, after.top);
+    }
     if (kind === 'action' || kind === 'link') {
       offered++;
       admitted = accepts(kind, arg, before, after);
@@ -280,6 +293,7 @@ const floors = {
   'early rejection': 8,
   'clock and silent hold': 28,
   'held action position': 54,
+  'timer redirect position': 40,
   'cache ordering': 6,
   'submission refusal': 8,
   'settlement write refusal': 10,
@@ -294,7 +308,7 @@ const invariant = key => key.split('@')[0];
 const forwardSample = new Set([
   'early rejection/committed/AbortError/arrival/6/1',
   'clock and silent hold/folded/0/7/1',
-  'held action position/tab/1/0/arrival/7/1',
+  'held action position/replace/1/0/arrival/7/1',
   'cache ordering/none/pageshow/5/1',
   'submission refusal/correction/throw/5/1',
   'settlement write refusal/1/1/arrival/7/1',
@@ -319,6 +333,10 @@ function classify(prior, current) {
   if (prior === null || invariant(prior) !== invariant(current) || coordinate(current) < coordinate(prior))
     return 'WORSE';
   return 'BETTER';
+}
+
+function blocks(prior, current, comparing) {
+  return comparing ? prior === null && current !== null : classify(prior, current) === 'WORSE';
 }
 
 const ledgerPath = new URL('./delivery-orders-ledger.jsonl', import.meta.url);
@@ -360,8 +378,13 @@ function unpack(walks, text, removed) {
   return result;
 }
 
-function recordLedger(file, results, regressions, acceptWorse) {
-  if (regressions && !acceptWorse) return false;
+function newFailures(prior, results) {
+  return profiles.reduce((count, profile) => count + [...results[profile]]
+    .filter(([id, verdict]) => verdict && !prior[profile].get(id)).length, 0);
+}
+
+function recordLedger(file, prior, results, regressions, acceptWorse) {
+  if (newFailures(prior, results) || regressions && !acceptWorse) return false;
   const temporary = new URL(file + '.' + crypto.randomUUID());
   try {
     writeFileSync(temporary, pack(results));
@@ -382,20 +405,29 @@ function recorderSeed(witness, seeded) {
     assert.equal(results.development.size, 0);
     const id = identity(witness);
     const actual = firstKey(seeded.first);
+    const baseline = Object.fromEntries(profiles.map(profile => [profile, new Map()]));
     for (const was of [null, 'I35@5', 'I8@3']) {
       const regressions = Number(classify(was, actual) === 'WORSE');
       assert.equal(regressions, 1);
-      for (const profile of profiles) results[profile].set(id, actual);
-      assert.equal(recordLedger(fixture, results, regressions, false), false);
+      for (const profile of profiles) {
+        baseline[profile].set(id, was);
+        results[profile].set(id, actual);
+      }
+      assert.equal(recordLedger(fixture, baseline, results, regressions, false), false);
       assert.equal(readFileSync(fixture, 'utf8'), prior);
+      if (was === null) {
+        assert.equal(recordLedger(fixture, baseline, results, regressions, true), false, 'accepting changed failures cannot record a newly failing walk');
+        assert.equal(readFileSync(fixture, 'utf8'), prior);
+      }
     }
-    assert.equal(recordLedger(fixture, results, 1, true), true);
+    assert.equal(recordLedger(fixture, baseline, results, 1, true), true);
     assert.equal(unpack([witness], readFileSync(fixture, 'utf8')).release.get(id), actual);
   } finally { rmSync(directory, {recursive:true, force:true}); }
 }
 
 const deliveryKeys = {
   'early rejection': {'reject-phase/delivered':8, 'arrival/delivered':4},
+  'timer redirect position': {'timer push/delivered':20, 'timer replace/delivered':20, 'reject-phase/delivered':20, 'arrival/delivered':20},
   'toolbar at each boundary': {'toolbar/delivered':511},
 };
 
@@ -441,10 +473,10 @@ async function timerSeeds(make, profile, witness) {
     return firstKey(result.first);
   };
   assert.equal(await nearDeadline(999), 'I15@8', profile + ' immediately releases the rejected request');
-  assert.equal(await nearDeadline(999, 'release-after-deadline'), 'I8@7', profile + ' retains the request before the deadline');
+  assert.equal(await nearDeadline(999, 'release-after-deadline'), 'I35@7', profile + ' retains the request before the deadline');
   assert.equal(await nearDeadline(1000, 'release-after-deadline'), 'I15@8', profile + ' releases at the deadline');
   assert.equal(await nearDeadline(1001, 'release-after-deadline'), 'I15@8', profile + ' releases after the deadline');
-  assert.equal(await nearDeadline(1001, 'cancel-release'), 'I8@7', profile + ' canceled release never runs');
+  assert.equal(await nearDeadline(1001, 'cancel-release'), 'I35@7', profile + ' canceled release never runs');
 }
 
 async function promiseSeeds(make, profile, witness) {
@@ -490,6 +522,57 @@ async function firefoxSeed(make, profile) {
 
 async function seeds(make, profile) {
   readingSeed();
+  const folded = namedOrders.find(walk => walk.name === 'old receipt keeps the newer folded Back');
+  const foldedResult = await replay(() => make(folded.fixture, profile), folded, true);
+  assert.deepEqual(foldedResult.trace.filter(({event}) => event[0] === 'arrival' || event[0] === 'drain')
+    .map(({address, view, entries}) => [address, view[1], entries.map(([, url, , record]) => [url, record])]), [
+    ['/', '/', [['/','/'], ['/a','/a'], ['/','/'], ['/c','/c'], ['/x','/x']]],
+    ['/a', '/', [['/','/'], ['/a','/a'], ['/','/'], ['/c','/c'], ['/x','/x']]],
+    ['/', '/', [['/','/'], ['/a','/a'], ['/','/'], ['/c','/c'], ['/x','/x']]],
+  ], profile + ' the old receipt keeps the newer traversal and its folded follow-up');
+  const landing = namedOrders.find(walk => walk.name === 'receipt before the next frame carries the heading landing');
+  const frameFocus = async seed => {
+    const result = await replay(() => make(landing.fixture, profile, seed), landing, true);
+    assert.equal(result.trace.find(({event}) => event[0] === 'arrival').outcome, 'delivered');
+    return result.trace.find(({event}) => event[0] === 'frames').focus;
+  };
+  assert.equal(await frameFocus(), 'heading', profile + ' the existing frame lands on the corrective entry');
+  assert.equal(await frameFocus('forget-arrival-entry'), undefined, profile + ' losing the handoff leaves focus unset');
+  const focus = namedOrders.find(walk => walk.name === 'focus changed before held replacement arrives');
+  const focused = await replay(() => make(focus.fixture, profile), focus, true);
+  assert.equal(focused.trace.find(({event}) => event[0] === 'arrival').focus, 'edit2',
+    profile + ' a corrective write leaves the chosen control focused');
+  const guard = namedOrders.find(walk => walk.name === 'corrective push bypasses authored navigate');
+  const guarded = await replay(() => make(guard.fixture, profile), guard, true);
+  assert.equal(guarded.page.details().navigations, '0', profile + ' a corrective push runs no authored navigate');
+  await guarded.page.order(['link', '/y']);
+  assert.equal(guarded.page.details().navigations, '1', profile + ' an independent link runs authored navigate');
+  for (const [name, delivery, kind, missed] of [
+    ['intermediate settlement push throws', 'arrival/history write threw', 'push-fault', 2],
+    ['correction committed', 'reject-phase/delivered', 'reject-phase', 9],
+  ]) {
+    const fault = namedOrders.find(walk => walk.name === name);
+    const open = () => make(fault.fixture, profile);
+    requireDelivery((await replay(open, fault)).coverage, delivery, 1, profile + ' ' + name);
+    const untargeted = {...fault, events:fault.events.map(event =>
+      event[0] === kind ? [kind, missed, ...event.slice(2)] : event)};
+    const missedFault = await replay(open, untargeted);
+    assert.throws(() => requireDelivery(missedFault.coverage, delivery, 1, name),
+      {message:name + ' delivered 0/1 ' + delivery});
+  }
+  const redirect = namedOrders.find(walk => walk.name === 'redirect push/1/0/arrival');
+  const redirected = await replay(() => make(redirect.fixture, profile), redirect, true);
+  const redirectFrame = redirected.trace.find(({event}) => event[0] === 'advance');
+  const [redirectVisit, redirectUrl] = redirectFrame.view;
+  assert.equal(redirectUrl, '/x');
+  assert.equal(redirected.first?.id, 'I12', profile + ' losing the redirect is a reachability failure');
+  assert.equal(redirected.first.why, 'accepted visit /x is unreachable');
+  assert.ok(redirected.first.visits.some(([id, url]) => id === redirectVisit && url === '/x'));
+  assert.ok(redirectFrame.entries.some(([, url, id]) => id === redirectVisit && url === '/x'));
+  assert.ok(!redirected.trace.at(-1).entries.some(([, url, id]) => id === redirectVisit && url === '/x'));
+  await assert.rejects(replay(() => make(redirect.fixture, profile, 'skip-redirect-timer'), redirect),
+    {message:/^the scheduled authored redirect runs/});
+
   const ordinary = namedOrders.find(walk => walk.name === 'ordinary navigation uses the browser entry');
   const ordinaryControl = await replay(() => make(ordinary.fixture, profile), ordinary, true);
   const toolbarMoves = ordinaryControl.trace.filter(({event}) => event[0] === 'toolbar');
@@ -532,7 +615,7 @@ async function seeds(make, profile) {
   assert.equal(firstKey(overwritten.first), 'I35@4', profile + ' detects a refused Back overwriting its entry');
   assert.equal(classify(firstKey(untampered.first), firstKey(overwritten.first)), 'WORSE');
   recorderSeed(witness, overwritten);
-  console.info('ROUTE_ORDER_SEEDS ' + profile + ' ignored toolbar Back I16@5, lost Forward visit I12, erased Forward snapshot I35@5, duplicate push I12@8, deadline I8@7/I15@8, same-key and handled promises, split Firefox receipt I16@8, omitted arrival I6@6, unstamped push I8@0, refused Back I35@4');
+  console.info('ROUTE_ORDER_SEEDS ' + profile + ' ignored toolbar Back I16@5, lost Forward visit I12, erased Forward snapshot I35@5, duplicate push I12@8, deadline I35@7/I15@8, same-key and handled promises, split Firefox receipt I16@8, omitted arrival I6@6, unstamped push I8@0, refused Back I35@4');
 }
 
 async function historySeeds(make, profile) {
@@ -541,7 +624,7 @@ async function historySeeds(make, profile) {
   const [a, b, c, retreat, push, advance, arrival] = walk.events;
   const ordinary = {...walk, events:[a, b, c, retreat, arrival, push, advance, quiet]};
   const control = await replay(open, ordinary, true);
-  const late = await replay(() => make(walk.fixture, profile, 'settle-late-push'), walk, true);
+  const late = await replay(open, walk, true);
   const settled = ({trace}) => {
     const {address, view, entries} = trace.at(-1);
     return [address, view[1], entries.map(([, url]) => url)];
@@ -553,7 +636,7 @@ async function historySeeds(make, profile) {
   assert.deepEqual(settled(late), settled(control), profile + ' late push fixture settles in ordinary history');
   assert.equal(firstKey(late.first), null, profile + ' late push preserves every owed visit');
 
-  const stale = await replay(open, walk, true);
+  const stale = await replay(() => make(walk.fixture, profile, 'stamp-only-receipt'), walk, true);
   assert.deepEqual(settled(stale), ['/b', '/x', ['/', '/a', '/b', '/c', '/x']]);
   assert.equal(firstKey(stale.first), 'I8@6', profile + ' catches the record stamped onto the wrong entry');
 
@@ -578,9 +661,9 @@ async function historySeeds(make, profile) {
   console.info(`ROUTE_ORDER_HISTORY_SEEDS ${profile} settled late push PASS, stale record I8@6, lost Forward /c I12@5, lost toolbar destination /b I12@5`);
 }
 
-async function run(work, mode, selection = 'full', forcedSeed = '', acceptWorse = false) {
+async function run(work, mode, selection = 'full', forcedSeed = '', acceptWorse = false, control) {
   const started = performance.now();
-  const walks = [...namedOrders, ...generatedOrders()];
+  const walks = [...namedOrders, ...generatedOrders(), ...redirectOrders()];
   const ids = walks.map(identity);
   assert.equal(new Set(ids).size, ids.length, 'walk identities are unique');
   const classes = Object.groupBy(walks, group);
@@ -590,22 +673,30 @@ async function run(work, mode, selection = 'full', forcedSeed = '', acceptWorse 
   if (selection === 'sample')
     assert.equal(selected.filter(walk => walk.toolbar?.delta === 1).length, forwardSample.size, 'all sampled Forward walks exist');
   const results = Object.fromEntries(profiles.map(profile => [profile, new Map()]));
-  const readings = [];
+  const readings = [], acceptedChanges = [];
   const removed = mode === '--record' ? [] : undefined;
+  const comparing = mode.startsWith('--compare');
   const expected = unpack(walks, readFileSync(ledgerPath, 'utf8'), removed);
+  if (control) for (const profile of profiles) expected[profile].clear();
   if (mode === '--check' && !forcedSeed) {
     assert.throws(() => unpack(walks, '["named/no such walk",[["","I8@0"]]]'), {message:/unknown walk/});
     assert.equal(classify('I8@2', 'I8@1'), 'WORSE');
     assert.equal(classify('I8@2', 'I35@3'), 'WORSE');
     assert.equal(classify('I8@2', 'I8@3'), 'BETTER');
     assert.equal(classify('I8@2', null), 'BETTER');
+    assert.equal(blocks('I8@2', 'I35@3', true), false);
+    assert.equal(blocks('I8@2', 'I35@3', false), true);
+    assert.equal(blocks(null, 'I8@2', true), true);
   }
-  const make = (fixture, profile, seed) => orderedPage(site(join(work, 'delivery-' + fixture, profile)), seed);
+  const inPublication = (directory, fixture, profile, seed) =>
+    orderedPage(site(join(directory, 'delivery-' + fixture, profile)), seed);
+  const make = (fixture, profile, seed) => inPublication(work, fixture, profile, seed);
   const errors = [];
   let regressions = 0;
   for (const profile of profiles) {
     const summaries = new Map(), comparison = {WORSE:0, SAME:0, BETTER:0, bothPass:0};
     const passFail = {WORSE:0, SAME:0, BETTER:0};
+    const pairs = {}, acceptedWorse = {};
     const start = performance.now();
     for (const walk of selected) {
       const id = identity(walk);
@@ -614,24 +705,30 @@ async function run(work, mode, selection = 'full', forcedSeed = '', acceptWorse 
       const reading = mode === '--readings';
       const result = await replay(create, walk, reading);
       recordSummary(summaries, walk, result);
+      const baseline = control && await replay(() => inPublication(control, walk.fixture, profile), walk);
+      if (baseline) expected[profile].set(id, firstKey(baseline.first));
       const actual = firstKey(result.first), prior = expected[profile].get(id) ?? null;
       results[profile].set(id, actual);
       if (reading) readings.push({profile, id, actual, walk, create, ...result, page:undefined});
       {
         const verdict = classify(prior, actual);
+        const pair = [prior, actual].map(key => key ? invariant(key) : 'PASS').join(' -> ');
+        pairs[pair] = (pairs[pair] ?? 0) + 1;
         if (prior === null && actual === null) comparison.bothPass++;
         else {
           comparison[verdict]++;
           passFail[prior === null ? 'WORSE' : actual === null ? 'BETTER' : 'SAME']++;
         }
-        if (verdict === 'WORSE') {
+        if (blocks(prior, actual, comparing)) {
           const observed = await replay(create, walk, true);
-          const trace = observed.trace.map(({event, outcome, address, view}) => [event, outcome, address, view[1]]);
+          const trace = observed.trace.map(({event, outcome, address, view, entries}) => [event, outcome, address, view[1], entries]);
           const message = `WORSE ${profile} ${id} ${prior ?? 'PASS'} -> ${actual}`;
-          console.error(message + ' ' + result.first.why + ' ' + JSON.stringify(trace));
+          const before = control && await replay(() => inPublication(control, walk.fixture, profile), walk, true);
+          console.error(message + ' ' + result.first.why + ' ' + JSON.stringify({trace, control:before?.trace}));
           regressions++;
-        } else if (actual === null && prior !== null) {
-          console.info(`BETTER ${profile} ${id} ${prior} -> PASS`);
+          if (acceptWorse) acceptedWorse[pair] = (acceptedWorse[pair] ?? 0) + 1;
+        } else if (actual !== prior) {
+          console.info(`CHANGED ${profile} ${id} ${prior ?? 'PASS'} -> ${actual ?? 'PASS'}`);
         }
       }
     }
@@ -650,17 +747,20 @@ async function run(work, mode, selection = 'full', forcedSeed = '', acceptWorse 
     const totals = [...summaries.values()].reduce((sum, item) =>
       ({accepted:sum.accepted + item.accepted, offered:sum.offered + item.offered}), {accepted:0, offered:0});
     console.info('ROUTE_ORDER_CLASSES ' + JSON.stringify({profile, summaries:Object.fromEntries(summaries), ...totals,
-      ...comparison, passFail, ms:Math.round(performance.now()-start)}));
+      ...comparison, passFail, pairs, ms:Math.round(performance.now()-start)}));
+    if (acceptWorse) acceptedChanges.push({profile, pairs:acceptedWorse});
   }
   assert.deepEqual([...results.development.keys()], [...results.release.keys()], 'profile walk identities agree');
   console.info('ROUTE_ORDER_IDENTITIES ' + JSON.stringify({
     walks:selected.length, digest:createHash('sha256').update(JSON.stringify(selected.map(identity))).digest('hex'),
     ms:Math.round(performance.now()-started),
   }));
-  if ((regressions && !acceptWorse) || errors.length) {
+  const newlyFailing = removed ? newFailures(expected, results) : 0;
+  if (newlyFailing || regressions && !acceptWorse || errors.length) {
     for (const error of errors) console.error(error);
     console.error(`${regressions} route walk regressions and ${errors.length} coverage failures`);
-    if (regressions && removed) console.error('Ledger unchanged. Review each WORSE walk before running --record --accept-worse.');
+    if (newlyFailing) console.error(`Ledger unchanged. ${newlyFailing} passing walks now fail.`);
+    else if (regressions && removed) console.error('Ledger unchanged. Review each WORSE walk before running --record --accept-worse.');
     process.exitCode = 1;
     return;
   }
@@ -673,7 +773,8 @@ async function run(work, mode, selection = 'full', forcedSeed = '', acceptWorse 
     });
   }
   if (removed) {
-    assert.ok(recordLedger(ledgerPath, results, regressions, acceptWorse));
+    assert.ok(recordLedger(ledgerPath, expected, results, regressions, acceptWorse));
+    for (const changes of acceptedChanges) console.info('ROUTE_ORDER_ACCEPTED_WORSE ' + JSON.stringify(changes));
     for (const id of removed) console.info('DROPPED ' + id + ' (walk no longer exists)');
   }
 }
@@ -715,16 +816,16 @@ function publishSource(source) {
 if (import.meta.main) {
   const [mode, ...args] = process.argv.slice(2);
   const flags = args.filter(arg => arg.startsWith('--'));
-  const [work, ...extra] = args.filter(arg => !arg.startsWith('--'));
+  const [work, control, ...extra] = args.filter(arg => !arg.startsWith('--'));
   const acceptWorse = flags.includes('--accept-worse');
   assert.ok(['--check','--record','--readings','--compare','--compare-publications'].includes(mode) &&
-    !extra.length && (work || mode === '--record') && flags.length <= 1 &&
+    !extra.length && (!control || mode === '--compare-publications' || mode === '--record') && (work || mode === '--record') && flags.length <= 1 &&
     flags.every(flag => flag === '--sample' && mode === '--check' || flag === '--accept-worse' && mode === '--record'),
-    'use --record [publications] [--accept-worse], --compare web/src, or --check, --readings or --compare-publications with publications');
+    'use --record [publications [control]] [--accept-worse], --compare web/src, --compare-publications publications [control], or --check or --readings with publications');
   const forcedSeed = process.env.EXACT_ROUTE_DELIVERY_SEED ?? '';
   assert.ok(!forcedSeed || mode === '--check' && forcedSeed === 'overwrite-refused-entry', 'unknown delivery order seed');
   const input = mode === '--compare' ? publishSource(resolve(work)) : !work ? publishSource() : null;
   try {
-    await run(input?.publications ?? resolve(work), mode, flags.includes('--sample') ? 'sample' : 'full', forcedSeed, acceptWorse);
+    await run(input?.publications ?? resolve(work), mode, flags.includes('--sample') ? 'sample' : 'full', forcedSeed, acceptWorse, control && resolve(control));
   } finally { if (input) rmSync(input.snapshot, {recursive:true, force:true}); }
 }

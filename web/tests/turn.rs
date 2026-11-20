@@ -76,7 +76,7 @@ fn turn_mechanisms_are_priced() {
     for (from, to) in [
         (",publishing=0", ""),
         ("publishing++;try{if(publishing>1)return;", ""),
-        ("}finally{publishing--;}", ""),
+        ("published=nav;}finally{publishing--;}", "published=nav;"),
         ("if(publishing||!r.isConnected", "if(!r.isConnected"),
     ] {
         assert_eq!(unguarded.matches(from).count(), 1);

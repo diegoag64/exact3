@@ -341,6 +341,12 @@ if (!blocking) {
   const w = run(world({ routes: TABS, rules: { ...TODAY, seed: 'wrong-stamp-tab' } }), [['cold', '/'], ['select', 'other']]);
   assert.ok(broken(w)?.startsWith('I7'), 'the seeded stamp fault is refused');
 }
+{
+  const [name, options, events, read, expected] = sequences.find(([name]) => name.startsWith('the first arrival at a shared key'));
+  const w = run(world({ ...options, rules: { ...TODAY, seed: 'receipt-by-ticket' } }), events);
+  assert.equal(see(w).url, '/a', 'using the earlier promise ticket rewrites the /b entry');
+  assert.notDeepEqual(read(w), expected, name);
+}
 console.info(JSON.stringify({ sequences: sequences.length + keptSequences.length, selections: selections.length, runs: ran, words, wordRuns, trips, failures }));
 console.info(JSON.stringify({ keptCosts }));
 process.exit(failures ? 1 : 0);

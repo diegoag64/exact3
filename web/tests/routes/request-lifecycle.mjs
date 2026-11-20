@@ -143,7 +143,7 @@ export function requestLifecycleTests(test, run, mode, {wait}, deadline) {
   test(`history commits toolbar during authored Backs/${mode}`,
     ()=>run(({page})=>toolbarDuringBacks(page,wait),mode),deadline);
   test(`history commits toolbar during authored Backs seed/${mode}`,async()=>{
-    const seed = html => once(html,'result.committed.catch(release)','result.committed.catch(()=>{})');
+    const seed = html => once(html,'committed.catch(release)','committed.catch(()=>{})');
     await assert.rejects(()=>run(({page})=>toolbarDuringBacks(page,wait),mode,{seed}),
       error=>error.code==='ERR_ASSERTION'&&error.message.startsWith('a trusted toolbar Back settles exactly one entry'));
   },deadline);
@@ -164,13 +164,13 @@ export function requestLifecycleTests(test, run, mode, {wait}, deadline) {
     },deadline);
   }
   const cases = [
-    ['abort','result.committed.catch(release)','result.committed.catch(()=>{})'],
+    ['abort','committed.catch(release)','committed.catch(()=>{})'],
     ['hash'],
     ['throw','}catch{release();}','}catch{}'],
     ['promise',';else release();',';'],
     ['absent',';else release();',';'],
-    ['push','if(navigationType)pending=null;', ''],
-    ['replace','if(navigationType)pending=null;', ''],
+    ['push','if(!publishing&&navigationType)pending=null;', ''],
+    ['replace','if(!publishing&&navigationType)pending=null;', ''],
     ['cache','if(persisted){record=null;pending=null;requests.clear();','if(persisted){record=null;'],
   ];
   for (const [kind,anchor,replacement] of cases) {

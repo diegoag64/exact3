@@ -13,7 +13,11 @@
 # The lookup now returns the saved scalar state and backward traversal key independently.
 # This costs 96 raw bytes and 28 document / 26 script Brotli bytes.
 # The route session releases refused requests and consumes superseded receipts.
-raw = 28954
-brotli = 8456
-script = 27772
-script_brotli = 8222
+# A guarded corrective receipt carries pending arrival work through one shared entry. +176 raw bytes.
+raw = 29130
+# A guarded corrective receipt carries pending arrival work through one shared entry. +49 Brotli bytes.
+brotli = 8505
+# A guarded corrective receipt carries pending arrival work through one shared entry. +176 raw bytes.
+script = 27948
+# A guarded corrective receipt carries pending arrival work through one shared entry. +48 Brotli bytes.
+script_brotli = 8270

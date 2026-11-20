@@ -12,13 +12,17 @@ const table = (tabs, orders) => `routes nav
 ${(orders ? ['a','b','c','r','x','y','z'] : ['a','b','x','y']).map(name => `    ${name} "/${name}"`).join('\n')}
 ${tabs ? '  tab other "/other"\n' : ''}`;
 const action = (id, body) => ({id, body});
-function fixture(tabs, actions, orders = false) {
+function fixture(tabs, actions, orders = false, presentation = false, task = '', scroller = false) {
   const edits = Array.from({length: 10}, (_, i) => action('edit' + (i+1), 'count = ' + (i+1)));
   const stack = 'text `${visit.tab}|${visit.id}|${visit.url}` testId="router-visit"\n';
-  return table(tabs, orders) + 'component Walk\n  state count = 0\n  state saved = nav\n' +
+  return table(tabs, orders) + 'component Walk\n  state count = 0\n  state saved = nav\n' + task +
     [...actions, ...edits].map(({id, body}, i) => `  action apply${i}\n    ${body}\n`).join('') +
-    '  view\n    main\n      text top(nav).url testId="top"\n      text `${top(nav).id}` testId="visit"\n      text `${count}` testId="count"\n' +
+    (presentation ? '  state navigations = 0\n  action follow(url: string)\n    navigations = navigations + 1\n    nav = go(nav, url)\n' : '') +
+    '  view\n    main' + (scroller ? ' height=150 overflow="auto" testId="shared-scroll"' : '') + (presentation ? ' navigationKey=`${top(nav).id}` navigate=follow' : '') +
+    '\n      text top(nav).url testId="top"\n      text `${top(nav).id}` testId="visit"\n      text `${count}` testId="count"\n' +
+    (presentation ? '      header\n        text top(nav).url role="heading" testId="heading"\n      text `${navigations}` testId="navigations"\n' : '') +
     [...actions, ...edits].map(({id}, i) => `      button press=apply${i} testId="${id}"\n        text "${id}"\n`).join('') +
+    (scroller ? '      text "Scroll extent" height=1200 min-height=1200\n' : '') +
     (orders ? '      link href="/x#details" testId="fragment-link"\n        text "Details"\n'
       + '      text "Details" id="details" testId="details"\n'
       + '      text "function routeGates(){ function turn(body){" testId="marker"\n'
@@ -34,6 +38,19 @@ const shared = [...pushes, ...saved, action('go-a', 'nav = go(nav, "/a")'), acti
 const ordered = [...shared, action('push-c', 'nav = push(nav, "/c")'), action('push-z', 'nav = push(nav, "/z")'),
   action('push-r', 'nav = push(nav, "/r")'), action('replace-r', 'nav = replace(nav, "/r")'),
   action('back', 'nav = back(nav)'), action('back-twice', 'nav = back(back(nav))')];
+const redirect = `  state redirect = false
+  action pushArrival
+    redirect = false
+    nav = push(nav, "/x")
+  task pushOnArrival when redirect
+    after(1, pushArrival)
+  state replaceDue = false
+  action replaceArrival
+    replaceDue = false
+    nav = replace(nav, "/x")
+  task replaceOnArrival when replaceDue
+    after(1, replaceArrival)
+`;
 export const deliveryFixtures = {
   scalar: fixture(false, shared),
   tabs: fixture(true, [...shared, action('back', 'nav = back(nav)'),
@@ -42,7 +59,12 @@ export const deliveryFixtures = {
   saved: fixture(true, [...pushes, ...saved.filter(a => a.id !== 'saved')]),
   'order-tabs': fixture(true, [...ordered, action('home', 'nav = select(nav, "home")'),
     action('other', 'nav = select(nav, "other")')], true),
-  'order-scalar': fixture(false, ordered.filter(a => !a.id.startsWith('back')), true),
+  'order-scalar': fixture(false, [...ordered.filter(a => !a.id.startsWith('back')),
+    action('go-x', 'nav = go(nav, "/x")')], true),
+  'order-shared-scroll': fixture(true, [...ordered, action('other', 'nav = select(nav, "other")')], true, false, '', true),
+  'order-presentation': fixture(true, ordered, true, true),
+  'order-redirect': fixture(true, [...ordered, action('back-push', 'redirect = true\n    nav = back(nav)'),
+    action('back-replace', 'replaceDue = true\n    nav = back(nav)')], true, false, redirect),
 };
 
 function select(source, key, enabled) {
@@ -94,9 +116,12 @@ function instrument(source, id, profile, archived, seed) {
   if (seed === 'toolbar') source = once(source, 'if(writing){writing=false;return;}',
     "if(writing){writing=false;return;}if(navigationType==='traverse')return;");
   if (seed === 'kept') source = once(source, 'visitState:structuredClone(values)', 'visitState:values.map(()=>0)');
-  if (seed === 'memory') source = once(source, /requests\.delete\(key\);\s*if\(!request&&pending\)/, 'if(!request&&pending)');
+  if (seed === 'memory') source = once(source, /requests\.delete\(key\);\s*(?=if\(active\))/, '');
+  if (seed === 'always-push') source = once(source,
+    'stamp(url,nav.tabs.some(([,stack])=>stack.some(e=>e===request.visit)));', 'stamp(url,true);');
+  if (seed === 'forward') source = once(source, 'routeRestore();', 'globalThis.dropForward();routeRestore();');
   source = once(source, 'function routeGates(){',
-    "globalThis.requestsRemembered=()=>typeof requests==='undefined'?Number(typeof pending!=='undefined'&&!!pending):requests.size;function routeGates(){");
+    "globalThis.requestsRemembered=()=>typeof requests==='undefined'?Number(typeof pending!=='undefined'&&!!pending):requests.size;globalThis.routeVisits=()=>({requested:new Map(typeof requests==='undefined'?[]:Array.from(requests,([key,request])=>[key,request.visit])),live:nav.tabs?.flatMap(([,stack])=>stack)??nav.stack});function routeGates(){");
   source = once(source, /function routeCommit\((?:visit)?\)\{publishing\+\+;try\{if\(publishing>1\)return;/,
     '$&globalThis.countPublication();');
   return once(source, 'function turn(body){', 'function turn(body){globalThis.countTurn();');
@@ -169,6 +194,7 @@ async function walk(make, events) {
 }
 
 function compareForward(actual, control, events) {
+  const branches = [];
   // Compare a settled authored move from the same browser history. A pending native move may
   // have restored Forward by the next event without any history entry being added or removed.
   for (const [i, event] of events.entries()) {
@@ -179,10 +205,20 @@ function compareForward(actual, control, events) {
     while (j < events.length && ['receipt','reject','silent','reject-delivered','browser-replay'].includes(events[j][0])) j++;
     const after = actual.frames[j], before = control.frames[j];
     if (after.owed.length || before.owed.length || after.top !== before.top) continue;
-    if (forward(before).some((url, n, list) =>
-      forward(after).filter(u=>u===url).length < list.slice(0,n+1).filter(u=>u===url).length))
-      actual.failures.forward ??= j - 1;
+    if (!forward(before).some((url, n, list) =>
+      forward(after).filter(u=>u===url).length < list.slice(0,n+1).filter(u=>u===url).length)) continue;
+    const arriving = before.entries[before.at], written = after.entries[after.at];
+    const departure = actual.frames[j-1];
+    const requested = departure.routeVisits.requested.get(arriving.key);
+    if (requested && after.routeVisits.live.includes(requested) &&
+        arriving.url !== before.top && after.at === before.at + 1 &&
+        after.entries[before.at].key === arriving.key && written.url === after.top &&
+        written.top?.[0] === after.visit && !departure.entries.some(e=>e.key===written.key)) {
+      branches.push({control: {at:before.at, view:before.top, entries:before.entries},
+        settled: {at:after.at, view:after.top, entries:after.entries}});
+    } else actual.failures.forward ??= j - 1;
   }
+  return branches;
 }
 
 function totals() {
@@ -216,7 +252,9 @@ async function walkSet(cases, factory, count, browser) {
       assert.ok(events.length <= 10);
       const previous = await walk(factory(fixture, profile, 'previous'), events);
       const current = await walk(factory(fixture, profile, 'current'), events);
-      compareForward(current, previous, events);
+      const branches = compareForward(current, previous, events);
+      if (browser && branches.length && (!name.startsWith('seed-') || Number(name.slice(5)) < 24))
+        console.info('ROUTE_DELIVERY_BRANCH ' + JSON.stringify({profile, name, branches}));
       if (name === 'saved-push' || name === 'saved-replace')
         assert.deepEqual(forward(current.frames.at(-1)), ['/b'], name + ' keeps the original Forward entry');
       if (required && current.mismatches.length) mismatches.push({profile, name, fixture, ...current.mismatches[0]});
@@ -228,15 +266,27 @@ async function walkSet(cases, factory, count, browser) {
       countWalk(previousTotal, previous, events);
       countWalk(currentTotal, current, events);
     }
+    if (browser) {
+      const {fixture, events} = browserNamed.find(row => row.name === 'replace-release-late-receipt');
+      const previous = await walk(factory(fixture, profile, 'previous'), events);
+      const control = await walk(factory(fixture, profile, 'current'), events);
+      assert.deepEqual(compareForward(control, previous, events), []);
+      assert.equal(control.failures.forward, undefined, 'corrective replacement keeps the existing Forward entry');
+      const pushed = await walk(factory(fixture, profile, 'current', 'always-push'), events);
+      assert.deepEqual(compareForward(pushed, previous, events), [], 'the replaced visit cannot excuse a corrective push');
+      assert.equal(pushed.failures.forward, events.length - 1, 'an unconditional push loses the existing Forward entry');
+    }
     if (browser) for (const [name, seed, laws] of [
       ['toolbar-control', 'toolbar', {person:2, agreement:2}],
       ['edit-control', 'kept', {kept:2}],
       ['authored-receipt-control', 'memory', {memory:3}],
+      ['authored-receipt-control', 'forward', {forward:3}],
     ]) {
       const {fixture,events} = browserNamed.find(row=>row.name===name);
       const control = await walk(factory(fixture,profile,'current'),events);
       assert.deepEqual(control.failures, {}, name + ' accepts without the seed');
       const seeded = await walk(factory(fixture,profile,'current',seed),events);
+      if (seed === 'forward') assert.deepEqual(compareForward(seeded, control, events), [], 'plain Back owes Forward');
       assert.deepEqual(seeded.failures, laws, name + ' refuses the seed on its own invariant');
     }
   }
@@ -262,7 +312,7 @@ export async function delivery(make) {
   }
   const browserCases = [...browserNamed, ...Array.from({length:count}, (_, seed) => browserGenerated(seed))];
   const browser = await walkSet(browserCases, factory, count, true);
-  console.info('ROUTE_DELIVERY_BROWSER ' + JSON.stringify({...browser, seeds:6, ms:Math.round(performance.now()-started)}));
+  console.info('ROUTE_DELIVERY_BROWSER ' + JSON.stringify({...browser, seeds:8, ms:Math.round(performance.now()-started)}));
   if (length >= 3) {
     const informational = await walkSet(scriptCases(count, authored), factory, count, false);
     console.info('ROUTE_DELIVERY_PAGE_SCRIPT ' + JSON.stringify(informational));

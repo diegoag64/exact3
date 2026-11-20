@@ -10,6 +10,8 @@ component Scalar
     nav = push(nav, "/items/b")
   action third
     nav = push(nav, "/items/c")
+  action replaceItem
+    nav = replace(nav, "/items/d")
   action root
     nav = go(nav, "/")
   action toB
@@ -27,6 +29,8 @@ component Scalar
         text "Next"
       button press=third testId="third"
         text "Third"
+      button press=replaceItem testId="replace"
+        text "Replace"
       button press=root testId="root"
         text "Root"
       button press=toB testId="to-b"

@@ -11,22 +11,28 @@ function routeGates(){/*platform-gates{*/platformReplay();/*}else{*//*}platform-
     (result?.finished??result)?.catch?.(()=>{});
   }catch{release();}
 }/*}else{*//*}native-pop*/
-navigation.addEventListener('currententrychange',({navigationType})=>{
+navigation.addEventListener('currententrychange',({navigationType/*native-pop{*/,from/*}else{*//*}native-pop*/})=>{
   if(writing){writing=false;return;}
   record=null;
   if(navigationType!=='traverse'){
-    /*native-pop{*/if(navigationType)pending=null;/*}else{*//*}native-pop*/
+    /*native-pop{*/if(!publishing&&navigationType)pending=null;/*}else{*//*}native-pop*/
     return;
   }
   /*native-pop{*/const key=historyEntry().key,request=requests.get(key),active=request===pending;
-  requests.delete(key);
-  if(!request&&pending)requests.delete(pending.key);
-  if(active||!request)pending=null;
   if(request){
+    requests.delete(key);if(active)pending=null;
     const top=routeTop(),target=active&&top!==request.visit&&routeTarget(top)/*kept{*/[0]/*}else{*//*}kept*/;
     if(target){routePop(target);return;}
-    stamp(active&&top[2]!==routeAddress()&&top[2]);
-  }else/*}else{*//*}native-pop*/{
+    const url=top[2]!==routeAddress()&&top[2];
+    if(url&&!active){
+      publishing++;
+      try{stamp(url,/*tabs{*/nav.tabs.some(([,stack])=>stack.some(e=>e===request.visit))/*}else{*/nav.stack.some(e=>e===request.visit)/*}tabs*/);}
+      finally{publishing--;}
+      if(from===entry)entry=historyEntry();
+      return;
+    }
+    stamp(url);
+  }else/*}else{*//*}native-pop*/{/*native-pop{*/requests.clear();pending=null;/*}else{*//*}native-pop*/
     traversing=true;
     try{turn(()=>{
       nav=routeMove('go',nav,routeAddress(),undefined,current().router);
