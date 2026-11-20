@@ -10,12 +10,31 @@ observer and reply stamps. The bundle address hashes the carrier and the
 ordered modules, which have numbered paths at that address.
 
 An app declares its drawer in `web_drawers` under its surface name, with an
-app-local Wasm path, fixed size in 64 KiB `memory_pages`, and positional
-argument shapes. The same declaration
-generates the browser's writer and Rust's borrowed argument layout. The
-artifact exports `memory`, `__heap_base`, `draw_layout() -> u32` and
-`draw_run(input_ptr, input_len, output_ptr) -> u32`. The layout identifier
-covers the ABI version and the positional shapes.
+app-local `wasm` path and fixed size in 64 KiB `memory_pages`. The compiler
+provides each surface call's checked types beside the plan. Calls of one
+drawer agree on one layout. `Layout::from_contract(entry, surface)` returns
+that layout on success. Its `rust()` method generates borrowed Rust records
+with raw Rust identifiers. Each hyphen becomes an underscore, so
+`stop-id` becomes `r#stop_id`; a keyword with a raw form, such as `type`,
+becomes `r#type`. Fields that map to the same Rust name, and names that
+have no raw form (`_`, `self`, `Self`, `super`, `crate`), are refused
+with the authored name. The signature keeps the authored names. The browser
+writer uses the same layout's offsets and storage kinds. The carrier links
+only writers reached by its layouts, including the number writer for geometry.
+
+The artifact has no imports. It exports the fixed `memory` and an immutable
+`i32` `__heap_base` aligned to eight bytes with space for the output. Its two
+function exports are the constant `draw_layout() -> i32` and
+`draw_run(i32, i32, i32) -> i32` taking the input pointer, input length and
+output pointer. Publication verifies these exports before serving the module.
+The layout identifier covers the ABI version, ordered argument types,
+record field names and order, and list maxima. Preserve the generated
+`exact.drawer.layout` custom section until publication. The publisher
+reads each selected module once and compares the signature and the exported
+identifier with the call. It removes all custom sections, including names,
+producer information and debug data, before addressing and publishing the
+Wasm. A mismatch names the surface, argument
+or field, and the call and module declarations.
 
 The input begins with width, height and scale as three little-endian f64s.
 Numbers and booleans each occupy eight bytes. Text and lists occupy eight
@@ -23,7 +42,9 @@ bytes containing an offset from the start of the input and a byte or element
 count. Record fields follow declaration order in consecutive cells. A list
 holds consecutive instances of its element layout. The Rust side borrows the
 input and lends out a typed slice for a list and a string slice for text.
-Each input buffer is bounded at 1 MiB.
+Each input buffer is bounded at 1 MiB. A list maximum identifies the
+checked call signature. The drawer reads the element count from the
+buffer and may receive a count greater than the declared maximum.
 
 The output is at most three rectangle records. Each is four little-endian
 f64s, a packed RGBA u32 and a u32 operation (0 clear, 1 fill). The exported
@@ -36,17 +57,10 @@ canvas generation. A non-finite value, input over 1 MiB or trap reports once
 for the refused input and waits for different accepted arguments. A trap
 from a superseded call also reports. The canvas keeps its last good pixels.
 
-An author of a second drawer declares, for example,
-`"memory_pages": 18, "args": [["r","n","b"],["l","s"]]`, compiles the generated layout with their
-Rust body, and reads `args.a0.f0`, `args.a0.f1` and the slice at `args.a1`.
-Supported scalars are number (`n`), text (`s`) and boolean (`b`).
-A flat positional record (`r`) or list (`l`) may contain those scalars,
-and a list may instead contain flat records. Nested lists, nested records,
-options and unknown shapes have named refusals identifying the argument.
-Two same-typed fields can be swapped in the call's record while still
-matching the sequence of storage cells. The compiler must carry the
-declared ordered field identities in the surface call's plan and check
-them against the drawer declaration before publishing.
+Supported scalars are `number`, `string`, string enums and `bool`. A flat
+record or list may contain those scalars, and a list may instead contain flat
+records. Publication refuses nested lists, lists within records, nested
+records, options and unresolved types by argument and field.
 
 At startup with D drawing rows and M distinct attached module indices, the
 document makes at most D attachment checks, one carrier request, M module

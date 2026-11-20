@@ -1109,6 +1109,7 @@ pub(super) fn check_view(nodes: &[Node], scope: &Scope, shapes: &Shapes, sink: &
                 positional,
                 attrs,
                 children,
+                instance,
                 ..
             } => {
                 for p in positional {
@@ -1122,7 +1123,14 @@ pub(super) fn check_view(nodes: &[Node], scope: &Scope, shapes: &Shapes, sink: &
                     }
                 }
                 for a in attrs {
-                    sink.keep_unit(check_attr(a, scope, shapes));
+                    if a.name == "surface" {
+                        match check_surface(a, scope, shapes) {
+                            Ok(checked) => sink.surface_arguments(*instance, a.span, checked),
+                            Err(error) => sink.push(error),
+                        }
+                    } else {
+                        sink.keep_unit(check_attr(a, scope, shapes));
+                    }
                 }
                 check_view(children, scope, shapes, sink);
             }
@@ -1232,6 +1240,47 @@ pub(super) fn check_view(nodes: &[Node], scope: &Scope, shapes: &Shapes, sink: &
     }
 }
 
+/// The surface name belongs to the drawer; only its arguments are expressions.
+fn check_surface(a: &Attr, scope: &Scope, shapes: &Shapes) -> Result<Vec<Ty>, TypeError> {
+    let mut checked = Vec::new();
+    if let Expr::Call(_, args, _) = &a.value {
+        let named = args.iter().any(|arg| matches!(arg, Expr::NamedArg(..)));
+        let mut names = std::collections::BTreeSet::new();
+        for arg in args {
+            let value = match arg {
+                Expr::NamedArg(name, value, span) => {
+                    if !names.insert(name) {
+                        return err(
+                            "type-surface-argument",
+                            format!("duplicate surface argument `{name}`"),
+                            *span,
+                        );
+                    }
+                    value.as_ref()
+                }
+                _ if named => {
+                    return err(
+                        "type-surface-argument",
+                        format!(
+                            "use either named or positional surface arguments (`{}` is named)",
+                            args.iter()
+                                .find_map(|arg| match arg {
+                                    Expr::NamedArg(name, _, _) => Some(name),
+                                    _ => None,
+                                })
+                                .unwrap()
+                        ),
+                        arg.span(),
+                    )
+                }
+                _ => arg,
+            };
+            checked.push(infer(value, scope, shapes)?);
+        }
+    }
+    Ok(checked)
+}
+
 /// One element attribute's value.
 fn check_attr(a: &Attr, scope: &Scope, shapes: &Shapes) -> Result<(), TypeError> {
     if a.name == "class" {
@@ -1258,46 +1307,6 @@ fn check_attr(a: &Attr, scope: &Scope, shapes: &Shapes) -> Result<(), TypeError>
                 a.span,
             ),
         };
-    }
-    if a.name == "surface" {
-        // `surface=name(args)`: the name is the GPU module's,
-        // not a function; the arguments are expressions.
-        if let Expr::Call(_, args, _) = &a.value {
-            let named = args.iter().any(|arg| matches!(arg, Expr::NamedArg(..)));
-            let mut names = std::collections::BTreeSet::new();
-            for arg in args {
-                let value = match arg {
-                    Expr::NamedArg(name, value, span) => {
-                        if !names.insert(name) {
-                            return err(
-                                "type-surface-argument",
-                                format!("duplicate surface argument `{name}`"),
-                                *span,
-                            );
-                        }
-                        value.as_ref()
-                    }
-                    _ if named => {
-                        return err(
-                            "type-surface-argument",
-                            format!(
-                                "use either named or positional surface arguments (`{}` is named)",
-                                args.iter()
-                                    .find_map(|arg| match arg {
-                                        Expr::NamedArg(name, _, _) => Some(name),
-                                        _ => None,
-                                    })
-                                    .unwrap()
-                            ),
-                            arg.span(),
-                        )
-                    }
-                    _ => arg,
-                };
-                infer(value, scope, shapes)?;
-            }
-        }
-        return Ok(());
     }
     if shapes.style_attr.is_some_and(|style| style(&a.name)) {
         return style_value(&a.value, scope, shapes).map(|_| ());

@@ -32,17 +32,15 @@ pub struct SourceMap {
     sources: Sources,
 }
 
-/// Compile with source ranges for diagnostics, capturing omitted style rows
-/// only for a development publication.
+/// Compile for web publication with source ranges and surface signatures.
+/// Capture omitted style rows only for development provenance.
 pub fn compile_path_mapped_with_omissions(
     path: &std::path::Path,
     development_provenance: bool,
 ) -> Result<(exact_plan::Plan, SourceMap), CompileError> {
     let source = super::read_source(path)?;
-    let capture = if development_provenance {
-        CaptureSites::WithOmissions
-    } else {
-        CaptureSites::Mapped
+    let capture = CaptureSites::Publication {
+        omissions: development_provenance,
     };
     super::compile_path_warned(path, &source, capture, true, Profile::Web, None)
         .map(|(plan, map)| (plan, map.expect("map requested")))
@@ -64,6 +62,18 @@ impl SourceMap {
 
     pub(crate) fn new(sites: Sites, sources: Sources) -> Self {
         Self { sites, sources }
+    }
+
+    /// Checked argument types of a surface call in this compilation's plan.
+    pub fn surface_signature(
+        &self,
+        surface: exact_plan::SurfacesId,
+    ) -> Option<&[contract_lower::SurfaceType]> {
+        self.sites
+            .surface_signatures
+            .as_ref()?
+            .get(&surface.0)
+            .map(Vec::as_slice)
     }
 
     /// A producer compiled a verified copy of the app tree. Restore its original

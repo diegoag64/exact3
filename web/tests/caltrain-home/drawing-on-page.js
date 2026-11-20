@@ -1,8 +1,8 @@
-function openDrawing(module,layout,ready,deliver,fail) {
+function openDrawing(module,ready,deliver,fail) {
     let wasm, closed = false;
     (async () => {
         try {
-            wasm = drawingExports(await WebAssembly.instantiate(await module, {}), layout);
+            wasm = drawingExports(await WebAssembly.instantiate(await module, {}));
             if (!closed) ready();
         } catch (error) {
             if (!closed) fail(error.message);

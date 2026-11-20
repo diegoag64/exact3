@@ -299,9 +299,9 @@ fn stage_drawer(app: &Path, fixture: &Path, trials: &[(&str, &str)]) {
     fs::create_dir_all(&assets).unwrap();
     fs::copy(fixture.join("drawer.rs"), crate_dir.join("lib.rs")).unwrap();
     fs::copy(fixture.join("map-body.rs"), crate_dir.join("map-body.rs")).unwrap();
-    let manifest: Value = serde_json::from_slice(&fs::read(app.join("app.json")).unwrap()).unwrap();
-    let args = manifest["web_drawers"]["map"]["args"].as_array().unwrap();
-    let layout = exact_static_web::drawing_layout::Layout::read(args).unwrap();
+    let layout =
+        exact_static_web::drawing_layout::Layout::from_contract(&app.join("app.contract"), "map")
+            .unwrap();
     fs::write(crate_dir.join("layout.rs"), layout.rust()).unwrap();
     fs::write(
         crate_dir.join("Cargo.toml"),
@@ -318,6 +318,7 @@ crate-type = ["cdylib"]
 spin-trial = []
 stale-output-trial = []
 trap-trial = []
+layout-id-trial = []
 [profile.release]
 opt-level = "z"
 lto = "fat"
@@ -395,6 +396,7 @@ panic = "abort"
         assert!(
             std::process::Command::new(&strip)
                 .arg("--strip-all")
+                .arg("--keep-section=exact.drawer.layout")
                 .arg("-o")
                 .arg(destination)
                 .arg(&wasm)

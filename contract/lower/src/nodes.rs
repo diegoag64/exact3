@@ -682,6 +682,7 @@ impl Lowerer<'_> {
                 &mut bindings,
                 &mut handlers,
                 &mut surface,
+                Some(*instance),
                 &font,
             ) {
                 self.errors.push(native::name_the_fix(n, e));
@@ -1074,6 +1075,7 @@ impl Lowerer<'_> {
                     &mut bindings,
                     &mut handlers,
                     &mut surface,
+                    None,
                     &font,
                 )?;
                 if self.sites.is_none() {

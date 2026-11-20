@@ -86,7 +86,7 @@ impl Rectangles {
 
 #[no_mangle]
 extern "C" fn draw_layout() -> u32 {
-    DRAW_LAYOUT
+    DRAW_LAYOUT ^ u32::from(cfg!(feature = "layout-id-trial"))
 }
 
 #[no_mangle]
@@ -109,9 +109,9 @@ unsafe extern "C" fn draw_run(input: *const u8, length: usize, output: *mut Rect
     }
     let mut sink = Rectangles { output, count: 0 };
     map_body::draw(
-        args.a0.get(data).iter().map(|station| station.f0.get(data)),
+        args.a0.get(data).iter().map(|station| station.id.get(data)),
         args.a1.get(data),
-        args.a2.get(data).iter().map(|departure| departure.f4),
+        args.a2.get(data).iter().map(|departure| departure.at),
         args.a3,
         args.a4,
         [args.width, args.height],

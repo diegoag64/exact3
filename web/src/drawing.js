@@ -66,8 +66,8 @@ export default function installDrawing(r,load,pending) {
     }
 
     function drawModule(index) {
-        const [name,[layout,pack]] = drawLayouts[index];
-        return drawModules[index] ??= {index,name,layout,pack,records:new Set(),pending:new Set()};
+        const [name,pack] = drawLayouts[index];
+        return drawModules[index] ??= {index,name,pack,records:new Set(),pending:new Set()};
     }
 
     function openDrawModule(state) {
@@ -86,7 +86,7 @@ export default function installDrawing(r,load,pending) {
                 if (typeof result === 'string') throw Error(result);
                 return result;
             });
-            transport = openDrawing(module,state.layout,() => {
+            transport = openDrawing(module,() => {
                 if (!current()) return;
                 state.ready = true;
                 sendDrawing(state);

@@ -1,9 +1,8 @@
 let wasm;
 onmessage = async ({data}) => {
-    if (typeof data[0] !== 'number') {
+    if (!Array.isArray(data)) {
         try {
-            const [module,layout] = data;
-            wasm = drawingExports(await WebAssembly.instantiate(module, {}), layout);
+            wasm = drawingExports(await WebAssembly.instantiate(data, {}));
             postMessage(true);
         } catch (error) {
             postMessage(String(error.message));

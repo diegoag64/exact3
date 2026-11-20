@@ -1,4 +1,4 @@
-function openDrawing(module,layout,ready,deliver,fail) {
+function openDrawing(module,ready,deliver,fail) {
     const blob = URL.createObjectURL(new Blob([drawingWorker],{type:'text/javascript'}));
     try {
         const worker = new Worker(blob);
@@ -8,7 +8,7 @@ function openDrawing(module,layout,ready,deliver,fail) {
             else if (typeof data === 'string') fail(data);
             else deliver(...data);
         };
-        module.then(compiled => worker.postMessage([compiled,layout]))
+        module.then(compiled => worker.postMessage(compiled))
             .catch(error => fail(error.message));
         return {
             submit(generation,version,input) {

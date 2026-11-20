@@ -446,6 +446,7 @@ fn prepare_inner(
     plan.facts.drawings = drawing::Drawings::read(
         manifest.get("web_drawers"),
         &plan,
+        &map,
         &app,
         &mut inputs,
         &mut assets,
@@ -455,7 +456,7 @@ fn prepare_inner(
         refusal(
             INPUT,
             why,
-            "Declare an app-local Canvas 2D drawer, its fixed memory size and its argument shapes",
+            "Rebuild the app-local drawer from the Contract call and declare its fixed memory size",
         )
     })?;
     census.drawings = plan.facts.drawings.clone();

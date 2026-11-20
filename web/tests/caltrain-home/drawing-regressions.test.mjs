@@ -134,19 +134,6 @@ async function editCarrier(page, edits) {
   });
 }
 
-test.skipIf(!publication)('awaited: drawer calls preserve declared record field identity', async () => {
-  await withPage('release', 'order', async (page, url) => {
-    await page.goto(url);
-    await page.waitForFunction(() => trains['map-0']?.length === 1);
-    const position = await page.evaluate(() => trains['map-0'][0]);
-    // The compiler must carry the ordered field identities through the plan
-    // and refuse a call whose record does not match its drawer declaration.
-    expect(position, 'awaited until the compiler checks record field order').not.toBeCloseTo(trainY(0), 8);
-    expect(position).toBeCloseTo(21 + 108 / 1_200_000, 8);
-    expect(await failures(page)).toEqual([]);
-  });
-});
-
 async function checkCacheReturn(mode, size, seed) {
   const site = serve(join(publication, `drawing-regression-${mode}-${size}`), false, true);
   const browser = await cdpBrowser({needs: ['bfcache']});

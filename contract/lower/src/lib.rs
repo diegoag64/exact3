@@ -87,6 +87,8 @@ mod stmts;
 mod strings;
 mod style_hosts;
 pub mod style_names;
+mod surface_signatures;
+pub use surface_signatures::SurfaceType;
 mod svg;
 mod swipe_rows;
 mod symbols;
@@ -1140,6 +1142,7 @@ impl<'a> Lowerer<'a> {
         bindings: &mut Vec<BindingsRow>,
         handlers: &mut Vec<(EventKind, exact_plan::ActionsId, Vec<Code>)>,
         surface: &mut Option<exact_plan::SurfacesId>,
+        surface_instance: Option<u32>,
         font: &[FontUse],
     ) -> Result<(), LowerError> {
         match a.name.as_str() {
@@ -1450,26 +1453,7 @@ impl<'a> Lowerer<'a> {
                         a.span,
                     );
                 }
-                let (name, args): (&str, &[Expr]) = match &a.value {
-                    Expr::Ident(n, _) => (n, &[]),
-                    Expr::Call(n, args, _) => (n, args),
-                    _ => {
-                        return err(
-                            "lower-surface",
-                            "a surface is a name or `name(args)`",
-                            a.span,
-                        )
-                    }
-                };
-                let mut codes = Vec::new();
-                for arg in args {
-                    let (name, value) = match arg {
-                        Expr::NamedArg(name, value, _) => (name.as_str(), value.as_ref()),
-                        _ => ("", arg),
-                    };
-                    codes.push((name, self.expr_code(value, scope, locals)?));
-                }
-                *surface = Some(self.b.surface(name, &codes));
+                *surface = Some(self.surface(&a.value, scope, locals, a.span, surface_instance)?);
             }
             tags::AttrTarget::Handler(event) => {
                 self.handler(tag, event, control, a, scope, locals, handlers)?;

@@ -1,11 +1,20 @@
 //! Standalone Canvas 2D selection and projection (LLP 1172.011 E10).
-use crate::{census::Census, drawing_layout::Layout, expr::Scope, plan::Plan, resource::quote};
+use crate::{
+    census::Census,
+    drawing_layout::{Layout, Writer},
+    expr::Scope,
+    plan::Plan,
+    resource::quote,
+};
 use exact_kernel::NodeType;
-use exact_plan::{Code, NodesRow, SurfaceArgsMode};
+use exact_plan::{Code, NodesRow};
+
+#[path = "drawing_module.rs"]
+mod module;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
 
@@ -15,7 +24,6 @@ const STYLE: &str = "position:absolute;z-index:-1;pointer-events:none;border-rad
 #[derive(Clone)]
 struct Drawer {
     index: usize,
-    arguments: usize,
     layout: String,
 }
 
@@ -35,6 +43,7 @@ impl Drawings {
     pub(crate) fn read(
         manifest: Option<&Value>,
         plan: &exact_plan::Plan,
+        map: &contract::SourceMap,
         app: &Path,
         inputs: &mut BTreeMap<String, Vec<u8>>,
         assets: &mut BTreeMap<String, Vec<u8>>,
@@ -48,13 +57,16 @@ impl Drawings {
             .ok_or("web_drawers needs an object keyed by surface name")?;
         let mut drawings = BTreeMap::new();
         let mut modules = BTreeMap::new();
-        for (name, row) in rows {
-            if !plan
-                .surfaces
-                .iter()
-                .any(|surface| plan.str(surface.name) == name)
-            {
-                continue;
+        let layouts = Layout::selected(plan, map, |name| rows.contains_key(name))?;
+        let mut writers = BTreeSet::from([Writer::Number]);
+        for layout in layouts.values() {
+            layout.writers(&mut writers);
+        }
+        let writer_args = Writer::arguments(&writers);
+        for (name, layout) in layouts {
+            let row = &rows[name];
+            if row.get("args").is_some() {
+                return Err(format!("Drawer {name}: remove args from web_drawers; the Contract call supplies the layout"));
             }
             let path = row["wasm"]
                 .as_str()
@@ -67,29 +79,22 @@ impl Drawings {
             let relative = file
                 .strip_prefix(app)
                 .map_err(|_| "Keep the drawer inside the app")?;
-            let args = row["args"]
-                .as_array()
-                .ok_or("web_drawers needs positional argument shapes")?;
-            let layout = Layout::read(args).map_err(|error| format!("Drawer {name}: {error}"))?;
             let bytes = std::fs::read(&file).map_err(|e| format!("Drawer {name}: {e}"))?;
-            if !bytes.starts_with(b"\0asm\x01\0\0\0") {
-                return Err(format!("Drawer {name} needs a WebAssembly module"));
-            }
             let pages = row["memory_pages"]
                 .as_u64()
                 .filter(|pages| (1..=65536).contains(pages))
                 .ok_or_else(|| {
                     format!("Drawer {name}: declare the fixed memory in memory_pages")
                 })?;
-            fixed_memory(&bytes, pages).map_err(|error| format!("Drawer {name}: {error}"))?;
-            inputs.insert(relative.to_string_lossy().into_owned(), bytes.clone());
-            modules.insert(name.clone(), bytes);
+            let served = module::check(&bytes, pages, &layout)
+                .map_err(|error| format!("Drawer {name}: {error}"))?;
+            inputs.insert(relative.to_string_lossy().into_owned(), bytes);
+            modules.insert(name, served);
             drawings.insert(
-                name.clone(),
+                name.to_owned(),
                 Drawer {
                     index: 0,
-                    arguments: layout.len(),
-                    layout: layout.javascript(),
+                    layout: layout.javascript(&writer_args),
                 },
             );
         }
@@ -112,7 +117,7 @@ impl Drawings {
             carrier.push_str(&format!("[{},{}],", quote(name), drawer.layout));
         }
         carrier.push_str("];");
-        carrier.push_str(include_str!("drawing-pack.js"));
+        Writer::emit(&mut carrier, &writers, &writer_args);
         carrier.push_str(match transport {
             Transport::Worker => include_str!("drawing-transport.js"),
             Transport::PageTrial => concat!(
@@ -161,49 +166,9 @@ impl Drawings {
         node.node_type == NodeType::Canvas as u8
             && node.surface.is_some_and(|id| {
                 let surface = &plan.surfaces[id.0 as usize];
-                surface.mode == SurfaceArgsMode::Positional
-                    && self
-                        .by_name
-                        .get(plan.str(surface.name))
-                        .is_some_and(|d| d.arguments == surface.args.len as usize)
+                self.by_name.contains_key(plan.str(surface.name))
             })
     }
-}
-
-fn fixed_memory(bytes: &[u8], pages: u64) -> Result<(), String> {
-    use wasmparser::{Parser, Payload, TypeRef};
-    let expected = || format!("use one fixed memory of {pages} pages as declared in memory_pages");
-    let parse_error = |error| format!("cannot read drawer memory: {error}");
-    let mut found = false;
-    for section in Parser::new(0).parse_all(bytes) {
-        match section.map_err(parse_error)? {
-            Payload::ImportSection(imports) => {
-                for import in imports {
-                    if matches!(import.map_err(parse_error)?.ty, TypeRef::Memory(_)) {
-                        return Err(expected());
-                    }
-                }
-            }
-            Payload::MemorySection(memories) if !found && memories.count() == 1 => {
-                let memory = memories.into_iter().next().unwrap().map_err(parse_error)?;
-                if memory.memory64
-                    || memory.shared
-                    || memory.page_size_log2.is_some()
-                    || memory.initial != pages
-                    || memory.maximum != Some(pages)
-                {
-                    return Err(expected());
-                }
-                found = true;
-            }
-            Payload::MemorySection(_) => return Err(expected()),
-            _ => {}
-        }
-    }
-    if !found {
-        return Err(expected());
-    }
-    Ok(())
 }
 
 pub(crate) fn codes<'a>(plan: &'a Plan<'_>, node: &NodesRow) -> impl Iterator<Item = Code> + 'a {

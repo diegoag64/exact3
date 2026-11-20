@@ -88,3 +88,66 @@ impl DataSource for HomeAnswers {
         Ok(answer.clone())
     }
 }
+
+#[test]
+#[ignore = "awaits field-aware Rust bake answers"]
+fn rust_bake_refuses_reordered_same_type_caltrain_fields() {
+    let bake = |fields| {
+        let source = format!(
+            "shape Location\n{fields}\n\ncomponent App\n  resource location = defaultLocation() as shape Location\n  view\n    text location.lat.toString() testId=\"latitude\"\n"
+        );
+        let plan = contract::compile(&source).unwrap();
+        let entry = exact_static_web::RustBakeEntry::new(&plan).unwrap();
+        let mut answers = HomeAnswers::read();
+        let mut calls = 0;
+        let baked = entry.evaluate(|request| {
+            let Value::Record(values) = Value::from_bytes(request).unwrap() else {
+                panic!("expected the Rust bake request record");
+            };
+            let [source, Value::List(args)] = values.as_ref() else {
+                panic!("expected the source name and arguments");
+            };
+            calls += 1;
+            answers
+                .query(source.as_str().unwrap(), args)
+                .map_err(|error| {
+                    exact_static_web::RustBakeRefusal::new("probe.source", format!("{error:?}"))
+                })
+        });
+        assert_eq!(calls, 1);
+        baked
+    };
+    let latitude = |plan| {
+        let runner = exact_runner::Runner::boot(
+            plan,
+            (),
+            exact_kernel::Kernel::with_monospace(),
+            Default::default(),
+            "/",
+        )
+        .unwrap();
+        let node = super::node(&runner, "latitude");
+        runner
+            .kernel()
+            .node(node)
+            .unwrap()
+            .props
+            .str(exact_kernel::PropId::Text)
+            .unwrap()
+            .to_owned()
+    };
+    let control = latitude(bake("  lat: number\n  lon: number").unwrap());
+    match bake("  lon: number\n  lat: number") {
+        Ok(plan) => panic!(
+            "the reordered Rust bake was accepted, and latitude rendered {} (control: {control})",
+            latitude(plan)
+        ),
+        Err(error) => {
+            assert_eq!(error.source.as_deref(), Some("defaultLocation"));
+            assert!(
+                error.detail.contains("lat") && error.detail.contains("lon"),
+                "{error:?}"
+            );
+        }
+    }
+}

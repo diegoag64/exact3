@@ -1227,3 +1227,48 @@ mod viewport_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[test]
+#[ignore = "awaits enum validation in page source decoding"]
+fn page_source_decoder_refuses_unknown_checked_enum_members() {
+    let source = r#"shape Reply
+  status: enum<"open","closed">
+  verified: bool
+
+component App
+  resource reply = getReply() as shape Reply
+  view
+    text reply.status
+"#;
+    let compiled = contract::compile(source).unwrap();
+    let plan = Plan::new(&compiled);
+    assert!(extended(&plan));
+    let ty = plan.resources[0].ty;
+    let status = plan.fields[plan.type_(ty).fields.iter().next().unwrap().0 as usize].ty;
+    assert!(exact_plan::Value::str("open").conforms(&compiled, status));
+    assert!(!exact_plan::Value::str("outside").conforms(&compiled, status));
+    let decoder = decode(&plan, ty, "answer", Some("reply")).unwrap();
+    let script = format!(
+        "{}\nconst decode = answer => {decoder};
+        const good = decode({{status:'open',verified:true}});
+        if(good[0]!=='open' || good[1]!==true) throw Error('control did not decode');
+        try {{
+            decode({{status:'outside',verified:true}});
+        }} catch(error) {{
+            if(!error.message.includes('status')) throw error;
+            process.exit(0);
+        }}
+        throw Error('accepted a string outside the checked enum');",
+        helpers(&plan)
+    );
+    let output = std::process::Command::new("bun")
+        .args(["-e", &script])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

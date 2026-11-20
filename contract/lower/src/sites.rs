@@ -17,6 +17,11 @@ pub enum CaptureSites {
     Mapped,
     /// Keep mapped sites and omitted style rows.
     WithOmissions,
+    /// Keep mapped sites and checked argument types for standalone web drawers.
+    Publication {
+        /// Include omitted style rows for development provenance.
+        omissions: bool,
+    },
 }
 
 impl CaptureSites {
@@ -40,6 +45,8 @@ impl From<bool> for CaptureSites {
 #[derive(Debug, Clone)]
 pub struct Sites {
     pub(crate) capture_omissions: bool,
+    /// Checked argument types keyed by the plan's surface row index.
+    pub surface_signatures: Option<std::collections::BTreeMap<u32, Vec<crate::SurfaceType>>>,
     /// Declaration choices, compiled separately from the release plan.
     pub selections: Vec<crate::Selection>,
     /// The development evaluator's plan, absent when no choice needs it.
@@ -225,7 +232,12 @@ impl Sites {
             site
         };
         Sites {
-            capture_omissions: capture == CaptureSites::WithOmissions,
+            capture_omissions: matches!(
+                capture,
+                CaptureSites::WithOmissions | CaptureSites::Publication { omissions: true }
+            ),
+            surface_signatures: matches!(capture, CaptureSites::Publication { .. })
+                .then(Default::default),
             selections: Vec::new(),
             selection_program: None,
             pending: Vec::new(),

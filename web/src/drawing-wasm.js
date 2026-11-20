@@ -1,8 +1,6 @@
-function drawingExports(instance, layout) {
+function drawingExports(instance) {
     const wasm = instance.exports;
-    if (typeof wasm.draw_run !== 'function' || typeof wasm.draw_layout !== 'function'
-        || (wasm.draw_layout() >>> 0) !== layout)
-        throw Error('drawer export layout differs from its manifest');
+    if (typeof wasm.draw_run !== 'function') throw Error('drawer needs draw_run');
     const base = wasm.__heap_base?.value;
     if (!Number.isInteger(base) || base % 8 || base < 8 || base+120 > wasm.memory?.buffer.byteLength)
         throw Error('drawer needs aligned memory and __heap_base');

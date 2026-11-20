@@ -48,6 +48,8 @@ pub mod records;
 pub mod routes;
 mod selection;
 mod shadows;
+mod surface_arguments;
+use surface_arguments::SurfaceArguments;
 mod tasks;
 pub use bounds::MAX_TYPE_DEPTH;
 pub use payload::{handler_arity_message, handler_parameters, handler_signature};
@@ -241,6 +243,7 @@ pub const MAX_REFUSALS: usize = 20;
 #[derive(Debug, Default)]
 pub(crate) struct Sink {
     pub(crate) errors: Vec<TypeError>,
+    surfaces: Option<SurfaceArguments>,
 }
 
 impl Sink {
@@ -537,6 +540,7 @@ pub struct ComponentTypes {
     /// `resource` or a `send` uses, its parameter types and result type,
     /// unified across every use — a disagreement is `type-source-signature`.
     pub sources: BTreeMap<String, (Vec<Ty>, Ty)>,
+    surfaces: SurfaceArguments,
 }
 
 /// Record one use of data source `source` in the component's signature
@@ -1392,7 +1396,9 @@ fn check_with_sites(
             span: e.span,
         });
     }
+    sink.surfaces = capture_sites.then(BTreeMap::new);
     let independent = check_root(file, &mut types, &expanded, &mut sink);
+    types.components[0].surfaces = sink.surfaces.take().unwrap_or_default();
     persist::check(file, &types, &expanded, &mut sink);
     // What lowering lowers: each caller's names renamed apart from what its
     // callees read, after the checks spoke in the author's (LLP 1089 D7).

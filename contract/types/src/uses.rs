@@ -82,7 +82,7 @@ fn provisional_scope(c: &Component, types: &Types, routes: bool) -> Scope {
             .iter()
             .map(|a| a.params.iter().map(|p| resolve(p.ty.as_ref())).collect())
             .collect(),
-        sources: Default::default(),
+        ..ComponentTypes::default()
     };
     // One scope, each name retyped as it is learned: building it again for
     // each state is quadratic in a large expanded root, and only a refused

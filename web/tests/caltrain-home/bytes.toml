@@ -1,28 +1,33 @@
-# Counted with the drawing batch owner and development style index.
+# Counted from the merged release and development publications.
 
 [release."404.html"]
-raw = 285755
-brotli = 26113
+raw = 285558
+brotli = 26011
 
 [release."index.html"]
-raw = 285718
-brotli = 26040
+raw = 285521
+brotli = 25999
 
 [release."stations/index.html"]
-raw = 308660
-brotli = 26704
+raw = 308463
+brotli = 26620
 
 [development."404.html"]
 raw = 587865
-brotli = 39610
+brotli = 39562
 
 [development."index.html"]
 raw = 587828
-brotli = 39571
+brotli = 39573
 
 [development."stations/index.html"]
 raw = 610770
-brotli = 40157
+brotli = 40144
+
+[release-scripts]
+"404.html" = [201, 23779]
+"index.html" = [201, 23779]
+"stations/index.html" = [201, 23779]
 
 [drawer]
 brotli = 2048
