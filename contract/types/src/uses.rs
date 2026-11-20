@@ -252,7 +252,7 @@ fn walk_use(
                 ..
             } => {
                 let lt = infer(list, scope, &types.shapes)?;
-                let Ty::List(item) = lt else {
+                let (Ty::List(item) | Ty::BoundedList(item, _)) = lt else {
                     return err(
                         "type-each-list",
                         format!("`for` needs a list, given `{lt}`"),

@@ -107,6 +107,7 @@ pub mod viewport_reads;
 pub mod vm;
 pub mod wakelock;
 
+pub use conform::mismatch as conformance_mismatch;
 pub use delivery::Delivery;
 pub use exact_canvas;
 pub use exact_plan::{Items, Str, Value};

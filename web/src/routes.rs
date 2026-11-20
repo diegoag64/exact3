@@ -751,7 +751,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
     let runtime = crate::head::simple_patch(plan, &runtime, census)?;
     js.push_str(&crate::resource::each_runtime(plan, &runtime, false)?);
     let view = crate::resource::children(plan, None, None, census)?;
-    js.push_str(crate::expr::finite_helper(plan));
+    crate::list_maximum::route_helpers(plan, &mut js);
     if plan.facts.route_href.get() {
         js.push_str(&href_helper(plan)?);
     }
@@ -947,7 +947,7 @@ fn stores_move_live_router(
     Some(())
 }
 
-pub(crate) fn session(plan: &Plan, dev: bool, excluded: &[usize]) -> Result<String, String> {
+pub(crate) fn session(plan: &Plan, excluded: &[usize], private: bool) -> Result<String, String> {
     use exact_kernel::PropId;
     use exact_plan::{BindingKind, EventKind, Opcode, RoutesRow, Stdlib};
     let (root, _) = plan
@@ -1005,7 +1005,7 @@ pub(crate) fn session(plan: &Plan, dev: bool, excluded: &[usize]) -> Result<Stri
     let source = select_template(&source, "ancestor", captured_parent || captured_root);
     let source = select_template(&source, "fallback", plan.routes.iter().any(|r| r.notfound));
     // The development route door can invoke these operations without an authored call.
-    let (mut back, mut replace, mut native, mut select) = (dev, dev, dev, dev);
+    let [mut back, mut replace, mut native, mut select] = [plan.facts.development; 4];
     let shrinking = [Stdlib::Back, Stdlib::Go, Stdlib::Open, Stdlib::Select].map(|op| op as u64);
     let router = plan.router.map(|id| u64::from(id.0));
     plan.each_code(&mut |code| {
@@ -1065,13 +1065,13 @@ pub(crate) fn session(plan: &Plan, dev: bool, excluded: &[usize]) -> Result<Stri
     };
     let key = json!([routes, query, expanded(plan), layout]);
     let fingerprint = format!("{:x}", Sha256::digest(key.to_string()));
-    let source = select_template(&source, "private-visit", !excluded.is_empty());
+    let source = select_template(&source, "private-visit", private);
     let source = select_template(&source, "visit-pop", native && kept);
     let source = select_template(&source, "kept", kept);
     let source = select_template(&source, "visit", visit);
     let source = select_template(&source, "stamp-skip", !slots.is_empty());
     let source = select_template(&source, "native-pop", native);
-    let source = select_template(&source, "development", dev);
+    let source = select_template(&source, "development", plan.facts.development);
     let source = select_template(&source, "visit-frame", !frames.is_empty());
     // The templates use explicit statement boundaries. Authored strings enter after this step.
     let source: String = source.lines().map(str::trim).collect();
@@ -1305,21 +1305,21 @@ pub(crate) fn commit_call(routed: bool, visit: bool) -> &'static str {
         (false, _) => "",
     }
 }
-pub(crate) fn visit_runtime(excluded: &[usize], slots: usize, development: bool) -> String {
+pub(crate) fn visit_runtime(excluded: &[usize], slots: usize, dev: bool, bounds: &str) -> String {
     let mut js = String::from("const routeInitial=structuredClone(read());");
     if excluded.len() == slots {
         return js + "const restoreVisit=restore;";
     }
-    let restore = if excluded.is_empty() {
+    let restore = if excluded.is_empty() && bounds.is_empty() {
         "restore"
     } else {
-        let writes = development
+        let writes = dev
             .then_some("$work.visitWrites=($work.visitWrites||0)+1;")
             .unwrap_or_default();
-        let reads = development
+        let reads = dev
             .then_some("$work.visitReads=($work.visitReads||0)+1;")
             .unwrap_or_default();
-        js.push_str(&format!("const visitExcluded={};function visitRecord(){{const v=read();for(const i of visitExcluded){{{writes}v[i]=routeInitial[i];}}return v;}}function restoreVisit(v){{v=Array.isArray(v)&&v.length===routeInitial.length?v.slice():routeInitial.slice();for(const i of visitExcluded){{{reads}v[i]=routeInitial[i];}}restore(v);}}", json!(excluded)));
+        js.push_str(&format!("const visitExcluded={};function visitRecord(){{const v=read();for(const i of visitExcluded){{{writes}v[i]=routeInitial[i];}}return v;}}function restoreVisit(v){{v=Array.isArray(v)&&v.length===routeInitial.length?v.slice():routeInitial.slice();for(const i of visitExcluded){{{reads}v[i]=routeInitial[i];}}{bounds}restore(v);}}", json!(excluded)));
         "restoreVisit"
     };
     js + &format!("{restore}(structuredClone(current().visitState||routeInitial));")

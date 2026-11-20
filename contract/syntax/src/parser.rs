@@ -119,8 +119,11 @@ pub(crate) fn parse_tokens(
     Ok((file, p.tokens))
 }
 
-struct Parser {
-    number_spellings: std::collections::BTreeMap<Span, String>,
+struct Parser<'src> {
+    source: &'src str,
+    lines: Vec<&'src str>,
+    #[cfg(test)]
+    spelling_work: migration::SpellingWork,
     tokens: Vec<Token>,
     pos: usize,
     names: NameSpans,
@@ -163,7 +166,7 @@ fn duplicate<T>(what: &str, name: &str, span: Span, first: Span) -> R<T> {
     })
 }
 
-impl Parser {
+impl Parser<'_> {
     fn named_ident(&mut self, owner: Span) -> R<String> {
         let (name, span) = self.ident()?;
         self.names.names.insert(owner, span);
@@ -918,10 +921,32 @@ impl Parser {
             }
             _ => TypeExpr::Named(name, span),
         };
-        while self.at_punct("[") && matches!(self.peek2(), TokenKind::Punct("]")) {
-            self.next();
-            self.next();
-            ty = TypeExpr::List(Box::new(ty), span);
+        while self.eat_punct("[") {
+            ty = if self.eat_punct("]") {
+                TypeExpr::List(Box::new(ty), span)
+            } else {
+                let at = self.peek().span;
+                let maximum = if matches!(self.peek_kind(), TokenKind::Number(_)) {
+                    self.number_spelling(at)
+                        .parse::<std::num::NonZeroU32>()
+                        .ok()
+                } else {
+                    None
+                };
+                let refusal = || {
+                    SyntaxError {
+                    id: "syntax-list-maximum",
+                    message: "a list maximum is a positive integer literal up to 4294967295, as in `number[64]`".into(),
+                    span: at,
+                }
+                };
+                let maximum = maximum.ok_or_else(refusal)?;
+                self.next();
+                if !self.eat_punct("]") {
+                    return Err(refusal());
+                }
+                TypeExpr::BoundedList(Box::new(ty), maximum, span)
+            };
         }
         Ok(ty)
     }

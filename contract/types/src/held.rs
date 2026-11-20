@@ -21,7 +21,9 @@ impl Shapes {
             TypeExpr::Named(n, span) => {
                 (n == "action" && !self.map.contains_key(n)).then_some(*span)
             }
-            TypeExpr::Option(inner, _) | TypeExpr::List(inner, _) => self.action_in(inner),
+            TypeExpr::Option(inner, _)
+            | TypeExpr::List(inner, _)
+            | TypeExpr::BoundedList(inner, _, _) => self.action_in(inner),
             TypeExpr::Enum(..) => None,
         }
     }

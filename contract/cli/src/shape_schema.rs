@@ -128,6 +128,9 @@ fn of(
     Ok(match ty {
         TypeExpr::Enum(members, _) => json!({ "type": "string", "enum": members }),
         TypeExpr::List(item, _) => json!({ "type": "array", "items": of(item, shapes, path)? }),
+        TypeExpr::BoundedList(item, maximum, _) => {
+            json!({ "type": "array", "items": of(item, shapes, path)?, "maxItems": maximum.get() })
+        }
         TypeExpr::Option(inner, _) => of(inner, shapes, path)?,
         TypeExpr::Named(n, _) => match n.as_str() {
             "string" => json!({ "type": "string" }),
@@ -227,4 +230,22 @@ fn refusal(message: String, span: Span) -> CompileError {
         file: None,
         related: Box::new([]),
     }
+}
+
+#[test]
+fn bounded_lists_export_each_array_maximum() {
+    let file = contract_syntax::parse("shape Props\n  rows: number[2][8]\n").unwrap();
+    let shapes = file
+        .shapes
+        .into_iter()
+        .map(|row| (row.name.clone(), row))
+        .collect();
+    let actual = schema("Props", &shapes).unwrap();
+    assert_eq!(
+        actual["properties"]["rows"],
+        json!({
+            "type": "array", "maxItems": 8,
+            "items": {"type": "array", "maxItems": 2, "items": {"type": "number"}}
+        })
+    );
 }

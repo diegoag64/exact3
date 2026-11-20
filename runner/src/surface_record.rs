@@ -144,21 +144,29 @@ fn shaped(
             depth + 1,
         )?),
         (TypeKind::List, None) => Value::list(vec![]),
-        (TypeKind::List, Some(Json::Array(items))) => Value::list(
-            items
-                .iter()
-                .enumerate()
-                .map(|(i, v)| {
-                    shaped(
-                        plan,
-                        row.elem.ok_or_else(fail)?,
-                        Some(v),
-                        &format!("{path}[{i}]"),
-                        depth + 1,
-                    )
-                })
-                .collect::<Result<_, _>>()?,
-        ),
+        (TypeKind::List, Some(Json::Array(items))) => {
+            if let Some(maximum) = plan.list_length_violation(ty, items.len()) {
+                return Err(format!(
+                    "{path}: list length {} exceeds the declared maximum {maximum}",
+                    items.len()
+                ));
+            }
+            Value::list(
+                items
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| {
+                        shaped(
+                            plan,
+                            row.elem.ok_or_else(fail)?,
+                            Some(v),
+                            &format!("{path}[{i}]"),
+                            depth + 1,
+                        )
+                    })
+                    .collect::<Result<_, _>>()?,
+            )
+        }
         (TypeKind::Record, None | Some(Json::Object(_))) => {
             let fields = row
                 .fields

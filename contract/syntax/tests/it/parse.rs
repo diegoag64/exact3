@@ -1013,3 +1013,43 @@ fn midi_bytes_keep_leading_zeroes() {
         );
     }
 }
+
+#[test]
+fn maximum_list_types_share_the_list_suffix() {
+    let source = r#"shape Feed
+  rows: option<number[8][]>
+component App
+  state saved: number[8] = [] persist
+  resource rows = feed() as shape Feed[64]
+  action replace(values: number[8])
+    saved = values
+  view
+    text "ready"
+component Row
+  props
+    values: number[8]
+  view
+    text "row"
+"#;
+    let file = parse(source).unwrap();
+    assert_eq!(
+        file.shapes[0].fields[0].ty.to_string(),
+        "option<number[8][]>"
+    );
+    assert_eq!(
+        file.components[0].resources[0].shape.to_string(),
+        "Feed[64]"
+    );
+    let formatted = contract_syntax::fmt::format(source).unwrap();
+    assert!(formatted.contains("option<number[8][]>"), "{formatted}");
+    assert!(formatted.contains("saved: number[8]"), "{formatted}");
+}
+
+#[test]
+fn a_list_maximum_is_a_positive_integer_literal() {
+    for invalid in ["0", "-1", "1.5", "1.0", "n", "1 + 1", "4294967296"] {
+        let source = format!("shape Feed\n  rows: number[{invalid}]\n");
+        let error = parse(&source).unwrap_err();
+        assert_eq!(error.id, "syntax-list-maximum", "{invalid}: {error:?}");
+    }
+}

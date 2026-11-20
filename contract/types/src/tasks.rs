@@ -115,7 +115,7 @@ fn gate_message(gate: &Expr, ty: &Ty) -> String {
             match ty {
                 Ty::String | Ty::Enum(_) => format!("; write `{name} != \"\"`"),
                 Ty::Number => format!("; write `{name} != 0`"),
-                Ty::List(_) => format!("; write `{name}.length > 0`"),
+                Ty::List(_) | Ty::BoundedList(_, _) => format!("; write `{name}.length > 0`"),
                 _ => String::new(),
             },
         ),

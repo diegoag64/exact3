@@ -64,7 +64,7 @@ shape ActivityFact
   token: option<string>
 shape Activities
   linked: bool
-  activities: ActivityFact[]
+  activities: ActivityFact[64]
   frequentPushesEnabled: bool
 shape Clock
   epochAtZero: number

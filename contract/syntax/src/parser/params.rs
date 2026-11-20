@@ -5,7 +5,7 @@ use super::{Parser, R};
 use crate::lexer::TokenKind;
 use crate::params::{ComponentParam, ParamAttr, ParamValue, ATTRIBUTES};
 
-impl Parser {
+impl Parser<'_> {
     /// `params` and its block of params.
     pub(super) fn params_section(&mut self) -> R<Vec<ComponentParam>> {
         let section = self.next().span;

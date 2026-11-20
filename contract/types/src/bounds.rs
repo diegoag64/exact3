@@ -20,7 +20,9 @@ impl Shapes {
     /// shape not yet measured counts 1, the least it can be.
     pub fn depth(&self, t: &Ty) -> u32 {
         match t {
-            Ty::Option(inner) | Ty::List(inner) => 1 + self.depth(inner),
+            Ty::Option(inner) | Ty::List(inner) | Ty::BoundedList(inner, _) => {
+                1 + self.depth(inner)
+            }
             Ty::Record(name) => self.depths.get(name).copied().unwrap_or(1),
             _ => 0,
         }
@@ -34,7 +36,7 @@ impl Shapes {
         /// The shape `t` holds, with the options and lists around it.
         fn leaf(mut t: &Ty) -> (u32, Option<&str>) {
             let mut wrappers = 0;
-            while let Ty::Option(inner) | Ty::List(inner) = t {
+            while let Ty::Option(inner) | Ty::List(inner) | Ty::BoundedList(inner, _) = t {
                 wrappers += 1;
                 t = inner;
             }
@@ -106,7 +108,7 @@ fn option_in_option(t: &Ty) -> Option<&Ty> {
             Ty::Option(held) => Some(held),
             inner => option_in_option(inner),
         },
-        Ty::List(inner) => option_in_option(inner),
+        Ty::List(inner) | Ty::BoundedList(inner, _) => option_in_option(inner),
         _ => None,
     }
 }

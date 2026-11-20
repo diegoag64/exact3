@@ -51,7 +51,7 @@ fn infer_length(
     };
     let t = infer(x, scope, shapes)?;
     let (field, ty) = match &t {
-        Ty::String | Ty::Enum(_) | Ty::List(_) => (false, Ty::Number),
+        Ty::String | Ty::Enum(_) | Ty::List(_) | Ty::BoundedList(_, _) => (false, Ty::Number),
         Ty::Record(shape) => match shapes.field(shape, "length") {
             Some((_, ty)) => (true, ty.clone()),
             None => {
@@ -120,17 +120,18 @@ fn infer_flat(args: &[Expr], span: Span, scope: &Scope, shapes: &Shapes) -> Resu
             span,
         );
     };
-    match infer(list, scope, shapes)? {
-        Ty::Unknown => Ok(Ty::Unknown),
-        Ty::List(item) => match *item {
-            Ty::List(_) => Ok(*item),
-            Ty::Unknown => Ok(Ty::List(item)),
-            other => err(
-                "type-argument",
-                format!("`.flat()` flattens a list of lists, given `{other}[]`, whose items are not lists"),
-                list.span(),
+    let outer = infer(list, scope, shapes)?;
+    if let Some(result) = outer.flattened() {
+        return Ok(result);
+    }
+    match outer {
+        Ty::List(item) | Ty::BoundedList(item, _) => err(
+            "type-argument",
+            format!(
+                "`.flat()` flattens a list of lists, given `{item}[]`, whose items are not lists"
             ),
-        },
+            list.span(),
+        ),
         other => err(
             "type-argument",
             format!("the value before `.flat` expects a list of lists, given `{other}`"),
@@ -175,7 +176,12 @@ fn infer_range(args: &[Expr], span: Span, scope: &Scope, shapes: &Shapes) -> Res
             n.span(),
         );
     }
-    Ok(Ty::List(Box::new(Ty::Number)))
+    let maximum = if shapes.track_list_maxima {
+        super::list_maximum::range_maximum(n, scope, shapes)
+    } else {
+        None
+    };
+    Ok(list_with_bound(Box::new(Ty::Number), maximum))
 }
 
 /// `concat(T[], T[])`, `slice(string | T[], number, number?)`
@@ -219,19 +225,23 @@ fn infer_built(
             let second = infer(&args[1], scope, shapes)?;
             match (&first, &second) {
                 (Ty::Unknown, _) | (_, Ty::Unknown) => Ok(Ty::Unknown),
-                (Ty::List(_), Ty::List(_)) => first.unify(&second).ok_or_else(|| TypeError {
-                    id: "type-argument",
-                    message: format!(
+                (Ty::List(_) | Ty::BoundedList(_, _), Ty::List(_) | Ty::BoundedList(_, _)) => {
+                    first.concatenated(&second).ok_or_else(|| TypeError {
+                        id: "type-argument",
+                        message: format!(
                         "`concat` joins two lists of one item type, given `{first}` and `{second}`"
                     ),
-                    span: args[1].span(),
-                }),
+                        span: args[1].span(),
+                    })
+                }
                 (Ty::String, _) => err(
                     "type-argument",
                     "`concat` joins two lists; text joins with `+` or a template, `${a}${b}`",
                     span,
                 ),
-                (Ty::List(_), other) => argument(1, &first.to_string(), other),
+                (Ty::List(_) | Ty::BoundedList(_, _), other) => {
+                    argument(1, &first.to_string(), other)
+                }
                 (other, _) => argument(0, "list", other),
             }
         }
@@ -244,7 +254,16 @@ fn infer_built(
             }
             match first {
                 Ty::Enum(_) => Ok(Ty::String),
-                Ty::String | Ty::List(_) => Ok(first),
+                Ty::String => Ok(first),
+                Ty::List(item) if shapes.track_list_maxima => Ok(list_with_bound(
+                    item,
+                    super::list_maximum::slice_maximum(args),
+                )),
+                Ty::List(_) => Ok(first),
+                Ty::BoundedList(item, max) => Ok(Ty::BoundedList(
+                    item,
+                    super::list_maximum::slice_maximum(args).map_or(max, |slice| max.min(slice)),
+                )),
                 other => argument(0, "string | list", &other),
             }
         }
@@ -258,7 +277,7 @@ fn infer_built(
             match &first {
                 Ty::String | Ty::Enum(_) if second.is_string() => Ok(found),
                 Ty::String | Ty::Enum(_) => argument(1, "string", &second),
-                Ty::List(item) => match item.unify(&second) {
+                Ty::List(item) | Ty::BoundedList(item, _) => match item.unify(&second) {
                     Some(Ty::String | Ty::Enum(_) | Ty::Number | Ty::Bool) => Ok(found),
                     Some(other) => err(
                         "type-argument",
@@ -319,7 +338,7 @@ pub(crate) fn infer_call(
     };
     let listed = infer(list, scope, shapes)?;
     let item = match &listed {
-        Ty::List(item) => (**item).clone(),
+        Ty::List(item) | Ty::BoundedList(item, _) => (**item).clone(),
         Ty::Unknown => Ty::Unknown,
         other => {
             return err(
@@ -376,7 +395,7 @@ pub(crate) fn infer_call(
         return Ok(if listed == Ty::Unknown {
             Ty::Unknown
         } else {
-            Ty::List(Box::new(result))
+            list_with_bound(Box::new(result), listed.list_maximum())
         });
     }
     if !matches!(result, Ty::Bool | Ty::Unknown) {
@@ -385,7 +404,7 @@ pub(crate) fn infer_call(
             Ty::String | Ty::Enum(_) => "compare it: `x.name != \"\"`",
             Ty::Number => "compare it: `x.count != 0`",
             Ty::Option(_) => "compare it: `x.note != none`",
-            Ty::List(_) => "test it: `x.tags.length > 0`",
+            Ty::List(_) | Ty::BoundedList(_, _) => "test it: `x.tags.length > 0`",
             _ => "return a comparison",
         };
         return err(
@@ -462,7 +481,7 @@ fn infer_sort_by(
     }
     let listed = infer(&args[0], scope, shapes)?;
     let item = match &listed {
-        Ty::List(item) => (**item).clone(),
+        Ty::List(item) | Ty::BoundedList(item, _) => (**item).clone(),
         Ty::Unknown => Ty::Unknown,
         other => {
             return err(
@@ -498,4 +517,45 @@ fn infer_sort_by(
         }
     }
     Ok(listed)
+}
+
+fn list_with_bound(item: Box<Ty>, maximum: Option<u32>) -> Ty {
+    match maximum {
+        Some(n) => Ty::BoundedList(item, n),
+        None => Ty::List(item),
+    }
+}
+
+impl Ty {
+    /// The result of joining two lists, bounded by the sum when it fits.
+    pub fn concatenated(&self, other: &Self) -> Option<Self> {
+        match (self, other) {
+            (Self::Unknown, _) | (_, Self::Unknown) => Some(Self::Unknown),
+            (Self::List(a) | Self::BoundedList(a, _), Self::List(b) | Self::BoundedList(b, _)) => {
+                let maximum = self
+                    .list_maximum()
+                    .zip(other.list_maximum())
+                    .and_then(|(a, b)| a.checked_add(b));
+                Some(list_with_bound(Box::new(a.unify(b)?), maximum))
+            }
+            _ => None,
+        }
+    }
+
+    /// The result of flattening one list level, bounded by the product when it fits.
+    pub fn flattened(&self) -> Option<Self> {
+        match self {
+            Self::Unknown => Some(Self::Unknown),
+            Self::List(item) | Self::BoundedList(item, _) => match &**item {
+                Self::List(inner) => Some(Self::List(inner.clone())),
+                Self::BoundedList(inner, n) => Some(list_with_bound(
+                    inner.clone(),
+                    self.list_maximum().and_then(|m| m.checked_mul(*n)),
+                )),
+                Self::Unknown => Some(Self::List(item.clone())),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
 }

@@ -12,7 +12,7 @@ impl Scope {
     /// and the design server's write check push it alike.
     pub fn push_each_of(&mut self, item: &str, index: Option<&str>, list: Ty) {
         let ty = match list {
-            Ty::List(t) => *t,
+            Ty::List(t) | Ty::BoundedList(t, _) => *t,
             _ => Ty::Unknown,
         };
         self.push_each(item, index, ty);

@@ -193,7 +193,9 @@ pub(super) fn script(
     let finite = crate::expr::finite_helper(plan);
     let helpers = plan.facts.expr_helpers.get().definitions(false, false)?;
     let encoder = crate::routes::encoder(plan, has_url_prelude);
-    Ok(Some(format!("{finite}{helpers}{encoder}{js}")))
+    let maximum =
+        crate::list_maximum::runtime(plan, false, crate::list_maximum::Carrier::ScalarRegion);
+    Ok(Some(format!("{finite}{helpers}{encoder}{maximum}{js}")))
 }
 
 fn native_navigation(plan: &Plan, runner: &Runner<()>) -> Result<bool, String> {
@@ -224,3 +226,7 @@ fn native_navigation(plan: &Plan, runner: &Runner<()>) -> Result<bool, String> {
     }
     Ok(true)
 }
+
+#[cfg(test)]
+#[path = "scalar_region_tests.rs"]
+mod tests;

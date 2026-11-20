@@ -657,7 +657,7 @@ fn check_node(n: &Node, scope: &Scope, view: &View<'_>, errors: &mut Vec<Analyze
             } => {
                 let t = contract_types::infer(list, scope, view.shapes).ok();
                 let item = match t {
-                    Some(Ty::List(item)) => *item,
+                    Some(Ty::List(item) | Ty::BoundedList(item, _)) => *item,
                     _ => Ty::Unknown,
                 };
                 let mut inner = scope.clone();

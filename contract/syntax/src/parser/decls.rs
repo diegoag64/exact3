@@ -5,7 +5,7 @@
 
 use super::*;
 
-impl Parser {
+impl Parser<'_> {
     /// `mutation NAME as shape T [queue | parallel] [refreshes a, b] [then action]`. The
     /// clauses after the shape may continue on deeper-indented lines, in the same order
     /// (`then` on the next line was `syntax-expected-section`).

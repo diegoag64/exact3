@@ -688,7 +688,9 @@ impl<'a> Resolver<'a> {
                 }
             }
             TypeExpr::Enum(..) => {}
-            TypeExpr::List(inner, _) | TypeExpr::Option(inner, _) => self.ty(inner),
+            TypeExpr::List(inner, _)
+            | TypeExpr::Option(inner, _)
+            | TypeExpr::BoundedList(inner, _, _) => self.ty(inner),
         }
     }
     fn infer(&self, expr: &Expr) -> Ty {

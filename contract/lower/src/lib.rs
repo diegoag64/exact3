@@ -910,9 +910,10 @@ impl<'a> Lowerer<'a> {
                 let e = self.ty_id(inner)?;
                 self.b.option(e)
             }
-            Ty::List(inner) => {
+            Ty::List(inner) | Ty::BoundedList(inner, _) => {
                 let e = self.ty_id(inner)?;
-                self.b.list(e)
+                self.b
+                    .list_with_maximum(e, t.list_maximum().and_then(std::num::NonZeroU32::new))
             }
             Ty::Record(name) => {
                 if let Some(id) = self.ty_ids.get(name) {
@@ -938,7 +939,6 @@ impl<'a> Lowerer<'a> {
             }
         })
     }
-
     /// A tag's fixed row value as a constant body, built once per compile.
     fn fixed(&mut self, style: bool, value: &'static str) -> Code {
         if let Some(code) = self.fixed.get(&(style, value)) {
@@ -1418,7 +1418,7 @@ impl<'a> Lowerer<'a> {
                 let mut ty = expr::compile(self, &mut asm, value, scope, &mut depth)?;
                 // @ref LLP 1125 D8 — `midiinputs=[…]` as the prop carries it, joined by newlines.
                 if prop == exact_kernel::PropId::MidiInputs
-                    && matches!(&ty, Ty::List(t) if matches!(**t, Ty::String | Ty::Unknown))
+                    && matches!(&ty, Ty::List(t) | Ty::BoundedList(t, _) if matches!(**t, Ty::String | Ty::Unknown))
                 {
                     asm.str(self.b.str("\n"));
                     asm.call(exact_plan::Stdlib::Join);

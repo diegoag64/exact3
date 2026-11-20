@@ -86,7 +86,7 @@ impl Table for Checked<'_> {
                         .collect(),
                 )
             }
-            Ty::Action(_) | Ty::Unknown => return None,
+            Ty::BoundedList(..) | Ty::Action(_) | Ty::Unknown => return None,
         })
     }
 }

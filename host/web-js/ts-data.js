@@ -178,6 +178,7 @@ function written(v, t) {
   if (Array.isArray(t) && t[0] === '?') return v === null ? null : written(v, t[1]);
   if (Array.isArray(t)) {
     if (!Array.isArray(v)) return refuse(`expected an array, got ${kind(v)}`);
+    if (t[2] !== undefined && v.length > t[2]) return refuse(`list length ${v.length} exceeds the declared maximum ${t[2]}`);
     let out = null;
     for (let i = 0; i < v.length; i++) {
       const x = v[i], w = written(json(x, i) ?? null, t[1]);

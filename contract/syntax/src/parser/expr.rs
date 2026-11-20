@@ -14,7 +14,7 @@ use super::*;
 const MAX_NESTING: u32 = 64;
 const MAX_TREE_DEPTH: usize = 100;
 
-impl Parser {
+impl Parser<'_> {
     pub(super) fn expr(&mut self) -> R<Expr> {
         self.nest()?;
         let e = self.ternary();

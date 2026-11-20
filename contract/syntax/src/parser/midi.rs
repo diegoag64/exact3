@@ -6,7 +6,7 @@
 use super::*;
 use crate::MidiStep;
 
-impl Parser {
+impl Parser<'_> {
     /// The bytes after an input or output: two hex digits a word, one or more.
     fn midi_bytes(&mut self, usage: &str) -> R<Vec<u8>> {
         let mut out = Vec::new();

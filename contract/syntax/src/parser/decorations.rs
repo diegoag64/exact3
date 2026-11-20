@@ -1,7 +1,7 @@
 //! Named textarea decoration rows (LLP 1114.007).
 use super::*;
 
-impl Parser {
+impl Parser<'_> {
     pub(super) fn decoration(&mut self) -> R<StyleDecl> {
         let span = self.expect_word("decoration")?;
         let name = self.named_ident(span)?;

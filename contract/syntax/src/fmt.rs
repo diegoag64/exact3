@@ -419,10 +419,14 @@ impl<'a> Layout<'a> {
                 self.type_angles.insert(self.tokens[end].span);
                 end + 1
             }
-            TypeExpr::List(inner, _) => {
+            TypeExpr::List(inner, _) | TypeExpr::BoundedList(inner, _, _) => {
                 let end = self.ty(inner);
                 self.type_angles.insert(self.tokens[end].span);
-                end + 2
+                end + if matches!(ty, TypeExpr::List(..)) {
+                    2
+                } else {
+                    3
+                }
             }
             TypeExpr::Option(inner, _) => {
                 let end = self.ty(inner);

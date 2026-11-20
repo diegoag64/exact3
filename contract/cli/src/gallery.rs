@@ -1015,7 +1015,7 @@ fn compiler_record(
                     Ty::Number => "0".into(),
                     Ty::Bool => "false".into(),
                     Ty::Option(_) => "none".into(),
-                    Ty::List(_) => "[]".into(),
+                    Ty::List(_) | Ty::BoundedList(..) => "[]".into(),
                     Ty::Enum(options) => literal(options.first().map(String::as_str).unwrap_or("")),
                     Ty::Record(r) => compiler_record(r, records, depth + 1)?,
                     other => return Err(format!("no placeholder for {other}")),
@@ -1140,7 +1140,7 @@ fn placeholder(
     Ok(match ty {
         TypeExpr::Enum(options, _) => literal(options.first().map(String::as_str).unwrap_or("")),
         TypeExpr::Option(..) => "none".into(),
-        TypeExpr::List(..) => "[]".into(),
+        TypeExpr::List(..) | TypeExpr::BoundedList(..) => "[]".into(),
         TypeExpr::Named(t, _) => match t.as_str() {
             "string" => literal(name),
             "number" => "0".into(),
@@ -1224,6 +1224,24 @@ mod tests {
 
     fn v(p: &str, o: &[&str]) -> (String, Vec<String>) {
         (p.into(), o.iter().map(|s| s.to_string()).collect())
+    }
+
+    #[test]
+    fn bounded_lists_use_empty_gallery_placeholders() {
+        let file = contract_syntax::parse(
+            "component Card\n  props\n    rows: number[2]\n  view\n    text rows.length.toString()\n",
+        ).unwrap();
+        assert_eq!(
+            args(
+                &file.components[0],
+                &file,
+                &HashMap::new(),
+                &BTreeMap::new(),
+                &Inert::default(),
+                &[]
+            ),
+            Ok(vec!["rows=[]".to_string()]),
+        );
     }
 
     #[test]

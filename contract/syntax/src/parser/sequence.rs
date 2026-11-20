@@ -6,7 +6,7 @@ use crate::sequence::Sequence;
 
 const BODY: &str = "a sequence body is one `play(tracks, bpm=…)`: the tracks, then `bpm=` (or `clock=`), `from=`, `countIn=`, `clockOut=` and `ended=` by name";
 
-impl Parser {
+impl Parser<'_> {
     /// `mount`, or a gate: `when cond [key=expr]`, or `key=expr` alone
     /// (`when true`), spelled as `for` spells its key. `None` when the
     /// next word is none of them, for the caller to refuse.

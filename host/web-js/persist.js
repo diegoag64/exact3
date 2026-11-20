@@ -20,7 +20,7 @@ function revive(v, t) {
   if (t === 's') return typeof v === 'string' ? v : undefined;
   if (t === 'b') return typeof v === 'boolean' ? v : undefined;
   if (t[0] === '?') return v === null ? null : revive(v, t[1]);
-  if (t[0] !== '[' || !Array.isArray(v)) return undefined;
+  if (t[0] !== '[' || !Array.isArray(v) || (t[2] !== undefined && v.length > t[2])) return undefined;
   const out = v.map(x => revive(x, t[1]));
   return out.includes(undefined) ? undefined : out;
 }

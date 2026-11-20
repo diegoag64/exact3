@@ -52,7 +52,7 @@ fn err<T>(message: impl Into<String>, span: Span) -> Result<T, TypeError> {
 fn play(q: &contract_syntax::Sequence, scope: &Scope, shapes: &Shapes) -> Result<(), TypeError> {
     let tracks = &q.tracks;
     match infer(tracks, scope, shapes)? {
-        Ty::List(item) => match *item {
+        Ty::List(item) | Ty::BoundedList(item, _) => match *item {
             Ty::Unknown => {}
             Ty::Record(name) => track(&name, shapes, tracks.span())?,
             other => {
@@ -96,7 +96,7 @@ fn play(q: &contract_syntax::Sequence, scope: &Scope, shapes: &Shapes) -> Result
                 }
             }
             "countIn" => match t {
-                Ty::List(item) => match *item {
+                Ty::List(item) | Ty::BoundedList(item, _) => match *item {
                     Ty::Unknown => {}
                     Ty::Record(name) => step(&name, shapes, value.span())?,
                     other => {
@@ -155,10 +155,12 @@ fn fits(shapes: &Shapes, name: &str, want: &[(&str, Ty)], required: usize) -> Re
 
 fn track(name: &str, shapes: &Shapes, span: Span) -> Result<(), TypeError> {
     let steps = match shapes.map.get(name).and_then(|f| f.get(4)) {
-        Some((field, Ty::List(item))) if field == "steps" => match &**item {
-            Ty::Record(s) => Some(s.clone()),
-            _ => None,
-        },
+        Some((field, Ty::List(item) | Ty::BoundedList(item, _))) if field == "steps" => {
+            match &**item {
+                Ty::Record(s) => Some(s.clone()),
+                _ => None,
+            }
+        }
         _ => None,
     };
     let list = Ty::List(Box::new(Ty::Record(steps.clone().unwrap_or_default())));

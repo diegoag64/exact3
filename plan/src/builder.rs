@@ -47,15 +47,16 @@ pub struct PlanBuilder {
 }
 
 /// A `types` row's structure: what makes two rows equal.
-type TypeKey = (TypeKind, Option<TypesId>, u32, u32, StrId);
+type TypeKey = (TypeKind, Option<TypesId>, u32, u32, StrId, u32);
 
-fn type_key(row: &TypesRow) -> TypeKey {
+fn type_key(row: &TypesRow, maximum: u32) -> TypeKey {
     (
         row.kind,
         row.elem,
         row.fields.start,
         row.fields.len,
         row.name,
+        maximum,
     )
 }
 
@@ -251,7 +252,7 @@ impl PlanBuilder {
         let string = self.primitive(TypeKind::String);
         let fields: Vec<_> = values.iter().map(|v| (v.as_str(), string)).collect();
         let id = self.record("enum", &fields);
-        let before = type_key(&self.plan.types[id.0 as usize]);
+        let before = type_key(&self.plan.types[id.0 as usize], 0);
         self.plan.types[id.0 as usize].kind = TypeKind::String;
         self.retyped(id, before);
         id
@@ -270,13 +271,25 @@ impl PlanBuilder {
 
     /// `List<elem>`.
     pub fn list(&mut self, elem: TypesId) -> TypesId {
+        self.list_with_maximum(elem, None)
+    }
+
+    /// A list of at most `maximum` elements when a maximum is supplied.
+    pub fn list_with_maximum(
+        &mut self,
+        elem: TypesId,
+        maximum: Option<std::num::NonZeroU32>,
+    ) -> TypesId {
         let name = self.str("list");
-        self.push_type(TypesRow {
-            kind: TypeKind::List,
-            elem: Some(elem),
-            fields: FieldsRange::default(),
-            name,
-        })
+        self.push_type_with_maximum(
+            TypesRow {
+                kind: TypeKind::List,
+                elem: Some(elem),
+                fields: FieldsRange::default(),
+                name,
+            },
+            maximum.map_or(0, std::num::NonZeroU32::get),
+        )
     }
 
     /// A record type with named fields in order.
@@ -299,13 +312,27 @@ impl PlanBuilder {
     }
 
     fn push_type(&mut self, row: TypesRow) -> TypesId {
+        self.push_type_with_maximum(row, 0)
+    }
+
+    fn push_type_with_maximum(&mut self, row: TypesRow, maximum: u32) -> TypesId {
         // Structural interning keeps equal types equal by id, which is what
         // `Record` opcodes and `conforms` compare against.
         self.index_types();
-        if let Some(rows) = self.types_by.get(&type_key(&row)) {
+        if let Some(rows) = self.types_by.get(&type_key(&row, maximum)) {
             return rows[0];
         }
         self.plan.types.push(row);
+        if maximum != 0 || !self.plan.list_maxima.is_empty() {
+            self.plan
+                .list_maxima
+                .resize(self.plan.types.len(), ListMaximaRow { maximum: 0 });
+            self.plan
+                .list_maxima
+                .last_mut()
+                .expect("just appended a type")
+                .maximum = maximum;
+        }
         self.index_types();
         TypesId(self.plan.types.len() as u32 - 1)
     }
@@ -313,7 +340,8 @@ impl PlanBuilder {
     /// Index the `types` rows not indexed yet, each under its structure.
     fn index_types(&mut self) {
         for i in self.types_indexed..self.plan.types.len() {
-            let key = type_key(&self.plan.types[i]);
+            let maximum = self.plan.list_maxima.get(i).map_or(0, |row| row.maximum);
+            let key = type_key(&self.plan.types[i], maximum);
             self.types_by
                 .entry(key)
                 .or_default()
@@ -330,7 +358,7 @@ impl PlanBuilder {
                 self.types_by.remove(&before);
             }
         }
-        let after = type_key(&self.plan.types[id.0 as usize]);
+        let after = type_key(&self.plan.types[id.0 as usize], 0);
         let rows = self.types_by.entry(after).or_default();
         let at = rows.partition_point(|row| row.0 < id.0);
         rows.insert(at, id);
@@ -1203,6 +1231,11 @@ impl PlanBuilder {
                 ValueAt::Theme(i) => self.plan.theme[i].value = id,
                 ValueAt::Slice(i) => self.plan.theme_slices[i].value = id,
             }
+        }
+        if !self.plan.list_maxima.is_empty() {
+            self.plan
+                .list_maxima
+                .resize(self.plan.types.len(), ListMaximaRow { maximum: 0 });
         }
         self.plan.validate()?;
         Ok(self.plan)

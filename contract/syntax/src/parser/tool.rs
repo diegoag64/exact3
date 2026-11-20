@@ -3,7 +3,7 @@
 use super::*;
 use crate::tool::{Consequence, Tool};
 
-impl Parser {
+impl Parser<'_> {
     /// `tool NAME CONSEQUENCE [MODIFIERS] "DESCRIPTION" = ACTION [CLAUSES]`,
     /// its clauses given to `c` as derives (`Tool::derive`).
     pub(super) fn tool(&mut self, c: &mut Component) -> R<()> {

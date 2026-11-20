@@ -6,7 +6,7 @@ use crate::{CallFailure, FetchFailure};
 /// The hosts a test's `on` names, as the driver names them.
 const TEST_HOSTS: [&str; 7] = ["web", "macos", "ios", "tvos", "linux", "windows", "android"];
 
-impl Parser {
+impl Parser<'_> {
     /// `font "Name" = "path.ttf"`, or a block of `weight [weight] [italic] =
     /// path`: one weight, or a variable face's range of them.
     pub(super) fn font_decl(&mut self) -> R<FontDecl> {
@@ -607,7 +607,7 @@ impl Parser {
                 out
             }
             TokenKind::Str(s) => json_string(&s),
-            TokenKind::Number(_) if expected => self.number_spellings[&token.span].clone(),
+            TokenKind::Number(_) if expected => self.number_spelling(token.span).to_owned(),
             TokenKind::Number(n) => format!("{n}"),
             TokenKind::Punct("-") if matches!(self.peek_kind(), TokenKind::Number(_)) => {
                 format!("-{}", self.json_value(expected)?)
@@ -1416,7 +1416,7 @@ fn iso_date(s: &str) -> bool {
         && (b.len() == 10 || b[10] == b'T')
 }
 
-impl Parser {
+impl Parser<'_> {
     fn state_literal(&mut self) -> R<Expr> {
         let span = self.peek().span;
         if self.at_punct("-") || matches!(self.peek_kind(), TokenKind::Number(_)) {

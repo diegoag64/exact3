@@ -928,9 +928,11 @@ impl<D: DataSource> Runner<D> {
                     Err(e) => Some(format!("{e:?}")),
                 }
             }
-            Ok(super::Answer::Now(_)) => {
-                Some("its answer does not fit the mutation's shape".to_string())
-            }
+            Ok(super::Answer::Now(value)) => Some(crate::conform::mismatch(
+                &self.plan,
+                &value,
+                self.plan.mutations[m].ty,
+            )),
             Ok(super::Answer::Later(request)) => {
                 later.push((target, source, args, request));
                 None

@@ -4,7 +4,7 @@
 
 use super::*;
 
-impl Parser {
+impl Parser<'_> {
     pub(super) fn source_decl(&mut self) -> R<SourceDecl> {
         let span = self.expect_word("source")?;
         let name = self.named_ident(span)?;

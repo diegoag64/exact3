@@ -322,7 +322,20 @@ impl Shell {
                 Outcome::Response(response) => {
                     let shape = Shape::from_plan(&self.plan, ty)?;
                     let json = serde_json::from_slice(&response.body).map_err(|e| e.to_string())?;
-                    Ok(exact_js_value::from_json(&json, &shape).map_err(|e| e.to_string())?)
+                    let value =
+                        exact_js_value::from_json(&json, &shape).map_err(|e| e.to_string())?;
+                    if self.plan.list_maxima.is_empty() || value.conforms(&self.plan, ty) {
+                        Ok(value)
+                    } else {
+                        Err(Failure {
+                            code: FailureCode::Shape,
+                            message: format!(
+                                "`{source}`: {}",
+                                exact_runner::conformance_mismatch(&self.plan, &value, ty)
+                            ),
+                            reason: String::new(),
+                        })
+                    }
                 }
                 Outcome::Failed { kind, message } => Err(Failure {
                     code: FailureCode::of_kind(kind),

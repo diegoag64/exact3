@@ -74,7 +74,7 @@ pub(super) fn stray(word: &str) -> String {
     format!("`{word}` without a matching construct: {goes}")
 }
 
-impl Parser {
+impl Parser<'_> {
     /// An expression continued on an indented line (`? …`, `: …`, `+ …`, `and …`):
     /// a declaration is one line unless parentheses hold it, including a
     /// multi-line ternary in a `fn` or a `derive`.

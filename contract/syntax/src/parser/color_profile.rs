@@ -3,7 +3,7 @@
 
 use super::*;
 
-impl Parser {
+impl Parser<'_> {
     /// Parses one declaration into the file, refusing a repeated name.
     pub(super) fn color_profile(&mut self, file: &mut File) -> R<()> {
         let span = self.expect_word("color-profile")?;

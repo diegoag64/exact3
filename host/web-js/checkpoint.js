@@ -1,5 +1,5 @@
 import { viewChildren, inertAncestor } from './navigation.js';
-import { carryRouter, clock, data, launchLocation, res, sig } from './rt.js';
+import { carryRouter, clock, conforms, data, launchLocation, res, sig } from './rt.js';
 import { offerAll, restartAutofocus } from './focus.js';
 
 // A render's checkpoint answers (LLP 1048.000 D6), as
@@ -65,8 +65,17 @@ function dev() {
 export function devSignal(name, initial, type, declared, router = false) {
   // The launch locale must reach newly added initializers before language().
   const cp = dev(), kept = name === '#locale' ? null : cp?.slots?.find(s => s[0] === name);
-  const value = kept && (router || shape(kept[1], declared)) ? (router ? carryRouter(decode(kept[2]), launchLocation()) : decode(kept[2])) : initial;
-  const out = sig(value, type, type === "s" ? name : undefined); out.n.devName = name; out.n.devType = declared;
+  const carry = kept && (router || shape(kept[1], declared));
+  const value = carry ? (router ? carryRouter(decode(kept[2]), launchLocation()) : decode(kept[2])) : initial;
+  const label = type === "s" ? name : undefined;
+  let out;
+  try {
+    out = sig(value, type, label);
+  } catch (error) {
+    if (!carry || router) throw error;
+    out = sig(initial, type, label);
+  }
+  out.n.devName = name; out.n.devType = declared;
   if (name.includes('@')) { Panels.live.add(out); Panels.used.add(name); }
   return out;
 }
@@ -77,8 +86,10 @@ const Panels = globalThis.__exactDevPanels = { live: new Set(), used: new Set(),
 /** A settled resource carried only for the same source, arguments and type. */
 export function devResource(name, source, args, initial, initialArgs, type, placeholder, declared, elseRow = false) {
   const cp = dev(), kept = cp?.carryAnswers === false ? null : cp?.answers?.find(a => a[0] === name && a[1] === source && shape(a[4], declared));
-  const out = res(name, source, args, kept ? decode(kept[3]) : initial, kept ? decode(kept[2]) : initialArgs, type, placeholder, !!kept || elseRow);
-  out.r.devType = declared; if (kept?.[5]) out.r.store = true; return out;
+  const value = kept ? decode(kept[3]) : undefined;
+  const carried = kept && (!type || conforms(value, type));
+  const out = res(name, source, args, carried ? value : initial, carried ? decode(kept[2]) : initialArgs, type, placeholder, !!carried || elseRow);
+  out.r.devType = declared; if (carried && kept[5]) out.r.store = true; return out;
 }
 
 /** Suppress boot autofocus during a carried restart, then restore by the

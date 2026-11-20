@@ -22,7 +22,7 @@ pub fn zero(ty: &Ty, shapes: &Shapes) -> Option<Value> {
         Ty::Bool => Value::Bool(false),
         Ty::Unit => Value::Unit,
         Ty::Option(_) => Value::Option(None),
-        Ty::List(_) => Value::list(Vec::new()),
+        Ty::List(_) | Ty::BoundedList(_, _) => Value::list(Vec::new()),
         Ty::Record(name) => Value::record(
             shapes
                 .map
@@ -171,7 +171,10 @@ fn constant(
         }
         (Ty::Bool, Expr::Bool(b, _)) => Some(Value::Bool(*b)),
         (Ty::Option(_), Expr::None(_)) => Some(Value::Option(None)),
-        (Ty::List(inner), Expr::List(items, _)) => items
+        (Ty::BoundedList(_, max), Expr::List(items, _)) if items.len() > *max as usize => {
+            mismatch(errors, &format!("a list of length {}", items.len()))
+        }
+        (Ty::List(inner) | Ty::BoundedList(inner, _), Expr::List(items, _)) => items
             .iter()
             .enumerate()
             .map(|(i, v)| constant(inner, v, shapes, &format!("{path}[{i}]"), errors))

@@ -182,7 +182,7 @@ impl Cx<'_, '_> {
                     if let Some(mi) = self.names.mutations.get(target.as_str()).copied() {
                         let t = infer(expr, scope, shapes)?;
                         let mt = Ty::Option(Box::new(self.ct.mutations[mi].clone()));
-                        if !super::enums::accepts_expr(&mt, expr, &t, scope, shapes) {
+                        if !super::enums::accepts_write(&mt, expr, &t, scope, shapes) {
                             return err(
                                 "type-assign",
                                 super::enums::assignment_error(target, &mt, expr, &t),
@@ -198,8 +198,9 @@ impl Cx<'_, '_> {
                     );
                 };
                 let t = infer(expr, scope, shapes)?;
-                if super::enums::contains(&self.ct.slots[si]) {
-                    if !super::enums::accepts_expr(&self.ct.slots[si], expr, &t, scope, shapes) {
+                let slot = &self.ct.slots[si];
+                if super::enums::contains(slot) || slot.contains_list_maximum() {
+                    if !super::enums::accepts_write(slot, expr, &t, scope, shapes) {
                         return err(
                             "type-assign",
                             super::enums::assignment_error(target, &self.ct.slots[si], expr, &t),

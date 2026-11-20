@@ -341,6 +341,25 @@ fn manifest_and_preview_are_checked_and_no_widgets_is_unchanged() {
 }
 
 #[test]
+fn bounded_lists_admit_only_fitting_widget_previews() {
+    let source = "shape Props\n  tags: string[2]\ncomponent Card\n  props\n    tags: string[2]\n  view\n    text tags.length.toString()\n";
+    let mut w = widget();
+    w.preview = json!({"tags":["a","b"]});
+    compile(source, &w).unwrap();
+    w.preview = json!({"tags":["a","b","c"]});
+    let errors = compile(source, &w).unwrap_err();
+    assert!(
+        errors[0]
+            .message
+            .contains("`tags`: list length 3 exceeds the declared maximum 2"),
+        "{errors:?}"
+    );
+    let mismatch = source.replacen("tags: string[2]", "tags: string[3]", 1);
+    let errors = compile(&mismatch, &w).unwrap_err();
+    assert!(errors[0].message.contains("props must match"), "{errors:?}");
+}
+
+#[test]
 fn preview_refusals_name_the_field_and_written_type() {
     let src = "shape Props\n  count: number\n  tags: string[]\ncomponent Card\n  props\n    count: number\n    tags: string[]\n  view\n    text count.toString()\n";
     let mut w = widget();

@@ -2,7 +2,7 @@
 use exact_plan::Plan;
 
 /// A type for the agent's typed JSON, as a JavaScript literal: `"n"`, `"b"`,
-/// `"s"`, `"u"`, `["?",T]`, `["[",T]`, `{"field":T,…}` in field order.
+/// `"s"`, `"u"`, `["?",T]`, `["[",T]`, `["[",T,N]`, `{"field":T,…}` in field order.
 pub(crate) fn type_json(plan: &Plan, ty: exact_plan::TypesId) -> String {
     type_json_defaults(plan, ty, false)
 }
@@ -34,10 +34,11 @@ fn type_json_defaults(plan: &Plan, ty: exact_plan::TypesId, defaults: bool) -> S
             type_json_defaults(plan, t.elem.expect("option element"), defaults)
         ),
         exact_plan::TypeKind::List => {
-            format!(
-                "[\"[\",{}]",
-                type_json_defaults(plan, t.elem.expect("list element"), defaults)
-            )
+            let item = type_json_defaults(plan, t.elem.expect("list element"), defaults);
+            match plan.list_maximum(ty) {
+                Some(maximum) => format!("[\"[\",{item},{maximum}]"),
+                None => format!("[\"[\",{item}]"),
+            }
         }
         exact_plan::TypeKind::Record => format!(
             "{{{}}}",
@@ -63,7 +64,7 @@ fn type_json_defaults(plan: &Plan, ty: exact_plan::TypesId, defaults: bool) -> S
 }
 
 /// A type as the data module client reads it: `n` number, `b` bool, `s`
-/// string, `u` unit, `?T` option, `[T` list, `{T…}` record.
+/// string, `u` unit, `?T` option, `[T` list, `LN:T` bounded list, `{T…}` record.
 pub(crate) fn type_code(plan: &Plan, ty: exact_plan::TypesId) -> String {
     type_code_numeric(plan, ty, false)
 }
@@ -100,10 +101,11 @@ fn type_code_kind(plan: &Plan, ty: exact_plan::TypesId, nonfinite: bool, wire: b
             )
         }
         exact_plan::TypeKind::List => {
-            format!(
-                "[{}",
-                type_code_kind(plan, t.elem.expect("list element"), nonfinite, wire)
-            )
+            let item = type_code_kind(plan, t.elem.expect("list element"), nonfinite, wire);
+            match plan.list_maximum(ty).filter(|_| !wire) {
+                Some(maximum) => format!("L{maximum}:{item}"),
+                None => format!("[{item}"),
+            }
         }
         exact_plan::TypeKind::Record => {
             let fields: String = t

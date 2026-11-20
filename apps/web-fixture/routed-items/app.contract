@@ -10,7 +10,7 @@ source info() as shape Reply
   url "https://routed-items.example/info"
 component App
   resource header = info() as shape Reply else empty()
-  state ids = ["a", "b"]
+  state ids: string[2] = ["a", "b"]
   resource answers = read(id) for id in ids as shape Reply
   action remove
     ids = ids.filter(id => id != "a")

@@ -151,7 +151,7 @@ fn agrees(decl: &str, ty: &Ty, flow: Flow) -> bool {
     let list = (decl.strip_suffix("[]"))
         .or_else(|| decl.strip_prefix("list<").and_then(|d| d.strip_suffix('>')));
     if let Some(inner) = list {
-        return matches!(ty, Ty::List(t) if agrees(inner, t, flow));
+        return matches!(ty, Ty::List(t) | Ty::BoundedList(t, _) if agrees(inner, t, flow));
     }
     match (ty, flow) {
         (Ty::String, _) => decl == "string",
@@ -180,7 +180,7 @@ impl Lowerer<'_> {
         Some(match ty {
             Ty::String | Ty::Enum(_) | Ty::Number | Ty::Bool => json!(0),
             Ty::Option(t) => json!({ "o": self.prop_schema(t, depth + 1)? }),
-            Ty::List(t) => json!({ "l": self.prop_schema(t, depth + 1)? }),
+            Ty::List(t) | Ty::BoundedList(t, _) => json!({ "l": self.prop_schema(t, depth + 1)? }),
             Ty::Record(name) => {
                 let fields = self.types.shapes.map.get(name)?;
                 let mut out = Vec::new();

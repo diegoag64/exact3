@@ -66,7 +66,7 @@ impl Lowerer<'_> {
             )
         };
         let keys = match &ty {
-            Ty::List(item) => match item.as_ref() {
+            Ty::List(item) | Ty::BoundedList(item, _) => match item.as_ref() {
                 Ty::Option(inner) => key(inner),
                 item => key(item),
             },
@@ -219,7 +219,7 @@ impl Lowerer<'_> {
         };
         let shapes = &self.types.shapes;
         let item = match contract_types::infer(list, scope, shapes) {
-            Ok(Ty::List(item)) => *item,
+            Ok(Ty::List(item) | Ty::BoundedList(item, _)) => *item,
             _ => Ty::Unknown,
         };
         let mut inner = scope.clone();
@@ -256,14 +256,14 @@ impl Lowerer<'_> {
             _ => None,
         };
         let kept = match contract_types::infer(&keep.value, scope, shapes) {
-            Ok(Ty::List(item)) => match *item {
+            Ok(Ty::List(item) | Ty::BoundedList(item, _)) => match *item {
                 Ty::Option(inner) => kind(&inner),
                 item => kind(&item),
             },
             _ => None,
         };
         let item = match contract_types::infer(list, scope, shapes) {
-            Ok(Ty::List(item)) => *item,
+            Ok(Ty::List(item) | Ty::BoundedList(item, _)) => *item,
             _ => Ty::Unknown,
         };
         let mut inner = scope.clone();

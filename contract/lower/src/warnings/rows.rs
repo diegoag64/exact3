@@ -53,7 +53,7 @@ fn data(root: &str, scope: &Scope) -> bool {
 /// Whether `e` is a list of records: a table, where a list of strings is
 /// most often a short set of choices or ids.
 fn table(e: &Expr, scope: &Scope, shapes: &Shapes) -> bool {
-    matches!(infer(e, scope, shapes), Ok(Ty::List(t)) if matches!(*t, Ty::Record(_)))
+    matches!(infer(e, scope, shapes), Ok(Ty::List(t) | Ty::BoundedList(t, _)) if matches!(*t, Ty::Record(_)))
 }
 
 struct Rows<'a> {
@@ -141,7 +141,7 @@ impl Rows<'_> {
                     ..
                 } => {
                     let item = match infer(list, scope, self.shapes) {
-                        Ok(Ty::List(t)) => *t,
+                        Ok(Ty::List(t) | Ty::BoundedList(t, _)) => *t,
                         _ => Ty::Unknown,
                     };
                     let records =

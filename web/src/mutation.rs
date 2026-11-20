@@ -132,6 +132,7 @@ pub(crate) fn script(
             "const $work={derives:{},bindings:0,writes:0,parses:0,turns:0,leafWork:0};r.turnWork=$work;"
         });
     }
+    let maximum_start = js.len();
     let routed = plan.router.is_some()
         && (development || crate::routes::enabled(plan))
         && plan.facts.cold_region.is_none();
@@ -140,6 +141,11 @@ pub(crate) fn script(
         crate::visit_writes::indices(authored.unwrap_or(plan), reached, &census.visit_excluded)?
     } else {
         Vec::new()
+    };
+    let visit_bounds = if visit && !plan.list_maxima.is_empty() {
+        crate::list_maximum::visit(plan, reached, &excluded)
+    } else {
+        String::new()
     };
     if visit {
         plan.facts.visit_restored_slots.replace(
@@ -162,7 +168,8 @@ pub(crate) fn script(
         } else {
             js.push_str(&crate::routes::prelude(plan, page.covered));
         }
-        let session = crate::routes::session(plan, development, &excluded)?;
+        let private = !excluded.is_empty() || !visit_bounds.is_empty();
+        let session = crate::routes::session(plan, &excluded, private)?;
         if census.split_regions {
             page.region_edits.push(Edit::template(
                 js.len(),
@@ -214,6 +221,7 @@ pub(crate) fn script(
             &excluded,
             reached.len(),
             development,
+            &visit_bounds,
         ));
     }
     js.push_str("const sources=[");
@@ -251,7 +259,7 @@ pub(crate) fn script(
             .iter()
             .map(|a| expr(plan, plan.arg(a).expr))
             .collect::<Checked<Vec<_>>>()?;
-        js.push_str(&format!("{{value:{},pending:false,failed:false,failure:null,active:null,gate:()=>{},request:()=>requestFor({source},[{args}]),decode:v=>{},source:{},origin:{}}},",initial,gates.first().map_or("true",String::as_str),decode(plan,row.ty,&crate::resource::sources::selected(plan,plan.fetches[source].pointer,"v"))?,quote(plan.str(row.source)),quote(plan.str(plan.fetches[source].origin))));
+        js.push_str(&format!("{{value:{},pending:false,failed:false,failure:null,active:null,gate:()=>{},request:()=>requestFor({source},[{args}]),decode:v=>{},source:{},origin:{}}},",initial,gates.first().map_or("true",String::as_str),decode(plan,row.ty,&crate::resource::sources::selected(plan,plan.fetches[source].pointer,"v"),Some(plan.str(row.name)))?,quote(plan.str(row.source)),quote(plan.str(plan.fetches[source].origin))));
         let key = format!("resource {i}");
         if !census.drops(&key) {
             census.record(key, "script");
@@ -264,7 +272,7 @@ pub(crate) fn script(
             .map_err(|_| "mutation slot")?;
         let refresh = &plan.mutation_refreshes
             [row.refreshes.start as usize..(row.refreshes.start + row.refreshes.len) as usize];
-        js.push_str(&format!("{{get value(){{return s{slot}}},set value(v){{s{slot}=v}},mode:{},pending:false,failure:null,active:[],waiting:[],then:{},due:Infinity,next:Infinity,stalled:null,concluded:0,refresh:[{}],decode:v=>{}}},",quote(match row.mode {exact_plan::MutationMode::Newest=>"newest",exact_plan::MutationMode::Queue=>"queue",_=>"parallel"}),row.then.map(|id| { let body=census.expression(plan,plan.action(id).body,&crate::expr::Scope::default(),&format!("mutation:{mutation_id}")); format!("({})=>{{{body}}}", crate::window_mode::argument(plan)) }).unwrap_or("null".into()),refresh.iter().map(|r|r.resource.0.to_string()).collect::<Vec<_>>().join(","),decode(plan,row.ty,"v")?));
+        js.push_str(&format!("{{get value(){{return s{slot}}},set value(v){{s{slot}=v}},mode:{},pending:false,failure:null,active:[],waiting:[],then:{},due:Infinity,next:Infinity,stalled:null,concluded:0,refresh:[{}],decode:v=>{}}},",quote(match row.mode {exact_plan::MutationMode::Newest=>"newest",exact_plan::MutationMode::Queue=>"queue",_=>"parallel"}),row.then.map(|id| { let body=census.expression(plan,plan.action(id).body,&crate::expr::Scope::default(),&format!("mutation:{mutation_id}")); format!("({})=>{{{body}}}", crate::window_mode::argument(plan)) }).unwrap_or("null".into()),refresh.iter().map(|r|r.resource.0.to_string()).collect::<Vec<_>>().join(","),decode(plan,row.ty,"v",Some(plan.str(row.name)))?));
     }
     if crate::routes::joined(plan) {
         js.push_str(if crate::expr::indexed(plan) {
@@ -635,6 +643,12 @@ pub(crate) fn script(
     if census.refusals.is_empty() && instances {
         let authored = authored.unwrap_or(plan);
         view = crate::routes::instances(plan, authored, &mut head, view, &mut js, census)?;
+    }
+    let maximum_code =
+        crate::list_maximum::runtime(plan, development, crate::list_maximum::Carrier::Transaction);
+    head.insert_str(maximum_start, &maximum_code);
+    for edit in &mut page.region_edits {
+        edit.shift(maximum_start, maximum_code.len());
     }
     let shape_code = definitions + &shapes.runtime(reached.len()) + &view_functions;
     head.insert_str(shape_start, &shape_code);

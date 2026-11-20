@@ -36,6 +36,8 @@ function check(json, type, path) {
     if (type[0] === "?") return json === null ? null : check(json, type[1], path);
     if (type[0] === "e") { if (!type[1].includes(json)) fail(`one of ${type[1].join(", ")}, not ${show()}`); return json; }
     if (!Array.isArray(json)) fail(`a list, not ${show()}`);
+    if (type[2] !== undefined && json.length > type[2])
+      fail(`list length ${json.length} exceeds the declared maximum ${type[2]}`);
     return json.map((x, i) => check(x, type[1], `${path}[${i}]`));
   }
   if (json === null || typeof json !== "object" || Array.isArray(json)) fail(`an object, not ${show()}`);
@@ -55,7 +57,7 @@ function schema(type, face = {}) {
   if (Array.isArray(type)) {
     if (type[0] === "?") return { anyOf: [schema(type[1]), { type: "null" }], ...words };
     if (type[0] === "e") return { type: "string", enum: type[1], ...words };
-    return { type: "array", items: schema(type[1]), ...words };
+    return { type: "array", items: schema(type[1]), ...(type[2] === undefined ? {} : { maxItems: type[2] }), ...words };
   }
   return { type: "object", properties: Object.fromEntries(Object.entries(type).map(([f, t]) => [f, schema(t)])), required: Object.keys(type),
     additionalProperties: false, ...words };

@@ -73,6 +73,20 @@ fn line(source: &str, text: &str) -> usize {
 }
 
 #[test]
+fn bounded_lists_keep_the_element_shape_symbol() {
+    let source = "shape Item\n  label: string\nshape Props\n  rows: Item[2]\ncomponent App\n  view\n    text \"Example\"\n";
+    let f = Fixture::new("bounded-list-element");
+    let graph = f.query(source);
+    let reads = at_line(&graph, "Item", line(source, "rows: Item"));
+    assert_eq!(reads.len(), 1, "{graph}");
+    assert_eq!(
+        target(&graph, reads[0]),
+        definition(&graph, "shape", "Item", None)
+    );
+    assert_eq!(spelling(reads[0]), "Item");
+}
+
+#[test]
 fn resource_context_references_resolve_at_their_original_source_ranges() {
     let source = r#"component App
   state car = "train"

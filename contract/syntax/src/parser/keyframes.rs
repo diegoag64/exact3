@@ -4,7 +4,7 @@
 
 use super::*;
 
-impl Parser {
+impl Parser<'_> {
     pub(super) fn keyframes_decl(&mut self) -> R<KeyframesDecl> {
         let span = self.expect_word("keyframes")?;
         let name = self.named_ident(span)?;

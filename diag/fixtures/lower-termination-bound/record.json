@@ -2,7 +2,7 @@
   "id": "lower-termination-bound",
   "severity": "warning",
   "class": "finding",
-  "message": "The reply to `size` can change the list-step work in action `compute`. The compiler cannot establish that it stays within 65,536 steps. Cap a list before iterating with `items.slice(0, 1)`. Cap a range count with `range(min(count, 1))`.",
+  "message": "The reply to `size` can change the list-step work in action `compute`. The compiler cannot establish that it stays within 65,536 steps. Declare a list maximum such as `Item[64]`, or cap a use with `items.slice(0, 1)`. Cap a range count with `range(min(count, 1))`.",
   "range": {
     "file": "app.contract",
     "start": 192,
@@ -17,7 +17,7 @@
   "host_fact": null,
   "fixes": [
     {
-      "title": "Cap the range count with min or cap the list with a slice",
+      "title": "Declare the list maximum or cap the range count or slice",
       "applicability": "none",
       "action": {
         "kind": "command",

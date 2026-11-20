@@ -214,7 +214,7 @@ fn check_inject_nodes<'a>(
                 ..
             } => {
                 let ty = infer(list, scope, &types.shapes)?;
-                let Ty::List(item) = ty else {
+                let (Ty::List(item) | Ty::BoundedList(item, _)) = ty else {
                     return err(
                         "type-each-list",
                         format!("`for` needs a list, given `{ty}`"),

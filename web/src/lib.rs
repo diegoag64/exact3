@@ -20,6 +20,7 @@ pub(crate) mod diagnostic;
 pub(crate) mod expr;
 pub(crate) mod head;
 pub(crate) mod leaf_updates;
+mod list_maximum;
 pub(crate) mod lowering;
 pub(crate) mod markup;
 pub(crate) mod mode;

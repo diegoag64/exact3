@@ -2,7 +2,7 @@
 
 use super::*;
 
-impl Parser {
+impl Parser<'_> {
     #[inline(never)]
     pub(super) fn record_extent(&mut self, span: Span) {
         let end = self.tokens[..self.pos].iter().rev().find(|t| {

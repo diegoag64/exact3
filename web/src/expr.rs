@@ -1027,7 +1027,13 @@ fn lower_checked(
                     None
                 }
                 Opcode::StoreSlot => {
-                    let value = pop(&mut stack)?.js;
+                    let slot = &plan.slots[id as usize];
+                    let value = crate::list_maximum::write(
+                        plan,
+                        slot.ty,
+                        pop(&mut stack)?.js,
+                        plan.str(slot.name),
+                    );
                     let value = match guarded(plan, None) {
                         true => {
                             plan.facts.expr_finite.set(true);

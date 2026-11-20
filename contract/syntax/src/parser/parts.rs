@@ -6,7 +6,7 @@
 
 use super::*;
 
-impl Parser {
+impl Parser<'_> {
     /// Whether the line starts a part: `::` and a name.
     pub(super) fn at_part(&self) -> bool {
         matches!(

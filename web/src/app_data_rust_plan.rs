@@ -61,11 +61,23 @@ impl<'a> Entry<'a> {
             .filter_map(|(row, &known)| known.then(|| plan.str(row.source)))
             .collect();
         if names.is_empty() {
-            return Err(Refusal::new(
-                "web.rust-bake-carrier",
-                "Arguments are not known at publication",
-            )
-            .at(name));
+            let reason = "Arguments are not known at publication";
+            let message = plan
+                .resources
+                .iter()
+                .find(|row| plan.str(row.source) == name)
+                .map_or_else(
+                    || reason.into(),
+                    |row| {
+                        crate::list_maximum::without_carrier(
+                            plan,
+                            row.ty,
+                            plan.str(row.name),
+                            reason,
+                        )
+                    },
+                );
+            return Err(Refusal::new("web.rust-bake-carrier", message).at(name));
         }
         Ok(Self {
             plan,
@@ -152,20 +164,32 @@ impl<'a> Entry<'a> {
             {
                 return Err(Refusal::new(
                     "web.rust-bake-carrier",
-                    "The source still needs a carrier for runtime arguments or refresh",
+                    crate::list_maximum::without_carrier(
+                        &plan,
+                        row.ty,
+                        plan.str(row.name),
+                        "The source still needs a carrier for runtime arguments or refresh",
+                    ),
                 )
                 .at(source));
             }
         }
-        if let Some(source) = exact_runner::vm::instructions(&self.plan.code)
+        if let Some((source, row)) = exact_runner::vm::instructions(&self.plan.code)
             .filter_map(Result::ok)
             .filter(|step| step.op == Opcode::Send)
-            .map(|step| plan.str(exact_plan::StrId(step.args[1] as u32)))
-            .find(|source| app_source(&plan, source))
+            .find_map(|step| {
+                let source = plan.str(exact_plan::StrId(step.args[1] as u32));
+                app_source(&plan, source).then(|| (source, &plan.mutations[step.args[0] as usize]))
+            })
         {
             return Err(Refusal::new(
                 "web.rust-bake-carrier",
-                "An app mutation needs a runtime carrier",
+                crate::list_maximum::without_carrier(
+                    &plan,
+                    row.ty,
+                    plan.str(row.name),
+                    "An app mutation needs a runtime carrier",
+                ),
             )
             .at(source));
         }
@@ -287,7 +311,7 @@ where
             if !value.conforms(self.plan, ty) {
                 return Err(Refusal::new(
                     "web.rust-bake-type",
-                    "Reply does not conform to the declared plan type",
+                    exact_runner::conformance_mismatch(self.plan, &value, ty),
                 ));
             }
             Ok(value)

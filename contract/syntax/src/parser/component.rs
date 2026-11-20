@@ -8,7 +8,7 @@
 use super::*;
 use crate::members::MembersLine;
 
-impl Parser {
+impl Parser<'_> {
     pub(super) fn component(&mut self) -> R<Component> {
         let from = self.hidden.len();
         let c = self.component_body("component")?;

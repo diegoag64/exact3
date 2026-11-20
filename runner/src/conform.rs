@@ -24,6 +24,12 @@ pub(crate) struct Conformed {
     lists: BTreeMap<u32, Items>,
     /// List items checked in full, for tests and measurement.
     pub(crate) items_checked: usize,
+    #[cfg(test)]
+    maxima_checked: usize,
+    #[cfg(test)]
+    repeat_list_walk: bool,
+    #[cfg(test)]
+    compare_unbounded: bool,
 }
 
 impl Conformed {
@@ -46,6 +52,22 @@ impl Conformed {
                         .all(|(f, v)| self.conforms(plan, v, plan.field(f).ty))
             }
             (TypeKind::List, Value::List(items)) => {
+                #[cfg(test)]
+                if self.compare_unbounded {
+                    self.maxima_checked += 1;
+                    if items.len() > 64 {
+                        return false;
+                    }
+                }
+                if let Some(maximum) = plan.list_maximum(ty) {
+                    #[cfg(test)]
+                    {
+                        self.maxima_checked += 1;
+                    }
+                    if items.len() > maximum.get() as usize {
+                        return false;
+                    }
+                }
                 row.elem.is_some_and(|e| self.list(plan, items, ty, e))
             }
             _ => value.conforms(plan, ty),
@@ -71,8 +93,12 @@ impl Conformed {
                     .zip(&items[shared.prefix..end])
                     .all(|(found, item)| found.is_some() || check(item))
             }
-            None => items.iter().all(check),
+            None => items.iter().all(&mut check),
         };
+        #[cfg(test)]
+        if self.repeat_list_walk {
+            items.iter().all(check);
+        }
         self.items_checked += checked;
         if ok {
             self.lists.insert(ty.0, items.clone());
@@ -84,7 +110,7 @@ impl Conformed {
 /// Where a value that does not conform to `ty` first differs from it: a
 /// path from the value's root and what was there, the refusal's `why`
 /// (LLP 1101.002 §0 P9). Only asked once a value is refused.
-pub(crate) fn mismatch(plan: &Plan, value: &Value, ty: TypesId) -> String {
+pub fn mismatch(plan: &Plan, value: &Value, ty: TypesId) -> String {
     let mut path = String::from(plan.str(plan.type_(ty).name));
     let what = differs(plan, value, ty, &mut path).unwrap_or_else(|| "it conforms".into());
     format!("{path}: {what}")
@@ -95,6 +121,12 @@ fn differs(plan: &Plan, value: &Value, ty: TypesId, path: &mut String) -> Option
     match (row.kind, value) {
         (TypeKind::Option, Value::Option(Some(inner))) => differs(plan, inner, row.elem?, path),
         (TypeKind::List, Value::List(items)) => {
+            if let Some(maximum) = plan.list_length_violation(ty, items.len()) {
+                return Some(format!(
+                    "list length {} exceeds the declared maximum {maximum}",
+                    items.len()
+                ));
+            }
             let elem = row.elem?;
             let (i, item) = items
                 .iter()
@@ -252,5 +284,81 @@ mod tests {
             why(&rows(Value::record(vec![Value::str("m2")]))),
             "Feed.rows[2]: 1 fields where the shape declares 2, from `count` on"
         );
+    }
+}
+
+#[cfg(test)]
+mod list_maximum_tests {
+    use super::*;
+    use exact_plan::builder::PlanBuilder;
+    use std::{num::NonZeroU32, time::Instant};
+
+    fn measure(list_count: usize, length: usize, bounded: bool, seed: bool) -> (usize, usize) {
+        let mut builder = PlanBuilder::new(exact_kernel::SCHEMA_DIGEST, 1);
+        let number = builder.primitive(TypeKind::Number);
+        let max = bounded.then(|| NonZeroU32::new(length as u32).unwrap());
+        let list = builder.list_with_maximum(number, max);
+        let record = builder.record("Rows", &vec![("rows", list); list_count]);
+        let plan = builder.finish().unwrap();
+        let input = Value::record(
+            (0..list_count)
+                .map(|i| Value::list(vec![Value::Number(i as f64); length]))
+                .collect(),
+        );
+        let mut admission = Conformed {
+            repeat_list_walk: bounded && seed,
+            compare_unbounded: !bounded && seed,
+            ..Conformed::default()
+        };
+        let start = Instant::now();
+        assert!(admission.conforms(&plan, &input, record));
+        let counts = (admission.maxima_checked, admission.items_checked);
+        eprintln!(
+            "bounded={bounded}, {list_count} lists of {length}: {counts:?} in {:?}",
+            start.elapsed()
+        );
+        counts
+    }
+
+    #[test]
+    fn list_maximum_adds_one_comparison_per_visited_list() {
+        for count in [1, 64] {
+            for len in [8, 64] {
+                assert_eq!(measure(count, len, true, false), (count, count * len));
+            }
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "a second walk exceeds the admission bound")]
+    fn list_maximum_second_walk_seed() {
+        assert_eq!(
+            measure(64, 8, true, true),
+            (64, 512),
+            "a second walk exceeds the admission bound"
+        );
+    }
+
+    fn unbounded_law(lists: usize, items: usize, seed: bool) {
+        assert_eq!(
+            measure(lists, items, false, seed),
+            (0, lists * items),
+            "unbounded lists need no length comparison"
+        );
+    }
+
+    #[test]
+    fn list_maximum_unbounded_comparisons_are_zero() {
+        for lists in [1, 64] {
+            for items in [8, 64] {
+                unbounded_law(lists, items, false);
+            }
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "unbounded lists need no length comparison")]
+    fn list_maximum_unbounded_comparison_seed() {
+        unbounded_law(64, 8, true);
     }
 }

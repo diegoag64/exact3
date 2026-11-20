@@ -426,13 +426,15 @@ pub enum TypeExpr {
     Option(Box<TypeExpr>, Span),
     /// `T[]`.
     List(Box<TypeExpr>, Span),
+    /// `T[N]`, a list of at most `N` items.
+    BoundedList(Box<TypeExpr>, std::num::NonZeroU32, Span),
 }
 impl TypeExpr {
     /// Whether this type carries a finite string vocabulary.
     pub fn contains_enum(&self) -> bool {
         match self {
             Self::Enum(..) => true,
-            Self::Option(t, _) | Self::List(t, _) => t.contains_enum(),
+            Self::Option(t, _) | Self::List(t, _) | Self::BoundedList(t, _, _) => t.contains_enum(),
             Self::Named(..) => false,
         }
     }
@@ -442,7 +444,8 @@ impl TypeExpr {
             TypeExpr::Enum(_, s)
             | TypeExpr::Named(_, s)
             | TypeExpr::Option(_, s)
-            | TypeExpr::List(_, s) => *s,
+            | TypeExpr::List(_, s)
+            | TypeExpr::BoundedList(_, _, s) => *s,
         }
     }
 }

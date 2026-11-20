@@ -248,7 +248,8 @@ impl Lowerer<'_> {
         bindings: &mut Vec<BindingsRow>,
     ) -> Result<(), LowerError> {
         let (code, ty) = self.typed_code(&attr.value, scope, locals)?;
-        if ty != Ty::List(Box::new(Ty::Record("AtomFace".into()))) {
+        if !matches!(ty, Ty::List(ref item) | Ty::BoundedList(ref item, _) if **item == Ty::Record("AtomFace".into()))
+        {
             return err(
                 "lower-attr-type",
                 "`atomFaces` takes a list of `AtomFace` records: `AtomFace(source, label, icon, title, color, backgroundColor, direction, ariaLabel)`",

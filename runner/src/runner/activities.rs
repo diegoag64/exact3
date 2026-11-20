@@ -25,36 +25,56 @@ impl Default for Activities {
     }
 }
 
-fn decode(plan: &Plan, ty: TypesId, v: &Json) -> Option<Value> {
+fn decode(plan: &Plan, ty: TypesId, v: &Json, expected: &'static str) -> Result<Value, DataError> {
+    let mut excess = None;
+    decode_value(plan, ty, v, &mut excess)
+        .ok_or_else(|| DataError::BadArguments(excess.unwrap_or_else(|| expected.into())))
+}
+
+fn decode_value(plan: &Plan, ty: TypesId, v: &Json, excess: &mut Option<String>) -> Option<Value> {
     let row = plan.type_(ty);
-    let value = match row.kind {
+    Some(match row.kind {
         TypeKind::Number => Value::Number(v.as_f64().filter(|n| n.is_finite())?),
         TypeKind::Bool => Value::Bool(v.as_bool()?),
-        TypeKind::String => Value::str(v.as_str()?),
+        TypeKind::String => {
+            let value = Value::str(v.as_str()?);
+            return value.conforms(plan, ty).then_some(value);
+        }
         TypeKind::Unit if v.is_null() => Value::Unit,
-        TypeKind::Option => Value::Option(if v.is_null() {
-            None
-        } else {
-            Some(std::rc::Rc::new(decode(plan, row.elem?, v)?))
-        }),
-        TypeKind::List => Value::list(
-            v.as_array()?
-                .iter()
-                .map(|v| decode(plan, row.elem?, v))
-                .collect::<Option<_>>()?,
-        ),
+        TypeKind::Option if v.is_null() => Value::NONE,
+        TypeKind::Option => Value::some(decode_value(plan, row.elem?, v, excess)?),
+        TypeKind::List => {
+            let items = v.as_array()?;
+            if let Some(maximum) = plan.list_length_violation(ty, items.len()) {
+                *excess = Some(format!(
+                    "list length {} exceeds the declared maximum {maximum}",
+                    items.len()
+                ));
+                return None;
+            }
+            Value::list(
+                items
+                    .iter()
+                    .map(|v| decode_value(plan, row.elem?, v, excess))
+                    .collect::<Option<_>>()?,
+            )
+        }
         TypeKind::Record => Value::record(
             row.fields
                 .iter()
-                .map(|i| {
-                    let f = plan.field(i);
-                    decode(plan, f.ty, v.get(plan.str(f.name))?)
+                .map(|id| {
+                    let field = plan.field(id);
+                    let name = plan.str(field.name);
+                    let value = decode_value(plan, field.ty, v.get(name)?, excess);
+                    if let (None, Some(why)) = (&value, excess.as_mut()) {
+                        why.insert_str(0, &format!("{name}: "));
+                    }
+                    value
                 })
                 .collect::<Option<_>>()?,
         ),
         _ => return None,
-    };
-    value.conforms(plan, ty).then_some(value)
+    })
 }
 
 impl<D: DataSource> Runner<D> {
@@ -84,7 +104,7 @@ impl<D: DataSource> Runner<D> {
                 "exactActivities takes no arguments".into(),
             ));
         }
-        let value = decode(&self.plan, row.ty, &self.activities.snapshot).ok_or_else(|| DataError::BadArguments("exactActivities answers {linked: bool, activities: Activity[], frequentPushesEnabled: bool}; Activity has id, kind, state (JSON string), activityState, token (option<string>)".into()))?;
+        let value = decode(&self.plan, row.ty, &self.activities.snapshot, "exactActivities answers {linked: bool, activities: Activity[], frequentPushesEnabled: bool}; Activity has id, kind, state (JSON string), activityState, token (option<string>)")?;
         if self.activities.linked && !self.activities.started && !self.activities.loading {
             self.activities.demanded = true;
             self.activities.loading = true;
@@ -181,14 +201,10 @@ impl<D: DataSource> Runner<D> {
     ) -> Result<Answer, DataError> {
         match outcome {
             Outcome::Response(r) if r.status == 200 => {
-                let v = serde_json::from_slice(&r.body)
-                    .ok()
-                    .and_then(|v| decode(plan, ty, &v))
-                    .ok_or_else(|| {
-                        DataError::BadArguments(
-                            "activity answer needs a shape with id: string".into(),
-                        )
-                    })?;
+                const EXPECTED: &str = "activity answer needs a shape with id: string";
+                let json = serde_json::from_slice(&r.body)
+                    .map_err(|_| DataError::BadArguments(EXPECTED.into()))?;
+                let v = decode(plan, ty, &json, EXPECTED)?;
                 Ok(Answer::Now(v))
             }
             Outcome::Response(r) => Err(DataError::Failed(
@@ -248,6 +264,35 @@ component App
         )
         .unwrap()
     }
+    #[test]
+    fn an_overlong_activity_fact_keeps_the_last_accepted_snapshot() {
+        let source = SOURCE.replace("activities: Activity[]", "activities: Activity[1]");
+        let mut runner = Runner::boot(
+            contract::compile(&source).unwrap().redecode().unwrap(),
+            NoData,
+            exact_kernel::Kernel::with_monospace(),
+            Default::default(),
+            "/",
+        )
+        .unwrap();
+        let fact =
+            json!({"id":"a","kind":"train","state":"{}","activityState":"active","token":null});
+        let fact_list =
+            |activities| json!({"activities":activities,"frequentPushesEnabled":false}).to_string();
+        runner
+            .set_activities(&fact_list(vec![fact.clone()]))
+            .unwrap();
+        let before = runner.activities.snapshot.clone();
+        let after = crate::agent::state(&runner);
+        let error = runner
+            .set_activities(&fact_list(vec![fact.clone(), fact]))
+            .unwrap_err();
+        assert!(format!("{error:?}")
+            .contains("activities: list length 2 exceeds the declared maximum 1"));
+        assert_eq!(runner.activities.snapshot, before);
+        assert_eq!(crate::agent::state(&runner), after);
+    }
+
     #[test]
     fn empty_source_and_all_three_sends_refused_without_a_host_arm() {
         let mut r = boot();

@@ -216,7 +216,9 @@ impl VisitSpans for TypeExpr {
     fn visit_spans(&mut self, visit: &mut impl FnMut(&mut Span)) {
         match self {
             Self::Enum(_, span) | Self::Named(_, span) => visit(span),
-            Self::Option(inner, span) | Self::List(inner, span) => {
+            Self::Option(inner, span)
+            | Self::List(inner, span)
+            | Self::BoundedList(inner, _, span) => {
                 inner.visit_spans(visit);
                 visit(span);
             }

@@ -201,8 +201,12 @@ pub(super) fn not_the_router(
     span: Span,
 ) -> Result<(), TypeError> {
     let list = || {
-        args.first()
-            .is_some_and(|a| matches!(infer(a, scope, shapes), Ok(Ty::List(_))))
+        args.first().is_some_and(|a| {
+            matches!(
+                infer(a, scope, shapes),
+                Ok(Ty::List(_) | Ty::BoundedList(_, _))
+            )
+        })
     };
     let why = match f {
         Stdlib::Push if list() => {

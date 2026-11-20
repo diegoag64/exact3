@@ -242,7 +242,7 @@ fn hits(args: &[Expr], scope: &Scope, shapes: &Shapes, span: Span) -> Result<(),
         return err("type-play-sound", HITS, list.span());
     }
     let shape = match infer(list, scope, shapes)? {
-        Ty::List(item) => match *item {
+        Ty::List(item) | Ty::BoundedList(item, _) => match *item {
             Ty::Unknown => return Ok(()),
             Ty::Record(name) => name,
             other => {

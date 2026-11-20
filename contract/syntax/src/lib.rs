@@ -267,6 +267,7 @@ impl std::fmt::Display for TypeExpr {
             }
             TypeExpr::Option(t, _) => write!(f, "option<{t}>"),
             TypeExpr::List(t, _) => write!(f, "{t}[]"),
+            TypeExpr::BoundedList(t, max, _) => write!(f, "{t}[{max}]"),
         }
     }
 }

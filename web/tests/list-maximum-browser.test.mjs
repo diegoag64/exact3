@@ -1,0 +1,536 @@
+import { afterAll, beforeAll, expect, test } from 'bun:test';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { suiteBrowser } from '../../tools/browser/launch.mjs';
+import { fixtureReady } from './support/browser.mjs';
+
+const root = resolve(import.meta.dir, '../..');
+const cli = process.env.EXACT_LIST_MAXIMUM_CLI ?? join(root, 'target/debug/exact');
+const replies = `shape Row
+  id: number
+source load() as shape Row[2]
+  url "https://bounds.example/rows"
+source post() as shape number[2]
+  url "https://bounds.example/save"
+  method "POST"
+component App
+  resource rows = load() as shape Row[2] else empty()
+  mutation saved as shape number[2]
+  action save
+    send saved = post()
+  view
+    column
+      text rows.length.toString() testId="rows"
+      text (match failure(rows) { case some(why) => why.code, case none => "ok" }) testId="resource"
+      text pending(saved).toString() testId="pending"
+      text (match failure(saved) { case some(why) => why.message, case none => "" }) testId="mutation-message"
+      text (match failure(saved) { case some(why) => why.code, case none => "ok" }) testId="mutation"
+      text (match saved { case some(value) => value.length.toString(), case none => "none" }) testId="saved"
+      button press=save testId="save"
+        text "Save"
+`;
+const state = `routes nav
+  home "/"
+  notfound render=build
+component App
+  state before = "initial"
+  state tags: string[2] = ["initial"]
+  action submit
+    before = before
+  action edit(value: string)
+    before = value
+  action capture
+    before = "changed"
+    tags = searchParam(top(nav), "tags").split(",")
+  view
+    column
+      input value=before input=edit submit=submit aria-label="Before" testId="edit"
+      text before testId="before"
+      text tags.join(",") testId="tags"
+      text "restore(saved.slots); visitRecord() function array(v)" testId="literal"
+      button press=capture testId="capture"
+        text "Capture"
+`;
+let browser, work;
+beforeAll(async () => {
+  work = mkdtempSync(join(root, 'target/list-maximum-'));
+  browser = await suiteBrowser('chromium');
+});
+afterAll(async () => {
+  await browser?.close();
+  if (work) rmSync(work, { recursive: true, force: true });
+});
+
+function build(name, source, dev, inputs = {}) {
+  const app = join(work, name);
+  mkdirSync(app);
+  writeFileSync(join(app, 'app.json'), '{"name":"Bounds","app":{"id":"dev.exact.bounds","name":"Bounds"}}');
+  writeFileSync(join(app, 'app.contract'), source);
+  for (const [file, bytes] of Object.entries(inputs)) {
+    const path = join(app, file);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, bytes);
+  }
+  const out = join(app, 'out');
+  const result = Bun.spawnSync([cli, '--static-web', 'build', app, '--out', out, '--json', ...(dev ? ['--dev'] : [])], { cwd: root });
+  return { result, out };
+}
+
+function publish(name, source, dev) {
+  const { result, out } = build(name, source, dev);
+  expect(result.exitCode, result.stdout.toString() + result.stderr.toString()).toBe(0);
+  return readFileSync(join(out, 'index.html'), 'utf8');
+}
+
+async function visit(html, run, answer) {
+  let content, page;
+  const server = Bun.serve({ hostname: '127.0.0.1', port: 0,
+    fetch: request => answer?.(new URL(request.url).pathname)
+      ?? new Response(content, { headers: { 'content-type': 'text/html' } }),
+  });
+  try {
+    content = typeof html === 'function' ? html(server.url.origin) : html;
+    page = await browser.newPage();
+    await run(page, server.url);
+  }
+  finally {
+    await page?.context().close();
+    server.stop(true);
+  }
+}
+
+const read = (page, id) => page.getByTestId(id).textContent();
+const comparisons = page => page.evaluate(() => {
+  const host = [...document.querySelectorAll('*')].find(node => node.turnWork);
+  return host.turnWork.maxima ?? 0;
+});
+function settled(page, id, value) {
+  return fixtureReady(page, id, `document.querySelector('[data-testid=${id}]')?.textContent===${JSON.stringify(value)}`);
+}
+
+const rowsOnly = readFileSync(new URL('./fixtures/list-maximum-reply.contract', import.meta.url), 'utf8');
+
+function replaceOne(html, anchor, replacement) {
+  expect(html.split(anchor)).toHaveLength(2);
+  return html.replace(anchor, replacement);
+}
+
+test('the cold scalar carrier admits a fitting list and refuses an oversized write', async () => {
+  const out = join(work, 'cold-scalar.html');
+  const fixture = Bun.spawnSync(['cargo', 'test', '-p', 'exact-static-web', '--lib',
+    'publish_a_cold_scalar_bounded_list'], {
+    cwd: root, env: {...process.env, CARGO_INCREMENTAL: '0', EXACT_COLD_SCALAR_LIST: out},
+  });
+  expect(fixture.exitCode, fixture.stdout.toString() + fixture.stderr.toString()).toBe(0);
+  await visit(readFileSync(out, 'utf8'), async (page, url) => {
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(url.href);
+    expect(errors).toEqual([]);
+    expect(await read(page, 'tags')).toBe('initial');
+    await page.getByTestId('save').click();
+    expect(await read(page, 'tags')).toBe('a,b');
+    await page.getByTestId('refuse').click();
+    expect(await read(page, 'tags')).toBe('a,b');
+  });
+}, 120000);
+
+for (const dev of [false, true]) {
+  const mode = dev ? 'development' : 'release';
+  test(`${mode} reply-only refusal has the declared shape failure`, async () => {
+    const html = publish(`${mode}-reply-only-message`, rowsOnly, dev);
+    await visit(html, async (page, url) => {
+      if (dev) {
+        await page.addInitScript(() => {
+          window.replyErrors = [];
+          window.Error = new Proxy(Error, {
+            apply(target, receiver, args) {
+              const error = Reflect.apply(target, receiver, args);
+              window.replyErrors.push(error.message);
+              return error;
+            },
+          });
+        });
+      }
+      await page.route('https://bounds.example/rows', route => route.fulfill({
+        json: [{ id: 1 }, { id: 2 }, { id: 3 }],
+      }));
+      await page.goto(url.href);
+      await settled(page, 'resource', 'shape');
+      expect(await read(page, 'rows')).toBe('0');
+      if (dev) {
+        expect(await page.evaluate(() => window.replyErrors))
+          .toContain('rows: list length 3 exceeds the declared maximum 2');
+      }
+    });
+  });
+  test(`${mode} names the unavailable bounded app-data and storage carriers`, () => {
+    const fixture = join(root, 'apps/web-fixture/data');
+    const module = readFileSync(join(fixture, 'app.ts'), 'utf8');
+    const app = readFileSync(join(fixture, 'app.contract'), 'utf8')
+      .replace('as shape number', 'as shape number[2]').replace('${answer}', '${answer.length}');
+    const persist = state.replace('= ["initial"]', '= ["initial"] persist');
+    for (const [name, source, expected, list, data] of [
+      ['app-data', app, 'the resource must answer a number', 'answer', { 'app.ts': module }],
+      ['persisted', persist, 'persisted state needs a session persistence carrier', 'tags'],
+    ]) {
+      const { result, out } = build(`${mode}-${name}`, source, dev, data);
+      expect(result.exitCode).toBe(1);
+      const { findings } = JSON.parse(result.stdout);
+      expect(findings.some(({ message }) => message.includes(expected)
+        && message.includes(`list \`${list}\` declares a maximum of 2`)
+        && message.includes('no enforcing carrier')), JSON.stringify(findings)).toBe(true);
+      expect(existsSync(out)).toBe(false);
+    }
+  });
+
+  test.skipIf(!process.env.EXACT_WEB_BAKE)(`${mode} Rust app data admits only fitting baked lists`, async () => {
+    const fixture = join(root, 'apps/web-fixture/data');
+    const source = readFileSync(join(fixture, 'app.contract'), 'utf8')
+      .replace('as shape number', 'as shape number[2]').replace('${answer}', '${answer.length}');
+    const inputs = {
+      'app.json': readFileSync(join(fixture, 'app.rust.json')),
+      'rust/Cargo.toml': readFileSync(join(fixture, 'rust/Cargo.toml'), 'utf8').replaceAll('../../../../', root + '/'),
+      'rust/src/lib.rs': `use exact_runner::{DataError, DataSource, Value};
+struct Rows;
+impl DataSource for Rows {
+    fn query(&mut self, source: &str, args: &[Value]) -> Result<Value, DataError> {
+        match source {
+            "countLetters" => {
+                let text = args[0].as_str().ok_or_else(|| DataError::BadArguments("expected text".into()))?;
+                Ok(Value::list(vec![Value::Number(1.0); text.len()]))
+            }
+            other => Err(DataError::UnknownSource(other.into())),
+        }
+    }
+}
+exact_logic_abi::export!(Rows, Rows);
+`,
+    };
+    const fits = build(`${mode}-rust-data-fitting`, source.replace('aaaaaabc', 'ab'), dev, inputs);
+    expect(fits.result.exitCode, fits.result.stdout.toString() + fits.result.stderr.toString()).toBe(0);
+    await visit(readFileSync(join(fits.out, 'answer/index.html'), 'utf8'), async (page, url) => {
+      await page.goto(new URL('answer', url).href);
+      expect(await read(page, 'data-answer')).toBe('2');
+    });
+    const overlong = build(`${mode}-rust-data-overlong`, source.replace('aaaaaabc', 'abc'), dev, inputs);
+    expect(overlong.result.exitCode).toBe(1);
+    const { findings } = JSON.parse(overlong.result.stdout);
+    expect(findings.some(({ id, message }) => id === 'web.rust-bake-type'
+      && message.includes('list: list length 3 exceeds the declared maximum 2')), JSON.stringify(findings)).toBe(true);
+    expect(existsSync(overlong.out)).toBe(false);
+
+    const pending = source.replace('component App\n',
+      'component App\n  state query = "ab"\n  action change\n    query = "abc"\n')
+      .replace('countLetters("aaaaaabc")', 'countLetters(query)')
+      .replace('    main\n', '    main\n      button press=change\n        text "Change"\n');
+    const called = build(`${mode}-rust-data-called`, pending, dev, inputs);
+    expect(called.result.exitCode).toBe(1);
+    const refusal = JSON.parse(called.result.stdout).findings;
+    expect(refusal.some(({ id, message }) => id === 'web.rust-bake-carrier'
+      && message.includes('list `answer` declares a maximum of 2')
+      && message.includes('no enforcing carrier')), JSON.stringify(refusal)).toBe(true);
+    expect(existsSync(called.out)).toBe(false);
+  }, 240000);
+  const oversizedReply = (entry, count) => async () => {
+    // The release resource-only publication has its own decoder and delivery path.
+    const source = entry === 'resource' ? rowsOnly : replies;
+    let calls = 0;
+    const html = origin => publish(`${mode}-${entry}`,
+      entry === 'resource' ? source.replace('https://bounds.example', origin) : source, dev);
+    const resourceAnswer = () => Response.json(Array.from({ length: count }, (_, id) => ({ id })));
+    await visit(html, async (page, url) => {
+      if (entry === 'mutation') await page.route('https://bounds.example/**', async route => {
+        const resource = route.request().url().endsWith('/rows');
+        if (resource) {
+          await route.fulfill({ json: Array.from({ length: count }, (_, id) => ({ id })) });
+        } else {
+          calls++;
+          if (calls === 3) await route.abort('aborted');
+          else await route.fulfill({ json: calls === 1 ? [1, 2] : [1, 2, 3] });
+        }
+      });
+      await page.goto(url.href);
+      if (entry === 'mutation') {
+        await settled(page, 'rows', '2');
+        const before = dev ? await comparisons(page) : 0;
+        await page.getByTestId('save').click();
+        await settled(page, 'saved', '2');
+        if (dev) expect(await comparisons(page) - before).toBe(1);
+        await page.getByTestId('save').click();
+      }
+      await fixtureReady(page, 'reply reached the DOM', entry === 'resource'
+        ? "document.querySelector('[data-testid=rows]')?.textContent==='3'||document.querySelector('[data-testid=resource]')?.textContent==='shape'"
+        : `document.querySelector('[data-testid=pending]')?.textContent==='false'`);
+      expect(await read(page, entry)).toBe('shape');
+      expect(await read(page, entry === 'resource' ? 'rows' : 'saved')).toBe(entry === 'resource' ? '0' : '2');
+      expect(calls).toBe(entry === 'resource' ? 1 : 2);
+      if (entry === 'mutation') {
+        expect(await read(page, 'mutation-message')).toContain('saved: list length 3 exceeds the declared maximum 2');
+        const before = dev ? await comparisons(page) : 0;
+        await page.getByTestId('save').click();
+        await settled(page, 'mutation', 'offline');
+        expect(await read(page, 'saved')).toBe('2');
+        expect(calls).toBe(3);
+        if (dev) expect(await comparisons(page) - before).toBe(0);
+      } else if (dev) {
+        expect(await comparisons(page)).toBe(1);
+      }
+    }, path => {
+      if (path === '/rows') {
+        calls++;
+        return resourceAnswer();
+      }
+    });
+  };
+  test(`${mode} resource refuses oversized replies`, oversizedReply('resource', 3), 30000);
+  test(`${mode} mutation refuses oversized replies`, oversizedReply('mutation', 2), 30000);
+
+  const stateMaximum = operation => async () => {
+    const source = operation === 'typed write'
+      ? state.slice(state.indexOf('component App')).replace(
+        /  action submit[\s\S]*?  action capture/,
+        '  state input = "a,b,c"\n  action capture',
+      ).replace(/      input .*\n/, '').replace('searchParam(top(nav), "tags")', 'input')
+      : state;
+    const html = publish(`${mode}-${operation.replace(' ', '-')}`, source, dev);
+    await visit(html, async (page, url) => {
+      const errors = [];
+      page.on('pageerror', error => errors.push(error.message));
+      const ready = () => fixtureReady(page, 'capture', "!!document.querySelector('[data-testid=capture]')?.onclick");
+      if (operation !== 'visit restore') {
+        await page.goto(new URL('?tags=a,b,c', url).href);
+        await ready();
+        const before = dev ? await comparisons(page) : 0;
+        await page.getByTestId('capture').click();
+        expect(await read(page, 'before')).toBe('initial');
+        expect(await read(page, 'tags')).toBe('initial');
+        if (dev) expect(await comparisons(page) - before).toBe(1);
+        if (operation === 'typed write') {
+          if (dev) {
+            const verdict = await page.evaluate(() =>
+              [...document.querySelectorAll('*')].find(node => node.turnWork).exact.verdict);
+            expect(verdict).toBe('CommitRefused');
+          }
+          expect(errors).toEqual([]);
+          return;
+        }
+      }
+      await page.goto(new URL('?tags=a,b', url).href);
+      await ready();
+      const before = dev ? await comparisons(page) : 0;
+      await page.getByTestId('capture').click();
+      expect(await read(page, 'before')).toBe('changed');
+      expect(await read(page, 'tags')).toBe('a,b');
+      if (dev) expect(await comparisons(page) - before).toBe(1);
+      if (operation === 'search split') return;
+      await page.reload();
+      await ready();
+      expect(await read(page, 'tags')).toBe('a,b');
+      if (dev) expect(await comparisons(page)).toBe(2);
+      await page.evaluate(() => {
+        const entry = navigation.currentEntry.getState();
+        const slot = entry.visitState.findIndex(value => Array.isArray(value) && value.join(',') === 'a,b');
+        if (slot < 0) throw Error('The accepted list was absent from the real visit record');
+        entry.visitState[slot] = ['a', 'b', 'c'];
+        navigation.updateCurrentEntry({ state: entry });
+      });
+      await page.reload();
+      await ready();
+      expect(await read(page, 'tags')).toBe('initial');
+      expect(await read(page, 'before')).toBe('changed');
+      if (dev) expect(await comparisons(page)).toBe(2);
+      expect(await read(page, 'literal')).toBe('restore(saved.slots); visitRecord() function array(v)');
+      expect(errors).toEqual([]);
+    });
+  };
+  test(`${mode} search split enforces the state maximum`, stateMaximum('search split'), 30000);
+  test(`${mode} visit restore enforces the state maximum`, stateMaximum('visit restore'), 30000);
+  test(`${mode} typed write enforces the state maximum`, stateMaximum('typed write'), 30000);
+
+  test(`${mode} restores nested maxima in the browser visit state`, async () => {
+    const source = state.replace('  state tags:', '  state batches: string[2][] = [["initial"]]\n  state tags:')
+      .replace('    before = "changed"', '    before = "changed"\n    batches = batches')
+      .replace('      text before testId="before"', '      text before testId="before"\n      text batches.length.toString() testId="batches"');
+    const html = publish(`${mode}-nested-visit`, source, dev);
+    await visit(html, async (page, url) => {
+      await page.goto(new URL('?tags=a,b', url).href);
+      const ready = () => fixtureReady(page, 'restore nested state',
+        "!!document.querySelector('[data-testid=capture]')?.onclick");
+      await ready();
+      await page.getByTestId('capture').click();
+      const restore = async (count, overflow) => {
+        await page.evaluate(({ count, overflow }) => {
+          const entry = navigation.currentEntry.getState();
+          const slot = entry.visitState.findIndex(value => Array.isArray(value) && Array.isArray(value[0]));
+          if (slot < 0) throw Error('The nested list was absent from the real visit record');
+          entry.visitState[slot] = Array.from({ length: count }, () => ['accepted']);
+          if (overflow) entry.visitState[slot][count - 1].push('other', 'extra');
+          navigation.updateCurrentEntry({ state: entry });
+        }, { count, overflow });
+        const start = performance.now();
+        await page.reload();
+        await ready();
+        expect(await read(page, 'batches')).toBe(overflow ? '1' : String(count));
+        expect(await read(page, 'before')).toBe('changed');
+        if (dev) {
+          const total = await comparisons(page);
+          console.info(`nested visit: ${count} items, ${total} comparisons including boot, ${(performance.now() - start).toFixed(1)} ms`);
+          return total;
+        }
+      };
+      const small = await restore(8, false);
+      const large = await restore(64, false);
+      if (dev) expect(large - small).toBe(56);
+      await restore(64, true);
+    });
+  }, 30000);
+
+  test(`${mode} typed write work follows the plan with tabs and scrollers`, async () => {
+    for (const tabs of [false, true]) for (const scroller of [false, true]) for (const bounded of [false, true]) {
+      let source = state;
+      if (tabs) source = source.replace('  home "/"', '  tab home "/"\n  tab other "/other"');
+      if (scroller) source = source.replace('    column\n', '    scroll height=60 overflow-y="auto" testId="scroll"\n');
+      if (!bounded) source = source.replace('string[2]', 'string[]');
+      const html = publish(`${mode}-selection-${+tabs}${+scroller}${+bounded}`, source, dev);
+      await visit(html, async (page, url) => {
+        await page.goto(new URL('?tags=a,b,c', url).href);
+        const cold = await page.evaluate(text => new DOMParser().parseFromString(text, 'text/html')
+          .querySelector('[data-testid=tags]').textContent, html);
+        expect(cold).toBe('initial');
+        await fixtureReady(page, 'selected write', "!!document.querySelector('[data-testid=capture]')?.onclick");
+        expect(await read(page, 'tags')).toBe(cold);
+        expect(await page.getByTestId('scroll').count()).toBe(Number(scroller));
+        const before = dev ? await comparisons(page) : 0;
+        await page.getByTestId('capture').click();
+        expect(await read(page, 'tags')).toBe(bounded ? 'initial' : 'a,b,c');
+        if (dev) expect(await comparisons(page) - before).toBe(Number(bounded));
+      });
+    }
+  }, 30000);
+
+  test(`${mode} nested reply checks each reached maximum once`, async () => {
+    const source = rowsOnly.replace('id: number', 'ids: number[64]').replaceAll('Row[2]', 'Row[]');
+    const html = publish(`${mode}-nested`, source, dev);
+    async function observe(product, lists, items) {
+      let result, attempts = 0;
+      const start = performance.now();
+      await visit(product, async (page, url) => {
+        await page.route('https://bounds.example/rows', async route => {
+          attempts++;
+          await route.fulfill({ json: Array.from({ length: lists }, (_, i) => ({
+            ids: Array.from({ length: items }, (_, j) => i + j),
+          })) });
+        });
+        await page.goto(url.href);
+        await fixtureReady(page, 'nested reply', `document.querySelector('[data-testid=rows]')?.textContent==='${lists}'||document.querySelector('[data-testid=resource]')?.textContent==='shape'`);
+        result = [await read(page, 'resource'), await read(page, 'rows')];
+        if (dev) result.push(await comparisons(page));
+      });
+      if (dev) console.info(`nested reply: ${lists} lists of ${items}, ${result[2]} comparisons, ${(performance.now() - start).toFixed(1)} ms`);
+      expect(attempts).toBe(1);
+      return result;
+    }
+    const check = (result, lists) => {
+      const outcome = lists === 0 ? ['shape', '0'] : ['ok', String(lists)];
+      expect(result).toEqual(dev ? [...outcome, lists || 1] : outcome);
+    };
+    for (const lists of [1, 64]) for (const items of [8, 64])
+      check(await observe(html, lists, items), lists);
+    check(await observe(html, 1, 65), 0);
+    const relaxed = replaceOne(html, 'if(v.length>n)', 'if(v.length>n+1)');
+    const acceptedTooMany = await observe(relaxed, 1, 65);
+    expect(acceptedTooMany).toEqual(dev ? ['ok', '1', 1] : ['ok', '1']);
+    expect(() => check(acceptedTooMany, 0)).toThrow();
+    if (dev) {
+      const count = '$work.maxima=($work.maxima||0)+1;';
+      const repeated = replaceOne(html, count, count + "if(v.length>n)throw Error('seeded list limit');" + count);
+      const repeatedWork = await observe(repeated, 64, 8);
+      expect(repeatedWork).toEqual(['ok', '64', 128]);
+      expect(() => check(repeatedWork, 64)).toThrow();
+    }
+  }, 30000);
+}
+
+const savedRows = `shape Batch
+  values: number[2]
+source load() as shape DESTINATION
+  url "https://bounds.example/rows"
+component App
+  resource rows = load() as shape DESTINATION else empty()
+  state saved: DESTINATION = []
+  action save
+    saved = rows
+  view
+    column
+      text rows.length.toString() testId="rows"
+      text saved.length.toString() testId="saved"
+      button press=save testId="save"
+        text "Save"
+`;
+
+for (const dev of [false, true]) {
+  const mode = dev ? 'development' : 'release';
+  test(`${mode} writing admitted reply rows adds zero item visits`, async () => {
+    const inspect = async (html, items, bounded) => {
+      let result;
+      let requests = 0;
+      const instrument = origin => {
+        const page = html(origin);
+        if (!dev) return page;
+        return replaceOne(page, 'return {value:row.decode(parsed)};',
+          "return {value:new Proxy(row.decode(parsed),{get(list,key){if(globalThis.countItems&&typeof key==='string'&&/^[0-9]+$/.test(key))globalThis.itemVisits++;return Reflect.get(list,key)}})};");
+      };
+      await visit(instrument, async (page, url) => {
+        await page.goto(url.href);
+        await settled(page, 'rows', String(items));
+        if (dev) {
+          result = await page.evaluate(() => {
+            globalThis.itemVisits = 0;
+            globalThis.countItems = true;
+            const work = [...document.querySelectorAll('*')].find(node => node.turnWork).turnWork;
+            const before = work.maxima ?? 0;
+            const start = performance.now();
+            try { document.querySelector('[data-testid=save]').click(); }
+            finally { globalThis.countItems = false; }
+            return {
+              visits: globalThis.itemVisits,
+              comparisons: (work.maxima ?? 0) - before,
+              ms: performance.now() - start,
+            };
+          });
+        } else {
+          await page.getByTestId('save').click();
+        }
+        expect(await read(page, 'saved')).toBe(String(items));
+      }, path => {
+        if (path !== '/rows') return;
+        requests++;
+        return Response.json(Array.from({ length: items }, (_, i) => ({ values: [i, i + 1] })));
+      });
+      expect(requests).toBe(1);
+      if (dev) console.info(`admitted write, ${bounded ? 'bounded' : 'open'} destination: ${items} rows, ${result.visits} item visits, ${result.comparisons} comparisons, ${result.ms.toFixed(3)} ms`);
+      return result;
+    };
+
+    const accepts = ({ visits, comparisons }, bounded) => {
+      if (visits !== 0) throw Error(`typed write visited ${visits} admitted rows`);
+      expect(comparisons).toBe(Number(bounded));
+    };
+    for (const bounded of [false, true]) for (const items of [8, 64]) {
+      const app = savedRows.replaceAll('DESTINATION', bounded ? 'Batch[64]' : 'Batch[]');
+      const fixture = (suffix, transform = html => html) => origin => transform(
+        publish(`${mode}-saved-rows-${+bounded}-${items}${suffix}`, app.replace('https://bounds.example', origin), dev),
+      );
+      const work = await inspect(fixture(''), items, bounded);
+      if (dev) {
+        accepts(work, bounded);
+        const seeded = await inspect(fixture('-repeat', html => replaceOne(html,
+          'function write(i,v){edits.push([i,v]);}',
+          'function write(i,v){v.forEach(item=>$max(item[0],2,"saved[].values"));edits.push([i,v]);}',
+        )), items, bounded);
+        expect(() => accepts(seeded, bounded)).toThrow(`typed write visited ${items} admitted rows`);
+      }
+    }
+  }, 30000);
+}

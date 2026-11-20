@@ -108,7 +108,9 @@ impl Value {
         }
         match ty {
             Some(TypeExpr::Named(n, _)) if n == "string" => Self::Text,
-            Some(TypeExpr::List(_, _)) => Self::List(Box::new(Self::Unknown)),
+            Some(TypeExpr::List(..) | TypeExpr::BoundedList(..)) => {
+                Self::List(Box::new(Self::Unknown))
+            }
             _ => self,
         }
     }

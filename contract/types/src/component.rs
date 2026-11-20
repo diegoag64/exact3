@@ -725,7 +725,10 @@ fn refine_params_from_view(
                             for (i, arg) in args.iter().enumerate() {
                                 if i < ct.actions[ai].len() {
                                     let t = infer(arg, scope, shapes)?;
-                                    if ct.actions[ai][i].contains_enum()
+                                    let constrained = ct.actions[ai][i].contains_enum()
+                                        || (c.actions[ai].params[i].ty.is_some()
+                                            && ct.actions[ai][i].contains_list_maximum());
+                                    if constrained
                                         && !checks::accepts_expr(
                                             &ct.actions[ai][i],
                                             arg,
@@ -743,7 +746,7 @@ fn refine_params_from_view(
                                             arg.span(),
                                         );
                                     }
-                                    if ct.actions[ai][i].contains_enum() {
+                                    if constrained {
                                         continue;
                                     }
                                     if let Some(u) = ct.actions[ai][i].unify(&t) {
@@ -864,8 +867,10 @@ fn refine_params_from_view(
                                 if args.len() < ct.actions[ai].len() && last < ct.actions[ai].len()
                                 {
                                     let declared = ct.actions[ai][last].clone();
+                                    let bounded = c.actions[ai].params[last].ty.is_some()
+                                        && declared.contains_list_maximum();
                                     let Some(unified) = declared.unify(&ty).filter(|_| {
-                                        !declared.contains_enum()
+                                        !(declared.contains_enum() || bounded)
                                             || checks::can_unify(&declared, &ty)
                                     }) else {
                                         if !counted {
@@ -899,7 +904,7 @@ fn refine_params_from_view(
                                             a.span,
                                         );
                                     };
-                                    ct.actions[ai][last] = unified;
+                                    ct.actions[ai][last] = if bounded { declared } else { unified };
                                 }
                             }
                         }
@@ -926,7 +931,7 @@ fn refine_params_from_view(
                 body,
                 ..
             } => {
-                if let Ok(Ty::List(item)) = infer(list, scope, shapes) {
+                if let Ok(Ty::List(item) | Ty::BoundedList(item, _)) = infer(list, scope, shapes) {
                     let mut inner = scope.clone();
                     inner.push_each(var, index.as_deref(), *item);
                     refine_params_from_view(body, &inner, c, names, ct, shapes, miscounted)?;
@@ -1027,7 +1032,8 @@ fn reads_state(e: &Expr, scope: &Scope) -> Option<(String, Span)> {
 /// LLP 1116.015 D2) is checked here, where a refusal can name the state.
 pub(crate) fn state_type(s: &Binding, scope: &Scope, shapes: &Shapes) -> Result<Ty, TypeError> {
     let Expr::Typed(value, declared, _) = &s.expr else {
-        return infer(&s.expr, scope, shapes);
+        // An initializer proves its own length, without constraining future writes.
+        return infer(&s.expr, scope, shapes).map(without_inferred_maxima);
     };
     let declared = shapes.resolve_value(declared, &format!("state `{}`", s.name))?;
     let t = infer(value, scope, shapes)?;
@@ -1036,6 +1042,16 @@ pub(crate) fn state_type(s: &Binding, scope: &Scope, shapes: &Shapes) -> Result<
         message: super::enums::initializer_error(&s.name, &declared, value, &t),
         span: value.span(),
     })
+}
+
+fn without_inferred_maxima(ty: Ty) -> Ty {
+    match ty {
+        Ty::List(inner) | Ty::BoundedList(inner, _) => {
+            Ty::List(Box::new(without_inferred_maxima(*inner)))
+        }
+        Ty::Option(inner) => Ty::Option(Box::new(without_inferred_maxima(*inner))),
+        ty => ty,
+    }
 }
 
 /// @ref LLP 1088 D4 — a state's initializer runs before any resource

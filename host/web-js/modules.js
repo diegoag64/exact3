@@ -1461,6 +1461,8 @@ function value(json, type, at) {
       return json;
     }
     if (!Array.isArray(json)) throw new Failed(`${at}: expected an array`, "shape");
+    if (type[2] !== undefined && json.length > type[2])
+      throw new Failed(`${at}: list length ${json.length} exceeds the declared maximum ${type[2]}`, "shape");
     return json.map((x, i) => value(x, type[1], `${at}[${i}]`));
   }
   if (json === null || typeof json !== "object" || Array.isArray(json)) throw new Failed(`${at}: expected an object`, "shape");

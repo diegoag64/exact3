@@ -249,16 +249,14 @@ impl Value {
         }
     }
 
-    /// Whether the value conforms to `ty` in `plan` — the `shape` check at the
-    /// data seam and the type check on compiled data. A number conforms
-    /// only when it is finite.
+    /// Check a value against its plan type at a data seam or in compiled data.
+    /// Numbers must be finite.
     pub fn conforms(&self, plan: &Plan, ty: TypesId) -> bool {
         self.conforms_finite(plan, ty, true)
     }
 
-    /// Whether the value has type `ty`, its numbers any (infinities and NaN
-    /// included): the check on an argument the compiler supplies rather
-    /// than the host, a child's captured prop (`@capture:…`).
+    /// Check a compiler-supplied argument or captured prop against its plan type.
+    /// Infinities and NaN are allowed.
     pub fn typed(&self, plan: &Plan, ty: TypesId) -> bool {
         self.conforms_finite(plan, ty, false)
     }
@@ -281,7 +279,9 @@ impl Value {
                 row.elem.is_some_and(|e| v.conforms_finite(plan, e, finite))
             }
             (TypeKind::List, Value::List(items)) => row.elem.is_some_and(|e| {
-                // A list of scalars (a series' points) checks in one loop.
+                if plan.list_length_violation(ty, items.len()).is_some() {
+                    return false;
+                }
                 match plan.type_(e).kind {
                     TypeKind::Number => items
                         .iter()

@@ -67,7 +67,8 @@ impl<D: DataSource> Runner<D> {
                 match step {
                     Answer::Now(value) => {
                         if !value.conforms(&self.plan, ty) {
-                            return Err(format!("refresh {name} returned a value outside its declared timeline type"));
+                            let reason = crate::conform::mismatch(&self.plan, &value, ty);
+                            return Err(format!("refresh {name}: {reason}"));
                         }
                         let mut json = String::new();
                         crate::agent::typed_json(&self.plan, ty, &value, &mut json);

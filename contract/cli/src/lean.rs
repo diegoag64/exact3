@@ -205,7 +205,7 @@ pub fn ty(t: &Ty) -> String {
         Ty::Option(t) => format!("(.option {})", ty(t)),
         Ty::List(t) => format!("(.list {})", ty(t)),
         Ty::Record(s) => format!("(.record {})", string(s)),
-        Ty::Action(_) | Ty::Unknown => ".unknown".into(),
+        Ty::BoundedList(..) | Ty::Action(_) | Ty::Unknown => ".unknown".into(),
     }
 }
 

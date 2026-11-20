@@ -14,7 +14,7 @@
 //!   validation pass, never trusted indexing** (0485 §3.4): every index, range,
 //!   and code reference is checked before a decoded plan is returned;
 //! - the expression VM's [`Opcode`] set and the [`Stdlib`] roster;
-//! - [`FORMAT_DIGEST`], which every encoded plan carries and every reader
+//! - [`FORMAT_DIGEST`] or [`EXTENDED_FORMAT_DIGEST`], which each encoded plan carries and each reader
 //!   compares.
 //!
 //! The digest hashes compact, key-sorted JSON after removing every key that
@@ -380,11 +380,48 @@ impl Plan {
         }
     }
 
+    /// The declared list maximum, when the type has one.
+    pub fn list_maximum(&self, ty: TypesId) -> Option<std::num::NonZeroU32> {
+        std::num::NonZeroU32::new(self.list_maxima.get(ty.0 as usize)?.maximum)
+    }
+
+    /// The declared maximum exceeded by a list with this length.
+    pub fn list_length_violation(
+        &self,
+        ty: TypesId,
+        length: usize,
+    ) -> Option<std::num::NonZeroU32> {
+        self.list_maximum(ty)
+            .filter(|maximum| length > maximum.get() as usize)
+    }
+
+    fn validate_list_maxima(&self) -> Result<(), PlanError> {
+        let rows = &self.list_maxima;
+        let bad = |row, field| PlanError::BadReference {
+            table: "list_maxima",
+            row,
+            field,
+        };
+        if rows.is_empty() {
+            return Ok(());
+        }
+        if rows.len() != self.types.len() || rows.iter().all(|row| row.maximum == 0) {
+            return Err(bad(0, "count"));
+        }
+        for (i, (ty, maximum)) in self.types.iter().zip(rows).enumerate() {
+            if maximum.maximum != 0 && (ty.kind != TypeKind::List || ty.elem.is_none()) {
+                return Err(bad(i as u32, "maximum"));
+            }
+        }
+        Ok(())
+    }
+
     /// The rules the row codecs cannot express: region topology and timer
     /// progress. Called by the generated `validate`, so every loaded or built
     /// plan has passed it.
     pub fn validate_semantics(&self) -> Result<(), PlanError> {
         self.validate_unsettled()?;
+        self.validate_list_maxima()?;
         let activity = !self.activity_slots.is_empty();
         if self.snapshot_entry.is_empty() {
             if self.snapshot_refresh.is_some() || activity {

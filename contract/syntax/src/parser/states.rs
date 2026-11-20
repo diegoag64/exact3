@@ -10,7 +10,7 @@
 use super::*;
 use crate::state::{state_attr, STATES};
 
-impl Parser {
+impl Parser<'_> {
     /// Whether the line starts a state part: `:` and a name (`::` is a part).
     pub(super) fn at_state(&self) -> bool {
         matches!(

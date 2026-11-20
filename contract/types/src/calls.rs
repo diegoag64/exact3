@@ -62,7 +62,7 @@ pub(super) fn called_for_value(stmt: &Stmt, scope: &Scope, shapes: &Shapes) -> O
 fn contains_action(ty: &Ty) -> bool {
     match ty {
         Ty::Action(_) => true,
-        Ty::Option(inner) | Ty::List(inner) => contains_action(inner),
+        Ty::Option(inner) | Ty::List(inner) | Ty::BoundedList(inner, _) => contains_action(inner),
         _ => false,
     }
 }
@@ -340,7 +340,11 @@ pub(super) fn refine(c: &Component, ct: &mut ComponentTypes, types: &Types) {
                 if let Ok(t) = infer(arg, &scope, shapes) {
                     // Actions are not call arguments (D1). Propagating their
                     // unknown parameter types can double a type at each call.
-                    if contains_action(&t) || ct.actions[ci][at].contains_enum() {
+                    if contains_action(&t)
+                        || ct.actions[ci][at].contains_enum()
+                        || (c.actions[ci].params[at].ty.is_some()
+                            && ct.actions[ci][at].contains_list_maximum())
+                    {
                         continue;
                     }
                     if let Some(u) = ct.actions[ci][at].unify(&t) {

@@ -50,13 +50,20 @@ pub(crate) fn extended(plan: &Plan) -> bool {
         || plan.mutations.iter().any(|m| rich(plan, m.ty))
         || plan.fetches.iter().any(|f| !plan.str(f.pointer).is_empty())
 }
-pub(crate) fn decode(plan: &Plan, ty: TypesId, value: &str) -> Checked<String> {
-    fn at(plan: &Plan, ty: TypesId, value: &str, depth: usize, strict: bool) -> Checked<String> {
+pub(crate) fn decode(plan: &Plan, ty: TypesId, value: &str, path: Option<&str>) -> Checked<String> {
+    fn at(
+        plan: &Plan,
+        ty: TypesId,
+        value: &str,
+        path: Option<&str>,
+        depth: usize,
+        strict: bool,
+    ) -> Checked<String> {
         if depth > 64 {
             return Err("a shape nests deeper than 64".into());
         }
         let row = plan.type_(ty);
-        let child = |ty, v: &str| at(plan, ty, v, depth + 1, strict);
+        let child = |ty, v: &str, path: Option<&str>| at(plan, ty, v, path, depth + 1, strict);
         Ok(match form(row.kind) {
             Form::Scalar(t) => format!(
                 "{}({value},'{}')",
@@ -68,31 +75,39 @@ pub(crate) fn decode(plan: &Plan, ty: TypesId, value: &str) -> Checked<String> {
                 if plan.type_(elem).kind == TypeKind::Option {
                     return Err("resource nested option needs a tagged representation".into());
                 }
-                format!("({value}==null?null:{})", child(elem, value)?)
+                format!("({value}==null?null:{})", child(elem, value, path)?)
             }
-            Form::List => format!(
-                "{}({value}).map(v=>{})",
-                if strict { "$array" } else { "array" },
-                child(row.elem.ok_or("list element")?, "v")?
-            ),
+            Form::List => {
+                let array = if strict { "$array" } else { "array" };
+                let list = crate::list_maximum::limit(plan, ty, &format!("{array}({value})"), path);
+                let items = path.map(|path| format!("{path}[]"));
+                format!(
+                    "{list}.map(v=>{})",
+                    child(row.elem.ok_or("list element")?, "v", items.as_deref())?
+                )
+            }
             Form::Record => {
                 let fields = row
                     .fields
                     .iter()
                     .map(|id| {
                         let f = &plan.fields[id.0 as usize];
+                        let field = path.map(|path| format!("{path}.{}", plan.str(f.name)));
                         let name = quote(plan.str(f.name));
                         if strict {
                             Ok(format!(
                                 "[{},v=>{},{}]",
                                 name,
-                                child(f.ty, "v")?,
+                                child(f.ty, "v", field.as_deref())?,
                                 plan.type_(f.ty).kind == TypeKind::Option
                             ))
                         } else if transactional(plan) {
-                            Ok(format!("field({value},{name},v=>{})", child(f.ty, "v")?))
+                            Ok(format!(
+                                "field({value},{name},v=>{})",
+                                child(f.ty, "v", field.as_deref())?
+                            ))
                         } else {
-                            child(f.ty, &format!("{value}[{name}]"))
+                            child(f.ty, &format!("{value}[{name}]"), field.as_deref())
                         }
                     })
                     .collect::<Checked<Vec<_>>>()?
@@ -106,7 +121,14 @@ pub(crate) fn decode(plan: &Plan, ty: TypesId, value: &str) -> Checked<String> {
             Form::Refused(why) => return Err(why.into()),
         })
     }
-    at(plan, ty, value, 0, extended(plan))
+    at(
+        plan,
+        ty,
+        value,
+        (!plan.list_maxima.is_empty()).then_some(path).flatten(),
+        0,
+        extended(plan),
+    )
 }
 pub(crate) fn selected(plan: &Plan, pointer: exact_plan::StrId, value: &str) -> String {
     let pointer = plan.str(pointer);
@@ -532,9 +554,12 @@ pub(crate) fn delayed(plan: &Plan, slot: &exact_plan::SlotsRow) -> bool {
 pub(crate) fn state(plan: &Plan, slot: &exact_plan::SlotsRow) -> Checked<()> {
     use exact_plan::Opcode::*;
     if slot.persist {
-        return Err(
-            "source persisted state needs a session persistence carrier; remove persist".into(),
-        );
+        return Err(crate::list_maximum::without_carrier(
+            plan,
+            slot.ty,
+            plan.str(slot.name),
+            "source persisted state needs a session persistence carrier; remove persist",
+        ));
     }
     let index = plan
         .slots
@@ -592,7 +617,12 @@ pub(crate) fn initial(plan: &Plan, id: u32, census: &mut crate::census::Census) 
             "null".into()
         }
         Ok(()) if delayed(plan, slot) => "null".into(),
-        Ok(()) => census.expression(plan, slot.init, &crate::expr::Scope::default(), &site),
+        Ok(()) => crate::list_maximum::admit(
+            plan,
+            slot.ty,
+            census.expression(plan, slot.init, &crate::expr::Scope::default(), &site),
+            plan.str(slot.name),
+        ),
     }
 }
 pub(crate) fn root_initializers(plan: &Plan, census: &mut crate::census::Census) -> String {
@@ -608,6 +638,7 @@ pub(crate) fn root_initializers(plan: &Plan, census: &mut crate::census::Census)
                     &crate::expr::Scope::default(),
                     &format!("slot:{id}"),
                 );
+                let value = crate::list_maximum::admit(plan, slot.ty, value, plan.str(slot.name));
                 format!("s{i}={value};")
             })
         })
@@ -667,7 +698,9 @@ pub(crate) fn resource(plan: &Plan, row: &exact_plan::ResourcesRow) -> Checked<S
         ),
     ] {
         if unsupported {
-            return Err(why.into());
+            return Err(crate::list_maximum::without_carrier(
+                plan, row.ty, plan.str(row.name), why,
+            ));
         }
     }
     value(
@@ -754,7 +787,8 @@ pub(crate) fn keyed_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Checked<
         decode(
             plan,
             member.ty,
-            &selected(plan, plan.fetches[source].pointer, "v")
+            &selected(plan, plan.fetches[source].pointer, "v"),
+            Some(plan.str(row.name))
         )?,
         quote(plan.str(row.source)),
         quote(plan.str(plan.fetches[source].origin))

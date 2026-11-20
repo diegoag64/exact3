@@ -167,3 +167,61 @@ fn delivered_development_sites_match_and_refuse_seeded_tables() {
         interim.sync(Question::Sources)
     );
 }
+
+#[test]
+fn module_replies_check_the_declared_list_maximum_before_settlement() {
+    let source = r#"component App
+  resource readings = readings() as shape number[2] else empty()
+  view
+    column
+      text readings.length.toString() testId="count"
+      text (match failure(readings) { case some(why) => why.code, case none => "ok" }) testId="status"
+      text (match failure(readings) { case some(why) => why.message, case none => "" }) testId="refusal"
+"#;
+    let plan = contract::compile(source).unwrap().redecode().unwrap();
+    let read = |shell: &mut Shell, test_id: &str| {
+        let Answered::Node(Some(node)) = shell
+            .sync(Question::Find {
+                test_id: test_id.into(),
+            })
+            .unwrap()
+        else {
+            panic!("missing {test_id}");
+        };
+        let Answered::Texts(text) = shell.sync(Question::Text { node }).unwrap() else {
+            panic!("missing text for {test_id}");
+        };
+        text.join("")
+    };
+    for (body, count, status) in [(&b"[1,2]"[..], "2", "ok"), (&b"[1,2,3]"[..], "0", "shape")] {
+        let mut shell = Shell::with_sources(
+            plan.clone(),
+            1,
+            Box::new(|_, _| Ok(exact_runner::Request::get("https://bounds.example/rows"))),
+        )
+        .unwrap();
+        shell.open("/").unwrap();
+        let work = shell.take_work();
+        assert_eq!(work.len(), 1);
+        assert_eq!(
+            shell.deliver(
+                &work[0].capability,
+                Reply::Response {
+                    status: 200,
+                    headers: vec![],
+                    body: body.to_vec(),
+                }
+            ),
+            Verdict::Accepted
+        );
+        assert_eq!(read(&mut shell, "count"), count);
+        assert_eq!(read(&mut shell, "status"), status);
+        if status == "shape" {
+            let text = read(&mut shell, "refusal");
+            assert!(
+                text.contains("list: list length 3 exceeds the declared maximum 2"),
+                "{text}"
+            );
+        }
+    }
+}

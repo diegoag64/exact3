@@ -98,3 +98,28 @@ fn the_cursor_refuses_bytes_values_and_depth_over_the_observation_limits() {
     assert!(decode(nested, "1").is_some());
     assert!(decode(deeper, "1").is_none());
 }
+
+#[test]
+fn observed_state_refuses_a_list_above_its_declared_maximum() {
+    let plan = contract::compile(
+        r#"shape Group
+  items: number[2]
+component App
+  state rows: Group[2] = []
+  derive ready = sum(rows.map(row => row.items.map(x => 0).length)) == 2
+  view
+    text ready.toString()
+"#,
+    )
+    .unwrap()
+    .encode();
+    let names = vec!["ready".into()];
+    let paths = vec!["rows".into()];
+    let read = |text: &str| observed(&plan, &names, &paths, &[text.into()]);
+    assert_eq!(read("[[[1,2]]]").unwrap(), ["true"]);
+    for oversized in ["[[[1,2,3]]]", "[[[1]],[[2]],[[3]]]"] {
+        assert!(read(oversized)
+            .unwrap_err()
+            .contains("for `rows` does not decode"));
+    }
+}

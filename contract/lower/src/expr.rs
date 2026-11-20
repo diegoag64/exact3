@@ -453,15 +453,12 @@ pub(crate) fn compile(
             asm.call(f);
             match (f, given.first(), given.get(1)) {
                 // `first(T[])` is `option<T>` (LLP 1054.000 C4).
-                (Stdlib::First | Stdlib::At, Some(Ty::List(item)), _) => Ty::Option(item.clone()),
+                (Stdlib::First | Stdlib::At, Some(Ty::List(item) | Ty::BoundedList(item, _)), _) => Ty::Option(item.clone()),
                 // A list's own type, or text's (LLP 1088 §9.1).
-                (Stdlib::Concat, Some(a), Some(b)) => a.unify(b).unwrap_or(Ty::Unknown),
+                (Stdlib::Concat, Some(a), Some(b)) => concat_type(a, b, l.types.shapes.tracks_list_maxima()),
                 (Stdlib::Slice, Some(Ty::Enum(_)), _) => Ty::String,
-                (Stdlib::Slice, Some(t @ (Ty::String | Ty::List(_))), _) => t.clone(),
-                (Stdlib::Flat, Some(Ty::List(item)), _) => match &**item {
-                    Ty::List(_) => (**item).clone(),
-                    _ => Ty::List(Box::new(Ty::Unknown)),
-                },
+                (Stdlib::Slice, Some(t @ (Ty::String | Ty::List(_) | Ty::BoundedList(_, _))), _) => t.clone(),
+                (Stdlib::Flat, Some(t), _) => t.flattened().unwrap_or(Ty::Unknown),
                 (Stdlib::Concat | Stdlib::Slice | Stdlib::Flat, ..) => Ty::Unknown,
                 _ => Ty::from_roster(f.returns()),
             }
@@ -763,7 +760,7 @@ fn callback_body(
         );
     };
     let item = match &listed {
-        Ty::List(item) => (**item).clone(),
+        Ty::List(item) | Ty::BoundedList(item, _) => (**item).clone(),
         _ => Ty::Unknown,
     };
     if params.len() > 2 {
@@ -791,4 +788,22 @@ fn callback_body(
     let result = result?;
     asm.place(end);
     Ok(result)
+}
+
+fn concat_type(a: &Ty, b: &Ty, track_maxima: bool) -> Ty {
+    if track_maxima {
+        a.concatenated(b)
+    } else {
+        a.unify(b)
+    }
+    .unwrap_or(Ty::Unknown)
+}
+
+#[test]
+fn concat_keeps_legacy_list_tracking_without_declared_maxima() {
+    let list = Ty::List(Box::new(Ty::Number));
+    for (left, right) in [(&Ty::Unknown, &list), (&list, &Ty::Unknown)] {
+        assert_eq!(concat_type(left, right, false), list);
+        assert_eq!(concat_type(left, right, true), Ty::Unknown);
+    }
 }

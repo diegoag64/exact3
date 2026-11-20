@@ -2,7 +2,7 @@
 
 use super::*;
 
-impl Parser {
+impl Parser<'_> {
     pub(super) fn property_decl(&mut self) -> R<PropertyDecl> {
         let token = self.next();
         let TokenKind::Ident(word) = token.kind else {

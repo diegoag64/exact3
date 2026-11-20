@@ -21,9 +21,12 @@ mod sounds;
 pub(super) fn roster_accepts(f: exact_plan::Stdlib, spec: &str, t: &Ty) -> bool {
     use exact_plan::Stdlib;
     match (f, spec) {
-        (Stdlib::IsEmpty, "any") => matches!(t, Ty::String | Ty::Enum(_) | Ty::List(_)),
+        (Stdlib::IsEmpty, "any") => matches!(
+            t,
+            Ty::String | Ty::Enum(_) | Ty::List(_) | Ty::BoundedList(_, _)
+        ),
         (Stdlib::ToString, "any") => matches!(t, Ty::Number | Ty::String | Ty::Enum(_) | Ty::Bool),
-        (Stdlib::First | Stdlib::At, "any") => matches!(t, Ty::List(_)),
+        (Stdlib::First | Stdlib::At, "any") => matches!(t, Ty::List(_) | Ty::BoundedList(_, _)),
         _ => t.matches_roster(spec),
     }
 }
@@ -122,7 +125,10 @@ pub(super) fn can_unify(a: &Ty, b: &Ty) -> bool {
         (Ty::String, Ty::Enum(_)) => true,
         (Ty::Enum(a), Ty::Enum(b)) => b.iter().all(|value| a.contains(value)),
         (Ty::Unknown, _) | (_, Ty::Unknown) => true,
-        (Ty::Option(a), Ty::Option(b)) | (Ty::List(a), Ty::List(b)) => can_unify(a, b),
+        (Ty::Option(a), Ty::Option(b)) | (Ty::List(a), Ty::List(b) | Ty::BoundedList(b, _)) => {
+            can_unify(a, b)
+        }
+        (Ty::BoundedList(a, max), Ty::BoundedList(b, actual)) => actual <= max && can_unify(a, b),
         (Ty::Action(a), Ty::Action(b)) => {
             a.is_empty()
                 || b.is_empty()
@@ -296,7 +302,10 @@ pub(super) fn check_shape_cycles(file: &File, shapes: &Shapes) -> Result<(), Typ
             // resolver as field typing: primitive names take precedence even if
             // an authored shape has that spelling.
             let mut leaf = &field.ty;
-            while let TypeExpr::Option(inner, _) | TypeExpr::List(inner, _) = leaf {
+            while let TypeExpr::Option(inner, _)
+            | TypeExpr::List(inner, _)
+            | TypeExpr::BoundedList(inner, _, _) = leaf
+            {
                 leaf = inner;
             }
             let Ty::Record(name) = shapes.resolve(leaf)? else {
@@ -480,7 +489,8 @@ fn collect_owner_scopes(
                 body,
                 ..
             } => {
-                let Ok(Ty::List(item)) = infer(list, scope, shapes) else {
+                let Ok(Ty::List(item) | Ty::BoundedList(item, _)) = infer(list, scope, shapes)
+                else {
                     complete = false;
                     continue;
                 };
@@ -1150,7 +1160,7 @@ pub(super) fn check_view(nodes: &[Node], scope: &Scope, shapes: &Shapes, sink: &
             } => {
                 let item = match infer(list, scope, shapes) {
                     // `for x in []`: nothing says what `x` would be.
-                    Ok(Ty::List(item)) if !item.is_complete() => {
+                    Ok(Ty::List(item) | Ty::BoundedList(item, _)) if !item.is_complete() => {
                         sink.push(TypeError {
                             id: "type-cannot-infer",
                             message: format!(
@@ -1161,7 +1171,7 @@ pub(super) fn check_view(nodes: &[Node], scope: &Scope, shapes: &Shapes, sink: &
                         });
                         continue;
                     }
-                    Ok(Ty::List(item)) => *item,
+                    Ok(Ty::List(item) | Ty::BoundedList(item, _)) => *item,
                     Ok(lt) => {
                         sink.push(TypeError {
                             id: "type-each-list",
@@ -1466,3 +1476,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "checks/list_maximum_tests.rs"]
+mod list_maximum_tests;

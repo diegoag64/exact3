@@ -223,3 +223,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "output_tests.rs"]
+mod list_maximum_tests;

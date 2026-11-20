@@ -12,7 +12,7 @@ export function checkArguments(name, args) {
 }
 
 // A value's shape check by the plan's type codes (LLP 1005 §3), for rt.js.
-/** Whether `v` conforms to type code `t` (`n N b s u ?T [T {T…}`), from `i`;
+/** Whether `v` conforms to type code `t` (`n N b s u ?T [T LN:T {T…}`), from `i`;
  * numbers are finite (`N`: any number), as the runner's checks require. `o` is a value
  * that conformed: a part of `v` that is the same array as its part in `o`
  * conforms as it did, unchecked (the Rust runner's `Conformed` re-checks
@@ -28,9 +28,14 @@ export function conforms(v, t, i = [0], o) {
   if (c === "s") return typeof v === "string" && v.isWellFormed();
   if (c === "u") return v == null;
   if (c === "?") { if (v == null) { skip(t, i); return true; } return conforms(v, t, i, o); }
-  if (c === "[") {
-    const at = i[0], was = Array.isArray(o) ? o : null;
+  if (c === "[" || c === "L") {
     if (!Array.isArray(v)) return false;
+    if (c === "L") {
+      const end = t.indexOf(":", i[0]);
+      if (v.length > Number(t.slice(i[0], end))) return false;
+      i[0] = end + 1;
+    }
+    const at = i[0], was = Array.isArray(o) ? o : null;
     for (let k = 0; k < v.length; k++) { i[0] = at; if (!conforms(v[k], t, i, was?.[k])) return false; }
     i[0] = at; skip(t, i); return true;
   }
@@ -39,7 +44,21 @@ export function conforms(v, t, i = [0], o) {
 }
 /** Whether a string anywhere in `v` holds a lone UTF-16 surrogate. */
 export const loneSurrogate = v => typeof v === "string" ? !v.isWellFormed() : Array.isArray(v) && v.some(loneSurrogate);
-function skip(t, i) { const c = t[i[0]++]; if (c === "e") { const end = t.indexOf(":", i[0]); i[0] = end + 1 + Number(t.slice(i[0], end)); } else if (c === "?" || c === "[") skip(t, i); else if (c === "{") { while (t[i[0]] !== "}") skip(t, i); i[0]++; } }
+function skip(t, i) {
+  const c = t[i[0]++];
+  if (c === "e") {
+    const end = t.indexOf(":", i[0]);
+    i[0] = end + 1 + Number(t.slice(i[0], end));
+  } else if (c === "L") {
+    i[0] = t.indexOf(":", i[0]) + 1;
+    skip(t, i);
+  } else if (c === "?" || c === "[") {
+    skip(t, i);
+  } else if (c === "{") {
+    while (t[i[0]] !== "}") skip(t, i);
+    i[0]++;
+  }
+}
 /** Contract's `==`, and what the runner compares a resource's arguments
  * with (runner/src/compare.rs `equal`, `Value`'s `PartialEq`): numbers as
  * IEEE compares them (`-0` equals `0`, NaN equals nothing, itself

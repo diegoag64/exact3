@@ -32,6 +32,10 @@ fn turns(plan: &Plan) -> bool {
         || crate::active::events::hover(plan)
         || crate::admission::clock::enabled(plan)
         || !plan.mutations.is_empty()
+        || !plan.list_maxima.is_empty()
+            && crate::active::writable(plan)
+                .iter()
+                .any(|&id| crate::list_maximum::contains(plan, plan.slots[id as usize].ty))
         || plan
             .handlers
             .iter()
@@ -943,8 +947,12 @@ fn nested(
                 let slot = &plan.slots[*id as usize];
                 if slot.owner == Some(owner) {
                     initializers.push(if sources::delayed(plan, slot) {
-                        let value =
-                            census.expression(plan, slot.init, scope, &format!("slot:{id}"));
+                        let value = crate::list_maximum::admit(
+                            plan,
+                            slot.ty,
+                            census.expression(plan, slot.init, scope, &format!("slot:{id}")),
+                            plan.str(slot.name),
+                        );
                         format!("routeLocal({i},k,()=>{value})")
                     } else {
                         format!("routeLocal({i},k)")
@@ -1056,13 +1064,15 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
     }
     let mut js = crate::expr::SCRIPT_START.to_owned();
     js.push_str("const r=document.currentScript.parentElement;");
+    let extended = sources::extended(plan);
+    let maximum_start = js.len();
     for (id, index) in slots(plan).iter().enumerate() {
         census.record(format!("slot {index}"), "script");
         let init = sources::initial(plan, *index, census);
         js.push_str(&format!("let s{id}={init};"));
     }
     js.push_str(&sources::root_initializers(plan, census));
-    if sources::extended(plan) {
+    if extended {
         js.push_str(&sources::helpers(plan));
     }
     js.push_str("function scalar(v,t){if(typeof v!==t||(t==='number'&&!Number.isFinite(v)))throw Error('shape');return v}function array(v){if(!Array.isArray(v))throw Error('shape');return v}const resources=[");
@@ -1115,12 +1125,12 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
             .map(|a| expr(plan, plan.arg(a).expr))
             .collect::<Checked<Vec<_>>>()?;
         // An absent gate state is unevaluated; false is the engine's sleeping state.
-        let source = if sources::extended(plan) {
+        let source = if extended {
             format!("source:{},", quote(plan.str(r.source)))
         } else {
             String::new()
         };
-        js.push_str(&format!("{{{source}value:{initial},pending:false,failed:false,failure:null,gate:()=>{},decode:v=>{},request:()=>{request}}},",gate.first().map(String::as_str).unwrap_or("true"),decode(plan,r.ty,&sources::selected(plan,fetch.pointer,"v"))?));
+        js.push_str(&format!("{{{source}value:{initial},pending:false,failed:false,failure:null,gate:()=>{},decode:v=>{},request:()=>{request}}},",gate.first().map(String::as_str).unwrap_or("true"),decode(plan,r.ty,&sources::selected(plan,fetch.pointer,"v"),extended.then(|| plan.str(r.name)))?));
         let key = format!("resource {id}");
         if !census.drops(&key) {
             census.record(key, "script");
@@ -1136,7 +1146,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
     js.push_str(if guarded { ";" } else { ")} " });
     let template = crate::head::simple_patch(plan, RUNTIME, census)?;
     let mut runtime = each_runtime(plan, &template, false)?;
-    if sources::extended(plan) {
+    if extended {
         runtime = runtime
             .replace(
                 "catch{kind='Shape'}",
@@ -1182,6 +1192,10 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
     }
     js.push_str("})();</script>");
     census.handler_count(plan, census.emitted_handlers)?;
+    js.insert_str(
+        maximum_start,
+        &crate::list_maximum::runtime(plan, false, crate::list_maximum::Carrier::Resource),
+    );
     page.activation = crate::expr::script(plan, js, false, false, census)?;
     Ok(())
 }

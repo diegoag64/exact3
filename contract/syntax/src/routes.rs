@@ -2,7 +2,7 @@
 
 use super::*;
 
-impl Parser {
+impl Parser<'_> {
     pub(super) fn routes_decl(&mut self) -> R<RoutesDecl> {
         let span = self.expect_word("routes")?;
         let slot = self.named_ident(span)?;

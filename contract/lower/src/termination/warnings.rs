@@ -94,7 +94,7 @@ pub(super) fn format_for(
         for (remedy, suggestion) in [
             (
                 Remedy::List,
-                " Cap a list before iterating with `items.slice(0, 1)`.",
+                " Declare a list maximum such as `Item[64]`, or cap a use with `items.slice(0, 1)`.",
             ),
             (
                 Remedy::Range,

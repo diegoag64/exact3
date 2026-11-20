@@ -21,8 +21,8 @@ pub(crate) fn args_scope(
     };
     let mut errors = Vec::new();
     let item = match infer(&each.list, scope, shapes) {
-        Ok(Ty::List(item)) if item.is_complete() => *item,
-        Ok(Ty::List(_)) => {
+        Ok(Ty::List(item) | Ty::BoundedList(item, _)) if item.is_complete() => *item,
+        Ok(Ty::List(_) | Ty::BoundedList(_, _)) => {
             errors.push(TypeError {
                 id: "type-cannot-infer",
                 message: format!(
@@ -74,7 +74,7 @@ pub(crate) fn args_scope(
 /// when `r` is over a list, else the type `r` reads.
 pub(crate) fn answer(r: &ResourceDecl, read: &Ty) -> Ty {
     match (&r.each, read) {
-        (Some(_), Ty::List(t)) => (**t).clone(),
+        (Some(_), Ty::List(t) | Ty::BoundedList(t, _)) => (**t).clone(),
         (_, t) => t.clone(),
     }
 }

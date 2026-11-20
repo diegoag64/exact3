@@ -916,6 +916,7 @@ pub(crate) fn written(t: &TypeExpr) -> String {
         ),
         TypeExpr::Option(t, _) => format!("option<{}>", written(t)),
         TypeExpr::List(t, _) => format!("{}[]", written(t)),
+        TypeExpr::BoundedList(..) => t.to_string(),
     }
 }
 

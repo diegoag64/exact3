@@ -584,6 +584,6 @@ An action, derive or render evaluation with work that may exceed 65,536 list
 steps gets a warning (LLP 1172.024 V4). The warning identifies the site and
 the input whose size has no established bound, or the upper bound computed
 from the plan. The warning shows a cap for each kind of work it identifies.
-Slice a list before iterating, cap the count with `min` before `range`, or
-slice text before splitting. The plan is still emitted.
+Declare the list maximum as `Item[64]`, slice a list before iterating, cap the
+count with `min` before `range`, or slice text before splitting. The plan is still emitted.
 """

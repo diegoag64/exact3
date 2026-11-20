@@ -212,7 +212,9 @@ fn untyped_literal_in(
         Expr::Call(name, args, _) => {
             for arg in args {
                 let found = if matches!(arg, Expr::Arrow { .. }) {
-                    let Ty::List(item) = infer(args.first()?, scope, shapes).ok()? else {
+                    let (Ty::List(item) | Ty::BoundedList(item, _)) =
+                        infer(args.first()?, scope, shapes).ok()?
+                    else {
                         return None;
                     };
                     let (body, inner) = crate::lists::callback(name, arg, *item, scope).ok()?;

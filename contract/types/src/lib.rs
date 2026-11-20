@@ -34,6 +34,7 @@ mod frames;
 mod geometry;
 mod held;
 mod injects;
+mod list_maximum;
 mod lists;
 mod literals;
 mod media;
@@ -79,6 +80,8 @@ pub enum Ty {
     Option(Box<Ty>),
     /// `list<T>`
     List(Box<Ty>),
+    /// A list with a statically known maximum.
+    BoundedList(Box<Ty>, u32),
     /// A shape, by name.
     Record(String),
     /// An action reference with its parameter types.
@@ -106,6 +109,7 @@ impl std::fmt::Display for Ty {
             Ty::Unit => write!(f, "unit"),
             Ty::Option(t) => write!(f, "option<{t}>"),
             Ty::List(t) => write!(f, "{t}[]"),
+            Ty::BoundedList(t, max) => write!(f, "{t}[{max}]"),
             Ty::Record(n) => write!(f, "{n}"),
             Ty::Action(ps) => write!(
                 f,
@@ -133,7 +137,7 @@ impl Ty {
     pub fn is_complete(&self) -> bool {
         match self {
             Ty::Unknown => false,
-            Ty::Option(t) | Ty::List(t) => t.is_complete(),
+            Ty::Option(t) | Ty::List(t) | Ty::BoundedList(t, _) => t.is_complete(),
             Ty::Action(ps) => ps.iter().all(Ty::is_complete),
             _ => true,
         }
@@ -153,7 +157,11 @@ impl Ty {
             }
             (Ty::Unknown, t) | (t, Ty::Unknown) => Some(t.clone()),
             (Ty::Option(a), Ty::Option(b)) => a.unify(b).map(|t| Ty::Option(Box::new(t))),
-            (Ty::List(a), Ty::List(b)) => a.unify(b).map(|t| Ty::List(Box::new(t))),
+            (Ty::BoundedList(a, n), Ty::BoundedList(b, m)) => a
+                .unify(b)
+                .map(|t| Ty::BoundedList(Box::new(t), (*n).max(*m))),
+            (Ty::List(a), Ty::List(b) | Ty::BoundedList(b, _))
+            | (Ty::BoundedList(a, _), Ty::List(b)) => a.unify(b).map(|t| Ty::List(Box::new(t))),
             // A bare `action` prop (no parameter list) accepts an action of any arity.
             (Ty::Action(a), Ty::Action(b)) if a.is_empty() => Some(Ty::Action(b.clone())),
             (Ty::Action(a), Ty::Action(b)) if b.is_empty() => Some(Ty::Action(a.clone())),
@@ -176,10 +184,15 @@ impl Ty {
             "bool" => *self == Ty::Bool,
             "any" => matches!(
                 self,
-                Ty::Number | Ty::String | Ty::Enum(_) | Ty::Bool | Ty::List(_)
+                Ty::Number
+                    | Ty::String
+                    | Ty::Enum(_)
+                    | Ty::Bool
+                    | Ty::List(_)
+                    | Ty::BoundedList(_, _)
             ),
             "list<number>" => {
-                matches!(self, Ty::List(t) if matches!(**t, Ty::Number | Ty::Unknown))
+                matches!(self, Ty::List(t) | Ty::BoundedList(t, _) if matches!(**t, Ty::Number | Ty::Unknown))
             }
             _ => *self == Self::from_roster(spec) && *self != Ty::Unknown,
         }
@@ -313,9 +326,15 @@ pub struct Shapes {
     pub effects: std::collections::BTreeSet<String>,
     /// Where `x.length` reads a record's field (`lists::LengthReads`).
     pub(crate) lengths: Arc<std::sync::Mutex<lists::LengthReads>>,
+    track_list_maxima: bool,
 }
 
 impl Shapes {
+    /// Whether an authored declaration enables tracking list maxima.
+    pub fn tracks_list_maxima(&self) -> bool {
+        self.track_list_maxima
+    }
+
     /// Resolve a written type, refusing one no value of could cross every
     /// target ([`Shapes::bounded`]).
     pub fn resolve(&self, t: &TypeExpr) -> Result<Ty, TypeError> {
@@ -347,6 +366,9 @@ impl Shapes {
             },
             TypeExpr::Option(inner, _) => Ty::Option(Box::new(self.resolve_unbounded(inner)?)),
             TypeExpr::List(inner, _) => Ty::List(Box::new(self.resolve_unbounded(inner)?)),
+            TypeExpr::BoundedList(inner, maximum, _) => {
+                Ty::BoundedList(Box::new(self.resolve_unbounded(inner)?), maximum.get())
+            }
         })
     }
 
@@ -711,7 +733,7 @@ pub(crate) fn fits(
     shapes: &Shapes,
 ) -> Option<Ty> {
     checks::accepts_expr(declared, expr, t, scope, shapes).then(|| {
-        if declared.contains_enum() {
+        if declared.contains_enum() || declared.contains_list_maximum() {
             declared.clone()
         } else {
             declared.unify(t).expect("accepted types unify")
@@ -772,7 +794,11 @@ fn infer_unbounded(e: &Expr, scope: &Scope, shapes: &Shapes) -> Result<Ty, TypeE
                     }
                 };
             }
-            Ty::List(Box::new(item))
+            if shapes.track_list_maxima {
+                Ty::BoundedList(Box::new(item), items.len() as u32)
+            } else {
+                Ty::List(Box::new(item))
+            }
         }
         Expr::Some(inner, _) => {
             let t = infer(inner, scope, shapes)?;
@@ -946,9 +972,9 @@ fn infer_unbounded(e: &Expr, scope: &Scope, shapes: &Shapes) -> Result<Ty, TypeE
                 }
                 match (f, given.first()) {
                     // `first(list<T>)` is `option<T>` (LLP 1054.000 C4).
-                    (Stdlib::First, Some(Ty::List(item))) => Ty::Option(item.clone()),
+                    (Stdlib::First, Some(Ty::List(item) | Ty::BoundedList(item, _))) => Ty::Option(item.clone()),
                     // `at(list<T>, number)` is `option<T>` (LLP 1006 §3).
-                    (Stdlib::At, Some(Ty::List(item))) => Ty::Option(item.clone()),
+                    (Stdlib::At, Some(Ty::List(item) | Ty::BoundedList(item, _))) => Ty::Option(item.clone()),
                     _ => Ty::from_roster(f.returns()),
                 }
             } else {
@@ -1154,6 +1180,7 @@ pub fn check_declarations(
 ) -> Result<Shapes, TypeError> {
     let mut shapes = Shapes {
         strings,
+        track_list_maxima: list_maximum::declared_in(file),
         ..Shapes::default()
     };
     for c in &file.components {

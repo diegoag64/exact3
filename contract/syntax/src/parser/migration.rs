@@ -3,10 +3,13 @@
 use super::*;
 use crate::migrate::Edit;
 
-impl Parser {
+impl<'src> Parser<'src> {
     pub(super) fn new(tokens: Vec<Token>) -> Self {
         Self {
-            number_spellings: Default::default(),
+            source: "",
+            lines: Vec::new(),
+            #[cfg(test)]
+            spelling_work: SpellingWork::default(),
             tokens,
             pos: 0,
             names: NameSpans::default(),
@@ -25,22 +28,23 @@ impl Parser {
         }
     }
 
-    /// A request assertion compares wire JSON, whose numbers can exceed Contract's precision.
-    pub(super) fn for_file(tokens: Vec<Token>, src: &str) -> Self {
-        let mut parser = Self::new(tokens);
-        if src.contains("expect") && parser.tokens.windows(2).any(|pair| {
-            matches!((&pair[0].kind, &pair[1].kind), (TokenKind::Ident(a), TokenKind::Ident(b)) if a == "expect" && b == "request")
-        }) {
-            let lines: Vec<_> = src.lines().collect();
-            for token in &parser.tokens {
-                if let TokenKind::Number(_) = token.kind {
-                    let s = token.span;
-                    let literal = &lines[s.line as usize - 1][s.col as usize - 1..s.end_col as usize - 1];
-                    parser.number_spellings.insert(s, literal.into());
-                }
+    pub(super) fn for_file(tokens: Vec<Token>, source: &'src str) -> Self {
+        Self {
+            source,
+            ..Self::new(tokens)
+        }
+    }
+
+    /// Read the original digits only in a type suffix or a wire JSON assertion.
+    pub(super) fn number_spelling(&mut self, span: Span) -> &'src str {
+        if self.lines.is_empty() {
+            self.lines = self.source.lines().collect();
+            #[cfg(test)]
+            {
+                self.spelling_work.indexes += 1;
             }
         }
-        parser
+        &self.lines[span.line as usize - 1][span.col as usize - 1..span.end_col as usize - 1]
     }
 
     pub(super) fn retired_view(&mut self, span: Span, replacement: &str) {
@@ -140,4 +144,84 @@ pub(crate) fn attribute_value_end(tokens: &[Token], start: usize) -> R<Span> {
     p.pos = start + 2;
     p.attr_value()?;
     Ok(p.tokens[p.pos - 1].span)
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct SpellingWork {
+    tokens: usize,
+    indexes: usize,
+    copies: usize,
+}
+
+#[cfg(test)]
+mod spelling_tests {
+    use super::*;
+    use std::time::Instant;
+
+    fn check(work: SpellingWork) -> Result<(), SpellingWork> {
+        if work == SpellingWork::default() {
+            Ok(())
+        } else {
+            Err(work)
+        }
+    }
+
+    // The eager pass revisits literals even when there is no list type suffix.
+    fn collect_after_every_bracket(parser: &mut Parser<'_>) {
+        let mut spellings = std::collections::BTreeMap::new();
+        for i in 0..parser.tokens.len() {
+            parser.spelling_work.tokens += 1;
+            let token = &parser.tokens[i];
+            if i > 0
+                && parser.tokens[i - 1].kind == TokenKind::Punct("[")
+                && matches!(token.kind, TokenKind::Number(_))
+            {
+                let span = token.span;
+                spellings.insert(span, parser.number_spelling(span).to_owned());
+                parser.spelling_work.copies += 1;
+            }
+        }
+        std::hint::black_box(spellings);
+    }
+
+    #[test]
+    fn ordinary_list_literals_do_not_collect_numeric_spellings() {
+        for rows in [8, 128] {
+            let source = format!(
+                "component App\n  state rows = [{}]\n  view\n    text rows.length.toString()\n",
+                vec!["[1]"; rows].join(","),
+            );
+            for seeded in [false, true] {
+                let started = Instant::now();
+                let (tokens, errors) = Lexer::tokenize_recovering(&source, Span::point(1, 1));
+                assert!(errors.is_empty());
+                let count = tokens.len();
+                let mut parser = Parser::for_file(tokens, &source);
+                if seeded {
+                    collect_after_every_bracket(&mut parser);
+                }
+                let file = parser.file().unwrap();
+                let Expr::List(items, _) = &file.components[0].states[0].expr else {
+                    panic!("expected a list initializer");
+                };
+                assert_eq!(items.len(), rows);
+                let work = parser.spelling_work;
+                eprintln!(
+                    "{rows} rows, {count} lexer tokens, seed={seeded}, {work:?}, {:?}",
+                    started.elapsed()
+                );
+                let expected = if seeded {
+                    Err(SpellingWork {
+                        tokens: count,
+                        indexes: 1,
+                        copies: rows,
+                    })
+                } else {
+                    Ok(())
+                };
+                assert_eq!(check(work), expected);
+            }
+        }
+    }
 }

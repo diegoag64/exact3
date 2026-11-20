@@ -3,7 +3,7 @@
 
 use super::*;
 
-impl Parser {
+impl Parser<'_> {
     /// The file's one `theme` block.
     pub(super) fn theme(&mut self, file: &mut File) -> R<()> {
         let span = self.expect_word("theme")?;

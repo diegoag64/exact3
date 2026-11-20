@@ -162,7 +162,10 @@ fn type_name(plan: &Plan, ty: TypesId) -> String {
         }
         TypeKind::Bool => "bool".into(),
         TypeKind::Option => format!("option<{}>", elem()),
-        TypeKind::List => format!("{}[]", elem()),
+        TypeKind::List => match plan.list_maximum(ty) {
+            Some(maximum) => format!("{}[{maximum}]", elem()),
+            None => format!("{}[]", elem()),
+        },
         _ => "value of its type".into(),
     }
 }
@@ -228,6 +231,14 @@ impl Reader<'_> {
                             return None;
                         }
                     }
+                }
+                #[cfg(feature = "observe")]
+                if self.observes()
+                    && plan
+                        .list_maximum(ty)
+                        .is_some_and(|n| items.len() > n.get() as usize)
+                {
+                    return None;
                 }
                 Some(Value::list(items))
             }

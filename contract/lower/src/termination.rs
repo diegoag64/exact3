@@ -193,7 +193,10 @@ impl<'a> Pass<'a> {
             let external = Self::external_slot(plan, id, row, &panels);
             let input = external.unwrap_or(Input::Slot(id));
             let value = pass.unknown(Form::Typed(row.ty), input);
-            if let Some(owner) = row.owner.filter(|_| external.is_none()) {
+            if let Some(owner) = row
+                .owner
+                .filter(|_| external.is_none() && plan.list_maximum(row.ty).is_none())
+            {
                 pass.owned_slots[plan.arm(owner).region.0 as usize].push(id);
             }
             pass.slots.push(Slot {
@@ -204,7 +207,11 @@ impl<'a> Pass<'a> {
             });
         }
         for row in plan.derives.iter() {
-            let value = pass.unknown(Form::Typed(row.ty), Input::PlanValue);
+            let value = Value::measured(
+                pass.graph.input(Input::PlanValue),
+                Form::Typed(row.ty),
+                Input::PlanValue,
+            );
             let steps = pass.graph.input(Input::PlanValue);
             pass.derives.push(Evaluation { value, steps });
         }
@@ -268,12 +275,14 @@ impl<'a> Pass<'a> {
                 },
             );
             let entry = &self.slots[i];
-            let initial = match entry.external {
-                Some(input) => self.graph.input(input),
-                None => output.value.size,
-            };
-            let size = self.graph.pair(Op::Maximum, initial, entry.writes);
-            self.graph.link(entry.value.size, size, entry.value.input);
+            if plan.list_maximum(row.ty).is_none() {
+                let initial = match entry.external {
+                    Some(input) => self.graph.input(input),
+                    None => output.value.size,
+                };
+                let size = self.graph.pair(Op::Maximum, initial, entry.writes);
+                self.graph.link(entry.value.size, size, entry.value.input);
+            }
             self.sites
                 .push((Site::State(slot), output.steps, scope.instances));
         }
@@ -650,6 +659,9 @@ impl<'a> Pass<'a> {
 
     fn record_write(&mut self, slot: SlotsId, value: Value) {
         let i = slot.0 as usize;
+        if self.plan.list_maximum(self.plan.slot(slot).ty).is_some() {
+            return;
+        }
         if self.collecting_writer_shapes {
             if self.slots[i].external.is_none() {
                 self.slots[i].writer_shape = Some(match self.slots[i].writer_shape {
@@ -698,7 +710,15 @@ impl<'a> Pass<'a> {
     }
 
     fn unknown(&mut self, form: Form, input: Input) -> Value {
-        Value::measured(self.graph.input(input), form, input)
+        let size = match form {
+            Form::Typed(ty) => self.plan.list_maximum(ty),
+            _ => None,
+        };
+        let size = match size {
+            Some(maximum) => self.graph.number(u64::from(maximum.get())),
+            None => self.graph.input(input),
+        };
+        Value::measured(size, form, input)
     }
 
     fn opaque(&mut self, input: Input) -> Value {
@@ -756,6 +776,15 @@ impl<'a> Pass<'a> {
     }
 
     fn project(&mut self, value: Value, form: Form) -> Value {
+        if let Form::Typed(ty) = form {
+            if let Some(maximum) = self.plan.list_maximum(ty) {
+                return Value::measured(
+                    self.graph.number(u64::from(maximum.get())),
+                    form,
+                    value.input,
+                );
+            }
+        }
         Value::measured(
             self.graph.project(value.size, value.input),
             form,

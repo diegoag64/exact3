@@ -99,12 +99,16 @@ pub(crate) fn specialize(
         return rust::specialize(compiled, map, app, &name.to_owned(), package)
             .map(|sha| Some(Input::Wasm(sha)));
     }
-    let at = compiled
+    let entry = compiled
         .resources
         .iter()
-        .find(|row| compiled.str(row.source) == name)
-        .map_or(name, |row| compiled.str(row.name));
+        .find(|row| compiled.str(row.source) == name);
+    let at = entry.map_or(name, |row| compiled.str(row.name));
     let diagnostic = |message: &str, fix: &str| {
+        let message = entry.map_or_else(
+            || message.into(),
+            |row| crate::list_maximum::without_carrier(compiled, row.ty, at, message),
+        );
         let mut d = diagnostic::refusal(
             diagnostic::STATIC,
             format!("App source {name} {message}"),

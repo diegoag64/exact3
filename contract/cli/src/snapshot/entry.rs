@@ -657,6 +657,9 @@ fn same_type(a: &TypeExpr, b: &TypeExpr) -> bool {
         (TypeExpr::Enum(a, _), TypeExpr::Enum(b, _)) => a == b,
         (TypeExpr::List(a, _), TypeExpr::List(b, _))
         | (TypeExpr::Option(a, _), TypeExpr::Option(b, _)) => same_type(a, b),
+        (TypeExpr::BoundedList(a, a_max, _), TypeExpr::BoundedList(b, b_max, _)) => {
+            a_max == b_max && same_type(a, b)
+        }
         _ => false,
     }
 }
@@ -714,18 +717,28 @@ fn preview(v: &Value, ty: &TypeExpr, file: &File, depth: usize) -> Result<Expr, 
                 .into(),
             span,
         ),
-        TypeExpr::List(inner, _) => Expr::Typed(
-            Box::new(Expr::List(
-                v.as_array()
-                    .ok_or_else(bad)?
-                    .iter()
-                    .map(|v| preview(v, inner, file, depth + 1))
-                    .collect::<Result<_, _>>()?,
+        TypeExpr::List(inner, _) | TypeExpr::BoundedList(inner, _, _) => {
+            let values = v.as_array().ok_or_else(bad)?;
+            if let TypeExpr::BoundedList(_, maximum, _) = ty {
+                if values.len() > maximum.get() as usize {
+                    return Err(format!(
+                        "list length {} exceeds the declared maximum {maximum}",
+                        values.len()
+                    ));
+                }
+            }
+            Expr::Typed(
+                Box::new(Expr::List(
+                    values
+                        .iter()
+                        .map(|v| preview(v, inner, file, depth + 1))
+                        .collect::<Result<_, _>>()?,
+                    span,
+                )),
+                ty.clone(),
                 span,
-            )),
-            ty.clone(),
-            span,
-        ),
+            )
+        }
         TypeExpr::Option(inner, _) => Expr::Typed(
             Box::new(if v.is_null() {
                 Expr::None(span)

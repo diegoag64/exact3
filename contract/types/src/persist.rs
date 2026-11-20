@@ -23,12 +23,12 @@ const SOURCE: &str = "keep app data in a source (a resource your data module ans
 fn refusal(state: &str, t: &Ty) -> Option<String> {
     let holds_action = |t: &Ty| match t {
         Ty::Action(_) => true,
-        Ty::Option(e) | Ty::List(e) => matches!(**e, Ty::Action(_)),
+        Ty::Option(e) | Ty::List(e) | Ty::BoundedList(e, _) => matches!(**e, Ty::Action(_)),
         _ => false,
     };
     Some(match t {
         t if scalar(t) => return None,
-        Ty::Option(e) | Ty::List(e) if scalar(e) => return None,
+        Ty::Option(e) | Ty::List(e) | Ty::BoundedList(e, _) if scalar(e) => return None,
         // `type-cannot-infer` already refuses a type nothing completes.
         t if !t.is_complete() => return None,
         t if holds_action(t) => format!(
@@ -39,7 +39,7 @@ fn refusal(state: &str, t: &Ty) -> Option<String> {
             "`{state}` holds a record (`{shape}`): {SOURCE}, or persist each setting the record \
              holds as a state of its own. {KEEPS}"
         ),
-        Ty::List(e) if matches!(**e, Ty::Record(_)) => {
+        Ty::List(e) | Ty::BoundedList(e, _) if matches!(**e, Ty::Record(_)) => {
             format!("`{state}` is a list of records (`{e}`), which is app data: {SOURCE}. {KEEPS}")
         }
         Ty::Unit => format!("`{state}` is `unit`: there is nothing to keep"),

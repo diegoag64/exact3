@@ -4,7 +4,7 @@
 
 use super::*;
 
-impl Parser {
+impl Parser<'_> {
     /// `sound "path"`: one WAV, which lowering reads and checks.
     pub(super) fn sound_decl(&mut self) -> R<SoundDecl> {
         let span = self.expect_word("sound")?;

@@ -5,7 +5,7 @@
 use super::{Parser, R};
 use crate::anatomy::PartDecl;
 
-impl Parser {
+impl Parser<'_> {
     /// `parts` and its block of parts.
     pub(super) fn parts_section(&mut self) -> R<Vec<PartDecl>> {
         let section = self.next().span;

@@ -229,7 +229,7 @@ impl Counts<'_> {
                 } => {
                     self.expr(list, scope, chosen);
                     let item = match infer(list, scope, self.shapes) {
-                        Ok(Ty::List(t)) => *t,
+                        Ok(Ty::List(t) | Ty::BoundedList(t, _)) => *t,
                         _ => Ty::Unknown,
                     };
                     let mut inner = scope.clone();

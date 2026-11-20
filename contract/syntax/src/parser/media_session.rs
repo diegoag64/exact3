@@ -27,7 +27,7 @@ const FIELDS: [&str; 6] = [
     "playbackState",
 ];
 
-impl Parser {
+impl Parser<'_> {
     /// The action, by `ACTIONS`' names, as a quoted string.
     fn media_action(&mut self) -> R<(String, Span)> {
         let at = self.peek().span;
