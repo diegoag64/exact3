@@ -528,7 +528,7 @@ fn begin(
     let closed = Arc::new(AtomicBool::new(false));
     let paint = hosts
         .carries_in_place_style("web")
-        .then(|| Arc::new(paint_requests::Ingress::default()));
+        .then(|| Arc::new(paint_requests::Ingress::new(app.as_deref())));
     let begun = Begun {
         app,
         verifier: None,

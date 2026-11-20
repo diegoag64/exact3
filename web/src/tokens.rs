@@ -52,6 +52,8 @@ pub struct Design {
     launched: (String, String),
     current: String,
     source: String,
+    imported: Arc<BTreeMap<PathBuf, String>>,
+    launched_imported: Arc<BTreeMap<PathBuf, String>>,
     shape: Option<Arc<Shape>>,
     launched_shape: Option<Arc<Shape>>,
     revision: Arc<()>,
@@ -69,6 +71,7 @@ mod corpus;
 pub struct SourceEdit {
     pub table: serde_json::Value,
     source: String,
+    imported: Arc<BTreeMap<PathBuf, String>>,
     shape: Option<Arc<Shape>>,
     paint: crate::paint_edit::Update,
     base: Arc<()>,
@@ -87,6 +90,22 @@ pub struct TokenEdit {
 
 impl Design {
     pub fn read(app: &Path) -> Result<Self, String> {
+        let app = app.canonicalize().map_err(|error| error.to_string())?;
+        let entry = app.join("app.contract");
+        let imported: Arc<BTreeMap<_, _>> = Arc::new(
+            contract::source_graph(&entry)
+                .sources
+                .into_iter()
+                .map(|source| source.path)
+                .filter(|path| {
+                    *path != entry
+                        && path.starts_with(&app)
+                        && path.extension().is_some_and(|ext| ext == "contract")
+                })
+                .map(|path| std::fs::read_to_string(&path).map(|text| (path, text)))
+                .collect::<Result<_, _>>()
+                .map_err(|error| format!("Read an imported source: {error}"))?,
+        );
         let current = match std::fs::read_to_string(app.join("app.forma")) {
             Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -95,12 +114,14 @@ impl Design {
         let source = std::fs::read_to_string(app.join("app.contract"))
             .map_err(|e| format!("Read the launched source: {e}; restore app.contract"))?;
         Ok(Self {
-            app: app.into(),
+            app,
             fragment: None,
             selection: false,
             launched: (current.clone(), source.clone()),
             current,
             source,
+            launched_imported: imported.clone(),
+            imported,
             shape: None,
             launched_shape: None,
             revision: Arc::new(()),
@@ -133,24 +154,31 @@ impl Design {
             install_ranges: true,
             ..Default::default()
         });
-        let result = with_edit_inputs(&self.app, &self.current, &self.source, |inputs| {
-            crate::build_for(
-                &crate::Build {
-                    app: self.app.clone(),
-                    out: out.into(),
-                    development: true,
-                    fragment: self.fragment.clone(),
-                },
-                None,
-                crate::ColdEntries::Automatic,
-                crate::drawing::Transport::Worker,
-                &mut census,
-                Some(inputs),
-            )
-        });
+        let result = with_edit_inputs(
+            &self.app,
+            &self.current,
+            &self.source,
+            &self.imported,
+            |inputs| {
+                crate::build_for(
+                    &crate::Build {
+                        app: self.app.clone(),
+                        out: out.into(),
+                        development: true,
+                        fragment: self.fragment.clone(),
+                    },
+                    None,
+                    crate::ColdEntries::Automatic,
+                    crate::drawing::Transport::Worker,
+                    &mut census,
+                    Some(inputs),
+                )
+            },
+        );
         if result.exit_code == 0 {
             self.launched.0.clone_from(&self.current);
             self.launched.1.clone_from(&self.source);
+            self.launched_imported.clone_from(&self.imported);
             self.shape = Some(Arc::new(take_shape(&mut census)));
             self.launched_shape.clone_from(&self.shape);
             if let Some(paint) = census.paint.take() {
@@ -163,6 +191,7 @@ impl Design {
         result
     }
     pub fn prepare(&self, name: &str, value: &str) -> Result<(String, serde_json::Value), String> {
+        self.check_imports()?;
         self.prepare_token_edit(name, value)
             .map(|edit| (edit.design, edit.table))
     }
@@ -185,6 +214,40 @@ impl Design {
     pub fn source(&self) -> &str {
         &self.source
     }
+    /// The directory and source preimages held by this publication.
+    pub fn app(&self) -> &Path {
+        &self.app
+    }
+    pub fn source_at(&self, path: &Path) -> Option<&str> {
+        if path == self.app.join("app.contract") {
+            return Some(&self.source);
+        }
+        self.imported.get(path).map(String::as_str)
+    }
+    pub fn source_overlays(&self) -> Vec<(PathBuf, String)> {
+        overlays(&self.app, &self.source, &self.imported)
+    }
+    /// Compile a replay candidate against the design accepted by this page.
+    pub fn with_held_design<T>(&self, compile: impl FnOnce() -> T) -> T {
+        let path = self.app.join("app.forma");
+        if contract::design_path(&self.app.join("app.contract")).as_ref() == Some(&path) {
+            contract::with_design_text(&path, self.current.clone(), compile)
+        } else {
+            compile()
+        }
+    }
+    pub fn check_imports(&self) -> Result<(), String> {
+        for (path, before) in self.imported.iter() {
+            if std::fs::read(path).ok().as_deref() != Some(before.as_bytes()) {
+                let name = path.strip_prefix(&self.app).unwrap_or(path);
+                return Err(format!(
+                    "{} changed since the page was published; reopen it before editing",
+                    name.display()
+                ));
+            }
+        }
+        Ok(())
+    }
     /// The development styles and sites of the page built from `edited`, refused unless its
     /// scripts, which render the live page, differ from the running page's only in those
     /// tables, so applying them in place leaves it as a rebuilt page would be.
@@ -193,14 +256,31 @@ impl Design {
             .map(|edit| edit.table)
     }
     pub fn prepare_source_edit(&self, edited: String) -> Result<SourceEdit, String> {
+        self.check_imports()?;
         self.prepare_checked_source_edit(edited, None)
     }
     pub fn prepare_checked_source_edit(
         &self,
         edited: String,
-        checked: Option<&crate::Compiled>,
+        checked: Option<&exact_session_host::CompiledStyle>,
     ) -> Result<SourceEdit, String> {
-        let (mut candidate, hash) = rebuilt(self, &edited, true, checked)?;
+        let mut imported = self.imported.clone();
+        let mut edited = edited;
+        if let Some(checked) =
+            checked.filter(|checked| checked.path != self.app.join("app.contract"))
+        {
+            let before = Arc::make_mut(&mut imported)
+                .get_mut(&checked.path)
+                .ok_or("The selected source is outside the published app; reopen the page")?;
+            *before = std::mem::replace(&mut edited, self.source.clone());
+        }
+        let (mut candidate, hash) = rebuilt(
+            self,
+            &edited,
+            &imported,
+            true,
+            checked.map(|checked| &checked.plan),
+        )?;
         let paint = candidate.paint.take().expect("source edit preparation");
         #[cfg(test)]
         let fallback = paint.fallback;
@@ -208,6 +288,7 @@ impl Design {
             return Ok(SourceEdit {
                 table: serde_json::json!({"styles":delta.styles,"sites":delta.shift,"inputs_sha256":hash}),
                 source: edited,
+                imported,
                 shape: None,
                 paint: paint.finish(&[]),
                 base: self.revision.clone(),
@@ -238,6 +319,7 @@ impl Design {
         Ok(SourceEdit {
             table: serde_json::json!({"styles":candidate.styles,"sites":candidate.sites,"inputs_sha256":hash}),
             source: edited,
+            imported,
             shape: self.shape.is_none().then(|| Arc::new(shape)),
             paint: paint.finish(&candidate.sites),
             base: self.revision.clone(),
@@ -248,6 +330,7 @@ impl Design {
     pub fn accept_source(&mut self, checked: SourceEdit) -> Result<(), String> {
         self.advance(&checked.base)?;
         self.source = checked.source;
+        self.imported = checked.imported;
         if let Some(shape) = checked.shape {
             self.shape = Some(shape);
         }
@@ -269,11 +352,12 @@ impl Design {
         if let Some(shape) = &self.shape {
             return Ok(shape.clone());
         }
-        let (mut original, _) = rebuilt(self, &self.source, false, None)?;
+        let (mut original, _) = rebuilt(self, &self.source, &self.imported, false, None)?;
         Ok(Arc::new(take_shape(&mut original)))
     }
     pub fn reset(&mut self) {
         (self.current, self.source) = self.launched.clone();
+        self.imported.clone_from(&self.launched_imported);
         self.shape.clone_from(&self.launched_shape);
         self.paint.clone_from(&self.launched_paint);
         self.make_current_paint_exclusive();
@@ -293,6 +377,7 @@ fn prepare_design(
     host: &Design,
     design: &str,
     source: &str,
+    imported: &BTreeMap<PathBuf, String>,
     census: &mut crate::census::Census,
     checked: Option<&crate::Compiled>,
 ) -> Result<crate::Prepared, Vec<exact_diag::Diagnostic>> {
@@ -303,22 +388,43 @@ fn prepare_design(
         development: true,
         fragment: host.fragment.clone(),
     };
-    with_edit_inputs(app, design, source, |inputs| {
+    with_edit_inputs(app, design, source, imported, |inputs| {
         crate::prepare_checked(&build, census, checked, Some(inputs))
     })
+}
+
+fn overlays(
+    app: &Path,
+    source: &str,
+    imported: &BTreeMap<PathBuf, String>,
+) -> Vec<(PathBuf, String)> {
+    std::iter::once((app.join("app.contract"), source.into()))
+        .chain(
+            imported
+                .iter()
+                .map(|(path, text)| (path.clone(), text.clone())),
+        )
+        .collect()
 }
 
 fn with_edit_inputs<T>(
     app: &Path,
     design: &str,
     source: &str,
+    imported: &BTreeMap<PathBuf, String>,
     prepare: impl FnOnce(crate::EditInputs<'_>) -> T,
 ) -> T {
     let entry = app.join("app.contract");
     let path = app.join("app.forma");
     let design = (contract::design_path(&entry).as_ref() == Some(&path)).then_some(design);
-    contract::with_contract_texts(vec![(entry, source.into())], || {
-        let prepare = || prepare(crate::EditInputs { source, design });
+    contract::with_contract_texts(overlays(app, source, imported), || {
+        let prepare = || {
+            prepare(crate::EditInputs {
+                source,
+                design,
+                imported,
+            })
+        };
         match design {
             Some(design) => contract::with_design_text(&path, design.into(), prepare),
             None => prepare(),
@@ -355,6 +461,7 @@ fn literal_token(design: &str, name: &str, next: &str) -> Option<()> {
 fn rebuilt(
     design: &Design,
     source: &str,
+    imported: &BTreeMap<PathBuf, String>,
     candidate: bool,
     checked: Option<&crate::Compiled>,
 ) -> Result<(crate::census::Census, String), String> {
@@ -370,16 +477,24 @@ fn rebuilt(
         seed: design.seed,
         ..Default::default()
     });
-    let prepared = prepare_design(&app, design, &design.current, source, &mut census, checked)
-        .map_err(|e| {
-            format!(
-                "{}; repair the source before editing",
-                e.iter()
-                    .map(|d| d.message.as_str())
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            )
-        })?;
+    let prepared = prepare_design(
+        &app,
+        design,
+        &design.current,
+        source,
+        imported,
+        &mut census,
+        checked,
+    )
+    .map_err(|e| {
+        format!(
+            "{}; repair the source before editing",
+            e.iter()
+                .map(|d| d.message.as_str())
+                .collect::<Vec<_>>()
+                .join("; ")
+        )
+    })?;
     Ok((census, prepared.inputs_sha256))
 }
 
@@ -405,7 +520,7 @@ fn edit_tokens(design: &Design, name: &str, value: &str) -> Result<TokenEdit, St
             "The page does not use app.forma; edit its selected design and reopen it".into(),
         );
     }
-    let texts = || vec![(entry.clone(), source.to_string())];
+    let texts = || design.source_overlays();
     let params = contract::with_contract_texts(texts(), || {
         contract::with_design_text(&path, before.into(), || {
             contract::forma_params::params_of(&app.join("app.contract"))
@@ -414,32 +529,21 @@ fn edit_tokens(design: &Design, name: &str, value: &str) -> Result<TokenEdit, St
     if params.failed {
         return Err("The launched app did not load; repair its source before editing".into());
     }
-    let parsed = exact_forma::parse(before)
-        .map_err(|e| format!("{name}: {e:?}; repair app.forma before editing it"))?;
-    let dial = parsed.dials.iter().find(|dial| dial.name.value == name);
-    let op = if let Some(dial) = dial {
-        if dial.range.is_none() && dial.kind != exact_forma::DialKind::Color && value != "inherit" {
-            return Err(format!(
-                "`{name}` needs a closed range. Declare `in low..high` in app.forma before authoring this dial."
-            ));
-        }
-        exact_forma::Op::SetDial {
-            name: name.into(),
-            value: value.into(),
-        }
-    } else {
-        exact_forma::Op::SetToken {
-            name: name.into(),
-            value: value.into(),
-            when: vec![],
-            at: None,
-            comment: None,
-        }
+    let vocab = contract_lower::forma_vocab();
+    let refused = |errors: Vec<exact_forma::Diagnostic>| {
+        errors
+            .into_iter()
+            .map(|error| error.message)
+            .collect::<Vec<_>>()
+            .join("\n")
     };
+    let names = exact_forma::EditNames::parse(before, &vocab).map_err(refused)?;
+    let target = names.resolve(name).map_err(refused)?;
+    let op = target.set(value).map_err(refused)?;
     let edit = exact_forma::apply_all_with(
         before,
         &[op],
-        &contract_lower::forma_vocab(),
+        &vocab,
         &params.folds(&path.to_string_lossy()),
     )
     .map_err(|e| format!("{name}: {e:?}; use a known token and its declared kind"))?;
@@ -449,23 +553,34 @@ fn edit_tokens(design: &Design, name: &str, value: &str) -> Result<TokenEdit, St
         current: design.paint.clone(),
         token: true,
         shift: design.paint.as_ref().and_then(|_| {
-            literal_token(before, name, value.trim())?;
+            if target.is_dial() {
+                return None;
+            }
+            literal_token(before, &target.name.value, value.trim())?;
             range_shift(before, &edit.text, true)
         }),
         #[cfg(test)]
         seed: design.seed,
         ..Default::default()
     });
-    let prepared =
-        prepare_design(&app, design, &edit.text, source, &mut census, None).map_err(|e| {
-            format!(
-                "{name}: {}; repair the design before editing",
-                e.iter()
-                    .map(|d| d.message.as_str())
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            )
-        })?;
+    let prepared = prepare_design(
+        &app,
+        design,
+        &edit.text,
+        source,
+        &design.imported,
+        &mut census,
+        None,
+    )
+    .map_err(|e| {
+        format!(
+            "{name}: {}; repair the design before editing",
+            e.iter()
+                .map(|d| d.message.as_str())
+                .collect::<Vec<_>>()
+                .join("; ")
+        )
+    })?;
     let paint = census.paint.take().expect("token edit preparation");
     #[cfg(test)]
     let fallback = paint.fallback;
@@ -514,7 +629,7 @@ fn edit_tokens(design: &Design, name: &str, value: &str) -> Result<TokenEdit, St
     // Keep the comparison with the launched page and require full preparation there.
     let paint = if original.same_scripts(&edited) {
         paint.finish(&census.sites)
-    } else if dial.is_some() {
+    } else if target.is_dial() {
         return Err(format!(
             "`{name}` changes the running page beyond its style table. Author the dial in app.forma and reopen the page."
         ));

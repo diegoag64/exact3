@@ -191,6 +191,9 @@ async function controls(env) {
   const [accent, radius, opacity, shadow, size] = steps;
   await inStarter(temp, env, profiles.unthrottled, async (app, browser) => {
     const { page } = browser;
+    await sameSourceAfterRefusal(app, env, browser, {
+      id: 'author-accent', node: 'starter-primary', property: 'color', file: 'app.contract',
+    }, '#335577', /binds .*color.*control\.accent/);
     const design = source(app, 'app.forma');
     const at = await frame(page);
     const staged = join(app, 'app.forma.edit');

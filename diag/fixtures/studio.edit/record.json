@@ -21,7 +21,7 @@
   "host_fact": null,
   "id": "studio.edit",
   "lost": "Nothing ran.",
-  "message": "Design([Diagnostic { id: \"forma-edit\", message: \"no token `absent`\", line: 1, col: 1 }])",
+  "message": "Design([Diagnostic { id: \"forma-edit\", message: \"no token or dial `absent`; use its declared name\", line: 1, col: 1 }])",
   "range": null,
   "related": [],
   "severity": "error"

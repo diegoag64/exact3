@@ -650,6 +650,8 @@ const KEYWORDS: &[&str] = &[
 ];
 
 mod batch;
+mod declarations;
+pub use declarations::{Declaration, EditNames};
 mod params;
 
 /// The design's lines, which an edit splices.

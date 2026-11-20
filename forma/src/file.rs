@@ -1,5 +1,5 @@
 //! Checked token edits shared by development hosts and the command's journaled writer.
-use crate::{Diagnostic, Edited, Op, Vocab};
+use crate::{Diagnostic, EditNames, Edited, Vocab};
 use std::io::Write;
 use std::path::Path;
 
@@ -48,13 +48,11 @@ pub fn set_token_file_with<E>(
 ) -> Result<FileEdit, FileError<E>> {
     let before = std::fs::read_to_string(path)
         .map_err(|e| FileError::File(format!("{}: {e}; read a design file", path.display())))?;
-    let op = Op::SetToken {
-        name: name.into(),
-        value: value.into(),
-        when: vec![],
-        at: None,
-        comment: None,
-    };
+    let names = EditNames::parse(&before, vocab).map_err(FileError::Design)?;
+    let op = names
+        .resolve(name)
+        .and_then(|target| target.set(value))
+        .map_err(FileError::Design)?;
     let edited = crate::apply_all_with(&before, &[op], vocab, params).map_err(FileError::Design)?;
     let diff = if edited.text == before {
         String::new()

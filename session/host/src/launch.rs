@@ -26,9 +26,15 @@ pub trait InPlaceStyle: Host {
 pub struct CheckedStyle<'a> {
     pub before: &'a str,
     pub after: &'a str,
-    pub compiled: &'a (exact_plan::Plan, contract::SourceMap),
+    pub compiled: &'a CompiledStyle,
     /// At the document boundary, claim publication if a newer value has not superseded it.
     pub claim: &'a dyn Fn() -> bool,
+}
+
+/// The candidate compilation and the authored file changed by it.
+pub struct CompiledStyle {
+    pub path: std::path::PathBuf,
+    pub plan: (exact_plan::Plan, contract::SourceMap),
 }
 
 pub struct CheckedToken<'a> {

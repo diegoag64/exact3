@@ -1602,7 +1602,7 @@ Failing input:
 
 Its record:
   error[studio.edit] finding: Board edit refusal
-    Design([Diagnostic { id: "forma-edit", message: "no token `absent`", line: 1, col: 1 }])
+    Design([Diagnostic { id: "forma-edit", message: "no token or dial `absent`; use its declared name", line: 1, col: 1 }])
     lost      Nothing ran.
     fix       Name a token the design declares, with a value of its kind: exact help 'studio edit' [a step to complete]
     doc       diag/REFERENCE.md#studio.edit

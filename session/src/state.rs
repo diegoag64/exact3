@@ -275,6 +275,27 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             .then(|| op.clone());
         let read = |path: &PathBuf| std::fs::read(path).unwrap_or_default();
         let file = self.design.as_ref().filter(|_| edit).map(read);
+        if let (Op::Sync(Question::SetToken { name, value }), Some(bytes)) = (&op, &file) {
+            let text = std::str::from_utf8(bytes).map_err(|error| {
+                Refused::new(
+                    Code::EditRefused,
+                    format!("Read app.forma as UTF-8: {error}"),
+                )
+            })?;
+            exact_forma::EditNames::parse(text, &contract_lower::forma_vocab())
+                .and_then(|names| names.resolve(name).and_then(|target| target.set(value)))
+                .map_err(|errors| {
+                    Refused::new(
+                        Code::EditRefused,
+                        errors
+                            .into_iter()
+                            .map(|error| error.message)
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                    )
+                })?;
+        }
+
         let mut reply = None;
         let answer = match op {
             Op::Selection { query, .. } => return Ok(Answer::Selection(self.select(query))),
@@ -693,7 +714,10 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                 "the session acts for no app directory, so it holds no source to edit",
             );
         };
-        let edit = match crate::edit::check(&app, test_id, property, value) {
+        let edit = match crate::edit::check(&app, test_id, property, value).and_then(|edit| {
+            edit.entry_only()?;
+            Ok(edit)
+        }) {
             Ok(edit) => edit,
             Err(r) => return refused(matches!(r, crate::edit::Refusal::Target(_)), r.message()),
         };

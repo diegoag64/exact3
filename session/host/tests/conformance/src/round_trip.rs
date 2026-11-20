@@ -118,10 +118,20 @@ impl<H: Host> Run<'_, '_, H> {
             self.step = step.into();
             let before = (self.seen(), self.at, self.requests());
             let answered = self.send(edit(name, value));
-            let (name, value) = (name.into(), value.into());
-            let Said::Verdict(_) = self.said(Op::Sync(Question::SetToken { name, value })) else {
-                return Err(format!("the reference took the edit at `{step}`"));
-            };
+            match self.reference.call(Op::Sync(Question::SetToken {
+                name: name.into(),
+                value: value.into(),
+            })) {
+                Ok(Said::Verdict(Verdict::AppRefused)) => {}
+                Err(refused)
+                    if refused.code == exact_session::api::Code::EditRefused
+                        && refused.message.contains(name) => {}
+                other => {
+                    return Err(format!(
+                        "the reference did not refuse the edit at `{step}`: {other:?}"
+                    ))
+                }
+            }
             match answered {
                 Err(d) if d.id == "session.refused" => {}
                 other => self.fail("refused", other, "refused as the engine refuses it"),

@@ -260,6 +260,8 @@ pub enum Code {
     NoHost,
     /// A host is opening, or the handle does not belong to this session.
     Busy,
+    /// A checked edit could not identify its declaration.
+    EditRefused,
 }
 
 /// The id of a checkpoint: `turns` journal entries that moved the session, whose digest is

@@ -615,6 +615,10 @@ fn seeded_short_preparation_skips_a_changed_node_table() {
     let first = nodes[1].order;
     nodes[1].order = nodes[2].order;
     nodes[2].order = first;
+    let checked = exact_session_host::CompiledStyle {
+        path: entry.canonicalize().unwrap(),
+        plan: checked,
+    };
     let mut full = fast.clone();
     full.paint = None;
     let why = full

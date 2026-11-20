@@ -1,10 +1,13 @@
 //! One session's newest contiguous edit of a declaration (LLP 1172.020 E4).
 use crate::{api::Op, Msg};
 use exact_session_host::Record;
-use std::sync::{
-    atomic::{AtomicU8, Ordering},
-    mpsc::{SendError, Sender},
-    Arc, Mutex, Weak,
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicU8, Ordering},
+        mpsc::{SendError, Sender},
+        Arc, Mutex, Weak,
+    },
 };
 
 const PREPARING: u8 = 0;
@@ -39,50 +42,119 @@ struct Request {
 #[derive(PartialEq, Eq)]
 enum Target {
     Style(String, String),
-    Design(String),
+    Design(PathBuf, contract_syntax::Span),
 }
 
-impl Target {
-    fn offered(record: &Record) -> Option<Self> {
+#[derive(Default)]
+struct Queue {
+    previous: Option<Request>,
+    design: Option<(PathBuf, exact_forma::EditNames)>,
+    #[cfg(test)]
+    reads: usize,
+    #[cfg(test)]
+    resolutions: usize,
+    #[cfg(test)]
+    supersessions: usize,
+}
+
+impl Queue {
+    fn offered(&mut self, app: Option<&Path>, host: &str, record: &Record) -> Option<Target> {
         match record {
             Record::SetStyle {
                 test_id,
                 property,
                 value,
             } if crate::edit::valid_offer(property, value) => {
-                Some(Self::Style(test_id.clone(), property.clone()))
+                self.design = None;
+                Some(Target::Style(test_id.clone(), property.clone()))
             }
             Record::SetToken { name, value }
                 if !value.trim().is_empty() && !value.contains(['\n', '\r']) =>
             {
-                Some(Self::Design(name.clone()))
+                if self
+                    .previous
+                    .as_ref()
+                    .is_none_or(|prior| prior.host != host || prior.permit.strong_count() == 0)
+                {
+                    self.design = None;
+                }
+                self.declaration(app?, name)
             }
             _ => None,
         }
+    }
+
+    fn declaration(&mut self, app: &Path, name: &str) -> Option<Target> {
+        if self.design.is_none() {
+            let path = app.join("app.forma");
+            if contract::design_path(&app.join("app.contract")).as_ref() != Some(&path) {
+                return None;
+            }
+            #[cfg(test)]
+            {
+                self.reads += 1;
+            }
+            let text = std::fs::read_to_string(&path).ok()?;
+            let names =
+                exact_forma::EditNames::parse(&text, &contract_lower::forma_vocab()).ok()?;
+            self.design = Some((path, names));
+        }
+        let (path, names) = self.design.as_ref()?;
+        #[cfg(test)]
+        {
+            self.resolutions += 1;
+        }
+        let name = &names.resolve(name).ok()?.name;
+        let span = contract_syntax::Span {
+            line: name.line,
+            col: name.col,
+            end_col: name.col + name.value.len() as u32,
+            source_id: 0,
+        };
+        Some(Target::Design(path.clone(), span))
+    }
+
+    fn barrier(&mut self) {
+        self.previous = None;
+        self.design = None;
     }
 }
 
 /// Ingress orders matching calls before it posts them to the actor. Another
 /// operation ends the run, so an intervening observation keeps its meaning.
-#[derive(Default)]
-pub(crate) struct Ingress(Mutex<Option<Request>>);
+pub(crate) struct Ingress {
+    app: Option<PathBuf>,
+    queue: Mutex<Queue>,
+}
 
 impl Ingress {
+    pub fn new(app: Option<&Path>) -> Self {
+        Self {
+            app: app.map(Path::to_path_buf),
+            queue: Mutex::new(Queue::default()),
+        }
+    }
+
     pub fn send(&self, actor: &Sender<Msg>, call: Msg) -> Result<(), SendError<Msg>> {
-        let mut previous = self.0.lock().expect("paint request ingress");
+        let mut queue = self.queue.lock().expect("paint request ingress");
         if let Msg::Call(sequence, Ok(Op::Host { host, record }), reply) = &call {
             if host.split('#').next() == Some("web") {
                 if let Ok(record) = serde_json::from_value::<Record>(record.clone()) {
-                    if let Some(target) = Target::offered(&record) {
-                        if let Some(prior) = previous
+                    if let Some(target) = queue.offered(self.app.as_deref(), host, &record) {
+                        if let Some(prior) = queue
+                            .previous
                             .as_ref()
                             .filter(|prior| prior.host == *host && prior.target == target)
                             .and_then(|prior| prior.permit.upgrade())
                         {
+                            #[cfg(test)]
+                            {
+                                queue.supersessions += 1;
+                            }
                             prior.change(SUPERSEDED);
                         }
                         let permit = Arc::new(Permit::default());
-                        *previous = Some(Request {
+                        queue.previous = Some(Request {
                             host: host.clone(),
                             target,
                             permit: Arc::downgrade(&permit),
@@ -98,12 +170,12 @@ impl Ingress {
                 }
             }
         }
-        *previous = None;
+        queue.barrier();
         actor.send(call)
     }
 
     pub fn barrier(&self) {
-        *self.0.lock().expect("paint request ingress") = None;
+        self.queue.lock().expect("paint request ingress").barrier();
     }
 }
 
@@ -125,15 +197,48 @@ mod tests {
         }
     }
 
-    fn check(seed: bool, property: Option<&str>, value: &str) -> Result<(), &'static str> {
+    #[derive(Clone, Copy)]
+    enum Seed {
+        None,
+        Barrier,
+        ReadEveryOffer,
+    }
+
+    struct Design(PathBuf);
+    impl Drop for Design {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    fn check(
+        seed: Seed,
+        property: Option<&str>,
+        value: &str,
+        names: [&str; 2],
+    ) -> Result<(), &'static str> {
         for count in [8, 64, 512] {
+            let dir = std::env::temp_dir().join(format!(
+                "exact-scrub-{}-{}-{count}",
+                std::process::id(),
+                std::thread::current().name().unwrap()
+            ));
+            std::fs::create_dir(&dir).unwrap();
+            let app = Design(dir);
+            let mut design = "forma scrub\n\ntheme\n  one = #223344\n  two = #334455\n  -exact-secondary-label = #445566 scheme=fixed\n".to_owned();
+            for i in 0..count {
+                design.push_str(&format!("  retained.token{i} = #111111\n"));
+            }
+            std::fs::write(app.0.join("app.forma"), design).unwrap();
             let start = std::time::Instant::now();
-            let queue = Ingress::default();
+            let queue = Ingress::new(Some(&app.0));
             let (actor, received) = std::sync::mpsc::channel();
             let (reply, _) = std::sync::mpsc::channel::<Reply>();
             let send = |target, property| {
-                if seed {
-                    queue.barrier();
+                match seed {
+                    Seed::None => {}
+                    Seed::Barrier => queue.barrier(),
+                    Seed::ReadEveryOffer => queue.queue.lock().unwrap().design = None,
                 }
                 let op = offer(target, property, value);
                 assert!(queue
@@ -144,27 +249,39 @@ mod tests {
                     _ => panic!("valid edit enters the queue"),
                 }
             };
-            let first = send("one", property);
+            let first = send(names[0], property);
             assert!(first.publish());
-            let queued: Vec<_> = (0..count).map(|_| send("one", property)).collect();
+            let queued: Vec<_> = (0..count)
+                .map(|i| send(names[i % names.len()], property))
+                .collect();
             let last = queued.last().unwrap();
             let preparing = queued.iter().filter(|permit| !permit.superseded()).count();
             if preparing != 1 {
                 return Err("more than one queued value was admitted to compilation");
             }
+            let (reads, resolutions, supersessions) = {
+                let queue = queue.queue.lock().unwrap();
+                (queue.reads, queue.resolutions, queue.supersessions)
+            };
+            if reads > usize::from(property.is_none()) {
+                return Err("more than one design snapshot was read");
+            }
+            assert_eq!(reads, usize::from(property.is_none()));
+            assert_eq!(resolutions, usize::from(property.is_none()) * (count + 1));
+            assert_eq!(supersessions, count);
             assert!(!queued[0].publish());
             assert!(last.publish());
             assert!(!first.superseded());
             eprintln!(
-                "{property:?} {value}: {count} queued, {preparing} eligible, 2 publication claims, {} µs",
+                "{property:?} {value}: {count} queued, {preparing} eligible, {reads} design reads, {resolutions} resolutions, {supersessions} supersession attempts, 2 publication claims, {} µs",
                 start.elapsed().as_micros(),
             );
-            let before_read = send("one", property);
+            let before_read = send(names[0], property);
             assert!(queue
                 .send(&actor, Msg::Call(2, Ok(Op::Url), reply.clone()))
                 .is_ok());
             assert!(matches!(received.recv().unwrap(), Msg::Call(..)));
-            let after_read = send("one", property);
+            let after_read = send(names[0], property);
             let different_target = send("two", property);
             assert!(
                 !before_read.superseded()
@@ -185,11 +302,24 @@ mod tests {
             (None, "light-dark(#245f93, #8ec8fa)"),
             (None, "12px"),
         ] {
-            assert_eq!(check(false, property, value), Ok(()));
+            assert_eq!(check(Seed::None, property, value, ["one"; 2]), Ok(()));
             assert_eq!(
-                check(true, property, value),
+                check(Seed::Barrier, property, value, ["one"; 2]),
                 Err("more than one queued value was admitted to compilation")
             );
         }
+    }
+    #[test]
+    fn seeded_token_spellings_coalesce_by_declaration() {
+        let aliases = ["secondary-label", "-exact-secondary-label"];
+        assert_eq!(check(Seed::None, None, "#335577", aliases), Ok(()));
+        assert_eq!(
+            check(Seed::Barrier, None, "#335577", aliases),
+            Err("more than one queued value was admitted to compilation")
+        );
+        assert_eq!(
+            check(Seed::ReadEveryOffer, None, "#335577", aliases),
+            Err("more than one design snapshot was read")
+        );
     }
 }

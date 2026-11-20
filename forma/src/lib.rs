@@ -45,7 +45,9 @@ pub use check::{Checked, MAX_TUPLES};
 pub use component::{Component, Param};
 pub use css::{MAX_VALUE_BYTES, MAX_VALUE_DEPTH};
 mod file;
-pub use edit::{apply, apply_all, apply_all_with, undo, Edited, Op, WhenLine};
+pub use edit::{
+    apply, apply_all, apply_all_with, undo, Declaration, EditNames, Edited, Op, WhenLine,
+};
 pub use file::{set_token_file, set_token_file_with, write_file, FileEdit, FileError};
 pub use fmt::format;
 pub use fold::{FoldError, Folded, Half, Host};

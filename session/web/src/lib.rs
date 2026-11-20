@@ -359,28 +359,42 @@ impl Host for Web {
             value,
         } = &record
         {
-            let beginning = exact_static_web::edit_timing::start();
-            match exact_session::edit::apply(self.design.source(), test_id, property, value) {
-                Ok((text, _)) => {
-                    if beginning.is_some() {
-                        exact_static_web::edit_timing::finish(
-                            beginning,
-                            "locate source literal",
-                            serde_json::json!({"source_bytes":text.len()}),
-                        );
-                    }
-                    return self.answer_edit(record, Candidate::Source(text, None));
-                }
+            let overlays = self.design.source_overlays();
+            let edit = match exact_session::edit::locate_in(
+                self.design.app(),
+                test_id,
+                property,
+                value,
+                &overlays,
+            ) {
+                Ok(edit) => edit,
                 Err(r) => {
-                    let id = match r {
-                        exact_session::edit::Refusal::Target(_) => {
-                            exact_diag::ids::SESSION_NO_TARGET
-                        }
-                        _ => exact_diag::ids::SESSION_REFUSED,
+                    let id = if matches!(r, exact_session::edit::Refusal::Target(_)) {
+                        exact_diag::ids::SESSION_NO_TARGET
+                    } else {
+                        exact_diag::ids::SESSION_REFUSED
                     };
                     return self.refused(id, r.message().into());
                 }
-            }
+            };
+            let compiled = self
+                .design
+                .with_held_design(|| exact_session::edit::mapped(&edit));
+            let compiled = match compiled {
+                Ok(compiled) => compiled,
+                Err(error) => {
+                    return self.refused(exact_diag::ids::SESSION_REFUSED, error.to_string())
+                }
+            };
+            return self.answer_style(
+                record,
+                exact_session_host::CheckedStyle {
+                    before: &edit.before,
+                    after: &edit.after,
+                    compiled: &compiled,
+                    claim: &|| true,
+                },
+            );
         }
         self.answer_edit(record, Candidate::Replay)
     }
@@ -391,7 +405,10 @@ impl exact_session_host::InPlaceStyle for Web {
         record: Record,
         source: exact_session_host::CheckedStyle<'_>,
     ) -> Answer {
-        if source.before != self.design.source() {
+        if let Err(error) = self.design.check_imports() {
+            return self.refused_for(exact_diag::ids::SESSION_REFUSED, error, "set-style");
+        }
+        if Some(source.before) != self.design.source_at(&source.compiled.path) {
             return self.refused_for(
                 exact_diag::ids::SESSION_REFUSED,
                 "The app source changed since the page was published; reopen it before editing"
@@ -399,10 +416,7 @@ impl exact_session_host::InPlaceStyle for Web {
                 "set-style",
             );
         }
-        self.answer_edit(
-            record,
-            Candidate::Source(source.after.to_owned(), Some(source)),
-        )
+        self.answer_style(record, source)
     }
 
     fn send_token(
@@ -410,10 +424,33 @@ impl exact_session_host::InPlaceStyle for Web {
         record: Record,
         checked: exact_session_host::CheckedToken<'_>,
     ) -> Answer {
+        if let Err(error) = self.design.check_imports() {
+            return self.refused_for(exact_diag::ids::SESSION_REFUSED, error, "set-token");
+        }
         self.answer_edit(record, Candidate::Design(checked))
     }
 }
 impl Web {
+    fn answer_style(
+        &mut self,
+        record: Record,
+        source: exact_session_host::CheckedStyle<'_>,
+    ) -> Answer {
+        let path = &source.compiled.path;
+        let file = path
+            .strip_prefix(self.design.app())
+            .unwrap_or(path)
+            .to_string_lossy();
+        let input = exact_session_host::BuildInput::changed(&file, source.before, source.after);
+        let answer = self.answer_edit(
+            record,
+            Candidate::Source(source.after.to_owned(), Some(source)),
+        );
+        if matches!(answer.result, Ok(Answered::StyleSet(_))) {
+            self.build.steps[0].inputs = input.into_iter().collect();
+        }
+        answer
+    }
     fn answer_edit(&mut self, record: Record, candidate: Candidate<'_>) -> Answer {
         match self.exchange(&record, candidate) {
             Ok(answer) => {

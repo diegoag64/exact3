@@ -13,6 +13,7 @@ contract = { path = "../contract/cli" }
 contract-lower = { path = "../contract/lower" }
 contract-syntax = { path = "../contract/syntax" }
 exact-diag = { path = "../diag" }
+exact-forma = { path = "../forma" }
 exact-engine-api = { path = "../engine/api" }
 exact-engine-calls = { path = "../engine/calls" }
 exact-engine-carrier = { path = "../engine/carrier" }

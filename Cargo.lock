@@ -1229,6 +1229,7 @@ dependencies = [
  "exact-engine-carrier",
  "exact-engine-interim",
  "exact-engine-slice",
+ "exact-forma",
  "exact-kernel",
  "exact-location",
  "exact-op",

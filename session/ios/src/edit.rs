@@ -1,5 +1,5 @@
 use super::*;
-use exact_session::edit::{apply_with_span, Refusal};
+use exact_session::edit::{locate_in, Refusal};
 #[cfg(test)]
 use exact_session_host::Verdict;
 use exact_session_host::{Applied, BuildInput, ReplayDrafts, StagedStyle, StyleAccepted};
@@ -114,7 +114,18 @@ impl Ios {
                 ));
             }
         }
-        let (text, _, at) = apply_with_span(&before, test_id, property, value).map_err(|r| {
+        let result = locate_in(
+            source.parent().expect("private app directory"),
+            test_id,
+            property,
+            value,
+            &[(source.clone(), before.clone())],
+        )
+        .and_then(|edit| {
+            edit.entry_only()?;
+            Ok(edit)
+        });
+        let edit = result.map_err(|r| {
             let id = if matches!(r, Refusal::Target(_)) {
                 ids::SESSION_NO_TARGET
             } else {
@@ -122,6 +133,7 @@ impl Ios {
             };
             edit_refusal(id, r.message())
         })?;
+        let (text, at) = (edit.after, edit.at);
         #[cfg(test)]
         self.count_edit_work("builds", 1);
         let change = (before != text).then(|| BuildInput {

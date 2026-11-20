@@ -180,7 +180,7 @@ fn refused(r: Refused) -> Diagnostic {
         Code::Missed => ids::SESSION_WAIT_MISSED,
         Code::UnknownCheckpoint => ids::SESSION_UNKNOWN_CHECKPOINT,
         Code::NotReproduced => ids::SESSION_NOT_REPRODUCED,
-        Code::Busy => ids::SESSION_REFUSED,
+        Code::Busy | Code::EditRefused => ids::SESSION_REFUSED,
         Code::NoHost => ids::CLI_HOST_UNSUPPORTED,
         Code::OutOfOrder | Code::Malformed => return internal(&r.message),
     };

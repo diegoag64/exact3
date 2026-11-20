@@ -10,7 +10,7 @@
 use exact_diag::{ids, Applicability, Fix, Id};
 use exact_engine_api::{Acknowledgement, Answered as Asked, Event, Question};
 use exact_scene::Snapshot;
-use exact_session::api::{Answer as Said, Code, Op, Refused};
+use exact_session::api::{Answer as Said, Code, Op};
 use exact_session::client::Client;
 use exact_session_host::{About, Answer, Answered, Diagnostic, Host, Record, Revisions};
 use exact_session_host::{Applied, Through, ENGINE};
@@ -76,12 +76,16 @@ impl Interim {
         })
     }
 
-    /// One request; a refusal is the session closed, or else the interim's own defect.
+    /// Carry the session's checked-edit refusals across the host boundary.
     fn call(&self, op: Op) -> Done<Said> {
-        let closed = |r: &Refused| (r.code == Code::Closed) as usize;
-        let id = |r: &Refused| [ids::CLI_INTERNAL, ids::SESSION_NOT_RUNNING][closed(r)];
-        let refused = |r: Refused| explained(id(&r), r.message);
-        self.client.call(op).map_err(refused)
+        self.client.call(op).map_err(|refused| {
+            let id = match refused.code {
+                Code::Closed => ids::SESSION_NOT_RUNNING,
+                Code::EditRefused => ids::SESSION_REFUSED,
+                _ => ids::CLI_INTERNAL,
+            };
+            explained(id, refused.message)
+        })
     }
 
     fn ask(&self, question: Question) -> Done<Asked> {
@@ -293,7 +297,11 @@ impl Interim {
     /// journal replayed through the same records, each presented as it ends. The copy's
     /// source holds every typed edit, so the replay sends none again.
     fn styled(&mut self, test_id: &str, property: &str, value: &str) -> Done<Answered> {
-        let edit = exact_session::edit::check(&self.copy, test_id, property, value);
+        let edit =
+            exact_session::edit::check(&self.copy, test_id, property, value).and_then(|edit| {
+                edit.entry_only()?;
+                Ok(edit)
+            });
         let edit = edit.map_err(|r| {
             let target = matches!(r, exact_session::edit::Refusal::Target(_));
             explained(

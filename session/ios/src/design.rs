@@ -21,19 +21,26 @@ pub fn prepare(
     if params.failed {
         return Err("restore the launched source before editing its design".into());
     }
+    let vocab = contract_lower::forma_vocab();
+    let refused = |errors: Vec<exact_forma::Diagnostic>| {
+        errors
+            .into_iter()
+            .map(|error| error.message)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let names = exact_forma::EditNames::parse(&before, &vocab).map_err(refused)?;
+    let op = names
+        .resolve(name)
+        .and_then(|target| target.set(value))
+        .map_err(refused)?;
     let edited = exact_forma::apply_all_with(
         &before,
-        &[exact_forma::Op::SetToken {
-            name: name.into(),
-            value: value.into(),
-            when: vec![],
-            at: None,
-            comment: None,
-        }],
-        &contract_lower::forma_vocab(),
+        &[op],
+        &vocab,
         &params.folds(&design.to_string_lossy()),
     )
-    .map_err(|e| format!("{name}: {e:?}; use the token's declared kind"))?;
+    .map_err(|e| format!("{name}: {e:?}; use the declaration's kind"))?;
     let fold = |text: &str| {
         contract::forma_params::fold_with(
             text,

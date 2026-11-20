@@ -265,6 +265,7 @@ type Compiled = (exact_plan::Plan, contract::SourceMap);
 pub(crate) struct EditInputs<'a> {
     source: &'a str,
     design: Option<&'a str>,
+    imported: &'a BTreeMap<PathBuf, String>,
 }
 
 pub(crate) fn prepare_checked(
@@ -503,7 +504,14 @@ fn prepare_inner(
             editable_inputs.insert(name);
             edited.as_ref().and_then(|edit| edit.design)
         } else {
-            None
+            edited.as_ref().and_then(|edit| {
+                let text = edit.imported.get(path).or_else(|| {
+                    let canonical = path.canonicalize().ok()?;
+                    edit.imported.get(&canonical)
+                })?;
+                editable_inputs.insert(name);
+                Some(text.as_str())
+            })
         };
         let bytes = staged
             .map_or_else(|| std::fs::read(path), |text| Ok(text.as_bytes().to_vec()))

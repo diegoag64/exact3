@@ -77,3 +77,42 @@ fn a_concurrent_edit_is_preserved_for_changed_and_unchanged_values() {
         assert!(!file.0.with_extension("forma.edit").exists());
     }
 }
+
+#[test]
+fn seeded_ambiguous_role_writer_names_both_declarations() {
+    let file = File::new();
+    let design = "forma example\n\ndials\n  secondary-label: color = #111111\n\ntheme\n  -exact-secondary-label = #222222 scheme=fixed\n";
+    std::fs::write(&file.0, design).unwrap();
+    let vocab = Vocab {
+        roles: vec![exact_forma::Role {
+            name: "secondary-label".into(),
+            system: false,
+            fallback: ["#111111".into(), "#eeeeee".into()],
+            accent: false,
+        }],
+        ..Default::default()
+    };
+    let names = exact_forma::EditNames::parse(design, &vocab).unwrap();
+    assert_eq!(names.resolve("dial:secondary-label").unwrap().name.line, 4);
+    assert_eq!(
+        names
+            .resolve("token:-exact-secondary-label")
+            .unwrap()
+            .name
+            .line,
+        7
+    );
+    assert_eq!(
+        names.resolve("-exact-secondary-label").unwrap().name.line,
+        7
+    );
+    let result = set_token_file(&file.0, "secondary-label", "#335577", &vocab, |_| {
+        panic!("ambiguous declarations must refuse before the host check")
+    });
+    let reason = result.unwrap_err();
+    assert!(
+        reason.contains("ambiguous") && reason.contains("line 4") && reason.contains("line 7"),
+        "{reason}"
+    );
+    assert_eq!(file.read(), design);
+}
