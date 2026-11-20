@@ -325,7 +325,7 @@ inputs, its package and blocking dependency closure, its copy source, and every
 workspace control file and undeclared non-prose input, together with `prepare`,
 `check`, the unit budget, `rustc -V`, `bun --version`, OS name and version, architecture and, on
 macOS, both lines of `xcodebuild -version` or `absent`; `"."` includes the whole tree.
-The gate's key component is the compatibility version `unit-inputs-v9`.
+The gate's key component is the compatibility version `unit-inputs-v12`.
 The blocking compatibility check fingerprints the named key, projection,
 command execution, admission and limit source items. Bump the version and
 record the new digest when a passing receipt changes meaning. Restate the
@@ -462,10 +462,12 @@ exit status and `passed` reflect those checks. Unit and generator commands
 wait for qualification, and the preview writes no unit receipts. When there is
 a qualification for the same base and tree, the preview displays its recorded
 processor confirmations and stale readings in `budget_misses`. Queue
-qualification preserves those readings when it reuses their receipts. The queue
-and previews print a line on stderr for each declared unit whose processor
-reading exceeds three times its declared figure, with the command to measure
-that unit again. Run each step from the branch's warm checkout with current
+qualification preserves those readings when it reuses their receipts. Previews
+and submissions with commands to run print a line on stderr for each declared
+unit whose processor reading exceeds three times its declared figure, with
+the command to measure that unit again. A landing that reuses every receipt
+keeps those readings in its verdict and prints the landing line alone.
+Run each step from the branch's warm checkout with current
 `main` merged in.
 
 ```sh
@@ -529,8 +531,22 @@ records build seconds, test seconds, commands run and unit rows reused.
 Queue `phase_seconds` separates authorization, merge, integration and gate.
 The submission verdict also includes the final ref update.
 The qualification record is written once, before main moves, with `wall_ms`
-measured up to that write. A landing prints wall time through the ref update
-and units run and reused to stderr. Nothing pushes.
+measured up to that write. The landing line on stderr divides the queue run
+into gate and integration, and push. Push measures the local ref update.
+Gate and integration covers the rest of the run, including admission, merge,
+worktree setup and cleanup, the gate, writing the record and handling the
+lease. A busy lease refuses the submission immediately. The queue binary's
+build and startup precede the clock. Printing follows it.
+
+When units run, stderr also lists up to three units by combined step wall
+time, including any confirmation. Prerequisite steps (`prerequisite_steps_ms`)
+count the full wall time of steps that precede the check and use the build
+allowance. A `prepare` of `cargo build && sleep 1` counts both commands. A
+`prepare` of `cargo test --no-run` followed by a shell check uses the test
+allowance. Estimated waiting (`estimated_waiting_ms`) sums each step's wall
+time minus its reaped processor time, with a floor of zero per step. Parallel
+work can hide waiting in this estimate. Both figures are shares of the unit's
+wall time and can overlap.
 
 For N selected units with passing qualification receipts and unchanged tools
 and gate version, the queue executes only the units whose inputs have changed

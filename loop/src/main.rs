@@ -1,7 +1,9 @@
 use exact_loop::checks::{check, default_deny, CheckOptions};
 use exact_loop::hourly::{hourly_with_pruning, Pruning};
-use exact_loop::queue::{self, SubmitOptions};
+use exact_loop::queue::{self, QueueVerdict, SubmitOptions};
 use exact_loop::{gate_report, GateOptions};
+use std::cmp::Reverse;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -167,21 +169,17 @@ fn execute() -> Result<serde_json::Value, String> {
             } else {
                 queue::submit(&options)
             };
-            for miss in result.budget_misses.iter().filter(|miss| miss.stale_declaration()) {
-                let Ok(unit) = shlex::try_quote(&miss.unit) else { continue };
-                eprintln!(
-                    "{} used {} ms processor time (declared {} ms). Run scripts/gate measure {unit}",
-                    miss.unit, miss.observed_ms, miss.measured_ms
-                );
+            if result.landed.is_none() || result.cost.units_run != 0 {
+                for miss in result.budget_misses.iter().filter(|miss| miss.stale_declaration()) {
+                    let Ok(unit) = shlex::try_quote(&miss.unit) else { continue };
+                    eprintln!(
+                        "{} used {} ms processor time (declared {} ms). Run scripts/gate measure {unit}",
+                        miss.unit, miss.observed_ms, miss.measured_ms
+                    );
+                }
             }
             if result.landed.is_some() {
-                eprintln!(
-                    "landed: {} ms, {} units run, {} units reused, {} budget misses",
-                    result.wall_ms,
-                    result.cost.units_run,
-                    result.cost.units_reused,
-                    result.budget_misses.len()
-                );
+                report_landing(&result);
             }
             Ok(serde_json::to_value(&result).unwrap())
         }
@@ -198,6 +196,100 @@ fn execute() -> Result<serde_json::Value, String> {
             Ok(value)
         }
         _ => Err(USAGE.into()),
+    }
+}
+
+fn report_landing(result: &QueueVerdict) {
+    let push_ms = (result.phase_seconds["ref_update"] * 1000.0) as u64;
+    let gate_and_integration_ms = result.wall_ms - push_ms;
+    eprintln!(
+        "landed: {} ms, {} units run, {} units reused, {} budget misses (gate and integration {gate_and_integration_ms} ms, push {push_ms} ms)",
+        result.wall_ms,
+        result.cost.units_run,
+        result.cost.units_reused,
+        result.budget_misses.len()
+    );
+    if result.cost.units_run == 0 {
+        return;
+    }
+    let gate = result.gate.as_ref().expect("a landing has an integrated gate verdict");
+    let times = gate.verdict.unit_times.iter().map(|time| {
+        let cost = UnitCost {
+            total_ms: ((time.build_seconds + time.test_seconds) * 1000.0).round() as u64,
+            prerequisite_steps_ms: time.prerequisite_steps_ms,
+            estimated_waiting_ms: time.estimated_waiting_ms,
+        };
+        (time.unit.as_str(), cost)
+    });
+    for (unit, cost) in largest_unit_costs(times) {
+        eprintln!(
+            "  {unit}: {} ms, of which prerequisite steps {} ms; estimated waiting {} ms",
+            cost.total_ms, cost.prerequisite_steps_ms, cost.estimated_waiting_ms
+        );
+    }
+}
+
+fn largest_unit_costs<'a>(
+    attempts: impl Iterator<Item = (&'a str, UnitCost)>,
+) -> impl Iterator<Item = (&'a str, UnitCost)> {
+    let mut costs = HashMap::<&str, UnitCost>::new();
+    for (unit, attempt) in attempts {
+        let cost = costs.entry(unit).or_default();
+        cost.total_ms += attempt.total_ms;
+        cost.prerequisite_steps_ms += attempt.prerequisite_steps_ms;
+        cost.estimated_waiting_ms += attempt.estimated_waiting_ms;
+    }
+    let mut largest = [const { None }; 3];
+    for (unit, cost) in costs {
+        let rank = (cost.total_ms, Reverse(unit));
+        if let Some(index) =
+            largest.iter().position(|entry| entry.as_ref().is_none_or(|(other, _)| rank > *other))
+        {
+            largest[index..].rotate_right(1);
+            largest[index] = Some((rank, cost));
+        }
+    }
+    largest.into_iter().flatten().map(|((_, Reverse(unit)), cost)| (unit, cost))
+}
+
+#[derive(Default)]
+struct UnitCost {
+    total_ms: u64,
+    prerequisite_steps_ms: u64,
+    estimated_waiting_ms: u64,
+}
+
+#[cfg(test)]
+#[test]
+fn ranking_visits_each_attempt_once_and_combines_confirmations() {
+    use std::cell::Cell;
+    use std::time::Instant;
+
+    for size in [4_usize, 32] {
+        let names: Vec<_> = (0..size - 1).map(|i| format!("unit-{i:02}")).collect();
+        let visits = Cell::new(0);
+        let attempts = names.iter().chain(&names[..1]).enumerate().map(|(i, name)| {
+            visits.set(visits.get() + 1);
+            let total_ms = 10 + i as u64;
+            let cost = UnitCost { total_ms, prerequisite_steps_ms: 2, estimated_waiting_ms: 1 };
+            (name.as_str(), cost)
+        });
+        let start = Instant::now();
+        let ranked: Vec<_> = largest_unit_costs(attempts.clone()).collect();
+        println!("{size} attempts, {} visits, {:?}", visits.get(), start.elapsed());
+        let check = |visits| (visits == size).then_some(()).ok_or("attempt visits");
+        assert_eq!(check(visits.get()), Ok(()));
+        assert_eq!(ranked.len(), 3);
+        let (first, cost) = &ranked[0];
+        assert_eq!(
+            (*first, cost.total_ms, cost.prerequisite_steps_ms, cost.estimated_waiting_ms),
+            ("unit-00", 19 + size as u64, 4, 2)
+        );
+
+        visits.set(0);
+        attempts.clone().for_each(drop);
+        assert_eq!(largest_unit_costs(attempts).count(), 3);
+        assert_eq!(check(visits.get()), Err("attempt visits"));
     }
 }
 

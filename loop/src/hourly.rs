@@ -622,7 +622,7 @@ fn run_one(
                 Ok(output)
             };
             let mut output = match unit.filter(|_| !prepared) {
-                Some(unit) => crate::measure::reading(unit, |step, _| execute(step)),
+                Some(unit) => crate::measure::reading(unit, |step, _, _| execute(step)),
                 None => crate::process::command_output(execute(&command.command)),
             }?;
             if prepared {

@@ -141,6 +141,10 @@ pub struct UnitTime {
     pub build_seconds: f64,
     pub test_seconds: f64,
     #[serde(default)]
+    pub prerequisite_steps_ms: u64,
+    #[serde(default)]
+    pub estimated_waiting_ms: u64,
+    #[serde(default)]
     pub measured_ms: u64,
 }
 
@@ -697,12 +701,13 @@ fn run(
         }
         let (build_before, test_before) = (verdict.cost.build_seconds, verdict.cost.test_seconds);
         let (mut unit_ms, mut unit_wall_ms) = (0, 0);
+        let (mut prerequisite_steps_ms, mut estimated_waiting_ms) = (0, 0);
         let mut step = unit.check.clone();
         let mut build_stop = None;
         // receipt compatibility: command limits
         let mut ran_step = false;
         let mut phase = "test";
-        let output = crate::measure::reading(unit, |command, building| {
+        let output = crate::measure::reading(unit, |command, building, last| {
             step = command.into();
             phase = if building { "build" } else { "test" };
             let (limit, charged) = if building {
@@ -726,7 +731,11 @@ fn run(
             let mut output = crate::process::command_output(execute(&root, command, allowance))?;
             ran_step = true;
             *charged += output.elapsed_ms as f64 / 1000.0;
+            estimated_waiting_ms += output.elapsed_ms.saturating_sub(output.cpu_ms);
             if building {
+                if !last {
+                    prerequisite_steps_ms += output.elapsed_ms;
+                }
                 output.timed_out |=
                     output.success && Duration::from_millis(output.elapsed_ms) > allowance;
                 if output.timed_out {
@@ -752,6 +761,8 @@ fn run(
                 unit: unit.id.clone(),
                 build_seconds,
                 test_seconds,
+                prerequisite_steps_ms,
+                estimated_waiting_ms,
                 measured_ms: unit_ms,
             });
         }

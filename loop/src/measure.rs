@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 pub(crate) fn reading(
     unit: &Unit,
-    mut execute: impl FnMut(&str, bool) -> Result<Output, String>,
+    mut execute: impl FnMut(&str, bool, bool) -> Result<Output, String>,
 ) -> Result<Output, String> {
     let build = build_command(&unit.check);
     let check = (unit.check.as_str(), false, true);
@@ -24,7 +24,7 @@ pub(crate) fn reading(
         .chain(build.as_deref().map(|s| (s, true, s == unit.check)))
         .chain((build.as_deref() != Some(&unit.check)).then_some(check))
     {
-        let mut output = command_output(execute(step, building))?;
+        let mut output = command_output(execute(step, building, last))?;
         crate::hourly::artifacts::refuse_empty_tests(step, &mut output);
         elapsed += output.elapsed_ms;
         if !building {
@@ -71,7 +71,7 @@ pub fn measure(root: &Path, ids: &[String], check: bool) -> Result<serde_json::V
         for _ in 0..5 {
             loads.push(crate::process::capture(root, &["uptime"], &[], None)?.trim().to_string());
             let deadline = Instant::now() + Duration::from_secs(1200);
-            let output = reading(unit, |step, _| shell(root, step, deadline))?;
+            let output = reading(unit, |step, _, _| shell(root, step, deadline))?;
             readings_ms.push(output.cpu_ms);
             if !output.success {
                 let log = crate::process::tail(&output.log, 2000);

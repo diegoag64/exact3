@@ -750,7 +750,7 @@ fn hourly_timeout_reaps_the_sleeper_and_runs_the_next_row() {
         if scenario == "run" {
             let summary = output
                 .log
-                .find("hourly: dispatch deadline bound 721 s (241 s for commands plus helper waits); cold replay estimate 60.000 s (18 workers)")
+                .find("hourly: dispatch deadline bound 7681 s (7201 s for commands plus helper waits); cold replay estimate 60.000 s (18 workers)")
                 .unwrap_or_else(|| panic!("missing serial bound and replay estimate: {}", output.log));
             assert!(summary < output.log.find("1 timed out").unwrap());
         }

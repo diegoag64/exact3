@@ -1006,6 +1006,8 @@ grow = [
   [11, "Display stale processor readings in queue verdicts and retire the command-keyed Apple trace reader."],
   [4, "Take an hourly lock that a forked child released a moment late, with its check."],
   [329, "Bound hourly command and preparation waits, retain timeout records, and print the serial bound beside the replay estimate."],
+  [95, "Report landing wall-time phases and rank executed units with their prerequisite and estimated waiting time."],
+  [2, "Name both unit timing shares explicitly in the ranking fixture."],
 ]
 
 [[piece]]

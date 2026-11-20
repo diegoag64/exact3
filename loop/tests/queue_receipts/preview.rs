@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 #[test]
-fn stale_processor_readings_are_printed_once_at_admission_and_landing() {
+fn stale_processor_readings_print_at_admission_and_stay_in_the_reused_verdict() {
     let fixture = LandingFixture::with_inputs(COUNTED_ROW, |_| {});
     fixture.write("app/src/lib.rs", "pub fn value() -> u8 { 2 }\n");
     fixture.commit(fixture.root());
@@ -33,11 +33,10 @@ fn stale_processor_readings_are_printed_once_at_admission_and_landing() {
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
     let verdict: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(verdict["cost"]["units_reused"], 1);
+    assert_eq!(verdict["budget_misses"][0]["observed_ms"], 1501);
     let text = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(
-        text.lines().filter(|line| line.contains("scripts/gate measure")).collect::<Vec<_>>(),
-        [message]
-    );
+    assert_eq!(text.lines().count(), 1, "{text}");
+    assert!(text.starts_with("landed: ") && text.contains("1 budget misses"), "{text}");
     assert_eq!(fixture.unit_executions(), 1);
 }
 

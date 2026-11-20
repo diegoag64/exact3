@@ -1,3 +1,5 @@
+#[path = "queue_receipts/landing_timing.rs"]
+mod landing_timing;
 #[path = "queue_receipts/preview.rs"]
 mod preview;
 #[allow(dead_code)]
@@ -215,10 +217,10 @@ fn blocking_queue_unmoved_main_reuses_the_worktree_pass() {
     assert_eq!(landed["cost"]["units_reused"], 1);
     let summary: Vec<_> = stderr.lines().filter(|l| l.starts_with("landed:")).collect();
     assert_eq!(summary.len(), 1, "{stderr}");
-    assert_eq!(
-        summary[0],
-        format!("landed: {} ms, 0 units run, 1 units reused, 0 budget misses", landed["wall_ms"])
-    );
+    assert!(summary[0].starts_with(&format!(
+        "landed: {} ms, 0 units run, 1 units reused, 0 budget misses (gate and integration ",
+        landed["wall_ms"]
+    )));
     assert_eq!(git(fixture.root(), &["rev-parse", "main"]), landed["landed"].as_str().unwrap());
     let record: serde_json::Value =
         serde_json::from_slice(&fs::read(landed["qualification"].as_str().unwrap()).unwrap())
