@@ -51,6 +51,12 @@ fn comparison(browser: bool) {
         fragment: None,
     });
     assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+    let value_seeds = json!({
+        "redo-initializes":{"name":"retired","step":4,"field":"value"},
+        "reload-initializes":{"name":"reload","step":3,"field":"value"},
+        "fallback-initializes":{"name":"fallback-creates","step":5,"field":"value"},
+        "reload-keeps-root":{"name":"root-reloads","step":4,"field":"count"}
+    });
     let programs = [
         (
             "stack",
@@ -73,6 +79,18 @@ fn comparison(browser: bool) {
             json!([{"op":"press","id":"push-product"},{"op":"edit","value":"fresh"},{"op":"reload"},{"op":"back"}]),
         ),
         (
+            "covered-reloads",
+            json!([{"op":"press","id":"push-product"},{"op":"edit","value":"covered"},{"op":"press","id":"push-collection"},{"op":"reload"},{"op":"back"}]),
+        ),
+        (
+            "background-reloads",
+            json!([{"op":"press","id":"push-product"},{"op":"edit","value":"background"},{"op":"press","id":"tab-search"},{"op":"reload"},{"op":"back"}]),
+        ),
+        (
+            "root-reloads",
+            json!([{"op":"press","id":"increment"},{"op":"press","id":"push-product"},{"op":"edit","value":"private draft"},{"op":"reload"}]),
+        ),
+        (
             "cancel",
             json!([{"op":"press","id":"push-product"},{"op":"back"},{"op":"reply","ticket":1}]),
         ),
@@ -84,21 +102,24 @@ fn comparison(browser: bool) {
     let mut pages: Vec<_> = programs
         .iter()
         .map(|(name, steps)| {
-            let mut page =
-                super::routes::trace(&generate::case(name, TABS, "/", steps.clone(), &[]));
-            if *name == "retired" {
-                // The entry restores the push's identity and draft. The runner supplies the
-                // expected destination and request cancellation.
-                let pushed = page["expected"][1].clone();
-                page["expected"][4]["visit"] = pushed["visit"].clone();
-                page["expected"][4]["visits"] = pushed["visits"].clone();
-                page["expected"][4]["value"] = json!("typed");
-            } else if *name == "reload" {
-                page["expected"][3]["value"] = json!("fresh");
-            }
-            page
+            super::routes::trace(&generate::case(name, TABS, "/", steps.clone(), &[]))
         })
         .collect();
+    // Tab Home retires both the product and the collection below it. Back has
+    // the product's entry but cannot redo its original stack.
+    let mut fallback = super::routes::trace(&generate::case(
+        "fallback-creates",
+        TABS,
+        "/collections/a",
+        json!([{"op":"press","id":"push-product"},{"op":"edit","value":"restored"},{"op":"press","id":"push-collection"},{"op":"press","id":"tab-home"},{"op":"back"}]),
+        &[],
+    ));
+    assert_ne!(
+        fallback["expected"][1]["visit"],
+        fallback["expected"][5]["visit"]
+    );
+    fallback["valueWitness"] = json!(true);
+    pages.push(fallback);
     let mut seeds = json!({});
     for (name, changes) in [
         (
@@ -130,27 +151,26 @@ fn comparison(browser: bool) {
             vec![("if(tab)out.tab=tab[0];", "if(tab)out.tab=out.tabs[0][0];")],
         ),
     ] {
-        let mutant = dir.path().join(name);
-        std::fs::create_dir(&mutant).unwrap();
-        let mut changed = false;
-        for file in built.result["files"].as_array().unwrap() {
-            let name = file["file"].as_str().unwrap();
-            let original = std::fs::read_to_string(site.join(name)).unwrap();
-            let mut text = original.clone();
-            if name.ends_with(".html") {
-                for (from, to) in &changes {
-                    assert_eq!(text.matches(from).count(), 1, "{name}: {from}");
-                    text = text.replacen(from, to, 1);
-                }
-            }
-            changed |= text != original;
-            let to = mutant.join(name);
-            std::fs::create_dir_all(to.parent().unwrap()).unwrap();
-            std::fs::write(to, text).unwrap();
-        }
-        assert!(changed, "{name}");
-        seeds[name] = json!(mutant);
+        seeds[name] = tabs_seed(&site, &built.result["files"], dir.path(), name, &changes);
     }
+    seeds
+        .as_object_mut()
+        .unwrap()
+        .extend(kept_seeds(&site, &built.result["files"], dir.path()));
+    let release = if browser {
+        let site = dir.path().join("release");
+        let built = exact_static_web::build(&exact_static_web::Build {
+            app: generate::root().join(TABS),
+            out: site.clone(),
+            development: false,
+            fragment: None,
+        });
+        assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+        json!({"site":site,"seeds":kept_seeds(&site, &built.result["files"], &site),
+            "reloads":["covered-reloads","background-reloads"]})
+    } else {
+        json!(null)
+    };
     let (plan, title) = super::routes::subject(TABS);
     let destinations = entries();
     let entries: Vec<_> = destinations
@@ -199,7 +219,7 @@ fn comparison(browser: bool) {
     };
     let history_out = dir.path().join("history.json");
     let file = dir.path().join("payload.json");
-    std::fs::write(&file,serde_json::to_vec(&json!({"subject":TABS,"site":site,"pages":pages,"entries":entries,"history":history,"historyOut":history_out,"seedCases":{"drops-stack":"stack","resurrects-state":"retired","survives-visit":"cancel","wrong-tab":"back-tab"},"seeds":seeds})).unwrap()).unwrap();
+    std::fs::write(&file,serde_json::to_vec(&json!({"subject":TABS,"site":site,"pages":pages,"entries":entries,"history":history,"historyOut":history_out,"seedCases":{"drops-stack":"stack","resurrects-state":"retired","survives-visit":"cancel","wrong-tab":"back-tab"},"seeds":seeds,"valueSeeds":value_seeds,"release":release})).unwrap()).unwrap();
     assert!(std::process::Command::new("bun")
         .arg("web/tests/routes-hostless.mjs")
         .arg(&file)
@@ -225,6 +245,72 @@ fn comparison(browser: bool) {
         assert_eq!(result["failures"], json!([]), "{result}");
         println!("Chrome tabs history: {result}");
     }
+}
+
+fn kept_seeds(
+    site: &std::path::Path,
+    files: &serde_json::Value,
+    root: &std::path::Path,
+) -> serde_json::Map<String, serde_json::Value> {
+    [
+        (
+            "redo-initializes",
+            vec![("keptLoad(id);return out;", "return out;")],
+        ),
+        (
+            "fallback-initializes",
+            vec![("keptLoad(visit[0],saved[0]);", "void visit;")],
+        ),
+        (
+            "reload-initializes",
+            vec![(
+                "if(nav===start.router)for(const [id] of keptVisits())keptLoad(id);",
+                "",
+            )],
+        ),
+        (
+            "reload-keeps-root",
+            vec![
+                (
+                    "writeRecord({scope:routeScope,router:nav,kept});",
+                    "writeRecord({scope:routeScope,router:nav,kept,seedCount:read()[0]});",
+                ),
+                ("let s0=0;", "let s0=start.seedCount??0;"),
+            ],
+        ),
+    ]
+    .into_iter()
+    .map(|(name, changes)| (name.into(), tabs_seed(site, files, root, name, &changes)))
+    .collect()
+}
+
+fn tabs_seed(
+    site: &std::path::Path,
+    files: &serde_json::Value,
+    root: &std::path::Path,
+    seed: &str,
+    changes: &[(&str, &str)],
+) -> serde_json::Value {
+    let mutant = root.join(seed);
+    std::fs::create_dir(&mutant).unwrap();
+    let mut changed = false;
+    for file in files.as_array().unwrap() {
+        let name = file["file"].as_str().unwrap();
+        let original = std::fs::read_to_string(site.join(name)).unwrap();
+        let mut text = original.clone();
+        if name.ends_with(".html") {
+            for (from, to) in changes {
+                assert_eq!(text.matches(from).count(), 1, "{seed} {name}: {from}");
+                text = text.replacen(from, to, 1);
+            }
+        }
+        changed |= text != original;
+        let to = mutant.join(name);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::write(to, text).unwrap();
+    }
+    assert!(changed, "{seed}");
+    serde_json::json!(mutant)
 }
 
 fn entries() -> Vec<String> {
@@ -262,9 +348,9 @@ fn alphabet() -> Vec<serde_json::Value> {
         .collect()
 }
 fn product(full: bool) {
+    let start = std::time::Instant::now();
     let a = alphabet();
-    let mut total = 0;
-    let mut frames = 0;
+    let mut all = super::product::Run::default();
     let destinations = entries();
     for entry in if full {
         destinations.as_slice()
@@ -286,15 +372,25 @@ fn product(full: bool) {
             .map(|i| super::product::word(&a, length as usize, i))
             .collect();
         let r = super::product::run_at(words, if full { 8 } else { 1 }, TABS, entry);
-        total += r.runs;
-        frames += r.frames;
-        assert!(
-            r.failures.is_empty(),
-            "{entry}: {:?}",
-            r.failures.iter().take(12).collect::<Vec<_>>()
-        );
+        all.include(r);
     }
-    println!("tabs history product: {total} independent segments, {frames} checkpoints");
+    if full {
+        std::fs::write(
+            generate::root().join("target/tabs-history-failures.json"),
+            serde_json::to_vec_pretty(&all.failures).unwrap(),
+        )
+        .unwrap();
+    }
+    println!("{}", all.report("tabs history product", start.elapsed()));
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_str(include_str!("../routes-disagreements.json")).unwrap();
+    let (redo, errors) = all.redo_ledger(&rows, "tabs-history", |_| full);
+    let unlisted = all.failures.len() - redo.len();
+    assert!(
+        unlisted == 0 && errors.is_empty(),
+        "{unlisted} unlisted tabs disagreements\n{}",
+        errors.join("\n")
+    );
 }
 #[test]
 fn routes_tabs_history_blocking() {

@@ -1,1 +1,192 @@
-[]
+[
+  {
+    "subject": "routes-history",
+    "check": "/items/a · go /?q=first · replace /items/a · back · forward",
+    "address": "/items/a",
+    "fields": "checkpoint 4: visit,visits",
+    "stack": true,
+    "reason": "a redo pushes; the engine's own Forward is `go` with a direction and returns to an earlier visit at that address"
+  },
+  {
+    "subject": "routes-history",
+    "check": "/items/a · go /?q=first · replace /items/a · open /items/a · forward",
+    "address": "/items/a",
+    "fields": "checkpoint 4: visit,visits",
+    "stack": true,
+    "reason": "a redo pushes; the engine's own Forward is `go` with a direction and returns to an earlier visit at that address"
+  },
+  {
+    "subject": "routes-history",
+    "check": "/items/a · go /about · replace /items/a · back · forward",
+    "address": "/items/a",
+    "fields": "checkpoint 4: visit,visits",
+    "stack": true,
+    "reason": "a redo pushes; the engine's own Forward is `go` with a direction and returns to an earlier visit at that address"
+  },
+  {
+    "subject": "routes-history",
+    "check": "/items/a · go /about · replace /items/a · open /items/a · forward",
+    "address": "/items/a",
+    "fields": "checkpoint 4: visit,visits",
+    "stack": true,
+    "reason": "a redo pushes; the engine's own Forward is `go` with a direction and returns to an earlier visit at that address"
+  },
+  {
+    "subject": "routes-history",
+    "check": "/items/a · go /items/b · replace /items/a · back · forward",
+    "address": "/items/a",
+    "fields": "checkpoint 4: visit,visits",
+    "stack": true,
+    "reason": "a redo pushes; the engine's own Forward is `go` with a direction and returns to an earlier visit at that address"
+  },
+  {
+    "subject": "routes-history",
+    "check": "/items/a · go /items/b · replace /items/a · open /items/a · forward",
+    "address": "/items/a",
+    "fields": "checkpoint 4: visit,visits",
+    "stack": true,
+    "reason": "a redo pushes; the engine's own Forward is `go` with a direction and returns to an earlier visit at that address"
+  },
+  {
+    "subject": "routes-history",
+    "check": "/items/a · push / · replace /items/a · back · forward",
+    "address": "/items/a",
+    "fields": "checkpoint 4: visit,visits",
+    "stack": true,
+    "reason": "a redo pushes; the engine's own Forward is `go` with a direction and returns to an earlier visit at that address"
+  },
+  {
+    "subject": "routes-history",
+    "check": "/items/a · push / · replace /items/a · open /items/a · forward",
+    "address": "/items/a",
+    "fields": "checkpoint 4: visit,visits",
+    "stack": true,
+    "reason": "a redo pushes; the engine's own Forward is `go` with a direction and returns to an earlier visit at that address"
+  },
+  {
+    "subject": "routes-history",
+    "check": "/items/a · push /?q=first · replace /items/a · back · forward",
+    "address": "/items/a",
+    "fields": "checkpoint 4: visit,visits",
+    "stack": true,
+    "reason": "a redo pushes; the engine's own Forward is `go` with a direction and returns to an earlier visit at that address"
+  },
+  {
+    "subject": "routes-history",
+    "check": "/items/a · push /?q=first · replace /items/a · open /items/a · forward",
+    "address": "/items/a",
+    "fields": "checkpoint 4: visit,visits",
+    "stack": true,
+    "reason": "a redo pushes; the engine's own Forward is `go` with a direction and returns to an earlier visit at that address"
+  },
+  {
+    "subject": "routes-history",
+    "check": "/items/a · push /about · replace /items/a · back · forward",
+    "address": "/items/a",
+    "fields": "checkpoint 4: visit,visits",
+    "stack": true,
+    "reason": "a redo pushes; the engine's own Forward is `go` with a direction and returns to an earlier visit at that address"
+  },
+  {
+    "subject": "routes-history",
+    "check": "/items/a · push /about · replace /items/a · open /items/a · forward",
+    "address": "/items/a",
+    "fields": "checkpoint 4: visit,visits",
+    "stack": true,
+    "reason": "a redo pushes; the engine's own Forward is `go` with a direction and returns to an earlier visit at that address"
+  },
+  {
+    "subject": "routes-history",
+    "check": "/items/a · push /items/b · replace /items/a · back · forward",
+    "address": "/items/a",
+    "fields": "checkpoint 4: visit,visits",
+    "stack": true,
+    "reason": "a redo pushes; the engine's own Forward is `go` with a direction and returns to an earlier visit at that address"
+  },
+  {
+    "subject": "routes-history",
+    "check": "/items/a · push /items/b · replace /items/a · open /items/a · forward",
+    "address": "/items/a",
+    "fields": "checkpoint 4: visit,visits",
+    "stack": true,
+    "reason": "a redo pushes; the engine's own Forward is `go` with a direction and returns to an earlier visit at that address"
+  },
+  {
+    "subject": "routes-history",
+    "check": "/items/a · replace / · go /?q=first · open / · back",
+    "address": "/",
+    "fields": "checkpoint 4: visit,visits",
+    "stack": true,
+    "reason": "a redo pushes; the engine's own Forward is `go` with a direction and returns to an earlier visit at that address"
+  },
+  {
+    "subject": "routes-history",
+    "check": "/items/a · replace / · go /about · open / · back",
+    "address": "/",
+    "fields": "checkpoint 4: visit,visits",
+    "stack": true,
+    "reason": "a redo pushes; the engine's own Forward is `go` with a direction and returns to an earlier visit at that address"
+  },
+  {
+    "subject": "routes-history",
+    "check": "/items/a · replace / · go /items/a · open / · back",
+    "address": "/",
+    "fields": "checkpoint 4: visit,visits",
+    "stack": true,
+    "reason": "a redo pushes; the engine's own Forward is `go` with a direction and returns to an earlier visit at that address"
+  },
+  {
+    "subject": "routes-history",
+    "check": "/items/a · replace / · go /items/b · open / · back",
+    "address": "/",
+    "fields": "checkpoint 4: visit,visits",
+    "stack": true,
+    "reason": "a redo pushes; the engine's own Forward is `go` with a direction and returns to an earlier visit at that address"
+  },
+  {
+    "subject": "routes-history",
+    "check": "/items/a · replace / · push /?q=first · open / · back",
+    "address": "/",
+    "fields": "checkpoint 4: visit,visits",
+    "stack": true,
+    "reason": "a redo pushes; the engine's own Forward is `go` with a direction and returns to an earlier visit at that address"
+  },
+  {
+    "subject": "routes-history",
+    "check": "/items/a · replace / · push /about · open / · back",
+    "address": "/",
+    "fields": "checkpoint 4: visit,visits",
+    "stack": true,
+    "reason": "a redo pushes; the engine's own Forward is `go` with a direction and returns to an earlier visit at that address"
+  },
+  {
+    "subject": "routes-history",
+    "check": "/items/a · replace / · push /items/a · open / · back",
+    "address": "/",
+    "fields": "checkpoint 4: visit,visits",
+    "stack": true,
+    "reason": "a redo pushes; the engine's own Forward is `go` with a direction and returns to an earlier visit at that address"
+  },
+  {
+    "subject": "routes-history",
+    "check": "/items/a · replace / · push /items/b · open / · back",
+    "address": "/",
+    "fields": "checkpoint 4: visit,visits",
+    "stack": true,
+    "reason": "a redo pushes; the engine's own Forward is `go` with a direction and returns to an earlier visit at that address"
+  },
+  {
+    "subject": "tabs-history",
+    "check": "/missing · press push-collection · press tab-home · back",
+    "address": "/missing",
+    "fields": "checkpoint 3: visit,visits",
+    "reason": "a redo pushes; the engine's own Forward is `go` with a direction and returns to an earlier visit at that address"
+  },
+  {
+    "subject": "tabs-history",
+    "check": "/missing · press push-product · press tab-home · back",
+    "address": "/missing",
+    "fields": "checkpoint 3: visit,visits",
+    "reason": "a redo pushes; the engine's own Forward is `go` with a direction and returns to an earlier visit at that address"
+  }
+]

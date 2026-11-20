@@ -132,6 +132,31 @@ fn emitted_comparison(label: &str, browser: bool) {
         .collect::<Vec<_>>();
     cases.extend(generate::shapes(label, subject));
     if label == generate::FIXTURE {
+        let push = json!({"op":"push","url":"/about"});
+        let back = json!({"op":"back"});
+        let forward = json!({"op":"forward"});
+        for (name, steps) in [
+            ("redo-visit", json!([push, back, forward])),
+            (
+                "redo-push-root",
+                json!([{"op":"push","url":"/"}, back, forward]),
+            ),
+            (
+                "redo-changed-ancestor",
+                json!([
+                    push, back, {"op":"replace","url":"/items/b"}, forward
+                ]),
+            ),
+            (
+                "redo-next-visit",
+                json!([
+                    push, {"op":"push","url":"/items/b"}, back,
+                    {"op":"replace","url":"/?q=first"}, back, forward, forward
+                ]),
+            ),
+        ] {
+            cases.push(generate::case(name, subject, "/items/a", steps, &[]));
+        }
         for (i, op) in generate::alphabet().into_iter().enumerate() {
             for tail in [json!([]), json!([{"op":"back"},{"op":"forward"}])] {
                 let mut steps = vec![op.clone()];
@@ -174,33 +199,39 @@ fn emitted_comparison(label: &str, browser: bool) {
             &[],
         ));
     }
-    let pages: Vec<_> = cases
-        .iter()
-        .map(|case| {
-            let mut page = routes::trace(case);
-            if label == generate::FIXTURE
-                && case.name.starts_with("movement-")
-                && page["steps"][2]["op"] == "forward"
-            {
-                let pushed = page["expected"][1].clone();
-                let visits = pushed["visits"].as_array().unwrap();
-                // These words take one browser step back and forward after a route verb.
-                // Only a push whose ancestors survived can recover its old visit.
-                if visits.split_last().is_some_and(|(_, ancestors)| {
-                    page["expected"][2]["visits"].as_array().unwrap() == ancestors
-                }) {
-                    page["expected"][3]["visit"] = pushed["visit"].clone();
-                    page["expected"][3]["visits"] = pushed["visits"].clone();
-                    page["expected"][3]["removed"] = json!([]);
-                }
-            }
-            page
-        })
-        .collect();
+    let pages: Vec<_> = cases.iter().map(routes::trace).collect();
     let (seeds, seed_cases) = if label == generate::PLACEHOLDER || label == generate::GATES {
         (json!({}), json!({}))
     } else {
         seed_publications(&dir, label)
+    };
+    let visit_seeds = if label == generate::FIXTURE {
+        Value::Object(
+            VISIT_SEEDS
+                .iter()
+                .map(|(name, _, _, step)| {
+                    (
+                        name.to_string(),
+                        json!({"step":step,"stack":*name=="redo-push-root"}),
+                    )
+                })
+                .collect(),
+        )
+    } else {
+        json!({})
+    };
+    let release = if browser && label == generate::FIXTURE {
+        let site = dir.path().join("release");
+        let result = exact_static_web::build(&exact_static_web::Build {
+            app: generate::root().join(subject),
+            out: site.clone(),
+            development: false,
+            fragment: None,
+        });
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        json!({"site":site,"seeds":write_seeds(&site, &site, VISIT_SEEDS.iter().map(|&(name, from, to, _)| (name, from, to)))})
+    } else {
+        Value::Null
     };
     // Chrome also runs 1,024 length-four words from seed 1172012, judged as the hostless product is.
     let words = if browser && label == generate::FIXTURE {
@@ -219,7 +250,7 @@ fn emitted_comparison(label: &str, browser: bool) {
     );
     std::fs::write(
         file.path(),
-        serde_json::to_vec(&json!({"subject":label,"site":dir.path().join("site"),"pages":pages,"entries":entry_pages(label,subject),"seeds":seeds,"seedCases":seed_cases,"browserSeeds":if label==generate::NOTES{json!({"painted-inactive":"notes-back-request","body-on-back":"notes-back-request"})}else if label==generate::FIXTURE{json!({"painted-inactive":"overlay","body-on-back":"counter-back"})}else{json!({})},"history":history,"historyOut":out})).unwrap(),
+        serde_json::to_vec(&json!({"subject":label,"site":dir.path().join("site"),"pages":pages,"entries":entry_pages(label,subject),"seeds":seeds,"seedCases":seed_cases,"browserSeeds":if label==generate::NOTES{json!({"painted-inactive":"notes-back-request","body-on-back":"notes-back-request"})}else if label==generate::FIXTURE{json!({"painted-inactive":"overlay","body-on-back":"counter-back"})}else{json!({})},"visitSeeds":visit_seeds,"release":release,"history":history,"historyOut":out})).unwrap(),
     )
     .unwrap();
     carriers(file.path(), browser);
@@ -240,6 +271,7 @@ fn emitted_comparison(label: &str, browser: bool) {
                     )
                 })
                 .collect(),
+            ..Default::default()
         };
         let rows: Vec<Value> =
             serde_json::from_str(include_str!("../routes-disagreements.json")).unwrap();
@@ -280,11 +312,16 @@ fn entry_pages(label: &str, subject: &str) -> Vec<Value> {
 }
 fn seed_publications(dir: &tempfile::TempDir, subject: &str) -> (Value, Value) {
     let seeds = emitted_seeds(&dir.path().join("site"), dir.path(), subject);
-    let seed_cases = if subject == generate::NOTES {
+    let mut seed_cases = if subject == generate::NOTES {
         json!({"notes-late-save":"notes-save-left","notes-drop-refresh":"notes-slice","notes-back-request":"notes-back-request","notes-wrong-id":"notes-slice","entry-on-load":"newest-save"})
     } else {
         json!({"late-reply-applied":"return-A-old-first","back-does-not-cancel":"back-cancel","raw-url-entry":"plus","refused-address":"refused-live","double-back":"double-back","stateless-script":"stateless","entry-on-load":"counter-back"})
     };
+    if subject == generate::FIXTURE {
+        for (name, _, _, _) in VISIT_SEEDS {
+            seed_cases[name] = json!(name);
+        }
+    }
     (seeds, seed_cases)
 }
 fn carriers(file: &std::path::Path, browser: bool) {
@@ -489,19 +526,7 @@ fn seeded_routes_ceiling_refuses_growth() {
     ceiling(ROUTES_CHECK_CEILING);
     assert!(std::panic::catch_unwind(|| ceiling(ROUTES_CHECK_CEILING + 1)).is_err());
 }
-// Native 8- and 64-entry cost trials, alternate selections and retirement seeds add 95 lines.
-// Scalar pop, duplicate visits, reload, authored markers and held input extend the same browser matrix.
-// Repeat restoration, recovery legs and seeded window counts extend the same matrix.
-// Cold visit labels, Back, and binding work extend the browser check.
-// Retained pane ownership and restored document paths are exercised in both publication modes.
-// Landing, expiry and ownership journeys measure the accepted visit and ordinary keyed patch.
-// The delivery case and seed cover a retained tab in both publication modes.
-// The released Notes page checks the absent PATCH and the titles sent after a load or an edit.
-// Rollback, write-graph seeds and awaited destinations extend the browser matrix.
-// Tab keyboard journeys check native reachability in cold HTML and both publication modes.
-// Reload against an independently built publication and traverse foreign entries in Chromium.
-// Reload or evict from an older entry, then measure scoped startup reads and visit identity.
-const ROUTES_CHECK_CEILING: usize = 15934; // Includes 77 lines for the browser slot ownership journeys and seeds.
+const ROUTES_CHECK_CEILING: usize = 16645; // 15934 plus 711 lines for the route comparison and its seeds.
 fn ceiling(lines: usize) {
     assert!(
         lines <= ROUTES_CHECK_CEILING,
@@ -696,6 +721,32 @@ fn url_lowering_source(plan: &exact_plan::Plan) -> String {
         .map(|(source, _)| format!("const {{routeRows{source}"))
         .unwrap()
 }
+const VISIT_SEEDS: [(&str, &str, &str, usize); 4] = [
+    (
+        "redo-push-root",
+        "if(id!=null&&index<0",
+        "if(false&&id!=null&&index<0",
+        3,
+    ),
+    (
+        "redo-visit",
+        "if(id!=null&&index<0",
+        "if(false&&id!=null&&index<0",
+        3,
+    ),
+    (
+        "redo-changed-ancestor",
+        "stack.every((e,i)=>{const v=saved[i];return v?.[0]===e[0]&&v?.[2]===e[2];})",
+        "true",
+        4,
+    ),
+    (
+        "redo-next-visit",
+        "out.next=Math.max(out.next,id+1);",
+        "out.next=id;",
+        7,
+    ),
+];
 fn emitted_seeds(site: &std::path::Path, root: &std::path::Path, subject: &str) -> Value {
     let mut rows = if subject == generate::NOTES {
         vec![
@@ -735,21 +786,35 @@ fn emitted_seeds(site: &std::path::Path, root: &std::path::Path, subject: &str) 
         ("body-on-back", "node?.focus({preventScroll:true});", "void node;"),
         if subject==generate::NOTES {("painted-inactive","visibility:hidden","visibility:visible")}else{("painted-inactive","function routeCommit(){","function routeCommit(){r.insertAdjacentHTML('beforeend','<div inert>Inactive route</div>');")},
     ]);
+    if subject == generate::FIXTURE {
+        rows.extend(
+            VISIT_SEEDS
+                .iter()
+                .map(|&(name, from, to, _)| (name, from, to)),
+        );
+    }
+    write_seeds(site, root, rows)
+}
+fn write_seeds<'a>(
+    site: &std::path::Path,
+    root: &std::path::Path,
+    rows: impl IntoIterator<Item = (&'a str, &'a str, &'a str)>,
+) -> Value {
+    let table: Vec<Value> =
+        serde_json::from_slice(&std::fs::read(site.join("routes.json")).unwrap()).unwrap();
+    let mut files = table
+        .iter()
+        .map(|r| r["document"].as_str().unwrap().to_owned())
+        .collect::<std::collections::BTreeSet<_>>();
+    files.extend(["404.html".into(), "routes.json".into()]);
     let mut seeds = serde_json::Map::new();
     for (name, from, to) in rows {
         let out = root.join(name);
         std::fs::create_dir(&out).unwrap();
-        let table: Vec<Value> =
-            serde_json::from_slice(&std::fs::read(site.join("routes.json")).unwrap()).unwrap();
-        let mut files = table
-            .iter()
-            .map(|r| r["document"].as_str().unwrap().to_owned())
-            .collect::<std::collections::BTreeSet<_>>();
-        files.extend(["404.html".into(), "routes.json".into()]);
         let mut changed = false;
-        for file in files {
-            let text = std::fs::read_to_string(site.join(&file)).unwrap();
-            if name == "double-back" {
+        for file in &files {
+            let text = std::fs::read_to_string(site.join(file)).unwrap();
+            if name == "double-back" || VISIT_SEEDS.iter().any(|row| row.0 == name) {
                 assert!(text.matches(from).count() <= 1, "{file}: {name} anchor");
             }
             let mutant = text.replace(from, to);
@@ -777,6 +842,7 @@ fn routes_history_product_hourly() {
     history_product(product::length_four(), 8);
 }
 fn history_product(words: Vec<Vec<Value>>, workers: usize) {
+    let start = std::time::Instant::now();
     let r = product::run(words.clone(), workers);
     let rows: Vec<Value> =
         serde_json::from_str(include_str!("../routes-disagreements.json")).unwrap();
@@ -786,8 +852,19 @@ fn history_product(words: Vec<Vec<Value>>, workers: usize) {
         serde_json::to_vec_pretty(&r.failures).unwrap(),
     )
     .unwrap();
-    println!("history product: {} runs, {} checkpoints agreed, {} listed disagreements, {:.0} carrier ms", r.runs, r.frames, r.failures.len(), r.ms);
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    println!("history product: {} runs, {} checkpoints agreed, {} observed disagreements, {:.0} carrier ms", r.runs, r.frames, r.failures.len(), r.ms);
+    println!("{}", r.report("routes history product", start.elapsed()));
+    assert!(
+        failures.is_empty(),
+        "{} history ledger disagreements\n{}",
+        failures.len(),
+        failures
+            .iter()
+            .take(3)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
 }
 #[test]
 fn seeded_history_judge_refuses_unlisted_and_passing() {
@@ -798,6 +875,7 @@ fn seeded_history_judge_refuses_unlisted_and_passing() {
         frames: 0,
         ms: 0.,
         failures: f.into_iter().map(|(h, r)| (h.into(), r.into())).collect(),
+        ..Default::default()
     };
     let longer = failing(vec![(
         "/items/a · forward · back",

@@ -14,6 +14,23 @@ export const served=entry=>entry.status===404?404:200;
 export const history=(entry,steps)=>[entry,...steps.map(s=>[s.op,s.url??s.ticket??s.id??s.value].filter(v=>v!==undefined).join(' '))].join(' · ');
 
 export const seeds=Object.freeze({'late-reply-applied':'return-A-old-first','back-does-not-cancel':'back-cancel','raw-url-entry':'plus','refused-address':'refused-live','double-back':'double-back','stateless-script':'stateless'});
+export function visitSeedRefusal(error,witness,{step,stack},profile){
+  if(!error.comparison || error.checkpoint!==step)return false;
+  if(stack){
+    if(!error.fields.split(',').includes('visits'))return false;
+    const addresses=frame=>frame.visits.map(([,url])=>url);
+    assert.notDeepEqual(addresses(error.actual),addresses(error.expected));
+  }else if(error.fields!=='visit,visits')return false;
+  const movement=witness.steps[step-1].op;
+  assert.ok(movement==='back'||movement==='forward');
+  console.info(`${profile} seed refused: ${witness.name} ${movement}, ${error.reason}; visit ${error.actual.visit}, expected ${error.expected.visit}; visits ${JSON.stringify(error.actual.visits)}`);
+  return true;
+}
+export function valueSeedRefusal(error,name,{step,field},profile){
+  if(!error.comparison||error.checkpoint!==step||error.fields!==field)return false;
+  console.info(`${profile} seed refused: ${name}, ${error.reason}; ${JSON.stringify(error.actual[field])}, expected ${JSON.stringify(error.expected[field])}`);
+  return true;
+}
 export function documentFor(table,raw) {
   const path=raw.split(/[?#]/)[0];
   const exact=table.find(row=>row.url===raw);if(exact)return exact;
@@ -74,7 +91,36 @@ async function movement(page,s,server,expected,base) {
   else throw Error('unsupported route movement '+s.op);
   await settle(page);
 }
+async function compareDom(payload,site,tab,checkValues=false){
+  const server=publication(site);
+  return siteFor(server.handler,async origin=>{
+    const page=await tab();try{
+      await recordFetches(page);
+      await page.navigate(origin+payload.scenario.entry);await settle(page);
+      const base=(await page.call('Page.getNavigationHistory')).currentIndex;
+      for(const [i,frame] of payload.expected.entries()){
+        if(i)await movement(page,payload.steps[i-1],server,frame,base);
+        const address='location.pathname+location.search';
+        const actual=checkValues?await page.evaluate(`(()=>{
+          const find=id=>[...document.querySelectorAll('[data-testid='+id+']')].find(n=>!n.closest('[inert]'));
+          return {address:${address},count:find('count')?.textContent??'',value:find('title')?.value??''};
+        })()`):await page.evaluate(`(()=>{
+          const visits=navigation.currentEntry.getState().router.stack.map(v=>[v[0],v[2]]);
+          return {visit:visits.at(-1)[0],visits,address:${address},
+            url:document.querySelector('[data-testid=url]').textContent};
+        })()`);
+        assert.deepEqual(page.errors(),[],'page exception');
+        const expected=checkValues?{address:frame.url,count:frame.count,value:frame.value}
+          :{visit:frame.visit,visits:frame.visits,address:frame.url,url:frame.url};
+        try{compareFrame(actual,expected,
+          `${payload.name} DOM step ${i}`);}catch(error){throw at(i,error);}
+      }
+      return payload.expected.length;
+    }finally{await page.close();}
+  });
+}
 export async function comparePublication(payload,site,tab) {
+  if(payload.valueWitness)return compareDom(payload,site,tab,true);
   return reference(tab,ref=>compareWithReference(payload,site,tab,ref));
 }
 async function compareWithReference(payload,site,tab,ref) {
@@ -161,7 +207,8 @@ export function emittedTests({test,tab}) {
   test('routes emitted seeds change the artifact and fail the same comparison',async()=>{
     const input=await Bun.file(process.env.EXACT_ROUTES_EMITTED).json();
     assert.ok(input.seeds,'build-time emitted seed publications are required');
-    for(const [seed,name]of [...Object.entries(input.seedCases||seeds),...Object.entries(input.browserSeeds||{})]) {
+    const values=Object.entries(input.valueSeeds??{});
+    for(const [seed,name]of [...Object.entries(input.seedCases||seeds),...Object.entries(input.browserSeeds||{}),...values.map(([seed,w])=>[seed,w.name])]) {
       const p=input.pages.find(p=>p.name===name);assert.ok(p,`missing emitted seed witness ${name}`);
       if(listed(input.subject).some(w=>w.check===name)){console.info(`Chrome seed ${seed} waits on its listed witness ${name}`);continue;}
       await comparePublication(p,input.site,tab);
@@ -169,6 +216,8 @@ export function emittedTests({test,tab}) {
       assert.notEqual(readFileSync(join(mutant,'index.html'),'utf8'),readFileSync(join(input.site,'index.html'),'utf8'),`${seed} changes emitted router`);
       await assert.rejects(()=>comparePublication(p,mutant,tab),error=>{
         if(error.comparison!==true)return false;
+        if(input.visitSeeds?.[seed]!==undefined)return visitSeedRefusal(error,p,input.visitSeeds[seed],'Chrome development');
+        if(input.valueSeeds?.[seed]!==undefined)return valueSeedRefusal(error,seed,input.valueSeeds[seed],'Chrome development');
         if(seed==='entry-on-load')return error.actual.some(row=>row.step===0&&row.kind==='history'
           &&row.actual.length===row.expected.length+1&&row.actual.index===row.expected.index+1
           &&row.actual.url===row.expected.url);
@@ -176,6 +225,24 @@ export function emittedTests({test,tab}) {
         if(seed==='painted-inactive')return error.actual.some(row=>row.kind==='painted');
         return true;
       });console.info('Chrome seed refused: '+seed);
+    }
+    if(input.release){
+      for(const [seed,witness] of Object.entries(input.visitSeeds??{})){
+        const p=input.pages.find(p=>p.name===seed);assert.ok(p,seed);
+        await compareDom(p,input.release.site,tab);
+        await assert.rejects(()=>compareDom(p,input.release.seeds[seed],tab),
+          error=>visitSeedRefusal(error,p,witness,'Chrome release'));
+      }
+      for(const [seed,witness] of values){
+        const p=input.pages.find(p=>p.name===witness.name);assert.ok(p,seed);
+        await compareDom(p,input.release.site,tab,true);
+        await assert.rejects(()=>compareDom(p,input.release.seeds[seed],tab,true),
+          error=>valueSeedRefusal(error,seed,witness,'Chrome release'));
+      }
+      for(const name of input.release.reloads??[]){
+        const p=input.pages.find(p=>p.name===name);assert.ok(p,name);
+        await compareDom(p,input.release.site,tab,true);
+      }
     }
   },600000);
   test('routes emitted load and reload compare with multi-page documents',async()=>{

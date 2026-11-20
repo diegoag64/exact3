@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {Node} from './saves-hostless.mjs';
 import {compareFrame,comparisons,at as checkpoint} from './comparison.mjs';
-import {documentFor,seeds,replyFor,history as historyKey,listed,served} from './routes-publication.mjs';
+import {documentFor,seeds,replyFor,history as historyKey,listed,served,visitSeedRefusal,valueSeedRefusal} from './routes-publication.mjs';
 // Layout eligibility is exercised in Chrome; this carrier supplies only the DOM surface.
 export class RouteNode extends Node {
   closest(){for(let n=this;n;n=n.parentElement)if(n.inert||n.getAttribute('inert')!==null||n.getAttribute('hidden')!==null||n.getAttribute('aria-hidden')==='true')return n;return null;}
@@ -78,19 +78,33 @@ export async function compareRoute(p,path){
 }
 // The history product: one page per line on stdin; each disagreement is reported once, by its shortest history.
 async function product(path){
-  const failures=new Map();let runs=0,frames=0,line='';const start=performance.now();
+  const failures=new Map(),missingPushes=new Map();let runs=0,failed=0,frames=0,missingPushRuns=0,line='';
+  const start=performance.now();
   const run=async text=>{const p=JSON.parse(text);runs++;
+    if(p.missingPushes?.length)missingPushRuns++;
+    for(const [step,url] of p.missingPushes??[])missingPushes.set(historyKey(p.scenario.entry,p.steps.slice(0,step)),url);
     try{frames+=await compareRoute(p,path);}catch(error){if(!error.comparison)throw error;
-      const k={history:historyKey(p.scenario.entry,p.steps.slice(0,error.checkpoint??0)),reason:error.reason};failures.set(JSON.stringify(k),k);}};
+      failed++;
+      const addresses=frame=>frame?.visits?.map(([,url])=>url);
+      const stack=error.fields.split(',').includes('visits')&&
+        JSON.stringify(addresses(error.actual))!==JSON.stringify(addresses(error.expected));
+      const k={history:historyKey(p.scenario.entry,p.steps.slice(0,error.checkpoint??0)),reason:error.reason,stack};failures.set(JSON.stringify(k),k);}};
   for await(const chunk of Bun.stdin.stream()){line+=new TextDecoder().decode(chunk);const rows=line.split('\n');line=rows.pop();for(const r of rows)if(r)await run(r);}
   if(line)await run(line);
-  console.info('ROUTES_PRODUCT='+JSON.stringify({runs,frames,ms:performance.now()-start,failures:[...failures.values()]}));
+  console.info('ROUTES_PRODUCT='+JSON.stringify({runs,failed,frames,ms:performance.now()-start,
+    failures:[...failures.values()],missingPushes:[...missingPushes],missingPushRuns}));
 }
 if(import.meta.main&&process.argv[2]==='--product')await product(process.argv[3]);
 else if(import.meta.main){const input=JSON.parse(readFileSync(process.argv[2])),start=performance.now(),awaited=listed(input.subject);
   const frames=await comparisons(input.pages,p=>compareRoute(p,input.site),awaited);
-  for(const [seed,name]of Object.entries(input.seedCases||seeds)){const p=input.pages.find(p=>p.name===name);assert.ok(p,seed);
+  const values=Object.entries(input.valueSeeds??{}).map(([seed,w])=>[seed,w.name]);
+  for(const [seed,name]of [...Object.entries(input.seedCases||seeds),...values]){const p=input.pages.find(p=>p.name===name);assert.ok(p,seed);
     if(awaited.some(w=>w.check===name)){console.info(`hostless seed ${seed} waits on its listed witness ${name}`);continue;}
-    await compareRoute(p,input.site);await assert.rejects(()=>compareRoute(p,input.seeds[seed]),error=>error.comparison===true);console.info('hostless seed refused: '+seed);}
+    await compareRoute(p,input.site);await assert.rejects(()=>compareRoute(p,input.seeds[seed]),error=>{
+      if(input.visitSeeds?.[seed])return visitSeedRefusal(error,p,input.visitSeeds[seed],'hostless development');
+      if(input.valueSeeds?.[seed])return valueSeedRefusal(error,seed,input.valueSeeds[seed],'hostless development');
+      return error.comparison===true;
+    });
+    console.info('hostless seed refused: '+seed);}
   console.info(JSON.stringify({hostless:input.pages.length,frames,ms:performance.now()-start}));
 }
