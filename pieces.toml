@@ -346,6 +346,7 @@ grow = [
   [245, "Generate borrowed rectangle drawer layouts and load the versioned carrier after the accepted document paints."],
   [17, "Start the selected drawing modules beside the carrier, pass their compiled modules to the worker, and attach the launcher at the accepted-turn template."],
   [-1, "Write the drawing launcher without line separators."],
+  [-15, "Share the cold-region loader's call site and let an owned temporary directory handle staging and cleanup for concurrent publications."],
 ]
 
 [[piece]]
@@ -1275,6 +1276,7 @@ grow = [
   [412, "Require a readable signer ledger, a durable backup and hourly pack qualification before signing. Share directory and bounded HTTPS reads between both clients, and include age in the old-head warning."],
   [296, "Keep staging private, bind backups and qualification to their complete inputs, retain verified heads, enforce one origin deadline, and defer retained cache markers until commit."],
   [10, "Read a completed downloader's connection status when the caller reaches the deadline before collecting it."],
+  [1, "Resolve the origin in the warm launch branch with the explicit lint-checked condition."],
 ]
 [[piece]]
 path = "vector"
@@ -1425,4 +1427,7 @@ check = "cargo test -p exact-web-bake"
 seeded = "cargo test -p exact-web-bake seeded_"
 interface = "toolchain/web-bake/INTERFACE.md"
 ceiling = 900
-grow = []
+grow = [
+  [-5, "Use Cargo's assigned output directory for the selected crate and resolve the pinned toolchain from the workspace."],
+  [-5, "Recount the evaluator's source after the toolchain and web changes meet."],
+]

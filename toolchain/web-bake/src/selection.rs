@@ -168,9 +168,7 @@ fn package_selection(
             let dependency = logic
                 .dependencies
                 .iter()
-                .find(|dep| {
-                    dep.rename.as_ref().unwrap_or(&dep.name).replace('-', "_") == root.to_string()
-                })
+                .find(|dep| *root == dep.rename.as_ref().unwrap_or(&dep.name).replace('-', "_"))
                 .ok_or_else(|| Refusal::new(DISPATCH, format!("No data crate named {root}")))?;
             let path = dependency
                 .path
@@ -393,7 +391,10 @@ pub fn build(
         .unwrap_or_else(|| root.join("plan"))
         .canonicalize()
         .map_err(build_error)?;
-    let target = std::env::var_os("EXACT_WEB_BAKE_TARGET").map(PathBuf::from);
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root.join("target/web-bake"));
+    let target = std::path::absolute(target).map_err(build_error)?;
     let scratch = tempfile::tempdir().map_err(build_error)?;
     let directory = scratch.path();
     let mut build_key = Sha256::new();
@@ -425,11 +426,6 @@ strip = true
 "#
     );
     fs::write(directory.join("Cargo.toml"), manifest).map_err(build_error)?;
-    fs::copy(
-        root.join("rust-toolchain.toml"),
-        directory.join("rust-toolchain.toml"),
-    )
-    .map_err(build_error)?;
     fs::write(directory.join("selected.rs"), source).map_err(build_error)?;
     fs::write(
         directory.join("module.rs"),
@@ -439,18 +435,18 @@ strip = true
         ),
     )
     .map_err(build_error)?;
-    let target = target.unwrap_or_else(|| root.join("target/web-bake"));
-    let target = std::path::absolute(target).map_err(build_error)?;
+    // Launch from the workspace so the build keeps the hourly runner's assigned target.
     run(Command::new("cargo")
-        .current_dir(directory)
+        .current_dir(&root)
         .args([
             "build",
             "--release",
             "--target",
             "wasm32-unknown-unknown",
-            "--target-dir",
+            "--manifest-path",
         ])
-        .arg(&target)
+        .arg(directory.join("Cargo.toml"))
+        .env("CARGO_TARGET_DIR", &target)
         .env("CARGO_INCREMENTAL", "0")
         .env_remove("CARGO_ENCODED_RUSTFLAGS")
         .env("RUSTFLAGS", "-C link-arg=--max-memory=67108864"))?;

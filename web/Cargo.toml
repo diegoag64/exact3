@@ -54,3 +54,6 @@ exact-engine-api = { path = "../engine/api" }
 exact-engine-interim = { path = "../engine/interim" }
 exact-engine-slice = { path = "../engine/slice" }
 toml = "1"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_canvas_draw)'] }

@@ -102,14 +102,11 @@ fn report(
 }
 
 pub(super) fn specialize(
-    compiled: &mut exact_plan::Plan,
+    compiled: &exact_plan::Plan,
     map: &contract::SourceMap,
     app: &Path,
     name: &str,
     package: &str,
-) -> Result<String, Box<Diagnostic>> {
-    let (plan, digest) =
-        invoke(compiled, app, package).map_err(|error| report(error, name, compiled, map, app))?;
-    *compiled = plan;
-    Ok(digest)
+) -> Result<(exact_plan::Plan, String), Box<Diagnostic>> {
+    invoke(compiled, app, package).map_err(|error| report(error, name, compiled, map, app))
 }

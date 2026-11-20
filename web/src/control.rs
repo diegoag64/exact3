@@ -238,9 +238,11 @@ impl Hooks {
         );
         let offer = pick(self.change, "function controlOffer(n,p){n._offer=p;if(p)controlOffers.add(n);else controlOffers.delete(n);}function controlRetire(n){if(n._offer){n._ended=n._edit;controlOffer(n,null);}}");
         let retire = pick(self.change, "controlRetire(n);");
-        let end = (!text_only)
-            .then(|| format!("function controlEnd(n){{{retire}controlRepair(n);}}"))
-            .unwrap_or_default();
+        let end = if !text_only {
+            format!("function controlEnd(n){{{retire}controlRepair(n);}}")
+        } else {
+            String::new()
+        };
         #[rustfmt::skip]
         let events = self.readers.then(|| compact_parts(include_str!("control/events.js"), &[
                 ("retire", &format!("{offer}{end}")),
@@ -269,7 +271,11 @@ impl Hooks {
                 ("shown", shown),
         ])).transpose()?.unwrap_or_default();
         let reader = pick(self.editable, "if(!n._input&&!n._change)return;");
-        let editor_input = self.text.then(|| format!("n.onbeforeinput=()=>{{n._ending=false;}};n.oninput=e=>{{{reader}if(n._ending){{n._ending=false;return}}return controlRun(n,e,n._input);}};")).unwrap_or_default();
+        let editor_input = if self.text {
+            format!("n.onbeforeinput=()=>{{n._ending=false;}};n.oninput=e=>{{{reader}if(n._ending){{n._ending=false;return}}return controlRun(n,e,n._input);}};")
+        } else {
+            String::new()
+        };
         let prior = pick(text_offer, "n._before=n.value;n._prior=n._offer;");
         let change_payload = pick(
             text_offer,
@@ -279,17 +285,24 @@ impl Hooks {
             text_offer,
             "if(n._change&&!n._input&&value===n._before)controlOffer(n,n._prior);n._prior=null;",
         );
-        let commit = self.text.then(|| format!("const value=n.value;if(n._input&&n._heard!==value{change_payload})controlRun(n,e,n._input,{{value}});{restore_prior}n._ending=true;")).unwrap_or_default();
+        let commit = if self.text {
+            format!("const value=n.value;if(n._input&&n._heard!==value{change_payload})controlRun(n,e,n._input,{{value}});{restore_prior}n._ending=true;")
+        } else {
+            String::new()
+        };
         let retire = pick(text_offer, "if(value!==n.model)controlRetire(n);");
-        let debt = (text_offer || self.editable)
-            .then(|| format!("if(n._owed){{n._owed=false;{retire}controlRepair(n);return;}}"))
-            .unwrap_or_default();
+        let debt = if text_offer || self.editable {
+            format!("if(n._owed){{n._owed=false;{retire}controlRepair(n);return;}}")
+        } else {
+            String::new()
+        };
         let read = pick(self.editable, "if(n._input||n._change)");
         let awaited = pick(text_offer, "if(!n._offer||n._input)");
-        let settle = self
-            .text
-            .then(|| format!("{read}{awaited}controlRepair(n);"))
-            .unwrap_or_default();
+        let settle = if self.text {
+            format!("{read}{awaited}controlRepair(n);")
+        } else {
+            String::new()
+        };
         #[rustfmt::skip]
         let editor = (self.text || self.editable).then(|| compact_parts(include_str!("control/editor.js"), &[
             ("editor-input", &editor_input),
@@ -340,18 +353,22 @@ impl Hooks {
         ])).transpose()?.unwrap_or_default();
         let freeze_work = pick(self.development, "$work.controlFreezeVisits=($work.controlFreezeVisits||0)+1;");
         let shared = pick(self.routed, "r._controlOffers??=");
-        let kept = self.change.then(|| format!("const controlOffers={shared}new Set();addEventListener('pagehide',e=>{{if(!hidden&&e.persisted)for(const n of controlOffers){{{freeze_work}controlEnd(n);}}}});")).unwrap_or_default();
+        let kept = if self.change {
+            format!("const controlOffers={shared}new Set();addEventListener('pagehide',e=>{{if(!hidden&&e.persisted)for(const n of controlOffers){{{freeze_work}controlEnd(n);}}}});")
+        } else {
+            String::new()
+        };
         Ok(owned(&format!("{unread}{restored}{kept}")).into_owned())
     }
 
     #[rustfmt::skip]
     pub(crate) fn rows(&self, retire: &str) -> RowHooks {
         let retire = format!("{}{retire}", pick(self.change, "controlDrop(node);"));
-        let mut hooks = RowHooks { retire, retired_events: self.retired_events, ..RowHooks::default() };
+        let mut hooks = RowHooks { retire, retired_events: self.retired_events, control_dispatch: self.event_dispatch(), ..RowHooks::default() };
         if !self.selected {
             return hooks;
         }
-        hooks.press = if self.event_dispatch() == Some(true) { "controlRun(node,e,e=>node._press(e))" } else { "node._press(e)" };
+        hooks.press = if hooks.control_dispatch == Some(true) { "controlRun(node,e,e=>node._press(e))" } else { "node._press(e)" };
         hooks.click = "if(!row.control||row.event?.[0]==='click')";
 
         let choices = pick(self.select, "if(node.localName==='select'&&node._options!==row.children){node._options=row.children;node._choices=null;node._bounds=true;}");
@@ -404,7 +421,11 @@ fn compact_parts(template: &str, parts_: &[(&str, &str)]) -> Result<String, Stri
 }
 
 fn pick(needed: bool, script: &'static str) -> &'static str {
-    needed.then_some(script).unwrap_or_default()
+    if needed {
+        script
+    } else {
+        ""
+    }
 }
 
 #[cfg(test)]

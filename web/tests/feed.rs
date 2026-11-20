@@ -257,7 +257,6 @@ fn hostless_rows(rows: Vec<feed::Scenario>, seed: bool) {
             serde_json::json!({"kind":format!("{kind:?}"),"message":message})
         }
         exact_engine_api::Reply::Called(_) => unreachable!("the feed issues no app calls"),
-        #[allow(unexpected_cfgs)]
         #[cfg(exact_canvas_draw)]
         exact_engine_api::Reply::Drawn(_) => unreachable!("the feed issues no canvas draws"),
     };

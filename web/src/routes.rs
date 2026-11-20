@@ -1314,12 +1314,9 @@ pub(crate) fn visit_runtime(excluded: &[usize], slots: usize, dev: bool, bounds:
     let restore = if excluded.is_empty() && bounds.is_empty() {
         "restore"
     } else {
-        let writes = dev
-            .then_some("$work.visitWrites=($work.visitWrites||0)+1;")
-            .unwrap_or_default();
-        let reads = dev
-            .then_some("$work.visitReads=($work.visitReads||0)+1;")
-            .unwrap_or_default();
+        let work = |js| if dev { js } else { "" };
+        let writes = work("$work.visitWrites=($work.visitWrites||0)+1;");
+        let reads = work("$work.visitReads=($work.visitReads||0)+1;");
         js.push_str(&format!("const visitExcluded={};function visitRecord(){{const v=read();for(const i of visitExcluded){{{writes}v[i]=routeInitial[i];}}return v;}}function restoreVisit(v){{v=Array.isArray(v)&&v.length===routeInitial.length?v.slice():routeInitial.slice();for(const i of visitExcluded){{{reads}v[i]=routeInitial[i];}}{bounds}restore(v);}}", json!(excluded)));
         "restoreVisit"
     };

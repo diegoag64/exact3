@@ -58,7 +58,8 @@ impl<'a> Entry<'a> {
             .resources
             .iter()
             .zip(&known)
-            .filter_map(|(row, &known)| known.then(|| plan.str(row.source)))
+            .filter(|&(_, &known)| known)
+            .map(|(row, _)| plan.str(row.source))
             .collect();
         if names.is_empty() {
             let reason = "Arguments are not known at publication";

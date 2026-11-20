@@ -1,6 +1,6 @@
 {
   "stack-0 release /detail/a/more": {
-    "style": "156edf91a9555bb3ce4746834de96721e5da17c033e7a922c214a79e6170063e",
+    "style": "495e1a6f641952ce71d28b6596c81eafe322be70bac180c1660ebb8131841f07",
     "script": [
       50199,
       13075
@@ -9,7 +9,7 @@
   },
   "stack-0 release /": "4407573fb405e683d78afc3443f43a2c65cebcdb682551e52e1ed2757a8d635a",
   "stack-2 release /detail/a/more": {
-    "style": "0122a6f38cc5d62086b3746dcdebc3da0f66e867302413fd726a3ef704fda46e",
+    "style": "1c4071968faa26708c68c156bb02225dae149860a3095216744109ceeff1dc71",
     "script": [
       54146,
       13768
@@ -17,7 +17,7 @@
     "reason": "+68 Brotli guards the corrective write and carries pending arrival work through the stamped entry."
   },
   "stack-0 development /detail/a/more": {
-    "style": "31492f42d331a78b70911ddeea55a9cbaf7defc64d282c84ac4295e22ff61a61",
+    "style": "2d7296931adf529d0fb11332bdb107afcd8d5976441f67b1fdc6ab56550b76e7",
     "script": [
       95642,
       20965
@@ -25,7 +25,7 @@
   },
   "stack-0 development /": "f3df83741a6ee1314f79e12ed800e63405daca186ad1d417c8f95a1feb937b5f",
   "stack-2 development /detail/a/more": {
-    "style": "056634b085a97c242f1692c1dcfe1b766e4a8aedcca43e8a01f7a690020aed25",
+    "style": "d4f20849633afe86f3a2a8f68d0855b1d89f097aabca94e8eeb05c4ad5522fd1",
     "script": [
       101121,
       21690
@@ -43,7 +43,7 @@
     "cold": {
       "preview": [
         true,
-        "visible"
+        "hidden"
       ],
       "panel": [
         "rgb(52, 86, 120)",
@@ -67,7 +67,7 @@
     "cold": {
       "preview": [
         true,
-        "visible"
+        "hidden"
       ],
       "panel": [
         "rgb(52, 86, 120)",

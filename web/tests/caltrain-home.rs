@@ -89,8 +89,8 @@ fn typed_map_body_matches_the_native_door() {
                 .iter()
                 .map(|id| {
                     PlanValue::record(vec![
-                        PlanValue::str(*id),
-                        PlanValue::str(*id),
+                        PlanValue::str(id),
+                        PlanValue::str(id),
                         PlanValue::Number(1.0),
                         PlanValue::Number(0.0),
                     ])

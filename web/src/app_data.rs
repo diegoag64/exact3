@@ -96,8 +96,9 @@ pub(crate) fn specialize(
         return Ok(None);
     };
     if let Some(package) = manifest["rust"]["module"]["package"].as_str() {
-        return rust::specialize(compiled, map, app, &name.to_owned(), package)
-            .map(|sha| Some(Input::Wasm(sha)));
+        let (plan, digest) = rust::specialize(compiled, map, app, name, package)?;
+        *compiled = plan;
+        return Ok(Some(Input::Wasm(digest)));
     }
     let entry = compiled
         .resources

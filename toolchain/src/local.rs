@@ -245,10 +245,11 @@ pub(crate) fn keep(origin: impl AsRef<Path>, cache: &Path, app: &Path) {
 /// either, and then the directory the hit probe resolved from that spelling.
 pub fn apart(origin: &str, at: [&Path; 2], app: &Path, warm: bool) -> Result<[PathBuf; 2]> {
     crate::release::observe("resolve", "origin", 1);
-    let path = (!located(origin)).then(|| PathBuf::from(origin));
-    let real = |spelt: PathBuf| warm.then(|| fs::canonicalize(&spelt)).unwrap_or(Ok(spelt));
-    let unseen = |_| refuse("toolchain.origin-unchecked", UNSEEN);
-    let path = path.map(real).transpose().map_err(unseen)?;
+    let mut path = (!located(origin)).then(|| PathBuf::from(origin));
+    if warm {
+        let unseen = |_| refuse("toolchain.origin-unchecked", UNSEEN);
+        path = path.map(fs::canonicalize).transpose().map_err(unseen)?;
+    }
     let among = |origin: Option<&Path>, cache: &Path, app: Option<&Path>| {
         let directories: Vec<_> = origin.into_iter().chain([cache]).chain(app).collect();
         let last = directories.len() - 1;

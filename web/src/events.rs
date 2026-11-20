@@ -397,7 +397,6 @@ pub(crate) fn row_wire(
     multi: bool,
     input: bool,
     rows: &crate::control_emission::RowHooks,
-    controls: Option<bool>,
     inert: &str,
     routed: bool,
 ) -> Result<(String, String), String> {
@@ -406,7 +405,7 @@ pub(crate) fn row_wire(
         multi,
         false,
         cold,
-        controls,
+        rows.control_dispatch,
         rows.retired_events,
         routed,
     );
@@ -424,7 +423,7 @@ pub(crate) fn row_wire(
             },
         )
     };
-    let (editor, attach) = if controls.is_some() {
+    let (editor, attach) = if rows.control_dispatch.is_some() {
         (String::new(), String::new())
     } else {
         let call = if input { "input(node);" } else { "" };

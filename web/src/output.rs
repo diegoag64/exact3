@@ -75,74 +75,61 @@ pub(crate) fn publish_recorded(
             "Choose a writable output parent directory",
         )
     })?;
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    let mut stage = tempfile::Builder::new()
+        .prefix(".exact-site-")
+        .tempdir_in(parent)
         .map_err(|e| {
             refusal(
                 IO,
-                format!("Cannot timestamp staging directory: {e}"),
-                "Set the system clock to a time after the Unix epoch",
-            )
-        })?
-        .as_nanos();
-    let stage = parent.join(format!(".exact-site-{}-{stamp}", std::process::id()));
-    std::fs::create_dir(&stage).map_err(|e| {
-        refusal(
-            IO,
-            format!("Cannot create staging directory: {e}"),
-            "Choose a writable output parent and retry with a new staging path",
-        )
-    })?;
-    let result: Result<Outcome, Box<Diagnostic>> = (|| {
-        let mut artifacts = Vec::new();
-        let mut measured = Vec::new();
-        for (name, bytes) in &files {
-            let brotli = brotli_bytes(bytes)?;
-            let path = stage.join(name);
-            std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| {
-                refusal(
-                    IO,
-                    format!("Cannot create artifact directory: {e}"),
-                    "Restore write access to the output parent and retry",
-                )
-            })?;
-            std::fs::write(&path, bytes).map_err(|e| {
-                refusal(
-                    IO,
-                    format!("Cannot write artifact: {e}"),
-                    "Restore output write access and free disk space, then retry",
-                )
-            })?;
-            let revision = format!("{:x}", Sha256::digest(bytes));
-            artifacts.push(Artifact {
-                path: out.join(name).to_string_lossy().into_owned(),
-                revision,
-                bytes: bytes.len() as u64,
-            });
-            measured.push(json!({"file":name, "raw":bytes.len(), "brotli":brotli}));
-        }
-        let mut receipt = receipt.map(|r| r.stage(out, &stage)).transpose()?;
-        std::fs::rename(&stage, out).map_err(|e| {
-            refusal(
-                IO,
-                format!("Cannot publish staging directory: {e}"),
-                "Choose a new output destination in a writable parent and retry",
+                format!("Cannot create staging directory: {e}"),
+                "Choose a writable output parent",
             )
         })?;
-        if let Some(receipt) = &mut receipt {
-            receipt.disable_cleanup(true);
-        }
-        let mut outcome = Outcome::new(
-            json!({"files":measured}),
-            format!("Built {} files", files.len()),
-        );
-        outcome.artifacts = artifacts;
-        Ok(outcome)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_dir_all(&stage);
+    let mut artifacts = Vec::new();
+    let mut measured = Vec::new();
+    for (name, bytes) in &files {
+        let brotli = brotli_bytes(bytes)?;
+        let path = stage.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| {
+            refusal(
+                IO,
+                format!("Cannot create artifact directory: {e}"),
+                "Restore write access to the output parent and retry",
+            )
+        })?;
+        std::fs::write(&path, bytes).map_err(|e| {
+            refusal(
+                IO,
+                format!("Cannot write artifact: {e}"),
+                "Restore output write access and free disk space, then retry",
+            )
+        })?;
+        let revision = format!("{:x}", Sha256::digest(bytes));
+        artifacts.push(Artifact {
+            path: out.join(name).to_string_lossy().into_owned(),
+            revision,
+            bytes: bytes.len() as u64,
+        });
+        measured.push(json!({"file":name, "raw":bytes.len(), "brotli":brotli}));
     }
-    result
+    let mut receipt = receipt.map(|r| r.stage(out, stage.path())).transpose()?;
+    std::fs::rename(stage.path(), out).map_err(|e| {
+        refusal(
+            IO,
+            format!("Cannot publish staging directory: {e}"),
+            "Choose a new output destination in a writable parent and retry",
+        )
+    })?;
+    stage.disable_cleanup(true);
+    if let Some(receipt) = &mut receipt {
+        receipt.disable_cleanup(true);
+    }
+    let mut outcome = Outcome::new(
+        json!({"files":measured}),
+        format!("Built {} files", files.len()),
+    );
+    outcome.artifacts = artifacts;
+    Ok(outcome)
 }
 
 // Count the encoded stream without retaining a second copy of the artifact.

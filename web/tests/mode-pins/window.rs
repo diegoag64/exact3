@@ -148,7 +148,7 @@ fn window_lifecycle_publications() {
             &app,
             &format!(
                 "routes nav\n  tab home \"/\"\n    detail \"/detail\"\n  tab other \"/other\"\n\n{}",
-                WINDOW_LIFECYCLE.replacen(view, &routed, 1)
+                WINDOW_LIFECYCLE.replacen(view, routed, 1)
             ),
         );
         build(

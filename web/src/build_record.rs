@@ -213,7 +213,7 @@ impl Receipt {
             .map_err(write_refusal)?;
         let sidecar = sidecar(&out, self.directory);
         staged.persist_noclobber(&sidecar).map_err(write_refusal)?;
-        Ok(tempfile::TempPath::try_from_path(sidecar).map_err(write_refusal)?)
+        tempfile::TempPath::try_from_path(sidecar).map_err(write_refusal)
     }
 }
 

@@ -8,5 +8,7 @@
 # The selected dynamic-viewport root adds 26 raw and 7 Brotli bytes; script stays identical.
 # Cold-stack parameter binding shares the live URL lowering.
 # Authored traversal and the shared entry record add 1,177 raw and 328 Brotli bytes.
-raw = 39698
-brotli = 10769
+# Publication-scoped entry reads add 91 raw and 16 Brotli bytes.
+# The corrective history receipt adds 176 raw and 39 Brotli bytes.
+raw = 39965
+brotli = 10824

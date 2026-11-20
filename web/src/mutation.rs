@@ -474,7 +474,6 @@ pub(crate) fn script(
         multi,
         !cold || census.input,
         &row_hooks,
-        controls.event_dispatch(),
         inert,
         routed,
     )?;

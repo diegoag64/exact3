@@ -1,9 +1,10 @@
 {
   "apps/notes/404.html": {
-    "after_brotli": 10790,
-    "after_raw": 38682,
-    "after_script": 37385,
-    "after_script_brotli": 10477,
+    "after_brotli": 10872,
+    "after_raw": 38949,
+    "after_reason": "Publication-scoped browser entry records and checked route startup. The corrective history receipt carries pending arrivals.",
+    "after_script": 37652,
+    "after_script_brotli": 10565,
     "before_brotli": 7339,
     "before_raw": 24928,
     "bindings_brotli": 406,
@@ -12,7 +13,7 @@
     "layout_defaults_reason": "Zero-specificity heading margins and pressable sizing in the reset stylesheet.",
     "turn_cost_brotli": 621,
     "turn_cost_reason": "The control publication includes the shared activation and routed helpers.",
-    "turn_fixes_brotli": 2365,
-    "turn_fixes_reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication. Route-only browser history and keyed focus restoration. Recreated browser visits keep their keyed focus identity. Cold route frames share parameter binding and pathname construction with URL matching. Save checks ownership of the title before sending a rename. Cold ancestors bind their declared captures and literal tables omit capture helpers. The route session keeps authored traversal receipts and shares the accepted entry record."
+    "turn_fixes_brotli": 2429,
+    "turn_fixes_reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication. Route-only browser history and keyed focus restoration. Recreated browser visits keep their keyed focus identity. Cold route frames share parameter binding and pathname construction with URL matching. Save checks ownership of the title before sending a rename. Cold ancestors bind their declared captures and literal tables omit capture helpers. The route session keeps authored traversal receipts and shares the accepted entry record. The corrective history receipt carries pending arrivals (+64 Brotli bytes)."
   }
 }

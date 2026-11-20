@@ -14,7 +14,7 @@ pub(crate) fn enabled(plan: &Plan) -> bool {
 }
 
 pub(crate) fn argument(plan: &Plan) -> &'static str {
-    enabled(plan).then_some("mode").unwrap_or_default()
+    select(enabled(plan), "mode")
 }
 
 pub(crate) fn initial(plan: &Plan, runner: &Runner<()>) -> String {
@@ -93,7 +93,11 @@ fn literal_tuple(plan: &Plan, axis: &str, value: &str) -> Option<u32> {
 }
 
 fn select(yes: bool, js: &str) -> &str {
-    yes.then_some(js).unwrap_or_default()
+    if yes {
+        js
+    } else {
+        ""
+    }
 }
 
 pub(crate) fn runtime(plan: &Plan, initial: &str, census: &Census, pins: bool) -> String {

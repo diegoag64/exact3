@@ -104,7 +104,6 @@ fn seeded_work_acceptance_refuses_extra_instantiation() {
         .join("../../apps/web-fixture/data")
         .canonicalize()
         .unwrap();
-    let cache = tempfile::tempdir_in(fixture.join("../../../target")).unwrap();
     let input = tempfile::tempdir().unwrap();
     std::fs::copy(fixture.join("app.rust.json"), input.path().join("app.json")).unwrap();
     let contract = input.path().join("app.contract");
@@ -130,7 +129,6 @@ fn seeded_work_acceptance_refuses_extra_instantiation() {
             .arg("plan")
             .arg(&fixture)
             .arg("web-fixture-rust-data")
-            .env("EXACT_WEB_BAKE_TARGET", cache.path())
             .env("EXACT_WEB_BAKE_TRACE", "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

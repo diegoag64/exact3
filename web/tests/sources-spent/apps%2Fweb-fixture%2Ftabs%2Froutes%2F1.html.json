@@ -1,9 +1,10 @@
 {
   "apps/web-fixture/tabs/routes/1.html": {
-    "after_brotli": 10754,
-    "after_raw": 40166,
-    "after_script": 37806,
-    "after_script_brotli": 10414,
+    "after_brotli": 10815,
+    "after_raw": 40437,
+    "after_reason": "Publication-scoped browser entry records and checked route startup. The corrective history receipt carries pending arrivals.",
+    "after_script": 38077,
+    "after_script_brotli": 10510,
     "before_brotli": 7700,
     "before_raw": 27597,
     "bindings_brotli": 871,
@@ -12,7 +13,7 @@
     "layout_defaults_reason": "Zero-specificity heading margins and pressable sizing in the reset stylesheet.",
     "turn_cost_brotli": 480,
     "turn_cost_reason": "The control publication includes the shared activation and routed helpers.",
-    "turn_fixes_brotli": 1609,
-    "turn_fixes_reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication. Route-only browser history and keyed focus restoration. Recreated browser visits keep their keyed focus identity. Cold route frames share parameter binding and pathname construction with URL matching. Cold ancestors bind their declared captures and literal tables omit capture helpers. The route session keeps authored traversal receipts and shares the accepted entry record."
+    "turn_fixes_brotli": 1629,
+    "turn_fixes_reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication. Route-only browser history and keyed focus restoration. Recreated browser visits keep their keyed focus identity. Cold route frames share parameter binding and pathname construction with URL matching. Cold ancestors bind their declared captures and literal tables omit capture helpers. The route session keeps authored traversal receipts and shares the accepted entry record. The corrective history receipt carries pending arrivals (+20 Brotli bytes)."
   }
 }

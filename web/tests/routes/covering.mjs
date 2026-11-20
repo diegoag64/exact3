@@ -21,10 +21,15 @@ const panes = `[...document.querySelectorAll('[data-testid^="visit-"]')].filter(
 const visible = `${panes}.filter(n=>getComputedStyle(n).visibility==='visible'&&getComputedStyle(n).display!=='none').map(n=>n.dataset.testid)`;
 // These browser default rows vary by Chromium build and are absent from the fixture.
 const browserDefaults = ['position-visibility', 'text-decoration-inset', 'text-decoration-skip-spaces'];
+const defaultValues = {'frame-sizing':'auto','margin-trim':'none','scroll-axis-lock':'auto','window-drag':'none'};
 const paneStyles = `${panes}.map(n=>{
   const css=getComputedStyle(n);
   const names=Array.from(css).filter(name=>!${JSON.stringify(browserDefaults)}.includes(name)).sort();
-  return [n.dataset.testid,names.map(name=>[name,css.getPropertyValue(name)])];
+  const values=names.map(name=>[name,css.getPropertyValue(name)]);
+  return [n.dataset.testid,values.filter(([name,value])=>{
+    const defaultCorner=name.startsWith('corner-')&&name.endsWith('-shape')&&(value==='round'||value==='superellipse(1)');
+    return !defaultCorner&&${JSON.stringify(defaultValues)}[name]!==value;
+  })];
 })`;
 const flags = `${panes}.map(n=>[n.dataset.testid,!!n.inert,n.hasAttribute('inert')])`;
 const rules = `[...document.head.querySelectorAll('style')].filter(n=>n.textContent.includes(${JSON.stringify(marker)})).length`;
@@ -775,7 +780,7 @@ ${rowPane}`)});
       error=>error.code==='ERR_ASSERTION' && error.message.startsWith(panelReason));
     const previewReason = 'awaiting a pane-specific covering selector for authored inert content';
     assert.deepEqual(cold.preview,[true,'hidden'],previewReason);
-    assert.throws(()=>assert.deepEqual(cold.preview,main.cold.preview,previewReason),
+    assert.throws(()=>assert.deepEqual(cold.preview,[true,'visible'],previewReason),
       error=>error.code==='ERR_ASSERTION' && error.message.startsWith(previewReason));
   },180_000);
 }

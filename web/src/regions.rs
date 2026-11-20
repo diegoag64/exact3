@@ -341,6 +341,9 @@ pub(crate) fn split(
         } else {
             &full_manifest
         };
+        let load = || loader(&kernel, manifest, press, fallback);
+        let emit_dynamic =
+            |dynamic_url| dynamic(&selected_plan, &runner, dynamic_url, &timers, census, load);
         let cold = if dynamic_url {
             None
         } else {
@@ -350,21 +353,10 @@ pub(crate) fn split(
             Some(js) if js.is_empty() => String::new(),
             Some(js) => {
                 let origin = crate::admission::clock::cold_origin(&selected_plan, &timers);
-                let loader = loader(&kernel, manifest, press, fallback)?;
+                let loader = load()?;
                 format!("<script>(()=>{{const r=document.currentScript.parentElement,regionState={{slots:[],entry:location.pathname+location.search}};{origin}{js}{loader}}})();</script>")
             }
-            None => dynamic(
-                &selected_plan,
-                &runner,
-                dynamic_url,
-                &timers,
-                &kernel,
-                manifest,
-                &census.title,
-                census.scheme_cookie.as_ref(),
-                press,
-                fallback,
-            )?,
+            None => emit_dynamic(dynamic_url)?,
         };
         loaded |= !script.is_empty();
         if script.is_empty()
@@ -378,18 +370,7 @@ pub(crate) fn split(
                 .position(|r| plan.str(r.name) == name)
                 .unwrap();
             let shell = format!("routes/{index}.html");
-            let code = dynamic(
-                &selected_plan,
-                &runner,
-                true,
-                &timers,
-                &kernel,
-                manifest,
-                &census.title,
-                census.scheme_cookie.as_ref(),
-                press,
-                fallback,
-            )?;
+            let code = emit_dynamic(true)?;
             loaded = true;
             shells.push(shell.clone());
             files.insert(shell.clone(), format!("{before}{code}{after}").into_bytes());
@@ -754,12 +735,8 @@ fn dynamic(
     runner: &Runner<()>,
     dynamic_url: bool,
     timers: &[&exact_plan::TimersRow],
-    kernel: &str,
-    manifest: &str,
-    title: &str,
-    scheme_cookie: Option<&crate::commands::SchemeCookie>,
-    press: bool,
-    fallback: bool,
+    census: &Census,
+    load: impl FnOnce() -> Result<String, String>,
 ) -> Result<String, String> {
     let mut cold_plan = exact_plan::Plan::clone(plan);
     cold_plan.timers = timers.iter().map(|&timer| timer.clone()).collect();
@@ -804,8 +781,8 @@ fn dynamic(
         .collect::<BTreeSet<_>>();
     cold_plan.facts.cold_region.as_mut().unwrap().slots = reached.into_iter().collect();
     let mut local = Census::default();
-    local.title = title.to_string();
-    local.scheme_cookie = scheme_cookie.cloned();
+    local.title.clone_from(&census.title);
+    local.scheme_cookie.clone_from(&census.scheme_cookie);
     let mut page = projection::Page::default();
     crate::routes::script(&cold_plan, &mut page, &mut local)?;
     crate::control::activate(&cold_plan, &mut page)?;
@@ -832,7 +809,7 @@ fn dynamic(
     if let Some(hooks) = &page.control_hooks {
         retire.push_str(hooks.retire());
     }
-    let loader = loader(kernel, manifest, press, fallback)?;
+    let loader = load()?;
     Ok(format!(
         "<script>(()=>{{const regionState={{slots:[],entry:location.pathname+location.search}};{body}{bridge}regionState.retire=()=>{{{retire}r.removeEventListener('submit',regionState.submit);}};{loader}}})();</script>"
     ))
