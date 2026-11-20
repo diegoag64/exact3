@@ -108,6 +108,17 @@ pub(super) enum Defect {
     ReplayByExtent,
     /// A run's deletes never owe its merge down.
     DeletesStay,
+    /// A freeze is tried, and a merge abandoned for it, before a merge that is written
+    /// is published.
+    FreezeBeforeWritten,
+    /// The newest run is merged down only from a list short of four.
+    NewestStays,
+    /// A key beside a long block is held by that block's run, as missing.
+    LongBlockHolds,
+    /// Each listed run keeps the store's whole bound of index pages.
+    CachePerRun,
+    /// The cache passes over every page it holds for each page it puts.
+    VictimByScan,
 }
 
 type Writers = Rc<RefCell<BTreeSet<Epoch>>>;

@@ -252,12 +252,18 @@ impl Path {
     }
 }
 
-/// The index pages a run keeps, least recently used first out, in order of offset.
+/// The index pages a run keeps, in order of offset, each with a mark that a read of it
+/// sets. To make room the cache passes over them in turn from where it last stopped,
+/// clears each mark it finds and drops the first page without one. Each step clears a
+/// mark a read set or drops a page, so the steps are at most the pages put twice over
+/// and the pages found: the choice costs the same at any bound.
 struct Cache {
     limit: usize,
     held: usize,
-    clock: u64,
-    pages: Vec<(u64, Page)>,
+    hand: usize,
+    #[cfg(test)]
+    steps: u64,
+    pages: Vec<(bool, Page)>,
 }
 
 impl Cache {
@@ -266,8 +272,7 @@ impl Cache {
             .pages
             .binary_search_by_key(&offset, |(_, page)| page.offset);
         let (used, page) = &mut self.pages[at.ok()?];
-        self.clock += 1;
-        *used = self.clock;
+        *used = true;
         Some(page.clone())
     }
 
@@ -275,31 +280,45 @@ impl Cache {
         let size = page.entries.len() + CHECKSUM;
         let limit = self.limit;
         #[cfg(test)]
-        let limit = if defect == Defect::UnboundedCache {
-            usize::MAX
-        } else {
-            limit
+        let limit = match defect {
+            Defect::UnboundedCache => usize::MAX,
+            _ => limit,
         };
+        #[cfg(test)]
+        if defect == Defect::VictimByScan {
+            self.steps += self.pages.len() as u64;
+        }
         if !self.trim(size, limit) {
             return;
         }
         let at = self
             .pages
             .partition_point(|(_, held)| held.offset < page.offset);
-        self.clock += 1;
+        // The hand stays on the page it had reached.
+        self.hand += usize::from(at <= self.hand);
         self.held += size;
-        self.pages.insert(at, (self.clock, page));
+        self.pages.insert(at, (true, page));
     }
 }
 
 impl Cache {
-    /// Drops the pages least recently used until `size` more bytes fit under `limit`,
-    /// or says that they cannot.
+    /// Drops pages no read has marked since the hand passed them until `size` more
+    /// bytes fit under `limit`, or says that they cannot.
     fn trim(&mut self, size: usize, limit: usize) -> bool {
         while self.held + size > limit {
-            let oldest = (0..self.pages.len()).min_by_key(|&at| self.pages[at].0);
-            let Some(oldest) = oldest else { return false };
-            self.held -= self.pages.remove(oldest).1.entries.len() + CHECKSUM;
+            if self.pages.is_empty() {
+                return false;
+            }
+            self.hand %= self.pages.len();
+            #[cfg(test)]
+            {
+                self.steps += 1;
+            }
+            if std::mem::take(&mut self.pages[self.hand].0) {
+                self.hand += 1;
+            } else {
+                self.held -= self.pages.remove(self.hand).1.entries.len() + CHECKSUM;
+            }
         }
         true
     }
@@ -323,7 +342,9 @@ impl Run {
         let cache = Cache {
             limit: cache,
             held: 0,
-            clock: 0,
+            hand: 0,
+            #[cfg(test)]
+            steps: 0,
             pages: Vec::new(),
         };
         Self {
@@ -646,12 +667,19 @@ impl Run {
                     requests.iter().take_while(|(key, _)| limit(key)).count()
                 };
                 count = inside(&|key| next.is_none_or(|next| key < next)).max(1);
-                // A block above 4,096 bytes holds one key, so any other key there is missing.
+                // A block above 4,096 bytes holds one key, so the run holds no other key
+                // there: the block is not read and an older run is asked for that key.
                 let reached = if block.length as usize > BLOCK_BYTES {
                     inside(&|key| key == block.first)
                 } else {
                     count
                 };
+                #[cfg(test)]
+                if defect == Defect::LongBlockHolds {
+                    for request in &mut requests[reached..count] {
+                        request.1 = HELD;
+                    }
+                }
                 let group = &mut requests[..reached];
                 let admitted = group.iter().any(|(key, _)| admits(block.filter, key));
                 #[cfg(test)]
@@ -830,6 +858,12 @@ impl Run {
     pub(crate) fn held(&self) -> (usize, usize) {
         let cache = self.cache.borrow();
         (self.root.entries.len(), cache.held)
+    }
+
+    /// The steps the cache has taken over its pages to choose what to drop.
+    #[cfg(test)]
+    pub(crate) fn passed(&self) -> u64 {
+        self.cache.borrow().steps
     }
 
     #[cfg(test)]

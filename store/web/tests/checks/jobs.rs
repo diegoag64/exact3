@@ -914,10 +914,29 @@ fn window_through_deletes(rows: u32, deleted: u32, settled: bool, defect: Defect
     let deletes = store.runs.iter().map(|run| run.deletes).collect();
     let logged = store.replay().1;
     drop(store);
+    let (reads, bytes, time) = cold_window(&directory, &volume, rows / 4, rows / 4 + deleted);
+    Window {
+        deletes,
+        logged,
+        reads,
+        bytes,
+        time,
+        written,
+    }
+}
+
+/// A window of 50 rows from `low`, read in a store just opened, the median of five: the
+/// blocks and pages read from each run, the bytes read and the time. Its first row is `first`.
+fn cold_window(
+    directory: &WebDirectory<Volume>,
+    volume: &Volume,
+    low: u32,
+    first: u32,
+) -> (Vec<(u64, u64)>, u64, std::time::Duration) {
     let (mut times, mut reading) = (Vec::new(), None);
     for _ in 0..5 {
         let store = directory.open(Path::new(DIR), 1).unwrap();
-        let low = key_bytes(rows / 4);
+        let low = key_bytes(low);
         let range = Range {
             lo: Bound::Included(&low),
             limit: 50,
@@ -926,7 +945,7 @@ fn window_through_deletes(rows: u32, deleted: u32, settled: bool, defect: Defect
         let mut seen = Vec::new();
         volume.counts.set(Calls::default());
         let time = std::time::Instant::now();
-        let (reads, twice) = traced(&volume, &store, || {
+        let (reads, twice) = traced(volume, &store, || {
             let visit = &mut |key: &[u8], _: &[u8]| {
                 seen.push(key.to_vec());
                 true
@@ -934,19 +953,12 @@ fn window_through_deletes(rows: u32, deleted: u32, settled: bool, defect: Defect
             store.range(range, visit).unwrap();
         });
         times.push(time.elapsed());
-        assert!(!twice && seen.len() == 50 && seen[0] == key_bytes(rows / 4 + deleted));
+        assert!(!twice && seen.len() == 50 && seen[0] == key_bytes(first));
         reading = Some((reads, volume.counts.get().read_bytes));
     }
     times.sort();
     let (reads, bytes) = reading.unwrap();
-    Window {
-        deletes,
-        logged,
-        reads,
-        bytes,
-        time: times[2],
-        written,
-    }
+    (reads, bytes, times[2])
 }
 
 const WINDOW: &str = "a window read more blocks than the deletes above the oldest run allow";
@@ -963,6 +975,15 @@ fn window_law(
     defect: Defect,
 ) -> Result<Window, &'static str> {
     let window = window_through_deletes(rows, deleted, settled, defect);
+    window_holds(window, rows, deleted, settled)
+}
+
+fn window_holds(
+    window: Window,
+    rows: u32,
+    deleted: u32,
+    settled: bool,
+) -> Result<Window, &'static str> {
     let options = Options::default();
     let above = &window.deletes[..window.deletes.len() - 1];
     let held: u64 = above.iter().sum();
@@ -998,6 +1019,211 @@ fn a_window_through_deletes_reads_what_the_policy_leaves_above_the_oldest_run() 
         window_law(64_000, 10_000, true, Defect::DeletesStay).err(),
         Some(WINDOW)
     );
+}
+
+/// The window law from a full list. Four runs are written through the hook, 6,000 rows,
+/// 400, 50 and 10, under a level target of 64 KiB, so that from the second their levels
+/// rise and no pair below the newest owes a merge. The policy has the store from there:
+/// `deleted` adjacent keys of the oldest run are deleted in batches of 100 at one
+/// maintenance call a commit, a freeze owed at 256 entries, and maintenance runs to idle.
+/// Also returns the most runs listed while the deletes were committed and the most
+/// deletes the newest of four held.
+fn window_from_a_full_list(deleted: u32, defect: Defect) -> (Window, usize, u64) {
+    let options = Options {
+        level_bytes: 64 << 10,
+        freeze_entries: 256,
+        ..Options::default()
+    };
+    let volume = Volume::new();
+    let mut directory = WebDirectory::with_options(volume.clone(), options).unwrap();
+    directory.defect = defect;
+    let mut store = directory.open(Path::new(DIR), 1).unwrap();
+    let call = |store: &mut WebStore<Volume>| {
+        volume.serve(store);
+        store.maintain().unwrap()
+    };
+    let mut from = 0;
+    for rows in [6_000, 400, 50, 10] {
+        for start in (from..from + rows).step_by(1_000) {
+            let rows = start..(start + 1_000).min(from + rows);
+            let batch = Batch::new(rows.map(|row| put(row, 1, VALUE))).unwrap();
+            store.commit(&batch, Durability::Relaxed).unwrap();
+        }
+        assert!(store.choose_job(Chosen::Flush(0)));
+        while call(&mut store) {}
+        from += rows;
+    }
+    let levels: Vec<_> = store.runs.iter().map(|run| store.level(run)).collect();
+    assert_eq!(levels, [0, 0, 1, 2]);
+    store.chosen = false;
+    let before = volume.counts.get().written_bytes;
+    let (mut listed, mut newest) = (0, 0);
+    for start in (1_000..1_000 + deleted).step_by(100) {
+        let batch = Batch::new((start..start + 100).map(delete)).unwrap();
+        store.commit(&batch, Durability::Relaxed).unwrap();
+        call(&mut store);
+        listed = listed.max(store.runs.len());
+        if store.runs.len() == manifest::MAX_RUNS {
+            newest = newest.max(store.runs[0].deletes);
+        }
+    }
+    while call(&mut store) {}
+    volume.serve(&store);
+    let written = volume.counts.get().written_bytes - before;
+    let deletes = store.runs.iter().map(|run| run.deletes).collect();
+    let logged = store.replay().1;
+    drop(store);
+    let (reads, bytes, time) = cold_window(&directory, &volume, 1_000, 1_000 + deleted);
+    let window = Window {
+        deletes,
+        logged,
+        reads,
+        bytes,
+        time,
+        written,
+    };
+    (window, listed, newest)
+}
+
+/// With maintenance idle no run above the oldest holds more deletes than the bound,
+/// from a full list as from a short one: the newest pair owes its merge there too.
+#[test]
+fn a_full_list_merges_its_newest_run_down() {
+    let (window, listed, newest) = window_from_a_full_list(3_000, Defect::None);
+    println!("from a full list: at most {listed} runs listed while 3,000 keys were deleted, at most {newest} deletes in the newest of four");
+    let window = window_holds(window, 6_460, 3_000, true).unwrap();
+    assert!(window.deletes.len() < manifest::MAX_RUNS);
+    // A store whose newest run stays while the list is full keeps four runs and every
+    // delete its flushes wrote, for ever.
+    let (window, listed, newest) = window_from_a_full_list(3_000, Defect::NewestStays);
+    assert_eq!((listed, window.deletes.len()), (4, 4));
+    assert!(newest > Options::default().level_deletes && window.deletes[0] >= newest);
+    assert_eq!(window_holds(window, 6_460, 3_000, true).err(), Some(WINDOW));
+}
+
+/// A key beside a long block of a newer run (LLP 1172.026.004.000 §7). The newer run
+/// holds the key's neighbours, the lower under a value of 4,086 bytes, so that its block
+/// is above 4,096 bytes and holds that one key. The index selects that block for the key,
+/// and the run does not hold it: the block is not read, and the older run answers. A
+/// get, a batched get and a range return the older run's value.
+fn beside_a_long_block(defect: Defect) -> Result<(), &'static str> {
+    let volume = Volume::new();
+    let options = super::tree_law::options();
+    let mut directory = WebDirectory::with_options(volume.clone(), options).unwrap();
+    directory.defect = defect;
+    let mut store = directory.open(Path::new(DIR), 1).unwrap();
+    let layers = [
+        vec![put(4, 1, 10), put(5, 1, 10), put(6, 1, 10)],
+        vec![put(4, 2, 4_086), put(6, 2, 10)],
+    ];
+    for edits in layers {
+        let batch = Batch::new(edits).unwrap();
+        store.commit(&batch, Durability::Strict).unwrap();
+        assert!(store.choose_job(Chosen::Flush(0)));
+        while {
+            volume.serve(&store);
+            store.maintain().unwrap()
+        } {}
+    }
+    assert_eq!(store.runs.len(), 2);
+    let keys = [4, 5, 6].map(key_bytes);
+    let wanted = [vec![2; 4_086], vec![1; 10], vec![2; 10]].map(Some);
+    // The long block is read for its own key, and not for the key beside it.
+    let long = |key: &[u8], wanted: &Option<Vec<u8>>| {
+        volume.read_trace.replace(Some(Vec::new()));
+        let got = store.get(key).unwrap();
+        let reads = volume.read_trace.take().unwrap();
+        let newer = reads.iter().filter(|read| read.0 == store.listed()[0]);
+        (got == *wanted, newer.filter(|read| read.2 > 4_096).count())
+    };
+    let gets = [long(&keys[0], &wanted[0]), long(&keys[1], &wanted[1])];
+    let batched = store.get_many(&[&keys[0], &keys[1], &keys[2]]).unwrap();
+    let mut ranged = Vec::new();
+    let visit = &mut |key: &[u8], value: &[u8]| {
+        ranged.push((key.to_vec(), Some(value.to_vec())));
+        true
+    };
+    store.range(ALL, visit).unwrap();
+    let rows: Vec<_> = (keys.iter().map(|key| key.to_vec()))
+        .zip(wanted.iter().cloned())
+        .collect();
+    if gets != [(true, 1), (true, 0)] || batched != wanted || ranged != rows {
+        println!(
+            "beside a long block: gets {gets:?}, batched lengths {:?}, {} rows ranged",
+            batched
+                .iter()
+                .map(|value| value.as_ref().map(Vec::len))
+                .collect::<Vec<_>>(),
+            ranged.len()
+        );
+        return Err(ANSWERS);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_key_beside_a_long_block_of_a_newer_run_is_answered_by_the_older_run() {
+    assert_eq!(beside_a_long_block(Defect::None), Ok(()));
+    // A run that holds such a key as missing hides the older run's row.
+    assert_eq!(beside_a_long_block(Defect::LongBlockHolds), Err(ANSWERS));
+}
+
+const CACHE: &str = "the listed runs held more index pages than the store's one bound";
+
+/// The page cache's bound is the store's (LLP 1172.026.004 §5): after a get of every row
+/// of four listed runs, and after a store just opened reads them again, the pages the
+/// runs hold are together at most `index_cache_bytes`, each run at most its share by
+/// length. The runs' leaf pages are several times the bound, so it binds. Returns the
+/// bytes held and the bytes of the bound.
+fn cache_law(each: u32, defect: Defect) -> Result<(usize, usize), &'static str> {
+    let options = Options {
+        index_cache_bytes: 32 << 10,
+        ..super::tree_law::options()
+    };
+    let (volume, store) = layered(4, each, options, defect);
+    let read = |store: &WebStore<Volume>| {
+        for row in 0..4 * each {
+            store.get(&key_bytes(row)).unwrap();
+        }
+        let total: u64 = store.runs.iter().map(|run| run.file.length).sum();
+        let held: Vec<_> = store.runs.iter().map(|run| run.held().1).collect();
+        let shares = store.runs.iter().zip(&held).all(|(run, &held)| {
+            held as u64 <= options.index_cache_bytes as u64 * run.file.length / total
+        });
+        (held.iter().sum::<usize>(), shares)
+    };
+    let first = read(&store);
+    drop(store);
+    let mut directory = WebDirectory::with_options(volume.clone(), options).unwrap();
+    directory.defect = defect;
+    let again = read(&directory.open(Path::new(DIR), 1).unwrap());
+    for (held, shares) in [first, again] {
+        // Under half the bound held, the runs' pages did not fill it.
+        assert!(held > options.index_cache_bytes / 2, "{held} B held");
+        if held > options.index_cache_bytes || !shares {
+            return Err(CACHE);
+        }
+    }
+    Ok((first.0, options.index_cache_bytes))
+}
+
+fn cache_laws(sizes: &[u32]) {
+    for &each in sizes {
+        let (held, bound) = cache_law(each, Defect::None).unwrap();
+        println!("four runs of {each} rows hold {held} B of index pages under the one bound of {bound} B");
+    }
+}
+
+#[test]
+fn four_runs_hold_index_pages_within_the_one_bound() {
+    cache_laws(&[2_000]);
+    assert_eq!(cache_law(2_000, Defect::CachePerRun), Err(CACHE));
+}
+
+#[test]
+#[ignore = "hourly: the one bound over four runs of 16,000 rows"]
+fn hourly_four_runs_hold_index_pages_within_the_one_bound() {
+    cache_laws(&[2_000, 16_000]);
 }
 
 const OPENS: &str = "an open of a list read or allocated what the law does not give it";

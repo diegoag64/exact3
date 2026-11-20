@@ -1258,10 +1258,10 @@ fn the_least_allowance_that_admits_a_put_is_the_texts_figure_over_a_list() {
 
 /// Both jobs' outputs on disk under a full allowance (LLP 1172.026.004 §5). Runs above
 /// the oldest hold deletes of keys no run holds, which the bound of the job of every run
-/// does not count, since that job drops them. A merge of the two newest has written its
-/// output and a flush on top of it has begun when puts fill the allowance. Maintenance
-/// then writes the flush's output: the host refuses no write and holds no more than the
-/// allowance. Returns the puts admitted and the two outputs' reservations.
+/// does not count, since that job drops them. A merge of the two newest has written most
+/// of its output and a flush on top of it has begun when puts fill the allowance.
+/// Maintenance then writes both outputs: the host refuses no write and holds no more than
+/// the allowance. Returns the puts admitted and the two outputs' reservations.
 fn both_outputs(allowance: u64, defect: Defect) -> Result<[u64; 3], &'static str> {
     const DELETES: u32 = 2_000;
     let absent = |part: u32| {
@@ -1281,14 +1281,14 @@ fn both_outputs(allowance: u64, defect: Defect) -> Result<[u64; 3], &'static str
     flushed(&mut store, &absent(0));
     flushed(&mut store, &absent(1));
     assert!(store.choose_job(Chosen::Newest));
-    while store
-        .merge
-        .as_ref()
-        .is_none_or(|merge| merge.ready().is_none())
-    {
+    // The keys of both runs alone are that long. A merge that is written is published
+    // before a freeze, so the flush begins a slice or two before.
+    let most = |store: &WebStore<Tight>| store.merge.as_ref().map(|merge| merge.offset);
+    while most(&store).is_none_or(|written| written < 2 * 40 * u64::from(DELETES)) {
         volume.serve(&store);
         assert_eq!(store.maintain(), Ok(true));
     }
+    assert!(store.merge.as_ref().unwrap().ready().is_none());
     store.commit(&absent(2), Durability::Relaxed).unwrap();
     assert!(store.choose_job(Chosen::Flush(0)));
     volume.serve(&store);
@@ -1324,5 +1324,133 @@ fn a_flush_and_a_merge_in_flight_both_have_their_room() {
 fn seeded_put_that_reserves_no_rewrite_meets_the_host_with_both_jobs_in_flight() {
     for allowance in [1_000_000, 8_000_000] {
         assert_eq!(both_outputs(allowance, Defect::LogOnlyPut), Err(HOST));
+    }
+}
+
+const UNPUBLISHED: &str = "a merge that was written was not published before a freeze without room";
+const FREEABLE: &str = "the store answered full with files maintenance could still free";
+
+/// A merge that is written when a freeze has no room (LLP 1172.026.004 §5). Two runs hold
+/// the same rows, and a merge of the pair has written its output, half its inputs, when
+/// the host lowers its allowance by `lowered` below the store without the merge's
+/// reservation. Puts fill what the store last read until one is refused for room, which
+/// makes a flush owed. Maintenance, to idle or to its first answer of full, publishes the
+/// merge, since that takes no room and returns its inputs. Returns whether the store then
+/// froze and took the refused put, the puts admitted before it and the bytes the disk
+/// fell by. A store that froze held no more than the allowance from then
+/// on. One that answers full holds two runs, no job and no file to hand back.
+fn written_merge(lowered: u64, defect: Defect) -> Result<(bool, u32, u64), &'static str> {
+    const ROWS: u32 = 100;
+    let build = |allowance: u64| {
+        let volume = Tight::new(allowance);
+        let mut directory = WebDirectory::new(volume.clone());
+        directory.options = never_frozen();
+        directory.defect = defect;
+        let mut store = directory.open(Path::new(""), 1).unwrap();
+        // The third run, of one other row, is on top: the merge leaves it.
+        for rows in [0..ROWS, 0..ROWS, ROWS..ROWS + 1] {
+            store.commit(&puts(rows, 300), Durability::Relaxed).unwrap();
+            assert!(store.choose_job(Chosen::Flush(0)));
+            settle(&mut store, &volume).unwrap();
+        }
+        assert!(store.choose_job(Chosen::Oldest));
+        while store
+            .merge
+            .as_ref()
+            .is_none_or(|merge| merge.ready().is_none())
+        {
+            volume.serve(&store);
+            assert_eq!(store.maintain(), Ok(true));
+        }
+        (volume, store)
+    };
+    // What the store charges with the merge written, read from a store with room.
+    let (_, roomy) = build(1 << 30);
+    let charged = roomy.charge(roomy.log.end, 0, 0, false)[0];
+    let (reserve, output) = roomy
+        .merge
+        .as_ref()
+        .map(|merge| (merge.reserve, merge.file))
+        .unwrap();
+    drop(roomy);
+    let (volume, mut store) = build(charged + 8 * format::UNIT);
+    // The policy chooses from here, and a freeze is owed after any record.
+    (store.chosen, store.options.freeze_bytes) = (false, 0);
+    let allowance = charged - reserve - lowered;
+    volume.reported.set(allowance);
+    volume.peak.set(volume.used());
+    let mut admitted = 0;
+    let put = |row: u32| puts(ROWS + row + 1..ROWS + row + 2, 300);
+    while store.commit(&put(admitted), Durability::Relaxed) == Ok(()) {
+        admitted += 1;
+    }
+    assert!(admitted > 0 && store.log.end > format::UNIT && store.pressed);
+    let held = store.charge(store.log.end, 0, 0, false)[0];
+    assert!(held - reserve > allowance, "the freeze has room");
+    let before = store.space().unwrap().disk;
+    let (mut full, mut published) = (false, false);
+    for _ in 0..200 {
+        volume.serve(&store);
+        published |=
+            store.runs.len() == 2 && store.merge.is_none() && store.runs[1].file.number == output;
+        match store.maintain() {
+            Ok(true) => {}
+            Ok(false) => break,
+            Err(Refusal::Full) => {
+                full = true;
+                break;
+            }
+            Err(refusal) => panic!("maintenance stopped: {refusal:?}"),
+        }
+    }
+    volume.serve(&store);
+    if !published {
+        return Err(UNPUBLISHED);
+    }
+    let space = store.space().unwrap();
+    let rows = view(&store).unwrap().len() as u32;
+    assert_eq!(rows, ROWS + 1 + admitted);
+    assert_eq!(volume.refused.get(), 0);
+    if full {
+        // Nothing is left that maintenance could free, and the answer repeats.
+        let jobs = store.merge.is_some() || store.rewrite.is_some() || store.retired.is_some();
+        if jobs || store.runs.len() != 2 || space.reclaimable != 0 {
+            return Err(FREEABLE);
+        }
+        let files = volume.files.borrow().clone();
+        assert_eq!(store.maintain(), Err(Refusal::Full));
+        assert!(*volume.files.borrow() == files);
+        return Ok((false, admitted, before - space.disk));
+    }
+    assert!(
+        volume.peak.get() <= allowance,
+        "{} B held",
+        volume.peak.get()
+    );
+    assert!(store.log.end == format::UNIT && store.frozen_extent == 0);
+    assert_eq!(store.commit(&put(admitted), Durability::Relaxed), Ok(()));
+    Ok((true, admitted, before - space.disk))
+}
+
+/// Under an allowance a unit below the store without the merge's reservation, the merge's
+/// publication returns the room the freeze needs. Under one far below, the store answers
+/// full with the merge published and nothing left to free.
+#[test]
+fn a_written_merge_is_published_before_a_freeze_without_room() {
+    let (froze, admitted, returned) = written_merge(format::UNIT, Defect::None).unwrap();
+    println!("a written merge under a lowered allowance: {admitted} puts admitted, then published, {returned} B returned, and the freeze taken");
+    assert!(froze && returned > 30_000);
+    let (froze, admitted, returned) = written_merge(24 * format::UNIT, Defect::None).unwrap();
+    println!("the same under an allowance 24 units lower: {admitted} puts admitted, the merge published, {returned} B returned, and full with nothing to free");
+    assert!(!froze && returned > 30_000);
+}
+
+#[test]
+fn seeded_freeze_ahead_of_a_written_merge_is_refused() {
+    for lowered in [format::UNIT, 24 * format::UNIT] {
+        assert_eq!(
+            written_merge(lowered, Defect::FreezeBeforeWritten).err(),
+            Some(UNPUBLISHED)
+        );
     }
 }

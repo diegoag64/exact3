@@ -77,10 +77,9 @@ enum Difference {
     NoRefusedBlock,
 }
 
-/// A reader's value above this is point-read on the first image a test compares and on
-/// every eighth after it. Each such read verifies its whole block.
+/// A reader's value above this is counted apart: its point read verifies a block of its
+/// own, and the census holds a floor under how many were read.
 const LARGE: usize = 64 * 1024;
-const LARGE_EVERY: usize = 8;
 
 /// What the point reads of one test's comparisons covered.
 #[derive(Clone, Copy, Debug, Default)]
@@ -88,7 +87,8 @@ struct Census {
     images: usize,
     present: usize,
     absent: usize,
-    large_skipped: usize,
+    /// Values above `LARGE` read by `get` and by `get_many`, on every image that holds one.
+    large: usize,
     /// Batched reads of two or more keys, each asked out of key order.
     unordered: usize,
     refused_blocks: usize,
@@ -101,6 +101,8 @@ enum PointSeed {
     Sound,
     GetMissesTheLastKey,
     ManyAnswersInKeyOrder,
+    /// `get` of a value above `LARGE` answers it with its last byte changed.
+    GetCorruptsALargeValue,
 }
 
 std::thread_local! {
@@ -108,7 +110,7 @@ std::thread_local! {
         images: 0,
         present: 0,
         absent: 0,
-        large_skipped: 0,
+        large: 0,
         unordered: 0,
         refused_blocks: 0,
         unprobed_blocks: 0,
@@ -124,7 +126,6 @@ fn points(store: &impl Store, wanted: &Rows) -> Option<Difference> {
     let seed = POINT_SEED.get();
     let mut census = POINTS.get();
     census.images += 1;
-    let large = census.images % LARGE_EVERY == 1;
     let mut absent = Vec::new();
     match wanted.first() {
         Some((first, _)) if first.len() > 1 => absent.push(first[..first.len() - 1].to_vec()),
@@ -134,12 +135,9 @@ fn points(store: &impl Store, wanted: &Rows) -> Option<Difference> {
     }
     let mut probes: Vec<(Vec<u8>, Option<&[u8]>)> = Vec::new();
     for (key, value) in wanted {
-        if value.len() > LARGE && !large {
-            census.large_skipped += 1;
-        } else {
-            probes.push((key.clone(), Some(value)));
-            census.present += 1;
-        }
+        probes.push((key.clone(), Some(value)));
+        census.present += 1;
+        census.large += usize::from(value.len() > LARGE);
         let mut after = key.clone();
         after.push(0);
         absent.push(after);
@@ -167,6 +165,11 @@ fn points(store: &impl Store, wanted: &Rows) -> Option<Difference> {
         let last = wanted.last().is_some_and(|(last, _)| last == key);
         if seed == PointSeed::GetMissesTheLastKey && last {
             answer = Ok(None);
+        }
+        if let (PointSeed::GetCorruptsALargeValue, Ok(Some(value))) = (seed, &mut answer) {
+            if value.len() > LARGE {
+                *value.last_mut().unwrap() ^= 1;
+            }
         }
         if answer.as_ref().map(Option::as_deref) != Ok(*want) {
             return Some(Difference::Point {
@@ -627,17 +630,18 @@ fn point_census() {
         census.images >= 10_000
             && census.present >= 20_000
             && census.absent >= 20_000
+            && census.large >= 50
             && census.unordered >= 10_000
             && census.refused_blocks >= 2,
         "{census:?}"
     );
     println!(
-        "point reads: {} images, {} keys the reader holds and {} it does not, by get and by get_many; {} batches asked out of key order; {} values above {LARGE} bytes left to every {LARGE_EVERY}th image; {} refused blocks read by a key, {} without a key to probe",
+        "point reads: {} images, {} keys the reader holds and {} it does not, by get and by get_many; {} batches asked out of key order; {} values above {LARGE} bytes among the keys held; {} refused blocks read by a key, {} without a key to probe",
         census.images,
         census.present,
         census.absent,
         census.unordered,
-        census.large_skipped,
+        census.large,
         census.refused_blocks,
         census.unprobed_blocks
     );
@@ -850,12 +854,23 @@ fn format_cases_agree_except_where_the_store_accepts_an_invalid_run() {
 #[test]
 fn seeded_point_reads_that_differ_from_the_range_are_refused() {
     let image = actual_log(|_, store| {
-        write(store, [put(1, 1), put(2, 3), put(4, 2)], Durability::Strict);
+        write(
+            store,
+            [put(1, 1), put(2, LARGE + 1), put(4, 2)],
+            Durability::Strict,
+        );
     })
     .image();
+    let before = POINTS.get().large;
     compare(&image).unwrap();
+    assert_eq!(POINTS.get().large, before + 1);
     for (seed, many, name) in [
         (PointSeed::GetMissesTheLastKey, false, "get misses a key"),
+        (
+            PointSeed::GetCorruptsALargeValue,
+            false,
+            "get corrupts a large value",
+        ),
         (
             PointSeed::ManyAnswersInKeyOrder,
             true,
@@ -869,6 +884,8 @@ fn seeded_point_reads_that_differ_from_the_range_are_refused() {
             panic!("{name}: {found:?}");
         };
         assert_eq!(by_many, many, "{name}");
+        let large = seed == PointSeed::GetCorruptsALargeValue;
+        assert_eq!(key == [2], large, "{name}: the key refused");
         println!("{name}: point read of {key:?} differs, by get_many: {by_many}");
     }
 }

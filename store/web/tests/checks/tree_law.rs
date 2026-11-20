@@ -667,3 +667,107 @@ fn reading_of_run_costs() {
         );
     }
 }
+
+const VICTIM: &str = "the cache took more steps to choose its drops than its pages put and found";
+
+/// The law of the cache's choice (W10). The variables are the pages a workload puts in
+/// the cache, P, and the page lookups it makes, L, each a put or a find. The counted work
+/// is the steps the cache takes over its pages to choose what it drops. Each step drops a
+/// page or clears a mark that a put or a find set, so the steps are at most P + L at any
+/// bound: here under bounds of 2 and of 16 pages of the 26 leaf pages of 16,000 rows, for
+/// four walks of the leaf pages in turn, which miss each time, and 500 scattered gets.
+/// Returns the steps and P + L under each bound.
+fn victim_law(defect: Defect) -> Result<[(u64, u64); 2], &'static str> {
+    let rows = 16_000u32;
+    let (volume, run) = settled(rows, options());
+    let mut counts = [(0, 0); 2];
+    for (count, pages) in counts.iter_mut().zip([2, 16]) {
+        let options = Options {
+            index_cache_bytes: pages * 4_064,
+            ..options()
+        };
+        let mut directory = WebDirectory::with_options(volume.clone(), options).unwrap();
+        directory.defect = defect;
+        let store = directory.open(Path::new(""), 1).unwrap();
+        let index_at = store.runs[0].data_bytes() + 16;
+        assert_eq!(store.runs[0].depth(), 2);
+        let walked = (0..4).flat_map(|_| (0..rows).step_by(638));
+        let scattered = (0..500u32).map(|index| index.wrapping_mul(2_654_435_761) % rows);
+        let keys: Vec<_> = walked.chain(scattered).collect();
+        let (put, _, _) = traced(&volume, run, index_at, || {
+            for &row in &keys {
+                assert!(store.get(&key_bytes(row)).unwrap().is_some());
+            }
+        });
+        assert!(put >= 4 * 26 && store.runs[0].held().1 > (pages - 1) * 4_064);
+        // Under the root each get looks up one page.
+        *count = (store.runs[0].passed(), put + keys.len() as u64);
+        if count.0 > count.1 {
+            return Err(VICTIM);
+        }
+    }
+    Ok(counts)
+}
+
+#[test]
+fn the_cache_chooses_what_to_drop_in_steps_its_puts_and_finds_bound() {
+    let counts = victim_law(Defect::None).unwrap();
+    println!("the cache's steps to choose its drops, and the pages put and looked up, under bounds of 2 and 16 pages: {counts:?}");
+    assert!(counts.iter().all(|count| count.0 > 0));
+    assert_eq!(victim_law(Defect::VictimByScan), Err(VICTIM));
+}
+
+/// A reading: what the cache's choice of a victim costs a get that reads a page. A run of
+/// a million rows has 1,568 leaf pages, more than the default bound holds. Gets that
+/// walk the leaf pages in turn miss the cache each time under that bound, and under a
+/// bound of 128 KiB, which holds the pages above the leaves and seven leaves; under a
+/// bound that holds every page they read the block alone. The difference of the first two
+/// is the choice of the page to drop and the two moves of the table at the default
+/// bound, and the difference of the last two is the read of a page.
+#[test]
+#[ignore = "prints the cost of the cache's victim scan beside a page's read at a million rows"]
+fn reading_of_the_cache_at_its_bound() {
+    use std::time::Instant;
+    let rows = 1_000_000u32;
+    let (volume, run) = settled(rows, options());
+    let mut readings = Vec::new();
+    for cache in [Options::default().index_cache_bytes, 128 << 10, 64 << 20] {
+        let options = Options {
+            index_cache_bytes: cache,
+            ..options()
+        };
+        let directory = WebDirectory::with_options(volume.clone(), options).unwrap();
+        let store = directory.open(Path::new(""), 1).unwrap();
+        let index_at = store.runs[0].data_bytes() + 16;
+        // One key in each leaf page: 58 blocks of 11 rows.
+        let walk = |store: &WebStore<Volume>| {
+            for row in (0..rows).step_by(638) {
+                assert!(store.get(&key_bytes(row)).unwrap().is_some());
+            }
+        };
+        walk(&store);
+        let (pages, blocks, _) = traced(&volume, run, index_at, || walk(&store));
+        let mut times = Vec::new();
+        for _ in 0..21 {
+            let time = Instant::now();
+            walk(&store);
+            times.push(time.elapsed());
+        }
+        times.sort();
+        let gets = rows.div_ceil(638);
+        let held = store.runs[0].held().1;
+        println!(
+            "cache bound {cache} B: {held} B of pages held, about {} pages; {gets} gets read {pages} pages and {blocks} blocks; median {:?} a get, least {:?}",
+            held / 4_064,
+            times[10] / gets,
+            times[0] / gets
+        );
+        readings.push((times[10] / gets, pages));
+    }
+    let nanos = |at: usize| readings[at].0.as_nanos() as f64;
+    let (victim, read) = (nanos(0) - nanos(1), nanos(1) - nanos(2));
+    println!(
+        "the victim's choice at the default bound costs {victim:.0} ns a cold page, and a page's read {read:.0} ns: {:.2} of it",
+        victim / read
+    );
+}

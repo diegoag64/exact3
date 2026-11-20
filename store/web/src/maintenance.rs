@@ -351,9 +351,11 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
     }
 
     /// One call's work, in this order. What a publication retired is handed back first:
-    /// it writes nothing and returns room. Then the flush, which bounds the log, so it is
-    /// never behind a merge. Then a merge between levels: of every run where a commit was
-    /// refused for room and no record is left to flush, since that one drops what is dead.
+    /// it writes nothing and returns room. Then the publication of a merge that is
+    /// written, where no flush is in flight: it takes no room and returns its inputs'.
+    /// Then the flush, which bounds the log, so it is never behind a merge's slices. Then
+    /// a merge between levels: of every run where a commit was refused for room and no
+    /// record is left to flush, since that one drops what is dead.
     fn step(&mut self, force: bool) -> Result<Slice, Refusal> {
         if !force && !self.owes_work() {
             self.pressed = false;
@@ -369,6 +371,15 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
             } else {
                 Slice::Idle
             });
+        }
+        // A merge that is written is published before a new freeze. A freeze the
+        // allowance does not hold would abandon it or be refused for ever.
+        let written = |merge: &Rewrite| merge.ready().is_some();
+        let written = self.rewrite.is_none() && self.merge.as_ref().is_some_and(written);
+        #[cfg(test)]
+        let written = written && self.defect != super::checks::Defect::FreezeBeforeWritten;
+        if written {
+            return self.job_step(false);
         }
         let owed = force || self.freeze_due() || self.pressed;
         #[cfg(test)]
@@ -489,7 +500,7 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
 
     /// A run's level, from its length: the newest below the first target, the next
     /// below that target times the ratio, and the oldest above.
-    fn level(&self, run: &Run) -> u8 {
+    pub(crate) fn level(&self, run: &Run) -> u8 {
         let (length, first) = (run.file.length, self.options.level_bytes);
         let next = first.saturating_mul(self.options.level_ratio.get());
         u8::from(length >= first) + u8::from(length >= next)
@@ -529,8 +540,9 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
 
     /// The merge between levels that is owed: a run that has reached the level of the
     /// run after it, or holds more deletes than a run above the oldest may, is merged
-    /// with that run, the oldest such pair first. A run the flush holds is left, and the
-    /// newest run is taken only from a list that has room for a flush on top.
+    /// with that run, the oldest such pair first. A run the flush holds is left. The
+    /// newest run is taken from a full list as from a short one: the freeze waits for
+    /// that merge as for any in a full list, and a list of four is then never at rest.
     fn merge_job(&self) -> Option<Job> {
         #[cfg(test)]
         if let Some(job) = self.plan.filter(|job| !job.frozen) {
@@ -553,8 +565,11 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         };
         let due = |&at: &usize| {
             let (run, next) = (&self.runs[at], &self.runs[at + 1]);
-            (self.level(run) >= self.level(next) || run.deletes > deletes)
-                && (at > 0 || last + 1 < MAX_RUNS)
+            #[cfg(test)]
+            if self.defect == super::checks::Defect::NewestStays && at == 0 && last == 3 {
+                return false;
+            }
+            self.level(run) >= self.level(next) || run.deletes > deletes
         };
         let from = (held..last).rev().find(due)?;
         let job = Job {
@@ -620,6 +635,10 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
             .sum::<u64>()
             .max(1);
         for run in &self.runs {
+            #[cfg(test)]
+            let whole = self.defect == super::checks::Defect::CachePerRun;
+            #[cfg(test)]
+            let total = if whole { run.file.length } else { total };
             run.keep((self.options.index_cache_bytes as u64 * run.file.length / total) as usize);
         }
     }
