@@ -273,7 +273,10 @@ impl Running {
         if serde_json::to_value(refusal.at).unwrap() != current {
             failures.push("observed revisions");
         }
-        let answer = self.host.exchange(&Record::Close, None, None).unwrap();
+        let answer = self
+            .host
+            .exchange(&Record::Close, Candidate::Replay)
+            .unwrap();
         assert!(matches!(answer.result, Ok(Answered::Closed)));
         if alive(self.resources["browser"].as_u64().unwrap()) {
             failures.push("browser ended before close answer");

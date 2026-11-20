@@ -22,6 +22,12 @@ pub struct Web {
     closed: bool,
     _leases: Vec<exact_session_host::lease::Claim>,
 }
+enum Candidate<'a> {
+    Replay,
+    Source(String, Option<exact_session_host::CheckedStyle<'a>>),
+    Design(exact_session_host::CheckedToken<'a>),
+}
+
 impl Web {
     pub fn launch_at(app: &Path, dir: &Path) -> Result<Self, String> {
         let parent = dir
@@ -150,8 +156,7 @@ impl Web {
     fn exchange(
         &mut self,
         record: &Record,
-        edited_style: Option<String>,
-        checked: Option<exact_session_host::CheckedStyle<'_>>,
+        mut candidate: Candidate<'_>,
     ) -> Result<Answer, String> {
         let measuring = matches!(record, Record::SetStyle { .. } | Record::SetToken { .. });
         let stage = || {
@@ -164,6 +169,9 @@ impl Web {
         let mut publication = None;
         if let Record::SetToken { name, value } = record {
             let mut checked = self.design.prepare_token_edit(name, value)?;
+            if let Candidate::Design(write) = &mut candidate {
+                (write.stage)(&self.current_design, &checked.design)?;
+            }
             publication = Some((
                 build::key(&checked.table["inputs_sha256"])?,
                 exact_session_host::BuildInput::changed(
@@ -175,14 +183,11 @@ impl Web {
             wire["set_token"]["publication"] = std::mem::take(&mut checked.table);
             design = Some(checked);
         }
-        if let Some(text) = edited_style {
-            let input = exact_session_host::BuildInput::changed(
-                "app.contract",
-                self.design.source(),
-                &text,
-            );
+        if let Candidate::Source(text, checked) = &mut candidate {
+            let input =
+                exact_session_host::BuildInput::changed("app.contract", self.design.source(), text);
             let mut checked = self.design.prepare_checked_source_edit(
-                text,
+                std::mem::take(text),
                 checked.as_ref().map(|source| source.compiled),
             )?;
             publication = Some((build::key(&checked.table["inputs_sha256"])?, input));
@@ -199,8 +204,16 @@ impl Web {
                 serde_json::json!({"bytes":line.len()}),
             );
         }
-        if checked.is_some_and(|source| !(source.claim)()) {
-            return Ok(exact_session_host::superseded_style(self.at));
+        let claim = match candidate {
+            Candidate::Design(write) => Some(write.claim),
+            Candidate::Source(_, Some(write)) => Some(write.claim),
+            Candidate::Replay | Candidate::Source(_, None) => None,
+        };
+        if claim.is_some_and(|claim| !claim()) {
+            return Ok(exact_session_host::superseded_edit(
+                self.at,
+                record.verb().expect("edit verb"),
+            ));
         }
         self.input
             .write_all(&line)
@@ -313,7 +326,6 @@ impl Host for Web {
                 result: Err(Box::new(self.about.refusal(verb))),
             };
         }
-        let mut style = None;
         if let Record::SetStyle {
             test_id,
             property,
@@ -330,7 +342,7 @@ impl Host for Web {
                             serde_json::json!({"source_bytes":text.len()}),
                         );
                     }
-                    style = Some(text);
+                    return self.answer_edit(record, Candidate::Source(text, None));
                 }
                 Err(r) => {
                     let id = match r {
@@ -343,7 +355,7 @@ impl Host for Web {
                 }
             }
         }
-        self.answer_edit(record, style, None)
+        self.answer_edit(record, Candidate::Replay)
     }
 }
 impl exact_session_host::InPlaceStyle for Web {
@@ -360,17 +372,23 @@ impl exact_session_host::InPlaceStyle for Web {
                 "set-style",
             );
         }
-        self.answer_edit(record, Some(source.after.to_owned()), Some(source))
+        self.answer_edit(
+            record,
+            Candidate::Source(source.after.to_owned(), Some(source)),
+        )
+    }
+
+    fn send_token(
+        &mut self,
+        record: Record,
+        checked: exact_session_host::CheckedToken<'_>,
+    ) -> Answer {
+        self.answer_edit(record, Candidate::Design(checked))
     }
 }
 impl Web {
-    fn answer_edit(
-        &mut self,
-        record: Record,
-        style: Option<String>,
-        checked: Option<exact_session_host::CheckedStyle<'_>>,
-    ) -> Answer {
-        match self.exchange(&record, style, checked) {
+    fn answer_edit(&mut self, record: Record, candidate: Candidate<'_>) -> Answer {
+        match self.exchange(&record, candidate) {
             Ok(answer) => {
                 self.at = answer.at;
                 if matches!(answer.result, Ok(Answered::Closed)) {
@@ -408,7 +426,7 @@ impl Web {
 impl Drop for Web {
     fn drop(&mut self) {
         if !self.closed {
-            let _ = self.exchange(&Record::Close, None, None);
+            let _ = self.exchange(&Record::Close, Candidate::Replay);
             let _ = self.child.wait();
             let _ = std::fs::remove_dir_all(&self.dir);
         }

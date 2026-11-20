@@ -1131,14 +1131,14 @@ output = '''
 
 [[operation]]
 verb = "set-token"
-summary = "Set a design token's value in the app's design."
+summary = "Set a Forma token or dial."
 description = """
-Writes the token's new value into the design and applies it to the running
-app; prints the design's changed lines."""
+Checks and writes the declaration's value. Numeric dials keep their declared
+range. Prints the changed lines."""
 handler = "exact_session::cli::set_token"
 hosts = ["web", "ios"]
 engine = true
-target = { name = "token", required = true, help = "The token's name, such as note.ink." }
+target = { name = "token", required = true, help = "The token or dial name, such as accent." }
 args = [{ name = "value", type = "string", required = true, help = "Its new value." }]
 side_effects = ["writes-files"]
 progress = "none"
@@ -1161,15 +1161,15 @@ output = '''
 
 [[operation]]
 verb = "set-style"
-summary = "Set a number the app's source authors on a test id's element."
+summary = "Set an element's authored style literal."
 description = """
-Checks the value's type, the element and the edited app's compile before any
-host is asked, then writes the source once; prints its changed lines."""
+Checks the property's schema type and compiles the candidate. Replaces a
+literal or appends a property to the element. Prints the changed lines."""
 handler = "exact_session::cli::set_style"
 hosts = ["web", "ios"]
 engine = true
 target = { name = "test-id", required = true, help = "The test id the element writes." }
-args = [{ name = "property", type = "string", required = true, help = "An authored numeric property, such as gap." }, { name = "value", type = "string", required = true, help = "A number, such as 16." }]
+args = [{ name = "property", type = "string", required = true, help = "A style property, such as gap." }, { name = "value", type = "string", required = true, help = "A literal of its type, such as 16 or 20px." }]
 side_effects = ["writes-files"]
 progress = "none"
 cancellation = "instant"

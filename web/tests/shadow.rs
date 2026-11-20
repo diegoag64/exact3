@@ -230,9 +230,10 @@ fn shadow_edits_preserve_the_document_scheme() {
     let token = host.prepare("ink", "light-dark(#555555, #aaaaaa)").err();
     let source_edit = host.prepare_source(&constant(FIRST)).err();
     assert_eq!(token.as_deref(), Some("ink: editing this token changes the document scheme for a paired box-shadow; rebuild the page"));
-    assert!(source_edit
-        .as_deref()
-        .is_some_and(|why| why.contains("differs beyond its styles")));
+    assert_eq!(
+        source_edit.as_deref(),
+        Some("This box-shadow changes the document color scheme. Author the paired shadow in Contract and reopen.")
+    );
     assert_eq!(host.source(), source);
     assert_eq!(
         fs::read_to_string(app.path().join("app.forma")).unwrap(),

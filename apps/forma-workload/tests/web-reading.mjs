@@ -1,3 +1,4 @@
+// The checked writes have their own packaged reading in session/web/tests/checked-writes.mjs.
 // CARGO_INCREMENTAL=0 cargo build --locked -p exact-cli
 // bun apps/forma-workload/tests/web-reading.mjs /tmp/forma-web-reading.json
 import assert from 'node:assert/strict';
@@ -174,11 +175,6 @@ async function starter(dir, env, definition) {
     }
     rows['explain-accent'] = { ...result(explain), source: input, frame: initialFrame, publication: why.build.key };
 
-    const accent = step('author-accent');
-    rows[accent.id] = refusal(await command(app, env, 'set-token', 'web', accent.token, '--value', accent.value), /no token `accent`/);
-    assert.deepEqual(snapshot(app), input);
-    assert.deepEqual(await frame(page), initialFrame);
-
     const spacing = step('typed-spacing');
     assert.equal(await style(page, spacing.node, spacing.property), '12px');
     const { sample: layout, entries } = await measuredEdit(app, env, carrier, spacing.node, spacing.property, spacing.value);
@@ -187,26 +183,6 @@ async function starter(dir, env, definition) {
     assert.equal(layout.source['app.forma'], input['app.forma']);
     rows[spacing.id] = layout;
 
-    for (const [id, pattern] of [
-      ['drag-roundness', /no token `roundness`/], ['drag-opacity', /does not author `opacity`/],
-      ['add-shadow', /takes no number/], ['type-size', /takes a number/],
-    ]) {
-      const row = step(id), samples = [];
-      const prop = row.property ?? 'border-radius', reader = row.node ?? row.reader;
-      const before = await style(page, reader, prop);
-      assert.notEqual(before, null, reader);
-      for (const value of row.values ?? [row.value]) {
-        const args = row.token ? ['set-token', 'web', row.token] : ['set-style', 'web', row.node, '--property', row.property];
-        samples.push({ value, ...refusal(await command(app, env, ...args, '--value', value), pattern) });
-        assert.deepEqual(snapshot(app), layout.source);
-        assert.deepEqual(await frame(page), layout.presented.at);
-        assert.equal(await style(page, reader, prop), before);
-      }
-      rows[id] = { samples, final: before, refusal: samples.at(-1).refusal };
-      if (row.values) {
-        rows[id].gesture = refusal(await command(app, env, 'scrub', 'web', reader), /^`scrub` is not a verb$/);
-      }
-    }
     return { browser, rows, entries };
   });
 }

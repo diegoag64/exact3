@@ -639,3 +639,44 @@ fn seeded_short_preparation_skips_a_changed_node_table() {
     assert_eq!(seeded.table["styles"].as_object().unwrap().len(), 1);
     eprintln!("skipped node-table comparison refused: {why}");
 }
+
+#[test]
+fn seeded_inserted_paint_literals_retain_their_short_replacement() {
+    use crate::paint_edit::Seed;
+    let source = "component App\n  view\n    column\n      text \"First\"\n      text \"Second\"\n";
+    let kind = KINDS[0];
+    for count in [8, 64, 512] {
+        let source = source.to_string()
+            + &(0..count)
+                .map(|_| "      text \"Retained\"\n")
+                .collect::<String>();
+        let (_app, mut actual) = published_fixture(&source, None);
+        let node = "text \"First\"";
+        assert_eq!(source.matches(node).count(), 1);
+        let from = kind.value(kind.first);
+        let inserted = source.replace(node, &format!("{node} {}={from}", kind.property));
+        let first = actual.prepare_source_edit(inserted.clone()).unwrap();
+        assert!(
+            first.table["sites"].is_array(),
+            "insertion prepares a full table"
+        );
+        let prior = first.table.clone();
+        actual.accept_source(first).unwrap();
+        assert_eq!(inserted.matches(&from).count(), 1);
+        let candidate = inserted.replace(&from, &kind.value(kind.second));
+        let mut full = actual.clone();
+        full.paint = None;
+        let expected = full.prepare_source(&candidate).unwrap();
+        let edited = actual.prepare_source(&candidate).unwrap();
+        assert_eq!(compare(&prior, &edited, &expected), Ok(true));
+        assert_eq!(edited["styles"].as_object().unwrap().len(), 1);
+        actual.seed = Seed::DropReaderSet;
+        let seeded = actual.prepare_source_edit(candidate).unwrap();
+        assert_eq!(seeded.fallback, Some("paint declarations did not change"));
+        assert_eq!(compare(&prior, &seeded.table, &expected), Ok(false));
+        eprintln!(
+            "{} at {count} retained rows: one style record; seed needed full preparation",
+            kind.name
+        );
+    }
+}

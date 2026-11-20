@@ -20,6 +20,7 @@ pub trait StagedStyle: Host {
 /// The in-place carrier receives the exact source and compilation the session checked.
 pub trait InPlaceStyle: Host {
     fn send_style(&mut self, record: Record, source: CheckedStyle<'_>) -> Answer;
+    fn send_token(&mut self, record: Record, checked: CheckedToken<'_>) -> Answer;
 }
 
 pub struct CheckedStyle<'a> {
@@ -30,14 +31,20 @@ pub struct CheckedStyle<'a> {
     pub claim: &'a dyn Fn() -> bool,
 }
 
-pub fn superseded_style(at: Revisions) -> Answer {
+pub struct CheckedToken<'a> {
+    /// Stage the checked design against the same preimage the page holds.
+    pub stage: &'a mut dyn FnMut(&str, &str) -> Result<(), String>,
+    pub claim: &'a dyn Fn() -> bool,
+}
+
+pub fn superseded_edit(at: Revisions, verb: &str) -> Answer {
     let id = exact_diag::ids::SESSION_REFUSED;
-    let refusal = Diagnostic::new(id, "A newer opacity value superseded this edit")
+    let refusal = Diagnostic::new(id, "A newer value superseded this edit")
         .lost("Nothing ran.")
         .fix(exact_diag::Fix::command(
-            "Retry with the latest opacity value",
+            "Use the latest value",
             exact_diag::Applicability::None,
-            ["exact", "help", "set-style"],
+            ["exact", "help", verb],
         ));
     Answer {
         at,

@@ -589,7 +589,7 @@ enum Msg {
     /// A verify's handle, and its receipt as the handle's verdict.
     Verified(String, api::OpenVerdict, Instant),
     Call(u64, Result<Op, Refused>, mpsc::Sender<Reply>),
-    Paint(
+    Edit(
         u64,
         String,
         exact_session_host::Record,
@@ -905,10 +905,10 @@ fn serve<E: Carries + Resolved + Provenance>(
                     }
                 }
             }
-            Ok(Msg::Paint(seq, host, record, tell, permit)) => {
+            Ok(Msg::Edit(seq, host, record, tell, permit)) => {
                 let result = match handles.blocked_host(&host) {
                     Some(why) => Err(why),
-                    None => hosts.paint(&host, record, &permit),
+                    None => hosts.checked_edit(&host, record, &permit),
                 };
                 let _ = tell.send(reply(hosts.checkpoint(&host), seq, result));
             }

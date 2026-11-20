@@ -27,8 +27,8 @@ Verbs:
   provenance       Look up the compiler nodes at a source place or test id.
   lookup           List the nodes on screen a source place's declaration made.
   inspect          Print where a node was declared and the tokens its style read.
-  set-token        Set a design token's value in the app's design.
-  set-style        Set a number the app's source authors on a test id's element.
+  set-token        Set a Forma token or dial.
+  set-style        Set an element's authored style literal.
   reopen           Reopen a checkpoint: a fresh engine replayed to it.
   style            Print the value a style property has on a node.
   close            End the session, or close one of its hosts.
@@ -2041,15 +2041,15 @@ Its result, when it passes:
 ## `set-token`
 
 ```text
-exact set-token: Set a design token's value in the app's design.
+exact set-token: Set a Forma token or dial.
 
 Usage: exact set-token [host] <token> --value <string>
 
-Writes the token's new value into the design and applies it to the running
-app; prints the design's changed lines.
+Checks and writes the declaration's value. Numeric dials keep their declared
+range. Prints the changed lines.
 
 Hosts: web, ios; or none, for the session's engine.
-Target: <token>, required. The token's name, such as note.ink.
+Target: <token>, required. The token or dial name, such as accent.
 Arguments:
   --value <string>  required. Its new value.
 Global flags: --json, --strict, --help.
@@ -2098,18 +2098,18 @@ Its result, when it passes:
 ## `set-style`
 
 ```text
-exact set-style: Set a number the app's source authors on a test id's element.
+exact set-style: Set an element's authored style literal.
 
 Usage: exact set-style [host] <test-id> --property <string> --value <string>
 
-Checks the value's type, the element and the edited app's compile before any
-host is asked, then writes the source once; prints its changed lines.
+Checks the property's schema type and compiles the candidate. Replaces a
+literal or appends a property to the element. Prints the changed lines.
 
 Hosts: web, ios; or none, for the session's engine.
 Target: <test-id>, required. The test id the element writes.
 Arguments:
-  --property <string>  required. An authored numeric property, such as gap.
-  --value <string>  required. A number, such as 16.
+  --property <string>  required. A style property, such as gap.
+  --value <string>  required. A literal of its type, such as 16 or 20px.
 Global flags: --json, --strict, --help.
 Side effects: writes-files.
 Progress: none. Cancellation: instant.

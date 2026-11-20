@@ -220,6 +220,9 @@ impl Design {
             );
         }
         if !same {
+            if original.shadow.paired_documents != shape.shadow.paired_documents {
+                return Err("This box-shadow changes the document color scheme. Author the paired shadow in Contract and reopen.".into());
+            }
             return Err("The edited page differs beyond its styles, so it cannot be kept in place; reopen the page on the edited source".into());
         }
         Ok(SourceEdit {
@@ -400,12 +403,27 @@ fn edit_tokens(design: &Design, name: &str, value: &str) -> Result<TokenEdit, St
     if params.failed {
         return Err("The launched app did not load; repair its source before editing".into());
     }
-    let op = exact_forma::Op::SetToken {
-        name: name.into(),
-        value: value.into(),
-        when: vec![],
-        at: None,
-        comment: None,
+    let parsed = exact_forma::parse(before)
+        .map_err(|e| format!("{name}: {e:?}; repair app.forma before editing it"))?;
+    let dial = parsed.dials.iter().find(|dial| dial.name.value == name);
+    let op = if let Some(dial) = dial {
+        if dial.range.is_none() && dial.kind != exact_forma::DialKind::Color && value != "inherit" {
+            return Err(format!(
+                "`{name}` needs a closed range. Declare `in low..high` in app.forma before authoring this dial."
+            ));
+        }
+        exact_forma::Op::SetDial {
+            name: name.into(),
+            value: value.into(),
+        }
+    } else {
+        exact_forma::Op::SetToken {
+            name: name.into(),
+            value: value.into(),
+            when: vec![],
+            at: None,
+            comment: None,
+        }
     };
     let edit = exact_forma::apply_all_with(
         before,
@@ -485,6 +503,10 @@ fn edit_tokens(design: &Design, name: &str, value: &str) -> Result<TokenEdit, St
     // Keep the comparison with the launched page and require full preparation there.
     let paint = if original.same_scripts(&edited) {
         paint.finish(&census.sites)
+    } else if dial.is_some() {
+        return Err(format!(
+            "`{name}` changes the running page beyond its style table. Author the dial in app.forma and reopen the page."
+        ));
     } else {
         crate::paint_edit::Update::Replace(None)
     };

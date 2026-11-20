@@ -28,9 +28,9 @@ mod launch;
 pub use build::BuildPublication;
 pub use build::{BuildInput, BuildRecord, BuildStatus, BuildStep};
 pub use launch::{
-    edit_token, revision, revision_of, superseded_style, CheckedStyle, Copy, HostWake, HostedCalls,
-    Hosts, InPlaceStyle, Launch, Launched, Reopened, ReplayCheck, ReplayPoint, ScopedStyle,
-    StagedStyle, StyleAccepted,
+    edit_token, revision, revision_of, superseded_edit, CheckedStyle, CheckedToken, Copy, HostWake,
+    HostedCalls, Hosts, InPlaceStyle, Launch, Launched, Reopened, ReplayCheck, ReplayPoint,
+    ScopedStyle, StagedStyle, StyleAccepted,
 };
 
 /// Compare released requests across worlds whose capabilities are minted separately.

@@ -16,8 +16,8 @@
 use crate::api::{self, Answer as Said, Code, Refused, Until};
 use exact_diag::{ids, Applicability, Diagnostic, Fix};
 use exact_session_host::{
-    same_request, Answer, Answered, CapabilityInfo, CheckedStyle, Completion, Host, Launched,
-    Record, Reopened, ReplayCheck, ReplayPoint, Revisions, StyleAccepted, Work,
+    same_request, Answer, Answered, CapabilityInfo, CheckedStyle, CheckedToken, Completion, Host,
+    Launched, Record, Reopened, ReplayCheck, ReplayPoint, Revisions, StyleAccepted, Work,
 };
 use std::collections::BTreeMap;
 use std::hash::{BuildHasher, RandomState};
@@ -262,7 +262,12 @@ impl Held {
     /// A token edit: checked against the design file, then sent; the file is written once
     /// the host takes it, and as it was when either refuses. A host that states it refuses
     /// the verb is not asked, and the file is not read.
-    fn edit(&mut self, app: Option<PathBuf>, record: Record) -> Result<Said, Refused> {
+    fn edit(
+        &mut self,
+        app: Option<PathBuf>,
+        record: Record,
+        permit: Option<&crate::paint_requests::Permit>,
+    ) -> Result<Said, Refused> {
         let json =
             |v| serde_json::to_value(v).map_err(|e| Refused::new(Code::Malformed, e.to_string()));
         let (Record::SetToken { name, value }, None) = (&record, self.refuses(&record)) else {
@@ -270,6 +275,9 @@ impl Held {
         };
         let no_app = "the session acts for no app directory, so it holds no design to edit";
         let (app, mut answer) = (app.ok_or(Refused::new(Code::Malformed, no_app))?, None);
+        if matches!(self.host, Launched::InPlace(_)) {
+            return self.edit_kept_design(&app, record, permit);
+        }
         if !app.with_extension("forma").exists() {
             let fix = format!("set-token {name}: add app.forma beside app.contract; it has none");
             let d = Diagnostic::new(ids::SESSION_REFUSED, fix).lost("Nothing ran.");
@@ -308,6 +316,80 @@ impl Held {
 }
 
 impl Held {
+    fn edit_kept_design(
+        &mut self,
+        app: &Path,
+        record: Record,
+        permit: Option<&crate::paint_requests::Permit>,
+    ) -> Result<Said, Refused> {
+        let malformed = |e: String| Refused::new(Code::Malformed, e);
+        let host_answer =
+            |answer: Answer| serde_json::to_value(answer).map_err(|e| malformed(e.to_string()));
+        let Launched::InPlace(carrier) = &mut self.host else {
+            unreachable!("only a kept carrier prepares and stages its design")
+        };
+        let dir = app.parent().expect("app directory");
+        if exact_session_host::revision(dir).map_err(malformed)? != carrier.about().design {
+            let diagnostic = Diagnostic::new(
+                ids::SESSION_REFUSED,
+                "The app changed since the page was published. Reopen it before editing.",
+            )
+            .lost("Nothing ran.");
+            return host_answer(Answer {
+                at: self.at,
+                result: Err(Box::new(diagnostic)),
+            })
+            .map(Said::Host);
+        }
+        let mut staged = None;
+        let mut diff = Vec::new();
+        let mut stage = |before: &str, after: &str| {
+            staged = Some(crate::edit::stage_text(
+                &app.with_extension("forma"),
+                before,
+                after,
+            )?);
+            for (old, new) in before.lines().zip(after.lines()) {
+                if old != new {
+                    diff.extend([format!("-{old}"), format!("+{new}")]);
+                }
+            }
+            Ok(())
+        };
+        let checked = CheckedToken {
+            stage: &mut stage,
+            claim: &|| permit.is_none_or(crate::paint_requests::Permit::publish),
+        };
+        let taken = carrier.send_token(record.clone(), checked);
+        if !matches!(taken.result, Ok(Answered::TokenSet(_))) {
+            return host_answer(taken).map(Said::Host);
+        }
+        let stage = staged.expect("a kept design is staged before the carrier sends it");
+        self.accept_kept(stage, record, taken.at)?;
+        Ok(Said::Edited {
+            diff,
+            host: host_answer(taken)?,
+            design: self.host.about().design.clone(),
+        })
+    }
+
+    fn accept_kept(
+        &mut self,
+        stage: crate::edit::Staged,
+        record: Record,
+        at: Revisions,
+    ) -> Result<(), Refused> {
+        stage
+            .commit()
+            .map_err(|e| Refused::new(Code::Malformed, e))?;
+        self.at = at;
+        // A kept edit changes only the style and provenance records. The
+        // accepted URL and outstanding work remain the checkpoint's own.
+        let reached = self.points[self.journal.len()].1.clone();
+        self.publish(Sent::Record(record), reached);
+        Ok(())
+    }
+
     /// A typed edit: checked against the app's source before the host is asked, then sent;
     /// the source is written once the host has taken it, and not at all when either
     /// refuses. A host that states it refuses the verb is not asked.
@@ -369,7 +451,8 @@ impl Held {
                 ), None);
                 }
                 if permit.is_some_and(crate::paint_requests::Permit::superseded) {
-                    return json(exact_session_host::superseded_style(self.at)).map(Said::Host);
+                    return json(exact_session_host::superseded_edit(self.at, "set-style"))
+                        .map(Said::Host);
                 }
                 let compiled = match crate::edit::mapped(&edit) {
                     Ok(compiled) => compiled,
@@ -410,11 +493,8 @@ impl Held {
                     claim: &claim,
                 };
                 let taken = carrier.send_style(record.clone(), checked);
-                self.at = taken.at;
                 if taken.result.as_ref().is_ok_and(Answered::admits_event) {
-                    staged.commit().map_err(malformed)?;
-                    let reached = self.reached().map_err(malformed)?;
-                    self.publish(Sent::Record(record), reached);
+                    self.accept_kept(staged, record, taken.at)?;
                 }
                 taken
             } else if let Some(carrier) = self.host.staged() {
@@ -446,8 +526,7 @@ impl Held {
             } else {
                 let taken = self.event(Sent::Record(record)).map_err(malformed)?;
                 if taken.result.is_ok() {
-                    let written = std::fs::write(&edit.path, &edit.after);
-                    written.map_err(|e| malformed(format!("{}: {e}", edit.path.display())))?;
+                    crate::edit::commit(&edit).map_err(malformed)?;
                 }
                 taken
             };
@@ -606,7 +685,7 @@ impl Running {
         (self.held.get(name)).map_or(String::new(), |h| h.checkpoint(h.journal.len()))
     }
 
-    pub fn paint(
+    pub fn checked_edit(
         &mut self,
         name: &str,
         record: Record,
@@ -617,13 +696,19 @@ impl Running {
                 .held
                 .get(name)
                 .map_or_else(Revisions::default, |host| host.at);
-            return serde_json::to_value(exact_session_host::superseded_style(at))
+            let verb = record.verb().expect("an edit names its verb");
+            return serde_json::to_value(exact_session_host::superseded_edit(at, verb))
                 .map(Said::Host)
                 .map_err(|error| Refused::new(Code::Malformed, error.to_string()));
         }
         let app = self.app.clone();
         self.sent += 1;
-        self.get(name)?.styled(app.as_deref(), record, Some(permit))
+        let host = self.get(name)?;
+        match record {
+            Record::SetStyle { .. } => host.styled(app.as_deref(), record, Some(permit)),
+            Record::SetToken { .. } => host.edit(app, record, Some(permit)),
+            _ => unreachable!("only an edit is offered for supersession"),
+        }
     }
 
     /// One record for the named host, as a client wrote it.
@@ -642,7 +727,7 @@ impl Running {
         let held = self.get(name)?;
         if let Record::SetToken { .. } = record {
             self.sent += 1;
-            return self.get(name)?.edit(app, record);
+            return self.get(name)?.edit(app, record, None);
         }
         if let Record::SetStyle { .. } = record {
             self.sent += 1;

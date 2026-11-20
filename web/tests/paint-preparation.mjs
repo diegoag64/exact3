@@ -147,8 +147,16 @@ async function scrub(app, env, browser, hold) {
   const sockets = await Promise.all(values.map(() => paintConnection(residentSocket(app))));
   const { sample, entries } = await trace(browser, async () => {
     const calls = [];
+    if (hold) {
+      calls.push(submitPaint(sockets[0], values[0]));
+      const deadline = performance.now() + 4000;
+      while (!await page(() => typeof window.releasePaintScrub === 'function')) {
+        assert(performance.now() < deadline, 'the first edit must reach the browser hold before the scrub');
+        await Bun.sleep(5);
+      }
+    }
     const start = performance.now();
-    for (let i = 0; i < values.length; i++) {
+    for (let i = hold ? 1 : 0; i < values.length; i++) {
       await Bun.sleep(Math.max(0, start + i * 1000 / 60 - performance.now()));
       calls.push(submitPaint(sockets[i], values[i]));
     }
@@ -172,7 +180,10 @@ async function scrub(app, env, browser, hold) {
     .map(JSON.parse).filter(row => row.stage === 'compile source').length;
   const kept = sample.answers.filter(row => row.answer.Ok).length;
   assert.equal(sample.writes.length, kept);
-  if (hold) assert.equal(compiles, 2, 'the held edit and latest queued value are the only compilations');
+  if (hold) {
+    assert.equal(Number(sample.writes[0].value), Number(values[0]), 'the hold captures the first offered value');
+    assert.equal(compiles, 2, 'the held edit and latest queued value are the only compilations');
+  }
   const superseded = sample.answers.length - kept;
   for (const row of sample.answers.filter(row => !row.answer.Ok)) {
     const error = row.answer.Err;
