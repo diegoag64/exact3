@@ -169,7 +169,7 @@ final class HostListener {
                             }
 #endif
 #if CANVAS_DEVELOPMENT
-                            if seed == "measure-caltrain-home" {
+                            if seed.hasPrefix("measure-caltrain-home") {
                                 var work: [String: Any] = [
                                     "draws": host.canvasWork.draws,
                                     "drawingRows": host.canvasVisits,
@@ -182,6 +182,7 @@ final class HostListener {
                                 if action["testId"] as? String == "line-map", let node = action["texts"] as? NSNumber,
                                    let canvas = host.views[node.uint32Value] as? SceneCanvas {
                                     work["map"] = canvas.drawing.mapInk()
+                                    work["mapWidth"] = canvas.drawing.bounds.width
                                     work["drawerFailure"] = canvas.drawerFailure ?? ""
                                     if let layer = host.layers[node.uint32Value], let colour = (layer.presentation() ?? layer).backgroundColor {
                                         var white: CGFloat = 0, alpha: CGFloat = 0
@@ -196,6 +197,9 @@ final class HostListener {
                                     work["surfaceDraws"] = view.layer is CAMetalLayer
                                         || view.layer.sublayers?.contains { $0 is CAMetalLayer } == true
                                         || view.subviews.contains { $0 is CanvasView }
+                                }
+                                if action["testId"] as? String == "caltrain-main" {
+                                    work["home"] = homePresentation()
                                 }
                                 value["canvasWork"] = work
                             }
@@ -351,6 +355,73 @@ final class HostListener {
         exact_host_abort(state)
         send(["inputRefusal": "\(verb) `\(target)`: \(reason)", "missingInput": missing])
     }
+#if CANVAS_DEVELOPMENT
+    private func homePresentation() -> [String: Any] {
+        guard let session = host.session else { return [:] }
+        func node(_ id: String) -> UInt32 {
+            Array(id.utf8).withUnsafeBufferPointer { exact_canvas_test_node(session, $0.baseAddress, $0.count) }
+        }
+        return [
+            "header": homeHeader(node("column-station")),
+            "departure": homeDeparture(node("dep-mv-north-207")),
+            "boards": ["board-north", "board-south"].map { homeBoard(node($0)) },
+            "ink": ["brand", "board-north", "deck-toggle", "map-mv"].map { homeInk(node($0), dot: $0 == "map-mv") },
+        ]
+    }
+
+    private func homeInk(_ id: UInt32, dot: Bool) -> [String: String] {
+        guard let snapshot = host.snapshot else { return [:] }
+        for child in snapshot.subtree([id]) {
+            guard let view = host.views[child] else { continue }
+            let tint = colourHex(view.tintColor.resolvedColor(with: view.traitCollection))
+            let ink = dot ? (host.layers[child]?.backgroundColor).flatMap { colourHex(UIColor(cgColor: $0)) }
+                          : platformColour(view)
+            if let tint, let ink { return ["tint": tint, "paint": ink] }
+        }
+        return [:]
+    }
+
+    private func homeHeader(_ id: UInt32) -> [String: Any] {
+        guard let snapshot = host.snapshot, let node = snapshot.children(id).first,
+              let header = host.views[node] else { return [:] }
+        let content = header.convert(header.bounds.insetBy(dx: 14, dy: 14), to: host)
+        let controls = snapshot.subtree([node]).compactMap { id -> [String: Any]? in
+            guard let control = host.views[id] as? UIControl else { return nil }
+            return ["name": control.accessibilityLabel ?? "",
+                    "frame": rect(control.convert(control.bounds, to: host))]
+        }
+        return ["content": rect(content), "controls": controls]
+    }
+
+    private func homeDeparture(_ id: UInt32) -> [String: Any] {
+        guard let snapshot = host.snapshot, let (parent, frame) = host.placement(id),
+              let detail = snapshot.children(id).last,
+              let label = host.views[detail] as? UILabel else { return [:] }
+        return ["row": rect(parent.convert(frame, to: host)),
+                "frame": rect(label.convert(label.bounds, to: host)),
+                "lines": textGeometry(label)["lineCount"] ?? 0,
+                "limit": label.numberOfLines, "breakMode": label.lineBreakMode.rawValue]
+    }
+
+    private func homeBoard(_ id: UInt32) -> [String: Any] {
+        guard let snapshot = host.snapshot, let board = host.views[id],
+              let mask = host.layers[id]?.mask as? CAShapeLayer, let path = mask.path else { return [:] }
+        let box = path.boundingBoxOfPath
+        var radii: [CGFloat] = []
+        path.applyWithBlock { element in
+            if element.pointee.type == .addCurveToPoint {
+                let point = element.pointee.points[2]
+                radii.append(min(point.x - box.minX, box.maxX - point.x) +
+                             min(point.y - box.minY, box.maxY - point.y))
+            }
+        }
+        let clip = sequence(first: board, next: { $0.superview }).reduce(host.bounds) { visible, view in
+            view.clipsToBounds ? visible.intersection(view.convert(view.bounds, to: host)) : visible
+        }
+        return ["rows": snapshot.children(id).count - 1, "radii": radii,
+                "viewport": rect(host.bounds), "clip": rect(clip)]
+    }
+#endif
     func style(_ action: [String: Any]) -> Any {
         guard let id = (action["style"] as? NSNumber)?.uint32Value else { return NSNull() }
         func frame(_ node: UInt32) -> CGRect? {
@@ -569,7 +640,9 @@ func platformColour(_ view: UIView?) -> String? {
     else if let field = view as? UITextField { colour = field.textColor }
     else if let button = view as? UIButton { colour = button.titleLabel?.textColor }
     else { return nil }
-    guard let colour = colour?.resolvedColor(with: view.traitCollection) else { return nil }
+    return (colour?.resolvedColor(with: view.traitCollection)).flatMap(colourHex)
+}
+private func colourHex(_ colour: UIColor) -> String? {
     var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
     guard colour.getRed(&r, green: &g, blue: &b, alpha: &a) else { return nil }
     return "#" + [r,g,b,a].map { String(format: "%02x", Int((max(0, min(1, $0))*255).rounded())) }.joined()

@@ -10,12 +10,13 @@ name = "exact_apple_session"
 crate-type = ["staticlib", "rlib"]
 
 [features]
-canvas-draw = ["dep:exact-engine-carrier", "dep:exact-canvas", "dep:exact-plan", "dep:exact-kernel", "dep:exact-runner"]
+canvas-draw = ["dep:exact-engine-carrier", "dep:exact-canvas", "dep:exact-plan", "dep:exact-kernel", "dep:exact-runner", "dep:exact-textflow"]
 
 [dependencies]
 exact-runner = { path = "../runner", optional = true }
 exact-plan = { path = "../plan", optional = true }
 exact-kernel = { path = "../kernel", optional = true }
+exact-textflow = { path = "../textflow", optional = true }
 exact-canvas = { path = "../canvas", optional = true }
 exact-engine-carrier = { path = "../engine/carrier", optional = true }
 exact-engine-api = { path = "../engine/api" }

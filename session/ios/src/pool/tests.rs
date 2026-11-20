@@ -403,7 +403,7 @@ mod shard_list;
 
 #[test]
 fn ignored_ios_library_shards_cover_the_harness() {
-    if env!("CARGO_PKG_NAME") != "exact-session-ios" {
+    if !module_path!().starts_with("exact_session_ios::") {
         return; // A UIKit fixture can borrow the pool without owning the iOS library's shards.
     }
     shard_list::assert_ignored_shards(

@@ -77,11 +77,26 @@ impl StyledPlatform for PlatformStyledMeasure {
             exact_scene::text::AxisOffer::MinContent => 0.,
             exact_scene::text::AxisOffer::MaxContent => f32::INFINITY,
         };
+        #[cfg(exact_apple_canvas)]
+        let width = if r.width == exact_scene::text::AxisOffer::MinContent {
+            let mut unwrapped = paragraph;
+            unwrapped.whitespace = exact_kernel::WhiteSpace::Pre as u32;
+            unwrapped.clamp = 0;
+            min_content::width(r, &runs, &arena, |parts, bytes| {
+                min_content::advance(self.0, parts, &unwrapped, bytes)
+            })
+        } else {
+            width
+        };
         let mut result = Metrics {
             width: f32::NAN,
             height: f32::NAN,
             baseline: f32::NAN,
         };
+        #[cfg(exact_apple_canvas)]
+        if width.is_nan() {
+            return result;
+        }
         // The callback borrows all arrays only for this call.
         unsafe {
             (self.0)(
@@ -194,3 +209,7 @@ macro_rules! styled_input_constructors {
     };
 }
 styled_input_constructors!(exact_session_create_styled, false);
+
+#[cfg(exact_apple_canvas)]
+#[path = "../canvas/min_content.rs"]
+mod min_content;

@@ -75,3 +75,6 @@ pub use presented_stack::PresentedStack;
 #[cfg(exact_scene_colours)]
 #[path = "role_paint.rs"]
 mod paint;
+
+#[cfg(any(exact_apple_canvas, test))]
+pub mod canvas_colour;

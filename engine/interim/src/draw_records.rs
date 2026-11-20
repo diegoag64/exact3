@@ -583,9 +583,22 @@ fn drawing_inputs<S: Answering>(
         height,
     };
     let (current_color, rtl) = runner.canvas_drawing_style(node.id, dark);
+    #[cfg(target_os = "ios")]
+    let scoped =
+        exact_scene::canvas_colour::scoped_tint(kernel, node, node.text_color()).map(|colour| {
+            colour
+                .resolve(node.color_scheme_dark().unwrap_or(dark))
+                .0
+                .to_be_bytes()
+        });
     let environment = DrawEnvironment {
-        current_color: current_color
-            .map(|color| [color.r, color.g, color.b, (color.a * 255.).round() as u8]),
+        current_color: {
+            let resolved = current_color
+                .map(|color| [color.r, color.g, color.b, (color.a * 255.).round() as u8]);
+            #[cfg(target_os = "ios")]
+            let resolved = scoped.or(resolved);
+            resolved
+        },
         rtl,
         p3: runner.canvas_settings(node.id).p3,
     };

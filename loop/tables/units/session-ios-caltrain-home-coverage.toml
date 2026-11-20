@@ -1,0 +1,10 @@
+check = "cargo test -p exact-session-ios --lib -- --ignored --nocapture --test-threads=1 --exact resident_tests::caltrain::resident_caltrain_home_remaining_coverage"
+hourly_seconds = 250.0
+builds = "Builds the staged app query carrier, drawer roster and selected resident product."
+exclusive = ["build-directory", "simulator", "cache:carrier", "target/skelios/rust-canvas-product"]
+gate = false
+platform = "macos"
+package = "exact-session-ios"
+paths = ["session/ios", "session/host", "engine", "apple", "scene", "apps/caltrain"]
+awaited = { reason = "The glass and stack surfaces have no native drawing leaf, the picker has no key or hover dispatch, and the Web deck has no native reader.", until = "UIKit draws glass and stack, delivers the station field's key and result hover actions, and presents the Web deck.", diagnostic = "UIKit census awaiting: glass pixels, stack pixels, station key, result hover, WebView" }
+reason = "Track drawing, picker events and the Web deck while the UIKit Home presentation check runs independently."

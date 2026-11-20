@@ -437,6 +437,7 @@ grow = [[561, "Typed optional field, dialog, appearance, link, chrome and viewpo
   [22, "The drawing catalogue selects existing Image rows and the common Image projection."],
   [10, "Resolve named platform colours to the Apple palette in the Canvas scene."],
   [10, "Generate optional native focus and blur cases from the scene table."],
+  [37, "Resolve authored tint roles through the Canvas node ancestry and count parent reads against the scoped colour law."],
 ]
 ceiling = 2265 # Main plus 84 typography lines, including matching core and image catalogues.
 
@@ -549,6 +550,7 @@ grow = [
   [11, "Format combined publication and plan selection calls."],
   [4, "Let a catalogue's own publisher read what it has just published under the hourly tier."],
   [88, "Preserve single admission diagnostics and keep an Image opening pending until its posted Canvas draw is presented."],
+  [208, "Shape Canvas text at min-content using the shared line breaker, preserve the covered UIKit viewport, and read Home geometry and paint in development."],
   [11, "Share catalogue publication with the hourly check that restores a private store snapshot."],
   [604, "Bind archive keys to Rust libraries and resolved inputs, verify Cargo records and entry identity, and hand off private catalogues within one run."],
 ]
@@ -855,6 +857,7 @@ grow = [
   [42, "Validate a native field input against its shown Canvas revision and dispatch its authored action."],
   [14, "Keep Canvas call tracking apart from the shared engine source locations."],
   [150, "Validate acknowledged Image batches, release parked draws on layout cancellation, and fence draw and field callbacks by their current inputs."],
+  [13, "Carry the scoped UIKit tint to the selected Canvas drawer through the existing current colour environment."],
 ]
 # +39: the development screen read and the state read (root paths in, persisted values out),
 # generic over the engine so an app that never asks links none of it; the evaluator is the session's.

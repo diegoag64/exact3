@@ -165,23 +165,26 @@ final class CanvasView: UIView, CanvasPresenting {
         return nil
     }
 
-#if CANVAS_DEVELOPMENT
+#if CANVAS_DEVELOPMENT || CANVAS_ACCEPTANCE
     func mapInk() -> [String: Int] {
         guard let backing, let memory = backing.data else { return [:] }
         let pixels = memory.assumingMemoryBound(to: UInt8.self)
-        var line = 0, train = 0, trainRows = 0
+        var line = 0, train = 0, trainRows = 0, lineColumns = 0, trainColumns = 0
         for y in 0..<backing.height {
             for x in 0..<backing.width {
                 let i = y * backing.bytesPerRow + x * 4
                 guard pixels[i + 3] == 255 else { continue }
                 switch (pixels[i], pixels[i + 1], pixels[i + 2]) {
-                case (191, 191, 191): line += 1
-                case (41, 128, 230): train += 1; trainRows += y
+                case (191, 191, 191): line += 1; lineColumns += x
+                case (41, 128, 230): train += 1; trainRows += y; trainColumns += x
                 default: break
                 }
             }
         }
-        return ["line": line, "train": train, "trainRow": train == 0 ? -1 : trainRows / train]
+        return ["line": line, "train": train, "trainRow": train == 0 ? -1 : trainRows / train,
+                "railColumn": line == 0 ? -1 : lineColumns / line,
+                "trainColumn": train == 0 ? -1 : trainColumns / train,
+                "pixelWidth": backing.width]
     }
 #endif
 

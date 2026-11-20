@@ -23,6 +23,8 @@ pub(crate) fn record<S: Sink>(
     #[cfg(exact_scene_colours)] roles: &mut ColourRoles,
 ) -> Refusal {
     let (s, node) = (n.style, n.id);
+    #[cfg(all(exact_apple_canvas, not(exact_scene_colours)))]
+    let pair = |colour| pair(canvas_colour::scoped_tint(kernel, n, colour).unwrap_or(colour));
     if !takes::<S, PaintOrder>() && !n.is_root {
         let slot =
             kernel.arena().slot_of(node).ok_or("node disappeared; publish after the commit")?;

@@ -238,10 +238,14 @@ impl Ios {
         let base = Self::arguments(seed, &self.witness, &self.socket)?;
         #[cfg(test)]
         let counted = [base.as_slice(), &["--navigation-walk", "count"]].concat();
+        #[cfg(test)]
+        let applier = [base.as_slice(), &["--applier-seed", seed]].concat();
         let arguments = &base[..];
         #[cfg(test)]
         let arguments = if seed.starts_with("count-style-replay") {
             &counted[..]
+        } else if seed == "measure-caltrain-home-hidden-bar" {
+            &applier[..]
         } else {
             arguments
         };
@@ -303,7 +307,7 @@ impl Ios {
     fn answer_wire(&mut self, wire: &Value, value: Value) -> Result<Answered, Box<Diagnostic>> {
         #[cfg(test)]
         {
-            self.presentation = if self.seed == "measure-caltrain-home" {
+            self.presentation = if self.seed.starts_with("measure-caltrain-home") {
                 value["canvasWork"].clone()
             } else {
                 value["platformNodes"].clone()

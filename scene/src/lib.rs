@@ -76,3 +76,6 @@ mod paint {
         super::image::record(node, sink)
     }
 }
+
+#[cfg(any(exact_apple_canvas, test))]
+pub mod canvas_colour;

@@ -138,7 +138,13 @@ extension SessionView: UINavigationControllerDelegate {
             var frame = bounds
             if let (parent, rect) = placed {
                 frame = parent.convert(rect, to: self); frame.size.width = min(frame.width, max(0, bounds.maxX-frame.minX))
+#if CANVAS && VIEWPORT
+                let chrome = viewportCover && !seeded("measure-caltrain-home-hidden-bar") ? 0 :
+                    nav.navigationBar.frame.maxY + nav.view.safeAreaInsets.bottom
+                frame.size.height = min(frame.height + chrome, max(0, bounds.maxY - frame.minY))
+#else
                 frame.size.height = min(frame.height + nav.navigationBar.frame.maxY + nav.view.safeAreaInsets.bottom, max(0, bounds.maxY-frame.minY))
+#endif
             }
 #if ROUTED_PAINT
             if installing && !seeded("installs-fallback-parent") {

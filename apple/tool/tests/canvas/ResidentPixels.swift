@@ -4,6 +4,7 @@ final class ResidentCanvasPixels {
     private weak var host: SessionView?
     private let url: URL?
     private let tiles: Int?
+    private let layout: Bool
     private let callColour: Bool
     private let imageCanvas: Bool
     private let fieldFocus: Bool
@@ -55,6 +56,7 @@ final class ResidentCanvasPixels {
         let options = marker.flatMap { try? Data(contentsOf: $0) }
             .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
         tiles = options?["tiles"] as? Int
+        layout = options?["layout"] as? Bool ?? false
         callColour = options?["callColour"] as? Bool ?? false
         imageCanvas = options?["imageCanvas"] as? Bool ?? false
         fieldFocus = options?["fieldFocus"] as? Bool ?? false
@@ -215,6 +217,10 @@ final class ResidentCanvasPixels {
         if let tiles {
             let views = (0..<tiles).compactMap { canvas("tile-\($0)", host)?.drawing }
             guard views.count == tiles, views.allSatisfy({ !$0.bounds.isEmpty }) else { return }
+            if layout {
+                sampleLayout(host, window, views)
+                return
+            }
             phase = "done"
             write(["tiles": views.map(pixels)])
             return
@@ -295,6 +301,50 @@ final class ResidentCanvasPixels {
         } ?? 0
     }
 #endif
+
+    private func sampleLayout(_ host: SessionView, _ window: UIWindow, _ views: [CanvasView]) {
+        guard let session = host.session, let snapshot = host.snapshot,
+              let detail = find("detail", session), let label = host.views[detail] as? UILabel,
+              let control = find("control", session), let button = host.views[control],
+              let row = find("row", session), let header = find("header", session),
+              let map = canvas("line-map", host)?.drawing else { return }
+        let ink = map.mapInk()
+        guard (ink["line"] ?? 0) > 0, (ink["train"] ?? 0) > 0 else { published(); return }
+        let dark = host.traitCollection.userInterfaceStyle == .dark
+        if phase == "mount" && dark { window.overrideUserInterfaceStyle = .light }
+        guard (phase == "dark") == dark else { published(); return }
+        let frame = { (view: UIView) in view.convert(view.bounds, to: host) }
+        let box = { (id: UInt32) in host.placement(id).map { $0.0.convert($0.1, to: host) } ?? .null }
+        let clipped = sequence(first: label as UIView, next: { $0.superview }).reduce(host.bounds) { visible, view in
+            view.clipsToBounds ? visible.intersection(frame(view)) : visible
+        }
+        let measured = label.sizeThatFits(CGSize(width: label.bounds.width, height: .greatestFiniteMagnitude))
+        let path = (host.layers[row]?.mask as? CAShapeLayer)?.path
+        let corners = path.map { path in
+            let box = path.boundingBoxOfPath.insetBy(dx: 0.5, dy: 0.5)
+            return [CGPoint(x: box.minX, y: box.minY), CGPoint(x: box.maxX, y: box.minY),
+                    CGPoint(x: box.maxX, y: box.maxY), CGPoint(x: box.minX, y: box.maxY)].map { !path.contains($0) }
+        } ?? []
+        let rgbs = views.map { view -> [Int] in
+            var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+            guard view.tintColor.resolvedColor(with: view.traitCollection).getRed(&red, green: &green, blue: &blue, alpha: &alpha) else { return [] }
+            return [red, green, blue].map { Int(($0 * 255).rounded()) }
+        }
+        rows[dark ? "dark" : "light"] = [
+            "tiles": views.map(pixels), "tints": rgbs,
+            "buttonFits": box(header).insetBy(dx: -0.5, dy: -0.5).contains(frame(button)),
+            "departureFits": box(row).insetBy(dx: -0.5, dy: -0.5).contains(frame(label)),
+            "lines": Int((measured.height / label.font.lineHeight).rounded()),
+            "clip": rect(clipped), "viewport": rect(host.bounds),
+            "children": snapshot.children(row).count, "corners": corners,
+            "map": ink, "mapWidth": map.bounds.width,
+            "breakMode": label.lineBreakMode.rawValue, "limit": label.numberOfLines
+        ]
+        if dark { finish(nil); return }
+        phase = "dark"
+        window.overrideUserInterfaceStyle = .dark
+        published()
+    }
 
     private func sampleWork(_ host: SessionView, _ window: UIWindow, _ count: Int) {
         guard let session = host.session else { return }

@@ -43,6 +43,16 @@ impl Drop for Scratch {
 #[test]
 #[ignore = "opens Caltrain on a dedicated iOS simulator"]
 fn resident_caltrain_home() {
+    run_caltrain_home(std::env::var_os("EXACT_CALTRAIN_CHECK_CENSUS").is_some());
+}
+
+#[test]
+#[ignore = "tracks the native capabilities still awaited by Caltrain Home"]
+fn resident_caltrain_home_remaining_coverage() {
+    run_caltrain_home(true);
+}
+
+fn run_caltrain_home(check_coverage: bool) {
     let root = exact_apple_tool::root();
     let source = root.join("apps/caltrain");
     // Keep data/Cargo.toml at the same depth so its runner path still reaches the workspace.
@@ -85,7 +95,12 @@ fn resident_caltrain_home() {
             panic!("launch Caltrain: {refusal}");
         }
     };
-    host.seed = "measure-caltrain-home".into();
+    host.seed = if std::env::var_os("EXACT_CALTRAIN_HIDDEN_BAR_SEED").is_some() {
+        "measure-caltrain-home-hidden-bar"
+    } else {
+        "measure-caltrain-home"
+    }
+    .into();
     host.restart(None)
         .expect("start the Canvas measurements before opening");
     let opened = host.send(Record::Open("/".into()));
@@ -155,9 +170,8 @@ fn resident_caltrain_home() {
     assert!(before_map["line"].as_u64().unwrap() > 0, "{before_map}");
     assert!(before_map["train"].as_u64().unwrap() > 0, "{before_map}");
     eprintln!("Home map pixels {before_map}");
-    if let Some(pictures) = std::env::var_os("EXACT_CALTRAIN_PICTURES") {
-        capture_home(&mut host, Path::new(&pictures));
-    }
+    let pictures = std::env::var_os("EXACT_CALTRAIN_PICTURES");
+    capture_home(&mut host, pictures.as_deref().map(Path::new));
     measure_minutes(&mut host);
 
     host.send(Record::Url);
@@ -206,7 +220,7 @@ fn resident_caltrain_home() {
         before,
         "Caltrain checkout changed during Home"
     );
-    if std::env::var_os("EXACT_CALTRAIN_CHECK_CENSUS").is_some() {
+    if check_coverage {
         check_remaining_coverage(&mut host);
     }
 }
@@ -352,8 +366,10 @@ fn measure_minutes(host: &mut Ios) {
     }
 }
 
-fn capture_home(host: &mut Ios, path: &Path) {
-    fs::create_dir_all(path).expect("create the Caltrain picture directory");
+fn capture_home(host: &mut Ios, path: Option<&Path>) {
+    if let Some(path) = path {
+        fs::create_dir_all(path).expect("create the Caltrain picture directory");
+    }
     let device = host.device_id().unwrap().to_owned();
     for appearance in ["light", "dark"] {
         checked(exact_apple_tool::run(
@@ -379,6 +395,16 @@ fn capture_home(host: &mut Ios, path: &Path) {
                 let stable = stable_since.get_or_insert_with(Instant::now);
                 if stable.elapsed() >= Duration::from_millis(300) {
                     eprintln!("Home {appearance} map background {}", work["mapGround"]);
+                    let map = &work["map"];
+                    let count = |key: &str| map[key].as_f64().expect("UIKit map bitmap");
+                    let scale =
+                        count("pixelWidth") / work["mapWidth"].as_f64().expect("UIKit map width");
+                    let offset = count("trainColumn") - count("railColumn");
+                    assert!((offset + 18. * scale).abs() <= 1., "{appearance}: {map}");
+                    assert!(
+                        ((count("trainRow") + 0.5) / scale - 190.5).abs() <= 0.5,
+                        "{appearance}: {map}"
+                    );
                     break;
                 }
             } else {
@@ -390,6 +416,52 @@ fn capture_home(host: &mut Ios, path: &Path) {
             );
             std::thread::sleep(Duration::from_millis(20));
         }
+        texts(host, "caltrain-main");
+        let home = &host.presentation["home"];
+        let header = &home["header"];
+        let controls = header["controls"]
+            .as_array()
+            .expect("UIKit header controls");
+        assert_eq!(controls.len(), 9, "{appearance}: {header}");
+        for control in controls {
+            assert!(
+                inside(&control["frame"], &header["content"]),
+                "{appearance}: {control} leaves {}",
+                header["content"]
+            );
+        }
+        let departure = &home["departure"];
+        assert!(
+            inside(&departure["frame"], &departure["row"]),
+            "{appearance}: {departure}"
+        );
+        assert_eq!(departure["lines"], 2, "{appearance}: {departure}");
+        assert_eq!(departure["limit"], 0, "{appearance}: {departure}");
+        assert_eq!(departure["breakMode"], 0, "{appearance}: {departure}");
+        let accent = if dark { "#ff9b90ff" } else { "#a92d21ff" };
+        for (index, id) in ["brand", "board-north", "deck-toggle", "map-mv"]
+            .into_iter()
+            .enumerate()
+        {
+            let ink = &home["ink"][index];
+            assert_eq!(ink["tint"], accent, "{appearance} {id}: {ink}");
+            assert_eq!(ink["paint"], accent, "{appearance} {id}: {ink}");
+        }
+        for (index, rows) in [28, 32].into_iter().enumerate() {
+            let board = &home["boards"][index];
+            let id = ["board-north", "board-south"][index];
+            assert_eq!(board["rows"], rows, "{appearance} {id}: {board}");
+            assert_eq!(
+                board["radii"],
+                serde_json::json!([16, 16, 16, 16]),
+                "{appearance} {id}: {board}"
+            );
+            assert_eq!(
+                board["clip"], board["viewport"],
+                "{appearance} {id} viewport clipped: {board}"
+            );
+        }
+        let Some(path) = path else { continue };
         let frame = path.join(format!("caltrain-home.{appearance}.png"));
         checked(exact_apple_tool::run(
             "xcrun",
@@ -403,6 +475,15 @@ fn capture_home(host: &mut Ios, path: &Path) {
         ))
         .unwrap();
     }
+}
+
+fn inside(frame: &Value, container: &Value) -> bool {
+    let read = |rect: &Value, index: usize| rect[index].as_f64().expect("UIKit rectangle");
+    (0..2).all(|axis| {
+        let min = read(frame, axis);
+        let edge = read(container, axis);
+        min >= edge - 0.5 && min + read(frame, axis + 2) <= edge + read(container, axis + 2) + 0.5
+    })
 }
 
 #[cfg(debug_assertions)]

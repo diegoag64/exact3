@@ -599,6 +599,7 @@ dependencies = [
  "exact-plan",
  "exact-runner",
  "exact-scene",
+ "exact-textflow",
  "serde_json",
  "toml 0.8.23",
 ]

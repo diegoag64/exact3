@@ -13,6 +13,27 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[allow(dead_code)]
+#[path = "../../../../session/ios/src"]
+mod leased {
+    mod pool;
+
+    pub(super) fn read_release(
+        product: &super::Product,
+        source: &super::Path,
+    ) -> Result<super::Value, String> {
+        let holder = exact_session_host::lease::Holder::current("canvas-accent", source)?;
+        let mut device = pool::Device::lease(holder, &product.identifier, false, |_| Ok(()))?;
+        device.install(product)?;
+        let witness = device.documents(product)?.join("canvas-resident.json");
+        let pid = device.start(product, &[])?;
+        let answer = super::read_witness(&witness);
+        device.stop(pid)?;
+        device.delete()?;
+        answer
+    }
+}
+
 #[test]
 #[ignore = "launches a resident app on a pooled simulator and reads presented canvas pixels"]
 fn resident_canvas_presents_only_accepted_drawings() -> Result<(), String> {
@@ -755,6 +776,126 @@ fn resident_canvas_reads_its_mounted_display_scale() -> Result<(), String> {
     check(read_witness(&path)?)?;
     drop(host);
     check(release(&staged, "canvas-display-trait")?)
+}
+
+#[test]
+#[ignore = "reads the accent from scoped Canvas currentColor in both UIKit publications"]
+fn canvas_current_colour_reads_the_authored_accent() -> Result<(), String> {
+    let out = output();
+    let staged = stage(
+        &out,
+        "accent-app",
+        serde_json::json!({"tiles": 5, "layout": true}),
+    )?;
+    let data = staged.join("data/src");
+    fs::rename(data.join("lib.rs"), data.join("fixture.rs")).map_err(|error| error.to_string())?;
+    fs::write(data.join("lib.rs"), include_str!("layout-drawer.rs"))
+        .map_err(|error| error.to_string())?;
+    fs::copy(
+        root().join("apps/caltrain/data/src/map.rs"),
+        data.join("map.rs"),
+    )
+    .map_err(|error| error.to_string())?;
+    fs::write(
+        staged.join("app.contract"),
+        r##"routes nav
+  home "/" render=build
+  notfound
+
+component App
+  derive current = top(nav)
+  state picked = false
+  action pick
+    picked = true
+  view
+    main navigationKey=`${current.id}` position="relative" viewport-fit="cover" width="100%" height="100%"
+      for entry in stack(nav) key=entry.id
+        column navigationKey=`${entry.id}` navigationBar="none" position="absolute" inset=0
+          scroll width="100%" height="100%" padding-top="env(safe-area-inset-top)" box-sizing="border-box"
+            column
+              row width=190 testId="header"
+                text "Mountain View" font-size=24 font-weight=700
+                column
+                  button press=pick appearance="none" testId="control"
+                    text "Web deck" font-size=13 font-weight=600
+              row width=102 testId="row" border-radius=16 background-color="light-dark(#eeeeee, #212121)"
+                text "08" font-size=28 font-weight=700
+                text "to San Francisco" font-size=13 testId="detail"
+              column accent-color="light-dark(#a92d21, #ff9b90)" color-scheme="light"
+                canvas surface=rectangle(5,"currentColor") color="AccentColor" width=20 height=16 testId="tile-0"
+              column accent-color="light-dark(#a92d21, #ff9b90)" color-scheme="dark"
+                canvas surface=rectangle(5,"currentColor") color="AccentColor" width=20 height=16 testId="tile-1"
+                canvas surface=rectangle(5,"currentColor") accent-color="auto" color="AccentColor" width=20 height=16 testId="tile-2"
+              canvas surface=rectangle(5,"currentColor") color="AccentColor" color-scheme="dark" width=20 height=16 testId="tile-3"
+              column accent-color="light-dark(#a92d21, #ff9b90)"
+                canvas surface=rectangle(5,"currentColor") color="AccentColor" width=20 height=16 testId="tile-4"
+              canvas surface=railMap() width=362 height=240 testId="line-map"
+"##,
+    )
+    .map_err(|error| error.to_string())?;
+    let (host, witness) = resident(&staged, &out, "canvas-accent")?;
+    let development = read_witness(&witness)?;
+    drop(host);
+    let product = build_app_from(
+        Options {
+            simulator: true,
+            development: false,
+            reference: false,
+        },
+        "canvas-accent",
+        &staged.join("app.contract"),
+    )
+    .map_err(|error| error.to_string())?;
+    let release = leased::read_release(&product, &staged)?;
+    for (mode, observation) in [("development", development), ("release", release)] {
+        for appearance in ["light", "dark"] {
+            let row = &observation[appearance];
+            let context = format!("{mode} {appearance}: {row}");
+            let tiles = row["tiles"].as_array().expect("all five canvases mounted");
+            assert_eq!(tiles.len(), 5, "{context}");
+            assert_eq!(
+                tiles[0]["fill"],
+                serde_json::json!([169, 45, 33]),
+                "{context}"
+            );
+            assert_eq!(
+                tiles[1]["fill"],
+                serde_json::json!([255, 155, 144]),
+                "{context}"
+            );
+            assert_eq!(tiles[2]["fill"], tiles[3]["fill"], "{context}");
+            assert_ne!(tiles[3]["fill"], tiles[1]["fill"], "{context}");
+            assert_eq!(row["tints"][0], tiles[0]["fill"], "{context}");
+            assert_eq!(row["tints"][1], tiles[1]["fill"], "{context}");
+            assert_eq!(row["tints"][2], row["tints"][3], "{context}");
+            let selected = usize::from(appearance == "dark");
+            assert_eq!(tiles[4]["fill"], tiles[selected]["fill"], "{context}");
+            assert_eq!(row["tints"][4], tiles[4]["fill"], "{context}");
+            assert_eq!(row["buttonFits"], true, "{context}");
+            assert_eq!(row["breakMode"], 0, "{context}");
+            assert_eq!(row["limit"], 0, "{context}");
+            assert_eq!(row["departureFits"], true, "{context}");
+            assert_eq!(row["lines"], 2, "{context}");
+            assert_eq!(row["clip"], row["viewport"], "{context}");
+            assert_eq!(row["children"], 2, "{context}");
+            let map = &row["map"];
+            let count = |key: &str| map[key].as_f64().expect("UIKit map bitmap");
+            let scale = count("pixelWidth") / row["mapWidth"].as_f64().expect("UIKit map width");
+            let offset = count("trainColumn") - count("railColumn");
+            assert!((offset + 18. * scale).abs() <= 1., "{context}");
+            assert!(
+                ((count("trainRow") + 0.5) / scale - 190.5).abs() <= 0.5,
+                "{context}"
+            );
+            assert_eq!(
+                row["corners"],
+                serde_json::json!([true, true, true, true]),
+                "{context}"
+            );
+            eprintln!("{context}");
+        }
+    }
+    Ok(())
 }
 
 #[test]
