@@ -2,8 +2,8 @@ use super::{values::Remedy, Bound, Input, Pass, Site, SiteBound, Visits};
 use crate::{LowerError, Sites};
 use contract_syntax::Span;
 use contract_types::Checked;
-use exact_plan::Plan;
-use std::collections::HashMap;
+use exact_plan::{Plan, RegionKind};
+use std::collections::{HashMap, HashSet};
 
 /// Format diagnostics for an admitted plan that has no source map.
 pub fn plan_warnings(plan: &Plan) -> Vec<LowerError> {
@@ -34,7 +34,8 @@ fn append_for(
         checked,
         mapped,
         estimates,
-        warnings,
+        false,
+        |_, warning| warnings.push(warning),
         &mut visits,
         #[cfg(test)]
         super::tests::Seed::None,
@@ -46,92 +47,197 @@ pub(super) fn format_for(
     checked: Option<&Checked<'_>>,
     mapped: Option<&Sites>,
     estimates: Vec<SiteBound>,
-    warnings: &mut Vec<LowerError>,
+    report_rows: bool,
+    mut warn: impl FnMut(Site, LowerError),
     visits: &mut Visits,
     #[cfg(test)] seed: super::tests::Seed,
 ) {
-    let mut input_names = HashMap::new();
-    let mut cause_names = HashMap::new();
+    let mut names = Names::default();
+    let mut row_findings = HashSet::new();
+    let mut step_findings = HashSet::new();
     for estimate in estimates {
         visits.count(1);
-        if estimate.holds_for_all_admitted_values() {
+        let unbounded_steps = !estimate.holds_for_all_admitted_values();
+        let rows = report_rows && unbounded_rows(plan, &estimate);
+        #[cfg(test)]
+        let rows = rows && !matches!(seed, super::tests::Seed::OmitRenderRows);
+        if !unbounded_steps && !rows {
             continue;
         }
         let (site, span) = name(plan, checked, mapped, estimate.site);
-        let mut message = match estimate.steps {
-            Bound::AtMost(u64::MAX) => format!(
-                "The upper bound for {site} exceeds 65,536 list steps."
-            ),
-            Bound::AtMost(n) => format!(
-                "{site} has an upper bound of {n} list steps in one evaluation. The limit is 65,536."
-            ),
-            Bound::FromInput(input) => format!(
-                "{} can change the list-step work in {site}. The compiler cannot establish that it stays within 65,536 steps.",
-                input_name(plan, input, &mut input_names, visits)
-            ),
+        let mut emit = |id, message: String, visits: &mut Visits| {
+            visits.count(message.len());
+            warn(estimate.site, LowerError { id, span, message });
+        };
+        if unbounded_steps {
+            let analysis = match estimate.steps {
+                Bound::FromInput(input) => analysis_note(input),
+                _ => None,
+            };
+            let mut message = match &estimate.steps {
+                _ if analysis.is_some() => {
+                    format!("{} while checking {site}.", analysis.unwrap())
+                }
+                Bound::AtMost(u64::MAX) => format!(
+                    "The upper bound for {site} exceeds 65,536 list steps."
+                ),
+                Bound::AtMost(n) => format!(
+                    "{site} has an upper bound of {n} list steps in one evaluation. The limit is 65,536."
+                ),
+                bound => {
+                    let inputs = names.read(plan, bound, visits, #[cfg(test)] seed);
+                    match bound {
+                        Bound::FromInput(_) => format!(
+                            "{inputs} can change the list-step work in {site}. The compiler cannot establish that it stays within 65,536 steps."
+                        ),
+                        _ => format!(
+                            "Work in {site} depends on these inputs ({inputs}). The compiler cannot establish that it stays within 65,536 steps."
+                        ),
+                    }
+                }
+            };
+            match estimate.steps {
+                Bound::FromInput(Input::AnalysisSnapshotLimit) => message.push_str(
+                    " Evaluate the nested conditional in a local before constructing the expression that holds it.",
+                ),
+                Bound::FromInput(Input::AnalysisCallbackLimit) => message.push_str(
+                    " Move a nested callback into a separate evaluation.",
+                ),
+                _ if analysis.is_none() => remedies(&mut message, estimate.remedies),
+                _ => {}
+            }
+            let at_render = matches!(
+                estimate.site,
+                Site::RenderNode(_) | Site::RenderRegion(_) | Site::Handler(..)
+            );
+            if !at_render
+                || mapped.is_none()
+                || span.line == 0
+                || step_findings.insert((span, message.clone()))
+            {
+                emit("lower-termination-bound", message, visits);
+            }
+        }
+        if rows {
+            let inputs = match &estimate.instances {
+                Bound::FromInput(input) => vec![*input],
+                Bound::FromInputs(inputs) => inputs.values_counted(visits),
+                Bound::AtMost(_) => Vec::new(),
+            };
+            if inputs.is_empty() {
+                let mut message = format!("The upper bound for instances of {site} exceeds the compiler's counting range.");
+                message
+                    .push_str(" Cap the current and enclosing loop subjects with `.slice(0, 1)`.");
+                if span.line == 0 || row_findings.insert((span, message.clone())) {
+                    emit("unbounded-render-rows", message, visits);
+                }
+            }
+            for input in inputs {
+                let reason = analysis_note(input);
+                let input = Names::input(&mut names.inputs, plan, input, visits);
+                if span.line != 0 && !row_findings.insert((span, input.to_owned())) {
+                    continue;
+                }
+                let mut message = format!(
+                    "The compiler cannot bound the instances of {site} from this input ({input})."
+                );
+                if reason.is_none() {
+                    message.push_str(
+                        " Cap the unbounded subjects of this loop and its enclosing loops.",
+                    );
+                    remedies(&mut message, estimate.row_remedies);
+                }
+                emit("unbounded-render-rows", message, visits);
+            }
+        }
+    }
+}
+
+fn remedies(message: &mut String, remedies: super::Remedies) {
+    let suggestions = [
+        (
+            Remedy::Range,
+            " Cap a range count with `range(min(count, 1))`.",
+        ),
+        (
+            Remedy::Split,
+            " Cap text before splitting with `text.slice(0, 1).split(separator)`.",
+        ),
+        (
+            Remedy::Flat,
+            " Before flattening, cap the outer list and each inner list with `lists.slice(0, 1).map(items => items.slice(0, 1)).flat()`.",
+        ),
+        (
+            Remedy::List,
+            " Cap each list before iterating, for example `items.slice(0, 1)`.",
+        ),
+    ];
+    let caps = suggestions
+        .into_iter()
+        .filter(|(remedy, _)| remedies.contains(*remedy));
+    if caps.clone().count() > 1 {
+        message.push_str(" Apply these caps together.");
+    }
+    for (_, suggestion) in caps {
+        message.push_str(suggestion);
+    }
+}
+
+pub(super) fn unbounded_rows(plan: &Plan, estimate: &SiteBound) -> bool {
+    matches!(estimate.site, Site::RenderRegion(id) if plan.region(id).kind == RegionKind::Each)
+        && !matches!(estimate.instances, Bound::AtMost(n) if n < u64::MAX)
+}
+
+#[derive(Default)]
+struct Names {
+    inputs: HashMap<Input, String>,
+    causes: HashMap<usize, String>,
+}
+
+impl Names {
+    fn read(
+        &mut self,
+        plan: &Plan,
+        bound: &Bound,
+        visits: &mut Visits,
+        #[cfg(test)] seed: super::tests::Seed,
+    ) -> &str {
+        match bound {
+            Bound::FromInput(input) => Self::input(&mut self.inputs, plan, *input, visits),
             Bound::FromInputs(inputs) => {
                 let root = inputs.root();
                 #[cfg(test)]
                 if matches!(seed, super::tests::Seed::ReformatNames) {
-                    cause_names.remove(&root);
+                    self.causes.remove(&root);
                 }
-                let names = cause_names.entry(root).or_insert_with(|| {
+                self.causes.entry(root).or_insert_with(|| {
                     let mut names = String::new();
                     for input in inputs.values_counted(visits) {
                         if !names.is_empty() {
                             names.push_str(", ");
                         }
-                        names.push_str(input_name(plan, input, &mut input_names, visits));
+                        names.push_str(Self::input(&mut self.inputs, plan, input, visits));
                     }
                     visits.count(names.len());
                     names
-                });
-                format!(
-                    "Work in {site} depends on these inputs ({names}). The compiler cannot establish that it stays within 65,536 list steps."
-                )
+                })
             }
-        };
-        for (remedy, suggestion) in [
-            (
-                Remedy::List,
-                " Declare a list maximum such as `Item[64]`, or cap a use with `items.slice(0, 1)`.",
-            ),
-            (
-                Remedy::Range,
-                " Cap a range count with `range(min(count, 1))`.",
-            ),
-            (
-                Remedy::Split,
-                " Cap text before splitting with `text.slice(0, 1).split(separator)`.",
-            ),
-        ] {
-            if estimate.remedies.contains(remedy) {
-                message.push_str(suggestion);
-            }
+            Bound::AtMost(_) => unreachable!("a numeric bound has no named inputs"),
         }
-        if estimate.remedies == Default::default() {
-            message.push_str(" Use a bounded input before starting the iteration.");
-        }
-        visits.count(message.len());
-        warnings.push(LowerError {
-            id: "lower-termination-bound",
-            span,
-            message,
-        });
     }
-}
 
-fn input_name<'a>(
-    plan: &Plan,
-    input: Input,
-    names: &'a mut HashMap<Input, String>,
-    visits: &mut Visits,
-) -> &'a str {
-    names.entry(input).or_insert_with(|| {
-        let text = format_input(plan, input);
-        visits.count(1 + text.len());
-        text
-    })
+    fn input<'a>(
+        inputs: &'a mut HashMap<Input, String>,
+        plan: &Plan,
+        input: Input,
+        visits: &mut Visits,
+    ) -> &'a str {
+        inputs.entry(input).or_insert_with(|| {
+            let text = format_input(plan, input);
+            visits.count(1 + text.len());
+            text
+        })
+    }
 }
 
 fn name(
@@ -144,8 +250,12 @@ fn name(
     let (name, span) = match site {
         Site::Action(id) => (
             format!("action `{}`", plan.str(plan.action(id).name)),
-            root.and_then(|r| r.actions.get(id.0 as usize))
-                .map(|a| a.span),
+            mapped
+                .and_then(|m| m.actions.get(id.0 as usize).map(|a| a.span))
+                .or_else(|| {
+                    root.and_then(|r| r.actions.get(id.0 as usize))
+                        .map(|a| a.span)
+                }),
         ),
         Site::Derive(id) => (
             format!("derive `{}`", plan.str(plan.derive(id).name)),
@@ -166,17 +276,26 @@ fn name(
                 }),
         ),
         Site::Handler(node, id) => (
-            format!(
-                "handler `{}` on node {}",
-                plan.handler(id).event.name(),
-                node.0
-            ),
+            format!("handler `{}`", plan.handler(id).event.name()),
             mapped.and_then(|m| m.nodes.get(node.0 as usize).map(|n| n.span)),
         ),
-        Site::Timer(id) => (format!("timer `{}`", plan.str(plan.timer(id).name)), None),
+        Site::Timer(id) => (
+            format!("timer `{}`", plan.str(plan.timer(id).name)),
+            mapped
+                .and_then(|m| m.timers.get(id.0 as usize).copied())
+                .or_else(|| {
+                    root.and_then(|r| r.tasks.get(id.0 as usize))
+                        .map(|t| t.span)
+                }),
+        ),
         Site::Sequence(id) => (
             format!("sequence `{}`", plan.str(plan.sequence(id).name)),
-            None,
+            mapped
+                .and_then(|m| m.sequences.get(id.0 as usize).copied())
+                .or_else(|| {
+                    root.and_then(|r| r.sequences.get(id.0 as usize))
+                        .map(|q| q.span)
+                }),
         ),
         Site::Resource(id) => (
             format!("resource `{}`", plan.str(plan.resource(id).name)),
@@ -188,11 +307,15 @@ fn name(
                 }),
         ),
         Site::RenderRegion(id) => (
-            format!("render region {}", id.0),
+            match plan.region(id).kind {
+                RegionKind::Each => "render loop".into(),
+                RegionKind::When => "render condition".into(),
+                RegionKind::Match => "render match".into(),
+            },
             mapped.and_then(|m| m.region_spans.get(id.0 as usize).map(|s| s.0)),
         ),
         Site::RenderNode(id) => (
-            format!("render node {}", id.0),
+            "render node".into(),
             mapped.and_then(|m| m.nodes.get(id.0 as usize).map(|n| n.span)),
         ),
     };
@@ -241,6 +364,20 @@ fn format_input(plan: &Plan, input: Input) -> String {
         Input::SharedFiles => "Files shared with the app".into(),
         Input::Row(Some(region)) => format!("The item or index from render region {}", region.0),
         Input::Row(None) => "The enclosing render row's item or index".into(),
+        Input::AnalysisSnapshotLimit | Input::AnalysisCallbackLimit | Input::AnalysisIncomplete => {
+            analysis_note(input).unwrap().into()
+        }
         Input::PlanValue => "A value computed by the plan".into(),
+    }
+}
+
+fn analysis_note(input: Input) -> Option<&'static str> {
+    match input {
+        Input::AnalysisSnapshotLimit => {
+            Some("The analysis reached its 256-value branch snapshot limit")
+        }
+        Input::AnalysisCallbackLimit => Some("The analysis reached its callback nesting limit"),
+        Input::AnalysisIncomplete => Some("The analysis could not interpret this body"),
+        _ => None,
     }
 }

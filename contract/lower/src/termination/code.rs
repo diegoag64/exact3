@@ -2,8 +2,8 @@ use super::values::{prefer, Form, Literal, Op, Quantity, Remedy, Value, ONE, ZER
 use super::{Input, Pass};
 use exact_plan::bytes::Reader;
 use exact_plan::{
-    ActionsId, Code, DerivesId, Opcode, Operand, RegionsId, ResourcesId, SlotsId, Stdlib, StrId,
-    TypesId,
+    ActionsId, ArmsId, Code, DerivesId, Opcode, Operand, Plan, RegionKind, RegionsId, ResourcesId,
+    SlotsId, Stdlib, StrId, TypesId,
 };
 use std::collections::HashMap;
 
@@ -22,6 +22,7 @@ pub(super) struct Scope<'a> {
     pub(super) action: Option<ActionsId>,
     pub(super) frames: &'a [Frame],
     pub(super) member: Option<(ResourcesId, Value)>,
+    pub(super) code_offset: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -56,8 +57,8 @@ impl Scope<'_> {
 /// A contextual body has one reading per scope that uses it.
 #[derive(Default)]
 pub(super) struct Cached {
-    scopes: HashMap<ScopeKey, Option<Evaluation>>,
-    general: Option<Option<Evaluation>>,
+    scopes: HashMap<ScopeKey, Result<Evaluation, Input>>,
+    general: Option<Result<Evaluation, Input>>,
 }
 
 #[derive(Clone, Default)]
@@ -109,6 +110,47 @@ impl Instruction {
     }
 }
 
+/// One direct true arm can bound a loop over the very slot the guard read.
+pub(super) fn guarded_length(plan: &Plan, arm: Option<ArmsId>, list: Code) -> Option<u64> {
+    let arm = arm?;
+    let guard = plan.region(plan.arm(arm).region);
+    if guard.kind != RegionKind::When || guard.arms.iter().next()? != arm {
+        return None;
+    }
+
+    let mut list = Reader::new(plan.code(list));
+    let slot = Instruction::read(&mut list)?;
+    if slot.op != Opcode::LoadSlot || !return_at_end(&mut list) {
+        return None;
+    }
+
+    let mut body = Reader::new(plan.code(guard.subject));
+    let read = Instruction::read(&mut body)?;
+    let length = Instruction::read(&mut body)?;
+    let constant = Instruction::read(&mut body)?;
+    let compare = Instruction::read(&mut body)?;
+    if !return_at_end(&mut body)
+        || read.op != Opcode::LoadSlot
+        || read.args[0] != slot.args[0]
+        || length.op != Opcode::Call
+        || Stdlib::from_wire(length.args[0] as u8)? != Stdlib::Length
+        || constant.op != Opcode::Number
+        || !(0.0..=(u32::MAX as f64)).contains(&constant.number)
+    {
+        return None;
+    }
+
+    match compare.op {
+        Opcode::Le => Some(constant.number.floor() as u64),
+        Opcode::Lt => Some((constant.number.ceil() as u64).saturating_sub(1)),
+        _ => None,
+    }
+}
+
+fn return_at_end(body: &mut Reader<'_>) -> bool {
+    Instruction::read(body).is_some_and(|ins| ins.op == Opcode::Return) && body.is_empty()
+}
+
 impl Pass<'_> {
     pub(super) fn evaluate(&mut self, code: Code, scope: Scope<'_>) -> Evaluation {
         if code.len == 0 {
@@ -139,14 +181,25 @@ impl Pass<'_> {
                 };
                 let mut reads_scope = false;
                 let mut reader = Reader::new(self.plan.code(code));
-                let answer = self.block(
-                    &mut reader,
-                    code.len as usize,
-                    scope,
-                    State::default(),
-                    0,
-                    &mut reads_scope,
-                );
+                let scope = Scope {
+                    code_offset: code.offset,
+                    ..scope
+                };
+                self.analysis_limit = None;
+                let answer = self
+                    .block(
+                        &mut reader,
+                        code.len as usize,
+                        scope,
+                        State::default(),
+                        0,
+                        &mut reads_scope,
+                    )
+                    .ok_or_else(|| {
+                        self.analysis_limit
+                            .take()
+                            .unwrap_or(Input::AnalysisIncomplete)
+                    });
                 let cached = self.code_cache.entry(key).or_default();
                 if reads_scope {
                     cached.scopes.insert(scope_key, answer);
@@ -156,10 +209,10 @@ impl Pass<'_> {
                 answer
             }
         };
-        result.unwrap_or_else(|| self.unknown_evaluation(scope.action))
+        result.unwrap_or_else(|reason| self.unknown_evaluation(scope.action, reason))
     }
 
-    fn unknown_evaluation(&mut self, action: Option<ActionsId>) -> Evaluation {
+    fn unknown_evaluation(&mut self, action: Option<ActionsId>, reason: Input) -> Evaluation {
         if let Some(action) = action {
             for write in self.plan.action(action).writes.iter() {
                 self.graph.count(1);
@@ -168,7 +221,7 @@ impl Pass<'_> {
                 self.record_write(slot, value);
             }
         }
-        let value = self.opaque(Input::PlanValue);
+        let value = self.opaque(reason);
         Evaluation {
             value,
             steps: value.size,
@@ -176,10 +229,11 @@ impl Pass<'_> {
     }
 
     fn merge(&mut self, mut a: State, b: State) -> Option<State> {
-        if a.stack.len() != b.stack.len()
-            || a.locals.len() != b.locals.len()
-            || a.size() > MAX_SNAPSHOT
-        {
+        if a.stack.len() != b.stack.len() || a.locals.len() != b.locals.len() {
+            return None;
+        }
+        if a.size() > MAX_SNAPSHOT {
+            self.analysis_limit = Some(Input::AnalysisSnapshotLimit);
             return None;
         }
         self.graph.count(a.size());
@@ -252,6 +306,7 @@ impl Pass<'_> {
                         work.stack.pop()?;
                     }
                     if work.size() > MAX_SNAPSHOT {
+                        self.analysis_limit = Some(Input::AnalysisSnapshotLimit);
                         return None;
                     }
                     self.graph.count(work.size());
@@ -273,11 +328,20 @@ impl Pass<'_> {
                     continue;
                 }
                 Opcode::Map | Opcode::Filter => {
+                    self.note_iteration(scope, pc);
                     let subject = work.stack.pop()?;
                     let item = self.element(subject);
                     let index = Value::measured(subject.size, Form::Nonnegative, subject.input);
                     let callback_end = a as usize;
-                    if callback_end > end || depth >= 64 || work.locals.len() > MAX_SNAPSHOT - 2 {
+                    if callback_end > end {
+                        return None;
+                    }
+                    if depth >= 64 {
+                        self.analysis_limit = Some(Input::AnalysisCallbackLimit);
+                        return None;
+                    }
+                    if work.locals.len() > MAX_SNAPSHOT - 2 {
+                        self.analysis_limit = Some(Input::AnalysisSnapshotLimit);
                         return None;
                     }
                     self.graph.count(work.locals.len());
@@ -402,7 +466,10 @@ impl Pass<'_> {
                 Opcode::Call => {
                     let f = Stdlib::from_wire(a as u8)?;
                     let args = work.take(f.arity())?;
-                    let result = self.call(f, &args);
+                    let (result, iterates) = self.call(f, &args);
+                    if iterates {
+                        self.note_iteration(scope, pc);
+                    }
                     work.steps = self.graph.pair(Op::Sum, work.steps, result.steps);
                     result.value
                 }
@@ -494,27 +561,44 @@ impl Pass<'_> {
         Value::measured(size, Form::Number, input)
     }
 
-    fn call(&mut self, f: Stdlib, args: &[Value]) -> Evaluation {
+    fn note_iteration(&mut self, scope: Scope<'_>, pc: usize) {
+        if let Some(sites) = &mut self.iterations {
+            sites.insert(scope.code_offset + pc as u32);
+            self.graph.count(1);
+        }
+    }
+
+    fn unknown_call(&mut self, form: Form, args: &[Value], fallback: Input) -> Value {
+        let influence = args.iter().fold(ZERO, |bound, arg| {
+            self.graph.pair(Op::Maximum, bound, arg.size)
+        });
+        let size = self.graph.project(influence, fallback);
+        Value::measured(size, form, fallback)
+    }
+
+    fn call(&mut self, f: Stdlib, args: &[Value]) -> (Evaluation, bool) {
         use Stdlib::*;
         let first = args.first().copied().unwrap_or_else(|| self.other());
         let second = args.get(1).copied().unwrap_or_else(|| self.other());
         let input = args
             .iter()
             .fold(Input::PlanValue, |a, b| prefer(a, b.input));
-        let mut steps = ZERO;
+        let mut steps = None;
         let value = match f {
             Range => {
-                steps = match first.number() {
+                let count = match first.number() {
                     Some(n) if !n.is_finite() || n < 0.0 || n.fract() != 0.0 => {
                         self.graph.input(input)
                     }
                     _ => first.size,
                 };
-                let item = Value::measured(steps, Form::Nonnegative, input);
-                self.list(steps, item, input)
+                steps = Some(count);
+                let item = Value::measured(count, Form::Nonnegative, input);
+                let size = self.graph.range_size(count);
+                self.list(size, item, input)
             }
             Split => {
-                steps = match (first.literal, second.literal) {
+                let count = match (first.literal, second.literal) {
                     (_, Literal::Text(sep)) if self.plan.str(sep).is_empty() => first.size,
                     (Literal::Text(s), Literal::Text(sep)) => {
                         let s = self.plan.str(s);
@@ -527,11 +611,12 @@ impl Pass<'_> {
                     }
                     _ => self.graph.pair(Op::Sum, first.size, ONE),
                 };
+                steps = Some(count);
                 let item = Value::measured(first.size, Form::Text, input);
-                self.list(steps, item, input)
+                self.list(count, item, input)
             }
             Join => {
-                steps = first.size;
+                steps = Some(first.size);
                 let item = self.element(first);
                 let text = if self.kind(item) == Some(exact_plan::TypeKind::String) {
                     item.size
@@ -540,7 +625,7 @@ impl Pass<'_> {
                     self.graph.pair(Op::Maximum, item.size, printed_scalar)
                 };
                 let per_item = self.graph.pair(Op::Sum, text, second.size);
-                let size = self.graph.pair(Op::Product, steps, per_item);
+                let size = self.graph.pair(Op::Product, first.size, per_item);
                 Value::measured(size, Form::Text, input)
             }
             Slice => {
@@ -565,7 +650,7 @@ impl Pass<'_> {
                     size = self.graph.pair(Op::Minimum, size, cap);
                 }
                 if first.uses_list(self.plan) {
-                    steps = size;
+                    steps = Some(size);
                 }
                 Value {
                     size,
@@ -576,7 +661,7 @@ impl Pass<'_> {
             Concat => {
                 let size = self.graph.pair(Op::Sum, first.size, second.size);
                 if first.uses_list(self.plan) {
-                    steps = size;
+                    steps = Some(size);
                     let item = self.element(first);
                     let more = self.element(second);
                     let item = self.join(item, more);
@@ -588,13 +673,13 @@ impl Pass<'_> {
             Flat => {
                 let inner = self.element(first);
                 let size = self.graph.pair(Op::Product, first.size, inner.size);
-                steps = self.graph.pair(Op::Sum, first.size, size);
+                steps = Some(self.graph.pair(Op::Sum, first.size, size));
                 let item = self.element(inner);
                 self.list(size, item, input)
             }
             Includes | IndexOf => {
                 if first.uses_list(self.plan) {
-                    steps = first.size;
+                    steps = Some(first.size);
                 }
                 if f == IndexOf {
                     Value::measured(first.size, Form::Number, input)
@@ -603,7 +688,7 @@ impl Pass<'_> {
                 }
             }
             Sum => {
-                steps = first.size;
+                steps = Some(first.size);
                 let item = self.element(first);
                 let size = self.graph.pair(Op::Product, first.size, item.size);
                 Value::measured(size, Form::Number, input)
@@ -629,10 +714,13 @@ impl Pass<'_> {
                     } else {
                         b
                     };
-                    return Evaluation {
-                        value: self.number(result),
-                        steps,
-                    };
+                    return (
+                        Evaluation {
+                            value: self.number(result),
+                            steps: ZERO,
+                        },
+                        false,
+                    );
                 }
                 let op = if f == Min { Op::Minimum } else { Op::Maximum };
                 let size = self.graph.pair(op, first.size, second.size);
@@ -681,20 +769,26 @@ impl Pass<'_> {
             ToString if self.kind(first) == Some(exact_plan::TypeKind::String) => first,
             ToString | FormatTime | FormatDate | FormatNumber | FormatDecimal | FormatDay
             | ToFixed | T | EncodeURIComponent | EncodeRouteSegment | ReplaceAll | ToLowerCase
-            | ToUpperCase => self.unknown(Form::Text, input),
+            | ToUpperCase => self.unknown_call(Form::Text, args, input),
             Frame | Measure | RangeFrame | QuerySelectorAll | ElementsFromPoint
             | ElementFromPoint => self.opaque(Input::Geometry),
             SharedFiles => self.opaque(Input::SharedFiles),
-            Map | Filter | CalendarDiff | ParseNumber => self.opaque(input),
+            Map | Filter | CalendarDiff | ParseNumber => {
+                self.unknown_call(Form::Unknown, args, input)
+            }
         };
         let remedy = match f {
             Range => Remedy::Range,
             Split => Remedy::Split,
+            Flat => Remedy::Flat,
             _ => Remedy::List,
         };
-        Evaluation {
-            value,
-            steps: self.graph.charge(steps, remedy),
-        }
+        (
+            Evaluation {
+                value,
+                steps: self.graph.charge(steps.unwrap_or(ZERO), remedy),
+            },
+            steps.is_some(),
+        )
     }
 }

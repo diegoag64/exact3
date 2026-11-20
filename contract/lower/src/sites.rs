@@ -64,6 +64,8 @@ pub struct Sites {
     pub resources: Vec<Declared>,
     /// The plan's actions, a child's lifted `name#N` included.
     pub actions: Vec<Declared>,
+    pub(crate) timers: Vec<Span>,
+    pub(crate) sequences: Vec<Span>,
     /// Assignment ranges keyed by action index (high 32 bits) and StoreSlot offset.
     pub writes: Vec<(u64, Span)>,
 }
@@ -234,6 +236,12 @@ impl Sites {
             region_tags: ex.region_instances.clone(),
             nodes: Vec::new(),
             writes: Vec::new(),
+            timers: root.tasks.iter().map(|task| task.span).collect(),
+            sequences: root
+                .sequences
+                .iter()
+                .map(|sequence| sequence.span)
+                .collect(),
             slots: root
                 .states
                 .iter()

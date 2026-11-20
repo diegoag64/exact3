@@ -1649,10 +1649,10 @@ An evaluation may exceed the list-step limit. finding, warning; emitted by lower
 ```text
 An action, derive or render evaluation with work that may exceed 65,536 list
 steps gets a warning (LLP 1172.024 V4). The warning identifies the site and
-the input whose size has no established bound, or the upper bound computed
-from the plan. The warning shows a cap for each kind of work it identifies.
-Declare the list maximum as `Item[64]`, slice a list before iterating, cap the
-count with `min` before `range`, or slice text before splitting. The plan is still emitted.
+the inputs whose sizes have no established bound, the upper bound computed
+from the plan, or the analysis limit that prevented a bound. Apply the named
+caps together when an evaluation combines several kinds of work. The plan is
+still emitted.
 
 Failing input:
   --- app.contract
@@ -1675,12 +1675,12 @@ Failing input:
 
 Its record:
   warning[lower-termination-bound] finding: An evaluation may exceed the list-step limit
-    The reply to `size` can change the list-step work in action `compute`. The compiler cannot establish that it stays within 65,536 steps. Declare a list maximum such as `Item[64]`, or cap a use with `items.slice(0, 1)`. Cap a range count with `range(min(count, 1))`.
+    The reply to `size` can change the list-step work in action `compute`. The compiler cannot establish that it stays within 65,536 steps. Apply these caps together. Cap a range count with `range(min(count, 1))`. Cap each list before iterating, for example `items.slice(0, 1)`.
     at        app.contract:10:3 (bytes 192..198)
     expected  At most 65,536 list steps in one evaluation.
     actual    The number of steps depends on the length of the reply to size.
     lost      The compiler cannot establish a bound on this evaluation.
-    fix       Declare the list maximum or cap the range count or slice: exact explain lower-termination-bound [a step to complete]
+    fix       Apply the caps named for this evaluation: exact explain lower-termination-bound [a step to complete]
     doc       diag/REFERENCE.md#lower-termination-bound
 
 It has no machine-applicable fix: its fixes are steps to complete.

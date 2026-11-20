@@ -569,32 +569,12 @@ fn configured_widget_choice_can_exceed_the_default_binding_cost() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("app.contract"),
-        r#"shape Props
-  label: string
-shape Configuration
-  mode: string
-component App
-  view
-    text "App"
-component Widget
-  props
-    label: string
-  inject
-    snapshot_configuration: Configuration
-  view
-    text (range(65535).length + snapshot_configuration.mode.split("").length).toString()
-"#,
+        include_str!("fixtures/termination/widget.txt"),
     )
     .unwrap();
     std::fs::write(
         dir.join("app.json"),
-        r#"{"app":{"id":"example.bounds","name":"Bounds"},
-          "widgets":[{"kind":"bounds","title":"Bounds","description":"Bounds",
-            "component":"Widget","props":"Props","refresh":"read",
-            "families":["systemSmall"],"preview":{"label":"Preview"},
-            "configuration":{"title":"Mode","parameters":[{"name":"mode","type":"enum",
-              "title":"Mode","default":"a","values":[{"value":"a","title":"One"},
-                {"value":"aa","title":"Two"}]}]}}]}"#,
+        include_str!("fixtures/termination/widget.json"),
     )
     .unwrap();
     let manifest = contract::Manifest::read(&dir).unwrap();

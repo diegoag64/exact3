@@ -20,6 +20,7 @@ pub(super) enum Remedy {
     List = 1,
     Range = 2,
     Split = 4,
+    Flat = 8,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -112,6 +113,8 @@ enum Term {
     Link(Quantity, Input),
     Project(Quantity, Input),
     Charged(Quantity, Remedy),
+    Rows(Quantity, Remedy),
+    RangeSize(Quantity),
 }
 
 impl Term {
@@ -119,7 +122,11 @@ impl Term {
         match self {
             Self::Bound(_) => [None, None],
             Self::Pair(_, a, b) => [Some(a), Some(b)],
-            Self::Link(q, _) | Self::Project(q, _) | Self::Charged(q, _) => [Some(q), None],
+            Self::Link(q, _)
+            | Self::Project(q, _)
+            | Self::Charged(q, _)
+            | Self::Rows(q, _)
+            | Self::RangeSize(q) => [Some(q), None],
         }
     }
 
@@ -241,6 +248,21 @@ impl Graph {
         }
     }
 
+    pub(super) fn range_size(&mut self, q: Quantity) -> Quantity {
+        self.add(Term::RangeSize(q))
+    }
+
+    pub(super) fn rows(&mut self, q: Quantity) -> Quantity {
+        let remedy = match self.terms[q] {
+            Term::RangeSize(_) => Remedy::Range,
+            _ => Remedy::List,
+        };
+        match q {
+            ZERO | ONE => q,
+            _ => self.add(Term::Rows(q, remedy)),
+        }
+    }
+
     pub(super) fn link(&mut self, from: Quantity, to: Quantity, fallback: Input) {
         self.count(1);
         self.terms[from] = Term::Link(to, fallback);
@@ -291,7 +313,10 @@ impl Graph {
                         let b = self.estimate(b);
                         self.combine(op, a, b)
                     }
-                    Term::Link(to, _) | Term::Charged(to, _) => self.estimate(to),
+                    Term::Link(to, _)
+                    | Term::Charged(to, _)
+                    | Term::Rows(to, _)
+                    | Term::RangeSize(to) => self.estimate(to),
                     Term::Project(of, fallback) => match self.estimate(of) {
                         Estimate::Missing(source) => match self.causes[source] {
                             Cause::Input(input) => {
@@ -305,8 +330,12 @@ impl Graph {
                 if !matches!(estimate, Estimate::AtMost(0)) {
                     self.remedies[*id] = match term {
                         Term::Charged(q, remedy) => self.remedies[q].including(remedy),
+                        Term::Rows(q, remedy) if matches!(estimate, Estimate::Missing(_)) => {
+                            self.remedies[q].including(remedy)
+                        }
+                        Term::Rows(q, _) => self.remedies[q],
                         Term::Pair(_, a, b) => self.remedies[a].union(self.remedies[b]),
-                        Term::Link(q, _) => self.remedies[q],
+                        Term::Link(q, _) | Term::RangeSize(q) => self.remedies[q],
                         Term::Bound(_) | Term::Project(_, _) => Remedies::default(),
                     };
                 }

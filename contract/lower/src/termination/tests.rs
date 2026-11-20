@@ -8,6 +8,7 @@ pub(super) enum Seed {
     Rescan,
     UnscopedThird,
     ReformatNames,
+    OmitRenderRows,
 }
 
 const LITERAL: &str =
@@ -257,7 +258,16 @@ fn formatting_work(n: usize, seed: Seed) -> Result<(usize, usize), String> {
     let (sites, mut visits) = Pass::new(&plan).run();
     let analysis = visits.total;
     let mut warnings = Vec::new();
-    warnings::format_for(&plan, None, None, sites, &mut warnings, &mut visits, seed);
+    warnings::format_for(
+        &plan,
+        None,
+        None,
+        sites,
+        false,
+        |_, warning| warnings.push(warning),
+        &mut visits,
+        seed,
+    );
     let time = start.elapsed();
     assert_eq!(warnings.len(), n, "all generated bindings have a warning");
     assert!(warnings.iter().all(|warning| {
@@ -365,4 +375,37 @@ fn plan_tables_require_a_decision_for_new_input_surfaces() {
         rows, classified,
         "classify each plan field by its value origin"
     );
+}
+
+#[test]
+fn seeded_omission_of_render_instances_is_refused() {
+    fn check(seed: Seed) -> Result<(), String> {
+        let plan = compile(
+            "component App\n  state items = [1]\n  view\n    column\n      for outer, i in [1] key=i\n        column\n          for inner, j in items key=j\n            text (outer + inner).toString()\n",
+        );
+        let (estimates, mut visits) = Pass::new(&plan).run();
+        let mut warnings = Vec::new();
+        warnings::format_for(
+            &plan,
+            None,
+            None,
+            estimates,
+            true,
+            |_, warning| warnings.push(warning),
+            &mut visits,
+            seed,
+        );
+        if warnings.len() == 1 && warnings[0].message.contains("Carried state `items`") {
+            Ok(())
+        } else {
+            Err(format!(
+                "expected a warning for the render loop over carried state, got {warnings:?}"
+            ))
+        }
+    }
+
+    check(Seed::None).unwrap();
+    let refusal = check(Seed::OmitRenderRows).unwrap_err();
+    assert!(refusal.ends_with("got []"), "{refusal}");
+    println!("{refusal}");
 }

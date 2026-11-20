@@ -582,8 +582,8 @@ title = "An evaluation may exceed the list-step limit"
 rule = """
 An action, derive or render evaluation with work that may exceed 65,536 list
 steps gets a warning (LLP 1172.024 V4). The warning identifies the site and
-the input whose size has no established bound, or the upper bound computed
-from the plan. The warning shows a cap for each kind of work it identifies.
-Declare the list maximum as `Item[64]`, slice a list before iterating, cap the
-count with `min` before `range`, or slice text before splitting. The plan is still emitted.
+the inputs whose sizes have no established bound, the upper bound computed
+from the plan, or the analysis limit that prevented a bound. Apply the named
+caps together when an evaluation combines several kinds of work. The plan is
+still emitted.
 """

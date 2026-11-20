@@ -1,6 +1,10 @@
 //! One state and one plan for all of an activity's placements (LLP 1126.001 WP8).
-use super::{entry::RenderEntry, refusal, Declaration, Entry, STATE_SLOT};
+use super::{
+    entry::{EntryPlan, RenderEntry},
+    refusal, Declaration, Entry, STATE_SLOT,
+};
 use crate::{manifest::Activity, CompileError};
+use contract_lower::CaptureSites;
 use contract_syntax::{Attr, Expr, File, Node, Span};
 use exact_plan::{ActivitySlotsRow, NodesId, Plan, TypeKind, TypesId, ACTIVITY_PLACEMENTS};
 use serde_json::{json, Value};
@@ -11,14 +15,15 @@ use std::{collections::BTreeMap, path::Path};
 pub fn compile_activity(src: &str, activity: &Activity) -> Result<Plan, Vec<CompileError>> {
     let file = contract_syntax::parse(src).map_err(CompileError::from)?;
     crate::sources::standalone_members(&file)?;
-    compile_file(file, activity, None)
+    compile_file(file, activity, None, CaptureSites::None).map(|(plan, _)| plan)
 }
 
 pub(super) fn compile_file(
     mut file: File,
     activity: &Activity,
     app: Option<&Path>,
-) -> Result<Plan, Vec<CompileError>> {
+    capture: CaptureSites,
+) -> Result<EntryPlan, Vec<CompileError>> {
     let root = file
         .components
         .iter_mut()
@@ -174,7 +179,7 @@ pub(super) fn compile_file(
         *children = std::mem::take(&mut root.view);
     }
     root.view.push(container);
-    let plan = super::entry::compile_file(
+    let (plan, sites) = super::entry::compile_file(
         file,
         &RenderEntry {
             kind: &activity.kind,
@@ -186,6 +191,7 @@ pub(super) fn compile_file(
             configuration: None,
         },
         app,
+        capture,
     )?;
     let shape = shape_digest(&plan);
     payload_bytes(&activity.kind, &"0".repeat(64), &shape, &activity.preview).map_err(|m| {
@@ -195,7 +201,7 @@ pub(super) fn compile_file(
             Span::default(),
         )
     })?;
-    Ok(plan)
+    Ok((plan, sites))
 }
 
 pub(super) fn placements(plan: &mut Plan) -> Result<(), Vec<CompileError>> {

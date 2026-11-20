@@ -19,13 +19,6 @@ mod excerpt;
 pub mod testing;
 pub use excerpt::{cap_diagnostics, excerpt};
 
-/// Whether an attribute writes paint rows alone (LLP 1122 D14): `set-row`
-/// edits one; a layout row, a prop or a handler is the author's. The source
-/// map marks a written row that is not (`layout`).
-pub fn paint_row(a: &contract_syntax::Attr) -> bool {
-    let rows = contract_lower::tags::rows(a);
-    !rows.is_empty() && !rows.iter().any(|r| r.affects_layout())
-}
 mod declaration;
 /// A faced tool's signature and digest (LLP 1133.023 D8).
 pub mod faces;
@@ -58,8 +51,15 @@ mod sources;
 mod strings;
 mod surface;
 mod symbols;
+mod termination;
 pub use contract_analyze::SuggestionCheck;
 pub use properties::{check_properties_path, check_suggestions_path, properties, tests};
+use termination::compile_file_warned;
+pub use termination::{
+    check_app_termination, check_app_termination_omitting_bindings, check_termination,
+    AppTermination, EntryTermination, Termination,
+};
+pub use watch::compile_watch;
 mod tests_json;
 pub use tests_json::{authored_json, tests_json};
 pub mod forma_levels;
@@ -83,8 +83,8 @@ pub use logic::{
 };
 pub use manifest::{Activity, Configuration, Manifest, Parameter, Widget};
 pub use map::{
-    compile_path_mapped_with_omissions, plan_digest, DevelopmentLocation, DevelopmentTable,
-    SourceMap,
+    compile_path_mapped_with_omissions, paint_row, plan_digest, DevelopmentLocation,
+    DevelopmentTable, SourceMap,
 };
 pub use module_rust::module_rust;
 pub use preload::preload_expression;
@@ -652,37 +652,6 @@ pub fn compile_path_terminal(path: &Path) -> Result<Plan, Vec<CompileError>> {
         .map(|(plan, _)| plan)
 }
 
-/// Compile an app's watch entry (LLP 1126.002 D4): its own file, whose first
-/// component is the root, refused by the watch's admission (D9) and then
-/// compiled as a whole live plan with the main plan's checks, as a terminal
-/// entry is its own file (LLP 1101 D2).
-pub fn compile_watch(app: &Path, entry: &manifest::WatchEntry) -> Result<Plan, Vec<CompileError>> {
-    let path = app.join(&entry.source);
-    let src = read_source(&path).map_err(|e| vec![e])?;
-    let (file, sources) = sources::load(&path, &src, &app_root(&path)?)?;
-    watch::check(&file).map_err(|all| {
-        all.into_iter()
-            .map(|e| sources.resolve(e))
-            .collect::<Vec<_>>()
-    })?;
-    if file.components.first().map(|c| c.name.as_str()) != Some(entry.component.as_str()) {
-        return Err(vec![CompileError {
-            pass: "watch",
-            id: "watch-component".to_owned(),
-            message: format!(
-                "app.json's watch.component is `{}`, which is not the first component of {}; make it the first, or name the first",
-                entry.component, entry.source
-            ),
-            span: Span::default(),
-            file: Some(path.clone().into_boxed_path()),
-            related: Box::default(),
-        }]);
-    }
-    // The app's own plan's profile: the watch runs the same runner and kernel.
-    compile_path_checked(&path, &src, false, true, contract_lower::Profile::Web)
-        .map(|(plan, _)| plan)
-}
-
 /// The buttons whose `aria-keyshortcuts` chord types a key the game's
 /// `Actions` also bind (LLP 1132 D11), as warnings: on every host the
 /// shortcut takes that press, the key with exactly the chord's modifiers,
@@ -1037,7 +1006,7 @@ fn compile_file_output(
 /// warnings use lowering's typography and control decisions, even if lowering
 /// refuses. An analysis failure uses the checked tree alone. A compile nobody
 /// reads warnings from does not look for them.
-fn compile_file_warned(
+fn compile_file_once(
     file: &File,
     asset_root: Option<&Path>,
     strings: Option<std::sync::Arc<contract_types::strings::Strings>>,

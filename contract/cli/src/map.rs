@@ -16,6 +16,14 @@ mod selection_sites;
 #[path = "style_sites.rs"]
 mod style_sites;
 
+/// Whether an attribute writes paint rows alone (LLP 1122 D14): `set-row`
+/// edits one; a layout row, a prop or a handler is the author's. The source
+/// map marks a written row that is not (`layout`).
+pub fn paint_row(a: &contract_syntax::Attr) -> bool {
+    let rows = contract_lower::tags::rows(a);
+    !rows.is_empty() && !rows.iter().any(|r| r.affects_layout())
+}
+
 /// Compiler-owned locations for plan nodes and named declarations.
 /// Source files resolve through each span's identity, including slot fills and
 /// declarations imported separately from their component call sites.
@@ -50,6 +58,10 @@ pub fn plan_digest(bytes: &[u8]) -> String {
 }
 
 impl SourceMap {
+    pub(crate) fn parts(&self) -> (&Sites, &Sources) {
+        (&self.sites, &self.sources)
+    }
+
     pub(crate) fn new(sites: Sites, sources: Sources) -> Self {
         Self { sites, sources }
     }

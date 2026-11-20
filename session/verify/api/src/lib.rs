@@ -100,10 +100,17 @@ pub struct Proof {
     _never: Never,
 }
 
-/// A sound validator's check. Nothing in this slice can make one.
+/// A compiler check on the admitted plan.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Validation {
-    _never: Never,
+    validator: &'static str,
+}
+
+impl Validation {
+    /// Evidence from Contract’s bounds on admitted plan values.
+    pub fn termination() -> Self {
+        Self { validator: "contract-termination" }
+    }
 }
 
 /// What a held or false verdict rests on (V13). The fifth kind, unknown, is a verdict of its
@@ -372,7 +379,7 @@ impl<F: Display> Display for Claim<F> {
         let walk = |e: &Evidence| match e {
             Evidence::Exhaustive(w) | Evidence::Tested(w) => w.to_string(),
             Evidence::Proved(p) => match p._never {},
-            Evidence::Checked(c) => match c._never {},
+            Evidence::Checked(c) => c.validator.to_string(),
         };
         match &self.outcome {
             Outcome::Held { evidence } => {

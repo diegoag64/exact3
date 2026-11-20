@@ -77,7 +77,7 @@ fn screens_swapped_by_state_without_routes_are_named_with_the_repair() {
             (SCREEN.to_string(), line_of(rsvp, "if creating")),
             (
                 "lower-termination-bound".into(),
-                line_of(rsvp, "component App")
+                line_of(rsvp, "for e in events.filter")
             ),
         ]
     );

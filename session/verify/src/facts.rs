@@ -2,7 +2,8 @@
 use crate::replay::Reached;
 use crate::walk::{Input, Walk};
 use crate::{Options, Seed};
-use exact_session_verify_api::{Claim, Counterexample, Evidence, Fact};
+use exact_session_verify_api::{Claim, Counterexample, Evidence, Fact, Validation};
+use std::path::Path;
 
 /// A declared route: its name, the URL that opens it from launch, and its number in the
 /// scene's entries (its position in the plan's routes table plus one).
@@ -50,28 +51,96 @@ pub fn claims(
     claims.extend(outcomes);
     let mut claims: Vec<_> =
         claims.into_iter().map(|claim| claim.assuming(&walk.scene_limits)).collect();
-    claims.push(termination(options.seed));
     if seeded(Seed::OmitsFact) {
         claims.retain(|claim| claim.fact() != Fact::SingleResults);
     }
     claims
 }
 
-fn termination(seed: Option<Seed>) -> Claim {
-    let bodies = if seed == Some(Seed::TerminationOmitsRender) {
-        "actions and derives"
+pub fn termination(mut checked: contract::AppTermination, app: &Path, seed: Option<Seed>) -> Claim {
+    let limit = exact_runner::vm::MAX_LIST_STEPS;
+    let meter = format!("{},{:03}", limit / 1000, limit % 1000);
+    if seed == Some(Seed::TerminationDropsWarning) {
+        checked.entries[0].report.warnings.pop();
+    }
+    let mut by_kind = std::collections::BTreeMap::new();
+    let mut warnings = checked.refused;
+    let mut total = contract::Termination::default();
+    let mut coverage_lines = Vec::new();
+    let app = app.canonicalize().unwrap_or_else(|_| app.to_path_buf());
+    for entry in checked.entries {
+        *by_kind.entry(entry.kind).or_insert(0usize) += 1;
+        let report = entry.report;
+        total.render_loops += report.render_loops;
+        total.max_render_rows = total.max_render_rows.max(report.max_render_rows);
+        total.list_loops += report.list_loops;
+        total.list_sites += report.list_sites;
+        total.max_list_steps = total.max_list_steps.max(report.max_list_steps);
+        total.declared_maxima += report.declared_maxima;
+        let owner = if entry.kind == "main" {
+            "main".to_owned()
+        } else {
+            format!("{} `{}`", entry.kind, entry.name)
+        };
+        let mut counts = Vec::new();
+        for (kind, visited, expected) in report.coverage.rows() {
+            counts.push(format!("{kind} {visited}/{expected}"));
+            if visited != expected {
+                warnings.push(format!(
+                    "{owner}: Incomplete analysis of {kind} ({visited} of {expected} visited)."
+                ));
+            }
+        }
+        coverage_lines.push(format!("{owner}: {}", counts.join(", ")));
+        for diagnostic in report.warnings {
+            let file = diagnostic.file.as_deref().unwrap_or(Path::new("app.contract"));
+            let file = file.strip_prefix(&app).unwrap_or(file).display();
+            let span = diagnostic.span;
+            let mut at = format!("{file}");
+            if span.line != 0 {
+                at.push_str(&format!(":{span}"));
+            }
+            let entry_label =
+                if entry.kind == "main" { String::new() } else { format!("{owner}: ") };
+            warnings.push(format!("{at}: {entry_label}{}", diagnostic.message));
+        }
+    }
+    let coverage =
+        by_kind.into_iter().map(|(kind, n)| format!("{n} {kind}")).collect::<Vec<_>>().join(", ");
+    let coverage = format!(
+        "Entries checked by kind ({coverage}). Bodies visited / in plan:\n{}",
+        coverage_lines.join("\n")
+    );
+    if !warnings.is_empty() {
+        return Claim::unknown(
+            Fact::Termination,
+            warnings.join("\n"),
+            format!("The runner refuses an evaluation that exceeds {meter} list steps. {coverage}"),
+        );
+    }
+    let checked = total;
+    let basis = if checked.declared_maxima == 0 {
+        "Constants and inferred cardinalities supply the bounds.".into()
     } else {
-        "actions, derives and renders"
+        format!(
+            "Bounds use constants and inferred cardinalities, including declared list maxima ({} across the plans).",
+            checked.declared_maxima
+        )
     };
-    let obligation = format!(
-        "a compiler validator that propagates admitted input cardinalities through nested list operations and through {bodies}, bounds their total work, and names source inputs that can exceed it"
-    );
-    let list_steps = exact_runner::vm::MAX_LIST_STEPS;
-    let steps = format!("{},{:03}", list_steps / 1000, list_steps % 1000);
     let detail = format!(
-        "Contract refuses recursive functions and components, and plan validation checks forward-only bytecode with list callbacks bounded by the length of their inputs. The runner refuses an evaluation past {steps} list steps. The compiler does not determine whether an admitted input reaches that limit or bound the total render work."
+        "The compiler bounded {} render loops (up to {} instances of any loop per render) and {} list iteration instructions across {} list-step evaluation sites (up to {} steps per evaluation, within the runner's {meter}-step limit). {basis} {coverage}",
+        checked.render_loops,
+        checked.max_render_rows,
+        checked.list_loops,
+        checked.list_sites,
+        checked.max_list_steps,
     );
-    Claim::unknown(Fact::Termination, obligation, detail)
+    Claim::held(
+        Fact::Termination,
+        Evidence::Checked(Validation::termination()),
+        detail,
+        vec!["all values admitted by these plans (LLP 1172.024 V4)".into()],
+    )
 }
 
 /// The evidence of the walk, and a false claim when its counterexample replays; when it

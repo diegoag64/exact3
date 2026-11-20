@@ -48,15 +48,11 @@ fn said(r: &Receipt, fact: Fact) -> (String, Vec<String>, String) {
     (claim["verdict"].as_str().unwrap().to_string(), inputs, checkpoint)
 }
 
-/// Every fact once, in V4's order, the the one the walk does not decide unknown, and the
-/// scope hostless.
+/// Every fact once, in V4's order, with hostless scope.
 fn states_every_fact(r: &Receipt) -> Result<(), String> {
     let facts: Vec<Fact> = r.claims().iter().map(|c| c.fact()).collect();
     if facts != Fact::ALL {
         return Err(format!("the receipt states {facts:?}"));
-    }
-    if r.claim(Fact::Termination).verdict() != "unknown" {
-        return Err("the walk claimed a termination decision".into());
     }
     let scope = serde_json::to_value(r).unwrap()["scope"].clone();
     match r.verdict().contains("(hostless)") && scope == "hostless" {
@@ -95,10 +91,10 @@ fn false_and_replayed(r: &Receipt, fact: Fact, inputs: &[&str]) -> Result<String
 }
 
 #[test]
-fn hello_holds_controls_and_reachability_and_states_the_rest_unknown() {
+fn hello_holds_every_fact() {
     let r = receipt(&tree().join("apps/hello"), &Options::default());
     states_every_fact(&r).unwrap();
-    assert_eq!(r.verdict(), "verified (hostless): 6 held, 0 false, 1 unknown");
+    assert_eq!(r.verdict(), "verified (hostless): 7 held, 0 false, 0 unknown");
     assert_eq!(walk(&r, Fact::Controls).unwrap().states, 1);
 }
 
@@ -365,7 +361,11 @@ fn the_receipt_serializes_each_claim_with_its_evidence() {
     );
     assert_eq!(controls["evidence"]["kind"], "tested");
     assert_eq!(json["claims"][0]["verdict"], "held");
-    assert_eq!(json["claims"][1]["verdict"], "unknown");
+    let termination = &json["claims"][1];
+    assert_eq!(termination["fact"], "termination");
+    assert_eq!(termination["verdict"], "held");
+    assert_eq!(termination["evidence"]["kind"], "checked");
+    assert_eq!(termination["evidence"]["walk"]["validator"], "contract-termination");
 }
 
 fn refuses_unread_scene(r: &Receipt) -> Result<(), String> {
@@ -404,4 +404,71 @@ fn seeded_skipping_the_unread_scene_is_refused_by_the_same_check() {
         assert!(rejected.contains(&format!("{fact} \"held\"")), "{rejected}");
     }
     println!("seed refused: the unread wide-gamut colour record was hidden and three claims reported held");
+}
+
+#[test]
+fn termination_checks_the_widget_choice_and_activity_state_admitted_by_the_manifest() {
+    let cases = [
+        (
+            include_str!("../../../contract/cli/tests/fixtures/termination/widget.txt"),
+            include_str!("../../../contract/cli/tests/fixtures/termination/widget.json"),
+            "widget",
+            "snapshot_configuration",
+        ),
+        (
+            include_str!("../../../contract/cli/tests/fixtures/termination/activity.txt"),
+            r#"{"app":{"id":"example.bounds","name":"Bounds"},
+                "live_activities":[{"kind":"bounds","component":"Activity",
+                "state":"State","preview":{"items":[1,2]},"push":true}]}"#,
+            "activity",
+            "snapshot_state",
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (source, manifest, kind, input) in cases {
+        let app = std::env::temp_dir().join(format!("exact-verify-{kind}-{}", std::process::id()));
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(app.join("app.contract"), source).unwrap();
+        std::fs::write(app.join("app.json"), manifest).unwrap();
+        let observed = receipt(&app, &Options::default());
+        let capped = match kind {
+            "widget" => source
+                .replace("range(65535)", "range(min(65535, 1))")
+                .replace("mode.split", "mode.slice(0, 1).split"),
+            "activity" => source.replace("items.join", "items.slice(0, 1).join"),
+            _ => unreachable!(),
+        };
+        assert_ne!(source, capped);
+        std::fs::write(app.join("app.contract"), capped).unwrap();
+        let repaired = receipt(&app, &Options::default());
+        std::fs::remove_dir_all(&app).unwrap();
+        let claim = serde_json::to_value(observed.claim(Fact::Termination)).unwrap();
+        let fixed = serde_json::to_value(repaired.claim(Fact::Termination)).unwrap();
+        assert_eq!(fixed["verdict"], "held", "{kind}: {fixed}");
+        let detail = fixed["detail"].as_str().unwrap();
+        assert!(detail.contains("1 main") && detail.contains(&format!("1 {kind}")), "{detail}");
+        println!("{kind}: {claim}");
+        let obligation = claim["obligation"].as_str().unwrap_or("");
+        if claim["verdict"] != "unknown"
+            || !obligation.contains(&format!("{kind} `bounds`"))
+            || !obligation.contains(input)
+            || !obligation.contains("app.contract:")
+        {
+            failures.push(format!("{kind}: {claim}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn termination_requires_independent_render_body_coverage() {
+    let app = fixture("termination-within-bound");
+    let normal = receipt(&app, &Options::default());
+    let omitted = receipt(&app, &seeded(Seed::TerminationOmitsRender));
+    let normal = serde_json::to_value(normal.claim(Fact::Termination)).unwrap();
+    let omitted = serde_json::to_value(omitted.claim(Fact::Termination)).unwrap();
+    assert_eq!(normal["verdict"], "held", "{normal}");
+    assert_eq!(omitted["verdict"], "unknown", "{omitted}");
+    assert!(omitted["obligation"].as_str().unwrap().contains("render bindings"), "{omitted}");
+    println!("{omitted}");
 }

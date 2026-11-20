@@ -103,8 +103,10 @@ pub enum Seed {
     RequestWrongFailureWord,
     /// A duplicate uses another release's live capability.
     ResultRedirectsDuplicate,
-    /// Omits render work from the missing compiler obligation.
+    /// Skips render binding bodies in the termination analysis.
     TerminationOmitsRender,
+    /// Drops one compiler warning from the termination obligation.
+    TerminationDropsWarning,
     /// Drops the refusal of an unread scene before reporting claims.
     SceneSkipsUnread,
     /// Skips the engine's next due timer.
@@ -159,6 +161,11 @@ fn walked(
     tests: Vec<contract_syntax::TestDecl>,
 ) -> Result<Receipt, String> {
     let plan = compiled.plan();
+    let termination = if options.seed == Some(Seed::TerminationOmitsRender) {
+        contract::check_app_termination_omitting_bindings(plan, app)?
+    } else {
+        contract::check_app_termination(plan, app)?
+    };
     let router = plan.router.map(|s| plan.str(plan.slot(s).name).to_string());
     let router = router.unwrap_or_default();
     // A URL with more segments than any pattern, so that no pattern matches it.
@@ -224,7 +231,9 @@ fn walked(
     let urls = walk.urls.claim(&walk.walked, &replay, app, carrying.clone(), plan);
     let requests = walk.requests.claim(&walk, &replay, app, carrying.clone(), &context, calls);
     let single_results = walk.results.claim(&walk.walked, app, carrying.clone(), &context, calls);
-    let claims = facts::claims(&walk, &routes, &replay, options, [urls, requests, single_results]);
+    let mut claims =
+        facts::claims(&walk, &routes, &replay, options, [urls, requests, single_results]);
+    claims.push(facts::termination(termination, app, options.seed));
     let properties =
         tests.iter().map(|t| authored::check(t, app, compiled, options, calls, &journal)).collect();
     let engine = match options.built {

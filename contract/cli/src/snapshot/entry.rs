@@ -5,6 +5,7 @@ use crate::{
     manifest::{Activity, Configuration, WatchEntry, Widget, WATCH_KIND},
     CompileError, Manifest,
 };
+use contract_lower::{CaptureSites, Sites};
 use contract_syntax::{Attr, Binding, Expr, File, Node, Span, TypeExpr};
 use exact_plan::Plan;
 use serde_json::Value;
@@ -33,6 +34,19 @@ pub enum Declaration {
     Watch(WatchEntry),
 }
 
+impl Declaration {
+    /// The manifest's category for this compiled entry.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Widget(_) => "widget",
+            Self::Activity(_) => "activity",
+            Self::Watch(_) => "watch",
+        }
+    }
+}
+
+pub(super) type EntryPlan = (Plan, Option<Sites>);
+
 pub(super) struct RenderEntry<'a> {
     pub(super) kind: &'a str,
     pub(super) component: &'a str,
@@ -48,6 +62,15 @@ pub fn compile_entries(
     app: &Path,
     manifest: &Manifest,
 ) -> Result<BTreeMap<String, Entry>, Vec<CompileError>> {
+    inspect_entries(app, manifest, CaptureSites::None, |_, entry, _| entry)
+}
+
+pub(crate) fn inspect_entries<T>(
+    app: &Path,
+    manifest: &Manifest,
+    capture: CaptureSites,
+    mut inspect: impl FnMut(&str, Entry, Option<(&Sites, &crate::sources::Sources)>) -> T,
+) -> Result<BTreeMap<String, T>, Vec<CompileError>> {
     let widgets = manifest
         .widgets()
         .map_err(|m| refusal("snapshot-manifest", m, Span::default()))?;
@@ -70,45 +93,46 @@ pub fn compile_entries(
     let mut entries = BTreeMap::new();
     let mut errors = Vec::new();
     for widget in widgets {
-        match compile_widget(file.clone(), &widget, Some(app)) {
-            Ok(mut plan) => {
+        match compile_widget(file.clone(), &widget, Some(app), capture) {
+            Ok((mut plan, sites)) => {
                 plan.app_id.clone_from(&manifest.id);
-                entries.insert(
-                    widget.kind.clone(),
-                    Entry {
-                        declaration: Declaration::Widget(widget),
-                        plan,
-                    },
-                );
+                let kind = widget.kind.clone();
+                let entry = Entry {
+                    declaration: Declaration::Widget(widget),
+                    plan,
+                };
+                let result = inspect(&kind, entry, sites.as_ref().map(|sites| (sites, &sources)));
+                entries.insert(kind, result);
             }
             Err(all) => errors.extend(all.into_iter().map(|e| sources.resolve(e))),
         }
     }
     for activity in activities {
-        match super::activities::compile_file(file.clone(), &activity, Some(app)) {
-            Ok(mut plan) => {
+        match super::activities::compile_file(file.clone(), &activity, Some(app), capture) {
+            Ok((mut plan, sites)) => {
                 plan.app_id.clone_from(&manifest.id);
-                entries.insert(
-                    activity.kind.clone(),
-                    Entry {
-                        declaration: Declaration::Activity(activity),
-                        plan,
-                    },
-                );
+                let kind = activity.kind.clone();
+                let entry = Entry {
+                    declaration: Declaration::Activity(activity),
+                    plan,
+                };
+                let result = inspect(&kind, entry, sites.as_ref().map(|sites| (sites, &sources)));
+                entries.insert(kind, result);
             }
             Err(all) => errors.extend(all.into_iter().map(|e| sources.resolve(e))),
         }
     }
     if let Some(watch) = watch {
-        match crate::compile_watch(app, &watch) {
-            Ok(mut plan) => {
+        match crate::watch::compile_watch_with_sites(app, &watch, capture) {
+            Ok((mut plan, map)) => {
                 plan.app_id.clone_from(&manifest.id);
+                let entry = Entry {
+                    declaration: Declaration::Watch(watch),
+                    plan,
+                };
                 entries.insert(
                     WATCH_KIND.to_owned(),
-                    Entry {
-                        declaration: Declaration::Watch(watch),
-                        plan,
-                    },
+                    inspect(WATCH_KIND, entry, map.as_ref().map(crate::SourceMap::parts)),
                 );
             }
             Err(all) => errors.extend(all),
@@ -320,14 +344,15 @@ fn configuration(
 pub fn compile(src: &str, widget: &Widget) -> Result<Plan, Vec<CompileError>> {
     let file = contract_syntax::parse(src).map_err(CompileError::from)?;
     crate::sources::standalone_members(&file)?;
-    compile_widget(file, widget, None)
+    compile_widget(file, widget, None, CaptureSites::None).map(|(plan, _)| plan)
 }
 
 fn compile_widget(
     file: File,
     widget: &Widget,
     app: Option<&Path>,
-) -> Result<Plan, Vec<CompileError>> {
+    capture: CaptureSites,
+) -> Result<EntryPlan, Vec<CompileError>> {
     let admission_families: Vec<_> = widget
         .families
         .iter()
@@ -346,6 +371,7 @@ fn compile_widget(
             configuration: widget.configuration.as_ref(),
         },
         app,
+        capture,
     )
 }
 
@@ -353,7 +379,8 @@ pub(super) fn compile_file(
     mut file: File,
     widget: &RenderEntry<'_>,
     app: Option<&Path>,
-) -> Result<Plan, Vec<CompileError>> {
+    capture: CaptureSites,
+) -> Result<EntryPlan, Vec<CompileError>> {
     let fail = |m: String| refusal("snapshot-entry", m, Span::default());
     let root = file
         .components
@@ -577,8 +604,14 @@ pub(super) fn compile_file(
         Some(app) => crate::strings::load(app, &app.join("app.contract"))?,
         None => None,
     };
-    let (plan, _) =
-        crate::compile_file_output(&file, app, strings, false, contract_lower::Profile::Web)?;
+    let (plan, sites) = crate::compile_file_warned(
+        &file,
+        app,
+        strings,
+        capture,
+        contract_lower::Profile::Web,
+        None,
+    )?;
     let props = plan
         .slots
         .iter()
@@ -648,7 +681,7 @@ pub(super) fn compile_file(
     let plan = Plan::decode_snapshot(&plan.encode(), widget.kind)
         .map_err(|e| vec![fail(format!("invalid snapshot plan: {e:?}"))])?;
     super::inline::check(&plan, widget.families, span)?;
-    Ok(plan)
+    Ok((plan, sites))
 }
 
 fn same_type(a: &TypeExpr, b: &TypeExpr) -> bool {

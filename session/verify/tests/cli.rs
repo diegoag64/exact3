@@ -102,7 +102,7 @@ fn hello_passes_with_its_receipt() {
         (envelope["verdict"].as_str(), envelope["exit_code"].as_i64()),
         (Some("pass"), Some(0))
     );
-    assert_eq!(envelope["result"]["verdict"], "verified (hostless): 6 held, 0 false, 1 unknown");
+    assert_eq!(envelope["result"]["verdict"], "verified (hostless): 7 held, 0 false, 0 unknown");
     assert_eq!(listed(&hello.0), before);
 }
 
@@ -126,7 +126,7 @@ fn a_handle_answers_at_once_and_wait_takes_the_receipt() {
     let envelope = run(&app.0, &["verify", "--handle"]);
     let handle = envelope["result"]["handle"]["handle"].as_str().unwrap().to_string();
     let waited = run(&app.0, &["wait", &handle, "--within", "60000"]);
-    assert_eq!(waited["result"]["verdict"], "verified (hostless): 6 held, 0 false, 1 unknown");
+    assert_eq!(waited["result"]["verdict"], "verified (hostless): 7 held, 0 false, 0 unknown");
 }
 
 fn run_any(dir: &Path, words: &[&str]) -> Value {
@@ -432,7 +432,7 @@ fn results_held(claim: &Value) -> Result<(), String> {
 }
 
 #[test]
-fn termination_names_the_static_bound_missing_even_when_the_runtime_meter_trips() {
+fn termination_names_each_input_even_when_the_runtime_meter_trips() {
     let within = Copy::of("tests/apps/termination-within-bound", "within-bound");
     let over = Copy::of("tests/apps/termination-over-bound", "over-bound");
     let within_receipt = run(&within.0, &["verify", "--depth", "1"]);
@@ -448,22 +448,75 @@ fn termination_names_the_static_bound_missing_even_when_the_runtime_meter_trips(
     let checkpoint = run_any(&over.0, &["checkpoint"]);
     assert_eq!(refused["findings"][0]["id"], "session.refused", "{refused}");
     assert_eq!(opened["result"]["checkpoint"], checkpoint["result"]["checkpoint"]);
-    for receipt in [&within_receipt, &over_receipt] {
-        let claim = fact(receipt, "termination");
-        termination_gap(claim).unwrap();
-        assert!(claim["evidence"].is_null(), "{claim}");
+    let held = fact(&within_receipt, "termination");
+    assert_eq!(held["verdict"], "held", "{held}");
+    assert_eq!(held["evidence"]["kind"], "checked", "{held}");
+    let detail = held["detail"].as_str().unwrap();
+    for phrase in [
+        "actions 1/1",
+        "1 render loop",
+        "2 list iteration instructions",
+        "declared list maxima",
+        "65,536",
+    ] {
+        assert!(detail.contains(phrase), "{detail}");
+    }
+    termination_warnings(fact(&over_receipt, "termination")).unwrap();
+}
+
+#[test]
+fn termination_points_to_timer_and_sequence_declarations() {
+    let app = Copy::of("tests/apps/termination-over-bound", "termination-clock-locations");
+    std::fs::write(
+        app.0.join("app.contract"),
+        r#"component App
+  state items: number[] = [1]
+  state ticks = 0
+  action tick
+    ticks = ticks + 1
+  task poll when items.map(n => n).length > 0
+    every(1000, tick)
+  sequence tune when items.filter(n => n > 0).length > 0
+    play([], bpm=120)
+  view
+    text ticks.toString()
+"#,
+    )
+    .unwrap();
+    let receipt = run(&app.0, &["verify", "--depth", "0"]);
+    let claim = fact(&receipt, "termination");
+    assert_eq!(claim["verdict"], "unknown", "{claim}");
+    let obligation = claim["obligation"].as_str().unwrap();
+    for (at, body) in
+        [("app.contract:6:3:", "timer `poll`"), ("app.contract:8:3:", "sequence `tune`")]
+    {
+        assert!(
+            obligation.lines().any(|line| {
+                line.starts_with(at)
+                    && line.contains(body)
+                    && line.contains("Carried state `items`")
+            }),
+            "{obligation}"
+        );
     }
 }
 
-fn termination_gap(claim: &Value) -> Result<(), String> {
+fn termination_warnings(claim: &Value) -> Result<(), String> {
     let why = claim["obligation"].as_str().unwrap_or("");
     let detail = claim["detail"].as_str().unwrap_or("");
-    if claim["verdict"] != "unknown"
-        || !why.contains("input cardinalities")
-        || !why.contains("actions, derives and renders")
-        || !detail.contains("65,536")
-    {
-        return Err(format!("the receipt did not explain the missing compile-time bound: {claim}"));
+    if claim["verdict"] != "unknown" || !claim["evidence"].is_null() || !detail.contains("65,536") {
+        return Err(format!("expected an unknown claim scoped to the list-step meter: {claim}"));
+    }
+    for (input, location, remedy) in [
+        ("Carried state `size`", "app.contract:5:", "Cap a range count"),
+        ("Carried state `items`", "app.contract:10:", "slice(0, 1)"),
+    ] {
+        if !why
+            .lines()
+            .any(|line| line.contains(input) && line.contains(location) && line.contains(remedy))
+        {
+            return Err(format!("missing the location and remedy for {input}: {claim}"));
+        }
     }
     Ok(())
 }
@@ -473,10 +526,25 @@ fn seeded_term_obligation_that_omits_render_work_is_refused() {
     if !cfg!(debug_assertions) || std::env::var_os("EXACT_VERIFY_TEST_BINARY").is_some() {
         return;
     }
-    let app = Copy::of("tests/apps/termination-over-bound", "termination-seeded");
+    let app = Copy::of("tests/apps/termination-within-bound", "termination-omits-render");
     let receipt = run_seeded(&app.0, &["verify", "--depth", "1"], Some("termination-omits-render"));
-    let why = termination_gap(fact(&receipt, "termination")).unwrap_err();
-    assert!(why.contains("through actions and derives") && why.contains("65,536"), "{why}");
+    let claim = fact(&receipt, "termination");
+    assert_eq!(claim["verdict"], "unknown", "{claim}");
+    let why = claim["obligation"].as_str().unwrap();
+    assert!(why.contains("Incomplete analysis of render bindings (0 of "), "{why}");
+    println!("{why}");
+}
+
+#[test]
+fn seeded_term_obligation_that_drops_a_warning_is_refused() {
+    if !cfg!(debug_assertions) || std::env::var_os("EXACT_VERIFY_TEST_BINARY").is_some() {
+        return;
+    }
+    let app = Copy::of("tests/apps/termination-over-bound", "termination-drops-warning");
+    let receipt =
+        run_seeded(&app.0, &["verify", "--depth", "1"], Some("termination-drops-warning"));
+    let why = termination_warnings(fact(&receipt, "termination")).unwrap_err();
+    assert!(why.contains("missing the location and remedy for Carried state `size`"), "{why}");
     println!("{why}");
 }
 
@@ -498,7 +566,7 @@ fn termination_has_one_identical_claim_at_one_and_eight_states() {
         let [termination] = &claims[..] else {
             panic!("expected one termination claim: {claims:?}")
         };
-        termination_gap(termination).unwrap();
+        assert_eq!(termination["evidence"]["kind"], "checked", "{termination}");
         if let Some(ref previous) = prior {
             assert_eq!(*termination, previous);
         }

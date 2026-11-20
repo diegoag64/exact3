@@ -11,11 +11,14 @@ use exact_plan::{
     Plan, RegionKind, RegionsId, ResourcesId, SequencesId, SlotsId, SlotsRow, StrId, TimersId,
     TypeKind,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 pub use values::Inputs;
 use values::{prefer, Form, Graph, Literal, Op, Quantity, Remedies, Value, Visits, ONE, ZERO};
 
 mod code;
+mod coverage;
+pub use coverage::Coverage;
+use coverage::Kind;
 mod inputs;
 #[cfg(test)]
 mod tests;
@@ -62,6 +65,12 @@ pub enum Input {
     SharedFiles,
     /// A render-row item or position.
     Row(Option<RegionsId>),
+    /// The analysis exceeded its branch snapshot limit.
+    AnalysisSnapshotLimit,
+    /// The analysis exceeded its callback nesting limit.
+    AnalysisCallbackLimit,
+    /// The analysis could not interpret an admitted body.
+    AnalysisIncomplete,
     /// An expression for which the plan supplies no upper bound.
     PlanValue,
 }
@@ -112,6 +121,7 @@ pub struct SiteBound {
     /// Which values and which runner limit these estimates cover.
     pub assumptions: Assumptions,
     remedies: Remedies,
+    row_remedies: Remedies,
 }
 
 /// The scope of a termination estimate.
@@ -137,6 +147,76 @@ impl SiteBound {
 /// untouched and the results are separate from admission.
 pub fn termination_bounds(plan: &Plan) -> Vec<SiteBound> {
     Pass::new(plan).run().0
+}
+
+/// The compiler's estimates and advisory warnings from one analysis of a plan.
+pub struct Check<'a> {
+    plan: &'a Plan,
+    bounds: Vec<SiteBound>,
+    visits: Visits,
+    iteration_sites: usize,
+    coverage: Coverage,
+}
+
+impl<'a> Check<'a> {
+    /// Analyze the admitted plan and count its distinct metered instructions.
+    pub fn new(plan: &'a Plan) -> Self {
+        Self::with_render_bindings(plan, true)
+    }
+
+    /// Verification's omission seed skips analysis of every render binding.
+    #[doc(hidden)]
+    pub fn with_render_bindings(plan: &'a Plan, render_bindings: bool) -> Self {
+        let mut pass = Pass::new(plan);
+        pass.iterations = Some(HashSet::new());
+        pass.visited = Some(coverage::Visited::default());
+        pass.render_bindings = render_bindings;
+        let (bounds, visits, iteration_sites, coverage) = pass.analyze();
+        Self {
+            plan,
+            bounds,
+            visits,
+            iteration_sites,
+            coverage: coverage.expect("verification requests body coverage"),
+        }
+    }
+
+    /// Compare body visits with the admitted plan's own tables.
+    pub fn coverage(&self) -> Coverage {
+        self.coverage
+    }
+
+    /// Metered iteration instruction sites in the interned plan bytecode.
+    pub fn iteration_sites(&self) -> usize {
+        self.iteration_sites
+    }
+
+    /// Per-evaluation list-step and render-instance bounds for the plan.
+    pub fn bounds(&self) -> &[SiteBound] {
+        &self.bounds
+    }
+
+    /// Whether this check has any list-step or render-instance warning.
+    pub fn has_warnings(&self) -> bool {
+        self.bounds.iter().any(|bound| {
+            !bound.holds_for_all_admitted_values() || warnings::unbounded_rows(self.plan, bound)
+        })
+    }
+
+    /// Emit the existing diagnostics at their mapped source sites.
+    pub fn warnings(mut self, mapped: &crate::Sites, emit: impl FnMut(Site, crate::LowerError)) {
+        warnings::format_for(
+            self.plan,
+            None,
+            Some(mapped),
+            self.bounds,
+            true,
+            emit,
+            &mut self.visits,
+            #[cfg(test)]
+            tests::Seed::None,
+        );
+    }
 }
 
 struct Slot {
@@ -165,6 +245,10 @@ struct Pass<'a> {
     resources: Vec<Value>,
     scopes: Vec<Option<RenderScope>>,
     sites: Vec<(Site, Quantity, Quantity)>,
+    iterations: Option<HashSet<u32>>,
+    visited: Option<coverage::Visited>,
+    render_bindings: bool,
+    analysis_limit: Option<Input>,
     #[cfg(test)]
     seed: tests::Seed,
 }
@@ -184,6 +268,10 @@ impl<'a> Pass<'a> {
             resources: Vec::new(),
             scopes: vec![None; plan.nodes.len() + plan.regions.len()],
             sites: Vec::new(),
+            iterations: None,
+            visited: None,
+            render_bindings: true,
+            analysis_limit: None,
             #[cfg(test)]
             seed: tests::Seed::None,
         };
@@ -232,7 +320,12 @@ impl<'a> Pass<'a> {
         pass
     }
 
-    fn run(mut self) -> (Vec<SiteBound>, Visits) {
+    fn run(self) -> (Vec<SiteBound>, Visits) {
+        let (sites, visits, _, _) = self.analyze();
+        (sites, visits)
+    }
+
+    fn analyze(mut self) -> (Vec<SiteBound>, Visits, usize, Option<Coverage>) {
         let plan = self.plan;
         self.collect_writer_shapes();
         for (i, row) in plan
@@ -256,6 +349,7 @@ impl<'a> Pass<'a> {
         }
         for (i, _) in plan.actions.iter().enumerate() {
             let action = ActionsId(i as u32);
+            self.visit_body(Kind::Action, action.0);
             let evaluation = self.read_action(action);
             self.sites
                 .push((Site::Action(action), evaluation.steps, ONE));
@@ -267,6 +361,7 @@ impl<'a> Pass<'a> {
         for (i, row) in plan.slots.iter().enumerate() {
             let slot = SlotsId(i as u32);
             let scope = self.owner(row.owner);
+            self.visit_body(Kind::State, slot.0);
             let output = self.evaluate(
                 row.init,
                 Scope {
@@ -297,9 +392,23 @@ impl<'a> Pass<'a> {
                 instances: self.graph.bound(instances, &sources),
                 assumptions: Assumptions::AdmittedValues,
                 remedies: self.graph.remedies(steps),
+                row_remedies: self.graph.remedies(instances),
             })
             .collect();
-        (sites, self.graph.work)
+        let iteration_sites = self.iterations.map_or(0, |sites| sites.len());
+        let coverage = self.visited.map(|visits| visits.finish(plan));
+        (sites, self.graph.work, iteration_sites, coverage)
+    }
+
+    fn visit_body(&mut self, kind: Kind, id: u32) {
+        self.visit_expression(kind, u64::from(id));
+    }
+
+    fn visit_expression(&mut self, kind: Kind, id: u64) {
+        if let Some(visited) = &mut self.visited {
+            visited.record(kind, id);
+            self.graph.count(1);
+        }
     }
 
     fn external_slot(plan: &Plan, id: SlotsId, row: &SlotsRow, panels: &[bool]) -> Option<Input> {
@@ -392,6 +501,7 @@ impl<'a> Pass<'a> {
 
     fn read_derive(&mut self, i: usize, row: &DerivesRow) {
         let id = DerivesId(i as u32);
+        self.visit_body(Kind::Derive, id.0);
         let scope = self.owner(row.owner);
         let evaluation = self.evaluate(
             row.body,
@@ -488,6 +598,7 @@ impl<'a> Pass<'a> {
                     }
                     if let Some(surface) = row.surface {
                         for arg in plan.surface(surface).args.iter() {
+                            self.visit_body(Kind::SurfaceArgument, arg.0);
                             let cost = self.evaluate(
                                 plan.surface_arg(arg).expr,
                                 Scope {
@@ -500,6 +611,7 @@ impl<'a> Pass<'a> {
                     }
                     let instances = scope.instances;
                     for id in row.handlers.iter() {
+                        self.visit_body(Kind::Handler, id.0);
                         let handler = plan.handler(id);
                         let scope = Scope {
                             frames,
@@ -513,6 +625,7 @@ impl<'a> Pass<'a> {
                 } else {
                     let region = RegionsId((id - first_region) as u32);
                     let row = plan.region(region);
+                    self.visit_body(Kind::Region, region.0);
                     let subject = self.evaluate(
                         row.subject,
                         Scope {
@@ -531,10 +644,16 @@ impl<'a> Pass<'a> {
                     };
                     match row.kind {
                         RegionKind::Each => {
-                            let len = subject.value.size;
+                            let mut len = subject.value.size;
+                            self.graph.count(7);
+                            if let Some(limit) = code::guarded_length(plan, row.arm, row.subject) {
+                                let cap = self.graph.number(limit);
+                                len = self.graph.pair(Op::Minimum, len, cap);
+                            }
                             frame.item = self.element(subject.value);
                             frame.index = Value::measured(len, Form::Nonnegative, source);
-                            scope.instances = self.graph.pair(Op::Product, scope.instances, len);
+                            let rows = self.graph.rows(len);
+                            scope.instances = self.graph.pair(Op::Product, scope.instances, rows);
                         }
                         RegionKind::Match => frame.bound = self.element(subject.value),
                         RegionKind::When => {}
@@ -542,6 +661,7 @@ impl<'a> Pass<'a> {
                     scope.frames.push(frame);
                     self.prepare_owned_slots(region, &scope.frames);
                     if row.kind == RegionKind::Each {
+                        self.visit_body(Kind::Key, region.0);
                         let key = self.evaluate(
                             row.key,
                             Scope {
@@ -562,7 +682,7 @@ impl<'a> Pass<'a> {
     fn clocks(&mut self) {
         let plan = self.plan;
         for (i, row) in plan.timers.iter().enumerate() {
-            let steps = self.expression_steps([row.gate, row.key], Scope::default());
+            let steps = self.clock_steps(Kind::Timer, i, [row.gate, row.key]);
             self.sites
                 .push((Site::Timer(TimersId(i as u32)), steps, ONE));
         }
@@ -577,21 +697,23 @@ impl<'a> Pass<'a> {
                 row.clock,
                 row.clock_out,
             ];
-            let steps = self.expression_steps(codes, Scope::default());
+            let steps = self.clock_steps(Kind::Sequence, i, codes);
             self.sites
                 .push((Site::Sequence(SequencesId(i as u32)), steps, ONE));
         }
     }
 
-    fn expression_steps(
+    fn clock_steps<const N: usize>(
         &mut self,
-        codes: impl IntoIterator<Item = exact_plan::Code>,
-        scope: Scope<'_>,
+        kind: Kind,
+        row: usize,
+        codes: [exact_plan::Code; N],
     ) -> Quantity {
         let mut steps = ZERO;
-        for code in codes {
+        for (i, code) in codes.into_iter().enumerate() {
+            self.visit_expression(kind, (row as u64) * 16 + (i as u64));
             self.graph.count(1);
-            let evaluation = self.evaluate(code, scope);
+            let evaluation = self.evaluate(code, Scope::default());
             steps = self.graph.pair(Op::Maximum, steps, evaluation.steps);
         }
         steps
@@ -602,18 +724,28 @@ impl<'a> Pass<'a> {
         args: impl Iterator<Item = exact_plan::ArgsId>,
         scope: Scope<'_>,
     ) -> Quantity {
-        let plan = self.plan;
-        self.expression_steps(args.map(|id| plan.arg(id).expr), scope)
+        let mut steps = ZERO;
+        for id in args {
+            self.visit_body(Kind::Argument, id.0);
+            self.graph.count(1);
+            let evaluation = self.evaluate(self.plan.arg(id).expr, scope);
+            steps = self.graph.pair(Op::Maximum, steps, evaluation.steps);
+        }
+        steps
     }
 
     fn requests(&mut self) {
         let plan = self.plan;
         for (i, row) in plan.resources.iter().enumerate() {
             let id = ResourcesId(i as u32);
+            self.visit_body(Kind::Resource, id.0);
             let mut scope = Scope::default();
             let mut steps = ZERO;
             let mut instances = ONE;
             if let Some((subject, key)) = plan.resource_each(row) {
+                for arg in row.each.iter().take(2) {
+                    self.visit_body(Kind::Argument, arg.0);
+                }
                 let subject = self.evaluate(subject, scope);
                 instances = subject.value.size;
                 scope.member = Some((id, self.element(subject.value)));
@@ -631,8 +763,12 @@ impl<'a> Pass<'a> {
     }
 
     fn bindings(&mut self, range: BindingsRange, frames: &[Frame]) -> Quantity {
+        if !self.render_bindings {
+            return ZERO;
+        }
         let mut steps = ZERO;
         for binding in range.iter() {
+            self.visit_body(Kind::Binding, binding.0);
             self.graph.count(1);
             let evaluation = self.evaluate(
                 self.plan.binding(binding).expr,
