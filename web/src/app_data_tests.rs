@@ -157,22 +157,27 @@ component App
 "#;
     let compiled = contract::compile(source).unwrap();
     let entry = rust_plan::Entry::new(&compiled).unwrap();
-    let answer = Value::list(vec![Value::record(vec![
-        Value::list(vec![Value::record(vec![
-            Value::Number(1000.0),
-            Value::str("Limited 202"),
-        ])]),
-        Value::list(vec![]),
-        Value::some(Value::Number(3.0)),
-    ])]);
-    let wrong = Value::list(vec![Value::record(vec![
-        Value::list(vec![Value::record(vec![
-            Value::str("Limited 202"),
-            Value::Number(1000.0),
-        ])]),
-        Value::list(vec![]),
-        Value::some(Value::Number(3.0)),
-    ])]);
+    let names = |fields: &[&str]| Value::list(fields.iter().copied().map(Value::str).collect());
+    let departure = names(&["at", "train"]);
+    let orders = Value::list(vec![
+        names(&["north", "south", "platform"]),
+        departure.clone(),
+        departure,
+    ]);
+    let reply = |fields| {
+        Value::record(vec![
+            orders.clone(),
+            Value::list(vec![Value::record(vec![
+                Value::list(vec![Value::record(fields)]),
+                Value::list(vec![]),
+                Value::some(Value::Number(3.0)),
+            ])]),
+        ])
+    };
+    let mut fields = vec![Value::Number(1000.0), Value::str("Limited 202")];
+    let answer = reply(fields.clone());
+    fields.swap(0, 1);
+    let wrong = reply(fields);
     let error = entry.evaluate(|_| Ok(wrong.clone())).unwrap_err();
     assert_eq!(error.id, "web.rust-bake-type");
     assert_eq!(error.source.as_deref(), Some("timetable"));

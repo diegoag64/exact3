@@ -47,6 +47,72 @@ test('seeded source decoders are refused',async()=>{
   for(const [from,to,rows,want,code=200]of seeds){expect(data.html).toContain(from);const seen=await show(data.html.replaceAll(from,to),rows,code);expect(diff(want,seen).length,from).toBeGreaterThan(0)}
 });
 
+test('release and development fetches preserve the prior value on an invalid enum', async () => {
+  const guard = 'if(!["open","closed"].includes(v))';
+  async function read(document, answer, prior) {
+    html = document;
+    body = JSON.stringify(answer);
+    status = 200;
+    await page.goto(server.url.href);
+    await fixtureReady(page, 'settled enum', `(() => {
+      const failure = document.querySelector('[data-testid=failure]')?.textContent;
+      const answer = document.querySelector('[data-testid=answer]')?.textContent;
+      return failure !== undefined && (failure !== 'none' || answer !== ${JSON.stringify(prior)});
+    })()`);
+    return Object.fromEntries(await Promise.all(['answer', 'failure'].map(async id =>
+      [id, await page.getByTestId(id).textContent()])));
+  }
+  expect(data.enums).toHaveLength(2);
+  for (const row of data.enums) for (const mode of ['release', 'development']) {
+    const document = row[mode], label = `${row.name} ${mode}`;
+    expect(await read(document, row.good, row.refused.answer), label).toEqual(row.accepted);
+    expect(await read(document, row.bad, row.refused.answer), label).toEqual(row.refused);
+    expect(document.split(guard), label).toHaveLength(2);
+    const seeded = await read(document.replace(guard, 'if(false)'), row.bad, row.refused.answer);
+    expect(seeded, label).toEqual({answer: row.name === 'list' ? 'open|outside' : 'outside', failure: 'none'});
+  }
+});
+
+test('a fetched list checks each enum once at both sizes', async () => {
+  const guard = '["open","closed"].includes(v)';
+  await page.addInitScript(() => {
+    const includes = Array.prototype.includes;
+    globalThis.enumWork = {checks: 0, words: 0, ms: 0};
+    Array.prototype.includes = function (value, from) {
+      if (this.length !== 2 || this[0] !== 'open' || this[1] !== 'closed') {
+        return includes.call(this, value, from);
+      }
+      const start = performance.now();
+      const accepted = includes.call(this, value, from);
+      enumWork.checks++;
+      enumWork.words += this.length;
+      enumWork.ms += performance.now() - start;
+      return accepted;
+    };
+  });
+  const list = data.enums.find(row => row.name === 'list');
+  for (const mode of ['release', 'development']) for (const rows of [8, 64]) {
+    const within = work => work.checks === rows && work.words === 2 * rows;
+    const text = Array(rows).fill('closed').join('|');
+    body = JSON.stringify(Array(rows).fill({status: 'closed', verified: true}));
+    status = 200;
+    const work = async document => {
+      html = document;
+      await page.goto(server.url.href);
+      await fixtureReady(page, 'accepted enum rows',
+        `document.querySelector('[data-testid=answer]')?.textContent === ${JSON.stringify(text)}`);
+      return page.evaluate(() => enumWork);
+    };
+    const accepted = await work(list[mode]);
+    expect(within(accepted)).toBe(true);
+    expect(list[mode].split(guard)).toHaveLength(2);
+    const seeded = await work(list[mode].replace(guard, `(${guard}&&${guard})`));
+    expect(seeded.checks).toBe(2 * rows);
+    expect(within(seeded)).toBe(false);
+    console.info('ENUM_WORK', JSON.stringify({mode, rows, accepted, seeded}));
+  }
+});
+
 test('a failed internal turn is spent once, with a seed that retries it',async()=>{
   const hook="scan(true);schedule();release();";
   expect(data.html).toContain(hook);

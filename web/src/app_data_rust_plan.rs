@@ -1,7 +1,7 @@
 //! Entry selection and folding used by the optional evaluator.
 use super::{app_source, fixed_lifetime, fold, resource_steps};
 use crate::{active, plan as web_plan};
-use exact_plan::{builder::PlanBuilder, Opcode, Plan, Stdlib, TypesId, Value};
+use exact_plan::{builder::PlanBuilder, Opcode, Plan, Stdlib, TypeKind, TypesId, Value};
 use exact_runner::{request::Answer, runner::Target, DataError, DataSource, Store};
 use std::{
     cell::RefCell,
@@ -36,6 +36,7 @@ pub struct Entry<'a> {
     known: Vec<bool>,
     name: &'a str,
     names: BTreeSet<&'a str>,
+    reads: Vec<exact_runner::vm::Instruction>,
 }
 
 impl<'a> Entry<'a> {
@@ -80,19 +81,27 @@ impl<'a> Entry<'a> {
                 );
             return Err(Refusal::new("web.rust-bake-carrier", message).at(name));
         }
-        Ok(Self {
+        let reads = resource_steps(plan)
+            .map_err(|reason| Refusal::new("web.rust-bake-plan", reason).at(name))?;
+        let entry = Self {
             plan,
             known,
             name,
             names,
-        })
+            reads,
+        };
+        entry.check_carrier(&view)?;
+        Ok(entry)
     }
 
     pub fn names(&self) -> &BTreeSet<&'a str> {
         &self.names
     }
 
-    /// Ask the entry's initial resources at the same runner seam as the native bake.
+    /// Ask the entry's initial resources at the runner seam. An answer whose type
+    /// contains records wraps the value in `[orders, value]`, a `Value::Record`.
+    /// `orders` is a list of field-name lists in depth-first type order, with
+    /// each record before its children and each list or option type followed once.
     pub fn evaluate(
         &self,
         call: impl FnMut(&[u8]) -> Result<Value, Refusal>,
@@ -128,12 +137,15 @@ impl<'a> Entry<'a> {
         })
     }
 
-    /// Keep runtime calls in their plan and refuse publication when they need a carrier.
+    /// Fold the publication answers into the plan after checking its runtime calls.
     pub fn fold(&self, baked: Plan) -> Result<Plan, Refusal> {
-        let plan = web_plan::Plan::new(self.plan);
-        let error = |reason| Refusal::new("web.rust-bake-plan", reason).at(self.name);
-        let reads = resource_steps(self.plan).map_err(error)?;
-        let refreshing: BTreeSet<_> = reads
+        fold(PlanBuilder::from_plan(baked), &self.reads, &self.known)
+            .map_err(|reason| Refusal::new("web.rust-bake-plan", reason).at(self.name))
+    }
+
+    fn check_carrier(&self, plan: &web_plan::Plan) -> Result<(), Refusal> {
+        let refreshing: BTreeSet<_> = self
+            .reads
             .iter()
             .filter(|step| step.op == Opcode::Refresh)
             .map(|step| step.args[0] as usize)
@@ -156,17 +168,17 @@ impl<'a> Entry<'a> {
             .collect();
         for (index, (row, &known)) in plan.resources.iter().zip(&self.known).enumerate() {
             let source = plan.str(row.source);
-            if app_source(&plan, source)
+            if app_source(plan, source)
                 && (!known
                     || refreshing.contains(&index)
-                    || active::resource_inputs(&plan, row).any(|body| {
-                        !active::access(&plan, body, Opcode::LoadSlot).is_disjoint(&writes)
+                    || active::resource_inputs(plan, row).any(|body| {
+                        !active::access(plan, body, Opcode::LoadSlot).is_disjoint(&writes)
                     }))
             {
                 return Err(Refusal::new(
                     "web.rust-bake-carrier",
                     crate::list_maximum::without_carrier(
-                        &plan,
+                        plan,
                         row.ty,
                         plan.str(row.name),
                         "The source still needs a carrier for runtime arguments or refresh",
@@ -180,13 +192,13 @@ impl<'a> Entry<'a> {
             .filter(|step| step.op == Opcode::Send)
             .find_map(|step| {
                 let source = plan.str(exact_plan::StrId(step.args[1] as u32));
-                app_source(&plan, source).then(|| (source, &plan.mutations[step.args[0] as usize]))
+                app_source(plan, source).then(|| (source, &plan.mutations[step.args[0] as usize]))
             })
         {
             return Err(Refusal::new(
                 "web.rust-bake-carrier",
                 crate::list_maximum::without_carrier(
-                    &plan,
+                    plan,
                     row.ty,
                     plan.str(row.name),
                     "An app mutation needs a runtime carrier",
@@ -194,7 +206,7 @@ impl<'a> Entry<'a> {
             )
             .at(source));
         }
-        fold(PlanBuilder::from_plan(baked), &reads, &self.known).map_err(error)
+        Ok(())
     }
 }
 
@@ -274,6 +286,74 @@ struct Evaluation<'a, F> {
     refusal: &'a RefCell<Option<Refusal>>,
 }
 
+fn record_type(plan: &Plan, ty: TypesId) -> Option<&exact_plan::TypesRow> {
+    let row = plan.type_(ty);
+    match row.kind {
+        TypeKind::Record => Some(row),
+        TypeKind::List | TypeKind::Option => record_type(plan, row.elem?),
+        _ => None,
+    }
+}
+
+fn check_orders<'a>(
+    plan: &Plan,
+    row: &exact_plan::TypesRow,
+    orders: &mut impl Iterator<Item = &'a Value>,
+) -> Result<(), Refusal> {
+    let expected: Vec<_> = row
+        .fields
+        .iter()
+        .map(|id| plan.str(plan.field(id).name))
+        .collect();
+    let actual = match orders.next() {
+        Some(Value::List(names)) => names.iter().map(Value::as_str).collect::<Option<Vec<_>>>(),
+        _ => None,
+    };
+    if actual.as_deref() != Some(&expected) {
+        let actual = actual.map_or_else(|| "no field names".into(), |names| format!("{names:?}"));
+        return Err(Refusal::new(
+            "web.rust-bake-type",
+            format!("Shape {} declares {expected:?}. Rust answers with {actual}. Match the Rust field order to the shape", plan.str(row.name)),
+        ));
+    }
+    for field in row.fields.iter() {
+        if let Some(child) = record_type(plan, plan.field(field).ty) {
+            check_orders(plan, child, orders)?;
+        }
+    }
+    Ok(())
+}
+
+fn checked_answer(plan: &Plan, ty: TypesId, answer: Value) -> Result<Value, Refusal> {
+    let value = if let Some(row) = record_type(plan, ty) {
+        let (orders, value) = match &answer {
+            Value::Record(parts) => match parts.as_ref() {
+                [Value::List(orders), value] => (orders.as_ref(), value),
+                _ => (&[][..], &answer),
+            },
+            _ => (&[][..], &answer),
+        };
+        let mut orders = orders.iter();
+        check_orders(plan, row, &mut orders)?;
+        if orders.next().is_some() {
+            return Err(Refusal::new(
+                "web.rust-bake-type",
+                format!("Shape {} has extra Rust field orders. Supply one order per record in the shape", plan.str(row.name)),
+            ));
+        }
+        value.clone()
+    } else {
+        answer
+    };
+    if !value.conforms(plan, ty) {
+        return Err(Refusal::new(
+            "web.rust-bake-type",
+            exact_runner::conformance_mismatch(plan, &value, ty),
+        ));
+    }
+    Ok(value)
+}
+
 impl<F> DataSource for Evaluation<'_, F>
 where
     F: FnMut(&[u8]) -> Result<Value, Refusal>,
@@ -308,15 +388,7 @@ where
         if let Some(value) = self.answers.get(&request) {
             return Ok(value.clone());
         }
-        match (self.call)(&request).and_then(|value| {
-            if !value.conforms(self.plan, ty) {
-                return Err(Refusal::new(
-                    "web.rust-bake-type",
-                    exact_runner::conformance_mismatch(self.plan, &value, ty),
-                ));
-            }
-            Ok(value)
-        }) {
+        match (self.call)(&request).and_then(|value| checked_answer(self.plan, ty, value)) {
             Ok(value) => {
                 self.answers.insert(request, value.clone());
                 Ok(value)

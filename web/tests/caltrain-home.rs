@@ -514,6 +514,7 @@ fn home_publication_and_runner_trace() {
     fs::create_dir_all(&work).unwrap();
     let app = work.join("app");
     stage(&app, &fixture);
+    home_data::reordered_publication_is_refused(&app, &work);
     stage_drawer(&app, &fixture, &[("spin-trial", "spin.wasm")]);
     fs::write(
         work.join("runner.json"),

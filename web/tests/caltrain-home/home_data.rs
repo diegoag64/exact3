@@ -6,6 +6,26 @@ use std::{fmt::Write, fs, path::Path};
 
 pub(super) struct HomeAnswers([(&'static str, Vec<Value>, Value); 4]);
 
+fn named(answer: Value, orders: &[&[&str]]) -> Value {
+    let orders = orders
+        .iter()
+        .map(|names| Value::list(names.iter().copied().map(Value::str).collect()))
+        .collect();
+    Value::record(vec![Value::list(orders), answer])
+}
+
+fn bake_answer(name: &str, answer: Value) -> Value {
+    let station: &[&str] = &["id", "name", "zone", "distance"];
+    let departure: &[&str] = &["id", "train", "service", "headsign", "at"];
+    let orders: &[&[&str]] = match name {
+        "defaultLocation" => &[&["lat", "lon"]],
+        "nearest" | "stations" => &[station],
+        "dailyBoards" => &[&["id", "north", "south"], departure, departure],
+        _ => panic!("no Rust field order for {name}"),
+    };
+    named(answer, orders)
+}
+
 impl HomeAnswers {
     pub(super) fn read() -> Self {
         let mut native = Caltrain;
@@ -52,7 +72,7 @@ impl HomeAnswers {
         );
         for (name, args, answer) in &self.0 {
             let args = Value::list(args.clone()).to_bytes();
-            let answer = answer.to_bytes();
+            let answer = bake_answer(name, answer.clone()).to_bytes();
             writeln!(source, "{name:?} => decode(args, &{args:?}, &{answer:?}),").unwrap();
         }
         source.push_str(
@@ -90,7 +110,6 @@ impl DataSource for HomeAnswers {
 }
 
 #[test]
-#[ignore = "awaits field-aware Rust bake answers"]
 fn rust_bake_refuses_reordered_same_type_caltrain_fields() {
     let bake = |fields| {
         let source = format!(
@@ -108,8 +127,10 @@ fn rust_bake_refuses_reordered_same_type_caltrain_fields() {
                 panic!("expected the source name and arguments");
             };
             calls += 1;
+            let name = source.as_str().unwrap();
             answers
-                .query(source.as_str().unwrap(), args)
+                .query(name, args)
+                .map(|value| bake_answer(name, value))
                 .map_err(|error| {
                     exact_static_web::RustBakeRefusal::new("probe.source", format!("{error:?}"))
                 })
@@ -137,6 +158,7 @@ fn rust_bake_refuses_reordered_same_type_caltrain_fields() {
             .to_owned()
     };
     let control = latitude(bake("  lat: number\n  lon: number").unwrap());
+    assert_eq!(control, "37.3947");
     match bake("  lon: number\n  lat: number") {
         Ok(plan) => panic!(
             "the reordered Rust bake was accepted, and latitude rendered {} (control: {control})",
@@ -144,10 +166,126 @@ fn rust_bake_refuses_reordered_same_type_caltrain_fields() {
         ),
         Err(error) => {
             assert_eq!(error.source.as_deref(), Some("defaultLocation"));
-            assert!(
-                error.detail.contains("lat") && error.detail.contains("lon"),
-                "{error:?}"
-            );
+            assert_order(&error, "[\"lon\", \"lat\"]", "[\"lat\", \"lon\"]");
         }
+    }
+}
+
+fn assert_order(error: &exact_static_web::RustBakeRefusal, expected: &str, actual: &str) {
+    assert_eq!(error.id, "web.rust-bake-type");
+    assert!(
+        error
+            .detail
+            .contains(&format!("Shape Location declares {expected}")),
+        "{error:?}"
+    );
+    assert!(
+        error
+            .detail
+            .contains(&format!("Rust answers with {actual}")),
+        "{error:?}"
+    );
+}
+
+pub(super) fn reordered_publication_is_refused(app: &Path, work: &Path) {
+    let entry = app.join("app.contract");
+    let authored = fs::read_to_string(&entry).unwrap();
+    let order = "shape Location\n  lat: number\n  lon: number";
+    assert_eq!(authored.matches(order).count(), 1);
+    fs::write(
+        &entry,
+        authored.replacen(order, "shape Location\n  lon: number\n  lat: number", 1),
+    )
+    .unwrap();
+    for (mode, development) in [("release", false), ("development", true)] {
+        let out = work.join(format!("reordered-{mode}"));
+        let result = exact_static_web::build(&exact_static_web::Build {
+            app: app.into(),
+            out: out.clone(),
+            development,
+            fragment: None,
+        });
+        assert_ne!(
+            result.exit_code, 0,
+            "{mode} accepted a reordered Rust record"
+        );
+        assert!(!out.exists(), "{mode} published before checking the answer");
+        assert!(
+            result.findings.iter().any(|f| f.id == "web.rust-bake-type"
+                && f.message
+                    .contains("App source defaultLocation: Shape Location")
+                && f.message.contains("[\"lon\", \"lat\"]")
+                && f.message.contains("[\"lat\", \"lon\"]")),
+            "{:?}",
+            result.findings
+        );
+    }
+    fs::write(entry, authored).unwrap();
+}
+
+#[test]
+fn rust_bake_checks_names_in_lists_and_nested_records() {
+    let location = Value::record(vec![Value::Number(10.0), Value::Number(20.0)]);
+    for (shape, selection, value, outer_orders) in [
+        (
+            "Location[]",
+            "(match first(locations) { case some(point) => point.lat, case none => 0 })",
+            Value::list(vec![location.clone()]),
+            vec![],
+        ),
+        (
+            "Reply",
+            "locations.point.lat",
+            Value::record(vec![location]),
+            vec![&["point"][..]],
+        ),
+    ] {
+        let compile = |fields| {
+            contract::compile(&format!(
+                "shape Location\n{fields}\nshape Reply\n  point: Location\n\ncomponent App\n  resource locations = getLocations() as shape {shape}\n  view\n    text {selection}.toString() testId=\"latitude\"\n"
+            )).unwrap()
+        };
+        let mut orders = outer_orders;
+        orders.push(&["lat", "lon"]);
+        let answer = named(value.clone(), &orders);
+        let correct = compile("  lat: number\n  lon: number");
+        let entry = exact_static_web::RustBakeEntry::new(&correct).unwrap();
+        let baked = entry.evaluate(|_| Ok(answer.clone())).unwrap();
+        let runner = exact_runner::Runner::boot(
+            entry.fold(baked).unwrap(),
+            (),
+            exact_kernel::Kernel::with_monospace(),
+            Default::default(),
+            "/",
+        )
+        .unwrap();
+        let node = runner
+            .kernel()
+            .node(super::node(&runner, "latitude"))
+            .unwrap();
+        assert_eq!(node.props.str(exact_kernel::PropId::Text), Some("10"));
+        assert!(
+            entry.evaluate(|_| Ok(value.clone())).is_err(),
+            "unnamed positional records"
+        );
+        for (fields, expected) in [
+            ("  lon: number\n  lat: number", "[\"lon\", \"lat\"]"),
+            ("  lat: number\n  renamed: number", "[\"lat\", \"renamed\"]"),
+        ] {
+            let compiled = compile(fields);
+            let entry = exact_static_web::RustBakeEntry::new(&compiled).unwrap();
+            let refusal = entry.evaluate(|_| Ok(answer.clone())).unwrap_err();
+            assert_order(&refusal, expected, "[\"lat\", \"lon\"]");
+        }
+    }
+}
+
+#[test]
+fn native_caltrain_rust_publication_requires_a_carrier_before_baking() {
+    let app = Path::new(super::ROOT).join("../apps/caltrain/app.contract");
+    let plan = contract::compile_path(&app).unwrap();
+    match exact_static_web::RustBakeEntry::new(&plan) {
+        Ok(_) => panic!("native Caltrain still needs runtime Rust queries"),
+        Err(error) => assert_eq!(error.id, "web.rust-bake-carrier", "{error:?}"),
     }
 }

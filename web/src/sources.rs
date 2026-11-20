@@ -65,6 +65,15 @@ pub(crate) fn decode(plan: &Plan, ty: TypesId, value: &str, path: Option<&str>) 
         let row = plan.type_(ty);
         let child = |ty, v: &str, path: Option<&str>| at(plan, ty, v, path, depth + 1, strict);
         Ok(match form(row.kind) {
+            Form::Scalar("string") if !row.fields.is_empty() => {
+                let words = row
+                    .fields
+                    .iter()
+                    .map(|id| quote(plan.str(plan.field(id).name)))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                format!("(v=>{{if(![{words}].includes(v))throw Error('expected an enum member');return v}})({value})")
+            }
             Form::Scalar(t) => format!(
                 "{}({value},'{}')",
                 if strict { "$scalar" } else { "scalar" },
@@ -1233,11 +1242,13 @@ mod viewport_tests {
 
 #[cfg(test)]
 #[test]
-#[ignore = "awaits enum validation in page source decoding"]
 fn page_source_decoder_refuses_unknown_checked_enum_members() {
     let source = r#"shape Reply
   status: enum<"open","closed">
   verified: bool
+
+source getReply() as shape Reply
+  url "https://sources.example/reply"
 
 component App
   resource reply = getReply() as shape Reply
@@ -1251,18 +1262,35 @@ component App
     let status = plan.fields[plan.type_(ty).fields.iter().next().unwrap().0 as usize].ty;
     assert!(exact_plan::Value::str("open").conforms(&compiled, status));
     assert!(!exact_plan::Value::str("outside").conforms(&compiled, status));
+    for status in ["\"outside\"", "42"] {
+        let answer = exact_runner::Outcome::Response(exact_runner::Response {
+            status: 200,
+            headers: vec![],
+            body: format!("{{\"status\":{status},\"verified\":true}}").into_bytes(),
+        });
+        let error = exact_runner::runner::decode_source_reply(&compiled, ty, "getReply", answer)
+            .unwrap_err();
+        assert!(
+            matches!(error, exact_runner::DataError::Failed(code, _, _) if code.name() == "shape"),
+            "{error:?}"
+        );
+    }
     let decoder = decode(&plan, ty, "answer", Some("reply")).unwrap();
     let script = format!(
         "{}\nconst decode = answer => {decoder};
         const good = decode({{status:'open',verified:true}});
         if(good[0]!=='open' || good[1]!==true) throw Error('control did not decode');
-        try {{
-            decode({{status:'outside',verified:true}});
-        }} catch(error) {{
-            if(!error.message.includes('status')) throw error;
-            process.exit(0);
+        for(const status of ['outside',42]) {{
+            let refused=false;
+            try {{
+                decode({{status,verified:true}});
+            }} catch(error) {{
+                if(!error.message.includes('status')) throw error;
+                refused=true;
+            }}
+            if(!refused)throw Error('accepted an invalid enum member: '+status);
         }}
-        throw Error('accepted a string outside the checked enum');",
+        ",
         helpers(&plan)
     );
     let output = std::process::Command::new("bun")

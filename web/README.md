@@ -102,6 +102,7 @@ its page bytes equal the development page bytes.
 | `web.environment`: output | Choose a new destination; restore parent-directory write access or disk space for staging, artifact writes and publication. Correct a system clock before the Unix epoch. |
 | `web.environment`: measurement | Install Bun on PATH when it cannot start. Restore child-process/input access, Brotli support, UTF-8 output or numeric byte-count output as named by the failing step. |
 | `web.environment`: provenance encoding | Rebuild if development-table serialization fails. |
+| `web.rust-bake-type` | Match the Rust answer's field names and order to its declared shapes, and supply values of the declared types. |
 | `web.usage` | Supply `build APP --out DIRECTORY`; fragment ids begin with a letter or `_` and contain letters, digits, `_` or `-`. |
 
 Requirement refusals carry their declaration or dependent node's compiler
@@ -112,6 +113,14 @@ These records use `exact-diag`. Their ids are declared once in this crate
 pending admission by the diagnostic catalogue's owner. The shared CLI's
 operation table also needs the build and provenance rows and value-bearing
 flags. This crate does not change either shared table.
+
+For web publication, a Rust query whose answer type contains records returns
+`Value::record(vec![orders, answer])`. `orders` is a `Value::List` with one list
+of field-name strings per record in the answer type. List the enclosing record
+first, then follow its fields in order. Follow a list or option's element type
+once, including for an empty list or `none`. Use the order in which the Rust
+query constructs its positional values. The bake checks these names before it
+passes the original value to the runner.
 
 ## Verification
 

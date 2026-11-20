@@ -58,6 +58,9 @@ fn rows() -> Value {
     json!([row, present, absent])
 }
 fn build(source: &str) -> String {
+    build_mode(source, false)
+}
+fn build_mode(source: &str, development: bool) -> String {
     let temp = tempfile::tempdir().unwrap();
     std::fs::copy(
         root().join("apps/web-fixture/sources/app.json"),
@@ -69,7 +72,7 @@ fn build(source: &str) -> String {
     let result = exact_static_web::build(&exact_static_web::Build {
         app: temp.path().into(),
         out: out.clone(),
-        development: false,
+        development,
         fragment: None,
     });
     assert_eq!(result.exit_code, 0, "{:?}", result.findings);
@@ -154,6 +157,74 @@ fn differences(a: &BTreeMap<String, String>, b: &BTreeMap<String, String>) -> Ve
         .map(|(k, v)| format!("{k}: {v:?} != {:?}", b.get(k)))
         .collect()
 }
+
+fn enum_publications() -> Value {
+    let scalar = r#"source load() as shape enum<"open","closed">
+  url "https://sources.example/rows"
+component App
+  resource result = load() as shape enum<"open","closed">
+  view
+    column
+      text result testId="answer"
+      text (match failure(result) { case some(f) => f.code, case none => "none" }) testId="failure"
+"#;
+    let list = r#"shape Row
+  status: enum<"open","closed">
+  verified: bool
+source load() as shape Row[]
+  url "https://sources.example/rows"
+component App
+  resource result = load() as shape Row[] else empty()
+  view
+    column
+      text result.map(r => r.status).join("|") testId="answer"
+      text (match failure(result) { case some(f) => f.code, case none => "none" }) testId="failure"
+"#;
+    let ids = ["answer".into(), "failure".into()];
+    let cases = [
+        (
+            "scalar",
+            scalar,
+            json!("closed"),
+            json!("outside"),
+            "closed",
+        ),
+        (
+            "list",
+            list,
+            json!([{"status":"open","verified":true},{"status":"closed","verified":false}]),
+            json!([{"status":"open","verified":true},{"status":"outside","verified":false}]),
+            "open|closed",
+        ),
+    ];
+    let publications: Vec<_> = cases
+        .into_iter()
+        .map(|(name, source, good, bad, shown)| {
+            let initial = engine(source, &bad.to_string(), 200, &ids);
+            let accepted = engine(source, &good.to_string(), 200, &ids);
+            assert_eq!(accepted["answer"], shown);
+            assert_eq!(accepted["failure"], "none");
+            assert_eq!(initial["failure"], "shape");
+            assert_ne!(initial["answer"], shown);
+            let release = build_mode(source, false);
+            for (body, expected) in [(&good, &accepted), (&bad, &initial)] {
+                assert_eq!(
+                    differences(expected, &page(&release, &body.to_string())),
+                    Vec::<String>::new()
+                );
+            }
+            json!({"name":name,"release":release,"development":build_mode(source, true),
+            "good":good,"bad":bad,"accepted":accepted,"refused":initial})
+        })
+        .collect();
+    json!(publications)
+}
+
+#[test]
+fn enum_publications_match_native_decoding() {
+    assert_eq!(enum_publications().as_array().unwrap().len(), 2);
+}
+
 #[test]
 #[ignore = "hourly: sources table matches engine"]
 fn sources_table_matches_engine() {
@@ -167,7 +238,8 @@ fn sources_table_matches_engine() {
     );
     if let Some(path) = std::env::var_os("EXACT_SOURCES_CASES_OUT") {
         let refusal = engine(&s, "{\"private\":\"hidden\"}", 403, &["failure".into()]);
-        let cases = json!({"html":html,"rows":body,"engine":expected,"refusal":refusal});
+        let cases = json!({"html":html,"rows":body,"engine":expected,"refusal":refusal,
+            "enums":enum_publications()});
         std::fs::write(path, cases.to_string()).unwrap();
     }
     if std::env::var("EXACT_SOURCES_RECORD").as_deref() == Ok("1") {
