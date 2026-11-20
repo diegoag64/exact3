@@ -939,11 +939,20 @@ async function ownFailure(name, seed) {
 // An open starts its listing and its two storage reads while the lease is being taken, lists
 // a whole store once, and makes no file call and takes no other handle before the lease is
 // held. A second writer is refused with no file call at all, and opens once the first is gone.
+// It takes the lease while the module loads: the seeded worker holds the module's load open
+// until the lease is settled. And its file calls are counted: a length of each of the
+// fourteen files and no second one, no write, no truncate, and the one flush of its log.
+// Its seven reads are the units of the three pool files that hold a file (the log, and the
+// two handed out behind the commit and the worker's call after it), the two slots, and the
+// log's first unit and its record.
 async function openOrder(name, seed) {
   const first = worker(), store = worker(seed), second = worker('order');
   try {
     await open(first, name);
     await commit(first, [row(1)]);
+    await first.call('close');
+    // The first reopen extends the log to its unit boundary, so the counted open cuts nothing.
+    await open(first, name);
     await first.call('close');
     await open(store, name);
     const log = await store.call('order');
@@ -954,9 +963,12 @@ async function openOrder(name, seed) {
     if (touched(before).length) throw Error(`a file was touched before the lease was held: ${touched(before)}`);
     const late = ['list', 'persisted', 'estimate'].filter(call => log.includes(call) && !before.includes(call));
     if (late.length) throw Error(`began after the lease was held: ${late}`);
+    if (log.indexOf('module settled') < held) throw Error(`the lease waited for the module: ${log}`);
+    const file = kind => log.filter(call => call === `file ${kind}`).length;
     const counts = {listings: log.filter(call => call === 'list').length, storage: before.filter(call => call === 'persisted' || call === 'estimate').length,
-      handles: log.filter(call => /^handle \w+ settled$/.test(call)).length};
-    same(counts, {listings: 1, storage: 2, handles: 2 + POOL}, 'the calls of an open');
+      handles: log.filter(call => /^handle \w+ settled$/.test(call)).length,
+      sizes: file('getSize'), reads: file('read'), writes: file('write'), cuts: file('truncate'), flushes: file('flush')};
+    same(counts, {listings: 1, storage: 2, handles: 2 + POOL, sizes: 2 + POOL, reads: 7, writes: 0, cuts: 0, flushes: 1}, 'the calls of an open');
     const refused = await second.send('open', {name, epoch: 2n});
     same(refused.refusal, {kind: 'Busy', duringRepair: false}, 'a second writer while the first holds the lease');
     const tried = await second.call('order');
@@ -1064,6 +1076,9 @@ export async function browserCases(expected) {
   faults.push(await seeded(() => ownFailure('own-forgets', 'own-traps-forgets'), 'after its own call failed the worker answered "a success"'));
   const order = await openOrder('open-order', 'order');
   faults.push(await seeded(() => openOrder('open-order-seed', 'order-reads'), 'a file was touched before the lease was held: handle 1,handle 1 settled,file read'));
+  faults.push(await seeded(() => openOrder('open-order-module', 'order-module'), 'the lease waited for the module'));
+  faults.push(await seeded(() => openOrder('open-order-sizes', 'order-sizes'), `the calls of an open: {"cuts":0,"flushes":1,"handles":${2 + POOL},"listings":1,"reads":7,"sizes":${2 * (2 + POOL)}`));
+  faults.push(await seeded(() => openOrder('open-order-step', 'order-step'), 'the calls of an open: {"cuts":0,"flushes":2'));
   await interruptedRewrite();
   await reopen('reopen-close', undefined, false);
   await reopen('reopen-kill', undefined, true);

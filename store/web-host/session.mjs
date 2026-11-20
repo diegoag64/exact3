@@ -64,32 +64,33 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports, wait
   }
   async function open({name, epoch, options}, destroy) {
     if (files) refuse('Busy', destroy ? {} : {duringRepair: false});
+    let ready;
     try {
-      if (typeof name !== 'string' || !name.length || name === '.' || name === '..' || /[/\\\0]/.test(name)) {
-        throw TypeError('use one directory component for the store name');
-      }
+      if (typeof name !== 'string' || !name.length || name === '.' || name === '..' || /[/\\\0]/.test(name)) throw TypeError('use one directory component for the store name');
       if (!destroy) uint(epoch);
-      await start();
-      if (options !== undefined) {
-        const {sliceBytes, freezeBytes, levelRatio, backpressureBytes} = options;
-        if (!Number.isInteger(sliceBytes) || sliceBytes < 0 || sliceBytes > 0xffffffff) {
-          throw TypeError('sliceBytes must be a u32');
+      // The module loads while the directory is found and the lease is taken. `ready` is its
+      // count of pool files once it and the options are accepted: a name is made after that.
+      (ready = start().then(() => {
+        if (options !== undefined) {
+          const {sliceBytes, freezeBytes, levelRatio, backpressureBytes} = options;
+          if (!Number.isInteger(sliceBytes) || sliceBytes < 0 || sliceBytes > 0xffffffff) throw TypeError('sliceBytes must be a u32');
+          check(wasm.options(handle, sliceBytes, uint(freezeBytes), uint(levelRatio), uint(backpressureBytes)));
         }
-        check(wasm.options(handle, sliceBytes, uint(freezeBytes), uint(levelRatio), uint(backpressureBytes)));
+        return wasm.pool();
+      })).catch(() => {});
+      files = await directory(name, !destroy && ready);
+      await Promise.all([files?.load(ready), ready]);
+      if (files) {
+        read = performance.now();
+        check(destroy ? wasm.destroy(handle) : wasm.open(handle, epoch), !destroy);
+        served();
+        if (!destroy) return files.info;
       }
-      files = await directory(name, !destroy);
-      if (!files) {
-        release();
-        return null;
-      }
-      await files.load(wasm.pool());
-      read = performance.now();
-      check(destroy ? wasm.destroy(handle) : wasm.open(handle, epoch), !destroy);
-      served();
-      if (!destroy) return files.info;
       release();
       return null;
     } catch (error) {
+      // The load settles first, so it sets nothing in a session already released.
+      await ready?.catch(() => {});
       release();
       const detail = refusal(error);
       if (!destroy) detail.duringRepair ??= false;

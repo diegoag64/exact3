@@ -13,5 +13,8 @@ mod files;
 mod session;
 
 #[cfg(test)]
+#[path = "../../web/tests/measure/mod.rs"]
+mod measure;
+#[cfg(test)]
 #[path = "../tests/pool/mod.rs"]
 mod pool_tests;

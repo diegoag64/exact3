@@ -175,7 +175,9 @@ pub extern "C" fn open(session: &mut Session, epoch: u64) -> u32 {
     if session.store.is_some() {
         return session.status(Err(Refusal::Busy));
     }
-    match session.pool.open(&session.dir, pool_files(), epoch, 1) {
+    // The open takes no step of the store's file requests: the next accepted call takes
+    // the first, and a store left alone is settled by the worker's own.
+    match session.pool.open(&session.dir, pool_files(), epoch, 0) {
         Ok((store, served)) => {
             session.store = Some(store);
             session.served = served;

@@ -94,6 +94,10 @@ pub(super) enum Defect {
     EagerPressure,
     ReplayPerEntry,
     ReplayByUnit,
+    /// A replay that builds its checksum tables before it has a record.
+    EagerTables,
+    /// An open that does not flush a log that holds no record and that it did not cut.
+    UncertifiedEmptyLog,
     ReplayKeepsLog,
     NoFilter,
     UncheckedFilter,

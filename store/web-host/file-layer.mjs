@@ -58,11 +58,11 @@ function memoryFile() {
 // made once, at the first open: the module then holds each numbered file in a pool file.
 const fixed = index => index < 2 ? String(index) : `p${index - 2}`;
 
-async function namesOf(directory, count) {
+async function namesOf(directory, pool) {
   const found = new Map();
   for await (const [name, file] of directory.entries()) {
     const index = name[0] === 'p' ? Number(name.slice(1)) + 2 : Number(name);
-    if (file.kind !== 'file' || !(index < count) || fixed(index) !== name) refuse('NotAByteStore');
+    if (file.kind !== 'file' || !(index < 2 + await pool) || fixed(index) !== name) refuse('NotAByteStore');
     found.set(index, file);
   }
   return found;
@@ -73,9 +73,11 @@ export function fileSystem(scope) {
   const storage = scope.navigator.storage;
   const opfs = typeof storage?.getDirectory === 'function' &&
     typeof scope.FileSystemFileHandle?.prototype.createSyncAccessHandle === 'function';
+  // `create` is false, or settles once the module is accepted: a directory is made after that.
   return async function directoryFiles(name, create) {
     const root = opfs ? await storage.getDirectory() : null;
-    const directory = root && await existing(() => root.getDirectoryHandle(name, {create}));
+    const directory = root && (await existing(() => root.getDirectoryHandle(name)) ??
+      (create && (await create, await root.getDirectoryHandle(name, {create: true}))));
     if (opfs && !directory) return null;
     if (!opfs && !memory.has(name) && create) memory.set(name, new Map());
     const saved = memory.get(name);
@@ -115,29 +117,37 @@ export function fileSystem(scope) {
       },
       // The allowance in the store's bytes: what the origin has left and what the fixed
       // files hold, less one unit for each pool file. The browser charges a pool file's
-      // unit and the store does not count it, so no hand-out can meet the quota.
-      async refresh(estimate = opfs && storage.estimate?.()) {
+      // unit and the store does not count it, so no hand-out can meet the quota. An open's
+      // figure is worked out when the module asks, from the lengths it `first` read.
+      first: [],
+      async refresh(estimate = opfs && storage.estimate?.(), first) {
         const {quota, usage} = await estimate || {};
         if (!handles.size || !Number.isSafeInteger(quota) || !Number.isSafeInteger(usage)) return;
-        let held = -unit * (handles.size - 2);
-        for (const handle of handles.values()) held += handle.getSize();
-        files.info.allowance = BigInt(Math.max(0, quota - usage + held));
+        const figure = files.figure = () => {
+          files.figure = undefined;
+          let held = -unit * (handles.size - 2);
+          for (const [index, handle] of handles) held += first?.[index] ?? handle.getSize();
+          files.info.allowance = BigInt(Math.max(0, quota - usage + held));
+        };
+        if (!first) figure();
       },
-      async load(pool) {
-        let found = saved, early = [];
+      // `ready` settles to the module's count of pool files: an existing slot 0 is leased meanwhile.
+      async load(ready) {
+        let found = saved, early = [], pool;
         if (opfs) {
           // The listing and the storage reads begin while the lease is being taken: they touch
           // no file, and no other handle is asked for until the lease is held.
-          early = [namesOf(directory, 2 + pool), storage.persisted?.(), storage.estimate?.()];
+          early = [namesOf(directory, ready), storage.persisted?.(), storage.estimate?.()];
           for (const read of early) read?.catch(() => {});
           const lease = await existing(() => directory.getFileHandle('0'));
           // A directory with names and no slot 0 has lost it, and is not made whole again.
           if (!lease && (found = await early[0]).size && !found.has(0)) refuse('CannotRecover', {reason: 'manifest file 0 is missing'});
-          await files.acquire(0, lease ?? found.get(0));
+          await files.acquire(0, lease ?? (await ready, found.get(0)));
+          pool = await ready;
           // Names are made and never removed: an early listing with every name, or with none
           // beside a slot 0 still empty, holds under the lease. Another is read again.
           found = await early[0];
-          if (found.size ? found.size < 2 + pool : handles.get(0).getSize()) found = await namesOf(directory, 2 + pool);
+          if (found.size ? found.size < 2 + pool : handles.get(0).getSize()) found = await namesOf(directory, pool);
           // A slot that is missing beside a slot with bytes may have held the newer manifest.
           // Opening from the other would drop every commit made since, so the open is refused.
           // Slot 1 is made before any pool file, so only a directory that is new lacks it.
@@ -150,11 +160,12 @@ export function fileSystem(scope) {
         // is then missing from the pool, and the store refuses to open.
         // The handles open together. Every one is settled before a failure is reported, so
         // the release that follows closes each that opened.
+        pool ??= await ready;
         const opened = await Promise.allSettled(Array.from({length: 2 + pool}, (_, index) => files.acquire(index, opfs && found.get(index))));
         const failed = opened.find(result => result.status === 'rejected');
         if (failed) throw failed.reason;
         if (!opfs) return;
-        const [persisted] = await Promise.all([early[1], files.refresh(early[2])]);
+        const [persisted] = await Promise.all([early[1], files.refresh(early[2], files.first)]);
         files.info.persisted = persisted ?? null;
       },
     };
@@ -175,7 +186,7 @@ export function fileImports(files, view) {
     return Number(at);
   }
   return {
-    len: file => BigInt(call(file, handle => handle.getSize())),
+    len: file => BigInt(call(file, (handle, size = handle.getSize()) => (files().first[file >>> 0] ??= size, size))),
     read: (file, at, ptr, count) => call(file, handle => {
       const start = offset(at);
       if (count === 0) return start <= handle.getSize() ? 0 : -2;
@@ -186,6 +197,6 @@ export function fileImports(files, view) {
     truncate: (file, length) => call(file, handle => { handle.truncate(offset(length)); return 0; }),
     flush: file => call(file, handle => { handle.flush(); return 0; }),
     files: () => files().handles.size - 2,
-    allowance: () => files().info.allowance ?? -1n,
+    allowance: () => (files().figure?.(), files().info.allowance ?? -1n),
   };
 }

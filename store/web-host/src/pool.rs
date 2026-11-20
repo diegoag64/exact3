@@ -46,6 +46,9 @@ pub(crate) enum Seed {
     ExtraCall,
     ReadsManifestsTwice,
     UnalignedPieces,
+    AsksLength,
+    GrowsInventory,
+    TrustsLength,
 }
 
 struct State<F> {
@@ -53,6 +56,9 @@ struct State<F> {
     slots: Vec<Slot>,
     /// The bytes each pool file holds, kept from its read at open and each call since.
     lengths: Vec<u64>,
+    /// Bit `i` is set while a refused write or truncate has left pool file `i` at a
+    /// length that is not known. Its next length is asked of the file.
+    unsure: u64,
     piece: usize,
     #[cfg(test)]
     seed: Seed,
@@ -108,22 +114,24 @@ impl<F: FileLayer> State<F> {
         false
     }
 
-    /// Reads one pool file's unit. A unit that does not verify leaves the file free.
-    fn read(&mut self, slot: usize) -> Result<(), Refusal> {
+    /// Reads one pool file's unit into `bytes`. A unit that does not verify leaves the
+    /// file free, and a file shorter than a unit has none and is not read.
+    fn read(&mut self, slot: usize, bytes: &mut [u8; UNIT]) -> Result<(), Refusal> {
         let file = FIRST + slot as FileNumber;
         let length = self.raw.len(file).map_err(failed)?;
-        let mut bytes = [0; UNIT];
-        if length >= UNIT as u64 {
-            self.raw.read(file, 0, &mut bytes).map_err(failed)?;
+        let whole = length >= UNIT as u64;
+        if whole {
+            self.raw.read(file, 0, bytes).map_err(failed)?;
         }
         let number = u32::from_le_bytes(bytes[12..16].try_into().unwrap());
         let layout = u32::from_le_bytes(bytes[8..12].try_into().unwrap());
-        let sealed = bytes[16..20] == checksum(&bytes[..16]).to_le_bytes()
-            && bytes[20..].iter().all(|&byte| byte == 0);
+        // The zeros after the checksum are compared eight bytes a step.
+        let sealed = bytes[16..24] == u64::from(checksum(&bytes[..16])).to_le_bytes()
+            && bytes[24..].chunks_exact(8).all(|word| word == [0; 8]);
         let ours = bytes[..8] == MAGIC[..8] && (sealed || self.seeded(Seed::UncheckedUnit));
         let found = if length == 0 {
             Slot::Empty
-        } else if !ours || number < FIRST {
+        } else if !whole || !ours || number < FIRST {
             Slot::Stale
         } else if layout != 1 {
             return Err(Refusal::UnsupportedFormat { version: layout });
@@ -213,6 +221,14 @@ impl<F: FileLayer> State<F> {
         Ok(Some((number, Some(slot))))
     }
 
+    /// Passes on how a write or a truncate of a pool file went. One that was refused
+    /// leaves a length that is not known.
+    fn moved(&mut self, slot: usize, went: Result<(), FileRefusal>) -> Result<(), FileRefusal> {
+        let lost = went.is_err() && slot < self.lengths.len() && !self.seeded(Seed::TrustsLength);
+        self.unsure |= u64::from(lost) << (slot & 63);
+        went
+    }
+
     /// Takes back a finished file: emptied and flushed, its pool file is free.
     fn take_back(&mut self, number: FileNumber) -> Result<(), FileRefusal> {
         let Some(slot) = self
@@ -226,7 +242,8 @@ impl<F: FileLayer> State<F> {
         if self.seeded(Seed::FreedByUnit) {
             self.raw.write(file, 0, &[0; UNIT])?;
         } else {
-            self.raw.truncate(file, 0)?;
+            let cut = self.raw.truncate(file, 0);
+            self.moved(slot, cut)?;
         }
         self.raw.flush(file)?;
         (self.slots[slot], self.lengths[slot]) = (Slot::Empty, 0);
@@ -240,6 +257,7 @@ impl<F: FileLayer> Pool<F> {
             raw,
             slots: Vec::new(),
             lengths: Vec::new(),
+            unsure: 0,
             piece,
             #[cfg(test)]
             seed: Seed::Sound,
@@ -256,11 +274,18 @@ impl<F: FileLayer> Pool<F> {
         self.0.borrow().lengths.iter().sum()
     }
 
-    /// The inventory at open: reads the unit of every pool file not yet read, up to `files`.
+    /// The inventory at open: reads the unit of every pool file not yet read, up to `files`,
+    /// through one buffer, into two vectors made at their full length.
     pub(crate) fn scan(&self, files: usize) -> Result<(), Refusal> {
         let mut pool = self.0.borrow_mut();
+        let more = files.saturating_sub(pool.slots.len());
+        if !pool.seeded(Seed::GrowsInventory) {
+            pool.slots.reserve_exact(more);
+            pool.lengths.reserve_exact(more);
+        }
+        let mut unit = [0; UNIT];
         for slot in pool.slots.len()..files {
-            pool.read(slot)?;
+            pool.read(slot, &mut unit)?;
         }
         Ok(())
     }
@@ -373,10 +398,22 @@ impl<F> FileInventory for Pool<F> {
 }
 
 impl<F: FileLayer> FileLayer for Pool<F> {
+    /// A numbered file's length is the pool's own record of its pool file, with no file
+    /// call. A slot's, and one a refused call left unknown, is asked of the file.
     fn len(&mut self, file: FileNumber) -> Result<u64, FileRefusal> {
         let mut pool = self.0.borrow_mut();
         let (raw, shift) = pool.place(file)?;
-        Ok(pool.raw.len(raw)?.saturating_sub(shift))
+        let slot = raw.wrapping_sub(FIRST) as usize;
+        let known = slot < pool.lengths.len() && pool.unsure >> slot & 1 == 0;
+        if known && !pool.seeded(Seed::AsksLength) {
+            return Ok(pool.lengths[slot].saturating_sub(shift));
+        }
+        let length = pool.raw.len(raw)?;
+        if let Some(held) = pool.lengths.get_mut(slot) {
+            *held = length;
+            pool.unsure &= !(1 << slot);
+        }
+        Ok(length.saturating_sub(shift))
     }
 
     fn read(&mut self, file: FileNumber, at: u64, out: &mut [u8]) -> Result<(), FileRefusal> {
@@ -389,7 +426,8 @@ impl<F: FileLayer> FileLayer for Pool<F> {
         let mut pool = self.0.borrow_mut();
         let (raw, shift) = pool.place(file)?;
         let mut at = at + shift;
-        if let Some(length) = pool.lengths.get_mut(raw.wrapping_sub(FIRST) as usize) {
+        let slot = raw.wrapping_sub(FIRST) as usize;
+        if let Some(length) = pool.lengths.get_mut(slot) {
             *length = (*length).max(at + bytes.len() as u64);
         }
         loop {
@@ -400,7 +438,8 @@ impl<F: FileLayer> FileLayer for Pool<F> {
             } else {
                 bytes.len()
             };
-            pool.raw.write(raw, at, &bytes[..cut])?;
+            let wrote = pool.raw.write(raw, at, &bytes[..cut]);
+            pool.moved(slot, wrote)?;
             bytes = &bytes[cut..];
             if bytes.is_empty() {
                 return Ok(());
@@ -412,10 +451,12 @@ impl<F: FileLayer> FileLayer for Pool<F> {
     fn truncate(&mut self, file: FileNumber, length: u64) -> Result<(), FileRefusal> {
         let mut pool = self.0.borrow_mut();
         let (raw, shift) = pool.place(file)?;
-        if let Some(held) = pool.lengths.get_mut(raw.wrapping_sub(FIRST) as usize) {
+        let slot = raw.wrapping_sub(FIRST) as usize;
+        if let Some(held) = pool.lengths.get_mut(slot) {
             *held = length + shift;
         }
-        pool.raw.truncate(raw, length + shift)
+        let cut = pool.raw.truncate(raw, length + shift);
+        pool.moved(slot, cut)
     }
 
     fn flush(&mut self, file: FileNumber) -> Result<(), FileRefusal> {

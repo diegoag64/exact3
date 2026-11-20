@@ -986,6 +986,8 @@ fn a_unit_of_another_layout_refuses_the_open_without_a_change() {
 /// reads, one write and one flush after 16 commits and after 128. A hand-out is one write
 /// and one flush, a take-back one truncate and one flush, an inventory one length for each
 /// pool file and one read for each that holds bytes, and requests already served are no call.
+/// A numbered file's length is no raw call, and an inventory allocates its two vectors
+/// once each, over a pool that holds no file, two and eight.
 fn counted(seed: Seed) -> Result<(), String> {
     let rig = Rig::new(Files::default(), PIECE, seed);
     let mut store = rig.open(1).unwrap();
@@ -1023,19 +1025,57 @@ fn counted(seed: Seed) -> Result<(), String> {
             after.flushes - before.flushes,
         ]
     };
-    pool.pool.scan(FILES).unwrap();
-    assert_eq!(pool.calls().total(), FILES as u64);
+    let mut allocations = Vec::new();
+    let mut inventory = |rig: &Rig, held: u64| {
+        let (scanned, allocation, _) = crate::measure::measured(0, || rig.pool.scan(FILES));
+        scanned.unwrap();
+        let calls = rig.calls();
+        assert_eq!(
+            (calls.lengths, calls.reads, calls.total()),
+            (FILES as u64, held, FILES as u64 + held)
+        );
+        allocations.push(allocation.calls);
+    };
+    inventory(&pool, 0);
     assert_eq!(step(&[], &[5, 6]), [2, 0, 2]);
     assert_eq!(step(&[], &[5, 6]), [0, 0, 0]);
     assert_eq!(step(&[5], &[6]), [0, 1, 1]);
     assert_eq!(step(&[5], &[7]), [1, 0, 1]);
-    let again = Rig::new(pool.disk.clone(), PIECE, seed);
-    again.pool.scan(FILES).unwrap();
-    let calls = again.calls();
-    assert_eq!(
-        (calls.lengths, calls.reads, calls.total()),
-        (FILES as u64, 2, FILES as u64 + 2)
-    );
+    inventory(&Rig::new(pool.disk.clone(), PIECE, seed), 2);
+    let before = pool.calls().lengths;
+    let mut file = pool.pool.clone();
+    assert_eq!(file.len(6), Ok(0));
+    file.write(6, 0, &[1; 100]).unwrap();
+    assert_eq!(file.len(6), Ok(100));
+    file.truncate(6, 40).unwrap();
+    assert_eq!(file.len(6), Ok(40));
+    let asked = pool.calls().lengths - before;
+    if asked != 0 {
+        return Err(format!(
+            "a numbered file's length asked its pool file {asked} times"
+        ));
+    }
+    // A refused write leaves a length the pool does not know: it asks the file, once.
+    // The first refusal is of a call number this check has not reached, and the second
+    // of the call after it, a write that would have made the file 100 bytes.
+    pool.disk.fail_at(4_096, FileRefusal::NoSpace);
+    while file.write(6, 0, &[1]).is_ok() {}
+    pool.disk.fail_at(4_097, FileRefusal::NoSpace);
+    assert_eq!(file.write(6, 40, &[2; 60]), Err(FileRefusal::NoSpace));
+    let before = pool.calls().lengths;
+    let lengths = [file.len(6), file.len(6)];
+    let asked = pool.calls().lengths - before;
+    if lengths != [Ok(40), Ok(40)] || asked != 1 {
+        return Err(format!(
+            "after a refused write a numbered file's length was {lengths:?}, asked {asked} times"
+        ));
+    }
+    assert_eq!(step(&[], &[20, 21, 22, 23, 24, 25]), [6, 0, 6]);
+    inventory(&Rig::new(pool.disk.clone(), PIECE, seed), 8);
+    println!("an inventory over no file, two and eight held: {allocations:?} allocations");
+    if allocations.iter().any(|&count| count > 2) {
+        return Err(format!("an inventory allocated {allocations:?} times"));
+    }
     Ok(())
 }
 
@@ -1079,6 +1119,30 @@ fn seeded_pool_that_makes_an_extra_call_is_refused() {
         finding,
         "a strict commit made [[2, 2, 1, 0, 1], [2, 2, 1, 0, 1]] raw calls"
             .replace("[2, 2, 1, 0, 1]", "[4, 2, 1, 0, 1]")
+    );
+}
+
+#[test]
+fn seeded_pool_that_asks_a_numbered_files_length_is_refused() {
+    let finding = counted(Seed::AsksLength).unwrap_err();
+    assert_eq!(
+        finding,
+        "a numbered file's length asked its pool file 3 times"
+    );
+}
+
+#[test]
+fn seeded_pool_that_grows_its_inventory_is_refused() {
+    let finding = counted(Seed::GrowsInventory).unwrap_err();
+    assert_eq!(finding, "an inventory allocated [6, 6, 6] times");
+}
+
+#[test]
+fn seeded_pool_that_trusts_a_length_after_a_refused_write_is_refused() {
+    let finding = counted(Seed::TrustsLength).unwrap_err();
+    assert_eq!(
+        finding,
+        "after a refused write a numbered file's length was [Ok(100), Ok(100)], asked 0 times"
     );
 }
 

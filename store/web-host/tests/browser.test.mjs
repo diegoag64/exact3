@@ -141,10 +141,19 @@ for (const engine of ['chromium', 'firefox', 'webkit']) {
         }
         // An open of a whole store listed its directory once and began its two storage reads
         // before it held the lease, touched no file before that, and opened fourteen handles;
-        // a refused second writer made five calls, the listing, the storage reads and the lease
-        // asked and refused, none on a file; a worker that reads a slot before the lease is caught.
-        expect(result.checks[build].order).toEqual({listings: 1, storage: 2, handles: 14, refused: 5});
-        expect(result.checks[build].faults).toContain('a file was touched before the lease was held: handle 1,handle 1 settled,file read');
+        // it held the lease before the module's load settled, asked each file its length
+        // once, read seven times, flushed its log and wrote and cut nothing. A refused second
+        // writer made seven calls, the module's load begun and settled, the listing, the
+        // storage reads and the lease asked and refused, none on a file. A worker that reads
+        // a slot before the lease is caught, and so are one that waits for the module before
+        // it looks for its directory, one that asks each length again for its allowance and
+        // one whose open flushes a pool file.
+        expect(result.checks[build].order).toEqual({listings: 1, storage: 2, handles: 14, sizes: 14, reads: 7, writes: 0, cuts: 0, flushes: 1, refused: 7});
+        for (const fault of ['a file was touched before the lease was held: handle 1,handle 1 settled,file read',
+          'the lease waited for the module', 'the calls of an open: {"cuts":0,"flushes":1,"handles":14,"listings":1,"reads":7,"sizes":28',
+          'the calls of an open: {"cuts":0,"flushes":2']) {
+          expect(result.checks[build].faults).toContain(fault);
+        }
         // Without handles the writer's host could not read. With them it reads the epoch.
         expect(gone.twoHandles ? [] : gone.refusals).toEqual(gone.twoHandles ? [] : ['HostFailure', 'HostFailure']);
         expect(returned.refusals).toEqual(['Superseded', 'Superseded']);

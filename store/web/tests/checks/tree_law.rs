@@ -4,6 +4,7 @@ use super::run_law::{batch, key_bytes, Slices};
 use super::{churn::Volume, *};
 
 const OPEN: &str = "opening a run did not cost the same at every size";
+const TABLES: &str = "an open of a log with no record built a replay's checksum tables";
 
 /// A settled store of `rows` rows of 40-byte keys and 300-byte values in one run.
 pub(super) fn settled(rows: u32, options: Options) -> (Volume, FileNumber) {
@@ -38,8 +39,9 @@ pub(super) fn options() -> Options {
     }
 }
 
-/// What opening the run of a settled store reads from it, allocates and holds.
-fn open_cost(rows: u32, defect: Defect) -> (usize, u64, usize, isize) {
+/// What opening the run of a settled store reads from it, allocates and holds, and the
+/// most it holds at one time. The settled store's live log holds no record.
+fn open_cost(rows: u32, defect: Defect) -> (usize, u64, usize, isize, isize) {
     let (volume, run) = settled(rows, options());
     let mut directory = WebDirectory::with_options(volume.clone(), options()).unwrap();
     directory.defect = defect;
@@ -50,20 +52,33 @@ fn open_cost(rows: u32, defect: Defect) -> (usize, u64, usize, isize) {
     let reads: Vec<_> = reads.into_iter().filter(|read| read.0 == run).collect();
     let bytes = reads.iter().map(|read| read.2 as u64).sum();
     println!(
-        "{rows} rows | open: {} run reads, {bytes} B, {} allocations, {} B held, {time:?}",
+        "{rows} rows | open: {} run reads, {bytes} B, {} allocations, {} B held, {} B at most, {time:?}",
         reads.len(),
         allocation.calls,
-        allocation.bytes
+        allocation.bytes,
+        allocation.peak
     );
     assert_eq!(store.get(&key_bytes(rows - 1)), Ok(Some(vec![41; 300])));
-    (reads.len(), bytes, allocation.calls, allocation.bytes)
+    assert_eq!((store.log.end, store.log.record_bytes), (format::UNIT, 0));
+    (
+        reads.len(),
+        bytes,
+        allocation.calls,
+        allocation.bytes,
+        allocation.peak,
+    )
 }
 
 fn open_law(sizes: &[u32], defect: Defect) -> Result<(), &'static str> {
     let costs: Vec<_> = sizes.iter().map(|&rows| open_cost(rows, defect)).collect();
-    for &(reads, bytes, _, held) in &costs {
+    for &(reads, bytes, allocations, held, most) in &costs {
         if reads != 3 || bytes > 4_200 || held > 8_192 {
             return Err(OPEN);
+        }
+        // A log that holds no record is replayed with no table: the sixteen are 16,384
+        // bytes, and the open holds under half of that at any one time, in seven allocations.
+        if allocations > 7 || most > 8_192 {
+            return Err(TABLES);
         }
     }
     if costs
@@ -80,6 +95,11 @@ fn open_law(sizes: &[u32], defect: Defect) -> Result<(), &'static str> {
 #[test]
 fn opening_a_run_costs_the_same_at_every_size() {
     open_law(&[1_000, 64_000], Defect::None).unwrap();
+}
+
+#[test]
+fn seeded_open_that_builds_tables_for_no_record_is_refused() {
+    assert_eq!(open_law(&[1_000, 64_000], Defect::EagerTables), Err(TABLES));
 }
 
 #[test]

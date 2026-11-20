@@ -53,8 +53,8 @@ fn crc_byte(crc: u32, byte: u8) -> u32 {
 }
 
 /// Sixteen tables that take a checksum sixteen bytes a step. A replay builds them from
-/// the one table, so they cost a store that ships no byte and one that never replays no
-/// time.
+/// the one table at its first record, so they cost a store that ships no byte, and an
+/// open whose log holds no record no time.
 pub(crate) struct Wide(pub(crate) Box<[[u32; 256]; 16]>);
 
 impl Wide {

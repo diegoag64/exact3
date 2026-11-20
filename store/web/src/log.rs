@@ -170,7 +170,8 @@ struct Reader<'a, F> {
     base: u64,
     held: usize,
     bytes: Vec<u8>,
-    wide: Wide,
+    /// Built at the first record: a log that holds none builds no table.
+    wide: Option<Wide>,
     rows: Rows,
 }
 
@@ -311,10 +312,10 @@ impl<F: FileLayer> Reader<'_, F> {
             #[cfg(test)]
             if self.defect == super::checks::Defect::ReplayTwice {
                 self.rows.count(CHECKSUMMED, part.len());
-                self.wide
-                    .update(&mut Checksum::default(), &self.bytes[part.clone()]);
+                Wide::new().update(&mut Checksum::default(), &self.bytes[part.clone()]);
             }
-            self.wide.update(&mut sum, &self.bytes[part]);
+            let wide = self.wide.get_or_insert_with(Wide::new);
+            wide.update(&mut sum, &self.bytes[part]);
         }
         let mut trailer = [0; 4];
         let keep = if whole { keep } else { end };
@@ -433,13 +434,17 @@ pub(crate) fn validate(
         base: 0,
         held: 0,
         bytes: Vec::new(),
-        wide: Wide::new(),
+        wide: None,
         rows: Rows::default(),
         #[cfg(test)]
         defect,
         #[cfg(test)]
         ignore_checksum: defect == super::checks::Defect::Checksum,
     };
+    #[cfg(test)]
+    if defect == super::checks::Defect::EagerTables {
+        reader.wide = Some(Wide::new());
+    }
     #[cfg(test)]
     if let super::checks::Defect::Rows(seeded) = defect {
         reader.rows.seeded = seeded;
@@ -546,6 +551,16 @@ pub(crate) fn repair(
         if aligned != keep {
             files.truncate(file, aligned)?;
         }
+        #[cfg(test)]
+        if defect == super::checks::Defect::UncertifiedEmptyLog
+            && extent == aligned
+            && log.end == UNIT
+        {
+            return Ok(());
+        }
+        // Even where this open cut nothing and the log holds no record: a cut that an
+        // earlier open made and did not flush is still pending, and the bytes it cut
+        // could meet the next record's in a crash.
         files.flush(file)
     })();
     match certification {

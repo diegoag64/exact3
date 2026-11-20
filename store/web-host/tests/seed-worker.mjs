@@ -33,6 +33,17 @@ if (defect?.startsWith('order')) {
   record(FileSystemFileHandle.prototype, 'createSyncAccessHandle', file => `handle ${file.name}`);
   for (const method of ['read', 'write', 'truncate', 'flush', 'getSize']) record(FileSystemSyncAccessHandle.prototype, method, () => `file ${method}`);
   for (const method of ['persisted', 'estimate']) if (navigator.storage[method]) record(navigator.storage, method, () => method);
+  // The module's load, held open until the lease is taken or refused, or for 300 ms where
+  // a worker asks for no lease before it has the module.
+  const streaming = WebAssembly.instantiateStreaming;
+  WebAssembly.instantiateStreaming = async (...args) => {
+    order.push('module');
+    const result = await streaming(...args);
+    const leased = () => order.some(call => call === 'handle 0 settled' || call === 'handle 0 refused');
+    for (let waited = 0; waited < 300 && !leased(); waited += 5) await new Promise(done => self.setTimeout(done, 5));
+    order.push('module settled');
+    return result;
+  };
 }
 const memoryScope = {navigator};
 // The worker's clock, which a test stops and moves. A seeded clock is a second later at
@@ -88,9 +99,24 @@ const stale = new Map();
 
 function makeFiles() {
   return async (name, create) => {
+    // A worker that looks for its directory only once it has the module.
+    if (defect === 'order-module') await create;
     const files = await browserFiles(name, create);
     if (!files) return null;
     current = files;
+    if (defect === 'order-sizes') {
+      // A worker that asks each file its length for the allowance of an open.
+      const refresh = files.refresh;
+      files.refresh = estimate => refresh(estimate);
+    }
+    if (defect === 'order-step') {
+      // A worker whose open flushes a pool file, as one that takes a pool step does.
+      const load = files.load;
+      files.load = async pool => {
+        await load(pool);
+        files.handles.get(2).flush();
+      };
+    }
     if (defect === 'small' || defect === 'small-stuck') {
       // A pool of four files, which the store fills at its first freeze.
       const load = files.load;

@@ -106,6 +106,12 @@ export async function exercise({trace, full, largeTail}) {
     }
     if (largeTail) {
       await call('split-open', 'open', fields);
+      // An open takes no pool step, and a store just opened is not at rest. It is settled
+      // here, so the two commits are charged nothing and no call of the worker's own
+      // follows them: the calls recorded are then the same in every run.
+      for (let settle = 0; await call(`split-settle-${++settle}`, 'maintain');) {
+        if (settle >= 200) throw Error('the reopened store did not settle');
+      }
       const padding = row(expected.length + 1, 8);
       const large = row(expected.length + 2, 1048576);
       await call('split-pad', 'commit', {bytes: packet([padding]), strict: false});

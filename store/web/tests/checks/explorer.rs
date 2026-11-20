@@ -438,6 +438,71 @@ fn seeded_stale_flushed_through_after_open() {
     );
 }
 
+/// Why an open flushes a log that holds no record and that it did not cut (LLP
+/// 1172.026.004.000 §5). A crash keeps the second unit of a relaxed commit and loses the
+/// first. An open cuts that tail and is ended before its flush, so the cut is pending.
+/// The next open finds one unit and no record; a relaxed commit of the same key follows,
+/// whose first unit equals the lost one, and then a crash. Every image must hold that
+/// commit or no row. Where the open did not flush, the cut can be lost with the new
+/// record's second unit, and the image is the discarded commit whole.
+fn pending_cut(defect: Defect) -> Result<usize, &'static str> {
+    let dir = Path::new("");
+    let put = |last: u8| {
+        let mut value = vec![7; 6000];
+        value[5999] = last;
+        Batch::new([Operation::Put(vec![1], value)]).unwrap()
+    };
+    let scratch = Driver::new(TestHost::default());
+    let mut store = scratch.open(dir, 1).unwrap();
+    store.commit(&put(1), Durability::Relaxed).unwrap();
+    let mut files = scratch.prepare(dir);
+    let mut record = vec![0; files.len(2).unwrap() as usize];
+    files.read(2, 0, &mut record).unwrap();
+    assert!(record.len() > 8192);
+
+    let driver = directory(TestHost::default(), defect);
+    driver.close(driver.open(dir, 1).unwrap()).unwrap();
+    let mut disk = driver.prepare(dir);
+    disk.write(2, 8192, &record[8192..]).unwrap();
+    disk.flush(2).unwrap();
+    disk.truncate(2, 4096).unwrap();
+    let counts = driver.host.counts.get();
+    let mut store = driver.open(dir, 1).unwrap();
+    let after = driver.host.counts.get();
+    assert_eq!(
+        (after.trims - counts.trims, after.writes - counts.writes),
+        (0, 0)
+    );
+    assert_eq!(store.get(&[1]), Ok(None));
+    store.commit(&put(2), Durability::Relaxed).unwrap();
+    let states = driver.prepare(dir).crash().states(0, 1 << 16, 0);
+    assert!(states.exhaustive);
+    let images = states.images.len();
+    for (image, _) in states.images {
+        let recovered = Driver::new(TestHost::with_disk(Files::from_image(image)));
+        match recovered.open(dir, 1).unwrap().get(&[1]).unwrap() {
+            Some(value) if value[5999] == 1 => return Err("a commit an open discarded came back"),
+            Some(value) => assert_eq!(value[5999], 2),
+            None => {}
+        }
+    }
+    Ok(images)
+}
+
+#[test]
+fn an_open_flushes_a_log_with_no_record_for_a_cut_left_pending() {
+    let images = pending_cut(Defect::None).unwrap();
+    println!("an open over a pending cut and a relaxed commit: {images} crash images, none with the discarded commit");
+}
+
+#[test]
+fn seeded_open_that_leaves_an_empty_log_unflushed_brings_back_a_discarded_commit() {
+    assert_eq!(
+        pending_cut(Defect::UncertifiedEmptyLog),
+        Err("a commit an open discarded came back")
+    );
+}
+
 #[test]
 fn refuses_short_manifest_slots_without_writing() {
     let dir = Path::new("");
