@@ -39,7 +39,34 @@ fn fixed(source: &str, pattern: &regex::Regex) -> Vec<String> {
         .filter(|l| !l.trim_start().starts_with("//") && !l.trim_start().starts_with("# "))
         .collect::<Vec<_>>()
         .join("\n");
-    pattern.find_iter(&code).map(|hit| hit.as_str().into()).collect()
+    // A published web document sits in a directory named for its mode, and Cargo writes no
+    // document there. A bare `release/name` string is a label unless its line builds or opens a path.
+    const PATH_USES: [&str; 8] =
+        ["join(", "resolve(", "target", "spawn", "exec", "Command", "open", "read"];
+    pattern
+        .find_iter(&code)
+        .filter(|hit| {
+            let text = hit.as_str();
+            let line_start = code[..hit.start()].rfind('\n').map_or(0, |at| at + 1);
+            let line_end = code[hit.end()..].find('\n').map_or(code.len(), |at| hit.end() + at);
+            let bare = text.starts_with(['"', '\'', '`']);
+            !text.ends_with(".html")
+                && (!bare || PATH_USES.iter().any(|u| code[line_start..line_end].contains(u)))
+        })
+        .map(|hit| hit.as_str().into())
+        .collect()
+}
+
+#[test]
+fn a_published_document_and_a_mode_label_are_no_build_products() {
+    let pattern = pattern();
+    assert!(fixed("resolve(temp,'cold-region','release','index.html');", &pattern).is_empty());
+    let product = format!("resolve(temp,'{}','tool');", "release");
+    assert_eq!(fixed(&product, &pattern).len(), 1);
+    let label = format!("expect(failures('{}/mobile_lab', moves)).toEqual([]);", "release");
+    assert!(fixed(&label, &pattern).is_empty());
+    let opened = format!("spawnSync('{}/tool');", "release");
+    assert_eq!(fixed(&opened, &pattern).len(), 1);
 }
 
 fn inventory(root: &Path) -> Vec<String> {
