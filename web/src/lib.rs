@@ -5,6 +5,8 @@ pub(crate) mod active;
 pub(crate) use active::events;
 pub(crate) mod admission;
 mod app_data;
+#[doc(hidden)]
+pub use app_data::rust_plan::{Entry as RustBakeEntry, Refusal as RustBakeRefusal};
 pub(crate) mod assets;
 pub(crate) mod bindings;
 pub(crate) mod census;
@@ -91,6 +93,7 @@ pub(crate) struct Prepared {
     regions: Option<serde_json::Value>,
     files: BTreeMap<String, Vec<u8>>,
     inputs_sha256: String,
+    app_data_wasm_sha256: Option<String>,
     closure: serde_json::Value,
     control_needs: BTreeMap<String, control::Needs>,
     warnings: Vec<Diagnostic>,
@@ -103,7 +106,7 @@ pub fn check(options: &Build) -> Vec<Diagnostic> {
 
 pub fn build(options: &Build) -> Envelope {
     let start = Instant::now();
-    let (outcome, hash) = match prepare(options) {
+    let (outcome, hash, wasm) = match prepare(options) {
         Ok(prepared) => match output::publish(&options.out, prepared.files) {
             Ok(mut outcome) => {
                 outcome.result["closure"] = prepared.closure;
@@ -114,11 +117,19 @@ pub fn build(options: &Build) -> Envelope {
                 if let Some(regions) = prepared.regions {
                     outcome.result["regions"] = regions;
                 }
-                (outcome, Some(prepared.inputs_sha256))
+                (
+                    outcome,
+                    Some(prepared.inputs_sha256),
+                    prepared.app_data_wasm_sha256,
+                )
             }
-            Err(d) => (Outcome::refused(vec![*d]), Some(prepared.inputs_sha256)),
+            Err(d) => (
+                Outcome::refused(vec![*d]),
+                Some(prepared.inputs_sha256),
+                None,
+            ),
         },
-        Err(d) => (Outcome::refused(d), None),
+        Err(d) => (Outcome::refused(d), None, None),
     };
     let mut outcome = outcome;
     if outcome
@@ -136,6 +147,13 @@ pub fn build(options: &Build) -> Envelope {
             .collect::<Vec<_>>()
             .join("; ");
     }
+    let mut input = json!({
+        "app": options.app, "out": options.out, "dev": options.development,
+        "fragment": options.fragment, "inputs_sha256": hash,
+    });
+    if let Some(digest) = wasm {
+        input[app_data::WASM_DIGEST] = json!(digest);
+    }
     Envelope::new(
         Some("build"),
         outcome,
@@ -143,10 +161,7 @@ pub fn build(options: &Build) -> Envelope {
             tool: "exact-static-web".into(),
             version: env!("CARGO_PKG_VERSION").into(),
             argv: Vec::new(),
-            input: json!({
-                "app": options.app, "out": options.out, "dev": options.development,
-                "fragment": options.fragment, "inputs_sha256": hash,
-            }),
+            input,
             elapsed_ms: start.elapsed().as_millis() as u64,
         },
         false,
@@ -318,7 +333,14 @@ fn prepare_inner(
         census.pointer = viewport_pointer::lower(&mut compiled);
     }
     resource::sources::omit_unread_viewport(&mut compiled);
-    inputs.extend(app_data::specialize(&mut compiled, &map, &app)?);
+    let app_data_wasm_sha256 = match app_data::specialize(&mut compiled, &map, &app, &manifest)? {
+        Some(app_data::Input::TypeScript(bytes)) => {
+            inputs.insert(app_data::MODULE.into(), bytes);
+            None
+        }
+        Some(app_data::Input::Wasm(digest)) => Some(digest),
+        None => None,
+    };
     let mut plan = plan::Plan::new(&compiled);
     plan.facts.development = options.development;
     let assets = assets::collect(&plan, &app).map_err(|why| {
@@ -350,6 +372,10 @@ fn prepare_inner(
         digest.update(name);
         digest.update((bytes.len() as u64).to_le_bytes());
         digest.update(bytes);
+    }
+    if let Some(wasm) = &app_data_wasm_sha256 {
+        digest.update(b"exact-app-data-wasm\0");
+        digest.update(wasm.as_bytes());
     }
     digest.update(plan.encode());
     digest.update([u8::from(options.development)]);
@@ -689,6 +715,7 @@ fn prepare_inner(
             .collect(),
         files,
         inputs_sha256: hash,
+        app_data_wasm_sha256,
     })
 }
 

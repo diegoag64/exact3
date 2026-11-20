@@ -1,0 +1,109 @@
+mod selection;
+
+use exact_static_web::{RustBakeEntry, RustBakeRefusal};
+use exact_web_bake::{Module, Refusal, Work};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    io::{self, Read, Write},
+    path::Path,
+};
+
+fn protocol(error: impl std::fmt::Display) -> RustBakeRefusal {
+    RustBakeRefusal::new("web.rust-bake-protocol", error.to_string())
+}
+
+fn line(output: &mut impl Write, value: &Value) -> Result<(), RustBakeRefusal> {
+    serde_json::to_writer(&mut *output, value).map_err(protocol)?;
+    output.write_all(b"\n").map_err(protocol)
+}
+
+fn convert(error: Refusal) -> RustBakeRefusal {
+    RustBakeRefusal {
+        id: error.id.into(),
+        detail: error.detail,
+        source: error.source,
+    }
+}
+
+fn plan(
+    input: &mut impl Read,
+    output: &mut impl Write,
+    mut args: impl Iterator<Item = String>,
+) -> Result<(), RustBakeRefusal> {
+    let usage = || protocol("Expected exact-web-bake plan APP PACKAGE");
+    let app = args.next().ok_or_else(usage)?;
+    let package = args.next().ok_or_else(usage)?;
+    if args.next().is_some() {
+        return Err(usage());
+    }
+    let mut bytes = Vec::new();
+    input.read_to_end(&mut bytes).map_err(protocol)?;
+    let plan = exact_plan::Plan::decode(&bytes).map_err(protocol)?;
+    drop(bytes);
+    let entry = RustBakeEntry::new(&plan)?;
+    let names = entry
+        .names()
+        .iter()
+        .map(|name| (*name).to_owned())
+        .collect();
+    #[cfg(debug_assertions)]
+    let started = std::time::Instant::now();
+    #[cfg(debug_assertions)]
+    let trace = std::env::var_os("EXACT_WEB_BAKE_TRACE").is_some();
+    let work = Work::default();
+    let wasm = selection::build(Path::new(&app), &package, &names, &work).map_err(convert)?;
+    let module = Module::compile(&wasm, &work).map_err(convert)?;
+    #[cfg(debug_assertions)]
+    if trace {
+        eprintln!("{}", json!({"wasm": wasm.len(), "sources": names}));
+    }
+    let mut batch = module.batch(&work);
+    let baked = entry.evaluate(|request| {
+        let answer = batch.evaluate(request).map_err(convert)?;
+        #[cfg(debug_assertions)]
+        if trace {
+            let request = exact_plan::Value::from_bytes(request)
+                .map_err(|error| protocol(format!("{error:?}")))?;
+            eprintln!(
+                "{}",
+                json!({"tuple": format!("{request:?}"), "answer_bytes": answer.len()})
+            );
+        }
+        exact_plan::Value::from_bytes(&answer).map_err(|error| {
+            RustBakeRefusal::new(
+                "web.rust-bake-reply",
+                format!("Expected exactly one plan value: {error:?}"),
+            )
+        })
+    })?;
+    batch.finish().map_err(convert)?;
+    #[cfg(debug_assertions)]
+    if trace {
+        eprintln!(
+            "{}",
+            json!({"work": work.counts(), "elapsed_us": started.elapsed().as_micros()})
+        );
+    }
+    let plan = entry.fold(baked)?;
+    line(output, &json!(format!("{:x}", Sha256::digest(&wasm))))?;
+    output.write_all(&plan.encode()).map_err(protocol)?;
+    output.flush().map_err(protocol)
+}
+
+fn main() -> std::process::ExitCode {
+    let mut stdout = io::BufWriter::new(io::stdout().lock());
+    let mut stdin = io::stdin().lock();
+    let mut args = std::env::args().skip(1);
+    let result = match args.next().as_deref() {
+        Some("plan") => plan(&mut stdin, &mut stdout, args),
+        _ => Err(protocol("Expected exact-web-bake plan APP PACKAGE")),
+    };
+    if let Err(error) = result {
+        let _ = serde_json::to_writer(&mut stdout, &error)
+            .and_then(|_| stdout.write_all(b"\n").map_err(serde_json::Error::io));
+        let _ = stdout.flush();
+        return std::process::ExitCode::FAILURE;
+    }
+    std::process::ExitCode::SUCCESS
+}

@@ -5,7 +5,18 @@ use exact_plan::{builder::PlanBuilder, DerivesId, Opcode, Operand, TypeKind, Typ
 use exact_runner::{vm::instructions, DataError, DataSource};
 use std::{fs::File, io::Read, path::Path};
 
-const MODULE: &str = "app.ts";
+#[path = "app_data_rust.rs"]
+mod rust;
+#[path = "app_data_rust_plan.rs"]
+pub(crate) mod rust_plan;
+
+pub(crate) const MODULE: &str = "app.ts";
+pub(crate) const WASM_DIGEST: &str = "app_data_wasm_sha256";
+
+pub(crate) enum Input {
+    TypeScript(Vec<u8>),
+    Wasm(String),
+}
 const MODULE_BYTES: u64 = 1024;
 const ARGUMENT_BYTES: usize = 16 * 1024 * 1024;
 
@@ -72,19 +83,20 @@ pub(crate) fn specialize(
     compiled: &mut exact_plan::Plan,
     map: &contract::SourceMap,
     app: &Path,
-) -> Result<Option<(String, Vec<u8>)>, Box<Diagnostic>> {
+    manifest: &serde_json::Value,
+) -> Result<Option<Input>, Box<Diagnostic>> {
     let mut names = compiled
         .sources
         .iter()
         .map(|s| compiled.str(s.name))
-        .filter(|name| {
-            !exact_plan::runner_owned_source(name)
-                && compiled.fetch_named(name).is_none()
-                && compiled.module_named(name).is_none()
-        });
+        .filter(|name| app_source(compiled, name));
     let Some(name) = names.next() else {
         return Ok(None);
     };
+    if let Some(package) = manifest["rust"]["module"]["package"].as_str() {
+        return rust::specialize(compiled, map, app, &name.to_owned(), package)
+            .map(|sha| Some(Input::Wasm(sha)));
+    }
     let at = compiled
         .resources
         .iter()
@@ -127,7 +139,7 @@ pub(crate) fn specialize(
     File::open(&path)
         .and_then(|file| file.take(MODULE_BYTES + 1).read_to_end(&mut bytes))
         .map_err(|error| ineligible(&format!("cannot read app.ts ({error})")))?;
-    let data = Count::read(name, &bytes)
+    let mut data = Count::read(name, &bytes)
         .filter(|_| bytes.len() as u64 <= MODULE_BYTES)
         .ok_or_else(|| ineligible("app.ts is outside the checked pure function form"))?;
     let plan = Plan::new(compiled);
@@ -135,14 +147,9 @@ pub(crate) fn specialize(
     if plan.resources.is_empty() || !plan.mutations.is_empty() || !plan.resources.iter().all(own) {
         return Err(carrier("this slice needs only the app source's resources"));
     }
+    let mut literals = Vec::with_capacity(plan.resources.len());
     for row in &plan.resources {
-        if row.reader
-            || row.keep
-            || row.transient
-            || row.placeholder.is_some()
-            || !row.each.is_empty()
-            || !row.gate.is_empty()
-        {
+        if !fixed_lifetime(row) {
             return Err(carrier(
                 "the call has a resource lifetime beyond a fixed first answer",
             ));
@@ -155,52 +162,98 @@ pub(crate) fn specialize(
         };
         let arg = lowering::lower(&plan, plan.arg(id).expr);
         match arg.map(|body| body.value) {
-            Ok(lowering::Expr::Text(text)) if text.len() <= ARGUMENT_BYTES => {}
+            Ok(lowering::Expr::Text(text)) if text.len() <= ARGUMENT_BYTES => {
+                literals.push(Value::str(&text));
+            }
             Ok(lowering::Expr::Text(_)) => return Err(ineligible("the argument exceeds 16 MiB")),
             _ => return Err(carrier("arguments can vary at run time")),
         }
     }
+    let reads = resource_steps(compiled).map_err(|reason| ineligible(&reason))?;
+    if reads.iter().any(|step| step.op == Opcode::Refresh) {
+        return Err(carrier("the call can refresh at run time"));
+    }
+    let selected = vec![true; compiled.resources.len()];
+    let baked = seed_literals(compiled.clone(), &mut data, literals)
+        .map_err(|error| ineligible(&format!("bake failed ({error})")))?;
+    *compiled = fold(baked, &reads, &selected).map_err(|reason| ineligible(&reason))?;
+    Ok(Some(Input::TypeScript(bytes)))
+}
+/// Check the first frame over its keyed answers, then finish folding in the same builder.
+fn seed_literals(
+    plan: exact_plan::Plan,
+    data: &mut Count,
+    literals: Vec<Value>,
+) -> Result<PlanBuilder, String> {
+    let name = data.name.clone();
+    let mut builder = PlanBuilder::from_plan(plan);
+    for (index, literal) in literals.into_iter().enumerate() {
+        let args = [literal];
+        let value = data
+            .query(&name, &args)
+            .map_err(|error| error.to_string())?;
+        let id = exact_plan::ResourcesId(index as u32);
+        builder.set_resource_initial(id, &value);
+        builder.set_resource_initial_args(id, &args);
+    }
+    contract::bake(builder.plan().clone(), ()).map_err(|error| error.to_string())?;
+    Ok(builder)
+}
+
+fn app_source(plan: &exact_plan::Plan, name: &str) -> bool {
+    !exact_plan::runner_owned_source(name)
+        && plan.fetch_named(name).is_none()
+        && plan.module_named(name).is_none()
+}
+
+fn fixed_lifetime(row: &exact_plan::ResourcesRow) -> bool {
+    !row.reader
+        && !row.keep
+        && !row.transient
+        && row.placeholder.is_none()
+        && row.each.is_empty()
+        && row.gate.is_empty()
+}
+
+fn resource_steps(plan: &exact_plan::Plan) -> Result<Vec<exact_runner::vm::Instruction>, String> {
     let mut reads = Vec::new();
-    for step in instructions(&compiled.code) {
-        let step =
-            step.map_err(|error| ineligible(&format!("cannot read plan code ({error:?})")))?;
+    for step in instructions(&plan.code) {
+        let step = step.map_err(|error| format!("cannot read plan code ({error:?})"))?;
         if step.op.operands() != [Operand::Idx("resources")] {
             continue;
         }
-        match step.op {
-            Opcode::LoadResource
-            | Opcode::PendingResource
-            | Opcode::FailedResource
-            | Opcode::FailureResource
-            | Opcode::CurrentResource => reads.push(step),
-            _ => return Err(carrier("the call can refresh at run time")),
-        }
+        reads.push(step);
     }
-    let baked = contract::bake(compiled.clone(), data)
-        .map_err(|error| ineligible(&format!("bake failed ({error})")))?;
-    *compiled = fold(baked, &reads).map_err(|reason| ineligible(&reason))?;
-    Ok(Some((MODULE.into(), bytes)))
+    Ok(reads)
 }
 
 fn fold(
-    plan: exact_plan::Plan,
+    mut b: PlanBuilder,
     reads: &[exact_runner::vm::Instruction],
+    selected: &[bool],
 ) -> Result<exact_plan::Plan, String> {
-    let mut values = Vec::new();
-    for row in &plan.resources {
-        let name = plan.str(row.name);
-        let value = Value::from_bytes(plan.bytes(row.initial))
-            .map_err(|_| format!("{name} has no baked answer"))?;
-        if row.initial_args.len == 0 {
-            return Err(format!("{name} has no baked argument identity"));
+    let mut answers = Vec::new();
+    let mut positions = Vec::new();
+    let mut retained = 0;
+    for (index, &selected) in selected.iter().enumerate() {
+        let plan = b.plan();
+        let row = &plan.resources[index];
+        if selected {
+            let name = plan.str(row.name).to_owned();
+            let ty = row.ty;
+            let value = Value::from_bytes(plan.bytes(row.initial))
+                .map_err(|_| format!("{name} has no baked answer"))?;
+            if row.initial_args.len == 0 {
+                return Err(format!("{name} has no baked argument identity"));
+            }
+            answers.push(Some(constant(&mut b, &name, ty, &value)));
+            positions.push(None);
+        } else {
+            answers.push(None);
+            positions.push(Some(exact_plan::ResourcesId(retained)));
+            retained += 1;
         }
-        values.push((name.to_owned(), row.ty, value));
     }
-    let mut b = PlanBuilder::from_plan(plan);
-    let answers: Vec<_> = values
-        .into_iter()
-        .map(|(name, ty, value)| constant(&mut b, &name, ty, &value))
-        .collect();
     let bool_ty = b.primitive(TypeKind::Bool);
     let settled = constant(&mut b, "#app-data-current", bool_ty, &Value::Bool(true));
     let idle = constant(&mut b, "#app-data-idle", bool_ty, &Value::Bool(false));
@@ -215,17 +268,38 @@ fn fold(
     });
     let mut folded = b.finish().map_err(|error| error.to_string())?;
     for step in reads {
-        let id = match step.op {
-            Opcode::LoadResource => answers[step.args[0] as usize],
-            Opcode::CurrentResource => settled,
-            Opcode::FailureResource => failure.ok_or("the plan has no Failure shape")?,
-            _ => idle,
-        };
+        let index = step.args[0] as usize;
         let code = folded.code.to_mut();
-        code[step.pc] = Opcode::LoadDerive as u8;
-        code[step.pc + 1..step.pc + 5].copy_from_slice(&id.0.to_le_bytes());
+        let id = if let Some(position) = positions[index] {
+            position.0
+        } else {
+            code[step.pc] = Opcode::LoadDerive as u8;
+            match step.op {
+                Opcode::LoadResource => answers[index].expect("the answer was selected"),
+                Opcode::CurrentResource => settled,
+                Opcode::FailureResource => failure.ok_or("the plan has no Failure shape")?,
+                Opcode::PendingResource | Opcode::FailedResource => idle,
+                _ => return Err("the call can refresh at run time".into()),
+            }
+            .0
+        };
+        code[step.pc + 1..step.pc + 5].copy_from_slice(&id.to_le_bytes());
     }
-    folded.resources.clear();
+    let position = |id: exact_plan::ResourcesId| {
+        positions[id.0 as usize].ok_or("a retained call depends on the lifetime of a baked call")
+    };
+    let mut index = 0;
+    folded.resources.retain(|_| {
+        let keep = positions[index].is_some();
+        index += 1;
+        keep
+    });
+    for row in &mut folded.resources {
+        row.placeholder = row.placeholder.map(position).transpose()?;
+    }
+    for row in &mut folded.mutation_refreshes {
+        row.resource = position(row.resource)?;
+    }
     folded.validate().map_err(|error| error.to_string())?;
     Ok(folded)
 }

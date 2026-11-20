@@ -1,0 +1,462 @@
+use exact_web_bake::{Refusal, Work};
+use quote::{quote, ToTokens};
+use serde::Deserialize;
+use std::{
+    collections::BTreeSet,
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+use syn::{
+    parse::{Parse, ParseStream},
+    Expr, FnArg, ImplItem, Item, Pat, ReturnType, Stmt, Token, UseTree,
+};
+
+const DISPATCH: &str = "web.rust-bake-dispatch";
+const BUILD: &str = "web.rust-bake-build";
+
+#[derive(Deserialize)]
+struct Metadata {
+    packages: Vec<Package>,
+}
+
+#[derive(Deserialize)]
+struct Package {
+    name: String,
+    edition: String,
+    targets: Vec<Target>,
+    dependencies: Vec<Dependency>,
+}
+
+#[derive(Deserialize)]
+struct Target {
+    kind: Vec<String>,
+    src_path: PathBuf,
+}
+
+#[derive(Deserialize)]
+struct Dependency {
+    name: String,
+    rename: Option<String>,
+    path: Option<PathBuf>,
+}
+
+impl Package {
+    fn entry(&self, kinds: &[&str]) -> Result<&Path, Refusal> {
+        self.targets
+            .iter()
+            .find(|target| {
+                target
+                    .kind
+                    .iter()
+                    .any(|kind| kinds.contains(&kind.as_str()))
+            })
+            .map(|target| target.src_path.as_path())
+            .ok_or_else(|| Refusal::new(DISPATCH, format!("{} has no library entry", self.name)))
+    }
+}
+
+fn build_error(error: impl std::fmt::Display) -> Refusal {
+    Refusal::new(
+        BUILD,
+        format!("Cannot build the selected Wasm module: {error}"),
+    )
+}
+
+fn run(cmd: &mut Command) -> Result<Vec<u8>, Refusal> {
+    let output = cmd.output().map_err(build_error)?;
+    if !output.status.success() {
+        return Err(build_error(String::from_utf8_lossy(&output.stderr).trim()));
+    }
+    Ok(output.stdout)
+}
+
+fn metadata(manifest: &Path) -> Result<Metadata, Refusal> {
+    let bytes = run(Command::new("cargo")
+        .args(["metadata", "--no-deps", "--format-version=1"])
+        .arg("--manifest-path")
+        .arg(manifest))?;
+    serde_json::from_slice(&bytes).map_err(build_error)
+}
+
+fn local_entry(path: &Path, app: &Path) -> Result<syn::File, Refusal> {
+    let path = path.canonicalize().map_err(build_error)?;
+    if !path.starts_with(app) {
+        return Err(Refusal::new(
+            DISPATCH,
+            "The selected Rust library must be inside the app",
+        ));
+    }
+    syn::parse_file(&fs::read_to_string(path).map_err(build_error)?).map_err(build_error)
+}
+
+struct Export {
+    ty: syn::Path,
+    ctor: syn::Path,
+}
+
+impl Parse for Export {
+    fn parse(input: ParseStream) -> syn::Result<Self> {
+        let ty = input.parse()?;
+        input.parse::<Token![,]>()?;
+        let ctor = input.parse()?;
+        if input.parse::<Token![,]>().is_ok() && !input.is_empty() {
+            let contract: syn::Ident = input.parse()?;
+            if contract != "stateless" {
+                return Err(input.error("expected the stateless marker"));
+            }
+        }
+        Ok(Self { ty, ctor })
+    }
+}
+
+fn exact_export(item: &Item, name: &str) -> bool {
+    matches!(item, Item::Macro(m)
+        if m.mac.path.segments.len() == 2
+        && m.mac.path.segments[0].ident == "exact_logic_abi"
+        && m.mac.path.segments[1].ident == name)
+}
+
+fn package_selection(
+    app: &Path,
+    package: &str,
+    names: &BTreeSet<String>,
+) -> Result<(String, String), Refusal> {
+    let manifest = std::iter::once(app.join("rust/Cargo.toml"))
+        .chain(app.ancestors().map(|dir| dir.join("Cargo.toml")))
+        .find(|path| path.is_file())
+        .ok_or_else(|| Refusal::new(DISPATCH, "No Cargo manifest declares the Rust module"))?;
+    let tree = metadata(&manifest)?;
+    let logic = tree
+        .packages
+        .iter()
+        .find(|row| row.name == package)
+        .ok_or_else(|| Refusal::new(DISPATCH, format!("No Cargo package named {package}")))?;
+    let entry = local_entry(logic.entry(&["cdylib"])?, app)?;
+    let mut exports = entry
+        .items
+        .iter()
+        .filter(|item| exact_export(item, "export"));
+    let Some(Item::Macro(export)) = exports.next() else {
+        return Err(Refusal::new(
+            DISPATCH,
+            "Expected an exact_logic_abi::export data declaration",
+        ));
+    };
+    if exports.next().is_some() || !export.attrs.is_empty() {
+        return Err(Refusal::new(
+            DISPATCH,
+            "Expected one unconditional data declaration",
+        ));
+    }
+    let export = export
+        .mac
+        .parse_body::<Export>()
+        .map_err(|_| Refusal::new(DISPATCH, "Expected a named data type and constructor"))?;
+    let ty = export.ty.segments.last().unwrap().ident.clone();
+    let ctor = export.ctor.segments.last().unwrap().ident.clone();
+    if export.ty != export.ctor || ty != ctor {
+        return Err(Refusal::new(
+            DISPATCH,
+            "Expected the data type's unit constructor",
+        ));
+    }
+    match export.ty.segments.len() {
+        1 => Ok((project(entry, &ty, names)?, logic.edition.clone())),
+        2 => {
+            let root = &export.ty.segments[0].ident;
+            let dependency = logic
+                .dependencies
+                .iter()
+                .find(|dep| {
+                    dep.rename.as_ref().unwrap_or(&dep.name).replace('-', "_") == root.to_string()
+                })
+                .ok_or_else(|| Refusal::new(DISPATCH, format!("No data crate named {root}")))?;
+            let path = dependency
+                .path
+                .as_ref()
+                .filter(|path| path.starts_with(app))
+                .ok_or_else(|| {
+                    Refusal::new(DISPATCH, "The data dependency must be inside the app")
+                })?;
+            let dependency_tree = metadata(&path.join("Cargo.toml"))?;
+            let data = dependency_tree
+                .packages
+                .iter()
+                .find(|row| row.name == dependency.name)
+                .ok_or_else(|| {
+                    Refusal::new(DISPATCH, "Cargo metadata has no selected data dependency")
+                })?;
+            let entry = local_entry(data.entry(&["lib", "rlib"])?, app)?;
+            Ok((project(entry, &ty, names)?, data.edition.clone()))
+        }
+        _ => Err(Refusal::new(
+            DISPATCH,
+            "Expected a local data type or a direct data dependency",
+        )),
+    }
+}
+
+fn dispatch(source: &str, detail: &str) -> Refusal {
+    Refusal::new(DISPATCH, detail).at(source)
+}
+
+fn signature(method: &syn::ImplItemFn) -> bool {
+    let sig = &method.sig;
+    let inputs: Vec<_> = sig.inputs.iter().collect();
+    let [FnArg::Receiver(receiver), FnArg::Typed(source), FnArg::Typed(args)] = inputs.as_slice()
+    else {
+        return false;
+    };
+    let ReturnType::Type(_, result) = &sig.output else {
+        return false;
+    };
+    receiver.to_token_stream().to_string() == "& mut self"
+        && *source.ty == syn::parse_quote!(&str)
+        && *args.ty == syn::parse_quote!(&[Value])
+        && **result == syn::parse_quote!(Result<Value, DataError>)
+        && sig.asyncness.is_none()
+        && sig.unsafety.is_none()
+        && sig.constness.is_none()
+        && sig.abi.is_none()
+        && sig.variadic.is_none()
+        && sig.generics.params.is_empty()
+        && sig.generics.where_clause.is_none()
+}
+
+fn project(
+    mut file: syn::File,
+    ty: &syn::Ident,
+    names: &BTreeSet<String>,
+) -> Result<String, Refusal> {
+    let source = names.first().expect("nonempty selection");
+    let mut selected = None;
+    let mut runner_import = false;
+    file.items.retain_mut(|item| {
+        if exact_export(item, "export") || exact_export(item, "export_draw")
+            || matches!(item, Item::Mod(module) if module.content.is_none())
+        {
+            return false;
+        }
+        if let Item::Use(import) = item {
+            if let UseTree::Path(root) = &import.tree {
+                if root.ident == "exact_runner" {
+                    runner_import = import.attrs.is_empty()
+                        && matches!(&*root.tree, UseTree::Group(group)
+                            if group.items.len() == 3 && group.items.iter().filter_map(|item| {
+                                match item {
+                                    UseTree::Name(name) => Some(name.ident.to_string()),
+                                    _ => None,
+                                }
+                            }).collect::<BTreeSet<_>>() == ["DataError", "DataSource", "Value"]
+                                .into_iter().map(str::to_owned).collect());
+                    return false;
+                }
+            }
+        }
+        if let Item::Impl(implementation) = item {
+            if implementation.trait_.as_ref().is_some_and(|(_, path, _)| path.is_ident("DataSource"))
+                && matches!(&*implementation.self_ty, syn::Type::Path(path) if path.path.is_ident(ty))
+            {
+                if selected.is_some() {
+                    runner_import = false;
+                }
+                selected = Some(implementation.clone());
+                return false;
+            }
+        }
+        true
+    });
+    let implementation = selected.filter(|_| runner_import).ok_or_else(|| {
+        dispatch(
+            source,
+            "Expected a DataSource implementation over exact_runner's Value and DataError",
+        )
+    })?;
+    if implementation
+        .attrs
+        .iter()
+        .any(|a| !a.path().is_ident("doc"))
+    {
+        return Err(dispatch(
+            source,
+            "Expected an unconditional data implementation",
+        ));
+    }
+    let mut methods = implementation.items.into_iter();
+    let mut query = None;
+    for method in &mut methods {
+        let ImplItem::Fn(method) = method else {
+            return Err(dispatch(
+                source,
+                "Expected a value-only query implementation",
+            ));
+        };
+        match method.sig.ident.to_string().as_str() {
+            "query" if query.is_none() => query = Some(method),
+            "app_id" | "canvas_surfaces" | "draw_2d" => {}
+            other => return Err(dispatch(source, &format!(
+                "{other} is outside value-only dispatch and can take a store snapshot or return host requests"
+            ))),
+        }
+    }
+    let mut query = query.filter(signature).ok_or_else(|| {
+        dispatch(
+            source,
+            "Query must take only a source and arguments and return a plan Value",
+        )
+    })?;
+    if query.attrs.iter().any(|a| !a.path().is_ident("doc")) {
+        return Err(dispatch(source, "Expected an unconditional query"));
+    }
+    let [FnArg::Receiver(_), FnArg::Typed(parameter), _] =
+        &query.sig.inputs.iter().collect::<Vec<_>>()[..]
+    else {
+        unreachable!("checked query signature")
+    };
+    let [Stmt::Expr(Expr::Match(body), None)] = query.block.stmts.as_mut_slice() else {
+        return Err(dispatch(source, "Query must match its source parameter"));
+    };
+    if body.expr.to_token_stream().to_string() != parameter.pat.to_token_stream().to_string() {
+        return Err(dispatch(source, "Query must match its source parameter"));
+    }
+    let mut found = BTreeSet::new();
+    let mut fallback = 0;
+    let original = std::mem::take(&mut body.arms);
+    for arm in original {
+        match &arm.pat {
+            Pat::Lit(literal) if arm.guard.is_none() => {
+                let syn::Lit::Str(name) = &literal.lit else {
+                    return Err(dispatch(source, "Expected source-name string arms"));
+                };
+                if names.contains(&name.value()) {
+                    if !found.insert(name.value()) {
+                        return Err(dispatch(&name.value(), "Query repeats the source name"));
+                    }
+                    body.arms.push(arm);
+                }
+            }
+            Pat::Ident(_) | Pat::Wild(_) if arm.guard.is_none() => {
+                fallback += 1;
+                body.arms.push(arm);
+            }
+            _ => {
+                return Err(dispatch(
+                    source,
+                    "Expected source-name arms and one unconditional fallback",
+                ))
+            }
+        }
+    }
+    if let Some(missing) = names.difference(&found).next() {
+        return Err(dispatch(missing, "No checked query arm serves this source"));
+    }
+    if fallback != 1 {
+        return Err(dispatch(source, "Expected one query fallback"));
+    }
+    let attrs = file.attrs;
+    let items = file.items;
+    Ok(quote! {
+        #(#attrs)*
+        use exact_plan::Value;
+        #[allow(dead_code)]
+        #[derive(Debug)]
+        enum DataError {
+            BadArguments(String),
+            Unavailable(String),
+            UnknownSource(String),
+        }
+        #(#items)*
+        impl #ty { #query }
+        pub(super) struct SourceData(#ty);
+        impl SourceData {
+            pub(super) fn query(&mut self, name: &str, args: &[Value]) -> Result<Value, String> {
+                self.0.query(name, args).map_err(|error| format!("{error:?}"))
+            }
+        }
+        pub(super) fn source_data() -> SourceData { SourceData(#ty) }
+    }
+    .to_string())
+}
+
+pub fn build(
+    app: &Path,
+    package: &str,
+    names: &BTreeSet<String>,
+    work: &Work,
+) -> Result<Vec<u8>, Refusal> {
+    use sha2::{Digest, Sha256};
+    let (source, edition) = package_selection(app, package, names)?;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let plan = std::env::var_os("EXACT_WEB_BAKE_PLAN")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root.join("plan"))
+        .canonicalize()
+        .map_err(build_error)?;
+    let target = std::env::var_os("EXACT_WEB_BAKE_TARGET").map(PathBuf::from);
+    let scratch = tempfile::tempdir().map_err(build_error)?;
+    let directory = scratch.path();
+    let mut build_key = Sha256::new();
+    build_key.update(edition.as_bytes());
+    build_key.update(include_bytes!("wasm_abi.rs"));
+    build_key.update(source.as_bytes());
+    let hash = format!("{:x}", build_key.finalize());
+    let crate_name = format!("exact_bake_{}", &hash[..32]);
+    let manifest = format!(
+        r#"[workspace]
+[package]
+name = {crate_name:?}
+version = "0.0.0"
+edition = {edition:?}
+
+[lib]
+path = "module.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+exact-plan = {{ path = {plan:?} }}
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+"#
+    );
+    fs::write(directory.join("Cargo.toml"), manifest).map_err(build_error)?;
+    fs::copy(
+        root.join("rust-toolchain.toml"),
+        directory.join("rust-toolchain.toml"),
+    )
+    .map_err(build_error)?;
+    fs::write(directory.join("selected.rs"), source).map_err(build_error)?;
+    fs::write(
+        directory.join("module.rs"),
+        concat!(
+            "mod selected; use selected::{source_data, SourceData};\n",
+            include_str!("wasm_abi.rs")
+        ),
+    )
+    .map_err(build_error)?;
+    let target = target.unwrap_or_else(|| root.join("target/web-bake"));
+    let target = std::path::absolute(target).map_err(build_error)?;
+    run(Command::new("cargo")
+        .current_dir(directory)
+        .args([
+            "build",
+            "--release",
+            "--target",
+            "wasm32-unknown-unknown",
+            "--target-dir",
+        ])
+        .arg(&target)
+        .env("CARGO_INCREMENTAL", "0")
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        .env("RUSTFLAGS", "-C link-arg=--max-memory=67108864"))?;
+    let path = target
+        .join("wasm32-unknown-unknown/release")
+        .join(format!("{crate_name}.wasm"));
+    work.built();
+    fs::read(path).map_err(build_error)
+}

@@ -286,3 +286,237 @@ fn app_data_projects_settled_status_and_leaves_authored_text_alone() {
         assert!(html.contains("export function countLetters"));
     }
 }
+
+fn rust_fixture(app: &Path) {
+    copy_fixture(app, RESOURCE);
+    for path in ["rust", "rust/src"] {
+        fs::create_dir(app.join(path)).unwrap();
+    }
+    let file = "rust/src/lib.rs";
+    fs::copy(fixture().join(file), app.join(file)).unwrap();
+    let package = fixture().join("rust");
+    let manifest = fs::read_to_string(package.join("Cargo.toml")).unwrap();
+    let mut manifest: toml::Table = manifest.parse().unwrap();
+    for (_, row) in manifest["dependencies"].as_table_mut().unwrap().iter_mut() {
+        let path = package
+            .join(row["path"].as_str().unwrap())
+            .canonicalize()
+            .unwrap();
+        row.as_table_mut()
+            .unwrap()
+            .insert("path".into(), path.to_str().unwrap().into());
+    }
+    fs::write(app.join("rust/Cargo.toml"), manifest.to_string()).unwrap();
+    fs::copy(fixture().join("app.rust.json"), app.join("app.json")).unwrap();
+    fs::remove_file(app.join("app.ts")).unwrap();
+}
+
+#[test]
+#[ignore = "requires the optional exact-web-bake executable"]
+fn rust_app_data_publishes_the_typescript_content_in_both_modes() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("data");
+    rust_fixture(&app);
+    // Keep the app identity and source offsets equal for development HTML.
+    for development in [false, true] {
+        let mode = usize::from(development);
+        let ts = temp.path().join(format!("ts-{mode}"));
+        let wasm = temp.path().join(format!("wasm-{mode}"));
+        let reference = publish(fixture(), &ts, development);
+        assert_eq!(reference.exit_code, 0, "{:?}", reference.findings);
+        let result = publish(&app, &wasm, development);
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        for file in ["index.html", "404.html", "answer/index.html"] {
+            let expected = fs::read(ts.join(file)).unwrap();
+            assert_eq!(fs::read(wasm.join(file)).unwrap(), expected, "{file}");
+        }
+        let receipt = &result.receipt.input["app_data_wasm_sha256"];
+        assert_eq!(receipt.as_str().map(str::len), Some(64), "{receipt}");
+        if !development {
+            assert!(!fs::read_to_string(wasm.join("answer/index.html"))
+                .unwrap()
+                .contains("<script"));
+        }
+    }
+}
+
+fn replace_one(text: &str, anchor: &str, replacement: &str) -> String {
+    assert_eq!(text.matches(anchor).count(), 1, "anchor {anchor:?}");
+    text.replacen(anchor, replacement, 1)
+}
+
+#[test]
+#[ignore = "requires the optional exact-web-bake executable"]
+fn seeded_rust_app_data_refuses_requests_snapshots_history_and_type_mismatch() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("data");
+    rust_fixture(&app);
+    let source = app.join("rust/src/lib.rs");
+    let entry = app.join("app.contract");
+    let original_rust = fs::read_to_string(&source).unwrap();
+    let original_contract = fs::read_to_string(&entry).unwrap();
+    let implementation = "impl DataSource for Letters {";
+    let answer = |store: &str, body: &str| {
+        format!(
+            "{implementation}\nfn answer(&mut self, {store}: &mut exact_runner::Store, _source: &str, _args: &[Value]) -> Result<exact_runner::request::Answer, DataError> {{ {body} }}"
+        )
+    };
+    let request = replace_one(
+        &original_rust,
+        implementation,
+        &answer(
+            "_store",
+            "Ok(exact_runner::request::Answer::Later(exact_runner::request::Request::get(\"https://example.test/rows\")))",
+        ),
+    );
+    let snapshot = replace_one(
+        &original_rust,
+        implementation,
+        &answer(
+            "store",
+            "Ok(Value::Number(if store.get(\"seen\").is_some() { 1.0 } else { 0.0 }).into())",
+        ),
+    );
+    let counter = replace_one(
+        &original_rust,
+        "count(args, 97)",
+        "{ use std::sync::atomic::{AtomicU32, Ordering}; static PRIVATE: AtomicU32 = AtomicU32::new(0); Ok(Value::Number(f64::from(PRIVATE.fetch_add(1, Ordering::Relaxed)))) }",
+    );
+    for (name, rust, shape, id, reason) in [
+        (
+            "makeRequest",
+            request.as_str(),
+            "number",
+            "web.rust-bake-dispatch",
+            "return host requests",
+        ),
+        (
+            "readSnapshot",
+            snapshot.as_str(),
+            "number",
+            "web.rust-bake-dispatch",
+            "take a store snapshot",
+        ),
+        (
+            "privateCounter",
+            counter.as_str(),
+            "number",
+            "web.rust-bake-history",
+            "Fresh and retained instance replies differ",
+        ),
+        (
+            "wrongType",
+            original_rust.as_str(),
+            "string",
+            "web.rust-bake-type",
+            "does not conform",
+        ),
+    ] {
+        fs::write(&source, replace_one(rust, "countLetters", name)).unwrap();
+        let declaration = format!("resource answer = {name}(\"aaaaaabc\") as shape {shape}");
+        fs::write(
+            &entry,
+            replace_one(&original_contract, RESOURCE, &declaration),
+        )
+        .unwrap();
+        for development in [false, true] {
+            let out = temp.path().join("refused");
+            let result = publish(&app, &out, development);
+            refused(&result, id, &format!("App source {name}:"), &out);
+            assert!(
+                result.findings.iter().any(|d| d.message.contains(reason)),
+                "{:?}",
+                result.findings
+            );
+            println!("{id}: {}", result.findings[0].message);
+        }
+    }
+
+    fs::write(&entry, &original_contract).unwrap();
+    fs::write(&source, &original_rust).unwrap();
+    let out = temp.path().join("kept");
+    let original = publish(&app, &out, false);
+    assert_eq!(original.exit_code, 0, "{:?}", original.findings);
+    let files = ["answer/index.html", "index.html", "404.html"];
+    let before = files.map(|name| fs::read(out.join(name)).unwrap());
+    fs::write(&source, counter).unwrap();
+    let refused = publish(&app, &out, false);
+    assert!(refused
+        .findings
+        .iter()
+        .any(|d| d.id == "web.rust-bake-history"));
+    assert_eq!(files.map(|name| fs::read(out.join(name)).unwrap()), before);
+
+    fs::write(&source, &original_rust).unwrap();
+    let aborted = publish(&app, &out, false);
+    assert!(aborted
+        .findings
+        .iter()
+        .any(|d| d.message.contains("Output already exists")));
+    assert_eq!(files.map(|name| fs::read(out.join(name)).unwrap()), before);
+}
+
+#[test]
+#[ignore = "exports actual Rust publications for the browser check"]
+fn rust_app_data_exports_browser_publications() {
+    let root = std::path::PathBuf::from(std::env::var_os("EXACT_APP_DATA_PRODUCT").unwrap());
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("data");
+    rust_fixture(&app);
+    for (mode, development) in [("release", false), ("development", true)] {
+        let result = publish(&app, &root.join(mode), development);
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    }
+}
+
+#[test]
+fn seeded_literal_bake_matches_the_runner_plan_bytes() {
+    let plan = contract::compile_path(&fixture().join("app.contract")).unwrap();
+    let mut source = super::Count::read("countLetters", MODULE.as_bytes()).unwrap();
+    let original = contract::bake(plan.clone(), source.clone()).unwrap();
+    let replacement = super::seed_literals(plan, &mut source, vec![super::Value::str("aaaaaabc")])
+        .unwrap()
+        .finish()
+        .unwrap();
+    assert_eq!(replacement.encode(), original.encode());
+    let wrong = super::Value::str("bbbb");
+    let resource = &replacement.resources[0];
+    assert_ne!(
+        replacement.bytes(resource.initial_args),
+        super::Value::list(vec![wrong]).to_bytes()
+    );
+}
+
+#[test]
+#[ignore = "requires the optional exact-web-bake executable"]
+fn rust_app_data_second_export_matches_the_same_typescript_form() {
+    let temp = tempfile::tempdir().unwrap();
+    let ts = temp.path().join("ts");
+    let rust = temp.path().join("wasm");
+    let declaration = replace_one(RESOURCE, "countLetters", "countOtherLetters");
+    copy_fixture(&ts, &declaration);
+    let module = replace_one(MODULE, "countLetters", "countOtherLetters");
+    fs::write(ts.join("app.ts"), replace_one(&module, "=== 97", "=== 98")).unwrap();
+    rust_fixture(&rust);
+    let entry = fs::read_to_string(rust.join("app.contract")).unwrap();
+    fs::write(
+        rust.join("app.contract"),
+        replace_one(&entry, RESOURCE, &declaration),
+    )
+    .unwrap();
+    for development in [false, true] {
+        let directory = temp.path().join(usize::from(development).to_string());
+        let left = directory.join("ts");
+        let right = directory.join("rust");
+        for (app, out) in [(&ts, &left), (&rust, &right)] {
+            let result = publish(app, out, development);
+            assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        }
+        let html = fs::read_to_string(left.join("answer/index.html")).unwrap();
+        assert!(answer_is(&html, 1));
+        assert_eq!(
+            fs::read_to_string(right.join("answer/index.html")).unwrap(),
+            html
+        );
+    }
+}

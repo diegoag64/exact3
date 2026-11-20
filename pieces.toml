@@ -311,6 +311,7 @@ grow = [
   [16, "Use the cold entry’s selected writers to keep a disabled timer out of documents that cannot arm it."],
   [-4, "Keep the fragment operand analysis with its only route caller."],
   [10, "Format the cold handoff and timer proof at the pinned Rust edition."],
+  [498, "Select and fold known Rust app-data answers through the optional evaluator, bind their Wasm digest, and share first-frame validation with the source-free runner."],
   [78, "Release cold press handlers at handoff and collect pressable reader and element links while projecting the document."],
   [536, "Lower primary pointer comparisons to first-paint CSS and select a coalesced subscription for executable reads. The web piece has 18975 counted source lines."],
   [15, "Include unread validating derives in the router dependency check for cold entry."],
@@ -1347,3 +1348,11 @@ grow = [
   [1, "The store's options gain the bound of a run's page cache, and the session leaves it at its default"],
   [8, "The worker reads its allowance after a reply only when its last read is a second old (INTERFACE.md, Sequencing): the constant with its reason, the time of the last read, and the rule in the reply's tail"],
 ]
+
+[[piece]]
+path = "toolchain/web-bake"
+check = "cargo test -p exact-web-bake"
+seeded = "cargo test -p exact-web-bake seeded_"
+interface = "toolchain/web-bake/INTERFACE.md"
+ceiling = 900
+grow = []

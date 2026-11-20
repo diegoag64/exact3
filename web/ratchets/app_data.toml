@@ -1,4 +1,5 @@
-# All three documents. The answer adds no script; the quiet route and fallback
+# All three documents for either checked data language. The answer adds no script.
+# The quiet route and fallback
 # compare byte-for-byte with the source-free publication.
 [app_data]
 script = 0

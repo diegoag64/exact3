@@ -93,6 +93,7 @@ members = [
     "textflow",
     "toolchain",
     "toolchain/api",
+    "toolchain/web-bake",
     "vector",
     "web",
     "web/tests/routes",
