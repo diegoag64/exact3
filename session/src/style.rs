@@ -123,6 +123,10 @@ pub(super) fn read_trace(
     property: &str,
 ) -> Result<StyleTrace, Diagnostic> {
     match host {
+        None if subject.selected.is_some() => match subject.engine_read(client, Some(property))? {
+            Hosted::StyleTrace(trace) => Ok(trace),
+            answer => Err(other(answer)),
+        },
         None => ask(
             client,
             Op::StyleTrace {

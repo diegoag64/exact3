@@ -113,6 +113,7 @@ impl Interim {
     }
 
     fn act(&mut self, record: Record) -> Done<Answered> {
+        let published = matches!(&record, Record::PublishedSite(_));
         Ok(match record {
             Record::Build => {
                 return Err(explained(
@@ -201,7 +202,7 @@ impl Interim {
                     self.about.refusal(record.verb().expect("selection verb")),
                 ));
             }
-            Record::Inspect(id) => {
+            Record::Inspect(id) | Record::PublishedSite(id) => {
                 let node = self.target(&id)?;
                 let asked = (
                     self.ask(Question::Site { node })?,
@@ -212,7 +213,17 @@ impl Interim {
                 };
                 let file = files.get(site.source.file as usize).cloned();
                 let file = file.ok_or_else(other)?;
-                Answered::Inspected { file, site }
+                if published {
+                    let sources = exact_session::authored::Sources::read(&self.copy)
+                        .map_err(|error| explained(ids::SESSION_REFUSED, error))?;
+                    Answered::PublishedSite {
+                        file,
+                        site,
+                        source_revision: sources.revision().into(),
+                    }
+                } else {
+                    Answered::Inspected { file, site }
+                }
             }
             Record::Mounted(sites) => {
                 Answered::Mounted(said!(self, Op::Mounted(sites), Said::Mounted))

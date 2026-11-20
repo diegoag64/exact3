@@ -127,11 +127,11 @@ pub enum Record {
     },
     /// Where the first node with this test id came from.
     Inspect(String),
+    PublishedSite(String),
     SelectNode(selection::Candidate),
-    /// Read the node number from the same presentation as the selection answer.
+    /// Read a node only while its presentation and mounted identity still match.
     Selected {
-        node: u32,
-        presented: u64,
+        expected: selection::PresentedNode,
         property: Option<String>,
     },
     /// Every node presented now that one of these plan sites made: `lookup`'s answer.
@@ -201,7 +201,7 @@ impl Record {
             Record::State(_) => "wait",
             Record::Requests => "requests",
             Record::Reply { .. } => "answer",
-            Record::Inspect(_) => "inspect",
+            Record::Inspect(_) | Record::PublishedSite(_) => "inspect",
             Record::SelectNode(_) => "select",
             Record::Selected { property: None, .. } => "inspect",
             Record::Selected { .. } => "style",
@@ -268,7 +268,13 @@ pub enum Answered {
         file: String,
         site: Site,
     },
+    PublishedSite {
+        file: String,
+        site: Site,
+        source_revision: String,
+    },
     SelectionRead(Result<selection::Found, selection::Absence>),
+    SelectionStale(selection::StaleSelection),
     /// The nodes presented now that the asked plan sites made, in tree order.
     Mounted(Vec<exact_engine_api::Mounted>),
     /// A token edit applied, and how.

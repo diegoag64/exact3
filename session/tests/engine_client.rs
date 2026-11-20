@@ -824,3 +824,113 @@ fn source_and_design_edit_replay_keep_the_capability_of_a_retained_release() {
         Verdict::Accepted
     );
 }
+
+fn selection_app(name: &str, source: &str) -> (Scratch, Client) {
+    let scratch = Scratch::new(name);
+    let path = scratch.0.join("app.contract");
+    std::fs::write(path, source).unwrap();
+    let dir = scratch.0.join("session");
+    let hosts = exact_session::Hosts::default();
+    let unused = std::sync::Arc::new(|_: &std::path::Path| unreachable!("the app has no calls"));
+    assert!(matches!(
+        exact_session::start_app(&dir, &scratch.0, hosts, unused),
+        Ok(exact_session::Started::New(_))
+    ));
+    let client = Client::connect(&dir).unwrap();
+    (scratch, client)
+}
+
+fn select(
+    client: &Client,
+    query: exact_session::api::selection::Query,
+) -> exact_session::api::selection::Selected {
+    use exact_session::api::selection::Selection;
+    let answer = client.call(Op::Selection { host: None, query });
+    let Ok(Answer::Selection(Ok(Selection::Mounted(found)))) = answer else {
+        panic!("{answer:?}");
+    };
+    found
+}
+
+#[test]
+fn a_selected_engine_read_refuses_a_reused_node_number() {
+    use exact_session::api::selection::{PresentedNode, Query, Target};
+    let (app, mut client) = selection_app(
+        "selected-race",
+        "component App\n  view\n    column\n      text \"A\" testId=\"a\"\n      text \"B\" testId=\"b\"\n",
+    );
+    client.open("/").unwrap();
+    let found = select(&client, Query::Select(Target::TestId("a".into())));
+    let expected = PresentedNode {
+        node: found.node.node.unwrap(),
+        site: found.node.site,
+        keys: found.node.keys.unwrap(),
+        presented: found.presented_revision,
+        source_revision: found.source_revision,
+    };
+    let read = |property: Option<&str>| Op::Selected {
+        expected: expected.clone(),
+        property: property.map(str::to_owned),
+    };
+    assert!(matches!(
+        client.call(read(None)),
+        Ok(Answer::Selected(Ok(_)))
+    ));
+    assert!(matches!(
+        client.call(read(Some("text_color"))),
+        Ok(Answer::Selected(Ok(_)))
+    ));
+    std::fs::write(
+        app.0.join("app.contract"),
+        "component App\n  view\n    column\n      text \"B\" testId=\"b\"\n",
+    )
+    .unwrap();
+    assert!(matches!(
+        client.call(Op::Reopen(client.checkpoint())),
+        Ok(Answer::Url(_))
+    ));
+    let current = select(&client, Query::Select(Target::TestId("b".into())));
+    assert!(
+        expected.matches(&current.node),
+        "the new declaration reuses the mounted node, site and keys"
+    );
+    let seeded = client
+        .call(Op::Sync(Question::Site {
+            node: expected.node,
+        }))
+        .unwrap();
+    assert!(
+        matches!(seeded, Answer::Answered(Answered::Site(site)) if site.source.start == current.place.start)
+    );
+    for property in [None, Some("text_color")] {
+        let result = client.call(read(property));
+        assert!(
+            matches!(result, Ok(Answer::Selected(Err(error))) if error.contains("presentation changed"))
+        );
+    }
+}
+
+#[test]
+fn replay_preserves_the_presented_revision_of_a_selection() {
+    use exact_engine_api::Acknowledgement;
+    use exact_session::api::selection::{Query, Target};
+    let (_app, mut client) = selection_app(
+        "selected-replay",
+        "component App\n  view\n    text \"A\" testId=\"a\"\n",
+    );
+    client.open("/").unwrap();
+    let revision = client.take_revision().unwrap().unwrap();
+    let header = revision.header;
+    let ack = Acknowledgement::new(header.session, header.revision, header.generation);
+    assert_eq!(client.acknowledge(ack), Verdict::Accepted);
+    let selected = select(&client, Query::Select(Target::TestId("a".into())));
+    assert!(selected.presented_revision > 0);
+    assert_eq!(selected.presented_revision, header.revision);
+    let checkpoint = client.checkpoint();
+    assert!(matches!(
+        client.call(Op::Reopen(checkpoint)),
+        Ok(Answer::Url(_))
+    ));
+    let replayed = select(&client, Query::Current);
+    assert_eq!(replayed, selected);
+}

@@ -589,35 +589,39 @@ pub fn back(request: &Request) -> Outcome {
     })
 }
 
-/// The texts under the first node with the request's test id, on its host or the engine.
-fn shown(r: &Request, client: &Client) -> Result<Vec<String>, Diagnostic> {
-    let Some(host) = r.host else {
-        if r.target.is_none() {
-            let read = ask(client, Op::Screen, pick!(Answer::Screen, value => value))?;
-            return read.map_err(|e| explained(ids::SESSION_REFUSED, e));
-        }
-        let node = find(client, target(r))?;
-        return texts(sync(client, Question::Text { node })?);
-    };
-    match on(client, host, Record::Texts(target(r).into()))? {
-        // A host answers no texts when no node has the test id.
-        Hosted::Texts(t) if t.is_empty() && r.target.is_some() => {
-            let message = format!("no node has test id `{}`", target(r));
-            Err(explained(ids::SESSION_NO_TARGET, message))
-        }
-        Hosted::Texts(texts) => Ok(texts),
-        answered => Err(other(answered)),
-    }
-}
-
 pub fn show(request: &Request) -> Outcome {
     use crate::api::selection::{Absence, Query, Selection};
     run(request, |r, client| {
-        let texts = shown(r, client)?;
+        let missing = || {
+            explained(
+                ids::SESSION_NO_TARGET,
+                format!("no node has test id `{}`", target(r)),
+            )
+        };
+        let (texts, selected) = if let Some(host) = r.host {
+            let Hosted::Texts(texts) = on(client, host, Record::Texts(target(r).into()))? else {
+                return Err(internal("the host did not answer its texts"));
+            };
+            if texts.is_empty() && r.target.is_some() {
+                return Err(missing());
+            }
+            let selected = (host != "ios")
+                .then(|| selection::ask_selection(r, client, Query::Current))
+                .transpose()?;
+            (texts, selected)
+        } else {
+            let (texts, selected) = ask(
+                client,
+                Op::Show(r.target.clone()),
+                pick!(Answer::Shown, shown => shown),
+            )?
+            .map_err(|error| explained(ids::SESSION_REFUSED, error))?
+            .ok_or_else(missing)?;
+            (texts, Some(selected))
+        };
         let mut text = format!("{}\n", texts.join("\n"));
         let mut result = json!({ "target": target(r), "texts": texts });
-        if r.host != Some("ios") {
-            let selected = selection::ask_selection(r, client, Query::Current)?;
+        if let Some(selected) = selected {
             if selected
                 != (Selection::Absent {
                     reason: Absence::Unselected,
@@ -769,11 +773,26 @@ pub fn wait(request: &Request) -> Outcome {
 pub fn inspect(request: &Request) -> Outcome {
     run(request, |r, client| {
         let subject = selection::subject(r, client)?;
-        subject.check_source(&r.cwd)?;
-        let (file, site) = lookup::site(r, client, &subject)?;
-        let source = std::fs::read_to_string(r.cwd.join(&file)).unwrap_or_default();
+        let selected_sources = subject.source(&r.cwd)?;
+        let (file, site, published_sources) = lookup::site(r, client, &subject)?;
+        let sources = selected_sources.or(published_sources);
+        let source = if let Some(sources) = &sources {
+            sources.text(&file).map(str::to_owned).ok_or_else(|| {
+                explained(
+                    ids::SESSION_REFUSED,
+                    format!("{file}: the inspected source is unavailable; reopen the app"),
+                )
+            })?
+        } else {
+            std::fs::read_to_string(r.cwd.join(&file)).unwrap_or_default()
+        };
         let range = site.source.start as usize..site.source.end as usize;
-        let text = source.get(range).unwrap_or_default();
+        let text = source.get(range).ok_or_else(|| {
+            explained(
+                ids::SESSION_REFUSED,
+                format!("{file}: the inspected range is unavailable; reopen the app"),
+            )
+        })?;
         let token = |(p, t): &(String, String)| json!({ "property": p, "token": t });
         let tokens: Vec<Value> = site.tokens.iter().map(token).collect();
         let (place, styles) = lookup::inspection(r, client, &file, &site, &subject)?;

@@ -147,7 +147,8 @@ pub(crate) struct State<E: Engine> {
     pub(super) app: Option<PathBuf>,
     source: Option<(Vec<u8>, Vec<u8>)>,
     selection: selection::History,
-    source_revision: Option<Result<String, String>>,
+    authored: Option<Result<crate::authored::Sources, String>>,
+    source_shifts: Vec<(usize, crate::authored::Shift)>,
     #[cfg(test)]
     ignore_cursor: bool,
     /// `digests[n]`: of the journal's first `n` entries, how many moved the session, and
@@ -208,7 +209,8 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             app: app.map(Path::to_path_buf),
             source: None,
             selection: Default::default(),
-            source_revision: app.map(exact_session_host::revision),
+            authored: app.map(crate::authored::Sources::read),
+            source_shifts: vec![],
             #[cfg(test)]
             ignore_cursor: false,
             digests,
@@ -245,7 +247,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
     }
 
     fn checkpoint_at(&self, n: usize, cursor: usize) -> String {
-        let count = self.selection.through((n, cursor));
+        let count = self.selection.before((n, cursor));
         self.selection
             .checkpoint(self.checkpoint_parts(n, cursor), count)
     }
@@ -299,8 +301,17 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         let mut reply = None;
         let answer = match op {
             Op::Selection { query, .. } => return Ok(Answer::Selection(self.select(query))),
+            Op::Selected { expected, property } => {
+                return Ok(Answer::Selected(
+                    self.read_selected(&expected, property.as_deref()),
+                ))
+            }
+            Op::PublishedSite(target) => {
+                return Ok(Answer::PublishedSite(self.published_site(target)))
+            }
             Op::State(read) => Answer::State(self.read_state(&read)),
             Op::Screen => Answer::Screen(self.engine.screen()),
+            Op::Show(target) => return Ok(Answer::Shown(self.show(target))),
             Op::Post(event) => Answer::Verdict(self.engine.post(event)),
             Op::Input(event) => Answer::Verdict(match self.engine.post(event) {
                 Verdict::Queued => self.engine.run(),
@@ -383,7 +394,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         let edited = edit && matches!(answer, Answer::Answered(_));
         if let (true, Some(file), Some(path)) = (edited, file, &self.design) {
             self.kept = Some((self.kept.take().map_or(file, |k| k.0), read(path)));
-            self.source_revision = self.app.as_deref().map(exact_session_host::revision);
+            self.authored = self.app.as_deref().map(crate::authored::Sources::read);
         }
         // A refused edit wrote nothing, and is not an event of the checkpoint.
         if let Some(op) = host.filter(|_| edited || !edit) {
@@ -721,13 +732,18 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             Ok(edit) => edit,
             Err(r) => return refused(matches!(r, crate::edit::Refusal::Target(_)), r.message()),
         };
+        let range = crate::authored::Shift::range(&edit.before, edit.at);
+        let shift = crate::authored::Shift::new("app.contract", &edit.before, &edit.after, range);
         let kept = self.source.clone();
         let before = edit.before.into_bytes();
         let opened = kept.as_ref().map_or(before.clone(), |k| k.0.clone());
         self.source = Some((opened, before));
         self.between.push((self.journal.len(), op.clone()));
         match self.restored(self.journal.len(), self.between.len(), None) {
-            Ok(_) => Ok(Answer::StyleSet(Ok(edit.diff))),
+            Ok(_) => {
+                self.source_shifts.push((self.between.len(), shift));
+                Ok(Answer::StyleSet(Ok(edit.diff)))
+            }
             Err(r) => {
                 self.between.pop();
                 self.source = kept;
@@ -767,7 +783,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         restore: Option<&str>,
     ) -> Result<Answer, Refused> {
         let not = |message: String| Refused::new(Code::NotReproduced, message);
-        let (fresh, mut books) = self.replay(n, cursor).map_err(not)?;
+        let (fresh, mut books, seen) = self.replay(n, cursor).map_err(not)?;
         let (was, now) = (self.engine.turns(0), fresh.turns(0));
         let (prefix, suffix) = was.split_at(n.min(was.len()));
         let changed = "; the app or the engine changed since";
@@ -833,10 +849,11 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         self.shown = self.scene();
         self.journal.truncate(n);
         self.between.truncate(cursor);
-        self.source_revision = self.app.as_deref().map(exact_session_host::revision);
+        self.source_shifts.retain(|(at, _)| *at <= cursor);
+        self.authored = self.app.as_deref().map(crate::authored::Sources::read);
         self.digests.truncate(n + 1);
         self.revisions.truncate(n);
-        self.seen = self.revisions.last().copied().unwrap_or_default();
+        self.seen = seen;
         (self.work, self.cancelled) = (self.books.outstanding(), vec![]);
         self.epoch += 1;
         let calls = self
@@ -852,19 +869,26 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         }
         Ok(Answer::Url(self.engine.url()))
     }
-    fn replay(&self, n: usize, cursor: usize) -> Result<(E, Books<E::Capability>), String> {
+    fn replay(
+        &self,
+        n: usize,
+        cursor: usize,
+    ) -> Result<(E, Books<E::Capability>, Revisions), String> {
         #[cfg(test)]
         let cursor = if self.ignore_cursor {
             self.between.len()
         } else {
             cursor
         };
-        let (mut engine, mut books) = ((self.make)()?, Books::new());
+        let (mut engine, mut books, mut seen) =
+            ((self.make)()?, Books::new(), Revisions::default());
         for i in 0..=n {
             for (_, op) in self.between[..cursor].iter().filter(|(at, _)| *at == i) {
                 match op {
                     Op::TakeRevision => {
-                        engine.take_revision()?;
+                        if let Some(revision) = engine.take_revision()? {
+                            seen.engine = revision.header.revision;
+                        }
                     }
                     Op::Resize(v) => {
                         engine.resize(*v);
@@ -873,7 +897,9 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                         engine.refuse(*a);
                     }
                     Op::Acknowledge(a) => {
-                        engine.acknowledge(*a);
+                        if engine.acknowledge(*a) == Verdict::Accepted {
+                            seen.presented = a.revision;
+                        }
                     }
                     Op::Sync(edit) => {
                         engine
@@ -912,7 +938,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             }
             books.take(&mut engine, None);
         }
-        Ok((engine, books))
+        Ok((engine, books, seen))
     }
     pub(super) fn check_state_schema(
         &mut self,

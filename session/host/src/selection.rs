@@ -28,7 +28,22 @@ pub enum Query {
 #[serde(rename_all = "snake_case")]
 pub enum Candidate {
     Target(Target),
-    Site(Mount),
+    Site(Identity),
+}
+
+/// The authored identity held across presentations and checkpoints.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Identity {
+    pub place: Place,
+    pub revision: String,
+    pub keys: Vec<String>,
+    pub anchor: Option<(String, String)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Stale {
+    #[serde(rename = "selection.stale")]
+    Declaration,
 }
 
 /// The candidate as found in one presented revision.
@@ -38,6 +53,8 @@ pub struct Found {
     pub file: String,
     pub site: Site,
     pub source_revision: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<Identity>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,6 +63,7 @@ pub enum Absence {
     Unselected,
     NotMounted,
     Ambiguous,
+    ForeignPublication,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,6 +71,41 @@ pub struct Place {
     pub file: String,
     pub start: u32,
     pub end: u32,
+}
+
+impl Place {
+    pub fn at(file: String, site: &Site) -> Self {
+        Self {
+            file,
+            start: site.source.start,
+            end: site.source.end,
+        }
+    }
+}
+
+impl Found {
+    pub fn place(&self) -> Place {
+        Place::at(self.file.clone(), &self.site)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StaleSelection {
+    pub reason: Stale,
+    pub file: String,
+    pub from_revision: String,
+    pub to_revision: String,
+}
+
+impl StaleSelection {
+    pub fn new(identity: &Identity, revision: &str) -> Self {
+        Self {
+            reason: Stale::Declaration,
+            file: identity.place.file.clone(),
+            from_revision: identity.revision.clone(),
+            to_revision: revision.into(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,11 +116,30 @@ pub struct Selected {
     pub presented_revision: u64,
 }
 
+/// The presentation that a follow-up inspection or style read must still see.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PresentedNode {
+    pub node: u32,
+    pub site: u64,
+    pub keys: Vec<String>,
+    pub presented: u64,
+    pub source_revision: String,
+}
+
+impl PresentedNode {
+    pub fn matches(&self, node: &Mounted) -> bool {
+        node.node == Some(self.node)
+            && node.site == self.site
+            && node.keys.as_ref() == Some(&self.keys)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Selection {
     Mounted(Selected),
     Absent { reason: Absence },
+    Stale(StaleSelection),
 }
 
 impl std::fmt::Display for Mount {
@@ -76,19 +148,18 @@ impl std::fmt::Display for Mount {
     }
 }
 
-impl Candidate {
+impl Target {
     pub fn matches(&self, node: &Mounted) -> bool {
         match self {
-            Self::Target(Target::TestId(id)) => node.test_id.as_ref() == Some(id),
-            Self::Target(Target::Node(number)) => node.node == Some(*number),
-            Self::Target(Target::Point(_)) => false,
-            Self::Site(mount) => node.site == mount.site && node.keys.as_ref() == Some(&mount.keys),
+            Self::TestId(id) => node.test_id.as_ref() == Some(id),
+            Self::Node(number) => node.node == Some(*number),
+            Self::Point(_) => false,
         }
     }
 }
 
 impl Query {
-    pub fn candidate(&self, selected: Option<&Mount>) -> Option<Candidate> {
+    pub fn candidate(&self, selected: Option<&Identity>) -> Option<Candidate> {
         match self {
             Self::Select(target) => Some(Candidate::Target(target.clone())),
             Self::Current => selected.cloned().map(Candidate::Site),
@@ -97,19 +168,16 @@ impl Query {
     }
 
     /// The journal receives a change only after the carrier has answered.
-    pub fn change(&self, selection: &Selection, current: Option<&Mount>) -> Option<Option<Mount>> {
-        let change = match (self, selection) {
-            (Self::Select(_), Selection::Mounted(selected)) => Some(Some(Mount {
-                site: selected.node.site,
-                keys: selected
-                    .node
-                    .keys
-                    .clone()
-                    .expect("a selected node has row keys"),
-            })),
-            (Self::Deselect, _) => Some(None),
-            _ => None,
-        }?;
+    pub fn change(
+        &self,
+        identity: Option<Identity>,
+        current: Option<&Identity>,
+    ) -> Option<Option<Identity>> {
+        let change = match self {
+            Self::Select(_) => Some(identity?),
+            Self::Deselect => None,
+            Self::Current => return None,
+        };
         (change.as_ref() != current).then_some(change)
     }
 }
@@ -125,6 +193,7 @@ impl Selection {
                 file,
                 site,
                 source_revision,
+                ..
             }) => {
                 if node.node.is_none() || node.keys.is_none() {
                     return Err(
@@ -133,11 +202,7 @@ impl Selection {
                 }
                 Ok(Self::Mounted(Selected {
                     node,
-                    place: Place {
-                        file,
-                        start: site.source.start,
-                        end: site.source.end,
-                    },
+                    place: Place::at(file, &site),
                     source_revision,
                     presented_revision,
                 }))

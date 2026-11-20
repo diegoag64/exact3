@@ -19,6 +19,8 @@ macro_rules! pick {
     }};
 }
 
+#[doc(hidden)]
+pub mod authored;
 mod board;
 #[cfg(test)]
 mod calls_tests;

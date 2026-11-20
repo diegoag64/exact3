@@ -125,7 +125,7 @@ export async function measuredEdit(app, env, browser, id, property, value) {
 export async function inStarter(dir, env, definition, visit, prepare) {
   const app = join(dir, 'forma-starter');
   cpSync(join(root, 'apps/forma-starter'), app, { recursive: true });
-  if (prepare) writeFileSync(join(app, 'app.contract'), prepare(source(app)));
+  if (prepare) writeFileSync(join(app, 'app.contract'), prepare(source(app), app));
   let browser;
   try {
     passed(await command(app, env, 'open', 'web', '/'));

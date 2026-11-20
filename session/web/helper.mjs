@@ -141,20 +141,23 @@ async function selectNode(candidate){
     if(document.body?.sessionHost!==host)return null;
     const at=host.selectionRevision();
     if(at.applied!==at.presented)return null;
-    const reading=host.selectionNode(${JSON.stringify(candidate)});
-    if(reading.Ok)reading.Ok.source_revision=self.exactSessionDocument===${JSON.stringify(documentId)}?
-      ${JSON.stringify(candidate.source_revision)}:${JSON.stringify(launchRevision)};
+    const candidate=${JSON.stringify(candidate)};
+    const live=self.exactSessionDocument===${JSON.stringify(documentId)};
+    const located=live?candidate.site?.here:candidate.site?.launched;
+    if(located?.Err)return {at,result:{Ok:{selection_stale:located.Err}}};
+    const site=located&&{place:located.Ok,keys:candidate.site.keys};
+    const reading=host.selectionNode({target:candidate.target,site});
+    if(reading.Ok)reading.Ok.source_revision=live?candidate.source_revision:${JSON.stringify(launchRevision)};
     return {at,result:{Ok:{selection_read:reading}}};
   })()`);
   if(!picked)throw Error('The selected presentation changed; wait for it to present and try select again');
   return picked;
 }
-function readSelected(host,{node,presented,property}){
+function readSelected(host,{expected,property},revision){
   const at=host.selectionRevision();
-  if(at.applied!==presented||at.presented!==presented)
+  if(at.applied!==expected.presented||at.presented!==expected.presented||revision!==expected.source_revision)
     throw Error('The presentation changed while reading the selection; read it again');
-  return property===null?{inspected:host.inspectNode(node)}:
-    {style_trace:host.styleTrace('node '+node,property)};
+  return host.readSelected(expected,property);
 }
 async function act(record){
   const [op,value]=typeof record==='string'?[record,undefined]:Object.entries(record)[0];
@@ -210,8 +213,15 @@ async function act(record){
       await call('Page.navigateToHistoryEntry',{entryId:previous.id});
       break;
     }
-    case 'selected': return evaluate(`(${readSelected})(${surface},${JSON.stringify(value)})`);
+    case 'selected': return evaluate(`(${readSelected})(${surface},${JSON.stringify(value)},
+      self.exactSessionDocument===${JSON.stringify(documentId)}?
+        ${JSON.stringify(value.source_revision)}:${JSON.stringify(launchRevision)})`);
     case 'inspect': return {inspected:await evaluate(`${surface}.inspect(${JSON.stringify(value)})`)};
+    case 'published_site': return evaluate(`({
+      published_site:{...${surface}.inspect(${JSON.stringify(value.id)}),
+        source_revision:self.exactSessionDocument===${JSON.stringify(documentId)}?
+          ${JSON.stringify(value.source_revision)}:${JSON.stringify(launchRevision)}}
+    })`);
     case 'state': return {state:await evaluate(`${surface}.state(${JSON.stringify(value)})`)};
     case 'mounted': return {mounted:await evaluate(`${surface}.mounted(${JSON.stringify(value)})`)};
     case 'texts': return {texts:await evaluate(value?`${surface}.texts(${JSON.stringify(value)})`:`(()=>{const out=[];function walk(n){if(n.nodeType===Node.TEXT_NODE){if(n.textContent.trim())out.push(n.textContent);}else if(n.nodeType===Node.ELEMENT_NODE&&!['SCRIPT','STYLE','TEMPLATE'].includes(n.tagName)){if(n.inert||n.hidden||getComputedStyle(n).display==='none')return;if('value' in n)out.push(String(n.value));for(const child of n.childNodes)walk(child);}}walk(document.body);return out;})()`)};

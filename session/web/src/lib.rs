@@ -1,5 +1,7 @@
 //! A page and its byte-stream carrier, owned by one session (LLP 1172.025 A2a, A7).
 #![forbid(unsafe_code)]
+use exact_session::authored::{Shift, Sources};
+use exact_session_host::selection::Candidate as SelectionCandidate;
 use exact_session_host::{About, Answer, Answered, Diagnostic, Host, Record, Revisions};
 use std::io::{BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -16,6 +18,9 @@ pub struct Web {
     output: BufReader<ChildStdout>,
     dir: PathBuf,
     design: exact_static_web::Design,
+    sources: Sources,
+    launched_sources: Sources,
+    shifts: Vec<Shift>,
     current_design: String,
     launched_design: String,
     at: Revisions,
@@ -24,7 +29,7 @@ pub struct Web {
 }
 enum Candidate<'a> {
     Replay,
-    Source(String, Option<exact_session_host::CheckedStyle<'a>>),
+    Source(exact_session_host::CheckedStyle<'a>),
     Design(exact_session_host::CheckedToken<'a>),
 }
 
@@ -49,13 +54,18 @@ impl Web {
         Self::start(app, scratch, session_id, &helper)
     }
     fn start(app: &Path, scratch: &Path, session_id: &str, helper: &Path) -> Result<Self, String> {
-        let mut design = exact_static_web::Design::read_session(app)?;
-        let current_design = match std::fs::read_to_string(app.join("app.forma")) {
-            Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(e) => return Err(e.to_string()),
-        };
+        let sources = Sources::read(app)?;
+        let source = sources
+            .text("app.contract")
+            .ok_or("Read the launched source; restore app.contract")?;
+        let current_design = sources.app_design()?;
         let launched_design = current_design.clone();
+        let mut design = exact_static_web::Design::read_session(
+            sources.root().to_owned(),
+            source.to_owned(),
+            current_design.clone(),
+            sources.local_imports()?,
+        );
         let source_revision =
             exact_session_host::revision_of(current_design.as_bytes(), design.source().as_bytes());
         if session_id.is_empty()
@@ -101,7 +111,7 @@ impl Web {
             .arg(helper)
             .arg(&dir)
             .arg(session_id)
-            .arg(&source_revision)
+            .arg(sources.revision())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -133,6 +143,9 @@ impl Web {
             output,
             dir,
             design,
+            launched_sources: sources.clone(),
+            shifts: Vec::new(),
+            sources,
             current_design,
             launched_design,
             at: Revisions::default(),
@@ -181,8 +194,36 @@ impl Web {
                 .flatten()
         };
         let mut wire = serde_json::to_value(record).map_err(|e| e.to_string())?;
-        if matches!(record, Record::SelectNode(_)) {
-            wire["select_node"]["source_revision"] = serde_json::json!(self.about.design);
+        if let Record::PublishedSite(id) = record {
+            wire["published_site"] =
+                serde_json::json!({"id": id, "source_revision": self.sources.revision()});
+        }
+        if matches!(record, Record::Selected { .. }) {
+            wire["selected"]["source_revision"] = serde_json::json!(self.sources.revision());
+        }
+        if let Record::SelectNode(candidate) = record {
+            let wire = &mut wire["select_node"];
+            wire["source_revision"] = serde_json::json!(self.sources.revision());
+            if let SelectionCandidate::Site(identity) = candidate {
+                let mut here = identity.clone();
+                let mut launched = identity.clone();
+                let here = self
+                    .shifts
+                    .iter()
+                    .try_for_each(|shift| shift.apply(&mut here))
+                    .and_then(|()| self.sources.resolve(&here));
+                let launched = self
+                    .shifts
+                    .iter()
+                    .rev()
+                    .try_for_each(|shift| shift.revert(&mut launched))
+                    .and_then(|()| self.launched_sources.resolve(&launched));
+                wire["site"] = serde_json::json!({
+                    "keys": identity.keys,
+                    "here": here,
+                    "launched": launched,
+                });
+            }
         }
         let (mut design, mut source) = (None, None);
         let mut publication = None;
@@ -204,16 +245,29 @@ impl Web {
             wire["set_token"]["publication"] = std::mem::take(&mut checked.table);
             design = Some(checked);
         }
-        if let Candidate::Source(text, checked) = &mut candidate {
+        if let Candidate::Source(write) = &candidate {
+            let path = &write.compiled.path;
+            let file = self
+                .sources
+                .name_at(path)
+                .ok_or("The edited file is outside this publication; reopen the page")?;
+            let input_file = path
+                .strip_prefix(self.design.app())
+                .unwrap_or(path)
+                .to_string_lossy();
             let input =
-                exact_session_host::BuildInput::changed("app.contract", self.design.source(), text);
-            let mut checked = self.design.prepare_checked_source_edit(
-                std::mem::take(text),
-                checked.as_ref().map(|source| source.compiled),
-            )?;
+                exact_session_host::BuildInput::changed(&input_file, write.before, write.after);
+            let mut checked = self
+                .design
+                .prepare_checked_source_edit(write.after.to_owned(), Some(write.compiled))?;
             publication = Some((build::key(&checked.table["inputs_sha256"])?, input));
             wire["set_style"]["publication"] = std::mem::take(&mut checked.table);
-            source = Some(checked);
+            source = Some((
+                checked,
+                file.to_owned(),
+                write.after,
+                Shift::new(file, write.before, write.after, write.range),
+            ));
         }
         let transport = stage();
         let mut line = serde_json::to_vec(&wire).map_err(|e| e.to_string())?;
@@ -225,10 +279,10 @@ impl Web {
                 serde_json::json!({"bytes":line.len()}),
             );
         }
-        let claim = match candidate {
+        let claim = match &candidate {
             Candidate::Design(write) => Some(write.claim),
-            Candidate::Source(_, Some(write)) => Some(write.claim),
-            Candidate::Replay | Candidate::Source(_, None) => None,
+            Candidate::Source(write) => Some(write.claim),
+            Candidate::Replay => None,
         };
         if claim.is_some_and(|claim| !claim()) {
             return Ok(exact_session_host::superseded_edit(
@@ -255,8 +309,33 @@ impl Web {
         if let Some(error) = reply["error"].as_str() {
             return Err(error.into());
         }
-        let answer: Answer =
+        let mut answer: Answer =
             serde_json::from_value(reply).map_err(|e| format!("Web answer: {e}"))?;
+        if let (
+            Record::SelectNode(SelectionCandidate::Target(_)),
+            Ok(Answered::SelectionRead(Ok(found))),
+        ) = (record, &mut answer.result)
+        {
+            let sources = if found.source_revision == self.sources.revision() {
+                &self.sources
+            } else if found.source_revision == self.launched_sources.revision() {
+                &self.launched_sources
+            } else {
+                return Err("the page supplied an unknown source revision; reopen it".into());
+            };
+            found.identity = sources.identity(
+                found.place(),
+                found
+                    .node
+                    .keys
+                    .clone()
+                    .ok_or("the node has no row keys; reopen the page")?,
+                found.node.test_id.as_deref(),
+            );
+            if found.identity.is_none() {
+                return Err("the declaration's source is absent; reopen the app".into());
+            }
+        }
         if matches!(
             answer.result,
             Ok(Answered::StyleSet(_) | Answered::TokenSet(_))
@@ -268,10 +347,14 @@ impl Web {
                     let checked = design.ok_or("the token edit carries no checked design")?;
                     let text = checked.design.clone();
                     self.design.accept_token_edit(checked)?;
+                    self.sources.accept("app.forma", &text);
                     self.current_design = text;
                 } else {
-                    self.design
-                        .accept_source(source.ok_or("the style edit carries no checked source")?)?;
+                    let (checked, file, text, shift) =
+                        source.ok_or("the style edit carries no checked source")?;
+                    self.design.accept_source(checked)?;
+                    self.sources.accept(&file, text);
+                    self.shifts.push(shift);
                 }
                 build::edited(&mut self.build, key, input);
                 Ok::<_, String>(())
@@ -299,6 +382,8 @@ impl Web {
             }];
             self.opened = false;
             self.design.reset();
+            self.sources = self.launched_sources.clone();
+            self.shifts.clear();
             self.current_design = self.launched_design.clone();
         }
         if !matches!(record, Record::SelectNode(_)) {
@@ -361,6 +446,7 @@ impl Host for Web {
             value,
         } = &record
         {
+            let beginning = exact_static_web::edit_timing::start();
             let overlays = self.design.source_overlays();
             let edit = match exact_session::edit::locate_in(
                 self.design.app(),
@@ -379,6 +465,13 @@ impl Host for Web {
                     return self.refused(id, r.message().into());
                 }
             };
+            if beginning.is_some() {
+                exact_static_web::edit_timing::finish(
+                    beginning,
+                    "locate source literal",
+                    serde_json::json!({"source_bytes":edit.after.len()}),
+                );
+            }
             let compiled = self
                 .design
                 .with_held_design(|| exact_session::edit::mapped(&edit));
@@ -388,14 +481,15 @@ impl Host for Web {
                     return self.refused(exact_diag::ids::SESSION_REFUSED, error.to_string())
                 }
             };
-            return self.answer_style(
+            return self.answer_edit(
                 record,
-                exact_session_host::CheckedStyle {
+                Candidate::Source(exact_session_host::CheckedStyle {
                     before: &edit.before,
                     after: &edit.after,
                     compiled: &compiled,
+                    range: Shift::range(&edit.before, edit.at),
                     claim: &|| true,
-                },
+                }),
             );
         }
         self.answer_edit(record, Candidate::Replay)
@@ -418,7 +512,7 @@ impl exact_session_host::InPlaceStyle for Web {
                 "set-style",
             );
         }
-        self.answer_style(record, source)
+        self.answer_edit(record, Candidate::Source(source))
     }
 
     fn send_token(
@@ -433,26 +527,6 @@ impl exact_session_host::InPlaceStyle for Web {
     }
 }
 impl Web {
-    fn answer_style(
-        &mut self,
-        record: Record,
-        source: exact_session_host::CheckedStyle<'_>,
-    ) -> Answer {
-        let path = &source.compiled.path;
-        let file = path
-            .strip_prefix(self.design.app())
-            .unwrap_or(path)
-            .to_string_lossy();
-        let input = exact_session_host::BuildInput::changed(&file, source.before, source.after);
-        let answer = self.answer_edit(
-            record,
-            Candidate::Source(source.after.to_owned(), Some(source)),
-        );
-        if matches!(answer.result, Ok(Answered::StyleSet(_))) {
-            self.build.steps[0].inputs = input.into_iter().collect();
-        }
-        answer
-    }
     fn answer_edit(&mut self, record: Record, candidate: Candidate<'_>) -> Answer {
         match self.exchange(&record, candidate) {
             Ok(answer) => {
@@ -475,11 +549,13 @@ impl Web {
                 }
                 answer
             }
-            Err(error) if matches!(record, Record::Selected { .. }) => self.refused_for(
-                exact_diag::ids::SESSION_REFUSED,
-                error,
-                record.verb().expect("selected reader verb"),
-            ),
+            Err(error) if matches!(record, Record::PublishedSite(_) | Record::Selected { .. }) => {
+                self.refused_for(
+                    exact_diag::ids::SESSION_REFUSED,
+                    error,
+                    record.verb().expect("selected reader verb"),
+                )
+            }
             Err(error) => self.refused(
                 if matches!(
                     record,

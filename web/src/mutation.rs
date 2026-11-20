@@ -339,7 +339,14 @@ pub(crate) fn script(
             ),
             (
                 "adopt-site",
-                if development {
+                if census.session_selection {
+                    concat!(
+                        "if(node.localName!==row.tag||node.dataset.testid!==row.attrs['data-testid'])hostAdoptionAgrees=false;",
+                        "if(row.attrs['data-site']!==undefined){",
+                        "if(hostAdoptionAgrees)node.dataset.site=row.attrs['data-site'];",
+                        "if(node._hostStyleOwner===undefined)node._hostStyleOwner=hostStyleOwner;}"
+                    )
+                } else if development {
                     concat!(
                         "if(node.localName!==row.tag||node.dataset.testid!==row.attrs['data-testid'])hostAdoptionAgrees=false;",
                         "if(hostAdoptionAgrees){if(row.attrs['data-site']!==undefined)node.dataset.site=row.attrs['data-site'];}"

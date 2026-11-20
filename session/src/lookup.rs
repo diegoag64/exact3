@@ -10,30 +10,42 @@ pub(super) fn site(
     r: &Request,
     client: &Client,
     subject: &selection::Subject,
-) -> Result<(String, Site), Diagnostic> {
+) -> Result<(String, Site, Option<crate::authored::Sources>), Diagnostic> {
     match r.host {
+        Some("web") if r.target.is_some() => match on(
+            client,
+            "web",
+            Record::PublishedSite(subject.address.clone()),
+        )? {
+            Hosted::PublishedSite {
+                file,
+                site,
+                source_revision,
+            } => {
+                let sources = selection::snapshot(&r.cwd, &file, &source_revision)?;
+                Ok((file, site, Some(sources)))
+            }
+            other => Err(super::other(other)),
+        },
         Some(host) => match on(client, host, subject.host_read(None))? {
-            Hosted::Inspected { file, site } => Ok((file, site)),
+            Hosted::Inspected { file, site } => Ok((file, site, None)),
             other => Err(super::other(other)),
         },
         None => {
-            let node = match r.target {
-                Some(_) => find(client, &subject.address)?,
-                None => subject
-                    .address
-                    .strip_prefix("node ")
-                    .and_then(|n| n.parse().ok())
-                    .ok_or_else(|| internal("selected node number is invalid"))?,
-            };
-            let Answered::Site(site) = sync(client, Question::Site { node })? else {
-                return Err(internal("the node answered no site"));
-            };
-            let files = texts(sync(client, Question::Sources)?)?;
-            let file = files
-                .get(site.source.file as usize)
-                .cloned()
-                .ok_or_else(|| failure("the site's source is absent; reopen the app"))?;
-            Ok((file, site))
+            if r.target.is_some() {
+                let (file, site, revision) = ask(
+                    client,
+                    Op::PublishedSite(subject.address.clone()),
+                    pick!(Answer::PublishedSite, site => site),
+                )?
+                .map_err(|error| explained(ids::SESSION_NO_TARGET, error))?;
+                let sources = selection::snapshot(&r.cwd, &file, &revision)?;
+                return Ok((file, site, Some(sources)));
+            }
+            match subject.engine_read(client, None)? {
+                Hosted::Inspected { file, site } => Ok((file, site, None)),
+                other => Err(super::other(other)),
+            }
         }
     }
 }
@@ -61,7 +73,7 @@ pub fn provenance(request: &Request) -> Outcome {
         let nodes = match parsed {
             Some((col, line, file)) => table.nodes_at(file, line, col),
             None => {
-                let (file, site) = site(r, client, &subject)?;
+                let (file, site, _) = site(r, client, &subject)?;
                 (0..nodes)
                     .filter_map(|id| {
                         let at = table.get(0, id as u64)?;

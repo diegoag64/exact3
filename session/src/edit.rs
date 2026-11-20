@@ -1,4 +1,5 @@
 //! Checked source edits (LLP 1172.020 E3, LLP 1172.025 A2a).
+use crate::authored::{test_ids, Sources};
 use contract_syntax::{Attr, Expr, File, Node, Span, VisitSpans};
 use std::{
     fs::{self, OpenOptions},
@@ -147,21 +148,11 @@ pub fn apply(
     property: &str,
     value: &str,
 ) -> Result<(String, Vec<String>), Refusal> {
-    apply_with_span(text, test_id, property, value).map(|(after, diff, _)| (after, diff))
-}
-
-/// Prepare the edit and return the literal range or insertion point.
-pub fn apply_with_span(
-    text: &str,
-    test_id: &str,
-    property: &str,
-    value: &str,
-) -> Result<(String, Vec<String>, contract_syntax::Span), Refusal> {
     let file = parse(text)?;
     let mut targets = Targets::default();
     targets.read(Path::new("app.contract"), &file, test_id);
     let (_, head) = targets.only(test_id)?;
-    apply_to(text, file, head, test_id, property, value)
+    apply_to(text, file, head, test_id, property, value).map(|(after, diff, _)| (after, diff))
 }
 
 fn parse(text: &str) -> Result<File, Refusal> {
@@ -184,15 +175,9 @@ struct Targets {
 
 impl Targets {
     fn read(&mut self, path: &Path, file: &File, id: &str) {
-        for node in nodes(file) {
-            let Node::Element { attrs, span, .. } = node else {
-                continue;
-            };
-            let Some(attr) = attrs.iter().find(|a| a.name == "testId" && a.written) else {
-                continue;
-            };
+        for (span, attr) in test_ids(file) {
             match &attr.value {
-                Expr::Str(value, _) if value == id => self.literal.push((path.into(), *span)),
+                Expr::Str(value, _) if value == id => self.literal.push((path.into(), span)),
                 Expr::Str(..) => {}
                 value if may_name(value, id) => self.computed.push((path.into(), attr.span)),
                 _ => {}
@@ -454,29 +439,18 @@ pub fn locate_in(
             )
         })
         .collect::<Vec<_>>();
-    let graph = contract::with_contract_texts(overlays.to_vec(), || contract::source_graph(&entry));
-    if let Some(error) = graph.errors.first() {
-        return Err(Refusal::Compile(format!(
-            "the source graph does not resolve: {error}"
-        )));
-    }
+    let graph = Sources::read_contracts(&app, &overlays)
+        .map_err(|error| Refusal::Compile(format!("the source graph does not resolve: {error}")))?;
     let mut files = std::collections::BTreeMap::new();
     let mut targets = Targets::default();
-    for source in graph.sources {
-        let path = source.path;
-        if path.extension().is_none_or(|ext| ext != "contract") || files.contains_key(&path) {
-            continue;
-        }
-        let before = match overlays.iter().find(|(file, _)| *file == path) {
-            Some((_, text)) => text.clone(),
-            None => fs::read_to_string(&path)
-                .map_err(|e| Refusal::Compile(format!("{}: {e}", path.display())))?,
-        };
-        let display = path.strip_prefix(&app).unwrap_or(&path);
-        let file = parse(&before)
+    for (_, path, before) in graph.contracts() {
+        let display = path.strip_prefix(&app).unwrap_or(path);
+        let before = before
+            .ok_or_else(|| Refusal::Compile(format!("{} is not UTF-8", display.display())))?;
+        let file = parse(before)
             .map_err(|e| Refusal::Compile(format!("{}: {}", display.display(), e.message())))?;
         targets.read(display, &file, test_id);
-        files.insert(path, (before, file));
+        files.insert(path.to_owned(), (before, file));
     }
     let (path, head) = targets.only(test_id)?;
     let path = app.join(path);
@@ -487,10 +461,10 @@ pub fn locate_in(
         )));
     }
     let (before, file) = files.remove(&path).expect("located source is in the graph");
-    let (after, diff, at) = apply_to(&before, file, head, test_id, property, value)?;
+    let (after, diff, at) = apply_to(before, file, head, test_id, property, value)?;
     Ok(Edit {
         path,
-        before,
+        before: before.to_owned(),
         after,
         diff,
         at,

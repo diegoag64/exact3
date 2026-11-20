@@ -562,3 +562,37 @@ fn a_wake_remembers_http_work_before_a_client_asks_for_it() {
         );
     }
 }
+
+#[test]
+fn selection_refusal_is_named_and_unsent() {
+    let hosts = Hosts::default().carrier(
+        "ios",
+        Arc::new(|_, _| {
+            let mut host = Staged::new();
+            host.about.host = "ios".into();
+            host.about.refuses.push("select".into());
+            Ok(Box::new(host))
+        }),
+    );
+    let dir = std::env::temp_dir().join(format!("exact-selection-refusal-{}", std::process::id()));
+    let mut running = Running::new(hosts, &dir, None, None);
+    let before = running.get("ios").unwrap().at;
+    let checkpoint = running.checkpoint("ios");
+    let query = Query::Select(exact_session_host::selection::Target::TestId(
+        "heading".into(),
+    ));
+    let Said::Host(refusal) = running.selection("ios", query).unwrap() else {
+        panic!("selection must return the host's named refusal");
+    };
+    let answer: Answer = serde_json::from_value(refusal).unwrap();
+    assert_eq!(answer.at, before);
+    let refusal = answer.result.unwrap_err();
+    assert_eq!(refusal.id, ids::CLI_HOST_UNSUPPORTED.name);
+    assert_eq!(refusal.message, "`select` does not run on `ios`");
+    let fix = serde_json::to_value(&refusal.fixes[0]).unwrap();
+    assert_eq!(
+        fix["action"]["argv"],
+        serde_json::json!(["exact", "help", "select"])
+    );
+    assert_eq!(running.checkpoint("ios"), checkpoint);
+}

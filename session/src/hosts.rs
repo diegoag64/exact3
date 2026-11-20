@@ -15,7 +15,7 @@
 //! it fresh. The host's directory, which the session keyed, goes once the host has closed.
 use crate::api::{self, Answer as Said, Code, Refused, Until};
 use exact_diag::{ids, Applicability, Diagnostic, Fix};
-use exact_session_host::selection::{Mount, Query, Selection};
+use exact_session_host::selection::{Identity, Query, Selection};
 use exact_session_host::{
     same_request, Answer, Answered, CapabilityInfo, CheckedStyle, CheckedToken, Completion, Host,
     Launched, Record, Reopened, ReplayCheck, ReplayPoint, Revisions, StyleAccepted, Work,
@@ -34,7 +34,7 @@ enum Sent {
     /// A completion to the request released `n`th since launch.
     Reply(usize, Completion),
     Carrier,
-    Selection(Option<Mount>),
+    Selection(Option<Identity>),
 }
 
 /// A host's URL and outstanding requests in release order. Equality ignores capabilities.
@@ -95,7 +95,7 @@ pub(crate) struct Held {
     released: Vec<CapabilityInfo>,
     /// The texts read under a test id after the journal's first `n` events.
     reads: Vec<(usize, String, Vec<String>)>,
-    selection: Vec<(usize, Option<Mount>)>,
+    selection: Vec<(usize, Option<Identity>)>,
 }
 
 impl Held {
@@ -536,6 +536,7 @@ impl Held {
                     before: &edit.before,
                     after: &edit.after,
                     compiled: &compiled,
+                    range: crate::authored::Shift::range(&edit.before, edit.at),
                     claim: &claim,
                 };
                 let taken = carrier.send_style(record.clone(), checked);
@@ -743,21 +744,44 @@ impl Running {
             ));
         };
         let current = held.selection.last().and_then(|(_, mount)| mount.as_ref());
+        let mut identity = None;
         let result = match query.candidate(current) {
             Some(candidate) => {
-                let answer = held.host.send(Record::SelectNode(candidate));
+                let answer = held.send(Record::SelectNode(candidate));
                 match answer.result {
-                    Ok(Answered::SelectionRead(found)) => {
+                    Ok(Answered::SelectionRead(mut found)) => {
+                        if let Ok(found) = &mut found {
+                            identity = found.identity.take();
+                        }
                         Selection::from_read(found, answer.at.presented)
                     }
+                    Ok(Answered::SelectionStale(stale)) => Ok(Selection::Stale(stale)),
                     Ok(other) => Err(format!("selection received {other:?}; reopen the host")),
+                    Err(error) if error.id == ids::CLI_HOST_UNSUPPORTED.name => {
+                        return serde_json::to_value(Answer {
+                            at: answer.at,
+                            result: Err(error),
+                        })
+                        .map(Said::Host)
+                        .map_err(|e| Refused::new(Code::Malformed, e.to_string()));
+                    }
                     Err(error) => Err(error.message),
                 }
             }
             None => Ok(Selection::unselected()),
         };
-        if let Ok(selected) = &result {
-            if let Some(change) = query.change(selected, current) {
+        if matches!(
+            (&query, &result),
+            (Query::Select(_), Ok(Selection::Mounted(_)))
+        ) && identity.is_none()
+        {
+            return Ok(Said::Selection(Err(
+                "the host supplied no authored identity; reopen the host and select again".into(),
+            )));
+        }
+        if result.is_ok() {
+            let current = held.selection.last().and_then(|(_, mount)| mount.as_ref());
+            if let Some(change) = query.change(identity, current) {
                 let reached = PointReached::Prior(held.reached_at(held.journal.len()));
                 held.publish(Sent::Selection(change.clone()), reached);
                 held.selection.push((held.journal.len(), change));

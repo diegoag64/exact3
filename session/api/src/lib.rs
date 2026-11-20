@@ -34,6 +34,11 @@ pub enum Op {
         property: String,
     },
     Design,
+    PublishedSite(String),
+    Selected {
+        expected: selection::PresentedNode,
+        property: Option<String>,
+    },
     Studio {
         op: exact_studio_api::Op,
         bounds: Option<exact_studio_api::Bounds>,
@@ -44,6 +49,7 @@ pub enum Op {
     /// The committed values of these root state paths, in the persisted text form.
     State(exact_session_host::StateRead),
     Screen,
+    Show(Option<String>),
     /// Deliver a completion through the capability it answers, as the work named it.
     Answer {
         capability: CapabilityInfo,
@@ -166,8 +172,11 @@ pub enum Answer {
     Studio(Result<exact_studio_api::Said, exact_studio_api::Refused>),
     StyleTrace(Result<exact_style_api::StyleTrace, String>),
     Design(String),
+    Selected(Result<exact_session_host::Answered, String>),
+    PublishedSite(Result<(String, exact_engine_api::Site, String), String>),
     State(Result<Vec<String>, String>),
     Screen(Result<Vec<String>, String>),
+    Shown(Result<Option<(Vec<String>, selection::Selection)>, String>),
     Handle(WorkHandle),
     Handles(Vec<WorkHandle>),
     OpenDone(OpenVerdict),

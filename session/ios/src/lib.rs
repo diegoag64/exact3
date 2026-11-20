@@ -173,7 +173,7 @@ impl Ios {
                 design,
                 host: "ios".into(),
                 platform: Some("ios".into()),
-                refuses: vec![],
+                refuses: vec!["select".into()],
             },
             device: Some(device),
             product,

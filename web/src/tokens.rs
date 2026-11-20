@@ -124,7 +124,16 @@ impl Design {
         };
         let source = std::fs::read_to_string(app.join("app.contract"))
             .map_err(|e| format!("Read the launched source: {e}; restore app.contract"))?;
-        Ok(Self {
+        Ok(Self::from_sources(app, source, current, imported))
+    }
+
+    fn from_sources(
+        app: PathBuf,
+        source: String,
+        current: String,
+        imported: Arc<BTreeMap<PathBuf, String>>,
+    ) -> Self {
+        Self {
             app,
             fragment: None,
             selection: false,
@@ -140,14 +149,19 @@ impl Design {
             launched_paint: None,
             #[cfg(test)]
             seed: Default::default(),
-        })
+        }
     }
     /// The resident browser's development publication admits session selection.
-    pub fn read_session(app: &Path) -> Result<Self, String> {
-        Ok(Self {
+    pub fn read_session(
+        app: PathBuf,
+        source: String,
+        design: String,
+        imported: BTreeMap<PathBuf, String>,
+    ) -> Self {
+        Self {
             selection: true,
-            ..Self::read(app)?
-        })
+            ..Self::from_sources(app, source, design, Arc::new(imported))
+        }
     }
     /// Read the design of a fragment published into this mount id.
     pub fn read_fragment(app: &Path, mount: &str) -> Result<Self, String> {

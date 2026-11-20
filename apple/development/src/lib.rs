@@ -176,8 +176,8 @@ impl Listener {
                     .and_then(|()| engine.state(&read.paths)),
                 )
             }
-            Record::SelectNode(_) | Record::Selected { .. } => {
-                return Err("selection reads require the session engine or web".into())
+            Record::SelectNode(_) | Record::Selected { .. } | Record::PublishedSite(_) => {
+                return Err("published sites and selection require engine or web".into())
             }
             Record::Mounted(sites) => Answered::Mounted(s.engine()?.engine.mounted(&sites)),
             Record::Revisions => Answered::Revisions,

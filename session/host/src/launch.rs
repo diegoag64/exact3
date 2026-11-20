@@ -27,6 +27,7 @@ pub struct CheckedStyle<'a> {
     pub before: &'a str,
     pub after: &'a str,
     pub compiled: &'a CompiledStyle,
+    pub range: [u32; 2],
     /// At the document boundary, claim publication if a newer value has not superseded it.
     pub claim: &'a dyn Fn() -> bool,
 }

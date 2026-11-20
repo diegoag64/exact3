@@ -14,13 +14,24 @@ function hostAddShift(shift){
     if(!last.delta)hostShifts.pop();
   }else hostShifts.push({...shift});
 }
+function hostMovePlace(place,boundary,delta){
+  if(place.start>=boundary)place.start+=delta;
+  place.end+=delta;
+}
+function hostUnshiftPlace(place){
+  const next={...place};
+  for(let i=hostShifts.length-1;i>=0;i--){
+    const {file,end,delta}=hostShifts[i],boundary=end+delta;
+    if(file===next.file&&next.end>=boundary)hostMovePlace(next,boundary,-delta);
+  }
+  return next;
+}
 function hostShiftRange(range,file=range.file){
   let next=range;
   for(const {file:source,end,line,column,delta}of hostShifts){
     if(source!==file||next.end<end)continue;
     if(next===range)next={...range};
-    if(next.start>=end)next.start+=delta;
-    next.end+=delta;
+    hostMovePlace(next,end,delta);
     if(next.line===line&&next.col>=column)next.col+=delta;
     if(next.end_line===line&&next.end_col>=column)next.end_col+=delta;
   }
@@ -93,9 +104,11 @@ r.sessionHost.setTokens=function(styles,sites,edit,css,dialSites){
     hostEditReceipt=edit;
   }
 };
-r.sessionHost.inspect=function(id){
-  const {file,site}=hostReadInspect.call(this,id);
+function hostInspectRange({file,site}){
   return {file,site:{...site,source:hostShiftRange(site.source,file)}};
+}
+r.sessionHost.inspect=function(id){
+  return hostInspectRange(hostReadInspect.call(this,id));
 };
 r.sessionHost.styleTrace=function(id,property){
   return hostShiftTrace(hostReadTrace.call(this,id,property));
