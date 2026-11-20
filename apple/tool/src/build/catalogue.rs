@@ -60,9 +60,16 @@ fn verify(directory: &Path, simulator: bool, expected: &str) -> Result<()> {
     )))
 }
 
+/// Under the hourly tier a catalogue is read by a unit that declares it and by its own
+/// publisher, which checks what it has just published.
+fn reads(publishes: Option<&str>, declared: bool, resource: &str) -> bool {
+    declared || publishes.is_none_or(|name| name == resource)
+}
+
 pub(super) fn read(simulator: bool) -> Result<PathBuf> {
     let (platform, _, resource) = names(simulator);
-    if std::env::var_os("EXACT_HOURLY_PUBLISHES").is_some() && !declared(resource) {
+    let publishes = std::env::var("EXACT_HOURLY_PUBLISHES").ok();
+    if !reads(publishes.as_deref(), declared(resource), resource) {
         return Err(Failure::environment(format!(
             "{platform} catalogue reader has no {resource} prerequisite; declare it in prebuilt"
         )));

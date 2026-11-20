@@ -22,3 +22,13 @@ fn catalogue_stamp_refuses_an_incomplete_or_different_publication() {
         fs::remove_file(stamp).unwrap();
     }
 }
+
+#[test]
+fn the_tier_admits_a_declared_reader_and_the_catalogue_s_own_publisher() {
+    let device = names(false).2;
+    assert!(reads(None, false, device));
+    assert!(reads(Some(""), true, device));
+    assert!(reads(Some(device), false, device));
+    assert!(!reads(Some(""), false, device));
+    assert!(!reads(Some(names(true).2), false, device));
+}

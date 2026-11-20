@@ -504,6 +504,7 @@ grow = [
   [1076, "Link and present selected Canvas 2D publications, witness recovery, and count listener and replay work."],
   [219, "Wake the selected queue, settle Canvas frames by name, initialise bounded UIKit backings, and advance sparse drawings."],
   [97, "Combine resident app calls and Canvas 2D publications, and admit named GPU surfaces as UIKit child containers"],
+  [4, "Let a catalogue's own publisher read what it has just published under the hourly tier."],
 ]
 # +21 buys shared Swift source/debug/object remapping and a strict generated-path ledger; Rust catalogue paths use the release wrapper.
 # +318 buys the accessibility presenter, linked only by use: Accessibility.swift and its
