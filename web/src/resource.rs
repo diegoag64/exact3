@@ -28,6 +28,7 @@ fn turns(plan: &Plan) -> bool {
         || props::live(plan)
         || crate::projection::nodes::controlled(plan)
         || crate::commands::enabled(plan)
+        || plan.facts.drawings.enabled()
         || crate::active::events::multiple(plan)
         || crate::active::events::hover(plan)
         || crate::admission::clock::enabled(plan)
@@ -364,6 +365,10 @@ fn nested(
         let mut declared = exact_kernel::StyleMask::EMPTY;
         for id in node.bindings.iter() {
             let b = plan.binding(id);
+            if props::native_focus_hint(&b) {
+                census.record(format!("binding {}", id.0), "script");
+                continue;
+            }
             let site = format!("binding:{}", id.0);
             let emitted = (|| -> Checked<()> {
                 if invalid_element && b.id == PropId::ImageSource as u16 {
@@ -725,6 +730,7 @@ fn nested(
         } else {
             format!("children:{}", {
                 let children = nested(plan, Some(NodesId(id as u32)), node.arm, census, scope)?;
+                let children = crate::drawing::children(plan, &node, id, scope, census, children);
                 let children = if tag == "select" {
                     format!("[{{tag:'option',key:'b{id}'+k,attrs:{{'data-control-blank':'',role:'none',hidden:'',disabled:''}},text:''}},...{children}]")
                 } else {
@@ -984,8 +990,18 @@ pub(crate) fn slots<'a>(plan: &'a Plan) -> &'a [u32] {
 fn reached(plan: &Plan) -> Vec<u32> {
     let mut reached = active::writable(plan).clone();
     reached.extend(plan.mutations.iter().map(|m| m.slot.0));
-    let mut codes = plan.bindings.iter().map(|b| b.expr).collect::<Vec<_>>();
+    let mut codes = plan
+        .bindings
+        .iter()
+        .filter(|b| !props::native_focus_hint(b))
+        .map(|b| b.expr)
+        .collect::<Vec<_>>();
     codes.extend(plan.regions.iter().flat_map(|r| [r.subject, r.key]));
+    codes.extend(
+        plan.nodes
+            .iter()
+            .flat_map(|n| crate::drawing::codes(plan, &n)),
+    );
     codes.extend(
         plan.derives
             .iter()

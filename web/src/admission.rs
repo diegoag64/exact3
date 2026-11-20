@@ -34,6 +34,10 @@ pub(crate) fn admit(
     if !live && (snapshot || !shadow_candidate) {
         admit_static(plan, map, app, census)?;
     }
+    let unsupported_surface = plan.nodes.iter().position(|n| {
+        n.surface.is_some()
+            && ((snapshot || census.fragment.is_some()) || !plan.facts.drawings.admits(plan, &n))
+    });
     let requirements = [
         (
             (snapshot || census.fragment.is_some()) && crate::commands::selected(plan).scheme,
@@ -60,12 +64,9 @@ pub(crate) fn admit(
         (!plan.sequences.is_empty(), "a sequence clock", None),
         (!plan.module_events.is_empty(), "a module event", None),
         (
-            !plan.surfaces.is_empty(),
+            unsupported_surface.is_some(),
             "a drawing surface",
-            plan.nodes
-                .iter()
-                .position(|n| n.surface == Some(exact_plan::SurfacesId(0)))
-                .map(Source::Node),
+            unsupported_surface.map(Source::Node),
         ),
         (
             !plan.looks.is_empty(),
@@ -98,10 +99,10 @@ pub(crate) fn admit_static(
 ) -> Result<(), Box<Diagnostic>> {
     for (site, node) in plan.nodes.iter().enumerate() {
         let active = !node.handlers.is_empty()
-            || node
-                .bindings
-                .iter()
-                .any(|id| crate::active::reads_state(plan, plan.binding(id).expr));
+            || node.bindings.iter().map(|id| plan.binding(id)).any(|b| {
+                !crate::projection::props::native_focus_hint(&b)
+                    && crate::active::reads_state(plan, b.expr)
+            });
         if active && repeated(plan, node.parent, node.arm) {
             let d = refusal(
                 crate::diagnostic::REPEATED,

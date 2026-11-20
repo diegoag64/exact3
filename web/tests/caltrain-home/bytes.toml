@@ -1,25 +1,29 @@
-# The scoped startup and declared-scroller recovery are counted in each routed document.
-# The release Home ceiling includes its selected local turn and timer.
+# Counted on the merged route session with the compact drawing launcher.
+
 [release."404.html"]
-raw = 290150
-brotli = 27270
+raw = 285686
+brotli = 26069
 
 [release."index.html"]
-raw = 284443
-brotli = 25668
+raw = 285649
+brotli = 26047
 
 [release."stations/index.html"]
-raw = 313055
-brotli = 27854
+raw = 308591
+brotli = 26678
 
 [development."404.html"]
-raw = 604053
-brotli = 41005
+raw = 599649
+brotli = 39758
 
 [development."index.html"]
-raw = 604016
-brotli = 40965
+raw = 599612
+brotli = 39732
 
 [development."stations/index.html"]
-raw = 626958
-brotli = 41430
+raw = 622554
+brotli = 40273
+
+[drawer]
+brotli = 2048
+home_growth = 400

@@ -223,6 +223,7 @@ pub(crate) fn project(
 ) -> Result<Page, Box<Diagnostic>> {
     let mut plan = crate::plan::Plan::new(runner.plan());
     plan.facts.development = census.development;
+    plan.facts.drawings = census.drawings.clone();
     plan.facts
         .authored_tab_keys
         .clone_from(&census.authored_tab_keys);
@@ -509,7 +510,13 @@ fn emit_checked(
         }
         return Ok(());
     }
-    let (tag, namespace) = nodes::element(node.node_type, node.props)
+    let drawing = plan.facts.drawings.admits(plan, &plan.node(site));
+    let kind = if drawing {
+        NodeType::View
+    } else {
+        node.node_type
+    };
+    let (tag, namespace) = nodes::element(kind, node.props)
         .map_err(|e| unsupported(format!("Node {} needs {e}", site.0)).range(range.clone()))?;
     let markup = crate::markup::content(plan, site.0 as usize).map_err(unsupported)?;
     let heading = heading_tag(node.props).map_err(|e| unsupported(e).range(range.clone()))?;

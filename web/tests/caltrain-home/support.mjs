@@ -19,7 +19,8 @@ export function serve(publication, compress = false) {
     async fetch(request) {
       const path = new URL(request.url).pathname;
       const [file, mime] = files.get(path) ?? (
-        /^\/regions\/[0-9a-f]{64}\.js$/.test(path) ? [path.slice(1), 'application/javascript'] : []
+        /^(\/regions\/[0-9a-f]{64}|\/drawers\/(?:[\w-]{22}|[0-9a-f]{64}))\.js$/.test(path) ? [path.slice(1), 'application/javascript'] :
+        /^\/drawers\/(?:[\w-]{22}\d+|[0-9a-f]{64})\.wasm$/.test(path) ? [path.slice(1), 'application/wasm'] : []
       );
       if (!file) return new Response(null, {status: 404});
       const asset = Bun.file(join(publication, file));
@@ -57,4 +58,31 @@ export async function interceptPublication(page, url, anchor, replacement) {
     if (pieces.length !== 2) throw Error('Expected exactly one seed anchor: ' + anchor);
     await route.fulfill({response, body: pieces.join(replacement)});
   });
+}
+
+export async function mobileProfile(page) {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Network.enable');
+  await cdp.send('Network.setCacheDisabled', {cacheDisabled:true});
+  await cdp.send('Emulation.setCPUThrottlingRate', {rate:4});
+  await cdp.send('Network.emulateNetworkConditions', {
+    offline:false, latency:150, downloadThroughput:200_000, uploadThroughput:93_750,
+    connectionType:'cellular3g',
+  });
+}
+
+export function drawClock() {
+  let now = 0, callback;
+  globalThis.exactClock = {
+    now: () => now,
+    set: next => { callback = next; return 1; },
+    clear: () => { callback = undefined; },
+  };
+  globalThis.tickDraw = elapsed => {
+    now = elapsed;
+    if (!callback) throw Error('No timer is armed');
+    const time = performance.now();
+    callback();
+    return performance.now()-time;
+  };
 }

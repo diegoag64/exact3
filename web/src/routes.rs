@@ -587,7 +587,6 @@ pub(crate) fn encoder(plan: &Plan, has_url_prelude: bool) -> &'static str {
         ""
     }
 }
-
 /// Whether a document's URL can differ from the one the build settled: a pattern with a parameter,
 /// the not-found page, a declared query or a location read. Any other stateless document ships no script.
 pub(crate) fn varies(plan: &Plan, sample: &str) -> bool {
@@ -601,6 +600,7 @@ pub(crate) fn stateful(plan: &Plan) -> bool {
         || visit_state(plan)
         || crate::admission::clock::enabled(plan)
         || joined(plan)
+        || plan.facts.drawings.enabled()
         || crate::window_mode::enabled(plan)
         || (!plan.handlers.is_empty()
             && plan.resources.len() == 1
@@ -695,6 +695,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
         }
         let mut selected = Plan::new(&lowered);
         selected.facts.development = census.development;
+        selected.facts.drawings = plan.facts.drawings.clone();
         selected.facts.route_inputs = route_inputs;
         selected.facts.live_shadow = plan.facts.live_shadow;
         selected.facts.viewport_bake = plan.facts.viewport_bake.clone();

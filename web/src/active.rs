@@ -32,6 +32,10 @@ impl Active {
         let mut marked = false;
         for id in node.bindings.iter() {
             let binding = plan.binding(id);
+            if crate::projection::props::native_focus_hint(&binding) {
+                census.record(format!("binding {}", id.0), "markup");
+                continue;
+            }
             // Static expressions need no translation. Unknown dynamic expressions refuse.
             let body = match lower(plan, binding.expr) {
                 Ok(body) => body,

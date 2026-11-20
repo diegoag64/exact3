@@ -1,0 +1,69 @@
+# Standalone rectangle drawers
+
+The document buffers the latest accepted view while the carrier loads.
+After a presented frame, the document requests the carrier and starts one
+streaming compilation for each module the latest accepted view needs.
+The carrier passes the compiled module to the worker when an attached
+surface needs a draw. A retired surface is discarded before packing or
+replay. The carrier holds the worker source, layout writer, geometry
+observer and reply stamps. The bundle address hashes the carrier and the
+ordered modules, which have numbered paths at that address.
+
+An app declares its drawer in `web_drawers` under its surface name, with an
+app-local Wasm path and positional argument shapes. The same declaration
+generates the browser's writer and Rust's borrowed argument layout. The
+artifact exports `memory`, `__heap_base`, `draw_layout() -> u32` and
+`draw_run(input_ptr, input_len, output_ptr) -> u32`. The layout identifier
+covers the ABI version and the positional shapes.
+
+The input begins with width, height and scale as three little-endian f64s.
+Numbers and booleans each occupy eight bytes. Text and lists occupy eight
+bytes containing an offset from the start of the input and a byte or element
+count. Record fields follow declaration order in consecutive cells. A list
+holds consecutive instances of its element layout. The Rust side borrows the
+input and lends out a typed slice for a list and a string slice for text.
+Each input buffer is bounded at 1 MiB.
+
+The output is at most three rectangle records. Each is four little-endian
+f64s, a packed RGBA u32 and a u32 operation (0 clear, 1 fill). The exported
+function returns the number of records. A trap refuses the call. The module
+uses a fixed memory and does not require an allocator or unwinder.
+
+An author of a second drawer declares, for example,
+`"args": [["r","n","b"],["l","s"]]`, compiles the generated layout with their
+Rust body, and reads `args.a0.f0`, `args.a0.f1` and the slice at `args.a1`.
+Supported scalars are number (`n`), text (`s`) and boolean (`b`).
+A flat positional record (`r`) or list (`l`) may contain those scalars,
+and a list may instead contain flat records. Nested lists, nested records,
+options and unknown shapes have named refusals identifying the argument.
+
+At startup with D drawing rows and M distinct attached module indices, the
+document makes at most D attachment checks, one carrier request, M module
+requests and M compilations. For the rest of the mount each module index
+is fetched and compiled at most once, including a failed load. Each loaded
+worker is created at most once. For an accepted turn with P patch rows and D drawing rows, the carrier
+performs P draw-presence checks and D argument comparisons. A comparison
+stops at an identical value and visits at most the cells of the submitted
+argument. Each changed visible canvas has one desired version. At most one
+request is in flight per canvas, with one newest pending version. A quiet
+turn, a refusal or a retired reply sends no draw for that input. Packing an
+accepted submission visits each occupied cell once and encodes its text
+once. Each result checks at most three commands before replay. All these
+bounds are independent of retained non-drawing rows. Retirement scans mounted
+drawing owners at most once per removal batch, and geometry observes only
+affected canvases or, for a scale change, mounted drawing owners.
+
+
+## Shared drawing body
+
+The Caltrain body accepts an exact-size iterator of borrowed station ids, the
+borrowed selected id, an iterator of departure times, the clock, the em size,
+logical width and height, and a callback taking a rectangle, packed RGBA and
+a fill flag. The fixture uses a fixed-capacity writer as that callback.
+
+The native door can keep its positional `Value` arguments. To share the source,
+its existing adapter can lend station ids and departure times to the body and
+translate each callback to the native recorder. The host test compiles the
+same body and checks its rectangles against the native door over twelve input
+sets. Keep the two adapters and put the drawing body beside the drawer's
+authored source when the interface owners adopt the typed path.

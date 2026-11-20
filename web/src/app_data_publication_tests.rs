@@ -409,7 +409,7 @@ fn seeded_rust_app_data_refuses_requests_snapshots_history_and_type_mismatch() {
             original_rust.as_str(),
             "string",
             "web.rust-bake-type",
-            "does not conform",
+            "string: a String was declared, and 6 answered",
         ),
     ] {
         fs::write(&source, replace_one(rust, "countLetters", name)).unwrap();

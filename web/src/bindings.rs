@@ -165,9 +165,10 @@ fn node_inputs<'a>(plan: &'a Plan<'_>, site: NodesId) -> impl Iterator<Item = Co
     bindings
         .iter()
         .map(|id| plan.binding(id))
-        .filter(|b| !crate::mode::pin(b))
+        .filter(|b| !crate::mode::pin(b) && !crate::projection::props::native_focus_hint(b))
         .map(|b| b.expr)
         .chain(crate::mode::inputs(plan, site))
+        .chain(crate::drawing::codes(plan, &plan.node(site)))
 }
 
 pub(crate) fn codes(

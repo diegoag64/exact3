@@ -158,6 +158,7 @@ pub(crate) const fn disposition(id: PropId) -> Disposition {
         P::SemanticTag => Element,
         P::NavigationKey => Route,
         P::NavigationBack => Inert("browser history owns Back; the native bar hint emits no element"),
+        P::FocusGuide => Inert("browser focus and activation own the web path; the native focus guide emits no element"),
         P::FontShorthand => Elsewhere("the compiler expands font shorthand into its style rows"),
         P::HeadCanonical | P::HeadDescription | P::HeadEdited | P::HeadImage | P::HeadRobots |
         P::HeadStatus | P::HeadTitle => Metadata("document metadata needs its supported head field projection"),
@@ -215,7 +216,7 @@ pub(crate) const fn disposition(id: PropId) -> Disposition {
         P::TargetX | P::TargetY | P::PreserveAlpha | P::SurfaceScale | P::DiffuseConstant |
         P::SpecularConstant | P::SpecularExponent | P::Azimuth | P::Elevation | P::LightX |
         P::LightY | P::LightZ | P::PointsAtX | P::PointsAtY | P::PointsAtZ |
-        P::LimitingConeAngle | P::GlassGroup | P::SymbolEffectValue | P::SharedElement | P::ReorderGroup | P::FocusGuide |
+        P::LimitingConeAngle | P::GlassGroup | P::SymbolEffectValue | P::SharedElement | P::ReorderGroup |
         P::MediaTitle | P::MediaArtist | P::MediaAlbum | P::MediaArtwork | P::SeekbackwardOffset |
         P::SeekforwardOffset | P::ColorSpace | P::ColorType | P::StatusBarStyle | P::StatusBarAnimation |
         P::IntersectMargin | P::ListRows |
@@ -243,6 +244,10 @@ pub(crate) fn editor_scope(control: bool, editable: bool) -> Result<(), String> 
         Ok(())
     }
 }
+pub(crate) fn native_focus_hint(binding: &exact_plan::BindingsRow) -> bool {
+    binding.kind == exact_plan::BindingKind::Prop && binding.id == PropId::FocusGuide as u16
+}
+
 pub(crate) fn omitted(id: PropId, value: &str) -> bool {
     match disposition(id) {
         Disposition::Attribute(_, Printer::Presence, _) => value == "false",

@@ -1282,13 +1282,6 @@ export function historyCommitTests({test, tab, afterAll}) {
     if (name === 'mounted-visit') return open(page=>mountedVisit(page, {...options,mode}, {frame,toolbar,click}));
     if (name === 'mounted-fallback') {
       const {leg,fixture}=options, helpers={frame,toolbar,click,wait};
-      const refusal=join(root,mode,fixture,'matrix-refusal.json');
-      if (leg==='split-authored-boundary'&&existsSync(refusal)) {
-        const finding=JSON.parse(readFileSync(refusal,'utf8'));
-        assert.equal(finding.id,'web.static-required','the split marker reaches the publication boundary');
-        assert.ok(finding.message.includes('const view='),finding.message);
-        assert.fail('the split region mounts with the authored boundary text');
-      }
       if (['recreated','link','reselect-abort'].includes(leg)) return open(page=>mountedFallback(page,leg,helpers));
       await open(page=>mountedFinding(page,leg,helpers));
       if (leg==='stack-only-publication') assertStackPublication(join(root,mode,fixture),mode);

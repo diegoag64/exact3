@@ -2,6 +2,8 @@
 mod home_data;
 #[path = "caltrain-home/home_parity.rs"]
 mod home_parity;
+#[path = "caltrain-home/map-body.rs"]
+mod map_body;
 #[path = "../../apps/caltrain/data/src/lib.rs"]
 mod timetable;
 
@@ -39,19 +41,164 @@ fn texts(runner: &Home, name: &str) -> Vec<String> {
     out
 }
 
+fn map_commands(runner: &mut Home, width: f64, height: f64, scale: f64) -> Value {
+    use exact_runner::{exact_canvas::list, runner::Geometry};
+    let view = node(runner, "line-map");
+    runner.set_canvas_geometry(
+        view,
+        Geometry {
+            width,
+            height,
+            scale,
+            ..Geometry::default()
+        },
+    );
+    runner.draw_canvases(&|id| id == view);
+    let mut commands = Vec::new();
+    for drawing in runner
+        .take_canvas_lists()
+        .into_iter()
+        .filter(|list| list.view == view)
+    {
+        for bytes in &drawing.lists {
+            commands.extend(list::records(bytes).unwrap().iter().map(|record| {
+                json!({"op":record.op.name(),"args":record.operands().collect::<Vec<_>>()})
+            }));
+        }
+    }
+    assert!(!commands.is_empty(), "headless runner draws the line map");
+    json!(commands)
+}
+
+#[test]
+fn typed_map_body_matches_the_native_door() {
+    use exact_runner::{
+        exact_canvas::{list, Context2d, Frame},
+        DataSource, Value as PlanValue,
+    };
+
+    let stations = [
+        "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p",
+    ];
+    let departures = [1000.0, 600_000.0];
+    let mut compared = 0;
+    for n in [0, 2, 16] {
+        let stations = &stations[..n];
+        let line = PlanValue::list(
+            stations
+                .iter()
+                .map(|id| {
+                    PlanValue::record(vec![
+                        PlanValue::str(*id),
+                        PlanValue::str(*id),
+                        PlanValue::Number(1.0),
+                        PlanValue::Number(0.0),
+                    ])
+                })
+                .collect(),
+        );
+        let board = PlanValue::list(
+            departures
+                .iter()
+                .map(|at| {
+                    PlanValue::record(vec![
+                        PlanValue::str("train"),
+                        PlanValue::Number(1.0),
+                        PlanValue::str("Local"),
+                        PlanValue::str("North"),
+                        PlanValue::Number(*at),
+                    ])
+                })
+                .collect(),
+        );
+        for (selected, now, em, scale, [width, height]) in [
+            ("a", 0.0, 16.0, 1.0, [350.0, 240.0]),
+            ("b", 1001.0, 24.0, 2.0, [390.0, 360.0]),
+            ("a", 600_001.0, 16.0, 1.0, [390.0, 160.0]),
+            ("absent", 0.0, 16.0, 2.0, [540.0, 160.0]),
+        ] {
+            let ctx = Context2d::new();
+            let frame = Frame {
+                width,
+                height,
+                scale,
+                ..Frame::default()
+            };
+            let args = [
+                line.clone(),
+                PlanValue::str(selected),
+                board.clone(),
+                PlanValue::Number(now),
+                PlanValue::Number(em),
+            ];
+            assert_eq!(
+                timetable::Caltrain.draw_2d("map", &args, &ctx, &frame),
+                Ok(false)
+            );
+
+            let mut native = vec![];
+            let mut rgba = 0;
+            for bytes in ctx.take_lists() {
+                for record in list::records(&bytes).unwrap() {
+                    let ops: [f64; 4] = record.operands().collect::<Vec<_>>().try_into().unwrap();
+                    match record.op {
+                        list::Op::ClearRect => native.push((ops, 0, false)),
+                        list::Op::FillRect => native.push((ops, rgba, true)),
+                        list::Op::FillColor => {
+                            let [r, g, b, a] = ops;
+                            rgba =
+                                u32::from_be_bytes([r as u8, g as u8, b as u8, (a * 255.0) as u8]);
+                        }
+                        other => panic!("expected rectangle command, got {}", other.name()),
+                    }
+                }
+            }
+            let mut typed = vec![];
+            map_body::draw(
+                stations.iter().copied(),
+                selected,
+                departures.iter().copied(),
+                now,
+                em,
+                [width, height],
+                |rect, color, fill| typed.push((rect, color, fill)),
+            );
+            assert_eq!(
+                typed, native,
+                "stations {n}, selected {selected}, clock {now}"
+            );
+            compared += 1;
+        }
+    }
+    assert_eq!(compared, 12);
+}
+
 fn trace() -> Value {
     let plan =
         contract::compile_path(&Path::new(ROOT).join("../apps/caltrain/app.contract")).unwrap();
-    let mut runner = Runner::boot(
-        plan,
-        timetable::Caltrain,
-        Kernel::with_monospace(),
-        Default::default(),
-        "/",
-    )
-    .unwrap();
+    let boot = || {
+        Runner::boot(
+            plan.clone(),
+            timetable::Caltrain,
+            Kernel::with_monospace(),
+            Default::default(),
+            "/",
+        )
+        .unwrap()
+    };
     let boards = |runner: &Home| BOARDS.map(|name| texts(runner, name));
+    let (next_departure, following_departure) = {
+        let mut runner = boot();
+        runner.advance(1_680_000.0).unwrap();
+        assert_eq!(boards(&runner)[0][1], "0");
+        let departure = map_commands(&mut runner, 350.0, 240.0, 1.0);
+        runner.advance(1_681_000.0).unwrap();
+        (departure, map_commands(&mut runner, 350.0, 240.0, 1.0))
+    };
+    assert_ne!(next_departure, following_departure);
+    let mut runner = boot();
     let initial = boards(&runner);
+    let initial_map = map_commands(&mut runner, 350.0, 240.0, 1.0);
     runner.advance(720_000.0).unwrap();
     let on_time = boards(&runner);
     assert_eq!(on_time[1][1], "0");
@@ -80,7 +227,7 @@ fn trace() -> Value {
         )
         .unwrap();
     let search = texts(&runner, "stations-screen");
-    json!({"initial": initial, "onTime": on_time, "after": after, "selected": selected, "search": search, "hovered": hovered})
+    json!({"map":{"initial":initial_map,"departure":next_departure,"following":following_departure},"initial": initial, "onTime": on_time, "after": after, "selected": selected, "search": search, "hovered": hovered})
 }
 
 fn stage(app: &Path, fixture: &Path) {
@@ -139,6 +286,115 @@ exact-runner = {{ path = {:?} }}
     .unwrap();
 }
 
+fn stage_drawer(app: &Path, fixture: &Path) {
+    let repo = Path::new(ROOT).parent().unwrap();
+    let crate_dir = app.join("drawer");
+    let assets = app.join("drawers");
+    fs::create_dir_all(&crate_dir).unwrap();
+    fs::create_dir_all(&assets).unwrap();
+    fs::copy(fixture.join("drawer.rs"), crate_dir.join("lib.rs")).unwrap();
+    fs::copy(fixture.join("map-body.rs"), crate_dir.join("map-body.rs")).unwrap();
+    let manifest: Value = serde_json::from_slice(&fs::read(app.join("app.json")).unwrap()).unwrap();
+    let args = manifest["web_drawers"]["map"]["args"].as_array().unwrap();
+    let layout = exact_static_web::drawing_layout::Layout::read(args).unwrap();
+    fs::write(crate_dir.join("layout.rs"), layout.rust()).unwrap();
+    fs::write(
+        crate_dir.join("Cargo.toml"),
+        r#"
+[workspace]
+[package]
+name = "caltrain-map"
+version = "0.0.0"
+edition = "2021"
+[lib]
+path = "lib.rs"
+crate-type = ["cdylib"]
+[features]
+spin-trial = []
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+"#,
+    )
+    .unwrap();
+    let output = std::process::Command::new("rustc")
+        .args(["--print", "sysroot"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let sysroot = String::from_utf8(output.stdout).unwrap();
+    let cargo_home = std::env::var_os("CARGO_HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::path::PathBuf::from(std::env::var_os("HOME").unwrap()).join(".cargo")
+        });
+    let flags = [
+        format!("--remap-path-prefix={}=exact", repo.display()),
+        format!("--remap-path-prefix={}=drawer", crate_dir.display()),
+        format!("--remap-path-prefix={}=cargo", cargo_home.display()),
+        format!("--remap-path-prefix={}=rust", sysroot.trim()),
+        "-Clink-arg=-zstack-size=65536".into(),
+        "-Clink-arg=--initial-memory=1179648".into(),
+        "-Clink-arg=--max-memory=1179648".into(),
+        "-Clink-arg=--export=__heap_base".into(),
+    ]
+    .join("\x1f");
+    let target = repo.join("target");
+    let host = std::process::Command::new("rustc")
+        .arg("-vV")
+        .output()
+        .unwrap();
+    let host = String::from_utf8(host.stdout).unwrap();
+    let triple = host
+        .lines()
+        .find_map(|line| line.strip_prefix("host: "))
+        .unwrap();
+    let strip = Path::new(sysroot.trim())
+        .join("lib/rustlib")
+        .join(triple)
+        .join("bin/llvm-strip");
+    let wasm = target.join("wasm32-unknown-unknown/release/caltrain_map.wasm");
+    for (feature, destination) in [
+        (None, assets.join("map.wasm")),
+        (Some("spin-trial"), app.join("../spin.wasm")),
+    ] {
+        let mut build = std::process::Command::new(env!("CARGO"));
+        build.args(["build", "--release", "--target", "wasm32-unknown-unknown"]);
+        if let Some(feature) = feature {
+            build.args(["--features", feature]);
+        }
+        assert!(
+            build
+                .current_dir(&crate_dir)
+                .env("CARGO_TARGET_DIR", &target)
+                .env("CARGO_INCREMENTAL", "0")
+                .env("CARGO_ENCODED_RUSTFLAGS", &flags)
+                .status()
+                .unwrap()
+                .success(),
+            "compile the isolated Caltrain drawer"
+        );
+        if feature.is_none() {
+            if let Some(destination) = std::env::var_os("EXACT_CALTRAIN_DRAWER_SYMBOLS") {
+                fs::copy(&wasm, destination).unwrap();
+            }
+        }
+        assert!(
+            std::process::Command::new(&strip)
+                .arg("--strip-all")
+                .arg("-o")
+                .arg(destination)
+                .arg(&wasm)
+                .status()
+                .unwrap()
+                .success(),
+            "strip the drawer; install the pinned toolchain's llvm-tools component"
+        );
+    }
+}
+
 fn document_failures(files: &[Value], limits: &toml::Table) -> Vec<String> {
     let mut failures = vec![];
     for (path, ceiling) in limits {
@@ -163,6 +419,80 @@ fn document_failures(files: &[Value], limits: &toml::Table) -> Vec<String> {
     failures
 }
 
+fn drawing_byte_failures(
+    module: u64,
+    home: u64,
+    control: u64,
+    limits: &toml::Table,
+) -> Vec<String> {
+    let mut failures = vec![];
+    for (subject, actual, limit) in [
+        (
+            "drawer Brotli",
+            module,
+            limits["drawer"]["brotli"].as_integer().unwrap() as u64,
+        ),
+        (
+            "Home Brotli growth",
+            home.saturating_sub(control),
+            limits["drawer"]["home_growth"].as_integer().unwrap() as u64,
+        ),
+    ] {
+        if actual > limit {
+            failures.push(format!("{subject}: {actual} exceeds {limit} B"));
+        }
+    }
+    failures
+}
+
+fn artifact_brotli(files: &[Value], path: &str) -> u64 {
+    files
+        .iter()
+        .find(|row| row["file"] == path)
+        .unwrap_or_else(|| panic!("missing {path}"))["brotli"]
+        .as_u64()
+        .unwrap()
+}
+
+fn control_publications(app: &Path, work: &Path) -> [u64; 2] {
+    let entry = app.join("app.contract");
+    let original = fs::read_to_string(&entry).unwrap();
+    let surface = "canvas surface=allStations.map(selectedId, northBoard, nowMs, tv ? 24 : 16)";
+    assert_eq!(original.matches(surface).count(), 1);
+    fs::write(&entry, original.replacen(surface, "view", 1)).unwrap();
+    let controls = [("release", false), ("development", true)].map(|(mode, development)| {
+        exact_static_web::build(&exact_static_web::Build {
+            app: app.into(),
+            out: work.join(format!("control-{mode}")),
+            development,
+            fragment: None,
+        })
+    });
+    fs::write(entry, original).unwrap();
+    controls.map(|result| {
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        let files = result.result["files"].as_array().unwrap();
+        assert!(files
+            .iter()
+            .all(|row| !row["file"].as_str().unwrap().starts_with("drawers/")));
+        artifact_brotli(files, "index.html")
+    })
+}
+
+#[test]
+fn seeded_drawing_byte_ceilings_refuse_one_more_byte() {
+    let limits = toml::from_str(include_str!("caltrain-home/bytes.toml")).unwrap();
+    assert!(drawing_byte_failures(2048, 1400, 1000, &limits).is_empty());
+    assert!(drawing_byte_failures(1500, 999, 1000, &limits).is_empty());
+    assert_eq!(
+        drawing_byte_failures(2049, 1401, 1000, &limits),
+        [
+            "drawer Brotli: 2049 exceeds 2048 B",
+            "Home Brotli growth: 401 exceeds 400 B"
+        ]
+    );
+}
+
 #[test]
 #[ignore = "requires exact-web-bake and EXACT_CALTRAIN_SITE for the browser publication"]
 fn home_publication_and_runner_trace() {
@@ -171,6 +501,7 @@ fn home_publication_and_runner_trace() {
     fs::create_dir_all(&work).unwrap();
     let app = work.join("app");
     stage(&app, &fixture);
+    stage_drawer(&app, &fixture);
     fs::write(
         work.join("runner.json"),
         serde_json::to_vec(&trace()).unwrap(),
@@ -178,24 +509,160 @@ fn home_publication_and_runner_trace() {
     .unwrap();
     let limits: toml::Table = toml::from_str(include_str!("caltrain-home/bytes.toml")).unwrap();
     let mut failures = vec![];
+    let controls = control_publications(&app, &work);
+    for ((mode, development), control) in [("release", false), ("development", true)]
+        .into_iter()
+        .zip(controls)
+    {
+        for (mode, trial, build) in [
+            (
+                mode.to_owned(),
+                false,
+                exact_static_web::build as fn(&exact_static_web::Build) -> _,
+            ),
+            (
+                format!("page-{mode}"),
+                true,
+                exact_static_web::build_with_page_drawer_for_lab,
+            ),
+        ] {
+            let result = build(&exact_static_web::Build {
+                app: app.clone(),
+                out: work.join(&mode),
+                development,
+                fragment: None,
+            });
+            if result.exit_code != 0 {
+                failures.push(format!("{mode}: {:?}", result.findings));
+                continue;
+            }
+            let files = result.result["files"].as_array().unwrap();
+            println!("{mode}: {}", result.result["files"]);
+            let module = files
+                .iter()
+                .filter(|row| {
+                    row["file"]
+                        .as_str()
+                        .is_some_and(|path| path.starts_with("drawers/") && path.ends_with(".wasm"))
+                })
+                .collect::<Vec<_>>();
+            if let [module] = module.as_slice() {
+                let home = artifact_brotli(files, "index.html");
+                println!("{mode} Home Brotli: {home}, local control: {control}");
+                let size = drawing_byte_failures(
+                    module["brotli"].as_u64().unwrap(),
+                    home,
+                    control,
+                    &limits,
+                );
+                if trial {
+                    for finding in size {
+                        println!("{mode} trial: {finding}");
+                    }
+                } else {
+                    failures.extend(size.into_iter().map(|finding| format!("{mode}: {finding}")));
+                }
+            } else {
+                failures.push(format!(
+                    "{mode}: expected one drawer artifact, found {}",
+                    module.len()
+                ));
+            }
+            if !trial {
+                failures.extend(
+                    document_failures(files, limits[&mode].as_table().unwrap())
+                        .into_iter()
+                        .map(|finding| format!("{mode}: {finding}")),
+                );
+            }
+        }
+    }
+    selected_station_publications(&work, &app);
+    drawing_samples(&work, &app, &fixture);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+fn selected_station_publications(work: &Path, app: &Path) {
+    let entry = app.join("app.contract");
+    let original = fs::read_to_string(&entry).unwrap();
+    let selected = [
+        (
+            "state stationId = none",
+            "state stationId = some(\"paloalto\")",
+        ),
+        (
+            "state nowMs = seededEpoch",
+            "state nowMs = seededEpoch + 1681000",
+        ),
+    ]
+    .into_iter()
+    .fold(original.clone(), |text, (before, after)| {
+        assert_eq!(text.matches(before).count(), 1);
+        text.replacen(before, after, 1)
+    });
+    fs::write(&entry, selected).unwrap();
+    let mut failures = Vec::new();
     for (mode, development) in [("release", false), ("development", true)] {
         let result = exact_static_web::build(&exact_static_web::Build {
-            app: app.clone(),
-            out: work.join(mode),
+            app: app.into(),
+            out: work.join(format!("selected-{mode}")),
             development,
             fragment: None,
         });
         if result.exit_code != 0 {
             failures.push(format!("{mode}: {:?}", result.findings));
-            continue;
         }
-        let files = result.result["files"].as_array().unwrap();
-        println!("{mode}: {}", result.result["files"]);
-        failures.extend(
-            document_failures(files, limits[mode].as_table().unwrap())
-                .into_iter()
-                .map(|finding| format!("{mode}: {finding}")),
-        );
+    }
+    fs::write(entry, original).unwrap();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+fn drawing_samples(work: &Path, staged: &Path, fixture: &Path) {
+    let app = work.join("drawing-app");
+    fs::create_dir_all(app.join("drawers")).unwrap();
+    fs::copy(
+        staged.join("drawers/map.wasm"),
+        app.join("drawers/map.wasm"),
+    )
+    .unwrap();
+    let mut manifest: Value =
+        serde_json::from_slice(&fs::read(staged.join("app.json")).unwrap()).unwrap();
+    for key in ["rust", "icons"] {
+        manifest.as_object_mut().unwrap().remove(key);
+    }
+    fs::write(app.join("app.json"), serde_json::to_vec(&manifest).unwrap()).unwrap();
+    let source = fs::read_to_string(fixture.join("drawing.contract")).unwrap();
+    assert_eq!(source.matches("range(8)").count(), 1);
+    let mut failures = Vec::new();
+    for rows in [8, 64] {
+        fs::write(
+            app.join("app.contract"),
+            source.replacen("range(8)", &format!("range({rows})"), 1),
+        )
+        .unwrap();
+        for (mode, development) in [("release", false), ("development", true)] {
+            let cases = [
+                (
+                    format!("drawing-{mode}-{rows}"),
+                    exact_static_web::build as fn(&exact_static_web::Build) -> _,
+                ),
+                (
+                    format!("drawing-page-{mode}-{rows}"),
+                    exact_static_web::build_with_page_drawer_for_lab,
+                ),
+            ];
+            for (name, build) in cases.into_iter().take(if rows == 8 { 2 } else { 1 }) {
+                let result = build(&exact_static_web::Build {
+                    app: app.clone(),
+                    out: work.join(&name),
+                    development,
+                    fragment: None,
+                });
+                if result.exit_code != 0 {
+                    failures.push(format!("{name}: {:?}", result.findings));
+                }
+            }
+        }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

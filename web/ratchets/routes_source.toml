@@ -34,4 +34,6 @@
 # +1 formats the viewport template selection at its boundary.
 # Publication fingerprints, checked entry reads and declared-scroller recovery add 51 lines.
 # +6 carries pending arrival work and preserves newer navigation in the guarded receipt.
-lines = 2370
+# Hover retirement uses the shared route receipt, reducing the merged source by six lines.
+# The rectangle drawer adds its selected route lowering.
+lines = 2365

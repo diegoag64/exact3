@@ -17,6 +17,7 @@ pub(crate) enum Disposition {
 pub(crate) fn default_css(kind: NodeType, explicit_overflow: bool) -> &'static str {
     match (kind, explicit_overflow) {
         (NodeType::List | NodeType::ScrollView, false) => "overflow-y:auto;",
+        (NodeType::Canvas, _) => crate::drawing::WRAPPER,
         _ => "",
     }
 }
@@ -411,6 +412,11 @@ pub(crate) fn plan_element(
     {
         return Err(super::props::RASTER_TINT.into());
     }
+    let kind = if plan.facts.drawings.admits(plan, node) {
+        NodeType::View
+    } else {
+        kind
+    };
     let (tag, ns) = element(kind, &props)?;
     Ok((tag.into(), if ns == SVG { SVG } else { HTML }))
 }

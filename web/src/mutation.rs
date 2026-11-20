@@ -322,6 +322,11 @@ pub(crate) fn script(
             local,
             launch,
             crate::resource::sources::extended(plan),
+            plan.facts
+                .drawings
+                .enabled()
+                .then(|| crate::drawing::runtime(&plan.facts.drawings))
+                .as_deref(),
         )?
     };
     let runtime = runtime.replace(
@@ -454,7 +459,13 @@ pub(crate) fn script(
     };
     let retire_events = if retire { "retireEvents(node);" } else { "" };
     let retire_pins = if window_pins { "dropPins(node);" } else { "" };
+    let drawing = plan.facts.drawings.enabled();
     let mut row_hooks = controls.rows(&format!("{retire_pins}{retire_events}"));
+    if drawing {
+        row_hooks
+            .record
+            .push_str("if(row.draw){if(fresh)node.hidden=true;drawBatch.push([node,row.draw]);}");
+    }
     row_hooks.after_patch = crate::head::patch_end(authored.unwrap_or(plan), census);
     let removal = row_hooks.remove();
     let (event_helpers, dom) = events::row_wire(
@@ -950,7 +961,7 @@ fn unread_router(plan: &Plan, router: exact_plan::SlotsId) -> bool {
 const DELIVERY_MARKERS: [&str; 3] = ["/*delivery{*/", "/*}else{*/", "/*}delivery*/"];
 #[cfg(test)]
 pub(crate) fn transaction_template(source: &str, local: bool) -> Checked<String> {
-    transaction_with_requests(source, local, false, false)
+    transaction_with_requests(source, local, false, false, None)
 }
 
 fn transaction_with_requests(
@@ -958,6 +969,7 @@ fn transaction_with_requests(
     local: bool,
     launch: bool,
     normalized: bool,
+    drawing_runtime: Option<&str>,
 ) -> Checked<String> {
     if DELIVERY_MARKERS
         .iter()
@@ -965,7 +977,8 @@ fn transaction_with_requests(
     {
         return Err("Restore the delivery alternatives in the transaction template".into());
     }
-    let source = crate::routes::requests::wire_transport(source, launch, normalized)?;
+    let source = crate::drawing::turn(source, drawing_runtime)?;
+    let source = crate::routes::requests::wire_transport(&source, launch, normalized)?;
     Ok(crate::routes::select_template(&source, "delivery", !local))
 }
 

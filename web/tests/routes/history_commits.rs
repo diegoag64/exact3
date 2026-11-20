@@ -392,16 +392,6 @@ component Stack
                 },
                 exact_static_web::ColdEntries::CompareDeferred,
             );
-            if name == "split-marker" && built.exit_code != 0 {
-                assert_eq!(built.findings.len(), 1, "{:?}", built.findings);
-                fs::create_dir_all(&publication).unwrap();
-                fs::write(
-                    publication.join("matrix-refusal.json"),
-                    serde_json::to_vec(&built.findings[0]).unwrap(),
-                )
-                .unwrap();
-                continue;
-            }
             assert_eq!(built.exit_code, 0, "{name}/{mode}: {:?}", built.findings);
             assert!(
                 publication.join("index.html").is_file(),

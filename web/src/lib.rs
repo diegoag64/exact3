@@ -17,6 +17,9 @@ mod control;
 mod control_emission;
 pub(crate) mod derive;
 pub(crate) mod diagnostic;
+mod drawing;
+#[doc(hidden)]
+pub mod drawing_layout;
 pub(crate) mod expr;
 pub(crate) mod head;
 pub(crate) mod leaf_updates;
@@ -122,23 +125,46 @@ pub enum ColdEntries {
 }
 
 pub fn build_with_cold_entries(options: &Build, cold_entries: ColdEntries) -> Envelope {
-    build_for(options, None, cold_entries)
+    build_for(options, None, cold_entries, drawing::Transport::Worker)
 }
 
 pub fn build_recorded(
     options: &Build,
     recording: Option<&build_record::Recording<'_>>,
 ) -> Envelope {
-    build_for(options, recording, ColdEntries::Automatic)
+    build_for(
+        options,
+        recording,
+        ColdEntries::Automatic,
+        drawing::Transport::Worker,
+    )
+}
+
+/// Builds the page-thread comparison publication for the drawer lab.
+#[doc(hidden)]
+pub fn build_with_page_drawer_for_lab(options: &Build) -> Envelope {
+    build_for(
+        options,
+        None,
+        ColdEntries::Automatic,
+        drawing::Transport::PageTrial,
+    )
 }
 
 fn build_for(
     options: &Build,
     recording: Option<&build_record::Recording<'_>>,
     cold_entries: ColdEntries,
+    drawing_transport: drawing::Transport,
 ) -> Envelope {
     let start = Instant::now();
-    let prepared = prepare_for(options, &mut Default::default(), recording, cold_entries);
+    let prepared = prepare_for(
+        options,
+        &mut Default::default(),
+        recording,
+        cold_entries,
+        drawing_transport,
+    );
     let (outcome, hash, wasm) = match prepared {
         Ok(prepared) => {
             match output::publish_recorded(&options.out, prepared.files, prepared.receipt) {
@@ -211,7 +237,13 @@ pub(crate) fn prepare_recorded(
     options: &Build,
     census: &mut census::Census,
 ) -> Result<Prepared, Vec<Diagnostic>> {
-    prepare_for(options, census, None, ColdEntries::Automatic)
+    prepare_for(
+        options,
+        census,
+        None,
+        ColdEntries::Automatic,
+        drawing::Transport::Worker,
+    )
 }
 
 fn prepare_for(
@@ -219,8 +251,9 @@ fn prepare_for(
     census: &mut census::Census,
     recording: Option<&build_record::Recording<'_>>,
     cold_entries: ColdEntries,
+    drawing_transport: drawing::Transport,
 ) -> Result<Prepared, Vec<Diagnostic>> {
-    let result = prepare_inner(options, census, recording, cold_entries);
+    let result = prepare_inner(options, census, recording, cold_entries, drawing_transport);
     match (result, census.refusals.is_empty()) {
         (Ok(prepared), true) => Ok(prepared),
         (Err(d), true) => Err(vec![*d]),
@@ -260,6 +293,7 @@ fn prepare_inner(
     census: &mut census::Census,
     recording: Option<&build_record::Recording<'_>>,
     cold_entries: ColdEntries,
+    drawing_transport: drawing::Transport,
 ) -> Result<Prepared, Box<Diagnostic>> {
     census.development = options.development;
     census.fragment.clone_from(&options.fragment);
@@ -400,7 +434,7 @@ fn prepare_inner(
                 .map_err(|why| refusal(INPUT, why, "Choose a cookie-safe app base path"))?,
         });
     }
-    let assets = assets::collect(&plan, &app).map_err(|why| {
+    let mut assets = assets::collect(&plan, &app).map_err(|why| {
         refusal(
             INPUT,
             why,
@@ -409,6 +443,22 @@ fn prepare_inner(
     })?;
     inputs.extend(assets.clone());
     let snapshot = snapshot::Snapshot::read(manifest.get("web"), &app, &mut inputs)?;
+    plan.facts.drawings = drawing::Drawings::read(
+        manifest.get("web_drawers"),
+        &plan,
+        &app,
+        &mut inputs,
+        &mut assets,
+        drawing_transport,
+    )
+    .map_err(|why| {
+        refusal(
+            INPUT,
+            why,
+            "Declare an app-local Canvas 2D drawer and its argument shapes",
+        )
+    })?;
+    census.drawings = plan.facts.drawings.clone();
     let literal_mode =
         !options.development && options.fragment.is_none() && window_mode::bare(&plan).is_some();
     let base_live = resource::live(&plan, snapshot.is_some()) && !literal_mode;
@@ -528,6 +578,7 @@ fn prepare_inner(
     let mut document_files = std::collections::BTreeSet::new();
     let split_regions = options.fragment.is_none()
         && snapshot.is_none()
+        && !plan.facts.drawings.enabled()
         && match cold_entries {
             ColdEntries::Automatic => regions::can_defer(&plan) && regions::eligible(&plan),
             ColdEntries::Full => false,
@@ -556,6 +607,7 @@ fn prepare_inner(
             && (!options.development || all_tabs.enabled)
             && snapshot.is_none()
             && !window_mode::enabled(&plan)
+            && !plan.facts.drawings.enabled()
             && native_route::prove(&plan, url);
         census.native = native && !options.development;
         if census.native {
