@@ -1,5 +1,5 @@
 //! Pattern documents and their URL projection (LLP 1172.011).
-use crate::route_scroll::{scroll_kinds, SCROLL_RUNTIME};
+use crate::route_scroll::{scroll_kinds, scroll_session};
 use crate::{
     active::events::replace_once,
     census::Census,
@@ -12,6 +12,8 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 #[path = "route_requests.rs"]
 pub(crate) mod requests;
+#[path = "route_split.rs"]
+pub(crate) mod split;
 
 pub(crate) fn input(plan: &Plan) -> bool {
     plan.router.is_some()
@@ -418,6 +420,7 @@ pub(crate) fn enabled(plan: &Plan) -> bool {
             .iter()
             .any(|h| h.event == exact_plan::EventKind::Navigate)
             || expanded(plan) && client(plan)
+            || split::selected(plan) && !plan.handlers.is_empty()
             || crate::admission::clock::enabled(plan)
             || crate::window_mode::enabled(plan)
             || plan
@@ -806,6 +809,7 @@ pub(crate) fn joined(plan: &Plan) -> bool {
 fn joined_fact(plan: &Plan) -> bool {
     let retained = plan.slots.len() > 1 || !plan.mutations.is_empty() || back_or_select(plan);
     (expanded(plan) && client(plan) && retained && !plan.handlers.is_empty())
+        || split::selected(plan) && !plan.handlers.is_empty()
         || !plan.handlers.is_empty()
             && plan.resources.len() == 2
             && plan.mutations.len() == 1
@@ -994,6 +998,7 @@ pub(crate) fn session(plan: &Plan, excluded: &[usize], private: bool) -> Result<
         .is_some_and(parameters);
     let scrollers = scroll_kinds(plan);
     let source = scroll_session(
+        plan,
         &scrollers,
         crate::route_scroll::enabled(plan),
         include_str!("route-focus.js"),
@@ -1427,53 +1432,6 @@ fn seeded_fragment_href_hook_refuses_missing_and_duplicate_names() {
     for replacement in [String::new(), anchor.repeat(2)] {
         assert!(fragment_href(&source.replace(anchor, &replacement)).is_err());
     }
-}
-
-fn scroll_session(kinds: &[usize], retained: bool, landing: &str) -> Result<String, String> {
-    const FOCUS: &str = "{focus,focusVisit:routeTop()[0],focusFrame:routeOwner(node)}";
-    const SCROLL: &str = "if(routeScrollWaiting!==historyEntry().key)(fields??={}).scroll={visit:routeTop()[0],window:[scrollX,scrollY],nodes:routeScrollers().map(n=>[routePath(n),n.scrollLeft,n.scrollTop,routeOwner(n)])};";
-    let (runtime, capture, restore, commit) = if kinds.is_empty() {
-        (
-            String::new(),
-            format!("if(focus.length)writeRecord({FOCUS});"),
-            "",
-            "if(published&&changed&&!traversing/*native-pop{*/&&!target/*}else{*//*}native-pop*/)scrollTo({left:0,top:0,behavior:'instant'});",
-        )
-    } else {
-        (
-            format!("const routeScrollKinds={};{SCROLL_RUNTIME}", json!(kinds)),
-            format!("let fields=focus.length?{FOCUS}:null;{SCROLL}if(fields)writeRecord(fields);"),
-            "routeScrollRestore(true);",
-            "if(changed&&!traversing/*native-pop{*/&&!target/*}else{*//*}native-pop*/)routeScrollRestore(!published&&!foreign);",
-        )
-    };
-    let runtime = if retained {
-        crate::route_scroll::runtime(runtime)?
-    } else {
-        runtime
-    };
-    let source = include_str!("route-session.js");
-    let session = select_template(source, "route-scroll", !kinds.is_empty());
-    Ok([
-        session.as_str(),
-        r#"function routeCapture(){if(/*native-pop{*/publishing||!published||traversing||pending||routeAddress()!==routeTop()[2]/*}else{*/!published||traversing||publishing/*}native-pop*/)return;
-const node=document.activeElement,focus=routePath(node);"#,
-        &capture,
-        r#"}
-function routeHeading(node=r,within=false){if(node.inert||node.hidden)return;within||=!!node.getAttribute('data-route-frame');if(within&&(/^h[1-6]$/i.test(node.tagName)||node.getAttribute('role')==='heading'))return routeVisible(node)?node:null;for(const child of node.children){const heading=routeHeading(child,within);if(heading)return heading;}}
-function routeRestore(record=current()){let node=routeNode(record.focus,record.focusVisit,record.focusFrame);if(!routeVisible(node)){node=routeHeading()||routeHeading(r,true);if(node)node.setAttribute('tabindex','-1');}node?.focus({preventScroll:true});"#,
-        restore,
-        if retained { "routeScrollConfirm(false,routeTop());" } else { "" },
-        "}\n",
-        &runtime,
-        landing,
-        include_str!("route-commit.js"),
-        "  ",
-        if retained { "/*native-pop{*/if(!target)/*}else{*//*}native-pop*/routeScrollConfirm(tabChanged,top);" } else { "" },
-        commit,
-        &select_template(include_str!("route-receipt.js"), "route-scroll", !kinds.is_empty()),
-    ]
-    .concat())
 }
 
 // A declared visit frame distinguishes route keys from equal-valued global row keys.

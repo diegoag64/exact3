@@ -210,14 +210,14 @@ fn root_document_head_cases() {
     assert_eq!(embedded.exit_code, 0, "{:?}", embedded.findings);
     let fragment = std::fs::read_to_string(embedded_out.join("index.html")).unwrap();
     assert!(!fragment.contains("documentHead"));
-    let helper = format!(
-        "const headDefault=\"Hello\";{}if(parent===r)documentHead();",
-        include_str!("../src/head.js")
-    );
-    assert!(pages["/"]
-        .as_str()
-        .unwrap()
-        .contains(include_str!("../src/head.js")));
+    let (before, options) = include_str!("../src/head.js")
+        .split_once("/*split-top{*/")
+        .unwrap();
+    let (_, default) = options.split_once("/*}else{*/").unwrap();
+    let (selector, after) = default.split_once("/*}split-top*/").unwrap();
+    let head = format!("{before}{selector}{after}");
+    let helper = format!("const headDefault=\"Hello\";{head}if(parent===r)documentHead();");
+    assert!(pages["/"].as_str().unwrap().contains(&head));
     let limits: toml::Value = recorded::ratchets();
     use std::io::Write;
     let mut compressed = Vec::new();

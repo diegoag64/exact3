@@ -6,6 +6,8 @@ pub(crate) fn enabled(plan: &Plan) -> bool {
     crate::resource::sources::platforms(plan)
         && plan.regions.iter().any(|r| r.kind == RegionKind::Each)
 }
+pub(crate) const TOP: &str = "row.group?row.top:row.attrs['data-route-top']===true";
+
 pub(crate) fn region(
     plan: &Plan,
     id: usize,
@@ -30,7 +32,12 @@ pub(crate) fn region(
     } else {
         "row.inert===true"
     };
-    let compute = format!("const children={rows};return {{group:true,key:'viewport-list:{id}'+k,inert:children.every(row=>{inert}),children}};");
+    let top = if census.fragment.is_none() && crate::routes::split::selected(plan) {
+        format!(",top:children.some(row=>{TOP})")
+    } else {
+        String::new()
+    };
+    let compute = format!("const children={rows};return {{group:true,key:'viewport-list:{id}'+k,inert:children.every(row=>{inert}){top},children}};");
     if scope.flat {
         let name = census.view_functions.compute(plan, scope, &compute);
         Ok(format!("viewportList({id},k,{inputs},{name})"))

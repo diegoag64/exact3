@@ -1,3 +1,4 @@
+mod declared_split;
 mod generate;
 mod history;
 mod history_commits;
@@ -409,6 +410,11 @@ fn routes_check_stays_under_its_line_ceiling() {
         "web/tests/routes/browser.test.mjs",
         "web/tests/routes/publication-scope.mjs",
         "web/tests/routes/delivery-order.mjs",
+        "web/tests/routes/declared-split.contract",
+        "web/tests/routes/declared-split.mjs",
+        "web/tests/routes/declared-split-bytes.json",
+        "web/tests/routes/declared-split-bytes.mjs",
+        "web/tests/routes/declared_split.rs",
         "web/tests/routes/cold-stack.mjs",
         "web/tests/routes/forward-fallback.mjs",
         "web/tests/routes/traversal.test.mjs",
@@ -472,7 +478,7 @@ fn seeded_routes_ceiling_refuses_growth() {
 // Tab keyboard journeys check native reachability in cold HTML and both publication modes.
 // Reload against an independently built publication and traverse foreign entries in Chromium.
 // The older-entry witnesses record the adopted counter and await scope-wide reservation.
-const ROUTES_CHECK_CEILING: usize = 13427; // Publication scopes, receipt presentation and counted history work.
+const ROUTES_CHECK_CEILING: usize = 14805; // Includes the declared split fixtures, browser checks and byte record.
 fn ceiling(lines: usize) {
     assert!(
         lines <= ROUTES_CHECK_CEILING,

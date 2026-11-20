@@ -461,7 +461,6 @@ fn prepare_inner(
     census.drawings = plan.facts.drawings.clone();
     let literal_mode =
         !options.development && options.fragment.is_none() && window_mode::bare(&plan).is_some();
-    let base_live = resource::live(&plan, snapshot.is_some()) && !literal_mode;
     let shadow_candidate = resource::has_live_shadow(&plan);
     admission::admit(
         &plan,
@@ -559,6 +558,18 @@ fn prepare_inner(
             }
         }
     }
+    if options.fragment.is_none() {
+        if let Some(site) = routes::split::unwitnessed(&plan, &routes)? {
+            let mut diagnostic = refusal(
+                diagnostic::STATIC,
+                "navigationSplit belongs on the stack's root visit pane and must appear in a cold document",
+                "Move the width to a pane that renders the stack's root visit",
+            );
+            diagnostic.range = provenance::range(&map, site, &app).ok();
+            return Err(diagnostic.into());
+        }
+    }
+    let base_live = resource::live(&plan, snapshot.is_some()) && !literal_mode;
     census.mixed = routed && routes.iter().any(|(url, _)| !routes::varies(&plan, url));
     let mut files = assets;
     let mut elements = BTreeMap::new();
@@ -578,6 +589,7 @@ fn prepare_inner(
     let mut document_files = std::collections::BTreeSet::new();
     let split_regions = options.fragment.is_none()
         && snapshot.is_none()
+        && !routes::split::selected(&plan)
         && !plan.facts.drawings.enabled()
         && match cold_entries {
             ColdEntries::Automatic => regions::can_defer(&plan) && regions::eligible(&plan),
@@ -743,7 +755,7 @@ fn prepare_inner(
         };
         let html = match &options.fragment {
             None => {
-                let mut root_css = format!("{root_css}{layout_css}{covering}");
+                let mut root_css = format!("{root_css}{layout_css}{covering}{}", page.split_style);
                 if let Some(scheme) = scheme {
                     root_css.push_str(&format!("html{{color-scheme:{scheme}}}"));
                 }

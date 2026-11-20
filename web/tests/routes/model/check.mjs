@@ -7,6 +7,9 @@ import assert from 'node:assert/strict';
 import { isDeepStrictEqual } from 'node:util';
 import { world, run, apply, see, broken, visitsOf, topOf, TODAY, RULE, SAME } from './session.mjs';
 import { sequences, keptSequences, leakedValue, PRIVATE_VALUES, TABS } from './sequences.mjs';
+import { splitChecks } from './split.mjs';
+
+splitChecks(TODAY);
 
 // A plan pays for a support only when a fact of the plan selects it (LLP 1172.007.000 §7).
 export const selects = (plan) => ({

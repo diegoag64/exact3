@@ -307,6 +307,7 @@ pub(crate) fn hidden(
     id: usize,
     scope: &Scope,
     inert: &str,
+    split: bool,
     body: String,
     census: &mut crate::census::Census,
 ) -> Result<String, String> {
@@ -319,9 +320,14 @@ pub(crate) fn hidden(
     if plan.router.is_some() && navigation {
         deps.push("nav".into());
     }
-    let inert = inert
-        .strip_prefix(",inert:")
-        .ok_or("hidden region needs its declared inert expression")?;
+    let shown = if split {
+        "shown".to_owned()
+    } else {
+        let inert = inert
+            .strip_prefix(",inert:")
+            .ok_or("hidden region needs its declared inert expression")?;
+        format!("!({inert})")
+    };
     let mut membership = members::Membership {
         visit: members::visit(plan, &node, scope),
         ..Default::default()
@@ -463,7 +469,7 @@ pub(crate) fn hidden(
             |body| census.view_functions.read(plan, scope, &body),
         );
         let env = crate::shapes::capture(plan, scope);
-        format!("{region}({id},k,!({inert}),{version},{compute},{members}{env})")
+        format!("{region}({id},k,{shown},{version},{compute},{members}{env})")
     } else {
         let members = members.map_or_else(String::new, |body| format!(",()=>{body}"));
         let parameter = if flags == ",m" { "m" } else { "(m,w,n,t)" };
@@ -471,7 +477,7 @@ pub(crate) fn hidden(
             Some(expr) => format!("{parameter}=>{expr}"),
             None => format!("()=>{full}"),
         };
-        format!("{region}({id},k,!({inert}),{version},()=>{body}{members})")
+        format!("{region}({id},k,{shown},{version},()=>{body}{members})")
     })
 }
 pub(crate) fn rollback(source: &str, cold: bool) -> Result<String, String> {
@@ -537,6 +543,7 @@ mod tests {
             0,
             &Scope::default(),
             ",inert:covered",
+            false,
             "sample()".into(),
             &mut Default::default(),
         )
@@ -629,6 +636,7 @@ for(const size of [8,64])for(const phase of ['warm','cold','delayed']){{bindingC
             0,
             &Scope::default(),
             ",inert:covered",
+            false,
             "sample()".into(),
             &mut Default::default(),
         )

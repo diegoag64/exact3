@@ -4,15 +4,30 @@ use exact_kernel::{PropId, ViewId};
 use exact_plan::{EventKind, RenderPolicy};
 use exact_runner::{Event, Runner};
 use std::collections::BTreeSet;
-fn visible(runner: &Runner<()>) -> Vec<ViewId> {
-    let mut pending = runner.kernel().roots().to_vec();
+fn visible(plan: &Plan, runner: &Runner<()>) -> Vec<ViewId> {
+    let list = crate::routes::split::selected(plan)
+        .then(|| crate::routes::split::cold_root(plan, runner))
+        .flatten();
+    let mut pending: Vec<_> = runner
+        .kernel()
+        .roots()
+        .iter()
+        .map(|&id| (id, false))
+        .collect();
     let mut out = vec![];
-    while let Some(id) = pending.pop() {
-        if runner.inactive(id) {
-            continue;
-        }
+    while let Some((id, in_list)) = pending.pop() {
         if let Some(node) = runner.kernel().node(id) {
-            pending.extend(node.child_nodes().map(|n| n.id));
+            let in_list = in_list
+                || list.as_deref().is_some_and(|key| {
+                    node.props.str(PropId::NavigationKey) == Some(key)
+                        && runner.site_of(id).is_some_and(|(site, _)| {
+                            crate::routes::split::width(plan, site.0 as usize).is_some()
+                        })
+                });
+            if !in_list && runner.inactive(id) {
+                continue;
+            }
+            pending.extend(node.child_nodes().map(|n| (n.id, in_list)));
             out.push(id);
         }
     }
@@ -44,7 +59,7 @@ pub(crate) fn prove(plan: &Plan, url: &str) -> bool {
         return false;
     }
     let (mut owners, mut targets) = (BTreeSet::new(), BTreeSet::new());
-    for id in visible(&runner) {
+    for id in visible(plan, &runner) {
         let Some((site, _)) = runner.site_of(id) else {
             return false;
         };
@@ -88,7 +103,7 @@ pub(crate) fn prove(plan: &Plan, url: &str) -> bool {
             let Ok(mut runner) = crate::projection::boot(exact_plan::Plan::clone(plan), url) else {
                 return false;
             };
-            let Some(id) = visible(&runner)
+            let Some(id) = visible(plan, &runner)
                 .into_iter()
                 .find(|id| runner.site_of(*id).is_some_and(|(s, _)| s.0 == owner))
             else {

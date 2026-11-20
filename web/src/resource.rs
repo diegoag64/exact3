@@ -172,7 +172,8 @@ pub(crate) fn view(
     scope.flat = plan.facts.flat_view.get();
     scope.instances = scope.flat && instances;
     scope.parent_keys = instances;
-    nested(plan, parent, arm, census, &scope)
+    let split = census.fragment.is_none() && crate::routes::split::selected(plan);
+    nested(plan, parent, arm, census, &scope, split)
 }
 // A container made solely of visit rows shares their collective inertness.
 pub(crate) fn navigation_shell(plan: &Plan, id: NodesId) -> bool {
@@ -230,6 +231,7 @@ fn nested(
     arm: Option<ArmsId>,
     census: &mut Census,
     scope: &Scope,
+    split: bool,
 ) -> Checked<String> {
     let mut rows = vec![];
     let ink_reach = plan
@@ -282,6 +284,8 @@ fn nested(
         let pressable = node.node_type == NodeType::Pressable as u8 && tag == "button";
         let (mut attrs, mut styles, mut text, mut press, mut inert) =
             (vec![], vec![], None, "null".to_string(), String::new());
+        let mut split_key = None;
+        let split_modal = split && crate::routes::split::modal(plan, id);
         if census.pointer.marks(id as u32) {
             let marker =
                 shape.map_or_else(|| id.to_string(), |(_, site)| format!("s[{}]", site.level));
@@ -455,6 +459,9 @@ fn nested(
                     }
                 } else if b.kind == BindingKind::Prop {
                     let prop = PropId::from_wire(b.id).ok_or("unknown property")?;
+                    if split && crate::routes::split::owns_property(plan, node_site, prop) {
+                        return Ok(());
+                    }
                     let head = (node.node_type == NodeType::Head as u8)
                         .then(|| crate::head::field(prop))
                         .flatten();
@@ -506,7 +513,18 @@ fn nested(
                         if let Some(index) = crate::route_scroll::frame(plan, b.expr, scope) {
                             scroll_frame = format!(",scrollFrame:items[{index}][0]");
                         }
-                        inert = format!(",inert:{}!=={outlet}", keep(census, value)?);
+                        let value = keep(census, value)?;
+                        inert = format!(",inert:{value}!=={outlet}");
+                        if split {
+                            attrs.push(format!("'data-route-top':{value}==={outlet}"));
+                            if split_modal {
+                                attrs.push(format!("'data-route-modal':{value}"));
+                            }
+                            if let Some(width) = crate::routes::split::width(plan, node_site) {
+                                attrs.push(format!("'data-route-list':splitActive?'{width}':''"));
+                                split_key = Some(value);
+                            }
+                        }
                     } else if prop == PropId::Text {
                         text = Some(keep(census, value)?);
                     } else if !(prop == PropId::AccessibilityRole
@@ -728,8 +746,15 @@ fn nested(
         } else if let Some(t) = text {
             format!("text:{t}")
         } else {
-            format!("children:{}", {
-                let children = nested(plan, Some(NodesId(id as u32)), node.arm, census, scope)?;
+            let children = {
+                let children = nested(
+                    plan,
+                    Some(NodesId(id as u32)),
+                    node.arm,
+                    census,
+                    scope,
+                    split,
+                )?;
                 let children = crate::drawing::children(plan, &node, id, scope, census, children);
                 let children = if tag == "select" {
                     format!("[{{tag:'option',key:'b{id}'+k,attrs:{{'data-control-blank':'',role:'none',hidden:'',disabled:''}},text:''}},...{children}]")
@@ -744,6 +769,14 @@ fn nested(
                 let children = if shell {
                     shell_children = Some(children);
                     inert = ",inert:children.every(row=>row.inert===true)".into();
+                    if split {
+                        let top = if crate::viewport_list::enabled(plan) {
+                            crate::viewport_list::TOP
+                        } else {
+                            "row.attrs['data-route-top']===true"
+                        };
+                        attrs.push(format!("'data-route-top':children.some(row=>{top})"));
+                    }
                     "children".into()
                 } else {
                     children
@@ -770,11 +803,24 @@ fn nested(
                         if shell {
                             children
                         } else {
-                            crate::bindings::hidden(plan, id, scope, &inert, children, census)?
+                            crate::bindings::hidden(
+                                plan,
+                                id,
+                                scope,
+                                &inert,
+                                split_key.is_some(),
+                                children,
+                                census,
+                            )?
                         }
                     }
                 }
-            })
+            };
+            if let Some(key) = &split_key {
+                format!("...routeSplitView('s{id}'+k,{key}==={outlet}||splitActive&&routeSplitMedia.matches,shown=>{children})")
+            } else {
+                format!("children:{children}")
+            }
         };
         census.emitted_handlers += if node.handlers.len > 1 {
             handlers.len()
@@ -810,8 +856,13 @@ fn nested(
             || format!("'n{id}'+k"),
             |(_, site)| format!("'n'+s[{}]+k", site.level),
         );
+        let split_row = if split_key.is_some() {
+            ",split:splitActive"
+        } else {
+            ""
+        };
         let row = format!(
-            "{{tag:'{tag}'{}{},key:{key},attrs:{{{}}},{content}{interaction}{event}{inert}{scroll_frame}{choice}{pins}{pin}}}",
+            "{{tag:'{tag}'{}{},key:{key},attrs:{{{}}},{content}{interaction}{event}{inert}{split_row}{scroll_frame}{choice}{pins}{pin}}}",
             if namespace == crate::projection::nodes::SVG {
                 format!(",ns:{}", quote(namespace))
             } else {
@@ -820,6 +871,11 @@ fn nested(
             ["", ",control:1", ",control:2"][control as usize],
             attrs.join(",")
         );
+        let row = if let Some(key) = split_key {
+            format!("((splitActive)=>({row}))(routeSplitRoot({key}))")
+        } else {
+            row
+        };
         let row = match shell_children {
             Some(children) if scope.flat => {
                 let env = crate::shapes::environment(plan, scope);
@@ -883,7 +939,7 @@ fn nested(
                     _ => scope.with(None, None, false),
                 }
                 .in_region(id as u32);
-                let body = nested(plan, None, Some(a), census, &inner)?;
+                let body = nested(plan, None, Some(a), census, &inner, split)?;
                 Ok((body, inner))
             })
             .collect::<Checked<Vec<_>>>()?;

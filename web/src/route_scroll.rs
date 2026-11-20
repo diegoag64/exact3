@@ -40,7 +40,7 @@ pub(crate) fn enabled(plan: &Plan) -> bool {
     *plan.facts.scroll_retention.get_or_init(|| {
         plan.facts.cold_region.is_none()
             && crate::routes::joined(plan)
-            && !crate::regions::eligible(plan)
+            && (crate::routes::split::selected(plan) || !crate::regions::eligible(plan))
             && plan
                 .routes
                 .iter()
@@ -80,25 +80,6 @@ pub(crate) fn entry_depth(plan: &Plan, code: Code) -> Option<u64> {
 const MOUNT: &str = "if(!node._door){";
 const ROW: &str = "node._press=row.press;";
 
-const RESTORE_HOOKS: &[(&str, &str)] = &[
-    (
-        "function routeScrollRestore(restore){",
-        "function routeScrollRestore(restore){const selection=routeScrollSelection;routeScrollSelection=undefined;",
-    ),
-    (
-        "for(const node of routeScrollers()){",
-        "for(const node of selection&&!restore?routeScrollReset(selection):routeScrollers()){",
-    ),
-];
-
-pub(crate) fn runtime(mut source: String) -> Result<String, String> {
-    for (anchor, to) in RESTORE_HOOKS {
-        source = replace_once(&source, anchor, to)?;
-    }
-    source.push_str(include_str!("route-retained-scroll.js"));
-    Ok(source)
-}
-
 pub(crate) fn dom(source: String, remove: &str, inert: &str) -> Result<String, String> {
     let source = replace_once(&source, MOUNT, &format!("{MOUNT}routeScrollAdd(node);"))?;
     let row = format!("{ROW}{inert}");
@@ -132,28 +113,27 @@ fn seeded_scroller_lifecycle_hooks_require_one_anchor() {
     }
 }
 
-#[test]
-fn seeded_scroller_restore_hooks_require_one_anchor() {
-    let source = RESTORE_HOOKS
-        .iter()
-        .map(|(anchor, _)| *anchor)
-        .collect::<String>();
-    assert!(runtime(source.clone()).is_ok());
-    for (anchor, _) in RESTORE_HOOKS {
-        for seed in [String::new(), anchor.repeat(2)] {
-            assert!(runtime(source.replace(anchor, &seed))
-                .unwrap_err()
-                .contains(anchor));
-        }
-    }
-}
-
 // Only the active tree is walked; retained rows behind an inert tab are never visited.
 pub(crate) const SCROLL_RUNTIME: &str = r#"
-let routeScrollEpoch=0,routeScrollWaiting=null;const routeScrollObserver=new MutationObserver(()=>{if(routeScrollWaiting===historyEntry().key)routeScrollRestore(true);});
-function routeScrollers(){const rows=[];function visit(node){if(node.inert||node.hidden)return;if(routeScrollKinds.includes(parseInt(node.dataset.k?.slice(1))))rows.push(node);for(const child of node.children)visit(child);}visit(r);return rows;}
-function routeScrollRestore(restore){routeScrollObserver.disconnect();if(!restore)routeScrollWaiting=null;/*native-pop{*/entry=historyEntry();/*}else{*//*}native-pop*/const epoch=++routeScrollEpoch,/*native-pop{*//*}else{*/key=historyEntry().key,/*}native-pop*/saved=restore?current().scroll:null;requestAnimationFrame(()=>{if(epoch!==routeScrollEpoch||/*native-pop{*/entry.key/*}else{*/key/*}native-pop*/!==historyEntry().key||!r.isConnected)return;let waiting=false;for(const node of routeScrollers()){node.scrollLeft=0;node.scrollTop=0;}for(const [path,x,y,frame]of saved?.nodes||[]){const node=routeNode(path,saved.visit,frame);if(routeVisible(node)){node.scrollLeft=x;node.scrollTop=y;if(node.scrollLeft!==x||node.scrollTop!==y)waiting=true;}else waiting=true;}const [left,top]=saved?.window||[0,0];if((saved||!restore)&&(scrollX!==left||scrollY!==top))scrollTo({left,top,behavior:'instant'});if(saved&&(scrollX!==saved.window[0]||scrollY!==saved.window[1]))waiting=true;routeScrollWaiting=waiting?/*native-pop{*/entry.key/*}else{*/key/*}native-pop*/:null;if(waiting)routeScrollObserver.observe(r,{subtree:true,childList:true,attributes:true,characterData:true});});}
-function routeScrollCancel(){routeScrollWaiting=null;routeScrollEpoch++;routeScrollObserver.disconnect();}
+let routeScrollEpoch=0,routeScrollWaiting=null;/*split-top{*/let routeScrollPreserved,routeScrollWaitingOutsideList;/*}else{*//*}split-top*/const routeScrollObserver=new MutationObserver(()=>{if(routeScrollWaiting===historyEntry().key)routeScrollRestore(true);});
+/*split-top{*/function routeScrollFinishList(pane){
+  if(routeScrollWaiting!==historyEntry().key)return;
+  if(routeScrollWaitingOutsideList)routeScrollPreserved=pane;
+  else routeScrollCancel();
+}
+function routeScrollResize(publish){
+  const earlier=routeScrollObserver.takeRecords();
+  try{publish();}finally{
+    routeScrollObserver.takeRecords();
+    if(earlier.length&&routeScrollWaiting===historyEntry().key)routeScrollRestore(true);
+  }
+}/*}else{*//*}split-top*/
+function routeScrollers(/*split-top{*/skip/*}else{*//*}split-top*/){const rows=[];function visit(node){if(/*split-top{*/node===skip||routeSplitHidden(node)/*}else{*/node.inert||node.hidden/*}split-top*/)return;if(routeScrollKinds.includes(parseInt(node.dataset.k?.slice(1))))rows.push(node);for(const child of node.children)visit(child);}visit(r);return rows;}
+function routeScrollRestore(restore){/*retained-scroll{*/const selection=routeScrollSelection;routeScrollSelection=undefined;/*}else{*//*}retained-scroll*/routeScrollObserver.disconnect();if(!restore)routeScrollWaiting=null;/*native-pop{*/entry=historyEntry();/*}else{*//*}native-pop*/const epoch=++routeScrollEpoch,/*native-pop{*//*}else{*/key=historyEntry().key,/*}native-pop*/saved=restore?current().scroll:null;/*split-top{*/const keep=restore?(routeScrollWaiting===historyEntry().key?routeScrollPreserved:routeSplitRetained):undefined,skip=restore?keep:routeSplitPane?.dataset.routeTop==='false'?routeSplitPane:undefined;/*}else{*//*}split-top*/requestAnimationFrame(()=>{if(epoch!==routeScrollEpoch||/*native-pop{*/entry.key/*}else{*/key/*}native-pop*/!==historyEntry().key||!r.isConnected)return;let waiting=false;/*split-top{*/let outsideList=false;
+const listPath=saved?.nodes?.length&&routeSplitShown?routePath(routeSplitPane):null;
+const waitAt=path=>{waiting=true;outsideList||=!listPath?.length||!listPath.every((key,i)=>key===path[i]);};
+/*}else{*//*}split-top*/for(const node of /*retained-scroll{*/selection&&!restore?routeScrollReset(selection/*split-top{*/,skip/*}else{*//*}split-top*/):/*}else{*//*}retained-scroll*/routeScrollers(/*split-top{*/skip/*}else{*//*}split-top*/)){node.scrollLeft=0;node.scrollTop=0;}for(const [path,x,y,frame]of saved?.nodes||[]){const node=routeNode(path,saved.visit,frame/*split-top{*/,keep||true/*}else{*//*}split-top*/);/*split-top{*/if(node===false)continue;/*}else{*//*}split-top*/if(routeVisible(node)){node.scrollLeft=x;node.scrollTop=y;if(node.scrollLeft!==x||node.scrollTop!==y)/*split-top{*/waitAt(path)/*}else{*/waiting=true/*}split-top*/;}else /*split-top{*/waitAt(path)/*}else{*/waiting=true/*}split-top*/;}const [left,top]=saved?.window||[0,0];if((saved||!restore)&&(scrollX!==left||scrollY!==top))scrollTo({left,top,behavior:'instant'});if(saved&&(scrollX!==saved.window[0]||scrollY!==saved.window[1]))/*split-top{*/waiting=outsideList=true/*}else{*/waiting=true/*}split-top*/;/*split-top{*/routeScrollWaitingOutsideList=outsideList;routeScrollPreserved=waiting?keep:undefined;/*}else{*//*}split-top*/routeScrollWaiting=waiting?/*native-pop{*/entry.key/*}else{*/key/*}native-pop*/:null;if(waiting)routeScrollObserver.observe(r,{subtree:true,childList:true,attributes:true,characterData:true});});}
+function routeScrollCancel(){routeScrollWaiting=null;/*split-top{*/routeScrollPreserved=undefined;routeScrollWaitingOutsideList=false;/*}else{*//*}split-top*/routeScrollEpoch++;routeScrollObserver.disconnect();}
 addEventListener('wheel',routeScrollCancel,{passive:true});addEventListener('touchmove',routeScrollCancel,{passive:true});
 r.addEventListener('load',()=>{if(routeScrollWaiting)routeScrollRestore(true);},true);
 "#;
@@ -173,4 +153,61 @@ pub(crate) fn scroll_kinds(plan: &Plan) -> Vec<usize> {
         })
         .map(|(i, _)| i)
         .collect()
+}
+
+pub(crate) fn scroll_session(
+    plan: &Plan,
+    kinds: &[usize],
+    retained: bool,
+    landing: &str,
+) -> Result<String, String> {
+    use crate::routes::select_template;
+    use serde_json::json;
+    const FOCUS: &str = "{focus,focusVisit:routeTop()[0],focusFrame:routeOwner(node)}";
+    const SCROLL: &str = "if(routeScrollWaiting!==historyEntry().key)(fields??={}).scroll={visit:routeTop()[0],window:[scrollX,scrollY],nodes:routeScrollers().map(n=>[routePath(n),n.scrollLeft,n.scrollTop,routeOwner(n)])};";
+    let (runtime, capture, restore, commit) = if kinds.is_empty() {
+        (
+            String::new(),
+            format!("if(focus.length)writeRecord({FOCUS});"),
+            "",
+            "if(published&&changed&&!traversing/*native-pop{*/&&!target/*}else{*//*}native-pop*/)scrollTo({left:0,top:0,behavior:'instant'});",
+        )
+    } else {
+        (
+            format!("const routeScrollKinds={};{SCROLL_RUNTIME}", json!(kinds)),
+            format!("let fields=focus.length?{FOCUS}:null;{SCROLL}if(fields)writeRecord(fields);"),
+            "routeScrollRestore(true);",
+            "if(changed&&!traversing/*native-pop{*/&&!target/*}else{*//*}native-pop*/)routeScrollRestore(!published&&!foreign);",
+        )
+    };
+    let split = crate::routes::split::selected(plan);
+    let runtime = select_template(&runtime, "split-top", split);
+    let mut runtime = select_template(&runtime, "retained-scroll", retained);
+    if retained {
+        runtime.push_str(include_str!("route-retained-scroll.js"));
+    }
+    let source = include_str!("route-session.js");
+    let session = select_template(source, "route-scroll", !kinds.is_empty());
+    let session = select_template(&session, "split-scroll-reader", split && !kinds.is_empty());
+    let source = [
+        session.as_str(),
+        r#"function routeCapture(){if(/*native-pop{*/publishing||!published||traversing||pending||routeAddress()!==routeTop()[2]/*}else{*/!published||traversing||publishing/*}native-pop*/)return;
+const node=document.activeElement,focus=routePath(node);"#,
+        &capture,
+        r#"}
+function routeHeading(node=r,within=false){if(/*split-top{*/node.matches('[data-route-top=false]')||/*}else{*//*}split-top*/node.inert||node.hidden)return;within||=!!node.getAttribute('data-route-frame');if(within&&(/^h[1-6]$/i.test(node.tagName)||node.getAttribute('role')==='heading'))return routeVisible(node)?node:null;for(const child of node.children){const heading=routeHeading(child,within);if(heading)return heading;}}
+function routeRestore(record=current()){let node=routeNode(record.focus,record.focusVisit,record.focusFrame);if(!routeVisible(node)){node=routeHeading()||routeHeading(r,true);if(node)node.setAttribute('tabindex','-1');}node?.focus({preventScroll:true});"#,
+        restore,
+        if retained { "routeScrollConfirm(false,routeTop());" } else { "" },
+        "}\n",
+        &runtime,
+        landing,
+        include_str!("route-commit.js"),
+        "  ",
+        if retained { "/*native-pop{*/if(!target)/*}else{*//*}native-pop*/routeScrollConfirm(tabChanged,top);" } else { "" },
+        commit,
+        &select_template(include_str!("route-receipt.js"), "route-scroll", !kinds.is_empty()),
+    ]
+    .concat();
+    Ok(select_template(&source, "split-top", split))
 }

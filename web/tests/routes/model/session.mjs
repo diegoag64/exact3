@@ -100,13 +100,13 @@ function publicationLabel(routes, form, schema, seed) {
 // `initial` declares session slots and `ownInitial` declares the slots each visit owns.
 // Only the current rule uses the form to decide how values are kept.
 export function world({ routes, form = 'expanded', rules = TODAY, initial = {}, schema = SCALAR_SCHEMA, ownInitial = {}, privateSlots = [],
-  tabFocus = true, autofocus = [], wide = false, modal = [] }) {
+  tabFocus = true, autofocus = [], width = 899, modal = [], split = [] }) {
   return {
     T: table(routes), nextTable: null, publication: publicationLabel(routes, form, schema, rules.seed),
     form, rules, initial, ownInitial, privateSlots,
     ownNames: Object.keys(ownInitial),
     ownKeys: Object.keys(ownInitial).filter((key) => !privateSlots.includes(key)),
-    tabFocus, autofocus, wide, modal,
+    tabFocus, autofocus, width, modal, split,
     browser: { entries: [], at: -1, keys: 0, queue: [], active: null }, scopes: 0, s: null,
     screen: { focus: null, win: 0, own: {}, shared: {}, overlay: false, landing: null, waiting: null },
     log: [], reads: 0, turns: { delivered: 0, refused: 0 },
@@ -199,6 +199,9 @@ function capture(w) {
   if (!s.published || s.awaited) return;
   if (w.screen.waiting !== e.key) {
     e.rec = { ...e.rec, scroll: { visit: top.id, win: w.screen.win, own: w.screen.own[top.id] ?? 0, shared: { ...w.screen.shared } } };
+    const list = splitList(w);
+    if (list && list.id !== top.id && facts(w, list.id).shown)
+      e.rec.scroll.list = [list.id, w.screen.own[list.id] ?? 0];
   }
   // A keyed path names the frame that owns it, so a recreated visit can take the record.
   if (f) e.rec = { ...e.rec, focus: { key: f.key, pane: f.pane, visit: top.id } };
@@ -305,7 +308,7 @@ function commit(w, traversing) {
   const replaces = prev !== top && prev?.id === top.id;
   if (target || (s.awaited && !traversing && !changed && !replaces)) {
     if (scalarKept(w)) s.drafts.set(top.id, readScalar(w, s.slots));
-    if (!s.awaited) request(w, target);
+    if (!s.awaited) request(w, target, splitList(w, pub));
   } else {
     if ((changed || (s.awaited && replaces)) && ((pub && !traversing) || current(w).url !== top.url)) {
       const grew = now.length > old.length && old.every((v, i) => v.id === now[i].id);
@@ -324,9 +327,9 @@ function commit(w, traversing) {
 }
 
 // ---- Receipts. At most one request belongs to the session.
-function request(w, entry) {
+function request(w, entry, list) {
   const b = w.browser, s = w.s;
-  const ticket = { key: entry.key, source: current(w).key, visit: topOf(s.nav) };
+  const ticket = { key: entry.key, source: current(w).key, visit: topOf(s.nav), list };
   s.sealed = [ticket.source, JSON.stringify(current(w).rec)];
   b.queue.push(ticket);
   b.active = s.awaited = ticket;
@@ -335,6 +338,7 @@ function request(w, entry) {
 }
 function follow(w) {
   const s = w.s, e = current(w);
+  const list = splitList(w);
   const rec = w.rules.adopt === 'checked' && e.rec?.publication !== s.publication ? {} : e.rec ?? {};
   if (s.awaited) forget(s, s.awaited);
   s.awaited = null;
@@ -352,22 +356,22 @@ function follow(w) {
       : fallback(w, nav, e);
     if (scalarKept(w)) s.slots = clone(s.drafts.get(topOf(s.nav).id) ?? readScalar(w, rec.kept));
   }, true);
-  restore(w, rec);
+  restore(w, rec, list);
 }
-function restore(w, rec) {
+function restore(w, rec, list) {
   restoreFocus(w, rec);
-  if (rec.scroll) placeScroll(w, rec.scroll);
-  else placeScroll(w, { visit: topOf(w.s.nav).id, win: 0, own: 0, shared: {} });
+  placeScroll(w, rec.scroll ?? { visit: topOf(w.s.nav).id, win: 0, own: 0, shared: {} }, list);
 }
 function settle(w, refused) {
   const s = w.s, e = current(w), top = topOf(s.nav);
+  const list = s.awaited?.list;
   if (s.awaited) forget(s, s.awaited);
   s.awaited = null;
   s.unaligned = null;
   let saved = e.rec;
   if (e.url !== top.url || !saved?.router || topOf(saved.router).id !== top.id) {
     const target = targetOf(w, top);
-    if (target && target.key !== refused?.key) { request(w, target); return; }
+    if (target && target.key !== refused?.key) { request(w, target, list); return; }
     saved = target?.rec;
   }
   if (e.url !== top.url) {
@@ -377,7 +381,7 @@ function settle(w, refused) {
   }
   stamp(w);
   s.left[s.nav.tab] = top.id;
-  restore(w, saved ?? {});
+  restore(w, saved ?? {}, list);
 }
 function wake(w) {
   const pending = w.s.awaited;
@@ -421,23 +425,31 @@ function fallback(w, nav, e) {
 }
 
 // ---- The three facts a covered pane's readers need (LLP 1172.007.000 §5).
+export const SPLIT_MINIMUM_PX = 900;
+const wide = w => w.width >= SPLIT_MINIMUM_PX;
+function splitList(w, nav = w.s.nav) {
+  const root = stackOf(nav)[0];
+  return wide(w) && root && w.split?.includes(root.route) ? root : null;
+}
 export function facts(w, id) {
   const stack = stackOf(w.s.nav), at = stack.findIndex((v) => v.id === id);
   const top = at >= 0 && at === stack.length - 1;
-  // A wide window paints the root of the selected stack beside its top, or beneath a modal one.
-  const shown = top || (w.wide && at === 0);
+  const list = at === 0 && (splitList(w) || wide(w) && w.rules.seed === 'split-inferred');
+  const shown = top || (Boolean(list) && w.rules.seed !== 'split-stays-covered');
   const blocked = at >= 0 && stack.slice(at + 1).some((v) => w.modal.includes(v.route));
-  return { top, shown, interactive: shown && !blocked };
+  return { top: w.rules.seed === 'split-top-follows-shown' ? shown : top, shown,
+    interactive: shown && (!blocked || w.rules.seed === 'split-modal-gestures') };
 }
 
 // ---- Focus.
 function restoreFocus(w, rec) {
   const top = topOf(w.s.nav), f = rec.focus;
-  if (!f) { w.screen.focus = { pane: top.id, key: 'heading' }; return note(w, 'focus', 'heading'); }
+  const heading = { pane: (w.rules.seed === 'split-fallback-list' ? splitList(w) : null)?.id ?? top.id, key: 'heading' };
+  if (!f) { w.screen.focus = heading; return note(w, 'focus', 'heading'); }
   // Only a control inside the recorded visit's own frame follows the visit to its recreation.
   const pane = f.pane === f.visit ? top.id : f.pane;
   const reachable = pane === null || (visitsOf(w.s.nav).some((v) => v.id === pane) && facts(w, pane).interactive);
-  w.screen.focus = reachable ? { pane, key: f.key } : { pane: top.id, key: 'heading' };
+  w.screen.focus = reachable ? { pane, key: f.key } : heading;
   note(w, 'focus', w.screen.focus.key);
 }
 // A landing waits a frame, so a destination's autofocus and a newer navigation both win.
@@ -470,10 +482,14 @@ function freshScroll(w, tabChanged, top) {
   if (!returning) sc.own[top.id] = 0;
   sc.waiting = null;
 }
-function placeScroll(w, saved) {
+function placeScroll(w, saved, previousList) {
   const sc = w.screen, top = topOf(w.s.nav);
+  const list = splitList(w);
+  const retained = list && previousList?.id === list.id && w.rules.seed !== 'split-forget-position';
   sc.win = saved.win;
-  sc.own[top.id] = saved.own;
+  if (!retained || list.id !== top.id) sc.own[top.id] = saved.own;
+  if (list && !retained && list.id !== top.id)
+    sc.own[list.id] = saved.list?.[0] === list.id ? saved.list[1] : 0;
   for (const name of Object.keys(sc.shared)) sc.shared[name] = saved.shared[name] ?? 0;
   sc.waiting = null;
 }
@@ -616,7 +632,13 @@ export function apply(w, [kind, a, b]) {
   } else if (kind === 'focus-bump') { w.screen.focus = { pane: null, key: 'bump' };
   } else if (kind === 'focus') { w.screen.focus = a === 'body' ? null : { pane: a === 'top' ? topOf(s.nav).id : a, key: b };
   } else if (kind === 'scroll') {
-    if (a === 'window') w.screen.win = b; else if (a === 'own') w.screen.own[topOf(s.nav).id] = b; else w.screen.shared[a] = b;
+    if (a === 'window') w.screen.win = b;
+    else if (a === 'own') w.screen.own[topOf(s.nav).id] = b;
+    else if (typeof a !== 'number') w.screen.shared[a] = b;
+    else if (facts(w, a).interactive) w.screen.own[a] = b;
+  } else if (kind === 'width') {
+    w.width = a;
+    if (w.rules.seed === 'split-width-stamp') current(w).rec.width = a;
   } else if (kind === 'overlay') { w.screen.overlay = a;
   } else if (kind === 'frame') { frame(w);
   } else if (kind === 'edit') { a(w); // A check rewrites the world: a foreign record, a new release.

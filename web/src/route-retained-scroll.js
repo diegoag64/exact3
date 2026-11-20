@@ -29,11 +29,11 @@ function routeScrollConfirm(tabChanged,visit){
   routeScrollSelection=tabChanged&&previous?.visit===visit?previous:undefined;
   if(!previous||previous.visit!==visit||previous.mount!==routeScrollMount)routeScrollActive.set(nav.tab,{visit,mount:routeScrollMount});
 }
-function* routeScrollReset(selection){
+function* routeScrollReset(selection/*split-top{*/,skip/*}else{*//*}split-top*/){
   targets:for(const [node,mount] of routeScrollNodes){
     let owner;
     for(let parent=node;parent;parent=parent.parentElement){
-      if(parent.inert||parent.hidden)continue targets;
+      if(/*split-top{*/parent===skip||routeSplitHidden(parent)/*}else{*/parent.inert||parent.hidden/*}split-top*/)continue targets;
       owner??=routeScrollFrames.get(parent);
       if(parent===r)break;
     }

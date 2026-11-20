@@ -167,7 +167,7 @@ export const sequences = [
     (w) => w.screen.own[0], 300],
   ['a new visit\'s reset leaves the scroller of the visit beneath alone', { routes: SHOP },
     [['cold', '/'], ['scroll', 'own', 800], ['push', '/a'], ['frame'], ['replace', '/b']], (w) => w.screen.own[0], 800],
-  ['wide: a push from the list lands focus in the detail', { routes: SHOP, wide: true },
+  ['wide: a push from the list lands focus in the detail', { routes: SHOP, split: ['home'], width: 900 },
     [['cold', '/'], ['focus', 'top', 'row'], ['push', '/a'], ['frame']], (w) => w.screen.focus, { pane: 1, key: 'heading' }],
   ['an entry naming a tab the release dropped opens where its screen is live', { routes: TABS },
     [['cold', '/'], ['push', '/a'], ['select', 'other'], ['select', 'home'], ['edit', (w) => { w.browser.entries[3].rec.router.tab = 'gone'; }], ['traverse', -1], ['traverse', 1]],
@@ -377,13 +377,13 @@ export const sequences = [
   // ---- The three facts of a covered pane.
   ['narrow: a covered pane is not shown and not interactive', { routes: SHOP },
     [['cold', '/'], ['push', '/a']], (w) => facts(w, 0), { top: false, shown: false, interactive: false }],
-  ['wide: the list beside its detail is shown and interactive, and still not the top', { routes: SHOP, wide: true },
+  ['wide: the list beside its detail is shown and interactive, and still not the top', { routes: SHOP, split: ['home'], width: 900 },
     [['cold', '/'], ['push', '/a']], (w) => facts(w, 0), { top: false, shown: true, interactive: true }],
-  ['wide: a list beneath a modal detail is shown and takes no gesture', { routes: SHOP, wide: true, modal: ['a'] },
+  ['wide: a list beneath a modal detail is shown and takes no gesture', { routes: SHOP, split: ['home'], width: 900, modal: ['a'] },
     [['cold', '/'], ['push', '/a']], (w) => [facts(w, 0), facts(w, 1).interactive], [{ top: false, shown: true, interactive: false }, true]],
-  ['wide: a modal anywhere above the list blocks it, whatever the top is', { routes: SHOP, wide: true, modal: ['a'] },
+  ['wide: a modal anywhere above the list blocks it, whatever the top is', { routes: SHOP, split: ['home'], width: 900, modal: ['a'] },
     [['cold', '/'], ['push', '/a'], ['push', '/a/more']], (w) => facts(w, 0), { top: false, shown: true, interactive: false }],
-  ['wide: three levels show the root beside the top', { routes: SHOP, wide: true },
+  ['wide: three levels show the root beside the top', { routes: SHOP, split: ['home'], width: 900 },
     [['cold', '/'], ['push', '/a'], ['push', '/a/more']], (w) => [facts(w, 0).shown, facts(w, 1).shown, facts(w, 2).shown], [true, false, true]],
 ];
 

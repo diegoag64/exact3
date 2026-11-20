@@ -22,7 +22,11 @@ pub(crate) fn helper(plan: &Plan, census: &crate::census::Census) -> String {
     format!(
         "const headDefault={};{}",
         crate::resource::quote(&census.title),
-        include_str!("head.js")
+        crate::routes::select_template(
+            include_str!("head.js"),
+            "split-top",
+            crate::routes::split::selected(plan),
+        )
     )
 }
 

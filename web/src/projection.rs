@@ -44,6 +44,7 @@ pub(crate) struct Page {
     pub viewport_reads: Option<exact_runner::viewport_reads::Reads>,
     pub root_height: bool,
     pub covered: bool,
+    pub split_style: String,
     pub paired_shadow: bool,
     pub head: exact_runner::head::Head,
     pub elements: BTreeMap<String, Range>,
@@ -75,6 +76,8 @@ struct Context<'a> {
     routes: &'a [(String, String)],
     census: &'a mut crate::census::Census,
     live: bool,
+    split: bool,
+    split_root: Option<String>,
     outlet: ColdOutlet<'a>,
     ids: Vec<String>,
 }
@@ -291,6 +294,11 @@ pub(crate) fn project(
         && !census.defer_cover
         && plan.router.is_some()
         && crate::routes::joined(plan);
+    let split = census.fragment.is_none() && crate::routes::split::selected(plan);
+    if split {
+        page.split_style = crate::routes::split::style(plan);
+        page.covered = true;
+    }
     let mut context = Context {
         plan,
         map,
@@ -298,6 +306,10 @@ pub(crate) fn project(
         routes,
         census,
         live,
+        split,
+        split_root: split
+            .then(|| crate::routes::split::cold_root(plan, runner))
+            .flatten(),
         outlet: ColdOutlet::Absent,
         ids: runner
             .kernel()
@@ -321,19 +333,20 @@ pub(crate) fn project(
     for (index, root) in runner.kernel().roots().iter().enumerate() {
         let node = runner.kernel().node(*root).expect("A kernel root exists");
         let key = node.props.str(PropId::NavigationKey);
-        context.outlet =
-            match key.filter(|_| covers && node.props.str(PropId::NavigationBack).is_some()) {
-                Some(key) if context.census.pattern_cover => {
-                    let site = runner.site_of(node.id).map(|(site, _)| site);
-                    if site.is_some_and(|site| pattern_key_is_stable(plan, site)) {
-                        ColdOutlet::Known(key)
-                    } else {
-                        ColdOutlet::Request(site)
-                    }
+        context.outlet = match key
+            .filter(|_| (covers || split) && node.props.str(PropId::NavigationBack).is_some())
+        {
+            Some(key) if context.census.pattern_cover => {
+                let site = runner.site_of(node.id).map(|(site, _)| site);
+                if site.is_some_and(|site| pattern_key_is_stable(plan, site)) {
+                    ColdOutlet::Known(key)
+                } else {
+                    ColdOutlet::Request(site)
                 }
-                Some(key) => ColdOutlet::Known(key),
-                None => ColdOutlet::Absent,
-            };
+            }
+            Some(key) => ColdOutlet::Known(key),
+            None => ColdOutlet::Absent,
+        };
         let collect_links = context.census.split_regions;
         emit(
             node,
@@ -450,6 +463,8 @@ fn emit_checked(
         routes,
         census,
         live,
+        split,
+        split_root,
         outlet,
         ids,
     } = context;
@@ -474,10 +489,10 @@ fn emit_checked(
         }
     }
     // The live plan emits the full document list, without the runner's window wrappers.
-    if *live
+    let cold_mount = *live
         && node.node_type == NodeType::List
-        && node.props.bool(PropId::Virtualized) == Some(true)
-    {
+        && node.props.bool(PropId::Virtualized) == Some(true);
+    if cold_mount && !(*split && crate::routes::split::pane(plan, site.0 as usize)) {
         page.html
             .push_str(&format!("<div data-k=\"n{}\"></div>", site.0));
         return Ok(());
@@ -568,6 +583,26 @@ fn emit_checked(
             exact_kernel::Range::of(node.props).min
         ));
     }
+    if *split && namespace == nodes::HTML && crate::resource::navigation_shell(plan, site) {
+        let top = node.child_nodes().any(|child| {
+            let key = child.props.str(PropId::NavigationKey);
+            key.is_some()
+                && runner
+                    .site_of(child.id)
+                    .is_some_and(|(site, _)| !outlet.covers(plan, site, key, census.pattern_cover))
+        });
+        attrs.push_str(if top {
+            " data-route-top=\"true\""
+        } else {
+            " data-route-top=\"false\""
+        });
+        if !top {
+            collect_links = false;
+            if node.props.bool(PropId::Inert) != Some(true) {
+                attrs.push_str(" inert");
+            }
+        }
+    }
     let mut region_link = None;
     for (id, value) in node.props.iter() {
         let key = format!("property {}:{}", site.0, id.name());
@@ -578,6 +613,7 @@ fn emit_checked(
         let result = (|| -> Result<(), Box<Diagnostic>> {
             match id {
                 PropId::Min if stepped_range => {}
+                PropId::ListRows if cold_mount => {}
                 PropId::AccessibilityRole
                     if node.node_type == NodeType::TextInput
                         && value.as_str() == Some("textbox") => {}
@@ -586,17 +622,50 @@ fn emit_checked(
                         node.node_type,
                         NodeType::Text | NodeType::SvgText | NodeType::SvgTSpan
                     ) => {}
-                PropId::NavigationKey
-                    if namespace == nodes::HTML
-                        && outlet.covers(plan, site, value.as_str(), census.pattern_cover) =>
-                {
-                    page.covered = true;
-                    collect_links = false;
-                    if node.props.bool(PropId::Inert) != Some(true) {
-                        attrs.push_str(" inert");
+                PropId::NavigationKey if namespace == nodes::HTML => {
+                    let covered = outlet.covers(plan, site, value.as_str(), census.pattern_cover);
+                    let list = if split_root.as_deref() == value.as_str() {
+                        crate::routes::split::width(plan, site.0 as usize)
+                    } else {
+                        None
+                    };
+                    if *split && crate::routes::split::pane(plan, site.0 as usize) {
+                        attrs.push_str(if covered {
+                            " data-route-top=\"false\""
+                        } else {
+                            " data-route-top=\"true\""
+                        });
+                        if let Some(width) = list {
+                            attrs.push_str(&format!(" data-route-list=\"{width}\""));
+                        }
+                        if crate::routes::split::modal(plan, site.0 as usize) {
+                            attrs.push_str(" data-route-modal");
+                        }
+                    }
+                    if covered {
+                        page.covered = true;
+                        collect_links = false;
+                        if node.props.bool(PropId::Inert) != Some(true)
+                            && (list.is_none()
+                                || crate::routes::split::cold_modal(plan, &node, runner))
+                        {
+                            attrs.push_str(" inert");
+                        }
                     }
                 }
                 PropId::NavigationKey => {}
+                PropId::NavigationSplit
+                    if *split
+                        && crate::routes::split::width(plan, site.0 as usize).is_some()
+                        && !crate::routes::split::stack_root(&node, runner) =>
+                {
+                    return Err(unsupported(
+                        "navigationSplit belongs on the stack's root visit pane",
+                    )
+                    .range(range.clone())
+                    .into());
+                }
+                id if *split && crate::routes::split::owns_property(plan, site.0 as usize, id) => {}
                 PropId::SemanticTag => {}
                 PropId::NavigationBack if value.as_str() == Some("") => {}
                 PropId::Href if namespace == nodes::HTML => {
@@ -750,6 +819,10 @@ fn emit_checked(
         if form {
             page.html.push_str("</form>");
         }
+        return Ok(());
+    }
+    if cold_mount {
+        page.html.push_str(&format!("</{tag}>"));
         return Ok(());
     }
     if let Some(markup) = markup {

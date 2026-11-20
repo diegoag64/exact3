@@ -1,0 +1,125 @@
+{
+  "path": "/first",
+  "compression": {
+    "quality": 11,
+    "window": 22
+  },
+  "profiles": {
+    "development": {
+      "baseline": {
+        "document": {
+          "bytes": 86917,
+          "brotli": 19915
+        },
+        "script": {
+          "bytes": 84156,
+          "brotli": 19431
+        },
+        "style": {
+          "bytes": 146,
+          "brotli": 89
+        }
+      },
+      "split": {
+        "document": {
+          "bytes": 91994,
+          "brotli": 21024
+        },
+        "script": {
+          "bytes": 88377,
+          "brotli": 20445
+        },
+        "style": {
+          "bytes": 941,
+          "brotli": 271
+        }
+      },
+      "delta": {
+        "document": {
+          "bytes": 5077,
+          "brotli": 1109
+        },
+        "script": {
+          "bytes": 4221,
+          "brotli": 1014
+        },
+        "style": {
+          "bytes": 795,
+          "brotli": 182
+        }
+      },
+      "modalFixture": {
+        "document": {
+          "bytes": 92831,
+          "brotli": 21233
+        },
+        "script": {
+          "bytes": 89214,
+          "brotli": 20650
+        },
+        "style": {
+          "bytes": 941,
+          "brotli": 271
+        }
+      }
+    },
+    "release": {
+      "baseline": {
+        "document": {
+          "bytes": 46284,
+          "brotli": 11973
+        },
+        "script": {
+          "bytes": 43523,
+          "brotli": 11469
+        },
+        "style": {
+          "bytes": 146,
+          "brotli": 89
+        }
+      },
+      "split": {
+        "document": {
+          "bytes": 51141,
+          "brotli": 13055
+        },
+        "script": {
+          "bytes": 47524,
+          "brotli": 12430
+        },
+        "style": {
+          "bytes": 941,
+          "brotli": 271
+        }
+      },
+      "delta": {
+        "document": {
+          "bytes": 4857,
+          "brotli": 1082
+        },
+        "script": {
+          "bytes": 4001,
+          "brotli": 961
+        },
+        "style": {
+          "bytes": 795,
+          "brotli": 182
+        }
+      },
+      "modalFixture": {
+        "document": {
+          "bytes": 51827,
+          "brotli": 13285
+        },
+        "script": {
+          "bytes": 48210,
+          "brotli": 12626
+        },
+        "style": {
+          "bytes": 941,
+          "brotli": 271
+        }
+      }
+    }
+  }
+}
