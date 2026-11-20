@@ -50,6 +50,69 @@ test("the native sample identifies the simulator and the observed typed edit", (
   expect(session.ios_reading.classes.layout_or_type.steps).toContain(spacing.id);
 });
 
+function webReadingFailures(reading: any): string[] {
+  const failures: string[] = [];
+  const require = (holds: boolean, why: string) => { if (!holds) failures.push(why); };
+  const profiles = ["unthrottled", "mobile_lab"];
+  const ids = session.step.map((step: any) => step.id);
+  require(Object.keys(reading.steps).sort().join(",") === [...ids].sort().join(","), "reading must name all declared steps");
+  for (const { id, values } of session.step) {
+    const step = reading.steps[id];
+    require(Boolean(step?.source && step.detail), `${id} must name what happened and where`);
+    if (!step) continue;
+    if (step.status === "ran") {
+      for (const profile of profiles) {
+        const { samples_ms: samples, median_ms: median, p95_ms: p95 } = step[profile];
+        require(samples.length === 5 && samples.every((ms: number) => ms > 0), `${id}/${profile} needs five positive samples`);
+        const ordered = [...samples].sort((a, b) => a - b);
+        require(median === ordered[2] && p95 === ordered[4], `${id}/${profile} must report the sample median and nearest-rank p95`);
+      }
+    } else if (step.status === "refused") {
+      require(Boolean(step.refusal), `${id} must retain the refusal`);
+      if (values) {
+        require(step.sample_values.join(",") === values.join(",") && Boolean(step.final_presented && step.gesture_refusal), `${id} must record every sample and the settled value`);
+        require(Boolean(step.sample_dispatch) && step.presented_samples_per_repeat === 0, `${id} must distinguish refused samples from presented values`);
+        for (const profile of profiles) {
+          const { refusal_median_ms: medians, refusal_p95_ms: tails } = step[profile];
+          require(medians.length === values.length && tails.length === values.length, `${id}/${profile} needs all refusal latencies`);
+        }
+      }
+    } else {
+      require(step.status === "blocked" && reading.duo_lab.steps.includes(id), `${id} must name its launch dependency`);
+    }
+  }
+  for (const className of Object.keys(session.classes)) {
+    const ids = session.step.filter((s: any) => s.edit_class === className && reading.steps[s.id]?.status === "ran").map((s: any) => s.id);
+    const population = (record: any, samples: number) => {
+      require(record.count === ids.length * samples && record.steps.join(",") === ids.join(","), `${className} must count only measured steps`);
+      if (record.count && className !== "none") {
+        const { p50_ms: p50, p95_ms: p95 } = session.classes[className];
+        const status = record.median_ms > p50 || record.p95_ms > p95 ? "over" : "within";
+        require(record.status === status, `${className} must use both of its E4 budgets`);
+      }
+    };
+    population(reading.classes[className], 10);
+    for (const profile of profiles) population(reading.profiles[profile].classes[className], 5);
+  }
+  return failures;
+}
+
+test("the web reading covers every step in both browser profiles", () => {
+  expect(webReadingFailures(session.web_reading)).toEqual([]);
+});
+
+test("a missing layout sample and an incorrect E4 status are refused", () => {
+  const seeded = structuredClone(session.web_reading);
+  seeded.steps["typed-spacing"].mobile_lab.samples_ms.pop();
+  const row = seeded.profiles.mobile_lab.classes.layout_or_type;
+  row.status = row.status === "within" ? "over" : "within";
+  expect(webReadingFailures(seeded)).toEqual([
+    "typed-spacing/mobile_lab needs five positive samples",
+    "typed-spacing/mobile_lab must report the sample median and nearest-rank p95",
+    "layout_or_type must use both of its E4 budgets",
+  ]);
+});
+
 test("the spacing edit and its inverse keep the panes route selected", () => {
   let url = "/";
   for (const step of session.step) {

@@ -1,5 +1,5 @@
 version = 1
-status = "Sampled once on an iOS simulator. Forma Starter's typed padding edit replays. Paint edits and Duo Lab's iOS launch are blocked."
+status = "Sampled on an iOS simulator and in Chromium. Forma Starter’s typed padding edit presents on both hosts. Declared paint edits and Duo Lab’s launches are blocked."
 apps = ["forma-starter", "duo-lab"]
 canvas = "web"
 companions = ["iOS simulator: a real native filled control, then the same source revision on web"]
@@ -21,7 +21,7 @@ final_value = "the final value is always delivered"
 [classes.layout_or_type]
 p50_ms = 100
 p95_ms = 200
-status = "proposed by LLP 1172.020 E4, not measured"
+status = "Measured for typed spacing in Chromium; both profiles meet p50 and p95."
 examples = ["length", "type size", "typed padding"]
 final_value = "the final value is always delivered"
 
@@ -56,6 +56,251 @@ steps = ["inspect-starter", "explain-accent"]
 [ios_reading.duo_lab]
 status = "Launch refused on /arrangement. The development host has no iOS carrier for the arrangementSupport app source at app.contract:103:3."
 steps = ["inspect-lab", "explain-pane", "tint-pane", "select-panes", "lab-spacing", "undo-spacing", "save-session", "reopen-session"]
+
+[web_reading]
+date = "2026-11-20"
+browser = "Chrome/156.0.8078.4"
+host = "Linux x86_64, AMD EPYC 9454"
+revision = "7e73909b"
+method = "Five clean resident sessions per profile. Input is debug CLI submission. An edit ends at the Chromium compositor feedback for the renderer frame that paints the change. The host’s later presented revision, the DOM value and checked source correlate the frame with the operation. Observations end at the CLI answer. p95 uses nearest rank. LAN hop is absent on loopback."
+coverage = "Three declared steps qualify. Starter node selection and five edits refuse. Duo Lab refuses development and release publication; eight dependent steps are blocked."
+source_correlation = "The raw run records each input and presentation timestamp, checkpoint, publication key and source SHA-256. Publication keys belong to individual scratch copies."
+
+[web_reading.classes.paint]
+count = 0
+status = "No declared paint edit reached presentation."
+steps = []
+
+[web_reading.classes.layout_or_type]
+count = 10
+median_ms = 92.48
+p95_ms = 95.64
+status = "within"
+steps = ["typed-spacing"]
+
+[web_reading.classes.none]
+count = 20
+median_ms = 16.20
+p95_ms = 20.84
+steps = ["inspect-starter", "explain-accent"]
+
+[web_reading.profiles.unthrottled]
+viewport = [1280, 900]
+cpu_slowdown = 1
+network = "unthrottled"
+
+[web_reading.profiles.unthrottled.classes.paint]
+count = 0
+status = "No declared paint edit reached presentation."
+steps = []
+
+[web_reading.profiles.unthrottled.classes.layout_or_type]
+count = 5
+median_ms = 91.91
+p95_ms = 93.66
+status = "within"
+steps = ["typed-spacing"]
+
+[web_reading.profiles.unthrottled.classes.none]
+count = 10
+median_ms = 13.15
+p95_ms = 19.92
+steps = ["inspect-starter", "explain-accent"]
+
+[web_reading.profiles.mobile_lab]
+viewport = [390, 844]
+cpu_slowdown = 4
+rtt_ms = 150
+down_kbps = 1600
+up_kbps = 750
+
+[web_reading.profiles.mobile_lab.classes.paint]
+count = 0
+status = "No declared paint edit reached presentation."
+steps = []
+
+[web_reading.profiles.mobile_lab.classes.layout_or_type]
+count = 5
+median_ms = 93.49
+p95_ms = 95.64
+status = "within"
+steps = ["typed-spacing"]
+
+[web_reading.profiles.mobile_lab.classes.none]
+count = 10
+median_ms = 16.40
+p95_ms = 24.03
+steps = ["inspect-starter", "explain-accent"]
+
+[web_reading.source]
+starter_input_sha256 = "6d2cb9758d9cba333f458ebacc9ed87e3b918a260ad79965f81a9704f0adfe21"
+starter_spacing_sha256 = "4e2eca2d9f05012a5c94bc0fbf2c173a6df2d7a64a59e3b698ec470089f74197"
+starter_forma_sha256 = "f2bdd0cf15368c3f5cc2af580d89a7424cc76599b1a4a44a87ef726f070db6a9"
+duo_input_sha256 = "bd971eed6fc86754793e0331c78387fcdcc783daae5e621320d8ecc3c192ca9e"
+duo_forma_sha256 = "9969881b75a315917ea6a6dd646234777362eb9f0a9ff6c4ab0c8c539d268658"
+
+[web_reading.duo_lab]
+status = "Both declared URLs refuse before Chromium presents a frame."
+diagnostic = "web.static-required"
+refusal = "App source arrangementSupport needs a carrier: no specialisable app.ts for this resource"
+source = "apps/duo-lab/app.contract:103:3"
+open_refusal = "`web` did not launch: Development publication: [Diagnostic { id: \"web.static-required\", class: Finding, severity: Error, message: \"App source arrangementSupport needs a carrier: no specialisable app.ts for this resource\", range: Some(Range { file: \"duo-lab/app.contract\", start: 2760, end: 2768, line: 103, column: 3 }), lost: Some(\"No site is published.\"), expected: None, actual: None, related: [], host_fact: Some(HostFact { host: \"web\", fact: \"This emitter supports static elements, declared URL/resource snapshots, document links, scalar action parameters, text input and declared asynchronous list resources.\" }), fixes: [Fix { title: \"Give this source fixed publication arguments without refresh or use a declared source\", applicability: None, action: Command { argv: [\"exact\", \"build\", \"web\", \"<app>\"] } }], doc: \"web/README.md#refusals\", consequences: [] }]"
+steps = ["inspect-lab", "explain-pane", "tint-pane", "select-panes", "lab-spacing", "undo-spacing", "save-session", "reopen-session"]
+
+[web_reading.steps.select-starter]
+status = "refused"
+detail = "The browser hit the control at its displayed bounds. The session has no verb for selecting that node as a Studio inspection target."
+source = "cli/tables/operations.toml; apps/studio/app.contract:53"
+refusal = "`select` is not a verb"
+
+[web_reading.steps.inspect-starter]
+status = "ran"
+detail = "A point in the live DOM hit starter-primary. Inspect returned its authored declaration and verified its source bytes."
+source = "apps/forma-starter/app.contract:12:9"
+
+[web_reading.steps.inspect-starter.unthrottled]
+samples_ms = [16.08, 17.15, 17.51, 19.92, 17.27]
+median_ms = 17.27
+p95_ms = 19.92
+
+[web_reading.steps.inspect-starter.mobile_lab]
+samples_ms = [24.03, 20.84, 17.51, 16.48, 18.67]
+median_ms = 18.67
+p95_ms = 24.03
+
+[web_reading.steps.explain-accent]
+status = "ran"
+detail = "The live style trace followed the authored control.accent reference and alias to the inherited accent dial, then the CSS default. The three byte spans resolve to their declarations."
+source = "apps/forma-starter/app.forma:5:3"
+
+[web_reading.steps.explain-accent.unthrottled]
+samples_ms = [9.21, 10.23, 9.62, 9.59, 8.68]
+median_ms = 9.59
+p95_ms = 10.23
+
+[web_reading.steps.explain-accent.mobile_lab]
+samples_ms = [12.94, 10.66, 11.67, 16.32, 14.35]
+median_ms = 12.94
+p95_ms = 16.32
+
+[web_reading.steps.author-accent]
+status = "refused"
+detail = "The token writer refused the dial. Source, frame revision and platform accent were retained."
+source = "apps/forma-starter/app.forma:5:3"
+refusal = "the design refused the edit: Design([Diagnostic { id: \"forma-edit\", message: \"no token `accent`\", line: 1, col: 1 }])"
+
+[web_reading.steps.typed-spacing]
+status = "ran"
+detail = "One checked padding diff applied in place. The next acknowledged revision showed 16px and the checked source contained the same literal."
+source = "apps/forma-starter/app.contract:9:5"
+
+[web_reading.steps.typed-spacing.unthrottled]
+samples_ms = [91.91, 63.39, 93.05, 61.76, 93.66]
+median_ms = 91.91
+p95_ms = 93.66
+
+[web_reading.steps.typed-spacing.mobile_lab]
+samples_ms = [93.49, 60.58, 57.99, 95.56, 95.64]
+median_ms = 93.49
+p95_ms = 95.64
+
+[web_reading.steps.drag-roundness]
+status = "refused"
+detail = "No scrub operation. Each submitted set-token value was refused before publication. The final live radius remained 0px and roundness remained inherit in source."
+source = "apps/forma-starter/app.forma:6:3"
+refusal = "the design refused the edit: Design([Diagnostic { id: \"forma-edit\", message: \"no token `roundness`\", line: 1, col: 1 }])"
+final_presented = "0px"
+gesture_refusal = "`scrub` is not a verb"
+sample_dispatch = "Standalone set-token commands were submitted sequentially. Each refused before publication."
+presented_samples_per_repeat = 0
+sample_values = ["2px", "4px", "6px", "8px", "10px", "12px"]
+
+[web_reading.steps.drag-roundness.unthrottled]
+refusal_median_ms = [10.99, 8.79, 7.81, 8.79, 8.74, 7.78]
+refusal_p95_ms = [11.56, 10.47, 9.80, 9.88, 9.19, 10.65]
+
+[web_reading.steps.drag-roundness.mobile_lab]
+refusal_median_ms = [10.47, 9.51, 8.71, 8.32, 9.08, 8.36]
+refusal_p95_ms = [11.29, 9.67, 10.22, 9.07, 9.49, 8.55]
+
+[web_reading.steps.drag-opacity]
+status = "refused"
+detail = "No scrub operation. Every submitted set-style value was refused because the declaration has no authored opacity. The final live opacity remained 1 and source was unchanged."
+source = "apps/forma-starter/app.contract:12:9"
+refusal = "`starter-primary` does not author `opacity` as a number; set a property it authors; adding or removing one is another edit"
+final_presented = "1"
+gesture_refusal = "`scrub` is not a verb"
+sample_dispatch = "Standalone set-style commands were submitted sequentially. Each refused before publication."
+presented_samples_per_repeat = 0
+sample_values = ["1", "0.9", "0.8"]
+
+[web_reading.steps.drag-opacity.unthrottled]
+refusal_median_ms = [6.57, 6.08, 6.25]
+refusal_p95_ms = [7.44, 7.71, 7.24]
+
+[web_reading.steps.drag-opacity.mobile_lab]
+refusal_median_ms = [7.29, 6.79, 6.75]
+refusal_p95_ms = [8.24, 8.49, 7.90]
+
+[web_reading.steps.add-shadow]
+status = "refused"
+detail = "The typed edit admits numeric properties. The final live shadow remained none."
+source = "apps/forma-starter/app.contract:12:9; session/src/edit.rs:48"
+refusal = "`box-shadow` takes no number; set its value in the source, or a token it reads with `set-token`"
+
+[web_reading.steps.type-size]
+status = "refused"
+detail = "The operation requires a bare number. This step also needs to add a property."
+source = "apps/forma-starter/app.contract:20:7; session/src/edit.rs:70"
+refusal = "`font-size` takes a number, such as 16 for 16 pixels, not `20px`"
+
+[web_reading.steps.inspect-lab]
+status = "blocked"
+detail = "The /arrangement open refused before the tab could be inspected."
+source = "apps/duo-lab/app.contract:103:3"
+blocked_by = "web_reading.duo_lab.refusal"
+
+[web_reading.steps.explain-pane]
+status = "blocked"
+detail = "No presented pane was available for provenance."
+source = "apps/duo-lab/app.contract:103:3"
+blocked_by = "web_reading.duo_lab.refusal"
+
+[web_reading.steps.tint-pane]
+status = "blocked"
+detail = "No live reader was available for the token edit or final tint check."
+source = "apps/duo-lab/app.contract:103:3"
+blocked_by = "web_reading.duo_lab.refusal"
+
+[web_reading.steps.select-panes]
+status = "blocked"
+detail = "The /panes open independently refused before it could present a target."
+source = "apps/duo-lab/app.contract:103:3"
+blocked_by = "web_reading.duo_lab.refusal"
+
+[web_reading.steps.lab-spacing]
+status = "blocked"
+detail = "No panes session reached the component edit. The typed row requires a literal test id and an authored number."
+source = "apps/duo-lab/app.contract:103:3; apps/duo-lab/arrangement.contract:31"
+blocked_by = "web_reading.duo_lab.refusal"
+
+[web_reading.steps.undo-spacing]
+status = "blocked"
+detail = "No spacing edit was accepted or produced an inverse. The debug CLI has no undo verb."
+source = "apps/duo-lab/app.contract:103:3; cli/tables/operations.toml"
+blocked_by = "web_reading.duo_lab.refusal"
+
+[web_reading.steps.save-session]
+status = "blocked"
+detail = "No session had an accepted changeset to save. The debug CLI has no changeset save verb."
+source = "apps/duo-lab/app.contract:103:3; cli/tables/operations.toml"
+blocked_by = "web_reading.duo_lab.refusal"
+
+[web_reading.steps.reopen-session]
+status = "blocked"
+detail = "No saved changeset or Duo Lab web checkpoint was issued. The reopen operation takes a checkpoint."
+source = "apps/duo-lab/app.contract:103:3; cli/tables/operations.toml:1192"
+blocked_by = "web_reading.duo_lab.refusal"
 
 [[step]]
 id = "select-starter"
