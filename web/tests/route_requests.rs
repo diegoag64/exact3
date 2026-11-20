@@ -29,6 +29,17 @@ fn publish_route_requests() {
             "control".to_owned(),
             include_str!("route-requests/control.contract").to_owned(),
         ),
+        (
+            "route-gate".to_owned(),
+            include_str!("route-requests/route-gate.contract").to_owned(),
+        ),
+        (
+            "route-gate-reversed".to_owned(),
+            include_str!("route-requests/route-gate.contract").replace(
+                r#"route.name == "detail" and query != "mute""#,
+                r#"query != "mute" and route.name == "detail""#,
+            ),
+        ),
     ];
     for count in [8, 64] {
         let mut source = String::from(
@@ -40,6 +51,46 @@ fn publish_route_requests() {
         }
         source.push_str(include_str!("route-requests/ownership.contract"));
         fixtures.push((format!("owners{count}"), source));
+    }
+    for count in [2, 16] {
+        let mut rows = String::new();
+        let mut view = String::new();
+        use std::fmt::Write;
+        for index in 0..count {
+            let argument = if index == 0 {
+                "route.params.id".to_owned()
+            } else {
+                format!(r#"searchParam(route, "q") + "-{index}""#)
+            };
+            writeln!(rows, "  resource answer{index} = item({argument}) when detail as shape Reply else empty()").unwrap();
+            writeln!(
+                view,
+                "        text answer{index}.value testId=\"shared-{index}\""
+            )
+            .unwrap();
+        }
+        fixtures.push((
+            format!("shared{count}"),
+            format!(
+                r#"routes nav
+  list "/" render=build
+    detail "/items/:id" render=request
+shape Reply
+  value: string
+source item(id: string) as shape Reply
+  url "https://requests.example/api/item/{{id}}"
+component App
+  derive route = top(nav)
+  derive detail = route.name == "detail"
+{rows}  view
+    main
+      if detail
+{view}      else
+        link href="/items/7?q=blue" testId="item-link"
+          text "Item 7"
+"#
+            ),
+        ));
     }
     let ownership = fixtures
         .iter()
@@ -67,6 +118,22 @@ fn publish_route_requests() {
         ("visit".to_owned(), visit),
         ("router-visit".to_owned(), router_visit),
         ("legacy".to_owned(), ownership.replace("detail", "legacy")),
+        (
+            "preparation".to_owned(),
+            ownership.replace(
+                "extra(id, query) when detail and query != \"mute\"",
+                "extra(id, encodeRouteSegment(query)) when detail and query != \"\"",
+            ),
+        ),
+        (
+            "state-preparation".to_owned(),
+            ownership
+                .replace(
+                    "extra(id, query) when detail and query != \"mute\"",
+                    "extra(id, encodeRouteSegment(query + suffix)) when detail and query != \"\"",
+                )
+                .replace("state suffix = \"local\"", "state suffix = \"\""),
+        ),
     ]);
     let mut compared = 0;
     let mut differences = Vec::new();
@@ -84,7 +151,10 @@ fn publish_route_requests() {
             assert_eq!(result.exit_code, 0, "{name}/{mode}: {:?}", result.findings);
             fs::write(site.with_extension("json"), result.result.to_string()).unwrap();
             if let Some(main) = &main {
-                let selected = !matches!(name.as_str(), "control" | "visit" | "router-visit");
+                let selected = !matches!(
+                    name.as_str(),
+                    "control" | "visit" | "router-visit" | "state-preparation"
+                );
                 compared += compare_publication(
                     &main.join(&name).join(mode),
                     &site,

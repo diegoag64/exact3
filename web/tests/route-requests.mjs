@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
+import {brotliCompressSync, constants as zlib} from 'node:zlib';
 import {cdpBrowser} from '../../tools/browser/launch.mjs';
 import {documentFor} from './routes-publication.mjs';
 import {fixtureReady} from './support/browser.mjs';
@@ -13,6 +14,7 @@ const duration = {data: 120, region: 180};
 const seed = process.env.EXACT_ROUTE_REQUESTS_SEED;
 const expectEarly = process.env.EXACT_ROUTE_REQUESTS_EARLY === '1';
 const mainSource = process.env.EXACT_ROUTE_REQUESTS_MAIN_SRC;
+const compress = process.env.EXACT_ROUTE_REQUESTS_ENCODING === 'br';
 const frameGainMs = 50;
 const median = values => values.slice().sort((a, b) => a - b)[Math.floor(values.length / 2)];
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -55,15 +57,16 @@ const observation = `(() => {
 async function pageFor(browser, profile) {
   const {targetId, sessionId} = await browser.page();
   const send = (method, params) => browser.cdp.send(method, params, sessionId);
-  const requests = [], failed = new Map();
+  const requests = [], failed = new Map(), cacheFailures = [];
   const network = ({method, params, sessionId:at}) => {
     if (at !== sessionId) return;
     if (method === 'Network.requestWillBeSent') requests.push(params);
     if (method === 'Network.loadingFailed') failed.set(params.requestId, params);
+    if (method === 'Page.backForwardCacheNotUsed') cacheFailures.push(params.notRestoredExplanations);
   };
   browser.cdp.listeners.push(network);
   const page = {
-    send, requests, failed,
+    send, requests, failed, cacheFailures,
     async close() {
       browser.cdp.listeners.splice(browser.cdp.listeners.indexOf(network), 1);
       await browser.cdp.send('Target.closeTarget', {targetId});
@@ -133,6 +136,7 @@ async function read(page, browser, origin, site, leg, template, early = expectEa
       return {start:rows[0].startTime-start, end:rows[0].responseEnd-start, count:rows.length};
     }
     return {click:reading.click, first:reading.first-start,
+      firstPaint:performance.getEntriesByName('first-paint','paint')[0]?.startTime ?? null,
       withData:reading.withData === null ? null : reading.withData-start,
       withFreshData:reading.withFreshData === null ? null : reading.withFreshData-start,
       head:performance.getEntriesByName('head-entry')[0]?.startTime ?? null,
@@ -146,6 +150,7 @@ async function read(page, browser, origin, site, leg, template, early = expectEa
   assert.deepEqual(sample.errors, [], browser.lines.join('\n'));
   assert.equal(sample.excluded, null);
   assert.ok(sample.first >= 0);
+  if (leg === 'launch') assert.ok(Number.isFinite(sample.firstPaint), 'the browser recorded first paint');
   if (leg !== 'launch') assert.ok(Number.isFinite(sample.click));
   if (requests) {
     assert.equal(sample.item?.count, 1, 'one no-store item response');
@@ -176,7 +181,11 @@ function dataRequests(page) {
   return page.requests.filter(row => new URL(row.request.url).pathname.startsWith('/api/'));
 }
 function assertStarts(paths, expected) {
-  assert.deepEqual(paths.slice().sort(), expected.slice().sort(), 'one transport per declared source and owner');
+  assert.deepEqual(paths.slice().sort(), expected.slice().sort(), 'one transport per declared resource and owner');
+}
+function seedOnce(html, anchor, replacement) {
+  assert.equal(html.split(anchor).length - 1, 1, `one anchor for the ${seed} seed`);
+  return html.replace(anchor, replacement);
 }
 
 async function ownership(browser, origin, profile, routeCount, mode) {
@@ -206,7 +215,7 @@ async function ownership(browser, origin, profile, routeCount, mode) {
     assert.equal(await page.evaluate(field('marker')), '/*request.transport*/');
     assert.deepEqual(await page.evaluate('reading.error'), []);
     const work = await page.evaluate('document.body.routeRequestWork ?? null');
-    assert.deepEqual(work, mode === 'development' ? {starts:2, probes:3, promoted:2, retired:0} : null);
+    assert.deepEqual(work, mode === 'development' ? {prepared:2, starts:2, probes:3, promoted:2, retired:0} : null);
     return {routeCount, mode, early:2, late:2, elapsedMs:performance.now()-time, reading, work};
   } finally { await page.close(); }
 }
@@ -295,14 +304,17 @@ async function rejection(browser, origin, profile, kind, mode) {
 }
 
 const regressions = ['controls', 'scope', 'missing-fetch', 'throwing-fetch', 'new-entry',
-  'persisted', 'referer', 'kept-router', 'visit-field', 'router-field', 'formatter', 'carrier'];
+  'persisted', 'referer', 'kept-router', 'visit-field', 'router-field', 'formatter', 'carrier',
+  'preparation', 'state-preparation', 'shared2', 'shared16', 'stamp-entry', 'route-gate', 'route-gate-reversed',
+  'referer-header', 'referer-meta', 'referer-late', 'worker-takeover'];
 const launchPath = '/items/7?q=blue';
 
 async function regression(browser, origin, profile, mode, kind) {
   scenario = kind;
   const site = {
     controls:'controls', scope:'controls', 'visit-field':'visit', 'router-field':'router-visit',
-  }[kind] ?? 'owners8';
+    preparation:'preparation', 'state-preparation':'state-preparation',
+  }[kind] ?? (/^(shared|route-gate)/.test(kind) ? kind : 'owners8');
   current = `${site}/${mode}`;
   const html = readFileSync(join(scratch, current, 'routes/1.html'), 'utf8');
   if (kind === 'scope') {
@@ -319,8 +331,10 @@ async function regression(browser, origin, profile, mode, kind) {
     return;
   }
 
-  const page = await pageFor(browser, profile);
+  const isolated = kind === 'worker-takeover' ? await cdpBrowser({needs:['perf']}) : null;
+  const page = await pageFor(isolated ?? browser, profile);
   try {
+    const began = performance.now();
     let previousDocument;
     if (kind === 'kept-router') {
       current = `legacy/${mode}`;
@@ -330,9 +344,20 @@ async function regression(browser, origin, profile, mode, kind) {
       assert.equal(await page.evaluate('navigation.currentEntry.getState().router.stack.at(-1)[1]'), 'legacy');
       current = `owners8/${mode}`;
     }
+    if (kind === 'worker-takeover') {
+      workerInstall = Promise.withResolvers();
+      workerClaimed = Promise.withResolvers();
+      await page.send('Page.navigate', {url:origin + '/__worker-setup'});
+      await presented(page, "document.readyState === 'complete' && !!navigator.serviceWorker");
+      assert.equal(await page.evaluate(`(async () => {
+        const registration = await navigator.serviceWorker.register('/__route-worker.js');
+        return registration.active === null && navigator.serviceWorker.controller === null;
+      })()`), true, 'the installing worker waits to activate');
+    }
     received = [];
     requestHeaders = [];
     responseCounts.clear();
+    if (kind === 'persisted') cacheReply = Promise.withResolvers();
     const before = dataRequests(page).length;
     if (kind.endsWith('-fetch') || kind === 'persisted') {
       const transport = {
@@ -348,8 +373,76 @@ async function regression(browser, origin, profile, mode, kind) {
         `self.nativeFetch = self.fetch; self.aborts = 0; self.fetch = ${transport};`});
     }
     if (kind === 'kept-router') await page.send('Page.reload');
-    else await page.send('Page.navigate', {url:origin + launchPath + (kind === 'referer' ? '&discarded=opaque' : '')});
-    if (kind.endsWith('-field')) {
+    else await page.send('Page.navigate', {url:origin + (kind.startsWith('route-gate') ? '/archive/7?q=blue' :
+      kind.endsWith('preparation') ? '/items/7?q=.' :
+      launchPath + (kind === 'referer' ? '&discarded=opaque' : ''))});
+    if (kind === 'persisted') {
+      await presented(page, "document.readyState === 'complete' && !!self.parkedDocument");
+      const token = await page.evaluate('self.parkedDocument');
+      await until(() => received.filter(path => /^\/api\/(item|extra)\//.test(path)).length === 2,
+        'the origin receives both launch GETs before the history traversal');
+      assert.equal(await page.evaluate("performance.getEntriesByName('render-entry').length"), 0);
+      assert.equal(await page.evaluate("performance.getEntriesByName(location.origin + '/api/item/7').length"), 0,
+        'the request is still pending before the page leaves');
+      await page.send('Page.navigate', {url:origin + '/__cache-away'});
+      await presented(page, "location.pathname === '/__cache-away' && document.readyState === 'complete'");
+      await page.evaluate('history.back()');
+      await presented(page, "location.pathname === '/items/7' && !!self.parkedDocument");
+      assert.deepEqual(await page.evaluate('[self.parkedDocument, self.cacheRestored]'), [token, true],
+        `the same document returns from the back-forward cache (${JSON.stringify(page.cacheFailures)})`);
+      assert.equal(await page.evaluate('self.aborts'), 0, 'the persisted hide keeps both launch controllers');
+      cacheReply.resolve();
+    }
+    if (kind.startsWith('route-gate')) {
+      await presented(page, `document.readyState === 'complete' && ${field('route')} === 'archive'`);
+      assert.equal(await page.evaluate('self.hadLaunch'), false, 'a permanently closed route emits no startup script');
+      assert.equal(await page.evaluate(field('first')), '');
+      assert.deepEqual(received, []);
+      await page.send('Page.navigate', {url:origin + '/items/7?q=mute'});
+      await presented(page, `document.readyState === 'complete' && ${field('route')} === 'detail'`);
+      assert.equal(await page.evaluate('self.hadLaunch'), true, 'a query can open the gate on detail');
+      assert.deepEqual(received, [], 'a false query guard sends no request');
+      await page.send('Page.navigate', {url:origin + launchPath});
+      await presented(page, `${field('first')} === 'item/7#1'`);
+      assertStarts(received, ['/api/item/7']);
+    } else if (kind === 'worker-takeover') {
+      await presented(page, `${field('first')} === 'item/7#1' && ${field('second')} === 'extra/7:blue#1' &&
+        ${field('late')} === 'worker-late' && ${field('followup')} === 'worker-followup'`);
+      assert.deepEqual(await page.evaluate('[self.controllerAtLaunch, self.controllerAtRender]'), [false, true]);
+      assertStarts(received, seed === 'deployment-invariants' ? [] : ['/api/item/7', '/api/extra/7?q=blue']);
+    } else if (kind.startsWith('shared')) {
+      const count = Number(kind.slice('shared'.length));
+      const paths = Array.from({length:count}, (_, index) => '/api/item/' + (index ? 'blue-' + index : '7'));
+      await presented(page, paths.map((path, index) =>
+        `${field('shared-' + index)} === ${JSON.stringify(path.slice(5) + '#1')}`).join(' && '));
+      assertStarts(received, paths);
+      assert.equal(html.split(origin + '/api/item/{id}').length - 1, 1, 'one formatter for the shared source');
+      const early = await page.evaluate(`(() => {
+        const render = performance.getEntriesByName('render-entry')[0].startTime;
+        return performance.getEntriesByType('resource')
+          .filter(entry => entry.name.includes('/api/item/') && entry.startTime < render).length;
+      })()`);
+      assert.equal(early, count, 'every resource of the shared source starts early once');
+      const work = await page.evaluate('document.body.routeRequestWork ?? null');
+      assert.deepEqual(work, mode === 'development'
+        ? {prepared:count, starts:count, probes:count, promoted:count, retired:0} : null,
+      'startup formats, starts and promotes each resource once');
+      console.error(`WORK ${mode}/${kind} ${JSON.stringify({early, work, elapsedMs:performance.now()-began})}`);
+      return;
+    } else if (kind.endsWith('preparation')) {
+      await presented(page, "document.readyState === 'complete' && performance.getEntriesByName('render-entry').length === 1");
+      assert.equal(await page.evaluate("navigation.currentEntry.getState()?.router ?? null"), null,
+        'the refused turn writes no router record');
+      assert.equal(await page.evaluate(field('first')), '', 'the refused turn publishes no reply');
+      assert.deepEqual(received, [], 'an argument refusal leaves every GET at the browser');
+      assert.equal(dataRequests(page).length, 0, 'no transport starts before all arguments prepare');
+      await page.send('Page.navigate', {url:origin + launchPath});
+      await presented(page, `${field('first')} === 'item/7#1' && ${field('second')} === 'extra/7:blue#1'`);
+      const timing = await page.evaluate(`performance.getEntriesByName(location.origin + '/api/item/7')[0].startTime <
+        performance.getEntriesByName('render-entry')[0].startTime`);
+      assert.equal(timing, kind === 'preparation', 'only a batch that can be prepared early starts early');
+      return;
+    } else if (kind.endsWith('-field')) {
       await presented(page, `${field('first')} === 'item/7#1'`);
       assert.equal(received.filter(path => path === '/api/item/7?tab=list').length, 1);
     } else if (kind === 'controls') {
@@ -379,36 +472,53 @@ async function regression(browser, origin, profile, mode, kind) {
       })()`), 1, 'the ordinary retry delivers once');
     } else {
       await presented(page, `${field('second')}?.startsWith('extra/7:blue#') && ${field('first')}?.startsWith('item/7#')`);
-      const wave = kind === 'new-entry' ? 2 : 1;
+      const newEntry = kind === 'new-entry' || kind === 'stamp-entry';
+      if (kind === 'stamp-entry') assert.ok(await page.evaluate(`self.stampEntry?.stamped &&
+        stampEntry.before !== stampEntry.after && navigation.currentEntry.key === stampEntry.after`),
+      'the router stamp synchronously switched to a new entry at the same address');
+      const wave = newEntry ? 2 : 1;
       assert.equal(await page.evaluate(field('first')), 'item/7#' + wave);
+      assert.equal(await page.evaluate(field('second')), 'extra/7:blue#' + wave);
       assert.equal(received.filter(path => path === '/api/item/7').length, wave);
-      if (kind === 'new-entry') assert.ok(await page.evaluate(`performance.getEntriesByName(location.origin + '/api/item/7')[0].responseEnd <
+      assert.equal(received.filter(path => path === '/api/extra/7?q=blue').length, wave);
+      if (newEntry) assert.ok(await page.evaluate(`performance.getEntriesByName(location.origin + '/api/item/7')[0].responseEnd <
         performance.getEntriesByName('render-entry')[0].startTime`), 'the old entry already had a completed reply');
-      if (kind === 'persisted') assert.equal(await page.evaluate('self.aborts'), 0, 'a persisted hide keeps both leases');
-      if (kind === 'referer') {
+      if (kind.startsWith('referer')) {
         assert.equal(await page.evaluate('location.pathname + location.search'), launchPath);
         assert.ok(await page.evaluate(`performance.getEntriesByType('resource').filter(e=>e.name.includes('/api/item/7'))[0].startTime <
           performance.getEntriesByName('render-entry')[0].startTime`), 'canonical referrer still sends early');
+        const expected = kind === 'referer' || kind === 'referer-late' && seed !== 'deployment-invariants'
+          ? origin + launchPath : null;
         assert.deepEqual(requestHeaders.filter(([path]) => /^\/api\/(item|extra)\//.test(path)).map(([, ref]) => ref),
-          [origin + launchPath, origin + launchPath], 'the server receives the canonical Referer');
+          [expected, expected], 'the startup GETs use the referrer policy in effect at dispatch');
+        if (kind === 'referer-late') {
+          await presented(page, `${field('late')} === 'late/7#1'`);
+          assert.deepEqual(requestHeaders.filter(([path]) => path === '/api/late/7'), [['/api/late/7', null]],
+            'a policy after the startup script still applies to ordinary requests');
+        }
       }
     }
     assert.deepEqual(await page.evaluate('reading.error'), []);
   } catch (error) {
     const state = await page.evaluate(`({url:location.href, body:document.body?.innerText, errors:reading.error})`);
     throw new Error(`${mode}/${kind}: ${JSON.stringify({state, received})}`, {cause:error});
-  } finally { await page.close(); }
+  } finally {
+    if (kind === 'persisted') cacheReply.resolve();
+    await page.close();
+    await isolated?.close();
+  }
 }
 
 const scratch = mkdtempSync(join(tmpdir(), 'exact-route-requests-'));
 const routes = new Map();
-let current, scenario, received = [], requestHeaders = [];
+let current, scenario, received = [], requestHeaders = [], workerInstall, workerClaimed, cacheReply;
 const responseCounts = new Map();
 const server = Bun.serve({
   hostname:'127.0.0.1', port:0,
   async fetch(request) {
     const url = new URL(request.url);
     const path = url.pathname;
+    if (path === '/favicon.ico') return new Response(null, {status:204});
     if (path.startsWith('/api/')) {
       const key = path + url.search;
       received.push(key);
@@ -416,18 +526,43 @@ const server = Bun.serve({
       const wave = (responseCounts.get(key) ?? 0) + 1;
       responseCounts.set(key, wave);
       if ((scenario === 'http-error' || scenario === 'throwing-fetch') && ['/api/item/7','/api/late/7'].includes(path)) return new Response('', {status:503});
-      const hold = ['abort','closed','mismatch','refusal','persisted'].includes(scenario) && /\/api\/(?:item|extra)\/7$/.test(path);
+      const early = /\/api\/(?:item|extra)\/7$/.test(path);
+      const hold = ['abort','closed','mismatch','refusal'].includes(scenario) && early;
       // Delay only the answer. Both fetches must still pass the early-start bound.
       const lostLead = seed === 'frame' && !scenario && current === 'requests/release';
-      await delay(hold ? 1000 : duration.data + (lostLead ? 200 : 0));
+      if (scenario === 'persisted' && early) await cacheReply.promise;
+      else await delay(hold ? 1000 : duration.data + (lostLead ? 200 : 0));
       const name = path.slice('/api/'.length);
       return Response.json({value:name + (url.searchParams.has('q') ? ':' + url.searchParams.get('q') : '') + '#' + wave, ok:true},
         {headers:{'Cache-Control':'no-store'}});
     }
     if (path === '/__delay-render.js') {
-      await delay(350);
+      await (scenario === 'worker-takeover' ? Promise.race([workerClaimed.promise, delay(2500)]) : delay(350));
       return new Response('', {headers:{'Content-Type':'text/javascript','Cache-Control':'no-store'}});
     }
+    if (path === '/__worker-setup') return new Response('<!doctype html><title>Worker setup</title>');
+    if (path === '/__cache-away') return new Response('<!doctype html><title>Away</title>',
+      {headers:{'Content-Type':'text/html; charset=utf-8'}});
+    if (path === '/__worker-install') {
+      await Promise.race([workerInstall.promise, delay(8000)]);
+      return new Response(null, {status:204});
+    }
+    if (path === '/__worker-release') {
+      workerInstall.resolve();
+      return new Response(null, {status:204});
+    }
+    if (path === '/__worker-claimed') {
+      workerClaimed.resolve();
+      return new Response(null, {status:204});
+    }
+    if (path === '/__route-worker.js') return new Response(`
+      self.addEventListener('install', event => event.waitUntil(fetch('/__worker-install').then(() => self.skipWaiting())));
+      self.addEventListener('activate', event => event.waitUntil(self.clients.claim()));
+      self.addEventListener('fetch', event => {
+        const [, api, source] = new URL(event.request.url).pathname.split('/');
+        if (api === 'api') event.respondWith(Response.json({value:'worker-' + source, ok:true}));
+      });
+    `, {headers:{'Content-Type':'text/javascript','Cache-Control':'no-store'}});
     const site = join(scratch, current);
     if (path.startsWith('/regions/')) {
       await delay(duration.region);
@@ -437,13 +572,59 @@ const server = Bun.serve({
     if (route.redirect) return Response.redirect(new URL(route.redirect, url), route.status);
     // Mark entry into the published activation script without adding a DOM child.
     let tagged = false;
-    const html = readFileSync(join(site, route.document), 'utf8');
+    let html = readFileSync(join(site, route.document), 'utf8');
+    if (seed === 'shared-work' && current === 'shared16/development' && path === '/items/7') {
+      const anchor = 'try{for(const send of [';
+      html = seedOnce(html, anchor, anchor + "void start(0,0,['7']),");
+    }
+    if (seed === 'persisted-exit' && scenario === 'persisted' && path === '/items/7') {
+      const anchor = 'function pageExit(event){if(!event.persisted)retire();}';
+      html = seedOnce(html, anchor, 'function pageExit(){retire();}');
+    }
+    if (seed === 'launch-ownership' && scenario === 'preparation' && url.searchParams.get('q') === '.') {
+      html = seedOnce(html, 'try{for(const send of [', 'try{start(0,2,[routeTop()[4][0]])();for(const send of [');
+    }
+    if (seed === 'launch-ownership' && scenario === 'stamp-entry' && path === '/items/7') {
+      html = seedOnce(html, '&&navigation.currentEntry.key===launchEntry.key', '');
+    }
     const body = new HTMLRewriter().on('head', {element(element) {
       element.prepend("<script>performance.mark('head-entry')</script>", {html:true});
+      const policy = '<meta name="referrer" content="no-referrer">';
+      if (scenario === 'referer-meta') element.prepend(policy, {html:true});
+      if (scenario === 'referer-late') element.append(policy, {html:true});
+      if (scenario?.startsWith('route-gate')) {
+        element.append("<script>self.hadLaunch=!!document.head.querySelector('script[data-exact-route-requests]')</script>", {html:true});
+      }
+      if (seed === 'paint' && !scenario && current === 'requests/release') {
+        element.append('<script src="/__delay-render.js"></script>', {html:true});
+      }
+    }}).on('head script[data-exact-route-requests]', {element(element) {
+      if (scenario === 'worker-takeover') element.after(`<script>{
+        const worker = navigator.serviceWorker;
+        self.controllerAtLaunch = !!worker.controller;
+        worker.addEventListener('controllerchange', () => fetch('/__worker-claimed'), {once:true});
+        fetch('/__worker-release');
+      }</script>`, {html:true});
     }}).on('body script', {element(element) {
       if (tagged || element.getAttribute('type') || element.getAttribute('src')) return;
       tagged = true;
-      if (['completed','abort','closed','mismatch','refusal','new-entry','persisted','referer','missing-fetch','throwing-fetch'].includes(scenario)) {
+      if (scenario === 'persisted') {
+        // Finish loading the document while holding activation for its real history return.
+        element.setAttribute('type', 'application/x-fixture-activation');
+        element.after(`<script>{
+          const pending = document.currentScript.previousElementSibling;
+          self.parkedDocument = crypto.randomUUID();
+          addEventListener('pageshow', event => {
+            if (!event.persisted) return;
+            self.cacheRestored = true;
+            const script = document.createElement('script');
+            script.text = pending.text;
+            pending.replaceWith(script);
+          });
+        }</script>`, {html:true});
+      }
+      if (scenario?.startsWith('referer') || ['completed','abort','closed','mismatch','refusal','new-entry','stamp-entry',
+        'missing-fetch','throwing-fetch','preparation','state-preparation','worker-takeover'].includes(scenario)) {
         element.before('<script src="/__delay-render.js"></script>', {html:true});
       }
       const seedCode = seed === 'duplicate' && current === 'requests/release' ? "fetch('/api/item/7');" : "";
@@ -453,37 +634,54 @@ const server = Bun.serve({
       const address = replace ? `history.replaceState(null,'',${JSON.stringify(replace)});` : "";
       const action = {
         'new-entry': "history.pushState(null,'',location.href);",
-        persisted: "dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}));",
+        'stamp-entry': `navigation.addEventListener('currententrychange', () => {
+          const {key:before} = navigation.currentEntry, stamped = !!navigation.currentEntry.getState()?.router;
+          history.pushState(null, '', location.href);
+          self.stampEntry = {before, after:navigation.currentEntry.key, stamped};
+        }, {once:true});`,
         'missing-fetch': 'self.fetch=self.nativeFetch;',
         'throwing-fetch': 'self.fetch=self.nativeFetch;',
+        'worker-takeover': 'self.controllerAtRender=!!navigator.serviceWorker.controller;',
       }[scenario] ?? '';
       element.prepend(`performance.mark('render-entry');${address}${action}${seedCode}`, {html:true});
     }}).transform(html);
-    return new Response(body, {status:route.status ?? 200, headers:{'Content-Type':'text/html; charset=utf-8'}});
+    const headers = {'Content-Type':'text/html; charset=utf-8'};
+    if (scenario === 'referer-header') headers['Referrer-Policy'] = 'no-referrer';
+    if (compress) {
+      headers['Content-Encoding'] = 'br';
+      const bytes = await new Response(body).arrayBuffer();
+      return new Response(brotliCompressSync(Buffer.from(bytes), {
+        params:{[zlib.BROTLI_PARAM_QUALITY]:5},
+      }), {status:route.status ?? 200, headers});
+    }
+    return new Response(body, {status:route.status ?? 200, headers});
   },
 });
 const origin = server.url.origin;
-function publishFixtures(source, out) {
+function publishFixtures(source, out, mainOut) {
   const publish = Bun.spawnSync([
-    'cargo', 'test', '-p', 'exact-static-web', '--test', 'route_requests', 'publish_route_requests',
+    'cargo', 'test', '-p', 'exact-static-web', '--test', 'route_requests', 'publish_route_requests', '--', '--nocapture',
   ], {cwd:source, stderr:'inherit', env:{
     ...process.env, CARGO_INCREMENTAL:'0', EXACT_ROUTE_REQUESTS_OUT:out, EXACT_ROUTE_REQUESTS_ORIGIN:origin,
-    ...(source !== root ? {CARGO_TARGET_DIR:join(root, 'target/wreq1-main-build')} : {}),
+    ...(source !== root ? {CARGO_TARGET_DIR:join(root, 'target/route-requests-control')} : {}),
+    ...(mainOut ? {EXACT_ROUTE_REQUESTS_MAIN_OUT:mainOut} : {}),
   }});
   console.error(publish.stdout.toString().trim());
   assert.equal(publish.exitCode, 0, 'fixture publication');
 }
 
 try {
-  publishFixtures(root, scratch);
   const mainLaunch = 'main/requests/release';
+  const mainOut = mainSource && join(scratch, 'main');
   if (mainSource) {
-    publishFixtures(mainSource, join(scratch, 'main'));
+    publishFixtures(mainSource, mainOut);
     routes.set(mainLaunch, json(join(scratch, mainLaunch, 'routes.json')));
   }
+  publishFixtures(root, scratch, mainOut);
   const profile = Bun.TOML.parse(readFileSync(join(root, 'apps/web-fixture/bar.toml'), 'utf8')).profiles.mobile_lab;
-  const browser = await cdpBrowser({needs:['perf']});
-  const reading = {browser:await browser.cdp.send('Browser.getVersion'), profile, duration, cells:{}};
+  const browser = await cdpBrowser({needs:['perf','bfcache']});
+  const reading = {browser:await browser.cdp.send('Browser.getVersion'), profile, duration,
+    encoding:compress ? 'br' : 'identity', cells:{}};
   try {
     if (!process.argv[2] || process.argv[2] === 'regressions') {
       const failures = [];
@@ -540,9 +738,18 @@ try {
         if (compare) {
           const withAnswers = median(cell.legs.launch.map(sample => sample.withFreshData));
           const ordinaryWithAnswers = median(ordinary.map(sample => sample.withFreshData));
-          reading.launch = {ordinary, withAnswers, ordinaryWithAnswers, gain:ordinaryWithAnswers - withAnswers};
-          assert.ok(reading.launch.gain >= frameGainMs,
-            `first frame with both answers must gain at least ${frameGainMs} ms: ${ordinaryWithAnswers} → ${withAnswers} ms`);
+          const firstPaint = median(cell.legs.launch.map(sample => sample.firstPaint));
+          const paints = ordinary.map(sample => sample.firstPaint);
+          const ordinaryFirstPaint = median(paints);
+          const paintSpread = Math.max(...paints) - Math.min(...paints);
+          reading.launch = {ordinary, withAnswers, ordinaryWithAnswers, gain:ordinaryWithAnswers - withAnswers,
+            firstPaint, ordinaryFirstPaint, paintSpread};
+          const failures = [];
+          if (firstPaint > ordinaryFirstPaint + paintSpread) failures.push(
+            `first paint ${firstPaint} ms exceeds the previous median ${ordinaryFirstPaint} ms plus its spread ${paintSpread} ms`);
+          if (reading.launch.gain < frameGainMs) failures.push(
+            `first frame with both answers must gain at least ${frameGainMs} ms (${ordinaryWithAnswers} → ${withAnswers} ms)`);
+          assert.deepEqual(failures, [], 'paired launch bounds');
         }
       }
       if (site === 'requests') {
@@ -586,8 +793,7 @@ try {
         }
       } finally { await leaving.close(); }
     }
-  } finally { await browser.close(); }
-  console.log(JSON.stringify(reading, null, 2));
+  } finally { await browser.close(); console.log(JSON.stringify(reading, null, 2)); }
 } finally {
   await server.stop(true);
   rmSync(scratch, {recursive:true, force:true});

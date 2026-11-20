@@ -1,10 +1,10 @@
 //! The request started by the document is handed to the first accepted turn.
 use crate::{active, expr, mutation, plan::Plan, regions, resource::quote, resource::sources};
-use exact_plan::{Opcode, RenderPolicy, Stdlib, TypeKind, Value};
-use exact_runner::Runner;
+use exact_plan::{Code, Opcode, RenderPolicy, Stdlib, StrId, TypeKind, Value};
+use exact_runner::{vm, Runner};
 use std::collections::BTreeSet;
 
-pub(crate) const ACTIVATE: &str = "const launchScript=document.head.querySelector('script[data-exact-route-requests]');let launch=launchScript.exactLaunch;const {routeRows,paramNames,routeURL,routePathname,urlEncode,encode,formatters,fetchRequest}=launch;launch.attach();queueMicrotask(()=>{launch.retire();launch=null;launchScript.remove();});";
+pub(crate) const ACTIVATE: &str = "const launchScript=document.head.querySelector('script[data-exact-route-requests]');let launch=launchScript.exactLaunch;const {routeRows,paramNames,routeURL,routePathname,urlEncode,encode,formatters,fetchRequest,requestArgs}=launch;launch.attach();queueMicrotask(()=>{launch.retire();launch=null;launchScript.remove();});";
 
 #[derive(Default)]
 pub(crate) struct Launch {
@@ -38,25 +38,13 @@ pub(crate) fn document(plan: &Plan, runner: &Runner<()>) -> Result<Launch, Strin
     let mut calls = String::new();
     let mut sources = BTreeSet::new();
     let mut formatters = Vec::new();
+    let mut early = false;
     for (index, row) in plan.resources.iter().enumerate() {
-        if row.keep || row.placeholder.is_some() {
-            continue;
-        }
-        let guard = match row.gate.iter().next().map(|arg| plan.arg(arg).expr) {
-            None => None,
-            Some(code) if regions::route_name_guard(plan, code).is_some() => {
-                if !matches!(regions::evaluate(plan, runner, code), Ok(Value::Bool(true))) {
-                    continue;
-                }
-                None
-            }
-            Some(code) if url_inputs(plan, vec![code]) == Some(true) => {
-                let Ok(guard) = expr::startup(&draft, code) else {
-                    continue;
-                };
-                Some(guard)
-            }
-            Some(_) => continue,
+        let gate = row.gate.iter().next().map(|arg| plan.arg(arg).expr);
+        let gate = match gate.and_then(|code| route_gate(plan, name, code)) {
+            Some(false) => continue,
+            Some(true) => None,
+            None => gate,
         };
         let Some((source, fetch)) = plan
             .fetches
@@ -64,7 +52,7 @@ pub(crate) fn document(plan: &Plan, runner: &Runner<()>) -> Result<Launch, Strin
             .enumerate()
             .find(|(_, fetch)| plan.sources[fetch.source.0 as usize].name == row.source)
         else {
-            continue;
+            return Ok(Launch::default());
         };
         if plan.str(fetch.method) != "GET"
             || sources::carried(plan, fetch)
@@ -75,31 +63,51 @@ pub(crate) fn document(plan: &Plan, runner: &Runner<()>) -> Result<Launch, Strin
                     plan.type_(plan.source_params[param.0 as usize].ty).kind != TypeKind::String
                 })
         {
-            continue;
+            return Ok(Launch::default());
         }
         let args: Vec<_> = row.args.iter().map(|arg| plan.arg(arg).expr).collect();
-        if url_inputs(plan, args.clone()) != Some(true) {
-            continue;
-        }
-        let Ok(args) = args
-            .into_iter()
-            .map(|code| expr::startup(&draft, code))
-            .collect::<Result<Vec<_>, _>>()
-        else {
+        let guard_inputs = inputs(plan, gate.into_iter().collect());
+        let arg_inputs = inputs(plan, args.clone());
+        let may_refuse = guard_inputs.fallible || arg_inputs.fallible;
+        let selected = arg_inputs.parameter && !row.keep && row.placeholder.is_none();
+        let preparation = || -> Option<String> {
+            if guard_inputs.state || arg_inputs.state {
+                return None;
+            }
+            let args = args
+                .into_iter()
+                .map(|code| expr::startup(&draft, code))
+                .collect::<Result<Vec<_>, _>>()
+                .ok()?;
+            let args = args.join(",");
+            let prepare = if selected {
+                format!("start({index},{source},[{args}])")
+            } else if plan.facts.development {
+                format!("void (work.prepared++,formatters[{source}]([{args}]))")
+            } else {
+                format!("void formatters[{source}]([{args}])")
+            };
+            if let Some(code) = gate {
+                let guard = expr::startup(&draft, code).ok()?;
+                Some(format!("({guard})?{prepare}:null"))
+            } else {
+                Some(prepare)
+            }
+        };
+        let Some(prepare) = preparation() else {
+            if may_refuse {
+                return Ok(Launch::default());
+            }
             continue;
         };
         if sources.insert(source) {
             formatters.push(format!("{source}:{}", mutation::request(&draft, fetch)?));
-            let args = format!("[{}]", args.join(","));
-            let args = if let Some(guard) = guard {
-                format!("({guard})?{args}:null")
-            } else {
-                args
-            };
-            calls.push_str(&format!("start({index},{source},()=>{args});"));
         }
+        early |= selected;
+        calls.push_str(&prepare);
+        calls.push(',');
     }
-    if calls.is_empty() {
+    if !early {
         return Ok(Launch::default());
     }
 
@@ -118,7 +126,7 @@ pub(crate) fn document(plan: &Plan, runner: &Runner<()>) -> Result<Launch, Strin
     let formatters = formatters.join(",");
     let name = quote(name);
     let html = format!(
-        "<script data-exact-route-requests>(()=>{{{definitions}{helpers}{transport}const encode=value=>urlEncode(String(value)),formatters={{{formatters}}};{boot}if(entry?.row.name!=={name}{dev_cold}||!launchEntry||launchEntry.getState()?.router)return;const routeTop=entryProjection(entry);{calls}}})();</script>",
+        "<script data-exact-route-requests>(()=>{{{definitions}{helpers}{transport}const encode=value=>urlEncode(String(value)),formatters={{{formatters}}},requestArgs=Symbol();{boot}if(entry?.row.name!=={name}{dev_cold}||!launchEntry||launchEntry.getState()?.router)return;const top=[,{name},entry.url,,paramNames.map(n=>entry.params[n])],routeTop=()=>top;try{{for(const send of [{calls}])send?.();}}catch{{}}}})();</script>",
     );
     Ok(Launch { html, sources })
 }
@@ -146,17 +154,169 @@ fn entry_matches(plan: &Plan, row: &exact_plan::RoutesRow, name: &str) -> bool {
                 .any(|part| part.starts_with(':')))
 }
 
-// Only URL fields and pure scalar operations can run ahead of a visit.
-fn url_inputs(plan: &Plan, codes: Vec<exact_plan::Code>) -> Option<bool> {
-    let mut uses_parameter = false;
+#[derive(Clone, Copy, PartialEq)]
+enum GateValue<'a> {
+    Router,
+    Entry,
+    Text(&'a str),
+    Bool(bool),
+    Unknown,
+    Local(usize, bool),
+}
+
+fn route_gate(plan: &exact_plan::Plan, name: &str, code: Code) -> Option<bool> {
+    let mut proof = GateProof {
+        plan,
+        name,
+        fuel: 256,
+    };
+    match proof.code(code)? {
+        GateValue::Bool(value) => Some(value),
+        _ => None,
+    }
+}
+
+struct GateProof<'a> {
+    plan: &'a exact_plan::Plan,
+    name: &'a str,
+    fuel: usize,
+}
+
+impl<'a> GateProof<'a> {
+    fn code(&mut self, code: Code) -> Option<GateValue<'a>> {
+        let ops = vm::instructions(self.plan.code(code))
+            .collect::<Result<Vec<_>, _>>()
+            .ok()?;
+        self.branch(&ops, 0, Vec::new(), Vec::new())
+    }
+
+    // A proof for this document leaves the path and query unknown. Unknown
+    // branches must agree, and an unsupported instruction gives up the proof.
+    fn branch(
+        &mut self,
+        ops: &[vm::Instruction],
+        mut at: usize,
+        mut stack: Vec<GateValue<'a>>,
+        mut locals: Vec<GateValue<'a>>,
+    ) -> Option<GateValue<'a>> {
+        use GateValue::*;
+        loop {
+            self.fuel = self.fuel.checked_sub(1)?;
+            let op = ops.get(at)?;
+            let id = op.args[0] as usize;
+            at += 1;
+            let target = || ops.binary_search_by_key(&id, |op| op.pc).ok();
+            let value = match op.op {
+                Opcode::LoadSlot if self.plan.router.is_some_and(|slot| slot.0 as usize == id) => {
+                    Router
+                }
+                Opcode::LoadDerive => self.code(self.plan.derives[id].body)?,
+                Opcode::Field => match (stack.pop()?, id) {
+                    (Entry, 1) => Text(self.name),
+                    (Entry, 2 | 4) | (Unknown, _) => Unknown,
+                    _ => return None,
+                },
+                Opcode::Call if id == Stdlib::Top as usize && stack.pop()? == Router => Entry,
+                Opcode::Call if id == Stdlib::SearchParam as usize => {
+                    stack.pop()?;
+                    if stack.pop()? != Entry {
+                        return None;
+                    }
+                    Unknown
+                }
+                Opcode::Str => Text(self.plan.str(StrId(id as u32))),
+                Opcode::Bool => Bool(id != 0),
+                Opcode::Eq | Opcode::Ne => match (stack.pop()?, stack.pop()?) {
+                    (Text(a), Text(b)) => Bool((a == b) == (op.op == Opcode::Eq)),
+                    (Bool(a), Bool(b)) => Bool((a == b) == (op.op == Opcode::Eq)),
+                    _ => Unknown,
+                },
+                Opcode::Concat => {
+                    stack.pop()?;
+                    stack.pop()?;
+                    Unknown
+                }
+                Opcode::Not => match stack.pop()? {
+                    Bool(value) => Bool(!value),
+                    Local(index, negated) => Local(index, !negated),
+                    _ => Unknown,
+                },
+                Opcode::BindLocal => {
+                    locals.push(stack.pop()?);
+                    continue;
+                }
+                Opcode::LoadLocal => {
+                    let value = *locals.get(id)?;
+                    let next = ops.get(at)?.op;
+                    let branch = next == Opcode::JumpIfFalse
+                        || next == Opcode::Not && ops.get(at + 1)?.op == Opcode::JumpIfFalse;
+                    if value == Unknown && branch {
+                        Local(id, false)
+                    } else {
+                        value
+                    }
+                }
+                Opcode::DropLocal => {
+                    locals.pop()?;
+                    continue;
+                }
+                Opcode::Jump => {
+                    at = target()?;
+                    continue;
+                }
+                Opcode::JumpIfFalse => {
+                    match stack.pop()? {
+                        Bool(true) => (),
+                        Bool(false) => at = target()?,
+                        condition => {
+                            let mut other = locals.clone();
+                            if let Local(index, negated) = condition {
+                                locals[index] = Bool(!negated);
+                                other[index] = Bool(negated);
+                            }
+                            let no = self.branch(ops, target()?, stack.clone(), other)?;
+                            let yes = self.branch(ops, at, stack, locals)?;
+                            return Some(if no == yes { no } else { Unknown });
+                        }
+                    }
+                    continue;
+                }
+                Opcode::Return => return stack.pop(),
+                _ => return None,
+            };
+            stack.push(value);
+        }
+    }
+}
+
+#[derive(Default)]
+struct Inputs {
+    parameter: bool,
+    state: bool,
+    fallible: bool,
+}
+
+// A late resource that can refuse preparation must also be checked before any GET leaves.
+fn inputs(plan: &Plan, codes: Vec<Code>) -> Inputs {
+    let mut inputs = Inputs::default();
     for op in active::walk(plan, codes) {
         match op.op {
             Opcode::LoadSlot if plan.router.is_some_and(|id| u64::from(id.0) == op.args[0]) => (),
-            Opcode::Field => uses_parameter |= op.args[0] == 4,
+            Opcode::LoadSlot | Opcode::LoadResource => inputs.state = true,
+            Opcode::Field => inputs.parameter |= op.args[0] == 4,
             Opcode::Call => match Stdlib::from_wire(op.args[0] as u8) {
                 Some(Stdlib::Top) => (),
-                Some(Stdlib::SearchParam) => uses_parameter = true,
-                _ => return None,
+                Some(Stdlib::SearchParam) => inputs.parameter = true,
+                Some(Stdlib::EncodeRouteSegment | Stdlib::EncodeURIComponent) => {
+                    inputs.fallible = true
+                }
+                _ => {
+                    return Inputs {
+                        state: true,
+                        fallible: true,
+                        ..inputs
+                    };
+                }
             },
             Opcode::LoadDerive
             | Opcode::Str
@@ -171,15 +331,21 @@ fn url_inputs(plan: &Plan, codes: Vec<exact_plan::Code>) -> Option<bool> {
             | Opcode::Jump
             | Opcode::JumpIfFalse
             | Opcode::Return => (),
-            _ => return None,
+            _ => {
+                return Inputs {
+                    state: true,
+                    fallible: true,
+                    ..inputs
+                };
+            }
         }
     }
-    Some(uses_parameter)
+    inputs
 }
 
 fn launch_template(template: &str, development: bool) -> Result<String, String> {
     for marker in ["/*work{*/", "/*}else{*/", "/*}work*/"] {
-        if template.matches(marker).count() != 5 {
+        if template.matches(marker).count() != 7 {
             return Err(format!("Restore the launch work alternatives: {marker}"));
         }
     }
@@ -195,7 +361,7 @@ pub(crate) fn wire_transport(
     normalized: bool,
 ) -> Result<String, String> {
     let prepare = if launch {
-        "const requestFor=(source,args)=>{const request=sources[source](args);if(launch)Object.defineProperty(request,'args',{value:args});return request;};"
+        "const requestFor=(source,args)=>{const request=sources[source](args);if(launch)request[requestArgs]=args;return request;};"
     } else {
         "const requestFor=(source,args)=>sources[source](args);"
     };
@@ -228,13 +394,14 @@ fn transport(template: &str, shared: bool, normalized: bool) -> Result<String, S
             ));
         }
     }
-    let (signature, send) = if shared {
+    let (signature, referrer, send) = if shared {
         (
             "fetchRequest(request,controller,forced,referrer)",
-            "if(referrer)options.referrer=referrer;return ",
+            ",referrer",
+            "return ",
         )
     } else {
-        ("carry(capability,request,controller,forced)", "")
+        ("carry(capability,request,controller,forced)", "", "")
     };
     // Delivery failures belong to the delivery door, outside the fetch rejection path.
     let finish = if normalized && !shared {
@@ -243,6 +410,7 @@ fn transport(template: &str, shared: bool, normalized: bool) -> Result<String, S
         ""
     };
     let body = super::select_template(template.trim_end(), "reply", !normalized);
+    let body = active::events::replace_once(&body, "/*request.referrer*/", referrer)?;
     let body = active::events::replace_once(&body, "/*request.dispatch*/", send)?;
     let body = active::events::replace_once(&body, "/*request.finish*/", finish)?;
     Ok(format!("function {signature}{{{body}}}"))
@@ -261,7 +429,12 @@ fn seeded_route_request_templates_refuse_missing_and_duplicate_hooks() {
         }
     }
     let template = include_str!("request-transport.js");
-    for anchor in ["/*request.dispatch*/", "/*request.finish*/", "/*reply{*/"] {
+    for anchor in [
+        "/*request.referrer*/",
+        "/*request.dispatch*/",
+        "/*request.finish*/",
+        "/*reply{*/",
+    ] {
         for seed in ["".to_owned(), anchor.repeat(2)] {
             assert!(transport(&template.replacen(anchor, &seed, 1), true, true).is_err());
         }
