@@ -180,6 +180,8 @@ fn routes_emitted_comparison_awaits_url_lowering_visit_state() {
     browser(&[
         ("state", generate::GATES),
         ("stateDevelopment", generate::GATES),
+        ("visit", "apps/web-fixture/tabs"),
+        ("visitDevelopment", "apps/web-fixture/tabs"),
     ]);
 }
 
@@ -207,29 +209,36 @@ fn browser(apps: &[(&str, &str)]) {
         let result = exact_static_web::build(&exact_static_web::Build {
             app: generate::root().join(app),
             out: site.clone(),
-            development: matches!(name, "links" | "navigate" | "stateDevelopment"),
+            development: matches!(
+                name,
+                "links" | "navigate" | "stateDevelopment" | "visitDevelopment"
+            ),
             fragment: None,
         });
         assert_eq!(result.exit_code, 0, "{app}: {:?}", result.findings);
-        if matches!(name, "state" | "stateDevelopment") {
-            let mut seeds = json!({});
-            for (seed, from, to) in [
+        let mutations: &[(&str, &str, &str)] = match name {
+            "state" | "stateDevelopment" => &[(
+                "unreachable-entry-kept",
+                "history[push?'pushState':'replaceState']",
+                "history[push&&!navigation.entries()[navigation.currentEntry.index+1]?'pushState':'replaceState']",
+            )],
+            "visit" | "visitDevelopment" => &[
                 (
                     "visit-shown-on-another",
-                    "restore(structuredClone(routeDrafts.get(top)||target?.[1]||routeInitial));",
-                    "",
+                    "if(saved?.[2]===raw&&current().scope===routeScope)keptLoad(visit[0],saved[0]);",
+                    "if(saved?.[2]===raw&&current().scope===routeScope)keptLoad(visit[0],saved[0]);else if(!arrival){const other=stack.findLast(e=>e[2]===d.url);if(other)keptLoad(visit[0],other[0]);}",
                 ),
                 (
                     "visit-not-restored",
-                    "visitState:structuredClone(values)",
-                    "visitState:routeInitial",
+                    "out.next=Math.max(out.next,id+1);keptLoad(id);",
+                    "out.next=Math.max(out.next,id+1);",
                 ),
-                (
-                    "unreachable-entry-kept",
-                    "history[push?'pushState':'replaceState']",
-                    "history[push&&!navigation.entries()[navigation.currentEntry.index+1]?'pushState':'replaceState']",
-                ),
-            ] {
+            ],
+            _ => &[],
+        };
+        if !mutations.is_empty() {
+            let mut seeds = json!({});
+            for &(seed, from, to) in mutations {
                 let mutant = dir.path().join(format!("{name}-{seed}"));
                 seed_pages(&site, &mutant, &result.result["files"], (seed, from, to));
                 seeds[seed] = json!(mutant);

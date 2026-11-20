@@ -33,15 +33,15 @@ export function linksTests({test,tab}){
       await assert.rejects(()=>navigateCheck(site,tab),e=>e.code==='ERR_ASSERTION');console.info('navigate seed refused: '+name);
     }
     const expected={
-      'visit-shown-on-another':'new visit starts with fresh state',
-      'visit-not-restored':'Back restores the first visit',
+      'visit-shown-on-another':'a second visit to the same address starts from its declaration',
+      'visit-not-restored':'Forward restores the recreated visit from its entry',
       'unreachable-entry-kept':'push after Back drops the unreachable state entry',
     };
-    for(const mode of ['state','stateDevelopment']){
-      if(sites[mode])await stateCheck(sites[mode],tab);
+    for(const [mode,check]of [['state',stateCheck],['stateDevelopment',stateCheck],['visit',visitCheck],['visitDevelopment',visitCheck]]){
+      if(sites[mode])await check(sites[mode],tab);
       for(const [name,site]of Object.entries(sites.stateSeeds?.[mode]||{})){
-        await assert.rejects(()=>stateCheck(site,tab),e=>e.code==='ERR_ASSERTION'&&e.message.startsWith(expected[name]));
-        console.info(`visit state seed refused (${mode}): ${name}, ${expected[name]}`);
+        await assert.rejects(()=>check(site,tab),e=>e.code==='ERR_ASSERTION'&&e.message.split('\n',1)[0]===expected[name]);
+        console.info(`route state seed refused (${mode}): ${name}, ${expected[name]}`);
       }
     }
     }finally{if(sites?.temporary)rmSync(sites.temporary,{recursive:true,force:true});rmSync(temporary,{recursive:true,force:true});}
@@ -91,23 +91,91 @@ export async function linkCheck(site,tab){
     }finally{await p.close();}
   });
 }
+async function traverse(p,method){
+  await p.evaluate(`navigation.${method}().finished`);
+  await settle(p);
+}
+
 export async function stateCheck(site,tab){
   const server=publication(site);
   return siteFor(server.handler,async origin=>{
     const p=await tab();try{
-      await p.call('Page.addScriptToEvaluateOnNewDocument',{source:`self.fetch=()=>new Promise(()=>{})`});
       await p.navigate(origin+'/items/a');await settle(p);
-      const state=()=>p.evaluate(`({value:document.querySelector('[data-testid=value]').textContent,entries:navigation.entries().map(e=>e.getState())})`);
-      await click(p,'increment');assert.equal((await state()).value,'1');
-      await click(p,'next');assert.equal((await state()).value,'0','new visit starts with fresh state');
-      await click(p,'increment');await click(p,'increment');assert.equal((await state()).value,'2');
-      await p.evaluate('navigation.back().finished');await settle(p);assert.equal((await state()).value,'1','Back restores the first visit');
-      await p.evaluate('navigation.forward().finished');await settle(p);assert.equal((await state()).value,'2','Forward restores its visit');
-      await p.evaluate('navigation.back().finished');await settle(p);
+      const check=async (url,value,step)=>{
+        const actual=await p.evaluate(`({
+          url:location.pathname,
+          value:document.querySelector('[data-testid=value]').textContent,
+          slots:navigation.entries().flatMap(entry=>{
+            const state=entry.getState();
+            return ['kept','visitState'].filter(key=>state&&Object.hasOwn(state,key));
+          })
+        })`);
+        assert.deepEqual(actual,{url,value,slots:[]},step);
+      };
+      await check('/items/a','0','root slot starts from its declaration');
+      await click(p,'increment');
+      await check('/items/a','1','root slot accepts an edit');
+      await click(p,'next');
+      await check('/items/b','1','push preserves the root slot');
+      await click(p,'increment');
+      await check('/items/b','2','root slot accepts an edit after push');
+      await click(p,'increment');
+      await check('/items/b','3','root slot accepts the latest edit');
+      await traverse(p,'back');
+      await check('/items/a','3','Back preserves the root slot');
+      await traverse(p,'forward');
+      await check('/items/b','3','Forward preserves the root slot');
+      await p.reload();await settle(p);
+      await check('/items/b','0','reload starts the root slot from its declaration');
+      await traverse(p,'back');
+      await check('/items/a','0','Back after reload preserves the new root slot');
       const dropped=await p.evaluate('navigation.entries().at(-1).key');
-      await click(p,'again');assert.equal((await state()).value,'0','another visit to the same route has no old state');
+      await click(p,'again');
+      await check('/items/b','0','branching push preserves the new root slot');
       assert.equal(await p.evaluate(`navigation.entries().some(e=>e.key===${JSON.stringify(dropped)})`),false,'push after Back drops the unreachable state entry');
-      assert.equal(await p.evaluate(`navigation.entries().some(e=>e.getState()?.visitState?.at(-1)===2)`),false,'unreachable visit state is released');
+      assert.deepEqual(p.errors(),[]);
+    }finally{await p.close();}
+  });
+}
+
+async function visitCheck(site,tab){
+  const server=publication(site);
+  return siteFor(server.handler,async origin=>{
+    const p=await tab();try{
+      await p.navigate(origin+'/');await settle(p);
+      const home=await p.evaluate('navigation.currentEntry.key');
+      const field=`document.querySelector('[data-testid=title]:not([inert] *)')`;
+      const draft=()=>p.evaluate(`${field}?.value`);
+      const edit=async text=>{
+        await p.evaluate(`(()=>{const input=${field};input.focus();input.select();})()`);
+        await p.call('Input.insertText',{text});await settle(p);
+      };
+      await click(p,'push-product');
+      assert.equal(await draft(),'','a new visit starts from its declaration');
+      await edit('first draft');
+      assert.equal(await draft(),'first draft','the visit accepts the edit');
+      assert.deepEqual(await p.evaluate(`(()=>{
+        const {router,kept}=navigation.currentEntry.getState();
+        return kept[router.stack.at(-1)[0]];
+      })()`),['first draft'],'the entry records the visit edit');
+      await click(p,'tab-search');
+      await click(p,'tab-home');
+      await edit('latest draft');
+      await traverse(p,'back');
+      await traverse(p,'back');
+      assert.equal(await draft(),'latest draft','Back preserves the live visit edit over the older entry row');
+      await traverse(p,'forward');
+      await traverse(p,'forward');
+      assert.equal(await draft(),'latest draft','Forward preserves the live visit edit');
+      await p.evaluate(`navigation.traverseTo(${JSON.stringify(home)}).finished`);await settle(p);
+      assert.equal(await draft(),undefined,'Back leaves the product visit');
+      await traverse(p,'forward');
+      assert.equal(await draft(),'latest draft','Forward restores the recreated visit from its entry');
+      await click(p,'push-collection');
+      assert.equal(await p.evaluate('location.pathname'),'/collections/a');
+      await click(p,'push-product');
+      assert.equal(await p.evaluate('location.pathname'),'/products/a');
+      assert.equal(await draft(),'','a second visit to the same address starts from its declaration');
       assert.deepEqual(p.errors(),[]);
     }finally{await p.close();}
   });

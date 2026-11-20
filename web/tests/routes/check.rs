@@ -501,7 +501,7 @@ fn seeded_routes_ceiling_refuses_growth() {
 // Tab keyboard journeys check native reachability in cold HTML and both publication modes.
 // Reload against an independently built publication and traverse foreign entries in Chromium.
 // Reload or evict from an older entry, then measure scoped startup reads and visit identity.
-const ROUTES_CHECK_CEILING: usize = 15857; // Complete sensitive entries and ancestor event delivery in both profiles.
+const ROUTES_CHECK_CEILING: usize = 15934; // Includes 77 lines for the browser slot ownership journeys and seeds.
 fn ceiling(lines: usize) {
     assert!(
         lines <= ROUTES_CHECK_CEILING,
