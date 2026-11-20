@@ -185,7 +185,7 @@ const cases = {
   'the saved tab is selected before URL fallback': ['tabs', async ({click, change, jump, check}, variant) => {
     await click('otherTab', 'item');
     await change(variant === 'older scope'
-      ? "state.scope='older';"
+      ? "state.scope+=':older';"
       : "state.router.stack.at(-1)[2]='/item/old';");
     await click('dialog', 'homeTab');
     await jump(2);

@@ -1,6 +1,8 @@
 # A live visit can focus its header or container after the browser resolves autofocus.
 # Visit-owned scalar state lives in browser entry state, with no page history cache.
 [routed_state]
+# Scoped entry reads retain unrelated state and reset incompatible scroller positions.
+# The scope's publication check keeps incompatible history records out of the session.
 # Cold ancestors bind their declared captures and literal tables omit capture helpers.
 # Cold route frames share parameter binding and pathname construction with URL matching.
 # Cache refusal and controlled dispatch repair join nested native publication (LLP 1172.011 E16).
@@ -11,7 +13,7 @@
 # The lookup now returns the saved scalar state and backward traversal key independently.
 # This costs 96 raw bytes and 28 document / 26 script Brotli bytes.
 # The route session releases refused requests and consumes superseded receipts.
-raw = 28863
-brotli = 8424
-script = 27681
-script_brotli = 8185
+raw = 28954
+brotli = 8456
+script = 27772
+script_brotli = 8222

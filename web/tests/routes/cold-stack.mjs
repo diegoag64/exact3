@@ -16,7 +16,7 @@ const marker = '/*}tabs*/';
 const awaitedForward = 'Forward falls back to the live ancestor at the pushed parent URL, dropping the cold leaf from the app stack before app Back.';
 function countBindings(html, excess = '') {
   const start = 'function routeAncestor(row,leaf){';
-  const counted = once(html, start + '\n  const params=Object.create(null);', start + `
+  const counted = once(html, start + 'const params=Object.create(null);', start + `
   const work=(self.coldWork??={bindings:[],segments:0});
   const params=new Proxy(Object.create(null),{
     set(target,name,value){work.bindings.push([row.name,name]);target[name]=value;return true;}

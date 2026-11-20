@@ -1,5 +1,4 @@
 navigation.addEventListener('navigate',routeCapture);
-{const router=current().router;if(router?.stack.at(-1)[2]===routeTop()[2])nav=/*tabs{*/routeShape(router)/*}else{*/router/*}tabs*/;}
 /*native-pop{*/function routeTarget([id,,path]){
   /*kept{*/let saved;/*}else{*//*}kept*/const at=historyEntry().index,url=location.origin+path;
   /*kept{*/const entry=/*}else{*/return /*}kept*/navigation.entries().findLast(e=>{

@@ -3,6 +3,8 @@
 # Browser-entry focus restoration adds 126 raw / 19 Brotli script bytes.
 # Named view functions reduce repeated source traversal during activation.
 [tabs]
+# Scoped entry reads retain unrelated state and reset incompatible scroller positions.
+# The scope's publication check keeps incompatible history records out of the session.
 # Cold ancestors bind their declared captures and literal tables omit capture helpers.
 # Cold route frames share parameter binding and pathname construction with URL matching.
 # Zero-specificity heading margins and pressable sizing in the reset stylesheet.
@@ -12,5 +14,5 @@
 # The merged navigation and spent-once source changes compose in this script.
 # Runtime scroll assembly and emitted-only factories remove 75 raw bytes and add 16 Brotli bytes.
 # The route session releases refused requests and consumes superseded receipts.
-script = 37806
-script_brotli = 10414
+script = 37878
+script_brotli = 10451

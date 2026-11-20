@@ -11,9 +11,9 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { Node } from '../../saves-hostless.mjs';
-import { world, apply, see, topOf, TODAY, RULE } from './session.mjs';
+import { world, apply, see, topOf, TODAY, RULE, SCALAR_SCHEMA } from './session.mjs';
 import { once } from '../../support/differential.mjs';
-import { privateDraft, sequences, SHOP } from './sequences.mjs';
+import { privateDraft, sequences, SHOP, TABS } from './sequences.mjs';
 import { delivery, deliveryFixtures } from './delivery.mjs';
 
 const here = import.meta.dirname, repo = resolve(here, '../../../..');
@@ -74,15 +74,24 @@ const scalarActions = new Map([...scalarWitnesses.map(([, , events]) => events),
   })));
 const scalarButtons = [...scalarActions.keys()];
 const fixtures = new Map();
-for (const [rows, form] of [...comparable.map(([, { routes, form = 'expanded' }]) => [routes, form]),
-  [ROWS, 'expanded'], [SCALAR, 'scalar']]) {
-  const key = JSON.stringify([rows, form]);
-  if (!fixtures.has(key)) fixtures.set(key, { rows, form,
-    id: rows === SHOP && form === 'scalar' ? 'scalar-witness' : String(fixtures.size) });
+function fixture(rows, form, schema = SCALAR_SCHEMA, scroll = false) {
+  const key = JSON.stringify([rows, form, schema, scroll]);
+  if (!fixtures.has(key)) fixtures.set(key, { rows, form, schema, scroll, id: String(fixtures.size) });
+  return fixtures.get(key);
 }
+for (const [, { routes, form = 'expanded', schema }, events] of comparable) {
+  fixture(routes, form, schema);
+  for (const [kind, rows, published] of events) if (kind === 'publish') fixture(rows, form, published);
+}
+fixture(ROWS, 'expanded');
+fixture(SCALAR, 'scalar');
+const SINGLE = [['home', '/']];
+fixture(SINGLE, 'scalar');
+fixture(TABS, 'expanded', undefined, true);
+fixtures.set('scalar-witness', { rows: SHOP, form: 'scalar', schema: SCALAR_SCHEMA, id: 'scalar-witness' });
 
 // ---- A fixture for a table. The expanded form selects tabs and Back; the scalar form has neither.
-function contract(rows, form, actions) {
+function contract(rows, form, schema, scroll, actions) {
   const lines = ['routes nav'];
   const under = (parent, depth) => {
     for (const [name, pattern, p = null] of rows) {
@@ -93,7 +102,11 @@ function contract(rows, form, actions) {
   };
   under(null, 1);
   const expanded = form !== 'scalar';
-  return [...lines, '', 'component Fixture', '  state count = 0',
+  const initialize = {number:'0',string:'""'};
+  const excluded = (schema.exclusions ?? []).map(i => schema.roots[i][0]);
+  return [...lines, '', 'component Fixture',
+    ...schema.roots.map(([name,type]) => `  state ${name} = ${initialize[type]}`),
+    ...excluded.flatMap(name => [`  action edit_${name}(value: string)`, `    ${name} = value`]),
     ...(actions.length ? ['  state secret = ""', '  action editSecret(value: string)', '    secret = value'] : []),
     ...(expanded ? ['  action pick(name: string)', '    nav = select(nav, name)'] : []),
     '  action bump', '    count = count + 1', '  action idle', '    count = count',
@@ -101,6 +114,9 @@ function contract(rows, form, actions) {
     '  view', actions.length ? '    main' : '    main navigationKey=`${top(nav).id}`',
     ...(expanded ? ['      button appearance="none" press=pick("home") testId="tab-home"', '        text "Home"'] : []),
     '      button appearance="none" press=bump testId="bump"', '        text `${count}`', '      button press=idle testId="idle"', '        text "Idle"', '      h1 "Route"',
+    ...schema.roots.slice(1).map(([name]) => `      text \`${'${'}${name}}\``),
+    ...excluded.map(name => `      input type="password" value=${name} input=edit_${name} aria-label="Private draft"`),
+    ...(scroll ? ['      column height=40 overflow-y="auto"', '        text "Scroll" height=80'] : []),
     ...(actions.length ? ['      text secret testId="private-model"', '      text top(nav).url testId="route"',
       '      input type="password" value=secret input=editSecret aria-label="Password"'] : []),
     ...actions.flatMap((_, i) => [`      button press=witness${i} testId="witness${i}"`, '        text "Apply"']),
@@ -110,11 +126,11 @@ function contract(rows, form, actions) {
 }
 function prepare(work, selection) {
   const manifest = readFileSync(join(here, '../history-app.json'));
-  for (const { rows, form, id } of selection === 'orders' ? [] : fixtures.values()) {
+  for (const { rows, form, schema, scroll, id } of selection === 'orders' ? [] : fixtures.values()) {
     const app = join(work, id);
     mkdirSync(app);
     writeFileSync(join(app, 'app.json'), manifest);
-    writeFileSync(join(app, 'app.contract'), contract(rows, form, id === 'scalar-witness' ? [...scalarActions.values()] : []));
+    writeFileSync(join(app, 'app.contract'), contract(rows, form, schema, scroll, id === 'scalar-witness' ? [...scalarActions.values()] : []));
   }
   for (const [id, source] of Object.entries(deliveryFixtures)) {
     if ((selection === 'orders') !== id.startsWith('order-')) continue;
@@ -126,8 +142,8 @@ function prepare(work, selection) {
 }
 
 const sites = new Map();
-function publication(work, rows, form, profile = 'site') {
-  return site(join(work, fixtures.get(JSON.stringify([rows, form])).id, profile));
+function publication(work, rows, form, schema, scroll) {
+  return site(join(work, fixture(rows, form, schema, scroll).id, 'site'));
 }
 
 export function site(out, prepareScript, variant = '') {
@@ -165,7 +181,7 @@ function emitted(site, seed, mutate, walk = false, authored = false) {
   const current = () => b.entries[b.at];
   let listeners, windowListeners, root, hook, focusPath, queued, active, dropStamp = false;
   let blockReceipt, failReplace, focusCount, timers, lastReceipt, walkContext;
-  let submission, nextSerial = 0, forgotten, settled, turns, publications, entryWrites;
+  let submission, nextSerial = 0, forgotten, settled, turns, publications, entryWrites, historyWork;
   const click = id => {
     const node = root.querySelector('[data-testid='+id+']');
     assert.ok(node, 'authored button ' + id);
@@ -178,7 +194,10 @@ function emitted(site, seed, mutate, walk = false, authored = false) {
     get pathname() { return new URL(current().url, origin).pathname; },
     get search() { return new URL(current().url, origin).search; },
   };
-  const view = (e, index) => ({ index, key: e.key, id: e.id, url: origin + e.url, getState: () => (e.record === undefined ? undefined : structuredClone(e.record)) });
+  const view = (e, index) => ({ index, key: e.key, id: e.id, url: origin + e.url, getState() {
+    historyWork?.reads.push(e.key);
+    return e.record === undefined ? undefined : structuredClone(e.record);
+  } });
   const fire = (name, event) => {
     let stopped = false;
     const delivered = {...event, stopImmediatePropagation() { stopped = true; }};
@@ -191,7 +210,10 @@ function emitted(site, seed, mutate, walk = false, authored = false) {
   const navigation = {
     get currentEntry() { return view(current(), b.at); },
     get transition() { return active?.transition ?? null; },
-    entries: () => b.entries.map(view),
+    entries() {
+      if (historyWork) historyWork.scans++;
+      return b.entries.map(view);
+    },
     updateCurrentEntry({ state }) {
       if (!dropStamp) current().record = structuredClone(state);
       if (walk) entryWrites.push([current().key, current().url, state.router?.stack.at(-1)[0], state.visitState?.[0]]);
@@ -316,6 +338,7 @@ function emitted(site, seed, mutate, walk = false, authored = false) {
     await Promise.resolve();
   }
   function boot() {
+    if (historyWork) historyWork = { start: performance.now(), scans: 0, reads: [] };
     listeners = { navigate: [], currententrychange: [event => {
       if (blockReceipt && event.navigationType === 'traverse') event.stopImmediatePropagation();
     }] };
@@ -350,7 +373,7 @@ function emitted(site, seed, mutate, walk = false, authored = false) {
     if (kind === 'cold') {
       if (b.at >= 0) leave('push', a);
       b.entries.length = ++b.at;
-      b.entries.push({ key: 'k' + b.keys++, id: b.keys, url: a });
+      b.entries.push({ key: 'k' + b.keys++, id: b.keys, url: a, record: c && {host:c.host,visitState:[c.kept?.count]} });
       boot();
     } else if (['push', 'replace', 'go', 'open', 'select', 'back'].includes(kind)) {
       // The browser carries out requested traversals in order: `hold` leaves one queued for
@@ -381,7 +404,7 @@ function emitted(site, seed, mutate, walk = false, authored = false) {
       else { active = null; return tick(); }
     } else if (kind === 'replace-fails') failReplace = a;
     else if (kind === 'host-state') navigation.updateCurrentEntry({ state: a === 'foreign'
-      ? {...current().record, scope:'foreign', visitState:[42]}
+      ? {...current().record, scope:current().record.scope + '-other', visitState:[42]}
       : {host:true} });
     else if (kind === 'tick') return tick();
     else if (kind === 'repeat' && lastReceipt) fire('currententrychange',lastReceipt);
@@ -399,6 +422,12 @@ function emitted(site, seed, mutate, walk = false, authored = false) {
       b.at += a;
       boot();
     } else if (kind === 'traverse') traverse(b.at + a);
+    else if (kind === 'publish') site = a;
+    else if (kind === 'entry-next') {
+      const state = current().record;
+      assert.ok(b.entries.slice(b.at + 1).some(entry => entry.record?.router?.next > a));
+      navigation.updateCurrentEntry({ state: {...state,router:{...state.router,next:a}} });
+    }
     else if (kind === 'reload') { leave('reload', current().url); boot(); }
     else if (kind === 'away') leave('push', '/elsewhere');
     else if (kind === 'return') {
@@ -419,6 +448,14 @@ function emitted(site, seed, mutate, walk = false, authored = false) {
   const scope = () => current().record?.scope;
   return {
     event,
+    async historyWork(eventToRun) {
+      historyWork = { start: performance.now(), scans: 0, reads: [] };
+      try {
+        await event(eventToRun);
+        return { scans: historyWork.scans, reads: historyWork.reads.length,
+          distinct: new Set(historyWork.reads).size, ms: performance.now() - historyWork.start };
+      } finally { historyWork = null; }
+    },
     text: (id) => root.querySelector('[data-testid=' + id + ']').textContent,
     async browser([kind, arg, mode]) {
       if (kind === 'action') {
@@ -493,16 +530,19 @@ export function modelled(w) {
 
 // Returns nothing, or the first event after which the emitted session and the model differ. The
 // fixture has one slot, so any ordinary turn of a sequence is run as a count.
-async function differs(work, options, events, rules = TODAY, seed = false) {
-  const { routes, form = 'expanded', initial, ownInitial } = options;
-  const site = publication(work, routes, form);
-  const page = emitted(site, seed);
+async function differs(work, options, events, rules = TODAY, seed = false, mutate = null) {
+  const { routes, form = 'expanded', initial, ownInitial, schema } = options;
+  const site = publication(work, routes, form, schema);
+  const page = emitted(site, seed, mutate);
   const modelInitial = Object.hasOwn(ownInitial ?? {}, 'count') ? initial : { count: 0, ...initial };
-  const w = world({ routes, form, rules, initial: modelInitial, ownInitial });
+  const w = world({ routes, form, rules, initial: modelInitial, ownInitial, schema });
   const focus = events.some(([kind]) => kind === 'focus-bump');
   for (const [i, given] of events.entries()) {
     const event = ['set', 'draft'].includes(given[0]) ? ['bump'] : given;
-    try { await page.event(event); apply(w, event[0] === 'focus-bump' ? ['focus', null, 'bump'] : event); } catch (error) { return { at: i, event, error: error.message }; }
+    try {
+      await page.event(event[0] === 'publish' ? ['publish', publication(work, event[1], form, event[2])] : event);
+      apply(w, event);
+    } catch (error) { return { at: i, event, error: error.message }; }
     const a = page.see(), m = modelled(w);
     if (focus) {
       a.focus = page.focusRecords();
@@ -515,7 +555,7 @@ async function differs(work, options, events, rules = TODAY, seed = false) {
 }
 
 async function scalarWitness(work, profile, options, events, { event, values }) {
-  const page = emitted(publication(work, options.routes, options.form, profile), false, null, false, true);
+  const page = emitted(site(join(work, 'scalar-witness', profile)), false, null, false, true);
   const today = world({ ...options, rules: TODAY }), rule = world({ ...options, rules: RULE });
   let edited = false;
   for (const input of events) {
@@ -535,7 +575,7 @@ async function scalarWitness(work, profile, options, events, { event, values }) 
 
 async function compareHeldDraft(work, profile) {
   const { options, events } = privateDraft;
-  const page = emitted(publication(work, options.routes, options.form, profile), false, null, false, true);
+  const page = emitted(site(join(work, 'scalar-witness', profile)), false, null, false, true);
   const model = world(options);
   for (const event of events) {
     await page.event(event);
@@ -572,7 +612,7 @@ async function adverse(work) {
       page => [page.see().url,top(page),page.see().records[page.see().at].kept], ['/a','/a',1]],
     ['late receipt from a superseded request', [back,['push','/a/more'],['go','/','hold'],['confirm']],
       page => [page.see().url,page.see().live.at(-1)[1]], ['/a','/']],
-    ['awaited foreign scope', [['host-state','foreign'],['traverse',-1],['traverse',1]],
+    ['another lineage of this publication', [['host-state','foreign'],['traverse',-1],['traverse',1]],
       page => page.see().records[2].kept, 42],
     ['external update', [['host-state'],['idle']],
       page => [top(page),page.effects().host], ['/b',true]],
@@ -614,13 +654,93 @@ async function adverse(work) {
   return failures;
 }
 
+const workCases = [
+  { rows: SHOP, form: 'expanded', event: i => ['push', '/items/visit-' + i] },
+  { rows: SHOP, form: 'scalar', event: i => ['push', '/items/visit-' + i] },
+  { rows: SINGLE, form: 'scalar', event: () => ['link', '/'] },
+  { rows: TABS, form: 'expanded', scroll: true, event: i => ['push', i%2 ? '/a' : '/item'] },
+];
+
+async function checkStartupWork(work, { rows, form, scroll, event }, size, mutate, stamped = [0, 1, 1]) {
+  const page = emitted(publication(work, rows, form, undefined, scroll), false, mutate);
+  const cold = await page.historyWork(['cold', '/']);
+  assert.deepEqual([cold.scans, cold.reads, cold.distinct], [0, 1, 1], 'cold open checks only its current entry');
+  for (let i = 1; i < size; i++) await page.event(event(i));
+  assert.equal(page.see().entries.length, size, 'every generated history entry was accepted');
+  const boot = await page.historyWork(['traverse', -(size / 2), 'new']);
+  assert.deepEqual([boot.scans, boot.reads, boot.distinct], stamped, 'stamped start uses its expected entry reads');
+  const turns = [];
+  const actions = [[['idle'], 0], [['bump'], 1], [event(size + 2), 2]];
+  for (const [action, limit] of actions) {
+    const turn = await page.historyWork(action);
+    assert.equal(turn.scans, 0, 'later turns enumerate no startup history');
+    assert.ok(turn.reads <= limit, `${action[0]} reads ${turn.reads} entry states, limit ${limit}`);
+    turns.push(turn);
+  }
+  return { form, routes: rows.length, scroll: !!scroll, size, cold, boot, turns };
+}
+
+async function startupCounts(work, failures) {
+  for (const selection of workCases) for (const size of [8, 64]) {
+    try {
+      const today = await checkStartupWork(work, selection, size);
+      console.info('ROUTE_STARTUP_WORK_AWAITED', JSON.stringify({today, rule:[1, size, size]}));
+    } catch (error) {
+      failures.push({ name: `startup work/${selection.form}/${selection.rows.length}/${size}`, error: error.message });
+    }
+  }
+  const twice = source => once(source, 'try{const d=routeURL(',
+    'try{if(record.scope)for(const entry of navigation.entries().flatMap(entry=>[entry,entry])){if(entry.index!==historyEntry().index)entry.getState();}const d=routeURL(');
+  try {
+    await assert.rejects(() => checkStartupWork(work, workCases[1], 8, twice, [1,8,8]), error =>
+      error.code === 'ERR_ASSERTION' && error.message.startsWith('stamped start uses its expected entry reads') &&
+      JSON.stringify(error.actual) === JSON.stringify([1, 15, 8]));
+    console.info('ROUTE_SEED repeated startup reads refused at 15 reads for 8 entries');
+  } catch (error) { failures.push({ name: 'seed: repeated startup reads', error: error.message }); }
+  const reread = source => once(source, 'function writeRecord(fields){',
+    'function writeRecord(fields){if(published)readRecord();');
+  try {
+    await assert.rejects(() => checkStartupWork(work, workCases[1], 8, reread), error =>
+      error.code === 'ERR_ASSERTION' && error.message === 'bump reads 2 entry states, limit 1');
+    console.info('ROUTE_SEED repeated live read refused at two reads for one edit');
+  } catch (error) { failures.push({ name: 'seed: repeated live read', error: error.message }); }
+}
+
 async function compare(work) {
   const start = performance.now(), failures = await adverse(work);
+  await startupCounts(work, failures);
   let words = 0;
   const injected = process.env.EXACT_ROUTE_EMITTED_SEED === '1';
   for (const [name, options, events] of comparable) {
     const d = await differs(work, options, events, TODAY, injected);
     if (d) failures.push({ name, ...d });
+  }
+  const foreign = comparable.find(([name]) => name === 'a stamped entry opens cold with route added');
+  const [, { routes, form }, events] = foreign;
+  const leaked = await differs(work, { routes, form }, events, TODAY, false,
+    source => once(source, "typeof state.scope==='string'&&state.scope.startsWith(scopeKey)", 'true'));
+  if (leaked?.at !== events.length - 1 || !leaked.emitted ||
+      JSON.parse(leaked.emitted).records.at(-1).kept !== 1) {
+    failures.push({ name: 'seed: foreign record adopted', ...leaked });
+  } else console.info('ROUTE_SEED foreign record adopted retained the old stack and kept value');
+  const unstamped = ['cold','/',{host:true,kept:{count:42}}];
+  const rejected = await differs(work, { routes: SCALAR, form: 'scalar' }, [unstamped], TODAY, false,
+    source => once(source, "typeof state.scope==='string'&&state.scope.startsWith(scopeKey)", '!state.scope'));
+  if (rejected?.at !== 0 || !rejected.emitted || JSON.parse(rejected.emitted).records[0].kept !== 42) {
+    failures.push({ name: 'seed: unstamped kept value restored', ...rejected });
+  } else console.info('ROUTE_SEED unstamped kept value restored 42 instead of 0');
+  for (const [name, event, today, rule] of [
+    ['a new document on an older entry reuses no id', ['traverse', -4, 'new'], 1, 5],
+    ['a start in a mixed history', ['traverse', -1, 'new'], 8, 17],
+  ]) {
+    const [, { routes, form = 'expanded' }, events] = comparable.find(([label]) => label.startsWith(name));
+    const difference = await differs(work, { routes, form }, events, { ...TODAY, ids: RULE.ids });
+    const actual = difference?.emitted && JSON.parse(difference.emitted);
+    const expected = difference?.model && JSON.parse(difference.model);
+    if (!actual || JSON.stringify(difference.event) !== JSON.stringify(event) ||
+        actual.records[actual.at].router.next !== today || expected?.records[expected.at].router.next !== rule) {
+      failures.push({ name: 'awaited counter: ' + name, ...difference, error: 'the startup counter witness changed' });
+    } else console.info('ROUTE_AWAITED_COUNTER', JSON.stringify({name,today,rule}));
   }
   const witness = [['cold', '/'], ['push', '/a']];
   for (const form of ['expanded', 'scalar']) {
@@ -688,7 +808,7 @@ async function compare(work) {
   for (const name of Object.keys(awaiting)) if (!found.has(name))
     unexpected.push({name,error:'the route check passed or its awaited witness changed'});
   for (const f of unexpected.slice(0, 12)) console.error(`DIFFERS ${f.name}\n  after ${f.at}: ${JSON.stringify(f.event)}\n  emitted ${f.emitted ?? f.error}\n  model   ${f.model ?? ''}`);
-  console.info(JSON.stringify({ sequences: comparable.length, skipped: sequences.length - comparable.length, publications: fixtures.size, focusSequences: 2, seeds: seeds + 1, words, differences: unexpected.length, awaited: found.size, ms: Math.round(performance.now() - start) }));
+  console.info(JSON.stringify({ sequences: comparable.length, skipped: sequences.length - comparable.length, publications: fixtures.size, focusSequences: 2, seeds: seeds + 5, words, differences: unexpected.length, awaited: found.size + 2, ms: Math.round(performance.now() - start) }));
   process.exit(unexpected.length ? 1 : 0);
 }
 

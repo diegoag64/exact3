@@ -407,6 +407,7 @@ fn routes_check_stays_under_its_line_ceiling() {
         "web/tests/routes-publication.test.mjs",
         "web/tests/comparison.mjs",
         "web/tests/routes/browser.test.mjs",
+        "web/tests/routes/publication-scope.mjs",
         "web/tests/routes/delivery-order.mjs",
         "web/tests/routes/cold-stack.mjs",
         "web/tests/routes/forward-fallback.mjs",
@@ -469,7 +470,9 @@ fn seeded_routes_ceiling_refuses_growth() {
 // The released Notes page checks the absent PATCH and the titles sent after a load or an edit.
 // Rollback, write-graph seeds and awaited destinations extend the browser matrix.
 // Tab keyboard journeys check native reachability in cold HTML and both publication modes.
-const ROUTES_CHECK_CEILING: usize = 12812; // The URL-source walk and counted GET ledger add 159 lines.
+// Reload against an independently built publication and traverse foreign entries in Chromium.
+// The older-entry witnesses record the adopted counter and await scope-wide reservation.
+const ROUTES_CHECK_CEILING: usize = 13285; // Publication scopes and the counted URL-source and GET checks.
 fn ceiling(lines: usize) {
     assert!(
         lines <= ROUTES_CHECK_CEILING,
@@ -690,13 +693,33 @@ fn emitted_seeds(site: &std::path::Path, root: &std::path::Path, subject: &str) 
         ]
     } else {
         vec![
-        ("stateless-script", "</body>", "<script>0</script></body>"),
-        ("late-reply-applied", "if(entry.status!=='Pending')return entry.status;", "if(entry.status==='Consumed')return entry.status;"),
-        ("back-does-not-cancel", "row.active=null;", "row.active=row.active;"),
-        ("raw-url-entry", "nav=routeMove('open',nav,d.url,d);", "nav=routeMove('open',nav,d.url,d);nav.stack.at(-1)[2]=location.pathname+location.search;"),
-        ("refused-address", "d??=routeURL(raw);", "history.replaceState(history.state,'',raw);d??=routeURL(raw);"),
-        ("double-back", "out.stack=out.stack.slice(0,index+1);", "out.stack=out.stack.slice(0,Math.max(1,index));"),
-    ]
+            ("stateless-script", "</body>", "<script>0</script></body>"),
+            (
+                "late-reply-applied",
+                "if(entry.status!=='Pending')return entry.status;",
+                "if(entry.status==='Consumed')return entry.status;",
+            ),
+            (
+                "back-does-not-cancel",
+                "row.active=null;",
+                "row.active=row.active;",
+            ),
+            (
+                "raw-url-entry",
+                ",d.url,d);}catch(refusal){",
+                ",d.url,d);nav.stack.at(-1)[2]=location.pathname+location.search;}catch(refusal){",
+            ),
+            (
+                "refused-address",
+                "d??=routeURL(raw);",
+                "history.replaceState(history.state,'',raw);d??=routeURL(raw);",
+            ),
+            (
+                "double-back",
+                "out.stack=out.stack.slice(0,index+1);",
+                "out.stack=out.stack.slice(0,Math.max(1,index));",
+            ),
+        ]
     };
     rows.extend([
         ("entry-on-load", "function routeCommit(){", "function routeCommit(){if(!published)history.pushState(null,'','/');"),
@@ -717,6 +740,9 @@ fn emitted_seeds(site: &std::path::Path, root: &std::path::Path, subject: &str) 
         let mut changed = false;
         for file in files {
             let text = std::fs::read_to_string(site.join(&file)).unwrap();
+            if name == "raw-url-entry" && text.contains(from) {
+                assert_eq!(text.matches(from).count(), 1, "{name} in {file}");
+            }
             let mutant = text.replace(from, to);
             changed |= text != mutant;
             let path = out.join(file);

@@ -26,7 +26,9 @@ const selections = [
   ['a tabbed page with mounted stacks and a scroller links retained scrolling', { routed: true, navigates: true, roots: 2, scrollers: 1, tabStacksMounted: true }, 'retainedScroll', true],
 ];
 
-const current = process.env.EXACT_ROUTE_MODEL_SEED === '1' ? { ...TODAY, seed: 'wrong-stamp-tab' } : TODAY;
+const seeds = {'1':'wrong-stamp-tab', 'slot-count':'slot-count'};
+const seed = seeds[process.env.EXACT_ROUTE_MODEL_SEED];
+const current = seed ? { ...TODAY, seed } : TODAY;
 let failures = 0, ran = 0;
 const fail = (name, message) => { failures++; console.error(`FAIL ${name}\n     ${message}`); };
 for (const [name, options, events, read, expected] of [...sequences, ...keptSequences]) {
@@ -38,7 +40,7 @@ for (const [name, options, events, read, expected] of [...sequences, ...keptSequ
       const w = world({ ...options, rules });
       for (const event of events) {
         apply(w, event);
-        const law = event[0] === 'edit' ? null : broken(w);
+        const law = ['edit','entry-next'].includes(event[0]) ? null : broken(w);
         if (law && !(label === 'today' && law.startsWith(expected?.todayBreaks))) throw Error(`after ${JSON.stringify(event)}: ${law}`);
       }
       assert.deepEqual(read(w), both ? decided(label) : expected);

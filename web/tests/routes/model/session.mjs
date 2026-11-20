@@ -9,7 +9,7 @@
 // A check states each where they differ.
 import { isDeepStrictEqual } from 'node:util';
 
-export const TODAY = { ids: 'document', fallback: 'go', adopt: 'top-url', pending: 'one', tabReturn: 'top', kept: 'form' };
+export const TODAY = { ids: 'document', fallback: 'go', adopt: 'checked', pending: 'one', tabReturn: 'top', kept: 'form' };
 export const RULE = { ids: 'scope', fallback: 'redo', adopt: 'checked', pending: 'one', tabReturn: 'visit', kept: 'owner' };
 export const SAME = { ...RULE, fallback: 'same' };
 
@@ -89,12 +89,21 @@ export function move(T, nav, op, raw) {
 }
 
 // ---- The world.
+export const SCALAR_SCHEMA = { roots: [['count','number']], exclusions: [] };
+function publicationLabel(routes, form, schema, seed) {
+  const {roots, exclusions = [], query = []} = schema;
+  const layout = form === 'scalar' && roots.length > exclusions.length
+    ? seed === 'slot-count' ? roots.length : [roots, exclusions]
+    : null;
+  return JSON.stringify([routes, query, form, layout]);
+}
 // `initial` declares session slots and `ownInitial` declares the slots each visit owns.
 // Only the current rule uses the form to decide how values are kept.
-export function world({ routes, form = 'expanded', rules = TODAY, initial = {}, ownInitial = {}, privateSlots = [],
+export function world({ routes, form = 'expanded', rules = TODAY, initial = {}, schema = SCALAR_SCHEMA, ownInitial = {}, privateSlots = [],
   tabFocus = true, autofocus = [], wide = false, modal = [] }) {
   return {
-    T: table(routes), form, rules, initial, ownInitial, privateSlots,
+    T: table(routes), nextTable: null, publication: publicationLabel(routes, form, schema, rules.seed),
+    form, rules, initial, ownInitial, privateSlots,
     ownNames: Object.keys(ownInitial),
     ownKeys: Object.keys(ownInitial).filter((key) => !privateSlots.includes(key)),
     tabFocus, autofocus, wide, modal,
@@ -163,7 +172,10 @@ function stamp(w) {
   if (byOwner(w) && w.rules.seed !== 'copy-identical-kept' && last?.entry === e && last.nav === s.nav
     && e.rec?.scope === s.scope && e.rec.router === last.router && e.rec.kept === last.kept
     && !s.keptDirty && !s.releasedAt) return;
-  e.rec = { ...e.rec, scope: s.scope, router: clone(s.nav) };
+  const foreign = s.foreign === e.key || (e.rec?.publication && e.rec.publication !== s.publication);
+  const previous = w.rules.adopt === 'checked' && foreign ? null : e.rec;
+  e.rec = { ...previous, scope: s.scope, publication: s.publication, router: clone(s.nav) };
+  s.foreign = null;
   s.releasedAt = null;
   if (byOwner(w)) {
     if (w.ownKeys.length) {
@@ -206,20 +218,26 @@ function retire(w) {
 
 // ---- A document starts on the current entry: a cold open, a reload, or a return after eviction.
 function boot(w) {
-  const e = current(w), rec = e.rec ?? {};
+  w.T = w.nextTable ?? w.T;
+  const e = current(w), foreign = w.rules.adopt === 'checked' && e.rec && (!e.rec.scope || e.rec.publication !== w.publication);
+  const rec = foreign ? {} : e.rec ?? {};
   const scalar = scalarKept(w);
-  const s = w.s = { scope: rec.scope ?? 's' + w.scopes++, nav: EMPTY, published: null, awaited: null, superseded: new Set(),
+  const s = w.s = { publication: w.publication, foreign: foreign ? e.key : null,
+    scope: rec.scope ?? 's' + w.scopes++, nav: EMPTY, published: null, awaited: null, superseded: new Set(),
     drafts: scalar ? new Map() : null, live: [], slots: scalar ? clone(scalarInitial(w)) : null,
     root: scalar ? null : clone(w.initial), locals: {}, left: {}, depth: {}, refused: null };
   w.browser.active = null;
   w.browser.queue.length = 0;
   w.screen = { ...w.screen, focus: null, own: {}, shared: {}, overlay: false, landing: null, waiting: null };
-  try { s.nav = move(w.T, EMPTY, 'open', e.url); } catch (error) { s.refused = error.message; return; }
+  let next = 0;
+  if (rec.scope && w.rules.ids === 'scope') for (const { rec: saved } of w.browser.entries) {
+    if (saved?.scope === s.scope && saved.publication === s.publication) next = Math.max(next, saved.router?.next ?? 0);
+  }
+  try { s.nav = move(w.T, { ...EMPTY, next }, 'open', e.url); } catch (error) { s.refused = error.message; return; }
   const adopted = adoptable(w, rec);
-  if (adopted) s.nav = clone(rec.router);
-  if (w.rules.ids === 'scope') {
-    const mine = w.browser.entries.filter((x) => x.rec?.scope === s.scope && x.rec.router);
-    s.nav.next = Math.max(s.nav.next, ...mine.map((x) => x.rec.router.next));
+  if (adopted) {
+    s.nav = clone(rec.router);
+    s.nav.next = Math.max(s.nav.next, next);
   }
   if (byOwner(w) && adopted && w.ownNames.length) createOwn(w, visitsOf(s.nav), e);
   if (scalar && rec.kept) s.slots = readScalar(w, rec.kept);
@@ -229,14 +247,7 @@ function boot(w) {
   if (rec.scroll) placeScroll(w, rec.scroll);
 }
 function adoptable(w, rec) {
-  const nav = rec.router;
-  if (!nav || topOf(nav)?.url !== topOf(w.s.nav).url) return false;
-  if (w.rules.adopt === 'top-url') return true;
-  const ids = visitsOf(nav).map((v) => v.id);
-  return rec.scope !== undefined
-    && nav.tabs.map((t) => t.name).join() === w.T.roots.map((r) => r.name).join()
-    && new Set(ids).size === ids.length && ids.every((id) => id < nav.next)
-    && visitsOf(nav).every((v) => { try { return w.T.match(v.url).route.name === v.route; } catch { return false; } });
+  return rec.router && topOf(rec.router)?.url === topOf(w.s.nav).url;
 }
 
 // ---- One app turn: the body changes the draft, and an accepted draft is published at once.
@@ -323,7 +334,8 @@ function request(w, entry) {
   note(w, 'traverseTo', ticket.key);
 }
 function follow(w) {
-  const s = w.s, e = current(w), rec = e.rec ?? {};
+  const s = w.s, e = current(w);
+  const rec = w.rules.adopt === 'checked' && e.rec?.publication !== s.publication ? {} : e.rec ?? {};
   s.awaited = null;
   s.unaligned = null;
   turn(w, () => {
@@ -541,6 +553,14 @@ export function apply(w, [kind, a, b]) {
     b0.at += a;
     // `new`: the document was discarded meanwhile, so the destination starts one.
     if (b === 'new') boot(w); else { b0.active = null; follow(w); }
+  } else if (kind === 'publish') {
+    w.nextTable = table(a);
+    w.publication = publicationLabel(a, w.form, b ?? SCALAR_SCHEMA, w.rules.seed);
+  } else if (kind === 'entry-next') {
+    const {router} = current(w).rec;
+    const later = w.browser.entries.slice(b0.at + 1).some(entry => entry.rec?.router?.next > a);
+    if (a <= topOf(router).id || !later) throw Error('The current counter must be below a surviving Forward counter');
+    router.next = a;
   } else if (kind === 'reload') {
     capture(w);
     boot(w);
@@ -565,6 +585,7 @@ export function apply(w, [kind, a, b]) {
       if (b !== undefined) throw refusal('draft needs the owning visit frame');
       writeSlot(w, 'draft', a, s.locals[topOf(s.nav).id] ??= {});
     });
+  } else if (kind === 'focus-bump') { w.screen.focus = { pane: null, key: 'bump' };
   } else if (kind === 'focus') { w.screen.focus = a === 'body' ? null : { pane: a === 'top' ? topOf(s.nav).id : a, key: b };
   } else if (kind === 'scroll') {
     if (a === 'window') w.screen.win = b; else if (a === 'own') w.screen.own[topOf(s.nav).id] = b; else w.screen.shared[a] = b;

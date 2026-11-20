@@ -5,6 +5,11 @@ const legacy = html => once(html,'<head>',`<head><script>
 navigation.updateCurrentEntry({state:{host:true,visitState:['old publication']}});
 </script>`);
 
+const compatible = html => once(html,'<head>',`<head><script>
+const entry = navigation.currentEntry, state = entry.getState();
+if (state?.scope) navigation.updateCurrentEntry({state:{...state,host:true,visitState:['old publication']}});
+</script>`);
+
 async function privateStamp(page, omit) {
   const record = await page.evaluate('navigation.currentEntry.getState()');
   assert.equal(record.host,true,'stamping keeps another script’s field');
@@ -44,16 +49,16 @@ export function stampTests(test,run,mode,wait,deadline) {
   test(`history commits clears a previous visit field/${mode}`,
     ()=>run(({page})=>privateStamp(page,false),mode,{fixture:'private',seed:legacy}),deadline);
   test(`history commits writes no private visit field/${mode}`,
-    ()=>run(({page})=>privateStamp(page,true),mode,{fixture:'private',seed:legacy}),deadline);
+    ()=>run(async ({page})=>{await page.reload();await privateStamp(page,true);},mode,{fixture:'private',seed:compatible}),deadline);
   test(`history commits private visit field seed/${mode}`,async()=>{
-    const seed = html => once(legacy(html),'if(fields.router)delete state.visitState;','');
-    await assert.rejects(()=>run(({page})=>privateStamp(page,true),mode,{fixture:'private',seed}),
+    const seed = html => once(compatible(html),'if(fields.router)delete state.visitState;','');
+    await assert.rejects(()=>run(async ({page})=>{await page.reload();await privateStamp(page,true);},mode,{fixture:'private',seed}),
       error=>error.code==='ERR_ASSERTION'&&error.message.startsWith('the previous visit value is cleared'));
   },deadline);
   test(`history commits merges live entry state/${mode}`,
     ()=>run(({page})=>hostStamp(page),mode,{fixture:'scalar-pop',seed:editFromEntryListener}),deadline);
   test(`history commits merges live entry state seed/${mode}`,async()=>{
-    const seed = html => once(editFromEntryListener(html),'state={...fresh,...fields}','state={...previous,...fields}');
+    const seed = html => once(editFromEntryListener(html),'published?(record=readRecord()):current()','current()');
     await assert.rejects(()=>run(({page})=>hostStamp(page),mode,{fixture:'scalar-pop',seed}),
       error=>error.code==='ERR_ASSERTION'&&error.message.startsWith('a rare write merges the live browser state'));
   },deadline);

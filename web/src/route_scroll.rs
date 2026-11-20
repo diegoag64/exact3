@@ -47,7 +47,7 @@ pub(crate) fn enabled(plan: &Plan) -> bool {
                 .filter(|r| !r.notfound && r.parent.is_none())
                 .count()
                 > 1
-            && !crate::routes::scroll_kinds(plan).is_empty()
+            && !scroll_kinds(plan).is_empty()
             && (0..plan.regions.len()).any(|i| entries(plan, RegionsId(i as u32), true).is_some())
     })
 }
@@ -146,4 +146,31 @@ fn seeded_scroller_restore_hooks_require_one_anchor() {
                 .contains(anchor));
         }
     }
+}
+
+// Only the active tree is walked; retained rows behind an inert tab are never visited.
+pub(crate) const SCROLL_RUNTIME: &str = r#"
+let routeScrollEpoch=0,routeScrollWaiting=null;const routeScrollObserver=new MutationObserver(()=>{if(routeScrollWaiting===historyEntry().key)routeScrollRestore(true);});
+function routeScrollers(){const rows=[];function visit(node){if(node.inert||node.hidden)return;if(routeScrollKinds.includes(parseInt(node.dataset.k?.slice(1))))rows.push(node);for(const child of node.children)visit(child);}visit(r);return rows;}
+function routeScrollRestore(restore){routeScrollObserver.disconnect();if(!restore)routeScrollWaiting=null;const epoch=++routeScrollEpoch,key=historyEntry().key,saved=restore?current().scroll:null;requestAnimationFrame(()=>{if(epoch!==routeScrollEpoch||key!==historyEntry().key||!r.isConnected)return;let waiting=false;for(const node of routeScrollers()){node.scrollLeft=0;node.scrollTop=0;}for(const [path,x,y,frame]of saved?.nodes||[]){const node=routeNode(path,saved.visit,frame);if(routeVisible(node)){node.scrollLeft=x;node.scrollTop=y;if(node.scrollLeft!==x||node.scrollTop!==y)waiting=true;}else waiting=true;}const [left,top]=saved?.window||[0,0];if((saved||!restore)&&(scrollX!==left||scrollY!==top))scrollTo({left,top,behavior:'instant'});if(saved&&(scrollX!==saved.window[0]||scrollY!==saved.window[1]))waiting=true;routeScrollWaiting=waiting?key:null;if(waiting)routeScrollObserver.observe(r,{subtree:true,childList:true,attributes:true,characterData:true});});}
+function routeScrollCancel(){routeScrollWaiting=null;routeScrollEpoch++;routeScrollObserver.disconnect();}
+addEventListener('wheel',routeScrollCancel,{passive:true});addEventListener('touchmove',routeScrollCancel,{passive:true});
+r.addEventListener('load',()=>{if(routeScrollWaiting)routeScrollRestore(true);},true);
+"#;
+
+pub(crate) fn scroll_kinds(plan: &Plan) -> Vec<usize> {
+    use exact_kernel::{NodeType, StyleId};
+    plan.nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| {
+            [NodeType::ScrollView as u8, NodeType::List as u8].contains(&n.node_type)
+                || n.bindings.iter().any(|b| {
+                    let b = plan.binding(b);
+                    b.kind == exact_plan::BindingKind::Style
+                        && [StyleId::OverflowX as u16, StyleId::OverflowY as u16].contains(&b.id)
+                })
+        })
+        .map(|(i, _)| i)
+        .collect()
 }

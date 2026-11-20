@@ -1,8 +1,8 @@
 {
   "apps/web-fixture/clock": {
-    "404.html": "a2a9adacc72f892e70011eb60ff60f0586f4eb48284dcdf1e02fe6dbd8997f88",
-    "away/index.html": "04fb8a70a2bf9279cbe0a86678c7d934b6e59493b72df5532ba88e4c0d368df2",
-    "index.html": "445572330669653cb291ab723a436efa5f7408fdb994e680b9e0330ee76f2a08",
+    "404.html": "aa76142962bd19d896e7824b9511bcdf638f49843aa4c0bf95b0e23271809961",
+    "away/index.html": "dbcb5609fe481766c3f873f75ebe615c9b078e749a0b1122d100b173126939aa",
+    "index.html": "fee52dea54132fd7574595be6d4387e5c8584dae9d6547e066465c862890183a",
     "routes.json": "2bda412b48b8db38144cf3d6f4466b17b591fed7d68791fbcbb9ef182d3b3967"
   }
 }

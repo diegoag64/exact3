@@ -335,20 +335,21 @@ fn covered_members_fixture_publishes() {
             &panels,
             development,
         ));
+        // Route session byte changes move both baselines by their measured document deltas.
         // Brotli document measurements with the selected route runtime.
         for (name, source, release, dev) in [
-            ("member-shared", shared, 11541, 19396),
-            ("member-shared-window", &shared_window, 13581, 21592),
-            ("member-shared-scroller", &shared_scroller, 12524, 20434),
-            ("member-shared-equal", &shared_equal, 11517, 19369),
+            ("member-shared", shared, 11585, 19392),
+            ("member-shared-window", &shared_window, 13602, 21590),
+            ("member-shared-scroller", &shared_scroller, 12563, 20451),
+            ("member-shared-equal", &shared_equal, 11543, 19426),
             (
                 "member-routed",
                 include_str!("fixtures/covered-routed.contract"),
-                11666,
-                19517,
+                11678,
+                19545,
             ),
-            ("member-selector-3", &small_selector, 10086, 17357),
-            ("member-selector-12", &large_selector, 10828, 18683),
+            ("member-selector-3", &small_selector, 10133, 17351),
+            ("member-selector-12", &large_selector, 10856, 18676),
         ] {
             let site = publish(&format!("{name}-{mode}"), source, development);
             let actual = site.result["files"]

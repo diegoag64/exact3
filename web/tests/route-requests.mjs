@@ -305,10 +305,17 @@ async function rejection(browser, origin, profile, kind, mode) {
 }
 
 const regressions = ['controls', 'scope', 'missing-fetch', 'throwing-fetch', 'new-entry',
-  'persisted', 'referer', 'kept-router', 'visit-field', 'router-field', 'formatter', 'carrier',
+  'persisted', 'referer', 'kept-router', 'foreign-router', 'visit-field', 'router-field', 'formatter', 'carrier',
   'preparation', 'state-preparation', 'shared2', 'shared16', 'stamp-entry', 'route-gate', 'route-gate-reversed',
   'referer-header', 'referer-meta', 'referer-late', 'worker-takeover'];
 const launchPath = '/items/7?q=blue';
+
+const earlyRequests = page => page.evaluate(`(() => {
+  const render = performance.getEntriesByName('render-entry')[0].startTime;
+  return performance.getEntriesByType('resource')
+    .filter(e=>['/api/item/7','/api/extra/7'].includes(new URL(e.name).pathname))
+    .map(e=>[new URL(e.name).pathname,e.startTime-render]).sort();
+})()`);
 
 async function regression(browser, origin, profile, mode, kind) {
   scenario = kind;
@@ -336,13 +343,17 @@ async function regression(browser, origin, profile, mode, kind) {
   const page = await pageFor(isolated ?? browser, profile);
   try {
     const began = performance.now();
-    let previousDocument;
-    if (kind === 'kept-router') {
-      current = `legacy/${mode}`;
+    const reload = kind.endsWith('-router');
+    let previousDocument, scope;
+    if (reload) {
+      const compatible = kind === 'kept-router';
+      current = `${compatible ? 'owners8' : 'legacy'}/${mode}`;
       await page.send('Page.navigate', {url:origin + launchPath});
       await presented(page, `${field('followup')}?.startsWith('followup/')`);
       previousDocument = await page.evaluate('performance.timeOrigin');
-      assert.equal(await page.evaluate('navigation.currentEntry.getState().router.stack.at(-1)[1]'), 'legacy');
+      const record = await page.evaluate('navigation.currentEntry.getState()');
+      assert.equal(record.router.stack.at(-1)[1], compatible ? 'detail' : 'legacy');
+      scope = record.scope;
       current = `owners8/${mode}`;
     }
     if (kind === 'worker-takeover') {
@@ -373,7 +384,7 @@ async function regression(browser, origin, profile, mode, kind) {
       await page.send('Page.addScriptToEvaluateOnNewDocument', {source:
         `self.nativeFetch = self.fetch; self.aborts = 0; self.fetch = ${transport};`});
     }
-    if (kind === 'kept-router') await page.send('Page.reload');
+    if (reload) await page.send('Page.reload');
     else await page.send('Page.navigate', {url:origin + (kind.startsWith('route-gate') ? '/archive/7?q=blue' :
       kind.endsWith('preparation') ? '/items/7?q=.' :
       launchPath + (kind === 'referer' ? '&discarded=opaque' : ''))});
@@ -455,10 +466,34 @@ async function regression(browser, origin, profile, mode, kind) {
       for (const type of ['keyDown', 'keyUp'])
         await page.send('Input.dispatchKeyEvent', {type, key:'Tab', code:'Tab', windowsVirtualKeyCode:9});
       assert.equal(await page.evaluate(field('draft-result')), 'typed edit', 'trusted input and change update the model');
-    } else if (kind === 'kept-router') {
+    } else if (reload) {
       await presented(page, `performance.timeOrigin !== ${previousDocument} && document.readyState === 'complete'`);
-      assert.equal(await page.evaluate('navigation.currentEntry.getState().router.stack.at(-1)[1]'), 'legacy');
-      assert.equal(dataRequests(page).length - before, 0, 'a restored route closes both early gates');
+      await presented(page, `${field('first')} === 'item/7#1' && ${field('second')} === 'extra/7:blue#1'`);
+      const record = await page.evaluate('navigation.currentEntry.getState()');
+      assert.equal(record.router.stack.at(-1)[1], 'detail');
+      assert.equal(record.scope === scope, kind === 'kept-router');
+      assert.equal(received.filter(path => path === '/api/item/7').length, 1);
+      assert.equal(received.filter(path => path === '/api/extra/7?q=blue').length, 1);
+      const early = readings => {
+        assert.deepEqual(readings.map(([path])=>path), ['/api/extra/7','/api/item/7']);
+        return readings.map(([,relative])=>relative<0);
+      };
+      const restored = await earlyRequests(page);
+      if (kind === 'kept-router') {
+        assert.deepEqual(early(restored), [false,false], 'a restored route closes both early gates');
+      } else {
+        const cold = await pageFor(browser,profile);
+        try {
+          responseCounts.clear();
+          await cold.send('Page.navigate', {url:origin + launchPath});
+          await presented(cold, `${field('first')} === 'item/7#1' && ${field('second')} === 'extra/7:blue#1'`);
+          assert.deepEqual(await cold.evaluate('reading.error'), []);
+          const direct = await earlyRequests(cold);
+          assert.deepEqual(early(direct), [true,true], 'a cold open starts both requests before rendering');
+          assert.deepEqual(early(restored), [false,false], 'awaited: a foreign entry still closes both early gates');
+          console.info('ROUTE_FOREIGN_REQUESTS_AWAITED', JSON.stringify({mode,restored,direct}));
+        } finally { await cold.close(); }
+      }
     } else if (kind === 'missing-fetch' || kind === 'throwing-fetch') {
       await presented(page, `${field('second')} === 'extra/7:blue#1' || reading.error.length`);
       assert.deepEqual(await page.evaluate('reading.error'), []);
@@ -625,7 +660,7 @@ const server = Bun.serve({
         }</script>`, {html:true});
       }
       if (scenario?.startsWith('referer') || ['completed','abort','closed','mismatch','refusal','new-entry','stamp-entry',
-        'missing-fetch','throwing-fetch','preparation','state-preparation','worker-takeover'].includes(scenario)) {
+        'missing-fetch','throwing-fetch','preparation','state-preparation','worker-takeover','foreign-router'].includes(scenario)) {
         element.before('<script src="/__delay-render.js"></script>', {html:true});
       }
       const seedCode = seed === 'duplicate' && current === 'requests/release' ? "fetch('/api/item/7');" : "";

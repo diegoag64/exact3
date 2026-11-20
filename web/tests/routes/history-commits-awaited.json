@@ -9,7 +9,6 @@
   "mounted-visit/release/window/window-many": null,
   "mounted-fallback/dev/document-tab-position": "a reselected document tab recalls its own offset",
   "mounted-fallback/release/document-tab-position": "a reselected document tab recalls its own offset",
-  "mounted-fallback/release/split-authored-boundary": "the split region mounts with the authored boundary text",
   "reload-live-offsets/dev": "reload restores live document and element offsets",
   "older-entry-newer-visit/dev": "entry restore and visit carry retain independent offsets",
   "older-entry-newer-visit/dev/compatible": "entry restore and visit carry retain independent offsets",

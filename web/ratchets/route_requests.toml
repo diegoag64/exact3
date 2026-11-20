@@ -1,8 +1,10 @@
 # Published /items/:id fixture with its declared origin, Brotli quality 11 and window 22.
+# The detail document carries the publication scope and checked startup.
+# Recount after the launcher moves between the first paint markup and activation.
 [route_requests.release]
-raw = 34432
-brotli = 9874
+raw = 34446
+brotli = 9872
 
 [route_requests.development]
-raw = 68486
-brotli = 16843
+raw = 68227
+brotli = 16854

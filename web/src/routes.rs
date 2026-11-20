@@ -1,12 +1,14 @@
 //! Pattern documents and their URL projection (LLP 1172.011).
+use crate::route_scroll::{scroll_kinds, SCROLL_RUNTIME};
 use crate::{
     active::events::replace_once,
     census::Census,
     diagnostic::{refusal, STATIC},
     plan::Plan,
-    projection::Page,
+    projection::{nodes, props, Page},
 };
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 #[path = "route_requests.rs"]
 pub(crate) mod requests;
@@ -946,9 +948,8 @@ fn stores_move_live_router(
 }
 
 pub(crate) fn session(plan: &Plan, dev: bool, excluded: &[usize]) -> Result<String, String> {
-    use crate::projection::{nodes, props};
     use exact_kernel::PropId;
-    use exact_plan::{BindingKind, EventKind, Opcode, Stdlib};
+    use exact_plan::{BindingKind, EventKind, Opcode, RoutesRow, Stdlib};
     let (root, _) = plan
         .nodes_at(None, None)
         .next()
@@ -980,9 +981,7 @@ pub(crate) fn session(plan: &Plan, dev: bool, excluded: &[usize]) -> Result<Stri
             || props::literal(plan, id, PropId::AccessibilityRole).as_deref() == Some("menu")
     });
     let blur = plan.handlers.iter().any(|h| h.event == EventKind::Blur);
-    let parameters =
-        |r: &exact_plan::RoutesRow| plan.str(r.pattern).split('/').any(|p| p.starts_with(':'));
-    let path_params = plan.routes.iter().any(parameters);
+    let parameters = |r: &RoutesRow| plan.str(r.pattern).split('/').any(|p| p.starts_with(':'));
     let captured_parent = plan.routes.iter().any(|row| {
         row.parent
             .is_some_and(|id| parameters(&plan.routes[id.0 as usize]))
@@ -992,15 +991,17 @@ pub(crate) fn session(plan: &Plan, dev: bool, excluded: &[usize]) -> Result<Stri
         .iter()
         .find(|row| !row.notfound && row.parent.is_none())
         .is_some_and(parameters);
+    let scrollers = scroll_kinds(plan);
     let source = scroll_session(
-        &scroll_kinds(plan),
+        &scrollers,
         crate::route_scroll::enabled(plan),
         include_str!("route-focus.js"),
     )?;
+    let source = select_template(&source, "cold-continuation", crate::regions::eligible(plan));
     let viewport = crate::resource::sources::platforms(plan);
     let source = select_template(&source, "platform-gates", viewport);
     let source = select_template(&source, "tab-focus", plan.routes.iter().any(|r| r.tab));
-    let source = select_template(&source, "path-params", path_params);
+    let source = select_template(&source, "path-params", plan.routes.iter().any(parameters));
     let source = select_template(&source, "ancestor", captured_parent || captured_root);
     let source = select_template(&source, "fallback", plan.routes.iter().any(|r| r.notfound));
     // The development route door can invoke these operations without an authored call.
@@ -1035,24 +1036,49 @@ pub(crate) fn session(plan: &Plan, dev: bool, excluded: &[usize]) -> Result<Stri
     let source = select_template(&source, "replace", replace);
     let source = select_template(&source, "select", select);
     let source = select_template(&source, "tabs", expanded(plan));
-    let slots = crate::resource::slots(plan).len();
+    let source = select_template(&source, "startup-scrollers", !scrollers.is_empty());
+    let slots = crate::resource::slots(plan);
     let visit = visit_state(plan);
-    let kept = visit && excluded.len() < slots;
+    let kept = visit && excluded.len() < slots.len();
+    let text = |id| plan.str(id);
+    let parent = |r: &RoutesRow| r.parent.map(|p| p.0);
+    let row = |r: &RoutesRow| (text(r.name), text(r.pattern), parent(r), r.tab, r.notfound);
+    let routes: Vec<_> = plan.routes.iter().map(row).collect();
+    let query: Vec<_> = plan.query_params.iter().map(|q| text(q.name)).collect();
+    let layout = if kept {
+        let schema_plan = exact_plan::Plan {
+            slots: slots
+                .iter()
+                .map(|&id| plan.slots[id as usize].clone())
+                .collect(),
+            strings: plan.strings.clone(),
+            types: plan.types.clone(),
+            fields: plan.fields.clone(),
+            ..Default::default()
+        };
+        Some((
+            exact_runner::runner::persist::state_schema(&schema_plan)?,
+            excluded,
+        ))
+    } else {
+        None
+    };
+    let key = json!([routes, query, expanded(plan), layout]);
+    let fingerprint = format!("{:x}", Sha256::digest(key.to_string()));
     let source = select_template(&source, "private-visit", !excluded.is_empty());
     let source = select_template(&source, "visit-pop", native && kept);
     let source = select_template(&source, "kept", kept);
     let source = select_template(&source, "visit", visit);
-    let source = select_template(&source, "stamp-skip", slots != 0);
+    let source = select_template(&source, "stamp-skip", !slots.is_empty());
     let source = select_template(&source, "native-pop", native);
-    let source = select_template(&source, "retire", dev);
+    let source = select_template(&source, "development", dev);
     let source = select_template(&source, "visit-frame", !frames.is_empty());
     // The templates use explicit statement boundaries. Authored strings enter after this step.
-    let compact = || source.lines().map(str::trim).collect::<String>();
-    let source = if dev { source } else { compact() };
+    let source: String = source.lines().map(str::trim).collect();
     const OVERLAY: &str = "||Array.from(r.querySelectorAll('dialog[open],:popover-open,[role=menu]:not([popover])')).some(routeVisible)";
     const BLUR: &str = "||document.activeElement?._row?.event?.[0]==='blur'";
     checked_route_hooks(
-        source,
+        format!("const scopeKey=\"{}\";{source}", &fingerprint[..16]),
         &[
             ("/*arrival.pane*/", &pane),
             ("/*arrival.overlay*/", if overlay { OVERLAY } else { "" }),
@@ -1411,32 +1437,6 @@ fn seeded_fragment_href_hook_refuses_missing_and_duplicate_names() {
     }
 }
 
-// Only the active tree is walked; retained rows behind an inert tab are never visited.
-const SCROLL_RUNTIME: &str = r#"
-let routeScrollEpoch=0,routeScrollWaiting=null;const routeScrollObserver=new MutationObserver(()=>{if(routeScrollWaiting===historyEntry().key)routeScrollRestore(true);});
-function routeScrollers(){const rows=[];function visit(node){if(node.inert||node.hidden)return;if(routeScrollKinds.includes(parseInt(node.dataset.k?.slice(1))))rows.push(node);for(const child of node.children)visit(child);}visit(r);return rows;}
-function routeScrollRestore(restore){routeScrollObserver.disconnect();if(!restore)routeScrollWaiting=null;const epoch=++routeScrollEpoch,key=historyEntry().key,saved=restore?current().scroll:null;requestAnimationFrame(()=>{if(epoch!==routeScrollEpoch||key!==historyEntry().key||!r.isConnected)return;let waiting=false;for(const node of routeScrollers()){node.scrollLeft=0;node.scrollTop=0;}for(const [path,x,y,frame]of saved?.nodes||[]){const node=routeNode(path,saved.visit,frame);if(routeVisible(node)){node.scrollLeft=x;node.scrollTop=y;if(node.scrollLeft!==x||node.scrollTop!==y)waiting=true;}else waiting=true;}const [left,top]=saved?.window||[0,0];if((saved||!restore)&&(scrollX!==left||scrollY!==top))scrollTo({left,top,behavior:'instant'});if(saved&&(scrollX!==saved.window[0]||scrollY!==saved.window[1]))waiting=true;routeScrollWaiting=waiting?key:null;if(waiting)routeScrollObserver.observe(r,{subtree:true,childList:true,attributes:true,characterData:true});});}
-function routeScrollCancel(){routeScrollWaiting=null;routeScrollEpoch++;routeScrollObserver.disconnect();}
-addEventListener('wheel',routeScrollCancel,{passive:true});addEventListener('touchmove',routeScrollCancel,{passive:true});
-r.addEventListener('load',()=>{if(routeScrollWaiting)routeScrollRestore(true);},true);
-"#;
-pub(crate) fn scroll_kinds(plan: &Plan) -> Vec<usize> {
-    use exact_kernel::{NodeType, StyleId};
-    plan.nodes
-        .iter()
-        .enumerate()
-        .filter(|(_, n)| {
-            [NodeType::ScrollView as u8, NodeType::List as u8].contains(&n.node_type)
-                || n.bindings.iter().any(|b| {
-                    let b = plan.binding(b);
-                    b.kind == exact_plan::BindingKind::Style
-                        && [StyleId::OverflowX as u16, StyleId::OverflowY as u16].contains(&b.id)
-                })
-        })
-        .map(|(i, _)| i)
-        .collect()
-}
-
 fn scroll_session(kinds: &[usize], retained: bool, landing: &str) -> Result<String, String> {
     const FOCUS: &str = "{focus,focusVisit:routeTop()[0],focusFrame:routeOwner(node)}";
     const SCROLL: &str = "if(routeScrollWaiting!==historyEntry().key)(fields??={}).scroll={visit:routeTop()[0],window:[scrollX,scrollY],nodes:routeScrollers().map(n=>[routePath(n),n.scrollLeft,n.scrollTop,routeOwner(n)])};";
@@ -1452,7 +1452,7 @@ fn scroll_session(kinds: &[usize], retained: bool, landing: &str) -> Result<Stri
             format!("const routeScrollKinds={};{SCROLL_RUNTIME}", json!(kinds)),
             format!("let fields=focus.length?{FOCUS}:null;{SCROLL}if(fields)writeRecord(fields);"),
             "routeScrollRestore(true);",
-            "if(changed&&!traversing/*native-pop{*/&&!target/*}else{*//*}native-pop*/)routeScrollRestore(!published);",
+            "if(changed&&!traversing/*native-pop{*/&&!target/*}else{*//*}native-pop*/)routeScrollRestore(!published&&!foreign);",
         )
     };
     let runtime = if retained {
@@ -1460,8 +1460,10 @@ fn scroll_session(kinds: &[usize], retained: bool, landing: &str) -> Result<Stri
     } else {
         runtime
     };
+    let source = include_str!("route-session.js");
+    let session = select_template(source, "route-scroll", !kinds.is_empty());
     Ok([
-        include_str!("route-session.js"),
+        session.as_str(),
         r#"function routeCapture(){if(!published||traversing||/*native-pop{*/pending||/*}else{*//*}native-pop*/publishing)return;
 const node=document.activeElement,focus=routePath(node);"#,
         &capture,

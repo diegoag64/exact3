@@ -5,7 +5,7 @@
 // decides, and `same` what the fuller answer to D2 would do where it differs from `rule`; one
 // value means all agree. `todayBreaks` names an invariant the emitted session is known to break
 // in that sequence.
-import { apply, see, facts } from './session.mjs';
+import { apply, see, facts, SCALAR_SCHEMA } from './session.mjs';
 
 // Route tables. A row is [name, pattern, parent].
 export const SHOP = [['home', '/'], ['checkout', '/checkout', 'home'], ['receipt', '/receipt', 'home'], ['list', '/list', 'home'],
@@ -33,6 +33,18 @@ const SECOND_VISIT = [['cold', '/'], ['push', '/items/b'], ['set', 'count', 5], 
 const push64 = Array.from({ length: 64 }, (_, i) => ['push', i % 2 ? '/a' : '/b']);
 
 // name, world options, events, then what `see` (or a reader) returns, as {today, rule} or one value.
+const currentRecord = w => w.browser.entries[w.browser.at].rec;
+const count = SCALAR_SCHEMA.roots[0], saved = ['saved','number'], scratch = ['scratch','string'];
+const savedSchema = { roots: [count,saved] }, fullSchema = { roots: [count,saved,scratch] };
+
+const historyLength = 17;
+const longHistory = [['cold', '/'],
+  ...Array.from({ length: historyLength - 1 }, (_, i) => ['push', '/items/visit-' + i])];
+const foreignTable = [...SHOP, ['new', '/new', 'home']];
+const fromMiddle = ['traverse', -8, 'new'];
+const roundTrip = [['push', '/draft'], ['traverse', -2], ['traverse', 2]];
+const freshId = w => [see(w).url, see(w).ids.at(-1) >= historyLength];
+
 export const sequences = [
   // ---- A traversal to an entry whose visit is no longer live.
   ['forward to a pushed visit stays above the leaf it was pushed from', { routes: SHOP },
@@ -100,6 +112,23 @@ export const sequences = [
     [['cold', '/'], ['push', '/a'], ['push', '/b'], ['push', '/a'], ['push', '/b'], ['link', '/a'], ['traverse', -5, 'new'], ['traverse', 3], ['draft', 'typed'],
       ['traverse', 1], ['traverse', 1]],
     (w) => [see(w).stack, see(w).own ?? null], [['/', '/a'], 'typed']],
+  ['an app pop after recreating a linked visit preserves Forward and its draft', {routes:SHOP,form:'scalar',initial:{count:0}},
+    [['cold','/'],['push','/a'],['push','/b'],['link','/a'],['away'],['traverse',-3,'new'],
+      ['traverse',3],['traverse',-1],['bump'],['go','/a'],['traverse',1]],
+    w => [see(w).url,see(w).at,see(w).ids.at(-1),see(w).slots.count,see(w).entries],
+    {today:['/b',2,3,1,['/','/a','/b','/a']],rule:['/b',2,2,1,['/','/a','/b','/a']]}],
+  ['reload in a long history reserves its forward visits before push', { routes: SHOP },
+    [...longHistory, fromMiddle, ['entry-next',9], ['reload'], ['push','/draft']],
+    w => [see(w).url,see(w).ids.at(-1)], {today:['/draft',9],rule:['/draft',historyLength]}],
+  ['a new document after eviction in a long history reserves its forward visits', { routes: SHOP },
+    [...longHistory, fromMiddle, ['away'], ['return', 'evicted'], ...roundTrip],
+    freshId, {today:['/draft',false],rule:['/draft',true]}],
+  ['a start in a mixed history leaves the foreign counter out of its scope', { routes: SHOP },
+    [...longHistory, ['publish', foreignTable], fromMiddle,
+      ...Array.from({ length: 20 }, (_, i) => ['open', '/items/foreign-' + i]),
+      ['publish', SHOP], ['traverse', -1, 'new'], ['push', '/draft'], ['traverse', -2], ['traverse', 1]],
+    w => [w.browser.entries.at(-1).rec.router.tabs[0].stack.at(-1).id, see(w).url],
+    {today:[8,'/items/visit-6'],rule:[historyLength,'/items/visit-6']}],
   ['Forward to an entry whose visit was replaced to the address beneath it returns that visit, above the one beneath', { routes: SHOP, ownInitial: DRAFT },
     [['cold', '/'], ['push', '/a'], ['draft', 'hello'], ['push', '/b'], ['replace', '/a'], ['traverse', -1], ['traverse', 1]],
     (w) => [see(w).stack, see(w).own ?? null], { today: [['/', '/a'], 'hello'], rule: [['/', '/a', '/a'], null], same: [['/', '/a'], 'hello'] }],
@@ -231,9 +260,41 @@ export const sequences = [
     (w) => [w.browser.entries[0].rec.focus.key, w.browser.entries[0].rec.scroll.own], ['product', 300]],
   ['a reload adopts a record only for the address it opens', { routes: SHOP },
     [['cold', '/'], ['push', '/a'], ['edit', (w) => { w.browser.entries[1].url = '/b'; }], ['reload']], (w) => see(w).stack, ['/', '/b']],
-  ['a reload refuses a record whose visits the table no longer declares', { routes: SHOP },
-    [['cold', '/'], ['push', '/a'], ['edit', (w) => { w.browser.entries[1].rec.router.tabs[0].stack[0].url = '/retired'; }], ['reload']],
-    (w) => see(w).stack[0], { today: '/retired', rule: '/' }],
+  ...[
+    ['route added', [...SHOP, ['extra', '/extra', 'home']], undefined, ['reload']],
+    ['route removed', SHOP.filter(([name]) => name !== 'draft'), undefined, ['reload']],
+    ['routes reordered', [SHOP[0], ...SHOP.slice(1).reverse()], undefined, ['reload']],
+    ['kept slot added', SHOP, savedSchema, ['reload']],
+    ['returned after eviction', [...SHOP, ['extra', '/extra', 'home']], undefined, ['return', 'evicted']],
+  ].map(([label, routes, schema, arrive]) =>
+    [`a stamped entry opens cold with ${label}`, { routes: SHOP, form: 'scalar', initial: { count: 0 } },
+      [['cold', '/'], ['push', '/b'], ['push', '/a'], ['bump'], ['focus-bump'], ['scroll', 'own', 250],
+        ['publish', routes, schema], ...(arrive[0] === 'return' ? [['away']] : []), arrive],
+      (w) => [see(w).stack, see(w).slots.count, w.screen.own[1] ?? 0, currentRecord(w).focus ?? null],
+      [['/', '/a'], 0, 0, null]]),
+  ['a stamped entry opens cold when a kept slot is removed', { routes: SHOP, schema: savedSchema, form: 'scalar', initial: { count: 0 } },
+    [['cold', '/'], ['push', '/b'], ['push', '/a'], ['bump'], ['publish', SHOP], ['reload']],
+    (w) => [see(w).stack, see(w).slots.count], [['/', '/a'], 0]],
+  ...[
+    ['renamed', {roots:[count,['newName','number'],scratch]}],
+    ['reordered', {roots:[count,scratch,saved]}],
+    ['retyped', {roots:[count,['saved','string'],scratch]}],
+    ['excluded', {roots:fullSchema.roots,exclusions:[2]}],
+  ].map(([change, schema]) =>
+    [`a stamped entry opens cold when kept slots are ${change}`,
+      { routes: SHOP, schema: fullSchema, form:'scalar', initial:{count:0} },
+      [['cold','/'],['push','/b'],['push','/a'],['bump'],['publish',SHOP,schema],['reload']],
+      w => [see(w).stack,see(w).slots.count], [['/','/a'],0]]),
+  ['a stamped entry of this publication retains its stack and slots', { routes: SHOP, form: 'scalar', ownInitial: { count: 0 } },
+    [['cold', '/'], ['push', '/b'], ['push', '/a'], ['bump'], ['focus-bump'], ['reload']],
+    (w) => [see(w).stack, see(w).slots.count, currentRecord(w).focus?.key], [['/', '/b', '/a'], 1, 'bump']],
+  ['the fresh document leaves foreign entries for toolbar Back and Forward', { routes: SHOP, form: 'scalar', initial: { count: 0 } },
+    [['cold', '/'], ['bump'], ['push', '/a'], ['push', '/b'], ['bump'], ['traverse', -1], ['publish', SHOP, savedSchema], ['reload'],
+      ['traverse', -1], ['traverse', 2]],
+    (w) => [see(w).stack, see(w).slots.count, see(w).at], [['/', '/b'], 0, 2]],
+  ['app Back replaces its entry when the earlier visit belongs to another publication', { routes: SHOP },
+    [['cold', '/'], ['push', '/a'], ['publish', [...SHOP, ['extra', '/extra', 'home']]], ['reload'], ['back']],
+    (w) => [see(w).url, see(w).at, see(w).entries], ['/', 1, ['/', '/']]],
 
   // ---- Focus.
   ['a push lands focus on the destination once it has rendered', { routes: SHOP },

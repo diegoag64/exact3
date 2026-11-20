@@ -251,7 +251,7 @@ export function historyTests({test,tab}){
   }finally{if(temp){rmSync(temp,{recursive:true,force:true});temp=sites=null}}
  },120000);
  const rowLoop='for(const row of rows){let node=old.get(row.key);';
- const arrivalFrame='requestAnimationFrame(()=>{\n    const active=document.activeElement;';
+ const arrivalFrame='requestAnimationFrame(()=>{const active=document.activeElement;';
  const rowProbe=(source,seed=false)=>once(once(source,arrivalFrame,
   arrivalFrame+'r.focusWork.frames++;'),rowLoop,rowLoop+`
   if(row.attrs['data-testid']?.startsWith('ordinary-')){
@@ -405,7 +405,7 @@ export function historyTests({test,tab}){
    }
    for(const mode of ['dev','release']){
     await run(supersedingTab,s=>s,mode);
-    await assert.rejects(()=>run(supersedingTab,s=>once(s,'if(changed&&!traversing&&!target)routeScrollRestore(!published);',
+    await assert.rejects(()=>run(supersedingTab,s=>once(s,'if(changed&&!traversing&&!target)routeScrollRestore(!published&&!foreign);',
      "if(changed&&!traversing&&!target){if(published)scrollTo({left:0,top:0,behavior:'instant'});else routeScrollRestore(true);}"),mode),
      e=>e.code==='ERR_ASSERTION'&&e.message.split('\n',1)[0]==='the superseding tab settles at the top');
    }
@@ -434,7 +434,7 @@ export function historyTests({test,tab}){
    const excess=[];for(const n of [0,1024])await run(async p=>excess.push(await traversalWork(p,n)),extra);
    assert.equal(excess.filter(failures).length,1,'the same law refuses visiting retained rows');
    const repeated=[];await run(async p=>repeated.push(await traversalWork(p,0)),s=>count(once(s,
-    "traversing=true;\n    try{turn(()=>{","traversing=true;\n    try{turn(()=>{});turn(()=>{")));
+    "traversing=true;try{turn(()=>{","traversing=true;try{turn(()=>{});turn(()=>{")));
    assert.equal(repeated.filter(failures).length,1,'the same law refuses a second turn');
    await assert.rejects(()=>run(async p=>traversalWork(p,1024),s=>count(once(s,'function turn(body){','function turn(body){routeCapture();'))),e=>e.code==='ERR_ASSERTION','capturing on an unrelated action is refused');
    console.info('HISTORY_WORK_SEEDS='+JSON.stringify({excess,repeated}));

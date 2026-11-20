@@ -32,4 +32,5 @@
 # +2 rejects retired navigation owners in hover publications.
 # +2 records the continuation input boundary before appending navigation.
 # +1 formats the viewport template selection at its boundary.
-lines = 2313
+# Publication fingerprints, checked entry reads and declared-scroller recovery add 51 lines.
+lines = 2364

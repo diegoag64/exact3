@@ -390,7 +390,6 @@ async function nativeDoubleBack(page, {click,wait}) {
 }
 
 export function awaitedPopTests(test,run,mode,helpers,deadline) {
-  const newline = mode==='dev' ? '\n  ' : '';
   test(`history commits two native Back clicks/${mode}`,
     ()=>run(({page})=>nativeDoubleBack(page,helpers),mode),deadline);
   for (const [fixture,size,scroll] of [['ready',24,true],['many',192,true],['window',24,false],['window-many',192,false]]) {
@@ -403,8 +402,8 @@ export function awaitedPopTests(test,run,mode,helpers,deadline) {
       'departure records focus and scroll together before stamping the new entry'],
     ['ready',true,'focus,focusVisit:', 'focus:[],focusVisit:',
       'departure records focus and scroll together before stamping the new entry'],
-    ['window',false,'current=()=>record??=historyEntry().getState()||{}',
-      'current=()=>historyEntry().getState()||{}',
+    ['window',false,'current=()=>record??=readRecord()',
+      'current=()=>record=readRecord()',
       'Back shares its decoded entry records'],
   ]) {
     test(`history commits entry record seed ${fixture}/${mode}`,async()=>{
@@ -434,7 +433,7 @@ export function awaitedPopTests(test,run,mode,helpers,deadline) {
       error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]==='a late receipt does not undo the accepted route');
   },deadline);
   for (const [kind, anchor, change, assertion] of [
-    ['host',`record=null;${newline}if(navigationType`, `if(navigationType)record=null;${newline}if(navigationType`,
+    ['host',`record=null;if(navigationType`, `if(navigationType)record=null;if(navigationType`,
       'host record changes invalidate the stamp'],
     ['link', 'function stamp(url,push){', "function stamp(url,push){if(traversing==='link')return;",
       'routed link ends the outstanding request'],

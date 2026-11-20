@@ -41,28 +41,51 @@ function routeMove(op,current,raw,d,arrival){
   }).join('/');
   return {row,params,url};
 }/*}else{*//*}ancestor*/
-/*tabs{*/let routeEntry,nav=routeShape({tabs:[],tab:'',next:0});/*}else{*/let routeEntry,nav={stack:[],next:0};/*}tabs*/
-let published,traversing,publishing=0/*native-pop{*/,pending;const requests=new Map()/*}else{*//*}native-pop*/;
-let record,writing;
+/*development{*/let routeEntry;/*}else{*//*}development*/
+let nav,published,traversing,publishing=0/*native-pop{*/,pending;const requests=new Map()/*}else{*//*}native-pop*/;
+let record,writing/*route-scroll{*/,foreign/*}else{*//*}route-scroll*/;
 /*kept{*/const routeValues=()=>/*private-visit{*/visitRecord()/*}else{*/read()/*}private-visit*/;
 /*}else{*//*}kept*//*visit-pop{*/const routeDrafts=new WeakMap();
-/*}else{*//*}visit-pop*/const historyEntry=()=>navigation.currentEntry,current=()=>record??=historyEntry().getState()||{};
+/*}else{*//*}visit-pop*/const historyEntry=()=>navigation.currentEntry,current=()=>record??=readRecord();
+function readRecord(){
+  const state=historyEntry().getState();
+  if(!state)return {};
+  if(typeof state.scope==='string'&&state.scope.startsWith(scopeKey))return state;
+  /*route-scroll{*/if(!published&&!location.hash)foreign=true;/*}else{*//*}route-scroll*/
+  for(const field of ['scope','router','visitState','focus','focusVisit','focusFrame','scroll'])delete state[field];
+  return state;
+}
 function writeRecord(fields){
-  const fresh=historyEntry().getState()||{},previous=record??=fresh,state={...fresh,...fields};
+  const previous=published?(record=readRecord()):current(),state={/*cold-continuation{*/scope:routeScope,/*}else{*//*}cold-continuation*/...previous,...fields};
   /*kept{*//*}else{*/if(fields.router)delete state.visitState;/*}kept*/
   writing=true;
   try{navigation.updateCurrentEntry({state});if(record===previous)record=state;}finally{writing=false;}
 }
-const routeScope=current().scope||crypto.randomUUID(),routeAddress=()=>location.pathname+location.search;
+/*startup-scrollers{*/const routeAddress=()=>location.pathname+location.search;
+const routeScope=current().scope||scopeKey+crypto.randomUUID();
+/*}else{*/const routeScope=current().scope||scopeKey+crypto.randomUUID(),routeAddress=()=>location.pathname+location.search;/*}startup-scrollers*/
 function stamp(url,push){
   if(url){history[push?'pushState':'replaceState'](null,'',url);record=null;}
   /*kept{*/const values=routeValues();
   /*}else{*//*}kept*//*stamp-skip{*/if(!url&&published&&current().router===nav/*kept{*/&&values.every((v,i)=>(v===null||typeof v!=='object')&&Object.is(v,current().visitState[i]))/*}else{*/&&!('visitState' in current())/*}kept*/)return;
   /*}else{*//*}stamp-skip*/writeRecord({scope:routeScope,router:nav/*kept{*/,visitState:structuredClone(values)/*}else{*//*}kept*/});
   /*visit-pop{*/routeDrafts.delete(routeTop());
-  /*}else{*//*}visit-pop*//*retire{*/routeRetire(nav);
-  /*}else{*//*}retire*/}
-try{const d=routeURL(location.pathname+location.search+location.hash,true);routeEntry={status:d.row.notfound?404:200,url:d.url};nav=routeMove('open',nav,d.url,d);}catch(refusal){routeEntry={status:refusal.reason==='UnknownRoute'?404:400,refusal};r.routeCheck={entry:routeEntry};r.textContent=JSON.stringify(refusal);return;}
+  /*}else{*//*}visit-pop*//*development{*/routeRetire(nav);
+  /*}else{*//*}development*/}
+try{
+  const d=routeURL(/*cold-continuation{*/location.pathname+location.search+location.hash/*}else{*/routeAddress()+location.hash/*}cold-continuation*/,true)/*startup-scrollers{*/;/*}else{*/,router=record.router;/*}startup-scrollers*/
+  /*development{*/routeEntry={status:d.row.notfound?404:200,url:d.url};/*}else{*//*}development*/
+  /*startup-scrollers{*/nav=record.router?.stack.at(-1)?.[2]!==d.url
+    ?routeMove('open',/*tabs{*/{tabs:[],next:0}/*}else{*/{stack:[],next:0}/*}tabs*/,d.url,d)
+    :/*tabs{*/routeShape(record.router)/*}else{*/record.router/*}tabs*/;/*}else{*/
+  nav=router?.stack.at(-1)[2]===d.url
+    ?/*tabs{*/routeShape(router)/*}else{*/router/*}tabs*/
+    :routeMove('open',/*tabs{*/{tabs:[],next:0}/*}else{*/{stack:[],next:0}/*}tabs*/,d.url,d);/*}startup-scrollers*/
+}catch(refusal){
+  /*development{*/r.routeCheck={entry:{status:refusal.reason==='UnknownRoute'?404:400,refusal}};/*}else{*//*}development*/
+  r.textContent=JSON.stringify(refusal);
+  return;
+}
 /*visit{*/function routeState(){
   const old=published?.stack,top=routeTop();
   if(!old||traversing||top[0]===old.at(-1)[0])return;

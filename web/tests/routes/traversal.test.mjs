@@ -168,17 +168,20 @@ for (const mode of ['release', 'development']) {
     assert.equal(reads, 0, 'saved ancestors read by the receipt');
   });
 
-  test(`fresh activation can reuse a saved ancestor ID at the same URL (${mode})`, async () => {
+  for (const start of [0, 1]) test(`fresh activation uses a live ancestor or a new ID (${mode}, entry ${start})`, async () => {
     const page = await carrier(mode, 'mounted');
     await page.click('a', 'b', 'a', 'c');
     await page.link('/a');
     const urls = ['/', '/a', '/b', '/a', '/c', '/a'];
     page.check(['/', '/a', '/b', '/a'], 5, urls);
-    const ancestor = page.entries[5].state.router.stack[1][0];
-    await page.boot(0);
+    const { stack, next } = page.entries[5].state.router;
+    const adopted = page.entries[start].state.router;
+    await page.boot(start);
     await page.jump(3);
     page.check(['/', '/a'], 3, urls);
-    assert.equal(page.entries[3].state.router.stack.at(-1)[0], ancestor);
+    const id = page.entries[3].state.router.stack.at(-1)[0];
+    assert.equal(id, start === 1 ? stack[1][0] : adopted.next);
+    if (start === 0) assert.notEqual(id, next, 'awaited: the recreated visit uses the reserved id');
     await page.jump(4);
     await page.jump(5);
     page.check(['/', '/a'], 5, urls);

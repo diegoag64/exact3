@@ -17,7 +17,7 @@ component Screen
     nav = go(nav, "/")
   view
     main testId="pane"
-      text ${readsQuery ? 'searchParam(top(nav), "q")' : '"Current"'} testId="query"
+      text ${readsQuery ? 'searchParam(top(nav), "q")' : '(searchParam(top(nav), "q") == "legacy" ? "Legacy" : "Current")'} testId="query"
       button press=pushRoot testId="push"
         text "Push root"
       button press=replaceVisit testId="new-visit"

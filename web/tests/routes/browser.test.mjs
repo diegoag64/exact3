@@ -1,6 +1,7 @@
 import {deliveryOrderTests} from './delivery-order.mjs';
 import {tabStopTests} from "./tab-stops.mjs";
 import {historyCommitTests} from './history-commits.mjs';
+import {publicationScopeTests} from './publication-scope.mjs';
 import {historyTests} from './history.mjs';
 import {linksTests} from './links.mjs';
 import {coldStackTests} from './cold-stack.mjs';
@@ -14,6 +15,18 @@ import {fixtureDeadlineMs} from '../support/browser.mjs';
 import {emittedTests} from '../routes-publication.mjs';import {keyboardTests} from '../keyboard-browser.mjs';
 
 const awaiting = {
+  "foreign route reload settles at the cold window offset/chromium/development/window-only": [38, "foreign reload restores the cold window and element positions"],
+  "foreign route reload settles at the cold window offset/chromium/release/window-only": [39, "foreign reload restores the cold window and element positions"],
+  "foreign route reload settles at the cold window offset/firefox/development/window-only": [40, "foreign reload restores the cold window and element positions"],
+  "foreign route reload settles at the cold window offset/firefox/release/window-only": [41, "foreign reload restores the cold window and element positions"],
+  "route publication pop preserves the Forward draft after eviction/development": [36, "Forward restores the recorded visit id with its draft"],
+  "route publication pop preserves the Forward draft after eviction/release": [37, "Forward restores the recorded visit id with its draft"],
+  "route ids reserve later entries after eviction and reload/development": [42, "an evicted or reloaded document reserves the later visits of its scope"],
+  "route ids reserve later entries after eviction and reload/development/mixed": [43, "an evicted or reloaded document reserves the later visits of its scope"],
+  "route ids reserve later entries after eviction and reload/release": [44, "an evicted or reloaded document reserves the later visits of its scope"],
+  "route ids reserve later entries after eviction and reload/release/mixed": [45, "an evicted or reloaded document reserves the later visits of its scope"],
+  "route publication restores the original scroller after insertion/development": [34, "an insertion preserves the original scroller position"],
+  "route publication restores the original scroller after insertion/release": [35, "an insertion preserves the original scroller position"],
   "history commits private-only intercepted link/dev": [31, "an intercepted link resets a private-only field"],
   "history commits private-only intercepted link/release": [32, "an intercepted link resets a private-only field"],
   "covering agrees on the native literal document": [33, "native literal panes have the same cold cover"],
@@ -95,6 +108,7 @@ async function tab({cache=false,viewport=false}={}) {
 }
 deliveryOrderTests(test);
 historyCommitTests({test,tab,afterAll});
+publicationScopeTests({test,tab,afterAll});
 historyTests({test,tab});linksTests({test,tab});emittedTests({test,tab});keyboardTests({test,tab});
 coldStackTests({test,tab,afterAll});
 coveringTests({test,tab,afterAll});
