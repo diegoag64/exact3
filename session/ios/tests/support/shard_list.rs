@@ -13,7 +13,7 @@ pub fn assert_ignored_shards(root: &Path, prefix: &str, except: &[&str]) {
         .map(|path| fs::read_to_string(path).unwrap())
         .collect::<Vec<_>>()
         .join("\n");
-    let prefix = format!("check = \"{prefix} -- ");
+    let prefix = format!("{prefix} -- ");
     let list = |args: &[&str]| -> Vec<String> {
         let output = Command::new(std::env::current_exe().unwrap())
             .args(args)
@@ -36,7 +36,15 @@ pub fn assert_ignored_shards(root: &Path, prefix: &str, except: &[&str]) {
     assert!(!expected.is_empty(), "{prefix}: no ignored tests to cover");
     let mut actual = Vec::new();
     let mut shards = 0;
-    for check in table.lines().filter_map(|line| line.strip_prefix(&prefix)) {
+    let checks = table.lines().filter_map(|line| {
+        let command = line.strip_prefix("check = \"")?;
+        let command = command
+            .strip_prefix("EXACT_IOS_POOL_WAIT_SECONDS=")
+            .and_then(|assignment| assignment.split_once(' '))
+            .map_or(command, |(_, command)| command);
+        command.strip_prefix(&prefix)
+    });
+    for check in checks {
         let check = check
             .strip_suffix('"')
             .expect("expected a single-line test row");

@@ -1,6 +1,50 @@
 use super::*;
 use serde_json::json;
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    io::Write,
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+pub(super) fn take_with_hourly_wait<T>(
+    mut take: impl FnMut() -> Result<T, TakeError>,
+) -> Result<T, TakeError> {
+    const UNAVAILABLE: i32 = 77;
+    let Some(seconds) = std::env::var_os("EXACT_IOS_POOL_WAIT_SECONDS") else {
+        return take();
+    };
+    let seconds = seconds
+        .to_str()
+        .and_then(|seconds| seconds.parse::<u64>().ok())
+        .filter(|seconds| *seconds > 0)
+        .ok_or("EXACT_IOS_POOL_WAIT_SECONDS must be a positive integer")?;
+    let result = wait_for_slot(Duration::from_secs(seconds), take);
+    if let Err(TakeError::Occupied(message)) = &result {
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "simulator unavailable after {seconds} s (exit {UNAVAILABLE}): {message}"
+        );
+        std::process::exit(UNAVAILABLE);
+    }
+    result
+}
+
+fn wait_for_slot<T>(
+    wait: Duration,
+    mut take: impl FnMut() -> Result<T, TakeError>,
+) -> Result<T, TakeError> {
+    let started = Instant::now();
+    loop {
+        let result = take();
+        let remaining = wait.saturating_sub(started.elapsed());
+        if !matches!(result, Err(TakeError::Occupied(_))) || remaining.is_zero() {
+            return result;
+        }
+        std::thread::sleep(remaining.min(Duration::from_secs(1)));
+    }
+}
 
 #[derive(Default)]
 struct World {
@@ -184,26 +228,31 @@ fn seeded_previous_holder_data_is_removed_before_reuse() {
 fn seeded_duplicate_session_and_unbounded_pool_are_refused() {
     let f = Fixture::new("bound");
     let (first, _a) = f.take("first", 1);
-    let (second, _b) = f.take("second", 2);
+    let (second, b) = f.take("second", 2);
     assert_ne!(
         first.id, second.id,
         "two live sessions cannot share a device"
     );
-    let error = f
-        .pool
-        .take(
+    let take = || {
+        f.pool.take(
             Holder::current("third", Path::new("app")).unwrap(),
             "app",
             3,
-            true,
+            false,
             |_| Ok(()),
         )
-        .err()
-        .unwrap();
+    };
+    let error = wait_for_slot(Duration::ZERO, &take).err().unwrap();
+    let TakeError::Occupied(error) = error else {
+        panic!("live holders must be reported as unavailable: {error:?}");
+    };
     assert!(
         error.contains("limit 2") && error.contains("first") && error.contains("second"),
         "{error}"
     );
+    drop(b);
+    let (reused, _claim) = wait_for_slot(Duration::ZERO, take).unwrap();
+    assert_eq!(reused.id, second.id);
     assert_eq!(f.effects("create"), LIMIT);
 }
 
@@ -249,7 +298,7 @@ fn seeded_foreign_device_and_forged_container_are_never_touched() {
         )
         .err()
         .unwrap();
-    assert!(error.contains("ownership differs"));
+    assert!(String::from(error).contains("ownership differs"));
     assert!(!f
         .pool
         .sim

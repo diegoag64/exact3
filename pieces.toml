@@ -1192,6 +1192,7 @@ grow = [
   [82, "Answer build questions for the accepted iOS publication and retire candidate records on replay refusal."],
   [21, "Keep old source ranges with accepted plan edits and report the session observations"],
   [-1, "Remove the second source scan and scope build observations to accepted installations and live listeners."],
+  [93, "Verify staged compiler inputs before iOS replay and reset, and distinguish occupied simulator leases from acquisition failures."],
 ]
 # +10: shared launch entry and launched design revision.
 

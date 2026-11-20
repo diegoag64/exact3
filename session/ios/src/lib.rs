@@ -38,6 +38,7 @@ pub struct Ios {
     call_cursor: carrier::Exchange,
     kept_publications: Vec<KeptPublication>,
     restored_capabilities: BTreeMap<Ticket, (CapabilityInfo, CapabilityInfo)>,
+    compiler_inputs: edit::CompilerInputs,
     source: Option<String>,
     design: Option<String>,
     pid: i32,
@@ -126,6 +127,7 @@ impl Ios {
         }
         let plan = contract::compile_path(&app.join("app.contract")).map_err(|e| e.to_string())?;
         checked(build::resident::check_styles(&plan))?;
+        let compiler_inputs = edit::CompilerInputs::read(app)?;
         let names = checked(Resident::app_sources(&plan.encode()))?;
         let carrier = if names.is_empty() {
             None
@@ -144,6 +146,7 @@ impl Ios {
         let product = checked(Resident::launch_with(session, &out, app, |name| {
             exact_session_host::stage::advance(root, name).map_err(Into::into)
         }))?;
+        compiler_inputs.check(&out.join("source"))?;
         let setup = (|| {
             exact_session_host::stage::advance(root, "simulator lease")?;
             let mut device =
@@ -181,6 +184,7 @@ impl Ios {
             call_cursor: Default::default(),
             kept_publications: vec![],
             restored_capabilities: BTreeMap::new(),
+            compiler_inputs,
             source: None,
             design: None,
             pid: 0,

@@ -547,6 +547,19 @@ fn seeded_failed_reset_leaves_the_live_app_and_journal() {
     let before = host.send(Record::Url);
     let pid = host.pid;
     let journal = host.journal.clone();
+    let unchanged = |host: &mut Ios, refused: Answer, cause: &str| {
+        assert!(
+            matches!(&refused.result, Err(error) if error.message.contains(cause)),
+            "{refused:?}"
+        );
+        assert_eq!(refused.at, before.at);
+        assert_eq!(host.journal, journal);
+        assert_eq!(host.pid, pid, "failed reset replaced the live process");
+        assert_eq!(
+            serde_json::to_value(host.send(Record::Url)).unwrap(),
+            serde_json::to_value(&before).unwrap()
+        );
+    };
     let design = host.lease.with_file_name("source").join("app.forma");
     let saved = design.with_extension("saved");
     fs::rename(&design, &saved).unwrap();
@@ -555,23 +568,18 @@ fn seeded_failed_reset_leaves_the_live_app_and_journal() {
     let refused = host.send(Record::Relaunch);
     fs::remove_dir(&design).unwrap();
     fs::rename(&saved, &design).unwrap();
-    assert!(refused.result.is_err(), "{refused:?}");
-    assert_eq!(host.journal, journal);
-    assert_eq!(host.pid, pid, "failed reset replaced the live process");
-    assert_eq!(
-        serde_json::to_value(host.send(Record::Url)).unwrap(),
-        serde_json::to_value(before).unwrap()
-    );
-    fs::remove_file(&host.socket).unwrap();
+    unchanged(&mut host, refused, "captured compiler input app.forma");
+
+    let saved_socket = host.socket.with_extension("saved");
+    fs::rename(&host.socket, &saved_socket).unwrap();
     fs::create_dir(&host.socket).unwrap();
     let refused = host.send(Record::Relaunch);
     fs::remove_dir(&host.socket).unwrap();
-    assert!(refused.result.is_err(), "{refused:?}");
-    assert_eq!(refused.at, Revisions::default());
-    assert!(host.journal.is_empty());
-    assert_eq!(host.pid, 0);
-    assert!(host.stream.is_none());
+    fs::rename(saved_socket, &host.socket).unwrap();
+    unchanged(&mut host, refused, "is a directory");
+
     assert!(host.send(Record::Relaunch).result.is_ok());
+    assert!(host.journal.is_empty());
     assert!(host.send(Record::Open("/".into())).result.is_ok());
     host.send(Record::Close).result.unwrap();
     fs::remove_dir_all(root).unwrap();

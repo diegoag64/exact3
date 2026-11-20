@@ -3,6 +3,46 @@ use exact_session::edit::{apply_with_span, Refusal};
 #[cfg(test)]
 use exact_session_host::Verdict;
 use exact_session_host::{Applied, BuildInput, ReplayDrafts, StagedStyle, StyleAccepted};
+use std::collections::BTreeSet;
+
+pub(super) struct CompilerInputs(BTreeSet<PathBuf>);
+
+impl CompilerInputs {
+    pub(super) fn read(app: &Path) -> Result<Self, String> {
+        let root = app.canonicalize().map_err(|error| error.to_string())?;
+        let graph = contract::source_graph(&root.join("app.contract"));
+        if let Some(error) = graph.errors.first() {
+            return Err(error.to_string());
+        }
+        let files = graph
+            .sources
+            .into_iter()
+            .map(|source| source.path)
+            .chain(graph.consulted.into_iter().filter(|path| path.is_file()))
+            .filter_map(|path| path.strip_prefix(&root).ok().map(Path::to_owned))
+            .collect();
+        Ok(Self(files))
+    }
+
+    pub(super) fn check(&self, root: &Path) -> Result<(), String> {
+        for input in &self.0 {
+            let path = root.join(input);
+            let check = || -> std::io::Result<()> {
+                if !path.metadata()?.is_file() {
+                    return Err(std::io::Error::other("expected a file"));
+                }
+                fs::File::open(&path).map(drop)
+            };
+            check().map_err(|error| {
+                format!(
+                    "captured compiler input {}: {error}; restore it or close and reopen the iOS host",
+                    input.display()
+                )
+            })?;
+        }
+        Ok(())
+    }
+}
 
 fn edit_refusal(id: exact_diag::Id, reason: impl Into<String>) -> Box<Diagnostic> {
     Box::new(Diagnostic::new(id, reason).fix(Fix::command(
@@ -18,6 +58,20 @@ impl Ios {
     }
 
     pub(super) fn relaunch(&mut self) -> Result<Answered, String> {
+        self.compiler_inputs
+            .check(&self.lease.with_file_name("source"))?;
+        match fs::symlink_metadata(&self.socket) {
+            Ok(metadata) if metadata.is_dir() => {
+                return Err(format!(
+                    "relaunch socket {} is a directory; move it away before reopening",
+                    self.socket.display()
+                ));
+            }
+            Err(error) if error.kind() != ErrorKind::NotFound => {
+                return Err(format!("inspect relaunch socket before reopening: {error}"));
+            }
+            _ => {}
+        }
         self.stop()?;
         let answer = self.reinstall(None)?;
         self.journal.clear();
@@ -141,6 +195,8 @@ impl Ios {
         design: Option<&str>,
         change: Option<BuildInput>,
     ) -> Result<Publication, String> {
+        self.compiler_inputs
+            .check(&self.lease.with_file_name("source"))?;
         let launched = &self.product.identifier;
         let active = self.publication();
         let session = if active.identifier == *launched {

@@ -312,6 +312,72 @@ fn set_style(property: &str, value: &str) -> Record {
 }
 
 #[test]
+#[ignore = "replays a fixture with a manifest-selected Forma input on UIKit"]
+fn typed_replay_keeps_a_compiler_selected_design() {
+    let case = properties().nth(1).unwrap();
+    let (app, _) = fixture(111, case, 0);
+    let dir = app.0.join("app");
+    let source = dir.join("app.contract");
+    fs::write(
+        &source,
+        "component App\n  view\n    column testId=\"sample\" row-gap=8\n      text \"First\" testId=\"ink\" color=\"fixture.ink\"\n      text \"Second\"\n",
+    )
+    .unwrap();
+    let manifest = dir.join("app.json");
+    let mut json = contract::Manifest::read(&dir).unwrap().json;
+    json["forma"] = serde_json::json!("design/ink.forma");
+    fs::write(manifest, json.to_string()).unwrap();
+    let design = dir.join("design/ink.forma");
+    fs::create_dir(design.parent().unwrap()).unwrap();
+    let tokens = "forma fixture\n\ntheme\n  fixture.ink = #1d4ed8  scheme=fixed\n";
+    fs::write(&design, tokens).unwrap();
+
+    let session = Session::start(&dir);
+    let opened = session.answer(Record::Open("/".into()));
+    assert!(matches!(opened.result, Ok(Answered::Opened(Ok(_)))));
+    let colour = || {
+        session
+            .answer(Record::Style {
+                test_id: "ink".into(),
+                property: "text_color".into(),
+            })
+            .result
+    };
+    assert!(matches!(colour(), Ok(Answered::Style(Some(value))) if value == "#1d4ed8ff"));
+    let point = session.client.checkpoint();
+    let staged = session
+        .dir
+        .join("ios")
+        .join(session.dir.file_name().unwrap())
+        .join("source/design/ink.forma");
+    fs::remove_file(&staged).unwrap();
+    let refused = session.answer(set_style(case.0, "16"));
+    fs::write(&staged, tokens).unwrap();
+    assert!(
+        matches!(&refused.result, Err(error) if error.message.contains("captured compiler input design/ink.forma")),
+        "typed replay must name the missing compiler input: {refused:?}"
+    );
+    assert_eq!(session.client.checkpoint(), point);
+    assert_eq!(session.style("row_gap").1, "8px");
+    assert!(matches!(colour(), Ok(Answered::Style(Some(value))) if value == "#1d4ed8ff"));
+
+    fs::write(&design, tokens.replace("#1d4ed8", "#b91c1c")).unwrap();
+    assert!(matches!(
+        session.record(set_style(case.0, "16")),
+        Ok(Said::Edited { .. })
+    ));
+    let point = session.client.checkpoint();
+    let reopened = session.client.call(Op::ReopenHost {
+        host: "ios".into(),
+        checkpoint: point.clone(),
+    });
+    assert!(matches!(reopened, Ok(Said::Url(url)) if url == "/"));
+    assert_eq!(session.client.checkpoint(), point);
+    assert_eq!(session.style("row_gap").1, "16px");
+    assert!(matches!(colour(), Ok(Answered::Style(Some(value))) if value == "#1d4ed8ff"));
+}
+
+#[test]
 #[ignore = "real iOS file and checkpoint transaction"]
 fn seeded_unwritable_source_preserves_file_checkpoint_and_uikit() {
     let case = properties().nth(1).unwrap();

@@ -1801,12 +1801,23 @@
   {
     "id": "session-ios-typed-ignored",
     "command": "cargo test -p exact-session-ios --test typed -- --ignored --test-threads=1",
-    "recording": "c1c1b63f9df77c4b2ea328e81983e58c129f18cb99d1c8afffe3925ac0fac6b7",
+    "recording": "ec0683954299b6fa460b857d59fabc9872c6bca008673cb574b686b6bd5f31c8",
     "writes": [],
     "simctl": [
       "boot",
-      "create"
-    ]
+      "bootstatus",
+      "create",
+      "delete",
+      "get_app_container",
+      "install",
+      "keychain",
+      "launch",
+      "list",
+      "pbcopy",
+      "shutdown",
+      "uninstall"
+    ],
+    "slots": 1
   },
   {
     "id": "apple-tool-resident-sources-lib-ignored",
@@ -1900,11 +1911,21 @@
   {
     "id": "session-ios-resident-launch",
     "command": "cargo test -p exact-session-ios --lib -- --ignored --test-threads=1 --exact resident_tests::failed_launch_releases_device_and_lease resident_tests::resident_apps_and_three_launcher_seeds resident_tests::resident_routed_fixture_and_three_launcher_seeds resident_tests::seeded_failed_reset_leaves_the_live_app_and_journal",
-    "recording": "4ec7b514e4b5092ca17cdfdebdbcf046cc297019f9806aa521fc6afbaf537bd5",
+    "recording": "02c8e65aa53f6de73ee30b2b11c3b82901103416517771a34abd0529e4ce68d6",
     "writes": [],
     "simctl": [
       "boot",
-      "create"
+      "bootstatus",
+      "create",
+      "delete",
+      "get_app_container",
+      "install",
+      "keychain",
+      "launch",
+      "list",
+      "pbcopy",
+      "shutdown",
+      "uninstall"
     ],
     "slots": 2
   },
@@ -1931,8 +1952,8 @@
   },
   {
     "id": "session-ios-typed-replay",
-    "command": "cargo test -p exact-session-ios --lib -- --ignored --test-threads=1 --exact typed_tests::an_exited_ios_listener_refuses_why_and_the_next_read typed_tests::seeded_horizontal_children_do_not_supply_a_vertical_gap typed_tests::seeded_replay_refuses_changed_reply_request_url_and_work typed_tests::seeded_typed_replay_abort_preserves_the_live_session typed_tests::seeded_typed_replay_does_not_restore_an_unreachable_handle typed_tests::seeded_unrecorded_field_value_refuses_replacement typed_tests::typed_replay_work_reports_awaited_binding_bound typed_tests::why_preserves_the_publication_on_a_replay_abort",
-    "recording": "14f84c0dc9fd3f50e44bec000807ce54b5a758dded18679669809c3308d9ddca",
+    "command": "EXACT_IOS_POOL_WAIT_SECONDS=277 cargo test -p exact-session-ios --lib -- --ignored --test-threads=1 --exact typed_tests::an_exited_ios_listener_refuses_why_and_the_next_read typed_tests::seeded_horizontal_children_do_not_supply_a_vertical_gap typed_tests::seeded_replay_refuses_changed_reply_request_url_and_work typed_tests::seeded_typed_replay_abort_preserves_the_live_session typed_tests::seeded_typed_replay_does_not_restore_an_unreachable_handle typed_tests::seeded_unrecorded_field_value_refuses_replacement typed_tests::typed_replay_work_reports_awaited_binding_bound typed_tests::why_preserves_the_publication_on_a_replay_abort",
+    "recording": "2eefeaf992b9dcc115532e8df97b1f4b1c4f6ab4e7f8fc8f821587c5bc8044ac",
     "writes": [],
     "simctl": [
       "boot",

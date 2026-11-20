@@ -12,6 +12,32 @@ const PREFIX: &str = "exact3-session-pool-v1-";
 const LIMIT: usize = 2;
 const IDLE_MS: u64 = 600_000;
 
+#[derive(Debug)]
+enum TakeError {
+    Occupied(String),
+    Failed(String),
+}
+
+impl From<String> for TakeError {
+    fn from(message: String) -> Self {
+        Self::Failed(message)
+    }
+}
+
+impl From<&str> for TakeError {
+    fn from(message: &str) -> Self {
+        Self::Failed(message.into())
+    }
+}
+
+impl From<TakeError> for String {
+    fn from(error: TakeError) -> Self {
+        match error {
+            TakeError::Occupied(message) | TakeError::Failed(message) => message,
+        }
+    }
+}
+
 trait Simctl {
     fn run(&self, args: &[&str]) -> Result<String, String>;
 }
@@ -199,7 +225,7 @@ impl<B: Simctl> Pool<B> {
         now: u64,
         disposable: bool,
         mut stage: impl FnMut(&str) -> Result<(), String>,
-    ) -> Result<(Row, Claim), String> {
+    ) -> Result<(Row, Claim), TakeError> {
         let _lock = self.lock()?;
         let list = self.devices()?;
         let leases = self.registry.list()?;
@@ -240,10 +266,15 @@ impl<B: Simctl> Pool<B> {
             (row, booted)
         } else {
             if count >= LIMIT {
-                return Err(format!(
+                if busy.is_empty() {
+                    return Err(format!(
+                        "simulator pool limit {LIMIT}: idle devices remain; wait for their cleanup before requesting a disposable device"
+                    ).into());
+                }
+                return Err(TakeError::Occupied(format!(
                     "simulator pool limit {LIMIT}: {}; close existing iOS hosts to free a device slot",
                     busy.join("; ")
-                ));
+                )));
             }
             let mut row = Row {
                 name: format!("{PREFIX}{}-{now}-{count}", std::process::id()),
@@ -342,7 +373,16 @@ impl Device {
         stage: impl FnMut(&str) -> Result<(), String>,
     ) -> Result<Self, String> {
         let pool = Pool::machine()?;
-        let (row, claim) = pool.take(holder, app, now_ms(), disposable, stage)?;
+        #[cfg(not(test))]
+        let taken = pool.take(holder, app, now_ms(), disposable, stage);
+        #[cfg(test)]
+        let taken = {
+            let mut stage = stage;
+            tests::take_with_hourly_wait(|| {
+                pool.take(holder.clone(), app, now_ms(), disposable, &mut stage)
+            })
+        };
+        let (row, claim) = taken?;
         Ok(Self {
             id: row.id.clone(),
             pool,

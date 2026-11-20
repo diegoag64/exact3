@@ -1,7 +1,7 @@
 #[path = "../../../tools/browser/cargo.rs"]
 mod tools;
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 fn symbols(path: &Path) -> String {
@@ -82,7 +82,8 @@ fn stripped_bytes(binary: &Path, into: &Path) -> u64 {
 }
 
 fn cargo_at(root: &Path, canvas: bool) -> Command {
-    let target = root.join("target");
+    let target = std::env::var_os("EXACT_HOURLY_PRIVATE_TARGET")
+        .map_or_else(|| root.join("target"), PathBuf::from);
     // Generated sources embed their build paths in panic locations.
     let mut flags = format!("--remap-path-prefix={}=/build", target.display());
     if canvas {
