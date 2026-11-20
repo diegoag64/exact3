@@ -11,6 +11,7 @@ let routes;try{routes=JSON.parse(readFileSync(join(site,'routes.json')));}catch(
 if(!Array.isArray(routes))routes=Object.entries(routes).map(([pattern,document])=>({pattern,document}));
 let browser,cdp,exited,server,context,page,documentId,closing=false,booted=false;
 let at={applied:0,presented:0},generation=1;
+let nextEdit=0,awaitingEdit=0,acceptedEdit=0;
 const session=randomBytes(6).readUIntBE(0,6),emit=value=>process.stdout.write(JSON.stringify(value)+'\n');
 const call=(method,params={})=>cdp.send(method,params,page);
 async function evaluate(expression){
@@ -29,8 +30,11 @@ async function fresh(){
   const {targetId}=await cdp.send('Target.createTarget',{url:'about:blank',browserContextId:context});
   ({sessionId:page}=await cdp.send('Target.attachToTarget',{targetId,flatten:true}));
   await call('Page.enable');
+  await call('Runtime.enable');
+  await call('Runtime.addBinding',{name:'exactSessionRestore'});
   await call('Page.addScriptToEvaluateOnNewDocument',{source:(process.env.EXACT_SESSION_HOLD_PRESENTATION?'self.exactSessionHeld=true;':'')+"self.exactSessionDocument=crypto.randomUUID();self.exactSessionCold=true;self.fetch=(url,options)=>new Promise((resolve,reject)=>{options.signal.addEventListener('abort',()=>reject(new DOMException('Cancelled','AbortError')));});"});
   booted=false;documentId=undefined;at={applied:0,presented:0};
+  awaitingEdit=acceptedEdit=0;
 }
 async function stop(){
   if(closing)return;closing=true;
@@ -81,14 +85,16 @@ async function inputBox(verb,id){
 }
 async function keepEdit(op,value){
   const {styles,sites}=value.publication;
+  awaitingEdit=++nextEdit;
   const applied=await evaluate(`(()=>{const host=document.body?.sessionHost;
     if(self.exactSessionDocument!==${JSON.stringify(documentId)}||!host)return false;
-    host.setTokens(${JSON.stringify(styles)},${JSON.stringify(sites)});return true;})()`);
+    host.setTokens(${JSON.stringify(styles)},${JSON.stringify(sites)},${awaitingEdit});return true;})()`);
   if(!applied)throw new InputRefusal(op.replace('_','-'),value.name??value.test_id,
     'The document changed before the edit; reopen the page before editing',false);
   if(op==='set_token'){return {token_set:'kept'};}
   return {style_set:'kept'};
 }
+const documentMoved=error=>/Execution context was destroyed|Cannot find context|Inspected target navigated/.test(error.message);
 async function editFrame(record){
   try{
     const frame=await evaluate(`(async()=>{const host=document.body?.sessionHost;
@@ -99,11 +105,30 @@ async function editFrame(record){
       return host.frame().at;})()`);
     if(frame)return frame;
   }catch(error){
-    if(!/Execution context was destroyed|Cannot find context|Inspected target navigated/.test(error.message))throw error;
+    if(!documentMoved(error))throw error;
   }
   const [op,value]=Object.entries(record)[0];
   throw new InputRefusal(op.replace('_','-'),value.name??value.test_id,
     'The document changed after the edit; reopen the session at its last checkpoint',false);
+}
+async function finishEdit(edit,accepted){
+  try{
+    await evaluate(`if(self.exactSessionDocument===${JSON.stringify(documentId)})
+      document.body?.sessionHost?.finishEdit(${edit},${accepted})`);
+  }catch(error){if(!documentMoved(error))throw error;}
+}
+function restoreEdit(message){
+  if(message.sessionId!==page||message.method!=='Runtime.bindingCalled'||message.params.name!=='exactSessionRestore')return;
+  const edit=Number(message.params.payload);
+  if(!Number.isSafeInteger(edit)||edit<=0||edit>nextEdit||edit===awaitingEdit)return;
+  finishEdit(edit,edit===acceptedEdit).catch(error=>console.error(error));
+}
+async function decideEdit(accepted){
+  const edit=awaitingEdit;
+  if(!edit)throw Error('No reported style edit to acknowledge; reopen the session');
+  awaitingEdit=0;
+  if(accepted)acceptedEdit=edit;
+  await finishEdit(edit,accepted);
 }
 async function selectNode(candidate){
   if(!booted)return {at,result:{Ok:{selection_read:{Err:'not_mounted'}}}};
@@ -226,6 +251,7 @@ try{
   browser=spawn(executable,['--headless=new','--remote-debugging-pipe',`--user-data-dir=${join(dir,'profile')}`,'--no-sandbox','--no-first-run','--disable-background-networking','--disable-renderer-backgrounding','--disable-background-timer-throttling','about:blank'],{stdio:['ignore','ignore','ignore','pipe','pipe']});
   exited=new Promise((resolve,reject)=>{browser.once('exit',resolve);browser.once('error',reject);});
   cdp=new Cdp(browser.stdio[3],browser.stdio[4]);
+  cdp.listeners.push(restoreEdit);
   await fresh();
   const {port}=server.address();
   writeFileSync(join(dir,'resources.json'),JSON.stringify({holder,port,browser:browser.pid,helper:process.pid,context}));
@@ -233,6 +259,11 @@ try{
   for await(const line of createInterface({input:process.stdin,crlfDelay:Infinity})){
     try{
       const record=JSON.parse(line);
+      if(typeof record?.accept_edit==='boolean'){
+        await decideEdit(record.accept_edit);
+        emit({editAcknowledged:true});
+        continue;
+      }
       if(record.select_node){emit(await selectNode(record.select_node));continue;}
       const result=await act(record);
       if(result.token_set||result.style_set)at=await editFrame(record);
@@ -240,6 +271,7 @@ try{
       emit({at,result:{Ok:result}});
       if(closing)break;
     }catch(error){
+      if(awaitingEdit)await decideEdit(false).catch(failure=>console.error(failure));
       if(error instanceof InputRefusal)emit({inputRefusal:error.message,missingInput:error.missing,at});
       else emit({error:String(error),at});
     }

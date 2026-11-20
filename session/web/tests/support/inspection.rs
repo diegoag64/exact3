@@ -128,11 +128,11 @@ fn rewrite(running: &Running, stale: &Value) {
     for name in ["index.html", "routes/1.html", "404.html"] {
         let path = running.host.dir.join("publication").join(name);
         let html = std::fs::read_to_string(&path).unwrap();
-        let seed = format!("for(const [id,entry]of ['row-3','title-3'].map((id,i)=>[id,{}[i]])){{const row=hostFind(hostRows,id);if(row)hostSites[Number(row.attrs['data-site'])]=entry;}}", stale);
+        let seed = format!("for(const [id,entry]of ['row-3','title-3'].map((id,i)=>[id,{}[i]])){{const node=r.sessionHost.node(id);if(node)hostSites[Number(node.dataset.site)]=entry;}}", stale);
         // The seeded entries come from the previous build, installed after every commit.
-        let anchor = "hostRows=prepared;hostAdvance();";
+        let anchor = "hostStamp=stamp;hostAdvance();";
         assert_eq!(html.matches(anchor).count(), 1);
-        let seeded = html.replace(anchor, &format!("hostRows=prepared;{seed}hostAdvance();"));
+        let seeded = html.replace(anchor, &format!("hostStamp=stamp;{seed}hostAdvance();"));
         std::fs::write(path, seeded).unwrap();
     }
 }

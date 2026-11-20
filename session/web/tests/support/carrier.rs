@@ -151,8 +151,8 @@ impl Running {
                 "missing-surface" => ("r.sessionHost=", "r.missingSurface="),
                 "accept-elsewhere" => ("if(raw!=='/')", "if(false)"),
                 _ => (
-                    "node.setAttribute('style',value+entry.suffix);",
-                    "if(node.dataset.testid!=='row-2')node.setAttribute('style',value+entry.suffix);",
+                    "node.setAttribute('style',value+node._hostStyleSuffix);",
+                    "if(node.dataset.testid!=='row-2')node.setAttribute('style',value+node._hostStyleSuffix);",
                 ),
             };
             assert_eq!(html.matches(from).count(), 1);

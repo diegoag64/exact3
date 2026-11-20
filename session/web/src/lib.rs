@@ -156,6 +156,19 @@ impl Web {
             .map_err(|e| format!("Web carrier did not answer: {e}"))?
             .ok_or_else(|| "Web carrier closed before answering".into())
     }
+    fn acknowledge_edit(&mut self, accepted: bool) -> Result<(), String> {
+        exact_session::api::send(
+            &mut self.input,
+            &serde_json::json!({"accept_edit": accepted}),
+        )
+        .map_err(|e| format!("Send web edit decision: {e}"))?;
+        let reply = self.read()?;
+        if reply["editAcknowledged"] == true {
+            Ok(())
+        } else {
+            Err(format!("Web edit decision: {reply}"))
+        }
+    }
     fn exchange(
         &mut self,
         record: &Record,
@@ -242,23 +255,29 @@ impl Web {
         }
         let answer: Answer =
             serde_json::from_value(reply).map_err(|e| format!("Web answer: {e}"))?;
-        if matches!(answer.result, Ok(Answered::TokenSet(_))) {
-            let checked = design.ok_or("the token edit carries no checked design")?;
-            let text = checked.design.clone();
-            self.design.accept_token_edit(checked)?;
-            self.current_design = text;
-        }
-        if matches!(answer.result, Ok(Answered::StyleSet(_))) {
-            self.design
-                .accept_source(source.ok_or("the style edit carries no checked source")?)?;
-        }
         if matches!(
             answer.result,
             Ok(Answered::StyleSet(_) | Answered::TokenSet(_))
         ) {
-            let (key, input) =
-                publication.ok_or("accepted edit has no publication receipt; reopen the page")?;
-            build::edited(&mut self.build, key, input);
+            let accepted = (|| {
+                let (key, input) = publication
+                    .ok_or("accepted edit has no publication receipt; reopen the page")?;
+                if matches!(answer.result, Ok(Answered::TokenSet(_))) {
+                    let checked = design.ok_or("the token edit carries no checked design")?;
+                    let text = checked.design.clone();
+                    self.design.accept_token_edit(checked)?;
+                    self.current_design = text;
+                } else {
+                    self.design
+                        .accept_source(source.ok_or("the style edit carries no checked source")?)?;
+                }
+                build::edited(&mut self.build, key, input);
+                Ok::<_, String>(())
+            })();
+            if let Err(error) = self.acknowledge_edit(accepted.is_ok()) {
+                eprintln!("{error}. Reopen the web host before the next edit.");
+            }
+            accepted?;
         } else if matches!(record, Record::Open(_)) && answer.result.is_ok() {
             if self.opened {
                 build::reused(&mut self.build);

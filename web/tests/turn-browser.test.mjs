@@ -139,8 +139,8 @@ test('a kept style publication repaints the presented control',async()=>{
 },30000);
 
 test('skipping a mounted reader refuses the same presented color check',async()=>{
-  const from="node.setAttribute('style',value+entry.suffix);";
-  const mutated=once(html,from,"if(node.dataset.testid!=='count')node.setAttribute('style',value+entry.suffix);");
+  const from="node.setAttribute('style',value+node._hostStyleSuffix);";
+  const mutated=once(html,from,"if(node.dataset.testid!=='count')"+from);
   const rows=await run(0,()=>mutated,{styles:true});
   expect(rows.styleChanged).toBe(false);console.info('TURN_SEED_REFUSED=skipped style reader');
 },30000);

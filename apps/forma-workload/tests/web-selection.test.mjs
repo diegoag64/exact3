@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright-core';
@@ -107,6 +107,80 @@ browserTest('a kept padding edit moves the selected source range', async (app, e
   assert.notEqual(current.source_revision, first.source_revision);
   checkStarter(current, source(app), await page(() => document.body.sessionHost.frame().at.presented));
 });
+
+browserTest('selection follows a shared token write and waits for cold adoption', async (app, env, { cdp, events, page }) => {
+  await cdp('Emulation.setEmulatedMedia', {
+    features: [{ name: 'prefers-color-scheme', value: 'light' }],
+  });
+  const first = await select(app, env, target);
+  await page(id => {
+    const readers = () => [...document.querySelectorAll('[data-testid^="shared-"],[data-testid="' + id + '"]')];
+    const original = readers();
+    let created = 0, changed = 0;
+    const methods = ['createElement', 'createElementNS', 'createTextNode'];
+    for (const method of methods) {
+      const create = document[method];
+      document[method] = function (...args) { created++; return create.apply(this, args); };
+    }
+    const observer = new MutationObserver(records => { changed += records.length; });
+    observer.observe(document.body, { childList: true, subtree: true });
+    self.sharedWrite = () => {
+      changed += observer.takeRecords().length;
+      observer.disconnect();
+      for (const method of methods) delete document[method];
+      const current = readers();
+      return { created, changed, same: current.every((node, i) => node === original[i]),
+        colors: current.map(node => getComputedStyle(node).color) };
+    };
+  }, target);
+  const edit = await read(app, env, 'set-token', 'web', 'accent', '--value', '#245f93');
+  assert.equal(edit.applied, 'kept');
+  assert.deepEqual((await show(app, env)).node, first.node);
+  assert.equal((await read(app, env, 'style', 'web', '--property', 'text_color')).value, '#245f93ff');
+  assert.deepEqual(await page(() => self.sharedWrite()), {
+    created: 0, changed: 0, same: true, colors: Array(65).fill('rgb(36, 95, 147)'),
+  });
+
+  const sessions = join(app, '.exact');
+  const directories = readdirSync(sessions, { withFileTypes: true }).filter(entry => entry.isDirectory());
+  assert.equal(directories.length, 1);
+  const publication = join(sessions, directories[0].name, 'web', 'publication', 'index.html');
+  const html = readFileSync(publication, 'utf8');
+  const pair = /(<div [^>]*data-testid="first-site"[^>]*>First<\/div>)(<div [^>]*data-testid="second-site"[^>]*>Second<\/div>)/g;
+  assert.equal([...html.matchAll(pair)].length, 1);
+  const differing = html.replace(pair, '$2$1');
+  await cdp('Page.enable');
+  async function reload(document) {
+    writeFileSync(publication, document);
+    const { promise: ready, resolve: loaded } = Promise.withResolvers();
+    const onLoad = message => { if (message.method === 'Page.loadEventFired') loaded(); };
+    events.add(onLoad);
+    try {
+      await cdp('Page.reload', { ignoreCache: true });
+      await ready;
+    } finally {
+      events.delete(onLoad);
+    }
+    assert.equal(await page(() => document.body.sessionHost.frame().at.applied), 0);
+  }
+  const pending = async () => assert.deepEqual(await show(app, env), { reason: 'not_mounted' },
+    'cold selection waits for verified adoption');
+  await reload(differing);
+  const named = await command(app, env, 'inspect', 'web', target);
+  assert.match(named.answer.findings[0].message, /server children differ.*open the page first/);
+  await pending();
+  const omitted = await command(app, env, 'inspect', 'web');
+  assert.equal(omitted.answer.findings[0].id, 'session.no-target');
+  assert.equal(omitted.answer.result.checkpoint, edit.checkpoint);
+  await read(app, env, 'open', 'web', '/');
+  assert.deepEqual((await show(app, env)).node, first.node);
+  const guard = "if(hostSelectionPending())return {Err:'not_mounted'};";
+  assert.equal(differing.split(guard).length, 2);
+  await reload(differing.replace(guard, ''));
+  await assert.rejects(pending, /cold selection waits for verified adoption/);
+}, source => source
+  + Array.from({ length: 64 }, (_, i) => '      text "Reader" testId="shared-' + i + '" color="control.accent"\n').join('')
+  + '      text "First" testId="first-site"\n      text "Second" testId="second-site"\n');
 
 browserTest('reopen restores the checkpoint selection after deselect', async (app, env) => {
   const { selection, checkpoint } = await read(app, env, 'select', 'web', target);

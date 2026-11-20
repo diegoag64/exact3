@@ -1,11 +1,14 @@
+const hostSelectionPending=()=>hostStamp===null&&!hostAdoptionAgrees;
 Object.assign(r.sessionHost,{
   inspectNode(number){
+    if(hostSelectionPending())throw Error('The server children differ from the development rows; open the page first');
     const node=r.querySelectorAll('[data-site]')[number],entry=node&&hostSites[node.dataset.site];
     if(!entry)throw Error('No rendered development site for node '+number+'; inspect a mounted node');
     return {file:entry.file,site:entry.site};
   },
   selectionRevision:()=>({applied:hostApplied,presented:hostPresented}),
   selectionNode({target,site}){
+    if(hostSelectionPending())return {Err:'not_mounted'};
     const nodes=r.querySelectorAll('[data-site]');
     const point=target?.point;
     const hit=point&&document.elementFromPoint(...point)?.closest('[data-site]');

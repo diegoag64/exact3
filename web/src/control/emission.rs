@@ -76,7 +76,6 @@ pub(crate) struct RowHooks {
     pub after_patch: &'static str,
     pub press: &'static str,
     pub click: &'static str,
-    pub development: bool,
 }
 
 impl Default for RowHooks {
@@ -91,19 +90,17 @@ impl Default for RowHooks {
             after_patch: "",
             press: "node._press(e)",
             click: "if(row.tag!=='input')",
-            development: false,
         }
     }
 }
 
 impl RowHooks {
     pub(crate) fn remove(&self) -> String {
-        let remove = remove_node(self.development);
         if self.retire.is_empty() {
-            format!("for(const node of old.values()){remove};")
+            "for(const node of old.values())node.remove();".into()
         } else {
             format!(
-                "for(const node of old.values()){{{}{remove};}}",
+                "for(const node of old.values()){{{}node.remove();}}",
                 self.retire
             )
         }
@@ -115,7 +112,6 @@ impl RowHooks {
             &[
                 ("press", self.press),
                 ("input", input),
-                ("place", place_node(self.development)),
                 ("attrs", &self.attrs),
                 ("record", &self.record),
                 ("inert", inert),
@@ -124,22 +120,6 @@ impl RowHooks {
                 ("after-patch", self.after_patch),
             ],
         )
-    }
-}
-
-pub(crate) fn remove_node(development: bool) -> &'static str {
-    if development {
-        "hostRemove(node)"
-    } else {
-        "node.remove()"
-    }
-}
-
-pub(crate) fn place_node(development: bool) -> &'static str {
-    if development {
-        "hostPlace(parent,node,cursor)"
-    } else {
-        "parent.insertBefore(node,cursor)"
     }
 }
 

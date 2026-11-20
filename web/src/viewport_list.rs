@@ -70,39 +70,12 @@ pub(crate) fn dom(plan: &Plan, mut source: String, retire: &str) -> Checked<Stri
     } else {
         RUNTIME.to_owned()
     };
-    runtime = hook(
-        &runtime,
-        "/*viewport.mounted*/",
-        if plan.facts.development {
-            "if(hostFullStyle&&parent._slots)return viewportMounted(parent);"
-        } else {
-            ""
-        },
-    )?;
-    if plan.facts.development {
-        runtime.push_str(MOUNTED);
-    }
-    let remove_node = crate::control_emission::remove_node(plan.facts.development);
     let remove = if retire.is_empty() {
-        format!("node=>{remove_node}")
+        "node=>node.remove()".into()
     } else {
-        format!("node=>{{{retire}{remove_node};}}")
+        format!("node=>{{{retire}node.remove();}}")
     };
     runtime = hook(&runtime, "/*viewport.remove*/", &remove)?;
-    if plan.facts.development {
-        for (anchor, replacement) in [
-            (
-                "parent.insertBefore(node,cursor)",
-                "hostPlace(parent,node,cursor)",
-            ),
-            (
-                "physical.insertBefore(node,before||end);",
-                "hostPlace(physical,node,before||end);",
-            ),
-        ] {
-            runtime = hook(&runtime, anchor, replacement)?;
-        }
-    }
     for (from, to) in [
         ("/*viewport.copy*/", "$work.domScans+=parent._slots.size;"),
         ("/*viewport.foreign*/", "$work.domScans++;"),
@@ -176,20 +149,21 @@ pub(crate) fn preserve(plan: &Plan, source: String, retire: &str) -> Checked<Str
     } else {
         ""
     };
-    let remove = crate::control_emission::remove_node(plan.facts.development);
     crate::active::events::replace_once(
         &source,
         anchor,
         &format!(
-            "{count}const wanted=new Set({keys});for(const [key,node]of old)if(!wanted.has(key)){{{retire}{remove};old.delete(key);}}{anchor}"
+            "{count}const wanted=new Set({keys});for(const [key,node]of old)if(!wanted.has(key)){{{retire}node.remove();old.delete(key);}}{anchor}"
         ),
     )
 }
 pub(crate) fn adopt_rows(plan: &Plan, development: bool) -> &'static str {
-    if enabled(plan) {
+    if enabled(plan) && development {
+        "rows=viewportFlatten(rows);if(parent.children.length!==rows.length)hostAdoptionAgrees=false;let cursor=parent.firstElementChild;rows.forEach(row=>{while(cursor&&(!cursor.dataset.k||cursor.localName!==row.tag))cursor=cursor.nextElementSibling;const node=cursor;if(!node){hostAdoptionAgrees=false;return;}cursor=node.nextElementSibling;"
+    } else if enabled(plan) {
         "rows=viewportFlatten(rows);let cursor=parent.firstElementChild;rows.forEach(row=>{while(cursor&&(!cursor.dataset.k||cursor.localName!==row.tag))cursor=cursor.nextElementSibling;const node=cursor;if(!node)return;cursor=node.nextElementSibling;"
     } else if development {
-        "let children=parent.children;if(parent===r&&globalThis.exactSessionCold&&children.length!==rows.length)children=Array.from(children).filter(node=>!['script','style','template'].includes(node.localName));if(children.length!==rows.length)return;rows.forEach((row,i)=>{const node=children[i];"
+        "let children=parent.children;if(parent===r&&globalThis.exactSessionCold&&children.length!==rows.length)children=Array.from(children).filter(node=>!['script','style','template'].includes(node.localName));if(children.length!==rows.length){hostAdoptionAgrees=false;return;}rows.forEach((row,i)=>{const node=children[i];"
     } else {
         "if(parent.children.length!==rows.length)return;rows.forEach((row,i)=>{const node=parent.children[i];"
     }
@@ -205,29 +179,10 @@ function viewportList(id,key,inputs,compute){const identity='viewport-list:'+id+
 
 function viewportFlatten(rows){/*viewport.flatten*/return rows.flatMap(row=>row.group?viewportFlatten(row.children):[row]);}
 function viewportCursor(parent,node){while(node&&node!==parent.end&&!node._viewportEdge&&!node.dataset?.k){/*viewport.foreign*/node=node.nextSibling;}return node===parent.end?null:node;}
-function viewportOld(parent){/*viewport.mounted*/if(parent._slots){/*viewport.copy*/return new Map(parent._slots);}const old=new Map();for(const node of parent.children){/*viewport.scan*/if(!node.dataset.k)continue;old.set(old.has(node.dataset.k)?Symbol():node.dataset.k,node);}return old;}
+function viewportOld(parent){if(parent._slots){/*viewport.copy*/return new Map(parent._slots);}const old=new Map();for(const node of parent.children){/*viewport.scan*/if(!node.dataset.k)continue;old.set(old.has(node.dataset.k)?Symbol():node.dataset.k,node);}return old;}
 function viewportMove(parent,unit,cursor){viewportNodes(unit,node=>parent.insertBefore(node,cursor));}
 function viewportNodes(unit,visit){let node=unit.start;while(node){const next=node===unit.end?null:node.nextSibling;/*viewport.range*/visit(node);node=next;}}
 function viewportRange(parent,row,old,cursor){const start=document.createComment(''),end=document.createComment(''),physical=parent.physical||parent;start._viewportEdge=end._viewportEdge=true;const slots=new Map();for(const child of viewportFlatten(row.children)){/*viewport.transfer*/const node=old.get(child.key);if(node){slots.set(child.key,node);old.delete(child.key);}}const first=slots.values().next().value,last=Array.from(slots.values()).at(-1);parent.insertBefore(start,first||cursor);parent.insertBefore(end,last?last.nextSibling:cursor);return {start,end,physical,_slots:slots,get firstChild(){const node=start.nextSibling;return node===end?null:node;},insertBefore(node,before){physical.insertBefore(node,before||end);},remove(){viewportNodes(this,/*viewport.remove*/);}};}
-"#;
-const MOUNTED: &str = r#"
-function viewportMounted(parent){
-  const nodes=[],positions=new Map(),ranges=new Map(),old=new Map();
-  for(let node=parent.firstChild;node&&node!==parent.end;node=node.nextSibling){
-    $work.domScans++;positions.set(node,nodes.length);nodes.push(node);
-  }
-  for(const [key,slot]of parent._slots){
-    $work.domScans++;
-    const start=positions.get(slot.start),end=positions.get(slot.end);
-    if(start<end)ranges.set(start,{key,slot,end});
-  }
-  for(let i=0;i<nodes.length;i++){
-    const range=ranges.get(i),node=nodes[i];
-    if(range){old.set(range.key,range.slot);i=range.end;}
-    else if(node.dataset?.k)old.set(old.has(node.dataset.k)?Symbol():node.dataset.k,node);
-  }
-  return old;
-}
 "#;
 const STYLE_RUNTIME: &str = r#"
 const viewportStyles=new WeakMap();
@@ -242,7 +197,7 @@ mod tests {
             contract::compile(include_str!("../tests/fixtures/viewport/paged.contract")).unwrap();
         let plan = Plan::new(&compiled);
         let runtime = crate::control_emission::row_runtime();
-        let source = crate::bindings::dom(&runtime, false, "", false, false).unwrap();
+        let source = crate::bindings::dom(&runtime, false, "", false).unwrap();
         assert!(dom(&plan, source.clone(), "").is_ok());
         for &(anchor, _) in DOM_HOOKS {
             for value in [String::new(), anchor.repeat(2)] {

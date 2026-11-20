@@ -1087,6 +1087,9 @@ fn platform_wire(plan: &Plan, mut runtime: String) -> Checked<String> {
         runtime.push_str(&pointer.install);
     }
     runtime.push_str(PLATFORM_RETIRE);
+    if plan.facts.development {
+        runtime.push_str("hostRetireStyles?.();");
+    }
     if resize {
         runtime.push_str("removeEventListener('resize',platformChanged);");
     }

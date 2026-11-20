@@ -1,33 +1,47 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
-import { cdpBrowser } from '../../tools/browser/launch.mjs';
+import { createInterface } from 'node:readline';
+import { Readable } from 'node:stream';
+import { cdpBrowser, chromium } from '../../tools/browser/launch.mjs';
 import { fixtureReady } from './support/browser.mjs';
 
 const sizes = [0, 8, 64, 512];
+const workSizes = [8, 64, 512];
+const control = process.env.EXACT_TOKEN_EDIT_CONTROL === '1';
+if (process.env.EXACT_TOKEN_EDIT_LARGE) workSizes.push(5000);
 let browser, server, temp, fixture, transform;
+let coldRequests = 0;
 beforeAll(async () => {
-  temp = mkdtempSync(resolve(tmpdir(), 'exact-token-edits-'));
-  const child = Bun.spawn(['cargo', 'test', '-q', '-p', 'exact-static-web', '--test', 'token_edits'], {
-    env: { ...process.env, CARGO_INCREMENTAL: '0', EXACT_TOKEN_EDIT_PUBLICATIONS: temp },
-    stdout: 'inherit',
-    stderr: 'inherit',
-  });
-  expect(await child.exited).toBe(0);
+  temp = process.env.EXACT_TOKEN_EDIT_SITE ?? mkdtempSync(resolve(tmpdir(), 'exact-token-edits-'));
+  if (!process.env.EXACT_TOKEN_EDIT_SITE) {
+    const child = Bun.spawn(['cargo', 'test', '-q', '-p', 'exact-static-web', '--test', 'token_edits'], {
+      env: { ...process.env, CARGO_INCREMENTAL: '0', EXACT_TOKEN_EDIT_PUBLICATIONS: temp },
+      stdout: 'inherit',
+      stderr: 'inherit',
+    });
+    expect(await child.exited).toBe(0);
+  }
   server = Bun.serve({
     hostname: '127.0.0.1', port: 0,
-    fetch: () => new Response(transform ? transform(readFileSync(fixture, 'utf8')) : Bun.file(fixture), {
-      headers: { 'content-type': 'text/html' },
-    }),
+    fetch(request) {
+      if (new URL(request.url).pathname === '/cold-start-rows') {
+        coldRequests++;
+        return Response.json([37]);
+      }
+      return new Response(transform ? transform(readFileSync(fixture, 'utf8')) : Bun.file(fixture), {
+        headers: { 'content-type': 'text/html' },
+      });
+    },
   });
-  browser = await cdpBrowser();
-}, 180000);
+  browser = await cdpBrowser({needs: ['bfcache']});
+}, workSizes.at(-1) === 5000 ? 900000 : 180000);
 
 afterAll(async () => {
   await browser?.close();
   server?.stop(true);
-  if (temp) rmSync(temp, { recursive: true, force: true });
+  if (temp && !process.env.EXACT_TOKEN_EDIT_SITE) rmSync(temp, { recursive: true, force: true });
 });
 
 async function page(size, publication, check, cold = false, { inject, mutate } = {}) {
@@ -74,12 +88,20 @@ const tableFor = size => JSON.parse(readFileSync(resolve(temp, String(size), 'ed
 // Classify against nodes captured before the edit, so the observer adds no attribute reads.
 function countEdit(apply) {
   const retained = new Set(document.querySelectorAll('[data-testid^=retained-]'));
-  const seen = new Set(), original = Element.prototype.getAttribute;
+  const seen = new Set(), original = Element.prototype.getAttribute, query = Element.prototype.querySelectorAll;
   const dataset = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'dataset');
   const observer = new MutationObserver(() => {});
   observer.observe(document.body, { subtree: true, attributes: true, attributeFilter: ['style'] });
   const takeRecords = MutationObserver.prototype.takeRecords;
-  let reads = 0, attributeReads = 0, drains = 0;
+  let reads = 0, attributeReads = 0, drains = 0, queries = 0, matches = 0;
+  Element.prototype.querySelectorAll = function(selector) {
+    const nodes = query.call(this, selector);
+    if (selector.startsWith('[data-site')) {
+      queries++;
+      matches += nodes.length;
+    }
+    return nodes;
+  };
   MutationObserver.prototype.takeRecords = function () {
     if (this !== observer) drains++;
     return takeRecords.call(this);
@@ -108,13 +130,14 @@ function countEdit(apply) {
     observer.disconnect();
     MutationObserver.prototype.takeRecords = takeRecords;
     Element.prototype.getAttribute = original;
+    Element.prototype.querySelectorAll = query;
     Object.defineProperty(HTMLElement.prototype, 'dataset', dataset);
   }
   const writes = records.map(m => m.target.dataset.testid);
-  return { visits: seen.size, reads, attributeReads, drains, writes, ms: performance.now() - start };
+  return { visits: seen.size, reads, attributeReads, drains, queries, matches, writes, ms: performance.now() - start };
 }
 
-async function apply(size, seed = false) {
+async function apply(size, mutate) {
   return page(size, 'development', async evaluate => {
     expect(await evaluate(observation)).toEqual({ opacity: '1', count: '0 actions', retained: size });
     const { styles, sites } = tableFor(size);
@@ -124,9 +147,6 @@ async function apply(size, seed = false) {
       const applied = host.frame().at.applied;
       const work = (${countEdit})(() => {
         host.setTokens(${JSON.stringify(styles)}, ${JSON.stringify(sites)});
-        if (${seed}) {
-          for (const row of document.querySelectorAll('[data-testid^=retained-]')) row.getAttribute('style');
-        }
       });
       return { ...work,
         revision: host.frame().at.applied - applied, same: node === host.node('starter-primary') };
@@ -138,11 +158,12 @@ async function apply(size, seed = false) {
     await evaluate("document.body.sessionHost.node('starter-primary').click()");
     expect(await evaluate(observation)).toEqual({ opacity: '0.8', count: '2 actions', retained: size });
     return { size, ...result };
-  });
+  }, false, {mutate});
 }
 
 function law(rows) {
-  const extra = rows.filter(({ visits, reads, attributeReads, drains }) => visits || reads || attributeReads || drains > 2);
+  const extra = rows.filter(({visits, reads, attributeReads, drains, queries, matches}) =>
+    visits || reads || attributeReads || drains || queries !== 1 || matches !== 1);
   expect(extra, 'edit work on unchanged rows').toEqual([]);
 }
 
@@ -228,7 +249,9 @@ test('invalid tables and a real document reload leave the edit unapplied', async
 }, 30000);
 
 test('an added retained-row walk fails the edit cost law', async () => {
-  const row = await apply(64, true);
+  const loop='for(const node of r.querySelectorAll(selector)){';
+  const row = await apply(64,html=>once(html,loop,
+    'for(const row of r.querySelectorAll("[data-testid^=retained-]"))row.getAttribute("style");'+loop));
   expect(row.visits).toBe(64);
   expect(() => law([row])).toThrow('edit work on unchanged rows');
 }, 30000);
@@ -278,11 +301,8 @@ function once(html, anchor, replacement) {
   return html.replace(anchor, replacement);
 }
 function probe(html) {
-  return once(html, 'r.sessionHost={', `r.tokenProbe={
-    patch:hostStyleCommit(rows=>patch(r,rows)), view:()=>view(), turn:()=>turn(()=>{}),
-    size:()=>Object.values(hostReaders).reduce((sum,readers)=>sum+readers.size,0),
-    checks:()=>readerChecks, observer:mountObserver
-  };r.sessionHost={`);
+  return once(html, 'r.sessionHost={',
+    'r.tokenProbe={patch:rows=>patch(r,rows), view:()=>view()};r.sessionHost={');
 }
 const edit = name => {
   const { styles, sites } = tableFor(name);
@@ -317,6 +337,39 @@ async function coldCounter(mutate) {
 
 test('a cold standalone edit installs the handlers before the first open', () => coldCounter());
 
+async function coldResource(coldEdit, mutateHost = html => html) {
+  const fixture = 'cold-resource';
+  const count = coldRequests;
+  const label = "document.querySelector('[data-testid=loaded]')";
+  const publication = coldEdit ? 'development' : 'release-edited';
+  await page(fixture, publication, async evaluate => {
+    if(coldEdit){
+      const first = await evaluate(`(()=>{${host}
+        const before=host.frame().at.applied;
+        ${edit(fixture)};
+        const pending=host.frame().requests.length;
+        const opened=host.open('/');
+        return {before,pending,opened};
+      })()`);
+      expect(first,'cold edit releases the first turn request').toEqual({before:0,pending:1,opened:{Ok:'/'}});
+    }
+    await fixtureReady({evaluate},'cold resource delivered',`${label}.textContent==='37'`);
+    expect(await evaluate(`getComputedStyle(${label}).opacity`)).toBe('0.8');
+    expect(coldRequests-count).toBe(1);
+  },false,{
+    inject:coldEdit?coldSession:undefined,
+    mutate:html=>mutateHost(once(html,'https://cold.example/rows',new URL('cold-start-rows',server.url).href)),
+  });
+}
+
+test('an edit before open releases the first turn’s request exactly once',async()=>{
+  await coldResource(true);
+  await coldResource(false);
+  const firstTurn="const opened=hostOpen(hostURL());\n      if(opened.Err)throw Error(opened.Err.fix);";
+  await expect(coldResource(true,html=>once(html,firstTurn,'prepared=view();commitView();')))
+    .rejects.toThrow('cold edit releases the first turn request');
+});
+
 function differingServer(html, extra) {
   const pair = /(<div data-k="n3" data-testid="first-site"[^>]*>First<\/div>)(<div data-k="n4" data-testid="second-site"[^>]*>Second<\/div>)/g;
   expect([...html.matchAll(pair)]).toHaveLength(1);
@@ -328,17 +381,27 @@ const siteRows = `[...document.querySelectorAll('[data-testid="first-site"],[dat
   .map(n=>[n.dataset.testid,n.textContent,getComputedStyle(n).opacity])`;
 const editedSites = [['first-site', 'First', '0.8'], ['second-site', 'Second', '0.6']];
 
-test('a cold edit repairs misordered siblings and extra server children', async () => {
+test('ordinary activation reconciles mismatched server children and a kept edit leaves live children in place', async () => {
+  const fixture = 'index-8';
   for (const extra of [false, true]) {
-    await page('index-8', 'development', async evaluate => {
+    await page(fixture, 'development', async evaluate => {
       expect((await evaluate(siteRows)).map(r=>r[0])).toEqual(extra
         ? ['first-site','extra','second-site'] : ['second-site','first-site']);
-      await evaluate(`(()=>{${host}${edit('index-8')}})()`);
-      expect(await evaluate(siteRows), 'the edit presents the client rows in order').toEqual(editedSites);
+      expect(await evaluate("document.body.sessionHost.open('/')")).toEqual({Ok:'/'});
+      expect(await evaluate(siteRows)).toEqual([['first-site','First','1'],['second-site','Second','0.5']]);
+      const work = await evaluate(`(()=>{${host}
+        const mount=host.node('index-main'),first=host.node('first-site'),second=host.node('second-site');
+        const foreign=document.createElement('aside');foreign.dataset.testid='extra';
+        if(${extra})first.after(foreign);else first.before(second);
+        return (${editDom})(()=>{${edit(fixture)}});
+      })()`);
+      expect(work).toEqual({created:0,childLists:0});
+      expect(await evaluate(siteRows)).toEqual(extra
+        ? [editedSites[0],['extra','','1'],editedSites[1]] : editedSites.toReversed());
     }, false, { inject: coldSession, mutate: html => differingServer(html, extra) });
   }
   for (const cold of [true, false]) {
-    await page('index-8', 'release-edited', async evaluate => {
+    await page(fixture, 'release-edited', async evaluate => {
       expect(await evaluate(siteRows)).toEqual(editedSites);
     }, cold);
   }
@@ -383,32 +446,523 @@ test('a nested publication with the same style sites receives no outer writes', 
       const reader=inner.sessionHost.node('main');
       if(reader.dataset.site!==outer.dataset.site)throw Error('Expected the same style site in both publications');
       ${edit(fixture)};
-      return [outer.style.paddingTop,reader.style.paddingTop];
+      return [outer.style.paddingTop,reader.style.paddingTop,inner.isConnected,reader.isConnected];
     })()`);
-    expect(result).toEqual(['16px','12px']);
+    expect(result).toEqual(['16px','12px',true,true]);
   });
 });
 
-function commitProbe(html) {
-  return once(html, 'function commitView(){', 'function commitView(){fullPasses++;');
+function editDom(apply) {
+  const mount = document.body;
+  const observer = new MutationObserver(() => {});
+  observer.observe(mount, { childList:true, subtree:true });
+  const create = Document.prototype.createElement;
+  let created = 0;
+  Document.prototype.createElement = function (...args) {
+    created++;
+    return create.apply(this, args);
+  };
+  try {
+    apply();
+    return { created, childLists: observer.takeRecords().length };
+  } finally {
+    Document.prototype.createElement = create;
+    observer.disconnect();
+  }
 }
 
-test('a refused turn leaves pending foreign changes for the next edit', async () => {
+function gateMarkup(html) {
+  const field=/<div(?=[^>]*data-testid="surface")[^>]*>[\s\S]*?<\/div><\/div>/g;
+  const matches=[...html.matchAll(field)];
+  expect(matches).toHaveLength(1);
+  const match=matches[0][0];
+  html=once(html,match,match.replace('<div','<fieldset disabled').replace('</div></div>','</div></fieldset>'));
+  html=once(html,'data-testid="opener"','hidden data-testid="opener"');
+  return once(html,'data-testid="panel"','inert data-testid="panel"');
+}
+
+async function keepsGates(region) {
+  const fixture = 'mode-edit';
+  await page(fixture, 'development', async evaluate => {
+    const result = await evaluate(`(()=>{${host}
+      const surface=host.node('surface'),opener=host.node('opener'),panel=host.node('panel');
+      const region=${JSON.stringify(region ?? null)};
+      let mount;
+      if(region){
+        mount=document.createElement('section');
+        const source=new DOMParser().parseFromString(region,'text/html'),script=document.createElement('script');
+        const boot=source.body.querySelector('script');
+        script.textContent=boot.textContent;boot.remove();
+        mount.append(...source.body.children);surface.parentNode.append(mount);mount.append(script);
+        mount.querySelector('[data-testid=region-add]').click();
+      }else host.node('flip').click();
+      const mode=document.body.dataset.exactMode;
+      const work=(${editDom})(()=>{${edit(fixture)}});
+      return {mode,...work,kept:surface===host.node('surface'),disabled:surface.disabled,
+        hidden:opener.hidden,inert:panel.inert,padding:surface.style.paddingTop,
+        region:mount?[mount.isConnected,mount.querySelectorAll('[data-testid=region-row]').length]:null};
+    })()`);
+    expect(result).toEqual({mode:region?'density=compact':'density=roomy',created:0,childLists:0,
+      kept:true,disabled:true,hidden:true,inert:true,padding:'16px',region:region?[true,2]:null});
+  }, false, {mutate:gateMarkup});
+}
+
+test('an edit after a mode turn preserves native gates without touching child lists', async () => {
+  await keepsGates();
+  for (const cold of [true,false]) {
+    await page('mode-edit','release-edited',async evaluate=>{
+      expect(await evaluate("document.querySelector('[data-testid=surface]').style.paddingTop")).toBe('16px');
+      if (!cold) {
+        await evaluate("document.querySelector('[data-testid=flip]').click()");
+        expect(await evaluate('document.body.dataset.exactMode')).toBe('density=roomy');
+      }
+    },cold);
+  }
+});
+
+test('an edit beside a cold region turn preserves native gates and the region', async () => {
+  const html=readFileSync(resolve(temp,'cold-region','release','index.html'),'utf8');
+  expect(html).toContain('regionState');
+  expect(html).toContain('prepared=view();patch(r,prepared)');
+  await keepsGates(html);
+});
+
+async function reentrantReader(seed) {
+  const fixture = 'index-8';
+  await page(fixture, 'development', async evaluate => {
+    const result = await evaluate(`(()=>{${host}
+      host.open('/');
+      const first=host.node('first-site'),second=host.node('second-site');
+      if(first.localName!=='style-reader')throw Error('Ordinary adoption must retain the custom element: '+first.outerHTML);
+      let clone;
+      self.onStyle=()=>{if(!clone){clone=second.cloneNode(true);second.replaceWith(clone);}};
+      ${edit(fixture)};
+      self.onStyle=null;
+      const before=[first.isConnected,second.isConnected,second.style.opacity,clone?.isConnected,clone?.style.opacity];
+      const {styles,sites}=${JSON.stringify(tableFor(fixture))};
+      styles[second.dataset.site]=styles[second.dataset.site].replace('opacity:0.6','opacity:0.7');
+      host.setTokens(styles,sites);
+      const repeated=[second.style.opacity,clone?.style.opacity];
+      host.node('toggle').click();
+      return {before,repeated,after:host.node('second-site').style.opacity};
+    })()`);
+    expect(result,'reentrant edit leaves the detached reader unchanged').toEqual({
+      before:[true,false,'0.5',true,'0.5'],repeated:['0.5','0.5'],after:'0.7',
+    });
+  }, false, {
+    inject: coldSession+`customElements.define('style-reader',class extends HTMLElement{
+      static observedAttributes=['style'];
+      attributeChangedCallback(){self.onStyle?.();}
+    });`,
+    mutate: html => {
+      const matches=[...html.matchAll(/<div data-k="n3" data-testid="first-site"[^>]*>First<\/div>/g)];
+      expect(matches).toHaveLength(1);
+      const whole=matches[0][0];
+      const custom=once(html,whole,whole.replace('<div','<style-reader').replace('</div>','</style-reader>'));
+      const guard='node._hostStyleRevision===hostStyleRevision||!r.contains(node))continue;';
+      return seed?once(custom,guard,'node._hostStyleRevision===hostStyleRevision)continue;'):custom;
+    },
+  });
+}
+
+test('reentrant style callbacks leave a replacement clone for the ordinary patch', async () => {
+  await reentrantReader(false);
+  if (!control) await expect(reentrantReader(true)).rejects.toThrow('reentrant edit leaves the detached reader unchanged');
+});
+
+test('detaching and reattaching the whole mount preserves every reader', async () => {
+  const fixture = 'index-8';
+  await page(fixture, 'development', async evaluate => {
+    const result = await evaluate(`(async()=>{${host}
+      const mount=document.body, reader=host.node('first-site'), root=mount.parentNode;
+      host.node('toggle').click();host.node('toggle').click();
+      mount.remove();await new Promise(queueMicrotask);root.append(mount);
+      ${edit(fixture)};
+      return [reader===host.node('first-site'),reader.style.opacity,
+        host.node('second-site').style.opacity,host.node('index-row-0').style.paddingTop];
+    })()`);
+    expect(result).toEqual([true,'0.8','0.6','4px']);
+  });
+});
+
+async function returningReaders(size, mutate) {
+  const fixture = 'index-'+size;
+  await page(fixture, 'development', async evaluate => {
+    const result = await evaluate(`(async()=>{${host}
+      const mount=host.node('index-main'),first=host.node('first-site'),subtree=host.node('subtree');
+      const row=host.node('index-row-0'),group=document.createElement('aside');
+      first.remove();group.append(subtree);
+      const work=(${editDom})(()=>{${edit(fixture)}});
+      const detached=[first.style.opacity,row.style.paddingTop];
+      await new Promise(resolve=>setTimeout(resolve,0));
+      const query=Element.prototype.querySelectorAll;
+      let queries=0,visits=0;
+      Element.prototype.querySelectorAll=function(selector){
+        const result=query.call(this,selector);
+        queries++;visits+=result.length;
+        return result;
+      };
+      const start=performance.now();
+      try{
+        mount.append(first,group);
+        await new Promise(queueMicrotask);
+      }finally{Element.prototype.querySelectorAll=query;}
+      return {work,detached,returned:[first.style.opacity,row.style.paddingTop],
+        first:mount.querySelectorAll('[data-testid=first-site]').length,
+        rows:mount.querySelectorAll('[data-testid^=index-row-]').length,
+        queries,visits,ms:performance.now()-start};
+    })()`);
+    const {ms,...counts}=result;
+    expect(counts,'returned readers query only added roots with descendants').toEqual({
+      work:{created:0,childLists:0},detached:['1','2px'],returned:['0.8','4px'],
+      first:1,rows:size,queries:1,visits:size+1,
+    });
+    console.info('RETURNED_EDIT_WORK='+JSON.stringify({size,queries:result.queries,visits:result.visits,ms}));
+  }, false, {mutate});
+}
+
+test('a stale reader and descendants rebind when returned in a later task', async () => {
+  for (const size of sizes.slice(1)) await returningReaders(size);
+  const query="if(node.firstElementChild)for(const child of node.querySelectorAll('[data-site]'))hostReturnStyle(child);";
+  await expect(returningReaders(64,html=>once(html,query,"node.querySelectorAll('[data-site]');"+query)))
+    .rejects.toThrow('returned readers query only added roots with descendants');
+});
+
+async function insertingLeaves(size, mutate) {
+  const fixture='return-leaves', fill=size===1000?'fill-small':'fill-large';
+  const work=await page(fixture,'development',evaluate=>evaluate(`(async()=>{${host}
+    const mount=host.node('return-mount'),held=host.node('held');
+    const group=document.createElement('aside');
+    held.replaceWith(held.cloneNode(true));group.append(held);
+    ${edit(fixture)};
+    const query=Element.prototype.querySelectorAll;
+    let queries=0,matches=0;
+    Element.prototype.querySelectorAll=function(selector){
+      const found=query.call(this,selector);
+      if(selector==='[data-site]'){queries++;matches+=found.length;}
+      return found;
+    };
+    try{
+      const start=performance.now();
+      host.node('${fill}').click();await new Promise(queueMicrotask);
+      const leaves={queries,matches,ms:performance.now()-start};
+      const nodes=query.call(mount,'[data-testid=fresh-leaf]');
+      const styled=[...nodes].filter(node=>node.style.opacity==='0.8').length;
+      queries=matches=0;
+      const heldBefore=held.style.opacity;
+      mount.append(group);await new Promise(queueMicrotask);
+      return {leaves,count:nodes.length,styled,heldBefore,heldAfter:held.style.opacity,queries,matches};
+    }finally{Element.prototype.querySelectorAll=query;}
+  })()`),false,{mutate});
+  console.info('RETURN_INSERT_WORK='+JSON.stringify({size,...work.leaves}));
+  expect(work.count).toBe(size);
+  expect(work.styled).toBe(size);
+  expect([work.heldBefore,work.heldAfter]).toEqual(['1','0.8']);
+  expect([work.queries,work.matches]).toEqual([1,1]);
+  expect(work.leaves.queries,'fresh leaves require zero descendant queries').toBe(0);
+}
+
+test.each([1000,10000])('publishing %i sibling leaves makes no descendant queries',async size=>{
+  await insertingLeaves(size);
+  if(size!==10000)return;
+  await page('return-leaves','release-edited',async evaluate=>{
+    const styled=await evaluate(`(()=>{
+      document.querySelector('[data-testid=fill-large]').click();
+      return [...document.querySelectorAll('[data-testid=fresh-leaf]')].filter(node=>node.style.opacity==='0.8').length;
+    })()`);
+    expect(styled).toBe(10000);
+  });
+},30000);
+
+const countStyleDisconnects=`
+  self.returnObservers=new Set();self.returnDisconnects=0;
+  const observe=MutationObserver.prototype.observe,disconnect=MutationObserver.prototype.disconnect;
+  MutationObserver.prototype.observe=function(target,options){
+    if(target===document.body&&options.subtree&&options.childList&&!options.attributes)returnObservers.add(this);
+    return observe.call(this,target,options);
+  };
+  MutationObserver.prototype.disconnect=function(){
+    if(returnObservers.has(this))returnDisconnects++;
+    return disconnect.call(this);
+  };
+`;
+
+async function retiredObserver(platform, mutate) {
+  const fixture=platform?'viewport-8':'marker';
+  await page(fixture,'development',async(evaluate,send)=>{
+    expect(await evaluate(`(()=>{${host}${edit(fixture)};return returnObservers.size;})()`)).toBe(1);
+    if(platform){
+      await evaluate("document.body.dispatchEvent(new Event('exact-retire'))");
+      expect(await evaluate('returnDisconnects'),'retired mount disconnects the return observer').toBe(1);
+    }else{
+      await evaluate(`addEventListener('pagehide',event=>{
+        if(!event.persisted)sessionStorage.setItem('disconnected',String(returnDisconnects));
+      })`);
+      await send('Page.reload');
+      await fixtureReady({evaluate},'retiring page records disconnect',"sessionStorage.getItem('disconnected')!==null");
+      expect(await evaluate("sessionStorage.getItem('disconnected')"),'departing document disconnects the return observer').toBe('1');
+    }
+  },false,{inject:countStyleDisconnects,mutate});
+}
+
+test('the return cost law refuses per-leaf descendant queries',async()=>{
+  await expect(insertingLeaves(1000,html=>once(html,
+    "if(node.firstElementChild)for(const child of node.querySelectorAll('[data-site]'))",
+    "for(const child of node.querySelectorAll('[data-site]'))")))
+    .rejects.toThrow('fresh leaves require zero descendant queries');
+});
+test('the return observer disconnects when the platform mount retires',async()=>{
+  await retiredObserver(true);
+  await expect(retiredObserver(true,html=>once(html,'platformFrame=null;hostRetireStyles?.();','platformFrame=null;')))
+    .rejects.toThrow('retired mount disconnects the return observer');
+});
+test('the return observer disconnects when a document leaves permanently',async()=>{
+  await retiredObserver(false);
+  await expect(retiredObserver(false,html=>once(html,"addEventListener('pagehide',hide);","")))
+    .rejects.toThrow('departing document disconnects the return observer');
+});
+
+test('a viewport edit preserves keyless nodes and row identity', async () => {
+  for (const size of sizes.slice(1)) {
+    const fixture = 'viewport-'+size;
+    await page(fixture,'development',async evaluate=>{
+      const result = await evaluate(`(()=>{${host}
+        const mount=host.node('viewport-main'), row=host.node('viewport-row');
+        const foreign=document.createElement('i');
+        mount.append(foreign);
+        row.removeAttribute('data-k');
+        const work=(${measurePageEdit})(()=>(${editDom})(()=>{${edit(fixture)}}),${control});
+        return {work,same:row===host.node('viewport-row'),key:row.getAttribute('data-k'),kept:foreign.parentNode===mount,
+          rows:[...mount.querySelectorAll('[data-testid=viewport-row]')].map(n=>n.style.opacity)};
+      })()`);
+      expect(result).toMatchObject({work:{created:0,childLists:0,queries:1,visits:size,writes:size},
+        same:true,key:null,kept:true,rows:Array(size).fill('0.8')});
+    });
+    for (const cold of [true,false]) {
+      await page(fixture,'release-edited',async evaluate=>{
+        expect(await evaluate(`[...document.querySelectorAll('[data-testid=viewport-row]')].map(n=>n.style.opacity)`))
+          .toEqual(Array(size).fill('0.8'));
+      },cold);
+    }
+  }
+}, 30000);
+
+test('a collected conditional reader leaves the next edit usable', async () => {
+  const fixture = 'index-8';
+  await page(fixture,'development',async (evaluate,send)=>{
+    await evaluate(`(async()=>{${host}
+      self.removed=[...document.querySelectorAll('[data-testid^=index-row-]')].map(node=>new WeakRef(node));
+      host.node('toggle').click();
+      await new Promise(resolve=>setTimeout(resolve,0));
+    })()`);
+    expect(await evaluate("document.querySelectorAll('[data-testid^=index-row-]').length")).toBe(0);
+    let collected=0;
+    for (let i=0; i<8 && !collected; i++) {
+      await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+      await send('HeapProfiler.collectGarbage');
+      collected=await evaluate('removed.filter(ref=>ref.deref()===undefined).length');
+    }
+    expect(collected).toBeGreaterThan(0);
+    await evaluate(`(()=>{${host}${edit(fixture)}})()`);
+    expect(await evaluate(firstOpacity)).toBe('0.8');
+  });
+});
+
+async function inspectBeforeOpen(mutate) {
+  await page('cold-counter','development',async evaluate=>{
+    expect(await evaluate(`document.body.sessionHost.inspect('increment').site`)).toBeObject();
+    expect(await evaluate('document.body.sessionHost.frame().at.applied')).toBe(0);
+  }, false, {inject:coldSession,mutate});
+}
+
+test('cold adoption exposes the mounted site before the first open', async () => {
+  await inspectBeforeOpen();
+  await expect(inspectBeforeOpen(html=>once(html,
+    "if(row.attrs['data-site']!==undefined)node.dataset.site=row.attrs['data-site'];","")))
+    .rejects.toThrow('No rendered development site for increment');
+});
+
+function inspectionRows(mutate = html => html) {
+  return page('cold-counter','development',async evaluate=>{
+    const retained=await evaluate(`(()=>{${host}
+      host.node('increment').click();
+      return document.body.keepsInspectionRows();
+    })()`);
+    expect(retained,'an ordinary commit keeps no inspection row snapshot').toBe(false);
+  },false,{mutate:html=>mutate(once(html,'r.sessionHost={',
+    "r.keepsInspectionRows=()=>typeof hostRows!=='undefined';r.sessionHost={"))});
+}
+
+test('inspection keeps no row snapshot after a turn',async()=>{
+  await inspectionRows();
+  await expect(inspectionRows(html=>once(once(html,'const hostCommit=','let hostRows;const hostCommit='),
+    'hostStamp=stamp;hostAdvance();','hostStamp=stamp;hostRows=prepared;hostAdvance();')))
+    .rejects.toThrow('an ordinary commit keeps no inspection row snapshot');
+});
+
+async function mismatchedInspection(extra, seed = html => html) {
+  await page('index-8','development',async evaluate=>{
+    const before=await evaluate(`(()=>{${host}
+      try{return 'reported site at '+host.inspect('first-site').site.source.start;}
+      catch(error){return error.message;}
+    })()`);
+    expect(before,'cold inspection refuses unverified server children').toContain('open the page first');
+    expect(await evaluate('document.body.sessionHost.frame().at.applied')).toBe(0);
+    expect(await evaluate("document.body.sessionHost.open('/')")).toEqual({Ok:'/'});
+    const after=await evaluate("document.body.sessionHost.inspect('first-site').site.source.start");
+    expect(after).toBe(tableFor('index-8').sites[3].site.source.start);
+  },false,{inject:coldSession,mutate:html=>seed(differingServer(html,extra))});
+}
+
+test('cold inspection refuses reversed same-tag siblings',async()=>{
+  await mismatchedInspection(false);
+  await expect(mismatchedInspection(false,html=>once(html,
+    "||node.dataset.testid!==row.attrs['data-testid']","")))
+    .rejects.toThrow('cold inspection refuses unverified server children');
+});
+test('cold inspection refuses an extra server sibling',async()=>{
+  await mismatchedInspection(true);
+  await expect(mismatchedInspection(true,html=>once(html,
+    'if(children.length!==rows.length){hostAdoptionAgrees=false;return;}',
+    'if(children.length!==rows.length)return;')))
+    .rejects.toThrow('cold inspection refuses unverified server children');
+});
+
+async function cachedEdit(seed, check, breakReceipt) {
+  const dir=mkdtempSync(resolve(tmpdir(),'exact-edit-receipt-'));
+  const helper=new URL('../../session/web/helper.mjs',import.meta.url);
+  let source=readFileSync(helper,'utf8');
+  source=once(source,'../../tools/browser/launch.mjs',new URL('../../tools/browser/launch.mjs',helper).href);
+  if(seed) {
+    source=once(source,'self.exactSessionDocument=crypto.randomUUID();',
+      "self.exactSessionDocument=crypto.randomUUID();addEventListener('pageshow',e=>{if(e.persisted)sessionStorage.setItem('cached','true');});");
+    const move=`const start=await evaluate('location.href');
+      const node=surface+".node('main')";
+      await evaluate("sessionStorage.setItem('wrote',"+node+".style.paddingTop)");
+      await call('Page.navigate',{url:start+'?next'});
+      await ready("location.search==='?next'&&!!document.body.sessionHost");`;
+    const wait=`async function ready(condition){
+      for(let i=0;i<500;i++){
+        try{if(await evaluate(condition))return;}catch(error){
+          if(!/Execution context was destroyed|Cannot find context|Inspected target navigated/.test(error.message))throw error;
+        }
+        await new Promise(resolve=>setTimeout(resolve,10));
+      }
+      throw Error('Document did not settle: '+condition);
+    }
+    async function waitForLoad(){
+      await ready("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(!!document.body.sessionHost))))");
+    }`;
+    source=once(source,'async function keepEdit(op,value){',wait+'\nasync function keepEdit(op,value){');
+    if(seed==='unaccepted')source=once(source,"return {token_set:'kept'};",
+      "await settle();await evaluate(\"addEventListener('pagehide',()=>document.body.sessionHost.frame(),{once:true})\");"+
+      move+"return {token_set:'kept'};");
+    else {
+      const receipt='await decideEdit(record.accept_edit);';
+      source=once(source,receipt,seed==='held'?move+receipt:receipt+move);
+    }
+    const back="await call('Page.navigateToHistoryEntry',{entryId:previous.id});";
+    source=once(source,back,back+`
+      await ready("location.search===''&&sessionStorage.getItem('cached')==='true'&&!!document.body.sessionHost");
+      await waitForLoad();
+      return {cached:await evaluate("[self.exactSessionDocument==="+JSON.stringify(documentId)+","
+        +surface+".node('main').style.paddingTop,sessionStorage.getItem('wrote')]")};`);
+  }
+  if(breakReceipt==='held')source=once(source,'if(accepted)acceptedEdit=edit;',
+    'if(accepted&&at.applied===at.presented)acceptedEdit=edit;');
+  const path=resolve(dir,'helper.mjs');
+  writeFileSync(path,source);
+  const publication=resolve(temp,'marker','development');
+  if(breakReceipt==='read'){
+    mkdirSync(resolve(dir,'publication'));
+    const frame='frame:()=>({at:{applied:hostApplied,presented:hostPresented}';
+    const html=once(readFileSync(resolve(publication,'index.html'),'utf8'),frame,
+      "frame:()=>({at:(hostApplied===hostPresented&&hostFinishEdit(hostEditReceipt,true),{applied:hostApplied,presented:hostPresented})");
+    writeFileSync(resolve(dir,'publication','index.html'),html);
+  }else symlinkSync(publication,resolve(dir,'publication'),'dir');
+  const child=Bun.spawn([process.execPath,path,dir,String(process.pid)],{
+    env:{...process.env,CHROME:chromium({needs:['bfcache']}).executable,
+      EXACT_SESSION_HOLD_PRESENTATION:seed==='held'?'1':''},
+    stdin:'pipe',stdout:'pipe',stderr:'inherit',
+  });
+  const lines=createInterface({input:Readable.fromWeb(child.stdout)})[Symbol.asyncIterator]();
+  const next=async()=>{
+    const {value,done}=await lines.next();
+    if(done)throw Error('Browser helper exited before returning a receipt');
+    return JSON.parse(value);
+  };
+  const call=async record=>{child.stdin.write(JSON.stringify(record)+'\n');return next();};
+  try {
+    expect((await next()).port).toBeGreaterThan(0);
+    expect((await call({open:'/'})).result.Ok.opened).toEqual({Ok:'/'});
+    const {styles,sites}=tableFor('marker');
+    const edit=await call({set_token:{name:'padding',publication:{styles,sites}}});
+    if(edit.result?.Ok?.token_set)expect(await call({accept_edit:true})).toEqual({editAcknowledged:true});
+    await check(edit,call);
+  } finally {
+    child.stdin.end();
+    await child.exited;
+    rmSync(dir,{recursive:true,force:true});
+  }
+}
+
+test('reading a departing document does not accept its pending edit', async () => {
+  await cachedEdit(false,async (edit,call)=>{
+    expect(edit.result.Ok.token_set).toBe('kept');
+    expect((await call({style:{test_id:'main',property:'padding_top'}})).result.Ok.style).toBe('16px');
+  });
+  await cachedEdit('unaccepted',async (edit,call)=>{
+    expect(edit.inputRefusal).toContain('The document changed after the edit');
+    const back=await call('back');
+    expect(back.result?.Ok?.cached,JSON.stringify(back)).toEqual([false,'12px','16px']);
+  });
+}, 30000);
+
+test('Back preserves an accepted edit while presentation is held', async () => {
+  for (const outcome of ['held','accepted']) {
+    await cachedEdit(outcome,async (edit,call)=>{
+      expect(edit.result.Ok.token_set).toBe('kept');
+      if(outcome==='held')expect(edit.at.applied).toBeGreaterThan(edit.at.presented);
+      const back=await call('back');
+      expect(back.result?.Ok?.cached,JSON.stringify(back)).toEqual([true,'16px','16px']);
+    });
+  }
+}, 30000);
+
+test('the cached page checks refuse eager frame acknowledgement and presentation-gated acceptance', async () => {
+  for (const [outcome,seed,wrong] of [
+    ['unaccepted','read',[true,'16px','16px']],
+    ['held','held',[false,'12px','16px']],
+  ]) {
+    await cachedEdit(outcome,async (edit,call)=>{
+      if(outcome==='unaccepted')expect(edit.inputRefusal).toContain('The document changed after the edit');
+      else expect(edit.at.applied).toBeGreaterThan(edit.at.presented);
+      const back=await call('back');
+      expect(back.result?.Ok?.cached,JSON.stringify(back)).toEqual(wrong);
+    },seed);
+  }
+}, 30000);
+
+function commitProbe(html) {
+  return once(html, 'function commitView(){', 'function commitView(){commitCount++;');
+}
+
+test('a refused turn leaves the live mount intact for the next edit', async () => {
   const fixture = 'cold-counter';
   await page(fixture, 'development', async evaluate => {
     const result = await evaluate(`(()=>{${host}
       const root=host.node('main'), extra=document.createElement('aside');
-      const button=host.node('increment'), before=host.frame().at.applied, passes=fullPasses;
+      const button=host.node('increment'), before=host.frame().at.applied, passes=commitCount;
       root.append(extra);
       host.node('refuse').click();
       const refused=host.frame(), unchanged=extra.isConnected&&button.style.opacity==='1';
       ${edit(fixture)};
-      button.click();
+      const kept=extra.isConnected;button.click();
       return {verdict:refused.verdict,unchanged,revision:refused.at.applied-before,
-        passes:fullPasses-passes,detached:!extra.isConnected,shown:button.style.opacity,count:host.node('count').textContent};
+        passes:commitCount-passes,kept,shown:button.style.opacity,count:host.node('count').textContent};
     })()`);
-    expect(result).toEqual({verdict:'CommitRefused',unchanged:true,revision:0,passes:2,detached:true,shown:'0.8',count:'1'});
-  }, false, { inject: 'self.fullPasses=0;', mutate: commitProbe });
+    expect(result).toEqual({verdict:'CommitRefused',unchanged:true,revision:0,passes:1,kept:true,shown:'0.8',count:'1'});
+  }, false, { inject: 'self.commitCount=0;', mutate: commitProbe });
   await page(fixture, 'release-edited', async evaluate => {
     const text = "document.querySelector('[data-testid=count]').textContent";
     await evaluate("document.querySelector('[data-testid=refuse]').click()");
@@ -418,180 +972,42 @@ test('a refused turn leaves pending foreign changes for the next edit', async ()
   });
 });
 
-test('without a mutation observer an edit still uses the full pass', async () => {
+test('a kept edit works without the optional return observer', async () => {
   const fixture = 'marker';
   await page(fixture, 'development', async evaluate => {
-    expect(await evaluate(`(()=>{${host}const before=fullPasses;${edit(fixture)};
-      return [fullPasses-before,host.node('main').style.paddingTop];})()`)).toEqual([1,'16px']);
-  }, false, { inject: 'self.MutationObserver=undefined;self.fullPasses=0;', mutate: commitProbe });
+    expect(await evaluate(`(()=>{${host}const before=commitCount;${edit(fixture)};
+      return [commitCount-before,host.node('main').style.paddingTop];})()`)).toEqual([0,'16px']);
+  }, false, { inject: 'self.MutationObserver=undefined;self.commitCount=0;', mutate: commitProbe });
 });
 
-async function nestedCommit(mutate) {
-  const fixture = 'marker';
+test('an edit leaves a reader in a shadow root until it returns to the mount', async () => {
+  const fixture = 'index-8';
   await page(fixture, 'development', async evaluate => {
-    const result = await evaluate(`(()=>{${host}
-      const root=host.node('main'), original=root.setAttribute;
-      root.append(document.createElement('aside'));
-      let nested;
-      root.setAttribute=function(name,value){
-        if(name==='style'&&nested===undefined){
-          nested='Pending';nested=probe.turn();
-        }
-        original.call(this,name,value);
-      };
-      const start=fullPasses;
-      try{${edit(fixture)};}finally{root.setAttribute=original;}
-      const outer=fullPasses-start, {styles,sites}=${JSON.stringify(tableFor(fixture))};
-      styles[root.dataset.site]=styles[root.dataset.site].replace('padding-top:16px','padding-top:17px');
-      host.setTokens(styles,sites);
-      return {nested,outer,next:fullPasses-start-outer,padding:root.style.paddingTop};
-    })()`);
-    expect(result, 'a nested commit leaves the next edit on the full path')
-      .toEqual({nested:'Accepted',outer:2,next:1,padding:'17px'});
-  }, false, { inject: 'self.fullPasses=0;', mutate: html=>commitProbe(probe(mutate(html))) });
-}
-
-test('only the outer publisher commit drains records during a nested turn', async () => {
-  await nestedCommit(html=>html);
-  await expect(nestedCommit(html=>once(html,'if(hostPatching){hostForeign=true;', 'if(hostPatching){')))
-    .rejects.toThrow('a nested commit leaves the next edit on the full path');
-});
-
-async function disconnectCallback(operation, mutate=commitProbe) {
-  const fixture = 'marker';
-  await page(fixture, 'development', async evaluate => {
-    const result = await evaluate(`(()=>{${host}
-      const root=host.node('main'), added=document.createElement('aside');
-      customElements.define('foreign-removal',class extends HTMLElement{
-        disconnectedCallback(){root.append(added);}
-      });
-      const foreign=document.createElement('foreign-removal'), count=host.node('count');
-      if(${JSON.stringify(operation)}==='move'){
-        count.attachShadow({mode:'open'}).append(foreign);
-        const [row]=probe.view();
-        probe.patch([{...row,children:row.children.toReversed()}]);
-      }else{
-        (${JSON.stringify(operation)}==='text'?count:root).append(foreign);
-        ${edit(fixture)};
-      }
-      const inserted=added.isConnected;
-      const before=fullPasses, {styles,sites}=${JSON.stringify(tableFor(fixture))};
-      styles[root.dataset.site]=styles[root.dataset.site].replace('padding-top:16px','padding-top:17px');
-      host.setTokens(styles,sites);
-      return {inserted,passes:fullPasses-before,removed:!added.isConnected,padding:root.style.paddingTop};
-    })()`);
-    expect(result, 'a disconnect callback leaves the next edit on the full path')
-      .toEqual({inserted:true,passes:1,removed:true,padding:'17px'});
-  }, false, { inject: 'self.fullPasses=0;', mutate: html=>probe(mutate(html)) });
-}
-
-test('a foreign mutation in a native disconnect callback survives the publisher drain', async () => {
-  for(const operation of ['remove','move','text']){
-    await disconnectCallback(operation);
-    await expect(disconnectCallback(operation,html=>commitProbe(once(html,
-      'if(mountObserver.takeRecords().length>records)hostForeign=true;',
-      'mountObserver.takeRecords();'))))
-      .rejects.toThrow('a disconnect callback leaves the next edit on the full path');
-  }
-});
-
-test('a reader moved into a shadow root is outside the full pass', async () => {
-  await page('index-8', 'development', async evaluate => {
-    const result = await evaluate(`(()=>{${host}
-      const mount=host.node('index-main'), reader=host.node('first-site');
+    const result = await evaluate(`(async()=>{${host}
+      const mount=host.node('index-main'),reader=host.node('first-site');
       const shadow=mount.attachShadow({mode:'open'});shadow.append(document.createElement('slot'),reader);
-      const before=fullPasses;
-      ${edit('index-8')};
-      return [fullPasses-before,reader.style.opacity,host.node('first-site')?.style.opacity];
+      const work=(${editDom})(()=>{${edit(fixture)}});
+      const before=[reader.style.opacity,host.node('first-site')===undefined,shadow.contains(reader)];
+      mount.append(reader);await new Promise(queueMicrotask);
+      return {work,before,returned:reader.style.opacity};
     })()`);
-    expect(result).toEqual([1,'1','0.8']);
-  }, false, { inject: 'self.fullPasses=0;', mutate: commitProbe });
+    expect(result).toEqual({work:{created:0,childLists:0},before:['1',true,true],returned:'0.8'});
+  });
 });
 
-async function viewportReaders(sizes, mutate=commitProbe) {
-  const rows = [];
-  for (const size of sizes) {
-    const fixture = 'viewport-'+size;
-    await page(fixture, 'development', async evaluate => {
-      const work = await evaluate(`(()=>{${host}
-        const mount=host.node('viewport-main'), old=host.node('viewport-row');
-        const shadow=mount.attachShadow({mode:'open'});shadow.append(document.createElement('slot'),old);
-        const before=fullPasses, start=performance.now();
-        ${edit(fixture)};
-        const full=fullPasses-before, fresh=host.node('viewport-row');
-        const {styles,sites}=${JSON.stringify(tableFor(fixture))};
-        const reader=styles[fresh.dataset.site].replace(/opacity:[^;]+;/,'opacity:0.7;');
-        let reads=0;
-        const read=Element.prototype.getAttribute;
-        Element.prototype.getAttribute=function(name){reads++;return read.call(this,name);};
-        try{host.setTokens({[fresh.dataset.site]:reader},sites);}
-        finally{Element.prototype.getAttribute=read;}
-        return {full,fast:fullPasses-before-full,reads,kept:shadow.contains(old),shadow:old.style.opacity,
-          live:[...mount.querySelectorAll('[data-testid="viewport-row"]')].map(n=>n.style.opacity),
-          ms:performance.now()-start};
-      })()`);
-      expect(work, 'the publisher replaces a light-DOM reader without writing into the shadow root')
-        .toMatchObject({full:1,fast:0,reads:0,kept:true,shadow:'1',live:Array(size).fill('0.7')});
-      rows.push({size,full:work.full,fast:work.fast,reads:work.reads,ms:work.ms});
-    }, false, { inject: 'self.fullPasses=0;', mutate });
-    for (const cold of [true,false]) {
-      await page(fixture, 'release-edited', async evaluate => {
-        expect(await evaluate(`[...document.querySelectorAll('[data-testid="viewport-row"]')].map(n=>n.style.opacity)`))
-          .toEqual(Array(size).fill('0.8'));
-      }, cold);
-    }
-  }
-  console.info('TOKEN_STYLE_VIEWPORT='+JSON.stringify(rows));
-}
-
-test('a full pass rebuilds the light-DOM readers of viewport ranges', async () => {
-  await viewportReaders([8,64,512]);
-  await expect(viewportReaders([8],html=>commitProbe(once(html,
-    'if(hostFullStyle&&parent._slots)return viewportMounted(parent);',''))))
-    .rejects.toThrow('the publisher replaces a light-DOM reader without writing into the shadow root');
-}, 30000);
-
-test('a pending 5,000-node foreign insertion costs one full pass', async () => {
+test('an edit leaves an unrelated 5,000-node subtree mounted', async () => {
   await page(64, 'development', async evaluate => {
     const work = await evaluate(`(()=>{${host}
-      const subtree=document.createElement('section'), mount=host.node('starter');
+      const subtree=document.createElement('section'),mount=host.node('starter');
       for(let i=0;i<5000;i++)subtree.append(document.createElement('div'));
-      const before=fullPasses;
       mount.append(subtree);
-      const first=(${countEdit})(()=>{${edit(64)}});
-      const after=fullPasses;
-      const {styles,sites}=${JSON.stringify(tableFor(64))};
-      const button=host.node('starter-primary');
-      styles[button.dataset.site]=styles[button.dataset.site].replace(/opacity:[^;]+;/, 'opacity:0.7;');
-      const next=(${countEdit})(()=>host.setTokens(styles,sites));
-      return {first,next,foreign:after-before,clean:fullPasses-after,children:subtree.childElementCount,
-        detached:!subtree.isConnected,opacity:button.style.opacity};
+      const work=(${editDom})(()=>{${edit(64)}});
+      return {...work,kept:subtree.parentNode===mount,children:subtree.childElementCount,
+        opacity:host.node('starter-primary').style.opacity};
     })()`);
-    console.info('TOKEN_STYLE_FOREIGN='+JSON.stringify(work));
-    expect(work).toMatchObject({foreign:1,clean:0,children:5000,detached:true,opacity:'0.7'});
-    expect(work.first.visits).toBe(64);
-    law([work.next]);
-  }, false, { inject: 'self.fullPasses=0;', mutate: commitProbe });
+    expect(work).toEqual({created:0,childLists:0,kept:true,children:5000,opacity:'0.8'});
+  });
 });
-
-test('the next full pass drops readers left by removing a 10,000-row list', async () => {
-  const fixture = 'index-10000';
-  await page(fixture, 'development', async evaluate => {
-    const counts = await evaluate(`(async()=>{${host}
-      const toggle=host.node('toggle'), click=()=>toggle.click();
-      const empty=probe.size(), start=performance.now();
-      click();await new Promise(queueMicrotask);const mounted=probe.size();
-      click();await new Promise(queueMicrotask);const removed=probe.size();
-      host.node('index-main').append(document.createElement('aside'));
-      ${edit(fixture)};
-      return {empty,mounted,removed,settled:probe.size(),ms:performance.now()-start};
-    })()`);
-    console.info('TOKEN_STYLE_REMOVED='+JSON.stringify(counts));
-    expect(counts.mounted-counts.empty).toBe(10001);
-    expect(counts.removed).toBe(counts.mounted);
-    expect(counts.settled).toBe(counts.empty);
-  }, false, { mutate: probe });
-}, 30000);
 
 test('awaited standalone root height edit reaches the release viewport height', async () => {
   const fixture = 'root-height';
@@ -619,12 +1035,12 @@ async function adoptedReader(mutate) {
     expect(await evaluate(firstOpacity)).toBe('1');
     expect(await evaluate(`(()=>{${host}const node=host.node('first-site');${edit(fixture)};
       return [node===host.node('first-site'),getComputedStyle(node).opacity,host.frame().at.applied];})()`))
-      .toEqual([true, '0.8', 1]);
+      .toEqual([true, '0.8', 2]);
   }, false, { inject: coldSession, mutate });
 }
 test('adopted style readers take an edit before the first turn', async () => {
   await adoptedReader();
-  await expect(adoptedReader(skipForeign))
+  await expect(adoptedReader(html=>once(html,'if(hostStamp===null){','if(false){')))
     .rejects.toThrow(/"0.8"/);
   for (const cold of [true, false]) {
     await page('index-8', 'release-edited', async evaluate => {
@@ -632,10 +1048,6 @@ test('adopted style readers take an edit before the first turn', async () => {
     }, cold);
   }
 });
-
-function skipForeign(html) {
-  return once(html, 'if(hostStyleDirty()){', 'if(false){');
-}
 
 async function reusedReader(mutate=probe) {
   const fixture = 'index-8';
@@ -654,183 +1066,165 @@ async function reusedReader(mutate=probe) {
 }
 test('a reused key moves its style reader to the current site', async () => {
   await reusedReader();
-  await expect(reusedReader(html=>probe(once(html,'if(old)hostDropStyle(old,node);','if(old)return;'))))
+  await expect(reusedReader(html=>probe(once(html,"if(name==='style')","if(name==='data-site'&&node.dataset.site!==undefined)continue;if(name==='style')"))))
     .rejects.toThrow('the reused node reads the edited new site');
   await page('index-8', 'release-edited', async evaluate => {
     expect(await evaluate(`getComputedStyle(document.querySelector('[data-testid=second-site]')).opacity`)).toBe('0.6');
   });
 });
 
-async function clonedReader(mutate) {
+test('a foreign clone acquires ownership only through an ordinary patch', async () => {
   const fixture = 'index-8';
   await page(fixture, 'development', async evaluate => {
     const result = await evaluate(`(()=>{${host}
-      const mount=host.node('index-main'),before=host.node('first-site'),clone=before.cloneNode(true);
-      const at=host.frame().at.applied;
-      mount.replaceChildren(clone);
+      const reader=host.node('first-site'),clone=reader.cloneNode(true);
+      reader.replaceWith(clone);
       ${edit(fixture)};
-      return [host.node('first-site')===clone,before.style.opacity,clone.style.opacity,host.frame().at.applied-at];
+      const before=[clone.isConnected,reader.style.opacity,clone.style.opacity];
+      host.node('toggle').click();
+      return {before,after:[host.node('first-site')===clone,clone.style.opacity]};
     })()`);
-    expect(result, 'the mounted clone receives the edit').toEqual([true, '1', '0.8', 1]);
-  }, false, { mutate });
-}
-test('replacing a mounted row with its clone preserves the next style edit', async () => {
-  await clonedReader();
-  await expect(clonedReader(skipForeign))
-    .rejects.toThrow('the mounted clone receives the edit');
-  await page('index-8', 'release-edited', async evaluate => {
-    expect(await evaluate(firstOpacity)).toBe('0.8');
+    expect(result).toEqual({before:[true,'1','1'],after:[true,'0.8']});
   });
 });
 
-async function replacedReaders(mutate=probe) {
-  const fixture = 'index-8';
+async function hideSubtree(size, mutate) {
+  const fixture = 'index-'+size;
   await page(fixture, 'development', async evaluate => {
-    const result = await evaluate(`(async()=>{${host}
-      const [root]=probe.view(), subtree=root.children.find(row=>row.attrs['data-testid']==='subtree');
-      const replace=()=>{host.node('subtree').textContent='Replacement';};
-      const restore=()=>probe.patch([{...root,children:root.children.map(row=>row===subtree?{...row,children:[...row.children]}:row)}]);
-      const initial=probe.size();
-      const toggle=host.node('toggle');
-      for(let i=0;i<1000;i++){
-        toggle.click();toggle.click();
-        await new Promise(queueMicrotask);
-      }
-      const entries=probe.size();
-      const before=host.node('index-row-0');
-      replace();
-      ${edit(fixture)};
-      const detached=before.style.paddingTop;
-      restore();
-      return {initial,entries,settled:probe.size(),detached,live:host.node('index-row-0').style.paddingTop};
+    const result=await evaluate(`(()=>{${host}
+      const subtree=host.node('subtree'),targets=new Set([subtree,...subtree.querySelectorAll('*')]);
+      const toggle=host.node('toggle'),query=Element.prototype.querySelectorAll;
+      let visits=0;
+      Element.prototype.querySelectorAll=function(selector){
+        const matches=query.call(this,selector);
+        visits+=[...matches].filter(node=>targets.has(node)).length;
+        return matches;
+      };
+      try{toggle.click();}
+      finally{Element.prototype.querySelectorAll=query;}
+      return {visits,shown:subtree.isConnected};
     })()`);
-    console.info('TOKEN_STYLE_TOGGLES='+JSON.stringify(result));
-    expect(result.entries, 'the reader index stays bounded across replacements').toBeLessThanOrEqual(2 * result.initial);
-    expect(result.detached).toBe('2px');
-    expect(result.live).toBe('4px');
-  }, false, { mutate });
+    expect(result, 'hiding visits no removed style descendants').toEqual({visits:0,shown:false});
+  }, false, {mutate});
 }
-test('publisher toggles cannot retain a growing set of detached style readers', async () => {
-  await replacedReaders();
-  await expect(replacedReaders(html=>probe(once(html,'function hostPruneStyle(){','function hostPruneStyle(){hostCredits=0;return;'))))
-    .rejects.toThrow('the reader index stays bounded across replacements');
-}, 30000);
 
-async function hiddenReaders(sizes, mutate) {
-  const costs = [];
-  const measure = html=>once(probe(mutate?mutate(html):html), 'function hostWrite(records,write){',
-    'self.removalWrites=0;function hostWrite(records,write){if(hostPatching)removalWrites++;');
-  for (const size of sizes) {
-    const fixture = 'index-'+size;
-    await page(fixture, 'development', async evaluate => {
-      const result = await evaluate(`(()=>{${host}
-        const subtree=host.node('subtree'),targets=new Set([subtree,...subtree.querySelectorAll('*')]);
-        const getter=Object.getOwnPropertyDescriptor(HTMLElement.prototype,'dataset');
-        let visits=0,drains=0;Object.defineProperty(HTMLElement.prototype,'dataset',{...getter,get(){
-          const data=getter.get.call(this);
-          return targets.has(this)?new Proxy(data,{get(target,key){
-            if(key==='site')visits++;
-            return Reflect.get(target,key,target);
-          }}):data;
-        }});
-        const takeRecords=MutationObserver.prototype.takeRecords;
-        MutationObserver.prototype.takeRecords=function(){
-          if(this===probe.observer)drains++;
-          return takeRecords.call(this);
-        };
-        const start=performance.now();
-        removalWrites=0;
-        try {host.node('toggle').click();}
-        finally {
-          MutationObserver.prototype.takeRecords=takeRecords;
-          Object.defineProperty(HTMLElement.prototype,'dataset',getter);
-        }
-        return {visits,drains,writes:removalWrites,ms:performance.now()-start,shown:subtree.isConnected};
-      })()`);
-      costs.push({size, ...result});
-    }, false, { mutate:measure });
-  }
-  console.info('TOKEN_STYLE_HIDE='+JSON.stringify(costs));
-  expect(costs.map(({visits,shown})=>({visits,shown})), 'hiding visits no removed style descendants')
-    .toEqual(sizes.map(()=>({visits:0,shown:false})));
-  expect(costs.filter(({drains,writes})=>writes>2||drains>2*writes+2),
-    'hiding takes at most two drains per reentrant write plus two per turn').toEqual([]);
-}
 test('hiding a subtree does not visit its style readers', async () => {
-  await hiddenReaders([8,64,512]);
-  await expect(hiddenReaders([64],html=>once(html,'for(const node of old.values())hostRemove(node);',
-    'for(const node of old.values()){for(const child of node.querySelectorAll("[data-site]"))void child.dataset.site;hostRemove(node);}')))
-    .rejects.toThrow('hiding visits no removed style descendants');
-  await expect(hiddenReaders([64],html=>once(html,'if(mountObserver.takeRecords().length>records)hostForeign=true;',
-    'if(mountObserver.takeRecords().length>records)hostForeign=true;mountObserver.takeRecords();')))
-    .rejects.toThrow('hiding takes at most two drains per reentrant write plus two per turn');
-  for (const size of [8,64,512]) {
-    const fixture = 'index-'+size;
-    await page(fixture, 'release-edited', async evaluate => {
-      expect(await evaluate(`document.querySelectorAll('[data-testid^=index-row-]').length`)).toBe(size);
-      await evaluate(`document.querySelector('[data-testid=toggle]').click()`);
-      expect(await evaluate(`document.querySelectorAll('[data-testid^=index-row-]').length`)).toBe(0);
-    });
-  }
-}, 30000);
-
-test('cold adoption reads no styles and an edit checks only its mounted readers', async () => {
-  const measure = html=>probe(once(html,'function hostCurrent(entry,node){',
-    'let readerChecks=0;function hostCurrent(entry,node){readerChecks++;'));
-  const inject = coldSession + `
-    self.styleReads=0;
-    const readStyle=Element.prototype.getAttribute;
-    Element.prototype.getAttribute=function(name){
-      if(name==='style')styleReads++;
-      return readStyle.call(this,name);
-    };
-  `;
-  const counts = [];
-  for (const size of [8,64,512]) {
-    const fixture = 'index-'+size;
-    await page(fixture,'development',async evaluate=>{
-      const result = await evaluate(`(()=>{${host}
-        const cold={entries:probe.size(),reads:styleReads,checks:probe.checks(),ms:performance.now()};
-        host.open('/');
-        const warm={entries:probe.size(),reads:styleReads,checks:probe.checks()};
-        const observer=new MutationObserver(()=>{});
-        observer.observe(document.body,{subtree:true,attributes:true,attributeFilter:['style']});
-        const start=performance.now();
-        ${edit(fixture)};
-        const writes=observer.takeRecords().length;observer.disconnect();
-        return {cold,warm,edit:{reads:styleReads-warm.reads,checks:probe.checks()-warm.checks,writes,ms:performance.now()-start}};
-      })()`);
-      counts.push({size,...result});
-      expect(result.cold).toMatchObject({entries:0,reads:0,checks:0});
-      expect(result.warm.entries).toBe(size+6);
-      expect(result.edit).toMatchObject({reads:0,checks:size+2,writes:size+2});
-    },false,{inject,mutate:measure});
-  }
-  console.info('TOKEN_STYLE_INDEX='+JSON.stringify(counts));
-}, 30000);
-
-test('a shared style edit checks each changed node-style record', async () => {
-  const read = "[...document.querySelectorAll('[data-testid^=shared-]')].map(node=>getComputedStyle(node).paddingTop)";
-  const measure = html=>once(html,'const readers=hostReaders[site];','siteLookups++;const readers=hostReaders[site];');
-  const counts=[];
-  for (const size of [8,64,512]) {
-    const fixture = 'shared-'+size;
-    await page(fixture,'development',async evaluate=>{
-      expect(await evaluate(read)).toEqual(Array(size).fill('12px'));
-      const work = await evaluate(`(()=>{${host}const start=performance.now();${edit(fixture)};
-        return {lookups:siteLookups,ms:performance.now()-start};})()`);
-      expect(await evaluate(read)).toEqual(Array(size).fill('16px'));
-      counts.push({size,...work});
-    },false,{inject:'self.siteLookups=0;',mutate:measure});
+  for (const size of sizes.slice(1)) {
+    await hideSubtree(size);
     for (const cold of [true,false]) {
-      await page(fixture,'release-edited',async evaluate=>{
-        expect(await evaluate(read)).toEqual(Array(size).fill('16px'));
+      const fixture = 'index-'+size;
+      await page(fixture, 'release-edited', async evaluate => {
+        expect(await evaluate(`document.querySelectorAll('[data-testid^=index-row-]').length`)).toBe(size);
+        if (!cold) {
+          await evaluate(`document.querySelector('[data-testid=toggle]').click()`);
+          expect(await evaluate(`document.querySelectorAll('[data-testid^=index-row-]').length`)).toBe(0);
+        }
       },cold);
     }
   }
-  console.info('TOKEN_STYLE_SHARED='+JSON.stringify(counts));
-  expect(counts.map(row=>row.lookups)).toEqual([8,64,512]);
-},30000);
+  await expect(hideSubtree(64, html=>once(html,'for(const node of old.values())node.remove();',
+    'for(const node of old.values()){node.querySelectorAll("[data-site]");node.remove();}')))
+    .rejects.toThrow('hiding visits no removed style descendants');
+}, 30000);
+
+test('adoption stamps sites without reading styles or observing changes', async () => {
+  const inject = coldSession + `
+    self.styleReads=0;self.returnObservers=0;
+    const read=Element.prototype.getAttribute,observe=MutationObserver.prototype.observe;
+    Element.prototype.getAttribute=function(name){if(name==='style')styleReads++;return read.call(this,name);};
+    MutationObserver.prototype.observe=function(node,options){
+      if(options.childList&&options.subtree&&!options.attributes)returnObservers++;
+      return observe.call(this,node,options);
+    };
+  `;
+  for (const size of sizes.slice(1)) {
+    const fixture = 'index-'+size;
+    await page(fixture,'development',async evaluate=>{
+      const result=await evaluate(`(()=>{${host}
+        const cold={styles:styleReads,observed:returnObservers,site:!!host.inspect('first-site').site};
+        host.open('/');
+        const before=returnObservers;
+        ${edit(fixture)};
+        ${edit(fixture)};
+        return {cold,before,after:returnObservers};
+      })()`);
+      expect(result).toEqual({cold:{styles:0,observed:0,site:true},before:0,after:1});
+    },false,{inject});
+  }
+}, 30000);
+
+function measurePageEdit(apply, indexed) {
+  const query = Element.prototype.querySelectorAll, set = Element.prototype.setAttribute;
+  const dataset = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'dataset');
+  let queries = 0, visits = 0, writes = 0, queryMs = 0, writeMs = 0;
+  Element.prototype.querySelectorAll = function(selector) {
+    const start = performance.now(), result = query.call(this, selector);
+    queryMs += performance.now() - start;
+    queries++;
+    visits += result.length;
+    return result;
+  };
+  Element.prototype.setAttribute = function(name, value) {
+    if (name !== 'style') return set.call(this, name, value);
+    const start = performance.now();
+    set.call(this, name, value);
+    writeMs += performance.now() - start;
+    writes++;
+  };
+  if (indexed) Object.defineProperty(HTMLElement.prototype, 'dataset', {
+    ...dataset,
+    get() {
+      return new Proxy(dataset.get.call(this), {
+        get(target, key) {
+          if (key === 'site') visits++;
+          return Reflect.get(target, key, target);
+        },
+      });
+    },
+  });
+  const start = performance.now();
+  try {
+    const dom = apply();
+    return {queries,visits,writes,queryMs,writeMs,ms:performance.now()-start,...dom};
+  } finally {
+    Element.prototype.querySelectorAll = query;
+    Element.prototype.setAttribute = set;
+    if (indexed) Object.defineProperty(HTMLElement.prototype, 'dataset', dataset);
+  }
+}
+
+test('page edit work is bounded by the selector results and changed readers', async () => {
+  const rows=[];
+  for (const size of workSizes) for (const many of [false,true]) {
+    const fixture=many?'shared-'+size:size, table=tableFor(fixture);
+    const selector=many?'[data-testid^=shared-]':'[data-testid=starter-primary]';
+    const readings=await page(fixture,'development',async evaluate=>{
+      return evaluate(`(()=>{${host}
+        document.querySelector('button').click();
+        const readers=[...document.querySelectorAll(${JSON.stringify(selector)})];
+        const mounted=document.body.querySelectorAll('[data-site]').length;
+        const {styles,sites}=${JSON.stringify(table)};
+        const original=Object.fromEntries(Object.entries(styles).map(([site,value])=>
+          [site,${many}?value.replaceAll('16px','12px'):value.replace('opacity:0.8','opacity:1')]));
+        const stages=[];
+        for(let i=0;i<9;i++) {
+          const table=i%2?original:styles;
+          stages.push((${measurePageEdit})(()=> (${editDom})(()=>host.setTokens(table,sites)),${control}));
+        }
+        return {mounted,stages,count:readers.length,
+          correct:readers.every(n=>${many}?n.style.paddingTop==='16px':n.style.opacity==='0.8')};
+      })()`);
+    });
+    expect(readings.count).toBe(many?size:1);
+    expect(readings.correct).toBe(true);
+    expect(readings.stages.map(({queries,visits,writes,created,childLists})=>[queries,visits,writes,created,childLists]))
+      .toEqual(Array(9).fill([control?0:1, !control&&many&&size>64?readings.mounted:readings.count,readings.count,0,0]));
+    const mid=field=>readings.stages.map(row=>row[field]).sort((a,b)=>a-b)[4];
+    rows.push({size,many,queries:mid('queries'),visits:mid('visits'),writes:mid('writes'),
+      created:mid('created'),ms:mid('ms'),queryMs:mid('queryMs'),writeMs:mid('writeMs')});
+  }
+  console.info((control?'INDEXED_EDIT_WORK=':'DOM_EDIT_WORK=')+JSON.stringify(rows));
+}, 30000);
 
 async function awaitedStyle(fixture, id, original, rebuilt) {
   const read = `getComputedStyle(document.querySelector('[data-testid=${id}]')).color`;

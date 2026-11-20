@@ -369,10 +369,13 @@ grow = [
   [39, "Classify drawer refusals and bound worker and resolution listener ownership across unmount and cached return."],
   [259, "Retain the published script and input roles, bind prepared paint to accepted revisions, hash the staged source, and check theme-bound readers and printed declarations."],
   [11, "Confine full style reconciliation to kept edits and keep ordinary publication on its existing patch path."],
+  [-180, "Use mounted elements to find kept style readers and remove the reader index and full patch path."],
   [67, "Select the authored-site reader only in resident development publications and share the mount decoder."],
   [196, "Verify Wasm worker exports, remove custom sections, select drawing writers, and record two awaited data checks."],
+  [19, "Cold edits run the first turn, adoption verifies server identities, and resident edits receive an explicit decision. The return observer skips leaves and retires with the mount."],
   [82, "Read earlier drawer signatures and check active data, start sections, and fixed call memory at publication."],
   [22, "Resolve a checked Forma dial in the existing web preparation and name when a paired shadow changes the installed scheme policy."],
+  [3, "Keep selected sites pending while cold adoption disagrees with server children."],
 ]
 
 [[piece]]
@@ -1334,6 +1337,7 @@ grow = [
   [4, "Claim a prepared edit at the document boundary before sending it to the browser."],
   [1, "Advance the resident receipt after the design accepts the prepared revision."],
   [17, "Read the presentation receipt in the document that accepted the edit and refuse one that left before the receipt."],
+  [52, "The browser helper binds an explicit edit decision to the writing document and answers a returning cached page after the carrier advances its receipt."],
   [42, "Read the selected node and source revision from one settled document in the browser carrier."],
   [16, "Send staged design edits through the same kept browser carrier and claim their publication after preparation."],
 ]

@@ -31,7 +31,7 @@ fn publish(app: &Path, out: &Path, before: &str, after: &str) {
             .collect();
         assert_eq!(table["styles"], serde_json::Value::Object(changes));
     }
-    publications(app, out, &source, before, after, table);
+    publications(app, out, &source, before, after, full);
 }
 
 fn publications(
@@ -70,7 +70,10 @@ fn token_edit_publications() {
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| temp.path().join("publications"));
     let starter = Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/forma-starter");
-    for count in [0, 8, 64, 512] {
+    let large = std::env::var_os("EXACT_TOKEN_EDIT_LARGE")
+        .is_some()
+        .then_some(5_000);
+    for count in [0, 8, 64, 512].into_iter().chain(large) {
         let app = temp.path().join(count.to_string());
         fs::create_dir(&app).unwrap();
         for name in ["app.json", "app.forma"] {
@@ -111,7 +114,7 @@ fn token_edit_publications() {
         let after = before.replace("opacity=1", "opacity=0.8");
         publish(&app, &dest.join(name), &before, &after);
     }
-    for count in [8, 64, 512, 10_000] {
+    for count in [8, 64, 512] {
         let name = format!("index-{count}");
         let app = temp.path().join(&name);
         fs::create_dir(&app).unwrap();
@@ -121,7 +124,7 @@ fn token_edit_publications() {
   tab home "/"
   tab away "/away"
 component App
-  state shown = {shown}
+  state shown = true
   action toggle
     shown = !shown
   view
@@ -137,7 +140,6 @@ component App
           for id in range({count}) key=id
             text `${{id}}` padding=2 testId=`index-row-${{id}}`
 "#,
-            shown = count < 10_000
         );
         let after = before
             .replace("opacity=1", "opacity=0.8")
@@ -169,7 +171,7 @@ component App
             &before.replace("opacity=1", "opacity=0.8"),
         );
     }
-    for count in [8, 64, 512] {
+    for count in [8, 64, 512].into_iter().chain(large) {
         let name = format!("shared-{count}");
         let app = temp.path().join(&name);
         fs::create_dir(&app).unwrap();
@@ -189,6 +191,76 @@ component App
             &before.replace("padding=12", "padding=16"),
         );
     }
+    let mode = temp.path().join("mode-edit");
+    fs::create_dir(&mode).unwrap();
+    fs::copy(starter.join("app.json"), mode.join("app.json")).unwrap();
+    fs::write(
+        mode.join("app.forma"),
+        "forma mode
+
+axes
+  density = compact | roomy
+
+theme
+  ink = #123456
+    when density=roomy: #abcdef
+",
+    )
+    .unwrap();
+    let source = r#"component App
+  action flip
+    setMode("density", "roomy")
+  view
+    main color="ink"
+      button "Flip" press=flip testId="flip"
+      column testId="surface" padding=12
+        text "Surface"
+      button "Open" testId="opener" opacity=1
+      column testId="panel" padding=12
+        text "Panel"
+"#;
+    publish(
+        &mode,
+        &dest.join("mode-edit"),
+        source,
+        &source
+            .replace("padding=12", "padding=16")
+            .replace("opacity=1", "opacity=0.8"),
+    );
+    let region = temp.path().join("cold-region");
+    fs::create_dir(&region).unwrap();
+    fs::copy(starter.join("app.json"), region.join("app.json")).unwrap();
+    fs::write(
+        region.join("app.contract"),
+        r#"routes nav
+  home "/" render=build
+    detail "/detail" render=request
+component App
+  state count = 1
+  action add
+    count = count + 1
+  action follow(url: string)
+    nav = go(nav, url)
+  view
+    main navigationKey=`${top(nav).id}` navigate=follow
+      if top(nav).name == "home"
+        button "Add" press=add testId="region-add"
+        for id in range(count) key=id
+          text `${id}` testId="region-row"
+        link href="/detail"
+          text "Detail"
+      else
+        text "Detail"
+"#,
+    )
+    .unwrap();
+    let result = exact_static_web::build(&Build {
+        app: region,
+        out: dest.join("cold-region/release"),
+        development: false,
+        fragment: None,
+    });
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
     let marker = temp.path().join("marker");
     fs::create_dir(&marker).unwrap();
     fs::copy(starter.join("app.json"), marker.join("app.json")).unwrap();
@@ -215,6 +287,43 @@ component App
         &dest.join("cold-counter"),
         &counter,
         &counter.replace("opacity=1", "opacity=0.8"),
+    );
+    let resource = r#"source load() as shape number[]
+  url "https://cold.example/rows"
+component App
+  resource rows = load() as shape number[] else empty()
+  view
+    main
+      text `${rows.join(",")}` opacity=1 testId="loaded"
+"#;
+    publish(
+        &cold_counter,
+        &dest.join("cold-resource"),
+        resource,
+        &resource.replace("opacity=1", "opacity=0.8"),
+    );
+    let returns = r#"routes nav
+  tab home "/"
+  tab away "/away"
+component App
+  state count = 0
+  action fill(size: number)
+    count = size
+  view
+    main navigationKey=`${top(nav).id}` testId="return-mount"
+      button press=fill(1000) testId="fill-small"
+        text "Fill"
+      button press=fill(10000) testId="fill-large"
+        text "Fill"
+      text "Held" opacity=1 testId="held"
+      for id in range(count) key=id
+        text "Reader" opacity=1 testId="fresh-leaf"
+"#;
+    publish(
+        &cold_counter,
+        &dest.join("return-leaves"),
+        returns,
+        &returns.replace("opacity=1", "opacity=0.8"),
     );
     let height = counter.replace("padding=12", "height=80");
     publish(

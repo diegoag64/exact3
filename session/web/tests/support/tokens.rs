@@ -64,8 +64,9 @@ fn a_reload_during_preparation_refuses_both_edits_on_the_replacement() {
         let mut control = Running::app("", app.path());
         assert!(control.host.send(Record::Open("/".into())).result.is_ok());
         assert!(control.host.send(record.clone()).result.is_ok());
+        let accepted = control.probe(values);
         assert_eq!(
-            control.probe(values).as_array().unwrap()[..2],
+            accepted.as_array().unwrap()[..2],
             [json!(colour), json!(opacity)]
         );
 
@@ -96,7 +97,7 @@ fn a_reload_during_preparation_refuses_both_edits_on_the_replacement() {
             );
             let shown = running.probe(values);
             if unchecked {
-                assert_eq!(shown, json!([colour, opacity, 1]));
+                assert_eq!(shown, accepted);
                 eprintln!("the missing write guard let the replacement take a refused edit");
             } else {
                 assert_eq!(shown, json!(["#1d4ed8ff", "1", 0]));

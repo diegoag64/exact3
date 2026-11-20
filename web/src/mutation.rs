@@ -332,10 +332,23 @@ pub(crate) fn script(
     };
     let runtime = crate::control_emission::parts(
         &runtime,
-        &[(
-            "adopt-rows",
-            crate::viewport_list::adopt_rows(plan, development),
-        )],
+        &[
+            (
+                "adopt-rows",
+                crate::viewport_list::adopt_rows(plan, development),
+            ),
+            (
+                "adopt-site",
+                if development {
+                    concat!(
+                        "if(node.localName!==row.tag||node.dataset.testid!==row.attrs['data-testid'])hostAdoptionAgrees=false;",
+                        "if(hostAdoptionAgrees){if(row.attrs['data-site']!==undefined)node.dataset.site=row.attrs['data-site'];}"
+                    )
+                } else {
+                    ""
+                },
+            ),
+        ],
     )?;
     let runtime = runtime.replace(
         "/*finite*/",
@@ -438,7 +451,6 @@ pub(crate) fn script(
     }
     let viewport_lists = crate::viewport_list::enabled(plan);
     let mode_sheet = census.fragment.is_some() && !census.mode_css.is_empty() && !viewport_lists;
-    let fragment_sheet = development && census.fragment.is_some() && !viewport_lists && !mode_sheet;
     if mode_sheet {
         js.push_str("const modeSheet=Array.from(r.children).findLast(n=>n.matches('style[data-exact-mode-sheet]'));");
     }
@@ -470,7 +482,6 @@ pub(crate) fn script(
     let retire_pins = if window_pins { "dropPins(node);" } else { "" };
     let drawing = plan.facts.drawings.enabled();
     let mut row_hooks = controls.rows(&format!("{retire_pins}{retire_events}"));
-    row_hooks.development = development;
     if development {
         row_hooks.attrs.insert_str(
             0,
@@ -478,14 +489,9 @@ pub(crate) fn script(
         );
     }
     if drawing {
-        let mark = if development {
-            "hostCanvases.add(node);"
-        } else {
-            ""
-        };
-        row_hooks.record.push_str(&format!(
-            "if(row.draw){{{mark}if(fresh)node.hidden=true;drawBatch.push([node,row.draw]);}}"
-        ));
+        row_hooks
+            .record
+            .push_str("if(row.draw){if(fresh)node.hidden=true;drawBatch.push([node,row.draw]);}");
     }
     row_hooks.after_patch = crate::head::patch_end(authored.unwrap_or(plan), census);
     let retained_scroll = routed && crate::route_scroll::enabled(plan);
@@ -525,15 +531,8 @@ pub(crate) fn script(
         dom
     };
     let dom = event_helpers + &dom;
-    let cached = plan.facts.binding_graph.get() || mode_sheet;
-    let dom = if cached {
-        crate::bindings::dom(&dom, mode_sheet, pins, count_scans, development)?
-    } else if development {
-        events::replace_once(
-            &dom,
-            "const old=new Map(Array.from(parent.children,n=>[n.dataset.k,n]));",
-            "const old=new Map();for(const n of parent.children){const key=n.dataset.k;old.set(hostFullStyle&&old.has(key)?Symbol():key,n);}",
-        )?
+    let dom = if plan.facts.binding_graph.get() || mode_sheet {
+        crate::bindings::dom(&dom, mode_sheet, pins, count_scans)?
     } else {
         dom
     };
@@ -544,44 +543,12 @@ pub(crate) fn script(
             "r.contains(node)&&!node._retired&&node._press?",
         )?;
         let anchor = "if(row.text!==undefined){";
-        let clear = if development {
-            "hostText(node,'')"
-        } else {
-            "node.textContent=''"
-        };
         events::replace_once(
             &dom,
             anchor,
             &format!(
-                "{anchor}if(node.firstElementChild){{for(const child of node.children)retireEvents(child);{clear};node._text=null;node._rows=null;}}"
+                "{anchor}if(node.firstElementChild){{for(const child of node.children)retireEvents(child);node.textContent='';node._text=null;node._rows=null;}}"
             ),
-        )?
-    } else {
-        dom
-    };
-    let dom = if development && !cached {
-        events::replace_once(
-            &dom,
-            "if(node.textContent!==String(row.text))node.textContent=String(row.text);",
-            "if(node.textContent!==String(row.text)||hostFullStyle&&node.firstElementChild)hostText(node,String(row.text));",
-        )?
-    } else {
-        dom
-    };
-    let dom = if development {
-        events::replace_once(
-            &dom,
-            "const fresh=!node;old.delete(row.key);",
-            "if(hostFullStyle&&node&&(node.localName!==row.tag||node.hasAttribute('is'))){old.set(Symbol(),node);node=null;}const fresh=!node;old.delete(row.key);",
-        )?
-    } else {
-        dom
-    };
-    let dom = if fragment_sheet {
-        events::replace_once(
-            &dom,
-            "let cursor=parent.firstElementChild;for(const row of rows){",
-            "let cursor=parent.firstElementChild;const hostSheet=hostFullStyle&&parent===r?r.querySelector(':scope>style'):null;if(hostSheet)for(const [key,node]of old)if(node===hostSheet){old.delete(key);break;}for(const row of rows){if(hostSheet&&cursor===hostSheet)cursor=cursor.nextElementSibling;",
         )?
     } else {
         dom
@@ -719,7 +686,7 @@ pub(crate) fn script(
         js.push_str(if routed {
             "const hostURL=()=>routeTop()[2];function hostOpen(raw){let url;try{url=routeURL(raw,true).url;}catch(error){return {Err:error};}const result=turn(()=>{nav=routeMove(hostApplied?'go':'open',nav,url);});if(result==='CommitRefused')throw turn.error;return {Ok:url};}"
         } else {
-            "const hostURL=()=>'/';function hostOpen(raw){if(raw!=='/')return {Err:{reason:'UnknownRoute',detail:raw,fix:'This app declares no routes; open /'}};if(!hostApplied)turn(()=>{});return {Ok:'/'};}"
+            "const hostURL=()=>'/';function hostOpen(raw){if(raw!=='/')return {Err:{reason:'UnknownRoute',detail:raw,fix:'This app declares no routes; open /'}};if(!hostApplied&&turn(()=>{})==='CommitRefused')throw turn.error;return {Ok:'/'};}"
         });
         js.push_str(&crate::shapes::arguments(
             plan,
@@ -727,7 +694,6 @@ pub(crate) fn script(
             crate::shapes::HOST,
         )?);
         if routed {
-            js.push_str("const hostRouteCommit=routeCommit;routeCommit=visit=>hostWrite(0,()=>hostRouteCommit(visit));");
             js.push_str("r.routeCheck.open=raw=>{const result=hostOpen(raw);if(result.Err)throw result.Err;return verdict;};");
         }
     }
@@ -745,7 +711,7 @@ pub(crate) fn script(
     let adopt = js.len();
     js.push_str("adopt(r,view());");
     if development {
-        js.push_str("hostObserveStyles();if(!globalThis.exactSessionCold)");
+        js.push_str("if(!globalThis.exactSessionCold)");
     }
     js.push_str(if platform {
         "platformFirst();r._viewportReveal?.();})();</script>"
@@ -943,28 +909,12 @@ fn host_runtime(plan: &Plan, visit: bool, census: &Census) -> Checked<String> {
     if window {
         stamp.push_str("  const stamp=rows===hostStamp?.rows&&tuple===hostStamp.mode?hostStamp:{rows,mode:tuple};\n");
     }
-    let revision = format!(
-        "  if(stamp!==hostStamp){{hostStamp=stamp;hostRows={prepared};hostAdvance();}}\n{finish}}};\n"
-    );
+    let revision =
+        format!("  if(stamp!==hostStamp){{hostStamp=stamp;hostAdvance();}}\n{finish}}};\n");
     let mut runtime = include_str!("host-dev-start.js").to_owned();
     runtime.push_str(&stamp);
     runtime.push_str(&revision);
-    let edits = include_str!("host-edit.js");
-    if plan.facts.drawings.enabled() {
-        runtime.push_str("const hostCanvases=new WeakSet(),hostOutside=records=>records.some(record=>record.type!=='attributes'||!hostCanvases.has(record.target)||!['style','width','height','hidden','aria-hidden'].includes(record.attributeName));");
-        let edits = crate::active::events::replace_once(
-            edits,
-            "new MutationObserver(()=>hostForeign=true)",
-            "new MutationObserver(records=>{hostForeign||=hostOutside(records);})",
-        )?;
-        runtime.push_str(&crate::active::events::replace_once(
-            &edits,
-            "mountObserver.takeRecords().length>0",
-            "hostOutside(mountObserver.takeRecords())",
-        )?);
-    } else {
-        runtime.push_str(edits);
-    }
+    runtime.push_str(include_str!("host-edit.js"));
     runtime.push_str(include_str!("host-dev.js"));
     runtime.push_str(selection);
     runtime.push_str(include_str!("host-dev-style.js"));

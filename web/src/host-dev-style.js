@@ -28,6 +28,7 @@
     return read(first);
   },
   inspect(id){
+    if(hostStamp===null&&!hostAdoptionAgrees)throw Error('The server children differ from the development rows; open the page first');
     const node=this.node(id),entry=node&&hostSites[node.dataset.site];
     if(!entry)throw Error('No rendered development site for '+id+'; inspect a mounted test id');
     return {file:entry.file,site:entry.site};

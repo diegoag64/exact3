@@ -33,11 +33,24 @@ function hostShiftTrace(value){
   return Object.fromEntries(Object.entries(value).map(([key,part])=>[key,hostShiftTrace(part)]));
 }
 const hostSetEdit=r.sessionHost.setTokens,hostReadInspect=r.sessionHost.inspect,hostReadTrace=r.sessionHost.styleTrace;
-r.sessionHost.setTokens=function(styles,sites){
+let hostEditReceipt;
+function hostFinishEdit(edit,accepted){
+  if(hostEditReceipt!==edit)return;
+  if(accepted)hostEditReceipt=null;
+  else location.reload();
+}
+r.sessionHost.finishEdit=hostFinishEdit;
+r.sessionHost.setTokens=function(styles,sites,edit){
   const replace=Array.isArray(sites);
   if(!replace&&!hostValidShift(sites))throw Error('Invalid development sites; reopen the page');
   hostSetEdit.call(this,styles,replace?sites:hostSites);
   if(replace)hostShifts.length=0;else hostAddShift(sites);
+  if(edit!==undefined){
+    if(hostEditReceipt===undefined)addEventListener('pageshow',event=>{
+      if(event.persisted&&hostEditReceipt!=null)self.exactSessionRestore(String(hostEditReceipt));
+    });
+    hostEditReceipt=edit;
+  }
 };
 r.sessionHost.inspect=function(id){
   const {file,site}=hostReadInspect.call(this,id);
