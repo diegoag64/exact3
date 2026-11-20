@@ -51,7 +51,7 @@ fn publication_keeps_each_surface_call_signature_beside_the_plan() {
         assert_eq!(plan.surfaces.len(), 2);
         assert_eq!(
             map.surface_signature(exact_plan::SurfacesId(0)).unwrap(),
-            [List(Box::new(row.clone()), Some(8)), Bool, Number]
+            [List(Box::new(row.clone())), Bool, Number]
         );
         assert_eq!(
             map.surface_signature(exact_plan::SurfacesId(1)).unwrap(),

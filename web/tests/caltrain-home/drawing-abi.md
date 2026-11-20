@@ -22,13 +22,16 @@ with the authored name. The signature keeps the authored names. The browser
 writer uses the same layout's offsets and storage kinds. The carrier links
 only writers reached by its layouts, including the number writer for geometry.
 
-The artifact has no imports. It exports the fixed `memory` and an immutable
-`i32` `__heap_base` aligned to eight bytes with space for the output. Its two
+The artifact has no imports or start section. It exports the fixed `memory`
+and an immutable `i32` `__heap_base` aligned to eight bytes. The heap base is
+at or beyond the end of every active data segment. The memory from that
+address holds at least 120 output bytes and the layout's fixed input, which
+includes the 24-byte frame header. Its two
 function exports are the constant `draw_layout() -> i32` and
 `draw_run(i32, i32, i32) -> i32` taking the input pointer, input length and
 output pointer. Publication verifies these exports before serving the module.
 The layout identifier covers the ABI version, ordered argument types,
-record field names and order, and list maxima. Preserve the generated
+and record field names and order. Preserve the generated
 `exact.drawer.layout` custom section until publication. The publisher
 reads each selected module once and compares the signature and the exported
 identifier with the call. It removes all custom sections, including names,
@@ -42,9 +45,10 @@ bytes containing an offset from the start of the input and a byte or element
 count. Record fields follow declaration order in consecutive cells. A list
 holds consecutive instances of its element layout. The Rust side borrows the
 input and lends out a typed slice for a list and a string slice for text.
-Each input buffer is bounded at 1 MiB. A list maximum identifies the
-checked call signature. The drawer reads the element count from the
-buffer and may receive a count greater than the declared maximum.
+Each input buffer is bounded at 1 MiB. The drawer reads the element count
+from the buffer and may receive a count greater than the declared maximum.
+Version 2 modules retain their original identifier and may serve compatible
+calls with any list maximum.
 
 The output is at most three rectangle records. Each is four little-endian
 f64s, a packed RGBA u32 and a u32 operation (0 clear, 1 fill). The exported

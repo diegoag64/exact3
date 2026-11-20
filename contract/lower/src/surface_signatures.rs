@@ -21,8 +21,8 @@ pub enum SurfaceType {
     Unit,
     /// A value that may be absent.
     Option,
-    /// A list's element type and its declared maximum, when present.
-    List(Box<Self>, Option<u32>),
+    /// A list's element type.
+    List(Box<Self>),
     /// Field names and types in declaration order.
     Record(Vec<(String, Self)>),
     /// A record held within a record field.
@@ -52,11 +52,7 @@ impl SurfaceType {
             Ty::Unit => Self::Unit,
             Ty::Option(_) => Self::Option,
             Ty::List(item) | Ty::BoundedList(item, _) if matches!(position, Position::Argument) => {
-                let max = match ty {
-                    Ty::BoundedList(_, max) => Some(*max),
-                    _ => None,
-                };
-                Self::List(Box::new(Self::checked(item, shapes, Position::Item)), max)
+                Self::List(Box::new(Self::checked(item, shapes, Position::Item)))
             }
             Ty::List(_) | Ty::BoundedList(..) => Self::NestedList,
             Ty::Record(_) if matches!(position, Position::Field) => Self::NestedRecord,

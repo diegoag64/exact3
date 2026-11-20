@@ -71,8 +71,6 @@ fn publication_refuses_a_stale_drawer_at_the_changed_field() {
              &["argument 3[].at", "call type string", "module type number"]),
             ("call", &[("line.map(selected, board,", "line.map(selected, Departure(id=\"first\", train=1, service=\"Local\", headsign=\"Alpha\", at=10000),")],
              &["argument 3", "call type record", "module type list"]),
-            ("maximum", &[("derive line = ", "state line: Station[8] = ")],
-             &["argument 1", "call list maximum 8", "module list maximum unbounded"]),
             ("nested-list", &[("surface=line.map(", "surface=([line]).map(")],
              &["argument 1[] refuses nested list"]),
             ("option", &[("line.map(selected,", "line.map(some(selected),")],
@@ -351,7 +349,40 @@ component App
 }
 
 #[test]
-fn loop_drawer_uses_the_checked_list_maximum() {
+fn one_drawer_layout_serves_calls_with_different_list_maxima() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("app");
+    let source = "component App\n  view\n    column\n      canvas surface=paint([1])\n      canvas surface=paint([1, 2])\n";
+    probe_app(&app, source);
+    compile_probe(&app, PROBE_RUN);
+    let entry = app.join("app.contract");
+    let inferred = format!("shape Spare\n  xs: number[8]\n\n{source}");
+    for development in [false, true] {
+        fs::write(&entry, source).unwrap();
+        let original = publish_probe(
+            &app,
+            &temp.path().join(format!("unbounded-{development}")),
+            development,
+        );
+        assert_eq!(original.exit_code, 0, "{:?}", original.findings);
+        fs::write(&entry, &inferred).unwrap();
+        let bounded = publish_probe(
+            &app,
+            &temp.path().join(format!("inferred-{development}")),
+            development,
+        );
+        assert_eq!(bounded.exit_code, 0, "{:?}", bounded.findings);
+        for suffix in [".wasm", ".js"] {
+            assert_eq!(
+                published_drawer(&original.result, suffix),
+                published_drawer(&bounded.result, suffix)
+            );
+        }
+    }
+}
+
+#[test]
+fn loop_drawer_uses_the_element_type_at_each_checked_list_maximum() {
     let temp = tempfile::tempdir().unwrap();
     let entry = temp.path().join("app.contract");
     let source = |max| {
@@ -373,10 +404,8 @@ fn loop_drawer_uses_the_checked_list_maximum() {
                 contract::compile_path_mapped_with_omissions(&entry, development).unwrap();
             let surface = exact_plan::SurfacesId(0);
             assert_eq!(plan.surfaces.len(), 1);
-            let checked = contract_lower::SurfaceType::List(
-                Box::new(contract_lower::SurfaceType::Number),
-                Some(max),
-            );
+            let checked =
+                contract_lower::SurfaceType::List(Box::new(contract_lower::SurfaceType::Number));
             layouts.push((
                 checked,
                 map.surface_signature(surface).unwrap().to_vec(),
@@ -392,7 +421,7 @@ fn loop_drawer_uses_the_checked_list_maximum() {
                 "development={development}"
             );
         }
-        assert_ne!(layouts[0].2.lines().next(), layouts[1].2.lines().next());
+        assert_eq!(layouts[0].2, layouts[1].2);
     }
 }
 
@@ -410,6 +439,10 @@ fn compile_probe(app: &Path, run: &str) -> Vec<u8> {
     let layout =
         exact_static_web::drawing_layout::Layout::from_contract(&app.join("app.contract"), "paint")
             .unwrap();
+    compile_probe_with_layout(app, &layout.rust(), run)
+}
+
+fn compile_probe_with_layout(app: &Path, layout: &str, run: &str) -> Vec<u8> {
     let source = app.join("drawer.rs");
     fs::write(
         &source,
@@ -419,8 +452,7 @@ fn compile_probe(app: &Path, run: &str) -> Vec<u8> {
             #[repr(C)] struct List<T>(u32, u32, core::marker::PhantomData<T>);
             #[repr(C)] #[derive(Clone, Copy)] struct Text(u32, u32);
             #[repr(transparent)] #[derive(Clone, Copy)] struct Boolean(u64);
-            {}\n#[no_mangle] pub extern \"C\" fn draw_layout() -> u32 {{ DRAW_LAYOUT }}\n{run}",
-            layout.rust()
+            {layout}\n#[no_mangle] pub extern \"C\" fn draw_layout() -> u32 {{ DRAW_LAYOUT }}\n{run}",
         ),
     )
     .unwrap();
@@ -453,6 +485,269 @@ fn compile_probe(app: &Path, run: &str) -> Vec<u8> {
 
 const PROBE_RUN: &str =
     "#[no_mangle] pub extern \"C\" fn draw_run(_: u32, _: u32, _: u32) -> u32 { 0 }";
+
+#[test]
+fn a_version_two_drawer_keeps_working_when_the_list_maximum_changes() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("app");
+    probe_app(
+        &app,
+        "component App\n  state xs: number[2] = [10]\n  view\n    canvas surface=paint(xs)\n",
+    );
+    let signature = br#"{"version":2,"args":[{"List":[{"Scalar":"Number"},1]}]}"#;
+    let id = signature_id(signature);
+    let layout = format!(
+        "const DRAW_LAYOUT: u32 = {id};\n#[unsafe(link_section = \"exact.drawer.layout\")]\nstatic DRAW_SIGNATURE: [u8; {}] = {signature:?};",
+        signature.len()
+    );
+    compile_probe_with_layout(&app, &layout, PROBE_RUN);
+    for development in [false, true] {
+        let result = publish_probe(
+            &app,
+            &temp.path().join(format!("legacy-{development}")),
+            development,
+        );
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    }
+}
+
+fn signature_id(signature: &[u8]) -> u32 {
+    use sha2::{Digest, Sha256};
+
+    let mut hash = Sha256::new();
+    hash.update(b"exact-rectangle-drawer\0");
+    hash.update(signature);
+    u32::from_le_bytes(hash.finalize()[..4].try_into().unwrap())
+}
+
+fn one_page_drawer(app: &Path, source: &str) {
+    probe_app(app, source);
+    let path = app.join("app.json");
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    manifest["web_drawers"]["paint"]["memory_pages"] = 1.into();
+    fs::write(path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+}
+
+const NUMBER_ARGS: &str = r#"[{"Scalar":"Number"}]"#;
+
+fn write_one_page_module(app: &Path, heap: u32, args: &str, sections: &str) {
+    let signature = format!(r#"{{"version":3,"args":{args}}}"#);
+    let id = signature_id(signature.as_bytes());
+    let signature = signature
+        .bytes()
+        .map(|byte| format!("\\{byte:02x}"))
+        .collect::<String>();
+    let wasm = wat::parse_str(format!(
+        r#"(module
+            (@custom "exact.drawer.layout" "{signature}")
+            (memory (export "memory") 1 1)
+            (global (export "__heap_base") i32 (i32.const {heap}))
+            (func (export "draw_layout") (result i32) i32.const {id})
+            (func (export "draw_run") (param i32 i32 i32) (result i32) i32.const 0)
+            {sections})"#
+    ))
+    .unwrap();
+    wasmparser::Validator::new().validate_all(&wasm).unwrap();
+    fs::write(app.join("drawers/paint.wasm"), wasm).unwrap();
+}
+
+#[test]
+fn publication_refuses_heap_base_below_active_data() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("app");
+    one_page_drawer(&app, NUMBER_DRAWER);
+    for (label, colour) in [
+        ("literal", r#"(data (i32.const 256) "\ff\80\40\ff")"#),
+        (
+            "computed",
+            r#"(global $base i32 (i32.const -1))
+               (data (i32.add (i32.mul (i32.sub (global.get $base) (i32.const -129))
+                                      (i32.const 2)) (i32.const 0)) "\ff\80\40\ff")"#,
+        ),
+    ] {
+        let data = format!(r#"{colour} (data (i32.const 120) "earlier") (data "passive")"#);
+        for development in [false, true] {
+            write_one_page_module(&app, 264, NUMBER_ARGS, &data);
+            let installed = temp.path().join(format!("{label}-accepted-{development}"));
+            let result = publish_probe(&app, &installed, development);
+            assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+            let document = fs::read(installed.join("index.html")).unwrap();
+
+            write_one_page_module(&app, 256, NUMBER_ARGS, &data);
+            let rejected = temp.path().join(format!("{label}-overlap-{development}"));
+            let result = publish_probe(&app, &rejected, development);
+            assert!(
+                result.exit_code != 0
+                    && result.findings.iter().any(|finding| {
+                        finding
+                            .message
+                            .contains("Drawer paint: __heap_base at byte 256")
+                            && finding.message.contains("active data end at byte 260")
+                    }),
+                "exit {}: {:?}",
+                result.exit_code,
+                result.findings
+            );
+            assert!(!rejected.exists());
+            assert_eq!(fs::read(installed.join("index.html")).unwrap(), document);
+        }
+    }
+}
+
+#[test]
+fn publication_refuses_the_drawer_start_section() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("app");
+    one_page_drawer(&app, NUMBER_DRAWER);
+    for development in [false, true] {
+        write_one_page_module(&app, 256, NUMBER_ARGS, "(func $initialize)");
+        let installed = temp.path().join(format!("accepted-{development}"));
+        let result = publish_probe(&app, &installed, development);
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        let document = fs::read(installed.join("index.html")).unwrap();
+
+        write_one_page_module(
+            &app,
+            256,
+            NUMBER_ARGS,
+            "(func $initialize) (start $initialize)",
+        );
+        let rejected = temp.path().join(format!("start-{development}"));
+        let result = publish_probe(&app, &rejected, development);
+        assert!(
+            result.exit_code != 0
+                && result.findings.iter().any(|finding| {
+                    finding.message.contains("Drawer paint:")
+                        && finding.message.contains("start section")
+                }),
+            "exit {}: {:?}",
+            result.exit_code,
+            result.findings
+        );
+        assert!(!rejected.exists());
+        assert_eq!(fs::read(installed.join("index.html")).unwrap(), document);
+    }
+}
+
+#[test]
+fn publication_requires_memory_for_one_complete_drawer_call() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("app");
+    let mut failures = Vec::new();
+    for (label, source, args, needed, refused) in [
+        ("number", NUMBER_DRAWER, NUMBER_ARGS, 152, &[120, 144][..]),
+        (
+            "no-arguments",
+            "component App\n  view\n    canvas surface=paint()\n",
+            "[]",
+            144,
+            &[120][..],
+        ),
+    ] {
+        one_page_drawer(&app, source);
+        for development in [false, true] {
+            write_one_page_module(&app, 65536 - needed, args, "");
+            let installed = temp.path().join(format!("{label}-accepted-{development}"));
+            let result = publish_probe(&app, &installed, development);
+            assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+            let document = fs::read(installed.join("index.html")).unwrap();
+            for available in refused {
+                write_one_page_module(&app, 65536 - available, args, "");
+                let rejected = temp
+                    .path()
+                    .join(format!("{label}-{available}-{development}"));
+                let result = publish_probe(&app, &rejected, development);
+                let expected = format!("needs {needed} bytes for one call, {available} available");
+                if result.exit_code == 0
+                    || !result.findings.iter().any(|finding| {
+                        finding.message.contains("Drawer paint:")
+                            && finding.message.contains(&expected)
+                    })
+                {
+                    failures.push(format!(
+                        "{label}/{development}/{available}: {:?}",
+                        result.findings
+                    ));
+                } else {
+                    assert!(!rejected.exists());
+                }
+                assert_eq!(fs::read(installed.join("index.html")).unwrap(), document);
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn a_style_edit_refuses_a_changed_drawer_until_the_page_reopens() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("app");
+    let source = "component App\n  view\n    canvas surface=paint(1) opacity=1\n";
+    let edited = "component App\n  view\n    canvas surface=paint(1) opacity=0.75\n";
+    probe_app(&app, source);
+    let original = compile_probe(&app, PROBE_RUN);
+    let replacement = compile_probe(
+        &app,
+        "#[no_mangle] pub extern \"C\" fn draw_run(_: u32, _: u32, _: u32) -> u32 { 1 }",
+    );
+    assert_ne!(original, replacement);
+    let mut metadata_only = original.clone();
+    // A custom section named x is discarded from the served module.
+    metadata_only.extend_from_slice(&[0, 2, 1, b'x']);
+    wasmparser::Validator::new()
+        .validate_all(&metadata_only)
+        .unwrap();
+    let module = app.join("drawers/paint.wasm");
+    fs::write(&module, original).unwrap();
+
+    let mut design = exact_static_web::Design::read(&app).unwrap();
+    let installed = temp.path().join("installed");
+    let start = design.publish(&installed);
+    assert_eq!(start.exit_code, 0, "{:?}", start.findings);
+    let document = fs::read(installed.join("index.html")).unwrap();
+    let drawer = published_drawer(&start.result, ".wasm")["file"]
+        .as_str()
+        .unwrap();
+    let bytes = fs::read(installed.join(drawer)).unwrap();
+    let style_only = design.prepare_source_edit(edited.to_owned()).unwrap();
+    assert_eq!(style_only.table["styles"].as_object().unwrap().len(), 1);
+    assert!(style_only.table["sites"].is_object());
+    let same_drawer_hash = style_only.table["inputs_sha256"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    drop(style_only);
+    assert_eq!(design.source(), source);
+
+    for bytes in [metadata_only, replacement] {
+        fs::write(&module, bytes).unwrap();
+        match design.prepare_source_edit(edited.to_owned()) {
+            Err(reason) => assert!(reason.contains("reopen the page"), "{reason}"),
+            Ok(kept) => panic!(
+                "style edit was kept with changed drawer input hash {}",
+                kept.table["inputs_sha256"]
+            ),
+        }
+    }
+    assert_eq!(design.source(), source);
+    assert_eq!(fs::read(installed.join("index.html")).unwrap(), document);
+    assert_eq!(fs::read(installed.join(drawer)).unwrap(), bytes);
+
+    fs::write(app.join("app.contract"), edited).unwrap();
+    let mut reopened = exact_static_web::Design::read(&app).unwrap();
+    let destination = temp.path().join("reopened");
+    let result = reopened.publish(&destination);
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    assert_ne!(
+        result.receipt.input["inputs_sha256"].as_str().unwrap(),
+        same_drawer_hash
+    );
+    let new = published_drawer(&result.result, ".wasm")["file"]
+        .as_str()
+        .unwrap();
+    assert_ne!(new, drawer);
+    assert_ne!(fs::read(destination.join(new)).unwrap(), bytes);
+}
 
 fn publish_probe(app: &Path, out: &Path, development: bool) -> exact_op::Envelope {
     exact_static_web::build(&exact_static_web::Build {

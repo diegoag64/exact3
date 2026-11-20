@@ -2,9 +2,12 @@
 use crate::drawing_layout::{Layout, SECTION};
 use std::collections::BTreeMap;
 use wasmparser::{
-    Export, ExternalKind, FuncType, FuncValidatorAllocations, Operator, OperatorsReader, Parser,
-    Payload, TypeRef, ValType, ValidPayload, Validator,
+    DataKind, DataSectionReader, Export, ExternalKind, FuncType, FuncValidatorAllocations, Global,
+    Operator, OperatorsReader, Parser, Payload, TypeRef, ValType, ValidPayload, Validator,
 };
+
+const PAGE_BYTES: u64 = 65536;
+const OUTPUT_BYTES: u64 = 120;
 
 fn parse_error(error: wasmparser::BinaryReaderError) -> String {
     format!("cannot read drawer module: {error}")
@@ -20,6 +23,7 @@ pub(super) fn check(bytes: &[u8], pages: u64, layout: &Layout) -> Result<Vec<u8>
     let mut types = Vec::new();
     let mut functions = Vec::new();
     let mut globals = Vec::new();
+    let mut data_end = 0;
     let mut exports = BTreeMap::<&str, Export<'_>>::new();
     let mut function = 0;
     let mut id = None;
@@ -89,6 +93,11 @@ pub(super) fn check(bytes: &[u8], pages: u64, layout: &Layout) -> Result<Vec<u8>
                     exports.insert(item.name, item);
                 }
             }
+            Payload::StartSection { .. } => {
+                return Err(
+                    "remove the Wasm start section; initialize the drawer in draw_run".into(),
+                );
+            }
             Payload::CodeSectionEntry(body) => {
                 if exports
                     .get("draw_layout")
@@ -99,6 +108,7 @@ pub(super) fn check(bytes: &[u8], pages: u64, layout: &Layout) -> Result<Vec<u8>
                 }
                 function += 1;
             }
+            Payload::DataSection(reader) => data_end = active_data_end(reader, &globals)?,
             Payload::CustomSection(section) => {
                 custom_sections.push(start..end);
                 if section.name() == SECTION && signature.replace(section.data()).is_some() {
@@ -134,7 +144,8 @@ pub(super) fn check(bytes: &[u8], pages: u64, layout: &Layout) -> Result<Vec<u8>
     {
         return Err("export the fixed memory as memory".into());
     }
-    let heap = "export __heap_base as an immutable i32 global aligned to 8 bytes with room for the drawing output";
+    let heap =
+        "export __heap_base as an immutable i32 global at a positive address aligned to 8 bytes";
     let base = exports
         .get("__heap_base")
         .filter(|item| item.kind == ExternalKind::Global)
@@ -143,10 +154,22 @@ pub(super) fn check(bytes: &[u8], pages: u64, layout: &Layout) -> Result<Vec<u8>
             global.ty.content_type == ValType::I32 && !global.ty.mutable && !global.ty.shared
         })
         .ok_or(heap)?;
-    constant_i32(base.init_expr.get_operators_reader())
+    let base = constant_i32(base.init_expr.get_operators_reader())
         .map_err(parse_error)?
-        .filter(|base| *base >= 8 && base % 8 == 0 && *base as u64 + 120 <= pages * 65536)
-        .ok_or(heap)?;
+        .filter(|base| *base >= 8 && base % 8 == 0)
+        .ok_or(heap)? as u64;
+    if base < data_end {
+        return Err(format!(
+            "__heap_base at byte {base} is below the active data end at byte {data_end}; move the heap base to or beyond the end of initialized data"
+        ));
+    }
+    let available = (pages * PAGE_BYTES).saturating_sub(base);
+    let needed = OUTPUT_BYTES + layout.fixed_input_bytes() as u64;
+    if available < needed {
+        return Err(format!(
+            "the drawer needs {needed} bytes for one call, {available} available after __heap_base; increase the fixed memory or lower the heap base"
+        ));
+    }
     layout.verify(signature, id.ok_or(constant)? as u32)?;
     let custom_bytes: usize = custom_sections.iter().map(|section| section.len()).sum();
     let mut served = Vec::with_capacity(bytes.len() - custom_bytes);
@@ -157,6 +180,59 @@ pub(super) fn check(bytes: &[u8], pages: u64, layout: &Layout) -> Result<Vec<u8>
     }
     served.extend_from_slice(&bytes[start..]);
     Ok(served)
+}
+
+fn active_data_end(reader: DataSectionReader<'_>, globals: &[Global<'_>]) -> Result<u64, String> {
+    let mut values = Vec::with_capacity(globals.len());
+    for global in globals {
+        let value = if global.ty.content_type == ValType::I32 && !global.ty.mutable {
+            i32_initializer(global.init_expr.get_operators_reader(), &values)
+                .map_err(parse_error)?
+        } else {
+            None
+        };
+        values.push(value);
+    }
+    let mut end = 0;
+    for segment in reader {
+        let segment = segment.map_err(parse_error)?;
+        if let DataKind::Active { offset_expr, .. } = segment.kind {
+            let offset = i32_initializer(offset_expr.get_operators_reader(), &values)
+                .map_err(parse_error)?
+                .ok_or("use a statically known i32 offset for each active data segment")?;
+            end = end.max(u64::from(offset as u32) + segment.data.len() as u64);
+        }
+    }
+    Ok(end)
+}
+
+fn i32_initializer(
+    mut ops: OperatorsReader<'_>,
+    globals: &[Option<i32>],
+) -> wasmparser::Result<Option<i32>> {
+    // The Wasm validator has checked operand types, stack depth and the final end.
+    let mut stack = Vec::new();
+    loop {
+        let value = match ops.read()? {
+            Operator::I32Const { value } => value,
+            Operator::GlobalGet { global_index } => match globals[global_index as usize] {
+                Some(value) => value,
+                None => return Ok(None),
+            },
+            op @ (Operator::I32Add | Operator::I32Sub | Operator::I32Mul) => {
+                let right: i32 = stack.pop().unwrap();
+                let left: i32 = stack.pop().unwrap();
+                match op {
+                    Operator::I32Add => left.wrapping_add(right),
+                    Operator::I32Sub => left.wrapping_sub(right),
+                    _ => left.wrapping_mul(right),
+                }
+            }
+            Operator::End => return Ok(stack.pop()),
+            _ => return Ok(None),
+        };
+        stack.push(value);
+    }
 }
 
 fn constant_i32(mut ops: OperatorsReader<'_>) -> wasmparser::Result<Option<i32>> {

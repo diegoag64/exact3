@@ -11,14 +11,26 @@ use std::{
 };
 
 const FRAME_BYTES: usize = 24;
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 pub(crate) const SECTION: &str = "exact.drawer.layout";
 
 #[derive(Serialize, Deserialize)]
 enum Shape {
     Scalar(Scalar),
     Record(Vec<(String, Scalar)>),
-    List(Box<Shape>, Option<u32>),
+    List(#[serde(deserialize_with = "read_list_item")] Box<Shape>),
+}
+
+fn read_list_item<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Box<Shape>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum ListItem {
+        Item(Box<Shape>),
+        VersionTwo(Box<Shape>, serde::de::IgnoredAny),
+    }
+    Ok(match ListItem::deserialize(input)? {
+        ListItem::Item(item) | ListItem::VersionTwo(item, _) => item,
+    })
 }
 
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
@@ -172,10 +184,11 @@ impl Shape {
         }
         let refuse = |reason| Err(format!("{at} refuses {reason}"));
         match ty {
-            SurfaceType::List(item, max) if !in_list => Ok(Self::List(
-                Box::new(Self::read(item, &format!("{at}[]"), true)?),
-                *max,
-            )),
+            SurfaceType::List(item) if !in_list => Ok(Self::List(Box::new(Self::read(
+                item,
+                &format!("{at}[]"),
+                true,
+            )?))),
             SurfaceType::Record(fields) if fields.is_empty() => refuse("empty record"),
             SurfaceType::Record(fields) => {
                 let mut mapped = BTreeMap::new();
@@ -231,7 +244,7 @@ impl Shape {
                 selected.insert(Writer::Record);
                 selected.extend(fields.iter().map(|(_, scalar)| scalar.writer()));
             }
-            Self::List(item, _) => {
+            Self::List(item) => {
                 selected.insert(Writer::List);
                 item.writers(selected);
             }
@@ -247,7 +260,7 @@ impl Shape {
                     scalar.write(js, &format!("{at}+{}", i * 8), &format!("{value}[{i}]"));
                 }
             }
-            Self::List(item, _) => {
+            Self::List(item) => {
                 write!(js, "list({at},{value},{},(at,row)=>{{", item.size()).unwrap();
                 item.write_js(js, "at", "row");
                 js.push_str("});");
@@ -276,23 +289,15 @@ impl Shape {
                 definitions.push_str("}\n");
                 format!("Arg{index}Row")
             }
-            Self::List(item, _) => format!("List<{}>", item.rust_type(index, definitions)),
+            Self::List(item) => format!("List<{}>", item.rust_type(index, definitions)),
         }
     }
 
     fn difference(&self, other: &Self, at: &str, call: &str, module: &str) -> Option<String> {
         match (self, other) {
-            (Self::List(item, max), Self::List(other_item, other_max)) => item
-                .difference(other_item, &format!("{at}[]"), call, module)
-                .or_else(|| {
-                    (max != other_max).then(|| {
-                        format!(
-                            "{at}: {call} list maximum {}, {module} list maximum {}",
-                            maximum(*max),
-                            maximum(*other_max)
-                        )
-                    })
-                }),
+            (Self::List(item), Self::List(other_item)) => {
+                item.difference(other_item, &format!("{at}[]"), call, module)
+            }
             (Self::Record(fields), Self::Record(other_fields)) => {
                 for ((name, ty), (other_name, other_ty)) in fields.iter().zip(other_fields) {
                     if name != other_name {
@@ -345,10 +350,6 @@ fn scalar_difference(
             other.kind()
         )),
     }
-}
-
-fn maximum(max: Option<u32>) -> String {
-    max.map_or_else(|| "unbounded".into(), |n| n.to_string())
 }
 
 fn unsupported(ty: &SurfaceType) -> &'static str {
@@ -451,16 +452,20 @@ impl Layout {
     }
 
     pub(crate) fn verify(&self, signature: &[u8], id: u32) -> Result<(), String> {
-        let other = serde_json::from_slice(signature)
+        let mut other: Self = serde_json::from_slice(signature)
             .map_err(|err| format!("cannot read the module's layout signature: {err}"))?;
+        let expected = if other.version == 2 {
+            // Version 2 hashed the serialized list maximum. Match its original seal.
+            other.version = VERSION;
+            signature_id(signature)
+        } else {
+            self.id()
+        };
         if let Some(diff) = self.difference(&other, "call", "module") {
             return Err(diff);
         }
-        if id != self.id() {
-            return Err(format!(
-                "layout identifier: call {}, module {id}",
-                self.id()
-            ));
+        if id != expected {
+            return Err(format!("layout identifier: call {expected}, module {id}"));
         }
         Ok(())
     }
@@ -470,10 +475,7 @@ impl Layout {
     }
 
     fn id(&self) -> u32 {
-        let mut hash = Sha256::new();
-        hash.update(b"exact-rectangle-drawer\0");
-        hash.update(self.descriptor());
-        u32::from_le_bytes(hash.finalize()[..4].try_into().unwrap())
+        signature_id(self.descriptor().as_bytes())
     }
 
     pub(crate) fn writers(&self, selected: &mut BTreeSet<Writer>) {
@@ -482,8 +484,12 @@ impl Layout {
         }
     }
 
+    pub(crate) fn fixed_input_bytes(&self) -> usize {
+        FRAME_BYTES + self.args.iter().map(Shape::size).sum::<usize>()
+    }
+
     pub(crate) fn javascript(&self, writers: &str) -> String {
-        let size = FRAME_BYTES + self.args.iter().map(Shape::size).sum::<usize>();
+        let size = self.fixed_input_bytes();
         let mut js = format!("(args,box,scale)=>packDrawing({size},({writers})=>{{number(0,box.width);number(8,box.height);number(16,scale);");
         let mut offset = FRAME_BYTES;
         for (i, shape) in self.args.iter().enumerate() {
@@ -508,4 +514,11 @@ impl Layout {
         }
         format!("{definitions}#[repr(C)]\nstruct Args {{\n{fields}}}\n")
     }
+}
+
+fn signature_id(descriptor: &[u8]) -> u32 {
+    let mut hash = Sha256::new();
+    hash.update(b"exact-rectangle-drawer\0");
+    hash.update(descriptor);
+    u32::from_le_bytes(hash.finalize()[..4].try_into().unwrap())
 }
