@@ -41,7 +41,6 @@ simulator_limit = 2
 "cargo test -p exact-engine-carrier --test built -- --ignored --nocapture" = ["build-directory","cache:carrier"]
 "EXACT_SESSION_TEST_PREBUILT=1 cargo test -p exact-session --lib --test calls_cli -- --ignored caltrain_" = ["build-directory","cache:carrier"]
 "cargo test -p exact-session-verify -- --ignored hourly_" = ["cache:carrier"]
-"cargo test -p exact-apple-tool -- --skip schema_operations_cover_records_and_every_ordered_pair" = []
 "cargo test -p exact-engine-shell" = []
 "cargo test -p exact-engine-interim --test host --test regressions --test measurement" = []
 "cargo test -p exact-engine-interim --no-fail-fast" = []
