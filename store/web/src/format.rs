@@ -137,12 +137,12 @@ pub(crate) fn kind(bytes: &[u8]) -> Result<u8, Refusal> {
     if u32_at(bytes, 12) != Some(checksum(&[head])) {
         return Err(damage("file header checksum failed"));
     }
+    // Under a checksum that holds, a kind or a byte 11 this build does not write is a
+    // later build's, never a crash's: refused as format 1, and not read as damage.
     let version = u16::from_le_bytes([head[8], head[9]]) as u32;
-    if version != 1 || (head[10] == 2 && head[11] != 12) {
+    let unit = if head[10] == 2 { 12 } else { 0 };
+    if version != 1 || !matches!(head[10], 1..=3) || head[11] != unit {
         return Err(Refusal::UnsupportedFormat { version });
-    }
-    if !matches!(head[10], 1..=3) || (head[10] != 2 && head[11] != 0) {
-        return Err(damage("invalid file kind or tear unit"));
     }
     Ok(head[10])
 }

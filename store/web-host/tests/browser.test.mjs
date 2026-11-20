@@ -318,7 +318,11 @@ test('the optional store fits its source and shipped byte ceilings, including se
   // its logs are past two thirds of a bound, and the one call tried again behind a refused
   // one cost 207 more, inside it: 14 fewer in the module and 221 in the worker. Work in
   // flight that is done when no request waits, half of it counted against the charges
-  // behind it, costs 92 more, which raises the share to 57 KiB.
+  // behind it, costs 92 more, which raises the share to 57 KiB. A header of a later build
+  // of format 1 refused as a format, an allowance asked again where the host stated none,
+  // the files handed back counted from its first figure and the one ask before a
+  // maintenance call is routed cost 100 more, in the module, inside that share
+  // (LLP 1172.026.004.000 §4; LLP 1172.026.004 §5).
   const lean = ({wasmBrotli, jsBrotli}) => {
     if (wasmBrotli + jsBrotli > 58368) throw Error('store publication exceeds its 57 KiB share');
   };

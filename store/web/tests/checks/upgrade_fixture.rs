@@ -9,8 +9,9 @@ pub type Files = BTreeMap<u32, Vec<u8>>;
 /// maintenance slices later, with part of an unpublished replacement run beside them.
 /// `merging` is that store later still: three runs, the newer two with deletes, a frozen
 /// log and a live log, and part of the unpublished run of a job that takes the frozen log
-/// and the two newest runs.
-pub const IMAGES: [&str; 3] = ["frozen", "rewriting", "merging"];
+/// and the two newest runs. `four` is that store at the most this build writes: four runs,
+/// the newer three with deletes, a frozen log and a live log.
+pub const IMAGES: [&str; 4] = ["frozen", "rewriting", "merging", "four"];
 
 pub fn directory() -> PathBuf {
     let crates = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
@@ -73,6 +74,26 @@ pub fn render(rows: &Rows) -> String {
         text.push_str(&std::format!(" {:02x}x{}\n", value[0], value.len()));
     }
     text
+}
+
+/// A file and a byte of `four` under each checksum that image alone places: in the slot
+/// the open selects, the count of logs at byte 104 and the checksum at 124; the last
+/// byte of each of the four runs' footers; and the epoch in each log's first unit.
+pub fn pinned(four: &Files) -> Vec<(u32, usize)> {
+    let word =
+        |slot: u32, at: usize| u32::from_le_bytes(four[&slot][at..at + 4].try_into().unwrap());
+    let slot = if four[&0][16..24] > four[&1][16..24] {
+        0
+    } else {
+        1
+    };
+    assert_eq!((word(slot, 36), word(slot, 104)), (4, 2));
+    let mut places = std::vec![(slot, 104), (slot, 124)];
+    for run in (0..4).map(|run| word(slot, 40 + 16 * run)) {
+        places.push((run, four[&run].len() - 1));
+    }
+    places.extend([108, 112].map(|at| (word(slot, at), 16)));
+    places
 }
 
 /// The rows every image must read as, in key order.

@@ -29,6 +29,8 @@ struct Asked {
     merges: u64,
     /// The calls refused for room: a freeze that did not begin, and commits.
     refused: u64,
+    /// The commits the figure last read did not hold and the figure then read admitted.
+    reread: u64,
     /// The allowance calls after the open's.
     asks: u64,
 }
@@ -39,9 +41,11 @@ struct Asked {
 /// host states no room: commits are accepted on the figure last read until a freeze is
 /// owed, that freeze does not begin, and three more commits are refused. Counts the
 /// freezes and the merges begun and the allowance calls. The law (W10): a call for each
-/// freeze begun, each merge begun and each refusal, and none for a commit the store
-/// accepts.
-fn fill(rows_held: u32, defect: Defect) -> Result<Asked, String> {
+/// freeze begun, each merge begun, each refusal and each commit the figure last read did
+/// not hold, and none for a commit that figure holds. Where the figure `rises`, the host
+/// states only what the store holds before one freeze in four, which reads that, and
+/// its room again behind it, so the next commit is admitted on a second reading.
+fn fill(rows_held: u32, defect: Defect, rises: bool) -> Result<Asked, String> {
     let driver = {
         let mut driver = directory(TestHost::default(), defect);
         driver.inner.options = scaled();
@@ -60,21 +64,40 @@ fn fill(rows_held: u32, defect: Defect) -> Result<Asked, String> {
         asked.merges += u64::from(now.1.is_some() && now.1 != seen.1);
         seen = now;
     };
+    let (falls, mut due) = (Cell::new(rises), 0);
     let mut maintain = |store: &mut WebStore<CountedFiles>, asked: &mut Asked| {
         serve(&disk, store, true);
+        // A call in which a freeze may begin: none is under way and nothing is handed back.
+        let idle = store.rewrite.is_none() && store.retired.is_none();
+        let freeze = idle && store.freeze_due() && store.state.frozen.is_none();
+        due += u32::from(falls.get() && freeze);
+        if falls.get() && freeze && due % 4 == 2 {
+            let holds = store.charge(store.log.end, 0, 0, false)[0];
+            driver.host.allowance.set(Some(holds));
+        }
         let more = store.maintain().map_err(|refusal| refusal.to_string())?;
+        driver.host.allowance.set(Some(ROOMY));
         note(store, asked);
         Ok::<bool, String>(more)
     };
+    let figure = |store: &WebStore<CountedFiles>| store.space().unwrap().allowance;
+    let begun = |store: &WebStore<CountedFiles>| (store.live(), store.merge.is_some());
     for from in (0..rows_held).step_by(100) {
         let mode = if from / 100 % 20 == 0 {
             Durability::Strict
         } else {
             Durability::Relaxed
         };
+        // The last commits read the host's room again, for the second part.
+        falls.set(rises && from + 400 < rows_held);
         for sent in 0.. {
+            let (read, jobs) = (figure(&store), begun(&store));
             match store.commit(&rows(from, 100), mode) {
-                Ok(()) => break,
+                Ok(()) => {
+                    let reread = figure(&store) != read && begun(&store) == jobs;
+                    asked.reread += u64::from(reread);
+                    break;
+                }
                 Err(Refusal::Busy) if sent < 4_096 => drop(maintain(&mut store, &mut asked)?),
                 Err(refusal) => return Err(format!("{from} rows: {refusal}")),
             }
@@ -87,19 +110,25 @@ fn fill(rows_held: u32, defect: Defect) -> Result<Asked, String> {
     while maintain(&mut store, &mut asked)? {}
     let law = |asked: &mut Asked| {
         asked.asks = driver.host.asks.get() - opened;
-        let law = asked.freezes + asked.merges + asked.refused;
+        let law = asked.freezes + asked.merges + asked.refused + asked.reread;
         if asked.asks == law {
             return Ok(());
         }
         Err(format!(
-            "{} allowance calls for {} commits, {} freezes, {} merges and {} refusals, where the law is {law}",
-            asked.asks, asked.commits, asked.freezes, asked.merges, asked.refused
+            "{} allowance calls for {} commits, {} freezes, {} merges, {} refusals and {} commits admitted on a second reading, where the law is {law}",
+            asked.asks, asked.commits, asked.freezes, asked.merges, asked.refused, asked.reread
         ))
     };
     law(&mut asked)?;
-    // The fixture must freeze and merge, or the law is counted over nothing.
+    if rises && asked.reread < u64::from(rows_held) / 4_000 + 1 {
+        return Err(format!(
+            "{asked:?}: too few commits were admitted on a second reading"
+        ));
+    }
+    // The fixture must freeze and merge, or the law is counted over nothing. Under a
+    // figure that rises one freeze in four takes every run, and no merge need fall due.
     let floor = u64::from(rows_held) / 400;
-    if asked.freezes < floor || (asked.merges == 0 && rows_held >= 8_000) {
+    if asked.freezes < floor || (asked.merges == 0 && rows_held >= 8_000 && !rises) {
         return Err(format!("{asked:?}: under {floor} freezes or no merge"));
     }
     driver.host.allowance.set(Some(0));
@@ -127,7 +156,8 @@ fn fill(rows_held: u32, defect: Defect) -> Result<Asked, String> {
 #[test]
 fn the_allowance_is_asked_once_for_each_freeze_and_merge_begun() {
     for rows in [1_000, 8_000] {
-        fill(rows, Defect::None).unwrap();
+        fill(rows, Defect::None, false).unwrap();
+        fill(rows, Defect::None, true).unwrap();
     }
 }
 
@@ -135,7 +165,8 @@ fn the_allowance_is_asked_once_for_each_freeze_and_merge_begun() {
 #[ignore = "hourly"]
 fn hourly_the_allowance_is_asked_once_for_each_freeze_and_merge_begun() {
     for rows in [1_000, 64_000] {
-        fill(rows, Defect::None).unwrap();
+        fill(rows, Defect::None, false).unwrap();
+        fill(rows, Defect::None, true).unwrap();
     }
 }
 
@@ -143,10 +174,15 @@ fn hourly_the_allowance_is_asked_once_for_each_freeze_and_merge_begun() {
 fn seeded_stores_that_ask_at_every_commit_or_only_at_a_refusal_are_refused() {
     for defect in [Defect::AsksEachCommit, Defect::BeginsUnasked] {
         for rows in [1_000, 8_000] {
-            let refused = fill(rows, defect).unwrap_err();
+            let refused = fill(rows, defect, false).unwrap_err();
             println!("{rows} rows: {refused}");
             assert!(refused.contains("where the law is"), "{refused}");
         }
+    }
+    for rows in [1_000, 8_000] {
+        let refused = fill(rows, Defect::AsksEachCommit, true).unwrap_err();
+        println!("{rows} rows under a figure that rises: {refused}");
+        assert!(refused.contains("where the law is"), "{refused}");
     }
 }
 
@@ -162,12 +198,17 @@ impl Owed {
     /// Twenty strict rows under a freeze owed at 4 KiB of records. With `bound`, an open
     /// may replay 8 KiB, so the next batch of ten rows runs its freeze inside the commit.
     fn new(defect: Defect, bound: bool) -> Self {
+        Self::under(defect, bound, Some(ROOMY))
+    }
+
+    /// The same store, opened under a host that states `figure`.
+    fn under(defect: Defect, bound: bool, figure: Option<u64>) -> Self {
         let mut driver = directory(TestHost::default(), defect);
         driver.inner.options.freeze_bytes = 4_096;
         if bound {
             driver.inner.options.replay_bytes = 8_192;
         }
-        driver.host.allowance.set(Some(ROOMY));
+        driver.host.allowance.set(figure);
         let disk = driver.prepare(Path::new(DIR));
         let mut store = driver.open(Path::new(DIR), 1).unwrap();
         for from in (0..20).step_by(10) {
@@ -336,4 +377,198 @@ fn a_higher_allowance_is_seen_at_the_next_freeze() {
     let refused = rises(Defect::BeginsUnasked).unwrap_err();
     println!("a store that asks only at a refusal: {refused}");
     assert!(refused.contains("where the host states more"), "{refused}");
+}
+
+/// A list of four runs with a merge between levels due on the figure last read, a freeze
+/// owed and no job in flight.
+fn full_list(defect: Defect) -> Owed {
+    let mut driver = directory(TestHost::default(), defect);
+    driver.inner.options.freeze_bytes = 4_096;
+    driver.host.allowance.set(Some(ROOMY));
+    let disk = driver.prepare(Path::new(DIR));
+    let mut store = driver.open(Path::new(DIR), 1).unwrap();
+    for run in 0..4 {
+        store
+            .commit(&rows(run * 10, 10), Durability::Strict)
+            .unwrap();
+        assert!(store.choose_job(Chosen::Flush(0)));
+        while {
+            serve(&disk, &store, true);
+            store.maintain().unwrap()
+        } {}
+    }
+    // The list is the policy's again: four runs of one level owe a merge.
+    store.chosen = false;
+    for from in [40, 50] {
+        store.commit(&rows(from, 10), Durability::Strict).unwrap();
+    }
+    serve(&disk, &store, true);
+    let jobs = store.rewrite.is_none() && store.merge.is_none() && store.retired.is_none();
+    assert!(store.runs.len() == 4 && jobs && store.freeze_due() && store.owes_work());
+    Owed {
+        driver,
+        disk,
+        store,
+        held: 60,
+    }
+}
+
+/// The host's figure falls under what the merge needs while a freeze is owed over a full
+/// list. The call asks once and decides on that figure: the merge does not begin, so the
+/// list is not waiting for one, and the freeze is taken where the figure holds the store
+/// (`holds`) and answered full where it does not. A call that answered idle there would
+/// leave the freeze owed and tell a host that paces maintenance that nothing is.
+fn falls_under_a_merge(defect: Defect, holds: bool) -> Result<(), String> {
+    let mut owed = full_list(defect);
+    let now = owed.store.charge(owed.store.log.end, 0, 0, false)[0];
+    owed.driver
+        .host
+        .allowance
+        .set(Some(if holds { now } else { 0 }));
+    let asks = owed.driver.host.asks.get();
+    let answer = owed.store.maintain();
+    let asked = owed.driver.host.asks.get() - asks;
+    let frozen = owed.store.state.frozen.is_some();
+    let wanted = if holds { Ok(true) } else { Err(Refusal::Full) };
+    if answer != wanted || frozen != holds || asked != 1 || owed.store.merge.is_some() {
+        return Err(format!(
+            "over a full list the call answered {answer:?} after {asked} allowance calls, with the freeze {} and still owed: {}",
+            if frozen { "taken" } else { "not taken" },
+            owed.store.freeze_due(),
+        ));
+    }
+    if !owed.reads() || owed.store.stopped.is_some() {
+        return Err("the handle lost a row or stopped".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_freeze_owed_over_a_full_list_is_not_hidden_by_a_merge_the_allowance_no_longer_holds() {
+    for holds in [true, false] {
+        falls_under_a_merge(Defect::None, holds).unwrap();
+    }
+}
+
+#[test]
+fn seeded_store_that_routes_on_the_figure_last_read_is_refused() {
+    for holds in [true, false] {
+        let refused = falls_under_a_merge(Defect::RoutesOnStaleFigure, holds).unwrap_err();
+        println!("a full list routed on the figure last read (the figure holds the store: {holds}): {refused}");
+        assert!(
+            refused.contains("answered Ok(false)") && refused.contains("still owed: true"),
+            "{refused}"
+        );
+    }
+}
+
+/// A host that states no allowance at the open and a figure later is asked again before
+/// the next freeze, and the freeze is held to that figure: full with no file changed
+/// under one that does not hold the store, and taken once it does. Then the figure goes
+/// absent, which is no bound, and comes back, and each is seen at the next freeze.
+fn stated_later(defect: Defect) -> Result<(), String> {
+    let mut owed = Owed::under(defect, false, None);
+    if owed.store.space().unwrap().allowance.is_some() {
+        return Err("a figure where the host stated none".into());
+    }
+    let now = owed.store.charge(owed.store.log.end, 0, 0, false)[0];
+    owed.host(now - 1);
+    owed.refused(maintained, Refusal::Full)?;
+    let next = rows(owed.held, 10);
+    owed.refused(
+        |store| store.commit(&next, Durability::Strict),
+        Refusal::Busy,
+    )?;
+    owed.host(ROOMY);
+    let mut freezes = |owed: &mut Owed, wanted: Option<u64>| {
+        let froze = owed.store.maintain() == Ok(true) && owed.store.state.frozen.is_some();
+        let figure = owed.store.space().unwrap().allowance;
+        if !froze || figure != wanted {
+            return Err(format!(
+                "a freeze under a host that states {wanted:?} was taken: {froze}, on the figure {figure:?}"
+            ));
+        }
+        for _ in 0..64 {
+            serve(&owed.disk, &owed.store, true);
+            if owed.store.maintain() == Ok(false) {
+                break;
+            }
+        }
+        let batch = rows(owed.held, 20);
+        let committed = owed.store.commit(&batch, Durability::Strict);
+        owed.held += 20;
+        if committed != Ok(()) || !owed.store.freeze_due() || !owed.reads() {
+            return Err(format!("the store did not go on: {committed:?}"));
+        }
+        Ok(())
+    };
+    freezes(&mut owed, Some(ROOMY))?;
+    owed.driver.host.allowance.set(None);
+    freezes(&mut owed, None)?;
+    let now = owed.store.charge(owed.store.log.end, 0, 0, false)[0];
+    owed.host(now - 1);
+    owed.refused(maintained, Refusal::Full)?;
+    owed.host(ROOMY);
+    freezes(&mut owed, Some(ROOMY))
+}
+
+#[test]
+fn an_allowance_absent_at_the_open_is_asked_again_and_a_freeze_is_held_to_it() {
+    stated_later(Defect::None).unwrap();
+}
+
+#[test]
+fn seeded_store_that_never_asks_a_host_that_stated_no_allowance_is_refused() {
+    let refused = stated_later(Defect::AbsentNeverAsked).unwrap_err();
+    println!("a host that stated no allowance at the open, never asked again: {refused}");
+    assert!(
+        refused.contains("changed a file") && refused.contains("stopped"),
+        "{refused}"
+    );
+}
+
+/// The files handed back before the first figure are counted from that figure: a freeze
+/// the figure holds only once the host has removed them waits for that, and is taken
+/// when it has.
+fn counts_what_was_handed_back(defect: Defect) -> Result<(), String> {
+    let mut owed = Owed::under(defect, false, None);
+    // A freeze and its flush with no file removed: the old log is the host's to remove.
+    for _ in 0..64 {
+        serve(&owed.disk, &owed.store, false);
+        if owed.store.maintain() == Ok(false) {
+            break;
+        }
+    }
+    let batch = rows(owed.held, 20);
+    owed.store.commit(&batch, Durability::Strict).unwrap();
+    owed.held += 20;
+    serve(&owed.disk, &owed.store, false);
+    let debris: u64 = (owed.store.finished().iter())
+        .filter_map(|file| owed.disk.len(*file).ok())
+        .sum();
+    assert!(debris > 0 && owed.store.freeze_due() && owed.store.state.frozen.is_none());
+    let now = owed.store.charge(owed.store.log.end, 0, 0, false)[0];
+    owed.driver.host.allowance.set(Some(now + debris - 1));
+    let waits = owed.store.maintain();
+    if waits != Ok(true) || owed.store.state.frozen.is_some() {
+        return Err(format!(
+            "a freeze the figure does not hold beside {debris} bytes handed back answered {waits:?} and was taken: {}",
+            owed.store.state.frozen.is_some()
+        ));
+    }
+    serve(&owed.disk, &owed.store, true);
+    if owed.store.maintain() != Ok(true) || owed.store.state.frozen.is_none() || !owed.reads() {
+        return Err("with the files removed the freeze was not taken".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn files_handed_back_before_the_first_figure_are_counted_from_it() {
+    counts_what_was_handed_back(Defect::None).unwrap();
+    for seed in [Defect::AbsentNeverAsked, Defect::LateFigureUncounted] {
+        let refused = counts_what_was_handed_back(seed).unwrap_err();
+        println!("files handed back before the first figure: {refused}");
+        assert!(refused.contains("was taken: true"), "{refused}");
+    }
 }

@@ -159,8 +159,15 @@ pub(crate) fn latest(
     // The seed: a slot that states more runs than this build reads is torn.
     #[cfg(test)]
     let most = [most, MAX_RUNS][usize::from(defect == Defect::ReservedRunsTorn)];
-    let a = read(files, 0, most)?;
-    let b = read(files, 1, most)?;
+    let mut read = |slot| match read(files, slot, most) {
+        // The seed: a header of a later build of format 1 is a damaged header.
+        #[cfg(test)]
+        Err(Refusal::UnsupportedFormat { version: 1 }) if defect == Defect::LaterHeaderTorn => {
+            Ok(Slot::Torn)
+        }
+        slot => slot,
+    };
+    let (a, b) = (read(0)?, read(1)?);
     use Slot::*;
     match (a, b) {
         (Valid(a), Valid(b)) if a.generation > b.generation => Ok(Some((0, a))),

@@ -317,6 +317,33 @@ fn seeded_reader_that_reads_a_reserved_count_of_runs_as_torn_opens_the_older_sto
         .all(|name| name.starts_with("a slot that names")));
 }
 
+#[test]
+fn seeded_reader_that_reads_a_later_header_as_torn_opens_the_older_store() {
+    let mut older = store(&[("r3", "1"), ("r4", "1"), ("r5", "1"), ("r6", "1")], 13);
+    older.runs.extend([8, 7, 6, 5]);
+    older.logs = [10].into();
+    older.debris.extend([2, 3, 4, 9]);
+    let older = Outcome::Store(older);
+    let named = "a manifest slot whose header states kind 4 and byte 11 of 0";
+    let failed = refuses(
+        Seed::LaterHeaderTorn,
+        &format!("{named} beside an older slot that names four"),
+        older.clone(),
+        &format!("{named} under a header checksum that fails beside an older slot that names four"),
+    );
+    let seeded = |name: &str| read_seeded(&case(name).files(), Seed::LaterHeaderTorn);
+    assert_eq!(seeded(named), cannot(Rule::NoManifest));
+    let newer = seeded(&format!("{named} beside a newer slot that names four"));
+    assert_eq!(newer, older);
+    let foreign = seeded(&format!("{named} beside a foreign slot"));
+    assert_eq!(foreign, Outcome::NotAByteStore);
+    // Seven headers, each alone and beside an older, a newer and a foreign slot.
+    assert_eq!(failed.len(), 28, "{failed:?}");
+    assert!(failed
+        .iter()
+        .all(|name| name.starts_with("a manifest slot whose header states")));
+}
+
 /// No input panics: every case's directory, cut, overwritten and spliced at random.
 #[test]
 fn no_damaged_directory_panics() {

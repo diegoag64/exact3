@@ -118,6 +118,16 @@ fn census(name: &str, image: &Image, rows: &Wanted) {
             deletes.len() == 3 && deletes[0] * deletes[1] > 0 && deletes[2] == 0,
             "three runs: {deletes:?}"
         );
+    } else if name == "four" {
+        // The most a slot of this build states: the count of logs is at byte 104, and
+        // the checksum at 124, where no other image has them.
+        let slot = &image[&store.slot];
+        let count = |at: usize| u32::from_le_bytes(slot[at..at + 4].try_into().unwrap());
+        assert_eq!((count(36), count(104)), (4, 2), "four runs and two logs");
+        assert!(
+            deletes.len() == 4 && deletes[..3].iter().all(|&run| run > 0) && deletes[3] == 0,
+            "four runs: {deletes:?}"
+        );
     } else {
         assert_eq!(deletes, [0], "one run");
     }
@@ -147,7 +157,11 @@ fn census(name: &str, image: &Image, rows: &Wanted) {
         .finished()
         .iter()
         .any(|file| image[file].get(10) == Some(&3));
-    assert_eq!(replacement, name != "frozen", "{name}");
+    assert_eq!(
+        replacement,
+        matches!(name, "rewriting" | "merging"),
+        "{name}"
+    );
 }
 
 #[test]
@@ -165,8 +179,23 @@ fn format_1_fixture_opens_reads_commits_and_maintains() {
             rows.len()
         );
     }
-    assert!(bytes < 96 * 1024, "the fixture is {bytes} bytes");
+    assert!(bytes < 112 * 1024, "the fixture is {bytes} bytes");
     println!("format 1 fixture: {bytes} bytes in all");
+}
+
+/// The image at the most this build writes is its bytes: one bit changed under any of
+/// its checksums and this build no longer reads the rows.
+#[test]
+fn a_changed_byte_of_the_fourth_image_is_not_read_as_its_rows() {
+    let (rows, four) = (fixture::rows(), fixture::files("four"));
+    let places = fixture::pinned(&four);
+    assert_eq!(places.len(), 8);
+    for (file, at) in places {
+        let mut changed = four.clone();
+        changed.get_mut(&file).unwrap()[at] ^= 1;
+        let read = opens(&changed, &rows, Defect::None);
+        assert_ne!(read, Ok(()), "file {file}, byte {at}");
+    }
 }
 
 #[test]
@@ -180,6 +209,7 @@ fn seeded_builds_do_not_read_the_fixture() {
         for name in IMAGES {
             // The flush that image resumes takes the newest of its three runs, which
             // holds no key its frozen log deletes, so that seed changes nothing there.
+            // In `four` the frozen log deletes a key of the newest run, which it takes.
             let spared = name == "merging" && defect == Defect::KeepDeleted;
             let wanted = if spared { Ok(()) } else { Err(reason) };
             assert_eq!(
@@ -202,7 +232,7 @@ fn delete(key: &str) -> Operation {
 
 /// How the fixture is written: one writer at epoch 3, a rewrite owed after any record and
 /// slices of 1,200 bytes. Returns the images and the rows they hold.
-fn written() -> ([Image; 3], Wanted) {
+fn written() -> ([Image; 4], Wanted) {
     let volume = Volume::new();
     let options = Options {
         slice_bytes: 1_200,
@@ -284,11 +314,48 @@ fn written() -> ([Image; 3], Wanted) {
     assert!(store.rewrite.as_ref().unwrap().ready().is_none());
     let merging = volume.bytes.borrow().clone();
     assert_eq!(all(&store).unwrap(), rows);
-    ([frozen, rewriting, merging], rows)
+    // The most this build writes. Two more runs above the two that job leaves, each with
+    // a delete and the first with a block of two entries; then a frozen log, whose record
+    // crosses a unit and deletes a key of the newest run, and a live log of a strict and
+    // a relaxed record, which put the rows back as they were.
+    settle(&mut store, &volume).unwrap();
+    for edits in [
+        vec![
+            put("jam", 0x6a, 150),
+            put("kiwi", 0x6b, 150),
+            delete("honey"),
+        ],
+        vec![put("lime", 0x6c, 20), delete("iris")],
+    ] {
+        commit(&mut store, Durability::Strict, edits);
+        assert!(store.choose_job(Chosen::Flush(0)));
+        settle(&mut store, &volume).unwrap();
+    }
+    assert_eq!(store.runs.len(), 4);
+    let edits = vec![
+        delete("lime"),
+        put("honey", 0x68, 70),
+        put("grape", 0x67, 4_300),
+        put("iris", 0x49, 10),
+    ];
+    commit(&mut store, Durability::Strict, edits);
+    while store.state.frozen.is_none() {
+        volume.serve(&store);
+        assert_eq!(store.maintain(), Ok(true));
+    }
+    let edits = vec![delete("jam"), delete("kiwi"), put("iris", 0x69, 30)];
+    commit(&mut store, Durability::Strict, edits);
+    commit(&mut store, Durability::Relaxed, vec![put("fig", 0x66, 50)]);
+    assert_eq!(store.runs.len(), 4);
+    let four = volume.bytes.borrow().clone();
+    assert_eq!(all(&store).unwrap(), rows);
+    ([frozen, rewriting, merging, four], rows)
 }
 
-/// Writes the fixture where `EXACT_STORE_WRITE_FIXTURE` is set, and otherwise only says so.
-/// Regenerate with
+/// Writes the images the fixture lacks where `EXACT_STORE_WRITE_FIXTURE` is set, and
+/// otherwise only says so. An image the tree holds is never written again: it is the
+/// bytes a build of format 1 wrote, and today's writer need not write them still. Write
+/// a new image with
 /// `EXACT_STORE_WRITE_FIXTURE=1 cargo test -p exact-store-web --lib write_the_format_1_fixture -- --ignored`.
 #[test]
 #[ignore = "writes the format 1 fixture when EXACT_STORE_WRITE_FIXTURE is set"]
@@ -299,16 +366,20 @@ fn write_the_format_1_fixture() {
         return;
     }
     let directory = fixture::directory();
-    let _ = std::fs::remove_dir_all(&directory);
+    assert_eq!(rows, fixture::rows(), "every image reads as the same rows");
     for (name, image) in IMAGES.iter().zip(images) {
+        if directory.join(name).exists() {
+            println!("{name}: kept as it was written");
+            continue;
+        }
         std::fs::create_dir_all(directory.join(name)).unwrap();
         for (number, bytes) in image {
             assert_eq!(fixture::decode(&fixture::encode(&bytes)), bytes);
             let text = fixture::encode(&bytes);
             std::fs::write(directory.join(name).join(number.to_string()), text).unwrap();
         }
+        println!("{name}: written");
     }
-    std::fs::write(directory.join("rows.txt"), fixture::render(&rows)).unwrap();
 }
 
 /// A reading, not a requirement: whether today's writer still writes the fixture's bytes.

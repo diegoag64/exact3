@@ -385,17 +385,6 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         #[cfg(test)]
         let owed = (owed || self.plan.is_some_and(|job| job.frozen))
             && !(self.defect == super::checks::Defect::MergeBlocksFlush && self.merge.is_some());
-        // In a full list a merge goes ahead of the next freeze, or the newest run would
-        // take every flush and grow without a bound.
-        let full =
-            self.runs.len() == MAX_RUNS && (self.merge.is_some() || self.merge_job().is_some());
-        if self.rewrite.is_none() && owed && !full && self.log.end > UNIT {
-            // The freeze is chosen and admitted on the figure the host states now.
-            self.begins();
-            if let Some(job) = self.flush_job() {
-                return self.freeze_step(job);
-            }
-        }
         if self.rewrite.is_some() {
             return self.job_step(true);
         }
@@ -405,15 +394,38 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
             to: self.runs.len(),
         };
         let pressed = self.pressed && all.to > 1;
+        // The host is asked once, before the call is routed, where a freeze or a merge
+        // may begin in it, and both are chosen and admitted on the figure it states now.
+        // A list is full of what that figure holds: a merge it no longer holds is not
+        // begun, so it does not stand ahead of the freeze that is owed.
+        let waits = all.to == MAX_RUNS && self.merge.is_some();
+        let freeze = owed && !waits && self.log.end > UNIT;
+        let merges = match &self.merge {
+            Some(merge) => pressed && merge.reserve != 0,
+            None => pressed || self.merge_job().is_some(),
+        };
+        #[cfg(test)]
+        let stale = self.merge_job().is_some();
+        if freeze || merges {
+            self.begins()?;
+        }
+        // In a full list a merge goes ahead of the next freeze, or the newest run would
+        // take every flush and grow without a bound.
+        let due = self.merge_job().is_some();
+        #[cfg(test)]
+        let due =
+            [due, stale][usize::from(self.defect == super::checks::Defect::RoutesOnStaleFigure)];
+        if freeze && !(all.to == MAX_RUNS && due) {
+            if let Some(job) = self.flush_job() {
+                return self.freeze_step(job);
+            }
+        }
         if pressed && self.merge.as_ref().is_some_and(|merge| merge.reserve != 0) {
             self.abandon();
         }
         if self.merge.is_none() {
-            // A merge is asked for on the figure the host states now: one between levels
-            // that it does not hold is not begun, and one of every run waits as a freeze.
-            if pressed || self.merge_job().is_some() {
-                self.begins();
-            }
+            // A merge between levels that the figure does not hold is not begun, and one
+            // of every run waits as a freeze.
             let job = if pressed { Some(all) } else { self.merge_job() };
             let Some(job) = job else {
                 return Ok(Slice::Idle);
@@ -602,12 +614,12 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
     }
 
     /// The one allowance call of a freeze or a merge, before it begins.
-    fn begins(&mut self) {
+    fn begins(&mut self) -> Result<(), Refusal> {
         #[cfg(test)]
         if self.defect == super::checks::Defect::BeginsUnasked {
-            return;
+            return Ok(());
         }
-        self.ask_allowance();
+        self.ask_allowance()
     }
 
     /// Where the allowance, just read, does not hold the store as it is: waiting while

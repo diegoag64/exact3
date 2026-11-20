@@ -29,9 +29,14 @@ impl<H: Host> Allowance<H::Files> for H {
     }
 }
 
+/// The host's allowance as last read. A host that states none sets no bound: nothing is
+/// reserved and no call is refused for room until a read states a figure. It is read at
+/// the open and wherever the store asks again, whatever the last answer was.
 pub(crate) struct Quota<F> {
     allowance: Option<u64>,
-    ask: Option<Rc<dyn Allowance<F>>>,
+    ask: Rc<dyn Allowance<F>>,
+    /// A figure has been stated. From the first, the files handed back are counted.
+    counted: bool,
     retired: BTreeMap<FileNumber, u64>,
     retired_bytes: u64,
 }
@@ -42,25 +47,38 @@ impl<F: FileLayer> Quota<F> {
         host: &Rc<impl Host<Files = F> + 'static>,
         finished: &[FileNumber],
     ) -> Result<Self, Refusal> {
-        let allowance = host.allowance(files);
         let mut quota = Self {
-            allowance,
-            ask: allowance.map(|_| Rc::clone(host) as Rc<dyn Allowance<F>>),
+            allowance: None,
+            ask: Rc::clone(host) as Rc<dyn Allowance<F>>,
+            counted: false,
             retired: BTreeMap::new(),
             retired_bytes: 0,
         };
-        if allowance.is_some() {
-            for &file in finished {
-                if let Some(length) = present_length(files, file)? {
-                    quota.retire(file, length);
-                }
-            }
-        }
+        quota.read(files, finished)?;
         Ok(quota)
     }
 
+    /// Reads the host's figure: one call. At the first figure stated, the `finished`
+    /// files the host still holds are counted, by a length call each.
+    fn read(&mut self, files: &mut F, finished: &[FileNumber]) -> Result<(), Refusal> {
+        let allowance = self.ask.read(files);
+        if allowance.is_some() && !self.counted {
+            // A refused length leaves the figure and the count as they were.
+            let mut held = BTreeMap::new();
+            for &file in finished {
+                if let Some(length) = present_length(files, file)? {
+                    held.insert(file, length);
+                }
+            }
+            self.retired_bytes = held.values().fold(0, |sum: u64, &b| sum.saturating_add(b));
+            (self.retired, self.counted) = (held, true);
+        }
+        self.allowance = allowance;
+        Ok(())
+    }
+
     pub(crate) fn retire(&mut self, file: FileNumber, bytes: u64) {
-        if self.allowance.is_some() {
+        if self.counted {
             self.retired.insert(file, bytes);
             self.retired_bytes = self.retired_bytes.saturating_add(bytes);
         }
@@ -185,7 +203,7 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         let Reservation { puts, max_key, .. } = reservation;
         #[cfg(test)]
         if self.defect == Defect::AsksEachCommit {
-            self.ask_allowance();
+            self.ask_allowance()?;
         }
         let unit = puts != 0;
         #[cfg(test)]
@@ -229,9 +247,15 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
 
     /// Reads the host's allowance: one call. A freeze and a merge between levels make it
     /// before they begin, and a commit only where the figure last read refuses it.
-    pub(crate) fn ask_allowance(&mut self) {
-        let ask = self.quota.ask.as_ref();
-        self.quota.allowance = ask.and_then(|ask| ask.read(self.files.get_mut()));
+    pub(crate) fn ask_allowance(&mut self) -> Result<(), Refusal> {
+        let finished = &self.requests.finished[..];
+        #[cfg(test)]
+        let finished = match self.defect {
+            Defect::AbsentNeverAsked if !self.quota.counted => return Ok(()),
+            Defect::LateFigureUncounted => &[],
+            _ => finished,
+        };
+        self.quota.read(self.files.get_mut(), finished)
     }
 
     /// Whether the allowance holds the second figure, and the first beside the debris the
@@ -247,7 +271,7 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         #[cfg(test)]
         let asked = asked || self.defect == Defect::StaleAllowance;
         if !asked {
-            self.ask_allowance();
+            self.ask_allowance()?;
         }
         if self.quota.allowance.is_none() {
             return Ok(true);

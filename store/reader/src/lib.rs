@@ -106,6 +106,9 @@ pub(crate) enum Seed {
     /// A reserved count of runs is read as torn, so the other slot decides.
     #[cfg(test)]
     ReservedRunsTorn,
+    /// A slot's header of a later build of format 1 is read as damaged, so as torn.
+    #[cfg(test)]
+    LaterHeaderTorn,
     #[cfg(test)]
     SmallerBlock,
     #[cfg(test)]
@@ -211,12 +214,17 @@ fn head(bytes: &[u8]) -> Head {
     };
     let format = u16::from_le_bytes([header[8], header[9]]);
     let (kind, unit) = (header[10], header[11]);
-    if format != FORMAT || (kind == LOG && unit != 12) {
-        Head::Unsupported(format)
-    } else if kind == LOG || (unit == 0 && matches!(kind, MANIFEST | RUN)) {
+    // Rule 4: a kind or a byte 11 no writer of this format's first build writes is a
+    // later build's, since a crash's changed byte fails the checksum above.
+    let written = match kind {
+        MANIFEST | RUN => unit == 0,
+        LOG => unit == 12,
+        _ => false,
+    };
+    if format == FORMAT && written {
         Head::Good(kind)
     } else {
-        Head::Damaged
+        Head::Unsupported(format)
     }
 }
 
@@ -290,6 +298,8 @@ fn slot(bytes: &[u8], _seed: Seed) -> Slot {
     };
     match head(bytes) {
         Head::Foreign => return Slot::Foreign,
+        #[cfg(test)]
+        Head::Unsupported(1) if _seed == Seed::LaterHeaderTorn => return Slot::Torn,
         Head::Unsupported(format) => return Slot::Refused(Outcome::Unsupported { format }),
         Head::Good(MANIFEST) if bytes.len() == SLOT => {}
         _ => return Slot::Torn,

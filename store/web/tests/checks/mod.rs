@@ -6,6 +6,7 @@ mod emptied;
 mod explorer;
 mod full;
 mod full_schedule;
+mod headers;
 mod jobs;
 mod law;
 mod levels;
@@ -118,6 +119,9 @@ pub(super) enum Defect {
     /// A slot that states a reserved count of runs is read as torn, as before the
     /// reservation: the open falls back to the other slot.
     ReservedRunsTorn,
+    /// A slot whose header holds its checksum and states a kind or a byte 11 this build
+    /// does not write is read as a damaged header, and so as torn.
+    LaterHeaderTorn,
     /// A replay that verifies each record twice and copies each entry through a scratch.
     ReplayTwice,
     /// A replay into a memtable with one of its seeds (`Rows::seeded`): 3, each entry
@@ -140,6 +144,13 @@ pub(super) enum Defect {
     /// The host is asked only where the store's own figure refuses, so a freeze and a
     /// merge begin on the figure last read.
     BeginsUnasked,
+    /// Whether a full list waits for a merge is worked out on the figure last read, so a
+    /// merge the figure just read does not hold hides the freeze that is owed.
+    RoutesOnStaleFigure,
+    /// A host that stated no allowance at the open is never asked again.
+    AbsentNeverAsked,
+    /// The files handed back before the first figure are not counted when it is stated.
+    LateFigureUncounted,
 }
 
 type Writers = Rc<RefCell<BTreeSet<Epoch>>>;

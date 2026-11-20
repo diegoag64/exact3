@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, format, vec, vec::Vec};
 
 use crate::cases_tests::{cannot, del, dir, fill, many, put, store, Cases};
 use crate::writer_tests::{
-    filter, layer, run, run_of, run_stating, shape, Entry, Files, Log, Manifest, Run,
+    filter, layer, reseal, run, run_of, run_stating, shape, Entry, Files, Log, Manifest, Run,
 };
 use crate::{Outcome, Rule, Store};
 
@@ -560,6 +560,112 @@ fn reserved(c: &mut Cases) {
             &format!("a slot that names {name}"),
             beside(slot, None),
             cannot(Rule::NoManifest),
+        );
+    }
+    let later = slot(&named[..4], &[10]);
+    later_headers(c, &beside, &later, &four(5).slot(), &older);
+}
+
+/// A file's header as a later build of format 1 might write it, under a header checksum
+/// that holds (`sealed`) or the one the file had, and a manifest's checksum that holds.
+fn headed(bytes: &[u8], kind: u8, unit: u8, sealed: bool) -> Vec<u8> {
+    let mut bytes = bytes.to_vec();
+    (bytes[10], bytes[11]) = (kind, unit);
+    if sealed {
+        reseal(&mut bytes, 0..12, 12);
+    }
+    if bytes.len() == 184 {
+        reseal(&mut bytes, 0..120, 120);
+    }
+    bytes
+}
+
+/// §4, rule 4: under a header checksum that holds, format 1 with a kind or a byte 11 this
+/// build does not write is format 1 that this reader does not read. In a slot it refuses
+/// the read whatever the other slot holds, and in a file the manifest names it refuses
+/// it too. Under a wrong header checksum the header is damaged, and a slot under a log's
+/// or a run's header is torn. A numbered file no manifest names is debris, unread.
+fn later_headers(
+    c: &mut Cases,
+    beside: &dyn Fn(Vec<u8>, Option<u64>) -> Files,
+    later: &[u8],
+    four: &[u8],
+    older: &Outcome,
+) {
+    let unsupported = Outcome::Unsupported { format: 1 };
+    for (kind, unit) in [(0, 0), (4, 0), (255, 0), (4, 12), (1, 1), (1, 12), (3, 1)] {
+        let name = format!("a manifest slot whose header states kind {kind} and byte 11 of {unit}");
+        let slot = headed(later, kind, unit, true);
+        for (place, generation) in [
+            ("", None),
+            (" beside an older slot that names four", Some(5)),
+            (" beside a newer slot that names four", Some(7)),
+        ] {
+            let files = beside(slot.clone(), generation);
+            c.add(&format!("{name}{place}"), files, unsupported.clone());
+        }
+        let mut foreign = beside(slot, None);
+        foreign.insert(1, b"another file".to_vec());
+        let beside_foreign = format!("{name} beside a foreign slot");
+        c.add(&beside_foreign, foreign, unsupported.clone());
+        let name = format!("{name} under a header checksum that fails");
+        let slot = headed(later, kind, unit, false);
+        c.add(
+            &format!("{name} beside an older slot that names four"),
+            beside(slot.clone(), Some(5)),
+            older.clone(),
+        );
+        c.add(&name, beside(slot, None), cannot(Rule::NoManifest));
+    }
+    for (kind, unit, name) in [(2, 12, "a log's header"), (3, 0, "a run's header")] {
+        c.add(
+            &format!("a manifest slot under {name} beside an older slot that names four"),
+            beside(headed(later, kind, unit, true), Some(5)),
+            older.clone(),
+        );
+    }
+    // The store of four runs alone: runs 8 to 5 under log 10, and file 9 that it does
+    // not name.
+    let store = beside(four.to_vec(), None);
+    let heads = |file: u32, kind, unit| {
+        let mut files = store.clone();
+        let bytes = headed(&files[&file], kind, unit, true);
+        files.insert(file, bytes);
+        files
+    };
+    for (kind, unit) in [(0, 0), (4, 0), (255, 0), (3, 1), (1, 1)] {
+        for (file, place) in [(8, "newest"), (5, "oldest")] {
+            c.add(
+                &format!(
+                    "the {place} named run under a header of kind {kind} and byte 11 of {unit}"
+                ),
+                heads(file, kind, unit),
+                unsupported.clone(),
+            );
+        }
+    }
+    for (kind, unit) in [(0, 0), (4, 12), (2, 13), (2, 0), (1, 12)] {
+        c.add(
+            &format!("a named log under a header of kind {kind} and byte 11 of {unit}"),
+            heads(10, kind, unit),
+            unsupported.clone(),
+        );
+    }
+    c.add(
+        "a named run under a log's header",
+        heads(8, 2, 12),
+        cannot(Rule::Header),
+    );
+    c.add(
+        "a named log under a manifest's header",
+        heads(10, 1, 0),
+        cannot(Rule::FirstUnit),
+    );
+    for (kind, unit) in [(0, 0), (4, 0), (3, 1), (2, 13)] {
+        c.add(
+            &format!("an unnamed file under a header of kind {kind} and byte 11 of {unit}"),
+            heads(9, kind, unit),
+            older.clone(),
         );
     }
 }

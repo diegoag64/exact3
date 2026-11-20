@@ -9,7 +9,8 @@ fn fixture_store(name: &str) -> Recovered {
     let (last_commit, runs, logs, debris) = match name {
         "frozen" => (6, vec![4], vec![3, 5], vec![6]),
         "rewriting" => (6, vec![4], vec![3, 5], vec![6, 7, 8]),
-        _ => (10, vec![10, 8, 6], vec![9, 11], vec![12, 13, 14]),
+        "merging" => (10, vec![10, 8, 6], vec![9, 11], vec![12, 13, 14]),
+        _ => (15, vec![20, 18, 16, 8], vec![19, 21], vec![22]),
     };
     Recovered {
         rows: fixture::rows(),
@@ -53,6 +54,18 @@ fn format_1_fixture_reads_as_its_rows_before_and_after_one_more_commit() {
             (rows, 4, last)
         );
         println!("format 1 fixture {name}: the reader reads its rows, and one more");
+    }
+}
+
+#[test]
+fn a_changed_byte_of_the_fourth_image_is_not_read_as_its_rows() {
+    let four = fixture::files("four");
+    let wanted = Outcome::Store(fixture_store("four"));
+    assert_eq!(read(&four), wanted);
+    for (file, at) in fixture::pinned(&four) {
+        let mut changed = four.clone();
+        changed.get_mut(&file).unwrap()[at] ^= 1;
+        assert_ne!(read(&changed), wanted, "file {file}, byte {at}");
     }
 }
 

@@ -9,18 +9,20 @@ use super::*;
 use format::{checksum, header};
 
 const DIR: &str = "";
-const ROLLED_BACK: &str =
-    "the open fell back to the other slot and reported a run the reserved slot names as debris";
-const NO_MANIFEST: &str = "the open read the reserved slot as torn and found no manifest";
-const OPENED: &str = "the open answered something other than the format it does not read";
+pub(super) const ROLLED_BACK: &str =
+    "the open fell back to the other slot and reported a run the refused slot names as debris";
+pub(super) const NO_MANIFEST: &str = "the open read the refused slot as torn and found no manifest";
+pub(super) const OPENED: &str =
+    "the open answered something other than the format it does not read";
 const READ: &str = "a read of the manifests was not refused as a format this build does not read";
-const DESTROYED: &str = "a destroy went ahead over a slot that states a reserved count of runs";
-const DESTROY: &str = "a destroy answered something other than the format it does not read";
+pub(super) const DESTROYED: &str = "a destroy went ahead over a slot this build does not read";
+pub(super) const DESTROY: &str =
+    "a destroy answered something other than the format it does not read";
 const CHANGED: &str = "a refused call changed a file";
 
 /// What holds the other slot beside the one that states the counts.
 #[derive(Clone, Copy, Debug)]
-enum Beside {
+pub(super) enum Beside {
     Nothing,
     /// The manifest of four runs this build's writer published, under a lower generation.
     Older,
@@ -28,17 +30,17 @@ enum Beside {
     Newer,
 }
 
-struct Stated {
-    volume: Volume,
-    before: BTreeMap<FileNumber, Vec<u8>>,
+pub(super) struct Stated {
+    pub(super) volume: Volume,
+    pub(super) before: BTreeMap<FileNumber, Vec<u8>>,
     /// The four runs this build listed, newest first.
-    listed: Vec<FileNumber>,
+    pub(super) listed: Vec<FileNumber>,
     /// The runs only the stated slot names.
-    above: Vec<FileNumber>,
+    pub(super) above: Vec<FileNumber>,
 }
 
 impl Stated {
-    fn unchanged(&self) -> Result<(), &'static str> {
+    pub(super) fn unchanged(&self) -> Result<(), &'static str> {
         let same = *self.volume.bytes.borrow() == self.before;
         same.then_some(()).ok_or(CHANGED)
     }
@@ -47,7 +49,13 @@ impl Stated {
 /// A store of four runs this build wrote, and in its other slot one that states `count`
 /// runs and `logs` logs under a checksum where those counts put it, changed by `edit`.
 /// The runs above the fourth are files the directory holds, as a later build's would be.
-fn stated(count: usize, logs: u32, beside: Beside, edit: impl FnOnce(&mut Vec<u8>)) -> Stated {
+/// A slot of four names one such run as its newest, in place of the oldest listed.
+pub(super) fn stated(
+    count: usize,
+    logs: u32,
+    beside: Beside,
+    edit: impl FnOnce(&mut Vec<u8>),
+) -> Stated {
     let (volume, store) = layered(4, 20, Options::default(), Defect::None);
     let listed = store.listed();
     drop(store);
@@ -60,12 +68,13 @@ fn stated(count: usize, logs: u32, beside: Beside, edit: impl FnOnce(&mut Vec<u8
     let mut runs: Vec<crate::run::File> = state.runs().collect();
     // Above every file the store holds, the two it asked for ahead among them.
     let free = files.keys().max().unwrap() + 1;
-    let above: Vec<FileNumber> = (free..).take(count - 4).collect();
+    let above: Vec<FileNumber> = (free..).take((count - 4).max(1)).collect();
     for &number in &above {
         let newest = files[&runs[0].number].clone();
         files.insert(number, newest);
         runs.insert(0, crate::run::File { number, ..runs[0] });
     }
+    runs.truncate(count);
     let generation = match beside {
         Beside::Newer => state.generation - 1,
         _ => state.generation + 1,
@@ -106,13 +115,13 @@ fn stated(count: usize, logs: u32, beside: Beside, edit: impl FnOnce(&mut Vec<u8
     }
 }
 
-fn directory(stated: &Stated, defect: Defect) -> WebDirectory<Volume> {
+pub(super) fn directory(stated: &Stated, defect: Defect) -> WebDirectory<Volume> {
     let mut directory = WebDirectory::new(stated.volume.clone());
     directory.defect = defect;
     directory
 }
 
-fn unsupported() -> Refusal {
+pub(super) fn unsupported() -> Refusal {
     Refusal::UnsupportedFormat { version: 1 }
 }
 
@@ -123,7 +132,10 @@ fn open_is_refused(
     beside: Beside,
     defect: Defect,
 ) -> Result<(), &'static str> {
-    let stated = stated(count, logs, beside, |_| {});
+    refuses_open(stated(count, logs, beside, |_| {}), defect)
+}
+
+pub(super) fn refuses_open(stated: Stated, defect: Defect) -> Result<(), &'static str> {
     let directory = directory(&stated, defect);
     match directory.open(Path::new(DIR), 1) {
         Err(refusal) if refusal == unsupported() => {}
@@ -153,7 +165,10 @@ fn destroy_is_refused(
     beside: Beside,
     defect: Defect,
 ) -> Result<(), &'static str> {
-    let stated = stated(count, logs, beside, |_| {});
+    refuses_destroy(stated(count, logs, beside, |_| {}), defect)
+}
+
+pub(super) fn refuses_destroy(stated: Stated, defect: Defect) -> Result<(), &'static str> {
     match directory(&stated, defect).destroy_checked(Path::new(DIR)) {
         Err(refusal) if refusal == unsupported() => {}
         Ok(_) => return Err(DESTROYED),
@@ -162,7 +177,7 @@ fn destroy_is_refused(
     stated.unchanged()
 }
 
-const PLACES: [Beside; 3] = [Beside::Nothing, Beside::Older, Beside::Newer];
+pub(super) const PLACES: [Beside; 3] = [Beside::Nothing, Beside::Older, Beside::Newer];
 
 #[test]
 fn a_reserved_count_of_runs_refuses_the_open_and_the_destroy_whatever_the_other_slot_holds() {
@@ -218,7 +233,7 @@ fn seeded_store_that_reads_a_reserved_count_of_runs_as_torn_is_refused() {
 
 /// What an open answers over a slot that is torn: the runs it lists and the files it
 /// reports as debris, or its refusal.
-fn torn(
+pub(super) fn torn(
     count: usize,
     logs: u32,
     beside: Beside,
