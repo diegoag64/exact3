@@ -353,6 +353,13 @@ grow = [
   [17, "Start the selected drawing modules beside the carrier, pass their compiled modules to the worker, and attach the launcher at the accepted-turn template."],
   [-1, "Write the drawing launcher without line separators."],
   [-15, "Share the cold-region loader's call site and let an owned temporary directory handle staging and cleanup for concurrent publications."],
+  [101, "Time development edit compilation, plan and script comparison, and each route boot and projection with their work counts."],
+  [453, "Keep eligible fixed paint declaration positions and prove a compiled style delta before booting a route."],
+  [150, "Prove fixed paint-token readers and their provenance alongside direct paint literals."],
+  [26, "Keep paint records staged until acceptance and measure the plans admitted before route selection."],
+  [31, "Use the preflight plan and source map for development publication and its diagnostics."],
+  [119, "Carry one source displacement and resolve it at the development reader instead of rebuilding and transporting the site table."],
+  [18, "Link the range reader only into resident session publications and keep ordinary development bytes within their existing budgets."],
   [90, "Reserve visit IDs for saved router operands, write positional owned rows with changed-row rollback, and select the compiled fallback root from the route table. Includes 10 formatting lines."],
   [141, "Bound worker ownership and recovery, validate fixed drawing memory, and select drawing for independently loaded routes."],
   [115, "Keep cold and live split panes in agreement and scope activation, modal blocking and saved scrolling to their visits."],
@@ -360,6 +367,7 @@ grow = [
   [152, "Rebuild the development reader index from the live light DOM, distinguish extra records from reentrant DOM writes, and keep drawing and fragment presentation ownership. The merge accounts for one additional line."],
   [117, "Follow private initializer inputs, recover a matching arrival row under its new id, and identify kept positions by declared routes, slot names and bounded types."],
   [39, "Classify drawer refusals and bound worker and resolution listener ownership across unmount and cached return."],
+  [259, "Retain the published script and input roles, bind prepared paint to accepted revisions, hash the staged source, and check theme-bound readers and printed declarations."],
   [11, "Confine full style reconciliation to kept edits and keep ordinary publication on its existing patch path."],
   [196, "Verify Wasm worker exports, remove custom sections, select drawing writers, and record two awaited data checks."],
 ]
@@ -653,6 +661,8 @@ grow = [
   [662, "Run authored tests in isolated sessions, index typed faults by URL prefix and source, and deliver them through the journaled door before transport."],
   [8, "Expose the old literal span while keeping existing typed edit callers on their existing return type."],
   [56, "Keep the resident alive through its close reply and stop a stalled writer after one bounded wait."],
+  [99, "Check the captured candidate once, preserve its diagnostic range, and journal it after source adoption."],
+  [247, "Coalesce contiguous opacity requests at session ingress, preserve other operations as barriers, and stage the source before requesting document adoption."],
   [83, "The hosted checkpoint retains an optional reply cursor and adopts a verified replay at one commit point."],
   [189, "The owner drains generation-tagged carrier notices and checkpoints delivered progress."],
   [29, "Admit carrier answers into revocable ticket slots and post one wake for queued notices."],
@@ -662,6 +672,7 @@ grow = [
   [15, "Compare all recorded request data and report whether scoped replay verified text."],
   [-8, "Route every opted-in checkpoint through scoped replay and delete the legacy scope reset."],
   [47, "Index the scoped request journal and remember HTTP work from carrier wakes."],
+  [13, "Resolve the app directory once at session startup so hosted edits and provenance use the same paths."],
 ]
 # +4 (alist1) buys `scroll --to <px>` (session/src/cli.rs).
 ceiling = 5202 # 3897: +15 records the app once for engine edits, hosts and board copies; +5 retains the named refusal for an unregistered host. Includes the qualified 516 lines for handles and stages.
@@ -755,6 +766,9 @@ grow = [
   [41, "Build records carry optional publication details and step reasons on the carrier side of the device listener boundary."],
   [24, "Carry separate open, reinstall, and live plan observations beside the build decisions"],
   [8, "Report the edit preimage, flag selections, and the applied revision of an in-place plan replacement."],
+  [22, "Pass one checked source and mapped compilation through the in-place carrier."],
+  [19, "Count the development logger moved here from the web publisher."],
+  [18, "Carry the publication claim and share the superseded refusal on the hosted edit path."],
   [23, "An opt-in local replay scope carries the journal prefix and candidate observations."],
   [3, "The local carrier door can bind and wake the resident owner."],
   [1, "A replay cursor names an outstanding app call before reconstruction."],
@@ -1296,6 +1310,13 @@ grow = [
   [-31, "Move source-range delimiting to the shared build-record type."],
   [3, "Declare the optional publication details and step reasons unused by web receipts."],
   [6, "Bind kept browser edits to the document that opened the session and refuse replacement documents."],
+  [22, "Time locating the edited source literal and serializing the development edit carrier."],
+  [-6, "Reuse the development launch publication as the accepted source-edit baseline."],
+  [3, "Accept the checked token publication only after the browser takes it."],
+  [2, "Locate a typed source literal once and preserve its original refusal."],
+  [30, "Use the checked candidate for a resident typed edit and accept it only after the document takes it."],
+  [4, "Claim a prepared edit at the document boundary before sending it to the browser."],
+  [1, "Advance the resident receipt after the design accepts the prepared revision."],
   [17, "Read the presentation receipt in the document that accepted the edit and refuse one that left before the receipt."],
 ]
 # +29: shared launch entry and revisions of the page's held source and design.

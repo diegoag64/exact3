@@ -12,6 +12,7 @@ url = "2"
 exact-location = { path = "../location" }
 contract = { path = "../contract/cli" }
 contract-lower = { path = "../contract/lower" }
+contract-syntax = { path = "../contract/syntax" }
 exact-forma = { path = "../forma" }
 exact-diag = { path = "../diag" }
 exact-op = { path = "../cli/op" }

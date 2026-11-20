@@ -1,13 +1,36 @@
 use exact_static_web::{Build, Design};
 use std::{fs, path::Path};
 
+#[path = "paint_edits/ranges.rs"]
+mod ranges;
+
 fn publish(app: &Path, out: &Path, before: &str, after: &str) {
     let source = app.join("app.contract");
     fs::write(&source, before).unwrap();
+    let oracle = Design::read(app).unwrap();
+    let old = oracle.prepare_source(before).unwrap();
+    let full = oracle.prepare_source(after).unwrap();
     let mut design = Design::read(app).unwrap();
+    let launched = design.publish(&out.join("development"));
+    assert_eq!(launched.exit_code, 0, "{:?}", launched.findings);
     let table = design
         .prepare_source(after)
         .unwrap_or_else(|error| panic!("{}: {error}", out.display()));
+    assert_eq!(
+        ranges::sites_after(&old["sites"], &table["sites"]),
+        full["sites"]
+    );
+    assert_eq!(table["inputs_sha256"], full["inputs_sha256"]);
+    if table["styles"] != full["styles"] {
+        let changes: serde_json::Map<_, _> = full["styles"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .filter(|(site, value)| old["styles"].get(*site) != Some(*value))
+            .map(|(site, value)| (site.clone(), value.clone()))
+            .collect();
+        assert_eq!(table["styles"], serde_json::Value::Object(changes));
+    }
     publications(app, out, &source, before, after, table);
 }
 
@@ -25,6 +48,9 @@ fn publications(
         ("release", false, before),
         ("release-edited", false, after),
     ] {
+        if path == "development" && out.join(path).is_dir() {
+            continue;
+        }
         fs::write(input, text).unwrap();
         let answer = exact_static_web::build(&Build {
             app: app.into(),

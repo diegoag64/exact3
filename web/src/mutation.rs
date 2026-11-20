@@ -630,6 +630,10 @@ pub(crate) fn script(
             js.push_str(&format!("const routeFrame=r.routeCheck.frame;r.routeCheck.frame=()=>({{...routeFrame(),detail:resources[{detail}].value}});"));
         }
     }
+    if census.refusals.is_empty() && instances {
+        let authored = authored.unwrap_or(plan);
+        view = crate::routes::instances(plan, authored, &mut head, view, &mut js, census)?;
+    }
     let mut tail_remove = None;
     if !crate::projection::nodes::controlled(plan)
         && crate::routes::joined(plan)
@@ -642,6 +646,7 @@ pub(crate) fn script(
         tail_remove = Some(js.len());
         js.push_str(REMOVE);
     }
+    let mut edit_tables = None;
     if development {
         let targets = serde_json::json!([
             plan.resources
@@ -658,7 +663,7 @@ pub(crate) fn script(
             .map(|id| plan.str(plan.slots[*id as usize].name))
             .collect::<Vec<_>>();
         let state_schema = exact_runner::runner::persist::state_schema(plan)?;
-        let (sites, styles) = if census.shadow_edit.is_some() {
+        let (sites, styles) = if census.edit_only {
             ("[]".into(), "{}".into())
         } else {
             (
@@ -671,7 +676,7 @@ pub(crate) fn script(
             )
         };
         js.push_str(&format!(
-            "const hostSlots={},hostTargets={targets},hostStateSchema={state_schema:?};let hostSites={sites};",
+            "const hostSlots={},hostTargets={targets},hostStateSchema={state_schema:?};",
             serde_json::to_string(&held)
                 .unwrap()
                 .replace('<', "\\u003c"),
@@ -680,7 +685,11 @@ pub(crate) fn script(
             .bindings
             .iter()
             .any(|b| crate::resource::shadow_binding(&b));
-        js.push_str(&format!("const hostStyles={styles};"));
+        let start = js.len();
+        js.push_str(&format!("let hostSites={sites};const hostStyles={styles};"));
+        if census.edit_scripts.is_some() {
+            edit_tables = Some(start..js.len());
+        }
         let css_names: std::collections::BTreeMap<_, _> = crate::projection::STYLES
             .iter()
             .filter(|(id, ..)| uses_shadow || *id != exact_kernel::StyleId::BoxShadow)
@@ -746,10 +755,6 @@ pub(crate) fn script(
     let tail_length = js.len();
     page.viewport_activation = platform;
     census.handler_count(plan, census.emitted_handlers - emitted_start)?;
-    if census.refusals.is_empty() && instances {
-        let authored = authored.unwrap_or(plan);
-        view = crate::routes::instances(plan, authored, &mut head, view, &mut js, census)?;
-    }
     let maximum_code =
         crate::list_maximum::runtime(plan, development, crate::list_maximum::Carrier::Transaction);
     head.insert_str(maximum_start, &maximum_code);
@@ -803,6 +808,12 @@ pub(crate) fn script(
             None,
         ));
     }
+    page.edit_activation = edit_tables.map(|tables| {
+        let mut script = activation.clone();
+        script.push_str(&js[..tables.start]);
+        script.push_str(&js[tables.end..]);
+        script
+    });
     activation.push_str(&js);
     page.activation = activation;
     page.control_hooks = Some(controls);
@@ -993,10 +1004,16 @@ fn host_runtime(plan: &Plan, visit: bool, census: &Census) -> Checked<String> {
         }
     }
     if census.has_omitted_styles() {
-        omitted_style_runtime(&runtime)
-    } else {
-        Ok(runtime)
+        runtime = omitted_style_runtime(&runtime)?;
     }
+    if census
+        .paint
+        .as_ref()
+        .is_some_and(|paint| paint.install_ranges)
+    {
+        runtime.push_str(include_str!("host-edit-ranges.js"));
+    }
+    Ok(runtime)
 }
 
 const STYLE_LOOKUP: &str = "const nodes=[...r.querySelectorAll('[data-site]')],number=n=>nodes.indexOf(n),numeric=/^(?:node )?([0-9]+)$/.exec(id);\n    const first=numeric&&Number(numeric[1])<=0xffffffff?nodes[Number(numeric[1])]:this.node(id);";

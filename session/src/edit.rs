@@ -131,15 +131,31 @@ pub fn apply_with_span(
 
 /// The edit of the app at `app` (its directory), checked: typed, targeted, and compiled.
 pub fn check(app: &Path, test_id: &str, property: &str, value: &str) -> Result<Edit, Refusal> {
+    let edit = locate(app, test_id, property, value, false)?;
+    compile(&edit, false, |path| contract::compile_path(path)).map_err(compile_refusal)?;
+    Ok(edit)
+}
+
+pub(crate) fn locate(
+    app: &Path,
+    test_id: &str,
+    property: &str,
+    value: &str,
+    in_place: bool,
+) -> Result<Edit, Refusal> {
+    use exact_session_host::edit_timing;
+    let timing = in_place.then(edit_timing::start).flatten();
     let path = app.join("app.contract");
     let unread = |e: std::io::Error| Refusal::Compile(format!("{}: {e}", path.display()));
     let before = std::fs::read_to_string(&path).map_err(unread)?;
     let (after, diff) = apply(&before, test_id, property, value)?;
-    let texts = vec![(path.clone(), after.clone())];
-    contract::with_contract_texts(texts, || contract::compile_path(&path)).map_err(|e| {
-        let why = format!("the edited app does not compile: {}", e.message);
-        Refusal::Compile(format!("{why}; give a value the property takes"))
-    })?;
+    if timing.is_some() {
+        edit_timing::finish(
+            timing,
+            "locate source literal",
+            serde_json::json!({"source_bytes":after.len()}),
+        );
+    }
     Ok(Edit {
         path,
         before,
@@ -148,15 +164,83 @@ pub fn check(app: &Path, test_id: &str, property: &str, value: &str) -> Result<E
     })
 }
 
+fn compile<T>(
+    edit: &Edit,
+    mapped: bool,
+    compiler: impl FnOnce(&Path) -> Result<T, contract::CompileError>,
+) -> Result<T, contract::CompileError> {
+    let timing = exact_session_host::edit_timing::start();
+    let texts = vec![(edit.path.clone(), edit.after.clone())];
+    let compiled = contract::with_contract_texts(texts, || compiler(&edit.path));
+    if timing.is_some() {
+        exact_session_host::edit_timing::finish(
+            timing,
+            if mapped {
+                "compile source"
+            } else {
+                "compile edit preflight"
+            },
+            serde_json::json!({"accepted":compiled.is_ok(),"source_bytes":edit.after.len()}),
+        );
+    }
+    compiled
+}
+
+pub(crate) fn mapped(
+    edit: &Edit,
+) -> Result<(exact_plan::Plan, contract::SourceMap), contract::CompileError> {
+    compile(edit, true, |path| {
+        contract::compile_path_mapped_with_omissions(path, true)
+    })
+}
+
+pub(crate) fn compile_refusal(error: contract::CompileError) -> Refusal {
+    let why = format!("the edited app does not compile: {}", error.message);
+    Refusal::Compile(format!("{why}; give a value the property takes"))
+}
+
 /// Publish the checked bytes atomically. One writer can stage beside a source at a time.
 pub(crate) fn commit(edit: &Edit) -> Result<(), String> {
+    stage(edit)?.commit()
+}
+
+pub(crate) struct Staged<'a> {
+    edit: &'a Edit,
+    temporary: PathBuf,
+    committed: bool,
+}
+
+impl Staged<'_> {
+    pub fn commit(mut self) -> Result<(), String> {
+        let result = (|| {
+            self.check_preimage()?;
+            fs::rename(&self.temporary, &self.edit.path)
+        })();
+        self.committed = result.is_ok();
+        result.map_err(|error| file_error(&self.edit.path, error))
+    }
+
+    fn check_preimage(&self) -> io::Result<()> {
+        if fs::read(&self.edit.path)? != self.edit.before.as_bytes() {
+            return Err(io::Error::other(
+                "the source changed since this edit was checked",
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Staged<'_> {
+    fn drop(&mut self) {
+        if !self.committed {
+            let _ = fs::remove_file(&self.temporary);
+        }
+    }
+}
+
+pub(crate) fn stage(edit: &Edit) -> Result<Staged<'_>, String> {
     let path = &edit.path;
-    let failed = |error| {
-        format!(
-            "{}: {error}. Restore write access or read the current source and retry.",
-            path.display()
-        )
-    };
+    let failed = |error| file_error(path, error);
     let metadata = fs::symlink_metadata(path).map_err(failed)?;
     if !metadata.is_file() {
         return Err(failed(io::Error::other(
@@ -170,21 +254,24 @@ pub(crate) fn commit(edit: &Edit) -> Result<(), String> {
         .create_new(true)
         .open(&temporary)
         .map_err(failed)?;
-    let result = (|| {
-        file.set_permissions(metadata.permissions())?;
-        file.write_all(edit.after.as_bytes())?;
-        file.sync_all()?;
-        if fs::read(path)? != edit.before.as_bytes() {
-            return Err(io::Error::other(
-                "the source changed since this edit was checked",
-            ));
-        }
-        fs::rename(&temporary, path)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(temporary);
-    }
-    result.map_err(failed)
+    let staged = Staged {
+        edit,
+        temporary,
+        committed: false,
+    };
+    file.set_permissions(metadata.permissions())
+        .map_err(failed)?;
+    file.write_all(edit.after.as_bytes()).map_err(failed)?;
+    file.sync_all().map_err(failed)?;
+    staged.check_preimage().map_err(failed)?;
+    Ok(staged)
+}
+
+fn file_error(path: &Path, error: io::Error) -> String {
+    format!(
+        "{}: {error}. Restore write access or read the current source and retry.",
+        path.display()
+    )
 }
 
 #[cfg(test)]

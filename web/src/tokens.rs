@@ -1,6 +1,7 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 // Covered rows keep their accepted lexical values. Their fixed style is read at the DOM write.
@@ -10,7 +11,9 @@ pub(crate) fn retained(flat: bool) -> String {
     } else {
         ("", "")
     };
-    format!("function{name}(id,key,visible,version,compute,members{site}){{\nconst old=regionCache.get(id+'|'+key);\nreturn region(id,key,visible||!old||!old.value.length||(typeof hostReading!=='undefined'&&hostReading),version,compute,members{site});\n}}")
+    format!(
+        "function{name}(id,key,visible,version,compute,members{site}){{\nconst old=regionCache.get(id+'|'+key);\nreturn region(id,key,visible||!old||!old.value.length||(typeof hostReading!=='undefined'&&hostReading),version,compute,members{site});\n}}"
+    )
 }
 
 #[derive(PartialEq, Eq)]
@@ -23,24 +26,64 @@ pub(crate) struct EditScript {
     pub tab_keys: Option<bool>,
 }
 
-#[derive(PartialEq, Eq)]
 struct Shape {
-    paired_documents: BTreeSet<String>,
+    shadow: crate::census::ShadowEdit,
     mode_css: BTreeMap<String, String>,
     scripts: BTreeMap<String, EditScript>,
+    environment: String,
+    has_omitted_styles: bool,
+}
+
+impl Shape {
+    fn same_scripts(&self, other: &Self) -> bool {
+        self.environment == other.environment
+            && self.shadow.paired_documents == other.shadow.paired_documents
+            && self.mode_css == other.mode_css
+            && self.scripts == other.scripts
+    }
 }
 
 /// A host's launched design and source and the edits it has accepted; no file writes.
+#[cfg_attr(test, derive(Clone))]
 pub struct Design {
     app: PathBuf,
     fragment: Option<String>,
     launched: (String, String),
     current: String,
     source: String,
-    /// The current development page's scripts with their style and site tables taken out,
-    /// once a typed edit has needed them.
-    shape: Option<Shape>,
+    shape: Option<Arc<Shape>>,
+    launched_shape: Option<Arc<Shape>>,
+    revision: Arc<()>,
+    paint: Option<Arc<crate::paint_edit::Publication>>,
+    launched_paint: Option<Arc<crate::paint_edit::Publication>>,
+    #[cfg(test)]
+    seed: crate::paint_edit::Seed,
 }
+
+#[cfg(test)]
+#[path = "../tests/paint_edits/corpus.rs"]
+mod corpus;
+
+/// The checked source and its development publication, held until the page accepts it.
+pub struct SourceEdit {
+    pub table: serde_json::Value,
+    source: String,
+    shape: Option<Arc<Shape>>,
+    paint: crate::paint_edit::Update,
+    base: Arc<()>,
+    #[cfg(test)]
+    fallback: Option<&'static str>,
+}
+/// The checked token edit, with the publication held until the page accepts it.
+pub struct TokenEdit {
+    pub table: serde_json::Value,
+    pub design: String,
+    paint: crate::paint_edit::Update,
+    base: Arc<()>,
+    #[cfg(test)]
+    fallback: Option<&'static str>,
+}
+
 impl Design {
     pub fn read(app: &Path) -> Result<Self, String> {
         let current = match std::fs::read_to_string(app.join("app.forma")) {
@@ -57,6 +100,12 @@ impl Design {
             current,
             source,
             shape: None,
+            launched_shape: None,
+            revision: Arc::new(()),
+            paint: None,
+            launched_paint: None,
+            #[cfg(test)]
+            seed: Default::default(),
         })
     }
     /// Read the design of a fragment published into this mount id.
@@ -66,12 +115,60 @@ impl Design {
             ..Self::read(app)?
         })
     }
+    /// Publish the development page from the files this session opened.
+    pub fn publish(&mut self, out: &Path) -> exact_op::Envelope {
+        let mut census = crate::census::Census::design();
+        census.edit_only = false;
+        census.paint = Some(crate::paint_edit::Preparation {
+            install_ranges: true,
+            ..Default::default()
+        });
+        let result = with_edit_inputs(&self.app, &self.current, &self.source, |inputs| {
+            crate::build_for(
+                &crate::Build {
+                    app: self.app.clone(),
+                    out: out.into(),
+                    development: true,
+                    fragment: self.fragment.clone(),
+                },
+                None,
+                crate::ColdEntries::Automatic,
+                crate::drawing::Transport::Worker,
+                &mut census,
+                Some(inputs),
+            )
+        });
+        if result.exit_code == 0 {
+            self.launched.0.clone_from(&self.current);
+            self.launched.1.clone_from(&self.source);
+            self.shape = Some(Arc::new(take_shape(&mut census)));
+            self.launched_shape.clone_from(&self.shape);
+            if let Some(paint) = census.paint.take() {
+                paint.finish(&census.sites).apply(&mut self.paint);
+            }
+            self.launched_paint.clone_from(&self.paint);
+            self.make_current_paint_exclusive();
+            self.revision = Arc::new(());
+        }
+        result
+    }
     pub fn prepare(&self, name: &str, value: &str) -> Result<(String, serde_json::Value), String> {
+        self.prepare_token_edit(name, value)
+            .map(|edit| (edit.design, edit.table))
+    }
+    pub fn prepare_token_edit(&self, name: &str, value: &str) -> Result<TokenEdit, String> {
         edit_tokens(self, name, value)
+    }
+    pub fn accept_token_edit(&mut self, checked: TokenEdit) -> Result<(), String> {
+        self.advance(&checked.base)?;
+        self.current = checked.design;
+        checked.paint.apply(&mut self.paint);
+        Ok(())
     }
     pub fn accept(&mut self, checked: Option<String>) -> Result<(), String> {
         self.current = checked.ok_or("The edit has no checked design; retry the edit")?;
-        self.shape = None;
+        self.paint = None;
+        self.revision = Arc::new(());
         Ok(())
     }
     /// The source the running page was built from.
@@ -81,28 +178,100 @@ impl Design {
     /// The development styles and sites of the page built from `edited`, refused unless its
     /// scripts, which render the live page, differ from the running page's only in those
     /// tables, so applying them in place leaves it as a rebuilt page would be.
-    pub fn prepare_source(&mut self, edited: &str) -> Result<serde_json::Value, String> {
-        let (mut candidate, hash) = rebuilt(self, edited)?;
+    pub fn prepare_source(&self, edited: &str) -> Result<serde_json::Value, String> {
+        self.prepare_source_edit(edited.to_owned())
+            .map(|edit| edit.table)
+    }
+    pub fn prepare_source_edit(&self, edited: String) -> Result<SourceEdit, String> {
+        self.prepare_checked_source_edit(edited, None)
+    }
+    pub fn prepare_checked_source_edit(
+        &self,
+        edited: String,
+        checked: Option<&crate::Compiled>,
+    ) -> Result<SourceEdit, String> {
+        let (mut candidate, hash) = rebuilt(self, &edited, true, checked)?;
+        let paint = candidate.paint.take().expect("source edit preparation");
+        #[cfg(test)]
+        let fallback = paint.fallback;
+        if let Some(delta) = &paint.delta {
+            return Ok(SourceEdit {
+                table: serde_json::json!({"styles":delta.styles,"sites":delta.shift,"inputs_sha256":hash}),
+                source: edited,
+                shape: None,
+                paint: paint.finish(&[]),
+                base: self.revision.clone(),
+                #[cfg(test)]
+                fallback,
+            });
+        }
         let shape = take_shape(&mut candidate);
-        let same = match &self.shape {
-            Some(current) => *current == shape,
-            None => take_shape(&mut rebuilt(self, &self.source)?.0) == shape,
-        };
+        let original = self.baseline()?;
+        let comparing = crate::edit_timing::start();
+        let same = original.same_scripts(&shape);
+        if comparing.is_some() {
+            crate::edit_timing::finish(
+                comparing,
+                "compare script parts and viewport policy",
+                serde_json::json!({
+                    "routes":shape.scripts.len(),
+                    "bytes":shape.scripts.values().map(|s| s.viewport.len()+s.viewport_meta.len()+s.startup.len()+s.rows.len()+s.activation.len()).sum::<usize>()
+                }),
+            );
+        }
         if !same {
             return Err("The edited page differs beyond its styles, so it cannot be kept in place; reopen the page on the edited source".into());
         }
-        self.shape.get_or_insert(shape);
-        Ok(
-            serde_json::json!({"styles":candidate.styles,"sites":candidate.sites,"inputs_sha256":hash}),
-        )
+        Ok(SourceEdit {
+            table: serde_json::json!({"styles":candidate.styles,"sites":candidate.sites,"inputs_sha256":hash}),
+            source: edited,
+            shape: self.shape.is_none().then(|| Arc::new(shape)),
+            paint: paint.finish(&candidate.sites),
+            base: self.revision.clone(),
+            #[cfg(test)]
+            fallback,
+        })
     }
-    pub fn accept_source(&mut self, checked: Option<String>) -> Result<(), String> {
-        self.source = checked.ok_or("The edit has no checked source; retry the edit")?;
+    pub fn accept_source(&mut self, checked: SourceEdit) -> Result<(), String> {
+        self.advance(&checked.base)?;
+        self.source = checked.source;
+        if let Some(shape) = checked.shape {
+            self.shape = Some(shape);
+        }
+        checked.paint.apply(&mut self.paint);
         Ok(())
+    }
+
+    fn advance(&mut self, base: &Arc<()>) -> Result<(), String> {
+        if !Arc::ptr_eq(base, &self.revision) {
+            return Err(
+                "The prepared edit belongs to an older page revision; prepare it again".into(),
+            );
+        }
+        self.revision = Arc::new(());
+        Ok(())
+    }
+
+    fn baseline(&self) -> Result<Arc<Shape>, String> {
+        if let Some(shape) = &self.shape {
+            return Ok(shape.clone());
+        }
+        let (mut original, _) = rebuilt(self, &self.source, false, None)?;
+        Ok(Arc::new(take_shape(&mut original)))
     }
     pub fn reset(&mut self) {
         (self.current, self.source) = self.launched.clone();
-        self.shape = None;
+        self.shape.clone_from(&self.launched_shape);
+        self.paint.clone_from(&self.launched_paint);
+        self.make_current_paint_exclusive();
+        self.revision = Arc::new(());
+    }
+
+    fn make_current_paint_exclusive(&mut self) {
+        // Relaunch keeps the original publication. Accepted edits replace only their own records.
+        if let Some(paint) = &mut self.paint {
+            Arc::make_mut(paint);
+        }
     }
 }
 
@@ -112,6 +281,7 @@ fn prepare_design(
     design: &str,
     source: &str,
     census: &mut crate::census::Census,
+    checked: Option<&crate::Compiled>,
 ) -> Result<crate::Prepared, Vec<exact_diag::Diagnostic>> {
     let build = crate::Build {
         app: app.into(),
@@ -119,19 +289,75 @@ fn prepare_design(
         development: true,
         fragment: host.fragment.clone(),
     };
-    contract::with_contract_texts(vec![(app.join("app.contract"), source.into())], || {
-        contract::with_design_text(&app.join("app.forma"), design.into(), || {
-            crate::prepare_recorded(&build, census)
-        })
+    with_edit_inputs(app, design, source, |inputs| {
+        crate::prepare_checked(&build, census, checked, Some(inputs))
     })
 }
 
+fn with_edit_inputs<T>(
+    app: &Path,
+    design: &str,
+    source: &str,
+    prepare: impl FnOnce(crate::EditInputs<'_>) -> T,
+) -> T {
+    let entry = app.join("app.contract");
+    let path = app.join("app.forma");
+    let design = (contract::design_path(&entry).as_ref() == Some(&path)).then_some(design);
+    contract::with_contract_texts(vec![(entry, source.into())], || {
+        let prepare = || prepare(crate::EditInputs { source, design });
+        match design {
+            Some(design) => contract::with_design_text(&path, design.into(), prepare),
+            None => prepare(),
+        }
+    })
+}
+
+fn range_shift(before: &str, after: &str, token: bool) -> Option<crate::paint_ranges::Shift> {
+    let timing = crate::edit_timing::start();
+    let shift = crate::paint_ranges::Shift::literal(before, after, token);
+    if timing.is_some() && shift.is_some() {
+        crate::edit_timing::finish(
+            timing,
+            "shift development ranges",
+            serde_json::json!({"shifts":1,"sites":0}),
+        );
+    }
+    shift
+}
+
+fn literal_token(design: &str, name: &str, next: &str) -> Option<()> {
+    let parsed = exact_forma::parse(design).ok()?;
+    let token = parsed
+        .tokens
+        .iter()
+        .find(|token| token.name.value == name)?;
+    let color = |text| exact_kernel::Color::parse(text).is_some();
+    let shadow = |text| exact_kernel::style::BoxShadows::check(text).is_ok();
+    let before = token.value.value.as_str();
+    (color(before) && color(next) || shadow(before) && shadow(next)).then_some(())
+}
+
 /// Prepare the live view with its editable tables held apart from its scripts.
-fn rebuilt(design: &Design, source: &str) -> Result<(crate::census::Census, String), String> {
+fn rebuilt(
+    design: &Design,
+    source: &str,
+    candidate: bool,
+    checked: Option<&crate::Compiled>,
+) -> Result<(crate::census::Census, String), String> {
     let app = design.app.canonicalize().map_err(|e| e.to_string())?;
-    let mut census = crate::census::Census::design(true);
-    let prepared =
-        prepare_design(&app, design, &design.current, source, &mut census).map_err(|e| {
+    let mut census = crate::census::Census::design();
+    census.paint = Some(crate::paint_edit::Preparation {
+        install_ranges: design.launched_shape.is_some(),
+        current: design.paint.clone(),
+        shift: (candidate && design.paint.is_some())
+            .then(|| range_shift(&design.source, source, false))
+            .flatten(),
+        #[cfg(test)]
+        seed: design.seed,
+        ..Default::default()
+    });
+    let prepared = prepare_design(&app, design, &design.current, source, &mut census, checked)
+        .map_err(|e| {
             format!(
                 "{}; repair the source before editing",
                 e.iter()
@@ -145,27 +371,26 @@ fn rebuilt(design: &Design, source: &str) -> Result<(crate::census::Census, Stri
 
 fn take_shape(census: &mut crate::census::Census) -> Shape {
     Shape {
-        paired_documents: census
-            .shadow_edit
-            .take()
-            .expect("edit shadow census")
-            .paired_documents,
+        shadow: census.shadow_edit.take().expect("edit shadow census"),
         mode_css: std::mem::take(&mut census.edit_mode_css),
         scripts: census.edit_scripts.take().expect("edit script census"),
+        environment: std::mem::take(&mut census.edit_environment),
+        has_omitted_styles: census.has_omitted_styles(),
     }
 }
 
 /// Check against the host's design, then rebuild the development styles without writing
 /// the session's file. The same constant-style lowering prints the publication's table.
-fn edit_tokens(
-    design: &Design,
-    name: &str,
-    value: &str,
-) -> Result<(String, serde_json::Value), String> {
+fn edit_tokens(design: &Design, name: &str, value: &str) -> Result<TokenEdit, String> {
     let app = design.app.canonicalize().map_err(|e| e.to_string())?;
     let (before, source) = (design.current.as_str(), design.source.as_str());
     let path = app.join("app.forma");
     let entry = app.join("app.contract");
+    if contract::design_path(&entry).as_ref() != Some(&path) {
+        return Err(
+            "The page does not use app.forma; edit its selected design and reopen it".into(),
+        );
+    }
     let texts = || vec![(entry.clone(), source.to_string())];
     let params = contract::with_contract_texts(texts(), || {
         contract::with_design_text(&path, before.into(), || {
@@ -189,50 +414,86 @@ fn edit_tokens(
         &params.folds(&path.to_string_lossy()),
     )
     .map_err(|e| format!("{name}: {e:?}; use a known token and its declared kind"))?;
-    let mut census = crate::census::Census::design(false);
-    let prepared = prepare_design(&app, design, &edit.text, source, &mut census).map_err(|e| {
-        format!(
-            "{name}: {}; repair the design before editing",
-            e.iter()
-                .map(|d| d.message.as_str())
-                .collect::<Vec<_>>()
-                .join("; ")
-        )
-    })?;
-    let mut original = crate::census::Census::design(false);
-    prepare_design(&app, design, before, source, &mut original)
+    let mut census = crate::census::Census::design();
+    census.paint = Some(crate::paint_edit::Preparation {
+        install_ranges: design.launched_shape.is_some(),
+        current: design.paint.clone(),
+        token: true,
+        shift: design.paint.as_ref().and_then(|_| {
+            literal_token(before, name, value.trim())?;
+            range_shift(before, &edit.text, true)
+        }),
+        #[cfg(test)]
+        seed: design.seed,
+        ..Default::default()
+    });
+    let prepared =
+        prepare_design(&app, design, &edit.text, source, &mut census, None).map_err(|e| {
+            format!(
+                "{name}: {}; repair the design before editing",
+                e.iter()
+                    .map(|d| d.message.as_str())
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            )
+        })?;
+    let paint = census.paint.take().expect("token edit preparation");
+    #[cfg(test)]
+    let fallback = paint.fallback;
+    if let Some(delta) = &paint.delta {
+        return Ok(TokenEdit {
+            table: serde_json::json!({"styles":delta.styles,"sites":delta.shift,"inputs_sha256":prepared.inputs_sha256}),
+            design: edit.text,
+            paint: paint.finish(&[]),
+            base: design.revision.clone(),
+            #[cfg(test)]
+            fallback,
+        });
+    }
+    let original = design
+        .baseline()
         .map_err(|_| format!("{name}: rebuild the launched page before editing tokens"))?;
-    if original.edit_mode_css != census.edit_mode_css {
+    let edited = take_shape(&mut census);
+    if original.environment != edited.environment {
+        return Err(format!(
+            "{name}: publication inputs changed; reopen the page before editing tokens"
+        ));
+    }
+    if original.mode_css != edited.mode_css {
         return Err(format!(
             "{name}: editing this token changes a live mode rule; rebuild the page"
         ));
     }
-    if original.has_omitted_styles() != census.has_omitted_styles() {
+    if original.has_omitted_styles != edited.has_omitted_styles {
         return Err(format!(
             "{name}: editing this token changes omitted style readers. Change the design and reopen the page."
         ));
     }
-    let edited = census
-        .shadow_edit
-        .take()
-        .expect("design emission records shadows");
-    if edited.used {
-        let original = original
-            .shadow_edit
-            .expect("design emission records shadows");
-        if original.paired_documents != edited.paired_documents {
+    if edited.shadow.used {
+        if original.shadow.paired_documents != edited.shadow.paired_documents {
             return Err(format!(
                 "{name}: editing this token changes the document scheme for a paired box-shadow; rebuild the page"
             ));
         }
-        if original.alternatives != edited.alternatives {
+        if original.shadow.alternatives != edited.shadow.alternatives {
             return Err(format!(
                 "{name}: editing this token changes a live box-shadow; rebuild the page"
             ));
         }
     }
-    Ok((
-        edit.text,
-        serde_json::json!({"styles":census.styles,"sites":census.sites,"inputs_sha256":prepared.inputs_sha256}),
-    ))
+    // A legacy full token edit can change the script that a fresh page would use.
+    // Keep the comparison with the launched page and require full preparation there.
+    let paint = if original.same_scripts(&edited) {
+        paint.finish(&census.sites)
+    } else {
+        crate::paint_edit::Update::Replace(None)
+    };
+    Ok(TokenEdit {
+        table: serde_json::json!({"styles":census.styles,"sites":census.sites,"inputs_sha256":prepared.inputs_sha256}),
+        design: edit.text,
+        paint,
+        base: design.revision.clone(),
+        #[cfg(test)]
+        fallback,
+    })
 }

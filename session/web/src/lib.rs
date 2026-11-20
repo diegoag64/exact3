@@ -43,7 +43,7 @@ impl Web {
         Self::start(app, scratch, session_id, &helper)
     }
     fn start(app: &Path, scratch: &Path, session_id: &str, helper: &Path) -> Result<Self, String> {
-        let design = exact_static_web::Design::read(app)?;
+        let mut design = exact_static_web::Design::read(app)?;
         let current_design = match std::fs::read_to_string(app.join("app.forma")) {
             Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -79,12 +79,7 @@ impl Web {
         })?;
         let publication = dir.join("publication");
         exact_session_host::stage::advance(&dir, "compile")?;
-        let built = exact_static_web::build(&exact_static_web::Build {
-            app: app.into(),
-            out: publication.clone(),
-            development: true,
-            fragment: None,
-        });
+        let built = design.publish(&publication);
         if built.exit_code != 0 {
             let _ = std::fs::remove_dir_all(&dir);
             return Err(format!("Development publication: {:?}", built.findings));
@@ -152,41 +147,61 @@ impl Web {
             .map_err(|e| format!("Web carrier did not answer: {e}"))?
             .ok_or_else(|| "Web carrier closed before answering".into())
     }
-    fn exchange(&mut self, record: &Record) -> Result<Answer, String> {
+    fn exchange(
+        &mut self,
+        record: &Record,
+        edited_style: Option<String>,
+        checked: Option<exact_session_host::CheckedStyle<'_>>,
+    ) -> Result<Answer, String> {
+        let measuring = matches!(record, Record::SetStyle { .. } | Record::SetToken { .. });
+        let stage = || {
+            measuring
+                .then(exact_static_web::edit_timing::start)
+                .flatten()
+        };
         let mut wire = serde_json::to_value(record).map_err(|e| e.to_string())?;
         let (mut design, mut source) = (None, None);
         let mut publication = None;
         if let Record::SetToken { name, value } = record {
-            let (text, table) = self.design.prepare(name, value)?;
+            let mut checked = self.design.prepare_token_edit(name, value)?;
             publication = Some((
-                build::key(&table["inputs_sha256"])?,
-                exact_session_host::BuildInput::changed("app.forma", &self.current_design, &text),
-            ));
-            wire["set_token"]["publication"] = table;
-            design = Some(text);
-        }
-        if let Record::SetStyle {
-            test_id,
-            property,
-            value,
-        } = record
-        {
-            let edit = exact_session::edit::apply(self.design.source(), test_id, property, value);
-            let (text, _) = edit.map_err(|r| r.message().to_string())?;
-            let table = self.design.prepare_source(&text)?;
-            publication = Some((
-                build::key(&table["inputs_sha256"])?,
+                build::key(&checked.table["inputs_sha256"])?,
                 exact_session_host::BuildInput::changed(
-                    "app.contract",
-                    self.design.source(),
-                    &text,
+                    "app.forma",
+                    &self.current_design,
+                    &checked.design,
                 ),
             ));
-            wire["set_style"]["publication"] = table;
-            source = Some(text);
+            wire["set_token"]["publication"] = std::mem::take(&mut checked.table);
+            design = Some(checked);
         }
+        if let Some(text) = edited_style {
+            let input = exact_session_host::BuildInput::changed(
+                "app.contract",
+                self.design.source(),
+                &text,
+            );
+            let mut checked = self.design.prepare_checked_source_edit(
+                text,
+                checked.as_ref().map(|source| source.compiled),
+            )?;
+            publication = Some((build::key(&checked.table["inputs_sha256"])?, input));
+            wire["set_style"]["publication"] = std::mem::take(&mut checked.table);
+            source = Some(checked);
+        }
+        let transport = stage();
         let mut line = serde_json::to_vec(&wire).map_err(|e| e.to_string())?;
         line.push(b'\n');
+        if transport.is_some() {
+            exact_static_web::edit_timing::finish(
+                transport,
+                "serialize edit",
+                serde_json::json!({"bytes":line.len()}),
+            );
+        }
+        if checked.is_some_and(|source| !(source.claim)()) {
+            return Ok(exact_session_host::superseded_style(self.at));
+        }
         self.input
             .write_all(&line)
             .and_then(|_| self.input.flush())
@@ -208,6 +223,16 @@ impl Web {
         }
         let answer: Answer =
             serde_json::from_value(reply).map_err(|e| format!("Web answer: {e}"))?;
+        if matches!(answer.result, Ok(Answered::TokenSet(_))) {
+            let checked = design.ok_or("the token edit carries no checked design")?;
+            let text = checked.design.clone();
+            self.design.accept_token_edit(checked)?;
+            self.current_design = text;
+        }
+        if matches!(answer.result, Ok(Answered::StyleSet(_))) {
+            self.design
+                .accept_source(source.ok_or("the style edit carries no checked source")?)?;
+        }
         if matches!(
             answer.result,
             Ok(Answered::StyleSet(_) | Answered::TokenSet(_))
@@ -220,15 +245,6 @@ impl Web {
                 build::reused(&mut self.build);
             }
             self.opened = true;
-        }
-        if matches!(answer.result, Ok(Answered::TokenSet(_))) {
-            self.current_design = design
-                .clone()
-                .ok_or("the token edit carries no checked design")?;
-            self.design.accept(design)?;
-        }
-        if matches!(answer.result, Ok(Answered::StyleSet(_))) {
-            self.design.accept_source(source)?;
         }
         if matches!(answer.result, Ok(Answered::Relaunched)) {
             self.build.previous_key = Some(std::mem::replace(
@@ -297,25 +313,64 @@ impl Host for Web {
                 result: Err(Box::new(self.about.refusal(verb))),
             };
         }
+        let mut style = None;
         if let Record::SetStyle {
             test_id,
             property,
             value,
         } = &record
         {
-            // The edit the session would refuse, refused as it refuses it.
-            if let Err(r) =
-                exact_session::edit::apply(self.design.source(), test_id, property, value)
-            {
-                let target = matches!(r, exact_session::edit::Refusal::Target(_));
-                let id = [
-                    exact_diag::ids::SESSION_REFUSED,
-                    exact_diag::ids::SESSION_NO_TARGET,
-                ];
-                return self.refused(id[target as usize], r.message().into());
+            let beginning = exact_static_web::edit_timing::start();
+            match exact_session::edit::apply(self.design.source(), test_id, property, value) {
+                Ok((text, _)) => {
+                    if beginning.is_some() {
+                        exact_static_web::edit_timing::finish(
+                            beginning,
+                            "locate source literal",
+                            serde_json::json!({"source_bytes":text.len()}),
+                        );
+                    }
+                    style = Some(text);
+                }
+                Err(r) => {
+                    let id = match r {
+                        exact_session::edit::Refusal::Target(_) => {
+                            exact_diag::ids::SESSION_NO_TARGET
+                        }
+                        _ => exact_diag::ids::SESSION_REFUSED,
+                    };
+                    return self.refused(id, r.message().into());
+                }
             }
         }
-        match self.exchange(&record) {
+        self.answer_edit(record, style, None)
+    }
+}
+impl exact_session_host::InPlaceStyle for Web {
+    fn send_style(
+        &mut self,
+        record: Record,
+        source: exact_session_host::CheckedStyle<'_>,
+    ) -> Answer {
+        if source.before != self.design.source() {
+            return self.refused_for(
+                exact_diag::ids::SESSION_REFUSED,
+                "The app source changed since the page was published; reopen it before editing"
+                    .into(),
+                "set-style",
+            );
+        }
+        self.answer_edit(record, Some(source.after.to_owned()), Some(source))
+    }
+}
+impl Web {
+    fn answer_edit(
+        &mut self,
+        record: Record,
+        style: Option<String>,
+        checked: Option<exact_session_host::CheckedStyle<'_>>,
+    ) -> Answer {
+        match self.exchange(&record, style, checked) {
             Ok(answer) => {
                 self.at = answer.at;
                 if matches!(answer.result, Ok(Answered::Closed)) {
@@ -353,7 +408,7 @@ impl Host for Web {
 impl Drop for Web {
     fn drop(&mut self) {
         if !self.closed {
-            let _ = self.exchange(&Record::Close);
+            let _ = self.exchange(&Record::Close, None, None);
             let _ = self.child.wait();
             let _ = std::fs::remove_dir_all(&self.dir);
         }
@@ -391,7 +446,7 @@ fn helper_at(executable: &Path, checkout: &Path) -> Result<PathBuf, String> {
         Err(e) => {
             return Err(format!(
                 "Read toolchain manifest: {e}; repair the installation"
-            ))
+            ));
         }
     };
     if !helper.is_file() {

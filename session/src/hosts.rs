@@ -16,8 +16,8 @@
 use crate::api::{self, Answer as Said, Code, Refused, Until};
 use exact_diag::{ids, Applicability, Diagnostic, Fix};
 use exact_session_host::{
-    same_request, Answer, Answered, CapabilityInfo, Completion, Host, Launched, Record, Reopened,
-    ReplayCheck, ReplayPoint, Revisions, StyleAccepted, Work,
+    same_request, Answer, Answered, CapabilityInfo, CheckedStyle, Completion, Host, Launched,
+    Record, Reopened, ReplayCheck, ReplayPoint, Revisions, StyleAccepted, Work,
 };
 use std::collections::BTreeMap;
 use std::hash::{BuildHasher, RandomState};
@@ -311,7 +311,12 @@ impl Held {
     /// A typed edit: checked against the app's source before the host is asked, then sent;
     /// the source is written once the host has taken it, and not at all when either
     /// refuses. A host that states it refuses the verb is not asked.
-    fn styled(&mut self, app: Option<&Path>, record: Record) -> Result<Said, Refused> {
+    fn styled(
+        &mut self,
+        app: Option<&Path>,
+        record: Record,
+        permit: Option<&crate::paint_requests::Permit>,
+    ) -> Result<Said, Refused> {
         let json =
             |v| serde_json::to_value(v).map_err(|e| Refused::new(Code::Malformed, e.to_string()));
         let (
@@ -329,59 +334,123 @@ impl Held {
         let dir = app
             .and_then(Path::parent)
             .ok_or(Refused::new(Code::Malformed, no_app))?;
-        let edit = match crate::edit::check(dir, test_id, property, value) {
+        let refused = |at, r: crate::edit::Refusal, range| {
+            let target = matches!(r, crate::edit::Refusal::Target(_));
+            let id = [ids::SESSION_REFUSED, ids::SESSION_NO_TARGET][target as usize];
+            let title = format!("Read the rule for {}", id.name);
+            let fix = Fix::command(title, Applicability::None, ["exact", "explain", id.name]);
+            let mut d = Diagnostic::new(id, r.message())
+                .lost("Nothing ran.")
+                .fix(fix);
+            d.range = range;
+            json(Answer {
+                at,
+                result: Err(Box::new(d)),
+            })
+            .map(Said::Host)
+        };
+        let in_place = matches!(self.host, Launched::InPlace(_));
+        let edit = if in_place {
+            crate::edit::locate(dir, test_id, property, value, true)
+        } else {
+            crate::edit::check(dir, test_id, property, value)
+        };
+        let edit = match edit {
             Ok(edit) => edit,
-            Err(r) => {
-                let target = matches!(r, crate::edit::Refusal::Target(_));
-                let id = [ids::SESSION_REFUSED, ids::SESSION_NO_TARGET][target as usize];
-                let title = format!("Read the rule for {}", id.name);
-                let fix = Fix::command(title, Applicability::None, ["exact", "explain", id.name]);
-                let d = Diagnostic::new(id, r.message())
-                    .lost("Nothing ran.")
-                    .fix(fix);
-                let at = self.at;
-                return json(Answer {
-                    at,
-                    result: Err(Box::new(d)),
-                })
-                .map(Said::Host);
-            }
+            Err(r) => return refused(self.at, r, None),
         };
         let malformed = |e: String| Refused::new(Code::Malformed, e);
-        let taken = if let Some(carrier) = self.host.staged() {
-            let digest = exact_session_host::revision_of(&[], edit.before.as_bytes());
-            let commit = Box::new(|| crate::edit::commit(&edit));
-            match carrier.staged_style(record.clone(), &digest, commit) {
-                Ok(StyleAccepted {
-                    at,
-                    applied,
-                    url,
-                    work,
-                }) => {
-                    self.at = at;
-                    self.remember(&work);
-                    self.publish(Sent::Record(record), Self::reached_by(url, &work));
-                    Answer {
+        let taken =
+            if let Launched::InPlace(carrier) = &mut self.host {
+                // The candidate and the live carrier must describe the same checked inputs.
+                if exact_session_host::revision(dir).map_err(malformed)? != carrier.about().design {
+                    return refused(self.at, crate::edit::Refusal::Compile(
+                    "the app changed since the page was published; reopen it before editing".into()
+                ), None);
+                }
+                if permit.is_some_and(crate::paint_requests::Permit::superseded) {
+                    return json(exact_session_host::superseded_style(self.at)).map(Said::Host);
+                }
+                let compiled = match crate::edit::mapped(&edit) {
+                    Ok(compiled) => compiled,
+                    Err(error) => {
+                        let file = error.file.as_deref().unwrap_or(&edit.path);
+                        let text = if file == edit.path {
+                            Some(edit.after.clone())
+                        } else {
+                            std::fs::read_to_string(file).ok()
+                        };
+                        let range = text.map(|text| {
+                            let line = text
+                                .split_inclusive('\n')
+                                .take(error.span.line.saturating_sub(1) as usize)
+                                .map(str::len)
+                                .sum::<usize>();
+                            exact_diag::Range::in_text(
+                                file.strip_prefix(dir).unwrap_or(file).to_string_lossy(),
+                                &text,
+                                line + error.span.col.saturating_sub(1) as usize,
+                                line + error.span.end_col.saturating_sub(1) as usize,
+                            )
+                        });
+                        return refused(self.at, crate::edit::compile_refusal(error), range);
+                    }
+                };
+                let staged = match crate::edit::stage(&edit) {
+                    Ok(staged) => staged,
+                    Err(error) => {
+                        return refused(self.at, crate::edit::Refusal::Compile(error), None)
+                    }
+                };
+                let claim = || permit.is_none_or(crate::paint_requests::Permit::publish);
+                let checked = CheckedStyle {
+                    before: &edit.before,
+                    after: &edit.after,
+                    compiled: &compiled,
+                    claim: &claim,
+                };
+                let taken = carrier.send_style(record.clone(), checked);
+                self.at = taken.at;
+                if taken.result.as_ref().is_ok_and(Answered::admits_event) {
+                    staged.commit().map_err(malformed)?;
+                    let reached = self.reached().map_err(malformed)?;
+                    self.publish(Sent::Record(record), reached);
+                }
+                taken
+            } else if let Some(carrier) = self.host.staged() {
+                let digest = exact_session_host::revision_of(&[], edit.before.as_bytes());
+                let commit = Box::new(|| crate::edit::commit(&edit));
+                match carrier.staged_style(record.clone(), &digest, commit) {
+                    Ok(StyleAccepted {
                         at,
-                        result: Ok(Answered::StyleSet(applied)),
+                        applied,
+                        url,
+                        work,
+                    }) => {
+                        self.at = at;
+                        self.remember(&work);
+                        self.publish(Sent::Record(record), Self::reached_by(url, &work));
+                        Answer {
+                            at,
+                            result: Ok(Answered::StyleSet(applied)),
+                        }
+                    }
+                    Err((at, diagnostic)) => {
+                        self.at = at;
+                        Answer {
+                            at,
+                            result: Err(diagnostic),
+                        }
                     }
                 }
-                Err((at, diagnostic)) => {
-                    self.at = at;
-                    Answer {
-                        at,
-                        result: Err(diagnostic),
-                    }
+            } else {
+                let taken = self.event(Sent::Record(record)).map_err(malformed)?;
+                if taken.result.is_ok() {
+                    let written = std::fs::write(&edit.path, &edit.after);
+                    written.map_err(|e| malformed(format!("{}: {e}", edit.path.display())))?;
                 }
-            }
-        } else {
-            let taken = self.event(Sent::Record(record)).map_err(malformed)?;
-            if taken.result.is_ok() {
-                let written = std::fs::write(&edit.path, &edit.after);
-                written.map_err(|e| malformed(format!("{}: {e}", edit.path.display())))?;
-            }
-            taken
-        };
+                taken
+            };
         if taken.result.is_err() {
             return json(taken).map(Said::Host);
         }
@@ -537,6 +606,26 @@ impl Running {
         (self.held.get(name)).map_or(String::new(), |h| h.checkpoint(h.journal.len()))
     }
 
+    pub fn paint(
+        &mut self,
+        name: &str,
+        record: Record,
+        permit: &crate::paint_requests::Permit,
+    ) -> Result<Said, Refused> {
+        if permit.superseded() {
+            let at = self
+                .held
+                .get(name)
+                .map_or_else(Revisions::default, |host| host.at);
+            return serde_json::to_value(exact_session_host::superseded_style(at))
+                .map(Said::Host)
+                .map_err(|error| Refused::new(Code::Malformed, error.to_string()));
+        }
+        let app = self.app.clone();
+        self.sent += 1;
+        self.get(name)?.styled(app.as_deref(), record, Some(permit))
+    }
+
     /// One record for the named host, as a client wrote it.
     pub fn record(&mut self, name: &str, record: serde_json::Value) -> Result<Said, Refused> {
         let malformed = |e: String| Refused::new(Code::Malformed, e);
@@ -557,7 +646,7 @@ impl Running {
         }
         if let Record::SetStyle { .. } = record {
             self.sent += 1;
-            return self.get(name)?.styled(app.as_deref(), record);
+            return self.get(name)?.styled(app.as_deref(), record, None);
         }
         let mut read = None;
         let answer = match record {

@@ -90,7 +90,8 @@ fn notes_cli_web() {
         .prefix("exwc-")
         .tempdir_in("/tmp")
         .unwrap();
-    let app = scratch.path().join("app");
+    let real = scratch.path().join("real");
+    let app = real.join("app");
     copy(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes"),
         &app,
@@ -139,9 +140,11 @@ fn notes_cli_web() {
         "pass"
     );
     let first = resources(&dir);
+    let alias = scratch.path().join("alias");
+    std::os::unix::fs::symlink(&real, &alias).unwrap();
     let mut second = Command::new(binary())
         .arg("--session")
-        .args([&app, &second_dir])
+        .args([&alias.join("app"), &second_dir])
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
@@ -165,6 +168,39 @@ fn notes_cli_web() {
     walk::close(&app, &dir, &["web"]).unwrap();
     released(&first);
     assert!(alive(&other["browser"]));
+    use exact_session::api::{Answer, Op};
+    use exact_session_host::{Answered, Applied, Record};
+    let send = |record: Record| {
+        let answer = client
+            .call(Op::Host {
+                host: "web".into(),
+                record: serde_json::to_value(record).unwrap(),
+            })
+            .unwrap();
+        let carried = match answer {
+            Answer::Host(host) | Answer::Edited { host, .. } => host,
+            other => panic!("{other:?}"),
+        };
+        let answer: exact_session_host::Answer = serde_json::from_value(carried).unwrap();
+        answer.result.unwrap()
+    };
+    assert!(matches!(
+        send(Record::Open("/nowhere".into())),
+        Answered::Opened(Ok(url)) if url == "/nowhere"
+    ));
+    let test_id = "not-found".to_owned();
+    assert!(matches!(
+        send(Record::SetStyle {
+            test_id: test_id.clone(),
+            property: "gap".into(),
+            value: "16".into(),
+        }),
+        Answered::StyleSet(Applied::Kept)
+    ));
+    assert!(matches!(
+        send(Record::Style { test_id, property: "row_gap".into() }),
+        Answered::Style(Some(gap)) if gap == "16px"
+    ));
     exact_session::close(&second_dir).unwrap();
     assert!(second.wait().unwrap().success());
     released(&other);

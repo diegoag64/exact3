@@ -40,7 +40,10 @@ pub(crate) struct Census {
     pub mode_children: bool,
     pub fragment: Option<String>,
     pub edit_mode_css: BTreeMap<String, String>,
+    pub edit_only: bool,
+    pub edit_environment: String,
     pub shadow_edit: Option<ShadowEdit>,
+    pub paint: Option<crate::paint_edit::Preparation>,
     pub edit_scripts: Option<BTreeMap<String, crate::tokens::EditScript>>,
     /// Some documents of this publication are static and others live, so an item may be markup in one and script in another.
     pub mixed: bool,
@@ -55,6 +58,8 @@ pub(crate) struct Census {
     pub omitted_records: usize,
     #[cfg(test)]
     pub seed_release_omissions: bool,
+    #[cfg(test)]
+    pub route_cases: Vec<(String, String)>,
 }
 #[derive(Default)]
 pub(crate) struct ShadowEdit {
@@ -70,10 +75,11 @@ impl Census {
             .any(|site| site["origins"].get("omitted").is_some())
     }
 
-    pub fn design(compare_scripts: bool) -> Self {
+    pub fn design() -> Self {
         Self {
+            edit_only: true,
             shadow_edit: Some(ShadowEdit::default()),
-            edit_scripts: compare_scripts.then(BTreeMap::new),
+            edit_scripts: Some(BTreeMap::new()),
             ..Self::default()
         }
     }

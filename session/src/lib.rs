@@ -32,6 +32,7 @@ pub mod edit;
 mod handles;
 mod hosts;
 mod observed;
+mod paint_requests;
 mod state;
 pub mod test_driver;
 mod test_faults;
@@ -415,8 +416,11 @@ fn start_chosen(
     carrying: Carrying,
     calls: fn(&Interim, &Path) -> bool,
 ) -> Result<Started, String> {
-    let (app, from) = (app.to_path_buf(), app.to_path_buf());
-    begin(Some(&from.clone()), dir, hosts, move |mut begun, ready| {
+    begin(Some(app), dir, hosts, move |mut begun, ready| {
+        let app = begun
+            .app
+            .clone()
+            .expect("an app session has an app directory");
         begun.verifier = verifier;
         begun.test_faults = faults;
         let plain = match interim(&app) {
@@ -428,6 +432,7 @@ fn start_chosen(
             return begun.run(plain, Box::new(move || interim(&app)), None, false);
         }
         drop(plain);
+        let from = app.clone();
         let make = move || calling(&app);
         let engine = match make() {
             Ok(engine) => engine,
@@ -500,18 +505,30 @@ fn begin(
     hosts: Hosts,
     body: impl FnOnce(Begun, Ready) + Send + 'static,
 ) -> Result<Started, String> {
-    let app = app.map(Path::to_path_buf);
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let path = socket(dir);
     if UnixStream::connect(&path).is_ok() {
         return Ok(Started::Attached);
     }
+    let app = app
+        .map(|path| {
+            path.canonicalize().map_err(|e| {
+                format!(
+                    "Open app directory {}: {e}; pass an existing app directory",
+                    path.display()
+                )
+            })
+        })
+        .transpose()?;
     let Some(listener) = claim(&path).map_err(|e| format!("{}: {e}", path.display()))? else {
         return Ok(Started::Attached);
     };
     let (calls, inbox) = mpsc::channel::<Msg>();
     let (ready, built) = mpsc::channel();
     let closed = Arc::new(AtomicBool::new(false));
+    let paint = hosts
+        .carries_in_place_style("web")
+        .then(|| Arc::new(paint_requests::Ingress::default()));
     let begun = Begun {
         app,
         verifier: None,
@@ -526,7 +543,7 @@ fn begin(
     built
         .recv()
         .map_err(|_| "the engine panicked".to_string())??;
-    let accept = std::thread::spawn(move || accept(listener, calls, closed));
+    let accept = std::thread::spawn(move || accept(listener, calls, closed, paint));
     Ok(Started::New(Handle(vec![actor, accept])))
 }
 
@@ -572,6 +589,13 @@ enum Msg {
     /// A verify's handle, and its receipt as the handle's verdict.
     Verified(String, api::OpenVerdict, Instant),
     Call(u64, Result<Op, Refused>, mpsc::Sender<Reply>),
+    Paint(
+        u64,
+        String,
+        exact_session_host::Record,
+        mpsc::Sender<Reply>,
+        Arc<paint_requests::Permit>,
+    ),
     Close(Closing),
     Attach(usize, UnixStream),
     Detach(usize),
@@ -581,15 +605,21 @@ enum Msg {
     Hosted(Arc<str>, Arc<()>),
 }
 
-fn accept(listener: UnixListener, calls: mpsc::Sender<Msg>, closed: Arc<AtomicBool>) {
+fn accept(
+    listener: UnixListener,
+    calls: mpsc::Sender<Msg>,
+    closed: Arc<AtomicBool>,
+    paint: Option<Arc<paint_requests::Ingress>>,
+) {
     for (id, stream) in listener.incoming().enumerate() {
         if closed.load(Ordering::SeqCst) {
             return;
         }
         let Ok(stream) = stream else { continue };
         let calls = calls.clone();
+        let paint = paint.clone();
         std::thread::spawn(move || {
-            connection(id, stream, &calls);
+            connection(id, stream, &calls, paint.as_deref());
             let _ = calls.send(Msg::Detach(id));
         });
     }
@@ -607,7 +637,12 @@ fn refused(seq: u64, code: Code, message: &str) -> Reply {
 }
 
 /// One client: each request in turn, refused unread when out of sequence.
-fn connection(id: usize, stream: UnixStream, calls: &mpsc::Sender<Msg>) {
+fn connection(
+    id: usize,
+    stream: UnixStream,
+    calls: &mpsc::Sender<Msg>,
+    paint: Option<&paint_requests::Ingress>,
+) {
     let (Ok(mut out), Ok(closer)) = (stream.try_clone(), stream.try_clone()) else {
         return;
     };
@@ -629,6 +664,9 @@ fn connection(id: usize, stream: UnixStream, calls: &mpsc::Sender<Msg>) {
                 (r.seq, Err((Code::OutOfOrder, message)))
             }
             Ok(Request { seq, op: Op::Close }) => {
+                if let Some(paint) = paint {
+                    paint.barrier();
+                }
                 return close_connection(seq, out, lines.into_inner(), calls);
             }
             Ok(r) => {
@@ -638,7 +676,13 @@ fn connection(id: usize, stream: UnixStream, calls: &mpsc::Sender<Msg>) {
         };
         let op = op.map_err(|(code, message)| Refused { code, message });
         let (tell, told) = mpsc::channel();
-        let reply = match calls.send(Msg::Call(seq, op, tell)) {
+        let call = Msg::Call(seq, op, tell);
+        let sent = if let Some(paint) = paint {
+            paint.send(calls, call)
+        } else {
+            calls.send(call)
+        };
+        let reply = match sent {
             Ok(()) => told.recv().ok(),
             Err(_) => None,
         };
@@ -860,6 +904,13 @@ fn serve<E: Carries + Resolved + Provenance>(
                         let _ = tell.send(reply(state.checkpoint(), seq, refused));
                     }
                 }
+            }
+            Ok(Msg::Paint(seq, host, record, tell, permit)) => {
+                let result = match handles.blocked_host(&host) {
+                    Some(why) => Err(why),
+                    None => hosts.paint(&host, record, &permit),
+                };
+                let _ = tell.send(reply(hosts.checkpoint(&host), seq, result));
             }
             Ok(Msg::Call(seq, op, tell)) => {
                 let (result, host) = match op {

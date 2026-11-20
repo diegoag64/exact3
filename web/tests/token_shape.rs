@@ -12,6 +12,8 @@ fn kept_style_edits_compare_script_parts_and_viewport_policy() {
     .unwrap();
     fs::write(app.path().join("app.contract"), before).unwrap();
     let mut design = Design::read(app.path()).unwrap();
+    let publication = design.publish(&app.path().join("published"));
+    assert_eq!(publication.exit_code, 0, "{:?}", publication.findings);
     let edited = before.replace("padding=12", "padding=16");
     let table = design.prepare_source(&edited).unwrap();
     assert!(table["styles"]

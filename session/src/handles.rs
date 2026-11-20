@@ -49,9 +49,12 @@ impl Handles {
             } => host,
             _ => return None,
         };
+        self.blocked_host(host)
+    }
+    pub fn blocked_host(&self, host: &str) -> Option<Refused> {
         self.work
             .values()
-            .find(|w| w.info.host == *host && w.info.state == "running")
+            .find(|w| w.info.host == host && w.info.state == "running")
             .map(|w| {
                 Refused::new(
                     Code::Busy,

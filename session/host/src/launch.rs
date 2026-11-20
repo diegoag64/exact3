@@ -17,6 +17,34 @@ pub trait StagedStyle: Host {
     ) -> Result<StyleAccepted, (Revisions, Box<Diagnostic>)>;
 }
 
+/// The in-place carrier receives the exact source and compilation the session checked.
+pub trait InPlaceStyle: Host {
+    fn send_style(&mut self, record: Record, source: CheckedStyle<'_>) -> Answer;
+}
+
+pub struct CheckedStyle<'a> {
+    pub before: &'a str,
+    pub after: &'a str,
+    pub compiled: &'a (exact_plan::Plan, contract::SourceMap),
+    /// At the document boundary, claim publication if a newer value has not superseded it.
+    pub claim: &'a dyn Fn() -> bool,
+}
+
+pub fn superseded_style(at: Revisions) -> Answer {
+    let id = exact_diag::ids::SESSION_REFUSED;
+    let refusal = Diagnostic::new(id, "A newer opacity value superseded this edit")
+        .lost("Nothing ran.")
+        .fix(exact_diag::Fix::command(
+            "Retry with the latest opacity value",
+            exact_diag::Applicability::None,
+            ["exact", "help", "set-style"],
+        ));
+    Answer {
+        at,
+        result: Err(Box::new(refusal)),
+    }
+}
+
 /// A staged launch can opt in to scoped replay with a reply journal.
 pub trait ScopedStyle: StagedStyle {
     fn calls(&mut self) -> &mut dyn HostedCalls;
@@ -65,16 +93,21 @@ pub struct StyleAccepted {
     pub work: Vec<Work<CapabilityInfo>>,
 }
 
+type InPlaceLaunch =
+    Arc<dyn Fn(&Path, &Path) -> Result<Box<dyn InPlaceStyle>, String> + Send + Sync>;
+
 type StagedLaunch<T> = Arc<dyn Fn(&Path, &Path) -> Result<T, String> + Send + Sync>;
 
 #[derive(Clone)]
 enum Carrier {
     Plain(Launch),
+    InPlace(InPlaceLaunch),
     Staged(StagedLaunch<Launched>),
 }
 
 pub enum Launched {
     Plain(Copy),
+    InPlace(Box<dyn InPlaceStyle>),
     Staged(Box<dyn StagedStyle>),
     Scoped(Box<dyn ScopedStyle>),
 }
@@ -95,13 +128,13 @@ impl Launched {
     pub fn calls(&mut self) -> Option<&mut dyn HostedCalls> {
         match self {
             Self::Scoped(host) => Some(host.calls()),
-            Self::Plain(_) | Self::Staged(_) => None,
+            Self::Plain(_) | Self::InPlace(_) | Self::Staged(_) => None,
         }
     }
 
     pub fn staged(&mut self) -> Option<&mut dyn StagedStyle> {
         match self {
-            Self::Plain(_) => None,
+            Self::Plain(_) | Self::InPlace(_) => None,
             Self::Staged(host) => Some(host.as_mut()),
             Self::Scoped(host) => Some(host.as_mut()),
         }
@@ -112,6 +145,7 @@ impl Host for Launched {
     fn about(&self) -> &About {
         match self {
             Self::Plain(host) => host.about(),
+            Self::InPlace(host) => host.about(),
             Self::Staged(host) => host.about(),
             Self::Scoped(host) => host.about(),
         }
@@ -120,6 +154,7 @@ impl Host for Launched {
     fn send(&mut self, record: Record) -> Answer {
         match self {
             Self::Plain(host) => host.send(record),
+            Self::InPlace(host) => host.send(record),
             Self::Staged(host) => host.send(record),
             Self::Scoped(host) => host.send(record),
         }
@@ -131,6 +166,10 @@ pub struct Hosts(BTreeMap<String, Carrier>);
 impl Hosts {
     pub fn carrier(mut self, name: &str, launch: Launch) -> Self {
         self.0.insert(name.into(), Carrier::Plain(launch));
+        self
+    }
+    pub fn carrier_with_in_place_style(mut self, name: &str, launch: InPlaceLaunch) -> Self {
+        self.0.insert(name.into(), Carrier::InPlace(launch));
         self
     }
     pub fn carrier_with_staged_style<T: Into<Launched> + 'static>(
@@ -150,6 +189,9 @@ impl Hosts {
             Arc::new(move |_, dir| launch.lock().map_err(|e| e.to_string())?(dir)),
         )
     }
+    pub fn carries_in_place_style(&self, host: &str) -> bool {
+        matches!(self.0.get(host), Some(Carrier::InPlace(_)))
+    }
     pub fn carries(&self, host: &str) -> bool {
         self.0.contains_key(host)
     }
@@ -157,6 +199,7 @@ impl Hosts {
     pub fn launch(&self, host: &str, app: &Path, dir: &Path) -> Result<Copy, String> {
         Ok(match self.launch_resident(host, app, dir)? {
             Launched::Plain(host) => host,
+            Launched::InPlace(host) => host,
             Launched::Staged(host) => host,
             Launched::Scoped(host) => host,
         })
@@ -168,6 +211,7 @@ impl Hosts {
             .ok_or_else(|| format!("no carrier `{host}`; register it before launching"))?;
         let copy = match launch {
             Carrier::Plain(launch) => Launched::Plain(launch(app, dir)?),
+            Carrier::InPlace(launch) => Launched::InPlace(launch(app, dir)?),
             Carrier::Staged(launch) => launch(app, dir)?,
         };
         if copy.about().host != host {

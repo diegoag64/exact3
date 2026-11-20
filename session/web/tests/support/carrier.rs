@@ -83,7 +83,8 @@ impl Running {
             "edit-after-reload" | "edit-after-reload-unchecked" => {
                 let anchor = "  if(op==='close'){await stop();return 'closed';}";
                 assert_eq!(source.matches(anchor).count(), 1);
-                source = source.replace(anchor, &format!(r#"  if(op==='set_token'||op==='set_style'){{
+                source = source.replace(anchor, &format!(r#"  if((op==='set_token'||op==='set_style')&&!act.reloaded){{
+    act.reloaded=true;
     await evaluate('self.beforeEditReload=true');
     await call('Page.reload');
     const ready='!self.beforeEditReload&&!!document.body?.sessionHost';
@@ -272,7 +273,7 @@ impl Running {
         if serde_json::to_value(refusal.at).unwrap() != current {
             failures.push("observed revisions");
         }
-        let answer = self.host.exchange(&Record::Close).unwrap();
+        let answer = self.host.exchange(&Record::Close, None, None).unwrap();
         assert!(matches!(answer.result, Ok(Answered::Closed)));
         if alive(self.resources["browser"].as_u64().unwrap()) {
             failures.push("browser ended before close answer");

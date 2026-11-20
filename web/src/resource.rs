@@ -366,6 +366,7 @@ fn nested(
         if !base.is_empty() {
             styles.push(quote(&base));
         }
+        let mut paint_parts = Vec::new();
         let mut declared = exact_kernel::StyleMask::EMPTY;
         for id in node.bindings.iter() {
             let b = plan.binding(id);
@@ -451,6 +452,9 @@ fn nested(
                         }
                     }
                     if literal {
+                        if census.paint.is_some() && crate::paint_edit::eligible(&b) {
+                            paint_parts.push((id.0 as usize, styles.len()));
+                        }
                         styles.push(css);
                     } else {
                         live_styles.push(crate::bindings::value(
@@ -600,13 +604,28 @@ fn nested(
             let id_expr =
                 shape.map_or_else(|| id.to_string(), |(_, site)| format!("s[{}]", site.level));
             attrs.push(format!("'data-site':{id_expr}"));
-            census.styles.insert(
-                id,
-                styles
-                    .iter()
-                    .filter_map(|s| serde_json::from_str::<String>(s).ok())
-                    .collect(),
-            );
+            let mut css = String::new();
+            let mut parts = Vec::new();
+            let mut paint_parts = paint_parts.into_iter().peekable();
+            for (index, part) in styles.iter().enumerate() {
+                if let Ok(part) = serde_json::from_str::<String>(part) {
+                    let start = css.len();
+                    css.push_str(&part);
+                    if let Some((binding, _)) = paint_parts.next_if(|(_, part)| *part == index) {
+                        parts.push((binding, start..css.len()));
+                    }
+                }
+            }
+            if let Some(paint) = &mut census.paint {
+                paint.record(
+                    id,
+                    crate::paint_edit::Record {
+                        css: css.clone(),
+                        parts,
+                    },
+                );
+            }
+            census.styles.insert(id, css);
             let suffix = link_ink.into_iter().chain(live_styles).collect::<Vec<_>>();
             attrs.push(format!(
                 "style:{}",

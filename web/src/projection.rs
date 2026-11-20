@@ -34,6 +34,7 @@ pub(crate) struct Page {
     pub scheme_head: String,
     pub activation: String,
     pub activation_view: Option<std::ops::Range<usize>>,
+    pub edit_activation: Option<String>,
     pub region_edits: Vec<crate::regions::Edit>,
     pub request_head: crate::routes::requests::Launch,
     pub shape_data: String,

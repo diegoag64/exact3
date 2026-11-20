@@ -195,7 +195,12 @@ pub(crate) fn compose(plan: &Plan, site: NodesId, scope: &Scope) -> Lowered<(Str
     Ok((format!("[{}]", choices.join(",")), tuples))
 }
 
-fn read(plan: &Plan, b: &BindingsRow, value: &Value, tuple: u32) -> Lowered<ResolvedStyle> {
+pub(crate) fn read(
+    plan: &Plan,
+    b: &BindingsRow,
+    value: &Value,
+    tuple: u32,
+) -> Lowered<ResolvedStyle> {
     let mut style = StyleProps::default();
     if bridge::unsets(b.id, value) {
         return Ok((style, Vec::new()));

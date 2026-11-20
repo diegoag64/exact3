@@ -11,6 +11,7 @@
 //!   which stay between a host and its own engine;
 //! - the lease (LLP 1172.025 A7), which a carrier takes before it launches a host.
 #![forbid(unsafe_code)]
+pub mod edit_timing;
 pub mod lease;
 pub mod stage;
 pub use exact_diag::Diagnostic;
@@ -27,8 +28,9 @@ mod launch;
 pub use build::BuildPublication;
 pub use build::{BuildInput, BuildRecord, BuildStatus, BuildStep};
 pub use launch::{
-    edit_token, revision, revision_of, Copy, HostWake, HostedCalls, Hosts, Launch, Launched,
-    Reopened, ReplayCheck, ReplayPoint, ScopedStyle, StagedStyle, StyleAccepted,
+    edit_token, revision, revision_of, superseded_style, CheckedStyle, Copy, HostWake, HostedCalls,
+    Hosts, InPlaceStyle, Launch, Launched, Reopened, ReplayCheck, ReplayPoint, ScopedStyle,
+    StagedStyle, StyleAccepted,
 };
 
 /// Compare released requests across worlds whose capabilities are minted separately.

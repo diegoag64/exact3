@@ -21,7 +21,7 @@ pub fn main() {
                 )?))
             }),
         )
-        .carrier(
+        .carrier_with_in_place_style(
             "web",
             std::sync::Arc::new(|app, dir| {
                 Ok(Box::new(exact_session_web::Web::launch_at(app, dir)?))

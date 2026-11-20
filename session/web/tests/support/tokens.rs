@@ -101,6 +101,37 @@ fn a_reload_during_preparation_refuses_both_edits_on_the_replacement() {
             } else {
                 assert_eq!(shown, json!(["#1d4ed8ff", "1", 0]));
             }
+            assert!(running.host.send(Record::Relaunch).result.is_ok());
+            let reopened = running.host.send(Record::Open("/".into()));
+            assert!(reopened.result.is_ok(), "{reopened:?}");
+            let revision = reopened.at.applied + 2;
+            for final_record in [
+                record.clone(),
+                match &record {
+                    Record::SetStyle {
+                        test_id, property, ..
+                    } => Record::SetStyle {
+                        test_id: test_id.clone(),
+                        property: property.clone(),
+                        value: "0.65".into(),
+                    },
+                    Record::SetToken { name, .. } => Record::SetToken {
+                        name: name.clone(),
+                        value: "#225588".into(),
+                    },
+                    _ => unreachable!("only a paint edit is tried"),
+                },
+            ] {
+                let answer = running.host.send(final_record);
+                assert!(answer.result.is_ok(), "{answer:?}");
+                assert_eq!(answer.at.applied, answer.at.presented);
+            }
+            let final_values = running.probe(values);
+            if matches!(record, Record::SetStyle { .. }) {
+                assert_eq!(final_values, json!(["#1d4ed8ff", "0.65", revision]));
+            } else {
+                assert_eq!(final_values, json!(["#225588ff", "1", revision]));
+            }
         }
     }
 }

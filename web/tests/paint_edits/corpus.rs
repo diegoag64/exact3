@@ -1,0 +1,641 @@
+use super::{Design, SourceEdit, TokenEdit};
+use crate::{census::Census, Build, ColdEntries};
+use contract_syntax::{Expr, Lexer, Node, TokenKind};
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+};
+
+#[path = "ranges.rs"]
+mod ranges;
+use ranges::sites_after;
+
+fn apps(dir: &Path, out: &mut Vec<PathBuf>) {
+    if dir.join("app.json").is_file() && dir.join("app.contract").is_file() {
+        out.push(dir.into());
+    }
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() && path.file_name().unwrap() != ".exact" {
+            apps(&path, out);
+        }
+    }
+}
+
+fn copy(dir: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(dir).unwrap() {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        if path.is_dir() {
+            if entry.file_name() != ".exact" {
+                copy(&path, &to.join(entry.file_name()));
+            }
+        } else if path.is_file() {
+            fs::copy(path, to.join(entry.file_name())).unwrap();
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Kind {
+    name: &'static str,
+    property: &'static str,
+    first: &'static str,
+    second: &'static str,
+    token: Option<&'static str>,
+}
+
+const KINDS: [Kind; 5] = [
+    Kind {
+        name: "opacity",
+        property: "opacity",
+        first: "0.97",
+        second: "0.73",
+        token: None,
+    },
+    Kind {
+        name: "colour literal",
+        property: "color",
+        first: "#225588",
+        second: "#a33528",
+        token: None,
+    },
+    Kind {
+        name: "shadow literal",
+        property: "box-shadow",
+        first: "0 2px 4px #225588",
+        second: "0 3px 5px #a33528",
+        token: None,
+    },
+    Kind {
+        name: "fixed colour token",
+        property: "color",
+        first: "#225588",
+        second: "#a33528",
+        token: Some("color"),
+    },
+    Kind {
+        name: "fixed shadow token",
+        property: "box-shadow",
+        first: "0 2px 4px #225588",
+        second: "0 3px 5px #a33528",
+        token: Some("box-shadow"),
+    },
+];
+const TOKEN: &str = "paint.corpus-probe";
+const TARGET: &str = "generated-paint";
+
+impl Kind {
+    fn value(self, text: &str) -> String {
+        if self.property == "opacity" {
+            text.into()
+        } else {
+            format!("\"{text}\"")
+        }
+    }
+
+    fn design(self, before: Option<&str>) -> Result<Option<String>, String> {
+        let Some(kind) = self.token else {
+            return Ok(before.map(str::to_owned));
+        };
+        let added = exact_forma::apply_all(
+            before.unwrap_or("forma paint\n"),
+            &[exact_forma::Op::AddToken {
+                name: TOKEN.into(),
+                kind: Some(kind.into()),
+                value: self.first.into(),
+                meta: if kind == "color" {
+                    vec!["scheme=fixed".into()]
+                } else {
+                    vec![]
+                },
+                whens: vec![],
+                comment: None,
+                before: None,
+            }],
+            &contract_lower::forma_vocab(),
+        )
+        .map_err(|findings| format!("Add a fixed {kind} probe: {findings:?}"))?;
+        Ok(Some(added.text))
+    }
+}
+
+struct Paint {
+    before: String,
+    after: String,
+    target: String,
+}
+
+fn candidates(source: &str, kind: Kind) -> Vec<Paint> {
+    let Ok(file) = contract_syntax::parse(source) else {
+        return Vec::new();
+    };
+    let mut view: Vec<_> = file
+        .components
+        .iter()
+        .chain(&file.members)
+        .flat_map(|c| Node::walk(&c.view))
+        .collect();
+    let mut ids = BTreeMap::new();
+    for node in &view {
+        if let Node::Element { attrs, .. } = node {
+            for attr in attrs.iter().filter(|attr| attr.name == "testId") {
+                if let Expr::Str(id, _) = &attr.value {
+                    *ids.entry(id.as_str()).or_insert(0) += 1;
+                }
+            }
+        }
+    }
+    assert!(!ids.contains_key(TARGET));
+    view.sort_by_key(|node| !matches!(node, Node::Element { tag, .. } if tag == "text"));
+    let offsets: Vec<_> = std::iter::once(0)
+        .chain(source.match_indices('\n').map(|(index, _)| index + 1))
+        .collect();
+    view.into_iter()
+        .filter_map(|node| {
+            let Node::Element {
+                tag, attrs, span, ..
+            } = node
+            else {
+                return None;
+            };
+            if !matches!(
+                tag.as_str(),
+                "column" | "row" | "main" | "text" | "view" | "section" | "button"
+            ) {
+                return None;
+            }
+            let id = match attrs.iter().find(|a| a.name == "testId").map(|a| &a.value) {
+                Some(Expr::Str(id, _)) if ids[id.as_str()] == 1 => Some(id.as_str()),
+                Some(_) => return None,
+                None => None,
+            };
+            let start = offsets[span.line as usize - 1];
+            let line = source[start..].lines().next()?;
+            let trimmed = line.trim_start();
+            let tokens = Lexer::tokenize(trimmed, span.line).ok()?;
+            if !matches!(&tokens.first()?.kind, TokenKind::Ident(name) if name == tag) {
+                return None;
+            }
+            let last = tokens
+                .iter()
+                .rev()
+                .find(|t| !matches!(t.kind, TokenKind::Newline | TokenKind::Eof))?;
+            let at = start + line.len() - trimmed.len() + last.span.end_col as usize - 1;
+            let mut base = source.to_owned();
+            if id.is_none() {
+                base.insert_str(at, &format!(" testId=\"{TARGET}\""));
+            }
+            let start_value = kind.value(kind.token.map_or(kind.first, |_| TOKEN));
+            let end_value = if kind.token.is_some() {
+                start_value.clone()
+            } else {
+                kind.value(kind.second)
+            };
+            let write = |value: &str| {
+                let mut result = base.clone();
+                if let Some(row) = attrs.iter().find(|a| a.name == kind.property) {
+                    let span = match &row.value {
+                        Expr::Number(_, span) | Expr::Str(_, span) => span,
+                        _ => return None,
+                    };
+                    let offset = offsets[span.line as usize - 1];
+                    let end = offset + span.end_col as usize - 1;
+                    if end > at {
+                        return None;
+                    }
+                    result.replace_range(offset + span.col as usize - 1..end, value);
+                } else {
+                    result.insert_str(at, &format!(" {}={value}", kind.property));
+                }
+                Some(result)
+            };
+            Some(Paint {
+                before: write(&start_value)?,
+                after: write(&end_value)?,
+                target: id.unwrap_or(TARGET).into(),
+            })
+        })
+        .take(16)
+        .collect()
+}
+
+enum Edit {
+    Source(SourceEdit),
+    Token(TokenEdit),
+}
+
+impl Edit {
+    fn table(&self) -> &Value {
+        match self {
+            Self::Source(edit) => &edit.table,
+            Self::Token(edit) => &edit.table,
+        }
+    }
+
+    fn accept(self, design: &mut Design) -> Result<(), String> {
+        match self {
+            Self::Source(edit) => design.accept_source(edit),
+            Self::Token(edit) => design.accept_token_edit(edit),
+        }
+    }
+
+    fn fallback(&self) -> Option<&'static str> {
+        match self {
+            Self::Source(edit) => edit.fallback,
+            Self::Token(edit) => edit.fallback,
+        }
+    }
+}
+
+fn build(census: &mut Census, app: &Path, out: &Path, development: bool) -> Result<Value, String> {
+    let result = crate::build_for(
+        &Build {
+            app: app.into(),
+            out: out.into(),
+            development,
+            fragment: None,
+        },
+        None,
+        ColdEntries::Automatic,
+        crate::drawing::Transport::Worker,
+        census,
+        None,
+    );
+    if result.exit_code != 0 {
+        return Err(result
+            .findings
+            .iter()
+            .map(|d| d.message.as_str())
+            .collect::<Vec<_>>()
+            .join("; "));
+    }
+    Ok(result.receipt.input)
+}
+
+fn edit(design: &Design, kind: Kind, candidate: &Paint) -> Result<Edit, String> {
+    if kind.token.is_some() {
+        design
+            .prepare_token_edit(TOKEN, kind.second)
+            .map(Edit::Token)
+    } else {
+        design
+            .prepare_source_edit(candidate.after.clone())
+            .map(Edit::Source)
+    }
+}
+
+fn styles_changed(before: &Value, after: &Value) -> Value {
+    let before = before.as_object().unwrap();
+    Value::Object(
+        after
+            .as_object()
+            .unwrap()
+            .iter()
+            .filter(|(site, css)| before.get(*site) != Some(*css))
+            .map(|(site, css)| (site.clone(), css.clone()))
+            .collect(),
+    )
+}
+
+fn compare(before: &Value, actual: &Value, full: &Value) -> Result<bool, &'static str> {
+    let short = actual["sites"].is_object();
+    let expected = if short {
+        styles_changed(&before["styles"], &full["styles"])
+    } else {
+        full["styles"].clone()
+    };
+    if actual["styles"] != expected {
+        return Err("node-style records differ");
+    }
+    let mut applied = before["styles"].as_object().unwrap().clone();
+    applied.extend(actual["styles"].as_object().unwrap().clone());
+    if Value::Object(applied) != full["styles"] {
+        return Err("applied node-style records differ");
+    }
+    if sites_after(&before["sites"], &actual["sites"]) != full["sites"] {
+        return Err("development site tables differ");
+    }
+    if actual["inputs_sha256"] != full["inputs_sha256"] {
+        return Err("publication keys differ");
+    }
+    Ok(short)
+}
+
+fn trial(app: &Path, out: &Path, kind: Kind, candidate: &Paint) -> Result<Value, String> {
+    let input = app.join("app.contract");
+    fs::write(&input, &candidate.before).unwrap();
+    let mut release = Census::default();
+    build(&mut release, app, &out.join("release-before"), false)?;
+    let target = format!(r#"data-testid="{}""#, candidate.target);
+    if !release.route_cases.iter().any(|(_, file)| {
+        fs::read_to_string(out.join("release-before").join(file))
+            .is_ok_and(|html| html.contains(&target))
+    }) {
+        return Err("the generated declaration does not mount in any cold release document".into());
+    }
+    let mut fast = Design::read(app)?;
+    let started = fast.publish(&out.join("live"));
+    if started.exit_code != 0 {
+        return Err(started
+            .findings
+            .iter()
+            .map(|d| d.message.as_str())
+            .collect::<Vec<_>>()
+            .join("; "));
+    }
+    let mut full = fast.clone();
+    full.paint = None;
+    let before = full.prepare_source(&candidate.before)?;
+    let oracle = edit(&full, kind, candidate);
+    let actual = edit(&fast, kind, candidate);
+    if let Err(error) = oracle {
+        assert_eq!(
+            actual.err().as_deref(),
+            Some(error.as_str()),
+            "full preparation refused but the short path disagreed"
+        );
+        return Err(error);
+    }
+    let oracle = oracle.unwrap();
+    let actual = actual.unwrap_or_else(|reason| {
+        panic!("full preparation accepted but the short path refused: {reason}")
+    });
+    let table = actual.table().clone();
+    let fallback = actual.fallback();
+    let full_table = oracle.table().clone();
+    let short = compare(&before, &table, &full_table).unwrap();
+    if styles_changed(&before["styles"], &full_table["styles"])
+        .as_object()
+        .unwrap()
+        .is_empty()
+    {
+        return Err("the generated declaration has no development style reader".into());
+    }
+    actual.accept(&mut fast)?;
+    oracle.accept(&mut full)?;
+    assert_eq!(fast.source, full.source, "accepted Contract source");
+    assert_eq!(fast.current, full.current, "accepted Forma source");
+    let revision = |copy: &Design| {
+        exact_session_host::revision_of(copy.current.as_bytes(), copy.source.as_bytes())
+    };
+    assert_eq!(
+        revision(&fast),
+        revision(&full),
+        "accepted authoring revision"
+    );
+    match (fast.paint.as_deref(), full.paint.as_deref()) {
+        (Some(fast), Some(full)) => fast.assert_same(full),
+        (None, None) => assert!(
+            !short,
+            "short preparation requires an accepted paint publication"
+        ),
+        _ => panic!("short and full accepted different paint publications"),
+    }
+
+    fs::write(&input, &fast.source).unwrap();
+    if kind.token.is_some() {
+        fs::write(app.join("app.forma"), &fast.current).unwrap();
+    }
+    let mut dev = Census::default();
+    let receipt = build(&mut dev, app, &out.join("fresh"), true)?;
+    assert_eq!(
+        receipt["inputs_sha256"], table["inputs_sha256"],
+        "fresh receipt and kept key"
+    );
+    assert_eq!(
+        receipt["inputs_sha256"], full_table["inputs_sha256"],
+        "fresh receipt and full key"
+    );
+    assert_eq!(
+        revision(&fast),
+        exact_session_host::revision(app)?,
+        "fresh authoring revision"
+    );
+    assert_eq!(
+        json!(dev.sites),
+        full_table["sites"],
+        "fresh development sites"
+    );
+    assert_eq!(
+        json!(dev.styles),
+        full_table["styles"],
+        "fresh development styles"
+    );
+
+    let mut ended = Census::default();
+    build(&mut ended, app, &out.join("release"), false)?;
+    assert_eq!(
+        release.route_cases, ended.route_cases,
+        "release route table"
+    );
+    for file in ["routes.json"] {
+        let read = |dir: &str| fs::read(out.join(dir).join(file)).ok();
+        assert_eq!(read("live"), read("fresh"), "development route table");
+        assert_eq!(
+            read("release-before"),
+            read("release"),
+            "release route table bytes"
+        );
+    }
+    let record = json!({
+        "styles":table["styles"],"sites":table["sites"],
+        "fullStyles":full_table["styles"],"fullSites":full_table["sites"],
+    });
+    fs::write(out.join("edit.json"), serde_json::to_vec(&record).unwrap()).unwrap();
+    Ok(
+        json!({"kind":kind.name, "property":kind.property, "short":short, "fallback":fallback, "target":candidate.target,
+        "development":dev.route_cases, "release":release.route_cases}),
+    )
+}
+
+#[test]
+#[ignore = "hourly: compare all paint edit kinds on the publishing app corpus"]
+fn publishing_corpus() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps");
+    let scratch = tempfile::tempdir().unwrap();
+    let dest = std::env::var_os("EXACT_PAINT_CORPUS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| scratch.path().join("publications"));
+    fs::create_dir_all(&dest).unwrap();
+    let mut offered = Vec::new();
+    apps(&root, &mut offered);
+    offered.sort();
+    let mut published = 0;
+    let mut rows = Vec::new();
+    let mut declined = Vec::new();
+    for (id, path) in offered.iter().enumerate() {
+        let name = path.strip_prefix(&root).unwrap().to_string_lossy();
+        let original = scratch.path().join(format!("original-{id}"));
+        if build(&mut Census::default(), path, &original, false).is_err() {
+            continue;
+        }
+        published += 1;
+        fs::remove_dir_all(original).unwrap();
+        let app = scratch.path().join("app");
+        copy(path, &app);
+        let source = fs::read_to_string(app.join("app.contract")).unwrap();
+        let forma = app.join("app.forma");
+        let original_design = fs::read_to_string(&forma).ok();
+        for (index, kind) in KINDS.into_iter().enumerate() {
+            let text = kind.design(original_design.as_deref()).unwrap();
+            let cases = candidates(&source, kind);
+            let mut reasons = std::collections::BTreeSet::new();
+            let mut accepted = None;
+            for (attempt, candidate) in cases.iter().enumerate() {
+                if let Some(text) = &text {
+                    fs::write(&forma, text).unwrap();
+                } else if forma.exists() {
+                    fs::remove_file(&forma).unwrap();
+                }
+                let key = format!("{id}/{index}/{attempt}");
+                let output = dest.join(&key);
+                eprintln!("{name} {} candidate {attempt}", kind.name);
+                match trial(&app, &output, kind, candidate) {
+                    Ok(mut row) => {
+                        row["id"] = key.into();
+                        row["app"] = name.as_ref().into();
+                        accepted = Some(row);
+                        break;
+                    }
+                    Err(reason) => {
+                        eprintln!("{name} {} candidate {attempt} refused: {reason}", kind.name);
+                        reasons.insert(reason);
+                    }
+                }
+            }
+            if let Some(row) = accepted {
+                rows.push(row)
+            } else {
+                declined.push(format!("{name} {}: {reasons:?}", kind.name));
+            }
+        }
+        fs::remove_dir_all(&app).unwrap();
+    }
+    for kind in KINDS {
+        let mut reasons = BTreeMap::new();
+        let mut short = 0;
+        let mut full = 0;
+        for row in rows.iter().filter(|row| row["kind"] == kind.name) {
+            if row["short"] == true {
+                short += 1
+            } else {
+                full += 1;
+                *reasons
+                    .entry(row["fallback"].as_str().expect("full path reason"))
+                    .or_insert(0) += 1;
+            }
+        }
+        eprintln!(
+            "{}: {short} short, {full} full, {} declined; {reasons:?}",
+            kind.name,
+            published - short - full
+        );
+        assert!(short >= 20, "short path floor for {}", kind.name);
+    }
+    eprintln!(
+        "{published}/{} publishing apps; declined: {declined:?}",
+        offered.len()
+    );
+    fs::write(dest.join("corpus.json"), serde_json::to_vec(&rows).unwrap()).unwrap();
+    assert!(published >= 51, "publishing corpus floor");
+    assert!(
+        declined.is_empty(),
+        "every publishing app has each kind of paint probe"
+    );
+}
+
+fn published_fixture(source: &str, design: Option<&str>) -> (tempfile::TempDir, Design) {
+    let app = tempfile::tempdir().unwrap();
+    fs::write(app.path().join("app.contract"), source).unwrap();
+    fs::write(
+        app.path().join("app.json"),
+        include_str!("../../../apps/hello/app.json"),
+    )
+    .unwrap();
+    if let Some(design) = design {
+        fs::write(app.path().join("app.forma"), design).unwrap();
+    }
+    let mut copy = Design::read(app.path()).unwrap();
+    let published = copy.publish(&app.path().join("live"));
+    assert_eq!(published.exit_code, 0, "{:?}", published.findings);
+    (app, copy)
+}
+
+#[test]
+fn seeded_short_preparation_drops_an_actual_reader_set() {
+    use crate::paint_edit::Seed;
+    let source = r#"component App
+  view
+    column
+      text "First" color="paint.corpus-probe"
+      text "Second" color="paint.corpus-probe"
+"#;
+    let design = "forma paint\n\ntheme\n  paint.corpus-probe = #225588  scheme=fixed\n";
+    let (_app, mut fast) = published_fixture(source, Some(design));
+    let mut full = fast.clone();
+    full.paint = None;
+    let before = full.prepare_source(source).unwrap();
+    let full = full.prepare_token_edit(TOKEN, "#a33528").unwrap().table;
+    let actual = fast.prepare_token_edit(TOKEN, "#a33528").unwrap().table;
+    assert_eq!(compare(&before, &actual, &full), Ok(true));
+    assert_eq!(actual["styles"].as_object().unwrap().len(), 2);
+    fast.seed = Seed::DropReaderSet;
+    let seeded = fast.prepare_token_edit(TOKEN, "#a33528").unwrap().table;
+    assert!(seeded["sites"].is_object());
+    assert_eq!(seeded["styles"].as_object().unwrap().len(), 1);
+    let failure = compare(&before, &seeded, &full).unwrap_err();
+    assert_eq!(failure, "node-style records differ");
+    eprintln!("dropped reader set refused: {failure}");
+}
+
+#[test]
+fn seeded_short_preparation_skips_a_changed_node_table() {
+    use crate::paint_edit::Seed;
+    let source = r#"component App
+  view
+    column
+      text "First" opacity=1
+      text "Second"
+"#;
+    let (_app, mut fast) = published_fixture(source, None);
+    let candidate = source.replace("opacity=1", "opacity=0.8");
+    let entry = fast.app.join("app.contract").canonicalize().unwrap();
+    let mut checked =
+        contract::with_contract_texts(vec![(entry.clone(), candidate.clone())], || {
+            let mut census = Census::default();
+            census.development = true;
+            crate::compile_publication(&entry, &mut census)
+        })
+        .unwrap();
+    let nodes = checked.0.nodes.to_mut();
+    let first = nodes[1].order;
+    nodes[1].order = nodes[2].order;
+    nodes[2].order = first;
+    let mut full = fast.clone();
+    full.paint = None;
+    let why = full
+        .prepare_checked_source_edit(candidate.clone(), Some(&checked))
+        .err()
+        .unwrap();
+    assert!(why.contains("differs beyond its styles"), "{why}");
+    assert_eq!(
+        fast.prepare_checked_source_edit(candidate.clone(), Some(&checked))
+            .err()
+            .as_deref(),
+        Some(why.as_str())
+    );
+    fast.seed = Seed::SkipNodes;
+    let seeded = fast
+        .prepare_checked_source_edit(candidate, Some(&checked))
+        .unwrap();
+    assert!(
+        seeded.table["sites"].is_object(),
+        "the seed reaches the short publisher"
+    );
+    assert_eq!(seeded.table["styles"].as_object().unwrap().len(), 1);
+    eprintln!("skipped node-table comparison refused: {why}");
+}
