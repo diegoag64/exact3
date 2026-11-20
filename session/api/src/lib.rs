@@ -106,7 +106,7 @@ pub enum Op {
     SetStyle {
         test_id: String,
         property: String,
-        value: String,
+        value: exact_session_host::StyleChange,
     },
     /// One record for the host the session holds by this name, as `exact-session-host`
     /// writes it. That crate names this one's records, so this one carries its records as

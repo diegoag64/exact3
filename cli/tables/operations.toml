@@ -87,7 +87,9 @@ verbs = 41 # Add select and its inverse deselect (LLP 1172.020 E7).
 # +192 buys `why` for a node and an absent test id (LLP 1172.025 A3): its page names them.
 # +5446 buys the measured board operations, their refusals and checkpoint.
 # +540 buys the hostless test page and its entry in the list.
-help_bytes = 30699 # Add 98 bytes for the paired range and step arguments on set-token.
+# +98 adds the paired range and step arguments on set-token.
+# +207 records set-style removal, its flag and the literal unset remedy.
+help_bytes = 30906
 
 [[flag]]
 name = "json"
@@ -1216,15 +1218,18 @@ output = '''
 
 [[operation]]
 verb = "set-style"
-summary = "Set an element's authored style literal."
+summary = "Set or remove an element's authored style literal."
 description = """
-Checks the property's schema type and compiles the candidate. Replaces a
-literal or appends a property to the element. Prints the changed lines."""
+Use exactly one of --value and --remove. A value replaces a literal or
+appends a property. Removal deletes the whole authored attribute and refuses
+an absent or bound property. Use --remove in place of --value unset.
+Compiles the candidate and prints the changed lines."""
 handler = "exact_session::cli::set_style"
 hosts = ["web", "ios"]
 engine = true
 target = { name = "test-id", required = true, help = "The test id the element writes." }
-args = [{ name = "property", type = "string", required = true, help = "A style property, such as gap." }, { name = "value", type = "string", required = true, help = "A literal of its type, such as 16 or 20px." }]
+args = [{ name = "property", type = "string", required = true, help = "A style property, such as gap." }, { name = "value", type = "string", required = false, help = "A literal of its type, such as 16 or 20px." }]
+flags = [{ name = "remove", help = "Delete the authored property." }]
 side_effects = ["writes-files"]
 progress = "none"
 cancellation = "instant"

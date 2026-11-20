@@ -10,6 +10,7 @@ use std::{
 #[derive(Clone)]
 pub struct Sources {
     root: PathBuf,
+    design: Option<String>,
     files: BTreeMap<String, File>,
     revision: String,
 }
@@ -34,7 +35,21 @@ impl File {
 impl Sources {
     pub fn read(app: &Path) -> Result<Self, String> {
         let root = app.canonicalize().map_err(|e| e.to_string())?;
-        Self::read_in(&root, &[], |_| true)
+        let mut sources = Self::read_in(&root, &[], |_| true)?;
+        if let Some(path) = contract::design_path(&root.join("app.contract")) {
+            sources.design = Some(
+                sources
+                    .name_at(&path)
+                    .ok_or_else(|| {
+                        format!(
+                            "The selected design {} is absent from the source graph.",
+                            path.display()
+                        )
+                    })?
+                    .into(),
+            );
+        }
+        Ok(sources)
     }
 
     pub(crate) fn read_contracts(
@@ -83,6 +98,7 @@ impl Sources {
         let revision = Self::graph_revision(&files);
         Ok(Self {
             root: root.into(),
+            design: None,
             files,
             revision,
         })
@@ -111,15 +127,16 @@ impl Sources {
         &self.root
     }
 
-    pub fn app_design(&self) -> Result<String, String> {
-        if let Some(text) = self.text("app.forma") {
-            return Ok(text.to_owned());
-        }
-        match std::fs::read_to_string(self.root.join("app.forma")) {
-            Ok(text) => Ok(text),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-            Err(error) => Err(format!("Read app.forma: {error}; repair the design")),
-        }
+    pub fn app_design(&self) -> Result<Option<(&Path, &str)>, String> {
+        let Some(name) = self.design.as_deref() else {
+            return Ok(None);
+        };
+        let file = &self.files[name];
+        let text = file
+            .text
+            .as_deref()
+            .ok_or_else(|| format!("The selected design {name} is not UTF-8. Restore it."))?;
+        Ok(Some((&file.path, text)))
     }
 
     pub fn local_imports(&self) -> Result<BTreeMap<PathBuf, String>, String> {
@@ -161,6 +178,11 @@ impl Sources {
     }
 
     pub fn accept(&mut self, name: &str, text: &str) {
+        let name = if name == "app.forma" {
+            self.design.as_deref().unwrap_or(name)
+        } else {
+            name
+        };
         let path = self
             .files
             .get(name)

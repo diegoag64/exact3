@@ -825,6 +825,198 @@ fn source_and_design_edit_replay_keep_the_capability_of_a_retained_release() {
     );
 }
 
+#[test]
+fn seeded_hosted_writes_refuse_a_moved_declaration_before_sending() {
+    use exact_session_host::{
+        About, Answer as HostAnswer, Answered, Host, Record, Revisions, StagedStyle, StyleAccepted,
+    };
+    use exact_session_host_interim::Interim;
+    use std::{
+        fs,
+        sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        },
+    };
+
+    struct DigestHost {
+        host: Interim,
+        about: About,
+        original: String,
+        sent: Arc<AtomicUsize>,
+    }
+    impl Host for DigestHost {
+        fn about(&self) -> &About {
+            &self.about
+        }
+        fn send(&mut self, record: Record) -> HostAnswer {
+            self.host.send(record)
+        }
+    }
+    impl StagedStyle for DigestHost {
+        fn staged_style(
+            &mut self,
+            record: Record,
+            source_digest: &str,
+            commit: Box<dyn FnOnce() -> Result<(), String> + '_>,
+        ) -> Result<StyleAccepted, (Revisions, Box<exact_session_host::Diagnostic>)> {
+            self.sent.fetch_add(1, Ordering::Relaxed);
+            assert_eq!(
+                source_digest, self.original,
+                "the imported file is the launch preimage byte for byte"
+            );
+            let answer = self.host.send(record);
+            let applied = match answer.result {
+                Ok(Answered::StyleSet(applied)) => applied,
+                Err(error) => return Err((answer.at, error)),
+                other => panic!("{other:?}"),
+            };
+            commit().unwrap();
+            Ok(StyleAccepted {
+                at: answer.at,
+                applied,
+                url: "/".into(),
+                work: vec![],
+            })
+        }
+    }
+
+    let original = "component Badge\n  view\n    text \"A\" testId=\"x\" opacity=1\n";
+    let moved = "use Badge from \"./badge.contract\"\ncomponent App\n  view\n    Badge()\n";
+    let mut failures = vec![];
+    for name in ["engine", "staged"] {
+        let scratch = Scratch::new(&format!("writer-moved-{name}"));
+        let app = scratch.0.join("app");
+        fs::create_dir(&app).unwrap();
+        let path = app.join("app.contract");
+        fs::write(&path, original).unwrap();
+        let dir = scratch.0.join("session");
+        let sent = Arc::new(AtomicUsize::new(0));
+        let counted = sent.clone();
+        let hosts = exact_session::Hosts::default()
+            .carrier(
+                "engine",
+                Arc::new(|app, dir| Ok(Box::new(Interim::launch(app, dir)?))),
+            )
+            .carrier_with_staged_style(
+                "staged",
+                Arc::new(move |app, dir| {
+                    let host = Interim::launch(app, dir)?;
+                    let about = About {
+                        host: "staged".into(),
+                        ..host.about().clone()
+                    };
+                    let original = exact_session_host::revision_of(&[], original.as_bytes());
+                    Ok(Box::new(DigestHost {
+                        host,
+                        about,
+                        original,
+                        sent: counted.clone(),
+                    }))
+                }),
+            );
+        let make = exact_session::interim_for(&app, &dir);
+        exact_session::start_for(Some(&app), &dir, make, hosts).unwrap();
+        let client = Client::connect(&dir).unwrap();
+        let hosted = |record| {
+            client
+                .call(Op::Host {
+                    host: name.into(),
+                    record: serde_json::to_value(record).unwrap(),
+                })
+                .unwrap()
+        };
+        let Answer::Host(opened) = hosted(Record::Open("/".into())) else {
+            panic!("open host");
+        };
+        let opened: HostAnswer = serde_json::from_value(opened).unwrap();
+        assert!(
+            matches!(opened.result, Ok(Answered::Opened(Ok(_)))),
+            "{opened:?}"
+        );
+        let before = client.checkpoint();
+        fs::write(app.join("badge.contract"), original).unwrap();
+        fs::write(&path, moved).unwrap();
+        let rejected = hosted(Record::SetStyle {
+            test_id: "x".into(),
+            property: "opacity".into(),
+            value: "0.5".into(),
+        });
+        if !(matches!(&rejected, Answer::Host(answer)
+                if serde_json::from_value::<HostAnswer>(answer.clone()).unwrap().result
+                    .is_err_and(|error| error.message.contains("stale") && error.message.contains("badge.contract")))
+            && client.checkpoint() == before
+            && fs::read_to_string(&path).unwrap() == moved
+            && fs::read_to_string(app.join("badge.contract")).unwrap() == original
+            && sent.load(Ordering::Relaxed) == 0)
+        {
+            failures.push(format!("{name}: {rejected:?}"));
+        }
+        hosted(Record::Close);
+        client.call(Op::Close).unwrap();
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn seeded_token_edits_write_the_manifest_selected_design() {
+    use std::fs;
+    let scratch = Scratch::new("writer-named-design");
+    let app = scratch.0.join("app");
+    fs::create_dir(&app).unwrap();
+    let original =
+        "forma selected\ndials\n  tone: color = #111111\ntheme\n  ink = tone  scheme=fixed\n";
+    let inactive = original.replace("#111111", "#333333");
+    let design = app.join("active.forma");
+    let decoy = app.join("app.forma");
+    fs::write(
+        app.join("app.json"),
+        r#"{"forma":"active.forma","app":{"id":"named-design","name":"Named Design"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        app.join("app.contract"),
+        "component App\n  view\n    text \"Label\" testId=\"x\" color=\"ink\"\n",
+    )
+    .unwrap();
+    fs::write(&design, original).unwrap();
+    fs::write(&decoy, &inactive).unwrap();
+    let dir = scratch.0.join("session");
+    let make = exact_session::interim_for(&app, &dir);
+    exact_session::start_for(Some(&app), &dir, make, Default::default()).unwrap();
+    let mut client = Client::connect(&dir).unwrap();
+    client.open("/").unwrap();
+    let opened = client.checkpoint();
+    let applied = client.sync(Question::SetToken {
+        name: "dial:tone".into(),
+        value: "#222222".into(),
+    });
+    let edited = client.checkpoint();
+    let read = || {
+        (
+            fs::read_to_string(&design).unwrap(),
+            fs::read_to_string(&decoy).unwrap(),
+        )
+    };
+    let observed = read();
+    assert!(matches!(
+        client.call(Op::Reopen(edited)),
+        Ok(Answer::Url(_))
+    ));
+    let replayed = read();
+    assert!(matches!(
+        client.call(Op::Reopen(opened)),
+        Ok(Answer::Url(_))
+    ));
+    let reopened = read();
+    client.call(Op::Close).unwrap();
+    let after = original.replace("#111111", "#222222");
+    assert!(applied.is_ok(), "{applied:?}");
+    assert_eq!(observed, (after.clone(), inactive.clone()));
+    assert_eq!(reopened, (original.into(), inactive.clone()));
+    assert_eq!(replayed, (after, inactive));
+}
+
 fn selection_app(name: &str, source: &str) -> (Scratch, Client) {
     let scratch = Scratch::new(name);
     let path = scratch.0.join("app.contract");

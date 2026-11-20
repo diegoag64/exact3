@@ -57,6 +57,7 @@ impl Shape {
 #[cfg_attr(test, derive(Clone))]
 pub struct Design {
     app: PathBuf,
+    design_path: Option<PathBuf>,
     fragment: Option<String>,
     selection: bool,
     launched: (String, String),
@@ -117,24 +118,36 @@ impl Design {
                 .collect::<Result<_, _>>()
                 .map_err(|error| format!("Read an imported source: {error}"))?,
         );
-        let current = match std::fs::read_to_string(app.join("app.forma")) {
-            Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(e) => return Err(format!("Read the launched design: {e}; restore app.forma")),
-        };
+        let design_path = contract::design_path(&entry);
+        let current = design_path
+            .as_deref()
+            .map(std::fs::read_to_string)
+            .transpose()
+            .map_err(|e| {
+                format!("Could not read the launched design ({e}). Restore the design selected by the app.")
+            })?
+            .unwrap_or_default();
         let source = std::fs::read_to_string(app.join("app.contract"))
             .map_err(|e| format!("Read the launched source: {e}; restore app.contract"))?;
-        Ok(Self::from_sources(app, source, current, imported))
+        Ok(Self::from_sources(
+            app,
+            source,
+            design_path,
+            current,
+            imported,
+        ))
     }
 
     fn from_sources(
         app: PathBuf,
         source: String,
+        design_path: Option<PathBuf>,
         current: String,
         imported: Arc<BTreeMap<PathBuf, String>>,
     ) -> Self {
         Self {
             app,
+            design_path,
             fragment: None,
             selection: false,
             launched: (current.clone(), source.clone()),
@@ -155,12 +168,13 @@ impl Design {
     pub fn read_session(
         app: PathBuf,
         source: String,
+        design_path: Option<PathBuf>,
         design: String,
         imported: BTreeMap<PathBuf, String>,
     ) -> Self {
         Self {
             selection: true,
-            ..Self::from_sources(app, source, design, Arc::new(imported))
+            ..Self::from_sources(app, source, design_path, design, Arc::new(imported))
         }
     }
     /// Read the design of a fragment published into this mount id.
@@ -181,6 +195,7 @@ impl Design {
         });
         let result = with_edit_inputs(
             &self.app,
+            self.design_path.as_deref(),
             &self.current,
             &self.source,
             &self.imported,
@@ -246,6 +261,11 @@ impl Design {
         self.revision = Arc::new(());
         Ok(())
     }
+    /// The design selected when the running page was built.
+    pub fn selected_design(&self) -> Option<(&Path, &str)> {
+        Some((self.design_path.as_deref()?, &self.current))
+    }
+
     /// The source the running page was built from.
     pub fn source(&self) -> &str {
         &self.source
@@ -265,11 +285,9 @@ impl Design {
     }
     /// Compile a replay candidate against the design accepted by this page.
     pub fn with_held_design<T>(&self, compile: impl FnOnce() -> T) -> T {
-        let path = self.app.join("app.forma");
-        if contract::design_path(&self.app.join("app.contract")).as_ref() == Some(&path) {
-            contract::with_design_text(&path, self.current.clone(), compile)
-        } else {
-            compile()
+        match self.selected_design() {
+            Some((path, text)) => contract::with_design_text(path, text.into(), compile),
+            None => compile(),
         }
     }
     pub fn check_imports(&self) -> Result<(), String> {
@@ -415,7 +433,6 @@ impl Design {
 }
 
 fn prepare_design(
-    app: &Path,
     host: &Design,
     design: &str,
     source: &str,
@@ -429,14 +446,19 @@ fn prepare_design(
         .as_ref()
         .is_some_and(|shape| shape.has_omitted_styles);
     let build = crate::Build {
-        app: app.into(),
+        app: host.app.clone(),
         out: Default::default(),
         development: true,
         fragment: host.fragment.clone(),
     };
-    with_edit_inputs(app, design, source, imported, |inputs| {
-        crate::prepare_checked(&build, census, checked, Some(inputs))
-    })
+    with_edit_inputs(
+        &host.app,
+        host.design_path.as_deref(),
+        design,
+        source,
+        imported,
+        |inputs| crate::prepare_checked(&build, census, checked, Some(inputs)),
+    )
 }
 
 fn overlays(
@@ -455,24 +477,30 @@ fn overlays(
 
 fn with_edit_inputs<T>(
     app: &Path,
+    design_path: Option<&Path>,
     design: &str,
     source: &str,
     imported: &BTreeMap<PathBuf, String>,
     prepare: impl FnOnce(crate::EditInputs<'_>) -> T,
 ) -> T {
-    let entry = app.join("app.contract");
-    let path = app.join("app.forma");
-    let design = (contract::design_path(&entry).as_ref() == Some(&path)).then_some(design);
+    // A nondefault design uses the graph's overlay for its publication fingerprint.
+    let selected = design_path
+        .filter(|path| *path != app.join("app.forma"))
+        .map(|path| {
+            let mut inputs = imported.clone();
+            inputs.insert(path.to_owned(), design.to_owned());
+            inputs
+        });
     contract::with_contract_texts(overlays(app, source, imported), || {
         let prepare = || {
             prepare(crate::EditInputs {
                 source,
-                design,
-                imported,
+                design: design_path.map(|_| design),
+                imported: selected.as_ref().unwrap_or(imported),
             })
         };
-        match design {
-            Some(design) => contract::with_design_text(&path, design.into(), prepare),
+        match design_path {
+            Some(path) => contract::with_design_text(path, design.into(), prepare),
             None => prepare(),
         }
     })
@@ -508,7 +536,6 @@ fn rebuilt(
     candidate: bool,
     checked: Option<&crate::Compiled>,
 ) -> Result<(crate::census::Census, String), String> {
-    let app = design.app.canonicalize().map_err(|e| e.to_string())?;
     let mut census = crate::census::Census::design();
     census.paint = Some(crate::paint_edit::Preparation {
         install_ranges: design.launched_shape.is_some(),
@@ -521,7 +548,6 @@ fn rebuilt(
         ..Default::default()
     });
     let prepared = prepare_design(
-        &app,
         design,
         &design.current,
         source,
@@ -560,19 +586,19 @@ fn edit_tokens(
     value: &str,
     range: Option<&exact_session_host::DialRange>,
 ) -> Result<TokenEdit, String> {
-    let app = design.app.canonicalize().map_err(|e| e.to_string())?;
-    let (before, source) = (design.current.as_str(), design.source.as_str());
-    let path = app.join("app.forma");
+    let app = design.app();
     let entry = app.join("app.contract");
-    if contract::design_path(&entry).as_ref() != Some(&path) {
-        return Err(
-            "The page does not use app.forma; edit its selected design and reopen it".into(),
-        );
+    let (path, before) = design.selected_design().ok_or(
+        "The page has no selected design. Add app.forma or select a design in app.json and reopen.",
+    )?;
+    if contract::design_path(&entry).as_deref() != Some(path) {
+        return Err("The page's selected design changed. Reopen it before editing.".into());
     }
+    let source = design.source.as_str();
     let texts = || design.source_overlays();
     let params = contract::with_contract_texts(texts(), || {
-        contract::with_design_text(&path, before.into(), || {
-            contract::forma_params::params_of(&app.join("app.contract"))
+        contract::with_design_text(path, before.into(), || {
+            contract::forma_params::params_of(&entry)
         })
     });
     if params.failed {
@@ -630,8 +656,10 @@ fn edit_tokens(
         token: true,
         author_color: author_color.then(|| authored.value.clone()),
         shift: design.paint.as_ref().and_then(|_| {
-            if author_color
-                || (!target.is_dial() && literal_token(before, authored, value.trim()).is_some())
+            if path == app.join("app.forma")
+                && (author_color
+                    || (!target.is_dial()
+                        && literal_token(before, authored, value.trim()).is_some()))
             {
                 range_shift(before, &edit.text, true)
             } else {
@@ -643,7 +671,6 @@ fn edit_tokens(
         ..Default::default()
     });
     let prepared = prepare_design(
-        &app,
         design,
         &edit.text,
         source,
@@ -724,7 +751,7 @@ fn edit_tokens(
         paint.finish(&census.sites)
     } else if target.is_dial() {
         return Err(format!(
-            "`{name}` changes the running page beyond its style table. Author the dial in app.forma and reopen the page."
+            "`{name}` changes the running page beyond its style table. Author the dial in the selected design and reopen the page."
         ));
     } else {
         crate::paint_edit::Update::Replace(None)

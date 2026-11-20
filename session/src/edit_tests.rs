@@ -41,7 +41,7 @@ fn insertion_and_replacement_preserve_the_authored_header() {
 }
 
 #[test]
-fn typed_values_refuse_wrong_kinds_and_keep_bound_values() {
+fn typed_values_refuse_wrong_kinds() {
     let before =
         "component App\n  view\n    text \"A\" testId=\"target\" color=\"control.accent\"\n";
     for (property, value) in [
@@ -52,8 +52,6 @@ fn typed_values_refuse_wrong_kinds_and_keep_bound_values() {
         let refused = apply(before, "target", property, value).unwrap_err();
         assert!(matches!(&refused, Refusal::Type(message) if message.contains(property)));
     }
-    let refused = apply(before, "target", "color", "#245f93").unwrap_err();
-    assert!(matches!(&refused, Refusal::Target(message) if message.contains("set-token")));
 }
 
 #[test]
@@ -129,7 +127,11 @@ fn seeded_candidate_with_the_right_property_on_the_wrong_node_refuses() {
     let mut file = contract_syntax::parse(before).unwrap();
     let head = file.components[0].view[0].span();
     assert!(!same_except_property(
-        &mut file, after, head, "opacity", "0.5"
+        &mut file,
+        after,
+        head,
+        "opacity",
+        Some("0.5")
     ));
 }
 
@@ -142,51 +144,6 @@ fn an_attribute_free_header_ends_before_its_children() {
         header_end(text, head, head.line),
         Some(contract_syntax::Span::point(3, 11))
     );
-}
-
-#[test]
-fn seeded_bound_values_name_their_source_and_survive() {
-    let cases = [
-        ("column", "padding", "\"space.md\"", "16", "space.md"),
-        (
-            "text \"Label\"",
-            "color",
-            "\"-exact-secondary-label\"",
-            "#123456",
-            "-exact-secondary-label",
-        ),
-        (
-            "text \"Label\"",
-            "color",
-            "\"ink.dial\"",
-            "#123456",
-            "ink.dial",
-        ),
-        (
-            "column",
-            "padding",
-            "(compact ? 8 : 16)",
-            "24",
-            "compact ? 8 : 16",
-        ),
-        ("column", "padding", "inset", "24", "inset"),
-    ];
-    let mut failures = Vec::new();
-    for (element, property, binding, next, name) in cases {
-        let before = format!(
-            "component App\n  view\n    Tile(inset=8)\ncomponent Tile\n  props\n    inset: number\n  state compact = false\n  view\n    {element} testId=\"target\" {property}={binding}\n"
-        );
-        let result = apply(&before, "target", property, next);
-        if !matches!(&result, Err(Refusal::Target(message)) if message.contains(name)) {
-            failures.push((name, result));
-        }
-    }
-    assert!(failures.is_empty(), "{failures:?}");
-
-    let before =
-        "component App\n  view\n    text \"Label\" testId=\"target\" color=\"transparent\"\n";
-    let after = apply(before, "target", "color", "#123456").unwrap().0;
-    assert!(after.contains("color=\"#123456\""));
 }
 
 #[test]
@@ -207,7 +164,8 @@ fn seeded_style_lookup_resolves_the_source_graph() {
     let imported_twice = "use Badge from \"./badge.contract\"\ncomponent App\n  view\n    column\n      Badge()\n      Badge()\n";
     std::fs::write(&entry, imported_twice).unwrap();
     let unique = (|| {
-        let edit = check(&app, "x", "opacity", "0.5")?;
+        let edit = locate_in(&app, "x", "opacity", "0.5", &[])?;
+        mapped(&edit).map_err(compile_refusal)?;
         assert_eq!(edit.path, imported.canonicalize().unwrap());
         assert_eq!(edit.before, badge);
         let staged = stage(&edit).unwrap();
@@ -267,4 +225,260 @@ fn compiled_scale_and_dial_readers_survive_refused_edits() {
     }
     assert_eq!(std::fs::read_to_string(entry).unwrap(), source);
     assert_eq!(std::fs::read_to_string(forma).unwrap(), design);
+}
+
+#[test]
+fn seeded_compiler_readers_cannot_be_replaced_as_literals() {
+    let app = std::env::temp_dir().join(format!("exact-writer-origins-{}", std::process::id()));
+    fs::create_dir(&app).unwrap();
+    struct Remove(PathBuf);
+    impl Drop for Remove {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+    let _remove = Remove(app.clone());
+    fs::write(
+        app.join("app.forma"),
+        "forma origins\ndials\n  tone: color = #111111\ntheme\n  pad: length = 12px\n  space.md: length = 12px\n  ink = tone\n",
+    )
+    .unwrap();
+    let mut failures = Vec::new();
+    for (property, authored, next, bound) in [
+        ("color", "\"black\"", "#222222", false),
+        ("color", "\"-exact-secondary-label\"", "#222222", true),
+        ("color", "\"ink\"", "#222222", true),
+        ("color", "\"#111111\"", "#222222", false),
+        ("width", "\"var(--pad)\"", "24", true),
+        (
+            "width",
+            "\"var(--pad, env(safe-area-inset-top, 0px))\"",
+            "24",
+            true,
+        ),
+        ("width", "\"env(safe-area-inset-top, 0px)\"", "24", false),
+        ("width", "\"space.md\"", "24", true),
+        ("width", "\"16px\"", "24", false),
+        ("width", "inset", "24", true),
+        ("width", "(compact ? 8 : 16)", "24", true),
+        ("width", "base", "24", true),
+        ("opacity", "1", "0.5", false),
+        ("background-color", "\"#111111\"", "#222222", false),
+        (
+            "box-shadow",
+            "\"0 1px 2px #111111\"",
+            "0 2px 4px #222222",
+            false,
+        ),
+        (
+            "text-shadow",
+            "\"0 1px 2px #111111\"",
+            "0 2px 4px #222222",
+            false,
+        ),
+    ] {
+        let source = format!(
+            "component App\n  view\n    Tile(inset=8)\ncomponent Tile\n  props\n    inset: number\n  state compact = false\n  state base = 8\n  view\n    text \"Label\" testId=\"target\" {property}={authored}\n"
+        );
+        let entry = app.join("app.contract");
+        fs::write(&entry, &source).unwrap();
+        if let Err(error) = contract::compile_path(&entry) {
+            failures.push(format!("{authored} fixture did not compile: {error}"));
+            continue;
+        }
+        let result = check(&app, "target", property, next);
+        if !(if bound {
+            matches!(&result, Err(Refusal::Target(message)) if message.contains("binds"))
+        } else {
+            result.is_ok()
+        }) {
+            failures.push(format!("{property}={authored}: {result:?}"));
+        }
+        assert_eq!(fs::read_to_string(entry).unwrap(), source);
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn compiler_refuses_css_spelled_design_names_before_the_writer() {
+    let app = std::env::temp_dir().join(format!("exact-writer-reserved-{}", std::process::id()));
+    fs::create_dir(&app).unwrap();
+    struct Remove(PathBuf);
+    impl Drop for Remove {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+    let _remove = Remove(app.clone());
+    for (name, property, definition, replacement) in [
+        ("red", "color", "#111111", "#222222"),
+        ("16px", "width", "12px", "24"),
+    ] {
+        let source =
+            format!("component App\n  view\n    text \"Hi\" testId=\"t\" {property}=\"{name}\"\n");
+        let entry = app.join("app.contract");
+        fs::write(&entry, &source).unwrap();
+        let ty = if property == "width" { ": length" } else { "" };
+        fs::write(
+            app.join("app.forma"),
+            format!("forma reserved\ntheme\n  {name}{ty} = {definition}\n"),
+        )
+        .unwrap();
+        let error = contract::compile_path(&entry).expect_err(name);
+        assert!(error.id.contains("forma"), "{name}: {error}");
+        let observed = check(&app, "t", property, replacement).unwrap_err();
+        assert!(
+            matches!(observed, Refusal::Compile(message) if message.contains(&error.message)),
+            "{name}: {error}"
+        );
+        assert_eq!(fs::read_to_string(entry).unwrap(), source);
+    }
+}
+
+#[test]
+fn seeded_css_keyword_can_name_a_length_token() {
+    let app = std::env::temp_dir().join(format!("exact-writer-keyword-{}", std::process::id()));
+    fs::create_dir(&app).unwrap();
+    struct Remove(PathBuf);
+    impl Drop for Remove {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+    let _remove = Remove(app.clone());
+    let entry = app.join("app.contract");
+    let source = "component App\n  view\n    text \"Hi\" testId=\"t\" width=\"auto\"\n";
+    fs::write(&entry, source).unwrap();
+    fs::write(
+        app.join("app.forma"),
+        "forma keyword\ntheme\n  auto: length = 12px\n",
+    )
+    .unwrap();
+    let plan = contract::compile_path(&entry).unwrap();
+    assert!(plan
+        .theme
+        .iter()
+        .any(|token| plan.str(token.name) == "auto"));
+    let result = check(&app, "t", "width", "24");
+    assert!(
+        matches!(&result, Err(Refusal::Target(message)) if message.contains("auto")),
+        "{result:?}"
+    );
+    assert_eq!(fs::read_to_string(entry).unwrap(), source);
+}
+
+struct WriterApp(PathBuf);
+
+impl WriterApp {
+    fn new(case: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("exact-writer-{case}-{}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+
+    fn write(&self, source: &str) -> PathBuf {
+        let entry = self.0.join("app.contract");
+        fs::write(&entry, source).unwrap();
+        entry
+    }
+}
+
+impl Drop for WriterApp {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+#[test]
+fn seeded_computed_test_ids_refuse_only_possible_collisions() {
+    let app = WriterApp::new("test-ids");
+    let base = |declarations: &str, rows: &str, definitions: &str| {
+        format!(
+            "component App\n{declarations}  view\n    column\n      text \"Save\" testId=\"save\"\n{rows}{definitions}"
+        )
+    };
+    let row = |expr: &str| format!("      text \"Row\" testId={expr}\n");
+    let child =
+        "component Item\n  props\n    rowId: string\n  view\n    text \"Row\" testId=rowId\n";
+    let cases = [
+        ("constant concat", base("", &row("(\"other\" + \"-row\")"), ""), None),
+        ("constant collision", base("", &row("(\"sa\" + \"ve\")"), ""), Some(5)),
+        ("immutable state", base("  state rowId = \"other\"\n", &row("rowId"), ""), None),
+        ("immutable collision", base("  state rowId = \"save\"\n", &row("rowId"), ""), Some(6)),
+        ("unknown state", base("  state rowId = \"other\"\n  action change(next: string)\n    rowId = next\n", &row("rowId"), ""), Some(8)),
+        ("disjoint enum", base("  state rowId: enum<\"one\", \"two\"> = \"one\"\n  action change(next: enum<\"one\", \"two\">)\n    rowId = next\n", &row("rowId"), ""), None),
+        ("enum collision", base("  state rowId: enum<\"one\", \"save\"> = \"one\"\n  action change(next: enum<\"one\", \"save\">)\n    rowId = next\n", &row("rowId"), ""), Some(8)),
+        ("literal prop", base("", "      Item(rowId=\"one\")\n      Item(rowId=\"two\")\n", child), None),
+        ("prop collision", base("", "      Item(rowId=\"one\")\n      Item(rowId=\"save\")\n", child), Some(11)),
+    ];
+    let mut failures = Vec::new();
+    for (name, source, collision) in cases {
+        let entry = app.write(&source);
+        if let Err(error) = contract::compile_path(&entry) {
+            failures.push(format!("{name} fixture did not compile: {error}"));
+            continue;
+        }
+        let result = check(&app.0, "save", "opacity", "0.5");
+        let passed = match (collision, &result) {
+            (None, Ok(edit)) => {
+                assert_eq!(
+                    apply(&source, "save", "opacity", "0.5").unwrap().0,
+                    edit.after
+                );
+                edit.after.contains("testId=\"save\" opacity=0.5")
+            }
+            (Some(line), Err(Refusal::Target(message))) => {
+                message.contains(&format!("app.contract:{line}:"))
+            }
+            _ => false,
+        };
+        if !passed {
+            failures.push(format!("{name}: {result:?}"));
+        }
+        assert_eq!(fs::read_to_string(entry).unwrap(), source);
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn seeded_edits_cannot_change_comments_or_whitespace_outside_the_attribute() {
+    let before = "component App\n  view\n    text \"A\" testId=\"x\" opacity=1\n    // Keep this comment.\n    \n";
+    let expected = "component App\n  view\n    text \"A\" testId=\"x\" opacity=0.5\n    // Keep this comment.\n    \n";
+    let mut file = parse(before).unwrap();
+    let head = file.components[0].view[0].span();
+    let value = before.find("opacity=1").unwrap() + "opacity=".len();
+    let cut = value..value + 1;
+    assert!(proves_edit(
+        before,
+        expected,
+        &cut,
+        &mut file,
+        head,
+        "opacity",
+        Some("0.5")
+    ));
+    let changes = [
+        ("comment", "Keep this comment.", "Changed comment."),
+        ("indentation", "    \n", " \n"),
+    ];
+    let mut accepted = vec![];
+    for (label, from, to) in changes {
+        assert_eq!(expected.matches(from).count(), 1, "{label}");
+        let seed = expected.replacen(from, to, 1);
+        let mut file = parse(before).unwrap();
+        assert!(same_except_property(
+            &mut file.clone(),
+            &seed,
+            head,
+            "opacity",
+            Some("0.5")
+        ));
+        if proves_edit(before, &seed, &cut, &mut file, head, "opacity", Some("0.5")) {
+            accepted.push(label);
+        }
+    }
+    assert!(
+        accepted.is_empty(),
+        "the write proof accepted changed {accepted:?}"
+    );
 }

@@ -313,7 +313,12 @@ impl Interim {
     /// A typed edit, checked against its copy: a relaunch on the edited copy, then its
     /// journal replayed through the same records, each presented as it ends. The copy's
     /// source holds every typed edit, so the replay sends none again.
-    fn styled(&mut self, test_id: &str, property: &str, value: &str) -> Done<Answered> {
+    fn styled(
+        &mut self,
+        test_id: &str,
+        property: &str,
+        value: &exact_session_host::StyleChange,
+    ) -> Done<Answered> {
         let edit =
             exact_session::edit::check(&self.copy, test_id, property, value).and_then(|edit| {
                 edit.entry_only()?;

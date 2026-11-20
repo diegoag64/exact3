@@ -204,7 +204,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             make,
             journal,
             between: vec![],
-            design: app.map(|app| app.join("app.forma")),
+            design: app.and_then(|app| contract::design_path(&app.join("app.contract"))),
             kept: None,
             app: app.map(Path::to_path_buf),
             source: None,
@@ -275,13 +275,37 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         let edit = matches!(&op, Op::Sync(Question::SetToken { .. }));
         let host = (edit || matches!(&op, Resize(_) | Acknowledge(_) | Refuse(_) | TakeRevision))
             .then(|| op.clone());
-        let read = |path: &PathBuf| std::fs::read(path).unwrap_or_default();
-        let file = self.design.as_ref().filter(|_| edit).map(read);
+        let file = if edit {
+            if let Some(app) = &self.app {
+                if contract::design_path(&app.join("app.contract")) != self.design {
+                    return Err(Refused::new(
+                        Code::EditRefused,
+                        "The selected design changed since launch. Reopen the app before editing.",
+                    ));
+                }
+            }
+            self.design
+                .as_ref()
+                .map(|path| {
+                    std::fs::read(path).map_err(|error| {
+                        Refused::new(
+                            Code::EditRefused,
+                            format!(
+                                "Read {}: {error}. Restore the selected design.",
+                                path.display()
+                            ),
+                        )
+                    })
+                })
+                .transpose()?
+        } else {
+            None
+        };
         if let (Op::Sync(Question::SetToken { name, value }), Some(bytes)) = (&op, &file) {
             let text = std::str::from_utf8(bytes).map_err(|error| {
                 Refused::new(
                     Code::EditRefused,
-                    format!("Read app.forma as UTF-8: {error}"),
+                    format!("Read the selected design as UTF-8: {error}"),
                 )
             })?;
             exact_forma::EditNames::parse(text, &contract_lower::forma_vocab())
@@ -393,7 +417,10 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         self.absorb(reply);
         let edited = edit && matches!(answer, Answer::Answered(_));
         if let (true, Some(file), Some(path)) = (edited, file, &self.design) {
-            self.kept = Some((self.kept.take().map_or(file, |k| k.0), read(path)));
+            self.kept = Some((
+                self.kept.take().map_or(file, |k| k.0),
+                std::fs::read(path).unwrap_or_default(),
+            ));
             self.authored = self.app.as_deref().map(crate::authored::Sources::read);
         }
         // A refused edit wrote nothing, and is not an event of the checkpoint.

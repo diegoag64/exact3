@@ -86,10 +86,7 @@ impl Queue {
 
     fn declaration(&mut self, app: &Path, name: &str) -> Option<Target> {
         if self.design.is_none() {
-            let path = app.join("app.forma");
-            if contract::design_path(&app.join("app.contract")).as_ref() != Some(&path) {
-                return None;
-            }
+            let path = contract::design_path(&app.join("app.contract"))?;
             #[cfg(test)]
             {
                 self.reads += 1;

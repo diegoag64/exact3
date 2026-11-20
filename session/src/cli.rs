@@ -9,7 +9,7 @@ use crate::client::Client;
 use exact_diag::{ids, Applicability, Diagnostic, Fix, Id};
 use exact_engine_api::{Answered, CapabilityInfo, Event, Question, Reply, Verdict, Work};
 use exact_op::{Outcome, Request};
-use exact_session_host::{Answered as Hosted, Record, Through};
+use exact_session_host::{Answered as Hosted, Record, StyleChange, Through};
 use serde_json::{json, Value};
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
@@ -859,10 +859,19 @@ pub fn set_token(request: &Request) -> Outcome {
 /// engine (by replay) or by the named host, and written to the app's source once; prints
 /// the source's changed lines.
 pub fn set_style(request: &Request) -> Outcome {
-    let (property, value) = (request.string("property"), request.string("value"));
-    let (property, value) = (property.unwrap_or_default(), value.unwrap_or_default());
+    let property = request.string("property").unwrap_or_default();
     run(request, |r, client| {
-        let (test_id, property, value) = (target(r).into(), property.into(), value.into());
+        let value = match (r.string("value"), r.flag("remove")) {
+            (Some(value), false) => StyleChange::Set(value.into()),
+            (None, true) => StyleChange::Remove,
+            _ => {
+                return Err(explained(
+                    ids::SESSION_REFUSED,
+                    "Use exactly one of --value and --remove.",
+                ))
+            }
+        };
+        let (test_id, property) = (target(r).into(), property.into());
         let (diff, applied) = match r.host {
             None => {
                 let op = Op::SetStyle {

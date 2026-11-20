@@ -19,7 +19,8 @@ pub fn edit_design_token(
     value: &str,
     publish: impl FnOnce(crate::Plan, crate::SourceMap) -> Result<(), String>,
 ) -> Result<exact_forma::FileEdit, String> {
-    let path = app.with_extension("forma");
+    let path = crate::design_path(app)
+        .ok_or("The app has no design. Add app.forma or select a design in app.json.")?;
     let params = params_of(app);
     if params.failed {
         return Err("the app did not load; repair it before editing its design".into());

@@ -1,9 +1,12 @@
 //! Checked source edits (LLP 1172.020 E3, LLP 1172.025 A2a).
 use crate::authored::{test_ids, Sources};
-use contract_syntax::{Attr, Expr, File, Node, Span, VisitSpans};
+use contract_syntax::{Attr, Expr, File, Node, Span, TypeExpr, VisitSpans};
+use exact_session_host::StyleChange;
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fs::{self, OpenOptions},
     io::{self, Write},
+    ops::Range,
     path::{Path, PathBuf},
 };
 
@@ -39,6 +42,11 @@ pub struct Edit {
 
 fn literal(property: &str, rows: &[exact_kernel::StyleId], value: &str) -> Result<String, Refusal> {
     use exact_kernel::StyleCodec::*;
+    if value.trim().eq_ignore_ascii_case("unset") {
+        return Err(Refusal::Type(format!(
+            "Use --remove to delete the authored `{property}` attribute."
+        )));
+    }
     let numeric = rows
         .iter()
         .all(|row| matches!(row.codec(), Dimension | F32));
@@ -86,28 +94,19 @@ fn literal(property: &str, rows: &[exact_kernel::StyleId], value: &str) -> Resul
     )))
 }
 
-pub(crate) fn valid_offer(property: &str, value: &str) -> bool {
+pub(crate) fn valid_offer(property: &str, value: &StyleChange) -> bool {
     use contract_lower::tags::AttrTarget;
+    let StyleChange::Set(value) = value else {
+        return false;
+    };
     match contract_lower::style_names::lookup(property) {
         Some(AttrTarget::Styles(rows)) => literal(property, rows, value).is_ok(),
         _ => false,
     }
 }
 
-fn authored_literal(value: &contract_syntax::Expr, rows: &[exact_kernel::StyleId]) -> bool {
-    use contract_syntax::Expr;
-    match value {
-        Expr::Number(..) => true,
-        Expr::Str(text, _) => style_text(text, rows),
-        _ => false,
-    }
-}
-
 fn style_text(text: &str, rows: &[exact_kernel::StyleId]) -> bool {
-    use exact_kernel::{
-        style::{roles, theme},
-        StyleCodec, StyleProps, StyleValue,
-    };
+    use exact_kernel::{style::roles, StyleCodec, StyleProps, StyleValue};
     if rows.iter().any(|row| {
         matches!(
             row.codec(),
@@ -130,29 +129,37 @@ fn style_text(text: &str, rows: &[exact_kernel::StyleId]) -> bool {
         rows.iter()
             .all(|&row| value.unsets(row) || style.set_dynamic(row, &value).is_ok())
     };
-    let (valid, references) = theme::recorded(|| {
-        let mut check = check;
-        check(text)
-            || (rows.len() > 1
-                && exact_kernel::style::sides::values(text)
-                    .into_iter()
-                    .all(check))
-    });
-    valid && references.is_empty()
+    let mut check = check;
+    check(text)
+        || (rows.len() > 1
+            && exact_kernel::style::sides::values(text)
+                .into_iter()
+                .all(check))
 }
 
-/// `text` with the edit applied, and its changed lines as `-old`, `+new`.
-pub fn apply(
+/// Replay an already admitted edit against its recorded preimage.
+pub fn apply<'a>(
     text: &str,
     test_id: &str,
     property: &str,
-    value: &str,
+    value: impl Into<StyleChange<&'a str>>,
 ) -> Result<(String, Vec<String>), Refusal> {
     let file = parse(text)?;
     let mut targets = Targets::default();
     targets.read(Path::new("app.contract"), &file, test_id);
-    let (_, head) = targets.only(test_id)?;
-    apply_to(text, file, head, test_id, property, value).map(|(after, diff, _)| (after, diff))
+    // The recorded edit already passed source-graph and compiler admission.
+    targets.computed.clear();
+    let target = targets.only(test_id)?;
+    apply_to(
+        text,
+        file,
+        target.head,
+        test_id,
+        property,
+        value.into(),
+        None,
+    )
+    .map(|(after, diff, _)| (after, diff))
 }
 
 fn parse(text: &str) -> Result<File, Refusal> {
@@ -167,29 +174,40 @@ fn nodes(file: &File) -> impl Iterator<Item = &Node> {
         .flat_map(|component| Node::walk(&component.view))
 }
 
+struct Target {
+    path: PathBuf,
+    head: Span,
+    at: Span,
+}
+
 #[derive(Default)]
 struct Targets {
-    literal: Vec<(PathBuf, Span)>,
-    computed: Vec<(PathBuf, Span)>,
+    literal: Vec<Target>,
+    computed: Vec<Target>,
 }
 
 impl Targets {
     fn read(&mut self, path: &Path, file: &File, id: &str) {
         for (span, attr) in test_ids(file) {
+            let target = || Target {
+                path: path.into(),
+                head: span,
+                at: attr.span,
+            };
             match &attr.value {
-                Expr::Str(value, _) if value == id => self.literal.push((path.into(), span)),
+                Expr::Str(value, _) if value == id => self.literal.push(target()),
                 Expr::Str(..) => {}
-                value if may_name(value, id) => self.computed.push((path.into(), attr.span)),
+                value if may_name(value, id) => self.computed.push(target()),
                 _ => {}
             }
         }
     }
 
-    fn only(self, id: &str) -> Result<(PathBuf, Span), Refusal> {
-        let locations = |sites: &[(PathBuf, Span)]| {
+    fn only(self, id: &str) -> Result<Target, Refusal> {
+        let locations = |sites: &[Target]| {
             sites
                 .iter()
-                .map(|(path, span)| format!("{}:{span}", path.display()))
+                .map(|site| format!("{}:{}", site.path.display(), site.at))
                 .collect::<Vec<_>>()
                 .join(", ")
         };
@@ -223,13 +241,260 @@ fn may_name(value: &Expr, id: &str) -> bool {
     }
 }
 
+type SourceFiles<'a> = BTreeMap<PathBuf, (&'a str, File)>;
+
+struct Compiled<'a> {
+    plan: &'a exact_plan::Plan,
+    map: &'a contract::SourceMap,
+}
+
+impl Compiled<'_> {
+    fn nodes_at<'a>(
+        &'a self,
+        path: &'a Path,
+        head: Span,
+    ) -> impl Iterator<Item = (usize, exact_plan::NodesRow)> + 'a {
+        self.plan
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(move |(index, _)| {
+                self.map.node(*index).is_some_and(|(file, (span, _))| {
+                    file == path && (span.line, span.col) == (head.line, head.col)
+                })
+            })
+    }
+
+    fn excludes_id(&self, path: &Path, head: Span, id: &str, slots: &IdSlots) -> bool {
+        use exact_plan::BindingKind;
+        let mut nodes = self.nodes_at(path, head).peekable();
+        nodes.peek().is_some()
+            && nodes.all(|(_, node)| {
+                node.bindings
+                    .iter()
+                    .map(|row| self.plan.binding(row))
+                    .any(|row| {
+                        row.kind == BindingKind::Prop
+                            && row.id == exact_kernel::PropId::TestId as u16
+                            && self.id_excludes(row.expr, id, slots)
+                    })
+            })
+    }
+
+    fn instructions(
+        &self,
+        expr: exact_plan::Code,
+    ) -> impl Iterator<Item = Result<exact_runner::vm::Instruction, exact_runner::vm::Trap>> + '_
+    {
+        exact_runner::vm::instructions(self.plan.read_code(self.plan.code(expr)).0)
+    }
+
+    fn value_instruction(&self, expr: exact_plan::Code) -> Option<exact_runner::vm::Instruction> {
+        let mut ops = self.instructions(expr);
+        match (ops.next(), ops.next(), ops.next()) {
+            (Some(Ok(value)), Some(Ok(end)), None) if end.op == exact_plan::Opcode::Return => {
+                Some(value)
+            }
+            _ => None,
+        }
+    }
+
+    fn id_excludes(&self, expr: exact_plan::Code, id: &str, slots: &IdSlots) -> bool {
+        use exact_plan::{Opcode, StrId};
+        if let Some(value) = self.value_instruction(expr) {
+            return match value.op {
+                Opcode::Str => self.plan.str(StrId(value.args[0] as u32)) != id,
+                Opcode::LoadSlot => slots
+                    .0
+                    .get(&(value.args[0] as u32))
+                    .is_some_and(|texts| !texts.iter().any(|text| text == id)),
+                _ => false,
+            };
+        }
+        self.constant_id(expr)
+            .is_some_and(|value| value.text() != id)
+    }
+
+    fn constant_id(&self, expr: exact_plan::Code) -> Option<exact_plan::Value> {
+        use exact_plan::Opcode;
+        use exact_runner::vm::{self, Env};
+        if !self.instructions(expr).all(|result| {
+            result.is_ok_and(|op| matches!(op.op, Opcode::Str | Opcode::Concat | Opcode::Return))
+        }) {
+            return None;
+        }
+        let env = Env {
+            demand: None,
+            plan: self.plan,
+            strings: &vm::intern(self.plan),
+            router: None,
+            lists: None,
+            format: None,
+            geometry: None,
+            slots: &[],
+            derives: &[],
+            resources: [].as_slice().into(),
+            params: &[],
+            frames: &[],
+            now_ms: 0.0,
+            pending_resources: [].as_slice().into(),
+            current_resources: [].as_slice().into(),
+            failed_resources: [].as_slice().into(),
+            failed_why: [].as_slice().into(),
+            pending_mutations: &[],
+            failed_mutations: &[],
+            store_dependent_derives: &[],
+            store_dependent_resources: [].as_slice().into(),
+        };
+        let code = self.plan.read_code(self.plan.code(expr)).0;
+        let value = vm::eval(code, &env, &[]).ok()?.value;
+        value.is_str().then_some(value)
+    }
+
+    fn literal(
+        &self,
+        path: &Path,
+        head: Span,
+        attr: &Attr,
+        rows: &[exact_kernel::StyleId],
+    ) -> bool {
+        use exact_plan::{BindingKind, Opcode, StrId};
+        let Ok(origins) =
+            serde_json::from_str::<serde_json::Value>(&self.map.json(&self.plan.encode()))
+        else {
+            return false;
+        };
+        let mut found = false;
+        for (index, node) in self.nodes_at(path, head) {
+            let mut written = false;
+            for binding in node.bindings.iter().map(|id| self.plan.binding(id)) {
+                if binding.kind != BindingKind::Style || !binding.written {
+                    continue;
+                }
+                let Some(row) = exact_kernel::StyleId::from_bit(binding.id.into()) else {
+                    continue;
+                };
+                if !rows.contains(&row) {
+                    continue;
+                }
+                let authored_here = origins["nodes"][index]["bindings"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|origin| {
+                        origin["row"] == row.name()
+                            && origin["attr"] == attr.name
+                            && origin["at"]["line"] == attr.span.line
+                            && origin["at"]["col"] == attr.span.col
+                    });
+                if !authored_here {
+                    return false;
+                }
+                written = true;
+                let Some(value) = self.value_instruction(binding.expr) else {
+                    return false;
+                };
+                match value.op {
+                    Opcode::Number => {}
+                    Opcode::Str => {
+                        let text = self.plan.str(StrId(value.args[0] as u32));
+                        if self.reads_style_name(text, row) {
+                            return false;
+                        }
+                    }
+                    _ => return false,
+                }
+            }
+            if !written {
+                return false;
+            }
+            found = true;
+        }
+        // An omitted or uninstantiated binding has no lowered literal to edit.
+        found && matches!(attr.value, Expr::Str(..) | Expr::Number(..))
+    }
+
+    fn reads_style_name(&self, text: &str, row: exact_kernel::StyleId) -> bool {
+        use exact_kernel::style::{roles, scale, theme};
+        let colors = theme::admits(theme::Kind::Color, row);
+        let mentions = |name: &str| contract::forma_uses::names(text, name);
+        self.plan.theme.iter().any(|token| {
+            theme::Kind::of(token.kind).is_some_and(|kind| theme::admits(kind, row))
+                && (mentions(self.plan.str(token.name))
+                    || (self.plan.str(token.role) != "" && mentions(self.plan.str(token.role))))
+        }) || ((theme::admits(theme::Kind::Length, row)
+            || matches!(
+                row.codec(),
+                exact_kernel::StyleCodec::BoxShadow | exact_kernel::StyleCodec::TextShadow
+            ))
+            && !scale::named_in(text).is_empty())
+            || (colors
+                && (roles::role(text).is_some()
+                    || text
+                        .split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | ','))
+                        .any(|word| roles::role(word).is_some())))
+    }
+}
+
+/// The compiler identifies which state is read and which slots actions write.
+/// The declared enum survives in the source mapped to that slot.
+struct IdSlots(BTreeMap<u32, Vec<String>>);
+
+impl IdSlots {
+    fn new(compiled: &Compiled<'_>, files: &SourceFiles<'_>) -> Self {
+        let writes: BTreeSet<_> = compiled
+            .plan
+            .writes
+            .iter()
+            .map(|write| write.slot)
+            .collect();
+        let mut domains = BTreeMap::new();
+        for (i, slot) in compiled.plan.slots.iter().enumerate() {
+            if slot.late || slot.persist {
+                continue;
+            }
+            let Some((path, at)) = compiled.map.declared(compiled.plan.str(slot.name)) else {
+                continue;
+            };
+            let Some((_, source)) = files.get(path) else {
+                continue;
+            };
+            let state = source
+                .components
+                .iter()
+                .chain(&source.members)
+                .flat_map(|component| &component.states)
+                .find(|state| (state.span.line, state.span.col) == (at.line, at.col));
+            let domain = match state.map(|state| &state.expr) {
+                Some(Expr::Typed(_, TypeExpr::Enum(values, _), _)) => values.clone(),
+                Some(_) if !writes.contains(&exact_plan::SlotsId(i as u32)) => {
+                    let Some(value) = compiled
+                        .value_instruction(slot.init)
+                        .filter(|value| value.op == exact_plan::Opcode::Str)
+                    else {
+                        continue;
+                    };
+                    vec![compiled
+                        .plan
+                        .str(exact_plan::StrId(value.args[0] as u32))
+                        .to_owned()]
+                }
+                _ => continue,
+            };
+            domains.insert(i as u32, domain);
+        }
+        Self(domains)
+    }
+}
+
 fn apply_to(
     text: &str,
     mut file: File,
     head: Span,
     test_id: &str,
     property: &str,
-    value: &str,
+    change: StyleChange<&str>,
+    compiled: Option<(&Compiled<'_>, &Path)>,
 ) -> Result<(String, Vec<String>, Span), Refusal> {
     use contract_lower::tags::AttrTarget;
     let Some(AttrTarget::Styles(rows)) = contract_lower::style_names::lookup(property) else {
@@ -237,83 +502,144 @@ fn apply_to(
             "`{property}` is no style property an element authors; set one such as `gap`"
         )));
     };
-    let _theme = file.theme.as_ref().map(|theme| {
-        exact_kernel::style::theme::declarations(theme.entries.iter().filter_map(|attr| {
-            let Expr::Str(value, _) = &attr.value else {
-                return None;
-            };
-            Some((attr.name.as_str(), value.as_str(), false))
-        }))
-    });
-    let literal = literal(property, rows, value)?;
+    let literal = match change {
+        StyleChange::Set(value) => Some(literal(property, rows, value)?),
+        StyleChange::Remove => None,
+    };
     let Some(Node::Element { attrs, .. }) = nodes(&file).find(|node| node.span() == head) else {
         return Err(Refusal::Target(format!(
             "testId {test_id:?} has no element at {head}"
         )));
     };
-    let mut lines: Vec<&str> = text.split('\n').collect();
-    let (at, replacement) = if let Some(attr) =
-        attrs.iter().find(|a| a.name == property && a.written)
-    {
-        if !authored_literal(&attr.value, rows) {
+    let attr = attrs
+        .iter()
+        .find(|attr| attr.name == property && attr.written);
+    let (at, cut, replacement) = match (attr, literal.as_deref()) {
+        (Some(attr), literal) => {
             let end = file
                 .names
                 .extents
                 .get(&attr.span)
-                .unwrap_or(&attr.value.span())
-                .to_owned();
-            let first = attr.span.line as usize - 1;
-            let last = end.line as usize - 1;
-            let mut written = lines[first..=last].to_vec();
-            written[0] = &written[0][attr.span.end_col as usize - 1..];
-            let tail = written[last - first];
-            written[last - first] =
-                &tail[..tail.len() - (lines[last].len() - (end.end_col as usize - 1))];
-            let binding = written.join("\n");
-            let binding = binding.trim_start().trim_start_matches('=').trim();
+                .copied()
+                .unwrap_or_else(|| attr.value.span());
+            if !matches!(attr.value, Expr::Str(..) | Expr::Number(..))
+                || compiled
+                    .is_some_and(|(compiled, path)| !compiled.literal(path, head, attr, rows))
+            {
+                let from = offset(text, Span::point(attr.span.line, attr.span.end_col));
+                let to = offset(text, Span::point(end.line, end.end_col));
+                let binding = text[from..to].trim_start().trim_start_matches('=').trim();
+                return Err(Refusal::Target(format!(
+                    "`{test_id}` binds `{property}` to {binding}. Edit its source expression or use set-token on its declaration."
+                )));
+            }
+
+            if let Some(value) = literal {
+                let at = attr.value.span();
+                if end.line != at.line {
+                    return Err(Refusal::Target(format!(
+                        "`{test_id}` writes `{property}` across lines. Edit its literal in Contract."
+                    )));
+                }
+                (at, byte_range(text, at, at), value.to_owned())
+            } else {
+                let cut = removal_range(text, byte_range(text, attr.span, end));
+                (attr.span, cut, String::new())
+            }
+        }
+        (None, Some(value)) => {
+            let last = attrs
+                .iter()
+                .filter(|a| a.written && a.span != head && !a.name.starts_with(':'))
+                .map(|a| file.names.extents.get(&a.span).unwrap_or(&a.span))
+                .map(|end| end.line)
+                .max()
+                .unwrap_or(head.line);
+            let at = header_end(text, head, last).ok_or_else(|| {
+                Refusal::Target(format!(
+                    "Cannot append `{property}` to `{test_id}`'s header. Add it in Contract."
+                ))
+            })?;
+            (at, byte_range(text, at, at), format!(" {property}={value}"))
+        }
+        (None, None) => {
             return Err(Refusal::Target(format!(
-                "`{test_id}` binds `{property}` to {binding}. Edit its source expression or use set-token on its declaration."
+                "`{test_id}` does not author `{property}`. Inspect its style origin or remove a property it writes."
             )));
         }
-        let at = attr.value.span();
-        if file
-            .names
-            .extents
-            .get(&attr.span)
-            .is_some_and(|end| end.line != at.line)
-        {
-            return Err(Refusal::Target(format!(
-                "`{test_id}` writes `{property}` across lines. Edit its literal in Contract."
-            )));
-        }
-        (at, literal.clone())
-    } else {
-        let last = attrs
-            .iter()
-            .filter(|a| a.written && a.span != head && !a.name.starts_with(':'))
-            .map(|a| file.names.extents.get(&a.span).unwrap_or(&a.span))
-            .map(|end| end.line)
-            .max()
-            .unwrap_or(head.line);
-        let at = header_end(text, head, last).ok_or_else(|| {
-            Refusal::Target(format!(
-                "Cannot append `{property}` to `{test_id}`'s header. Add it in Contract."
-            ))
-        })?;
-        (at, format!(" {property}={literal}"))
     };
-    let line = lines[at.line as usize - 1];
-    let (from, to) = (at.col as usize - 1, at.end_col as usize - 1);
-    let edited = format!("{}{replacement}{}", &line[..from], &line[to..]);
-    let diff = vec![format!("-{line}"), format!("+{edited}")];
-    lines[at.line as usize - 1] = &edited;
-    let after = lines.join("\n");
-    if !same_except_property(&mut file, &after, head, property, &literal) {
+
+    let after = format!("{}{replacement}{}", &text[..cut.start], &text[cut.end..]);
+    if !proves_edit(
+        text,
+        &after,
+        &cut,
+        &mut file,
+        head,
+        property,
+        literal.as_deref(),
+    ) {
         return Err(Refusal::Target(format!(
             "Cannot prove this edit changes only `{property}` on testId {test_id:?}. Edit its declaration in Contract."
         )));
     }
+    let diff = changed_lines(text, cut, &replacement);
     Ok((after, diff, at))
+}
+
+fn offset(text: &str, at: Span) -> usize {
+    text.split_inclusive('\n')
+        .take(at.line as usize - 1)
+        .map(str::len)
+        .sum::<usize>()
+        + at.col as usize
+        - 1
+}
+
+fn byte_range(text: &str, begin: Span, end: Span) -> Range<usize> {
+    offset(text, begin)..offset(text, Span::point(end.line, end.end_col))
+}
+
+fn line_start(text: &str, at: usize) -> usize {
+    text[..at].rfind('\n').map_or(0, |before| before + 1)
+}
+
+fn line_end(text: &str, at: usize) -> usize {
+    text[at..].find('\n').map_or(text.len(), |after| at + after)
+}
+
+fn removal_range(text: &str, attribute: Range<usize>) -> Range<usize> {
+    let first = line_start(text, attribute.start);
+    let last = line_end(text, attribute.end);
+    let leading = &text[first..attribute.start];
+    let trailing = &text[attribute.end..last];
+    if leading.trim().is_empty() {
+        if trailing.trim().is_empty() {
+            return first..(last + usize::from(last < text.len()));
+        }
+        let skip = trailing.len() - trailing.trim_start_matches([' ', '\t']).len();
+        return attribute.start..attribute.end + skip;
+    }
+    first + leading.trim_end_matches([' ', '\t']).len()..attribute.end
+}
+
+fn changed_lines(text: &str, cut: Range<usize>, replacement: &str) -> Vec<String> {
+    let first = line_start(text, cut.start);
+    let last = if text[..cut.end].ends_with('\n') {
+        cut.end
+    } else {
+        line_end(text, cut.end)
+    };
+    let after = format!(
+        "{}{replacement}{}",
+        &text[first..cut.start],
+        &text[cut.end..last]
+    );
+    text[first..last]
+        .split_terminator('\n')
+        .map(|line| format!("-{line}"))
+        .chain(after.split_terminator('\n').map(|line| format!("+{line}")))
+        .collect()
 }
 
 fn header_end(text: &str, head: Span, last_line: u32) -> Option<contract_syntax::Span> {
@@ -349,13 +675,29 @@ fn element_attrs(nodes: &mut [Node], head: Span) -> Option<&mut Vec<Attr>> {
     None
 }
 
+fn proves_edit(
+    original: &str,
+    candidate: &str,
+    cut: &Range<usize>,
+    file: &mut File,
+    head: Span,
+    property: &str,
+    literal: Option<&str>,
+) -> bool {
+    candidate
+        .strip_prefix(&original[..cut.start])
+        .and_then(|rest| rest.strip_suffix(&original[cut.end..]))
+        .is_some()
+        && same_except_property(file, candidate, head, property, literal)
+}
+
 /// Compare the parsed files after removing the intended property from the intended element.
 fn same_except_property(
     before: &mut File,
     text: &str,
     head: Span,
     property: &str,
-    literal: &str,
+    literal: Option<&str>,
 ) -> bool {
     fn remove(file: &mut File, head: Span, property: &str) -> Option<Span> {
         let attrs = file
@@ -372,17 +714,14 @@ fn same_except_property(
     let Ok(mut after) = contract_syntax::parse(text) else {
         return false;
     };
-    let Some(span) = remove(&mut after, head, property) else {
-        return false;
-    };
-    let value = text
-        .split('\n')
-        .nth(span.line as usize - 1)
-        .and_then(|line| line.get(span.col as usize - 1..span.end_col as usize - 1));
-    if value != Some(literal) {
+    match (literal, remove(&mut after, head, property)) {
+        (None, None) => {}
+        (Some(value), Some(span)) if text.get(byte_range(text, span, span)) == Some(value) => {}
+        _ => return false,
+    }
+    if remove(before, head, property).is_none() && literal.is_none() {
         return false;
     }
-    remove(before, head, property);
     for file in [&mut *before, &mut after] {
         file.names = Default::default();
         file.visit_spans(&mut |span| *span = Span::default());
@@ -390,18 +729,24 @@ fn same_except_property(
     *before == after
 }
 
-/// The edit of the app at `app` (its directory), checked: typed, targeted, and compiled.
-pub fn check(app: &Path, test_id: &str, property: &str, value: &str) -> Result<Edit, Refusal> {
+/// Check an entry-file edit for a replay carrier.
+pub fn check<'a>(
+    app: &Path,
+    test_id: &str,
+    property: &str,
+    value: impl Into<StyleChange<&'a str>>,
+) -> Result<Edit, Refusal> {
     let edit = locate(app, test_id, property, value, false)?;
+    edit.entry_only()?;
     compile(&edit, false, |path| contract::compile_path(path)).map_err(compile_refusal)?;
     Ok(edit)
 }
 
-pub(crate) fn locate(
+pub(crate) fn locate<'a>(
     app: &Path,
     test_id: &str,
     property: &str,
-    value: &str,
+    value: impl Into<StyleChange<&'a str>>,
     in_place: bool,
 ) -> Result<Edit, Refusal> {
     let timing = in_place
@@ -419,11 +764,11 @@ pub(crate) fn locate(
 }
 
 /// Resolve one authored element in the same graph the compiler loads.
-pub fn locate_in(
+pub fn locate_in<'a>(
     app: &Path,
     test_id: &str,
     property: &str,
-    value: &str,
+    value: impl Into<StyleChange<&'a str>>,
     overlays: &[(PathBuf, String)],
 ) -> Result<Edit, Refusal> {
     let app = app
@@ -441,7 +786,7 @@ pub fn locate_in(
         .collect::<Vec<_>>();
     let graph = Sources::read_contracts(&app, &overlays)
         .map_err(|error| Refusal::Compile(format!("the source graph does not resolve: {error}")))?;
-    let mut files = std::collections::BTreeMap::new();
+    let mut files = SourceFiles::new();
     let mut targets = Targets::default();
     for (_, path, before) in graph.contracts() {
         let display = path.strip_prefix(&app).unwrap_or(path);
@@ -452,16 +797,54 @@ pub fn locate_in(
         targets.read(display, &file, test_id);
         files.insert(path.to_owned(), (before, file));
     }
-    let (path, head) = targets.only(test_id)?;
-    let path = app.join(path);
+    let compile_before = || {
+        let texts = files
+            .iter()
+            .map(|(path, (text, _))| (path.clone(), text.to_string()))
+            .collect();
+        contract::with_contract_texts(texts, || contract::compile_path_mapped(&entry))
+            .map_err(compile_refusal)
+    };
+    let mut before_build = None;
+    if !targets.computed.is_empty() && targets.literal.len() <= 1 {
+        before_build = Some(compile_before()?);
+        let (plan, map) = before_build.as_ref().unwrap();
+        let compiled = Compiled { plan, map };
+        let slots = IdSlots::new(&compiled, &files);
+        targets.computed.retain(|target| {
+            !compiled.excludes_id(&app.join(&target.path), target.head, test_id, &slots)
+        });
+    }
+    let target = targets.only(test_id)?;
+    let (path, head) = (app.join(target.path), target.head);
     if !path.starts_with(&app) {
         return Err(Refusal::Target(format!(
             "testId {test_id:?} is declared outside this app at {}:{head}. Edit it in its owning app.",
             path.display()
         )));
     }
+    let (_, file) = files.get(&path).expect("located source is in the graph");
+    if before_build.is_none()
+        && nodes(file).any(|node| {
+            matches!(node, Node::Element { attrs, span, .. } if *span == head
+            && attrs.iter().any(|attr| attr.written && attr.name == property))
+        })
+    {
+        before_build = Some(compile_before()?);
+    }
+    let compiled = before_build
+        .as_ref()
+        .map(|(plan, map)| Compiled { plan, map });
     let (before, file) = files.remove(&path).expect("located source is in the graph");
-    let (after, diff, at) = apply_to(before, file, head, test_id, property, value)?;
+    let (after, diff, at) = apply_to(
+        before,
+        file,
+        head,
+        test_id,
+        property,
+        value.into(),
+        compiled.as_ref().map(|compiled| (compiled, path.as_path())),
+    )?;
     Ok(Edit {
         path,
         before: before.to_owned(),
@@ -480,7 +863,7 @@ impl Edit {
             Ok(())
         } else {
             Err(Refusal::Target(format!(
-                "The declaration is in {}. This host can replay edits to app.contract; edit the named file in Contract and reopen.",
+                "The source target is stale. The declaration is in {}. This host replays edits to app.contract. Edit the named file in Contract and reopen.",
                 self.path.strip_prefix(self.entry.parent().unwrap()).unwrap_or(&self.path).display()
             )))
         }

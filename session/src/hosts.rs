@@ -324,7 +324,7 @@ impl Held {
             })
             .map(Said::Host);
         }
-        if !app.with_extension("forma").exists() {
+        if contract::design_path(&app).is_none() {
             let fix = format!("set-token {name}: add app.forma beside app.contract; it has none");
             let d = Diagnostic::new(ids::SESSION_REFUSED, fix).lost("Nothing ran.");
             let (at, result) = (self.at, Err(Box::new(d)));
@@ -387,14 +387,14 @@ impl Held {
             })
             .map(Said::Host);
         }
+        let path = contract::design_path(app);
         let mut staged = None;
         let mut diff = Vec::new();
         let mut stage = |before: &str, after: &str| {
-            staged = Some(crate::edit::stage_text(
-                &app.with_extension("forma"),
-                before,
-                after,
-            )?);
+            let path = path
+                .as_deref()
+                .ok_or("The app has no selected design. Reopen it after adding one.")?;
+            staged = Some(crate::edit::stage_text(path, before, after)?);
             for (old, new) in before.lines().zip(after.lines()) {
                 if old != new {
                     diff.extend([format!("-{old}"), format!("+{new}")]);

@@ -81,6 +81,43 @@ pub fn read_reply(from: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<usi
     }
 }
 
+/// A literal style value or removal of its authored attribute.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum StyleChange<S = String> {
+    /// Replace or insert this literal.
+    Set(S),
+    /// Remove the authored attribute.
+    Remove,
+}
+
+impl<S> From<S> for StyleChange<S> {
+    fn from(value: S) -> Self {
+        Self::Set(value)
+    }
+}
+
+impl From<&str> for StyleChange {
+    fn from(value: &str) -> Self {
+        Self::Set(value.into())
+    }
+}
+
+impl<'a> From<&'a String> for StyleChange<&'a str> {
+    fn from(value: &'a String) -> Self {
+        Self::Set(value.as_str())
+    }
+}
+
+impl<'a> From<&'a StyleChange> for StyleChange<&'a str> {
+    fn from(change: &'a StyleChange) -> Self {
+        match change {
+            StyleChange::Set(value) => Self::Set(value.as_str()),
+            StyleChange::Remove => Self::Remove,
+        }
+    }
+}
+
 pub mod selection;
 
 /// What the session asks of a host.
@@ -151,7 +188,7 @@ pub enum Record {
     SetStyle {
         test_id: String,
         property: String,
-        value: String,
+        value: StyleChange,
     },
     /// The value `property` resolves to on the first node with this test id, as presented.
     /// It serves `set-token`, whose edits it observes, and so `set-style`'s.

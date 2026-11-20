@@ -259,11 +259,12 @@ impl Ios {
         contract::with_contract_texts(overlay, || {
             let stamp = || checked(active.replace(session, &out, source, change));
             match design {
-                Some(text) => contract::with_design_text(
-                    &source.with_extension("forma"),
-                    text.to_owned(),
-                    stamp,
-                ),
+                Some(text) => {
+                    let path = contract::design_path(source).ok_or(
+                        "The captured app has no design. Reopen it on the selected design.",
+                    )?;
+                    contract::with_design_text(&path, text.to_owned(), stamp)
+                }
                 None => stamp(),
             }
         })

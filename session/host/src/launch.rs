@@ -238,12 +238,17 @@ impl Hosts {
 /// The revision a launch reads. A missing optional design is distinct from an empty one;
 /// an unreadable source or design refuses launch rather than manufacturing a revision.
 pub fn revision(app: &Path) -> Result<String, String> {
-    let read = |file| match std::fs::read(app.join(file)) {
-        Ok(bytes) => Ok(bytes),
-        Err(e) if file == "app.forma" && e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
-        Err(e) => Err(format!("{file}: {e}; repair the app before launching")),
+    let entry = app.join("app.contract");
+    let read = |path: &Path| {
+        std::fs::read(path)
+            .map_err(|e| format!("Cannot read {} ({e}). Restore it.", path.display()))
     };
-    Ok(revision_of(&read("app.forma")?, &read("app.contract")?))
+    let design = contract::design_path(&entry)
+        .as_deref()
+        .map(read)
+        .transpose()?
+        .unwrap_or_default();
+    Ok(revision_of(&design, &read(&entry)?))
 }
 
 /// A carrier's in-memory design and source use the same revision as a fresh launch.

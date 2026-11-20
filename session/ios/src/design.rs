@@ -10,11 +10,15 @@ pub fn prepare(
     name: &str,
     value: &str,
 ) -> Result<(String, Option<Vec<u8>>, Option<BuildInput>), String> {
-    let design = source.with_extension("forma");
+    let missing = || format!("set-token {name}: add app.forma or select a design in app.json.");
+    let design = contract::design_path(source).ok_or_else(missing)?;
     let before = match current {
         Some(text) => text.to_owned(),
         None => fs::read_to_string(&design).map_err(|e| {
-            format!("set-token {name}: app.forma: {e}; add app.forma beside app.contract before editing tokens")
+            format!(
+                "set-token {name} could not read {} ({e}). Restore the selected design.",
+                design.display()
+            )
         })?,
     };
     let params = contract::forma_params::params_of(source);
@@ -66,7 +70,11 @@ pub fn prepare(
             _ => None,
         };
         BuildInput {
-            file: "app.forma".into(),
+            file: design
+                .strip_prefix(source.parent().expect("app directory"))
+                .unwrap_or(&design)
+                .to_string_lossy()
+                .into_owned(),
             range,
         }
     });

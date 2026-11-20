@@ -56,8 +56,52 @@ async function observe(host, env, malformed = false) {
   }
 }
 
+async function observeSelected(host, env) {
+  const app = join(temp, host ? 'selected-web' : 'selected-engine');
+  mkdirSync(app);
+  writeFileSync(join(app, 'app.json'), JSON.stringify({
+    name: 'Selected design', forma: 'active.forma',
+    app: { id: 'org.exact.fixture.selected-design', name: 'Selected design' },
+  }));
+  writeFileSync(join(app, 'app.contract'), source);
+  writeFileSync(join(app, 'active.forma'), design);
+  writeFileSync(join(app, 'app.forma'), collision);
+  const args = host ? [host] : [];
+  let browser;
+  try {
+    passed(await command(app, env, 'open', ...args, '/'));
+    if (host) browser = await connect(app);
+    const edited = await command(app, env, 'set-token', ...args, 'dial:ink-dial', '--value', '#335577');
+    if (host && edited.answer.verdict === 'pass') {
+      passed(await command(app, env, 'select', 'web', 'dial'));
+      const inspected = passed(await command(app, env, 'inspect', 'web'));
+      assert.equal(inspected.target, 'dial');
+      const receipt = passed(await command(app, env, 'why', 'web/publication'));
+      assert.match(JSON.stringify(receipt), /"file":"active\.forma"/);
+    }
+    return {
+      verdict: edited.answer.verdict,
+      findings: edited.answer.findings,
+      selected: readFileSync(join(app, 'active.forma'), 'utf8'),
+      inactive: read(app),
+      color: await browser?.page(() => getComputedStyle(document.querySelector('[data-testid="dial"]')).color),
+    };
+  } finally {
+    browser?.close();
+    passed(await command(app, env, 'close'));
+  }
+}
+
 try {
   const env = browserEnv(temp);
+  const selected = [];
+  for (const host of [null, 'web']) selected.push(await observeSelected(host, env));
+  for (const [i, observation] of selected.entries()) {
+    assert.deepEqual(observation, {
+      verdict: 'pass', findings: [], selected: design.replace('#111111', '#335577'),
+      inactive: collision, color: i ? 'rgb(51, 85, 119)' : undefined,
+    }, JSON.stringify(selected));
+  }
   for (const host of [null, 'web']) await observe(host, env, true);
   const engine = await observe(null, env);
   const web = await observe('web', env);

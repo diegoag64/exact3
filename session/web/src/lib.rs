@@ -58,11 +58,14 @@ impl Web {
         let source = sources
             .text("app.contract")
             .ok_or("Read the launched source; restore app.contract")?;
-        let current_design = sources.app_design()?;
+        let selected_design = sources.app_design()?;
+        let design_path = selected_design.map(|(path, _)| path.to_owned());
+        let current_design = selected_design.map_or_else(String::new, |(_, text)| text.to_owned());
         let launched_design = current_design.clone();
         let mut design = exact_static_web::Design::read_session(
             sources.root().to_owned(),
             source.to_owned(),
+            design_path,
             current_design.clone(),
             sources.local_imports()?,
         );
@@ -530,6 +533,14 @@ impl Web {
     fn answer_edit(&mut self, record: Record, candidate: Candidate<'_>) -> Answer {
         match self.exchange(&record, candidate) {
             Ok(answer) => {
+                if matches!(answer.result, Ok(Answered::TokenSet(_))) {
+                    if let Some((path, _)) = self.design.selected_design() {
+                        let file = path.strip_prefix(self.design.app()).unwrap_or(path);
+                        for input in &mut self.build.steps[0].inputs {
+                            input.file = file.to_string_lossy().into_owned();
+                        }
+                    }
+                }
                 self.at = answer.at;
                 if matches!(answer.result, Ok(Answered::Closed)) {
                     self.closed = true;

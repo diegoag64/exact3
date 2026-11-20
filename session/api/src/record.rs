@@ -1,6 +1,7 @@
 //! The record's text form (LLP 1172.025 A3): one turn is one block of plain lines, and
 //! `why` answers in the same words. `--json` carries these types; the text is their
 //! `Display`, so the two cannot disagree. Nothing here holds an address or a time.
+use exact_session_host::StyleChange;
 use serde::{Deserialize, Serialize};
 use std::fmt::{self, Display, Formatter};
 
@@ -76,7 +77,7 @@ pub enum Input {
     Style {
         target: String,
         property: String,
-        value: String,
+        value: StyleChange,
     },
     /// An input the record names only by its kind (an observation, a shown input).
     Other {
@@ -176,7 +177,10 @@ impl Display for Input {
                 target,
                 property,
                 value,
-            } => write!(f, "edit {target} {property} {value}"),
+            } => match value {
+                StyleChange::Set(value) => write!(f, "edit {target} {property} {value}"),
+                StyleChange::Remove => write!(f, "remove {target} {property}"),
+            },
             Input::Other { kind } => write!(f, "{kind}"),
         }
     }
