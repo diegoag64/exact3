@@ -655,11 +655,6 @@ pub(crate) fn script(
                 .unwrap()
                 .replace('<', "\\u003c"),
         ));
-        let uses_shadow = census.edit_scripts.is_some() && census.fragment.is_none()
-            || plan
-                .bindings
-                .iter()
-                .any(|b| crate::resource::shadow_binding(&b));
         let start = js.len();
         js.push_str(&format!("let hostSites={sites};const hostStyles={styles};"));
         if census.edit_scripts.is_some() {
@@ -667,7 +662,7 @@ pub(crate) fn script(
         }
         let css_names: std::collections::BTreeMap<_, _> = crate::projection::STYLES
             .iter()
-            .filter(|(id, ..)| uses_shadow || *id != exact_kernel::StyleId::BoxShadow)
+            .filter(|(id, ..)| *id != exact_kernel::StyleId::BoxShadow)
             .map(|(id, css, _)| (id.name(), *css))
             .collect();
         let defaults = exact_kernel::StyleProps::default();
@@ -980,6 +975,9 @@ fn host_runtime(plan: &Plan, visit: bool, census: &Census) -> Checked<String> {
         .is_some_and(|paint| paint.install_ranges)
     {
         runtime.push_str(include_str!("host-edit-ranges.js"));
+        if census.editable_button_layout {
+            runtime.push_str(include_str!("host-edit-layout.js"));
+        }
     }
     Ok(runtime)
 }

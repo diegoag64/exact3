@@ -61,29 +61,29 @@ steps = ["inspect-lab", "explain-pane", "tint-pane", "select-panes", "lab-spacin
 date = "2026-11-20"
 browser = "Chrome/156.0.8078.4"
 host = "Linux x86_64, AMD EPYC 9454"
-revision = "c536d36c"
-method = "Five clean resident sessions per profile on the packaged release CLI. Each write ends at Chromium renderer presentation feedback. A scrub records its final value. The roundness timings use a temporary browser-only background on the primary control so a change to its rounded edge submits a frame. The geometry comparison removes this background and uses the saved source. Observations end at the CLI answer. p95 uses nearest rank."
+revision = "a5fc4ef7"
+method = "Five clean resident sessions per profile on the packaged release CLI. Each write ends at Chromium renderer presentation feedback. A scrub records its final value. The roundness timings use a temporary browser-only background on the primary control so a change to its rounded edge submits a frame. The independent application reading runs without that background. Each roundness value is compared with its saved release before and after activation. Observations end at the CLI answer. p95 uses nearest rank."
 coverage = "All nine Starter steps ran in each session. Every edit met its budget on both profiles. Duo Lab still refuses development and release publication, blocking eight dependent steps."
 source_correlation = "The checked writes compare the exact saved source change and live computed styles with the rebuilt release page before and after activation. Timing records include input to application, application to renderer feedback and the preparation stages."
 
 [web_reading.classes.paint]
 count = 30
-median_ms = 18.56
-p95_ms = 32.95
+median_ms = 15.82
+p95_ms = 29.89
 status = "within"
 steps = ["author-accent", "drag-opacity", "add-shadow"]
 
 [web_reading.classes.layout_or_type]
 count = 30
-median_ms = 26.07
-p95_ms = 37.65
+median_ms = 22.23
+p95_ms = 34.31
 status = "within"
 steps = ["typed-spacing", "drag-roundness", "type-size"]
 
 [web_reading.classes.none]
 count = 30
-median_ms = 7.42
-p95_ms = 14.20
+median_ms = 8.38
+p95_ms = 12.41
 steps = ["select-starter", "inspect-starter", "explain-accent"]
 
 [web_reading.profiles.unthrottled]
@@ -93,22 +93,22 @@ network = "unthrottled"
 
 [web_reading.profiles.unthrottled.classes.paint]
 count = 15
-median_ms = 19.76
-p95_ms = 27.76
+median_ms = 15.41
+p95_ms = 29.32
 status = "within"
 steps = ["author-accent", "drag-opacity", "add-shadow"]
 
 [web_reading.profiles.unthrottled.classes.layout_or_type]
 count = 15
-median_ms = 28.21
-p95_ms = 33.04
+median_ms = 18.15
+p95_ms = 37.11
 status = "within"
 steps = ["typed-spacing", "drag-roundness", "type-size"]
 
 [web_reading.profiles.unthrottled.classes.none]
 count = 15
-median_ms = 5.91
-p95_ms = 10.93
+median_ms = 6.85
+p95_ms = 9.31
 steps = ["select-starter", "inspect-starter", "explain-accent"]
 
 [web_reading.profiles.mobile_lab]
@@ -120,22 +120,22 @@ up_kbps = 750
 
 [web_reading.profiles.mobile_lab.classes.paint]
 count = 15
-median_ms = 17.85
-p95_ms = 37.14
+median_ms = 16.19
+p95_ms = 40.45
 status = "within"
 steps = ["author-accent", "drag-opacity", "add-shadow"]
 
 [web_reading.profiles.mobile_lab.classes.layout_or_type]
 count = 15
-median_ms = 24.06
-p95_ms = 38.19
+median_ms = 23.03
+p95_ms = 34.31
 status = "within"
 steps = ["typed-spacing", "drag-roundness", "type-size"]
 
 [web_reading.profiles.mobile_lab.classes.none]
 count = 15
-median_ms = 12.01
-p95_ms = 16.26
+median_ms = 10.20
+p95_ms = 14.14
 steps = ["select-starter", "inspect-starter", "explain-accent"]
 
 [web_reading.source]
@@ -158,72 +158,72 @@ status = "ran"
 detail = "The real Chromium page hit starter-primary at its displayed bounds. Select named that node, its authored range, the source revision and the presented revision."
 source = "apps/forma-starter/app.contract:12:9"
 build = "packaged release"
-revision = "c536d36c"
+revision = "a5fc4ef7"
 
 [web_reading.steps.select-starter.unthrottled]
-samples_ms = [5.61, 10.39, 4.38, 5.59, 5.12]
-median_ms = 5.59
-p95_ms = 10.39
+samples_ms = [6.28, 4.47, 6.90, 9.31, 9.00]
+median_ms = 6.90
+p95_ms = 9.31
 
 [web_reading.steps.select-starter.mobile_lab]
-samples_ms = [12.71, 5.87, 12.25, 10.58, 7.37]
-median_ms = 10.58
-p95_ms = 12.71
+samples_ms = [11.15, 8.92, 7.47, 8.50, 6.91]
+median_ms = 8.50
+p95_ms = 11.15
 
 [web_reading.steps.inspect-starter]
 status = "ran"
 detail = "A point in the live DOM hit starter-primary. Inspect returned its authored declaration and verified its source bytes."
 source = "apps/forma-starter/app.contract:12:9"
 build = "packaged release"
-revision = "c536d36c"
+revision = "a5fc4ef7"
 
 [web_reading.steps.inspect-starter.unthrottled]
-samples_ms = [7.53, 5.98, 6.00, 10.93, 5.73]
-median_ms = 6.00
-p95_ms = 10.93
+samples_ms = [6.85, 6.30, 7.10, 6.80, 6.65]
+median_ms = 6.80
+p95_ms = 7.10
 
 [web_reading.steps.inspect-starter.mobile_lab]
-samples_ms = [13.12, 12.75, 16.26, 7.35, 12.01]
-median_ms = 12.75
-p95_ms = 16.26
+samples_ms = [10.08, 12.13, 10.20, 14.14, 11.02]
+median_ms = 11.02
+p95_ms = 14.14
 
 [web_reading.steps.explain-accent]
 status = "ran"
 detail = "The live style trace followed the authored control.accent reference and alias to the inherited accent dial, then the CSS default. The three byte spans resolve to their declarations."
 source = "apps/forma-starter/app.forma:5:3"
 build = "packaged release"
-revision = "c536d36c"
+revision = "a5fc4ef7"
 
 [web_reading.steps.explain-accent.unthrottled]
-samples_ms = [5.91, 5.87, 5.95, 6.96, 4.40]
-median_ms = 5.91
-p95_ms = 6.96
+samples_ms = [5.06, 5.99, 6.99, 7.40, 8.26]
+median_ms = 6.99
+p95_ms = 8.26
 
 [web_reading.steps.explain-accent.mobile_lab]
-samples_ms = [11.78, 12.32, 14.20, 7.48, 10.39]
-median_ms = 11.78
-p95_ms = 14.20
+samples_ms = [9.81, 11.31, 10.56, 12.41, 9.54]
+median_ms = 10.56
+p95_ms = 12.41
 
 [web_reading.steps.author-accent]
 status = "ran"
-detail = "Short preparation lowers three declarations and carries three origin patches. All three controls agree with release in light and dark."
+detail = "Short preparation lowers three declarations, carries three origin patches and installs the first paired scheme. All three controls agree with release in light and dark."
 source = "apps/forma-starter/app.forma:5:3"
 build = "packaged release"
-revision = "c536d36c"
+revision = "a5fc4ef7"
 preparation = "short"
 budget_p50_ms = 33
 budget_p95_ms = 50
 
 [web_reading.steps.author-accent.unthrottled]
-samples_ms = [20.30, 18.54, 13.38, 19.76, 11.43]
-median_ms = 18.54
-p95_ms = 20.30
+samples_ms = [11.64, 15.41, 26.47, 17.65, 16.80]
+median_ms = 16.80
+p95_ms = 26.47
 status = "within"
 
 [web_reading.steps.author-accent.mobile_lab]
-samples_ms = [18.58, 13.23, 23.57, 13.52, 13.52]
-median_ms = 13.52
-p95_ms = 23.57
+samples_ms = [40.45, 15.45, 15.13, 27.28, 16.77]
+median_ms = 16.77
+p95_ms = 40.45
 status = "within"
 
 [web_reading.steps.typed-spacing]
@@ -231,89 +231,99 @@ status = "ran"
 detail = "Padding reaches 16px in place and agrees with the saved source and rebuilt release."
 source = "apps/forma-starter/app.contract:9:5"
 build = "packaged release"
-revision = "c536d36c"
+revision = "a5fc4ef7"
 preparation = "full"
 budget_p50_ms = 100
 budget_p95_ms = 200
 
 [web_reading.steps.typed-spacing.unthrottled]
-samples_ms = [24.92, 31.71, 33.04, 28.35, 30.75]
-median_ms = 30.75
-p95_ms = 33.04
+samples_ms = [13.67, 13.41, 17.57, 18.15, 13.56]
+median_ms = 13.67
+p95_ms = 18.15
 status = "within"
 
 [web_reading.steps.typed-spacing.mobile_lab]
-samples_ms = [38.19, 21.62, 18.24, 20.20, 23.33]
-median_ms = 21.62
-p95_ms = 38.19
+samples_ms = [19.28, 20.57, 23.03, 23.29, 21.40]
+median_ms = 21.40
+p95_ms = 23.29
 status = "within"
 
 [web_reading.steps.drag-roundness]
 status = "ran"
-detail = "The first value installs the numeric range and step. All six values reach all three controls. The final 12px and its appearance agree with the rebuilt release."
+detail = "The first value installs the numeric range and step. All six values reach all three controls. Every element rectangle agrees with the release rebuilt from each saved value before and after activation."
 source = "apps/forma-starter/app.forma:6:3"
 build = "packaged release"
-revision = "c536d36c"
+revision = "a5fc4ef7"
 preparation = "full"
 budget_p50_ms = 100
 budget_p95_ms = 200
+presentation_sample = "A temporary background makes the rounded edge submit a frame. On a transparent borderless edge, changing only the radius changes no pixels."
+application_sample = "Without the background, the sample ends after the style and layout marker are written and forced style recalculation confirms the result."
 final_presented = "12px"
 sample_values = ["2px", "4px", "6px", "8px", "10px", "12px"]
 
 [web_reading.steps.drag-roundness.unthrottled]
-samples_ms = [23.82, 31.84, 20.19, 12.91, 20.39]
-median_ms = 20.39
-p95_ms = 31.84
+samples_ms = [13.65, 29.13, 15.12, 13.77, 37.11]
+median_ms = 15.12
+p95_ms = 37.11
 status = "within"
+application_samples_ms = [12.44, 14.88, 11.32, 33.02, 9.38]
+application_median_ms = 12.44
+application_p95_ms = 33.02
+application_status = "within"
 
 [web_reading.steps.drag-roundness.mobile_lab]
-samples_ms = [22.26, 22.72, 31.16, 14.09, 29.20]
-median_ms = 22.72
-p95_ms = 31.16
+samples_ms = [26.14, 26.66, 27.24, 24.52, 26.59]
+median_ms = 26.59
+p95_ms = 27.24
 status = "within"
+application_samples_ms = [14.51, 17.43, 10.88, 10.15, 17.95]
+application_median_ms = 14.51
+application_p95_ms = 17.95
+application_status = "within"
 
 [web_reading.steps.drag-opacity]
 status = "ran"
 detail = "The first value inserts opacity with full preparation. Replacements use the short path. The final 0.8 matches the rebuilt release."
 source = "apps/forma-starter/app.contract:12:9"
 build = "packaged release"
-revision = "c536d36c"
+revision = "a5fc4ef7"
 preparation = "short after full insertion"
 budget_p50_ms = 33
 budget_p95_ms = 50
 
 [web_reading.steps.drag-opacity.unthrottled]
-samples_ms = [12.24, 13.00, 13.94, 27.76, 20.98]
-median_ms = 13.94
-p95_ms = 27.76
+samples_ms = [7.34, 29.32, 6.76, 7.46, 8.58]
+median_ms = 7.46
+p95_ms = 29.32
 status = "within"
 
 [web_reading.steps.drag-opacity.mobile_lab]
-samples_ms = [37.14, 11.66, 11.10, 14.08, 24.16]
-median_ms = 14.08
-p95_ms = 37.14
+samples_ms = [10.00, 9.07, 9.23, 16.19, 10.34]
+median_ms = 10.00
+p95_ms = 16.19
 status = "within"
 
 [web_reading.steps.add-shadow]
 status = "ran"
-detail = "The first paired shadow installs the candidate document scheme in place. The paired shadow and control colours agree with release in light and dark. The next paired replacement lowers one style record."
+detail = "A first paired shadow installs the candidate scheme if the page has none. The shadow and control colours agree with release in light and dark. The next paired replacement lowers one style record."
 source = "apps/forma-starter/app.contract:12:9"
 build = "packaged release"
-revision = "c536d36c"
+revision = "a5fc4ef7"
 preparation = "full first edit, short paired replacement"
 budget_p50_ms = 33
 budget_p95_ms = 50
 
 [web_reading.steps.add-shadow.unthrottled]
-samples_ms = [17.56, 21.04, 20.06, 19.77, 20.14]
-median_ms = 20.06
-p95_ms = 21.04
+samples_ms = [26.90, 25.33, 13.23, 12.21, 23.49]
+median_ms = 23.49
+p95_ms = 26.90
 status = "within"
 
 [web_reading.steps.add-shadow.mobile_lab]
-samples_ms = [32.95, 19.33, 32.48, 15.31, 17.85]
-median_ms = 19.33
-p95_ms = 32.95
+samples_ms = [16.20, 16.29, 29.89, 17.01, 15.11]
+median_ms = 16.29
+p95_ms = 29.89
 status = "within"
 
 [web_reading.steps.type-size]
@@ -321,21 +331,21 @@ status = "ran"
 detail = "The writer adds font-size=\"20px\". The resident page and the rebuilt release both present 20px."
 source = "apps/forma-starter/app.contract:20:7"
 build = "packaged release"
-revision = "c536d36c"
+revision = "a5fc4ef7"
 preparation = "full"
 budget_p50_ms = 100
 budget_p95_ms = 200
 
 [web_reading.steps.type-size.unthrottled]
-samples_ms = [30.41, 27.58, 28.21, 28.16, 28.68]
-median_ms = 28.21
-p95_ms = 30.41
+samples_ms = [25.42, 24.56, 26.11, 26.25, 25.46]
+median_ms = 25.46
+p95_ms = 26.25
 status = "within"
 
 [web_reading.steps.type-size.mobile_lab]
-samples_ms = [25.37, 24.06, 25.92, 26.22, 37.65]
-median_ms = 25.92
-p95_ms = 37.65
+samples_ms = [21.11, 21.19, 20.58, 34.31, 21.42]
+median_ms = 21.19
+p95_ms = 34.31
 status = "within"
 
 [web_reading.steps.inspect-lab]

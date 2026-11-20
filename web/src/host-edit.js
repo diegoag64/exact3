@@ -7,8 +7,11 @@ function hostBindStyle(node,site,suffix){
   node._hostStyleSuffix=suffix;
   if(node.getAttribute('style')!==value)node.setAttribute('style',value);
 }
+function hostOwnsStyle(node){
+  return node._hostStyleOwner===hostStyleOwner&&r.contains(node);
+}
 function hostReturnStyle(node){
-  if(node._hostStyleOwner!==hostStyleOwner||node._hostStyleRevision===hostStyleRevision||!r.contains(node))return;
+  if(!hostOwnsStyle(node)||node._hostStyleRevision===hostStyleRevision)return;
   const site=node.dataset.site;
   if(Object.hasOwn(hostStyles,site))hostBindStyle(node,site,node._hostStyleSuffix);
 }
@@ -51,7 +54,7 @@ function hostSetTokens(styles,sites){
       const selector=changed.size>64?'[data-site]':Array.from(changed.keys(),site=>'[data-site="'+site+'"]').join(',');
       let applied=false;
       for(const node of r.querySelectorAll(selector)){
-        if(node._hostStyleOwner!==hostStyleOwner||node._hostStyleRevision===hostStyleRevision||!r.contains(node))continue;
+        if(!hostOwnsStyle(node)||node._hostStyleRevision===hostStyleRevision)continue;
         const value=changed.get(node.dataset.site);
         if(value===undefined)continue;
         node._hostStyleRevision=hostStyleRevision;

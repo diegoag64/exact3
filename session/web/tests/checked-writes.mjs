@@ -14,6 +14,7 @@ const temp = mkdtempSync(join(tmpdir(), 'exact-checked-writes-'));
 const timing = join(temp, 'stages.jsonl');
 const output = process.argv[2];
 const readings = [];
+const roundnessApplications = [];
 const failures = [];
 const source = (app, file) => readFileSync(join(app, file), 'utf8');
 const frame = page => page(() => document.body.sessionHost.frame().at);
@@ -48,6 +49,7 @@ async function presented(app, env, browser, row, value, options) {
     const apply = host.setTokens;
     host.setTokens = function (...args) {
       window.exactWriteAt = performance.timeOrigin + performance.now();
+      window.exactWriteSheet = typeof args[3] === 'string';
       performance.mark('checked-write');
       return apply.apply(this, args);
     };
@@ -74,7 +76,8 @@ async function presented(app, env, browser, row, value, options) {
     const apply_to_feedback_ms = (display.ts - mark.ts) / 1000;
     if (row.id === 'author-accent') {
       const layouts = renderer.filter(event => event.name === 'Layout' && event.ts < display.ts);
-      assert.equal(layouts.length, 0, 'authoring the accent skips layout');
+      const installsScheme = await page(() => window.exactWriteSheet);
+      assert(layouts.length <= Number(installsScheme), 'only a first paired accent can lay out the document');
     }
     const ms = input_to_apply_ms + apply_to_feedback_ms;
     assert(input_to_apply_ms >= 0 && apply_to_feedback_ms > 0, 'presentation follows input and application');
@@ -105,8 +108,20 @@ async function sameSourceAfterRefusal(app, env, browser, row, bad, reason, optio
   return { reason: answer.findings[0].message, checkpoint: answer.result.checkpoint, ms: end - start };
 }
 
+function geometry() {
+  return [...document.querySelectorAll('*')].flatMap(node => {
+    if (node.id === 'cold-checked-write') return [];
+    const { x, y, width, height } = node.getBoundingClientRect();
+    if (node.closest('head') || node.matches('script,style,template,link')) {
+      if (x || y || width || height) throw Error('An implementation element has a layout box');
+      return [];
+    }
+    return [[node.localName, node.dataset?.testid ?? '', x, y, width, height]];
+  });
+}
+
 // A real route is needed for activation to adopt the startup DOM.
-async function compareRelease(browser, html, comparisons, preferScheme) {
+async function compareRelease(browser, html, comparisons, radius) {
   const { page, cdp } = browser;
   const server = Bun.serve({
     hostname: '127.0.0.1', port: 0,
@@ -116,8 +131,7 @@ async function compareRelease(browser, html, comparisons, preferScheme) {
       return new Response(html, { headers });
     },
   });
-  const observed = (scheme, nodes, property) => {
-    document.documentElement.style.colorScheme = scheme ?? '';
+  const observed = (nodes, property) => {
     return nodes.map(id => {
       const element = document.querySelector(`[data-testid="${id}"]`);
       return element && getComputedStyle(element).getPropertyValue(property);
@@ -129,6 +143,10 @@ async function compareRelease(browser, html, comparisons, preferScheme) {
       await page(async url => {
         const cold = document.createElement('iframe');
         cold.id = 'cold-checked-write';
+        Object.assign(cold.style, {
+          position: 'fixed', left: '0', top: '0', border: '0', visibility: 'hidden',
+          width: document.documentElement.clientWidth + 'px', height: document.documentElement.clientHeight + 'px',
+        });
         const loaded = new Promise(resolve => { cold.onload = resolve; });
         cold.src = url;
         document.documentElement.append(cold);
@@ -138,11 +156,18 @@ async function compareRelease(browser, html, comparisons, preferScheme) {
         const { frameTree } = await cdp('Page.getFrameTree');
         const child = frameTree.childFrames.find(({ frame }) => frame.url === url).frame;
         const { executionContextId: contextId } = await cdp('Page.createIsolatedWorld', { frameId: child.id });
+        if (radius) {
+          const live = await page(geometry);
+          const answer = await cdp('Runtime.evaluate', {
+            contextId, expression: `(${geometry})()`, returnByValue: true,
+          });
+          assert(!answer.exceptionDetails, JSON.stringify(answer.exceptionDetails));
+          assert.deepEqual(live, answer.result.value, `roundness ${radius} geometry (${inert ? 'before' : 'after'} activation)`);
+        }
         for (const [nodes, property, ...expected] of comparisons) {
           for (const [index, scheme] of ['light', 'dark'].entries()) {
-            if (preferScheme)
-              await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
-            const args = [preferScheme ? null : scheme, nodes, property];
+            await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
+            const args = [nodes, property];
             const live = await page(observed, ...args);
             if (expected[index] !== undefined)
               assert.deepEqual(live, nodes.map(() => expected[index]), `${property} ${scheme}`);
@@ -167,8 +192,7 @@ async function compareRelease(browser, html, comparisons, preferScheme) {
       }
     }
   } finally {
-    await page(() => document.documentElement.style.removeProperty('color-scheme'));
-    if (preferScheme) await cdp('Emulation.setEmulatedMedia', { features: [] });
+    await cdp('Emulation.setEmulatedMedia', { features: [] });
     server.stop(true);
   }
 }
@@ -183,6 +207,33 @@ async function roundnessWitness(page) {
   });
 }
 
+async function roundnessApplication(app, env, { page }, row) {
+  await page(() => {
+    if (document.getElementById('roundness-paint-witness')) throw Error('Application must run without a paint witness');
+    const host = document.body.sessionHost, apply = host.setTokens;
+    host.setTokens = function (...args) {
+      const result = apply.apply(this, args);
+      const controls = ['starter-primary', 'starter-secondary', 'starter-tertiary'].map(id => {
+        const node = host.node(id), style = getComputedStyle(node);
+        return [node.getAttribute('data-exact-layout'), style.borderTopLeftRadius, style.boxSizing];
+      });
+      window.roundnessApplication = { controls, at: performance.timeOrigin + performance.now() };
+      return result;
+    };
+  });
+  const samples = [];
+  for (const [index, value] of row.values.entries()) {
+    const options = index === 0 ? ['--in', row.range, '--step', row.step] : [];
+    const call = await request(app, env, row, value, options);
+    assert.equal(passed(call).applied, 'kept');
+    const { controls, at } = await page(() => window.roundnessApplication);
+    assert.deepEqual(controls, Array.from({ length: 3 }, () => ['b', value, 'content-box']));
+    assert(at >= call.start && at <= call.end, 'style readback occurred during the write');
+    samples.push({ value, ms: at - call.start });
+  }
+  return samples;
+}
+
 async function run(app, env, browser, row) {
   const { page } = browser;
   const file = row.file;
@@ -194,6 +245,7 @@ async function run(app, env, browser, row) {
   if (radius && output) await roundnessWitness(page);
   const values = row.values ?? [row.value];
   const samples = [];
+  let releaseDir = join(app, row.id + '-release');
   for (const value of values) {
     const unchangedOpacity = row.id === 'drag-opacity' && value === '1';
     writeFileSync(timing, '');
@@ -222,6 +274,9 @@ async function run(app, env, browser, row) {
     if (radius) {
       assert.deepEqual(await Promise.all(['starter-primary', 'starter-secondary', 'starter-tertiary']
         .map(id => style(page, id, 'border-top-left-radius'))), [value, value, value]);
+      releaseDir = join(app, row.id + '-' + value + '-release');
+      passed(await command(app, env, '--static-web', 'build', '.', '--out', releaseDir));
+      await compareRelease(browser, source(releaseDir, 'index.html'), [], value);
     }
     samples.push({ value, ms: result.ms, stages: result.stages, path: full ? 'full' : 'short',
       input_to_apply_ms: result.input_to_apply_ms, apply_to_feedback_ms: result.apply_to_feedback_ms });
@@ -237,21 +292,21 @@ async function run(app, env, browser, row) {
   assert.equal(source(app, unchanged), other);
   const [property, light, dark] = readers[row.id];
   const nodes = row.token ? ['starter-primary', 'starter-secondary', 'starter-tertiary'] : [row.node];
-  const releaseDir = join(app, row.id + '-release');
-  passed(await command(app, env, '--static-web', 'build', '.', '--out', releaseDir));
+  if (!radius) passed(await command(app, env, '--static-web', 'build', '.', '--out', releaseDir));
   const comparisons = [[nodes, property, light, dark]];
   if (radius) {
     for (const corner of ['top-right', 'bottom-right', 'bottom-left'])
       comparisons.push([nodes, `border-${corner}-radius`, light, dark]);
     comparisons.push([nodes, 'appearance', 'none', 'none'], [nodes, 'box-sizing', 'content-box', 'content-box']);
   }
+  if (row.id === 'author-accent') comparisons.push([['starter'], 'color-scheme', 'light dark', 'light dark']);
   if (row.id === 'add-shadow') {
     const controls = ['starter-primary', 'starter-secondary', 'starter-tertiary'];
     const accent = source(app, 'app.forma').includes(entries['author-accent'][1]);
     comparisons.push([controls, 'color', ...(accent ? readers['author-accent'].slice(1) : [])]);
     comparisons.push([['starter'], 'color-scheme', 'light dark', 'light dark']);
   }
-  await compareRelease(browser, source(releaseDir, 'index.html'), comparisons, row.id === 'add-shadow');
+  await compareRelease(browser, source(releaseDir, 'index.html'), comparisons);
   if (row.id === 'author-accent') {
     for (const id of nodes) {
       const [trace] = passed(await command(app, env, 'why', 'web', id, 'text_color')).why.style;
@@ -260,6 +315,11 @@ async function run(app, env, browser, row) {
       assert.deepEqual(trace.origin.links.map(range => source(app, range.file).slice(range.start, range.end)),
         ['control.accent = accent', entries['author-accent'][1]]);
     }
+  }
+  if (row.id === 'add-shadow') {
+    const [trace] = passed(await command(app, env, 'why', 'web', row.node, 'box_shadow')).why.style;
+    assert.equal(trace.value, await style(page, row.node, property));
+    assert.equal(trace.origin.kind, 'authored');
   }
   if (row.id === 'add-shadow' && !output) {
     const next = '0px 3px 5px light-dark(#555555, #aaaaaa)';
@@ -273,7 +333,7 @@ async function run(app, env, browser, row) {
     const nextRelease = join(app, 'shadow-replacement-release');
     passed(await command(app, env, '--static-web', 'build', '.', '--out', nextRelease));
     comparisons[0] = [nodes, property, 'rgb(85, 85, 85) 0px 3px 5px 0px', 'rgb(170, 170, 170) 0px 3px 5px 0px'];
-    await compareRelease(browser, source(nextRelease, 'index.html'), comparisons, true);
+    await compareRelease(browser, source(nextRelease, 'index.html'), comparisons);
     console.log('shadow replacement lowered one paint record');
   }
   if (row.id === 'drag-opacity')
@@ -348,6 +408,38 @@ async function seededRoundness(env) {
       error.actual?.[2] === '10px' && error.expected?.[2] === '12px');
     console.log('roundness seed refused: tertiary reader kept 10px instead of 12px');
   });
+}
+
+async function seededRoundnessMarker(env) {
+  await inStarter(temp, env, profiles.unthrottled, async (app, browser) => {
+    await browser.page(() => {
+      const host = document.body.sessionHost, apply = host.setTokens;
+      let first = true;
+      host.setTokens = function (...args) {
+        const reader = host.node('starter-tertiary');
+        if (!first) {
+          reader.setAttribute('data-exact-layout', 'b');
+          return apply.apply(this, args);
+        }
+        first = false;
+        const set = reader.setAttribute;
+        reader.setAttribute = function (name, value) {
+          if (name !== 'data-exact-layout') set.call(this, name, value);
+        };
+        try {
+          return apply.apply(this, args);
+        } finally {
+          delete reader.setAttribute;
+        }
+      };
+    });
+    const radius = steps.find(row => row.id === 'drag-roundness');
+    await assert.rejects(run(app, env, browser, radius), error =>
+      error.message.startsWith('roundness 2px geometry (before activation)')
+        && error.actual?.find(row => row[1] === 'starter-tertiary')?.[5]
+          !== error.expected?.find(row => row[1] === 'starter-tertiary')?.[5]);
+    console.log('roundness marker seed refused: tertiary height differs from the saved 2px release');
+  }, text => text.replace('testId="starter-tertiary"', 'testId="starter-tertiary" height=40 padding=6'));
 }
 
 async function seededShadow(env) {
@@ -460,6 +552,12 @@ try {
   const profilesToRun = output ? Object.entries(profiles) : [['unthrottled', profiles.unthrottled]];
   for (const [profile, definition] of profilesToRun) {
     for (let repeat = 0; repeat < (output ? 5 : 1); repeat++) {
+      if (!only || only === 'drag-roundness') {
+        const row = steps.find(row => row.id === 'drag-roundness');
+        const samples = await inStarter(temp, env, definition,
+          (app, browser) => roundnessApplication(app, env, browser, row));
+        roundnessApplications.push({ profile, repeat, samples });
+      }
       await inStarter(temp, env, definition, async (app, browser) => {
         if (!only) {
           for (const [id, sample] of Object.entries(await starterObservations(app, env, browser))) {
@@ -478,17 +576,22 @@ try {
       });
     }
   }
-  if (output) writeFileSync(output, JSON.stringify({ readings, failures }, null, 2) + '\n');
+  if (output) writeFileSync(output, JSON.stringify({ readings, roundnessApplications, failures }, null, 2) + '\n');
   assert.equal(failures.length, 0, JSON.stringify(failures));
   const accepted = readings.filter(row => row.samples).length;
   console.log(`${accepted} Starter steps passed across ${profilesToRun.length} profiles`);
+  if (roundnessApplications.length)
+    console.log(`${roundnessApplications.length} witness-free roundness scrubs applied all six values`);
   if (!output && !only) {
     await controls(env);
     await countedEdits(env);
     await roundnessSpellings(env);
     await roundnessScrub(env);
   }
-  if (!output && (!only || only === 'drag-roundness')) await seededRoundness(env);
+  if (!output && (!only || only === 'drag-roundness')) {
+    await seededRoundness(env);
+    await seededRoundnessMarker(env);
+  }
   if (!output && (!only || only === 'add-shadow')) await seededShadow(env);
 } finally {
   rmSync(temp, { recursive: true, force: true });

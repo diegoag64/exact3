@@ -691,12 +691,15 @@ fn seeded_inserted_paint_literals_retain_their_short_replacement() {
 }
 
 #[test]
-fn inherited_paint_dial_lowers_only_its_three_control_readers() {
+fn inherited_paint_dial_lowers_only_its_readers_in_candidate_order() {
     use crate::paint_edit::Seed;
 
     let starter = include_str!("../../../apps/forma-starter/app.contract");
-    let form = include_str!("../../../apps/forma-starter/app.forma");
-    let value = "light-dark(#245f93, #8ec8fa)";
+    let form = include_str!("../../../apps/forma-starter/app.forma").to_owned()
+        + "  ui.tint = accent\n  ui.width = 20px\n";
+    let starter =
+        starter.to_owned() + "      text \"Reader\" color=\"ui.tint\" width=\"ui.width\"\n";
+    let value = "#245f93";
     let counts = |edit: &TokenEdit| {
         (
             edit.table["styles"].as_object().unwrap().len(),
@@ -704,8 +707,8 @@ fn inherited_paint_dial_lowers_only_its_three_control_readers() {
         )
     };
     let check = |edit: &TokenEdit| {
-        if counts(edit) != (3, Some(3)) || !edit.table["sites"].is_object() {
-            return Err("only and all three control readers need declarations and origins");
+        if counts(edit) != (4, Some(4)) || !edit.table["sites"].is_object() {
+            return Err("only and all four readers need declarations and origins");
         }
         Ok(())
     };
@@ -719,13 +722,13 @@ fn inherited_paint_dial_lowers_only_its_three_control_readers() {
     );
     for (selection, fixture) in [
         ("unrouted", unrouted),
-        ("one route", starter),
+        ("one route", starter.as_str()),
         ("two routes", routed.as_str()),
         ("two routes and scrolling", scrolled.as_str()),
     ] {
         for retained in [8, 64] {
             let source = fixture.to_owned() + &"      text \"Unrelated\"\n".repeat(retained);
-            let (_app, mut host) = published_fixture(&source, Some(form));
+            let (_app, mut host) = published_fixture(&source, Some(&form));
             let mut full = host.clone();
             full.paint = None;
             let expected = full.prepare_token_edit("accent", value).unwrap();
@@ -735,25 +738,29 @@ fn inherited_paint_dial_lowers_only_its_three_control_readers() {
             check(&edit).unwrap_or_else(|message| panic!("{message}: {:?}", counts(&edit)));
             assert_eq!(edit.design, expected.design);
             assert_eq!(edit.table["inputs_sha256"], expected.table["inputs_sha256"]);
-            let declarations = |text: &str| {
-                let mut result = text.split(';').map(str::to_owned).collect::<Vec<_>>();
-                result.sort();
-                result
+            let ordered = |edit: &TokenEdit| {
+                edit.table["styles"]
+                    .as_object()
+                    .unwrap()
+                    .iter()
+                    .all(|(site, style)| style == &expected.table["styles"][site])
             };
-            for (site, style) in edit.table["styles"].as_object().unwrap() {
-                assert_eq!(
-                    declarations(style.as_str().unwrap()),
-                    declarations(expected.table["styles"][site].as_str().unwrap())
-                );
-            }
+            assert!(ordered(&edit), "kept CSS differs from the candidate order");
+            host.seed = Seed::AppendColor;
+            let append = host.prepare_token_edit("accent", value).unwrap();
+            assert_eq!(counts(&append), (4, Some(4)));
+            assert!(
+                !ordered(&append),
+                "appending colour bypassed the CSS comparison"
+            );
             eprintln!(
-                "{selection}, {retained} retained rows: 3 declarations, 3 origin patches, {:?}",
+                "{selection}, {retained} retained rows: 4 declarations, 4 origin patches, {:?}",
                 start.elapsed()
             );
 
             host.seed = Seed::DropReaderSet;
             let seed = host.prepare_token_edit("accent", value).unwrap();
-            assert_eq!(counts(&seed), (2, Some(2)));
+            assert_eq!(counts(&seed), (3, Some(3)));
             eprintln!("paint dial seed refused: {}", check(&seed).unwrap_err());
         }
     }

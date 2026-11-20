@@ -304,9 +304,10 @@ function probe(html) {
   return once(html, 'r.sessionHost={',
     'r.tokenProbe={patch:rows=>patch(r,rows), view:()=>view()};r.sessionHost={');
 }
-const edit = name => {
-  const { styles, sites } = tableFor(name);
-  return `host.setTokens(${JSON.stringify(styles)},${JSON.stringify(sites)})`;
+const edit = (name, checked = false) => {
+  const { styles, sites, edit_css, dial_sites } = tableFor(name);
+  const parts = checked ? `,undefined,${JSON.stringify(edit_css)},${JSON.stringify(dial_sites)}` : '';
+  return `host.setTokens(${JSON.stringify(styles)},${JSON.stringify(sites)}${parts})`;
 };
 const host = 'const host=document.body.sessionHost,probe=document.body.tokenProbe;';
 const coldSession = 'globalThis.exactSessionCold=true;';
@@ -434,22 +435,66 @@ test('a reader removed or adopted away takes the current style when it returns',
 });
 
 test('a nested publication with the same style sites receives no outer writes', async () => {
-  const fixture = 'marker';
+  const fixture = 'nested-roundness';
   const nested = readFileSync(resolve(temp,fixture,'development','index.html'),'utf8');
-  await page(fixture, 'development', async evaluate => {
-    const result = await evaluate(`(()=>{${host}
-      const inner=document.createElement('section'), outer=host.node('main');
+  const apply = mutate => page(fixture, 'development', evaluate => evaluate(`(()=>{${host}
+      const inner=document.createElement('section'), outer=host.node('increment');
       const source=new DOMParser().parseFromString(${JSON.stringify(nested)},'text/html');
       const script=document.createElement('script');script.textContent=source.body.querySelector('script').textContent;
       source.body.querySelector('script').remove();
-      inner.append(...source.body.children);outer.append(inner);inner.append(script);
-      const reader=inner.sessionHost.node('main');
+      inner.append(...source.body.children);host.node('main').append(inner);inner.append(script);
+      const reader=inner.sessionHost.node('increment');
       if(reader.dataset.site!==outer.dataset.site)throw Error('Expected the same style site in both publications');
-      ${edit(fixture)};
-      return [outer.style.paddingTop,reader.style.paddingTop,inner.isConnected,reader.isConnected];
-    })()`);
-    expect(result).toEqual(['16px','12px',true,true]);
+      const snapshot=node=>({
+        attributes:[...node.attributes].map(({name,value})=>[name,value]),
+        box:getComputedStyle(node).boxSizing,
+        size:[node.getBoundingClientRect().width,node.getBoundingClientRect().height],
+      });
+      const before=snapshot(reader);
+      ${edit(fixture, true)};
+      return {before,after:snapshot(reader),outer:[outer.dataset.exactLayout,
+        outer.style.borderTopLeftRadius,getComputedStyle(outer).boxSizing]};
+    })()`), false, {mutate});
+  const kept = await apply();
+  expect(kept.outer).toEqual(['b','12px','content-box']);
+  expect(kept.after).toEqual(kept.before);
+  const seeded = await apply(html => once(html,
+    'if(hostOwnsStyle(node))hostButtonLayout(node,layouts.get(node.dataset.site));',
+    'hostButtonLayout(node,layouts.get(node.dataset.site));'));
+  expect(seeded.outer).toEqual(kept.outer);
+  expect(seeded.after.attributes).toContainEqual(['data-exact-layout','b']);
+  expect(seeded.after).not.toEqual(seeded.before);
+});
+
+test('restoring a colour preserves the rebuilt style and inspection order', async () => {
+  const fixture = 'ordered-color';
+  const read = `(() => {
+    const node = document.querySelector('[data-testid=reader]');
+    return [node.getAttribute('style'), document.body.sessionHost?.inspect('reader').site.tokens];
+  })()`;
+  const rebuilt = await page(fixture, 'development-edited', evaluate => evaluate(read));
+  expect(rebuilt[1]).toEqual([['text_color', 'ui.tint'], ['width', 'ui.width']]);
+  const keep = evaluate => evaluate(`(()=>{${host} ${edit(fixture, true)};
+    const node=host.node('reader'),computed=getComputedStyle(node);
+    return [${read},[computed.color,computed.width]];
+  })()`);
+  const [kept, paint] = await page(fixture, 'development', keep);
+  expect(kept).toEqual(rebuilt);
+  const [seeded] = await page(fixture, 'development', keep, false, {
+    mutate: html => once(html,
+      'order.splice(index<0?order.length:index,0,[property,omitted.token]);',
+      'order.push([property,omitted.token]);'),
   });
+  expect(seeded[0]).toBe(rebuilt[0]);
+  expect(seeded[1]).toEqual([['width', 'ui.width'], ['text_color', 'ui.tint']]);
+  expect(seeded).not.toEqual(rebuilt);
+  for (const cold of [true,false]) {
+    const release = await page(fixture, 'release-edited', evaluate => evaluate(`(() => {
+      const computed=getComputedStyle(document.querySelector('[data-testid=reader]'));
+      return [computed.color,computed.width];
+    })()`), cold);
+    expect(release).toEqual(paint);
+  }
 });
 
 function editDom(apply) {
@@ -559,8 +604,8 @@ async function reentrantReader(seed) {
       expect(matches).toHaveLength(1);
       const whole=matches[0][0];
       const custom=once(html,whole,whole.replace('<div','<style-reader').replace('</div>','</style-reader>'));
-      const guard='node._hostStyleRevision===hostStyleRevision||!r.contains(node))continue;';
-      return seed?once(custom,guard,'node._hostStyleRevision===hostStyleRevision)continue;'):custom;
+      const guard='node._hostStyleOwner===hostStyleOwner&&r.contains(node)';
+      return seed?once(custom,guard,'node._hostStyleOwner===hostStyleOwner'):custom;
     },
   });
 }

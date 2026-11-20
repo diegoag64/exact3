@@ -44,6 +44,7 @@ pub(crate) enum Seed {
     None,
     DropReaderSet,
     SkipNodes,
+    AppendColor,
     IgnoreTheme,
 }
 
@@ -63,6 +64,7 @@ pub(crate) struct Delta {
     pub styles: BTreeMap<usize, String>,
     pub shift: Shift,
     pub dial_sites: Vec<(usize, &'static str)>,
+    pub paired_color: bool,
     records: BTreeMap<usize, Record>,
 }
 
@@ -126,7 +128,9 @@ impl Preparation {
         for (&site, record) in &self.records {
             if let Some(record) = record {
                 for (binding, _) in &record.parts {
-                    readers.entry(*binding).or_default().insert(site);
+                    if eligible(&plan.bindings.get(*binding).expect("retained binding")) {
+                        readers.entry(*binding).or_default().insert(site);
+                    }
                 }
             }
         }
@@ -266,7 +270,7 @@ impl Publication {
                     }
                     let after = declaration(plan, after)
                         .ok_or("the candidate needs a different declaration shape")?;
-                    if before.paired_shadow != after.paired_shadow {
+                    if before.paired != after.paired {
                         return Err("the paint binding changes the document scheme");
                     }
                     css.push_str(&after.text);
@@ -300,6 +304,7 @@ impl Publication {
             shift,
             records,
             dial_sites: vec![],
+            paired_color: false,
         })
     }
 }

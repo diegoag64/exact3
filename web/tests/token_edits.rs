@@ -272,6 +272,54 @@ component App
         &before.replace("padding=12", "padding=16"),
     );
 
+    let nested = dest.join("nested-roundness");
+    let button = before.replace(
+        "testId=\"increment\"",
+        "testId=\"increment\" border-radius=\"control.radius\"",
+    );
+    fs::write(marker.join("app.contract"), button).unwrap();
+    fs::copy(starter.join("app.forma"), marker.join("app.forma")).unwrap();
+    let mut design = Design::read(&marker).unwrap();
+    let result = design.publish(&nested.join("development"));
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    let edit = design
+        .prepare_ranged_token_edit(
+            "roundness",
+            "12px",
+            Some(&exact_session_host::DialRange {
+                bounds: "0px..24px".into(),
+                step: None,
+            }),
+        )
+        .unwrap();
+    fs::write(nested.join("edit.json"), edit.table.to_string()).unwrap();
+
+    let ordered = dest.join("ordered-color");
+    let source = "component App\n  view\n    text \"Reader\" testId=\"reader\" color=\"ui.tint\" width=\"ui.width\"\n";
+    fs::write(marker.join("app.contract"), source).unwrap();
+    let forms = marker.join("app.forma");
+    fs::write(
+        &forms,
+        "forma starter\n\ndials\n  accent: color = inherit\n\ntheme\n  ui.tint = accent\n  ui.width = 20px\n",
+    )
+    .unwrap();
+    let mut design = Design::read(&marker).unwrap();
+    let result = design.publish(&ordered.join("development"));
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    let edit = design.prepare_token_edit("accent", "#245f93").unwrap();
+    assert!(edit.table["sites"].is_object());
+    fs::write(forms, edit.design).unwrap();
+    for (name, development) in [("development-edited", true), ("release-edited", false)] {
+        let result = exact_static_web::build(&Build {
+            app: marker.clone(),
+            out: ordered.join(name),
+            development,
+            fragment: None,
+        });
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    }
+    fs::write(ordered.join("edit.json"), edit.table.to_string()).unwrap();
+
     let cold_counter = temp.path().join("cold-counter");
     fs::create_dir(&cold_counter).unwrap();
     fs::copy(starter.join("app.json"), cold_counter.join("app.json")).unwrap();
@@ -377,4 +425,64 @@ component App
         .replace("\"red\"", "\"green\"")
         .replace("\"blue\"", "\"purple\"");
     publish(&pointer, &dest.join("pointer-rule"), before, &after);
+}
+
+#[test]
+fn resident_publications_select_optional_paint_helpers() {
+    let app = tempfile::tempdir().unwrap();
+    let manifest = include_str!("../../apps/forma-starter/app.json");
+    fs::write(app.path().join("app.json"), manifest).unwrap();
+    let controls = "    button\n      text \"Button\"\n";
+    let shadow = "    text \"Shadow\" box-shadow=\"0px 2px 4px #555555\"\n";
+    let marker = "button_layout";
+    let mapping = r#""box-shadow""#;
+    for (name, element, layout, has_shadow) in [
+        ("text", "    text \"Resident\"\n", false, false),
+        ("button", controls, true, false),
+        ("shadow", shadow, false, true),
+    ] {
+        fs::write(
+            app.path().join("app.contract"),
+            format!("component App\n  view\n{element}"),
+        )
+        .unwrap();
+        let development = app.path().join(format!("{name}-dev"));
+        let result = Design::read(app.path()).unwrap().publish(&development);
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        let html = fs::read_to_string(development.join("index.html")).unwrap();
+        assert_eq!(html.contains(marker), layout, "{name}: layout helper");
+        assert_eq!(
+            html.contains(mapping),
+            has_shadow,
+            "{name}: shadow CSS mapping"
+        );
+        let helper = include_str!("../src/host-edit-ranges.js");
+        assert_eq!(
+            html.matches(helper).count(),
+            1,
+            "{name}: resident edit helper"
+        );
+        let release = app.path().join(format!("{name}-release"));
+        let result = exact_static_web::build(&Build {
+            app: app.path().into(),
+            out: release.clone(),
+            development: false,
+            fragment: None,
+        });
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        let html = fs::read_to_string(release.join("index.html")).unwrap();
+        for piece in [
+            marker,
+            mapping,
+            "hostOwnsStyle",
+            "hostValidShift",
+            "data-exact-edit-sheet",
+        ] {
+            assert_eq!(
+                html.matches(piece).count(),
+                0,
+                "{name}: release contains {piece}"
+            );
+        }
+    }
 }

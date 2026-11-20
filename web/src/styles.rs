@@ -73,8 +73,31 @@ pub(crate) fn root_value(style: &StyleProps) -> bool {
 }
 
 pub(crate) fn paired_shadow(style: &StyleProps) -> bool {
-    matches!(style.get(StyleId::BoxShadow), RowValue::BoxShadow(shadows)
-        if shadows.shadows().iter().any(|s| matches!(s.color, exact_kernel::ColorValue::LightDark(..))))
+    paired_value(style.get(StyleId::BoxShadow))
+}
+
+pub(crate) fn paired_value(value: RowValue<'_>) -> bool {
+    use exact_kernel::{
+        svg::{Paint, PaintFallback},
+        ColorValue::LightDark,
+    };
+    match value {
+        RowValue::ColorValue(LightDark(..))
+        | RowValue::Paint(
+            Paint::Color(LightDark(..)) | Paint::Url(_, PaintFallback::Color(LightDark(..))),
+        ) => true,
+        RowValue::BoxShadow(shadows) => shadows
+            .shadows()
+            .iter()
+            .any(|shadow| matches!(shadow.color, LightDark(..))),
+        RowValue::BackgroundImage(image) => image.layers().iter().any(|layer| {
+            layer
+                .stops
+                .iter()
+                .any(|stop| matches!(stop.color, LightDark(..)))
+        }),
+        _ => false,
+    }
 }
 
 /// How a printed row's value becomes CSS text.

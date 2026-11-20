@@ -16,8 +16,15 @@ pub(crate) fn covering_script_if(needed: bool) -> String {
     format!("document.head.insertAdjacentHTML('beforeend','<style>{COVERING_CSS}</style>');")
 }
 
+pub(crate) fn append_scheme(css: &mut String, scheme: &str) {
+    use std::fmt::Write;
+    write!(css, "html{{color-scheme:{scheme}}}").expect("writing CSS into a string");
+}
+
+const DOCUMENT_BASE_CSS: &str = "body{margin:0;font:1rem system-ui,sans-serif}";
+
 pub(crate) fn document_sheet(css: &str) -> String {
-    format!("{css}body{{margin:0;font:1rem system-ui,sans-serif}}")
+    format!("{css}{DOCUMENT_BASE_CSS}")
 }
 
 pub(crate) fn open_document(
@@ -29,7 +36,6 @@ pub(crate) fn open_document(
     editable_sheet: bool,
 ) -> String {
     let (order, css) = styles;
-    let sheet = document_sheet(css);
     let editable = if editable_sheet {
         " data-exact-edit-sheet"
     } else {
@@ -51,7 +57,7 @@ pub(crate) fn open_document(
         page.html
             .split_at(page.html.len() - page.shape_data.len() - page.activation.len())
     };
-    format!("<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\"><title>{}</title><meta name=\"viewport\" content=\"width=device-width,initial-scale=1{viewport}\"><link rel=\"icon\" href=\"data:,\">{order}<style{editable}>{sheet}</style>{description}{}</head><body{mode}>{markup}{launch}{scripts}", escape(lang), escape(title), page.scheme_head)
+    format!("<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\"><title>{}</title><meta name=\"viewport\" content=\"width=device-width,initial-scale=1{viewport}\"><link rel=\"icon\" href=\"data:,\">{order}<style{editable}>{css}{DOCUMENT_BASE_CSS}</style>{description}{}</head><body{mode}>{markup}{launch}{scripts}", escape(lang), escape(title), page.scheme_head)
 }
 
 #[cfg(test)]

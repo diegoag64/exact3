@@ -65,10 +65,11 @@ impl Publication {
         }
         let lowering = crate::edit_timing::start();
         let mut styles = BTreeMap::new();
+        let mut paired_color = false;
         let added = added.into_iter();
         #[cfg(test)]
         let added = added.skip(usize::from(seed == super::Seed::DropReaderSet));
-        for (site, (binding, token)) in added {
+        for (site, (binding, token, following)) in added {
             let record = self
                 .records
                 .get(&site)
@@ -82,10 +83,24 @@ impl Publication {
                 &mut Census::default(),
             )
             .map_err(|_| "the restored colour has no fixed declaration")?;
-            if !themed || css.root_height || css.paired_shadow {
+            if !themed || css.root_height {
                 return Err("the restored colour changes the declaration policy");
             }
-            styles.insert(site, record.css.clone() + &css.text);
+            paired_color |= css.paired;
+            let offset = record
+                .parts
+                .iter()
+                .find(|(binding, _)| *binding >= following)
+                .map_or(record.css.len(), |(_, range)| range.start);
+            #[cfg(test)]
+            let offset = if seed == super::Seed::AppendColor {
+                record.css.len()
+            } else {
+                offset
+            };
+            let mut style = record.css.clone();
+            style.insert_str(offset, &css.text);
+            styles.insert(site, style);
         }
         let dial_sites = styles
             .keys()
@@ -104,11 +119,12 @@ impl Publication {
             shift,
             records: BTreeMap::<usize, Record>::new(),
             dial_sites,
+            paired_color,
         })
     }
 }
 
-type Added = BTreeMap<usize, (BindingsRow, Value)>;
+type Added = BTreeMap<usize, (BindingsRow, Value, usize)>;
 
 fn added_bindings(
     before: &Plan,
@@ -155,7 +171,7 @@ fn added_bindings(
         let mut old_rows = old_node
             .bindings
             .iter()
-            .map(|id| before.binding(id))
+            .map(|id| (id.0 as usize, before.binding(id)))
             .peekable();
         for id in new_node.bindings.iter() {
             let next = after.binding(id);
@@ -166,7 +182,7 @@ fn added_bindings(
                 }) == *old
                     && same_code(before, old.expr, after, next.expr, same_strings)
             };
-            if let Some(old) = old_rows.next_if(same) {
+            if let Some((_, old)) = old_rows.next_if(|(_, old)| same(old)) {
                 if old.kind == exact_plan::BindingKind::Style
                     && matches!(
                         StyleId::from_bit(old.id.into()),
@@ -179,10 +195,11 @@ fn added_bindings(
                 continue;
             }
             let token = value(after, next.expr)?;
+            let following = old_rows.peek().map_or(usize::MAX, |(id, _)| *id);
             if !super::eligible(&next)
                 || next.id != COLOR as u16
                 || token.as_str()? != readers.get(&site)?
-                || added.insert(site, (next, token)).is_some()
+                || added.insert(site, (next, token, following)).is_some()
             {
                 return None;
             }

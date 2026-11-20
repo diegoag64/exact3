@@ -92,6 +92,16 @@ pub(crate) fn sites(
             let mut site = serde_json::json!({"file":at.path,"position":at.position,
             "origins":style_origins(&table,plan,id as u64),
             "site":{"source":{"file":0,"start":at.range[0],"end":at.range[1]},"tokens":[]}});
+            if plan
+                .node(exact_plan::NodesId(id as u32))
+                .bindings
+                .iter()
+                .any(|binding| crate::resource::shadow_binding(&plan.binding(binding)))
+            {
+                let row = exact_kernel::StyleId::BoxShadow;
+                site["style_css"] =
+                    serde_json::json!({row.name(): crate::projection::styles::css_name(row)});
+            }
             if id == 0 && !modes.is_empty() {
                 site["modes"] = std::mem::take(&mut modes).into();
             }

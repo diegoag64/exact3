@@ -26,11 +26,13 @@ pub(crate) struct EditScript {
     pub tab_keys: Option<bool>,
 }
 
+#[derive(Clone)]
 struct Shape {
-    shadow: crate::census::ShadowEdit,
+    shadow: Arc<crate::census::ShadowEdit>,
     mode_css: BTreeMap<String, String>,
     sheets: BTreeMap<String, String>,
-    scripts: BTreeMap<String, EditScript>,
+    scripts: Arc<BTreeMap<String, EditScript>>,
+    paired_documents: std::collections::BTreeSet<String>,
     environment: String,
     has_omitted_styles: bool,
 }
@@ -42,14 +44,38 @@ impl Shape {
             && self.scripts == other.scripts
     }
 
-    fn sheet_change<'a>(&self, candidate: &'a Self) -> Result<Option<&'a str>, String> {
+    fn sheet_change(&self, candidate: &Self) -> Result<Option<String>, String> {
         if self.sheets == candidate.sheets {
             return Ok(None);
         }
         if self.sheets.len() != 1 || self.sheets.keys().ne(candidate.sheets.keys()) {
             return Err("The edit changes stylesheets across documents; reopen the page on the edited source".into());
         }
-        Ok(candidate.sheets.values().next().map(String::as_str))
+        Ok(candidate
+            .sheets
+            .values()
+            .next()
+            .map(|css| crate::output::document_sheet(css)))
+    }
+    fn pair_color(&self, scheme: &str) -> Result<Option<Self>, String> {
+        if !self.sheets.is_empty()
+            && self
+                .sheets
+                .keys()
+                .all(|file| self.paired_documents.contains(file))
+        {
+            return Ok(None);
+        }
+        if self.sheets.len() != 1 {
+            return Err("The paired colour changes the scheme across documents; author it in Forma and reopen the page".into());
+        }
+        let mut next = self.clone();
+        for (file, css) in &mut next.sheets {
+            if next.paired_documents.insert(file.clone()) {
+                crate::output::append_scheme(css, scheme);
+            }
+        }
+        Ok(Some(next))
     }
 }
 
@@ -364,7 +390,7 @@ impl Design {
                 }),
             );
         }
-        let scheme_changed = original.shadow.paired_documents != shape.shadow.paired_documents;
+        let scheme_changed = original.paired_documents != shape.paired_documents;
         let sheet = original.sheet_change(&shape)?;
         if scheme_changed && sheet.is_none() {
             return Err("This box-shadow changes the document color scheme. Author the paired shadow in Contract and reopen.".into());
@@ -569,10 +595,11 @@ fn rebuilt(
 
 fn take_shape(census: &mut crate::census::Census) -> Shape {
     Shape {
-        shadow: census.shadow_edit.take().expect("edit shadow census"),
+        shadow: Arc::new(census.shadow_edit.take().expect("edit shadow census")),
+        paired_documents: std::mem::take(&mut census.paired_documents),
         sheets: std::mem::take(&mut census.edit_sheets),
         mode_css: std::mem::take(&mut census.edit_mode_css),
-        scripts: census.edit_scripts.take().expect("edit script census"),
+        scripts: Arc::new(census.edit_scripts.take().expect("edit script census")),
         environment: std::mem::take(&mut census.edit_environment),
         has_omitted_styles: census.uses_omitted_style_reader(),
     }
@@ -695,10 +722,20 @@ fn edit_tokens(
         if !delta.dial_sites.is_empty() {
             table["dial_sites"] = serde_json::json!(delta.dial_sites);
         }
+        let shape = if delta.paired_color {
+            let original = design.baseline()?;
+            let paired = original.pair_color(census.edit_scheme)?;
+            if let Some(shape) = &paired {
+                table["edit_css"] = serde_json::json!(original.sheet_change(shape)?);
+            }
+            paired.map(Arc::new)
+        } else {
+            None
+        };
         return Ok(TokenEdit {
             table,
             design: edit.text,
-            shape: None,
+            shape,
             paint: paint.finish(&[]),
             base: design.revision.clone(),
             #[cfg(test)]
@@ -725,7 +762,7 @@ fn edit_tokens(
         ));
     }
     if edited.shadow.used {
-        if original.shadow.paired_documents != edited.shadow.paired_documents {
+        if original.paired_documents != edited.paired_documents {
             return Err(format!(
                 "{name}: editing this token changes the document scheme for a paired box-shadow; rebuild the page"
             ));

@@ -21,8 +21,9 @@ r.sessionHost={
   setTokens:hostSetTokens,
   style(id,property){
     const schema=hostStyleSchema[property];if(!schema)throw Error('No schema style property '+property+'; use a schema style property');
-    const [fallback,css]=schema;
+    const [fallback,defaultCss]=schema;
     const node=this.node(id);if(!node)return null;
+    const css=defaultCss??hostSites[node.dataset.site]?.style_css?.[property];
     if(!css)return String(fallback);
     const value=getComputedStyle(node).getPropertyValue(css);
     if(css!=='color')return value;
@@ -32,8 +33,7 @@ r.sessionHost={
   },
   styleTrace(id,property){
     const schema=hostStyleSchema[property];if(!schema)throw Error('No schema style property '+property+'; use a schema style property');
-    const [fallback,css,inherited]=schema;
+    const [fallback,defaultCss,inherited]=schema;
     const nodes=[...r.querySelectorAll('[data-site]')],number=n=>nodes.indexOf(n),numeric=/^(?:node )?([0-9]+)$/.exec(id);
     const first=numeric&&Number(numeric[1])<=0xffffffff?nodes[Number(numeric[1])]:this.node(id);if(!first)throw Error('No mounted node '+id+'; use a mounted test id or node number');
     const read=n=>{
-      let binding=hostSites[n.dataset.site]?.origins.bindings[property];

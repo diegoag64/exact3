@@ -10,6 +10,7 @@ pub(crate) struct Census {
     pub(crate) drawings: crate::drawing::Drawings,
     pub(crate) authored_tab_keys: BTreeSet<u32>,
     pub layout_defaults: crate::projection::styles::LayoutDefaults,
+    pub editable_button_layout: bool,
     pub input: bool,
     pub(crate) view_functions: crate::shapes::ViewFunctions,
     pub(crate) member_tables: Option<String>,
@@ -32,7 +33,7 @@ pub(crate) struct Census {
     pub sites: Vec<serde_json::Value>,
     pub styles: BTreeMap<usize, String>,
     pub root_height: bool,
-    pub paired_shadow: bool,
+    pub paired_paint: bool,
     pub mounted_shadows: BTreeSet<usize>,
     pub literal_window: Option<u32>,
     pub(crate) pointer: crate::viewport_pointer::Sheet,
@@ -42,6 +43,8 @@ pub(crate) struct Census {
     pub fragment: Option<String>,
     pub edit_mode_css: BTreeMap<String, String>,
     pub edit_sheets: BTreeMap<String, String>,
+    pub paired_documents: BTreeSet<String>,
+    pub edit_scheme: &'static str,
     pub edit_only: bool,
     pub keep_omitted_style_reader: bool,
     pub edit_environment: String,
@@ -67,7 +70,6 @@ pub(crate) struct Census {
 #[derive(Default)]
 pub(crate) struct ShadowEdit {
     pub used: bool,
-    pub paired_documents: BTreeSet<String>,
     pub alternatives: BTreeMap<u32, String>,
 }
 

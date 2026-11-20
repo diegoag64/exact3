@@ -355,7 +355,7 @@ pub(crate) fn boundary_ink(
 pub(crate) struct Declaration {
     pub text: String,
     pub root_height: bool,
-    pub paired_shadow: bool,
+    pub paired: bool,
 }
 
 pub(crate) fn leaf(
@@ -371,7 +371,7 @@ pub(crate) fn leaf(
     let mut first = Declaration {
         text: styles::declaration(&style, id, plan)?,
         root_height: styles::root_value(&style),
-        paired_shadow: styles::paired_shadow(&style),
+        paired: styles::paired_value(style.get(id)),
     };
     let Some(name) = names.first().filter(|_| tuples.len() > 1) else {
         return Ok((first, !names.is_empty()));
@@ -392,6 +392,7 @@ pub(crate) fn leaf(
         if shape(&style) != shape(&other) {
             return Err(refuse());
         }
+        first.paired |= styles::paired_value(other.get(id));
         arms.push((
             tuple,
             styles::declaration(&other, id, plan).map_err(|_| refuse())?,

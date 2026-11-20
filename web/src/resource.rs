@@ -282,8 +282,11 @@ fn nested(
             && node.handlers.len <= 1;
         census.events_multiple |= node.handlers.len > 1;
         let pressable = node.node_type == NodeType::Pressable as u8 && tag == "button";
-        let editable_button =
-            census.edit_scripts.is_some() && census.fragment.is_none() && tag == "button";
+        let editable_button = census.edit_scripts.is_some()
+            && census.fragment.is_none()
+            && tag == "button"
+            && mode::style(plan, &node, StyleId::Appearance).is_some();
+        census.editable_button_layout |= editable_button;
         let (mut attrs, mut styles, mut text, mut press, mut inert) =
             (vec![], vec![], None, "null".to_string(), String::new());
         let mut split_key = None;
@@ -368,6 +371,11 @@ fn nested(
         if !base.is_empty() {
             styles.push(quote(&base));
         }
+        let omitted_color = census.paint.is_some()
+            && census
+                .sites
+                .get(id)
+                .is_some_and(|site| crate::paint_edit::direct_omitted_color(site).is_some());
         let mut paint_parts = Vec::new();
         let mut declared = exact_kernel::StyleMask::EMPTY;
         for id in node.bindings.iter() {
@@ -426,8 +434,8 @@ fn nested(
                     let (css, _) = crate::expr::finite(plan, b.expr, &color_scope, &mut |value| {
                         let (css, themed) = crate::mode::leaf(plan, &b, value, &tuples, census)?;
                         census.root_height |= parent.is_none() && css.root_height;
-                        census.paired_shadow |=
-                            census.mounted_shadows.contains(&node_site) && css.paired_shadow;
+                        census.paired_paint |= css.paired
+                            && (!shadow_binding(&b) || census.mounted_shadows.contains(&node_site));
                         if themed {
                             let name = exact_kernel::StyleId::from_bit(b.id as u32).unwrap().name();
                             tokens.insert(name, value.text().to_string());
@@ -454,7 +462,9 @@ fn nested(
                         }
                     }
                     if literal {
-                        if census.paint.is_some() && crate::paint_edit::eligible(&b) {
+                        if census.paint.is_some()
+                            && (omitted_color || crate::paint_edit::eligible(&b))
+                        {
                             paint_parts.push((id.0 as usize, styles.len()));
                         }
                         styles.push(css);
@@ -628,7 +638,7 @@ fn nested(
                         css: css.clone(),
                         parts,
                     },
-                    crate::paint_edit::direct_omitted_color(site).is_some(),
+                    omitted_color,
                 );
             }
             census.styles.insert(id, css);

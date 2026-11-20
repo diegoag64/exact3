@@ -46,7 +46,7 @@ pub(crate) struct Page {
     pub root_height: bool,
     pub covered: bool,
     pub split_style: String,
-    pub paired_shadow: bool,
+    pub paired_paint: bool,
     pub head: exact_runner::head::Head,
     pub elements: BTreeMap<String, Range>,
     pub region_links: Vec<String>,
@@ -266,8 +266,9 @@ pub(crate) fn project(
         ..Page::default()
     };
     census.layout_defaults = styles::LayoutDefaults::default();
+    census.editable_button_layout = false;
     census.root_height = false;
-    census.paired_shadow = false;
+    census.paired_paint = false;
     census.mounted_shadows.clear();
     if crate::resource::sources::platforms(plan) {
         let mut selected = crate::plan::Plan::new(plan);
@@ -369,7 +370,7 @@ pub(crate) fn project(
             context.census.take("plan:script", result, ());
         }
         page.root_height |= context.census.root_height;
-        page.paired_shadow |= context.census.paired_shadow;
+        page.paired_paint |= context.census.paired_paint;
         if context.census.refusals.is_empty() {
             page.activation =
                 crate::viewport_list::finish(plan, std::mem::take(&mut page.activation))
@@ -548,8 +549,12 @@ fn emit_checked(
     )
     .map(|css| format!("{reset}{css}"))
     .map_err(|e| unsupported(format!("Node {} needs {e}", site.0)).range(range.clone()))?;
-    page.paired_shadow |= styles::paired_shadow(node.style);
-    if *live && !page.paired_shadow {
+    page.paired_paint |= node
+        .style
+        .mask
+        .iter()
+        .any(|id| styles::paired_value(node.style.get(id)));
+    if *live && !page.paired_paint {
         census.mounted_shadows.insert(site.0 as usize);
     }
     let mut attrs = if *live {

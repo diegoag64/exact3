@@ -1,3 +1,5 @@
+      const css=defaultCss??entry?.style_css?.[property];
+      let binding=entry?.origins.bindings[property];
       if(selection){
         const winner=selection.winner;
         if(winner!==null&&(!Number.isInteger(winner)||winner<0||winner>=selection.candidates.length))throw Error('Invalid winning declaration; rebuild development sites');

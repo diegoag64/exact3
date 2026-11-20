@@ -390,6 +390,14 @@ fn prepare_inner(
             "Repair the JSON manifest",
         )
     })?;
+    census.edit_scheme = match manifest
+        .get("userInterfaceStyle")
+        .and_then(|style| style.as_str())
+    {
+        Some("light") => "light",
+        Some("dark") => "dark",
+        _ => "light dark",
+    };
     let title = manifest
         .get("name")
         .and_then(|v| v.as_str())
@@ -918,21 +926,10 @@ fn prepare_inner(
         } else {
             ""
         };
-        if let Some(edit) = &mut census.shadow_edit {
-            if page.paired_shadow {
-                edit.paired_documents.insert(file.clone());
-            }
+        if page.paired_paint && census.edit_scripts.is_some() {
+            census.paired_documents.insert(file.clone());
         }
-        let scheme = page.paired_shadow.then(|| {
-            match manifest
-                .get("userInterfaceStyle")
-                .and_then(|style| style.as_str())
-            {
-                Some("light") => "light",
-                Some("dark") => "dark",
-                _ => "light dark",
-            }
-        });
+        let scheme = page.paired_paint.then_some(census.edit_scheme);
         let mode_css = census.mode_css.values().cloned().collect::<String>();
         if census.edit_scripts.is_some() && !mode_css.is_empty() {
             census.edit_mode_css.insert(file.clone(), mode_css.clone());
@@ -978,13 +975,11 @@ fn prepare_inner(
         };
         let mut root_css = format!("{root_css}{layout_css}{covering}{}", page.split_style);
         if let Some(scheme) = scheme {
-            root_css.push_str(&format!("html{{color-scheme:{scheme}}}"));
+            output::append_scheme(&mut root_css, scheme);
         }
         let editable_sheet = census.edit_scripts.is_some() && options.fragment.is_none();
         if editable_sheet {
-            census
-                .edit_sheets
-                .insert(file.clone(), output::document_sheet(&root_css));
+            census.edit_sheets.insert(file.clone(), root_css.clone());
         }
         if census.edit_only {
             if comparing.is_some() {
