@@ -256,9 +256,13 @@ pub extern "C" fn commit(session: &mut Session, strict: u32) -> u32 {
         };
         let batch = Packet::new(&session.input).batch()?;
         let store = session.store.as_mut().ok_or_else(closed)?;
-        store.commit(&batch, durability)?;
-        session.debt.charge(store.written());
-        Ok(())
+        let result = store.commit(&batch, durability);
+        match result {
+            Ok(()) => session.debt.charge(store.written(), session.pool.held()),
+            Err(Refusal::Busy) => session.debt.refuse(store.written(), session.pool.held()),
+            Err(_) => {}
+        }
+        result
     })();
     session.serve(result.is_ok(), |_| Ok(()));
     session.status(result)
@@ -276,7 +280,9 @@ pub extern "C" fn maintain(session: &mut Session) -> u32 {
     let owed = matches!(session.served, Ok(true));
     let more = result.map(|more| more || owed);
     if let Some(store) = &session.store {
-        session.debt.pay(store.written(), more == Ok(true));
+        session
+            .debt
+            .pay(store.written(), more.as_ref().ok().copied());
     }
     session.report(more.map(|more| [more.into(), 0, 0]))
 }

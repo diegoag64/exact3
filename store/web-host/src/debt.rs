@@ -1,13 +1,30 @@
 //! The maintenance a session owes for the commits it accepted, LLP 1172.026.004 §5.
 use crate::pool::UNIT;
+use exact_store_web::Pace;
 
-/// The bytes of maintenance a commit is charged for each byte of extent it added to the
-/// log. It covers the window in which a merge into the oldest run must fit in the log the
-/// list and the bounds leave it: an oldest run of some 310 MiB at the default levels.
-pub(crate) const CHARGE: u64 = 40;
+/// The bytes of maintenance a commit is charged for each byte it took of the bounds of
+/// the logs: `BASE`, and one more for each `PER` bytes the store's files held when it
+/// last left its rest. `BASE` is the flush: at most 10 MiB, the logs at two thirds of
+/// their bound and a newest run of 8 MiB, written in the third that is left. `PER` is a
+/// merge into the oldest run, which is the size of the store and must fit in the log the
+/// list and the bounds leave it.
+pub(crate) const BASE: u64 = 9;
+pub(crate) const PER: u64 = 11 << 20;
+
+/// What a commit refused at a bound of the logs is charged for: a third of the default
+/// bound on records, the log a flush is given, so its charge is the flush.
+pub(crate) const THIRD: u64 = 1 << 20;
+
+/// The charge of a store at any size before this one grew with the store.
+#[cfg(test)]
+pub(crate) const FLAT: u64 = 40;
+
+pub(crate) fn rate(size: u64) -> u64 {
+    BASE + size / PER
+}
 
 /// A debt that is wrong in one way. A release has only `Sound`.
-#[derive(Clone, Copy, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) enum Seed {
     #[default]
     Sound,
@@ -15,10 +32,21 @@ pub(crate) enum Seed {
     PaysNothing,
     /// Stays owed until maintenance owes nothing, whatever the commit added.
     PaysAll,
+    /// Charges `FLAT` at any size, so a small store's commit waits as a large one's.
+    Flat,
+    /// Charges a commit by its extent alone, whatever its entries take of their bound.
+    ByExtent,
+    /// A refused call clears the debt and leaves the store at rest.
+    RefusalRests,
+    /// A commit refused at a bound of the logs owes nothing.
+    BusyOwesNothing,
+    /// A commit refused at a bound of the logs owes calls while the logs are near it,
+    /// however many.
+    BusyOwesAll,
 }
 
-/// What a session's maintenance may still have to write. `seen` is the store's `written`
-/// as last read: the extent its commits added to the log, and the bytes maintenance wrote.
+/// What a session's maintenance may still have to write. `seen` is the store's pace as
+/// last read: what its commits took of the bounds, and the bytes maintenance wrote.
 #[derive(Default)]
 pub(crate) struct Debt {
     owed: u64,
@@ -26,9 +54,19 @@ pub(crate) struct Debt {
     /// commits are charged nothing, so a burst's flushes are few, each rewriting the
     /// newest run. A store just opened is not at rest: a recovery may have left work.
     resting: bool,
-    seen: (u64, u64),
+    /// The charge for a byte, read at the first commit and at each one of a store at rest.
+    rate: u64,
+    /// What a commit refused at a bound of the logs still owes, while they are near it.
+    pressed: u64,
+    /// A maintenance call was refused: the worker makes none until the next commit.
+    stopped: bool,
+    seen: Pace,
     #[cfg(test)]
     pub(crate) seed: Seed,
+}
+
+fn near(pace: Pace) -> bool {
+    3 * pace.held > 2 * Pace::FULL
 }
 
 impl Debt {
@@ -39,31 +77,76 @@ impl Debt {
         false
     }
 
-    /// After a commit the store accepted: its extent is charged, less what maintenance
-    /// wrote inside it under the log's bound.
-    pub(crate) fn charge(&mut self, (added, maintained, near): (u64, u64, bool)) {
-        self.resting &= !near;
-        if !self.resting && !self.seeded(Seed::PaysNothing) {
-            let charge = CHARGE * (added - self.seen.0);
-            self.owed = (self.owed + charge).saturating_sub(maintained - self.seen.1);
+    /// After a commit the store accepted, with the bytes its files hold: what it took of
+    /// the bounds is charged, less what maintenance wrote inside it under the log's bound.
+    pub(crate) fn charge(&mut self, pace: Pace, size: u64) {
+        if self.resting || self.rate == 0 {
+            self.rate = rate(size);
+            #[cfg(test)]
+            if self.seed == Seed::Flat {
+                self.rate = FLAT;
+            }
         }
-        self.seen = (added, maintained);
+        self.resting &= !near(pace);
+        (self.pressed, self.stopped) = (0, false);
+        if !self.resting && !self.seeded(Seed::PaysNothing) {
+            // By what the commit took of the bound nearest: its extent, which is at least
+            // its records, or its entries where they are the larger share of their bound.
+            let entries = pace.shared - self.seen.shared;
+            let entries = if self.seeded(Seed::ByExtent) {
+                0
+            } else {
+                entries
+            };
+            let charge = self.rate * (pace.added - self.seen.added).max(entries);
+            let inside = pace.maintained - self.seen.maintained;
+            self.owed = (self.owed + charge).saturating_sub(inside);
+        }
+        self.seen = pace;
     }
 
-    /// After a maintenance call. A call that owes more lowers the debt by what it wrote,
-    /// and by a unit where it wrote less, so the calls one commit causes are bounded. A
-    /// call that owes nothing more, or that was refused, clears it and leaves the store
-    /// at rest.
-    pub(crate) fn pay(&mut self, (added, maintained, _): (u64, u64, bool), more: bool) {
-        let wrote = (maintained - self.seen.1).max(UNIT as u64);
+    /// After a commit the store answered busy. At a bound of the logs it is charged a
+    /// flush, owed while the logs are near the bound, so the commit sent again finds room.
+    pub(crate) fn refuse(&mut self, pace: Pace, size: u64) {
+        if near(pace) && !self.seeded(Seed::BusyOwesNothing) {
+            let rate = if self.rate == 0 {
+                rate(size)
+            } else {
+                self.rate
+            };
+            (self.pressed, self.resting, self.stopped) = (rate * THIRD, false, false);
+        }
+    }
+
+    /// After a maintenance call. One that owes more lowers the debt by what it wrote, and
+    /// by a unit where it wrote less, so the calls one commit causes are bounded. One
+    /// that owes nothing more clears the debt and leaves the store at rest. One that was
+    /// refused changes neither: the work is still owed, and the next commit is charged.
+    pub(crate) fn pay(&mut self, pace: Pace, more: Option<bool>) {
+        let wrote = (pace.maintained - self.seen.maintained).max(UNIT as u64);
         let wrote = if self.seeded(Seed::PaysAll) { 0 } else { wrote };
-        let paid = if more { wrote } else { u64::MAX };
-        self.owed = self.owed.saturating_sub(paid);
-        self.resting = !more;
-        self.seen = (added, maintained);
+        match more {
+            Some(true) => {
+                self.owed = self.owed.saturating_sub(wrote);
+                let wrote = if self.seeded(Seed::BusyOwesAll) {
+                    0
+                } else {
+                    wrote
+                };
+                self.pressed = if near(pace) {
+                    self.pressed.saturating_sub(wrote)
+                } else {
+                    0
+                };
+            }
+            None if !self.seeded(Seed::RefusalRests) => self.stopped = true,
+            _ => (self.owed, self.resting, self.pressed) = (0, true, 0),
+        }
+        self.seen = pace;
     }
 
+    /// Whether the worker owes a call of its own before the next commit.
     pub(crate) fn owed(&self) -> bool {
-        self.owed > 0
+        !self.stopped && (self.owed > 0 || self.pressed > 0)
     }
 }

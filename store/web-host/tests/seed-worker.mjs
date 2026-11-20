@@ -46,6 +46,7 @@ const reads = {started: 0, pending: 0};
 const commits = new Set();
 let owed = 0, readAt = 0;
 const began = () => {
+  pace?.push(['e', 0, 0]);
   reads.started++;
   if (owed) reads.pending++;
   readAt = performance.now();
@@ -80,6 +81,11 @@ function makeFiles() {
     // An allowance that counts the pool's units as room, one read only at load, and one
     // read again only after a refusal.
     if (defect === 'quota-units') files.refresh = async () => { files.info.allowance = BigInt(quota.limit); };
+    // A worker that reads its allowance only after the reply behind a refused pool step.
+    if (defect === 'debt-step-late') {
+      const refresh = files.refresh;
+      files.refresh = async () => { if (!stepRefused) await refresh(); };
+    }
     if (defect === 'quota-once' || defect === 'quota-refused') {
       const refresh = files.refresh;
       files.refresh = async () => { if (files.info.allowance === null || refusedLast) await refresh(); };
@@ -213,19 +219,23 @@ WebAssembly.instantiateStreaming = async (response, {host}) => {
       return call(...args);
     }]))}};
   }
-  if (defect === 'none' || defect?.startsWith('debt')) {
+  if (defect === 'none' || defect?.startsWith('debt') || defect?.startsWith('rest')) {
     // The module's calls in order, each with the bytes it wrote and its pool steps: `c` a
-    // commit, `m` a maintenance call and `g` a get. A seeded module says no debt is owed, or says one
-    // is owed until maintenance owes nothing.
+    // commit, `m` a maintenance call made while the debt was owed, `s` one made with none
+    // owed, which is a call of a store left alone or a request's, and `g` a get. A seeded
+    // module says no debt is owed, or says one is owed until maintenance owes nothing.
     const logged = (letter, call) => (...args) => {
       wrote = steps = 0;
       const tag = call(...args);
       if (letter === 'm') more = !tag && new BigUint64Array(wasm.memory.buffer, wasm.details(args[0]), 1)[0] !== 0n;
-      pace?.push([letter, wrote, steps]);
+      pace?.push([letter === 'm' && !owes ? 's' : letter, wrote, steps]);
       return tag;
     };
     return {instance: {exports: {...wasm, commit: logged('c', wasm.commit), maintain: logged('m', wasm.maintain),
       get: logged('g', wasm.get),
+      // The pool step of the worker's first call of its own is refused as full, once.
+      served: session => defect.startsWith('debt-step') && owes && !stepped && pace?.at(-1)?.[0] === 'm'
+        ? (stepped = stepRefused = true, pace.push(['p', 0, 0]), 6) : (stepRefused &&= pace?.at(-1)?.[0] !== 'c', wasm.served(session)),
       debt: session => owes = defect === 'debt-none' ? 0 : defect === 'debt-all' && more ? 1 : wasm.debt(session)}}};
   }
   if (defect !== 'batch-views' && defect !== 'batch-views-missing') return product;
@@ -251,6 +261,8 @@ let pace, wrote = 0, steps = 0, more = false, owes = 0;
 // Whether the page armed the fault of the worker's own call, whether that call threw, and
 // the calls into the module since.
 let armed = false, thrown = false, entered = 0;
+// Whether a seed has refused a pool step, and whether no commit has entered the module since.
+let stepped = false, stepRefused = false;
 // A worker that lets no message arrive between two maintenance calls of its own.
 if (defect === 'debt-no-yield') {
   self.MessageChannel = class {
@@ -286,8 +298,10 @@ serve({
     // A worker that reads again after an accepted commit's reply too.
     if (defect === 'quota-commit' && commit && reply.ok && performance.now() - readAt >= 1000) current.refresh();
   },
-// A seeded worker makes every request wait for the debt.
-}, makeFiles, imports, ...(defect === 'debt-reads-wait' ? [() => true] : []));
+// A seeded worker makes every request wait for the debt. One never takes a store for left
+// alone, and one takes it so at once.
+}, makeFiles, imports, defect === 'debt-reads-wait' ? () => true : undefined,
+  defect === 'rest-never' ? 2e9 : defect === 'rest-none' ? 0 : undefined);
 
 self.onmessage = async event => {
   const {data} = event;

@@ -11,7 +11,7 @@ function uint(value, max = absent) {
   if (typeof value !== 'bigint' || value < 0n || value > max) throw TypeError('expected an unsigned store integer');
   return value;
 }
-export function serve(scope, makeFiles = fileSystem, imports = fileImports, waits = data => data?.op === 'commit') {
+export function serve(scope, makeFiles = fileSystem, imports = fileImports, waits = data => data?.op === 'commit', rest = 250) {
   const directory = makeFiles(scope);
   let files, wasm, handle, rows, remaining, preparation, read;
   const view = (ptr, count) => new Uint8Array(wasm.memory.buffer, ptr >>> 0, count >>> 0);
@@ -185,19 +185,23 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports, wait
     // The allowance is read again before the next request when this one met a refusal,
     // which may be the quota's, and after another reply but an accepted commit's once
     // the last read is `stale`, off the next request's path.
-    const now = performance.now();
-    if (!files || !(refused || (data?.op !== 'commit' && now - read >= stale))) return;
-    read = now;
-    const fresh = files.refresh().catch(() => {});
+    if (!files || !(refused || (data?.op !== 'commit' && performance.now() - read >= stale))) return;
+    const fresh = reread();
     if (refused) await fresh;
   }
+  const reread = () => (read = performance.now(), files.refresh().catch(() => {}));
 
   // The debt (LLP 1172.026.004 §5). After a reply, while the module says its commits owe
   // maintenance, the worker makes maintenance calls of its own, each with its pool step,
   // whose refusal the next reply carries. Only a request that `waits` stays behind them,
   // and with none waiting the worker lets a posted message arrive between two calls, so
-  // any other request waits for one call.
+  // any other request waits for one call. A store left alone settles: once no request has
+  // arrived for `rest` milliseconds the worker makes the same calls, whatever the debt,
+  // until one owes nothing more or is refused, and a request that arrives ends them. The
+  // rest is longer than the pause between two commits of a burst, which would otherwise
+  // flush a memtable a third the size and write the newest run that much more often.
   const waiting = [], turn = new MessageChannel();
+  let serving = false, alone = false, settled = true, timer;
   const arrivals = () => new Promise(resolve => {
     turn.port1.onmessage = resolve;
     turn.port2.postMessage(0);
@@ -207,25 +211,38 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports, wait
   // `close`, and the module is not entered again.
   function own() {
     try {
-      if (!wasm.debt(handle) || (waiting.length && !waits(waiting[0]))) return false;
-      if (!wasm.maintain(handle)) served();
+      if (!(wasm.debt(handle) || alone) || (waiting.length && !waits(waiting[0]))) return false;
+      if (wasm.maintain(handle)) alone = false;
+      else {
+        alone &&= fields()[0] !== 0n;
+        served();
+      }
       return true;
     } catch (error) {
       files.failed = {kind: 'HostFailure', reason: `the worker's own maintenance call did not return (${error}): close the store and open it again`};
     }
   }
-  let serving = false;
   async function pump() {
     serving = true;
     while (true) {
       if (files && !files.failed && own()) {
         if (!waiting.length) await arrivals();
-      } else if (waiting.length) await answer(waiting.shift());
-      else break;
+      } else if (waiting.length) {
+        // A pool step refused in a call of the worker's own may be the quota's: the
+        // request behind it reserves against the allowance read after it.
+        if (preparation && files) await reread();
+        await answer(waiting.shift());
+      } else break;
     }
     serving = false;
+    if (files && !files.failed && !settled) timer = setTimeout(() => {
+      alone = settled = true;
+      pump();
+    }, rest);
   }
   scope.onmessage = ({data}) => {
+    clearTimeout(timer);
+    alone = settled = false;
     waiting.push(data);
     if (!serving) pump();
   };

@@ -38,6 +38,26 @@ pub trait Host {
     fn allowance(&self, files: &Self::Files) -> Option<u64>;
 }
 
+/// What a host paces maintenance by. A commit is refused as busy at any of three bounds
+/// of the logs: their charged extent, their bytes of records and their entries.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Pace {
+    /// The charged extent this handle's commits added to the log, which is at least
+    /// their bytes of records.
+    pub added: u64,
+    /// The same commits' entries, as their share of the bound on entries in bytes of the
+    /// bound on records.
+    pub shared: u64,
+    /// The bytes this handle's maintenance wrote.
+    pub maintained: u64,
+    /// The parts in `FULL` of the bound nearest that the logs hold.
+    pub held: u64,
+}
+
+impl Pace {
+    pub const FULL: u64 = 1 << 16;
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
     pub slice_bytes: usize,
@@ -176,6 +196,7 @@ pub struct WebStore<F> {
     pressed: bool,
     backpressure_count: u64,
     written: (u64, u64),
+    shared: u64,
     #[cfg(test)]
     defect: checks::Defect,
 }
@@ -464,6 +485,7 @@ impl<H: Host> WebDirectory<H> {
             pressed: false,
             backpressure_count: 0,
             written: (0, 0),
+            shared: 0,
             files: RefCell::new(files),
             state,
             slot,
@@ -631,15 +653,19 @@ fn append_error(error: exact_store_files::Refusal) -> Refusal {
 }
 
 impl<F: FileLayer + FileInventory> WebStore<F> {
-    /// What a host paces maintenance by: the charged extent this handle's commits added
-    /// to the log, the bytes its maintenance wrote, and whether the logs are past two
-    /// thirds of a bound at which a commit is refused as busy.
-    pub fn written(&self) -> (u64, u64, bool) {
+    /// What a host paces maintenance by (LLP 1172.026.004 §5).
+    pub fn written(&self) -> Pace {
         let ((records, entries), options) = (self.replay(), &self.options);
-        let near = 3 * records > 2 * options.replay_bytes
-            || 3 * entries > 2 * options.replay_entries
-            || 3 * self.uncompacted() > options.backpressure_bytes.saturating_mul(2);
-        (self.written.0, self.written.1, near)
+        let part = |held: u64, bound: u64| held.saturating_mul(Pace::FULL) / bound.max(1);
+        let held = part(records, options.replay_bytes)
+            .max(part(entries, options.replay_entries))
+            .max(part(self.uncompacted(), options.backpressure_bytes));
+        Pace {
+            added: self.written.0,
+            shared: self.shared,
+            maintained: self.written.1,
+            held,
+        }
     }
 
     fn live(&self) -> FileNumber {
@@ -695,6 +721,10 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
             files.flush(live).map_err(append_error)?;
         }
         self.written.0 += next - self.log.end;
+        // Saturating: a store may be configured with no bound on what an open replays.
+        let (entries, options) = (batch.entries().count() as u64, &self.options);
+        let share = entries.saturating_mul(options.replay_bytes) / options.replay_entries.max(1);
+        self.shared = self.shared.saturating_add(share);
         self.log = log::Log {
             end: next,
             record_bytes: self.log.record_bytes + record_bytes,

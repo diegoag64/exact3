@@ -51,6 +51,8 @@ pub(crate) enum Seed {
 struct State<F> {
     raw: F,
     slots: Vec<Slot>,
+    /// The bytes each pool file holds, kept from its read at open and each call since.
+    lengths: Vec<u64>,
     piece: usize,
     #[cfg(test)]
     seed: Seed,
@@ -132,6 +134,7 @@ impl<F: FileLayer> State<F> {
             Slot::Holds(number)
         };
         self.slots.push(found);
+        self.lengths.push(length);
         Ok(())
     }
 
@@ -176,6 +179,7 @@ impl<F: FileLayer> State<F> {
             Slot::Empty => {
                 self.slots[slot] = Slot::Chosen(number);
                 self.raw.write(file, 0, &unit(number))?;
+                self.lengths[slot] = UNIT as u64;
                 self.slots[slot] = Slot::Written(number);
             }
             _ => {
@@ -184,7 +188,7 @@ impl<F: FileLayer> State<F> {
                 if !self.seeded(Seed::UnitOverStaleBytes) {
                     self.raw.flush(file)?;
                 }
-                self.slots[slot] = Slot::Empty;
+                (self.slots[slot], self.lengths[slot]) = (Slot::Empty, 0);
                 return Ok(());
             }
         }
@@ -225,7 +229,7 @@ impl<F: FileLayer> State<F> {
             self.raw.truncate(file, 0)?;
         }
         self.raw.flush(file)?;
-        self.slots[slot] = Slot::Empty;
+        (self.slots[slot], self.lengths[slot]) = (Slot::Empty, 0);
         Ok(())
     }
 }
@@ -235,6 +239,7 @@ impl<F: FileLayer> Pool<F> {
         Self(Rc::new(RefCell::new(State {
             raw,
             slots: Vec::new(),
+            lengths: Vec::new(),
             piece,
             #[cfg(test)]
             seed: Seed::Sound,
@@ -244,6 +249,11 @@ impl<F: FileLayer> Pool<F> {
     #[cfg(test)]
     pub(crate) fn seed(&self, seed: Seed) {
         self.0.borrow_mut().seed = seed;
+    }
+
+    /// The bytes the pool's files hold: the store's size, as the debt reads it.
+    pub(crate) fn held(&self) -> u64 {
+        self.0.borrow().lengths.iter().sum()
     }
 
     /// The inventory at open: reads the unit of every pool file not yet read, up to `files`.
@@ -379,6 +389,9 @@ impl<F: FileLayer> FileLayer for Pool<F> {
         let mut pool = self.0.borrow_mut();
         let (raw, shift) = pool.place(file)?;
         let mut at = at + shift;
+        if let Some(length) = pool.lengths.get_mut(raw.wrapping_sub(FIRST) as usize) {
+            *length = (*length).max(at + bytes.len() as u64);
+        }
         loop {
             let cut = if bytes.len() > pool.piece && pool.seeded(Seed::UnalignedPieces) {
                 pool.piece
@@ -399,6 +412,9 @@ impl<F: FileLayer> FileLayer for Pool<F> {
     fn truncate(&mut self, file: FileNumber, length: u64) -> Result<(), FileRefusal> {
         let mut pool = self.0.borrow_mut();
         let (raw, shift) = pool.place(file)?;
+        if let Some(held) = pool.lengths.get_mut(raw.wrapping_sub(FIRST) as usize) {
+            *held = length + shift;
+        }
         pool.raw.truncate(raw, length + shift)
     }
 

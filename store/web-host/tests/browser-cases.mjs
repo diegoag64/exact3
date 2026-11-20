@@ -1,4 +1,5 @@
 import {poolFiles} from './pool-size.mjs';
+import {ownCases} from './own-cases.mjs';
 
 const same = (actual, wanted, reason) => {
   const json = value => JSON.stringify(value, (_, item) => {
@@ -744,6 +745,10 @@ const shapes = {
   relaxed: {rows: 9600, size: 100, strict: false},
   // One-row strict commits, each a unit of extent, under the least extent bound, which
   // 1,025 of them pass.
+  // The law of even payment at 64,000 rows (LLP 1172.026.004 §5): no commit waits for
+  // more calls than its charge at the store's size, 18 where the charge of a store of
+  // any size made 50.
+  even: {rows: 64000, size: 100, strict: true, most: 18},
   rows: {rows: 1100, size: 1, strict: true,
     options: {sliceBytes: 4096, freezeBytes: 65536n, levelRatio: 8n, backpressureBytes: (4n << 20n) + 1n}},
 };
@@ -793,6 +798,7 @@ async function paced(name, seed, shape) {
         calls += letter === 'm';
         most = Math.max(most, since);
       }
+      if (most > (shapes[shape].most ?? Infinity)) throw Error(`a write waited for ${most} maintenance calls`);
     }
     const {steps} = await settle(store, 'a paced store never settled', Math.ceil((rows * 353 + (96 << 20)) / (options?.sliceBytes ?? 32768)) + 64);
     same((await range(store, rows + 1)).length, rows, 'paced rows');
@@ -808,7 +814,7 @@ async function readsFirst(name, seed) {
   const store = worker(seed);
   const put = (at, count) => store.send('commit', {bytes: batch(edits(at, count, contents(9))), strict: true});
   const judged = async () => {
-    const log = (await drained(store)).map(([letter]) => letter).join('');
+    const log = (await drained(store)).map(([letter]) => letter).join('').replace(/[se]/g, '');
     const short = log.replace(/m+/g, run => `m${run.length}`);
     if (/am+g/.test(log)) throw Error(`a read waited for the debt after it arrived: ${short}`);
     if (!/^cm*agm+$/.test(log)) throw Error(`a read arrived only once the debt was paid: ${short}`);
@@ -994,6 +1000,14 @@ export async function browserCases(expected) {
     faults.push(await seeded(() => paced(`paced-none-${shape}`, 'debt-none', shape), 'writes sent back to back were refused as busy'));
   }
   faults.push(await seeded(() => paced('paced-all', 'debt-all', 'rows'), 'a write was followed by more than its charge'));
+  const {stepRefused, alone, aloneRead} = ownCases({worker, open, batch, edits, contents, keyFor, get, drained, settle});
+  pace.alone = await alone('alone', 'none');
+  faults.push(await seeded(() => alone('alone-never', 'rest-never'), 'a store left alone made 0 calls'));
+  faults.push(await seeded(() => alone('alone-none', 'rest-none'), 'bytes for its pauses'));
+  pace.aloneRead = await aloneRead('alone-read', 'none');
+  faults.push(await seeded(() => aloneRead('alone-read-seed', 'debt-no-yield'), 'a read did not arrive while a store left alone settled'));
+  pace.step = await stepRefused('step-refused', 'debt-step');
+  faults.push(await seeded(() => stepRefused('step-late', 'debt-step-late'), 'reserved against the allowance read before it'));
   pace.reads = await readsFirst('reads-first', 'none');
   faults.push(await seeded(() => readsFirst('reads-wait-seed', 'debt-reads-wait'), 'a read waited for the debt after it arrived'));
   faults.push(await seeded(() => readsFirst('reads-yield-seed', 'debt-no-yield'), 'a read arrived only once the debt was paid'));
