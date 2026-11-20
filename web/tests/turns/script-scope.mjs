@@ -133,11 +133,17 @@ export function inspect(html, readRegion) {
   }
 
   function regionBindings(id, init, current) {
+    let paths;
     if (id.name === 'regionPaths' && init?.type === 'ObjectExpression') {
-      const paths = init.properties.map(property => property.value?.value);
-      if (paths.length && paths.every(path => typeof path === 'string' && regionPath.test(path)))
-        current.regionPaths = paths;
+      paths = init.properties.map(property => property.value?.value);
+    } else if (id.name === 'regionRows' && init?.type === 'ArrayExpression') {
+      paths = init.elements.map(row => {
+        const [pattern, path] = row?.elements ?? [];
+        if (pattern?.type === 'ArrayExpression' || pattern?.value === null) return path?.value;
+      });
     }
+    if (paths?.length && paths.every(path => typeof path === 'string' && regionPath.test(path)))
+      current.regionPaths = paths;
     if (id.type !== 'ArrayPattern' || id.elements[0]?.name !== 'kernel' || init?.type !== 'AwaitExpression') return;
     const call = init.argument;
     if (call.callee?.object?.name !== 'Promise' || call.callee?.property?.name !== 'all') return;

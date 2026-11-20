@@ -1,6 +1,11 @@
 use exact_static_web::{build_with_cold_entries, Build, ColdEntries};
 use serde_json::{json, Value};
-use std::{fs, path::Path, process::Command};
+use std::{
+    fs,
+    io::{BufRead, BufReader, Read},
+    path::Path,
+    process::{Command, Stdio},
+};
 
 const DRIVER: &str = "tests/cold-entries/compare.mjs";
 
@@ -39,7 +44,7 @@ fn publish(app: &Path, out: &Path, development: bool, cold_entries: ColdEntries)
                 let path = file["file"].as_str().unwrap();
                 if path.ends_with(".html") {
                     let html = fs::read_to_string(out.join(path)).unwrap();
-                    file["cold"] = json!(html.contains("const regionPaths="));
+                    file["cold"] = json!(html.contains("const regionDoor="));
                     file["routed"] = json!(html.contains("function stamp("));
                 }
             }
@@ -68,7 +73,21 @@ fn cold_entry_browser_subset() {
 
 fn compare(subset: bool) {
     let dir = tempfile::tempdir().unwrap();
-    let output = bun(&["tests/cold-entries/generate.mjs"]);
+    let mut driver = Command::new("bun")
+        .arg(DRIVER)
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("Start the cold-entry comparison with Bun");
+    let mut readings = BufReader::new(driver.stdout.take().unwrap());
+    let mut ready = String::new();
+    readings.read_line(&mut ready).unwrap();
+    let origin = ready
+        .trim_end()
+        .strip_prefix("COLD_ENTRY_RESOURCE_ORIGIN=")
+        .expect("The comparison must start its resource server before building");
+    let output = bun(&["tests/cold-entries/generate.mjs", origin]);
     assert!(
         output.status.success(),
         "{}",
@@ -83,7 +102,7 @@ fn compare(subset: bool) {
         });
         assert_eq!(cases.len(), 4, "The gate keeps all four witnesses");
     } else {
-        assert_eq!(cases.len(), 51, "The comparison keeps the generated corpus");
+        assert_eq!(cases.len(), 52, "The comparison keeps the generated corpus");
     }
     let mut accepted = [0; 2];
     let mut builds = Vec::new();
@@ -154,19 +173,18 @@ fn compare(subset: bool) {
         ColdEntries::CompareDeferred,
     );
     let mut evidence = json!({"cases":cases,"stock":builds,"accepted":accepted,"seed":seed,"deferred":deferred,"shallow":shallow,"subset":subset});
-    let manifest = dir.path().join("pairs.json");
-    fs::write(&manifest, serde_json::to_vec(&evidence).unwrap()).unwrap();
+    serde_json::to_writer(driver.stdin.take().unwrap(), &evidence).unwrap();
     if let Some(path) = std::env::var_os("EXACT_COLD_ENTRY_EVIDENCE").filter(|_| !subset) {
         evidence["route_fixtures"] = json!(route_fixtures(root, dir.path(), default));
         fs::write(path, serde_json::to_vec_pretty(&evidence).unwrap()).unwrap();
     }
-    let output = bun(&[DRIVER, manifest.to_str().unwrap()]);
-    println!("{}", String::from_utf8_lossy(&output.stdout));
-    eprint!("{}", String::from_utf8_lossy(&output.stderr));
+    let mut output = String::new();
+    readings.read_to_string(&mut output).unwrap();
+    println!("{output}");
+    let status = driver.wait().unwrap();
     assert!(
-        output.status.success(),
-        "Cold-entry browser check failed ({})",
-        output.status
+        status.success(),
+        "Cold-entry browser check failed ({status})"
     );
 }
 

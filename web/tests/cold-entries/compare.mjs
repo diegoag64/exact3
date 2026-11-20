@@ -18,6 +18,12 @@ const scripts = {
   'arm/wait/link/wait': ['press', 'wait', 'link', 'wait'],
   'arm/link/wait': ['press', 'link', 'wait'],
 };
+const requestWalks = [
+  {name:'open request', steps:[], addresses:['/detail/cold']},
+  {name:'link/back/forward/reload', steps:['link', 'back', 'forward', 'reload'],
+    addresses:['/', '/detail/linked', '/', '/detail/linked', '/detail/linked']},
+];
+const launchTag = '<script data-exact-route-requests>';
 const hasLink = axes => ['both', 'href', 'redirect'].includes(axes.link);
 const hasTimer = axes => ['once', 'repeat'].includes(axes.home);
 const hasPress = axes => axes.home !== 'quiet' || axes.derive !== 'none' || axes.write === 'home-push' || axes.read === 'action-top';
@@ -49,7 +55,39 @@ function serve(site, mutate = (_, bytes) => bytes) {
   };
 }
 
-async function checkpoint(page, errors) {
+function publishedDocument(site, address) {
+  const table = JSON.parse(readFileSync(join(site, 'routes.json')));
+  return readFileSync(join(site, documentFor(table, address).document), 'utf8');
+}
+
+function resourcePath(address) {
+  return address.startsWith('/detail/') ? '/test-resource/' + address.slice('/detail/'.length) : null;
+}
+
+function resourceServer() {
+  const seen = new Map();
+  const server = Bun.serve({
+    hostname:'127.0.0.1', port:0,
+    fetch(request) {
+      const path = new URL(request.url).pathname;
+      const origin = request.headers.get('origin');
+      if (!path.startsWith('/test-resource/') || !origin || request.method !== 'GET') {
+        return new Response(null, {status:404});
+      }
+      if (!seen.has(origin)) seen.set(origin, []);
+      seen.get(origin).push(path);
+      const match = /^\/test-resource\/(cold|linked)$/.exec(path);
+      if (!match) return new Response(null, {status:404});
+      return Response.json({label:'Answer ' + match[1]}, {headers:{
+        'Access-Control-Allow-Origin':origin, 'Cache-Control':'no-store',
+      }});
+    },
+  });
+  server.unref();
+  return {origin:server.url.origin, log:origin => seen.get(origin) ?? [], close:() => server.stop(true)};
+}
+
+async function checkpoint(page, errors, requests) {
   const state = await page.evaluate(async () => {
     const transition = navigation.transition;
     if (transition) await transition.finished.catch(() => {});
@@ -64,18 +102,39 @@ async function checkpoint(page, errors) {
       focus: focus?.getAttribute('data-testid') || focus?.id || focus?.localName || null,
       scroll: [scrollX, scrollY],
       entry: navigation.currentEntry?.getState() ?? null,
+      entryKey: navigation.currentEntry?.key ?? null,
     };
   });
-  return {...state, errors: [...errors]};
+  const {entryKey, ...visible} = state;
+  return {...visible, errors: [...errors], ...(requests ? {gets:requests(entryKey)} : {})};
 }
 
-async function drive(browser, origin, address, steps) {
+async function drive(browser, origin, address, steps, resource) {
   const context = await browser.newContext();
   const page = await context.newPage();
   const errors = [];
   const scopes = new Map();
-  const frame = async () => {
-    const value = await checkpoint(page, errors);
+  const visits = new Map();
+  let cursor = resource?.server.log(origin).length;
+  const frame = async (index, step) => {
+    let requests;
+    if (resource) {
+      const target = resource.addresses[index];
+      await page.waitForURL(url => url.pathname === target, {timeout:2000});
+      if (resourcePath(target)) {
+        await page.getByText('Answer ' + target.split('/').at(-1), {exact:true}).waitFor({timeout:2000});
+      }
+      requests = key => {
+        assert.ok(key, 'a request checkpoint has a browser entry');
+        if (!visits.has(key) || step === 'reload') visits.set(key, {});
+        const tally = visits.get(key);
+        const rows = resource.server.log(origin);
+        for (const path of rows.slice(cursor)) tally[path] = (tally[path] ?? 0) + 1;
+        cursor = rows.length;
+        return {...tally};
+      };
+    }
+    const value = await checkpoint(page, errors, requests);
     if (typeof value.entry?.scope === 'string') {
       const scope = value.entry.scope;
       if (!scopes.has(scope)) scopes.set(scope, scopes.size);
@@ -87,7 +146,7 @@ async function drive(browser, origin, address, steps) {
   page.on('console', line => { if (line.type() === 'error') errors.push(['console', line.text()]); });
   try {
     await page.goto(origin + address, {waitUntil:'load'});
-    const frames = [await frame()];
+    const frames = [await frame(0)];
     for (const step of steps) {
       if (step === 'reload') await page.reload({waitUntil:'load'});
       else if (step === 'back') await page.goBack({waitUntil:'load'});
@@ -112,7 +171,7 @@ async function drive(browser, origin, address, steps) {
           }
         }
       }
-      frames.push(await frame());
+      frames.push(await frame(frames.length, step));
     }
     return frames;
   } finally {
@@ -125,26 +184,39 @@ function differences(cold, full) {
     .map(field => ({field, cold:cold[field], full:full[field]}));
 }
 
-async function compare(browser, cold, full, address, walks, mutate) {
+async function compare(browser, cold, full, address, walks, mutate, resource) {
   if (!cold.ok || !full.ok) return cold.ok === full.ok ? [] : [
     {walk:'publish', step:'publish', fields:[{field:'publication', cold:cold.ok || cold.errors, full:full.ok || full.errors}]},
   ];
   return siteFor(serve(cold.site, mutate), coldOrigin => siteFor(serve(full.site), async fullOrigin => {
     const rows = [];
     for (const [walk, steps] of walks) {
-      const outcomes = await Promise.allSettled([drive(browser, coldOrigin, address, steps), drive(browser, fullOrigin, address, steps)]);
+      const outcomes = await Promise.allSettled([
+        drive(browser, coldOrigin, address, steps, resource), drive(browser, fullOrigin, address, steps, resource),
+      ]);
       if (outcomes.some(result => result.status === 'rejected')) {
         const values = outcomes.map(result => result.reason?.message ?? null);
         rows.push({walk,step:'driver',fields:[{field:'driver',cold:values[0],full:values[1]}]});
         continue;
       }
       const [left, right] = outcomes.map(result => result.value);
+      if (resource) console.log(JSON.stringify({walk, mode:resource.mode,
+        cold:left.map(frame => frame.gets), full:right.map(frame => frame.gets)}));
       if (steps.includes('scroll')) {
         assert.deepEqual(right.slice(2).map(frame => frame.address), ['/', '/detail', '/']);
         assert.deepEqual(right[2].scroll, [0, 700]);
       }
       for (const [i, frame] of right.entries()) {
         const fields = differences(left[i], frame);
+        if (resource) {
+          const path = resourcePath(resource.addresses[i]);
+          const expected = path ? {[path]:1} : {};
+          if (!isDeepStrictEqual(left[i].gets, expected) || !isDeepStrictEqual(frame.gets, expected)) {
+            const field = fields.find(row => row.field === 'gets');
+            if (field) field.expected = expected;
+            else fields.push({field:'gets', cold:left[i].gets, full:frame.gets, expected});
+          }
+        }
         const visible = fields.filter(({field}) => field !== 'entry');
         const entry = fields.find(({field}) => field === 'entry');
         if (visible.length || entry) rows.push({walk, step:steps[i-1] ?? 'open', fields:visible, entry});
@@ -155,7 +227,9 @@ async function compare(browser, cold, full, address, walks, mutate) {
 }
 
 const started = performance.now();
-const {cases, accepted, stock, seed, deferred, shallow, subset} = JSON.parse(readFileSync(process.argv[2]));
+const resources = resourceServer();
+console.log('COLD_ENTRY_RESOURCE_ORIGIN=' + resources.origin);
+const {cases, accepted, stock, seed, deferred, shallow, subset} = JSON.parse(await Bun.stdin.text());
 const observed = [];
 const covered = new Set();
 const group = (axes, mode, walk) => JSON.stringify([label(axes), mode, walk]);
@@ -208,6 +282,7 @@ try {
   // Run a bounded number of cases together, with a fresh page for every walk.
   for (let i = 0; i < cases.length; i += 4) {
     const rows = await Promise.all(cases.slice(i, i+4).map(async ({axes, findings, publications}) => {
+      if (axes.request === 'url-source') return [];
       const inputs = Object.entries(scripts).filter(([walk, steps]) => applicable(axes, steps) &&
         (!subset || ['press/reload', 'link/back', 'scroll/link/back'].includes(walk)));
       if (!inputs.length) inputs.push(['open', []]);
@@ -231,6 +306,42 @@ try {
     }));
     observed.push(...rows.flat());
   }
+  if (!subset) {
+    const requestsStarted = performance.now();
+    const requestCase = cases.find(({axes}) => axes.request === 'url-source');
+    assert.ok(requestCase, 'the generator includes the URL-source case');
+    for (const {mode, cold, full} of requestCase.publications) {
+      assert.ok(cold.ok && full.ok, JSON.stringify({mode, cold:cold.errors, full:full.errors}));
+      for (const publication of [cold, full]) {
+        const html = publishedDocument(publication.site, '/detail/cold');
+        assert.equal(html.split(launchTag).length, 2, mode + ' selects exactly one early request script');
+      }
+      const differences = [];
+      for (const {name, steps, addresses} of requestWalks) {
+        const resource = {server:resources, addresses, mode};
+        differences.push(...await compare(browser, cold, full, addresses[0], [[name, steps]], undefined, resource));
+        covered.add(group(requestCase.axes, mode, name));
+        walks++;
+        checkpoints += addresses.length;
+      }
+      if (differences.length) observed.push({axes:requestCase.axes, mode, findings:[], differences});
+
+      const {name, steps, addresses} = requestWalks[0];
+      const url = resources.origin + resourcePath(addresses[0]);
+      const doubleGet = (path, bytes) => {
+        if (path !== addresses[0]) return bytes;
+        const segments = bytes.toString().split(launchTag);
+        assert.equal(segments.length, 2, 'one early request script receives the duplicate');
+        return segments.join(launchTag + 'fetch(' + JSON.stringify(url) + ');');
+      };
+      const seeded = await compare(browser, cold, full, addresses[0], [[name, steps]], doubleGet,
+        {server:resources, addresses, mode:mode + ' seed'});
+      assert.deepEqual(seeded.find(row => row.step === 'open')?.fields.find(row => row.field === 'gets'),
+        {field:'gets', cold:{'/test-resource/cold':2}, full:{'/test-resource/cold':1}, expected:{'/test-resource/cold':1}});
+      console.log(mode + ' duplicate early GET seed refused at the cold-open checkpoint');
+    }
+    console.log(`URL-source walks and seeds took ${Math.round(performance.now() - requestsStarted)} ms`);
+  }
   for (const mode of subset ? [] : ['release', 'development']) for (const [address, walk, steps] of [
     ['/', 'link/back', ['shop-link', 'back']],
     ['/docs', 'link/back', ['nav-products', 'back']],
@@ -252,6 +363,7 @@ try {
     if (differences.length) observed.push({axes, mode, findings:[], differences});
   }
 } finally {
+  resources.close();
   await browser.close();
   await browser.browser.close();
 }
@@ -278,6 +390,7 @@ if (!process.env.EXACT_COLD_ENTRY_OBSERVE) {
   const keys = rows => rows.map(row => JSON.stringify(row)).sort();
   const expected = subset ? awaited.filter(([app, mode, walk]) => covered.has(JSON.stringify([app, mode, walk]))) : awaited;
   const actual = visible.flatMap(({axes, mode, differences}) =>
-    differences.flatMap(({walk, step, fields}) => fields.map(({field}) => [label(axes), mode, walk, step, field])));
+    differences.flatMap(({walk, step, fields}) => fields.map(({field, cold, full}) =>
+      [label(axes), mode, walk, step, field, ...(field === 'gets' ? [cold, full] : [])])));
   assert.deepEqual(keys(actual), keys(expected), 'Update the ledger only after reading the visible result');
 }

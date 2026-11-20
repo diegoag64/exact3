@@ -242,27 +242,23 @@ pub(crate) fn split(
             .ok_or("region continuation return")?
     );
     let kernel = chunk(&mut region_files, &continuation);
-    let manifest = |compact: bool| {
-        let rows = plan
-            .routes
-            .iter()
-            .map(|r| {
-                let mut row = vec![
-                    serde_json::json!(plan.str(r.name)),
-                    serde_json::json!(plan.str(r.pattern)),
-                ];
-                if !compact || r.notfound {
-                    row.push(serde_json::json!(r.notfound));
-                }
-                row
-            })
-            .collect::<Vec<_>>();
-        serde_json::to_string(&rows)
-            .unwrap()
-            .replace('<', "\\u003c")
-    };
-    let full_manifest = manifest(false);
+    let rows = plan
+        .routes
+        .iter()
+        .map(|r| {
+            [
+                serde_json::json!(plan.str(r.name)),
+                serde_json::json!(plan.str(r.pattern)),
+                serde_json::json!(r.notfound),
+            ]
+        })
+        .collect::<Vec<_>>();
+    let full_manifest = format!(
+        "const regionPaths={paths},regionRows={};",
+        quote_rows(&rows)
+    );
     let mut press_manifest = None;
+    let fallback = plan.routes.iter().any(|route| route.notfound);
     let mut loaded = false;
     for (url, file) in documents {
         let original = String::from_utf8(files[file].clone()).map_err(|e| e.to_string())?;
@@ -298,7 +294,7 @@ pub(crate) fn split(
             })
         });
         let manifest = if press {
-            press_manifest.get_or_insert_with(|| manifest(true))
+            press_manifest.get_or_insert_with(|| press_rows(plan, &templates))
         } else {
             &full_manifest
         };
@@ -310,7 +306,7 @@ pub(crate) fn split(
         let script = match cold {
             Some(js) if js.is_empty() => String::new(),
             Some(js) => {
-                let loader = loader(&kernel, &paths, manifest, press)?;
+                let loader = loader(&kernel, manifest, press, fallback)?;
                 format!("<script>(()=>{{const r=document.currentScript.parentElement,regionState={{slots:[],entry:location.pathname+location.search}};{js}{loader}}})();</script>")
             }
             None => dynamic(
@@ -319,10 +315,10 @@ pub(crate) fn split(
                 dynamic_url,
                 &timers,
                 &kernel,
-                &paths,
                 manifest,
                 &census.title,
                 press,
+                fallback,
             )?,
         };
         loaded |= !script.is_empty();
@@ -343,10 +339,10 @@ pub(crate) fn split(
                 true,
                 &timers,
                 &kernel,
-                &paths,
                 manifest,
                 &census.title,
                 press,
+                fallback,
             )?;
             loaded = true;
             shells.push(shell.clone());
@@ -647,17 +643,57 @@ fn false_gate_slots(
 }
 
 const LOADER: &str = include_str!("region-loader.js");
-fn loader_from(source: &str, kernel: &str, paths: &str, routes: &str) -> Result<String, String> {
-    let js = hook(source, "/*region.kernel*/", &resource::quote(kernel))?;
-    let js = hook(&js, "/*region.paths*/", paths)?;
-    hook(&js, "/*region.routes*/", routes)
+fn quote_rows(rows: &[[serde_json::Value; 3]]) -> String {
+    serde_json::to_string(rows).unwrap().replace('<', "\\u003c")
 }
 
-fn loader(kernel: &str, paths: &str, routes: &str, press: bool) -> Result<String, String> {
-    let mut js = loader_from(LOADER, kernel, paths, routes)?;
+fn press_rows(plan: &Plan, templates: &BTreeMap<String, String>) -> String {
+    let mut rows = Vec::new();
+    let mut fallback = None;
+    for route in &plan.routes {
+        let path = &templates[plan.str(route.name)];
+        if route.notfound {
+            fallback.get_or_insert(serde_json::json!([null, path]));
+        } else {
+            let parts: Vec<_> = plan
+                .str(route.pattern)
+                .split('/')
+                .map(|part| (!part.starts_with(':')).then_some(part))
+                .collect();
+            rows.push(serde_json::json!([parts, path]));
+        }
+    }
+    rows.extend(fallback);
+    let rows = serde_json::to_string(&rows)
+        .unwrap()
+        .replace('<', "\\u003c");
+    format!("const regionRows={rows};")
+}
+
+fn loader_from(source: &str, kernel: &str, data: &str) -> Result<String, String> {
+    let [data_slot, kernel_slot] = ["/*region.data*/", "/*region.kernel*/"];
+    for slot in [data_slot, kernel_slot] {
+        if source.matches(slot).count() != 1 {
+            return Err(format!("Region loader needs one {slot} slot"));
+        }
+    }
+    let (start, rest) = source.split_once(data_slot).unwrap();
+    let (head, tail) = rest
+        .split_once(kernel_slot)
+        .ok_or("Region loader kernel follows data")?;
+    Ok(format!(
+        "{start}{data}{head}{}{tail}",
+        resource::quote(kernel)
+    ))
+}
+
+fn loader(kernel: &str, manifest: &str, press: bool, fallback: bool) -> Result<String, String> {
+    let source = crate::routes::select_template(LOADER, "fallback", fallback);
+    let source = crate::routes::select_template(&source, "press", press);
+    let mut js = loader_from(&source, kernel, manifest)?;
     js.truncate(js.trim_end().len());
     if press {
-        js.push_str("r.onkeydown=r.onpointerdown=null");
+        js.push_str("press('removeEventListener')");
     }
     js.push_str("},handler(){if(!activate)throw Error('Region navigation needs precommit handlers');activate();}});};\nnavigation.addEventListener('navigate',regionDoor);");
     if press {
@@ -673,10 +709,10 @@ fn dynamic(
     dynamic_url: bool,
     timers: &[&exact_plan::TimersRow],
     kernel: &str,
-    paths: &str,
     manifest: &str,
     title: &str,
     press: bool,
+    fallback: bool,
 ) -> Result<String, String> {
     let mut cold_plan = exact_plan::Plan::clone(plan);
     cold_plan.timers = timers.iter().map(|&timer| timer.clone()).collect();
@@ -753,7 +789,7 @@ fn dynamic(
     if let Some(hooks) = &page.control_hooks {
         retire.push_str(hooks.retire());
     }
-    let loader = loader(kernel, paths, manifest, press)?;
+    let loader = loader(kernel, manifest, press, fallback)?;
     Ok(format!(
         "<script>(()=>{{const regionState={{slots:[],entry:location.pathname+location.search}};{body}{bridge}regionState.retire=()=>{{{retire}r.removeEventListener('submit',regionState.submit);}};{loader}}})();</script>"
     ))
@@ -848,13 +884,17 @@ fn node_codes(plan: &Plan, cold: bool) -> Vec<Code> {
 
 #[test]
 fn seeded_region_loader_refuses_missing_and_duplicate_hooks() {
-    let source = LOADER;
-    assert!(loader_from(source, "/kernel.js", "{}", "[]").is_ok());
-    for marker in ["/*region.kernel*/", "/*region.paths*/", "/*region.routes*/"] {
-        for value in [String::new(), marker.repeat(2)] {
-            assert!(
-                loader_from(&source.replace(marker, &value), "/kernel.js", "{}", "[]").is_err()
-            );
+    for press in [false, true] {
+        let source = crate::routes::select_template(LOADER, "fallback", true);
+        let source = crate::routes::select_template(&source, "press", press);
+        let author_text = "/*region.kernel*//*region.data*/";
+        assert!(loader_from(&source, "/kernel.js", author_text)
+            .unwrap()
+            .contains(author_text));
+        for marker in ["/*region.kernel*/", "/*region.data*/"] {
+            for value in [String::new(), marker.repeat(2)] {
+                assert!(loader_from(&source.replace(marker, &value), "/kernel.js", "").is_err());
+            }
         }
     }
 }

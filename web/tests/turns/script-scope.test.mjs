@@ -616,20 +616,25 @@ test('a press publishes the fragment written to a link slot', async () => {
 test('an immediately evaluated template cannot read a later lexical declaration', () => {
   const template = '/regions/' + 'a'.repeat(64) + '.js';
   const kernel = '/regions/' + 'b'.repeat(64) + '.js';
-  const html = `<script>(()=>{const regionPaths={home:"${template}"};
-    async function load(){const [kernel,...initial]=await Promise.all([get("${kernel}"),get(regionPaths.home)]);
-      eval(kernel)(initial);}
-    const get=fetch;load();})()</script>`;
   const continuation = '(function(regionInitial){const result=eval(regionInitial[0]);const late=1;return result;})';
-  const check = source => inspect(html, path => path === kernel ? continuation : source).errors;
-  expect(check('()=>late')).toEqual([]);
   expect((0,eval)(continuation)(['()=>late'])()).toBe(1);
   expect(() => (0,eval)(continuation)(['(()=>late)()'])).toThrow("Cannot access 'late' before initialization");
-  expect(check('(()=>late)()')).toEqual([`${template}: late before initialization`]);
   const delayed = continuation.replace('const result=eval(regionInitial[0]);const late=1;return result;',
     'function loaded(code){return eval(code)}const late=1;return loaded;');
   expect((0,eval)(delayed)([])('(()=>late)()')).toBe(1);
-  expect(inspect(html, path => path === kernel ? delayed : '(()=>late)()').errors).toEqual([]);
+  for (const [manifest, path] of [
+    [`const regionPaths={home:"${template}"},regionRows=[["home","${kernel}",false]];`, 'regionPaths.home'],
+    [`const regionRows=[[["",""],"${template}"]];`, 'regionRows[0][1]'],
+  ]) {
+    const html = `<script>(()=>{${manifest}
+      async function load(){const [kernel,...initial]=await Promise.all([get("${kernel}"),get(${path})]);
+        eval(kernel)(initial);}
+      const get=fetch;load();})()</script>`;
+    const check = source => inspect(html, path => path === kernel ? continuation : source).errors;
+    expect(check('()=>late')).toEqual([]);
+    expect(check('(()=>late)()'), manifest).toEqual([`${template}: late before initialization`]);
+    expect(inspect(html, path => path === kernel ? delayed : '(()=>late)()').errors).toEqual([]);
+  }
 });
 
 test('an array length is outside the write-index guard', () => {

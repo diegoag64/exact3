@@ -886,17 +886,19 @@ export async function serveBuildTree(dist, req, res, { pinned = null, pages = nu
   }
   if (!r.body) { res.writeHead(r.status, { 'cache-control': 'no-store', ...(r.status === 503 ? { 'retry-after': '1' } : {}) }); res.end(); return; }
   const type = webContentType(r.route);
-  if (!compression || r.status !== 200) { sendStaticBody(req, res, r.body, { 'content-type': type, 'cache-control': 'no-store', ...(negotiated ? { vary: 'Accept' } : {}) }, r.status); return; }
+  const region = REGION_TEMPLATE.test(r.route);
+  if (r.status !== 200 || (!compression && !region)) { sendStaticBody(req, res, r.body, { 'content-type': type, 'cache-control': 'no-store', ...(negotiated ? { vary: 'Accept' } : {}) }, r.status); return; }
   const body = Buffer.isBuffer(r.body) ? r.body : Buffer.from(r.body), digest = bodyDigest(body);
+  const compressed = compression && COMPRESSIBLE.has(type);
   let encoding = null;
-  if (COMPRESSIBLE.has(type)) {
+  if (compressed) {
     const accepted = acceptedEncodings(req.headers['accept-encoding']);
     encoding = ['br', 'gzip'].find(name => accepted.has(name) && compression.get(digest, name)) ?? null;
     void compression.warm(digest, body);
   }
-  const headers = { 'content-type': type, 'cache-control': REGION_TEMPLATE.test(r.route) ? webCacheControl(r) : 'no-cache',
+  const headers = { 'content-type': type, 'cache-control': region ? webCacheControl(r, body) : 'no-cache',
     etag: `"${digest}${encoding ? `-${encoding}` : ''}"`,
-    ...(COMPRESSIBLE.has(type) || negotiated ? { vary: [negotiated && 'Accept', COMPRESSIBLE.has(type) && 'Accept-Encoding'].filter(Boolean).join(', ') } : {}), ...(encoding ? { 'content-encoding': encoding } : {}) };
+    ...(compressed || negotiated ? { vary: [negotiated && 'Accept', compressed && 'Accept-Encoding'].filter(Boolean).join(', ') } : {}), ...(encoding ? { 'content-encoding': encoding } : {}) };
   if (matchesETag(req.headers['if-none-match'], headers.etag)) {
     const { 'content-type': _, 'content-encoding': __, ...validators } = headers;
     res.writeHead(304, validators); res.end(); return;
@@ -998,9 +1000,11 @@ export function webContentType(route) {
  * immutable; the update protocol's heads and pointers under `.exact/` are
  * never stored; every other name — the page, its install pages, a local
  * build's canonical files — is revalidated against its ETag each load. */
-export function webCacheControl(found) {
-  if (found.immutable || REGION_TEMPLATE.test(found.route) || /^\/\.exact\/blobs\/[0-9a-f]{64}$/.test(found.route)
-    || /^\/\.exact\/[^/.]+\/[^/.]+\/releases\/[^/.]+\.json$/.test(found.route)) return 'public, max-age=31536000, immutable';
+export function webCacheControl(found, body = found.body) {
+  const immutable = 'public, max-age=31536000, immutable';
+  if (REGION_TEMPLATE.test(found.route)) return found.route === `/regions/${sha256(body)}.js` ? immutable : 'no-cache';
+  if (found.immutable || /^\/\.exact\/blobs\/[0-9a-f]{64}$/.test(found.route)
+    || /^\/\.exact\/[^/.]+\/[^/.]+\/releases\/[^/.]+\.json$/.test(found.route)) return immutable;
   return found.route.startsWith(UPDATE_TREE) && !INSTALL_PUBLIC.includes(found.route) ? 'no-store' : 'no-cache';
 }
 
@@ -1108,7 +1112,7 @@ export async function serveStatic(dist, req, res, listener, compression = null) 
     void compression.warm(digest, body);
   }
   const vary = [index && 'Accept', compressed && 'Accept-Encoding'].filter(Boolean).join(', ');
-  const headers = { 'content-type': type, 'cache-control': webCacheControl(found), etag: `"${digest}${encoding ? `-${encoding}` : ''}"`,
+  const headers = { 'content-type': type, 'cache-control': webCacheControl(found, body), etag: `"${digest}${encoding ? `-${encoding}` : ''}"`,
     ...(vary ? { vary } : {}), ...(encoding ? { 'content-encoding': encoding } : {}),
     ...(found.route.startsWith(AUTH_CALLBACK) ? { 'referrer-policy': 'no-referrer' } : {}) };
   if (matchesETag(req.headers['if-none-match'], headers.etag)) {

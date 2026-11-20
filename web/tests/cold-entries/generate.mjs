@@ -6,6 +6,30 @@ const axes = {
   derive: ['none', 'fixed', 'fixed-unused', 'division', 'division-unused', 'encode', 'encode-unused', 'encode-nested'],
   request: ['detail', 'all'],
 };
+const resourceOrigin = process.argv[2] ?? 'https://cold-entries.example';
+const urlSource = [
+  'routes nav',
+  '  home "/" render=build',
+  '    detail "/detail/:id" render=request',
+  'shape Reply',
+  '  label: string',
+  'source read(id: string) as shape Reply',
+  `  url "${resourceOrigin}/test-resource/{id}"`,
+  'component Entry',
+  '  derive route = top(nav)',
+  '  derive detail = route.name == "detail"',
+  '  derive id = detail ? route.params.id : ""',
+  '  resource answer = read(id) when detail as shape Reply else empty()',
+  '  action follow(url: string)',
+  '    nav = go(nav, url)',
+  '  view',
+  '    main navigationKey=`${top(nav).id}` navigate=follow',
+  '      if detail',
+  '        text answer.label testId="answer"',
+  '      else',
+  '        link href="/detail/linked" testId="link"',
+  '          text "Detail link"',
+].join('\n') + '\n';
 
 function app({home, read, write, link, derive, request, scroll, shallow}) {
   const writes = {
@@ -120,4 +144,6 @@ const coldWitnesses = [
   const axes = {...defaults, ...selection, shallow:true};
   return {axes, findings:['cold before per-document selection'], source:app(axes)};
 });
-console.log(JSON.stringify([...cases.values(), ...coldWitnesses]));
+console.log(JSON.stringify([...cases.values(), ...coldWitnesses, {
+  axes: {request:'url-source'}, findings:[], source:urlSource,
+}]));
