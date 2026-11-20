@@ -59,7 +59,6 @@ impl Store {
         Publication {
             store: self,
             builder,
-            ready: Vec::new(),
         }
     }
 
@@ -70,9 +69,11 @@ impl Store {
         destination: &Path,
         build: impl FnOnce() -> Result<PathBuf>,
     ) -> Result<bool> {
-        let mut publication = self.publication(key);
+        let publication = self.publication(key);
         let hit = publication.restore(key, destination, build)?;
-        publication.commit(None)?;
+        if !hit {
+            publication.commit(key, destination)?;
+        }
         Ok(hit)
     }
 
@@ -171,12 +172,11 @@ impl Store {
 pub(super) struct Publication<'a> {
     store: &'a Store,
     builder: Option<File>,
-    ready: Vec<(String, PathBuf)>,
 }
 
 impl Publication<'_> {
     pub(super) fn restore(
-        &mut self,
+        &self,
         key: &str,
         destination: &Path,
         build: impl FnOnce() -> Result<PathBuf>,
@@ -190,75 +190,41 @@ impl Publication<'_> {
             return Ok(true);
         }
         build_into(destination, build)?;
-        if self.builder.is_some() && !self.store.disabled.is_completed() {
-            self.ready.push((key.into(), destination.to_path_buf()));
-        }
         Ok(false)
     }
 
-    pub(super) fn keep_local(&mut self, key: &str) {
-        if self
-            .ready
-            .last()
-            .is_some_and(|(candidate, _)| candidate == key)
-        {
-            self.ready.pop();
-        }
-    }
-
-    pub(super) fn commit(self, rename: Option<(&Path, &Path)>) -> Result<()> {
-        let activate = || rename.map_or(Ok(()), |(from, to)| activate_catalogue(from, to));
-        if self.ready.is_empty() {
-            return activate();
+    pub(super) fn commit(&self, key: &str, archive: &Path) -> Result<()> {
+        if self.builder.is_none() {
+            return Ok(());
         }
         let Some(_lock) = self
             .store
             .attempt(|| lock(&self.store.root.join("store.lock")))
         else {
-            return activate();
+            return Ok(());
         };
-        let mut staged = BTreeMap::new();
-        for (key, archive) in self.ready {
-            let entry = self.store.root.join(&key);
-            let Some(before) = self.store.attempt(|| check(&entry)) else {
-                return activate();
-            };
-            let after = digest(&archive).map_err(|error| {
-                format!("check staged Apple archive {}: {error}", archive.display())
-            })?;
-            let before = before
-                .as_ref()
-                .or_else(|| staged.get(&entry).map(|(_, digest)| digest));
-            match before {
-                Some(before) if *before != after => {
-                    let removal = remove_if_present(&entry)
-                        .err()
-                        .map_or_else(String::new, |error| {
-                            format!("; cannot remove entry: {error}")
-                        });
-                    return Err(format!(
-                        "Apple archive key {key} differs for recipe {}: first {before}, second {after}{removal}; check the recipe's inputs and reproducibility",
-                        archive.display()
-                    ).into());
-                }
-                Some(_) => {}
-                None => {
-                    let archive = match rename {
-                        Some((from, to)) => to.join(
-                            archive
-                                .strip_prefix(from)
-                                .map_err(|error| error.to_string())?,
-                        ),
-                        None => archive,
-                    };
-                    staged.insert(entry, (archive, after));
-                }
+        let entry = self.store.root.join(key);
+        let Some(before) = self.store.attempt(|| check(&entry)) else {
+            return Ok(());
+        };
+        let after = digest(archive).map_err(|error| {
+            format!("check staged Apple archive {}: {error}", archive.display())
+        })?;
+        if let Some(before) = before {
+            if before != after {
+                let removal = remove_if_present(&entry)
+                    .err()
+                    .map_or_else(String::new, |error| {
+                        format!("; cannot remove entry: {error}")
+                    });
+                return Err(format!(
+                    "Apple archive key {key} differs for recipe {}: first {before}, second {after}{removal}; check the recipe's inputs and reproducibility",
+                    archive.display()
+                ).into());
             }
-        }
-        activate()?;
-        for (entry, (archive, checksum)) in staged {
+        } else {
             self.store
-                .attempt(|| self.store.install(&entry, &archive, &checksum));
+                .attempt(|| self.store.install(&entry, archive, &after));
         }
         Ok(())
     }

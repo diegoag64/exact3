@@ -208,6 +208,19 @@ fn publish(
     handed_to: Option<&Path>,
     open_store: impl FnOnce() -> Result<store::Store>,
 ) -> Result<PathBuf> {
+    let loader = catalogue.inputs.loader.clone();
+    publish_with_compiler(simulator, catalogue, handed_to, open_store, |args| {
+        compile_archive(args, &loader)
+    })
+}
+
+fn publish_with_compiler(
+    simulator: bool,
+    catalogue: Catalogue,
+    handed_to: Option<&Path>,
+    open_store: impl FnOnce() -> Result<store::Store>,
+    mut compile: impl FnMut(&mut Vec<String>) -> Result<String>,
+) -> Result<PathBuf> {
     let (platform, _, _) = names(simulator);
     let parent = catalogue.directory.parent().unwrap();
     let publish = || -> std::io::Result<_> {
@@ -243,7 +256,7 @@ fn publish(
     store::remove_if_present(&absolute)
         .map_err(|error| format!("reset Apple catalogue intermediates: {error}"))?;
     let _scratch_cleanup = prebuilt::Building(absolute);
-    let mut store_publication = store
+    let store_publication = store
         .as_ref()
         .map(|store| store.publication(&catalogue.key));
     let mut hits = 0;
@@ -271,7 +284,7 @@ fn publish(
                 let private = args[directory].clone();
                 force_build_directory(&mut args, &private);
             }
-            let output = compile_archive(&mut args)?;
+            let output = compile(&mut args)?;
             if catalogue.inputs.bypass.is_none() {
                 let package = package(&args)?;
                 let dir = workspace.join(&args[directory]);
@@ -298,19 +311,37 @@ fn publish(
             }
             archive_path(&args)
         };
-        if let Some(store) = &mut store_publication {
-            hits += usize::from(store.restore(&entry.key, &copy, build)?);
-            if unkeyable {
-                store.keep_local(&entry.key);
+        if let Some(store) = &store_publication {
+            if store.restore(&entry.key, &copy, build)? {
+                hits += 1;
+            } else if !unkeyable {
+                #[cfg(debug_assertions)]
+                let started = std::time::Instant::now();
+                catalogue
+                    .inputs
+                    .verify_archive(package(&entry.args)?, recipe_target(&entry.args)?)?;
+                #[cfg(debug_assertions)]
+                if std::env::var_os("EXACT_TEST_CATALOGUE_AUDIT").is_some() {
+                    eprintln!("Apple archive input verification: {:?}", started.elapsed());
+                }
+                store.commit(&entry.key, &copy)?;
             }
         } else {
             store::build_into(&copy, build)?;
         }
         private |= unkeyable;
     }
-    // A worktree may change during a compile. Publish neither its local stamp nor
-    // any new shared archives until the original input snapshot is still current.
+    // The catalogue stamp covers the whole input set, including restored archives.
+    #[cfg(debug_assertions)]
+    let started = std::time::Instant::now();
     catalogue.inputs.snapshot.verify()?;
+    #[cfg(debug_assertions)]
+    if std::env::var_os("EXACT_TEST_CATALOGUE_AUDIT").is_some() {
+        eprintln!(
+            "Apple catalogue input verification: {:?}",
+            started.elapsed()
+        );
+    }
     let publication = if private {
         match handed_to {
             Some(path) => path.to_path_buf(),
@@ -333,11 +364,7 @@ fn publish(
         &catalogue.key
     };
     fs::write(pending.join("stamp"), stamp).map_err(|error| error.to_string())?;
-    if let Some(store) = store_publication {
-        store.commit(Some((&pending, &publication)))?;
-    } else {
-        store::activate_catalogue(&pending, &publication)?;
-    }
+    store::activate_catalogue(&pending, &publication)?;
     if let Ok(directories) = root().join(scratch).read_dir() {
         for directory in directories.flatten() {
             if directory.file_name() != catalogue.key.as_str() {
@@ -366,11 +393,11 @@ fn force_build_directory(args: &mut Vec<String>, directory: &str) {
     args.splice(position..position, strings(&["--config", &config]));
 }
 
-fn compile_archive(args: &mut Vec<String>) -> Result<String> {
+fn compile_archive(args: &mut Vec<String>, loader: &[PathBuf]) -> Result<String> {
     let archive = archive_path(args)?;
     let position = cargo_options_end(args);
     args.insert(position, "--message-format=json".into());
-    let output = run("cargo", args)?;
+    let output = run_catalogue_tool("cargo", args, loader)?;
     match archive_fresh(&archive, &output) {
         Some(false) => return Ok(output),
         None => return Err("Cargo did not report the selected Apple archive".into()),
@@ -382,11 +409,39 @@ fn compile_archive(args: &mut Vec<String>) -> Result<String> {
         root().join(flag(args, "--target-dir").ok_or("archive recipe lacks its directory")?);
     store::remove_if_present(&target)
         .map_err(|error| format!("reset fresh Apple archive after a key miss: {error}"))?;
-    let output = run("cargo", args)?;
+    let output = run_catalogue_tool("cargo", args, loader)?;
     if archive_fresh(&archive, &output) != Some(false) {
         return Err("Cargo did not compile the selected Apple archive in a clean directory".into());
     }
     Ok(output)
+}
+
+fn run_catalogue_tool(program: &str, args: &[String], paths: &[PathBuf]) -> Result<String> {
+    let mut command = std::process::Command::new(program);
+    command.current_dir(root()).args(args);
+    if paths.is_empty() {
+        command.env_remove(inputs::LOADER);
+    } else {
+        command.env(
+            inputs::LOADER,
+            std::env::join_paths(paths).map_err(|e| e.to_string())?,
+        );
+    }
+    let output = command.output().map_err(|error| {
+        Failure::environment(format!(
+            "cannot start {program}: {error}; check the pinned toolchain"
+        ))
+    })?;
+    if !output.status.success() {
+        return Err(Failure::Internal(format!(
+            "{program} {} refused ({}):\n{}\n{}",
+            args.join(" "),
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().into())
 }
 
 fn cargo_messages(output: &str) -> impl Iterator<Item = serde_json::Value> + '_ {
@@ -457,3 +512,7 @@ fn archive_path(args: &[String]) -> Result<PathBuf> {
 #[cfg(test)]
 #[path = "catalogue_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "catalogue_publication_tests.rs"]
+mod publication_tests;

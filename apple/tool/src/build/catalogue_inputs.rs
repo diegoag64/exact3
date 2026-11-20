@@ -4,6 +4,7 @@ use sha2::{Digest, Sha256};
 use std::{cell::RefCell, collections::BTreeSet, ffi::OsStr, io, os::unix::fs::MetadataExt};
 
 type Hash = [u8; 32];
+const MANIFESTS: &str = ":(glob)**/Cargo.toml";
 
 // Files read across package boundaries that are not implied by the Rust dependency
 // graph. Cargo target paths below also cover the sibling image and scene source trees.
@@ -53,6 +54,7 @@ struct Metadata {
 struct Package {
     id: String,
     name: String,
+    version: String,
     source: Option<String>,
     manifest_path: PathBuf,
     targets: Vec<Target>,
@@ -73,10 +75,12 @@ struct Resolve {
 struct Node {
     id: String,
     deps: Vec<Dependency>,
+    features: Vec<String>,
 }
 
 #[derive(Deserialize)]
 struct Dependency {
+    name: String,
     pkg: String,
     dep_kinds: Vec<Kind>,
 }
@@ -84,12 +88,132 @@ struct Dependency {
 #[derive(Deserialize)]
 struct Kind {
     kind: Option<String>,
+    target: Option<String>,
+}
+
+fn locked_packages(
+    workspace: &Path,
+    bytes: &[u8],
+    metadata: &Metadata,
+    used: &BTreeSet<&str>,
+) -> Result<(Hash, BTreeMap<String, Hash>)> {
+    let mut lock: toml::Table = std::str::from_utf8(bytes)
+        .map_err(|error| error.to_string())?
+        .parse()
+        .map_err(|error| format!("read archive Cargo.lock: {error}"))?;
+    let records = lock
+        .remove("package")
+        .and_then(|value| value.as_array().cloned())
+        .ok_or("archive Cargo.lock lacks its package records")?;
+    // An unused patch is outside Cargo's resolved graph. Keep the format and any
+    // other lockfile-wide fields until their effects are known.
+    if let Some(toml::Value::Table(patch)) = lock.get_mut("patch") {
+        patch.remove("unused");
+        if patch.is_empty() {
+            lock.remove("patch");
+        }
+    }
+    let common = Sha256::digest(toml::to_string(&lock).map_err(|error| error.to_string())?);
+    let field = |record: &toml::Table, name| match record.get(name) {
+        Some(toml::Value::String(value)) => Ok(value.clone()),
+        None if name == "source" => Ok(String::new()),
+        _ => Err(format!("archive Cargo.lock package lacks a valid {name}")),
+    };
+    let mut locked = BTreeMap::new();
+    for record in records {
+        let mut record = record
+            .as_table()
+            .cloned()
+            .ok_or("invalid Cargo.lock package")?;
+        let key = (
+            field(&record, "name")?,
+            field(&record, "version")?,
+            field(&record, "source")?,
+        );
+        // Metadata supplies resolved edges, including the dependency name, kind and
+        // target. The lockfile does not distinguish development edges.
+        record.remove("dependencies");
+        let record = toml::to_string(&record).map_err(|error| error.to_string())?;
+        if locked.insert(key, record).is_some() {
+            return Err("archive Cargo.lock repeats a package identity".into());
+        }
+    }
+    let mut identities = BTreeMap::new();
+    for package in metadata
+        .packages
+        .iter()
+        .filter(|package| used.contains(package.id.as_str()))
+    {
+        let key = (
+            package.name.clone(),
+            package.version.clone(),
+            package.source.clone().unwrap_or_default(),
+        );
+        let record = locked.get(&key).ok_or_else(|| {
+            format!(
+                "resolved archive package {} differs from Cargo.lock",
+                package.name
+            )
+        })?;
+        let mut hash = Sha256::new();
+        frame(&mut hash, record.as_bytes());
+        if package.source.is_none() {
+            let path = package
+                .manifest_path
+                .strip_prefix(workspace)
+                .unwrap_or(&package.manifest_path);
+            frame(&mut hash, path.as_os_str().as_encoded_bytes());
+        }
+        identities.insert(package.id.as_str(), Hash::from(hash.finalize()));
+    }
+    let records = metadata
+        .resolve
+        .nodes
+        .iter()
+        .filter(|node| used.contains(node.id.as_str()))
+        .map(|node| {
+            let mut hash = Sha256::new();
+            let identity = |id| {
+                identities
+                    .get(id)
+                    .ok_or("resolved archive dependency lacks an identity")
+            };
+            hash.update(identity(node.id.as_str())?);
+            let features: BTreeSet<_> = node.features.iter().collect();
+            hash.update((features.len() as u64).to_le_bytes());
+            for feature in features {
+                frame(&mut hash, feature.as_bytes());
+            }
+            let mut edges = BTreeSet::new();
+            for dep in &node.deps {
+                for kind in &dep.dep_kinds {
+                    if kind.kind.as_deref() != Some("dev") {
+                        edges.insert((
+                            &dep.name,
+                            identity(dep.pkg.as_str())?,
+                            &kind.kind,
+                            &kind.target,
+                        ));
+                    }
+                }
+            }
+            for (name, package, kind, target) in edges {
+                hash.update(package);
+                frame(&mut hash, name.as_bytes());
+                frame(&mut hash, kind.as_deref().unwrap_or("").as_bytes());
+                frame(&mut hash, target.as_deref().unwrap_or("").as_bytes());
+            }
+            Ok((node.id.clone(), hash.finalize().into()))
+        })
+        .collect::<Result<_>>()?;
+    Ok((common.into(), records))
 }
 
 #[derive(Default)]
 pub(super) struct Snapshot {
     files: BTreeMap<PathBuf, Option<FileState>>,
     listing: Option<(Vec<String>, String)>,
+    manifests: BTreeSet<String>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -123,14 +247,29 @@ impl Snapshot {
 
     pub(super) fn verify(&self) -> Result<()> {
         if let Some((args, before)) = &self.listing {
-            if run("git", args)? != *before {
+            let after = run("git", args)?;
+            self.verify_manifests(&after)?;
+            if after != *before {
                 return Err("the archive source list changed; rerun its publisher".into());
             }
         }
-        for (file, before) in &self.files {
+        self.verify_files(self.files.keys())
+    }
+
+    fn verify_manifests(&self, listing: &str) -> Result<()> {
+        if listed_manifests(listing).collect::<BTreeSet<_>>()
+            != self.manifests.iter().map(String::as_str).collect()
+        {
+            return Err("the archive manifest list changed; rerun its publisher".into());
+        }
+        Ok(())
+    }
+
+    fn verify_files<'a>(&self, files: impl IntoIterator<Item = &'a PathBuf>) -> Result<()> {
+        for file in files {
             let after = file_state(file)
                 .map_err(|error| format!("check archive input {}: {error}", file.display()))?;
-            if after != *before {
+            if after != self.files[file] {
                 return Err(format!(
                     "archive input {} changed; rerun its publisher",
                     file.display()
@@ -159,14 +298,26 @@ pub(super) struct Inputs {
     common: Hash,
     pub(super) bypass: Option<&'static str>,
     pub(super) snapshot: Snapshot,
-    packages: BTreeMap<String, (Hash, BTreeSet<PathBuf>)>,
+    pub(super) loader: Vec<PathBuf>,
+    packages: BTreeMap<String, ArchiveInputs>,
     covered: BTreeMap<PathBuf, BTreeSet<PathBuf>>,
     common_files: BTreeSet<PathBuf>,
+    shared_watch: Vec<PathBuf>,
     exempt: Vec<PathBuf>,
-    targets: BTreeMap<String, Hash>,
+    targets: BTreeMap<String, (Hash, Vec<PathBuf>)>,
+    source_roots: BTreeSet<PathBuf>,
+    source_owners: BTreeSet<PathBuf>,
 }
 
-fn cargo_metadata(recipe: &[String]) -> Result<Metadata> {
+#[cfg_attr(test, derive(Default))]
+struct ArchiveInputs {
+    hash: Hash,
+    roots: BTreeSet<PathBuf>,
+    watch: Vec<PathBuf>,
+    listing: Option<(Vec<String>, BTreeSet<String>)>,
+}
+
+fn cargo_metadata(recipe: &[String], loader: &[PathBuf]) -> Result<Metadata> {
     let mut args = strings(&["metadata", "--locked", "--offline", "--format-version", "1"]);
     if let Some(manifest) = flag(recipe, "--manifest-path") {
         args.extend(strings(&["--manifest-path", manifest]));
@@ -177,8 +328,8 @@ fn cargo_metadata(recipe: &[String]) -> Result<Metadata> {
     {
         args.extend(strings(&["--config", config]));
     }
-    let mut metadata: Metadata =
-        serde_json::from_str(&run("cargo", &args)?).map_err(|error| error.to_string())?;
+    let mut metadata: Metadata = serde_json::from_str(&run_catalogue_tool("cargo", &args, loader)?)
+        .map_err(|error| error.to_string())?;
     for package in &mut metadata.packages {
         for target in &mut package.targets {
             let path = &target.src_path;
@@ -206,6 +357,21 @@ fn local_path<'a>(workspace: &Path, file: &'a Path) -> Option<&'a Path> {
 }
 
 impl Inputs {
+    #[cfg(test)]
+    pub(super) fn fixture(package: &str, target: &str, files: &[&Path]) -> Self {
+        let mut inputs = Self::default();
+        for &file in files {
+            inputs.snapshot.watch(file).unwrap();
+            inputs.common_files.insert(file.to_owned());
+            inputs.shared_watch.push(file.to_owned());
+        }
+        inputs
+            .packages
+            .insert(package.into(), ArchiveInputs::default());
+        inputs.targets.insert(target.into(), ([0; 32], Vec::new()));
+        inputs
+    }
+
     pub(super) fn load(
         sdk: &str,
         packages: &BTreeSet<&str>,
@@ -213,20 +379,40 @@ impl Inputs {
         recipes: &[Vec<String>],
         read: impl Fn(&Path) -> std::io::Result<Vec<u8>>,
     ) -> Result<Self> {
-        let workspace = root();
+        Self::load_from(
+            &root(),
+            sdk,
+            packages,
+            targets,
+            recipes,
+            read,
+            cargo_metadata,
+        )
+    }
+
+    fn load_from(
+        workspace: &Path,
+        sdk: &str,
+        packages: &BTreeSet<&str>,
+        targets: &BTreeSet<&str>,
+        recipes: &[Vec<String>],
+        read: impl Fn(&Path) -> io::Result<Vec<u8>>,
+        resolve: impl FnOnce(&[String], &[PathBuf]) -> Result<Metadata>,
+    ) -> Result<Self> {
         let snapshot = RefCell::new(Snapshot::default());
         let watch = |path: &Path| snapshot.borrow_mut().watch(path);
         let read_file = |path: &Path| {
             watch(path)?;
             read(path)
         };
-        let cargo_home = cargo_home(&workspace);
+        let cargo_home = cargo_home(workspace);
+        let loader = compiler_loader();
         let Settings {
             hash: common,
             mut bypass,
             sysroot,
             host,
-        } = settings(&workspace, sdk, &read_file, cargo_home.clone())?;
+        } = settings(workspace, sdk, &read_file, cargo_home.clone(), &loader)?;
         let common_files = snapshot
             .borrow()
             .files
@@ -253,19 +439,45 @@ impl Inputs {
         {
             bypass = bypass.or(Some("unkeyed recipe Cargo configuration"));
         }
+        // Watch the resolver's lockfile for races. A compiler record that reads
+        // the whole lockfile keeps that archive local.
+        let lock = read_file(&workspace.join("Cargo.lock"))
+            .map_err(|e| format!("read Cargo.lock: {e}"))?;
+        let mut shared_watch: Vec<_> = snapshot.borrow().files.keys().cloned().collect();
         if bypass.is_some() {
             return Ok(Self {
                 common,
                 bypass,
                 snapshot: snapshot.into_inner(),
+                loader,
                 packages: BTreeMap::new(),
                 covered: BTreeMap::new(),
                 common_files,
+                shared_watch,
                 exempt,
                 targets: BTreeMap::new(),
+                source_roots: BTreeSet::new(),
+                source_owners: BTreeSet::new(),
             });
         }
-        let metadata = cargo_metadata(representative)?;
+        // Resolution can read an unreached member's manifest as well as the
+        // manifests in any one archive's closure.
+        let manifests = run("git", &source_args(workspace, [Path::new(MANIFESTS)]))?;
+        let manifests: BTreeSet<_> = listed_manifests(&manifests).map(str::to_owned).collect();
+        let resolver_files: Vec<_> = manifests
+            .iter()
+            .map(|name| workspace.join(name))
+            .chain([workspace.join("Cargo.lock")])
+            .collect();
+        for path in &resolver_files {
+            watch(path)
+                .map_err(|error| format!("watch archive input {}: {error}", path.display()))?;
+        }
+        shared_watch.extend(resolver_files.iter().cloned());
+        shared_watch.sort();
+        shared_watch.dedup();
+        snapshot.borrow_mut().manifests = manifests;
+        let metadata = resolve(representative, &loader)?;
         let nodes: BTreeMap<_, _> = metadata
             .resolve
             .nodes
@@ -280,8 +492,11 @@ impl Inputs {
             .iter()
             .filter(|package| package.source.is_none())
         {
-            match local_path(&workspace, &package.manifest_path).and_then(Path::parent) {
+            match local_path(workspace, &package.manifest_path).and_then(Path::parent) {
                 Some(directory) => {
+                    if !snapshot.borrow().files.contains_key(&package.manifest_path) {
+                        bypass = bypass.or(Some("Cargo manifest absent from resolution snapshot"));
+                    }
                     local.insert(directory, package);
                 }
                 None => {
@@ -289,7 +504,7 @@ impl Inputs {
                 }
             }
         }
-        let owners: BTreeSet<_> = local.keys().copied().collect();
+        let owners: BTreeSet<_> = local.keys().map(|path| path.to_path_buf()).collect();
         let mut paths = BTreeMap::new();
         let mut required = BTreeMap::new();
         for (&owner, package) in &local {
@@ -306,7 +521,7 @@ impl Inputs {
                 }) {
                     continue;
                 }
-                let Some(path) = local_path(&workspace, &target.src_path) else {
+                let Some(path) = local_path(workspace, &target.src_path) else {
                     outside.insert(package.id.as_str());
                     continue;
                 };
@@ -316,7 +531,7 @@ impl Inputs {
                     inputs.insert(
                         parent
                             .ancestors()
-                            .find(|dir| owners.contains(dir))
+                            .find(|dir| owners.contains(*dir))
                             .unwrap_or(parent),
                     );
                 }
@@ -332,6 +547,7 @@ impl Inputs {
             .collect();
         let mut registry_inputs = BTreeMap::new();
         let covered = RefCell::new(BTreeMap::<PathBuf, BTreeSet<PathBuf>>::new());
+        let registry_directories = RefCell::new(BTreeMap::new());
         let mut closures = BTreeMap::new();
         for package in packages {
             let id = metadata
@@ -364,7 +580,15 @@ impl Inputs {
                             .insert(directory.to_path_buf());
                         Ok(data)
                     };
-                    registry_inputs.insert(id, external_sources(directory, &read, &watch)?);
+                    let watch_directory = |path: &Path| {
+                        watch(path)?;
+                        registry_directories
+                            .borrow_mut()
+                            .insert(path.to_path_buf(), directory.to_path_buf());
+                        Ok(())
+                    };
+                    registry_inputs
+                        .insert(id, external_sources(directory, &read, &watch_directory)?);
                 }
                 let deps = nodes.get(id).ok_or("missing archive dependency node")?;
                 pending.extend(
@@ -377,21 +601,41 @@ impl Inputs {
                         .map(|dep| dep.pkg.as_str()),
                 );
             }
-            roots.extend(inputs.iter().copied());
+            roots.extend(inputs.iter().map(|path| path.to_path_buf()));
             closures.insert(package.to_string(), (selected, inputs));
         }
-        let listing = source_list(&roots)?;
-        let inputs = hash_sources(
-            &workspace, &roots, &owners, &listing.1, &read_file, &covered,
-        )?;
-        snapshot.borrow_mut().listing = Some(listing);
+        let used = closures
+            .values()
+            .flat_map(|(selected, _)| selected.iter().copied())
+            .collect();
+        let (lock_format, locked) = locked_packages(workspace, &lock, &metadata, &used)?;
+        let listing = source_list(workspace, &roots)?;
+        let inputs = hash_sources(workspace, &roots, &owners, &listing.1, &read_file, &covered)?;
+        let mut snapshot = snapshot.into_inner();
+        snapshot.verify_manifests(&listing.1)?;
+        snapshot.verify_files(&resolver_files)?;
         let covered = covered.into_inner();
+        let mut watched_by_root = BTreeMap::<_, Vec<_>>::new();
+        for (path, directory) in registry_directories.into_inner() {
+            watched_by_root.entry(directory).or_default().push(path);
+        }
+        for (path, groups) in &covered {
+            for group in groups {
+                watched_by_root
+                    .entry(group.clone())
+                    .or_default()
+                    .push(path.clone());
+            }
+        }
         if closures.values().any(|(selected, _)| {
             selected
                 .iter()
                 .filter_map(|id| required.get(id))
                 .flatten()
-                .any(|file| !covered.contains_key(*file))
+                .any(|file| {
+                    !covered.contains_key(*file)
+                        || !snapshot.files.get(*file).is_some_and(Option::is_some)
+                })
         }) {
             bypass = bypass.or(Some("Cargo dependency or target absent from keyed sources"));
         }
@@ -400,33 +644,71 @@ impl Inputs {
             .map(|(package, (selected, paths))| {
                 let mut hash = Sha256::new();
                 let mut covered_roots = BTreeSet::new();
+                let mut resolved = BTreeSet::new();
                 for id in selected {
+                    resolved.insert(locked[id]);
                     if let Some(digest) = registry_inputs.get(id) {
                         frame(&mut hash, id.as_bytes());
                         hash.update(digest);
                         covered_roots.insert(registry[id].to_owned());
                     }
                 }
-                for path in paths {
+                for record in resolved {
+                    hash.update(record);
+                }
+                for &path in &paths {
                     frame(&mut hash, path.as_os_str().as_encoded_bytes());
                     hash.update(inputs[path]);
                     covered_roots.insert(path.to_owned());
                 }
-                (package, (hash.finalize().into(), covered_roots))
+                let watch = covered_roots
+                    .iter()
+                    .filter_map(|root| watched_by_root.get(root))
+                    .flatten()
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .cloned()
+                    .collect();
+                let listing = (!paths.is_empty()).then(|| {
+                    (
+                        source_args(
+                            workspace,
+                            paths.iter().copied().chain([Path::new(MANIFESTS)]),
+                        ),
+                        scope_sources(&listing.1, &roots, &owners, &covered_roots),
+                    )
+                });
+                (
+                    package,
+                    ArchiveInputs {
+                        hash: hash.finalize().into(),
+                        roots: covered_roots,
+                        watch,
+                        listing,
+                    },
+                )
             })
             .collect();
-        let mut snapshot = snapshot.into_inner();
+        snapshot.listing = Some(listing);
         let libraries = |target: &str, snapshot: &mut Snapshot| {
             let path = sysroot.join("lib/rustlib").join(target).join("lib");
-            target_libraries(&path, snapshot)
-                .map_err(|error| format!("read Rust libraries for {target}: {error}"))
+            let hash = target_libraries(&path, snapshot)
+                .map_err(|error| format!("read Rust libraries for {target}: {error}"))?;
+            let files = snapshot
+                .files
+                .keys()
+                .filter(|file| file.starts_with(&path))
+                .cloned()
+                .collect::<Vec<_>>();
+            Ok::<_, Failure>((hash, files))
         };
-        let host_libraries = libraries(&host, &mut snapshot)?;
+        let (host_libraries, host_watch) = libraries(&host, &mut snapshot)?;
+        shared_watch.extend(host_watch);
         let targets = targets
             .iter()
             .map(|&target| {
                 let digest = if target == host {
-                    host_libraries
+                    (host_libraries, Vec::new())
                 } else {
                     libraries(target, &mut snapshot)?
                 };
@@ -435,16 +717,21 @@ impl Inputs {
             .collect::<Result<_>>()?;
         let mut hash = Sha256::new();
         hash.update(common);
+        hash.update(lock_format);
         hash.update(host_libraries);
         Ok(Self {
             common: hash.finalize().into(),
             bypass,
             snapshot,
+            loader,
             packages,
             covered,
             common_files,
+            shared_watch,
             exempt,
             targets,
+            source_roots: roots,
+            source_owners: owners,
         })
     }
 
@@ -453,21 +740,44 @@ impl Inputs {
             return archive_key(&self.common, &[0; 32], args);
         }
         let mut hash = Sha256::new();
-        hash.update(self.packages[package].0);
-        hash.update(self.targets[target]);
+        hash.update(self.packages[package].hash);
+        hash.update(self.targets[target].0);
         archive_key(&self.common, &hash.finalize().into(), args)
     }
 
     pub(super) fn covers(&self, package: &str, path: &Path) -> bool {
         self.common_files.contains(path)
-            || self
-                .covered
-                .get(path)
-                .is_some_and(|roots| !roots.is_disjoint(&self.packages[package].1))
+            || self.covered.get(path).is_some_and(|roots| {
+                !roots.is_disjoint(&self.packages[package].roots)
+                    && self.snapshot.files.get(path).is_some_and(Option::is_some)
+            })
             || self.exempt.iter().any(|root| {
                 path.starts_with(root)
                     && path.canonicalize().is_ok_and(|path| path.starts_with(root))
             })
+    }
+
+    pub(super) fn verify_archive(&self, package: &str, target: &str) -> Result<()> {
+        let package = &self.packages[package];
+        if let Some((args, before)) = &package.listing {
+            let files = run("git", args)?;
+            self.snapshot.verify_manifests(&files)?;
+            if scope_sources(
+                &files,
+                &self.source_roots,
+                &self.source_owners,
+                &package.roots,
+            ) != *before
+            {
+                return Err("the archive source list changed; rerun its publisher".into());
+            }
+        }
+        self.snapshot.verify_files(
+            self.shared_watch
+                .iter()
+                .chain(&self.targets[target].1)
+                .chain(&package.watch),
+        )
     }
 }
 
@@ -486,8 +796,10 @@ pub(super) fn archive_key(common: &Hash, sources: &Hash, args: &[String]) -> Str
     format!("{:x}", hash.finalize())
 }
 
-fn source_list(roots: &BTreeSet<&Path>) -> Result<(Vec<String>, String)> {
+fn source_args<'a>(workspace: &Path, roots: impl IntoIterator<Item = &'a Path>) -> Vec<String> {
     let mut args = strings(&[
+        "-C",
+        &workspace.display().to_string(),
         "ls-files",
         "--cached",
         "--others",
@@ -495,15 +807,73 @@ fn source_list(roots: &BTreeSet<&Path>) -> Result<(Vec<String>, String)> {
         "-z",
         "--",
     ]);
-    args.extend(roots.iter().map(|p| p.display().to_string()));
-    let files = run("git", &args)?;
-    Ok((args, files))
+    args.extend(roots.into_iter().map(|p| p.display().to_string()));
+    args
+}
+
+fn source_list(workspace: &Path, roots: &BTreeSet<PathBuf>) -> Result<(Vec<String>, String)> {
+    let args = source_args(
+        workspace,
+        roots
+            .iter()
+            .map(PathBuf::as_path)
+            .chain([Path::new(MANIFESTS)]),
+    );
+    Ok((args.clone(), run("git", &args)?))
+}
+
+fn listed_manifests(listing: &str) -> impl Iterator<Item = &str> {
+    listing
+        .split_terminator('\0')
+        .filter(|name| Path::new(name).file_name() == Some(OsStr::new("Cargo.toml")))
+}
+
+fn source_groups<'a>(
+    name: &'a str,
+    roots: &BTreeSet<PathBuf>,
+    owners: &BTreeSet<PathBuf>,
+) -> impl Iterator<Item = &'a Path> {
+    let path = Path::new(name);
+    let owner = |path: &'a Path| {
+        path.ancestors()
+            .find(|path| owners.contains(*path) || roots.contains(*path))
+    };
+    let primary = owner(path).filter(|owner| {
+        roots.contains(*owner)
+            // Only the Rust session and the shared link declaration feed its archive.
+            && (*owner != Path::new("apple")
+                || path.starts_with("apple/src")
+                || matches!(name, "apple/Cargo.toml" | "apple/link_table.rs"))
+            && (*owner == path
+                || (!path.components().any(|part| {
+                    matches!(part.as_os_str().to_str(), Some("tests" | "benches" | "target"))
+                }) && !name.ends_with("_tests.rs")))
+    });
+    let parent = primary
+        .filter(|owner| *owner == path)
+        .and_then(|path| path.parent())
+        .and_then(owner)
+        .filter(|parent| roots.contains(*parent));
+    primary.into_iter().chain(parent)
+}
+
+fn scope_sources(
+    files: &str,
+    roots: &BTreeSet<PathBuf>,
+    owners: &BTreeSet<PathBuf>,
+    scope: &BTreeSet<PathBuf>,
+) -> BTreeSet<String> {
+    files
+        .split_terminator('\0')
+        .filter(|name| source_groups(name, roots, owners).any(|group| scope.contains(group)))
+        .map(str::to_owned)
+        .collect()
 }
 
 fn hash_sources(
     workspace: &Path,
-    roots: &BTreeSet<&Path>,
-    owners: &BTreeSet<&Path>,
+    roots: &BTreeSet<PathBuf>,
+    owners: &BTreeSet<PathBuf>,
     files: &str,
     read: &impl Fn(&Path) -> io::Result<Vec<u8>>,
     covered: &RefCell<BTreeMap<PathBuf, BTreeSet<PathBuf>>>,
@@ -513,55 +883,27 @@ fn hash_sources(
         .map(|path| (path.to_path_buf(), Sha256::new()))
         .collect();
     for name in files.split_terminator('\0').collect::<BTreeSet<_>>() {
-        let path = Path::new(name);
-        let Some(owner) = path
-            .ancestors()
-            .find(|path| owners.contains(path) || roots.contains(path))
-        else {
-            continue;
-        };
-        if !hashes.contains_key(owner) {
+        let mut groups = source_groups(name, roots, owners).peekable();
+        if groups.peek().is_none() {
             continue;
         }
-        // Only the Rust session and the shared link declaration feed its archive.
-        if owner == Path::new("apple")
-            && !path.starts_with("apple/src")
-            && !matches!(name, "apple/Cargo.toml" | "apple/link_table.rs")
-        {
-            continue;
-        }
-        if owner != path
-            && (path.components().any(|component| {
-                matches!(
-                    component.as_os_str().to_str(),
-                    Some("tests" | "benches" | "target")
-                )
-            }) || name.ends_with("_tests.rs"))
-        {
-            continue;
-        }
-        match read(&workspace.join(path)) {
+        let file = workspace.join(name);
+        // Keep absent tracked files in the scope too: their directory listing
+        // can remain the same when they reappear.
+        let mut covered = covered.borrow_mut();
+        let watched = covered.entry(file.clone()).or_default();
+        match read(&file) {
             Ok(bytes) => {
-                let mut covered = covered.borrow_mut();
-                let groups = covered.entry(workspace.join(path)).or_default();
-                groups.insert(owner.to_owned());
-                let hash = hashes.get_mut(owner).unwrap();
-                frame(hash, name.as_bytes());
-                frame(hash, &bytes);
-                if owner == path {
-                    if let Some(parent) = path.parent().and_then(|path| {
-                        path.ancestors()
-                            .find(|path| owners.contains(path) || roots.contains(path))
-                    }) {
-                        if let Some(hash) = hashes.get_mut(parent) {
-                            groups.insert(parent.to_owned());
-                            frame(hash, name.as_bytes());
-                            frame(hash, &bytes);
-                        }
-                    }
+                for group in groups {
+                    watched.insert(group.to_owned());
+                    let hash = hashes.get_mut(group).unwrap();
+                    frame(hash, name.as_bytes());
+                    frame(hash, &bytes);
                 }
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                watched.extend(groups.map(Path::to_owned));
+            }
             Err(error) => return Err(format!("read archive input {name}: {error}").into()),
         }
     }
@@ -618,13 +960,13 @@ pub(super) fn settings(
     sdk: &str,
     read: &impl Fn(&Path) -> std::io::Result<Vec<u8>>,
     cargo_home: Option<PathBuf>,
+    loader: &[PathBuf],
 ) -> Result<Settings> {
     let mut hash = Sha256::new();
-    frame(&mut hash, b"apple-archive-v4");
+    frame(&mut hash, b"apple-archive-v5");
     let mut release = Vec::new();
     for file in [
         "Cargo.toml",
-        "Cargo.lock",
         "rust-toolchain.toml",
         RELEASE_CONFIG,
         "apple/tool/remap-rustc",
@@ -637,8 +979,8 @@ pub(super) fn settings(
         }
     }
     let sdk_path = sdk_tool("xcrun", &strings(&["--sdk", sdk, "--show-sdk-path"]))?;
-    let sysroot = run("rustc", &strings(&["--print", "sysroot"]))?;
-    let rustc = run("rustc", &strings(&["-vV"]))?;
+    let sysroot = run_catalogue_tool("rustc", &strings(&["--print", "sysroot"]), loader)?;
+    let rustc = run_catalogue_tool("rustc", &strings(&["-vV"]), loader)?;
     let host = rustc
         .lines()
         .find_map(|line| line.strip_prefix("host: "))
@@ -647,7 +989,7 @@ pub(super) fn settings(
     let tool_roots = [Path::new(&sysroot), Path::new(&sdk_path)];
     let mut bypass = config_bypass(&release, tool_roots, true);
     for identity in [
-        run("cargo", &strings(&["-V", "-v"]))?,
+        run_catalogue_tool("cargo", &strings(&["-V", "-v"]), loader)?,
         rustc,
         sysroot.clone(),
         sdk_tool(
@@ -665,16 +1007,19 @@ pub(super) fn settings(
     );
     for (name, value) in std::env::vars_os().collect::<BTreeMap<_, _>>() {
         bypass = bypass.or_else(|| environment_bypass(&name, &value, tool_roots));
-        if name == "DYLD_FALLBACK_LIBRARY_PATH" {
-            let executable = std::env::current_exe().ok();
-            for path in loader_overrides(
-                workspace,
-                Path::new(&sysroot),
-                &value,
-                executable.as_deref(),
-            ) {
+        if name == LOADER {
+            let toolchain_lib = Path::new(&sysroot).join("lib");
+            let host_lib = toolchain_lib.join("rustlib").join(&host).join("lib");
+            // Cargo adds these two directories to its test processes.
+            let toolchain_loaders = [toolchain_lib, host_lib];
+            for path in loader
+                .iter()
+                .filter(|path| !toolchain_loaders.contains(path))
+            {
                 frame(&mut hash, name.as_encoded_bytes());
                 frame(&mut hash, path.as_os_str().as_encoded_bytes());
+                // A caller's library can affect the compiler and can change in place.
+                bypass = bypass.or(Some("external dynamic loader directory"));
             }
         } else if build_environment(&name) {
             frame(&mut hash, name.as_encoded_bytes());
@@ -822,6 +1167,9 @@ fn config_bypass(bytes: &[u8], tool_roots: [&Path; 2], release: bool) -> Option<
     if config.contains_key("include") || config.contains_key("env") {
         return Some("Cargo configuration adds files or environment");
     }
+    if !release && config.contains_key("paths") {
+        return Some("Cargo configuration overrides dependency paths");
+    }
     let build = config.get("build").and_then(toml::Value::as_table);
     if release && build.is_none() {
         return Some("compiler wrapper");
@@ -898,22 +1246,51 @@ fn cargo_home(workspace: &Path) -> Option<PathBuf> {
         .map(|path| workspace.join(path))
 }
 
-// Cargo and rustup add their host executable and default loader directories to this variable.
-fn loader_overrides(
+pub(super) const LOADER: &str = "DYLD_FALLBACK_LIBRARY_PATH";
+
+pub(super) fn compiler_loader() -> Vec<PathBuf> {
+    let Some(value) = std::env::var_os(LOADER) else {
+        return Vec::new();
+    };
+    let workspace = root();
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .or_else(|| std::env::var_os("CARGO_BUILD_TARGET_DIR"))
+        .map(|path| workspace.join(path));
+    let dispatcher = std::env::var_os("EXACT_HOURLY_GUARD_ROOT").map(|path| Dispatcher {
+        target: PathBuf::from(path).join("target"),
+        executable: std::env::current_exe().ok(),
+    });
+    loader_paths(&workspace, target.as_deref(), &value, dispatcher)
+}
+
+struct Dispatcher {
+    target: PathBuf,
+    executable: Option<PathBuf>,
+}
+
+fn loader_paths(
     workspace: &Path,
-    sysroot: &Path,
+    target: Option<&Path>,
     value: &OsStr,
-    executable: Option<&Path>,
+    dispatcher: Option<Dispatcher>,
 ) -> Vec<PathBuf> {
     let mut paths: Vec<_> = std::env::split_paths(value).collect();
-    let prepared = workspace.join("target/hourly/prebuilt-artifacts");
-    if paths.first().is_some_and(|path| {
-        path.starts_with(&prepared) && executable.and_then(Path::parent) == Some(path.as_path())
-    }) {
-        // The dispatcher prefixes the test's own dependency directory and joins its inherited value.
-        paths.remove(0);
-        if paths == [PathBuf::new()] {
-            paths.clear();
+    if let Some(dispatcher) = dispatcher {
+        if let Some(first) = paths
+            .first()
+            .filter(|first| {
+                first.starts_with(dispatcher.target.join("hourly/prebuilt-artifacts"))
+                    || (first.starts_with(&dispatcher.target)
+                        && dispatcher.executable.as_deref().and_then(Path::parent)
+                            == Some(first.as_path()))
+            })
+            .cloned()
+        {
+            // The dispatcher prepends its dependency directory and joins its inherited value.
+            paths.retain(|path| *path != first);
+            if paths == [PathBuf::new()] {
+                paths.clear();
+            }
         }
     }
     if let Some(home) = std::env::var_os("HOME") {
@@ -926,10 +1303,12 @@ fn loader_overrides(
             paths.truncate(paths.len() - defaults.len());
         }
     }
-    let target = std::env::var_os("CARGO_TARGET_DIR")
-        .or_else(|| std::env::var_os("CARGO_BUILD_TARGET_DIR"))
-        .map_or_else(|| workspace.join("target"), |path| workspace.join(path));
-    paths.retain(|path| !path.starts_with(&target) && !path.starts_with(sysroot.join("lib")));
+    let default_target = workspace.join("target");
+    paths.retain(|path| {
+        let absolute = workspace.join(path);
+        !absolute.starts_with(&default_target)
+            && !target.is_some_and(|target| absolute.starts_with(target))
+    });
     paths
 }
 

@@ -19833,5 +19833,11 @@
       "shutdown"
     ],
     "slots": 1
+  },
+  {
+    "id": "apple-tool-catalogue-inputs-ignored",
+    "command": "cargo test -p exact-apple-tool --lib -- --include-ignored --nocapture catalogue_keys_select_the_changed_archive_inputs catalogue_dispatcher_loader_keeps_the_manual_key catalogue_refuses_a_manifest_edit_after_resolution catalogue_keys_include_build_dependency_checksums catalogue_keys_include_resolved_features catalogue_compiler_observes_the_keyed_loader_path interrupted_catalogue_rebuilds_only_missing_archives",
+    "recording": "0907c12061155d48c79188704276db2b1b8b5941cdb9c2855550de3c10f9ade5",
+    "writes": []
   }
 ]

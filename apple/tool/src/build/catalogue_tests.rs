@@ -257,15 +257,29 @@ fn catalogue_keys_select_the_changed_archive_inputs() {
     let compare = |path: &str, expected: usize| {
         let started = Instant::now();
         let base = Catalogue::load(false).unwrap();
+        assert!(
+            base.inputs.bypass.is_none(),
+            "catalogue bypassed for {path}: {:?}",
+            base.inputs.bypass
+        );
         let mut changed_inputs = 0;
         let edited = Catalogue::load_with(false, |file| {
             let mut bytes = fs::read(file)?;
             if file.ends_with(path) {
-                bytes.extend_from_slice(b"\n// changed archive input\n");
+                let edit: &[u8] = if path.ends_with(".toml") {
+                    b"\n# changed archive input\n"
+                } else if path.ends_with(".json") {
+                    b"\n "
+                } else {
+                    b"\n// changed archive input\n"
+                };
+                bytes.extend_from_slice(edit);
             }
             Ok(bytes)
         })
         .unwrap();
+        assert_eq!(edited.inputs.bypass, None, "edited catalogue for {path}");
+        assert_eq!(edited.entries.len(), base.entries.len());
         for (base, edited) in base.entries.iter().zip(&edited.entries) {
             assert_eq!(base.archive, edited.archive);
             if base.key != edited.key {
@@ -290,6 +304,73 @@ fn catalogue_keys_select_the_changed_archive_inputs() {
     compare("rust-toolchain.toml", 34);
     compare("SDKSettings.json", 34);
     compare("apple/tool/release.toml", 34);
+
+    let mut recipes = super::super::archive_recipes(false);
+    let mut independent = recipes[0].clone();
+    let selected = independent.iter().position(|arg| arg == "-p").unwrap() + 1;
+    independent[selected] = "exact-num".into();
+    recipes.push(independent);
+    let base = Catalogue::load_recipes(false, recipes.clone(), |file| fs::read(file)).unwrap();
+    assert_eq!(base.inputs.bypass, None);
+    assert_eq!(base.entries.len(), 35);
+    let lock_path = root().join("Cargo.lock");
+    let check_lock = |edit: &dyn Fn(&mut toml::Table), what, expected| {
+        let edited = Catalogue::load_recipes(false, recipes.clone(), |file| {
+            let bytes = fs::read(file)?;
+            if file != lock_path {
+                return Ok(bytes);
+            }
+            let mut lock = std::str::from_utf8(&bytes).unwrap().parse().unwrap();
+            edit(&mut lock);
+            Ok(toml::to_string(&lock).unwrap().into_bytes())
+        })
+        .unwrap();
+        assert_eq!(edited.inputs.bypass, None, "edited lockfile for {what}");
+        assert_eq!(edited.entries.len(), 35);
+        let changed = base
+            .entries
+            .iter()
+            .zip(&edited.entries)
+            .filter(|(base, edited)| {
+                assert_eq!(base.archive, edited.archive);
+                let moved = base.key != edited.key;
+                if moved {
+                    assert_ne!(
+                        package(&base.args).unwrap(),
+                        "exact-num",
+                        "Cargo.lock {what} moved the independent archive"
+                    );
+                }
+                moved
+            })
+            .count();
+        assert_eq!(changed, expected, "Cargo.lock {what}");
+        eprintln!("Cargo.lock {what}: {changed} misses, {} hits", 35 - changed);
+    };
+    for (name, expected) in [("adler2", 0), ("itoa", 34)] {
+        check_lock(
+            &|lock| {
+                let record = lock["package"]
+                    .as_array_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .find(|entry| entry["name"].as_str() == Some(name))
+                    .unwrap();
+                let checksum = record["checksum"].as_str().unwrap();
+                record["checksum"] = "0".repeat(checksum.len()).into();
+            },
+            name,
+            expected,
+        );
+    }
+    check_lock(
+        &|lock| {
+            let patch = "[[unused]]\nname = 'unselected'\nversion = '1.0.0'\n";
+            lock.insert("patch".into(), toml::Value::Table(patch.parse().unwrap()));
+        },
+        "unused patch",
+        0,
+    );
 }
 
 #[test]
@@ -533,6 +614,27 @@ fn catalogue_store_failure_keeps_the_local_build() {
 #[test]
 #[ignore = "reads the selected Cargo, Rust and iPhone SDK inputs"]
 fn catalogue_configuration_is_keyed_by_position_and_contents() {
+    const CHILD: &str = "EXACT_TEST_CATALOGUE_CONFIGURATION";
+    if std::env::var_os(CHILD).is_none() {
+        // Clear the enclosing checkout's loader path so each fixture supplies
+        // the Cargo settings being measured.
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "build::catalogue::tests::catalogue_configuration_is_keyed_by_position_and_contents",
+                "--ignored",
+            ])
+            .env(CHILD, "1")
+            .env_remove("DYLD_FALLBACK_LIBRARY_PATH")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        return;
+    }
     let workspace = root();
     let directory = workspace
         .join("target")
@@ -544,7 +646,6 @@ fn catalogue_configuration_is_keyed_by_position_and_contents() {
     for checkout in [&first, &second] {
         for file in [
             "Cargo.toml",
-            "Cargo.lock",
             "rust-toolchain.toml",
             "apple/tool/release.toml",
             "apple/tool/remap-rustc",
@@ -558,7 +659,14 @@ fn catalogue_configuration_is_keyed_by_position_and_contents() {
     let config = user.join("config.toml");
     fs::write(&config, "[net]\noffline = true\n").unwrap();
     let key = |checkout| {
-        inputs::settings(checkout, "iphoneos", &|p| fs::read(p), Some(user.clone())).unwrap()
+        inputs::settings(
+            checkout,
+            "iphoneos",
+            &|p| fs::read(p),
+            Some(user.clone()),
+            &inputs::compiler_loader(),
+        )
+        .unwrap()
     };
     let original = key(&first).hash;
     assert_eq!(
@@ -692,7 +800,7 @@ fn catalogue_miss_rebuilds_a_changed_source_with_an_old_timestamp() {
     };
     let build = |name| {
         let mut args = args(name);
-        compile_archive(&mut args).unwrap();
+        compile_archive(&mut args, &inputs::compiler_loader()).unwrap();
         fs::read(archive_path(&args).unwrap()).unwrap()
     };
     write(55);
@@ -764,7 +872,7 @@ fn catalogue_snapshot_refusal_leaves_the_shared_store_unchanged() {
     snapshot.watch(&source).unwrap();
     let original_time = fs::metadata(&source).unwrap().modified().unwrap();
     {
-        let mut publication = store.publication(&refused);
+        let publication = store.publication(&refused);
         assert!(!publication
             .restore(&refused, &output, || Ok(source.clone()))
             .unwrap());
@@ -871,8 +979,8 @@ fn catalogue_second_publication_refuses_different_archive_bytes() {
     let after = directory.join("after.a");
     fs::write(&before, b"first build").unwrap();
     fs::write(&after, b"second build").unwrap();
-    let mut first = store.publication(&"b".repeat(64));
-    let mut second = store.publication(&"c".repeat(64));
+    let first = store.publication(&"b".repeat(64));
+    let second = store.publication(&"c".repeat(64));
     let staging = directory.join("second-staging");
     fs::create_dir(&staging).unwrap();
     assert!(!first
@@ -881,13 +989,11 @@ fn catalogue_second_publication_refuses_different_archive_bytes() {
     assert!(!second
         .restore(&key, &staging.join("second.a"), || Ok(after.clone()))
         .unwrap());
-    first.commit(None).unwrap();
-    let never_activated = directory.join("never-activated");
+    first.commit(&key, &directory.join("first.a")).unwrap();
     let error = second
-        .commit(Some((&staging, &never_activated)))
+        .commit(&key, &staging.join("second.a"))
         .unwrap_err()
         .to_string();
-    assert!(!never_activated.exists());
     for expected in [
         key.as_str(),
         &format!("{:x}", Sha256::digest(b"first build")),
@@ -946,7 +1052,7 @@ fn catalogue_miss_refuses_an_unkeyed_include_and_build_script_file() {
         "--target-dir",
         build.to_str().unwrap(),
     ]);
-    let output = compile_archive(&mut args).unwrap();
+    let output = compile_archive(&mut args, &inputs::compiler_loader()).unwrap();
     let audit = |omitted: Option<&Path>| {
         check_compiler_inputs(&output, &directory, &build, |path| {
             [manifest.as_path(), &source, &script, &included, &watched].contains(&path)
@@ -960,7 +1066,7 @@ fn catalogue_miss_refuses_an_unkeyed_include_and_build_script_file() {
         .enumerate()
     {
         let key = format!("{index:064x}");
-        let mut publication = store.publication(&key);
+        let publication = store.publication(&key);
         let local = directory.join(format!("selected-{index}.a"));
         assert!(!publication
             .restore(&key, &local, || Ok(archive.clone()))
@@ -969,11 +1075,12 @@ fn catalogue_miss_refuses_an_unkeyed_include_and_build_script_file() {
             Some(path) => {
                 let error = audit(omitted).unwrap_err().to_string();
                 assert!(error.contains(&*path.to_string_lossy()), "{error}");
-                publication.keep_local(&key);
             }
-            None => audit(None).unwrap(),
+            None => {
+                audit(None).unwrap();
+                publication.commit(&key, &local).unwrap();
+            }
         }
-        publication.commit(None).unwrap();
         assert!(local.is_file());
         assert_eq!(store.root.join(key).is_dir(), omitted.is_none());
     }
@@ -1077,7 +1184,7 @@ fn catalogue_local_compile_keeps_cargo_intermediates_inside_its_build() {
         &override_config,
     ]);
     let mut seed = args.clone();
-    compile_archive(&mut seed).unwrap();
+    compile_archive(&mut seed, &inputs::compiler_loader()).unwrap();
     assert!(
         outside.is_dir(),
         "Cargo ignored the external build directory seed"
@@ -1085,7 +1192,7 @@ fn catalogue_local_compile_keeps_cargo_intermediates_inside_its_build() {
     store::remove_if_present(&outside).unwrap();
     store::remove_if_present(&own).unwrap();
     force_build_directory(&mut args, own.to_str().unwrap());
-    compile_archive(&mut args).unwrap();
+    compile_archive(&mut args, &inputs::compiler_loader()).unwrap();
     assert!(archive_path(&args).unwrap().is_file());
     assert!(
         !outside.exists(),
@@ -1209,7 +1316,7 @@ fn catalogue_store_refuses_a_valid_archive_filed_under_another_key() {
 }
 
 #[test]
-fn catalogue_failed_activation_does_not_commit_archive_entries() {
+fn catalogue_failed_activation_preserves_already_committed_archives() {
     let directory = root().join("target").join(format!(
         "catalogue-activation-refusal-{}",
         std::process::id()
@@ -1226,35 +1333,52 @@ fn catalogue_failed_activation_does_not_commit_archive_entries() {
     fs::create_dir(&active).unwrap();
     let previous = active.join("existing.a");
     fs::write(&previous, b"old build").unwrap();
-    let mut publication = store.publication(&key);
+    let publication = store.publication(&key);
     assert!(!publication
         .restore(&key, &pending.join("archive.a"), || Ok(source.clone()))
         .unwrap());
-    let failure = publication
-        .commit(Some((&pending, &active)))
+    publication
+        .commit(&key, &pending.join("archive.a"))
+        .unwrap();
+    let failure = store::activate_catalogue(&pending, &active)
         .unwrap_err()
         .to_string();
     assert!(
         failure.contains("publish Apple catalogue") && failure.contains("active"),
         "{failure}"
     );
-    assert!(
-        !store.root.join(&key).exists(),
-        "a refused activation committed an archive"
+    assert_eq!(
+        fs::read(store.root.join(&key).join("archive.a")).unwrap(),
+        b"new build"
     );
     assert_eq!(fs::read(previous).unwrap(), b"old build");
 
-    let key = "b".repeat(64);
-    let mut publication = store.publication(&key);
-    assert!(!publication
-        .restore(&key, &pending.join("archive.a"), || Ok(source.clone()))
-        .unwrap());
     let accepted = directory.join("accepted");
-    publication.commit(Some((&pending, &accepted))).unwrap();
+    store::activate_catalogue(&pending, &accepted).unwrap();
     assert!(!pending.exists());
     assert_eq!(fs::read(accepted.join("archive.a")).unwrap(), b"new build");
-    assert_eq!(
-        fs::read(store.root.join(key).join("archive.a")).unwrap(),
-        b"new build"
+}
+
+#[test]
+#[ignore = "awaits byte identity across separate snapshots of toolchain target libraries"]
+fn catalogue_keys_replaced_target_library_bytes_with_the_same_size_and_mtime() {
+    let directory = root()
+        .join("target")
+        .join(format!("catalogue-library-identity-{}", std::process::id()));
+    fs::create_dir(&directory).unwrap();
+    let _cleanup = prebuilt::Building(directory.clone());
+    let library = directory.join("libstd.rlib");
+    fs::write(&library, b"before").unwrap();
+    let mtime = fs::metadata(&library).unwrap().modified().unwrap();
+    let before = inputs::target_libraries(&directory, &mut inputs::Snapshot::default()).unwrap();
+    fs::write(&library, b"second").unwrap();
+    fs::File::open(&library)
+        .unwrap()
+        .set_times(fs::FileTimes::new().set_modified(mtime))
+        .unwrap();
+    let after = inputs::target_libraries(&directory, &mut inputs::Snapshot::default()).unwrap();
+    assert_ne!(
+        before, after,
+        "changed target library bytes retained the archive key"
     );
 }
