@@ -8,8 +8,8 @@ swift_lines = 3638 # The simulator witness fixes the initial appearance of selec
 # the ceiling returns to the M0 figure or below when the shell replaces the interim.
 [device.hello]
 owed = 3781968
-executable_bytes = 4151656 # Shared view reports, request append and module cleanup change attribution within the same file size.
-bundle_bytes = 4153410 # The executable and its 1,754 resource bytes keep their sizes.
+executable_bytes = 4168040 # 2831c737 resolves CSS logical insets from inherited direction.
+bundle_bytes = 4169794 # The 2831c737 logical-inset page and 1,754 resource bytes.
 
 [device.reference]
 executable_bytes = 91880 # Measured stripped device reference; no growth allowance.

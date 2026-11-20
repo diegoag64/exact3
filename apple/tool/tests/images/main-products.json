@@ -1,22 +1,22 @@
 {
   "recorded": "Unsigned release device executables. The content digest excludes the LC_UUID payload.",
   "hello": {
-    "executable_bytes": 4151656,
-    "sha256": "d87bebf7959841bbff14c2e2efce584d3bd3ea286b62b4797c11f76ae6f4dbc1",
-    "content_sha256": "5df392b5e1147378b6341c9d7221badb8a0e5bcb6bed31cb0c04b79f84fd58fd",
-    "why": "Omitted style-site lowering changes fat LTO ordering in the session catalogue. The 20-byte boolean iterator drop moves ahead of three shared drops of 204, 112 and 64 bytes. Branch targets and compact unwind offsets follow the moves within the existing executable and bundle sizes."
+    "executable_bytes": 4168040,
+    "sha256": "ed44d2ab8da5bb36c9e372960369f29c50cdac0c3078866c0c5b20944154d718",
+    "content_sha256": "a8bd5b6b21368550daf123997ce793168236760a56e8992fb80f0f5e641801d4",
+    "why": "2831c737 resolves CSS logical insets from inherited direction and carries that direction to UIKit text. Hello links 4,152 more kernel bytes at the landing and grows by one text page. Later scene and host changes reduce the linked text section by 72 bytes within the same page count. The repaired canvas landing preserves the pre-canvas section and symbol sizes. One Rust source-location byte differs after UUID normalization."
   },
   "notes": {
-    "executable_bytes": 4576728,
-    "sha256": "3e3fc984cefc65dbf6080552772a40bdb9ee8a88de0f9e44ffbf7acb5f6ba6a2",
-    "content_sha256": "b6bc68e4b520e5297b4ad1ccb6afba17ac114eb3dbb22fc76535d43885f75558",
-    "why": "Delivered UIKit text and postponed composition writes add 956 Swift bytes within the existing text pages. Alignment and link-edit fall by 948 bytes and linker synthesis by eight bytes. The executable and bundle totals hold."
+    "executable_bytes": 4593112,
+    "sha256": "19922cbae9a8e9f72736dd35bdff2e57729e32ebb494c911fccd00f84f5db0cd",
+    "content_sha256": "2bbba823626828f56d0ab5fe880e1dd93c7d4facb2bc4bda53fc2dfd898c4f67",
+    "why": "2831c737 resolves CSS logical insets from inherited direction and carries that direction to UIKit text. Notes links 4,152 more kernel bytes at the landing and grows by one text page. Later scene and host changes reduce the linked text section by 40 bytes within the same page count. The repaired canvas landing preserves the pre-canvas section and symbol sizes. One Rust source-location byte differs after UUID normalization."
   },
   "images": {
-    "executable_bytes": 4596408,
-    "sha256": "21c68e635415df19c2ba562e26445db9ec7e074c324046e0dc777193422344c4",
-    "content_sha256": "5ec25b6bb23d3beb0e00c88f86160ea19553415b04137ecd9c1dc31e78c2118e",
-    "why": "The release image callback omits the resident refusal result. The image host drops 44 Swift bytes from the previous image executable, and the complete product matches the current main build."
+    "executable_bytes": 4612792,
+    "sha256": "e510e2e3d505034a6ccd056b7b98296892bffe271b60047e0a51ea7ee2d1db53",
+    "content_sha256": "28db7ac22260d3f36903181bed96c28404c7116cf7748e9c38269077d960959e",
+    "why": "2831c737 resolves CSS logical insets from inherited direction and carries that direction to UIKit text. Images links 4,768 more kernel bytes at the landing and grows by one text page. Later scene and host changes reduce the linked text section by 192 bytes within the same page count. The repaired canvas landing preserves the pre-canvas section and symbol sizes. One Rust source-location byte differs after UUID normalization."
   },
   "text-line-height": {
     "executable_bytes": 4391104,

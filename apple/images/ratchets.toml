@@ -2,8 +2,8 @@
 # The incoming settled presenter adds 472 measured bytes to the image product.
 # Input-free construction excludes the scroll and clock roots.
 [images]
-executable_bytes = 4629152 # +336 bytes for the decode-flight loop that retains live waiters.
-bundle_bytes = 4634255 # The same +336 executable bytes; resources do not grow.
+executable_bytes = 4612792 # 2831c737 resolves CSS logical insets from inherited direction.
+bundle_bytes = 4617895 # The 2831c737 logical-inset page and 5,103 resource bytes.
 [images-control]
-executable_bytes = 4421288
-bundle_bytes = 4424996
+executable_bytes = 4388544 # 2831c737 resolves CSS logical insets from inherited direction.
+bundle_bytes = 4392252 # The image-free control carries the shared logical-inset path from 2831c737.
