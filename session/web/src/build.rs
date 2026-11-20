@@ -27,7 +27,12 @@ pub(super) fn launched(target: String, key: String) -> BuildRecord {
         publication: None,
     }
 }
-pub(super) fn edited(record: &mut BuildRecord, key: String, input: Option<BuildInput>) {
+pub(super) fn edited(
+    record: &mut BuildRecord,
+    key: String,
+    input: Option<BuildInput>,
+    reopened: bool,
+) {
     record.previous_key = Some(std::mem::replace(&mut record.key, key));
     record.steps = vec![
         step(
@@ -35,7 +40,15 @@ pub(super) fn edited(record: &mut BuildRecord, key: String, input: Option<BuildI
             BuildStatus::Rebuilt,
             input.into_iter().collect(),
         ),
-        step("page", BuildStatus::Reused, vec![]),
+        step(
+            "page",
+            if reopened {
+                BuildStatus::Rebuilt
+            } else {
+                BuildStatus::Reused
+            },
+            vec![],
+        ),
     ];
 }
 pub(super) fn reused(record: &mut BuildRecord) {

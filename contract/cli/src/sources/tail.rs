@@ -110,10 +110,7 @@ impl GraphBase {
         // watches it (LLP 1121 D2).
         let design = design_path(root_key);
         // An icon token's SVG too, which the build reads (LLP 1121 D10).
-        let text = match design
-            .as_ref()
-            .and_then(|d| std::fs::read_to_string(d).ok())
-        {
+        let text = match design.as_deref().and_then(|d| read_design(d).ok()) {
             Some(text) => Some(text),
             // Its packages' designs alone fold too: their icons' SVGs are read.
             None => (!params.is_empty() || !package_designs.is_empty())

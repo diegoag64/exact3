@@ -1,6 +1,6 @@
 // CARGO_INCREMENTAL=0 bun web/tests/paint-preparation.mjs /tmp/paint-preparation.json [baseline.json]
 import assert from 'node:assert/strict';
-import { cpSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -115,7 +115,7 @@ function submitPaint(socket, value) {
       const answer = reply.result.Ok;
       const edit = answer?.edited?.host ?? answer?.host;
       assert(edit, text);
-      resolve({ start, answer: edit.result });
+      resolve({ start, end: now(), value, answer: edit.result });
     });
     socket.write(JSON.stringify({ seq: 1, op: { host: { host: 'web', record } } }) + '\n');
   });
@@ -136,9 +136,11 @@ async function scrub(app, env, browser, hold) {
           for (const callback of waiting) request(callback);
         };
       }
+      const started = performance.now();
       const result = apply.call(this, ...tables);
+      const pageMs = performance.now() - started;
       const value = getComputedStyle(host.node(id)).opacity;
-      window.paintScrubWrites.push({ value, stamp: performance.timeOrigin + performance.now() });
+      window.paintScrubWrites.push({ value, pageMs, stamp: performance.timeOrigin + performance.now() });
       performance.mark('paint-scrub-' + value);
       return result;
     };
@@ -208,8 +210,18 @@ async function scrub(app, env, browser, hold) {
   if (presented.at(-1)?.value !== sample.finalOnScreen)
     writeFileSync(output + '.missing-feedback.json', JSON.stringify({ traceEvents: entries, writes: sample.writes }));
   assert.equal(presented.at(-1)?.value, sample.finalOnScreen, 'the last edit reaches Chromium presentation feedback');
+  const percentile = samples => {
+    const sorted = samples.sort((a,b) => a-b);
+    const at = p => sorted[Math.ceil(sorted.length * p) - 1];
+    return { p50: at(0.5), p95: at(0.95) };
+  };
+  const byValue = new Map(sample.answers.map(answer => [Number(answer.value), answer]));
+  const shown = presented.map(frame => frame.stamp - byValue.get(Number(frame.value)).start);
   return { hold, offered: values.length, compiles, kept, superseded, presented,
-    finalOnScreen: sample.finalOnScreen, finalInputToPresented: presented.at(-1).stamp - sample.answers.at(-1).start };
+    page: percentile(sample.writes.map(row => row.pageMs)),
+    paint: percentile(shown),
+    edit: percentile(sample.answers.filter(row => row.answer.Ok).map(row => row.end - row.start)),
+    finalOnScreen: sample.finalOnScreen, finalInputToPresented: shown.at(-1) };
 }
 
 async function refusals(app, env, browser) {
@@ -219,7 +231,7 @@ async function refusals(app, env, browser) {
   const temporary = join(app, 'app.contract.edit');
   const valid = readFileSync(imported, 'utf8');
   const saved = readFileSync(sourcePath, 'utf8');
-  const submit = value => command(app, env, 'set-style', 'web', target, '--property', 'opacity', '--value', value);
+  const submit = (value, id = target) => command(app, env, 'set-style', 'web', id, '--property', 'opacity', '--value', value);
   const snapshot = () => page(id => {
     const host = document.body.sessionHost;
     const omitted = host.styleTrace(id, 'text_color')[0].origin.record.applying;
@@ -231,7 +243,7 @@ async function refusals(app, env, browser) {
 
   const check = async (message, hasCompileError) => {
     writeFileSync(env.EXACT_WEB_EDIT_TIMING, '');
-    const returned = (await submit('0.8')).answer;
+    const returned = (await submit('0.8', hasCompileError ? 'retained-0' : target)).answer;
     const diagnostic = returned.findings.find(f => f.id === 'session.refused');
     assert.match(diagnostic?.message ?? '', message, JSON.stringify(returned));
     const stages = readFileSync(env.EXACT_WEB_EDIT_TIMING, 'utf8').trim().split('\n').map(JSON.parse);
@@ -244,16 +256,16 @@ async function refusals(app, env, browser) {
     return diagnostic;
   };
 
-  writeFileSync(imported, 'component PaintNote\n  view\n    text "broken\n');
+  writeFileSync(imported, 'component PaintNote\n  view\n    text (true + 1)\n');
   const diagnostic = await check(/the edited app does not compile/, true);
   assert.equal(diagnostic.range?.file, 'paint-note.contract');
   assert.equal(diagnostic.range?.line, 3);
   writeFileSync(imported, valid);
 
-  writeFileSync(temporary, 'an existing stage');
+  mkdirSync(temporary);
   await check(/Restore write access/, false);
-  assert.equal(readFileSync(temporary, 'utf8'), 'an existing stage');
-  rmSync(temporary);
+  assert(statSync(temporary).isDirectory());
+  rmSync(temporary, { recursive: true });
 
   for (const [index, value] of ['0.8', '0.75'].entries()) {
     const answer = (await submit(value)).answer;
@@ -290,16 +302,27 @@ try {
   const env = { ...browserEnv(temp), EXACT_WEB_EDIT_TIMING: timing };
   if (process.env.EXACT_PAINT_SCRUB) {
     writeFileSync(timing, '');
-    const row = await inStarter(temp, env, profiles.unthrottled,
-      (app, browser) => scrub(app, env, browser, process.env.EXACT_PAINT_SCRUB === 'hold'),
-      source => fixture(source, 64));
-    writeFileSync(output, JSON.stringify(row, null, 2) + '\n');
-    console.log(JSON.stringify(row));
+    const size = process.env.EXACT_PAINT_ROWS;
+    const sizes = size ? [Number(size)] : [8, 64, 512];
+    assert(sizes.every(rows => Number.isSafeInteger(rows) && rows >= 0));
+    for (const rows of sizes) {
+      writeFileSync(timing, '');
+      const sample = await inStarter(temp, env, profiles.unthrottled,
+        (app, browser) => scrub(app, env, browser, process.env.EXACT_PAINT_SCRUB === 'hold'),
+        source => fixture(source, rows));
+      samples[rows] = sample;
+      writeFileSync(output, JSON.stringify(samples, null, 2) + '\n');
+      console.log(JSON.stringify({rows, ...sample, presented: sample.presented.length}));
+    }
   }
-  for (const size of process.env.EXACT_PAINT_SCRUB || process.env.EXACT_PAINT_CHECK_REFUSALS === 'only' ? [] : [8, 64, 512]) {
+  const rows = process.env.EXACT_PAINT_ROWS ? [Number(process.env.EXACT_PAINT_ROWS)] : [8, 64, 512];
+  const repeats = Number(process.env.EXACT_PAINT_SAMPLES ?? 5);
+  assert(Number.isSafeInteger(repeats) && repeats > 0);
+  for (const size of process.env.EXACT_PAINT_SCRUB || process.env.EXACT_PAINT_CHECK_REFUSALS === 'only' ? [] : rows) {
+    assert(Number.isSafeInteger(size) && size >= 0);
     samples[size] = [];
-    for (let attempt = 0; samples[size].length < 5; attempt++) {
-      assert(attempt < 8, `five compositor readings at ${size} rows`);
+    for (let attempt = 0; samples[size].length < repeats; attempt++) {
+      assert(attempt < repeats + 3, `${repeats} compositor readings at ${size} rows`);
       writeFileSync(timing, '');
       const row = await inStarter(temp, env, profiles.unthrottled, async (app, browser) => {
         const { page } = browser;
@@ -343,7 +366,9 @@ try {
     }
     const endToEnd = samples[size].map(s => s.ms).sort((a, b) => a - b);
     const prePage = samples[size].map(row => row.inputAndSessionCheck + row.preparation + row.transport).sort((a, b) => a - b);
-    console.log(JSON.stringify({ size, p50: endToEnd[2], p95: endToEnd[4], prePage, withinBudget: endToEnd[2] <= 33 && endToEnd[4] <= 50 }));
+    const p50 = endToEnd[Math.ceil(repeats * 0.5) - 1];
+    const p95 = endToEnd[Math.ceil(repeats * 0.95) - 1];
+    console.log(JSON.stringify({ size, p50, p95, prePage, withinBudget: p50 <= 33 && p95 <= 50 }));
   }
   if (process.env.EXACT_PAINT_CHECK_REFUSALS) {
     await inStarter(temp, env, profiles.unthrottled, (app, browser) => refusals(app, env, browser), source => {

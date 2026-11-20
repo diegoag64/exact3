@@ -61,30 +61,95 @@ function hostAuthorColor({record,omitted,property}){
   delete omissions[property];
 }
 const hostSetEdit=r.sessionHost.setTokens,hostReadInspect=r.sessionHost.inspect,hostReadTrace=r.sessionHost.styleTrace;
-let hostEditReceipt;
+let hostEditReceipt,hostOffer,hostEditLayouts;
+function hostPrepareOffer(styles,sites,apply,restore){
+  const previous=Object.create(null),priorSites=hostSites;
+  for(const [site,value] of Object.entries(styles))
+    if(hostStyles[site]!==value)previous[site]=hostStyles[site];
+  const advance=hostAdvance;
+  let cancelled=false,applied,presented;
+  const offeredAdvance=()=>{
+    applied=hostApplied;
+    presented=hostPresented;
+    const revision=++hostApplied;
+    if(typeof requestAnimationFrame==='function'&&!self.exactSessionHeld)
+      requestAnimationFrame(()=>requestAnimationFrame(()=>{
+        if(!cancelled)hostPresented=Math.max(hostPresented,revision);
+      }));
+  };
+  const preview=()=>{
+    hostAdvance=offeredAdvance;
+    try{
+      hostSetEdit.call(r.sessionHost,styles,sites);
+      apply();
+    }finally{hostAdvance=advance;}
+  };
+  const undo=()=>{
+    cancelled=true;
+    hostAdvance=()=>{};
+    try{
+      if(!r.isConnected)throw Error('The offered document is detached');
+      hostSetEdit.call(r.sessionHost,previous,priorSites);
+      restore();
+    }finally{hostAdvance=advance;}
+    if(applied!==undefined&&hostApplied===applied+1){
+      hostApplied=applied;
+      if(hostPresented>applied)hostPresented=presented;
+    }
+  };
+  return {preview,undo};
+}
 function hostFinishEdit(edit,accepted){
-  if(hostEditReceipt!==edit)return;
-  if(accepted)hostEditReceipt=null;
-  else location.reload();
+  if(!hostOffer||hostEditReceipt!==edit)return 'ignored';
+  const {undo,commit}=hostOffer;
+  hostEditReceipt=null;
+  hostOffer=null;
+  if(accepted)commit();
+  else try{undo();}catch{return 'reload';}
+  return 'settled';
 }
 r.sessionHost.finishEdit=hostFinishEdit;
 r.sessionHost.setTokens=function(styles,sites,edit,css,dialSites){
+  if(hostOffer)throw Error('Settle the previous edit before offering another');
   const replace=Array.isArray(sites);
   if(!replace&&!hostValidShift(sites))throw Error('Invalid development sites; reopen the page');
   const sheet=css===undefined?null:r.ownerDocument.head.querySelector('style[data-exact-edit-sheet]');
   if(css!==undefined&&(!sheet||typeof css!=='string'))throw Error('Invalid development stylesheet; reopen the page');
   const readers=hostDialSites(dialSites,styles);
-  const before=hostApplied;
-  hostSetEdit.call(this,styles,replace?sites:hostSites);
-  for(const reader of readers)hostAuthorColor(reader);
-  if(sheet)sheet.textContent=css;
-  if(sheet&&hostApplied===before)hostAdvance();
-  if(replace)hostShifts.length=0;else hostAddShift(sites);
-  if(edit!==undefined){
+  const priorSites=hostSites;
+  const layouts=replace?hostEditLayouts?.(styles,priorSites,sites):undefined;
+  const before=hostApplied,oldCss=sheet?.textContent;
+  const apply=()=>{
+    if(sheet)sheet.textContent=css;
+    layouts?.apply();
+    if((sheet||layouts)&&hostApplied===before)hostAdvance();
+  };
+  const restore=()=>{
+    if(sheet){
+      if(!sheet.isConnected)throw Error('The offered stylesheet is detached');
+      sheet.textContent=oldCss;
+    }
+    layouts?.restore();
+  };
+  const commit=()=>{
+    if(replace)hostSites=sites;
+    layouts?.accept();
+    for(const reader of readers)hostAuthorColor(reader);
+    if(replace)hostShifts.length=0;else hostAddShift(sites);
+  };
+  const target=replace?sites:hostSites;
+  if(edit===undefined){
+    hostSetEdit.call(this,styles,target);
+    apply();
+    commit();
+  }else{
+    const {preview,undo}=hostPrepareOffer(styles,priorSites,apply,restore);
     if(hostEditReceipt===undefined)addEventListener('pageshow',event=>{
       if(event.persisted&&hostEditReceipt!=null)self.exactSessionRestore(String(hostEditReceipt));
     });
     hostEditReceipt=edit;
+    hostOffer={undo,commit};
+    preview();
   }
 };
 function hostInspectRange({file,site}){

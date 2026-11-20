@@ -841,11 +841,11 @@ fn changing_pin_token_edit_publications() {
     let path = app.join("app.forma");
     std::fs::write(&path, &design).unwrap();
     let host = exact_static_web::Design::read(&app).unwrap();
-    let edit = match host.prepare("space", "6px") {
-        Ok((_, table)) => serde_json::json!({"kept":table}),
+    let edit = match host.prepare_token_edit("space", "6px") {
+        Ok(edit) => serde_json::json!({"kept":edit.table}),
         Err(reason) => serde_json::json!({"refused":reason}),
     };
-    let (_, spare) = host.prepare("spare", "3px").unwrap();
+    let spare = host.prepare_token_edit("spare", "3px").unwrap().table;
     assert_eq!(std::fs::read_to_string(&path).unwrap(), design);
     let mut engine = Interim::new(&app.join("app.contract"), 1).unwrap();
     engine.open("/").unwrap();
@@ -866,10 +866,11 @@ fn changing_pin_token_edit_publications() {
     let style = &engine.style_trace(node, "row_gap").unwrap()[0].value;
     assert_eq!(style, "6px");
     let edited = std::fs::read_to_string(&path).unwrap();
-    let (_, seed) = exact_static_web::Design::read(&app)
+    let seed = exact_static_web::Design::read(&app)
         .unwrap()
-        .prepare("space", "6px")
-        .unwrap();
+        .prepare_token_edit("space", "6px")
+        .unwrap()
+        .table;
     std::fs::write(
         out.join("edit.json"),
         serde_json::json!({ "edit":edit, "spare":spare, "seed":seed, "gap":style }).to_string(),

@@ -1211,7 +1211,7 @@ output = '''
     "checkpoint": { "type": "string", "description": "`<turns>.<digest>`: what `exact reopen` takes." },
     "design": { "type": "string", "description": "The revision the host accepted." },
     "diff": { "type": "array", "items": { "type": "string" } },
-    "applied": { "enum": ["kept", "replayed"], "description": "On a host: how its app took the edit." }
+    "applied": { "enum": ["kept", "replayed", "reopen"], "description": "On a host: how its app took the edit." }
   }
 }
 '''

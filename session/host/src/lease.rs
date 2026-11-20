@@ -111,10 +111,13 @@ impl Registry {
     }
     fn read(path: &Path) -> Result<Stored, String> {
         let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let mut lease: Stored = serde_json::from_slice(&bytes)
-            .map_err(|e| format!("{}: {e}; repair this lease", path.display()))?;
-        lease.lease.alive()?;
-        Ok(lease)
+        serde_json::from_slice(&bytes)
+            .map_err(|e| format!("{}: {e}; repair this lease", path.display()))
+    }
+    fn read_live(path: &Path) -> Result<Stored, String> {
+        let mut record = Self::read(path)?;
+        record.lease.alive()?;
+        Ok(record)
     }
     pub fn list(&self) -> Result<Vec<Lease>, String> {
         let _lock = self.lock().map_err(|e| e.to_string())?;
@@ -122,7 +125,7 @@ impl Registry {
         for entry in fs::read_dir(&self.0).map_err(|e| e.to_string())? {
             let path = entry.map_err(|e| e.to_string())?.path();
             if path.extension().is_some_and(|e| e == "json") {
-                leases.push(Self::read(&path)?.lease);
+                leases.push(Self::read_live(&path)?.lease);
             }
         }
         leases.sort_by(|a, b| a.resource.cmp(&b.resource));
@@ -138,7 +141,7 @@ impl Registry {
         let path = self.path(resource);
         let reclaimed = path.exists();
         if reclaimed {
-            let old = Self::read(&path)?.lease;
+            let old = Self::read_live(&path)?.lease;
             if old.resource != resource {
                 return Err("lease key collision; use another resource name".into());
             }
@@ -178,6 +181,10 @@ pub struct Claim {
     pub reclaimed: bool,
 }
 impl Claim {
+    pub fn resource(&self) -> &str {
+        &self.lease.lease.resource
+    }
+
     pub fn release(&mut self) -> Result<(), String> {
         let _lock = self.registry.lock().map_err(|e| e.to_string())?;
         let path = self.registry.path(&self.lease.lease.resource);

@@ -210,9 +210,14 @@ fn fragment_token_edit_publications() {
     let path = app.join("app.forma");
     std::fs::write(&path, &design).unwrap();
     let host = exact_static_web::Design::read_fragment(&app, "guest-app").unwrap();
-    let refusal = host.prepare("space", "6px").unwrap_err();
+    let refusal = host
+        .prepare_token_edit("space", "6px")
+        .err()
+        .expect("the token edit must refuse");
     assert!(refusal.contains("changes a live mode rule"));
-    let (edited, table) = host.prepare("spare", "3px").unwrap();
+    let edit = host.prepare_token_edit("spare", "3px").unwrap();
+    let edited = edit.design().to_owned();
+    let table = edit.table;
     assert_eq!(std::fs::read_to_string(&path).unwrap(), design);
     std::fs::write(out.join("fragment-edit.json"), table.to_string()).unwrap();
     for dev in [false, true] {

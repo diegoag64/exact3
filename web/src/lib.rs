@@ -103,6 +103,7 @@ pub struct Build {
 pub(crate) struct Prepared {
     regions: Option<serde_json::Value>,
     files: BTreeMap<String, Vec<u8>>,
+    assets: assets::Cache,
     inputs_sha256: String,
     app_data_wasm_sha256: Option<String>,
     closure: serde_json::Value,
@@ -136,7 +137,6 @@ pub fn build_with_cold_entries(options: &Build, cold_entries: ColdEntries) -> En
         cold_entries,
         drawing::Transport::Worker,
         &mut Default::default(),
-        None,
     )
 }
 
@@ -150,7 +150,6 @@ pub fn build_recorded(
         ColdEntries::Automatic,
         drawing::Transport::Worker,
         &mut Default::default(),
-        None,
     )
 }
 
@@ -163,7 +162,6 @@ pub fn build_with_page_drawer_for_lab(options: &Build) -> Envelope {
         ColdEntries::Automatic,
         drawing::Transport::PageTrial,
         &mut Default::default(),
-        None,
     )
 }
 
@@ -173,7 +171,6 @@ fn build_for(
     cold_entries: ColdEntries,
     drawing_transport: drawing::Transport,
     census: &mut census::Census,
-    edited: Option<EditInputs<'_>>,
 ) -> Envelope {
     let start = Instant::now();
     let prepared = prepare_for(
@@ -183,12 +180,19 @@ fn build_for(
         cold_entries,
         drawing_transport,
         None,
-        edited,
     );
     let (outcome, hash, wasm) = match prepared {
-        Ok(prepared) => {
-            match output::publish_recorded(&options.out, prepared.files, prepared.receipt) {
+        Ok(mut prepared) => {
+            match output::publish_recorded(
+                &options.out,
+                prepared.files,
+                prepared.receipt,
+                &mut prepared.assets,
+            ) {
                 Ok(mut outcome) => {
+                    if census.paint.is_some() && !prepared.assets.is_empty() {
+                        census.asset_cache = Some(std::sync::Arc::new(prepared.assets));
+                    }
                     outcome.result["closure"] = prepared.closure;
                     outcome.findings = prepared.warnings;
                     if !prepared.control_needs.is_empty() {
@@ -257,22 +261,15 @@ pub(crate) fn prepare_recorded(
     options: &Build,
     census: &mut census::Census,
 ) -> Result<Prepared, Vec<Diagnostic>> {
-    prepare_checked(options, census, None, None)
+    prepare_checked(options, census, None)
 }
 
 type Compiled = (exact_plan::Plan, contract::SourceMap);
-
-pub(crate) struct EditInputs<'a> {
-    source: &'a str,
-    design: Option<&'a str>,
-    imported: &'a BTreeMap<PathBuf, String>,
-}
 
 pub(crate) fn prepare_checked(
     options: &Build,
     census: &mut census::Census,
     checked: Option<&Compiled>,
-    edited: Option<EditInputs<'_>>,
 ) -> Result<Prepared, Vec<Diagnostic>> {
     prepare_for(
         options,
@@ -281,7 +278,6 @@ pub(crate) fn prepare_checked(
         ColdEntries::Automatic,
         drawing::Transport::Worker,
         checked,
-        edited,
     )
 }
 
@@ -292,7 +288,6 @@ fn prepare_for(
     cold_entries: ColdEntries,
     drawing_transport: drawing::Transport,
     checked: Option<&Compiled>,
-    edited: Option<EditInputs<'_>>,
 ) -> Result<Prepared, Vec<Diagnostic>> {
     let result = prepare_inner(
         options,
@@ -301,7 +296,6 @@ fn prepare_for(
         cold_entries,
         drawing_transport,
         checked,
-        edited,
     );
     match (result, census.refusals.is_empty()) {
         (Ok(prepared), true) => Ok(prepared),
@@ -343,6 +337,28 @@ fn compile_publication(
     Ok((plan, map))
 }
 
+fn publication_input<'a>(app: &Path, path: &'a Path) -> Result<&'a Path, Box<Diagnostic>> {
+    path.strip_prefix(app).map_err(|_| {
+        diagnostic::refusal(
+            diagnostic::INPUT,
+            "A static input is outside the app directory",
+            "Keep this static app's sources inside its directory",
+        )
+        .into()
+    })
+}
+
+fn read_publication_input(path: &Path, name: &str) -> Result<Vec<u8>, Box<Diagnostic>> {
+    std::fs::read(path).map_err(|e| {
+        diagnostic::refusal(
+            diagnostic::IO,
+            format!("Cannot read input {name}: {e}"),
+            "Restore the named input",
+        )
+        .into()
+    })
+}
+
 fn prepare_inner(
     options: &Build,
     census: &mut census::Census,
@@ -350,7 +366,6 @@ fn prepare_inner(
     cold_entries: ColdEntries,
     drawing_transport: drawing::Transport,
     checked: Option<&Compiled>,
-    edited: Option<EditInputs<'_>>,
 ) -> Result<Prepared, Box<Diagnostic>> {
     census.development = options.development;
     census.fragment.clone_from(&options.fragment);
@@ -468,7 +483,16 @@ fn prepare_inner(
     };
     let mut compiled = compiled.clone();
     let reading = timed();
-    let graph = contract::source_graph(&entry);
+    let compiled_text = map.compiled_sources().collect::<BTreeMap<_, _>>();
+    // The graph also finds package manifests, strings and icons. Resolve it over
+    // the same Contract texts so the import loader does not open them again.
+    let graph = contract::with_contract_texts(
+        compiled_text
+            .iter()
+            .map(|(&path, &text)| (path.into(), text.into()))
+            .collect(),
+        || contract::source_graph(&entry),
+    );
     if !graph.errors.is_empty() {
         return Err(refusal(
             INPUT,
@@ -477,60 +501,42 @@ fn prepare_inner(
         )
         .into());
     }
-    let mut inputs = BTreeMap::new();
-    let source_path = census
-        .paint
-        .as_ref()
-        .and(graph.sources.first())
-        .map(|source| &source.path);
-    let design_path = census
-        .paint
-        .as_ref()
-        .and_then(|_| contract::design_path(&entry));
-    let editable_design = design_path
-        .as_deref()
-        .filter(|path| *path == app.join("app.forma"));
+    let editable = census.paint.is_some();
+    let selected_design = map.compiled_design();
     let mut editable_inputs = std::collections::BTreeSet::new();
-    inputs.insert("app.json".to_string(), manifest_bytes);
+    let mut inputs = BTreeMap::from([("app.json".to_string(), manifest_bytes)]);
     for path in graph
         .sources
         .iter()
-        .map(|s| &s.path)
-        .chain(graph.consulted.iter())
+        .map(|s| s.path.as_path())
+        .chain(compiled_text.keys().copied())
     {
-        let name = path.strip_prefix(&app).map_err(|_| {
-            refusal(
-                INPUT,
-                "A static input is outside the app directory",
-                "Keep this static app's sources inside its directory",
-            )
-        })?;
-        let staged = if Some(path) == source_path {
+        let name = publication_input(&app, path)?;
+        if editable
+            && (path.extension().is_some_and(|ext| ext == "contract")
+                || Some(path) == selected_design)
+        {
             editable_inputs.insert(name);
-            edited.as_ref().map(|edit| edit.source)
-        } else if Some(path.as_path()) == editable_design {
-            editable_inputs.insert(name);
-            edited.as_ref().and_then(|edit| edit.design)
-        } else {
-            edited.as_ref().and_then(|edit| {
-                let text = edit.imported.get(path).or_else(|| {
-                    let canonical = path.canonicalize().ok()?;
-                    edit.imported.get(&canonical)
-                })?;
-                editable_inputs.insert(name);
-                Some(text.as_str())
-            })
-        };
-        let bytes = staged
-            .map_or_else(|| std::fs::read(path), |text| Ok(text.as_bytes().to_vec()))
-            .map_err(|e| {
-                refusal(
-                    IO,
-                    format!("Cannot read input {}: {e}", name.display()),
-                    "Restore the named input",
-                )
-            })?;
-        inputs.insert(name.to_string_lossy().into_owned(), bytes);
+        }
+        let name = name.to_string_lossy().into_owned();
+        if let std::collections::btree_map::Entry::Vacant(input) = inputs.entry(name) {
+            let bytes = match compiled_text.get(path) {
+                Some(text) => text.as_bytes().to_vec(),
+                None => read_publication_input(path, input.key())?,
+            };
+            input.insert(bytes);
+        }
+    }
+    for path in &graph.consulted {
+        let name = publication_input(&app, path)?;
+        if !compiled_text.contains_key(path.as_path()) {
+            editable_inputs.remove(name);
+        }
+        let name = name.to_string_lossy().into_owned();
+        if let std::collections::btree_map::Entry::Vacant(input) = inputs.entry(name) {
+            let bytes = read_publication_input(path, input.key())?;
+            input.insert(bytes);
+        }
     }
     if reading.is_some() {
         edit_timing::finish(
@@ -565,14 +571,25 @@ fn prepare_inner(
                 .map_err(|why| refusal(INPUT, why, "Choose a cookie-safe app base path"))?,
         });
     }
-    let mut assets = assets::collect(&plan, &app).map_err(|why| {
+    let collected = assets::collect(
+        &plan,
+        &app,
+        census.asset_cache.as_deref(),
+        !census.edit_only,
+    )
+    .map_err(|why| {
         refusal(
             INPUT,
             why,
             "Restore the referenced asset inside the app directory",
         )
     })?;
-    let mut external_inputs = assets.clone();
+    #[cfg(test)]
+    {
+        census.asset_work = (collected.reads, collected.hashed);
+    }
+    let mut assets = collected.files;
+    let mut external_inputs = BTreeMap::new();
     let snapshot = snapshot::Snapshot::read(manifest.get("web"), &app, &mut external_inputs)?;
     plan.facts.drawings = drawing::Drawings::read(
         manifest.get("web_drawers"),
@@ -622,6 +639,7 @@ fn prepare_inner(
         digest.update((bytes.len() as u64).to_le_bytes());
         digest.update(bytes);
     }
+    assets::fingerprint(&mut digest, &collected.fingerprints, &inputs);
     if let Some(wasm) = &app_data_wasm_sha256 {
         digest.update(b"exact-app-data-wasm\0");
         digest.update(wasm.as_bytes());
@@ -637,8 +655,11 @@ fn prepare_inner(
         edit_timing::finish(
             comparing,
             "plan admission and input digest",
-            json!({"nodes":plan.nodes.len()}),
+            json!({"nodes":plan.nodes.len(),"asset_reads":collected.reads,"asset_bytes_hashed":collected.hashed}),
         );
+    }
+    if census.edit_only && !collected.fingerprints.is_empty() {
+        census.asset_cache = Some(std::sync::Arc::new(collected.fingerprints.clone()));
     }
     if let Some(paint) = &mut census.paint {
         let mut environment = Sha256::new();
@@ -650,6 +671,7 @@ fn prepare_inner(
                 environment.update(bytes);
             }
         }
+        assets::fingerprint(&mut environment, &collected.fingerprints, &inputs);
         environment.update(app_data_wasm_sha256.as_deref().unwrap_or("").as_bytes());
         let environment = format!("{:x}", environment.finalize());
         census.edit_environment.clone_from(&environment);
@@ -695,6 +717,7 @@ fn prepare_inner(
                 &hash,
                 app.clone(),
                 inputs,
+                &collected.fingerprints,
                 app_data_wasm_sha256.as_deref(),
             )
         })
@@ -952,19 +975,16 @@ fn prepare_inner(
         };
         let viewport_meta = viewport_meta.as_ref().map_err(Clone::clone)?;
         if let Some(scripts) = &mut census.edit_scripts {
-            scripts.insert(
-                file.clone(),
-                tokens::EditScript {
-                    viewport: viewport.clone(),
-                    viewport_meta: viewport_meta.clone(),
-                    startup: page.request_head.html.clone(),
-                    rows: page.shape_data.clone(),
-                    activation: page
-                        .edit_activation
-                        .take()
-                        .unwrap_or_else(|| page.activation.clone()),
-                    tab_keys: tabs_by_document.get(file).copied(),
-                },
+            scripts.route(
+                file,
+                [
+                    &viewport,
+                    viewport_meta,
+                    &page.request_head.html,
+                    &page.shape_data,
+                    page.edit_activation.as_deref().unwrap_or(&page.activation),
+                ],
+                tabs_by_document.get(file).copied(),
             );
         }
         let layout_css = census.layout_defaults.css() + &mode_css + &census.pointer.css;
@@ -1138,6 +1158,7 @@ fn prepare_inner(
             .map(|site| control::readonly_diagnostic(site, map, &app))
             .collect(),
         files,
+        assets: collected.fingerprints,
         inputs_sha256: hash,
         receipt,
         app_data_wasm_sha256,

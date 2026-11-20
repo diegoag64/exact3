@@ -352,11 +352,15 @@ fn edited_pin_ink_publications() {
         );
         std::fs::write(&path, &design).unwrap();
         let mut host = exact_static_web::Design::read(&app).unwrap();
-        let (edited, table) = host.prepare("ink", "#222222").expect("accept colour edit");
-        assert!(host.prepare("ink", "4px").is_err());
+        let edit = host
+            .prepare_token_edit("ink", "#222222")
+            .expect("accept colour edit");
+        let edited = edit.design().to_owned();
+        let table = edit.table.clone();
+        assert!(host.prepare_token_edit("ink", "4px").is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), design);
-        let (_, seed) = host.prepare("ink", "#111111").unwrap();
-        host.accept(Some(edited.clone())).unwrap();
+        let seed = host.prepare_token_edit("ink", "#111111").unwrap().table;
+        host.accept_token_edit(edit).unwrap();
         if !on {
             std::fs::write(
                 out.join("ink-edit-tables.json"),

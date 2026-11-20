@@ -65,13 +65,14 @@ pub(crate) fn publish(
     out: &Path,
     files: BTreeMap<String, Vec<u8>>,
 ) -> Result<Outcome, Box<Diagnostic>> {
-    publish_recorded(out, files, None)
+    publish_recorded(out, files, None, &mut Default::default())
 }
 
 pub(crate) fn publish_recorded(
     out: &Path,
     files: BTreeMap<String, Vec<u8>>,
     receipt: Option<crate::build_record::Receipt>,
+    assets: &mut crate::assets::Cache,
 ) -> Result<Outcome, Box<Diagnostic>> {
     if out.exists() {
         return Err(refusal(
@@ -104,8 +105,8 @@ pub(crate) fn publish_recorded(
         })?;
     let mut artifacts = Vec::new();
     let mut measured = Vec::new();
-    for (name, bytes) in &files {
-        let brotli = brotli_bytes(bytes)?;
+    let names: std::collections::BTreeSet<_> = files.keys().chain(assets.keys()).cloned().collect();
+    for name in &names {
         let path = stage.path().join(name);
         std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| {
             refusal(
@@ -114,20 +115,41 @@ pub(crate) fn publish_recorded(
                 "Restore write access to the output parent and retry",
             )
         })?;
-        std::fs::write(&path, bytes).map_err(|e| {
+        let write_refusal = |e| {
             refusal(
                 IO,
-                format!("Cannot write artifact: {e}"),
+                format!("Cannot write artifact {name}: {e}"),
                 "Restore output write access and free disk space, then retry",
             )
-        })?;
-        let revision = format!("{:x}", Sha256::digest(bytes));
+        };
+        let published = out.join(name);
+        let asset = assets.get_mut(name);
+        let (raw, brotli, revision) = if let Some(bytes) = files.get(name) {
+            let brotli = brotli_bytes(bytes)?;
+            std::fs::write(&path, bytes).map_err(write_refusal)?;
+            let revision = asset.as_ref().map_or_else(
+                || format!("{:x}", Sha256::digest(bytes)),
+                |asset| asset.digest.clone(),
+            );
+            (bytes.len() as u64, brotli, revision)
+        } else {
+            let asset = asset
+                .as_ref()
+                .expect("only a retained asset can lack file bytes");
+            let (raw, brotli) = asset.reuse(&path).map_err(write_refusal)?;
+            (raw, brotli, asset.digest.clone())
+        };
+        if let Some(asset) = asset {
+            asset
+                .installed(&path, published.clone(), brotli)
+                .map_err(write_refusal)?;
+        }
         artifacts.push(Artifact {
-            path: out.join(name).to_string_lossy().into_owned(),
+            path: published.to_string_lossy().into_owned(),
             revision,
-            bytes: bytes.len() as u64,
+            bytes: raw,
         });
-        measured.push(json!({"file":name, "raw":bytes.len(), "brotli":brotli}));
+        measured.push(json!({"file":name, "raw":raw, "brotli":brotli}));
     }
     let mut receipt = receipt.map(|r| r.stage(out, stage.path())).transpose()?;
     std::fs::rename(stage.path(), out).map_err(|e| {
@@ -143,7 +165,7 @@ pub(crate) fn publish_recorded(
     }
     let mut outcome = Outcome::new(
         json!({"files":measured}),
-        format!("Built {} files", files.len()),
+        format!("Built {} files", names.len()),
     );
     outcome.artifacts = artifacts;
     Ok(outcome)

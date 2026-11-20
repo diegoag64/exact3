@@ -328,10 +328,10 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             Op::Selected { expected, property } => {
                 return Ok(Answer::Selected(
                     self.read_selected(&expected, property.as_deref()),
-                ))
+                ));
             }
             Op::PublishedSite(target) => {
-                return Ok(Answer::PublishedSite(self.published_site(target)))
+                return Ok(Answer::PublishedSite(self.published_site(target)));
             }
             Op::State(read) => Answer::State(self.read_state(&read)),
             Op::Screen => Answer::Screen(self.engine.screen()),
@@ -689,9 +689,10 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                 let since = "changed outside the session since its last edit";
                 return Err(not(format!("{} {since}", path.display())));
             }
-            let at = match typed {
-                true => self.source_at(&opened, cursor).map_err(not)?,
-                false => opened.clone(),
+            let at = if typed {
+                self.source_at(&opened, cursor).map_err(not)?
+            } else {
+                opened.clone()
             };
             files.push((typed, path, opened, written, at));
         }
@@ -700,7 +701,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         for (_, path, _, _, at) in &files {
             write(path, at)?;
         }
-        let rebuilt = self.rebuild(n, cursor, restore);
+        let rebuilt = self.rebuild(n, cursor, restore, None);
         for (typed, path, opened, written, _) in files {
             if rebuilt.is_err() {
                 write(&path, &written)?;
@@ -730,9 +731,20 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         }
         Ok(text.into_bytes())
     }
-    /// A typed edit: checked before anything is written, then written to the app's source,
-    /// and taken by building the edited app and replaying the journal to now. A replay that
-    /// does not reproduce the journal writes the source back and refuses the edit.
+    fn check_saved_design(&self) -> Result<(), String> {
+        if let Some((path, (_, written))) = self.design.as_ref().zip(self.kept.as_ref()) {
+            if std::fs::read(path).ok().as_ref() != Some(written) {
+                return Err(format!(
+                    "{} changed outside the session; reopen it before editing",
+                    path.display()
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// A typed edit prepares a replay against the checked text. The source writer and
+    /// the replacement engine take effect once the candidate reproduces the journal.
     fn set_style(&mut self, op: Op) -> Result<Answer, Refused> {
         let Op::SetStyle {
             test_id,
@@ -752,6 +764,9 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                 "the session acts for no app directory, so it holds no source to edit",
             );
         };
+        if let Err(error) = self.check_saved_design() {
+            return refused(false, &error);
+        }
         let edit = match crate::edit::check(&app, test_id, property, value).and_then(|edit| {
             edit.entry_only()?;
             Ok(edit)
@@ -761,25 +776,58 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         };
         let range = crate::authored::Shift::range(&edit.before, edit.at);
         let shift = crate::authored::Shift::new("app.contract", &edit.before, &edit.after, range);
-        let kept = self.source.clone();
-        let before = edit.before.into_bytes();
-        let opened = kept.as_ref().map_or(before.clone(), |k| k.0.clone());
-        self.source = Some((opened, before));
-        self.between.push((self.journal.len(), op.clone()));
-        match self.restored(self.journal.len(), self.between.len(), None) {
-            Ok(_) => {
-                self.source_shifts.push((self.between.len(), shift));
-                Ok(Answer::StyleSet(Ok(edit.diff)))
+        let staged = match crate::edit::stage(&edit) {
+            Ok(staged) => staged,
+            Err(error) => return refused(false, &error),
+        };
+        let texts = vec![(edit.path.clone(), edit.after.clone())];
+        let only_token_edits = self.between.iter().all(|(_, op)| {
+            !matches!(
+                op,
+                Op::Studio {
+                    op: exact_studio::api::Op::Edit { .. },
+                    ..
+                }
+            )
+        });
+        let saved_design = match (&self.design, &self.kept) {
+            (Some(path), Some((opened, _))) if only_token_edits => {
+                match String::from_utf8(opened.clone()) {
+                    Ok(text) => Some((path.clone(), text)),
+                    Err(error) => {
+                        return refused(false, &format!("Read the opening app.forma: {error}"));
+                    }
+                }
             }
-            Err(r) => {
-                self.between.pop();
-                self.source = kept;
-                refused(
-                    false,
-                    &format!("the edited app does not replay the journal: {}", r.message),
+            _ => None,
+        };
+        let replayed = contract::with_contract_texts(texts, || {
+            let replay_design = saved_design.is_some();
+            let rebuild = || {
+                self.rebuild(
+                    self.journal.len(),
+                    self.between.len(),
+                    None,
+                    Some((staged, replay_design)),
                 )
+            };
+            if let Some((path, text)) = saved_design {
+                contract::with_design_text(&path, text, rebuild)
+            } else {
+                rebuild()
             }
+        });
+        if let Err(error) = replayed {
+            return refused(false, &error.message);
         }
+        let opened = self
+            .source
+            .take()
+            .map_or_else(|| edit.before.into_bytes(), |(opened, _)| opened);
+        self.source = Some((opened, edit.after.into_bytes()));
+        self.between.push((self.journal.len(), op));
+        self.source_shifts.push((self.between.len(), shift));
+        Ok(Answer::StyleSet(Ok(edit.diff)))
     }
     /// The journal's turns and between-turn calls checkpoint `id` names, if it is on it.
     fn located(&self, id: &str) -> Option<(usize, usize)> {
@@ -808,9 +856,13 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         n: usize,
         cursor: usize,
         restore: Option<&str>,
+        commit: Option<(crate::edit::Staged, bool)>,
     ) -> Result<Answer, Refused> {
         let not = |message: String| Refused::new(Code::NotReproduced, message);
-        let (fresh, mut books, seen) = self.replay(n, cursor).map_err(not)?;
+        let replay_design = commit
+            .as_ref()
+            .is_none_or(|(_, replay_design)| *replay_design);
+        let (fresh, mut books, seen) = self.replay(n, cursor, replay_design).map_err(not)?;
         let (was, now) = (self.engine.turns(0), fresh.turns(0));
         let (prefix, suffix) = was.split_at(n.min(was.len()));
         let changed = "; the app or the engine changed since";
@@ -842,7 +894,16 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                 fresh.url()
             )));
         }
-        let board = self.replay_board(cursor)?;
+        let board = commit
+            .is_none()
+            .then(|| self.replay_board(cursor))
+            .transpose()?;
+        if let Some((staged, _)) = commit {
+            self.check_saved_design().map_err(not)?;
+            staged
+                .commit()
+                .map_err(|error| Refused::new(Code::Malformed, error))?;
+        }
         if let Some(checkpoint) = restore {
             let latest = self.restore_generation.unwrap_or_else(|| {
                 self.books
@@ -869,7 +930,9 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             };
             self.restore_generation = generation;
         }
-        self.board = board;
+        if let Some(board) = board {
+            self.board = board;
+        }
         (self.engine, self.books) = (fresh, books);
         self.state_schema = None;
         self.mounts.truncate(n);
@@ -900,6 +963,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         &self,
         n: usize,
         cursor: usize,
+        replay_design: bool,
     ) -> Result<(E, Books<E::Capability>, Revisions), String> {
         #[cfg(test)]
         let cursor = if self.ignore_cursor {
@@ -928,13 +992,13 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                             seen.presented = a.revision;
                         }
                     }
-                    Op::Sync(edit) => {
+                    Op::Sync(edit) if replay_design => {
                         engine
                             .sync(edit.clone())
                             .map_err(|v| format!("an edit replays as {v:?}"))?;
                     }
-                    // The source the engine was built from holds every typed edit.
-                    Op::SetStyle { .. } | Op::Studio { .. } => {}
+                    // An edit candidate already includes the accepted source and design.
+                    Op::Sync(_) | Op::SetStyle { .. } | Op::Studio { .. } => {}
                     _ => unreachable!("only presentation operations and edits are recorded"),
                 }
                 books.take(&mut engine, None);
@@ -960,7 +1024,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                     books.outstanding.remove(ticket);
                 }
                 Entry::Deliver(_, None) | Entry::Edit => {
-                    return Err(format!("turn {i}'s input was not recorded"))
+                    return Err(format!("turn {i}'s input was not recorded"));
                 }
             }
             books.take(&mut engine, None);

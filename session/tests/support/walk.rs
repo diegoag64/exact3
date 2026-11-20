@@ -92,9 +92,34 @@ pub fn expecting(app: &Path, host: Option<&str>, applied: &str) -> Result<(), Wr
 
 /// [`expecting`], with the answers to a token edit and to a typed edit apart.
 pub fn edits(app: &Path, host: Option<&str>, applied: &str, typed: &str) -> Result<(), Wrong> {
+    run_walk(app, host, (applied, typed), false)
+}
+
+/// The resident browser reopens only checkpoints compatible with the saved source.
+pub fn kept_web(app: &Path) -> Result<(), Wrong> {
+    run_walk(app, Some("web"), ("kept", "kept"), true)
+}
+
+fn run_walk(
+    app: &Path,
+    host: Option<&str>,
+    answers: (&str, &str),
+    kept_web: bool,
+) -> Result<(), Wrong> {
     let commands = Cell::new(0);
     let started = std::time::Instant::now();
-    let result = steps(app, host, (applied, typed), &commands);
+    let result = (|| {
+        if kept_web {
+            steps(app, host, answers, &commands, kept_web, true)?;
+            commands.set(commands.get() + 1);
+            let name = "start a fresh web journal for the read and typed walk";
+            let closed = run(app, name, &["close", "web"])?;
+            if closed["result"]["closed"] != json!(["web"]) {
+                return Err((name.into(), closed.to_string()));
+            }
+        }
+        steps(app, host, answers, &commands, kept_web, false)
+    })();
     eprintln!(
         "{} CLI walk: {} commands, {:.3}s; {result:?}",
         host.unwrap_or("engine"),
@@ -109,6 +134,8 @@ fn steps(
     host: Option<&str>,
     (applied, typed_answer): (&str, &str),
     commands: &Cell<usize>,
+    kept_web: bool,
+    web_tokens: bool,
 ) -> Result<(), Wrong> {
     let at = |name, words: &[&str]| {
         commands.set(commands.get() + 1);
@@ -247,8 +274,12 @@ fn steps(
     let pending = passes("the list asked again", &e, 12, |r| {
         asked(&r["outstanding"]) == [req(7, "GET", "/notes")]
     })?;
-    if let Some(host) = host {
-        host_tokens(app, host, &pending, applied, commands)?;
+    match host {
+        Some(host) if web_tokens => {
+            return host_tokens(app, host, &pending, applied, commands, kept_web);
+        }
+        Some(host) if !kept_web => host_tokens(app, host, &pending, applied, commands, kept_web)?,
+        _ => {}
     }
 
     let e = at("back", &["back"])?;
@@ -290,9 +321,10 @@ fn steps(
     passes("the not-found page", &e, 7, |r| {
         r["texts"] == json!(["Page not found", "There is no page at /nowhere.", "Home"])
     })?;
-    typed(app, host, typed_answer, commands)?;
+    typed(app, host, typed_answer, commands, kept_web)?;
     let e = at("Back from not-found", &["back"])?;
-    passes("Back from not-found", &e, 8, |r| r["url"] == "/notes/2")?;
+    let turns = if kept_web { 10 } else { 8 };
+    passes("Back from not-found", &e, turns, |r| r["url"] == "/notes/2")?;
     Ok(())
 }
 
@@ -334,8 +366,8 @@ fn refused_by_name(e: &Value, host: &str, before: &str, kept: bool) -> bool {
 
 /// A token edit aimed at a host is an event of that host's journal: it moves the host's
 /// checkpoint, and the host states whether it kept or replayed its app's state. The
-/// design file changes once per accepted edit: a reopen replays to the host alone,
-/// and a refused edit writes nothing. The inverse restores the file. A host that states it
+/// design file changes once per accepted edit. Web replay refuses a checkpoint before a
+/// saved edit, and a refused edit writes nothing. The inverse restores the file. A host that states it
 /// refuses `set-token` refuses the first edit by name, and the walk goes on.
 fn host_tokens(
     app: &Path,
@@ -343,8 +375,9 @@ fn host_tokens(
     before: &str,
     applied: &str,
     commands: &Cell<usize>,
+    kept_web: bool,
 ) -> Result<(), Wrong> {
-    let at = |name, words: &[&str]| {
+    let at = |name: &str, words: &[&str]| {
         commands.set(commands.get() + 1);
         run(app, name, &aimed(Some(host), words))
     };
@@ -452,6 +485,31 @@ fn host_tokens(
         "set it back on the host: the file restored",
         design() == opened,
     )?;
+    if kept_web {
+        refuses_saved_source(&at, &after, &back, turns + 1, "app.forma")?;
+        refuses_saved_source(&at, before, &back, turns + 1, "app.forma")?;
+        file(
+            "refused token replay preserves the saved design",
+            design() == opened,
+        )?;
+        colour(
+            "refused token replay keeps the colour",
+            &at("colour", &STYLE)?,
+            turns + 1,
+            &back,
+            INK,
+        )?;
+        let name = "reopen the host at the current token checkpoint";
+        let replayed = at(name, &["reopen", &back])?;
+        passes(name, &replayed, turns + 1, |r| r["checkpoint"] == back)?;
+        return colour(
+            "the replayed colour",
+            &at("colour", &STYLE)?,
+            turns + 1,
+            &back,
+            INK,
+        );
+    }
     let e = at("reopen the host after the first edit", &["reopen", &after])?;
     passes("reopen the host after the first edit", &e, 13, |r| {
         r["checkpoint"] == after
@@ -466,6 +524,24 @@ fn host_tokens(
     })?;
     let name = "reopen the host before the edits: the colour as launched";
     colour(name, &at(name, &STYLE)?, 12, before, INK)
+}
+
+fn refuses_saved_source(
+    at: &impl Fn(&str, &[&str]) -> Result<Value, Wrong>,
+    older: &str,
+    current: &str,
+    turns: u64,
+    file: &str,
+) -> Result<(), Wrong> {
+    let name = "reopening across a saved edit names its source";
+    let e = at(name, &["reopen", older])?;
+    refused(name, &e, "session.not-reproduced", turns)?;
+    (e["result"]["checkpoint"] == current
+        && e["findings"][0]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains(file)))
+    .then_some(())
+    .ok_or((name.into(), e.to_string()))
 }
 
 /// A typed edit (LLP 1172.025 A2a) on the not-found page, whose column authors `gap=8`. The
@@ -483,6 +559,7 @@ fn typed(
     host: Option<&str>,
     applied: &str,
     commands: &Cell<usize>,
+    kept_web: bool,
 ) -> Result<(), Wrong> {
     let at = |name: &str, words: &[&str]| {
         commands.set(commands.get() + 1);
@@ -550,7 +627,9 @@ fn typed(
     let name = "set the gap: one diff, the source's one write";
     let e = set(name, "16")?;
     let line = |v: &str| {
-        format!("          column navigationKey=`${{e.id}}` position=\"absolute\" inset=0 gap={v} testId=\"not-found\"")
+        format!(
+            "          column navigationKey=`${{e.id}}` position=\"absolute\" inset=0 gap={v} testId=\"not-found\""
+        )
     };
     let diff = |a: &str, b: &str| json!([format!("-{}", line(a)), format!("+{}", line(b))]);
     let first = passes(name, &e, 7 + step, |r| {
@@ -600,6 +679,24 @@ fn typed(
         source() == opened,
     )?;
     gap("the gap set back", 7 + 2 * step, &back, "8px")?;
+    if kept_web {
+        refuses_saved_source(&at, &first, &back, 7 + 2 * step, "app.contract")?;
+        refuses_saved_source(&at, &before, &back, 7 + 2 * step, "app.contract")?;
+        file(
+            "refused typed replay preserves the saved source",
+            source() == opened,
+        )?;
+        gap(
+            "refused typed replay keeps the gap",
+            7 + 2 * step,
+            &back,
+            "8px",
+        )?;
+        let name = "reopen the host at the current typed checkpoint";
+        let replayed = at(name, &["reopen", &back])?;
+        passes(name, &replayed, 7 + 2 * step, |r| r["checkpoint"] == back)?;
+        return gap("the replayed gap", 7 + 2 * step, &back, "8px");
+    }
     let name = "reopen after the first edit";
     let e = at(name, &["reopen", &first])?;
     passes(name, &e, 7 + step, |r| r["checkpoint"] == first)?;

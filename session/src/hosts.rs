@@ -31,6 +31,8 @@ pub use exact_session_host::Hosts;
 #[derive(Clone, Debug)]
 enum Sent {
     Record(Record),
+    Styled(Record, String),
+    ReopenedToken(Record, usize),
     /// A completion to the request released `n`th since launch.
     Reply(usize, Completion),
     Carrier,
@@ -64,6 +66,14 @@ type ReleaseKey = (u64, u64, u64);
 
 fn release_key(capability: &CapabilityInfo) -> ReleaseKey {
     (capability.session, capability.generation, capability.ticket)
+}
+
+fn remember_releases(released: &mut Vec<CapabilityInfo>, work: &[Work<CapabilityInfo>]) {
+    for item in work {
+        if !released.contains(&item.capability) {
+            released.push(item.capability.clone());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -142,13 +152,7 @@ impl Held {
             }
             return;
         }
-        let fresh: Vec<_> = work
-            .iter()
-            .map(|w| &w.capability)
-            .filter(|c| !self.released.contains(c))
-            .cloned()
-            .collect();
-        self.released.extend(fresh);
+        remember_releases(&mut self.released, work);
     }
 
     fn release_position(&self, capability: &CapabilityInfo) -> Option<usize> {
@@ -209,6 +213,7 @@ impl Held {
         }
         let input = match &sent {
             Sent::Selection(change) => format!("selection {change:?}"),
+            Sent::ReopenedToken(record, _) => format!("reopen {record:?}"),
             other => format!("{other:?}"),
         };
         self.points
@@ -267,25 +272,140 @@ impl Held {
         }
     }
 
-    /// Send an event and, unless it was refused, journal it with what it reached.
-    fn event(&mut self, sent: Sent) -> Result<Answer, String> {
-        let record = match &sent {
-            Sent::Record(record) => record.clone(),
+    fn replay_record(sent: &Sent, released: &[CapabilityInfo]) -> Result<Record, String> {
+        match sent {
+            Sent::Record(record) | Sent::Styled(record, _) => Ok(record.clone()),
             Sent::Reply(n, reply) => {
                 let unknown = format!("the host released no request {n}");
-                let (capability, reply) = (self.released.get(*n).ok_or(unknown)?, reply.clone());
-                let capability = capability.clone();
-                Record::Reply { capability, reply }
+                let capability = released.get(*n).ok_or(unknown)?.clone();
+                Ok(Record::Reply {
+                    capability,
+                    reply: reply.clone(),
+                })
             }
-            Sent::Selection(_) => unreachable!("selection replays without a carrier record"),
-            Sent::Carrier => return Err("recorded carrier answers need scoped replay".into()),
-        };
+            Sent::Selection(_) | Sent::ReopenedToken(..) => {
+                unreachable!("this event has no carrier replay record")
+            }
+            Sent::Carrier => Err("recorded carrier answers need scoped replay".into()),
+        }
+    }
+
+    /// Send an event and, unless it was refused, journal it with what it reached.
+    fn event(&mut self, sent: Sent) -> Result<Answer, String> {
+        let record = Self::replay_record(&sent, &self.released)?;
         let answer = self.send(record);
         if answer.result.as_ref().is_ok_and(Answered::admits_event) {
             let reached = self.reached()?;
             self.publish(sent, reached);
         }
         Ok(answer)
+    }
+
+    fn reopen_in_place(&mut self, n: usize, app: Option<&Path>) -> Result<String, String> {
+        for event in &self.journal[n..] {
+            let path = match event {
+                Sent::Styled(_, file) => file,
+                Sent::Record(Record::SetToken { .. }) | Sent::ReopenedToken(..) => "app.forma",
+                _ => continue,
+            };
+            return Err(format!(
+                "The checkpoint predates the saved edit in {path}; revert that edit before reopening"
+            ));
+        }
+        if let Some(app) = app {
+            if exact_session_host::revision(app)? != self.host.about().design {
+                return Err(
+                    "app.contract or app.forma changed since publication; open a new session"
+                        .into(),
+                );
+            }
+        }
+        let wanted = self.observation(n).clone();
+        let base = self.journal[..n]
+            .iter()
+            .rposition(|sent| matches!(sent, Sent::ReopenedToken(..)));
+        let base_url = base.map(|i| self.observation(i + 1).0.clone());
+        let journal = &self.journal[..n];
+        let points = &self.points[..=n];
+        let checks = self.reads.iter().filter(|(point, _, _)| *point == n);
+        let mut reached_at = Revisions::default();
+        let mut released = vec![];
+        let Launched::InPlace(carrier) = &mut self.host else {
+            unreachable!("the in-place carrier stages its replay");
+        };
+        carrier.replay_checkpoint(&mut |host| {
+            let mut start = 0;
+            let mut current_url = String::new();
+            if let Some((base, url)) = base.zip(base_url.as_ref()) {
+                let Sent::ReopenedToken(_, prior) = &journal[base] else {
+                    unreachable!()
+                };
+                released.extend_from_slice(&self.released[..*prior]);
+                Self::replay_url(host, url)?;
+                let (_, reached) = Self::observe(host)?;
+                remember_releases(&mut released, &reached.1);
+                current_url = reached.0;
+                start = base + 1;
+            }
+            for (i, event) in journal.iter().enumerate().skip(start) {
+                if matches!(
+                    event,
+                    Sent::Selection(_) | Sent::Styled(..) | Sent::Record(Record::SetToken { .. })
+                ) {
+                    if let PointReached::Observed(expected) = &points[i + 1].1 {
+                        if current_url != expected.0 {
+                            Self::replay_url(host, &expected.0)?;
+                            let (_, reached) = Self::observe(host)?;
+                            remember_releases(&mut released, &reached.1);
+                            current_url = reached.0;
+                        }
+                    }
+                }
+                if matches!(event, Sent::Selection(_)) {
+                    continue;
+                }
+                let record = Self::replay_record(event, &released)?;
+                let answer = host.send(record);
+                if !answer.result.as_ref().is_ok_and(Answered::admits_event) {
+                    return Err(format!("Event {i} replays refused: {:?}", answer.result));
+                }
+                let (_, reached) = Self::observe(host)?;
+                remember_releases(&mut released, &reached.1);
+                current_url = reached.0;
+            }
+            let (at, reached) = Self::observe(host)?;
+            reached_at = at;
+            if reached != wanted {
+                return Err(format!(
+                    "The replay reaches {reached:?}, expected {wanted:?}"
+                ));
+            }
+            for (_, test_id, expected) in checks.clone() {
+                match host.send(Record::Texts(test_id.clone())).result {
+                    Ok(Answered::Texts(actual)) if &actual == expected => {}
+                    actual => {
+                        return Err(format!(
+                            "`{test_id}` replays as {actual:?}, expected {expected:?}"
+                        ));
+                    }
+                }
+            }
+            Ok(())
+        })?;
+        self.at = reached_at;
+        self.released = released;
+        self.journal.truncate(n);
+        self.points.truncate(n + 1);
+        self.reads.retain(|(point, _, _)| *point <= n);
+        self.selection.retain(|(point, _)| *point <= n);
+        Ok(wanted.0)
+    }
+
+    fn replay_url(host: &mut dyn Host, url: &str) -> Result<(), String> {
+        match host.send(Record::Open(url.to_owned())).result {
+            Ok(Answered::Opened(Ok(_))) => Ok(()),
+            result => Err(format!("Open the replay at {url}: {result:?}")),
+        }
     }
 
     fn checkpoint(&self, n: usize) -> String {
@@ -390,11 +510,17 @@ impl Held {
         let path = contract::design_path(app);
         let mut staged = None;
         let mut diff = Vec::new();
+        let holder = carrier.edit_holder().clone();
         let mut stage = |before: &str, after: &str| {
             let path = path
                 .as_deref()
                 .ok_or("The app has no selected design. Reopen it after adding one.")?;
-            staged = Some(crate::edit::stage_text(path, before, after)?);
+            staged = Some(crate::edit::stage_text_for(
+                path,
+                before,
+                after,
+                holder.clone(),
+            )?);
             for (old, new) in before.lines().zip(after.lines()) {
                 if old != new {
                     diff.extend([format!("-{old}"), format!("+{new}")]);
@@ -406,12 +532,20 @@ impl Held {
             stage: &mut stage,
             claim: &|| permit.is_none_or(crate::paint_requests::Permit::publish),
         };
-        let taken = carrier.send_token(record.clone(), checked);
+        let mut taken = carrier.send_token(record.clone(), checked);
         if !matches!(taken.result, Ok(Answered::TokenSet(_))) {
             return host_answer(taken).map(Said::Host);
         }
         let stage = staged.expect("a kept design is staged before the carrier sends it");
-        self.accept_kept(stage, record, taken.at)?;
+        let sent = if matches!(
+            taken.result,
+            Ok(Answered::TokenSet(exact_session_host::Applied::Reopen))
+        ) {
+            Sent::ReopenedToken(record, self.released.len())
+        } else {
+            Sent::Record(record)
+        };
+        self.commit_offer(stage, sent, &mut taken)?;
         Ok(Said::Edited {
             diff,
             host: host_answer(taken)?,
@@ -419,21 +553,68 @@ impl Held {
         })
     }
 
-    fn accept_kept(
+    fn commit_offer(
         &mut self,
         stage: crate::edit::Staged,
-        record: Record,
-        at: Revisions,
+        sent: Sent,
+        taken: &mut Answer,
     ) -> Result<(), Refused> {
-        stage
-            .commit()
-            .map_err(|e| Refused::new(Code::Malformed, e))?;
-        self.at = at;
-        // A kept edit changes only the style and provenance records. The
-        // accepted URL and outstanding work remain the checkpoint's own.
-        let reached = PointReached::Prior(self.reached_at(self.journal.len()));
-        self.publish(Sent::Record(record), reached);
+        let Launched::InPlace(carrier) = &mut self.host else {
+            unreachable!("only a kept carrier can offer an edit")
+        };
+        let position = stage.commit().and_then(|committed| {
+            carrier.position(false).map_err(|error| {
+                let error = format!("Read the edit URL and outstanding work: {error}");
+                match committed.restore() {
+                    Ok(()) => error,
+                    Err(restore) => format!("{error}; restore: {restore}"),
+                }
+            })
+        });
+        let frame = match position {
+            Ok(frame) => frame,
+            Err(error) => {
+                let refusal = match carrier.decide_edit(false) {
+                    Ok(_) => error,
+                    Err(reload) => format!("{error}; restore the accepted page: {reload}"),
+                };
+                return Err(Refused::new(Code::EditRefused, refusal));
+            }
+        };
+        self.at = frame.at;
+        self.remember(&frame.work);
+        self.publish(sent, Reached(frame.url, frame.work));
+        taken.at = frame.at;
+        let Launched::InPlace(carrier) = &mut self.host else {
+            unreachable!("only a kept carrier can offer an edit")
+        };
+        let reloaded = carrier.decide_edit(true).map_err(|error| {
+            Refused::new(
+                Code::Busy,
+                format!("The edit was saved. Reload its publication: {error}"),
+            )
+        })?;
+        if let Some(at) = reloaded {
+            self.at = at;
+            taken.edit_reloaded(at);
+        }
         Ok(())
+    }
+
+    fn observe(host: &mut dyn Host) -> Result<(Revisions, Reached), String> {
+        let url = host.send(Record::Url);
+        let Ok(Answered::Url(url)) = url.result else {
+            return Err(format!("Read the edit URL: {:?}", url.result));
+        };
+        let requests = host.send(Record::Requests);
+        let at = requests.at;
+        let Ok(Answered::Requests(work)) = requests.result else {
+            return Err(format!(
+                "Read the edit's outstanding work: {:?}",
+                requests.result
+            ));
+        };
+        Ok((at, Reached(url, work)))
     }
 
     /// A typed edit: checked against the app's source before the host is asked, then sent;
@@ -525,10 +706,15 @@ impl Held {
                         return refused(self.at, crate::edit::compile_refusal(error), range);
                     }
                 };
-                let staged = match crate::edit::stage(&edit) {
+                let staged = match crate::edit::stage_text_for(
+                    &edit.path,
+                    &edit.before,
+                    &edit.after,
+                    carrier.edit_holder().clone(),
+                ) {
                     Ok(staged) => staged,
                     Err(error) => {
-                        return refused(self.at, crate::edit::Refusal::Compile(error), None)
+                        return refused(self.at, crate::edit::Refusal::Compile(error), None);
                     }
                 };
                 let claim = || permit.is_none_or(crate::paint_requests::Permit::publish);
@@ -539,9 +725,14 @@ impl Held {
                     range: crate::authored::Shift::range(&edit.before, edit.at),
                     claim: &claim,
                 };
-                let taken = carrier.send_style(record.clone(), checked);
+                let mut taken = carrier.send_style(record.clone(), checked);
                 if taken.result.as_ref().is_ok_and(Answered::admits_event) {
-                    self.accept_kept(staged, record, taken.at)?;
+                    let file = edit
+                        .path
+                        .strip_prefix(dir)
+                        .unwrap_or(&edit.path)
+                        .to_string_lossy();
+                    self.commit_offer(staged, Sent::Styled(record, file.into_owned()), &mut taken)?;
                 }
                 taken
             } else if let Some(carrier) = self.host.staged() {
@@ -725,7 +916,13 @@ impl Running {
             held.attach_wake(name, self.owner.as_ref());
             self.held.insert(name.into(), held);
         }
-        Ok(self.held.get_mut(name).expect("launched"))
+        let held = self.held.get_mut(name).expect("launched");
+        if let Launched::InPlace(carrier) = &mut held.host {
+            carrier
+                .ready()
+                .map_err(|error| Refused::new(Code::Busy, error))?;
+        }
+        Ok(held)
     }
 
     /// The named host's checkpoint; empty when it is not running.
@@ -747,7 +944,12 @@ impl Running {
         let mut identity = None;
         let result = match query.candidate(current) {
             Some(candidate) => {
-                let answer = held.send(Record::SelectNode(candidate));
+                let record = Record::SelectNode(candidate);
+                let answer = if let Launched::InPlace(carrier) = &mut held.host {
+                    carrier.send(record)
+                } else {
+                    held.send(record)
+                };
                 match answer.result {
                     Ok(Answered::SelectionRead(mut found)) => {
                         if let Ok(found) = &mut found {
@@ -782,7 +984,18 @@ impl Running {
         if result.is_ok() {
             let current = held.selection.last().and_then(|(_, mount)| mount.as_ref());
             if let Some(change) = query.change(identity, current) {
-                let reached = PointReached::Prior(held.reached_at(held.journal.len()));
+                let reached = if let Launched::InPlace(carrier) = &mut held.host {
+                    match carrier.position(matches!(query, Query::Select(_))) {
+                        Ok(frame) => {
+                            held.at = frame.at;
+                            held.remember(&frame.work);
+                            PointReached::Observed(Reached(frame.url, frame.work))
+                        }
+                        Err(error) => return Ok(Said::Selection(Err(error))),
+                    }
+                } else {
+                    PointReached::Prior(held.reached_at(held.journal.len()))
+                };
                 held.publish(Sent::Selection(change.clone()), reached);
                 held.selection.push((held.journal.len(), change));
             }
@@ -875,6 +1088,7 @@ impl Running {
     /// replay does not reach the URL, requests and texts read there.
     pub fn reopen(&mut self, name: &str, id: &str) -> Result<Said, Refused> {
         self.sent += 1;
+        let app = self.app.clone();
         let held = self.get(name)?;
         let message = format!("no checkpoint {id} on `{name}`'s journal");
         let n = (api::parse_checkpoint(id).map(|c| c.0 as usize))
@@ -919,6 +1133,12 @@ impl Running {
                 url,
                 text_verified: first != end,
             });
+        }
+        if matches!(held.host, Launched::InPlace(_)) {
+            return held
+                .reopen_in_place(n, app.as_deref().and_then(Path::parent))
+                .map(Said::Url)
+                .map_err(not);
         }
         let relaunched = held.send(Record::Relaunch).result;
         if !matches!(relaunched, Ok(Answered::Relaunched)) {
@@ -970,7 +1190,7 @@ impl Running {
                             return Err(Refused::new(
                                 Code::Busy,
                                 format!("presented wait on `{name}`: {other:?}"),
-                            ))
+                            ));
                         }
                     }
                 }

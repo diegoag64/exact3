@@ -380,3 +380,226 @@ fn a_refused_input_leaves_the_session_at_its_checkpoint() {
     ));
     assert_eq!(state.checkpoint(), before);
 }
+
+struct EditApp(std::path::PathBuf);
+impl Drop for EditApp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn hostless_edit_app(name: &str) -> (EditApp, State<exact_engine_interim::Interim>) {
+    let path = std::env::temp_dir().join(format!("hostless-{name}-{}", std::process::id()));
+    std::fs::create_dir(&path).unwrap();
+    let temp = EditApp(path);
+    let app = temp.0.canonicalize().unwrap();
+    let entry = app.join("app.contract");
+    std::fs::write(
+        &entry,
+        "component App\n  view\n    text \"A\" testId=\"x\" color=\"note.ink\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("app.forma"),
+        "forma edit\n\ntheme\n  note.ink = #111111  scheme=fixed\n",
+    )
+    .unwrap();
+    let make = move || exact_engine_interim::Interim::new(&entry, 7);
+    let mut state = State::new(make().unwrap(), Box::new(make), Some(&app), String::new());
+    assert!(matches!(
+        state.handle(Op::Open("/".into())).unwrap(),
+        Answer::Opened(Ok(_))
+    ));
+    (temp, state)
+}
+
+fn edit_opacity(value: &str) -> Op {
+    Op::SetStyle {
+        test_id: "x".into(),
+        property: "opacity".into(),
+        value: value.into(),
+    }
+}
+
+#[test]
+fn a_second_hostless_edit_uses_the_externally_saved_preimage() {
+    let (app, mut state) = hostless_edit_app("preimage");
+    let path = app.0.join("app.contract");
+    assert!(matches!(
+        state.handle(edit_opacity("0.8")).unwrap(),
+        Answer::StyleSet(Ok(_))
+    ));
+    let saved = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("\"A\"", "\"B\"");
+    std::fs::write(&path, &saved).unwrap();
+    let Answer::StyleSet(Ok(diff)) = state.handle(edit_opacity("0.7")).unwrap() else {
+        panic!("the second edit must accept the current source");
+    };
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        saved.replace("0.8", "0.7")
+    );
+    assert!(diff.iter().all(|line| line.contains("\"B\"")));
+}
+
+#[test]
+fn a_refused_hostless_style_edit_leaves_the_saved_token_untouched() {
+    use std::os::unix::fs::PermissionsExt;
+    let (app, mut state) = hostless_edit_app("two-files");
+    let source = app.0.join("app.contract");
+    let design = app.0.join("app.forma");
+    let accepted = state
+        .handle(Op::Sync(Question::SetToken {
+            name: "note.ink".into(),
+            value: "#222222".into(),
+        }))
+        .unwrap();
+    assert!(matches!(accepted, Answer::Answered(_)), "{accepted:?}");
+    let before = state.checkpoint();
+    let source_bytes = std::fs::read(&source).unwrap();
+    let design_bytes = std::fs::read(&design).unwrap();
+    assert!(String::from_utf8_lossy(&design_bytes).contains("#222222"));
+    let permissions = std::fs::metadata(&source).unwrap().permissions();
+    std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let refused = state.handle(edit_opacity("0.8")).unwrap();
+    std::fs::set_permissions(&source, permissions).unwrap();
+    assert!(
+        matches!(refused, Answer::StyleSet(Err(ref error)) if error.message.contains("app.contract")),
+        "{refused:?}"
+    );
+    assert_eq!(std::fs::read(&source).unwrap(), source_bytes);
+    assert_eq!(std::fs::read(&design).unwrap(), design_bytes);
+    assert_eq!(state.checkpoint(), before);
+}
+
+#[test]
+fn a_hostless_edit_aborts_if_the_checked_source_changes_during_replay() {
+    let (app, mut state) = hostless_edit_app("late-preimage");
+    let path = app.0.join("app.contract");
+    let external = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("\"A\"", "\"B\"");
+    let saved = external.clone();
+    let source = path.canonicalize().unwrap();
+    state.make = Box::new(move || {
+        std::fs::write(&source, &external).unwrap();
+        exact_engine_interim::Interim::new(&source, 7)
+    });
+    let prior = state.checkpoint();
+    let refused = state.handle(edit_opacity("0.7")).unwrap();
+    assert!(
+        matches!(refused, Answer::StyleSet(Err(ref error)) if error.message.contains("source changed since this edit was checked")),
+        "{refused:?}"
+    );
+    assert_eq!(std::fs::read_to_string(path).unwrap(), saved);
+    assert_eq!(state.checkpoint(), prior);
+}
+
+#[test]
+fn ordering_hostless_style_refuses_an_external_save_after_a_board_edit() {
+    let app = copied("style-after-board");
+    let design = app.join("app.forma");
+    let mut original = std::fs::read_to_string(&design).unwrap();
+    original.push_str("  note.other = #6b7280  scheme=fixed\n");
+    std::fs::write(&design, original).unwrap();
+    let made = app.join("app.contract");
+    let make = move || exact_engine_interim::Interim::new(&made, 7);
+    let mut state = State::new(make().unwrap(), Box::new(make), Some(&app), String::new());
+    state.board_config = Some((
+        app.join(".exact/board"),
+        exact_session_host::Hosts::default(),
+    ));
+    let edited = state
+        .studio(
+            exact_studio::api::Op::Edit {
+                token: "note.ink".into(),
+                value: "#b91c1c".into(),
+            },
+            None,
+        )
+        .unwrap();
+    assert!(matches!(edited, Answer::Studio(Ok(_))), "{edited:?}");
+    let checkpoint = state.checkpoint();
+    let source = app.join("app.contract");
+    let before = std::fs::read(&source).unwrap();
+    let saved = std::fs::read_to_string(&design).unwrap();
+    let external = saved.replace("#6b7280", "#6b7281");
+    assert_ne!(external, saved, "fixture must change another paint value");
+    std::fs::write(&design, &external).unwrap();
+    let answer = state.handle(Op::SetStyle {
+        test_id: "title".into(),
+        property: "opacity".into(),
+        value: "0.5".into(),
+    });
+    let after = state.checkpoint();
+    let source_after = std::fs::read(&source).unwrap();
+    let design_after = std::fs::read_to_string(&design).unwrap();
+    std::fs::remove_dir_all(app).unwrap();
+    assert!(
+        matches!(answer, Ok(Answer::StyleSet(Err(ref refusal))) if refusal.message.contains("app.forma")),
+        "{answer:?}"
+    );
+    assert_eq!(after, checkpoint);
+    assert_eq!(source_after, before);
+    assert_eq!(design_after, external);
+}
+
+#[test]
+fn awaited_hostless_reopen_reports_the_two_file_write_gap() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let app = copied("two-file-reopen");
+    let source = app.join("app.contract");
+    let design = app.join("app.forma");
+    let opened_design = std::fs::read(&design).unwrap();
+    let entry = source.clone();
+    let make = move || exact_engine_interim::Interim::new(&entry, 7);
+    let mut state = State::new(make().unwrap(), Box::new(make), Some(&app), String::new());
+    state.handle(Op::Open("/".into())).unwrap();
+    let checkpoint = state.checkpoint();
+    let token = state
+        .handle(Op::Sync(Question::SetToken {
+            name: "note.ink".into(),
+            value: "#b91c1c".into(),
+        }))
+        .unwrap();
+    assert!(matches!(token, Answer::Answered(_)), "{token:?}");
+    let typed = state
+        .handle(Op::SetStyle {
+            test_id: "title".into(),
+            property: "opacity".into(),
+            value: "0.5".into(),
+        })
+        .unwrap();
+    assert!(matches!(typed, Answer::StyleSet(Ok(_))), "{typed:?}");
+    let edited = state.checkpoint();
+    let saved_source = std::fs::read(&source).unwrap();
+    let saved_design = std::fs::read(&design).unwrap();
+    assert_ne!(saved_design, opened_design);
+
+    std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o444)).unwrap();
+    if std::fs::OpenOptions::new()
+        .write(true)
+        .open(&source)
+        .is_ok()
+    {
+        std::fs::remove_dir_all(app).unwrap();
+        eprintln!(
+            "This account can write read-only files. The two-file reopen needs a denied write."
+        );
+        return;
+    }
+    let refused = state.handle(Op::Reopen(checkpoint));
+    let after_source = std::fs::read(&source).unwrap();
+    let after_design = std::fs::read(&design).unwrap();
+    std::fs::remove_dir_all(app).unwrap();
+    assert!(
+        matches!(refused, Err(ref refusal) if refusal.code == Code::NotReproduced),
+        "{refused:?}"
+    );
+    assert_eq!(state.checkpoint(), edited);
+    assert_eq!(after_source, saved_source);
+    assert_eq!(after_design, opened_design);
+    eprintln!("Awaited two-file reopen: the design was restored before the source write refused.");
+}

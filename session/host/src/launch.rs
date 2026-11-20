@@ -19,9 +19,19 @@ pub trait StagedStyle: Host {
 
 /// The in-place carrier receives the exact source and compilation the session checked.
 pub trait InPlaceStyle: Host {
+    fn edit_holder(&self) -> &crate::lease::Holder;
     fn send_style(&mut self, record: Record, source: CheckedStyle<'_>) -> Answer;
     fn send_token(&mut self, record: Record, checked: CheckedToken<'_>) -> Answer;
+    /// Complete any pending recovery before preparing another edit.
+    fn ready(&mut self) -> Result<(), String>;
+    /// Settle the offer and report the presentation if settlement reloaded the page.
+    fn decide_edit(&mut self, accept: bool) -> Result<Option<Revisions>, String>;
+    /// Read one frame, matching the pending offer or the preceding selection when requested.
+    fn position(&mut self, selection: bool) -> Result<Reopened, String>;
+    fn replay_checkpoint(&mut self, replay: &mut ReplayHost<'_>) -> Result<(), String>;
 }
+
+pub type ReplayHost<'a> = dyn FnMut(&mut dyn Host) -> Result<(), String> + 'a;
 
 pub struct CheckedStyle<'a> {
     pub before: &'a str,
@@ -79,6 +89,7 @@ pub struct ReplayCheck<'a> {
     pub texts: &'a [(usize, String, Vec<String>)],
 }
 
+#[derive(serde::Deserialize)]
 pub struct Reopened {
     pub at: Revisions,
     pub url: String,

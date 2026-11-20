@@ -54,7 +54,9 @@ fn record_html(app: &Path, file: &str, name: &str, development: bool) {
 }
 
 fn constant(value: &str) -> String {
-    format!("component Shadow\n  view\n    button box-shadow=\"{value}\" testId=\"shadow\"\n      text \"Shadow\"\n")
+    format!(
+        "component Shadow\n  view\n    button box-shadow=\"{value}\" testId=\"shadow\"\n      text \"Shadow\"\n"
+    )
 }
 const DEAD_SHADOW: &str = r#"component Shadow
   state changed = false
@@ -208,7 +210,9 @@ fn shadow_scheme_publications() {
 }
 
 fn shadow_routes() -> String {
-    format!("routes nav\n  home \"/\" render=build\n  shadow \"/shadow\" render=build\ncomponent App\n  view\n    column\n      if top(nav).name == \"shadow\"\n        button box-shadow=\"{FIRST}\"\n          text \"Shadow\"\n      else\n        text \"Plain\"\n")
+    format!(
+        "routes nav\n  home \"/\" render=build\n  shadow \"/shadow\" render=build\ncomponent App\n  view\n    column\n      if top(nav).name == \"shadow\"\n        button box-shadow=\"{FIRST}\"\n          text \"Shadow\"\n      else\n        text \"Plain\"\n"
+    )
 }
 
 #[test]
@@ -225,11 +229,18 @@ fn source_shadow_edit_prepares_the_candidate_document_scheme() {
     let source = constant("shadow.rest");
     fs::write(app.path().join("app.contract"), &source).unwrap();
     let host = exact_static_web::Design::read(app.path()).unwrap();
-    assert!(host.prepare("ink", "#224466").is_ok());
+    assert!(host.prepare_token_edit("ink", "#224466").is_ok());
 
-    let token = host.prepare("ink", "light-dark(#555555, #aaaaaa)").err();
+    let token = host
+        .prepare_token_edit("ink", "light-dark(#555555, #aaaaaa)")
+        .err();
     let source_edit = host.prepare_source(&constant(FIRST)).unwrap();
-    assert_eq!(token.as_deref(), Some("ink: editing this token changes the document scheme for a paired box-shadow; rebuild the page"));
+    assert_eq!(
+        token.as_deref(),
+        Some(
+            "ink: editing this token changes the document scheme for a paired box-shadow; rebuild the page"
+        )
+    );
     assert!(source_edit["edit_css"]
         .as_str()
         .unwrap()
@@ -271,12 +282,14 @@ fn token_edit_that_changes_live_shadow_alternatives_requires_rebuild() {
         "shadow.raised",
     );
     fs::write(app.path().join("app.contract"), source).unwrap();
-    let mut host = exact_static_web::Design::read(app.path()).unwrap();
-    let (draft, _) = host.prepare("spare", "#222222").unwrap();
-    assert!(draft.contains("spare = #222222"));
-    assert!(host.accept(None).is_err());
+    let host = exact_static_web::Design::read(app.path()).unwrap();
+    let draft = host.prepare_token_edit("spare", "#222222").unwrap();
+    assert!(draft.design().contains("spare = #222222"));
     drop(draft);
-    let reason = host.prepare("ink", "#224466").unwrap_err();
+    let reason = host
+        .prepare_token_edit("ink", "#224466")
+        .err()
+        .expect("the token edit must refuse");
     assert_eq!(
         reason,
         "ink: editing this token changes a live box-shadow; rebuild the page"
@@ -285,8 +298,8 @@ fn token_edit_that_changes_live_shadow_alternatives_requires_rebuild() {
         fs::read_to_string(app.path().join("app.forma")).unwrap(),
         design
     );
-    let (accepted, _) = host.prepare("ink", "#555555").unwrap();
-    assert!(accepted.contains("spare = #111111"));
+    let accepted = host.prepare_token_edit("ink", "#555555").unwrap();
+    assert!(accepted.design().contains("spare = #111111"));
 }
 
 fn build_routes(source: &str) -> String {
@@ -449,7 +462,9 @@ fn shadow_does_not_admit_other_paint_shapes() {
 #[test]
 fn shadow_cost_publications() {
     for size in [8, 64] {
-        let source = format!("component Shadow\n  state changed = false\n  action change\n    changed = not changed\n  view\n    column\n      button box-shadow=(changed ? \"3px -1px 4px 2px light-dark(#224466, #aaccee)\" : \"{FIRST}\") press=change testId=\"shadow\"\n        text \"Change shadow\"\n      for value in range({size}) key=value\n        text \"Retained\" testId=\"retained\"\n");
+        let source = format!(
+            "component Shadow\n  state changed = false\n  action change\n    changed = not changed\n  view\n    column\n      button box-shadow=(changed ? \"3px -1px 4px 2px light-dark(#224466, #aaccee)\" : \"{FIRST}\") press=change testId=\"shadow\"\n        text \"Change shadow\"\n      for value in range({size}) key=value\n        text \"Retained\" testId=\"retained\"\n"
+        );
         for development in [false, true] {
             let (_, result) = publish(&format!("rows-{size}"), &source, development);
             assert_eq!(result.exit_code, 0, "{:?}", result.findings);
@@ -596,7 +611,9 @@ fn shadow_only_selects_local_transaction() {
 
 #[test]
 fn shadow_refused_turn_keeps_the_accepted_style() {
-    let source = format!("component Shadow\n  state changed = false\n  state amount = 1\n  state zero = 0\n  action change\n    changed = true\n  action refuse\n    changed = true\n    amount = amount / zero\n  view\n    column\n      button box-shadow=(changed ? \"3px -1px 4px 2px light-dark(#224466, #aaccee)\" : \"{FIRST}\") press=change testId=\"shadow\"\n        text \"Change\"\n      button press=refuse testId=\"refuse\"\n        text \"Refuse\"\n      text `${{amount}}` testId=\"amount\"\n");
+    let source = format!(
+        "component Shadow\n  state changed = false\n  state amount = 1\n  state zero = 0\n  action change\n    changed = true\n  action refuse\n    changed = true\n    amount = amount / zero\n  view\n    column\n      button box-shadow=(changed ? \"3px -1px 4px 2px light-dark(#224466, #aaccee)\" : \"{FIRST}\") press=change testId=\"shadow\"\n        text \"Change\"\n      button press=refuse testId=\"refuse\"\n        text \"Refuse\"\n      text `${{amount}}` testId=\"amount\"\n"
+    );
     let mut runner = exact_runner::Runner::boot(
         contract::compile(&source).unwrap(),
         (),

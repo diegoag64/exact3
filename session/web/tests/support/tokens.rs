@@ -345,8 +345,9 @@ fn title(running: &mut Running) -> Value {
 }
 
 /// A typed edit applied in place presents what a page rebuilt on the edited source does, on
-/// every computed property of every node, and keeps the state and the typed draft. Each seed
-/// is refused: a page that drifts from the rebuilt one, and one that reloads and says kept.
+/// every computed property of every node, and keeps the state and typed draft. A drifting
+/// page fails that comparison. A departed offer refuses, and bypassing the guard reloads
+/// the accepted source and reports that the page reopened.
 #[test]
 fn an_in_place_typed_edit_matches_a_rebuilt_publication_and_refuses_each_seed() {
     let scratch = tempfile::tempdir().unwrap();
@@ -385,12 +386,13 @@ fn an_in_place_typed_edit_matches_a_rebuilt_publication_and_refuses_each_seed() 
             assert!(
                 matches!(
                     answer.result,
-                    Ok(Answered::StyleSet(exact_session_host::Applied::Kept))
+                    Ok(Answered::StyleSet(exact_session_host::Applied::Reopen))
                 ),
-                "the seed acknowledges the replaced document: {answer:?}"
+                "the replaced document requires recovery: {answer:?}"
             );
             assert_ne!(state(&mut running), before);
-            eprintln!("the receipt guard seed accepted kept with a different document's frame");
+            assert_eq!(gap(&mut running.host), "16px");
+            eprintln!("The frame guard seed must recover from the unacknowledged write.");
             continue;
         }
         assert!(

@@ -90,7 +90,9 @@ impl Sources {
             };
             if let Some(previous) = files.get(&name) {
                 if previous.path != file.path {
-                    return Err(format!("{name}: two sources have this public name; give their packages distinct names"));
+                    return Err(format!(
+                        "{name}: two sources have this public name; give their packages distinct names"
+                    ));
                 }
             }
             files.insert(name, file);
@@ -190,6 +192,31 @@ impl Sources {
         self.files
             .insert(name.into(), File::new(path, text.as_bytes()));
         self.revision = Self::graph_revision(&self.files);
+    }
+
+    pub fn check_files(&self, written: Option<(&str, &str)>) -> Result<(), String> {
+        for (name, file) in &self.files {
+            if !is_contract(&file.path) && file.path.extension().is_none_or(|ext| ext != "forma") {
+                continue;
+            }
+            let expected = written
+                .filter(|(changed, _)| *changed == name)
+                .map(|(_, text)| text)
+                .or(file.text.as_deref());
+            let bytes = std::fs::read(&file.path).map_err(|error| {
+                format!("{name}: {error}; restore this source before editing or reopening")
+            })?;
+            let same = match expected {
+                Some(text) => bytes == text.as_bytes(),
+                None => exact_session_host::revision_of(&[], &bytes) == file.revision,
+            };
+            if !same {
+                return Err(format!(
+                    "{name} changed since the page was published; reopen it before editing"
+                ));
+            }
+        }
+        Ok(())
     }
 
     pub fn verify(&self, revision: &str, file: &str) -> Result<(), String> {

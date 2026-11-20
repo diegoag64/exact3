@@ -404,10 +404,14 @@ component App
     let input = conditional.join("app.forma");
     let before = include_str!("../../apps/notes/app.forma");
     fs::write(&input, before).unwrap();
-    let (after, table) = Design::read(&conditional)
+    let checked = Design::read(&conditional)
         .unwrap()
-        .prepare("note.ink", "#B91C1C")
+        .prepare_token_edit("note.ink", "#B91C1C")
         .unwrap();
+    assert!(checked.requires_reopen());
+    let after = checked.design().to_owned();
+    let mut table = checked.table;
+    table["reopen"] = true.into();
     publications(
         &conditional,
         &dest.join("conditional-token"),

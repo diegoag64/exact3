@@ -43,8 +43,10 @@ impl Running {
       if(e.isTrusted&&(kind!=='click'||e.target.closest('button')))self.witness++;
     },true);
     navigation.addEventListener('navigate',e=>{if(e.isTrusted&&e.navigationType==='traverse'&&e.destination.index<navigation.currentEntry.index)self.witness++;});`});"#);
-        source = source.replace("      emit({at,result:{Ok:result}});", r#"      writeFileSync(join(dir,'witness.json'),JSON.stringify(booted&&!closing?await evaluate('self.witness'):0));
-      emit({at,result:{Ok:result}});"#);
+        let reply = "      emit({at,result:{Ok:result},offer:awaitingEdit?.id,offer_url});";
+        assert_eq!(source.matches(reply).count(), 1);
+        source = source.replace(reply, &format!(r#"      writeFileSync(join(dir,'witness.json'),JSON.stringify(booted&&!closing?await evaluate('self.witness'):0));
+{reply}"#));
         std::fs::write(scratch.path().join("witness.json"), "0").unwrap();
         match seed {
             "direct-input" | "false-platform" => source = source.replace(
@@ -59,10 +61,11 @@ impl Running {
                 source = source.replace("if(browser)await quitBrowser(browser,cdp,exited,{kill:()=>browser.kill('SIGKILL')});", "");
                 source = source.replace("if(closing)break;", "if(closing&&JSON.parse(line)==='close'){closing=false;continue;}if(closing)break;");
             }
-            "stale-revisions" => source = source.replace(
-                "emit({at,result:{Ok:result}});",
-                "if(JSON.parse(line)==='revisions')at={applied:0,presented:0};emit({at,result:{Ok:result}});",
-            ),
+            "stale-revisions" => {
+                assert_eq!(source.matches(reply).count(), 1);
+                source = source.replace(reply, &format!("      if(record==='revisions')at={{applied:0,presented:0}};
+{reply}"));
+            }
             "edit-drift" => source = source.replace("return {token_set:'kept'};", "await evaluate(`${surface}.node('title-1').style.color='#000000'`);return {token_set:'kept'};"),
             "reload-kept" | "style-reload" | "style-reload-unchecked" => {
                 let anchor = if seed == "reload-kept" { "return {token_set:'kept'};" } else { "return {style_set:'kept'};" };
@@ -114,9 +117,9 @@ impl Running {
             source = source.replace("if(op!=='back'&&(!frame.input?.[kind]?.trusted||frame.input[kind].serial<=before))", "if(false)");
         }
         if seed == "delayed-body-unsafe" {
-            let anchor = "const ready=`location.href===${JSON.stringify(destination)}&&!!document.body?.sessionHost`;";
+            let anchor = "&&!!document.body?.sessionHost";
             assert_eq!(source.matches(anchor).count(), 1);
-            source = source.replace(anchor, "const ready=`!!${surface}`;");
+            source = source.replace(anchor, "&&!!${surface}");
         }
         let helper = scratch.path().join("helper.mjs");
         std::fs::write(&helper, source).unwrap();
@@ -275,7 +278,7 @@ impl Running {
         }
         let answer = self
             .host
-            .exchange(&Record::Close, Candidate::Replay)
+            .exchange(&Record::Close, Candidate::Replay, false)
             .unwrap();
         assert!(matches!(answer.result, Ok(Answered::Closed)));
         if alive(self.resources["browser"].as_u64().unwrap()) {
@@ -606,7 +609,10 @@ fn input_admission_refuses_the_hidden_control_seed() {
             let Answered::Texts(texts) = texts else {
                 panic!("unexpected text answer: {texts:?}");
             };
-            eprintln!("input rows={rows} seed={seed:?} lookups={lookups} trusted_events={events} time={:?}",start.elapsed());
+            eprintln!(
+                "input rows={rows} seed={seed:?} lookups={lookups} trusted_events={events} time={:?}",
+                start.elapsed()
+            );
             assert_eq!(lookups, 1);
             if seed.is_empty() {
                 assert_eq!(answer.result.unwrap_err().id, "session.refused");
@@ -623,3 +629,6 @@ fn input_admission_refuses_the_hidden_control_seed() {
         }
     }
 }
+
+#[path = "transactions.rs"]
+mod transactions;

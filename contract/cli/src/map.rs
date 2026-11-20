@@ -64,6 +64,22 @@ impl SourceMap {
         Self { sites, sources }
     }
 
+    /// The source files and their bytes as the compiler read them, in load order.
+    pub fn compiled_sources(&self) -> impl Iterator<Item = (&std::path::Path, &str)> {
+        self.sources
+            .paths()
+            .iter()
+            .zip(&self.sources.texts)
+            .map(|(path, text)| (path.as_path(), text.as_ref()))
+    }
+
+    /// The selected application design, when one is compiled.
+    pub fn compiled_design(&self) -> Option<&std::path::Path> {
+        self.sources
+            .app_design_source
+            .map(|id| self.sources.paths()[id].as_path())
+    }
+
     /// Checked argument types of a surface call in this compilation's plan.
     pub fn surface_signature(
         &self,

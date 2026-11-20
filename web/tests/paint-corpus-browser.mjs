@@ -26,7 +26,7 @@ const server = Bun.serve({
 });
 const browser = await cdpBrowser();
 
-function readPage(target, property, development) {
+function readPage(target, property, development, omittedStyle) {
   const excluded = new Set(['SCRIPT','STYLE','TEMPLATE','LINK']);
   const nodes = [...document.querySelectorAll('body,body *')].filter(node => !excluded.has(node.tagName));
   const text = node => [...node.childNodes].filter(child => child.nodeType === Node.TEXT_NODE).map(child => child.data);
@@ -50,6 +50,11 @@ function readPage(target, property, development) {
     for (const [i, node] of [...document.querySelectorAll('body [data-site]')].entries()) {
       const id = node.dataset.testid;
       provenance.push([id, host.styleTrace(String(i), trace), id ? host.inspect(id) : null]);
+    }
+    if (omittedStyle) {
+      const ink = host.styleTrace(target, 'text_color');
+      if (!ink.some(row => row.value === '#123456ff')) throw Error('the omitted colour does not inherit from its parent');
+      provenance.push(ink);
     }
   }
   return { contents, styles, targetPaint, provenance, frame: host?.frame().at };
@@ -91,7 +96,7 @@ async function snapshot(fixture, name, url, { cold = false, edit, full = false, 
       assert.equal(result.Ok, later, `late route ${later}`);
       await settle();
     }
-    const values = await evaluate(`(${readPage})(${JSON.stringify(fixture.target)},${JSON.stringify(fixture.property)},${development})`);
+    const values = await evaluate(`(${readPage})(${JSON.stringify(fixture.target)},${JSON.stringify(fixture.property)},${development},${fixture.id === 'omitted-style'})`);
     assert(values.contents.length > 1, `${name} ${url} renders elements`);
     return values;
   } finally {

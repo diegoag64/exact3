@@ -912,24 +912,34 @@ pub(crate) fn compile_refusal(error: contract::CompileError) -> Refusal {
 
 /// Publish the checked bytes atomically. One writer can stage beside a source at a time.
 pub(crate) fn commit(edit: &Edit) -> Result<(), String> {
-    stage(edit)?.commit()
+    stage(edit)?.commit().map(drop)
 }
 
 pub(crate) struct Staged {
     path: PathBuf,
     before: String,
     temporary: PathBuf,
+    after: String,
     committed: bool,
+    claim: Option<exact_session_host::lease::Claim>,
 }
 
 impl Staged {
-    pub fn commit(mut self) -> Result<(), String> {
+    pub fn commit(mut self) -> Result<Self, String> {
         let result = (|| {
             self.check_preimage()?;
             fs::rename(&self.temporary, &self.path)
         })();
         self.committed = result.is_ok();
-        result.map_err(|error| file_error(&self.path, error))
+        result.map_err(|error| file_error(&self.path, error))?;
+        drop(self.claim.take());
+        Ok(self)
+    }
+
+    pub fn restore(self) -> Result<(), String> {
+        stage_text(&self.path, &self.after, &self.before)?
+            .commit()
+            .map(drop)
     }
 
     fn check_preimage(&self) -> io::Result<()> {
@@ -955,6 +965,17 @@ pub(crate) fn stage(edit: &Edit) -> Result<Staged, String> {
 }
 
 pub(crate) fn stage_text(path: &Path, before: &str, after: &str) -> Result<Staged, String> {
+    let session = format!("writer-{}", std::process::id());
+    let holder = exact_session_host::lease::Holder::current(&session, path)?;
+    stage_text_for(path, before, after, holder)
+}
+
+pub(crate) fn stage_text_for(
+    path: &Path,
+    before: &str,
+    after: &str,
+    holder: exact_session_host::lease::Holder,
+) -> Result<Staged, String> {
     let failed = |error| file_error(path, error);
     let metadata = fs::symlink_metadata(path).map_err(failed)?;
     if !metadata.is_file() {
@@ -964,6 +985,14 @@ pub(crate) fn stage_text(path: &Path, before: &str, after: &str) -> Result<Stage
     }
     OpenOptions::new().write(true).open(path).map_err(failed)?;
     let temporary = path.with_added_extension("edit");
+    let canonical = path.canonicalize().map_err(failed)?;
+    let registry = exact_session_host::lease::Registry::machine()?;
+    let claim = registry.claim(&format!("edit:{}", canonical.display()), holder, None)?;
+    match fs::remove_file(&temporary) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(file_error(&temporary, error)),
+    }
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -972,8 +1001,10 @@ pub(crate) fn stage_text(path: &Path, before: &str, after: &str) -> Result<Stage
     let staged = Staged {
         path: path.into(),
         before: before.into(),
+        after: after.into(),
         temporary,
         committed: false,
+        claim: Some(claim),
     };
     file.set_permissions(metadata.permissions())
         .map_err(failed)?;

@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use std::path::Path;
 
 /// Check and publish a host's token edit with the same fold inputs as the CLI.
-/// A refused running plan restores the design file before returning the refusal.
+/// A scoped design replay edits its staged text. A refused disk edit restores its preimage.
 pub fn edit_design_token(
     app: &Path,
     name: &str,
@@ -25,27 +25,40 @@ pub fn edit_design_token(
     if params.failed {
         return Err("the app did not load; repair it before editing its design".into());
     }
-    exact_forma::set_token_file_with(
-        &path,
-        name,
-        value,
-        &contract_lower::forma_vocab(),
-        &params.folds(&path.to_string_lossy()),
-        |before, edit| {
-            let (plan, map) = crate::with_design_text(&path, edit.edited.text.clone(), || {
-                crate::compile_path_mapped(app)
-            })
-            .map_err(|e| e.to_string())?;
-            exact_forma::write_file(&path, before, &edit.edited.text)?;
-            if let Err(error) = publish(plan, map) {
-                exact_forma::write_file(&path, &edit.edited.text, before).map_err(|restore| {
-                    format!("{error}; restoring the design failed: {restore}")
-                })?;
-                return Err(error);
-            }
-            Ok(())
-        },
-    )
+    let vocab = contract_lower::forma_vocab();
+    let folds = params.folds(&path.to_string_lossy());
+    let checked = |text: &str| {
+        crate::with_design_text(&path, text.into(), || crate::compile_path_mapped(app))
+            .map_err(|error| error.to_string())
+    };
+    if let Some(before) = crate::sources::design_text(&path) {
+        let op = exact_forma::Op::SetToken {
+            name: name.into(),
+            value: value.into(),
+            when: vec![],
+            at: None,
+            comment: None,
+        };
+        let edited = exact_forma::apply_all_with(&before, &[op], &vocab, &folds)
+            .map_err(|errors| format!("{errors:?}"))?;
+        let (plan, map) = checked(&edited.text)?;
+        publish(plan, map)?;
+        crate::sources::advance_design_text(&path, edited.text.clone());
+        return Ok(exact_forma::FileEdit {
+            edited,
+            diff: String::new(),
+        });
+    }
+    exact_forma::set_token_file_with(&path, name, value, &vocab, &folds, |before, edit| {
+        let (plan, map) = checked(&edit.edited.text)?;
+        exact_forma::write_file(&path, before, &edit.edited.text)?;
+        if let Err(error) = publish(plan, map) {
+            exact_forma::write_file(&path, &edit.edited.text, before)
+                .map_err(|restore| format!("{error}; restoring the design failed: {restore}"))?;
+            return Err(error);
+        }
+        Ok(())
+    })
     .map_err(|e: exact_forma::FileError<String>| format!("{e:?}"))
 }
 
@@ -119,7 +132,9 @@ impl AppParams {
 pub fn params_of(app_contract: &Path) -> AppParams {
     // None when it has no Contract; one there that can't be read is a load that failed (its
     // packages unknown: the server writes no package-looking file, LLP 1121 D11).
-    let src = match std::fs::read_to_string(app_contract) {
+    let src = match crate::sources::contract_text(app_contract)
+        .map_or_else(|| std::fs::read_to_string(app_contract), Ok)
+    {
         Ok(src) => src,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return AppParams::default(),
         Err(_) => {

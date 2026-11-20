@@ -16,14 +16,87 @@ pub(crate) fn retained(flat: bool) -> String {
     )
 }
 
-#[derive(PartialEq, Eq)]
-pub(crate) struct EditScript {
-    pub viewport: String,
-    pub viewport_meta: String,
-    pub startup: String,
-    pub rows: String,
-    pub activation: String,
-    pub tab_keys: Option<bool>,
+type StoredScripts = BTreeMap<String, ([String; 5], Option<bool>)>;
+
+#[derive(Clone)]
+pub(crate) enum EditScripts {
+    Store(Arc<StoredScripts>),
+    Compare {
+        installed: Arc<StoredScripts>,
+        seen: BTreeMap<String, bool>,
+        bytes: usize,
+    },
+}
+
+impl Default for EditScripts {
+    fn default() -> Self {
+        Self::Store(Arc::default())
+    }
+}
+
+impl EditScripts {
+    pub fn route(&mut self, file: &str, parts: [&str; 5], tab_keys: Option<bool>) {
+        match self {
+            Self::Store(scripts) => {
+                Arc::make_mut(scripts).insert(file.into(), (parts.map(str::to_owned), tab_keys));
+            }
+            Self::Compare {
+                installed,
+                seen,
+                bytes,
+            } => {
+                let same = installed.get(file).is_some_and(|(old, keys)| {
+                    old.iter().zip(parts).all(|(old, part)| old == part) && *keys == tab_keys
+                });
+                seen.insert(file.into(), same);
+                *bytes += parts.iter().map(|part| part.len()).sum::<usize>();
+            }
+        }
+    }
+
+    fn against(&self) -> Self {
+        let Self::Store(installed) = self else {
+            unreachable!("an installed shape holds its scripts");
+        };
+        Self::Compare {
+            installed: installed.clone(),
+            seen: BTreeMap::new(),
+            bytes: 0,
+        }
+    }
+
+    fn matches(&self, candidate: &Self) -> bool {
+        match (self, candidate) {
+            (Self::Store(installed), Self::Store(candidate)) => installed == candidate,
+            (
+                Self::Store(installed),
+                Self::Compare {
+                    installed: baseline,
+                    seen,
+                    ..
+                },
+            ) => {
+                Arc::ptr_eq(installed, baseline)
+                    && seen.len() == installed.len()
+                    && seen.values().all(|same| *same)
+            }
+            _ => false,
+        }
+    }
+
+    fn work(&self) -> (usize, usize, usize) {
+        match self {
+            Self::Store(scripts) => {
+                let bytes = scripts
+                    .values()
+                    .flat_map(|(parts, _)| parts)
+                    .map(String::len)
+                    .sum();
+                (scripts.len(), bytes, bytes)
+            }
+            Self::Compare { seen, bytes, .. } => (seen.len(), *bytes, 0),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -31,17 +104,24 @@ struct Shape {
     shadow: Arc<crate::census::ShadowEdit>,
     mode_css: BTreeMap<String, String>,
     sheets: BTreeMap<String, String>,
-    scripts: Arc<BTreeMap<String, EditScript>>,
+    scripts: EditScripts,
     paired_documents: std::collections::BTreeSet<String>,
     environment: String,
     has_omitted_styles: bool,
 }
 
 impl Shape {
+    fn installed(mut self) -> Self {
+        if let EditScripts::Compare { installed, .. } = self.scripts {
+            self.scripts = EditScripts::Store(installed);
+        }
+        self
+    }
+
     fn same_scripts(&self, other: &Self) -> bool {
         self.environment == other.environment
             && self.mode_css == other.mode_css
-            && self.scripts == other.scripts
+            && self.scripts.matches(&other.scripts)
     }
 
     fn sheet_change(&self, candidate: &Self) -> Result<Option<String>, String> {
@@ -94,6 +174,7 @@ pub struct Design {
     shape: Option<Arc<Shape>>,
     launched_shape: Option<Arc<Shape>>,
     revision: Arc<()>,
+    assets: Option<Arc<crate::assets::Cache>>,
     paint: Option<Arc<crate::paint_edit::Publication>>,
     launched_paint: Option<Arc<crate::paint_edit::Publication>>,
     #[cfg(test)]
@@ -110,6 +191,7 @@ pub struct SourceEdit {
     source: String,
     imported: Arc<BTreeMap<PathBuf, String>>,
     shape: Option<Arc<Shape>>,
+    assets: Option<Arc<crate::assets::Cache>>,
     paint: crate::paint_edit::Update,
     base: Arc<()>,
     #[cfg(test)]
@@ -119,11 +201,23 @@ pub struct SourceEdit {
 pub struct TokenEdit {
     pub table: serde_json::Value,
     pub design: String,
+    reopen: bool,
     shape: Option<Arc<Shape>>,
+    assets: Option<Arc<crate::assets::Cache>>,
     paint: crate::paint_edit::Update,
     base: Arc<()>,
     #[cfg(test)]
     fallback: Option<&'static str>,
+}
+
+impl TokenEdit {
+    pub fn design(&self) -> &str {
+        &self.design
+    }
+
+    pub fn requires_reopen(&self) -> bool {
+        self.reopen
+    }
 }
 
 impl Design {
@@ -184,11 +278,64 @@ impl Design {
             shape: None,
             launched_shape: None,
             revision: Arc::new(()),
+            assets: None,
             paint: None,
             launched_paint: None,
             #[cfg(test)]
             seed: Default::default(),
         }
+    }
+    /// Recompile the source and design from the last launch in an isolated publication.
+    pub fn launch_copy(&self) -> Self {
+        Self {
+            fragment: self.fragment.clone(),
+            selection: self.selection,
+            assets: self.assets.clone(),
+            ..Self::from_sources(
+                self.app.clone(),
+                self.launched.1.clone(),
+                self.design_path.clone(),
+                self.launched.0.clone(),
+                self.launched_imported.clone(),
+            )
+        }
+    }
+
+    /// Rebuild a refused document from the edits this session accepted.
+    pub fn accepted_copy(&self) -> Self {
+        Self {
+            fragment: self.fragment.clone(),
+            selection: self.selection,
+            assets: self.assets.clone(),
+            ..Self::from_sources(
+                self.app.clone(),
+                self.source.clone(),
+                self.design_path.clone(),
+                self.current.clone(),
+                self.imported.clone(),
+            )
+        }
+    }
+
+    /// Prepare a fresh page with the token edit's checked inputs.
+    pub fn replacement(&self, checked: &TokenEdit) -> Result<Self, String> {
+        if !checked.reopen || !Arc::ptr_eq(&checked.base, &self.revision) {
+            return Err(
+                "The replacement needs the current checked token edit; prepare it again".into(),
+            );
+        }
+        Ok(Self {
+            fragment: self.fragment.clone(),
+            selection: self.selection,
+            assets: checked.assets.clone(),
+            ..Self::from_sources(
+                self.app.clone(),
+                self.source.clone(),
+                self.design_path.clone(),
+                checked.design.clone(),
+                self.imported.clone(),
+            )
+        })
     }
     /// The resident browser's development publication admits session selection.
     pub fn read_session(
@@ -214,6 +361,7 @@ impl Design {
     pub fn publish(&mut self, out: &Path) -> exact_op::Envelope {
         let mut census = crate::census::Census::design();
         census.edit_only = false;
+        census.asset_cache.clone_from(&self.assets);
         census.session_selection = self.selection;
         census.paint = Some(crate::paint_edit::Preparation {
             install_ranges: true,
@@ -225,7 +373,7 @@ impl Design {
             &self.current,
             &self.source,
             &self.imported,
-            |inputs| {
+            || {
                 crate::build_for(
                     &crate::Build {
                         app: self.app.clone(),
@@ -237,11 +385,11 @@ impl Design {
                     crate::ColdEntries::Automatic,
                     crate::drawing::Transport::Worker,
                     &mut census,
-                    Some(inputs),
                 )
             },
         );
         if result.exit_code == 0 {
+            self.assets = census.asset_cache.take();
             self.launched.0.clone_from(&self.current);
             self.launched.1.clone_from(&self.source);
             self.launched_imported.clone_from(&self.imported);
@@ -272,19 +420,25 @@ impl Design {
     ) -> Result<TokenEdit, String> {
         edit_tokens(self, name, value, range)
     }
+    /// Adopt the checked token after the document has taken its table.
+    ///
+    /// ```compile_fail
+    /// use exact_static_web::Design;
+    /// fn bypass_revision(design: &mut Design, text: String) {
+    ///     design.accept(Some(text)).unwrap();
+    /// }
+    /// ```
     pub fn accept_token_edit(&mut self, checked: TokenEdit) -> Result<(), String> {
+        if checked.reopen {
+            return Err("This checked token edit requires opening its replacement".into());
+        }
         self.advance(&checked.base)?;
+        self.assets = checked.assets;
         self.current = checked.design;
         if let Some(shape) = checked.shape {
             self.shape = Some(shape);
         }
         checked.paint.apply(&mut self.paint);
-        Ok(())
-    }
-    pub fn accept(&mut self, checked: Option<String>) -> Result<(), String> {
-        self.current = checked.ok_or("The edit has no checked design; retry the edit")?;
-        self.paint = None;
-        self.revision = Arc::new(());
         Ok(())
     }
     /// The design selected when the running page was built.
@@ -354,6 +508,24 @@ impl Design {
                 .ok_or("The selected source is outside the published app; reopen the page")?;
             *before = std::mem::replace(&mut edited, self.source.clone());
         }
+        if let Some(checked) = checked {
+            for (path, text) in checked.plan.1.compiled_sources() {
+                let expected = if path == self.app.join("app.contract") {
+                    Some(edited.as_str())
+                } else if Some(path) == self.design_path.as_deref() {
+                    Some(self.current.as_str())
+                } else {
+                    imported.get(path).map(String::as_str)
+                };
+                if expected.is_some_and(|expected| expected != text) {
+                    let name = path.strip_prefix(&self.app).unwrap_or(path);
+                    return Err(format!(
+                        "{} changed during preparation; reopen the page before editing",
+                        name.display()
+                    ));
+                }
+            }
+        }
         let (mut candidate, hash) = rebuilt(
             self,
             &edited,
@@ -370,6 +542,7 @@ impl Design {
                 source: edited,
                 imported,
                 shape: None,
+                assets: candidate.asset_cache.take(),
                 paint: paint.finish(&[]),
                 base: self.revision.clone(),
                 #[cfg(test)]
@@ -381,13 +554,11 @@ impl Design {
         let comparing = crate::edit_timing::start();
         let same = original.same_scripts(&shape);
         if comparing.is_some() {
+            let (routes, bytes, stored) = shape.scripts.work();
             crate::edit_timing::finish(
                 comparing,
                 "compare script parts and viewport policy",
-                serde_json::json!({
-                    "routes":shape.scripts.len(),
-                    "bytes":shape.scripts.values().map(|s| s.viewport.len()+s.viewport_meta.len()+s.startup.len()+s.rows.len()+s.activation.len()).sum::<usize>()
-                }),
+                serde_json::json!({"routes":routes,"bytes":bytes,"stored":stored}),
             );
         }
         let scheme_changed = original.paired_documents != shape.paired_documents;
@@ -399,14 +570,15 @@ impl Design {
             return Err("The edited page differs beyond its styles, so it cannot be kept in place; reopen the page on the edited source".into());
         }
         let mut table = serde_json::json!({"styles":candidate.styles,"sites":candidate.sites,"inputs_sha256":hash});
-        if let Some(sheet) = sheet {
+        if let Some(sheet) = &sheet {
             table["edit_css"] = serde_json::json!(sheet);
         }
         Ok(SourceEdit {
             table,
             source: edited,
             imported,
-            shape: Some(Arc::new(shape)),
+            shape: Some(Arc::new(shape.installed())),
+            assets: candidate.asset_cache.take(),
             paint: paint.finish(&candidate.sites),
             base: self.revision.clone(),
             #[cfg(test)]
@@ -415,6 +587,7 @@ impl Design {
     }
     pub fn accept_source(&mut self, checked: SourceEdit) -> Result<(), String> {
         self.advance(&checked.base)?;
+        self.assets = checked.assets;
         self.source = checked.source;
         self.imported = checked.imported;
         if let Some(shape) = checked.shape {
@@ -466,6 +639,10 @@ fn prepare_design(
     census: &mut crate::census::Census,
     checked: Option<&crate::Compiled>,
 ) -> Result<crate::Prepared, Vec<exact_diag::Diagnostic>> {
+    if let Some(installed) = &host.shape {
+        census.edit_scripts = Some(installed.scripts.against());
+    }
+    census.asset_cache.clone_from(&host.assets);
     census.session_selection = host.selection;
     census.keep_omitted_style_reader = host
         .shape
@@ -483,7 +660,7 @@ fn prepare_design(
         design,
         source,
         imported,
-        |inputs| crate::prepare_checked(&build, census, checked, Some(inputs)),
+        || crate::prepare_checked(&build, census, checked),
     )
 }
 
@@ -507,28 +684,11 @@ fn with_edit_inputs<T>(
     design: &str,
     source: &str,
     imported: &BTreeMap<PathBuf, String>,
-    prepare: impl FnOnce(crate::EditInputs<'_>) -> T,
+    prepare: impl FnOnce() -> T,
 ) -> T {
-    // A nondefault design uses the graph's overlay for its publication fingerprint.
-    let selected = design_path
-        .filter(|path| *path != app.join("app.forma"))
-        .map(|path| {
-            let mut inputs = imported.clone();
-            inputs.insert(path.to_owned(), design.to_owned());
-            inputs
-        });
-    contract::with_contract_texts(overlays(app, source, imported), || {
-        let prepare = || {
-            prepare(crate::EditInputs {
-                source,
-                design: design_path.map(|_| design),
-                imported: selected.as_ref().unwrap_or(imported),
-            })
-        };
-        match design_path {
-            Some(path) => contract::with_design_text(path, design.into(), prepare),
-            None => prepare(),
-        }
+    contract::with_contract_texts(overlays(app, source, imported), || match design_path {
+        Some(path) => contract::with_design_text(path, design.into(), prepare),
+        None => prepare(),
     })
 }
 
@@ -599,7 +759,7 @@ fn take_shape(census: &mut crate::census::Census) -> Shape {
         paired_documents: std::mem::take(&mut census.paired_documents),
         sheets: std::mem::take(&mut census.edit_sheets),
         mode_css: std::mem::take(&mut census.edit_mode_css),
-        scripts: Arc::new(census.edit_scripts.take().expect("edit script census")),
+        scripts: census.edit_scripts.take().expect("edit script census"),
         environment: std::mem::take(&mut census.edit_environment),
         has_omitted_styles: census.uses_omitted_style_reader(),
     }
@@ -735,6 +895,8 @@ fn edit_tokens(
         return Ok(TokenEdit {
             table,
             design: edit.text,
+            reopen: false,
+            assets: census.asset_cache.take(),
             shape,
             paint: paint.finish(&[]),
             base: design.revision.clone(),
@@ -773,29 +935,34 @@ fn edit_tokens(
             ));
         }
     }
-    // A legacy full token edit can change the script that a fresh page would use.
-    // Keep the comparison with the launched page and require full preparation there.
-    let same = original.same_scripts(&edited);
-    let mut table = serde_json::json!({"styles":census.styles,"sites":census.sites,"inputs_sha256":prepared.inputs_sha256});
-    let sheet = original.sheet_change(&edited)?;
-    let shape = if same && sheet.is_some() {
-        table["edit_css"] = serde_json::json!(sheet);
-        Some(Arc::new(edited))
-    } else {
-        None
-    };
-    let paint = if same {
-        paint.finish(&census.sites)
-    } else if target.is_dial() {
+    let reopen = !original.same_scripts(&edited);
+    if reopen && target.is_dial() {
         return Err(format!(
             "`{name}` changes the running page beyond its style table. Author the dial in the selected design and reopen the page."
         ));
+    }
+    let sheet = if reopen {
+        None
     } else {
+        original.sheet_change(&edited)?
+    };
+    let mut table = serde_json::json!({"styles":census.styles,"sites":census.sites,"inputs_sha256":prepared.inputs_sha256});
+    let shape = if let Some(sheet) = sheet {
+        table["edit_css"] = serde_json::json!(sheet);
+        Some(Arc::new(edited.installed()))
+    } else {
+        None
+    };
+    let paint = if reopen {
         crate::paint_edit::Update::Replace(None)
+    } else {
+        paint.finish(&census.sites)
     };
     Ok(TokenEdit {
         table,
         design: edit.text,
+        reopen,
+        assets: census.asset_cache.take(),
         shape,
         paint,
         base: design.revision.clone(),
@@ -856,7 +1023,9 @@ fn with_dial_range(
         if bounds(lo, hi) != Some(limits)
             || step.is_some_and(|s| old_step.and_then(number) != number(s))
         {
-            return Err(format!("`{name}`: the supplied range or step differs from the declared range; keep its bounds and step"));
+            return Err(format!(
+                "`{name}`: the supplied range or step differs from the declared range; keep its bounds and step"
+            ));
         }
         return Ok(source.into());
     }

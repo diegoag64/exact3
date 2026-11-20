@@ -151,6 +151,10 @@ struct RecordLock(File);
 impl Drop for RecordLock {
     fn drop(&mut self) {
         let _ = self.0.set_len(0);
+        // A child being spawned on another thread shares this open file until
+        // it execs, and the lock with it: closing the file here would leave
+        // the lock held for that long. Unlocking releases it for every copy.
+        let _ = self.0.unlock();
     }
 }
 

@@ -422,7 +422,10 @@ fn nested(
                         let inherit = demand.color(plan, ink, "color:inherit;".into(), None)?;
                         let value = read(census);
                         let value = keep(census, value)?;
-                        let ink = format!("((v)=>{{if(v==='inherit')return '{inherit}';if(v==='LinkText')return {};throw Error('A live routed link tint needs LinkText or inherit')}})({value})",quote(&color));
+                        let ink = format!(
+                            "((v)=>{{if(v==='inherit')return '{inherit}';if(v==='LinkText')return {};throw Error('A live routed link tint needs LinkText or inherit')}})({value})",
+                            quote(&color)
+                        );
                         link_ink = Some(ink.clone());
                         styles.push(ink);
                         census.record(format!("binding {}", id.0), "script");
@@ -605,7 +608,9 @@ fn nested(
             if editable_button {
                 site["button_layout"] = serde_json::json!(layout);
             }
-            if let Some(selection) = crate::provenance::selection_expression(site, scope)? {
+            if let Some(selection) =
+                crate::provenance::selection_expression(&census.selections, id, scope)?
+            {
                 if retained_modes {
                     choice = format!(",selection:()=>{selection}");
                 } else {
@@ -792,7 +797,9 @@ fn nested(
                 )?;
                 let children = crate::drawing::children(plan, &node, id, scope, census, children);
                 let children = if tag == "select" {
-                    format!("[{{tag:'option',key:'b{id}'+k,attrs:{{'data-control-blank':'',role:'none',hidden:'',disabled:''}},text:''}},...{children}]")
+                    format!(
+                        "[{{tag:'option',key:'b{id}'+k,attrs:{{'data-control-blank':'',role:'none',hidden:'',disabled:''}},text:''}},...{children}]"
+                    )
                 } else {
                     children
                 };
@@ -829,9 +836,13 @@ fn nested(
                         let estimate =
                             property(PropId::EstimatedItemHeight)?.unwrap_or("32".into());
                         if crate::viewport_list::enabled(plan) {
-                            format!("viewportStyleRows({children},({enabled})?'content-visibility:auto;contain-intrinsic-size:auto '+({estimate})+'px;flex-shrink:0;':'')")
+                            format!(
+                                "viewportStyleRows({children},({enabled})?'content-visibility:auto;contain-intrinsic-size:auto '+({estimate})+'px;flex-shrink:0;':'')"
+                            )
                         } else {
-                            format!("{children}.map(row=>({{...row,attrs:{{...row.attrs,style:(row.attrs.style||'')+(({enabled})?'content-visibility:auto;contain-intrinsic-size:auto '+({estimate})+'px;flex-shrink:0;':'')}}}}))")
+                            format!(
+                                "{children}.map(row=>({{...row,attrs:{{...row.attrs,style:(row.attrs.style||'')+(({enabled})?'content-visibility:auto;contain-intrinsic-size:auto '+({estimate})+'px;flex-shrink:0;':'')}}}}))"
+                            )
                         }
                     }
                     None => {
@@ -852,7 +863,9 @@ fn nested(
                 }
             };
             if let Some(key) = &split_key {
-                format!("...routeSplitView('s{id}'+k,{key}==={outlet}||splitActive&&routeSplitMedia.matches,shown=>{children})")
+                format!(
+                    "...routeSplitView('s{id}'+k,{key}==={outlet}||splitActive&&routeSplitMedia.matches,shown=>{children})"
+                )
             } else {
                 format!("children:{children}")
             }
@@ -1001,26 +1014,74 @@ fn nested(
                 )
             };
             match (region.kind, arms.as_slice()) {
-            (RegionKind::When, [a]) if indexed => format!("...({subject}?((items,indices)=>{a})([undefined,...items],[undefined,...indices]):[])"),
-            (RegionKind::When, [a]) if joined => format!("...({subject}?((items)=>{a})([undefined,...items]):[])"),
-            (RegionKind::When, [a]) => format!("...({subject}?{a}:[])"),
-            (RegionKind::When, [a,b]) if indexed => format!("...({subject}?((items,indices)=>{a})([undefined,...items],[undefined,...indices]):((items,indices)=>{b})([undefined,...items],[undefined,...indices]))"),
-            (RegionKind::When, [a,b]) if joined => format!("...({subject}?((items)=>{a})([undefined,...items]):((items)=>{b})([undefined,...items]))"),
-            (RegionKind::When, [a,b]) => format!("...({subject}?{a}:{b})"),
-            (RegionKind::Each, [a]) if indexed && (crate::bindings::scoped(plan) || plan.slots.iter().any(|s| s.owner.is_some())) => format!(
-                "...each({subject},([v,x])=>((items,indices)=>{})([v,...items],[x,...indices]),([v,x],key)=>((items,indices,parentKey)=>{{const k=JSON.stringify([...JSON.parse(parentKey||'[]'),[{id},key]]);return {a}}})([v,...items],[x,...indices],k))",key()?),
-            (RegionKind::Each, [a]) if indexed => format!(
-                "...each({subject},([v,x])=>((items,indices)=>{})([v,...items],[x,...indices]),([v,x],key)=>((items,indices)=>{{const k='r{id}:'+key;return {a}}})([v,...items],[x,...indices]))",key()?),
-            (RegionKind::Each, [a]) if joined && scope.parent_keys => format!(
-                "...each({subject},v=>((items)=>{})([v,...items]),(v,key)=>((items,parentKey)=>{{const k=JSON.stringify([...JSON.parse(parentKey||'[]'),[{id},key]]);return {a}}})([v,...items],k))", key()?),
-            (RegionKind::Each, [a]) if joined => format!(
-                "...each({subject},v=>((items)=>{})([v,...items]),(v,key)=>((items)=>{{const k='r{id}:'+key;return {a}}})([v,...items]))", key()?),
-            (RegionKind::Each, [a]) if crate::bindings::scoped(plan) || plan.slots.iter().any(|s| s.owner.is_some() && sources::delayed(plan, s)) => format!("...each({subject},{}=>{},({row},key)=>((parentKey)=>{{const k=JSON.stringify([...JSON.parse(parentKey||'[]'),[{id},key]]);return {a}}})(k))", if index.is_some() { format!("({row})") } else { row.clone() }, key()?),
-            (RegionKind::Each, [a]) => format!("...each({subject},{}=>{},({row},key)=>{{const k='r{id}:'+key;return {a}}})", if index.is_some() { format!("({row})") } else { row.clone() }, key()?),
-            (RegionKind::Match, [a,b]) if indexed => format!("...(({v})=>((items,indices)=>{v}===null?{b}:{a})([{v},...items],[undefined,...indices]))({subject})"),
-            (RegionKind::Match, [a, b]) => format!("...(({v})=>{v}===null?{b}:{a})({subject})"),
-            _ => return Err("resource region beyond keyed each and option match".into()),
-        }
+                (RegionKind::When, [a]) if indexed => format!(
+                    "...({subject}?((items,indices)=>{a})([undefined,...items],[undefined,...indices]):[])"
+                ),
+                (RegionKind::When, [a]) if joined => {
+                    format!("...({subject}?((items)=>{a})([undefined,...items]):[])")
+                }
+                (RegionKind::When, [a]) => format!("...({subject}?{a}:[])"),
+                (RegionKind::When, [a, b]) if indexed => format!(
+                    "...({subject}?((items,indices)=>{a})([undefined,...items],[undefined,...indices]):((items,indices)=>{b})([undefined,...items],[undefined,...indices]))"
+                ),
+                (RegionKind::When, [a, b]) if joined => format!(
+                    "...({subject}?((items)=>{a})([undefined,...items]):((items)=>{b})([undefined,...items]))"
+                ),
+                (RegionKind::When, [a, b]) => format!("...({subject}?{a}:{b})"),
+                (RegionKind::Each, [a])
+                    if indexed
+                        && (crate::bindings::scoped(plan)
+                            || plan.slots.iter().any(|s| s.owner.is_some())) =>
+                {
+                    format!(
+                        "...each({subject},([v,x])=>((items,indices)=>{})([v,...items],[x,...indices]),([v,x],key)=>((items,indices,parentKey)=>{{const k=JSON.stringify([...JSON.parse(parentKey||'[]'),[{id},key]]);return {a}}})([v,...items],[x,...indices],k))",
+                        key()?
+                    )
+                }
+                (RegionKind::Each, [a]) if indexed => format!(
+                    "...each({subject},([v,x])=>((items,indices)=>{})([v,...items],[x,...indices]),([v,x],key)=>((items,indices)=>{{const k='r{id}:'+key;return {a}}})([v,...items],[x,...indices]))",
+                    key()?
+                ),
+                (RegionKind::Each, [a]) if joined && scope.parent_keys => format!(
+                    "...each({subject},v=>((items)=>{})([v,...items]),(v,key)=>((items,parentKey)=>{{const k=JSON.stringify([...JSON.parse(parentKey||'[]'),[{id},key]]);return {a}}})([v,...items],k))",
+                    key()?
+                ),
+                (RegionKind::Each, [a]) if joined => format!(
+                    "...each({subject},v=>((items)=>{})([v,...items]),(v,key)=>((items)=>{{const k='r{id}:'+key;return {a}}})([v,...items]))",
+                    key()?
+                ),
+                (RegionKind::Each, [a])
+                    if crate::bindings::scoped(plan)
+                        || plan
+                            .slots
+                            .iter()
+                            .any(|s| s.owner.is_some() && sources::delayed(plan, s)) =>
+                {
+                    format!(
+                        "...each({subject},{}=>{},({row},key)=>((parentKey)=>{{const k=JSON.stringify([...JSON.parse(parentKey||'[]'),[{id},key]]);return {a}}})(k))",
+                        if index.is_some() {
+                            format!("({row})")
+                        } else {
+                            row.clone()
+                        },
+                        key()?
+                    )
+                }
+                (RegionKind::Each, [a]) => format!(
+                    "...each({subject},{}=>{},({row},key)=>{{const k='r{id}:'+key;return {a}}})",
+                    if index.is_some() {
+                        format!("({row})")
+                    } else {
+                        row.clone()
+                    },
+                    key()?
+                ),
+                (RegionKind::Match, [a, b]) if indexed => format!(
+                    "...(({v})=>((items,indices)=>{v}===null?{b}:{a})([{v},...items],[undefined,...indices]))({subject})"
+                ),
+                (RegionKind::Match, [a, b]) => format!("...(({v})=>{v}===null?{b}:{a})({subject})"),
+                _ => return Err("resource region beyond keyed each and option match".into()),
+            }
         };
         if region.kind == RegionKind::Each && !crate::viewport_list::enabled(plan) {
             plan.facts.view_each.set(true);

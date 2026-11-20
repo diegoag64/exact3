@@ -257,7 +257,8 @@ pub(crate) fn project(
     let live = live || plan.facts.live_shadow;
     let plan = &plan;
     if census.development {
-        census.sites = provenance::sites(plan, map, app).map_err(unsupported)?;
+        (census.sites, census.selections) =
+            provenance::sites(plan, map, app).map_err(unsupported)?;
     }
     let mut page = Page {
         head: runner.head(),

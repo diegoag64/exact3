@@ -586,6 +586,9 @@ fn check(
             Applied::Kept => found.holds("3 edit", kept, || {
                 format!("`{name}` kept, but minted {work:?}")
             }),
+            Applied::Reopen => found.holds("3 edit", false, || {
+                format!("`{name}` returned reopen for a board edit")
+            }),
             Applied::Replayed => {
                 found.holds("3 edit", !kept || work.is_empty(), || {
                     format!("`{name}` replayed, kept capabilities")

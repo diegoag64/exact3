@@ -6,16 +6,16 @@ import {join} from 'node:path';
 import {createInterface} from 'node:readline';
 import {randomBytes} from 'node:crypto';
 
-const [dir,holder,launchRevision]=process.argv.slice(2),site=join(dir,'publication');
-let routes;try{routes=JSON.parse(readFileSync(join(site,'routes.json')));}catch(error){if(error.code!=='ENOENT')throw error;routes=[{pattern:'/',document:'index.html'}];}
-if(!Array.isArray(routes))routes=Object.entries(routes).map(([pattern,document])=>({pattern,document}));
-let browser,cdp,exited,server,context,page,documentId,closing=false,booted=false;
+const [dir,holder,initialRevision,initialSite="publication"]=process.argv.slice(2);
+const profile='profile-'+process.pid;
+let browser,cdp,exited,server,context,page,documentId,closing=false,booted=false,replacement;
 let at={applied:0,presented:0},generation=1;
-let nextEdit=0,awaitingEdit=0,acceptedEdit=0;
+let awaitingEdit,selectedFrame,launchRevision=initialRevision;
+let parkedDecisions=new Map(),restoring=Promise.resolve(),recoveryDocument;
 const session=randomBytes(6).readUIntBE(0,6),emit=value=>process.stdout.write(JSON.stringify(value)+'\n');
 const call=(method,params={})=>cdp.send(method,params,page);
-async function evaluate(expression){
-  const result=await call('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});
+async function evaluate(expression,contextId){
+  const result=await call('Runtime.evaluate',{expression,contextId,awaitPromise:true,returnByValue:true});
   if(result.exceptionDetails)throw Error(result.exceptionDetails.text+': '+JSON.stringify(result.exceptionDetails.exception));
   return result.result.value;
 }
@@ -34,12 +34,13 @@ async function fresh(){
   await call('Runtime.addBinding',{name:'exactSessionRestore'});
   await call('Page.addScriptToEvaluateOnNewDocument',{source:(process.env.EXACT_SESSION_HOLD_PRESENTATION?'self.exactSessionHeld=true;':'')+"self.exactSessionDocument=crypto.randomUUID();self.exactSessionCold=true;self.fetch=(url,options)=>new Promise((resolve,reject)=>{options.signal.addEventListener('abort',()=>reject(new DOMException('Cancelled','AbortError')));});"});
   booted=false;documentId=undefined;at={applied:0,presented:0};
-  awaitingEdit=acceptedEdit=0;
+  awaitingEdit=undefined;selectedFrame=undefined;parkedDecisions=new Map();recoveryDocument=undefined;
 }
 async function stop(){
   if(closing)return;closing=true;
   if(browser)await quitBrowser(browser,cdp,exited,{kill:()=>browser.kill('SIGKILL')});
-  if(server){server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
+  await stopServing(server);
+  if(replacement)await stopServing(replacement.server);
 }
 class InputRefusal extends Error {
   constructor(verb,id,reason,missing){
@@ -83,27 +84,110 @@ async function inputBox(verb,id){
   const box=await input(verb,id);
   for(const type of ['mousePressed','mouseReleased'])await call('Input.dispatchMouseEvent',{type,...box,button:'left',clickCount:1});
 }
+async function beginReplacement(name,edit,revision){
+  if(replacement||awaitingEdit)throw Error('Settle the previous offer before reopening');
+  if(name!=='reopen-a'&&name!=='reopen-b')throw Error('The replacement publication has no slot');
+  const next=await serve(join(dir,name));
+  replacement={server,context,page,documentId,booted,at,generation,launchRevision,parkedDecisions,recoveryDocument,edit};
+  server=next;context=undefined;generation++;launchRevision=revision;
+  try{await fresh();}
+  catch(error){await decideReplacement(false);throw error;}
+}
+async function reopenEdit(name,revision,id){
+  const url=await evaluate(surface+'.frame().url');
+  await beginReplacement(name,true,revision);
+  try{
+    const opened=await act({open:url});
+    if(opened.opened.Err)throw Error('Open the edited publication: '+JSON.stringify(opened.opened.Err));
+    awaitingEdit={id,document:documentId};
+    return {token_set:'reopen'};
+  }catch(error){await decideReplacement(false);throw error;}
+}
+async function decideReplacement(accept){
+  const before=replacement;
+  if(accept){
+    try{
+      resources();
+      await cdp.send('Target.disposeBrowserContext',{browserContextId:before.context});
+    }catch(error){
+      try{await decideReplacement(false);}
+      catch(dispose){throw Error(error.message+'; '+dispose.message);}
+      finally{resources();}
+      throw error;
+    }
+    replacement=undefined;
+    await stopServing(before.server);
+  }else{
+    const rejected={context,server};
+    ({server,context,page,documentId,booted,at,generation,launchRevision,parkedDecisions,recoveryDocument}=before);
+    replacement=undefined;
+    awaitingEdit=undefined;
+    selectedFrame=undefined;
+    try{
+      if(rejected.context)await cdp.send('Target.disposeBrowserContext',{browserContextId:rejected.context});
+    }catch(error){
+      throw Error('Dispose candidate context '+rejected.context+': '+error.message);
+    }finally{
+      await stopServing(rejected.server);
+    }
+  }
+}
 async function keepEdit(op,value){
   const {styles,sites,edit_css:css,dial_sites:dialSites}=value.publication;
-  awaitingEdit=++nextEdit;
+  if(awaitingEdit)throw Error('Settle the current edit before making an offer');
+  awaitingEdit={id:value.offer,document:documentId};
   const applied=await evaluate(`(()=>{const host=document.body?.sessionHost;
     if(self.exactSessionDocument!==${JSON.stringify(documentId)}||!host)return false;
-    host.setTokens(${JSON.stringify(styles)},${JSON.stringify(sites)},${awaitingEdit},${JSON.stringify(css)},${JSON.stringify(dialSites)});return true;})()`);
-  if(!applied)throw new InputRefusal(op.replace('_','-'),value.name??value.test_id,
-    'The document changed before the edit; reopen the page before editing',false);
+    const entry=navigation.currentEntry?.id;
+    host.setTokens(${JSON.stringify(styles)},${JSON.stringify(sites)},${awaitingEdit.id},${JSON.stringify(css)},${JSON.stringify(dialSites)});
+    return {entry};})()`);
+  if(!applied){
+    awaitingEdit=undefined;
+    throw new InputRefusal(op.replace('_','-'),value.name??value.test_id,
+      'The document changed before the edit; reopen the page before editing',false);
+  }
+  awaitingEdit.entry=applied.entry;
   if(op==='set_token'){return {token_set:'kept'};}
   return {style_set:'kept'};
+}
+function position(frame){
+  const work=frame.requests.map(w=>({capability:{session,generation,owner:0,ticket:w.ticket,kind:'OneShot'},target:w.target,method:w.method,url:w.url,body:[...Buffer.from(w.body)],headers:w.headers,forced:w.forced}));
+  return {at:frame.at,url:frame.url,work};
+}
+async function readPosition(selection){
+  if(!booted)return {at,url:'/',work:[]};
+  const expected=selection?selectedFrame:awaitingEdit;
+  selectedFrame=undefined;
+  const frame=await evaluate(`(()=>{
+    const host=document.body?.sessionHost, expected=${JSON.stringify(expected??{document:documentId})};
+    if(!host||self.exactSessionDocument!==expected.document)return null;
+    const frame=host.frame();
+    if(expected.entry!==undefined&&navigation.currentEntry?.id!==expected.entry)return null;
+    if(expected.at&&(frame.at.applied!==expected.at.applied||frame.at.presented!==expected.at.presented))return null;
+    return frame;})()`).catch(error=>{
+      if(!documentMoved(error))throw error;
+    });
+  if(!frame)throw Error(selection?'The selected presentation changed; wait for it to present and try select again':
+    'The document changed; reopen it before editing or selecting');
+  return position(frame);
 }
 const documentMoved=error=>/Execution context was destroyed|Cannot find context|Inspected target navigated/.test(error.message);
 async function editFrame(record){
   try{
     const frame=await evaluate(`(async()=>{const host=document.body?.sessionHost;
       if(self.exactSessionDocument!==${JSON.stringify(documentId)}||!host)return null;
-      const {at}=host.frame();
-      if(at.applied===at.presented)return at;
-      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
-      return host.frame().at;})()`);
-    if(frame)return frame;
+      const revision=()=>host.selectionRevision?.()??host.frame().at;
+      let at=revision();
+      if(at.applied!==at.presented){
+        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+        at=revision();
+      }
+      return {at,url:location.pathname+location.search+location.hash,entry:navigation.currentEntry?.id};})()`);
+    if(frame){
+      awaitingEdit.entry??=frame.entry;
+      awaitingEdit.at=frame.at;
+      return frame;
+    }
   }catch(error){
     if(!documentMoved(error))throw error;
   }
@@ -111,27 +195,72 @@ async function editFrame(record){
   throw new InputRefusal(op.replace('_','-'),value.name??value.test_id,
     'The document changed after the edit; reopen the session at its last checkpoint',false);
 }
-async function finishEdit(edit,accepted){
+function matchesOffer(offer,checkEntry){
+  const document=`self.exactSessionDocument===${JSON.stringify(offer.document)}`;
+  return checkEntry?`${document}&&navigation.currentEntry?.id===${JSON.stringify(offer.entry)}`:document;
+}
+async function finishEdit(offer,accepted,contextId){
   try{
-    await evaluate(`if(self.exactSessionDocument===${JSON.stringify(documentId)})
-      document.body?.sessionHost?.finishEdit(${edit},${accepted})`);
+    return await evaluate(`${matchesOffer(offer,accepted)}
+      ? document.body?.sessionHost?.finishEdit(${offer.id},${accepted}) : null`,contextId);
   }catch(error){if(!documentMoved(error))throw error;}
+}
+async function finishParked(id,parked,contextId){
+  try{
+    const result=await finishEdit(parked.offer,parked.accepted,contextId);
+    if(result)parkedDecisions.delete(id);
+    if(result==='reload')recoveryDocument=parked.offer.document;
+  }catch{
+    parkedDecisions.delete(id);
+    recoveryDocument=parked.offer.document;
+  }
 }
 function restoreEdit(message){
   if(message.sessionId!==page||message.method!=='Runtime.bindingCalled'||message.params.name!=='exactSessionRestore')return;
-  const edit=Number(message.params.payload);
-  if(!Number.isSafeInteger(edit)||edit<=0||edit>nextEdit||edit===awaitingEdit)return;
-  finishEdit(edit,edit===acceptedEdit).catch(error=>console.error(error));
+  const id=Number(message.params.payload),parked=parkedDecisions.get(id);
+  if(parked)restoring=restoring.then(()=>finishParked(id,parked,message.params.executionContextId));
 }
-async function decideEdit(accepted){
-  const edit=awaitingEdit;
-  if(!edit)throw Error('No reported style edit to acknowledge; reopen the session');
-  awaitingEdit=0;
-  if(accepted)acceptedEdit=edit;
-  await finishEdit(edit,accepted);
+async function decideEdit(id,accepted){
+  const offer=awaitingEdit;
+  if(!offer)return accepted?{}:{editAbsent:true};
+  if(offer.id!==id)throw Error('The decision does not name the current edit offer');
+  awaitingEdit=undefined;
+  if(replacement?.edit){
+    if(accepted&&!await evaluate(matchesOffer(offer,true)))
+      throw Error('The edited publication departed before acceptance');
+    await decideReplacement(accepted);
+    return accepted?{editAcknowledged:true}:{editAbsent:true};
+  }
+  parkedDecisions.set(id,{offer,accepted});
+  const settled=await finishEdit(offer,accepted).catch(error=>{
+    parkedDecisions.delete(id);
+    throw error;
+  });
+  if(settled)parkedDecisions.delete(id);
+  if(settled==='settled')return {editAcknowledged:true};
+  if(!settled&&!accepted)return {editDeferred:true};
+  if(settled==='reload')throw Error('The document could not restore the offered edit');
+  throw Error('The document did not apply the edit decision');
+}
+async function settleTraversal(destination){
+  for(let n=0;n<500;n++){
+    try{
+      if(await evaluate(`location.href===${JSON.stringify(destination)}&&!!document.body?.sessionHost`)){
+        await restoring;
+        const found=await evaluate('self.exactSessionDocument');
+        for(const [id,{offer,accepted}] of parkedDecisions){
+          if(offer.document===found)await finishParked(id,{offer,accepted});
+        }
+        return found;
+      }
+    }catch(error){if(!documentMoved(error))throw error;}
+    await new Promise(resolve=>setTimeout(resolve,10));
+  }
+  throw Error('The destination has no development session surface; reopen the page');
 }
 async function selectNode(candidate){
   if(!booted)return {at,result:{Ok:{selection_read:{Err:'not_mounted'}}}};
+  selectedFrame=undefined;
   const picked=await evaluate(`(async()=>{
     const host=document.body?.sessionHost;
     if(!host)return null;
@@ -148,9 +277,11 @@ async function selectNode(candidate){
     const site=located&&{place:located.Ok,keys:candidate.site.keys};
     const reading=host.selectionNode({target:candidate.target,site});
     if(reading.Ok)reading.Ok.source_revision=live?candidate.source_revision:${JSON.stringify(launchRevision)};
-    return {at,result:{Ok:{selection_read:reading}}};
+    const frame={document:self.exactSessionDocument,entry:navigation.currentEntry?.id,at};
+    return {at,frame,result:{Ok:{selection_read:reading}}};
   })()`);
   if(!picked)throw Error('The selected presentation changed; wait for it to present and try select again');
+  selectedFrame=picked.frame;
   return picked;
 }
 function readSelected(host,{expected,property},revision){
@@ -162,18 +293,12 @@ function readSelected(host,{expected,property},revision){
 async function act(record){
   const [op,value]=typeof record==='string'?[record,undefined]:Object.entries(record)[0];
   if(op==='close'){await stop();return 'closed';}
-  if(op==='relaunch'){generation++;await fresh();return 'relaunched';}
+  if(op==='relaunch'){generation++;server.resetPublication();await fresh();return 'relaunched';}
   if(op==='open'){
     if(!booted){
       const destination=`http://127.0.0.1:${server.address().port}/`;
       await call('Page.navigate',{url:destination});
-      const ready=`location.href===${JSON.stringify(destination)}&&!!document.body?.sessionHost`;
-      for(let n=0;n<500;n++){
-        if(await evaluate(ready))break;
-        await new Promise(resolve=>setTimeout(resolve,10));
-      }
-      documentId=await evaluate(`(${ready})?self.exactSessionDocument:null`);
-      if(!documentId)throw Error('The development publication has no session surface; rebuild it with development support');
+      documentId=await settleTraversal(destination);
       booted=true;
     }
     return {opened:await evaluate(`${surface}.open(${JSON.stringify(value)})`)};
@@ -187,6 +312,9 @@ async function act(record){
     if(op==='revisions')return 'revisions';
     throw Error('Open a URL before sending input or a completion');
   }
+  if((op==='set_token'||op==='set_style')&&!(Number.isSafeInteger(value.offer)&&value.offer>0))
+    throw Error('The session must name the edit offer');
+  if(op==='set_token'&&value.publication.reopen)return reopenEdit(value.publication.reopen,value.publication.revision,value.offer);
   if(op==='set_token'||op==='set_style')return keepEdit(op,value);
   const kind=op==='type'?'input':'click',before=(await evaluate(surface+'.frame()')).input?.[kind]?.serial||0;
   switch(op){
@@ -211,6 +339,7 @@ async function act(record){
       const previous=history.entries[history.currentIndex-1];
       if(!previous?.url.startsWith(`http://127.0.0.1:${server.address().port}/`))return {input:{verdict:'Accepted',through:{engine:'No previous app entry exists in browser history; no input was dispatched'}}};
       await call('Page.navigateToHistoryEntry',{entryId:previous.id});
+      await settleTraversal(previous.url);
       break;
     }
     case 'selected': return evaluate(`(${readSelected})(${surface},${JSON.stringify(value)},
@@ -226,10 +355,7 @@ async function act(record){
     case 'mounted': return {mounted:await evaluate(`${surface}.mounted(${JSON.stringify(value)})`)};
     case 'texts': return {texts:await evaluate(value?`${surface}.texts(${JSON.stringify(value)})`:`(()=>{const out=[];function walk(n){if(n.nodeType===Node.TEXT_NODE){if(n.textContent.trim())out.push(n.textContent);}else if(n.nodeType===Node.ELEMENT_NODE&&!['SCRIPT','STYLE','TEMPLATE'].includes(n.tagName)){if(n.inert||n.hidden||getComputedStyle(n).display==='none')return;if('value' in n)out.push(String(n.value));for(const child of n.childNodes)walk(child);}}walk(document.body);return out;})()`)};
     case 'url': return {url:(await evaluate(surface+'.frame()')).url};
-    case 'requests': {
-      const frame=await evaluate(surface+'.frame()');
-      return {requests:frame.requests.map(w=>({capability:{session,generation,owner:0,ticket:w.ticket,kind:'OneShot'},target:w.target,method:w.method,url:w.url,body:[...Buffer.from(w.body)],headers:w.headers,forced:w.forced}))};
-    }
+    case 'requests': return {requests:position(await evaluate(surface+'.frame()')).work};
     case 'cancelled': return {cancelled:await evaluate(`${surface}.cancelled()`)};
     case 'reply': {
       const c=value.capability,frame=await settle();
@@ -246,8 +372,17 @@ async function act(record){
   if(op!=='back'&&(!frame.input?.[kind]?.trusted||frame.input[kind].serial<=before))throw Error('Input did not take the platform path; dispatch trusted browser input');
   return {input:{verdict:frame.verdict,through:'platform'}};
 }
-try{
-  server=createServer((req,res)=>{
+async function serve(initial){
+  let site,routes;
+  function setPublication(next){
+    let rows;
+    try{rows=JSON.parse(readFileSync(join(next,'routes.json')));}
+    catch(error){if(error.code!=='ENOENT')throw error;rows=[{pattern:'/',document:'index.html'}];}
+    routes=Array.isArray(rows)?rows:Object.entries(rows).map(([pattern,document])=>({pattern,document}));
+    site=next;
+  }
+  setPublication(initial);
+  const server=createServer((req,res)=>{
     try{
       const path=req.url.split(/[?#]/)[0].split('/').map(decodeURIComponent);
       const row=routes.find(r=>r.url===req.url)??routes.find(r=>r.head_path&&JSON.stringify(r.url.split('/').map(decodeURIComponent))===JSON.stringify(path))??routes.find(r=>!r.url&&!r.notfound&&r.pattern.split('/').length===path.length&&r.pattern.split('/').every((p,i)=>p.startsWith(':')?!!path[i]:p===path[i]))??routes.find(r=>r.notfound);
@@ -256,34 +391,132 @@ try{
       else res.end(readFileSync(join(site,row?.document??'404.html')));
     }catch(error){res.statusCode=500;res.end(String(error));}
   });
+  server.setPublication=setPublication;
+  server.resetPublication=()=>setPublication(initial);
+  server.keepPublication=()=>{initial=site;};
   await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
+  return server;
+}
+async function stopServing(served){
+  if(!served)return;
+  served.closeAllConnections();
+  await new Promise(resolve=>served.close(resolve));
+}
+function resources(){
+  const {port}=server.address();
+  writeFileSync(join(dir,'resources.json'),JSON.stringify({holder,port,browser:browser.pid,helper:process.pid,context,profile}));
+  return port;
+}
+async function reloadEdit(name,target,baseline){
+  if(!['accepted-a','accepted-b','reopen-a','reopen-b'].includes(name))throw Error('The accepted publication has no recovery slot');
+  if(replacement?.edit)await decideReplacement(false);
+  awaitingEdit=undefined;
+  const origin=`http://127.0.0.1:${server.address().port}`;
+  const current=await evaluate('({url:location.href,document:self.exactSessionDocument})');
+  const destination=target===undefined&&current.url.startsWith(origin+'/')?current.url:
+    new URL(target??'/',origin).href;
+  if(!destination.startsWith(origin+'/'))throw Error('The recovery URL left the accepted publication');
+  server.setPublication(join(dir,name));
+  if(current.url===destination){
+    await call('Page.reload');
+  }else await call('Page.navigate',{url:destination});
+  for(let n=0;n<500;n++){
+    const frame=await evaluate(`(async()=>{
+      const host=document.body?.sessionHost, found=self.exactSessionDocument;
+      const ready=()=>found&&location.href===${JSON.stringify(destination)}&&
+        found!==${JSON.stringify(current.document)}&&self.exactSessionDocument===found&&
+        host&&document.body?.sessionHost===host;
+      if(!ready())return null;
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      return ready()?{document:found,at:host.frame().at}:null;
+    })()`).catch(error=>{
+      if(!documentMoved(error))throw error;
+    });
+    if(frame){
+      documentId=frame.document;
+      at=frame.at;
+      booted=true;
+      generation++;
+      if(baseline)server.keepPublication();
+      recoveryDocument=undefined;
+      return at;
+    }
+    await new Promise(resolve=>setTimeout(resolve,10));
+  }
+  throw Error('The accepted publication did not reload');
+}
+async function recoverRefusal(lines){
+  await restoring;
+  if(!recoveryDocument)return;
+  if(await evaluate('self.exactSessionDocument')!==recoveryDocument)return;
+  emit({recoverEdit:true});
+  const {value}=await lines.next();
+  const {recover_edit:name,error}=JSON.parse(value);
+  try{
+    if(error)throw Error(error);
+    await reloadEdit(name);
+  }catch(failure){
+    failure.recoveryPending=true;
+    throw failure;
+  }
+}
+try{
+  server=await serve(join(dir,initialSite));
   const {executable,unavailable}=chromium();if(unavailable)throw Error(unavailable);
-  browser=spawn(executable,['--headless=new','--remote-debugging-pipe',`--user-data-dir=${join(dir,'profile')}`,'--no-sandbox','--no-first-run','--disable-background-networking','--disable-renderer-backgrounding','--disable-background-timer-throttling','about:blank'],{stdio:['ignore','ignore','ignore','pipe','pipe']});
+  browser=spawn(executable,['--headless=new','--remote-debugging-pipe',`--user-data-dir=${join(dir,profile)}`,'--no-sandbox','--no-first-run','--disable-background-networking','--disable-renderer-backgrounding','--disable-background-timer-throttling','about:blank'],{stdio:['ignore','ignore','ignore','pipe','pipe']});
   exited=new Promise((resolve,reject)=>{browser.once('exit',resolve);browser.once('error',reject);});
   cdp=new Cdp(browser.stdio[3],browser.stdio[4]);
   cdp.listeners.push(restoreEdit);
   await fresh();
-  const {port}=server.address();
-  writeFileSync(join(dir,'resources.json'),JSON.stringify({holder,port,browser:browser.pid,helper:process.pid,context}));
-  emit({port});
-  for await(const line of createInterface({input:process.stdin,crlfDelay:Infinity})){
+  emit({port:resources()});
+  const lines=createInterface({input:process.stdin,crlfDelay:Infinity})[Symbol.asyncIterator]();
+  for await(const line of {[Symbol.asyncIterator]:()=>lines}){
     try{
       const record=JSON.parse(line);
-      if(typeof record?.accept_edit==='boolean'){
-        await decideEdit(record.accept_edit);
-        emit({editAcknowledged:true});
+      if(record?.reload_edit){
+        const {slot,url,baseline}=record.reload_edit;
+        const at=await reloadEdit(slot,url,baseline);
+        emit({editReloaded:at,port:server.address().port});
+        continue;
+      }
+      if(record!=='close')await recoverRefusal(lines);
+      if(record?.position===true||record?.position==='selection'){
+        try{emit(await readPosition(record.position==='selection'));}catch(error){emit({error:String(error)});}
+        continue;
+      }
+      if(typeof record?.begin_replay==='string'){
+        await beginReplacement(record.begin_replay,false,record.source_revision);
+        emit({replayReady:true,candidate_port:server.address().port});
+        continue;
+      }
+      if(typeof record?.finish_replay==='boolean'){
+        if(replacement?.edit||(!replacement&&record.finish_replay))
+          throw Error('There is no checkpoint replay to settle');
+        if(replacement)await decideReplacement(record.finish_replay);
+        emit({replaySettled:true});
+        continue;
+      }
+      if(record?.edit_decision){
+        const {id,accept}=record.edit_decision;
+        const decision=await decideEdit(id,accept);
+        emit(decision);
         continue;
       }
       if(record.select_node){emit(await selectNode(record.select_node));continue;}
       const result=await act(record);
-      if(result.token_set||result.style_set)at=await editFrame(record);
-      else if(booted&&!closing){at=(await evaluate(surface+'.frame()')).at;if(at.applied!==at.presented||record==='back')at=(await settle()).at;}
-      emit({at,result:{Ok:result}});
+      let offer_url;
+      if(result.token_set||result.style_set)({at,url:offer_url}=await editFrame(record));
+      else await recoverRefusal(lines);
+      if(!result.token_set&&!result.style_set&&booted&&!closing){at=(await evaluate(surface+'.frame()')).at;if(at.applied!==at.presented||record==='back')at=(await settle()).at;}
+      if(result.token_set==='reopen'){
+        emit({at,result:{Ok:result},offer:awaitingEdit.id,offer_url,candidate_port:server.address().port});
+        continue;
+      }
+      emit({at,result:{Ok:result},offer:awaitingEdit?.id,offer_url});
       if(closing)break;
     }catch(error){
-      if(awaitingEdit)await decideEdit(false).catch(failure=>console.error(failure));
       if(error instanceof InputRefusal)emit({inputRefusal:error.message,missingInput:error.missing,at});
-      else emit({error:String(error),at});
+      else emit({error:String(error),at,recoveryPending:error.recoveryPending||undefined});
     }
   }
 }catch(error){emit({error:String(error)});process.exitCode=1;}

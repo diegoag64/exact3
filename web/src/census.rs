@@ -31,6 +31,7 @@ pub(crate) struct Census {
     pub title: String,
     pub scheme_cookie: Option<crate::commands::SchemeCookie>,
     pub sites: Vec<serde_json::Value>,
+    pub selections: crate::provenance::Selections,
     pub styles: BTreeMap<usize, String>,
     pub root_height: bool,
     pub paired_paint: bool,
@@ -50,7 +51,10 @@ pub(crate) struct Census {
     pub edit_environment: String,
     pub shadow_edit: Option<ShadowEdit>,
     pub paint: Option<crate::paint_edit::Preparation>,
-    pub edit_scripts: Option<BTreeMap<String, crate::tokens::EditScript>>,
+    pub edit_scripts: Option<crate::tokens::EditScripts>,
+    pub asset_cache: Option<std::sync::Arc<crate::assets::Cache>>,
+    #[cfg(test)]
+    pub asset_work: (usize, usize),
     /// Some documents of this publication are static and others live, so an item may be markup in one and script in another.
     pub mixed: bool,
     expected: BTreeSet<String>,
@@ -88,7 +92,7 @@ impl Census {
         Self {
             edit_only: true,
             shadow_edit: Some(ShadowEdit::default()),
-            edit_scripts: Some(BTreeMap::new()),
+            edit_scripts: Some(Default::default()),
             ..Self::default()
         }
     }

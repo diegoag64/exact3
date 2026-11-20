@@ -25,7 +25,7 @@ fn unrouted_surface_matches_the_engine_and_refuses_each_seed() {
                 .result
                 .unwrap_err()
                 .message
-                .contains("no session surface"));
+                .contains("no development session surface"));
             continue;
         }
         assert!(matches!(opened.result, Ok(Answered::Opened(Ok(ref url))) if url == "/"));

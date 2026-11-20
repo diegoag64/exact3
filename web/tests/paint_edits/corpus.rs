@@ -263,7 +263,6 @@ fn build(census: &mut Census, app: &Path, out: &Path, development: bool) -> Resu
         ColdEntries::Automatic,
         crate::drawing::Transport::Worker,
         census,
-        None,
     );
     if result.exit_code != 0 {
         return Err(result
@@ -457,6 +456,77 @@ fn trial(app: &Path, out: &Path, kind: Kind, candidate: &Paint) -> Result<Value,
     )
 }
 
+fn selection_trials(dest: &Path) -> Vec<Value> {
+    let source = r#"routes visit
+  tab home "/"
+  tab away "/away"
+component App
+  state choice = false
+  action toggle
+    choice = not choice
+  view
+    main navigationKey=`${top(visit).id}`
+      text "Paint" testId="paint" opacity=0.61
+      button "Toggle" press=toggle testId="toggle"
+      column testId="selected" class=(choice ? Dim : Bright)
+        text "Selected"
+
+style Dim
+  opacity = 0.4
+style Bright
+  opacity = 1
+"#;
+    [
+        ("selection-attribute", ""),
+        (
+            "selection-retained",
+            " -exact-mode=(choice ? \"density=roomy\" : \"density=compact\")",
+        ),
+    ]
+    .into_iter()
+    .map(|(id, mode)| {
+        let app = tempfile::tempdir().unwrap();
+        fs::write(
+            app.path().join("app.json"),
+            include_str!("../../../apps/hello/app.json"),
+        )
+        .unwrap();
+        if !mode.is_empty() {
+            fs::write(
+                app.path().join("app.forma"),
+                include_str!("../fixtures/mode-viewport/app.forma"),
+            )
+            .unwrap();
+        }
+        let before = source.replace(
+            "navigationKey=`${top(visit).id}`",
+            &format!("navigationKey=`${{top(visit).id}}`{mode}"),
+        );
+        let candidate = Paint {
+            after: before.replace("opacity=0.61", "opacity=0.625"),
+            before,
+            target: "paint".into(),
+        };
+        let mut row = trial(app.path(), &dest.join(id), KINDS[0], &candidate).unwrap();
+        assert_eq!(
+            row["short"], true,
+            "the installed selection uses the retained sites"
+        );
+        row["id"] = id.into();
+        row["app"] = id.into();
+        row
+    })
+    .collect()
+}
+
+#[test]
+fn a_length_change_before_selection_programs_matches_full_preparation() {
+    assert_eq!(
+        selection_trials(tempfile::tempdir().unwrap().path()).len(),
+        2
+    );
+}
+
 #[test]
 #[ignore = "hourly: compare all paint edit kinds on the publishing app corpus"]
 fn publishing_corpus() {
@@ -545,6 +615,8 @@ fn publishing_corpus() {
         "{published}/{} publishing apps; declined: {declined:?}",
         offered.len()
     );
+    rows.extend(selection_trials(&dest));
+    rows.push(omitted_style_trial(&dest));
     fs::write(dest.join("corpus.json"), serde_json::to_vec(&rows).unwrap()).unwrap();
     assert!(published >= 51, "publishing corpus floor");
     assert!(
@@ -690,6 +762,204 @@ fn seeded_inserted_paint_literals_retain_their_short_replacement() {
     }
 }
 
+fn omitted_style_trial(dest: &Path) -> Value {
+    let source = r##"component App
+  view
+    column color="#123456"
+      text "Inherited paint" testId="paint" opacity=0.61 color="control.accent"
+"##;
+    let design = include_str!("../../../apps/forma-starter/app.forma");
+    let (app, installed) = published_fixture(source, Some(design));
+    let deployed = installed.prepare_source(source).unwrap();
+    assert!(
+        deployed["sites"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|site| site["origins"]["omitted"]["text_color"].is_object()),
+        "the installed page contains an omitted style record"
+    );
+    let candidate = Paint {
+        before: source.into(),
+        after: source.replace("opacity=0.61", "opacity=0.625"),
+        target: "paint".into(),
+    };
+    let mut row = trial(
+        app.path(),
+        &dest.join("omitted-style"),
+        KINDS[0],
+        &candidate,
+    )
+    .unwrap();
+    row["id"] = "omitted-style".into();
+    row["app"] = "omitted-style".into();
+    row
+}
+
+#[test]
+fn source_paint_edit_with_omitted_provenance_matches_full_preparation() {
+    omitted_style_trial(tempfile::tempdir().unwrap().path());
+}
+
+#[test]
+fn non_paint_token_compares_sixteen_routes_without_storing_candidate_scripts() {
+    for routes in [2, 16] {
+        let mut source = "routes nav\n  tab home \"/\"\n".to_owned();
+        for route in 1..routes {
+            source.push_str(&format!("  tab route{route} \"/route{route}\"\n"));
+        }
+        source.push_str("component App\n  view\n    main navigationKey=`${top(nav).id}` gap=\"space\"\n      text \"Reader\"\n");
+        let before = "forma space\n\ntheme\n  space = 12px\n";
+        let (_app, installed) = published_fixture(&source, Some(before));
+        let after = before.replace("12px", "16px");
+        let mut candidate = Census::design();
+        let started = std::time::Instant::now();
+        super::prepare_design(
+            &installed,
+            &after,
+            &source,
+            &installed.imported,
+            &mut candidate,
+            None,
+        )
+        .unwrap();
+        let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+        let (compared, bytes, stored) = candidate.edit_scripts.as_ref().unwrap().work();
+        eprintln!(
+            "Non-paint token, {routes} routes: compared {compared}, read {bytes}, stored {stored} script bytes, {elapsed:.3} ms"
+        );
+        let accepts = |compared, stored| compared == routes && stored == 0;
+        assert!(bytes > 0);
+        assert!(
+            accepts(compared, stored),
+            "compare each route once and retain no candidate script"
+        );
+        let (count, _, stored_by_seed) = installed.shape.as_ref().unwrap().scripts.work();
+        assert!(
+            !accepts(count, stored_by_seed),
+            "retaining route scripts exceeds the candidate bound"
+        );
+        let checked = installed.prepare_token_edit("space", "16px").unwrap();
+        assert!(!checked.reopen);
+    }
+}
+#[test]
+fn a_kept_edit_reuses_the_installed_fingerprint_of_a_twenty_megabyte_asset() {
+    use std::os::unix::fs::PermissionsExt;
+    for size in [2_000_000, 20_000_000] {
+        let app = tempfile::tempdir().unwrap();
+        let source = r#"component App
+  view
+    column
+      text "Paint" testId="paint" opacity=1
+      image "assets/picture.png" alt="Picture" width=16 height=16
+"#;
+        fs::write(
+            app.path().join("app.json"),
+            include_str!("../../../apps/hello/app.json"),
+        )
+        .unwrap();
+        fs::write(app.path().join("app.contract"), source).unwrap();
+        fs::create_dir(app.path().join("assets")).unwrap();
+        let asset = app.path().join("assets/picture.png");
+        let mut bytes = vec![0_u8; size];
+        fs::write(&asset, &bytes).unwrap();
+        let mut design = Design::read(app.path()).unwrap();
+        let built = design.publish(&app.path().join("live"));
+        assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+        let after = source.replace("opacity=1", "opacity=0.5");
+
+        let started = std::time::Instant::now();
+        let (retained, _) = super::rebuilt(&design, &after, &design.imported, true, None).unwrap();
+        let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+        eprintln!(
+            "{size} image bytes, unchanged edit: {:?} read/hash, {elapsed:.3} ms",
+            retained.asset_work
+        );
+        assert_eq!(retained.asset_work, (0, 0));
+        let permissions = fs::metadata(&asset).unwrap().permissions();
+        fs::set_permissions(&asset, fs::Permissions::from_mode(0)).unwrap();
+        let reused = design.prepare_source_edit(after.clone());
+        let fork = design.launch_copy().publish(&app.path().join("fork"));
+        fs::set_permissions(&asset, permissions).unwrap();
+        assert!(
+            reused.is_ok(),
+            "an unchanged asset is fingerprinted without opening it"
+        );
+        assert_eq!(fork.exit_code, 0, "{:?}", fork.findings);
+        assert_eq!(
+            fs::read(app.path().join("fork/assets/picture.png")).unwrap(),
+            bytes
+        );
+        bytes.push(1);
+        fs::write(&asset, bytes).unwrap();
+        let started = std::time::Instant::now();
+        let (changed, _) = super::rebuilt(&design, &after, &design.imported, true, None).unwrap();
+        eprintln!(
+            "{size} image bytes, changed edit: {:?} read/hash, {:.3} ms",
+            changed.asset_work,
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+        assert_eq!(changed.asset_work, (1, size + 1));
+        let refused = design
+            .prepare_source_edit(after)
+            .err()
+            .expect("a changed asset must refuse a kept edit");
+        assert!(refused.contains("cannot be kept"), "{refused}");
+    }
+}
+
+#[test]
+fn the_publication_fingerprints_the_import_bytes_that_were_compiled() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = tmp.path().canonicalize().unwrap();
+    let entry = app.join("app.contract");
+    let import = app.join("other.contract");
+    let source = r#"use Other from "./other.contract"
+component App
+  view
+    column
+      text "Paint" testId="paint" opacity=1
+      Other()
+"#;
+    fs::write(
+        app.join("app.json"),
+        include_str!("../../../apps/hello/app.json"),
+    )
+    .unwrap();
+    fs::write(&entry, source).unwrap();
+    let before = "component Other\n  view\n    text \"Old\"\n";
+    fs::write(&import, before).unwrap();
+
+    let mut installed = Design::read(&app).unwrap();
+    let published = installed.publish(&app.join("live"));
+    assert_eq!(published.exit_code, 0, "{:?}", published.findings);
+    let candidate = source.replace("opacity=1", "opacity=0.5");
+    let compiled = contract::with_contract_texts(vec![(entry.clone(), candidate.clone())], || {
+        contract::compile_path_mapped_with_omissions(&app.join("app.contract"), true)
+    })
+    .unwrap();
+    let compiled = exact_session_host::CompiledStyle {
+        path: entry,
+        plan: compiled,
+    };
+    let expected = installed
+        .prepare_checked_source_edit(candidate.clone(), Some(&compiled))
+        .unwrap();
+
+    fs::write(&import, before.replace("Old", "New")).unwrap();
+    let checked = installed
+        .prepare_checked_source_edit(candidate.clone(), Some(&compiled))
+        .expect("fingerprint the import from the checked compilation");
+    assert_eq!(
+        checked.table, expected.table,
+        "the kept key and tables describe the checked bytes"
+    );
+    assert!(
+        installed.prepare_source_edit(candidate).is_err(),
+        "compiling the new import changes the publication"
+    );
+}
 #[test]
 fn inherited_paint_dial_lowers_only_its_readers_in_candidate_order() {
     use crate::paint_edit::Seed;

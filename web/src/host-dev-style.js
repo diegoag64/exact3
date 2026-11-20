@@ -1,11 +1,13 @@
       const css=defaultCss??entry?.style_css?.[property];
       let binding=entry?.origins.bindings[property];
       if(selection){
-        const winner=selection.winner;
-        if(winner!==null&&(!Number.isInteger(winner)||winner<0||winner>=selection.candidates.length))throw Error('Invalid winning declaration; rebuild development sites');
-        if(!Array.isArray(selection.guards)||selection.guards.length!==selection.candidates.length||(winner===null?selection.guards.some(Boolean):selection.guards[winner]!==true))throw Error('Losing declaration claimed as winner; rebuild development sites');
+        const winner=selection.winner,candidates=entry.selections?.[property]?.candidates;
+        if(!Array.isArray(candidates))throw Error('Missing declaration ranges; rebuild development sites');
+        if(winner!==null&&(!Number.isInteger(winner)||winner<0||winner>=candidates.length))throw Error('Invalid winning declaration; rebuild development sites');
+        if(!Array.isArray(selection.guards)||selection.guards.length!==candidates.length||(winner===null?selection.guards.some(Boolean):selection.guards[winner]!==true))throw Error('Losing declaration claimed as winner; rebuild development sites');
         delete selection.guards;
-        if(winner!==null)binding=selection.inputs[0]?.kind==='condition'?{kind:'shared',declaration:selection.candidates[winner],applying:{...entry.site.source,file:entry.file,line:entry.position[0],col:entry.position[1],end_line:entry.position[2],end_col:entry.position[3]}}:{kind:'authored',range:selection.candidates[winner]};
+        selection.candidates=candidates;
+        if(winner!==null)binding=selection.inputs[0]?.kind==='condition'?{kind:'shared',declaration:candidates[winner],applying:{...entry.site.source,file:entry.file,line:entry.position[0],col:entry.position[1],end_line:entry.position[2],end_col:entry.position[3]}}:{kind:'authored',range:candidates[winner]};
       }
       let value=css?getComputedStyle(n).getPropertyValue(css):String(fallback);
       if(property==='text_color'&&/^rgba?\(/.test(value)){

@@ -134,12 +134,16 @@ fn token_edits_keep_the_publications_omission_selection() {
         let path = request.app.join("app.forma");
         std::fs::write(&path, &design).unwrap();
         let host = crate::Design::read(&request.app).unwrap();
-        let refusal = host.prepare("control.accent", changed).unwrap_err();
+        let refusal = host
+            .prepare_token_edit("control.accent", changed)
+            .err()
+            .expect("the token edit must refuse");
         assert!(
             refusal.contains("changes omitted style readers"),
             "{refusal}"
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), design);
-        host.prepare("control.accent", same_selection).unwrap();
+        host.prepare_token_edit("control.accent", same_selection)
+            .unwrap();
     }
 }

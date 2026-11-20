@@ -385,6 +385,33 @@ pub fn with_design_text<R>(path: &Path, text: String, f: impl FnOnce() -> R) -> 
     f()
 }
 
+pub(crate) fn design_text(path: &Path) -> Option<String> {
+    let key = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    DESIGN_TEXT.with(|texts| {
+        texts
+            .borrow()
+            .as_ref()
+            .filter(|(path, _)| *path == key)
+            .map(|(_, text)| text.clone())
+    })
+}
+
+pub(crate) fn advance_design_text(path: &Path, text: String) {
+    let key = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    DESIGN_TEXT.with(|current| {
+        let mut current = current.borrow_mut();
+        let (_, previous) = current
+            .as_mut()
+            .filter(|(path, _)| *path == key)
+            .expect("replay holds the current design text");
+        *previous = text;
+    });
+}
+
+fn read_design(path: &Path) -> std::io::Result<String> {
+    design_text(path).map_or_else(|| std::fs::read_to_string(path), Ok)
+}
+
 /// The app's design, read (LLP 1121 D2), and a source of its own, so a
 /// refusal in it names it.
 fn design(
@@ -395,13 +422,7 @@ fn design(
         return Ok(None);
     };
     let key = path.canonicalize().unwrap_or_else(|_| path.clone());
-    let scrubbed = DESIGN_TEXT.with(|t| {
-        t.borrow()
-            .as_ref()
-            .and_then(|(p, text)| (*p == key).then(|| text.clone()))
-    });
-    let read = scrubbed.map_or_else(|| std::fs::read_to_string(&path), Ok);
-    let text = read.map_err(|e| CompileError {
+    let text = read_design(&path).map_err(|e| CompileError {
         pass: "use",
         id: "forma-unreadable".into(),
         message: format!("the app's design `{}`: {e}", path.display()),

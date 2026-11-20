@@ -84,9 +84,14 @@ fn a_fixed_colour_token_uses_the_changed_records() {
     )
     .unwrap();
     let design = publish(&app);
-    let (text, short) = design.prepare("test.ink", "#B91C1C").unwrap();
+    let checked = design.prepare_token_edit("test.ink", "#B91C1C").unwrap();
+    assert!(checked.design().contains("#B91C1C"));
+    let short = checked.table;
     let oracle = Design::read(app.path()).unwrap();
-    let (_, full) = oracle.prepare("test.ink", "#B91C1C").unwrap();
+    let full = oracle
+        .prepare_token_edit("test.ink", "#B91C1C")
+        .unwrap()
+        .table;
     let old = oracle.prepare_source(source).unwrap();
     assert_eq!(short["styles"].as_object().unwrap().len(), 2);
     assert!(short["sites"].is_object());
@@ -96,7 +101,6 @@ fn a_fixed_colour_token_uses_the_changed_records() {
         assert_eq!(style, &full["styles"][id]);
         assert!(style.as_str().unwrap().contains("color:#b91c1c"));
     }
-    assert!(text.contains("#B91C1C"));
     let alias_app = self::app(source);
     fs::write(
         alias_app.path().join("app.forma"),
@@ -104,7 +108,10 @@ fn a_fixed_colour_token_uses_the_changed_records() {
     )
     .unwrap();
     let design = publish(&alias_app);
-    let (_, next) = design.prepare("test.ink", "#B91C1C").unwrap();
+    let next = design
+        .prepare_token_edit("test.ink", "#B91C1C")
+        .unwrap()
+        .table;
     assert!(
         next["sites"].is_array(),
         "changing a token alias rebuilds its provenance chain"

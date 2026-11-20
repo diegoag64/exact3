@@ -30,7 +30,7 @@ pub use build::{BuildInput, BuildRecord, BuildStatus, BuildStep};
 pub use launch::{
     edit_token, revision, revision_of, superseded_edit, CheckedStyle, CheckedToken, CompiledStyle,
     Copy, HostWake, HostedCalls, Hosts, InPlaceStyle, Launch, Launched, Reopened, ReplayCheck,
-    ReplayPoint, ScopedStyle, StagedStyle, StyleAccepted,
+    ReplayHost, ReplayPoint, ScopedStyle, StagedStyle, StyleAccepted,
 };
 
 /// Compare released requests across worlds whose capabilities are minted separately.
@@ -352,6 +352,8 @@ pub enum Applied {
     /// In place: state and outstanding capabilities stay; applied advances by at least
     /// one and by no more than the reference presenting every revision as each record ends.
     Kept,
+    /// The source is saved and the web page opens its URL on a new publication.
+    Reopen,
     /// Relaunch on the edited source and replay the journal. Revisions restart. Inputs
     /// sent through the session reproduce their visible values, URL and outstanding work.
     /// Direct platform edits, first responder and scroll position outside those records
@@ -388,6 +390,15 @@ pub struct Answer {
     pub at: Revisions,
     /// A refusal is the diagnostic record (LLP 1172.025 A5).
     pub result: Result<Answered, Box<Diagnostic>>,
+}
+
+impl Answer {
+    pub fn edit_reloaded(&mut self, at: Revisions) {
+        if let Ok(Answered::StyleSet(applied) | Answered::TokenSet(applied)) = &mut self.result {
+            *applied = Applied::Reopen;
+            self.at = at;
+        }
+    }
 }
 
 /// What a host states when it is launched.

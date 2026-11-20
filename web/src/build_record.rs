@@ -107,6 +107,7 @@ impl Receipt {
         key: &str,
         app: PathBuf,
         inputs: BTreeMap<String, Vec<u8>>,
+        assets: &crate::assets::Cache,
         app_data_wasm_sha256: Option<&str>,
     ) -> Result<Self, Box<Diagnostic>> {
         let previous = recording
@@ -114,7 +115,7 @@ impl Receipt {
             .map(|out| read(out, Some(&app), recording.toolchain))
             .transpose()
             .map_err(refusal)?;
-        let inputs: BTreeMap<_, _> = inputs
+        let mut inputs: BTreeMap<_, _> = inputs
             .into_iter()
             .map(|(file, bytes)| {
                 let input = match String::from_utf8(bytes) {
@@ -126,6 +127,11 @@ impl Receipt {
                 (file, input)
             })
             .collect();
+        for (name, asset) in assets {
+            inputs
+                .entry(name.clone())
+                .or_insert_with(|| Input::Binary(asset.digest.clone()));
+        }
         let mut changed = previous.as_ref().map_or_else(Vec::new, |before| {
             before
                 .inputs

@@ -482,3 +482,55 @@ fn seeded_edits_cannot_change_comments_or_whitespace_outside_the_attribute() {
         "the write proof accepted changed {accepted:?}"
     );
 }
+
+#[test]
+fn a_live_stage_names_its_owner_and_is_reclaimed_when_the_process_exits() {
+    use exact_session_host::lease::{process_identity, Holder, Registry};
+    use std::process::{Command, Stdio};
+
+    let temp = std::env::temp_dir().join(format!("exact-stage-owner-{}", std::process::id()));
+    fs::create_dir(&temp).unwrap();
+    let path = temp.join("app.contract");
+    fs::write(&path, "before").unwrap();
+    let resource = format!("edit:{}", path.canonicalize().unwrap().display());
+    let mut owner = Command::new("sh")
+        .args(["-c", "read input"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid = owner.id();
+    let lease = Registry::machine()
+        .unwrap()
+        .claim(
+            &resource,
+            Holder {
+                session: "first-writer".into(),
+                app: temp.display().to_string(),
+                pid,
+                process: process_identity(pid).unwrap().unwrap(),
+            },
+            None,
+        )
+        .unwrap();
+    let temporary = path.with_added_extension("edit");
+    fs::write(&temporary, "first candidate").unwrap();
+    let blocked = stage_text(&path, "before", "second candidate")
+        .err()
+        .unwrap();
+    assert!(
+        blocked.contains("held by session first-writer"),
+        "{blocked}"
+    );
+    assert_eq!(fs::read_to_string(&temporary).unwrap(), "first candidate");
+    drop(owner.stdin.take());
+    owner.wait().unwrap();
+
+    stage_text(&path, "before", "second candidate")
+        .unwrap()
+        .commit()
+        .unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "second candidate");
+    assert!(!temporary.exists());
+    drop(lease);
+    fs::remove_dir_all(temp).unwrap();
+}

@@ -2238,7 +2238,8 @@ Its result, when it passes:
       "description": "On a host: how its app took the edit.",
       "enum": [
         "kept",
-        "replayed"
+        "replayed",
+        "reopen"
       ]
     },
     "checkpoint": {

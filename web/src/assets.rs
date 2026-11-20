@@ -2,9 +2,93 @@
 use crate::plan::Plan;
 use exact_kernel::PropId;
 use exact_plan::BindingKind;
-use std::{collections::BTreeMap, path::Path};
-pub(crate) fn collect(plan: &Plan, app: &Path) -> Result<BTreeMap<String, Vec<u8>>, String> {
-    let mut files = BTreeMap::new();
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    fs,
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+};
+
+#[derive(PartialEq, Eq, Clone, Copy)]
+struct Stamp {
+    device: u64,
+    inode: u64,
+    len: u64,
+    seconds: i64,
+    nanos: i64,
+}
+impl Stamp {
+    fn of(meta: &fs::Metadata) -> Self {
+        Self {
+            device: meta.dev(),
+            inode: meta.ino(),
+            len: meta.len(),
+            seconds: meta.mtime(),
+            nanos: meta.mtime_nsec(),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Fingerprint {
+    stamp: Stamp,
+    pub digest: String,
+    emitted: Option<Emitted>,
+}
+
+#[derive(Clone)]
+struct Emitted {
+    path: PathBuf,
+    stamp: Stamp,
+    brotli: usize,
+}
+
+impl Fingerprint {
+    pub fn reuse(&self, to: &Path) -> std::io::Result<(u64, usize)> {
+        let emitted = self
+            .emitted
+            .as_ref()
+            .ok_or_else(|| std::io::Error::other("the asset has no installed artifact"))?;
+        if Stamp::of(&fs::symlink_metadata(&emitted.path)?) != emitted.stamp {
+            return Err(std::io::Error::other("the installed asset changed"));
+        }
+        fs::hard_link(&emitted.path, to)?;
+        Ok((emitted.stamp.len, emitted.brotli))
+    }
+
+    pub fn installed(
+        &mut self,
+        staged: &Path,
+        published: PathBuf,
+        brotli: usize,
+    ) -> std::io::Result<()> {
+        self.emitted = Some(Emitted {
+            path: published,
+            stamp: Stamp::of(&fs::metadata(staged)?),
+            brotli,
+        });
+        Ok(())
+    }
+}
+
+pub(crate) type Cache = BTreeMap<String, Fingerprint>;
+
+#[derive(Default)]
+pub(crate) struct Collected {
+    pub files: BTreeMap<String, Vec<u8>>,
+    pub fingerprints: Cache,
+    pub reads: usize,
+    pub hashed: usize,
+}
+
+pub(crate) fn collect(
+    plan: &Plan,
+    app: &Path,
+    installed: Option<&Cache>,
+    emit: bool,
+) -> Result<Collected, String> {
+    let mut result = Collected::default();
     for binding in plan
         .bindings
         .iter()
@@ -25,7 +109,7 @@ pub(crate) fn collect(plan: &Plan, app: &Path) -> Result<BTreeMap<String, Vec<u8
             .split(['?', '#'])
             .next()
             .unwrap();
-        if !name.starts_with("assets/") || files.contains_key(name) {
+        if !name.starts_with("assets/") || result.fingerprints.contains_key(name) {
             continue;
         }
         if name
@@ -42,12 +126,55 @@ pub(crate) fn collect(plan: &Plan, app: &Path) -> Result<BTreeMap<String, Vec<u8
                 "Local asset {name} escapes the app; put its bytes inside the app directory"
             ));
         }
-        let bytes = std::fs::read(path).map_err(|e| {
-            format!("Cannot read local asset {name}: {e}; restore its readable bytes")
-        })?;
-        files.insert(name.into(), bytes);
+        let refused = |error: std::io::Error| {
+            format!("Cannot read local asset {name}: {error}; restore its readable bytes")
+        };
+        let stamp = Stamp::of(&fs::metadata(&path).map_err(refused)?);
+        let prior = installed.and_then(|assets| assets.get(name));
+        if let Some(previous) =
+            prior.filter(|asset| asset.stamp == stamp && (!emit || asset.emitted.is_some()))
+        {
+            result.fingerprints.insert(name.into(), previous.clone());
+            continue;
+        }
+        let bytes = fs::read(&path).map_err(refused)?;
+        if Stamp::of(&fs::metadata(&path).map_err(refused)?) != stamp {
+            return Err(format!(
+                "Local asset {name} changed while reading it; save the asset and retry"
+            ));
+        }
+        result.reads += 1;
+        result.hashed += bytes.len();
+        let digest = format!("{:x}", Sha256::digest(&bytes));
+        let emitted = prior
+            .filter(|asset| asset.digest == digest)
+            .and_then(|asset| asset.emitted.clone());
+        result.fingerprints.insert(
+            name.into(),
+            Fingerprint {
+                stamp,
+                digest,
+                emitted,
+            },
+        );
+        if emit {
+            result.files.insert(name.into(), bytes);
+        }
     }
-    Ok(files)
+    Ok(result)
+}
+
+pub(crate) fn fingerprint(digest: &mut Sha256, assets: &Cache, inputs: &BTreeMap<String, Vec<u8>>) {
+    for (name, asset) in assets {
+        if inputs.contains_key(name) {
+            continue;
+        }
+        digest.update(b"exact-static-asset\0");
+        digest.update((name.len() as u64).to_le_bytes());
+        digest.update(name);
+        digest.update(asset.stamp.len.to_le_bytes());
+        digest.update(asset.digest.as_bytes());
+    }
 }
 
 /// Collected asset names are relative to the publication, independent of route depth.

@@ -434,10 +434,10 @@ test('a reader removed or adopted away takes the current style when it returns',
   }
 });
 
-test('a nested publication with the same style sites receives no outer writes', async () => {
+async function nestedRoundness(offer, mutate) {
   const fixture = 'nested-roundness';
   const nested = readFileSync(resolve(temp,fixture,'development','index.html'),'utf8');
-  const apply = mutate => page(fixture, 'development', evaluate => evaluate(`(()=>{${host}
+  return page(fixture, 'development', evaluate => evaluate(`(()=>{${host}
       const inner=document.createElement('section'), outer=host.node('increment');
       const source=new DOMParser().parseFromString(${JSON.stringify(nested)},'text/html');
       const script=document.createElement('script');script.textContent=source.body.querySelector('script').textContent;
@@ -450,20 +450,49 @@ test('a nested publication with the same style sites receives no outer writes', 
         box:getComputedStyle(node).boxSizing,
         size:[node.getBoundingClientRect().width,node.getBoundingClientRect().height],
       });
-      const before=snapshot(reader);
-      ${edit(fixture, true)};
-      return {before,after:snapshot(reader),outer:[outer.dataset.exactLayout,
-        outer.style.borderTopLeftRadius,getComputedStyle(outer).boxSizing]};
+      const before=snapshot(reader),prior=snapshot(outer);
+      const writes=new MutationObserver(()=>{});
+      writes.observe(reader,{attributes:true,attributeFilter:['style','data-exact-layout']});
+      const {styles,sites,edit_css:css,dial_sites:dialSites}=${JSON.stringify(tableFor(fixture))};
+      host.setTokens(styles,sites,${offer ? 1 : 'undefined'},css,dialSites);
+      const offered=snapshot(reader),outerOffer=[outer.dataset.exactLayout,
+        outer.style.borderTopLeftRadius,getComputedStyle(outer).boxSizing];
+      const offerWrites=writes.takeRecords().map(record=>record.attributeName);
+      const decision=${offer}&&host.finishEdit(1,false);
+      const restoreWrites=writes.takeRecords().map(record=>record.attributeName);
+      writes.disconnect();
+      return {before,offered,after:snapshot(reader),outer:outerOffer,prior,
+        outerAfter:snapshot(outer),decision,offerWrites,restoreWrites};
     })()`), false, {mutate});
-  const kept = await apply();
+}
+
+const unscopedLayout = html => once(html,
+  'if(hostOwnsStyle(node))hostButtonLayout(node,sites[node.dataset.site]?.button_layout??null);',
+  'hostButtonLayout(node,sites[node.dataset.site]?.button_layout??null);');
+
+test('a nested publication with the same style sites receives no outer writes', async () => {
+  const kept = await nestedRoundness(false);
   expect(kept.outer).toEqual(['b','12px','content-box']);
   expect(kept.after).toEqual(kept.before);
-  const seeded = await apply(html => once(html,
-    'if(hostOwnsStyle(node))hostButtonLayout(node,layouts.get(node.dataset.site));',
-    'hostButtonLayout(node,layouts.get(node.dataset.site));'));
+  const seeded = await nestedRoundness(false, unscopedLayout);
   expect(seeded.outer).toEqual(kept.outer);
   expect(seeded.after.attributes).toContainEqual(['data-exact-layout','b']);
   expect(seeded.after).not.toEqual(seeded.before);
+});
+
+test('a refused outer edit leaves a nested publication unwritten through offer and restore', async () => {
+  const kept = await nestedRoundness(true);
+  expect(kept.decision).toBe('settled');
+  expect(kept.outer).toEqual(['b','12px','content-box']);
+  expect(kept.outerAfter).toEqual(kept.prior);
+  expect(kept.offered).toEqual(kept.before);
+  expect(kept.after).toEqual(kept.before);
+  expect(kept.offerWrites).toEqual([]);
+  expect(kept.restoreWrites).toEqual([]);
+  const seeded = await nestedRoundness(true, unscopedLayout);
+  expect(seeded.offered).not.toEqual(seeded.before);
+  expect(seeded.offerWrites).toEqual(['data-exact-layout']);
+  expect(seeded.restoreWrites).toEqual(['data-exact-layout']);
 });
 
 test('restoring a colour preserves the rebuilt style and inspection order', async () => {
@@ -903,18 +932,19 @@ async function cachedEdit(seed, check, breakReceipt) {
       "await settle();await evaluate(\"addEventListener('pagehide',()=>document.body.sessionHost.frame(),{once:true})\");"+
       move+"return {token_set:'kept'};");
     else {
-      const receipt='await decideEdit(record.accept_edit);';
+      const receipt='const decision=await decideEdit(id,accept);';
       source=once(source,receipt,seed==='held'?move+receipt:receipt+move);
     }
     const back="await call('Page.navigateToHistoryEntry',{entryId:previous.id});";
     source=once(source,back,back+`
       await ready("location.search===''&&sessionStorage.getItem('cached')==='true'&&!!document.body.sessionHost");
       await waitForLoad();
+      await settleTraversal(previous.url);
       return {cached:await evaluate("[self.exactSessionDocument==="+JSON.stringify(documentId)+","
         +surface+".node('main').style.paddingTop,sessionStorage.getItem('wrote')]")};`);
   }
-  if(breakReceipt==='held')source=once(source,'if(accepted)acceptedEdit=edit;',
-    'if(accepted&&at.applied===at.presented)acceptedEdit=edit;');
+  if(breakReceipt==='held')source=once(source,'parkedDecisions.set(id,{offer,accepted});',
+    'parkedDecisions.set(id,{offer,accepted:accepted&&at.applied===at.presented});');
   const path=resolve(dir,'helper.mjs');
   writeFileSync(path,source);
   const publication=resolve(temp,'marker','development');
@@ -941,8 +971,13 @@ async function cachedEdit(seed, check, breakReceipt) {
     expect((await next()).port).toBeGreaterThan(0);
     expect((await call({open:'/'})).result.Ok.opened).toEqual({Ok:'/'});
     const {styles,sites}=tableFor('marker');
-    const edit=await call({set_token:{name:'padding',publication:{styles,sites}}});
-    if(edit.result?.Ok?.token_set)expect(await call({accept_edit:true})).toEqual({editAcknowledged:true});
+    const id=1;
+    const edit=await call({set_token:{name:'padding',offer:id,publication:{styles,sites}}});
+    const accept=Boolean(edit.result?.Ok?.token_set);
+    const decision=await call({edit_decision:{id,accept}});
+    if(seed==='held')expect(decision.error).toContain('The document did not apply the edit decision');
+    else if(accept)expect(decision).toEqual({editAcknowledged:true});
+    else expect(decision).toEqual({editDeferred:true});
     await check(edit,call);
   } finally {
     child.stdin.end();
@@ -959,7 +994,7 @@ test('reading a departing document does not accept its pending edit', async () =
   await cachedEdit('unaccepted',async (edit,call)=>{
     expect(edit.inputRefusal).toContain('The document changed after the edit');
     const back=await call('back');
-    expect(back.result?.Ok?.cached,JSON.stringify(back)).toEqual([false,'12px','16px']);
+    expect(back.result?.Ok?.cached,JSON.stringify(back)).toEqual([true,'12px','16px']);
   });
 }, 30000);
 
@@ -977,7 +1012,7 @@ test('Back preserves an accepted edit while presentation is held', async () => {
 test('the cached page checks refuse eager frame acknowledgement and presentation-gated acceptance', async () => {
   for (const [outcome,seed,wrong] of [
     ['unaccepted','read',[true,'16px','16px']],
-    ['held','held',[false,'12px','16px']],
+    ['held','held',[true,'12px','16px']],
   ]) {
     await cachedEdit(outcome,async (edit,call)=>{
       if(outcome==='unaccepted')expect(edit.inputRefusal).toContain('The document changed after the edit');
@@ -1271,6 +1306,40 @@ test('page edit work is bounded by the selector results and changed readers', as
   console.info((control?'INDEXED_EDIT_WORK=':'DOM_EDIT_WORK=')+JSON.stringify(rows));
 }, 30000);
 
+test('a refused offer visits only the changed style and its mounted reader', async () => {
+  const readings = [];
+  for (const size of [8,64,512]) {
+    const table = tableFor(size);
+    const result = await page(size,'development',async evaluate => evaluate(`(()=>{
+      ${host}
+      const node=host.node('starter-primary');
+      host.open('/');
+      const sites=${JSON.stringify(table.sites)};
+      const row=${JSON.stringify(table.styles)}[node.dataset.site],styles={[node.dataset.site]:row};
+      const attempt=seed=>{
+        let before,offered;
+        const work=(${measurePageEdit})(()=> (${editDom})(()=>{
+          before=node.style.opacity;
+          host.setTokens(styles,sites,1);
+          offered=node.style.opacity;
+          if(seed)document.body.querySelectorAll('[data-site]');
+          host.finishEdit(1,false);
+        }));
+        return {...work,before,offered,restored:node.style.opacity};
+      };
+      return {checked:attempt(false),excess:attempt(true)};
+    })()`));
+    const accepts = ({queries,visits,writes,created,childLists,before,offered,restored}) => {
+      expect([queries,visits,writes,created,childLists]).toEqual([2,2,2,0,0]);
+      expect([before,offered,restored]).toEqual(['1','0.8','1']);
+    };
+    accepts(result.checked);
+    expect(() => accepts(result.excess)).toThrow();
+    readings.push({size,...result.checked});
+  }
+  console.info('REFUSED_OFFER_WORK='+JSON.stringify(readings));
+});
+
 async function awaitedStyle(fixture, id, original, rebuilt) {
   const read = `getComputedStyle(document.querySelector('[data-testid=${id}]')).color`;
   const observe = evaluate => evaluate(`[matchMedia('(pointer: none)').matches,${read}]`);
@@ -1291,8 +1360,15 @@ async function awaitedStyle(fixture, id, original, rebuilt) {
       .toThrow('a kept edit reaches the rendered colour');
   });
 }
-test('awaited conditional token reaches the edited colour', () =>
-  awaitedStyle('conditional-token','awaited-color',()=> 'rgb(29, 78, 216)',()=> 'rgb(185, 28, 28)'));
+test('the conditional token requires a new document to show the saved colour', async () => {
+  const fixture = 'conditional-token', id = 'awaited-color';
+  expect(tableFor(fixture).reopen).toBe(true);
+  await page(fixture,'development-edited',async evaluate=>{
+    expect(await evaluate(`getComputedStyle(document.querySelector('[data-testid=${id}]')).color`))
+      .toBe('rgb(185, 28, 28)');
+  });
+  await awaitedStyle(fixture,id,()=> 'rgb(29, 78, 216)',()=> 'rgb(185, 28, 28)');
+});
 test('awaited kept edit replaces a pointer stylesheet rule', () =>
   awaitedStyle('pointer-rule','pointer-style',
     none=>none?'rgb(255, 0, 0)':'rgb(0, 0, 255)',

@@ -59,11 +59,17 @@ fn location(file: &Path, at: [u32; 4], app: &Path) -> Result<Range, String> {
 }
 
 /// Read the same plan-bound compiler table installed by the engine's development host.
+#[derive(Default)]
+pub(crate) struct Selections {
+    program: Option<exact_plan::Plan>,
+    rows: BTreeMap<usize, serde_json::Map<String, serde_json::Value>>,
+}
+
 pub(crate) fn sites(
     plan: &crate::plan::Plan,
     map: &contract::SourceMap,
     app: &Path,
-) -> Result<Vec<serde_json::Value>, String> {
+) -> Result<(Vec<serde_json::Value>, Selections), String> {
     let encoded = plan.encode();
     let bytes = map.selection_table(&encoded, app)?;
     let table = exact_style::SelectionTable::read(&bytes, &encoded)?;
@@ -84,7 +90,11 @@ pub(crate) fn sites(
             }
         }
     }
-    (0..plan.nodes.len())
+    let mut programs = Selections {
+        program: table.selection_program()?,
+        rows: BTreeMap::new(),
+    };
+    let sites = (0..plan.nodes.len())
         .map(|id| {
             let at = table
                 .get(0, id as u64)
@@ -112,15 +122,23 @@ pub(crate) fn sites(
                 }
             }
             if !selections.is_empty() {
-                site["selections"] = serde_json::Value::Object(selections);
-                site["selection_program"] = serde_json::json!(table
-                    .selection_program()?
-                    .ok_or("missing selection program")?
-                    .encode());
+                site["selections"] = serde_json::Value::Object(
+                    selections
+                        .iter()
+                        .map(|(name, row)| {
+                            (
+                                name.clone(),
+                                serde_json::json!({"candidates":row["candidates"]}),
+                            )
+                        })
+                        .collect(),
+                );
+                programs.rows.insert(id, selections);
             }
             Ok(site)
         })
-        .collect()
+        .collect::<Result<_, String>>()?;
+    Ok((sites, programs))
 }
 
 #[cfg(test)]
@@ -173,18 +191,20 @@ fn style_origins(
     result
 }
 
-/// Read a compiler decision through the page's existing expression emitter.
+/// Read a compiler decision through the page's expression emitter.
 pub(crate) fn selection_expression(
-    site: &serde_json::Value,
+    selections: &Selections,
+    id: usize,
     scope: &crate::expr::Scope,
 ) -> Result<Option<String>, String> {
-    let Some(records) = site.get("selections") else {
+    let Some(records) = selections.rows.get(&id) else {
         return Ok(None);
     };
-    let program: Vec<u8> =
-        serde_json::from_value(site["selection_program"].clone()).map_err(|e| e.to_string())?;
-    let plan = exact_plan::Plan::decode(&program).map_err(|e| e.to_string())?;
-    let projected = crate::plan::Plan::new(&plan);
+    let plan = selections
+        .program
+        .as_ref()
+        .ok_or("missing selection program")?;
+    let projected = crate::plan::Plan::new(plan);
     let lower = |code: &serde_json::Value| {
         let pair: [u32; 2] = serde_json::from_value(code.clone()).map_err(|e| e.to_string())?;
         crate::expr::lower(
@@ -197,10 +217,7 @@ pub(crate) fn selection_expression(
         )
     };
     let mut rows = vec![];
-    for (property, record) in records
-        .as_object()
-        .ok_or("invalid declaration selections")?
-    {
+    for (property, record) in records {
         let winner = lower(&record["winner"])?;
         let mut inputs = vec![];
         for i in record["inputs"]
@@ -211,7 +228,7 @@ pub(crate) fn selection_expression(
             let pair: [u32; 2] =
                 serde_json::from_value(i["code"].clone()).map_err(|e| e.to_string())?;
             let reads = exact_style::SelectionTable::selection_reads(
-                &plan,
+                plan,
                 exact_plan::Code {
                     offset: pair[0],
                     len: pair[1],
@@ -235,9 +252,8 @@ pub(crate) fn selection_expression(
             .map(&lower)
             .collect::<Result<Vec<_>, _>>()?;
         rows.push(format!(
-            "{}:{{candidates:{},winner:{winner},inputs:[{}],guards:[{}]}}",
+            "{}:{{winner:{winner},inputs:[{}],guards:[{}]}}",
             serde_json::json!(property),
-            record["candidates"],
             inputs.join(","),
             guards.join(",")
         ));

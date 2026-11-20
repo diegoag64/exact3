@@ -24,6 +24,7 @@ fn seeded_wrong_input_is_refused_by_the_build_acceptance() {
         &mut record,
         "b".repeat(64),
         BuildInput::changed("app.contract", "opacity=0.4", "opacity=0.6"),
+        false,
     );
     let accepts = |r: &BuildRecord| {
         r.steps[0]

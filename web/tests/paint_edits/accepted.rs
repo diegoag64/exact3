@@ -115,13 +115,18 @@ fn a_conditional_token_edit_cannot_be_a_baseline_for_short_preparation() {
     .unwrap();
     let mut design = publish(&app);
     let token = design.prepare_token_edit("note.ink", "#a33528").unwrap();
-    assert!(token.table["sites"].is_array());
-    design.accept_token_edit(token).unwrap();
-    let refusal = design
-        .prepare_source(&before.replace("opacity=1", "opacity=0.8"))
-        .unwrap_err();
-    assert!(refusal.contains("differs beyond its styles"), "{refusal}");
-    assert_eq!(design.source(), before);
+    assert!(token.requires_reopen());
+    let mut replacement = design.replacement(&token).unwrap();
+    assert!(design
+        .accept_token_edit(token)
+        .unwrap_err()
+        .contains("replacement"));
+    let built = replacement.publish(&app.path().join("replacement"));
+    assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+    let next = replacement
+        .prepare_source_edit(before.replace("opacity=1", "opacity=0.8"))
+        .unwrap();
+    assert!(next.table["sites"].is_object());
 }
 
 #[test]
@@ -173,7 +178,7 @@ fn the_accepted_key_matches_a_fresh_development_publication() {
     );
     design.accept_source(source).unwrap();
     let token = design.prepare_token_edit("note.ink", "#a33528").unwrap();
-    fs::write(forma, &token.design).unwrap();
+    fs::write(forma, token.design()).unwrap();
     assert_eq!(token.table["inputs_sha256"], build(), "accepted Forma key");
 }
 
@@ -243,4 +248,25 @@ fn a_full_edit_rechecks_the_base_of_a_pending_token_edit() {
         .any(|style| style.as_str().unwrap().contains("color:#a33528")));
     design.accept_token_edit(retry).unwrap();
     assert_eq!(design.source(), edited);
+}
+
+#[test]
+fn a_superseded_token_candidate_cannot_be_accepted_as_plain_text() {
+    let app = app("component App\n  view\n    text \"Ink\" color=\"note.ink\"\n");
+    fs::write(
+        app.path().join("app.forma"),
+        "forma edit\n\ntheme\n  note.ink = #111111  scheme=fixed\n",
+    )
+    .unwrap();
+    let mut installed = publish(&app);
+    let stale = installed.prepare_token_edit("note.ink", "#222222").unwrap();
+    let current = installed.prepare_token_edit("note.ink", "#333333").unwrap();
+    installed.accept_token_edit(current).unwrap();
+    assert!(
+        installed
+            .accept_token_edit(stale)
+            .unwrap_err()
+            .contains("older page revision"),
+        "the public pair cannot install stale text"
+    );
 }

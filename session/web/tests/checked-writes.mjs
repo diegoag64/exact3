@@ -1,6 +1,6 @@
 // EXACT_TEST_TOOLS names the packaged exact binary for the workload readings.
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { browserEnv, command, passed, trace } from '../../../apps/forma-workload/tests/web-browser.mjs';
@@ -348,6 +348,58 @@ async function run(app, env, browser, row) {
   return samples;
 }
 
+async function removalRefusesAnInterveningSave(env) {
+  for (const seed of [false, true]) {
+    await inStarter(temp, env, profiles.unthrottled, async (app, { page }) => {
+      const target = 'starter-primary', property = 'opacity';
+      const set = (...change) => command(app, env, 'set-style', 'web', target, '--property', property, ...change);
+      const saved = passed(await set('--value', '0.7'));
+      const original = source(app, 'app.contract');
+      const external = original.replace('Start a task', 'External save');
+      assert.notEqual(external, original);
+      await page(seed => {
+        const host = document.body.sessionHost, apply = host.setTokens;
+        const raf = requestAnimationFrame, frames = [];
+        host.setTokens = function (...args) {
+          self.requestAnimationFrame = callback => frames.push(callback);
+          const result = apply.apply(this, args);
+          self.finishRemoval = () => {
+            self.requestAnimationFrame = raf;
+            for (const callback of frames) raf(callback);
+          };
+          return result;
+        };
+        if (seed) {
+          const finish = host.finishEdit;
+          host.finishEdit = (id, accepted) => finish(id, !accepted);
+        }
+      }, seed);
+      const attempted = set('--remove');
+      const deadline = performance.now() + 4000;
+      while (!await page(() => typeof self.finishRemoval === 'function')) {
+        assert(performance.now() < deadline, 'the removal must reach the browser offer');
+        await Bun.sleep(2);
+      }
+      try {
+        assert.equal(await style(page, target, property), '1', 'the candidate removes opacity');
+        assert.equal(source(app, 'app.contract'), original, 'the offer leaves the file staged');
+        writeFileSync(join(app, 'app.contract'), external);
+      } finally {
+        await page(() => self.finishRemoval());
+      }
+      const { answer } = await attempted;
+      assert.equal(answer.verdict, 'findings', JSON.stringify(answer));
+      assert.match(answer.findings.map(f => f.message).join('\n'), /app\.contract.*changed|source changed/i);
+      assert.equal(answer.result.checkpoint, saved.checkpoint);
+      assert.equal(source(app, 'app.contract'), external);
+      const after = await style(page, target, property);
+      if (seed) assert.equal(after, '1', 'accepting the refused removal leaks the candidate opacity');
+      else assert.equal(after, '0.7', 'refusal restores the removed authored opacity');
+    });
+  }
+  console.log('removalRefusesAnInterveningSave passed and detected the irreversible removal seed');
+}
+
 async function roundnessScrub(env) {
   const radius = steps.find(row => row.id === 'drag-roundness');
   const options = ['--in', radius.range, '--step', radius.step];
@@ -517,24 +569,24 @@ async function controls(env) {
     const design = source(app, 'app.forma');
     const at = await frame(page);
     const staged = join(app, 'app.forma.edit');
-    writeFileSync(staged, 'another writer');
+    mkdirSync(staged);
     try {
       await sameSourceAfterRefusal(app, env, browser, accent, accent.value, /Restore write access/);
-      assert.equal(source(app, 'app.forma.edit'), 'another writer');
+      assert(statSync(staged).isDirectory());
       assert.equal(source(app, 'app.forma'), design);
       assert.deepEqual(await frame(page), at);
     } finally {
-      rmSync(staged);
+      rmSync(staged, { recursive: true });
     }
     await sameSourceAfterRefusal(app, env, browser, radius, '12px', /roundness.*closed range/);
     await sameSourceAfterRefusal(app, env, browser, shadow, '2px malformed', /box-shadow.*shadow/i);
     const stagedSource = join(app, 'app.contract.edit');
-    writeFileSync(stagedSource, 'another writer');
+    mkdirSync(stagedSource);
     try {
       await sameSourceAfterRefusal(app, env, browser, opacity, '0.9', /Restore write access/);
-      assert.equal(source(app, 'app.contract.edit'), 'another writer');
+      assert(statSync(stagedSource).isDirectory());
     } finally {
-      rmSync(stagedSource);
+      rmSync(stagedSource, { recursive: true });
     }
     passed(await command(app, env, 'press', 'web', 'starter-primary'));
 
@@ -584,6 +636,7 @@ try {
     console.log(`${roundnessApplications.length} witness-free roundness scrubs applied all six values`);
   if (!output && !only) {
     await controls(env);
+    await removalRefusesAnInterveningSave(env);
     await countedEdits(env);
     await roundnessSpellings(env);
     await roundnessScrub(env);

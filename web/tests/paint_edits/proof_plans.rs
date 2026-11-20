@@ -61,7 +61,7 @@ fn seeded_unbound_theme_misses_a_published_shadow_reader() {
             development: true,
             fragment: None,
         };
-        crate::prepare_checked(&options, &mut census, Some(compiled), None).unwrap();
+        crate::prepare_checked(&options, &mut census, Some(compiled)).unwrap();
         census
     };
     for name in ["red", "transparent", "currentColor"] {
