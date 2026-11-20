@@ -10,6 +10,7 @@ import {declaredSplitTests} from './declared-split.mjs';
 import {forwardFallbackTests} from './forward-fallback.mjs';
 import {redoBrowserTests} from './redo-browser.mjs';
 import {sameAddressFocusTests} from './same-address-focus.mjs';
+import {detailBackCheck, scrollOwnershipTests} from './scroll-ownership.mjs';
 import assert from 'node:assert/strict';
 import {test as register, beforeAll, afterAll} from 'bun:test';
 import {cdpBrowser} from '../../../tools/browser/launch.mjs';
@@ -17,6 +18,13 @@ import {fixtureDeadlineMs} from '../support/browser.mjs';
 import {emittedTests} from '../routes-publication.mjs';import {keyboardTests} from '../keyboard-browser.mjs';
 
 const awaiting = {
+  // A routed link can capture Home’s offset on Detail before its scheduled reset.
+  "scroll ownership back-to-detail/chromium/development": [42, detailBackCheck],
+  "scroll ownership back-to-detail/chromium/release": [43, detailBackCheck],
+  "scroll ownership back-to-detail/firefox/development": [44, detailBackCheck],
+  "scroll ownership back-to-detail/firefox/release": [45, detailBackCheck],
+  "scroll ownership back-to-detail/webkit/development": [46, detailBackCheck],
+  "scroll ownership back-to-detail/webkit/release": [47, detailBackCheck],
   "foreign route reload settles at the cold window offset/chromium/development/window-only": [38, "foreign reload restores the cold window and element positions"],
   "foreign route reload settles at the cold window offset/chromium/release/window-only": [39, "foreign reload restores the cold window and element positions"],
   "foreign route reload settles at the cold window offset/firefox/development/window-only": [40, "foreign reload restores the cold window and element positions"],
@@ -111,6 +119,7 @@ forwardFallbackTests({test,tab,afterAll});
 redoBrowserTests({test,afterAll});
 sameAddressFocusTests({test,tab,afterAll});
 tabStopTests({test,tab,afterAll});
+scrollOwnershipTests({test,afterAll});
 for (const mode of ['release','development']) {
   test(`routed browser reload opens a fresh app with visit history/${mode}`,async()=>{
     const {browserReload} = await import('../routed-turn-differential/run.mjs');

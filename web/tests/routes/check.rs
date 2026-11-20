@@ -485,6 +485,14 @@ fn routes_check_stays_under_its_line_ceiling() {
         "web/tests/routes/tab-stops.mjs",
         "web/tests/routes/tab-focus-awaited.json",
         "web/tests/routes/same-address-focus.mjs",
+        "web/tests/routes/scroll-ownership.mjs",
+        "web/tests/routes/scroll-ownership/blur-two-tabs.contract",
+        "web/tests/routes/scroll-ownership/link-before-reset.contract",
+        "web/tests/routes/scroll-ownership/manual-window-back.contract",
+        "web/tests/routes/scroll-ownership/saved-same-address.contract",
+        "web/tests/routes/scroll-ownership/split-narrow-before-restore.contract",
+        "web/tests/routes/scroll-ownership/tab-owned.contract",
+        "web/tests/routes/scroll-ownership/window-link-home.contract",
         "web/tests/support/routes.rs",
         "web/tests/routes-browser.mjs",
         "web/tests/routes-publication.mjs",
@@ -526,7 +534,9 @@ fn seeded_routes_ceiling_refuses_growth() {
     ceiling(ROUTES_CHECK_CEILING);
     assert!(std::panic::catch_unwind(|| ceiling(ROUTES_CHECK_CEILING + 1)).is_err());
 }
-const ROUTES_CHECK_CEILING: usize = 16645; // 15934 plus 711 lines for the route comparison and its seeds.
+// The route comparison and its seeds add 711 lines to 15934.
+// The scroll ownership journeys, record checks and awaited rows add 515 lines.
+const ROUTES_CHECK_CEILING: usize = 17160;
 fn ceiling(lines: usize) {
     assert!(
         lines <= ROUTES_CHECK_CEILING,

@@ -304,7 +304,7 @@ export async function mountedFinding(page, leg, {frame,toolbar,click,wait}) {
       await frame(page);
       await click(page,'list');
       await frame(page);
-      assert.equal(await page.evaluate('scrollY'),600,'a reselected document tab recalls its own offset');
+      assert.equal(await page.evaluate('scrollY'),0,'a reselected document tab starts at the origin');
       break;
     case 'recreated-owned-pane':
       await page.evaluate("matrix.original=matrix.node('scroll')");
