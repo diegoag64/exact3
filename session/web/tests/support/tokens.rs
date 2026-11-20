@@ -77,28 +77,15 @@ fn a_reload_during_preparation_refuses_both_edits_on_the_replacement() {
             let publication =
                 serde_json::to_value(running.host.send(Record::Build).result.unwrap()).unwrap();
             let answer = running.host.send(record.clone());
-            if seed.ends_with("unchecked") {
-                assert!(
-                    matches!(
-                        answer.result,
-                        Ok(Answered::TokenSet(_) | Answered::StyleSet(_))
-                    ),
-                    "{answer:?}"
-                );
-                assert_eq!(running.probe(values), json!([colour, opacity, 1]));
-                eprintln!(
-                    "document guard seed applied the edit to the replacement: {:?}",
-                    answer.result
-                );
-                continue;
-            }
             let refusal = answer
                 .result
                 .expect_err("the replacement document must refuse the edit");
+            let unchecked = seed.ends_with("unchecked");
+            let when = if unchecked { "after" } else { "before" };
             assert!(
                 refusal
                     .message
-                    .contains("The document changed before the edit"),
+                    .contains(&format!("The document changed {when} the edit")),
                 "{refusal:?}"
             );
             assert_eq!(answer.at, opened.at);
@@ -107,7 +94,13 @@ fn a_reload_during_preparation_refuses_both_edits_on_the_replacement() {
                 serde_json::to_value(running.host.send(Record::Build).result.unwrap()).unwrap(),
                 publication
             );
-            assert_eq!(running.probe(values), json!(["#1d4ed8ff", "1", 0]));
+            let shown = running.probe(values);
+            if unchecked {
+                assert_eq!(shown, json!([colour, opacity, 1]));
+                eprintln!("the missing write guard let the replacement take a refused edit");
+            } else {
+                assert_eq!(shown, json!(["#1d4ed8ff", "1", 0]));
+            }
         }
     }
 }
@@ -184,9 +177,14 @@ fn an_in_place_edit_matches_a_rebuilt_publication_and_refuses_each_seed() {
             running
                 .probe("self.tokenNodes=[...document.body.querySelectorAll('[data-site]')];true");
             let before = state(&mut running);
+            let receipt = running.host.send(Record::Build);
             assert_eq!(style(&mut running.host), "#1d4ed8ff");
             let start = std::time::Instant::now();
             let answer = edit(&mut running.host);
+            if seed == "reload-kept" {
+                lost_edit(&mut running, answer, before, receipt);
+                continue;
+            }
             assert!(
                 matches!(
                     answer.result,
@@ -221,7 +219,7 @@ fn an_in_place_edit_matches_a_rebuilt_publication_and_refuses_each_seed() {
                     assert_eq!(title(&mut running), serde_json::json!(["Still typing"]));
                 }
                 "edit-drift" => assert_eq!(failures, ["rebuilt presentation"]),
-                _ => assert!(failures.contains(&"kept state"), "{failures:?}"),
+                _ => unreachable!(),
             }
             eprintln!("edit acceptance {seed:?}, covered={covered}: {failures:?}");
         }
@@ -269,6 +267,44 @@ fn gap(host: &mut Web) -> Value {
     let answer = host.send(Record::Style { test_id, property });
     serde_json::to_value(answer.result.unwrap()).unwrap()["style"].clone()
 }
+
+fn lost_edit(running: &mut Running, answer: Answer, before: Value, receipt: Answer) {
+    assert_eq!(answer.at, receipt.at);
+    let refusal = answer
+        .result
+        .expect_err("the replacement document cannot acknowledge the write");
+    assert!(
+        refusal
+            .message
+            .contains("The document changed after the edit"),
+        "{refusal:?}"
+    );
+    assert_eq!(
+        serde_json::to_value(running.host.send(Record::Build).result.unwrap()).unwrap(),
+        serde_json::to_value(receipt.result.unwrap()).unwrap()
+    );
+    assert!(matches!(
+        running.host.send(Record::Relaunch).result,
+        Ok(Answered::Relaunched)
+    ));
+    let url = before[0].as_str().unwrap();
+    prepare(running);
+    if url == "/nowhere" {
+        assert!(running.host.send(Record::Open(url.into())).result.is_ok());
+    } else if state(running)[0] != url {
+        assert!(running.host.send(Record::Back).result.is_ok());
+    }
+    let after = state(running);
+    assert_eq!(after[0], before[0]);
+    assert_eq!(
+        after[2].as_array().unwrap().len(),
+        before[2].as_array().unwrap().len()
+    );
+    assert_eq!(after[3], before[3]);
+    eprintln!(
+        "the lost edit leaves the build receipt unchanged and the session replays its prior state"
+    );
+}
 fn title(running: &mut Running) -> Value {
     running.probe("document.body.sessionHost.texts('title')")
 }
@@ -297,13 +333,31 @@ fn an_in_place_typed_edit_matches_a_rebuilt_publication_and_refuses_each_seed() 
     let mut rebuilt = Running::app("", &app);
     nowhere(&mut rebuilt);
     let expected = presented(&mut rebuilt);
-    for seed in ["", "style-drift", "style-reload"] {
+    for seed in ["", "style-drift", "style-reload", "style-reload-unchecked"] {
         let mut running = Running::launch(seed);
         nowhere(&mut running);
         let before = state(&mut running);
+        let receipt = running.host.send(Record::Build);
         assert_eq!(gap(&mut running.host), "8px");
         let start = std::time::Instant::now();
         let answer = typed(&mut running.host);
+        if seed == "style-reload" {
+            lost_edit(&mut running, answer, before, receipt);
+            assert_eq!(gap(&mut running.host), "8px");
+            continue;
+        }
+        if seed == "style-reload-unchecked" {
+            assert!(
+                matches!(
+                    answer.result,
+                    Ok(Answered::StyleSet(exact_session_host::Applied::Kept))
+                ),
+                "the seed acknowledges the replaced document: {answer:?}"
+            );
+            assert_ne!(state(&mut running), before);
+            eprintln!("the receipt guard seed accepted kept with a different document's frame");
+            continue;
+        }
         assert!(
             matches!(
                 answer.result,
@@ -332,7 +386,7 @@ fn an_in_place_typed_edit_matches_a_rebuilt_publication_and_refuses_each_seed() 
                 assert_eq!(shown, "16px");
             }
             "style-drift" => assert_eq!(failures, ["rebuilt presentation"]),
-            _ => assert!(failures.contains(&"kept draft"), "{failures:?}"),
+            _ => unreachable!(),
         }
         eprintln!("typed edit acceptance {seed:?}: {failures:?}");
     }

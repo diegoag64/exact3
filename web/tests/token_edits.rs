@@ -85,7 +85,7 @@ fn token_edit_publications() {
         let after = before.replace("opacity=1", "opacity=0.8");
         publish(&app, &dest.join(name), &before, &after);
     }
-    for count in [8, 64, 512] {
+    for count in [8, 64, 512, 10_000] {
         let name = format!("index-{count}");
         let app = temp.path().join(&name);
         fs::create_dir(&app).unwrap();
@@ -95,7 +95,7 @@ fn token_edit_publications() {
   tab home "/"
   tab away "/away"
 component App
-  state shown = true
+  state shown = {shown}
   action toggle
     shown = !shown
   view
@@ -110,13 +110,38 @@ component App
         column testId="subtree"
           for id in range({count}) key=id
             text `${{id}}` padding=2 testId=`index-row-${{id}}`
-"#
+"#,
+            shown = count < 10_000
         );
         let after = before
             .replace("opacity=1", "opacity=0.8")
             .replace("opacity=0.5", "opacity=0.6")
             .replace("padding=2", "padding=4");
         publish(&app, &dest.join(name), &before, &after);
+    }
+    for count in [8, 64, 512] {
+        let name = format!("viewport-{count}");
+        let app = temp.path().join(&name);
+        fs::create_dir(&app).unwrap();
+        fs::copy(starter.join("app.json"), app.join("app.json")).unwrap();
+        let before = format!(
+            r#"shape Window
+  width: number
+component App
+  resource measured = exactViewport() as shape Window
+  view
+    column testId="viewport-main"
+      for id in range({count}) key=id
+        text "Reader" opacity=1 testId="viewport-row"
+      text (measured.width >= 640 ? "Wide" : "Narrow") testId="viewport-size"
+"#
+        );
+        publish(
+            &app,
+            &dest.join(name),
+            &before,
+            &before.replace("opacity=1", "opacity=0.8"),
+        );
     }
     for count in [8, 64, 512] {
         let name = format!("shared-{count}");
@@ -147,6 +172,30 @@ component App
         &dest.join("marker"),
         before,
         &before.replace("padding=12", "padding=16"),
+    );
+
+    let cold_counter = temp.path().join("cold-counter");
+    fs::create_dir(&cold_counter).unwrap();
+    fs::copy(starter.join("app.json"), cold_counter.join("app.json")).unwrap();
+    let counter = before
+        .replace(
+            "  view\n",
+            "  action refuse\n    count = count + 1 / 0\n  view\n",
+        )
+        .replace("testId=\"increment\"", "testId=\"increment\" opacity=1")
+        + "      button press=refuse testId=\"refuse\"\n        text \"Refuse\"\n";
+    publish(
+        &cold_counter,
+        &dest.join("cold-counter"),
+        &counter,
+        &counter.replace("opacity=1", "opacity=0.8"),
+    );
+    let height = counter.replace("padding=12", "height=80");
+    publish(
+        &cold_counter,
+        &dest.join("root-height"),
+        &height,
+        &height.replace("height=80", "height=\"100%\""),
     );
 
     let conditional = temp.path().join("conditional-token");

@@ -488,7 +488,13 @@ pub(crate) fn rollback(source: &str, cold: bool) -> Result<String, String> {
     };
     crate::active::events::replace_once(source, anchor, &format!("{anchor}cacheRefuse();"))
 }
-pub(crate) fn dom(source: &str, sheet: bool, pins: &str, scans: bool) -> Result<String, String> {
+pub(crate) fn dom(
+    source: &str,
+    sheet: bool,
+    pins: &str,
+    scans: bool,
+    development: bool,
+) -> Result<String, String> {
     let mut source = source.to_owned();
     let has_input = source.contains("input(node);");
     let guard = if sheet { "if(n!==modeSheet)" } else { "" };
@@ -497,14 +503,21 @@ pub(crate) fn dom(source: &str, sheet: bool, pins: &str, scans: bool) -> Result<
     } else {
         ("", "")
     };
+    let force = if development { "!hostFullStyle&&" } else { "" };
+    let place = crate::control_emission::place_node(development);
+    let text = if development {
+        "if(row.text!==undefined){const value=String(row.text);if(hostFullStyle){if(node.textContent!==value||node.firstElementChild)hostText(node,value);node._text=node.firstChild;}else{node._text??=node.firstChild;if(node._text){if(node._text.data!==value)node._text.data=value;}else if(node.textContent!==value){hostText(node,value);node._text=node.firstChild;}}}"
+    } else {
+        "if(row.text!==undefined){const value=String(row.text);node._text??=node.firstChild;if(node._text){if(node._text.data!==value)node._text.data=value;}else if(node.textContent!==value){node.textContent=value;node._text=node.firstChild;}}"
+    };
     let old = format!("const old=new Map();for(const n of parent.children){open}{guard}old.set(old.has(n.dataset.k)?Symbol():n.dataset.k,n);{close}");
     for (from,to) in [
         ("const old=new Map(Array.from(parent.children,n=>[n.dataset.k,n]));",old.as_str()),
         ("for(const row of rows){let node=",if sheet {"for(const row of rows){if(cursor===modeSheet)cursor=cursor.nextElementSibling;let node="}else{"for(const row of rows){let node="}),
-        ("function patch(parent,rows){","function patch(parent,rows){if(parent._rows===rows)return;parent._rows=rows;"),
-        ("old.delete(row.key);if(!node)","old.delete(row.key);if(node&&node._row===row){if(node!==cursor)parent.insertBefore(node,cursor);else cursor=cursor.nextElementSibling;continue;}if(!node)"),
+        ("function patch(parent,rows){",&format!("function patch(parent,rows){{if({force}parent._rows===rows)return;parent._rows=rows;")),
+        ("old.delete(row.key);if(!node)",&format!("old.delete(row.key);if({force}node&&node._row===row){{if(node!==cursor){place};else cursor=cursor.nextElementSibling;continue;}}if(!node)")),
         ("node._press=row.press;",&format!("{pins}node._row=row;node._press=row.press;")),
-        ("if(row.text!==undefined){if(node.textContent!==String(row.text))node.textContent=String(row.text);}","if(row.text!==undefined){const value=String(row.text);node._text??=node.firstChild;if(node._text){if(node._text.data!==value)node._text.data=value;}else if(node.textContent!==value){node.textContent=value;node._text=node.firstChild;}}"),
+        ("if(row.text!==undefined){if(node.textContent!==String(row.text))node.textContent=String(row.text);}",text),
     ] {source=crate::active::events::replace_once(&source,from,to)?;}
     if has_input {
         source = crate::active::events::replace_once(&source,
@@ -579,10 +592,13 @@ mod tests {
                 edit.into()
             };
             let script = format!(
-                r#"{EQUALITY}{runtime}{edit}
+                r#"{EQUALITY}{runtime}
 const $work={{}},hostStyles={{0:'blue'}},hidden=false;let hostSites=[],covered=false,k='',n=0,s0=0,visits=0,writes=0;
 const r={{contains:node=>node.isConnected}};
-function hostAdvance(){{}}
+let hostApplied=0;
+globalThis.MutationObserver=class{{observe(){{}}takeRecords(){{return[]}}}};
+{edit}
+function hostAdvance(){{hostApplied++;}}
 function sample(){{return Array.from({{length:n}},(_,id)=>{{visits++;return {{id,text:'row '+id,attrs:{{'data-site':0,style:'!'}}}};}});}}
 const view=()=>{{s0=n;return {view};}};
 for(const size of [8,64])for(const phase of ['warm','cold','delayed']){{bindingCache.clear();regionCache.clear();hostStyles[0]='blue';visits=0;covered=phase!=='warm';
@@ -592,7 +608,7 @@ for(const size of [8,64])for(const phase of ['warm','cold','delayed']){{bindingC
    const node={{isConnected:true,dataset:{{site:'0'}},style:'',getAttribute(){{return this.style}},setAttribute(_,value){{this.style=value;writes++}}}};
    hostBindStyle(node,0,row.attrs.style);return node;
  }});
- const start=performance.now(),before=visits;writes=0;hostSetTokens({{0:'red'}},[]);
+ const start=performance.now(),before=visits;writes=0;hostReady=true;hostForeign=false;hostSetTokens({{0:'red'}},[]);
  if(nodes.some(node=>node.style!=='red!'))process.exit(1);
  for(let i=0;i<8;i++)view();
  if(before!==n||visits!==before||writes!==n)process.exit(2);
@@ -701,17 +717,17 @@ for(n of [8,64]){{bindingCache.clear();regionCache.clear();covered=false;s0=0;vi
     fn event_repair_requires_its_dispatch_anchor_once() {
         let source = "function attachEvent(n,row){n._eventRun(e)}";
         let source = format!("{source}{}", crate::control_emission::row_runtime());
-        assert!(dom(&source, false, "", false).is_ok());
+        assert!(dom(&source, false, "", false, false).is_ok());
         for replacement in ["", "n._eventRun(e);n._eventRun(e)"] {
             let seeded = source.replace("n._eventRun(e)", replacement);
-            assert!(dom(&seeded, false, "", false).is_err());
+            assert!(dom(&seeded, false, "", false, false).is_err());
         }
     }
     #[test]
     fn seeded_binding_hooks_require_each_anchor_once() {
         let source = crate::control_emission::row_runtime();
         let pins = "if(row.pins)pinChildren(node,row);";
-        assert!(dom(&source, true, pins, true).is_ok());
+        assert!(dom(&source, true, pins, true, false).is_ok());
         for from in [
             "node._door=e=>r.contains(node)&&node._press?node._press(e):'Dropped';",
             "const old=new Map(Array.from(parent.children,n=>[n.dataset.k,n]));",
@@ -721,7 +737,7 @@ for(n of [8,64]){{bindingCache.clear();regionCache.clear();covered=false;s0=0;vi
             "node._press=row.press;",
         ] {
             for to in [String::new(), from.repeat(2)] {
-                assert!(dom(&source.replace(from, &to), true, pins, true).is_err());
+                assert!(dom(&source.replace(from, &to), true, pins, true, false).is_err());
             }
         }
     }

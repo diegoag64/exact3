@@ -356,8 +356,10 @@ grow = [
   [90, "Reserve visit IDs for saved router operands, write positional owned rows with changed-row rollback, and select the compiled fallback root from the route table. Includes 10 formatting lines."],
   [141, "Bound worker ownership and recovery, validate fixed drawing memory, and select drawing for independently loaded routes."],
   [115, "Keep cold and live split panes in agreement and scope activation, modal blocking and saved scrolling to their visits."],
+  [152, "Rebuild the development reader index from the live light DOM, distinguish extra records from reentrant DOM writes, and keep drawing and fragment presentation ownership. The merge accounts for one additional line."],
   [117, "Follow private initializer inputs, recover a matching arrival row under its new id, and identify kept positions by declared routes, slot names and bounded types."],
   [39, "Classify drawer refusals and bound worker and resolution listener ownership across unmount and cached return."],
+  [11, "Confine full style reconciliation to kept edits and keep ordinary publication on its existing patch path."],
 ]
 
 [[piece]]
@@ -1291,6 +1293,7 @@ grow = [
   [-31, "Move source-range delimiting to the shared build-record type."],
   [3, "Declare the optional publication details and step reasons unused by web receipts."],
   [6, "Bind kept browser edits to the document that opened the session and refuse replacement documents."],
+  [17, "Read the presentation receipt in the document that accepted the edit and refuse one that left before the receipt."],
 ]
 # +29: shared launch entry and revisions of the page's held source and design.
 

@@ -89,6 +89,22 @@ async function keepEdit(op,value){
   if(op==='set_token'){return {token_set:'kept'};}
   return {style_set:'kept'};
 }
+async function editFrame(record){
+  try{
+    const frame=await evaluate(`(async()=>{const host=document.body?.sessionHost;
+      if(self.exactSessionDocument!==${JSON.stringify(documentId)}||!host)return null;
+      const {at}=host.frame();
+      if(at.applied===at.presented)return at;
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      return host.frame().at;})()`);
+    if(frame)return frame;
+  }catch(error){
+    if(!/Execution context was destroyed|Cannot find context|Inspected target navigated/.test(error.message))throw error;
+  }
+  const [op,value]=Object.entries(record)[0];
+  throw new InputRefusal(op.replace('_','-'),value.name??value.test_id,
+    'The document changed after the edit; reopen the session at its last checkpoint',false);
+}
 async function act(record){
   const [op,value]=typeof record==='string'?[record,undefined]:Object.entries(record)[0];
   if(op==='close'){await stop();return 'closed';}
@@ -189,8 +205,9 @@ try{
   emit({port});
   for await(const line of createInterface({input:process.stdin,crlfDelay:Infinity})){
     try{
-      const result=await act(JSON.parse(line));
-      if(booted&&!closing){at=(await evaluate(surface+'.frame()')).at;if(at.applied!==at.presented||JSON.parse(line)==='back')at=(await settle()).at;}
+      const record=JSON.parse(line),result=await act(record);
+      if(result.token_set||result.style_set)at=await editFrame(record);
+      else if(booted&&!closing){at=(await evaluate(surface+'.frame()')).at;if(at.applied!==at.presented||record==='back')at=(await settle()).at;}
       emit({at,result:{Ok:result}});
       if(closing)break;
     }catch(error){

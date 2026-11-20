@@ -359,18 +359,18 @@ fn covered_members_fixture_publishes() {
         }
         // Brotli document ceilings for each selected route runtime.
         for (name, source, release, dev) in [
-            ("member-shared", shared, 12382, 20164),
-            ("member-shared-window", &shared_window, 14363, 22344),
-            ("member-shared-scroller", &shared_scroller, 13405, 21193),
-            ("member-shared-equal", &shared_equal, 12358, 20216),
+            ("member-shared", shared, 12382, 20450),
+            ("member-shared-window", &shared_window, 14363, 22713),
+            ("member-shared-scroller", &shared_scroller, 13405, 21433),
+            ("member-shared-equal", &shared_equal, 12358, 20484),
             (
                 "member-routed",
                 include_str!("fixtures/covered-routed.contract"),
                 12492, // Visit slots retain their accepted values and roll back edited cells.
-                20310,
+                20598,
             ),
-            ("member-selector-3", &small_selector, 10367, 17528),
-            ("member-selector-12", &large_selector, 11081, 18848),
+            ("member-selector-3", &small_selector, 10367, 17753),
+            ("member-selector-12", &large_selector, 11081, 19032),
         ] {
             let site = publish(&format!("{name}-{mode}"), source, development);
             let actual = site.result["files"]

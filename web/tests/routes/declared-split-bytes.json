@@ -8,12 +8,12 @@
     "development": {
       "baseline": {
         "document": {
-          "bytes": 86624,
-          "brotli": 19850
+          "bytes": 88183,
+          "brotli": 20148
         },
         "script": {
-          "bytes": 83863,
-          "brotli": 19402
+          "bytes": 85422,
+          "brotli": 19713
         },
         "style": {
           "bytes": 146,
@@ -22,12 +22,12 @@
       },
       "split": {
         "document": {
-          "bytes": 91701,
-          "brotli": 21022
+          "bytes": 93260,
+          "brotli": 21305
         },
         "script": {
-          "bytes": 88084,
-          "brotli": 20396
+          "bytes": 89643,
+          "brotli": 20738
         },
         "style": {
           "bytes": 941,
@@ -37,11 +37,11 @@
       "delta": {
         "document": {
           "bytes": 5077,
-          "brotli": 1172
+          "brotli": 1157
         },
         "script": {
           "bytes": 4221,
-          "brotli": 994
+          "brotli": 1025
         },
         "style": {
           "bytes": 795,
@@ -50,12 +50,12 @@
       },
       "modalFixture": {
         "document": {
-          "bytes": 92538,
-          "brotli": 21223
+          "bytes": 94097,
+          "brotli": 21552
         },
         "script": {
-          "bytes": 88921,
-          "brotli": 20616
+          "bytes": 90480,
+          "brotli": 20929
         },
         "style": {
           "bytes": 941,

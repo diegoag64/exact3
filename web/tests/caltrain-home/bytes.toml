@@ -13,16 +13,16 @@ raw = 308660
 brotli = 26704
 
 [development."404.html"]
-raw = 586332
-brotli = 39273
+raw = 587865
+brotli = 39610
 
 [development."index.html"]
-raw = 586295
-brotli = 39232
+raw = 587828
+brotli = 39571
 
 [development."stations/index.html"]
-raw = 609237
-brotli = 39901
+raw = 610770
+brotli = 40157
 
 [drawer]
 brotli = 2048

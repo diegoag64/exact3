@@ -180,7 +180,11 @@ function instrument(source, excess=false, missingBinding=false) {
   source=once(source,keptHook,keptHook+'const original=compute;compute=(...args)=>{if(id.startsWith("binding:"))shadowWork.bindings+='+(missingBinding ? 0 : 1)+';return original(...args)};');
   source=once(source,'let cursor=parent.firstElementChild;for(const row of rows){','let cursor=parent.firstElementChild;for(const row of rows){shadowWork.patchRows++;');
   source=once(source,'rows.flatMap(v=>{','rows.flatMap(v=>{shadowWork.rowVisits++;');
-  if(excess) source=once(source,'node.setAttribute(name,value);','(()=>{for(let i=0;i<8;i++)node.setAttribute(name,value)})();');
+  if(excess) {
+    const [property, writer] = source.includes('function hostBindStyle(')
+      ? ["'style'", "node.setAttribute('style',value);"] : ['name', 'node.setAttribute(name,value);'];
+    source=once(source,writer,`(()=>{for(let i=0;i<8;i++)node.setAttribute(${property},value)})();`);
+  }
   return source;
 }
 function bareInstrument(source) {
@@ -246,7 +250,8 @@ test('bare shadow instrumentation refuses missing and duplicate anchors',()=>{
 test('shadow instrumentation refuses missing and duplicate anchors',()=>{
   for(const mode of ['release','development']) {
     const original=readFileSync(resolve(temp,`rows-8-${mode}.html`),'utf8');instrument(original);
-    for(const anchor of ['function turn(body){',keptHook,'let cursor=parent.firstElementChild;for(const row of rows){','rows.flatMap(v=>{','node.setAttribute(name,value);'])
+    const writer = mode === 'development' ? "node.setAttribute('style',value);" : 'node.setAttribute(name,value);';
+    for(const anchor of ['function turn(body){',keptHook,'let cursor=parent.firstElementChild;for(const row of rows){','rows.flatMap(v=>{',writer])
       for(const replacement of ['',anchor+anchor])expect(()=>instrument(once(original,anchor,replacement),true)).toThrow('shadow hook needs one anchor');
   }
 });

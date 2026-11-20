@@ -64,9 +64,22 @@ impl Running {
                 "if(JSON.parse(line)==='revisions')at={applied:0,presented:0};emit({at,result:{Ok:result}});",
             ),
             "edit-drift" => source = source.replace("return {token_set:'kept'};", "await evaluate(`${surface}.node('title-1').style.color='#000000'`);return {token_set:'kept'};"),
-            "reload-kept" => source = source.replace("return {token_set:'kept'};", "await call('Page.reload');await new Promise(resolve=>setTimeout(resolve,100));return {token_set:'kept'};"),
+            "reload-kept" | "style-reload" | "style-reload-unchecked" => {
+                let anchor = if seed == "reload-kept" { "return {token_set:'kept'};" } else { "return {style_set:'kept'};" };
+                assert_eq!(source.matches(anchor).count(), 1);
+                source = source.replace(anchor, &format!(r#"await evaluate('self.tookEdit=true');
+    await call('Page.reload');
+    const ready='!self.tookEdit&&!!document.body?.sessionHost';
+    for(let i=0;i<500&&!await evaluate(ready);i++)await new Promise(resolve=>setTimeout(resolve,10));
+    if(!await evaluate(ready))throw Error('The write did not reach the retiring document');
+    {anchor}"#));
+                if seed.ends_with("unchecked") {
+                    let guard = "if(self.exactSessionDocument!==${JSON.stringify(documentId)}||!host)return null;";
+                    assert_eq!(source.matches(guard).count(), 1);
+                    source = source.replace(guard, "if(!host)return null;");
+                }
+            }
             "style-drift" => source = source.replace("return {style_set:'kept'};", "await evaluate(`${surface}.node('not-found').style.rowGap='4px'`);return {style_set:'kept'};"),
-            "style-reload" => source = source.replace("return {style_set:'kept'};", "await call('Page.reload');await new Promise(resolve=>setTimeout(resolve,100));return {style_set:'kept'};"),
             "edit-after-reload" | "edit-after-reload-unchecked" => {
                 let anchor = "  if(op==='close'){await stop();return 'closed';}";
                 assert_eq!(source.matches(anchor).count(), 1);
