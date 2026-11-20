@@ -2,7 +2,7 @@
 //! extent, R bytes of records and n entries may cost, counted at three shapes.
 
 use super::*;
-use exact_store_api::{Operation, MAX_BATCH_BYTES};
+use exact_store_api::{Operation, MAX_BATCH_BYTES, MAX_KEY_BYTES};
 
 type Opened = WebStore<CountedFiles>;
 use std::time::Duration;
@@ -210,6 +210,30 @@ fn small(order: Order, batches: u64, defect: Defect) -> Reading {
     reading
 }
 
+/// One relaxed batch of a put for each key length from 1 to `longest`, each value one
+/// byte: as many distinct key lengths among the surviving puts as the log has entries.
+fn lengths(longest: usize, defect: Defect) -> Reading {
+    let mut directory = directory(TestHost::default(), defect);
+    directory.inner.options = never_frozen();
+    let mut store = directory.open(Path::new(""), 1).unwrap();
+    let puts = (1..=longest).map(|length| Operation::Put(vec![7; length], vec![length as u8]));
+    store
+        .commit(&Batch::new(puts).unwrap(), Durability::Relaxed)
+        .unwrap();
+    let (directory, figures) = closed(directory, store, [longest as u64, 0]);
+    let (reading, store) = opened(&directory, figures);
+    // Every length once, shortest first, each with its value.
+    let mut next = 1;
+    let mut visit = |found: &[u8], value: &[u8]| {
+        assert_eq!((found.len(), value), (next, &[next as u8][..]));
+        next += 1;
+        true
+    };
+    store.range(ALL, &mut visit).unwrap();
+    assert_eq!(next, longest + 1);
+    reading
+}
+
 impl Reading {
     /// The bounds, each stated before its reading: two manifests and the first unit, then
     /// one read a span; the log's bytes and the manifests'; a buffer for each span of
@@ -298,6 +322,15 @@ fn web_open_law_holds_the_smallest_entries_in_any_order() {
     }
 }
 
+/// The bound on allocations where every surviving put has a key length of its own: the
+/// longest key a put may have, and an eighth of it.
+#[test]
+fn web_open_law_holds_a_put_of_every_key_length() {
+    for longest in [MAX_KEY_BYTES / 8, MAX_KEY_BYTES] {
+        lengths(longest, Defect::None).accepted(("lengths", longest));
+    }
+}
+
 #[test]
 #[ignore = "hourly: a 16 MiB live log at each shape"]
 fn hourly_web_open_law() {
@@ -324,6 +357,13 @@ fn seeded_open_allocates_per_entry() {
 }
 
 #[test]
+fn seeded_open_allocates_for_each_key_length() {
+    let reading = lengths(MAX_KEY_BYTES, Defect::Rows(5));
+    reading.print("lengths", " seeded");
+    assert_eq!(reading.refused(), [ALLOCATIONS]);
+}
+
+#[test]
 fn seeded_open_reads_a_unit_a_call() {
     // One put a batch is read whole in one call, so a unit a call shows where records are small.
     seeded(
@@ -342,7 +382,7 @@ fn seeded_open_keeps_a_second_copy_of_the_log() {
 fn seeded_open_leaves_its_leaves_half_full() {
     // A replay that places each entry as it decodes splits a full leaf in two for the
     // batches below it. At an eighth of the bound the 384 KiB of the law cover either.
-    let reading = small(Order::Falling, full(), Defect::ReplayInserts);
+    let reading = small(Order::Falling, full(), Defect::Rows(3));
     reading.print(Order::Falling, " seeded");
     assert_eq!(reading.refused(), [HELD]);
 }

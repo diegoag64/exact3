@@ -2,9 +2,7 @@
 //! and fixed-size handles to them in key order.
 
 use crate::format::ENTRY_HEADER;
-use exact_store_api::MAX_KEY_BYTES;
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
 use std::ops::Bound;
 
 /// A full buffer. An entry of an eighth of the next buffer or more has its own.
@@ -14,7 +12,7 @@ const DELETE: u32 = u32::MAX;
 
 /// A key and the value after it in one buffer.
 #[derive(Clone, Copy, Default)]
-struct Handle {
+pub(crate) struct Handle {
     buffer: u32,
     at: u32,
     key: u16,
@@ -37,13 +35,16 @@ pub(crate) struct Rows {
     /// The edits applied, superseded ones included, and the longest key among them.
     pub(crate) entries: u64,
     pub(crate) longest: usize,
-    key_lengths: BTreeMap<u32, u64>,
+    /// The puts held at each key length. The last count is not zero.
+    key_lengths: Vec<u32>,
     /// What a development build counts of its work: bytes a replay checksummed and
     /// copied, key compares, handle moves, and bytes a replay carried in its window.
     #[cfg(test)]
     pub(crate) work: [std::cell::Cell<u64>; 5],
     /// A seed: 1, a split that loses the last handle it moves; 2, a merge that keeps the
-    /// older handle of a key beside the later; 3, a replay that orders each as it comes.
+    /// older handle of a key beside the later; 3, a replay that orders each as it comes;
+    /// 4, one that copies its handles before it merges; 5, one that allocates for each
+    /// length a key may have up to its longest.
     #[cfg(test)]
     pub(crate) seeded: u8,
 }
@@ -67,9 +68,7 @@ impl Rows {
     }
 
     pub(crate) fn max_key(&self) -> usize {
-        self.key_lengths
-            .last_key_value()
-            .map_or(0, |(&length, _)| length as usize)
+        self.key_lengths.len().saturating_sub(1)
     }
 
     fn key(&self, handle: Handle) -> &[u8] {
@@ -170,16 +169,14 @@ impl Rows {
         self.gathered.push((u64::from_be_bytes(first), handle));
     }
 
-    /// Orders the gathered handles: their runs of rising keys are merged pairwise, the
-    /// later handle of a key kept, and the whole is cut into full leaves. For n handles
-    /// in r runs, at most n (ceil(log2 r) + 1) key compares and n more handle moves.
-    pub(crate) fn order(&mut self) {
-        #[cfg(test)]
-        if self.seeded == 3 {
-            return;
-        }
+    /// The gathered handles in key order: their runs of rising keys are merged pairwise
+    /// and the later handle of a key kept. For n handles in r runs, at most
+    /// n (ceil(log2 r) + 1) key compares and n ceil(log2 r) handle moves. One run is
+    /// returned as it was gathered, and nothing is allocated for it.
+    pub(crate) fn merged(&mut self) -> Vec<(u64, Handle)> {
         let mut from = std::mem::take(&mut self.gathered);
-        let mut to = from.clone();
+        #[cfg(test)]
+        let _copy = (self.seeded == 4).then(|| (self.count(MOVES, from.len()), from.clone()));
         let compare = |older: &(u64, Handle), newer: &(u64, Handle)| {
             self.count(COMPARES, 1);
             if older.0 != newer.0 {
@@ -187,51 +184,61 @@ impl Rows {
             }
             self.key(older.1).cmp(self.key(newer.1))
         };
-        let mut runs = vec![0];
+        // Where each run after the first begins, then the first's start and the last's end.
+        let mut runs: Vec<u32> = Vec::new();
         for at in 1..from.len() {
             if compare(&from[at - 1], &from[at]) != Ordering::Less {
-                runs.push(at);
+                runs.push(at as u32);
             }
         }
-        runs.push(from.len());
+        if runs.is_empty() {
+            return from;
+        }
+        runs.insert(0, 0);
+        runs.push(from.len() as u32);
+        let mut to = Vec::with_capacity(from.len());
         while runs.len() > 2 {
-            let (mut made, mut pair) = (0, 0);
+            let mut pair = 0;
             while pair + 1 < runs.len() {
-                let (mut older, middle) = (runs[pair], runs[pair + 1]);
-                let (mut newer, end) = (middle, runs[(pair + 2).min(runs.len() - 1)]);
+                let (mut older, middle) = (runs[pair] as usize, runs[pair + 1] as usize);
+                let (mut newer, end) = (middle, runs[(pair + 2).min(runs.len() - 1)] as usize);
                 while older < middle && newer < end {
                     let order = compare(&from[older], &from[newer]);
                     #[cfg(test)]
-                    let order = order.then(if self.seeded == 2 {
-                        Ordering::Less
-                    } else {
-                        order
-                    });
+                    let order = order.then([order, Ordering::Less][usize::from(self.seeded == 2)]);
                     if order == Ordering::Greater {
-                        to[made] = from[newer];
-                        (made, newer) = (made + 1, newer + 1);
+                        to.push(from[newer]);
+                        newer += 1;
                     } else {
-                        to[made] = from[older];
-                        (made, older) = (made + usize::from(order == Ordering::Less), older + 1);
+                        to.push(from[older]);
+                        to.truncate(to.len() - usize::from(order == Ordering::Equal));
+                        older += 1;
                     }
                 }
-                for rest in [older..middle, newer..end] {
-                    to[made..made + rest.len()].copy_from_slice(&from[rest.clone()]);
-                    made += rest.len();
-                }
+                to.extend_from_slice(&from[older..middle]);
+                to.extend_from_slice(&from[newer..end]);
                 pair += 2;
-                runs[pair / 2] = made;
+                runs[pair / 2] = to.len() as u32;
             }
             runs.truncate(runs.len() / 2 + 1);
-            self.count(MOVES, made);
+            self.count(MOVES, from.len());
             std::mem::swap(&mut from, &mut to);
-            from.truncate(made);
+            to.clear();
         }
+        from
+    }
+
+    /// Orders the gathered handles and cuts them into full leaves, n more handle moves.
+    pub(crate) fn order(&mut self) {
+        #[cfg(test)]
+        if self.seeded == 3 {
+            return;
+        }
+        let from = self.merged();
         self.count(MOVES, from.len());
         let leaves = from.len().div_ceil(LEAF);
         self.handles.reserve_exact(leaves * LEAF);
         self.leaves.reserve_exact(leaves);
-        let mut lengths = [0; MAX_KEY_BYTES + 1];
         for &(_, handle) in &from {
             if self.handles.len() % LEAF == 0 {
                 self.leaves.push(((self.handles.len() / LEAF) as u32, 0));
@@ -241,15 +248,26 @@ impl Rows {
             if handle.value != DELETE {
                 self.put_bytes +=
                     (ENTRY_HEADER + handle.key as usize + handle.value as usize) as u64;
-                lengths[handle.key as usize] += 1;
+                self.puts(handle.key as usize, true);
             }
         }
         self.handles
             .resize(self.leaves.len() * LEAF, Handle::default());
-        for (length, &puts) in lengths.iter().enumerate() {
-            if puts != 0 {
-                self.key_lengths.insert(length as u32, puts);
-            }
+        #[cfg(test)]
+        if self.seeded == 5 {
+            (0..self.longest).for_each(|_| drop(std::hint::black_box(vec![0u8; 8])));
+        }
+    }
+
+    /// Counts one put more or one fewer under a key of `key` bytes, which a put may
+    /// have, and keeps no count above the longest put held: at most `key` steps.
+    fn puts(&mut self, key: usize, more: bool) {
+        let lengths = self.key_lengths.len().max(key + 1);
+        self.key_lengths.resize(lengths, 0);
+        self.key_lengths[key] =
+            self.key_lengths[key].wrapping_add_signed(if more { 1 } else { -1 });
+        while self.key_lengths.last() == Some(&0) {
+            self.key_lengths.pop();
         }
     }
 
@@ -275,17 +293,8 @@ impl Rows {
             value => (ENTRY_HEADER + key + value as usize) as u64,
         };
         self.put_bytes = self.put_bytes - charge(prior) + charge(handle.value);
-        let length = key as u32;
-        match (prior != DELETE, handle.value != DELETE) {
-            (false, true) => *self.key_lengths.entry(length).or_default() += 1,
-            (true, false) => {
-                let count = self.key_lengths.get_mut(&length).unwrap();
-                *count -= 1;
-                if *count == 0 {
-                    self.key_lengths.remove(&length);
-                }
-            }
-            _ => {}
+        if (prior == DELETE) != (handle.value == DELETE) {
+            self.puts(key, prior == DELETE);
         }
     }
 

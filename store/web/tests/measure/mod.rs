@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 pub(crate) struct Allocation {
     pub(crate) calls: usize,
     pub(crate) bytes: isize,
+    /// The most `bytes` has been.
+    pub(crate) peak: isize,
 }
 
 thread_local! {
@@ -17,6 +19,7 @@ fn change(old: usize, new: usize) {
         if let Some((minimum, mut count)) = active.get() {
             count.calls += usize::from(new > 0 && new >= minimum);
             count.bytes += new as isize - old as isize;
+            count.peak = count.peak.max(count.bytes);
             active.set(Some((minimum, count)));
         }
     });

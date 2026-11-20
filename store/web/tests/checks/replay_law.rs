@@ -190,7 +190,7 @@ impl Logs {
     /// n (ceil(log2 r) + 1) key compares and n (ceil(log2 r) + 2) handle moves: n - 1
     /// compares find the runs, and each of ceil(log2 r) passes merges neighbours in
     /// fewer than n compares and at most n moves; gathering is n moves and the leaves
-    /// are n more.
+    /// are n more. Every write of a handle is a move, one a later handle supersedes too.
     fn bounds(&self, work: Work) -> [(&'static str, u64, u64); 5] {
         let carried = self.reads.get() * (self.largest * 513 / 512 + 2 * format::UNIT);
         let merged = |log: usize| {
@@ -254,8 +254,82 @@ fn seeded_replay_checksums_and_copies_twice() {
 /// moves half a leaf of handles where keys scatter.
 #[test]
 fn seeded_replay_inserts_each_entry() {
-    seeded(Defect::ReplayInserts, &[Shape::Indexed], &[COMPARES, MOVES]);
-    seeded(Defect::ReplayInserts, &[Shape::Strict], &[COMPARES]);
+    seeded(Defect::Rows(3), &[Shape::Indexed], &[COMPARES, MOVES]);
+    seeded(Defect::Rows(3), &[Shape::Strict], &[COMPARES]);
+}
+
+/// A replay that copies its gathered handles before it merges them moves each once more.
+#[test]
+fn seeded_replay_copies_its_handles() {
+    seeded(Defect::Rows(4), &SHAPES, &[MOVES]);
+}
+
+const HELD: &str = "ordering held more than the gathered handles and one merge of them";
+
+/// What ordering one log holds beside the memtable, each bound stated before its reading.
+/// The gathered handles are 24 bytes an entry in a vector that doubled, so at most 48 an
+/// entry and four handles. A log of one rising run allocates nothing more. A log of r
+/// runs allocates 24 bytes an entry to merge into and at most 8 bytes a run for where
+/// the runs begin. Returns what was held in each of the two parts, and the law broken.
+fn ordering(edits: &Edits, runs: u64, seeded: u8) -> ([u64; 2], Option<&'static str>) {
+    use crate::measure::measured;
+    let mut rows = Rows::default();
+    rows.seeded = seeded;
+    let gather = || {
+        for (key, value) in edits {
+            super::rows::gather(&mut rows, key, value.as_deref());
+        }
+    };
+    let ((), gathering, _) = measured(0, gather);
+    let buffers = rows.buffers.iter().map(Vec::capacity).sum::<usize>()
+        + rows.buffers.capacity() * size_of::<Vec<u8>>();
+    let gathered = gathering.bytes as u64 - buffers as u64;
+    let (merged, merging, _) = measured(0, || rows.merged());
+    let entries = edits.len() as u64;
+    let bounds = [
+        48 * entries + 96,
+        u64::from(runs > 1) * (24 * entries + 8 * runs),
+    ];
+    let held = [gathered, merging.peak as u64];
+    assert!(merged.len() as u64 <= entries);
+    (
+        (held),
+        (held[0] > bounds[0] || held[1] > bounds[1]).then_some(HELD),
+    )
+}
+
+/// Both logs of each shape at both sizes: what ordering held, and the laws broken.
+fn orderings(seeded: u8) -> Vec<Option<&'static str>> {
+    let mut refused = Vec::new();
+    for shape in SHAPES {
+        for commits in [shape.full().map(|commits| commits / 8), shape.full()] {
+            let logs = written(shape, commits, Defect::None);
+            for log in 0..2 {
+                let (edits, runs) = (&logs.edits[log], logs.runs[log]);
+                let (held, law) = ordering(edits, runs, seeded);
+                println!(
+                    "ordering {shape:?} n {} in {runs} runs: gathered {} B, merging {} B more{}",
+                    edits.len(),
+                    held[0],
+                    held[1],
+                    law.map_or(String::new(), |law| format!(" ({law})")),
+                );
+                refused.push(law);
+            }
+        }
+    }
+    refused
+}
+
+#[test]
+fn ordering_holds_the_gathered_handles_and_one_merge_of_them() {
+    assert_eq!(orderings(0), [None; 12]);
+}
+
+/// The copy is refused in every log, of one run and of many.
+#[test]
+fn seeded_ordering_copies_its_handles() {
+    assert_eq!(orderings(4), [Some(HELD); 12]);
 }
 
 fn least(runs: usize, mut run: impl FnMut() -> Duration) -> f64 {
@@ -302,7 +376,7 @@ fn hourly_replay_stage_table() {
             moves as f64 / entries as f64,
         );
         let inserting = Logs {
-            defect: Defect::ReplayInserts,
+            defect: Defect::Rows(3),
             ..written(shape, shape.full(), Defect::None)
         };
         let readings =

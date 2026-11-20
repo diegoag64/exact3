@@ -441,8 +441,8 @@ pub(crate) fn validate(
         ignore_checksum: defect == super::checks::Defect::Checksum,
     };
     #[cfg(test)]
-    if defect == super::checks::Defect::ReplayInserts {
-        reader.rows.seeded = 3;
+    if let super::checks::Defect::Rows(seeded) = defect {
+        reader.rows.seeded = seeded;
     }
     let mut log = Log {
         end: UNIT,

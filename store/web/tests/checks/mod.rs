@@ -111,8 +111,10 @@ pub(super) enum Defect {
     DeletesStay,
     /// A replay that verifies each record twice and copies each entry through a scratch.
     ReplayTwice,
-    /// A replay that orders each entry as it decodes, one insertion at a time.
-    ReplayInserts,
+    /// A replay into a memtable with one of its seeds (`Rows::seeded`): 3, each entry
+    /// ordered as it decodes, one insertion at a time; 4, every gathered handle copied
+    /// before the runs are merged; 5, an allocation for each length a key may have.
+    Rows(u8),
     /// A freeze is tried, and a merge abandoned for it, before a merge that is written
     /// is published.
     FreezeBeforeWritten,
