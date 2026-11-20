@@ -186,8 +186,10 @@ impl Web {
         }
         let (mut design, mut source) = (None, None);
         let mut publication = None;
-        if let Record::SetToken { name, value } = record {
-            let mut checked = self.design.prepare_token_edit(name, value)?;
+        if let Record::SetToken { name, value, range } = record {
+            let mut checked = self
+                .design
+                .prepare_ranged_token_edit(name, value, range.as_ref())?;
             if let Candidate::Design(write) = &mut candidate {
                 (write.stage)(&self.current_design, &checked.design)?;
             }

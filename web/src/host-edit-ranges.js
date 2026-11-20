@@ -32,6 +32,31 @@ function hostShiftTrace(value){
   if(typeof value.file==='string'&&Number.isSafeInteger(value.start)&&Number.isSafeInteger(value.end))return hostShiftRange(value);
   return Object.fromEntries(Object.entries(value).map(([key,part])=>[key,hostShiftTrace(part)]));
 }
+function hostButtonLayout(node,layout){
+  if(layout===null)node.removeAttribute('data-exact-layout');
+  else if(layout!==undefined&&node.getAttribute('data-exact-layout')!==layout)node.setAttribute('data-exact-layout',layout);
+}
+const hostBindEditStyle=hostBindStyle;
+hostBindStyle=(node,site,suffix)=>{
+  hostBindEditStyle(node,site,suffix);
+  hostButtonLayout(node,hostSites[site]?.button_layout);
+};
+function hostDialSites(sites,styles){
+  if(sites===undefined)return [];
+  if(!Array.isArray(sites))throw Error('Invalid development dial sites; reopen the page');
+  return sites.map(([site,property])=>{
+    const record=hostSites[site],omitted=record?.origins.omitted?.[property]?.record;
+    if(!omitted||!Object.hasOwn(styles,site))throw Error('Missing development dial reader; reopen the page');
+    return {record,omitted,property};
+  });
+}
+function hostAuthorColor({record,omitted,property}){
+  const {bindings,tokens,omitted:omissions}=record.origins;
+  bindings[property]={kind:'authored',range:omitted.applying};
+  tokens[omitted.token]=[omitted.alias,omitted.declaration];
+  record.site.tokens.push([property,omitted.token]);
+  delete omissions[property];
+}
 const hostSetEdit=r.sessionHost.setTokens,hostReadInspect=r.sessionHost.inspect,hostReadTrace=r.sessionHost.styleTrace;
 let hostEditReceipt;
 function hostFinishEdit(edit,accepted){
@@ -40,10 +65,26 @@ function hostFinishEdit(edit,accepted){
   else location.reload();
 }
 r.sessionHost.finishEdit=hostFinishEdit;
-r.sessionHost.setTokens=function(styles,sites,edit){
+r.sessionHost.setTokens=function(styles,sites,edit,css,dialSites){
   const replace=Array.isArray(sites);
   if(!replace&&!hostValidShift(sites))throw Error('Invalid development sites; reopen the page');
+  const sheet=css===undefined?null:r.ownerDocument.head.querySelector('style[data-exact-edit-sheet]');
+  if(css!==undefined&&(!sheet||typeof css!=='string'))throw Error('Invalid development stylesheet; reopen the page');
+  const readers=hostDialSites(dialSites,styles);
+  const layouts=new Map();
+  if(replace)for(const site of Object.keys(styles)){
+    const layout=sites[site]?.button_layout;
+    if(layout!==hostSites[site]?.button_layout)layouts.set(site,layout);
+  }
+  const before=hostApplied;
   hostSetEdit.call(this,styles,replace?sites:hostSites);
+  for(const reader of readers)hostAuthorColor(reader);
+  if(sheet)sheet.textContent=css;
+  if(layouts.size){
+    const selector=Array.from(layouts.keys(),site=>'[data-site="'+site+'"]').join(',');
+    for(const node of r.querySelectorAll(selector))hostButtonLayout(node,layouts.get(node.dataset.site));
+  }
+  if((sheet||layouts.size)&&hostApplied===before)hostAdvance();
   if(replace)hostShifts.length=0;else hostAddShift(sites);
   if(edit!==undefined){
     if(hostEditReceipt===undefined)addEventListener('pageshow',event=>{

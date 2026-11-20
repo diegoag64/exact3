@@ -89,6 +89,7 @@ fn edit(host: &mut Ios, value: &str) -> Answered {
         Record::SetToken {
             name: "note.ink".into(),
             value: value.into(),
+            range: None,
         },
     )
 }
@@ -148,6 +149,7 @@ fn token_product_round_trip_and_three_seeds() {
                 let answer = host.send(Record::SetToken {
                     name: name.into(),
                     value: value.into(),
+                    range: None,
                 });
                 assert_eq!(answer.result.unwrap_err().id, "session.refused");
                 assert_eq!(host.at, revision);

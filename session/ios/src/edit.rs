@@ -151,9 +151,12 @@ impl Ios {
     }
 
     pub(super) fn edit_token(&mut self, record: Record) -> Result<Answered, Box<Diagnostic>> {
-        let Record::SetToken { name, value } = &record else {
+        let Record::SetToken { name, value, range } = &record else {
             unreachable!("this arm takes a token edit")
         };
+        if range.is_some() {
+            return Err(edit_refusal(ids::SESSION_REFUSED, "Use set-token web"));
+        }
         let source = self.private_source();
         let overlay = self
             .source

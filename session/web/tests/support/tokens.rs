@@ -4,6 +4,7 @@ fn edit(host: &mut Web) -> Answer {
     host.send(Record::SetToken {
         name: "note.ink".into(),
         value: "#B91C1C".into(),
+        range: None,
     })
 }
 fn style(host: &mut Web) -> Value {
@@ -46,6 +47,7 @@ fn a_reload_during_preparation_refuses_both_edits_on_the_replacement() {
             Record::SetToken {
                 name: "note.ink".into(),
                 value: "#B91C1C".into(),
+                range: None,
             },
             "#b91c1cff",
             "1",
@@ -119,6 +121,7 @@ fn a_reload_during_preparation_refuses_both_edits_on_the_replacement() {
                     Record::SetToken { name, .. } => Record::SetToken {
                         name: name.clone(),
                         value: "#225588".into(),
+                        range: None,
                     },
                     _ => unreachable!("only a paint edit is tried"),
                 },

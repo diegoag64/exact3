@@ -379,7 +379,9 @@ grow = [
   [22, "Resolve a checked Forma dial in the existing web preparation and name when a paired shadow changes the installed scheme policy."],
   [92, "Check Rust carrier requirements and record field names before baking, and validate enum words in web fetch answers."],
   [3, "Keep selected sites pending while cold adoption disagrees with server children."],
+  [470, "Install checked dial ranges and document styles, and lower a first colour edit at its retained readers."],
   [120, "Keep imported source and design preimages beside the development publication, check their disk preimages, and reuse the token and dial lookup."],
+  [14, "Join the ranged dial write to the checked declaration lookup and keep imported source with the edited document sheet."],
 ]
 
 [[piece]]
@@ -693,7 +695,9 @@ grow = [
   [442, "Journal mounted selection and reopen it with authored identity, resolve omitted reader targets, and print the selection checkpoint."],
   [13, "Resolve the app directory once at session startup so hosted edits and provenance use the same paths."],
   [200, "Check typed source insertions and replacements by schema, stage web design and Contract preimages together with the host, and coalesce contiguous offers by declaration."],
+  [34, "Carry the optional numeric range and step through the existing session token edit."],
   [384, "Prove the isolated style change, resolve both checked edits by declaration, and bound ingress work for token scrubs."],
+  [4, "Check qualified and bare dial spellings under the same scrub bounds as token aliases."],
 ]
 # +4 (alist1) buys `scroll --to <px>` (session/src/cli.rs).
 ceiling = 5202 # 3897: +15 records the app once for engine edits, hosts and board copies; +5 retains the named refusal for an unregistered host. Includes the qualified 516 lines for handles and stages.
@@ -797,6 +801,7 @@ grow = [
   [17, "Share the request comparison across replay and native replacement."],
   [152, "Exchange a presented selection read and reuse the existing mount identity in the host records."],
   [5, "Carry a design staging callback and a publication claim through the kept edit interface."],
+  [20, "Declare the checked dial range in the host record and refuse it on an interim engine carrier."],
   [12, "Carry the selected source path with the checked compilation and propagate named edit refusals."],
 ]
 # +113: shared launch registry, Send and host-owned design revisions.
@@ -1317,7 +1322,9 @@ grow = [
   [-6, "Use manifest validation from resident preflight."],
   [177, "Use registry claims for in-flight simulator operations and bound the pool record lock."],
   [53, "Wait for foreign simulator holders in the hourly tier and reclaim an idle slot for a disposable open."],
+  [1, "Refuse a ranged token edit on the native carrier."],
   [17, "This lane adds 14 lines for native source graph and token lookup. Three native lines meet this change on integration."],
+  [2, "Account for the ranged write refusal beside the integrated native declaration lookup."],
 ]
 # +10: shared launch entry and launched design revision.
 
@@ -1351,7 +1358,9 @@ grow = [
   [52, "The browser helper binds an explicit edit decision to the writing document and answers a returning cached page after the carrier advances its receipt."],
   [42, "Read the selected node and source revision from one settled document in the browser carrier."],
   [16, "Send staged design edits through the same kept browser carrier and claim their publication after preparation."],
+  [1, "Forward the dial range and candidate stylesheet with the kept web edit."],
   [36, "Validate and report the edited source path and resolve replay from the accepted source graph and design."],
+  [1, "Pass the optional dial range through the integrated web carrier."],
 ]
 # +29: shared launch entry and revisions of the page's held source and design.
 

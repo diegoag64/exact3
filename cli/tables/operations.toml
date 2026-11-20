@@ -87,7 +87,7 @@ verbs = 41 # Add select and its inverse deselect (LLP 1172.020 E7).
 # +192 buys `why` for a node and an absent test id (LLP 1172.025 A3): its page names them.
 # +5446 buys the measured board operations, their refusals and checkpoint.
 # +540 buys the hostless test page and its entry in the list.
-help_bytes = 30601 # Reserve 1,600 bytes for selection, its inverse and the readers that use it.
+help_bytes = 30699 # Add 98 bytes for the paired range and step arguments on set-token.
 
 [[flag]]
 name = "json"
@@ -1183,13 +1183,18 @@ output = '''
 verb = "set-token"
 summary = "Set a Forma token or dial."
 description = """
-Checks and writes the declaration's value. Numeric dials keep their declared
-range. Prints the changed lines."""
+Checks and writes the declaration's value. On web, --in supplies a missing
+numeric dial range with the first authored value. --step adds its step.
+An existing range and step are retained. Prints the changed lines."""
 handler = "exact_session::cli::set_token"
 hosts = ["web", "ios"]
 engine = true
 target = { name = "token", required = true, help = "The token or dial name, such as accent." }
-args = [{ name = "value", type = "string", required = true, help = "Its new value." }]
+args = [
+  { name = "value", type = "string", required = true, help = "Its new value." },
+  { name = "in", type = "string", required = false, help = "The closed range, low..high." },
+  { name = "step", type = "string", required = false, help = "A positive increment of the dial's kind, with --in." },
+]
 side_effects = ["writes-files"]
 progress = "none"
 cancellation = "instant"

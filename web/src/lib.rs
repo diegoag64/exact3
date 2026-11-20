@@ -659,6 +659,7 @@ fn prepare_inner(
                 &environment,
                 &census.pointer.css,
                 paint.token,
+                paint.author_color.as_deref(),
                 shift,
                 #[cfg(test)]
                 paint.seed,
@@ -969,6 +970,22 @@ fn prepare_inner(
                 },
             );
         }
+        let layout_css = census.layout_defaults.css() + &mode_css + &census.pointer.css;
+        let covering = if page.covered {
+            output::COVERING_CSS
+        } else {
+            ""
+        };
+        let mut root_css = format!("{root_css}{layout_css}{covering}{}", page.split_style);
+        if let Some(scheme) = scheme {
+            root_css.push_str(&format!("html{{color-scheme:{scheme}}}"));
+        }
+        let editable_sheet = census.edit_scripts.is_some() && options.fragment.is_none();
+        if editable_sheet {
+            census
+                .edit_sheets
+                .insert(file.clone(), output::document_sheet(&root_css));
+        }
         if census.edit_only {
             if comparing.is_some() {
                 edit_timing::finish(
@@ -982,26 +999,15 @@ fn prepare_inner(
         if !viewport.is_empty() {
             page.html.insert_str(0, &viewport);
         }
-        let layout_css = census.layout_defaults.css() + &mode_css + &census.pointer.css;
-        let covering = if page.covered {
-            output::COVERING_CSS
-        } else {
-            ""
-        };
         let html = match &options.fragment {
-            None => {
-                let mut root_css = format!("{root_css}{layout_css}{covering}{}", page.split_style);
-                if let Some(scheme) = scheme {
-                    root_css.push_str(&format!("html{{color-scheme:{scheme}}}"));
-                }
-                output::open_document(
-                    title,
-                    lang,
-                    &page,
-                    (census.ink_order, &root_css),
-                    viewport_meta,
-                )
-            }
+            None => output::open_document(
+                title,
+                lang,
+                &page,
+                (census.ink_order, &root_css),
+                viewport_meta,
+                editable_sheet,
+            ),
             Some(root) => {
                 let scheme = scheme
                     .map(|scheme| format!(";color-scheme:{scheme}"))
@@ -1105,7 +1111,8 @@ fn prepare_inner(
         files.entry("404.html".into()).or_insert_with(|| {
             let mut page = projection::Page::default();
             page.html.push_str("<h1>Not found</h1>");
-            (output::open_document("Not found", lang, &page, ("", ""), "") + output::DOCUMENT_END)
+            (output::open_document("Not found", lang, &page, ("", ""), "", false)
+                + output::DOCUMENT_END)
                 .into_bytes()
         });
     }

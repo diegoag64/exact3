@@ -221,7 +221,7 @@ impl Board {
             for entry in live {
                 let (name, value) = (token.into(), value.into());
                 let copy = entry.copy.as_mut().expect("live");
-                match copy.send(Record::SetToken { name, value }).result {
+                match copy.send(Record::set_token(name, value)).result {
                     Ok(Answered::TokenSet(applied)) => copies.push((entry, applied)),
                     other => refused.push((entry, format!("{other:?}"))),
                 }

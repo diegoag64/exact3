@@ -212,7 +212,7 @@ fn shadow_routes() -> String {
 }
 
 #[test]
-fn shadow_edits_preserve_the_document_scheme() {
+fn source_shadow_edit_prepares_the_candidate_document_scheme() {
     let app = tempfile::tempdir().unwrap();
     fs::write(
         app.path().join("app.json"),
@@ -224,16 +224,16 @@ fn shadow_edits_preserve_the_document_scheme() {
     fs::write(app.path().join("app.forma"), design).unwrap();
     let source = constant("shadow.rest");
     fs::write(app.path().join("app.contract"), &source).unwrap();
-    let mut host = exact_static_web::Design::read(app.path()).unwrap();
+    let host = exact_static_web::Design::read(app.path()).unwrap();
     assert!(host.prepare("ink", "#224466").is_ok());
 
     let token = host.prepare("ink", "light-dark(#555555, #aaaaaa)").err();
-    let source_edit = host.prepare_source(&constant(FIRST)).err();
+    let source_edit = host.prepare_source(&constant(FIRST)).unwrap();
     assert_eq!(token.as_deref(), Some("ink: editing this token changes the document scheme for a paired box-shadow; rebuild the page"));
-    assert_eq!(
-        source_edit.as_deref(),
-        Some("This box-shadow changes the document color scheme. Author the paired shadow in Contract and reopen.")
-    );
+    assert!(source_edit["edit_css"]
+        .as_str()
+        .unwrap()
+        .contains("html{color-scheme:light dark}"));
     assert_eq!(host.source(), source);
     assert_eq!(
         fs::read_to_string(app.path().join("app.forma")).unwrap(),

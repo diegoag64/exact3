@@ -207,7 +207,7 @@ impl Host for Seeded {
         if record == Record::Relaunch {
             self.journal.clear();
         }
-        if let Record::SetToken { name, value } = &record {
+        if let Record::SetToken { name, value, .. } = &record {
             self.sent = Some(value.clone());
             let unapplied = match self.seed {
                 Seed::EditsTheFileNotTheApp => {

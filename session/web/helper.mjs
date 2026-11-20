@@ -84,11 +84,11 @@ async function inputBox(verb,id){
   for(const type of ['mousePressed','mouseReleased'])await call('Input.dispatchMouseEvent',{type,...box,button:'left',clickCount:1});
 }
 async function keepEdit(op,value){
-  const {styles,sites}=value.publication;
+  const {styles,sites,edit_css:css,dial_sites:dialSites}=value.publication;
   awaitingEdit=++nextEdit;
   const applied=await evaluate(`(()=>{const host=document.body?.sessionHost;
     if(self.exactSessionDocument!==${JSON.stringify(documentId)}||!host)return false;
-    host.setTokens(${JSON.stringify(styles)},${JSON.stringify(sites)},${awaitingEdit});return true;})()`);
+    host.setTokens(${JSON.stringify(styles)},${JSON.stringify(sites)},${awaitingEdit},${JSON.stringify(css)},${JSON.stringify(dialSites)});return true;})()`);
   if(!applied)throw new InputRefusal(op.replace('_','-'),value.name??value.test_id,
     'The document changed before the edit; reopen the page before editing',false);
   if(op==='set_token'){return {token_set:'kept'};}

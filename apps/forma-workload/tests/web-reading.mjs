@@ -158,36 +158,42 @@ export async function measuredSelection(app, env, { page }) {
   return { ...result(call), checkpoint, source: snapshot(app), frame: at };
 }
 
+export async function starterObservations(app, env, carrier) {
+  const rows = {}, initial = source(app), input = snapshot(app), initialFrame = await frame(carrier.page);
+  const target = step('select-starter').node;
+  rows['select-starter'] = await measuredSelection(app, env, carrier);
+
+  const inspect = await command(app, env, 'inspect', 'web', step('inspect-starter').node);
+  const inspected = passed(inspect);
+  assert.equal(inspected.target, target);
+  assert.equal(inspected.text, initial.slice(inspected.place.start, inspected.place.end));
+  const { why } = await ok(app, env, 'why', 'web', 'web/publication');
+  rows['inspect-starter'] = { ...result(inspect), source: input, frame: initialFrame, publication: why.build.key };
+
+  const explain = await command(app, env, 'why', 'web', step('explain-accent').reader, 'text_color');
+  const [trace] = passed(explain).why.style;
+  const { record, kind, default: owner } = trace.origin;
+  assert.equal(kind, 'omitted');
+  assert.equal(owner.owner, 'css');
+  assert.equal(record.token, step('explain-accent').token);
+  assert.equal(record.dial, step('author-accent').token);
+  assert.equal(record.value, 'inherit');
+  for (const [key, expected] of Object.entries({
+    applying: 'color="control.accent"', alias: 'control.accent = accent', declaration: 'accent: color = inherit',
+  })) {
+    const range = record[key];
+    assert.equal(text(app, range.file).slice(range.start, range.end), expected);
+  }
+  rows['explain-accent'] = { ...result(explain), source: input, frame: initialFrame, publication: why.build.key };
+
+  return rows;
+}
+
 async function starter(dir, env, definition) {
   return inStarter(dir, env, definition, async (app, carrier) => {
     const { browser, page } = carrier;
-    const rows = {}, initial = source(app), input = snapshot(app), initialFrame = await frame(page);
-    const target = step('select-starter').node;
-    rows['select-starter'] = await measuredSelection(app, env, carrier);
-
-    const inspect = await command(app, env, 'inspect', 'web', step('inspect-starter').node);
-    const inspected = passed(inspect);
-    assert.equal(inspected.target, target);
-    assert.equal(inspected.text, initial.slice(inspected.place.start, inspected.place.end));
-    const { why } = await ok(app, env, 'why', 'web', 'web/publication');
-    rows['inspect-starter'] = { ...result(inspect), source: input, frame: initialFrame, publication: why.build.key };
-
-    const explain = await command(app, env, 'why', 'web', step('explain-accent').reader, 'text_color');
-    const [trace] = passed(explain).why.style;
-    const { record, kind, default: owner } = trace.origin;
-    assert.equal(kind, 'omitted');
-    assert.equal(owner.owner, 'css');
-    assert.equal(record.token, step('explain-accent').token);
-    assert.equal(record.dial, step('author-accent').token);
-    assert.equal(record.value, 'inherit');
-    for (const [key, expected] of Object.entries({
-      applying: 'color="control.accent"', alias: 'control.accent = accent', declaration: 'accent: color = inherit',
-    })) {
-      const range = record[key];
-      assert.equal(text(app, range.file).slice(range.start, range.end), expected);
-    }
-    rows['explain-accent'] = { ...result(explain), source: input, frame: initialFrame, publication: why.build.key };
-
+    const initial = source(app), input = snapshot(app);
+    const rows = await starterObservations(app, env, carrier);
     const spacing = step('typed-spacing');
     assert.equal(await style(page, spacing.node, spacing.property), '12px');
     const { sample: layout, entries } = await measuredEdit(app, env, carrier, spacing.node, spacing.property, spacing.value);

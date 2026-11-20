@@ -282,6 +282,8 @@ fn nested(
             && node.handlers.len <= 1;
         census.events_multiple |= node.handlers.len > 1;
         let pressable = node.node_type == NodeType::Pressable as u8 && tag == "button";
+        let editable_button =
+            census.edit_scripts.is_some() && census.fragment.is_none() && tag == "button";
         let (mut attrs, mut styles, mut text, mut press, mut inert) =
             (vec![], vec![], None, "null".to_string(), String::new());
         let mut split_key = None;
@@ -532,7 +534,7 @@ fn nested(
                     } else if prop == PropId::Text {
                         text = Some(keep(census, value)?);
                     } else if !(prop == PropId::AccessibilityRole
-                        && (pressable && value == r#""button""#
+                        && ((pressable || editable_button && !b.written) && value == r#""button""#
                             || node.node_type == NodeType::Control as u8
                                 && value == r#""progressbar""#)
                         || props::omitted(prop, &value)
@@ -568,10 +570,10 @@ fn nested(
         if crate::control::readonly(plan, id, &node) {
             attrs.push("readonly:''".into());
         }
-        if let Some(marker) = census
+        let layout = census
             .layout_defaults
-            .mark(heading.is_some(), pressable, declared)
-        {
+            .mark(heading.is_some(), pressable, declared);
+        if let Some(marker) = layout.filter(|_| !editable_button) {
             attrs.push(format!("'data-exact-layout':'{marker}'"));
         }
         let kind = props::literal(plan, id, PropId::Type);
@@ -590,6 +592,9 @@ fn nested(
         }
         let mut choice = String::new();
         if let Some(site) = census.sites.get_mut(id) {
+            if editable_button {
+                site["button_layout"] = serde_json::json!(layout);
+            }
             if let Some(selection) = crate::provenance::selection_expression(site, scope)? {
                 if retained_modes {
                     choice = format!(",selection:()=>{selection}");
@@ -623,6 +628,7 @@ fn nested(
                         css: css.clone(),
                         parts,
                     },
+                    crate::paint_edit::direct_omitted_color(site).is_some(),
                 );
             }
             census.styles.insert(id, css);

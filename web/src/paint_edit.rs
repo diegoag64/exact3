@@ -12,6 +12,9 @@ use std::{
     sync::Arc,
 };
 
+mod omission;
+pub(crate) use omission::{direct as direct_omitted_color, literal_color};
+
 #[derive(Clone, PartialEq)]
 pub(crate) struct Record {
     pub css: String,
@@ -23,6 +26,7 @@ pub(crate) struct Preparation {
     pub install_ranges: bool,
     pub current: Option<Arc<Publication>>,
     pub token: bool,
+    pub author_color: Option<String>,
     pub shift: Option<Shift>,
     pub draft: Option<(Plan, String, String)>,
     pub delta: Option<Delta>,
@@ -50,24 +54,33 @@ pub(crate) struct Publication {
     pointer: String,
     records: BTreeMap<usize, Option<Record>>,
     has_omitted_sites: bool,
+    retired: bool,
+    omitted: omission::Omitted,
     readers: Arc<BTreeMap<usize, BTreeSet<usize>>>,
 }
 
 pub(crate) struct Delta {
     pub styles: BTreeMap<usize, String>,
     pub shift: Shift,
+    pub dial_sites: Vec<(usize, &'static str)>,
     records: BTreeMap<usize, Record>,
 }
 
 pub(crate) enum Update {
     Replace(Option<Arc<Publication>>),
     Paint(Box<Plan>, Delta),
+    Retire,
 }
 
 impl Update {
     pub fn apply(self, current: &mut Option<Arc<Publication>>) {
         match self {
             Self::Replace(publication) => *current = publication,
+            Self::Retire => {
+                if let Some(publication) = current {
+                    Arc::make_mut(publication).retired = true;
+                }
+            }
             Self::Paint(plan, delta) => {
                 let publication = Arc::make_mut(current.as_mut().expect("checked paint baseline"));
                 publication.plan = *plan;
@@ -83,8 +96,8 @@ impl Update {
 }
 
 impl Preparation {
-    pub fn record(&mut self, site: usize, record: Record) {
-        if record.parts.is_empty() && !self.records.contains_key(&site) {
+    pub fn record(&mut self, site: usize, record: Record, omitted_color: bool) {
+        if record.parts.is_empty() && !omitted_color && !self.records.contains_key(&site) {
             return;
         }
         self.records
@@ -102,7 +115,12 @@ impl Preparation {
             return Update::Replace(None);
         };
         if let Some(delta) = self.delta {
-            return Update::Paint(Box::new(plan), delta);
+            return if delta.dial_sites.is_empty() {
+                Update::Paint(Box::new(plan), delta)
+            } else {
+                // Insertion moves binding positions; the next full preparation records them.
+                Update::Retire
+            };
         }
         let mut readers = BTreeMap::<usize, BTreeSet<usize>>::new();
         for (&site, record) in &self.records {
@@ -110,6 +128,15 @@ impl Preparation {
                 for (binding, _) in &record.parts {
                     readers.entry(*binding).or_default().insert(site);
                 }
+            }
+        }
+        let mut omitted = omission::Omitted::new();
+        for (site, entry) in sites.iter().enumerate() {
+            if let Some((dial, token)) = omission::direct(entry) {
+                omitted
+                    .entry(dial.into())
+                    .or_default()
+                    .insert(site, token.into());
             }
         }
         Update::Replace(Some(Arc::new(Publication {
@@ -121,6 +148,8 @@ impl Preparation {
                 .iter()
                 .any(|site| site["origins"].get("omitted").is_some()),
             readers: Arc::new(readers),
+            omitted,
+            retired: false,
         })))
     }
 }
@@ -138,6 +167,7 @@ impl Publication {
         );
         assert_eq!(self.readers, other.readers, "accepted paint reader sets");
         assert_eq!(self.has_omitted_sites, other.has_omitted_sites);
+        assert_eq!(self.omitted, other.omitted);
         assert_eq!(self.environment, other.environment);
         assert_eq!(self.pointer, other.pointer);
     }
@@ -148,11 +178,24 @@ impl Publication {
         environment: &str,
         pointer: &str,
         token: bool,
+        author_color: Option<&str>,
         shift: Shift,
         #[cfg(test)] seed: Seed,
     ) -> Result<Delta, &'static str> {
+        if self.retired {
+            return Err("the previous insertion moved paint binding positions");
+        }
         if self.environment != environment || self.pointer != pointer {
             return Err("external inputs or pointer sheet changed");
+        }
+        if let Some(name) = author_color {
+            return self.author_color(
+                plan,
+                name,
+                shift,
+                #[cfg(test)]
+                seed,
+            );
         }
         if token && self.has_omitted_sites {
             return Err("omitted style provenance needs full preparation");
@@ -214,17 +257,19 @@ impl Publication {
                             &mut Census::default(),
                         )
                         .ok()?;
-                        (themed == token && !declaration.root_height && !declaration.paired_shadow)
-                            .then_some(declaration.text)
+                        (themed == token && !declaration.root_height).then_some(declaration)
                     };
-                    let before = declaration(&WebPlan::new(&self.plan), before);
-                    if before.as_deref() != Some(&record.css[range.clone()]) {
+                    let before = declaration(&WebPlan::new(&self.plan), before)
+                        .ok_or("the paint binding differs from its retained declaration")?;
+                    if before.text != record.css[range.clone()] {
                         return Err("the paint binding differs from its retained declaration");
                     }
-                    css.push_str(
-                        &declaration(plan, after)
-                            .ok_or("the candidate needs a different declaration shape")?,
-                    );
+                    let after = declaration(plan, after)
+                        .ok_or("the candidate needs a different declaration shape")?;
+                    if before.paired_shadow != after.paired_shadow {
+                        return Err("the paint binding changes the document scheme");
+                    }
+                    css.push_str(&after.text);
                 } else {
                     css.push_str(&record.css[range.clone()]);
                 }
@@ -254,6 +299,7 @@ impl Publication {
             styles,
             shift,
             records,
+            dial_sites: vec![],
         })
     }
 }

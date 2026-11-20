@@ -115,6 +115,7 @@ fn every_keyed_row_restyles_and_typed_edits_match_the_engine() {
                 Record::SetToken {
                     name: "feed.ink".into(),
                     value: "#b91c1c".into(),
+                    range: None,
                 },
             );
         }

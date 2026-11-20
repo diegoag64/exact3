@@ -2209,15 +2209,18 @@ Its result, when it passes:
 ```text
 exact set-token: Set a Forma token or dial.
 
-Usage: exact set-token [host] <token> --value <string>
+Usage: exact set-token [host] <token> --value <string> [--in <string>] [--step <string>]
 
-Checks and writes the declaration's value. Numeric dials keep their declared
-range. Prints the changed lines.
+Checks and writes the declaration's value. On web, --in supplies a missing
+numeric dial range with the first authored value. --step adds its step.
+An existing range and step are retained. Prints the changed lines.
 
 Hosts: web, ios; or none, for the session's engine.
 Target: <token>, required. The token or dial name, such as accent.
 Arguments:
   --value <string>  required. Its new value.
+  --in <string>  optional. The closed range, low..high.
+  --step <string>  optional. A positive increment of the dial's kind, with --in.
 Global flags: --json, --strict, --help.
 Side effects: writes-files.
 Progress: none. Cancellation: instant.

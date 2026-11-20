@@ -29,6 +29,7 @@ pub(crate) struct EditScript {
 struct Shape {
     shadow: crate::census::ShadowEdit,
     mode_css: BTreeMap<String, String>,
+    sheets: BTreeMap<String, String>,
     scripts: BTreeMap<String, EditScript>,
     environment: String,
     has_omitted_styles: bool,
@@ -37,9 +38,18 @@ struct Shape {
 impl Shape {
     fn same_scripts(&self, other: &Self) -> bool {
         self.environment == other.environment
-            && self.shadow.paired_documents == other.shadow.paired_documents
             && self.mode_css == other.mode_css
             && self.scripts == other.scripts
+    }
+
+    fn sheet_change<'a>(&self, candidate: &'a Self) -> Result<Option<&'a str>, String> {
+        if self.sheets == candidate.sheets {
+            return Ok(None);
+        }
+        if self.sheets.len() != 1 || self.sheets.keys().ne(candidate.sheets.keys()) {
+            return Err("The edit changes stylesheets across documents; reopen the page on the edited source".into());
+        }
+        Ok(candidate.sheets.values().next().map(String::as_str))
     }
 }
 
@@ -82,6 +92,7 @@ pub struct SourceEdit {
 pub struct TokenEdit {
     pub table: serde_json::Value,
     pub design: String,
+    shape: Option<Arc<Shape>>,
     paint: crate::paint_edit::Update,
     base: Arc<()>,
     #[cfg(test)]
@@ -196,11 +207,22 @@ impl Design {
             .map(|edit| (edit.design, edit.table))
     }
     pub fn prepare_token_edit(&self, name: &str, value: &str) -> Result<TokenEdit, String> {
-        edit_tokens(self, name, value)
+        self.prepare_ranged_token_edit(name, value, None)
+    }
+    pub fn prepare_ranged_token_edit(
+        &self,
+        name: &str,
+        value: &str,
+        range: Option<&exact_session_host::DialRange>,
+    ) -> Result<TokenEdit, String> {
+        edit_tokens(self, name, value, range)
     }
     pub fn accept_token_edit(&mut self, checked: TokenEdit) -> Result<(), String> {
         self.advance(&checked.base)?;
         self.current = checked.design;
+        if let Some(shape) = checked.shape {
+            self.shape = Some(shape);
+        }
         checked.paint.apply(&mut self.paint);
         Ok(())
     }
@@ -310,17 +332,23 @@ impl Design {
                 }),
             );
         }
+        let scheme_changed = original.shadow.paired_documents != shape.shadow.paired_documents;
+        let sheet = original.sheet_change(&shape)?;
+        if scheme_changed && sheet.is_none() {
+            return Err("This box-shadow changes the document color scheme. Author the paired shadow in Contract and reopen.".into());
+        }
         if !same {
-            if original.shadow.paired_documents != shape.shadow.paired_documents {
-                return Err("This box-shadow changes the document color scheme. Author the paired shadow in Contract and reopen.".into());
-            }
             return Err("The edited page differs beyond its styles, so it cannot be kept in place; reopen the page on the edited source".into());
         }
+        let mut table = serde_json::json!({"styles":candidate.styles,"sites":candidate.sites,"inputs_sha256":hash});
+        if let Some(sheet) = sheet {
+            table["edit_css"] = serde_json::json!(sheet);
+        }
         Ok(SourceEdit {
-            table: serde_json::json!({"styles":candidate.styles,"sites":candidate.sites,"inputs_sha256":hash}),
+            table,
             source: edited,
             imported,
-            shape: self.shape.is_none().then(|| Arc::new(shape)),
+            shape: Some(Arc::new(shape)),
             paint: paint.finish(&candidate.sites),
             base: self.revision.clone(),
             #[cfg(test)]
@@ -382,6 +410,10 @@ fn prepare_design(
     checked: Option<&crate::Compiled>,
 ) -> Result<crate::Prepared, Vec<exact_diag::Diagnostic>> {
     census.session_selection = host.selection;
+    census.keep_omitted_style_reader = host
+        .shape
+        .as_ref()
+        .is_some_and(|shape| shape.has_omitted_styles);
     let build = crate::Build {
         app: app.into(),
         out: Default::default(),
@@ -445,12 +477,9 @@ fn range_shift(before: &str, after: &str, token: bool) -> Option<crate::paint_ra
     shift
 }
 
-fn literal_token(design: &str, name: &str, next: &str) -> Option<()> {
+fn literal_token(design: &str, name: &exact_forma::At<String>, next: &str) -> Option<()> {
     let parsed = exact_forma::parse(design).ok()?;
-    let token = parsed
-        .tokens
-        .iter()
-        .find(|token| token.name.value == name)?;
+    let token = parsed.tokens.iter().find(|token| token.name == *name)?;
     let color = |text| exact_kernel::Color::parse(text).is_some();
     let shadow = |text| exact_kernel::style::BoxShadows::check(text).is_ok();
     let before = token.value.value.as_str();
@@ -501,16 +530,22 @@ fn rebuilt(
 fn take_shape(census: &mut crate::census::Census) -> Shape {
     Shape {
         shadow: census.shadow_edit.take().expect("edit shadow census"),
+        sheets: std::mem::take(&mut census.edit_sheets),
         mode_css: std::mem::take(&mut census.edit_mode_css),
         scripts: census.edit_scripts.take().expect("edit script census"),
         environment: std::mem::take(&mut census.edit_environment),
-        has_omitted_styles: census.has_omitted_styles(),
+        has_omitted_styles: census.uses_omitted_style_reader(),
     }
 }
 
 /// Check against the host's design, then rebuild the development styles without writing
 /// the session's file. The same constant-style lowering prints the publication's table.
-fn edit_tokens(design: &Design, name: &str, value: &str) -> Result<TokenEdit, String> {
+fn edit_tokens(
+    design: &Design,
+    name: &str,
+    value: &str,
+    range: Option<&exact_session_host::DialRange>,
+) -> Result<TokenEdit, String> {
     let app = design.app.canonicalize().map_err(|e| e.to_string())?;
     let (before, source) = (design.current.as_str(), design.source.as_str());
     let path = app.join("app.forma");
@@ -539,25 +574,55 @@ fn edit_tokens(design: &Design, name: &str, value: &str) -> Result<TokenEdit, St
     };
     let names = exact_forma::EditNames::parse(before, &vocab).map_err(refused)?;
     let target = names.resolve(name).map_err(refused)?;
-    let op = target.set(value).map_err(refused)?;
+    let authored = &target.name;
+    let parsed_dial = target
+        .is_dial()
+        .then(|| exact_forma::parse(before))
+        .transpose()
+        .map_err(refused)?;
+    let dial = parsed_dial
+        .as_ref()
+        .and_then(|design| design.dials.iter().find(|dial| dial.name == *authored));
+    let (op, ranged) = match range {
+        Some(range) => (
+            exact_forma::Op::SetDial {
+                name: authored.value.clone(),
+                value: value.into(),
+            },
+            Some(with_dial_range(
+                before,
+                &authored.value,
+                dial,
+                value,
+                range,
+            )?),
+        ),
+        None => (target.set(value).map_err(refused)?, None),
+    };
     let edit = exact_forma::apply_all_with(
-        before,
+        ranged.as_deref().unwrap_or(before),
         &[op],
         &vocab,
         &params.folds(&path.to_string_lossy()),
     )
     .map_err(|e| format!("{name}: {e:?}; use a known token and its declared kind"))?;
+    let author_color = dial
+        .is_some_and(|d| d.kind == exact_forma::DialKind::Color && d.value.value == "inherit")
+        && crate::paint_edit::literal_color(value);
     let mut census = crate::census::Census::design();
     census.paint = Some(crate::paint_edit::Preparation {
         install_ranges: design.launched_shape.is_some(),
         current: design.paint.clone(),
         token: true,
+        author_color: author_color.then(|| authored.value.clone()),
         shift: design.paint.as_ref().and_then(|_| {
-            if target.is_dial() {
-                return None;
+            if author_color
+                || (!target.is_dial() && literal_token(before, authored, value.trim()).is_some())
+            {
+                range_shift(before, &edit.text, true)
+            } else {
+                None
             }
-            literal_token(before, &target.name.value, value.trim())?;
-            range_shift(before, &edit.text, true)
         }),
         #[cfg(test)]
         seed: design.seed,
@@ -585,9 +650,14 @@ fn edit_tokens(design: &Design, name: &str, value: &str) -> Result<TokenEdit, St
     #[cfg(test)]
     let fallback = paint.fallback;
     if let Some(delta) = &paint.delta {
+        let mut table = serde_json::json!({"styles":delta.styles,"sites":delta.shift,"inputs_sha256":prepared.inputs_sha256});
+        if !delta.dial_sites.is_empty() {
+            table["dial_sites"] = serde_json::json!(delta.dial_sites);
+        }
         return Ok(TokenEdit {
-            table: serde_json::json!({"styles":delta.styles,"sites":delta.shift,"inputs_sha256":prepared.inputs_sha256}),
+            table,
             design: edit.text,
+            shape: None,
             paint: paint.finish(&[]),
             base: design.revision.clone(),
             #[cfg(test)]
@@ -627,7 +697,16 @@ fn edit_tokens(design: &Design, name: &str, value: &str) -> Result<TokenEdit, St
     }
     // A legacy full token edit can change the script that a fresh page would use.
     // Keep the comparison with the launched page and require full preparation there.
-    let paint = if original.same_scripts(&edited) {
+    let same = original.same_scripts(&edited);
+    let mut table = serde_json::json!({"styles":census.styles,"sites":census.sites,"inputs_sha256":prepared.inputs_sha256});
+    let sheet = original.sheet_change(&edited)?;
+    let shape = if same && sheet.is_some() {
+        table["edit_css"] = serde_json::json!(sheet);
+        Some(Arc::new(edited))
+    } else {
+        None
+    };
+    let paint = if same {
         paint.finish(&census.sites)
     } else if target.is_dial() {
         return Err(format!(
@@ -637,11 +716,96 @@ fn edit_tokens(design: &Design, name: &str, value: &str) -> Result<TokenEdit, St
         crate::paint_edit::Update::Replace(None)
     };
     Ok(TokenEdit {
-        table: serde_json::json!({"styles":census.styles,"sites":census.sites,"inputs_sha256":prepared.inputs_sha256}),
+        table,
         design: edit.text,
+        shape,
         paint,
         base: design.revision.clone(),
         #[cfg(test)]
         fallback,
     })
+}
+
+// The ordinary Forma writer checks the resulting value and range together.
+fn with_dial_range(
+    source: &str,
+    name: &str,
+    dial: Option<&exact_forma::Dial>,
+    value: &str,
+    range: &exact_session_host::DialRange,
+) -> Result<String, String> {
+    use exact_forma::DialKind;
+    let dial = dial
+        .filter(|d| d.kind != DialKind::Color)
+        .ok_or_else(|| format!("`{name}`: --in is for a numeric dial; omit the range"))?;
+    let number = |text: &str| {
+        let text = text.trim();
+        let parse = |literal: &str| literal.parse::<f64>().ok().filter(|n| n.is_finite());
+        match dial.kind {
+            DialKind::Length => match text.strip_suffix("px") {
+                Some(px) => parse(px),
+                None => parse(text).filter(|n| *n == 0.0),
+            },
+            _ => parse(text),
+        }
+    };
+    let bounds = |lo: &str, hi: &str| Some((number(lo)?, number(hi)?));
+    let (low, high) = range
+        .bounds
+        .split_once("..")
+        .map(|(lo, hi)| (lo.trim(), hi.trim()))
+        .ok_or_else(|| format!("`{name}`: use --in low..high"))?;
+    let limits = bounds(low, high)
+        .filter(|(lo, hi)| lo <= hi)
+        .ok_or_else(|| {
+            format!(
+                "`{name}`: supply a closed range of {} values, low first",
+                dial.kind.name()
+            )
+        })?;
+    let old_step = dial
+        .meta
+        .iter()
+        .find_map(|(key, step)| (key == "step").then_some(step.as_str()));
+    let step = range.step.as_deref().map(str::trim);
+    if step.is_some_and(|s| number(s).is_none_or(|n| n <= 0.0)) {
+        return Err(format!(
+            "`{name}`: supply a positive {} step",
+            dial.kind.name()
+        ));
+    }
+    if let Some((lo, hi)) = &dial.range {
+        if bounds(lo, hi) != Some(limits)
+            || step.is_some_and(|s| old_step.and_then(number) != number(s))
+        {
+            return Err(format!("`{name}`: the supplied range or step differs from the declared range; keep its bounds and step"));
+        }
+        return Ok(source.into());
+    }
+    if value.trim() == "inherit" {
+        return Err(format!("`{name}`: supply an authored value with --in"));
+    }
+    if old_step.is_some() && step.is_some_and(|s| old_step.and_then(number) != number(s)) {
+        return Err(format!("`{name}`: keep the declared step"));
+    }
+    let at = source
+        .split_inclusive('\n')
+        .take(dial.value.line as usize - 1)
+        .map(str::len)
+        .sum::<usize>()
+        + dial.value.col as usize
+        - 1;
+    let end = at + dial.value.value.len();
+    if source.get(at..end) != Some(dial.value.value.as_str()) {
+        return Err(format!(
+            "`{name}`: the declaration moved; reopen before editing"
+        ));
+    }
+    let mut draft = source.to_owned();
+    let step = step
+        .filter(|_| old_step.is_none())
+        .map(|step| format!(" step={step}"))
+        .unwrap_or_default();
+    draft.insert_str(end, &format!(" in {low}..{high}{step}"));
+    Ok(draft)
 }

@@ -68,7 +68,7 @@ impl Queue {
                 self.design = None;
                 Some(Target::Style(test_id.clone(), property.clone()))
             }
-            Record::SetToken { name, value }
+            Record::SetToken { name, value, .. }
                 if !value.trim().is_empty() && !value.contains(['\n', '\r']) =>
             {
                 if self
@@ -225,7 +225,7 @@ mod tests {
             ));
             std::fs::create_dir(&dir).unwrap();
             let app = Design(dir);
-            let mut design = "forma scrub\n\ntheme\n  one = #223344\n  two = #334455\n  -exact-secondary-label = #445566 scheme=fixed\n".to_owned();
+            let mut design = "forma scrub\n\ndials\n  roundness: length = inherit\n\ntheme\n  one = #223344\n  two = #334455\n  -exact-secondary-label = #445566 scheme=fixed\n  control.radius = roundness\n".to_owned();
             for i in 0..count {
                 design.push_str(&format!("  retained.token{i} = #111111\n"));
             }
@@ -311,15 +311,19 @@ mod tests {
     }
     #[test]
     fn seeded_token_spellings_coalesce_by_declaration() {
-        let aliases = ["secondary-label", "-exact-secondary-label"];
-        assert_eq!(check(Seed::None, None, "#335577", aliases), Ok(()));
-        assert_eq!(
-            check(Seed::Barrier, None, "#335577", aliases),
-            Err("more than one queued value was admitted to compilation")
-        );
-        assert_eq!(
-            check(Seed::ReadEveryOffer, None, "#335577", aliases),
-            Err("more than one design snapshot was read")
-        );
+        for (value, spellings) in [
+            ("#335577", ["secondary-label", "-exact-secondary-label"]),
+            ("12px", ["roundness", "dial:roundness"]),
+        ] {
+            assert_eq!(check(Seed::None, None, value, spellings), Ok(()));
+            assert_eq!(
+                check(Seed::Barrier, None, value, spellings),
+                Err("more than one queued value was admitted to compilation")
+            );
+            assert_eq!(
+                check(Seed::ReadEveryOffer, None, value, spellings),
+                Err("more than one design snapshot was read")
+            );
+        }
     }
 }

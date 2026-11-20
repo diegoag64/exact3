@@ -400,7 +400,12 @@ fn trial(app: &Path, out: &Path, kind: Kind, candidate: &Paint) -> Result<Value,
     if kind.token.is_some() {
         fs::write(app.join("app.forma"), &fast.current).unwrap();
     }
-    let mut dev = Census::default();
+    let mut dev = Census::design();
+    dev.edit_only = false;
+    dev.paint = Some(crate::paint_edit::Preparation {
+        install_ranges: true,
+        ..Default::default()
+    });
     let receipt = build(&mut dev, app, &out.join("fresh"), true)?;
     assert_eq!(
         receipt["inputs_sha256"], table["inputs_sha256"],
@@ -682,5 +687,74 @@ fn seeded_inserted_paint_literals_retain_their_short_replacement() {
             "{} at {count} retained rows: one style record; seed needed full preparation",
             kind.name
         );
+    }
+}
+
+#[test]
+fn inherited_paint_dial_lowers_only_its_three_control_readers() {
+    use crate::paint_edit::Seed;
+
+    let starter = include_str!("../../../apps/forma-starter/app.contract");
+    let form = include_str!("../../../apps/forma-starter/app.forma");
+    let value = "light-dark(#245f93, #8ec8fa)";
+    let counts = |edit: &TokenEdit| {
+        (
+            edit.table["styles"].as_object().unwrap().len(),
+            edit.table["dial_sites"].as_array().map(Vec::len),
+        )
+    };
+    let check = |edit: &TokenEdit| {
+        if counts(edit) != (3, Some(3)) || !edit.table["sites"].is_object() {
+            return Err("only and all three control readers need declarations and origins");
+        }
+        Ok(())
+    };
+    let (routes, unrouted) = starter.split_once("\n\n").expect("starter has a route");
+    let routed = format!("{routes}\n  other \"/other\" render=build\n\n{unrouted}");
+    let scroller = "testId=\"starter-rows\" gap=12";
+    assert_eq!(routed.matches(scroller).count(), 1);
+    let scrolled = routed.replace(
+        scroller,
+        &format!("{scroller} height=64 overflow-y=\"scroll\""),
+    );
+    for (selection, fixture) in [
+        ("unrouted", unrouted),
+        ("one route", starter),
+        ("two routes", routed.as_str()),
+        ("two routes and scrolling", scrolled.as_str()),
+    ] {
+        for retained in [8, 64] {
+            let source = fixture.to_owned() + &"      text \"Unrelated\"\n".repeat(retained);
+            let (_app, mut host) = published_fixture(&source, Some(form));
+            let mut full = host.clone();
+            full.paint = None;
+            let expected = full.prepare_token_edit("accent", value).unwrap();
+
+            let start = std::time::Instant::now();
+            let edit = host.prepare_token_edit("accent", value).unwrap();
+            check(&edit).unwrap_or_else(|message| panic!("{message}: {:?}", counts(&edit)));
+            assert_eq!(edit.design, expected.design);
+            assert_eq!(edit.table["inputs_sha256"], expected.table["inputs_sha256"]);
+            let declarations = |text: &str| {
+                let mut result = text.split(';').map(str::to_owned).collect::<Vec<_>>();
+                result.sort();
+                result
+            };
+            for (site, style) in edit.table["styles"].as_object().unwrap() {
+                assert_eq!(
+                    declarations(style.as_str().unwrap()),
+                    declarations(expected.table["styles"][site].as_str().unwrap())
+                );
+            }
+            eprintln!(
+                "{selection}, {retained} retained rows: 3 declarations, 3 origin patches, {:?}",
+                start.elapsed()
+            );
+
+            host.seed = Seed::DropReaderSet;
+            let seed = host.prepare_token_edit("accent", value).unwrap();
+            assert_eq!(counts(&seed), (2, Some(2)));
+            eprintln!("paint dial seed refused: {}", check(&seed).unwrap_err());
+        }
     }
 }

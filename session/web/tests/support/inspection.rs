@@ -250,6 +250,7 @@ fn mounted_keys_follow_emitted_frames_and_refuse_missing_or_reversed_keys() {
     let answer = running.host.send(Record::SetToken {
         name: "note.ink".into(),
         value: "#B91C1C".into(),
+        range: None,
     });
     assert!(answer.result.is_ok());
     assert_eq!(read(&mut running.host), expected);

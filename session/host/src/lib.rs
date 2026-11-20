@@ -141,6 +141,8 @@ pub enum Record {
     SetToken {
         name: String,
         value: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        range: Option<DialRange>,
     },
     /// Set the value the app's source writes for `property` on the element whose `testId`
     /// it writes as this literal: a typed edit, in place or by relaunch and journal replay.
@@ -167,7 +169,22 @@ pub enum Record {
     Close,
 }
 
+/// The closed range to install with a numeric dial's first authored value.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DialRange {
+    pub bounds: String,
+    pub step: Option<String>,
+}
+
 impl Record {
+    pub fn set_token(name: String, value: String) -> Self {
+        Self::SetToken {
+            name,
+            value,
+            range: None,
+        }
+    }
+
     /// The operation table's verb this record serves (LLP 1172.025 A4); `None` for a record
     /// every host answers.
     pub fn verb(&self) -> Option<&'static str> {

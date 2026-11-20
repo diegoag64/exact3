@@ -789,6 +789,27 @@ pub fn set_token(request: &Request) -> Outcome {
     let value = request.string("value").unwrap_or_default().to_string();
     run(request, |r, client| {
         let name = target(r).to_string();
+        let step = r.string("step").map(String::from);
+        let range = r.string("in").map(|bounds| exact_session_host::DialRange {
+            bounds: bounds.into(),
+            step: step.clone(),
+        });
+        if range.is_none() && step.is_some() {
+            return Err(explained(
+                ids::SESSION_REFUSED,
+                format!("`{name}`: supply --in low..high with --step"),
+            ));
+        }
+        if range.is_some()
+            && !r
+                .host
+                .is_some_and(|host| host.split('#').next() == Some("web"))
+        {
+            return Err(explained(
+                ids::SESSION_REFUSED,
+                format!("`{name}`: use set-token web to supply a dial range"),
+            ));
+        }
         let (diff, applied, design, checkpoint) = match r.host {
             None => {
                 let diff = texts(sync(client, Question::SetToken { name, value })?)?;
@@ -796,7 +817,7 @@ pub fn set_token(request: &Request) -> Outcome {
                 let design = ask(client, Op::Design, pick!(Answer::Design,d => d))?;
                 (diff, None, Some(design), checkpoint)
             }
-            Some(host) => match hosted(client, host, Record::SetToken { name, value })? {
+            Some(host) => match hosted(client, host, Record::SetToken { name, value, range })? {
                 (diff, Hosted::TokenSet(applied), design) => {
                     (diff, Some(applied), design, client.checkpoint())
                 }

@@ -102,6 +102,7 @@ fn seeded_unbound_theme_misses_a_published_shadow_reader() {
                 &full.edit_environment,
                 &full.pointer.css,
                 true,
+                None,
                 Shift::literal(&before, &after, true).unwrap(),
                 seed,
             )

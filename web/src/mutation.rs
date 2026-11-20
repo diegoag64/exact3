@@ -648,10 +648,11 @@ pub(crate) fn script(
                 .unwrap()
                 .replace('<', "\\u003c"),
         ));
-        let uses_shadow = plan
-            .bindings
-            .iter()
-            .any(|b| crate::resource::shadow_binding(&b));
+        let uses_shadow = census.edit_scripts.is_some() && census.fragment.is_none()
+            || plan
+                .bindings
+                .iter()
+                .any(|b| crate::resource::shadow_binding(&b));
         let start = js.len();
         js.push_str(&format!("let hostSites={sites};const hostStyles={styles};"));
         if census.edit_scripts.is_some() {
@@ -963,7 +964,7 @@ fn host_runtime(plan: &Plan, visit: bool, census: &Census) -> Checked<String> {
             runtime = crate::active::events::replace_once(&runtime, anchor, replacement)?;
         }
     }
-    if census.has_omitted_styles() {
+    if census.uses_omitted_style_reader() {
         runtime = omitted_style_runtime(&runtime)?;
     }
     if census

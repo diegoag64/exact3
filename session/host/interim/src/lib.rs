@@ -217,7 +217,13 @@ impl Interim {
             Record::Mounted(sites) => {
                 Answered::Mounted(said!(self, Op::Mounted(sites), Said::Mounted))
             }
-            Record::SetToken { name, value } => {
+            Record::SetToken { name, value, range } => {
+                if range.is_some() {
+                    return Err(explained(
+                        ids::SESSION_REFUSED,
+                        format!("`{name}`: use set-token web to supply a dial range"),
+                    ));
+                }
                 match self.call(Op::Sync(Question::SetToken { name, value }))? {
                     Said::Answered(_) => {
                         self.about.design = exact_session_host::revision(&self.copy)

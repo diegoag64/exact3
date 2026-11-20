@@ -31,7 +31,7 @@ pub(crate) fn style() -> Record {
 
 fn edit(name: &str, value: &str) -> Record {
     let (name, value) = (name.into(), value.into());
-    Record::SetToken { name, value }
+    Record::set_token(name, value)
 }
 
 impl<H: Host> Run<'_, '_, H> {

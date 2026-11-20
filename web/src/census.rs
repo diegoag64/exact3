@@ -41,7 +41,9 @@ pub(crate) struct Census {
     pub mode_children: bool,
     pub fragment: Option<String>,
     pub edit_mode_css: BTreeMap<String, String>,
+    pub edit_sheets: BTreeMap<String, String>,
     pub edit_only: bool,
+    pub keep_omitted_style_reader: bool,
     pub edit_environment: String,
     pub shadow_edit: Option<ShadowEdit>,
     pub paint: Option<crate::paint_edit::Preparation>,
@@ -74,6 +76,10 @@ impl Census {
         self.sites
             .iter()
             .any(|site| site["origins"].get("omitted").is_some())
+    }
+
+    pub(crate) fn uses_omitted_style_reader(&self) -> bool {
+        self.keep_omitted_style_reader || self.has_omitted_styles()
     }
 
     pub fn design() -> Self {

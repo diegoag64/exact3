@@ -4,24 +4,23 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { browserEnv, command, passed, trace } from '../../../apps/forma-workload/tests/web-browser.mjs';
-import { inStarter, profiles, style, workload } from '../../../apps/forma-workload/tests/web-reading.mjs';
+import { inStarter, profiles, starterObservations, style, workload } from '../../../apps/forma-workload/tests/web-reading.mjs';
 
-const ids = ['author-accent', 'drag-roundness', 'drag-opacity', 'add-shadow', 'type-size'];
+const ids = ['author-accent', 'typed-spacing', 'drag-roundness', 'drag-opacity', 'add-shadow', 'type-size'];
 const steps = ids.map(id => workload.step.find(step => step.id === id));
+const only = process.env.EXACT_CHECKED_WRITE;
+assert(!only || ids.includes(only), 'choose a checked-write step');
 const temp = mkdtempSync(join(tmpdir(), 'exact-checked-writes-'));
 const timing = join(temp, 'stages.jsonl');
 const output = process.argv[2];
 const readings = [];
 const failures = [];
-const pending = {
-  'drag-roundness': /roundness.*closed range/,
-  'add-shadow': /box-shadow changes the document color scheme/,
-};
 const source = (app, file) => readFileSync(join(app, file), 'utf8');
 const frame = page => page(() => document.body.sessionHost.frame().at);
 const readStages = () => readFileSync(timing, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse);
 const entries = {
   'author-accent': ['accent: color = inherit', 'accent: color = light-dark(#245f93, #8ec8fa)'],
+  'typed-spacing': ['padding=12', 'padding=16'],
   'drag-roundness': ['roundness: length = inherit', 'roundness: length = 12px  in 0px..24px  step=1px'],
   'drag-opacity': ['border-radius="control.radius"', 'border-radius="control.radius" opacity=0.8'],
   'add-shadow': ['border-radius="control.radius"', 'border-radius="control.radius" box-shadow="0px 2px 4px light-dark(#555555, #aaaaaa)"'],
@@ -29,19 +28,20 @@ const entries = {
 };
 const readers = {
   'author-accent': ['color', 'rgb(36, 95, 147)', 'rgb(142, 200, 250)'],
+  'typed-spacing': ['padding-top', '16px', '16px'],
   'drag-roundness': ['border-top-left-radius', '12px', '12px'],
   'drag-opacity': ['opacity', '0.8', '0.8'],
   'add-shadow': ['box-shadow', 'rgb(85, 85, 85) 0px 2px 4px 0px', 'rgb(170, 170, 170) 0px 2px 4px 0px'],
   'type-size': ['font-size', '20px', '20px'],
 };
 
-function request(app, env, row, value) {
+function request(app, env, row, value, options = []) {
   const args = row.token ? ['set-token', 'web', row.token] :
     ['set-style', 'web', row.node, '--property', row.property];
-  return command(app, env, ...args, '--value', value);
+  return command(app, env, ...args, '--value', value, ...options);
 }
 
-async function presented(app, env, browser, row, value) {
+async function presented(app, env, browser, row, value, options) {
   const { page } = browser;
   await page(() => {
     const host = document.body.sessionHost;
@@ -56,7 +56,7 @@ async function presented(app, env, browser, row, value) {
   writeFileSync(timing, '');
   try {
     const { sample, entries: events } = await trace(browser, async () => {
-      const call = await request(app, env, row, value);
+      const call = await request(app, env, row, value, options);
       if (call.answer.verdict === 'pass')
         await page(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       return call;
@@ -69,28 +69,44 @@ async function presented(app, env, browser, row, value) {
     const commit = renderer.find(event => event.name === 'ProxyMain::BeginMainFrame::commit' && event.ph === 'X');
     const display = commit && renderer.find(event => event.name === 'AnimationFrame::Presentation' &&
       event.ts >= commit.ts + commit.dur && event.args?.begin_frame_id?.sequence_number > 0);
-    assert(display, 'the renderer reported the edited frame as presented');
-    const ms = await page(() => window.exactWriteAt) - sample.start + (display.ts - mark.ts) / 1000;
-    assert(ms > 0, 'presentation follows input');
+    assert(display, `${row.id} ${value}: the renderer reported the edited frame as presented (${commit ? 'commit present' : 'no commit'})`);
+    const input_to_apply_ms = await page(() => window.exactWriteAt) - sample.start;
+    const apply_to_feedback_ms = (display.ts - mark.ts) / 1000;
+    if (row.id === 'author-accent') {
+      const layouts = renderer.filter(event => event.name === 'Layout' && event.ts < display.ts);
+      assert.equal(layouts.length, 0, 'authoring the accent skips layout');
+    }
+    const ms = input_to_apply_ms + apply_to_feedback_ms;
+    assert(input_to_apply_ms >= 0 && apply_to_feedback_ms > 0, 'presentation follows input and application');
     const stages = readStages();
-    return { sample, ms, stages };
+    return { sample, ms, stages, input_to_apply_ms, apply_to_feedback_ms };
   } finally {
     await page(() => window.resetExactWrite());
   }
 }
 
-async function sameSourceAfterRefusal(app, env, browser, row, bad, reason) {
+async function sameSourceAfterRefusal(app, env, browser, row, bad, reason, options) {
   const { page } = browser;
-  const before = [source(app, row.file), await frame(page), await style(page, row.node ?? row.reader, readers[row.id][0])];
-  const { answer, start, end } = await request(app, env, row, bad);
+  const snapshot = async () => {
+    const { checkpoint } = passed(await command(app, env, 'show', 'web', 'starter-count'));
+    const { why } = passed(await command(app, env, 'why', 'web', 'web/publication'));
+    return {
+      checkpoint, key: why.build.key, frame: await frame(page),
+      contract: source(app, 'app.contract'), design: source(app, 'app.forma'),
+      style: await style(page, row.node ?? row.reader, readers[row.id][0]),
+    };
+  };
+  const before = await snapshot();
+  const { answer, start, end } = await request(app, env, row, bad, options);
   assert.equal(answer.verdict, 'findings', JSON.stringify(answer));
   assert.match(answer.findings.map(f => f.message).join('\n'), reason);
-  assert.deepEqual([source(app, row.file), await frame(page), await style(page, row.node ?? row.reader, readers[row.id][0])], before);
+  assert.equal(answer.result.checkpoint, before.checkpoint);
+  assert.deepEqual(await snapshot(), before);
   return { reason: answer.findings[0].message, checkpoint: answer.result.checkpoint, ms: end - start };
 }
 
 // A real route is needed for activation to adopt the startup DOM.
-async function compareRelease(browser, html, nodes, property, light, dark) {
+async function compareRelease(browser, html, comparisons, preferScheme) {
   const { page, cdp } = browser;
   const server = Bun.serve({
     hostname: '127.0.0.1', port: 0,
@@ -101,7 +117,7 @@ async function compareRelease(browser, html, nodes, property, light, dark) {
     },
   });
   const observed = (scheme, nodes, property) => {
-    document.documentElement.style.colorScheme = scheme;
+    document.documentElement.style.colorScheme = scheme ?? '';
     return nodes.map(id => {
       const element = document.querySelector(`[data-testid="${id}"]`);
       return element && getComputedStyle(element).getPropertyValue(property);
@@ -122,21 +138,49 @@ async function compareRelease(browser, html, nodes, property, light, dark) {
         const { frameTree } = await cdp('Page.getFrameTree');
         const child = frameTree.childFrames.find(({ frame }) => frame.url === url).frame;
         const { executionContextId: contextId } = await cdp('Page.createIsolatedWorld', { frameId: child.id });
-        for (const [scheme, expected] of [['light', light], ['dark', dark]]) {
-          const live = await page(observed, scheme, nodes, property);
-          assert.deepEqual(live, nodes.map(() => expected), `${property} ${scheme}`);
-          const expression = `(${observed})(...${JSON.stringify([scheme, nodes, property])})`;
-          const answer = await cdp('Runtime.evaluate', { contextId, expression, returnByValue: true });
-          assert(!answer.exceptionDetails, JSON.stringify(answer.exceptionDetails));
-          assert.deepEqual(answer.result.value, live, 'release and live readers agree');
+        for (const [nodes, property, ...expected] of comparisons) {
+          for (const [index, scheme] of ['light', 'dark'].entries()) {
+            if (preferScheme)
+              await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
+            const args = [preferScheme ? null : scheme, nodes, property];
+            const live = await page(observed, ...args);
+            if (expected[index] !== undefined)
+              assert.deepEqual(live, nodes.map(() => expected[index]), `${property} ${scheme}`);
+            const expression = `(${observed})(...${JSON.stringify(args)})`;
+            const answer = await cdp('Runtime.evaluate', { contextId, expression, returnByValue: true });
+            assert(!answer.exceptionDetails, JSON.stringify(answer.exceptionDetails));
+            assert.deepEqual(answer.result.value, live, `${property} ${scheme}: release and live readers agree`);
+          }
         }
+        const action = await cdp('Runtime.evaluate', {
+          contextId, returnByValue: true, awaitPromise: true,
+          expression: `(async()=>{
+            document.querySelector('[data-testid="starter-primary"]').click();
+            await new Promise(resolve=>requestAnimationFrame(resolve));
+            return document.querySelector('[data-testid="starter-count"]').textContent;
+          })()`,
+        });
+        assert(!action.exceptionDetails, JSON.stringify(action.exceptionDetails));
+        assert.equal(action.result.value, inert ? '0 actions' : '1 action', 'release activation');
       } finally {
         await page(() => document.getElementById('cold-checked-write').remove());
       }
     }
   } finally {
+    await page(() => document.documentElement.style.removeProperty('color-scheme'));
+    if (preferScheme) await cdp('Emulation.setEmulatedMedia', { features: [] });
     server.stop(true);
   }
+}
+
+async function roundnessWitness(page) {
+  await page(async () => {
+    const witness = document.createElement('style');
+    witness.id = 'roundness-paint-witness';
+    witness.textContent = '[data-testid="starter-primary"]{background-color:#ddd!important}';
+    document.head.append(witness);
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  });
 }
 
 async function run(app, env, browser, row) {
@@ -146,14 +190,21 @@ async function run(app, env, browser, row) {
   const unchanged = file === 'app.forma' ? 'app.contract' : 'app.forma';
   const other = source(app, unchanged);
   const oldFrame = await frame(page);
+  const radius = row.id === 'drag-roundness';
+  if (radius && output) await roundnessWitness(page);
   const values = row.values ?? [row.value];
   const samples = [];
   for (const value of values) {
     const unchangedOpacity = row.id === 'drag-opacity' && value === '1';
     writeFileSync(timing, '');
-    const result = unchangedOpacity
-      ? { sample: await request(app, env, row, value), stages: readStages() }
-      : await presented(app, env, browser, row, value);
+    const options = [];
+    if (row.range && value === values[0]) {
+      options.push('--in', row.range);
+      if (row.step) options.push('--step', row.step);
+    }
+    const result = unchangedOpacity || (radius && !output)
+      ? { sample: await request(app, env, row, value, options), stages: readStages() }
+      : await presented(app, env, browser, row, value, options);
     if (result.sample.answer.verdict !== 'pass') {
       assert.equal(source(app, file), before);
       assert.equal(source(app, unchanged), other);
@@ -162,33 +213,210 @@ async function run(app, env, browser, row) {
     }
     assert.equal(passed(result.sample).applied, 'kept');
     const full = result.stages.some(stage => stage.stage === 'boot route');
-    assert.equal(full, row.id !== 'drag-opacity' || value === '1', `${row.id} ${value} preparation`);
+    assert.equal(full, !['author-accent', 'drag-opacity'].includes(row.id) || value === '1', `${row.id} ${value} preparation`);
     if (!full) {
       const lowered = result.stages.filter(stage => stage.stage === 'lower paint declarations');
       assert.equal(lowered.length, 1);
-      assert.equal(lowered[0].work.style_records, 1);
+      assert.equal(lowered[0].work.style_records, row.id === 'author-accent' ? 3 : 1);
     }
-    samples.push({ value, ms: result.ms, stages: result.stages, path: full ? 'full' : 'short' });
+    if (radius) {
+      assert.deepEqual(await Promise.all(['starter-primary', 'starter-secondary', 'starter-tertiary']
+        .map(id => style(page, id, 'border-top-left-radius'))), [value, value, value]);
+    }
+    samples.push({ value, ms: result.ms, stages: result.stages, path: full ? 'full' : 'short',
+      input_to_apply_ms: result.input_to_apply_ms, apply_to_feedback_ms: result.apply_to_feedback_ms });
   }
+  if (radius && output) await page(() => document.getElementById('roundness-paint-witness').remove());
   const [from, to] = entries[row.id];
   const oldLine = before.split('\n').find(line => line.includes(from) && (!row.node || line.includes(`testId="${row.node}"`)));
   assert(oldLine, from);
   assert.equal(before.split(oldLine).length, 2, 'one source line is edited');
-  const replaced = row.token ? oldLine.replace(from, to) : oldLine + to.slice(from.length);
+  assert.equal(oldLine.split(from).length, 2, 'one checked value on the edited line');
+  const replaced = row.token || row.id === 'typed-spacing' ? oldLine.replace(from, to) : oldLine + to.slice(from.length);
   assert.equal(source(app, file), before.replace(oldLine, replaced));
   assert.equal(source(app, unchanged), other);
   const [property, light, dark] = readers[row.id];
   const nodes = row.token ? ['starter-primary', 'starter-secondary', 'starter-tertiary'] : [row.node];
   const releaseDir = join(app, row.id + '-release');
   passed(await command(app, env, '--static-web', 'build', '.', '--out', releaseDir));
-  await compareRelease(browser, source(releaseDir, 'index.html'), nodes, property, light, dark);
+  const comparisons = [[nodes, property, light, dark]];
+  if (radius) {
+    for (const corner of ['top-right', 'bottom-right', 'bottom-left'])
+      comparisons.push([nodes, `border-${corner}-radius`, light, dark]);
+    comparisons.push([nodes, 'appearance', 'none', 'none'], [nodes, 'box-sizing', 'content-box', 'content-box']);
+  }
+  if (row.id === 'add-shadow') {
+    const controls = ['starter-primary', 'starter-secondary', 'starter-tertiary'];
+    const accent = source(app, 'app.forma').includes(entries['author-accent'][1]);
+    comparisons.push([controls, 'color', ...(accent ? readers['author-accent'].slice(1) : [])]);
+    comparisons.push([['starter'], 'color-scheme', 'light dark', 'light dark']);
+  }
+  await compareRelease(browser, source(releaseDir, 'index.html'), comparisons, row.id === 'add-shadow');
+  if (row.id === 'author-accent') {
+    for (const id of nodes) {
+      const [trace] = passed(await command(app, env, 'why', 'web', id, 'text_color')).why.style;
+      assert.equal(trace.origin.kind, 'token', id);
+      assert.equal(trace.origin.name, 'control.accent', id);
+      assert.deepEqual(trace.origin.links.map(range => source(app, range.file).slice(range.start, range.end)),
+        ['control.accent = accent', entries['author-accent'][1]]);
+    }
+  }
+  if (row.id === 'add-shadow' && !output) {
+    const next = '0px 3px 5px light-dark(#555555, #aaaaaa)';
+    const inserted = source(app, file);
+    const { sample, stages } = await presented(app, env, browser, row, next);
+    assert.equal(passed(sample).applied, 'kept');
+    assert.equal(source(app, file), inserted.replace(`box-shadow="${values.at(-1)}"`, `box-shadow="${next}"`));
+    assert(!stages.some(stage => stage.stage === 'boot route'), 'paired shadow replacement uses short preparation');
+    assert.deepEqual(stages.filter(stage => stage.stage === 'lower paint declarations')
+      .map(stage => stage.work.style_records), [1]);
+    const nextRelease = join(app, 'shadow-replacement-release');
+    passed(await command(app, env, '--static-web', 'build', '.', '--out', nextRelease));
+    comparisons[0] = [nodes, property, 'rgb(85, 85, 85) 0px 3px 5px 0px', 'rgb(170, 170, 170) 0px 3px 5px 0px'];
+    await compareRelease(browser, source(nextRelease, 'index.html'), comparisons, true);
+    console.log('shadow replacement lowered one paint record');
+  }
   if (row.id === 'drag-opacity')
     await sameSourceAfterRefusal(app, env, browser, row, '20px', /opacity.*number/i);
+  if (row.id === 'drag-roundness') {
+    await sameSourceAfterRefusal(app, env, browser, row, '10px', /roundness.*differs from the declared range/,
+      ['--in', '0px..16px']);
+    await sameSourceAfterRefusal(app, env, browser, row, '10px', /roundness.*differs from the declared range/,
+      ['--in', '0px..24px', '--step', '2px']);
+    await sameSourceAfterRefusal(app, env, browser, row, '25px', /outside.*roundness.*range/);
+  }
   return samples;
 }
 
+async function roundnessScrub(env) {
+  const radius = steps.find(row => row.id === 'drag-roundness');
+  const options = ['--in', radius.range, '--step', radius.step];
+  await inStarter(temp, env, profiles.unthrottled, async (app, { page }) => {
+    // A proposal that could become the first authored value carries the range.
+    const qualified = { ...radius, token: `dial:${radius.token}` };
+    const earlier = await Promise.all(radius.values.slice(0, -1)
+      .map((value, i) => request(app, env, i % 2 ? qualified : radius, value, options)));
+    for (const { answer } of earlier) {
+      if (answer.verdict !== 'pass') {
+        assert.match(answer.findings.map(f => f.message).join('\n'), /newer value superseded/);
+      }
+    }
+    const last = radius.values.at(-1);
+    assert.equal(passed(await request(app, env, qualified, last, options)).applied, 'kept');
+    for (const id of ['starter-primary', 'starter-secondary', 'starter-tertiary'])
+      assert.equal(await style(page, id, 'border-top-left-radius'), last);
+    assert(source(app, radius.file).includes(entries[radius.id][1]));
+    console.log('roundness scrub kept and saved its terminal 12px');
+  });
+}
+
+async function roundnessSpellings(env) {
+  const radius = steps.find(row => row.id === 'drag-roundness');
+  const outcomes = [];
+  for (const token of [radius.token, `dial:${radius.token}`]) {
+    await inStarter(temp, env, profiles.unthrottled, async (app, { page }) => {
+      const before = source(app, radius.file);
+      const result = passed(await request(app, env, { ...radius, token }, '12px',
+        ['--in', '0px..24px', '--step', '1px']));
+      const design = source(app, radius.file);
+      assert.equal(design, before.replace(...entries[radius.id]));
+      assert.equal(await style(page, radius.reader, readers[radius.id][0]), '12px');
+      assert.equal(result.applied, 'kept');
+      assert.equal(result.diff.length, 2);
+      outcomes.push({ design, diff: result.diff });
+    });
+  }
+  assert.deepEqual(outcomes[0], outcomes[1]);
+  console.log('Both roundness spellings authored the same declaration with the same diff.');
+}
+
+async function seededRoundness(env) {
+  await inStarter(temp, env, profiles.unthrottled, async (app, browser) => {
+    await browser.page(() => {
+      const host = document.body.sessionHost, apply = host.setTokens;
+      host.setTokens = function (styles, ...rest) {
+        const reader = host.node('starter-tertiary');
+        const key = reader.dataset.site;
+        const prior = reader.getAttribute('style');
+        const applied = apply.call(this, styles, ...rest);
+        if (styles[key]?.includes('border-top-left-radius:12px')) reader.setAttribute('style', prior);
+        return applied;
+      };
+    });
+    const radius = steps.find(row => row.id === 'drag-roundness');
+    await assert.rejects(run(app, env, browser, radius), error =>
+      error.actual?.[2] === '10px' && error.expected?.[2] === '12px');
+    console.log('roundness seed refused: tertiary reader kept 10px instead of 12px');
+  });
+}
+
+async function seededShadow(env) {
+  await inStarter(temp, env, profiles.unthrottled, async (app, browser) => {
+    await browser.page(() => {
+      const host = document.body.sessionHost, apply = host.setTokens;
+      host.setTokens = function (styles, sites, edit, css) {
+        if (typeof css !== 'string') throw Error('shadow seed received no candidate stylesheet');
+        return apply.call(this, styles, sites, edit);
+      };
+    });
+    const shadow = steps.find(row => row.id === 'add-shadow');
+    await assert.rejects(run(app, env, browser, shadow), error =>
+      error.message.startsWith('box-shadow dark') && error.actual?.[0].includes('rgb(85, 85, 85)'));
+    console.log('shadow seed refused: dark preference kept the light shadow');
+  });
+}
+
+async function countedEdits(env) {
+  const radius = steps.find(row => row.id === 'drag-roundness');
+  const shadow = steps.find(row => row.id === 'add-shadow');
+  const marker = 'style[data-exact-edit-sheet]';
+  for (const count of [8, 64]) {
+    await inStarter(temp, env, profiles.unthrottled, async (app, { page }) => {
+      assert.equal(await page(() => document.querySelector('[data-testid="marker"]').textContent), marker);
+      await page(() => {
+        window.writeObserver = new MutationObserver(records => window.editWrites.push(...records));
+        window.editWrites = [];
+        window.writeObserver.observe(document.body, {
+          subtree: true, attributes: true, attributeFilter: ['style', 'data-exact-layout'],
+        });
+        window.writeObserver.observe(document.head, { subtree: true, childList: true });
+      });
+      const writes = () => page(() => {
+        const records = window.editWrites.splice(0).concat(window.writeObserver.takeRecords());
+        return {
+          styles: records.filter(record => record.attributeName === 'style').map(record => record.target.dataset.testid).sort(),
+          layouts: records.filter(record => record.attributeName === 'data-exact-layout').map(record => record.target.dataset.testid).sort(),
+          sheets: records.filter(record => record.type === 'childList' && record.target.matches('style[data-exact-edit-sheet]')).length,
+        };
+      });
+      const options = ['--in', radius.range, '--step', radius.step];
+      passed(await request(app, env, radius, '12px', options));
+      const readers = ['starter-primary', 'starter-secondary', 'starter-tertiary'];
+      assert.deepEqual(await writes(), { styles: readers, layouts: readers, sheets: 0 });
+      passed(await request(app, env, shadow, shadow.value));
+      const acceptsShadow = writes => {
+        assert.deepEqual(writes, { styles: ['starter-primary'], layouts: [], sheets: 1 });
+      };
+      acceptsShadow(await writes());
+      await page(() => {
+        const host = document.body.sessionHost, apply = host.setTokens;
+        host.setTokens = function (...args) {
+          const result = apply.call(this, ...args);
+          host.node('marker').style.opacity = '0.5';
+          return result;
+        };
+      });
+      passed(await request(app, env, shadow, '0px 3px 5px #444444'));
+      const excess = await writes();
+      assert(excess.styles.includes('marker'));
+      assert.throws(() => acceptsShadow(excess), error => error.actual?.styles.includes('marker'));
+      console.log(`${count} retained rows: roundness wrote three styles and markers, shadow wrote one style and one sheet. Excess style write refused.`);
+    }, source => source + `      text "${marker}" testId="marker"\n` + '      text "Unrelated"\n'.repeat(count - 1));
+  }
+}
+
 async function controls(env) {
-  const [accent, radius, opacity, shadow, size] = steps;
+  const [accent, , radius, opacity, shadow, size] = steps;
   await inStarter(temp, env, profiles.unthrottled, async (app, browser) => {
     const { page } = browser;
     await sameSourceAfterRefusal(app, env, browser, {
@@ -206,11 +434,8 @@ async function controls(env) {
     } finally {
       rmSync(staged);
     }
-    await sameSourceAfterRefusal(app, env, browser, radius, '12px', /beyond its style table/);
-    const refused = await sameSourceAfterRefusal(app, env, browser, radius, '25px', /outside.*roundness.*range/);
-    assert(refused.checkpoint, 'ranged refusal names the retained checkpoint');
-
-    await sameSourceAfterRefusal(app, env, browser, shadow, '0px 2px 4px #555555', /differs beyond its styles/);
+    await sameSourceAfterRefusal(app, env, browser, radius, '12px', /roundness.*closed range/);
+    await sameSourceAfterRefusal(app, env, browser, shadow, '2px malformed', /box-shadow.*shadow/i);
     const stagedSource = join(app, 'app.contract.edit');
     writeFileSync(stagedSource, 'another writer');
     try {
@@ -227,13 +452,6 @@ async function controls(env) {
     assert.equal(await style(page, opacity.node, 'opacity'), '0.7');
     assert(source(app, 'app.contract').includes('opacity=0.70'));
     assert.equal(await page(() => document.querySelector('[data-testid="starter-count"]').textContent), '1 action');
-  }, contract => {
-    const designPath = join(temp, 'forma-starter', 'app.forma');
-    const design = readFileSync(designPath, 'utf8');
-    const declaration = 'roundness: length = inherit';
-    assert.equal(design.split(declaration).length, 2);
-    writeFileSync(designPath, design.replace(declaration, declaration + '  in 0px..24px  step=1px'));
-    return contract;
   });
 }
 
@@ -243,24 +461,15 @@ try {
   for (const [profile, definition] of profilesToRun) {
     for (let repeat = 0; repeat < (output ? 5 : 1); repeat++) {
       await inStarter(temp, env, definition, async (app, browser) => {
-        for (const row of steps) {
+        if (!only) {
+          for (const [id, sample] of Object.entries(await starterObservations(app, env, browser))) {
+            readings.push({ profile, repeat, id, browser: browser.browser, samples: [{ ms: sample.ms }], observation: sample });
+          }
+        }
+        for (const row of steps.filter(row => !only || row.id === only)) {
           try {
-            if (pending[row.id]) {
-              const values = row.values ?? [row.value];
-              const expected = row.id === 'drag-roundness' ? '0px' : 'none';
-              assert.equal(await style(browser.page, row.node ?? row.reader, readers[row.id][0]), expected);
-              const refusals = [];
-              for (const value of values) {
-                const refusal = await sameSourceAfterRefusal(app, env, browser, row, value, pending[row.id]);
-                refusals.push({ value, ...refusal });
-              }
-              if (row.id === 'add-shadow')
-                await sameSourceAfterRefusal(app, env, browser, row, '2px malformed', /box-shadow.*shadow/i);
-              readings.push({ profile, repeat, id: row.id, browser: browser.browser, refusals });
-            } else {
-              const samples = await run(app, env, browser, row);
-              readings.push({ profile, repeat, id: row.id, browser: browser.browser, samples });
-            }
+            const samples = await run(app, env, browser, row);
+            readings.push({ profile, repeat, id: row.id, browser: browser.browser, samples });
           } catch (error) {
             failures.push({ profile, repeat, id: row.id, reason: error.message });
             console.error(`${profile}/${row.id}: ${error.message}`);
@@ -272,8 +481,15 @@ try {
   if (output) writeFileSync(output, JSON.stringify({ readings, failures }, null, 2) + '\n');
   assert.equal(failures.length, 0, JSON.stringify(failures));
   const accepted = readings.filter(row => row.samples).length;
-  console.log(`${accepted} workload edits presented and compiled, ${readings.length - accepted} refused before publication`);
-  if (!output) await controls(env);
+  console.log(`${accepted} Starter steps passed across ${profilesToRun.length} profiles`);
+  if (!output && !only) {
+    await controls(env);
+    await countedEdits(env);
+    await roundnessSpellings(env);
+    await roundnessScrub(env);
+  }
+  if (!output && (!only || only === 'drag-roundness')) await seededRoundness(env);
+  if (!output && (!only || only === 'add-shadow')) await seededShadow(env);
 } finally {
   rmSync(temp, { recursive: true, force: true });
 }

@@ -199,6 +199,7 @@ fn acceptance(seed: Seed, outside: &Path, out: &Path, hello: bool) -> Vec<String
                     let refusal = host.send(Record::SetToken {
                         name: "ink".into(),
                         value: "#ffffff".into(),
+                        range: None,
                     });
                     let message = format!("{:?}", refusal.result);
                     if !message.contains("set-token")

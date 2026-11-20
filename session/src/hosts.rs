@@ -303,13 +303,26 @@ impl Held {
     ) -> Result<Said, Refused> {
         let json =
             |v| serde_json::to_value(v).map_err(|e| Refused::new(Code::Malformed, e.to_string()));
-        let (Record::SetToken { name, value }, None) = (&record, self.refuses(&record)) else {
+        let (Record::SetToken { name, value, range }, None) = (&record, self.refuses(&record))
+        else {
             return json(self.send(record)).map(Said::Host);
         };
         let no_app = "the session acts for no app directory, so it holds no design to edit";
         let (app, mut answer) = (app.ok_or(Refused::new(Code::Malformed, no_app))?, None);
         if matches!(self.host, Launched::InPlace(_)) {
             return self.edit_kept_design(&app, record, permit);
+        }
+        if range.is_some() {
+            let d = Diagnostic::new(
+                ids::SESSION_REFUSED,
+                format!("`{name}`: use a kept web session to supply a dial range"),
+            )
+            .lost("Nothing ran.");
+            return json(Answer {
+                at: self.at,
+                result: Err(Box::new(d)),
+            })
+            .map(Said::Host);
         }
         if !app.with_extension("forma").exists() {
             let fix = format!("set-token {name}: add app.forma beside app.contract; it has none");
