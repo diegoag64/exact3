@@ -39,6 +39,10 @@ fn methods(source: &str, namespace: &str) -> BTreeSet<String> {
         ("Engine::take_cancelled", "outbound cancellations"),
         ("Engine::resize", "synchronous viewport update"),
         (
+            "InsetViewport::resize_with_insets",
+            "synchronous viewport update with safe-area insets",
+        ),
+        (
             "Engine::acknowledge",
             "synchronous presentation acknowledgment",
         ),

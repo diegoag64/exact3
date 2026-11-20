@@ -9,6 +9,8 @@ use records::DrawRecords;
 impl<S: Answering> Interim<S> {
     pub(super) fn boot_runner(&self, url: &str) -> Result<Runner<S>, RunnerError> {
         let kernel = Kernel::new((self.measure)());
+        #[cfg(exact_native)]
+        let kernel = self.boot_with_insets(kernel);
         let mut viewport =
             exact_runner::Viewport::sized(self.viewport.width as f64, self.viewport.height as f64);
         if let Some(selection) = &self.draw_surfaces {

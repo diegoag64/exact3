@@ -10,6 +10,15 @@ final class FrameObserver: NSObject {
     var proxy: [String: Any] = [:]
     var ticks = 0
     var before: [[String: Any]] = []
+#if VIEWPORT && DEVELOPMENT
+    private var viewportSample = ViewportSample.portrait
+    private var viewportSampleStart = CACurrentMediaTime()
+    private var viewportPortraitRequested = false
+    private var viewportError: String?
+#if RESIDENT
+    private var viewportArmed = false
+#endif
+#endif
 #if SCENE_ADMISSION_ACCEPTANCE
     let sceneAdmission = SceneAdmissionObserver()
 #endif
@@ -45,6 +54,12 @@ final class FrameObserver: NSObject {
         ticks += 1
         // Later ticks give the system time to present before the checks screenshot from outside.
         guard ticks >= 3, let controller = controller, let name = argument("--tree") else { return }
+#if VIEWPORT && DEVELOPMENT
+        if CommandLine.arguments.contains("--safe-area-work") {
+            sampleViewport(controller, name)
+            return
+        }
+#endif
 #if NAVIGATION && !RESIDENT
         if navigationWalk(controller) { return }
 #endif
@@ -81,6 +96,10 @@ final class FrameObserver: NSObject {
         data.merge(sceneAdmission.observation(controller)) { kept, _ in kept }
 #endif
         data.merge(proxy) { kept, _ in kept }
+        writeRecord(name, data)
+    }
+
+    private func writeRecord(_ name: String, _ data: [String: Any]) {
         do {
             guard !name.contains("/") else { throw NSError(domain: "--tree requires a document filename", code: 1) }
             let bytes = try JSONSerialization.data(withJSONObject: data, options: [.sortedKeys])
@@ -88,4 +107,101 @@ final class FrameObserver: NSObject {
         } catch { NSLog("tree write refused: %@", String(describing: error)) }
     }
 }
+
+#if VIEWPORT && DEVELOPMENT
+private enum ViewportSample: String {
+    case portrait, unchanged, landscape, plain, inset, repeated
+}
+
+extension FrameObserver {
+    private func sampleViewport(_ controller: ScreenController, _ name: String) {
+#if RESIDENT
+        if !viewportArmed {
+            viewportArmed = FileManager.default.fileExists(atPath: document(name + "-ready").path)
+            ticks = 0
+            return
+        }
+#endif
+        guard let session = controller.sessions.first, let raw = session.session,
+              let snapshot = session.snapshot, snapshot.header.revision > 0,
+              session.acknowledgement == nil, let window = session.window,
+              let scene = window.windowScene, controller.transitionCoordinator == nil
+        else { return }
+
+        let landscape = window.bounds.width > window.bounds.height
+        if viewportSample == .portrait && landscape {
+            if !viewportPortraitRequested {
+                viewportPortraitRequested = true
+                scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { [weak self] error in
+                    self?.viewportError = error.localizedDescription
+                }
+            }
+            if viewportError == nil { return }
+        }
+        if viewportSample == .landscape && !landscape && viewportError == nil { return }
+
+        let step = viewportSample
+        let milliseconds = (CACurrentMediaTime() - viewportSampleStart) * 1000
+        let geometry = session.safeAreaGeometry(window)
+        let readers = snapshot.all.filter { snapshot.name($0) == "Inset reader" }.count
+        let work: [String: Any] = [
+            "updates": session.operationWork["viewport-updates", default: 0],
+            "takes": session.operationWork["viewport-takes", default: 0],
+            "layouts": exact_session_viewport_layout_pass(raw),
+            "revisions": snapshot.header.revision,
+            "readers": readers,
+            "insetTop": session.viewportInsets.top,
+            "milliseconds": milliseconds,
+        ]
+        writeRecord(name + "-" + step.rawValue, [
+            "admission": geometry, "viewportWork": work,
+            "rotationError": viewportError as Any, "refusal": session.failure?.text ?? "",
+        ])
+        ticks = 0
+        viewportSampleStart = CACurrentMediaTime()
+        switch step {
+        case .portrait:
+            viewportSample = .unchanged
+            session.safeAreaInsetsDidChange()
+        case .unchanged:
+            viewportSample = .landscape
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight)) { [weak self] error in
+                self?.viewportError = error.localizedDescription
+            }
+        case .landscape:
+            viewportSample = .plain
+            session.views.values.compactMap { $0 as? UIButton }.first {
+                $0.accessibilityLabel == "Show plain"
+            }?.sendActions(for: .touchUpInside)
+        case .plain:
+            viewportSample = .inset
+            controller.additionalSafeAreaInsets.top += 11
+        case .inset:
+            viewportSample = .repeated
+            session.safeAreaInsetsDidChange()
+        case .repeated:
+            link?.invalidate()
+            link = nil
+        }
+    }
+}
+#endif
+
+#if SCENE_ADMISSION_ACCEPTANCE || (VIEWPORT && DEVELOPMENT)
+extension SessionView {
+    func safeAreaGeometry(_ window: UIWindow) -> [String: Any] {
+        let scroll = views.values.first { $0 is UIScrollView }
+        let content = views.values.first { $0.accessibilityLabel == "Scroll content" }
+        let scrollFrame = scroll.map { $0.convert($0.bounds, to: window) } ?? .zero
+        let contentFrame = content.map { $0.convert($0.bounds, to: window) } ?? .zero
+        let insets = safeAreaInsets
+        return [
+            "window": rect(window.bounds), "scroll": rect(scrollFrame), "marker": rect(contentFrame),
+            "safeArea": [insets.top, insets.right, insets.bottom, insets.left],
+            "padding": [contentFrame.minY - scrollFrame.minY, scrollFrame.maxX - contentFrame.maxX,
+                        scrollFrame.maxY - contentFrame.maxY, contentFrame.minX - scrollFrame.minX],
+        ]
+    }
+}
+#endif
 #endif

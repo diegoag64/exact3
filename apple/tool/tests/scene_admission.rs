@@ -7,4 +7,8 @@ mod leased {
         env!("CARGO_MANIFEST_DIR"),
         "/tests/scene_admission/cases.rs"
     ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/scene_admission/safe_area.rs"
+    ));
 }

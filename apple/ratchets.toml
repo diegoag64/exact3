@@ -1,8 +1,8 @@
 # Device byte totals are ceilings: growth fails; shrinkage passes, with advice past 1%.
 # apple/ledger.toml attributes these bytes by group.
 # Includes the image paths and the settled navigation, clipping and border projections.
-applier_lines = 2595 # Selected Canvas frames share scene acknowledgement and content-box presentation.
-swift_lines = 3638 # The simulator witness fixes the initial appearance of selected Canvas fixtures.
+applier_lines = 2719 # Main's Canvas applier plus viewport layout, opening refusal and frame witness.
+swift_lines = 3880 # Main's Canvas witness plus viewport fitting and first-frame readback.
 
 # While engine/interim stands, hello links copied plan boot, the interim adapter and the general presenter with ordered mounts, input gates and content geometry;
 # the ceiling returns to the M0 figure or below when the shell replaces the interim.

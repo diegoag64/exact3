@@ -12,12 +12,13 @@ use std::{
 
 const FIXTURE: &str = include_str!("app.contract");
 include!("colour.rs");
-const AWAITED: &[&str] = &["safe area"];
+const AWAITED: &[&str] = &[];
 const AWAITED_TRANSITIONS: &[&str] = &[
     "open alert refuses action and projection changes together",
     "active Head survives projected header coverage",
     "sheet and action menu keep live authored appearance",
     "fractional tint role names its refusal and repair",
+    PRESS_BEFORE_VIEWPORT,
 ];
 
 fn transition(name: &str, findings: Vec<String>) -> Result<()> {

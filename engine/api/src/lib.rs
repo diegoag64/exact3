@@ -293,3 +293,25 @@ pub trait Calls: Engine {
 mod drawing;
 #[cfg(exact_canvas_draw)]
 pub use drawing::*;
+
+/// The host's safe area, in points. The default is zero on all four edges.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SafeAreaInsets {
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+    pub left: f32,
+}
+
+/// A native host reports all four insets with the viewport before opening the
+/// first covered layout and together on each change. The browser resolves CSS
+/// `env()` itself and uses the existing viewport path.
+pub trait InsetViewport: Engine {
+    /// Accept a complete viewport sample. Invalid sizes or nonfinite or
+    /// negative insets are refused before any work. An inset-only change
+    /// lays out the styles that read an inset in one pass. With no visible
+    /// reader it needs no layout or publication. An equal sample does no
+    /// work. `Idle` means the host has no revision to take for this sample.
+    fn resize_with_insets(&mut self, viewport: Viewport, insets: SafeAreaInsets) -> Verdict;
+}

@@ -206,6 +206,8 @@ pub struct Interim<S: Answering = Declared> {
     draw_surfaces: Option<drawing::Selection>,
     #[cfg(all(exact_canvas_draw, exact_native, debug_assertions))]
     draw_native_visits: std::cell::Cell<[usize; 2]>,
+    #[cfg(exact_native)]
+    initial_insets: SafeAreaInsets,
 }
 #[derive(Default)]
 struct Ledger {
@@ -400,6 +402,8 @@ impl<S: Answering> Interim<S> {
             draw_surfaces: None,
             #[cfg(all(exact_canvas_draw, exact_native, debug_assertions))]
             draw_native_visits: Default::default(),
+            #[cfg(exact_native)]
+            initial_insets: SafeAreaInsets::default(),
         })
     }
     pub fn walk(&self) -> Result<Option<Tables>, String> {
@@ -795,6 +799,8 @@ macro_rules! engine {
                 let booted = me.boot_runner(url);
                 #[cfg(not(exact_canvas_draw))]
                 let kernel = Kernel::new((me.measure)());
+                #[cfg(all(not(exact_canvas_draw), exact_native))]
+                let kernel = me.boot_with_insets(kernel);
                 #[cfg(not(exact_canvas_draw))]
                 let booted = Runner::boot_with_delivery_linked(
                     me.links,
@@ -838,6 +844,8 @@ macro_rules! engine {
 }
 engine!(impl Engine for Interim);
 engine!(impl<S: Answering> Engine for Calling<S>);
+#[cfg(exact_native)]
+mod viewport;
 
 engine!(impl<const INPUTS: bool> Engine for Selected<INPUTS>);
 

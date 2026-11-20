@@ -377,6 +377,8 @@ impl Session {
 
 #[cfg(exact_native)]
 mod native;
+#[cfg(exact_native)]
+mod viewport;
 
 #[cfg(all(exact_app_calls, not(exact_apple_canvas)))]
 #[path = "app_calls.rs"]

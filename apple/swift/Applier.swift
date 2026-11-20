@@ -10,6 +10,9 @@ func measureText(_ bytes: UnsafePointer<UInt8>?, _ count: Int, _ size: Float,
     output.pointee = ExactSceneMetrics(width: Float(ceil(measured.width)), height: Float(ceil(measured.height)), baseline: Float(font.ascender))
 }
 final class SessionView: UIView {
+#if SCENE_ADMISSION_ACCEPTANCE && VIEWPORT
+    var viewportFrames: [[String: Any]] = []
+#endif
     let identity: UInt64
     private(set) var session: UnsafeMutableRawPointer?
 #if ALERTS && NAVIGATION && OBSERVATION && !RESIDENT
@@ -62,6 +65,10 @@ final class SessionView: UIView {
 #endif
     var viewport = CGSize.zero
     var font = Float(UIFont.preferredFont(forTextStyle: .body).pointSize)
+#if VIEWPORT
+    var viewportInsets = UIEdgeInsets.zero
+    var viewportUpdatePending = false
+#endif
 #if DEVELOPMENT
     var workHistory: [[String: Any]] = [], workFailures: [String] = []
     var refusedChanges = 0
@@ -129,7 +136,9 @@ final class SessionView: UIView {
             if !exact_session_live_clock(session!, { hostNow() }) { throw NSError(domain: sessionError(), code: 1) }
             wake.live = true
 #endif
+#if !VIEWPORT
             take()
+#endif
         } catch { refuse(String(describing: error)) }
 #endif
     }
@@ -138,8 +147,12 @@ final class SessionView: UIView {
         super.didMoveToWindow()
 #if CANVAS
         if window != nil, session == nil {
-            do { session = try makeMountedCanvasSession(); take() }
-            catch { refuse(String(describing: error)) }
+            do {
+                session = try makeMountedCanvasSession()
+#if !VIEWPORT
+                take()
+#endif
+            } catch { refuse(String(describing: error)) }
         }
 #endif
 #if DOCUMENT_HEAD
@@ -252,6 +265,13 @@ final class SessionView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews(); _ = resize(frame)
     }
+#if VIEWPORT
+    // https://developer.apple.com/documentation/uikit/uiview/safeareainsetsdidchange()
+    override func safeAreaInsetsDidChange() {
+        super.safeAreaInsetsDidChange()
+        scheduleViewportUpdate()
+    }
+#endif
     func resize(_ frame: CGRect) -> Bool {
         let changed = frame != self.frame
         if changed { self.frame = frame }
@@ -264,12 +284,17 @@ final class SessionView: UIView {
 #if RESIDENT
         guard hostStarted && (snapshot?.header.revision ?? 0) > 0 else { return changed } // The listener sized the first scene.
 #endif
+#if VIEWPORT
+        scheduleViewportUpdate()
+        return changed
+#else
         let font = Float(UIFont.preferredFont(forTextStyle: .body, compatibleWith: traitCollection).pointSize), size = contentRect.size
         guard size.width > 0 && size.height > 0, size != viewport || font != self.font, let session = session else { return changed }
         viewport = size; self.font = font
         if exact_session_resize(session, Float(size.width), Float(size.height), font) { take() }
         else { refuse(sessionError()) }
         return true
+#endif
     }
     func sessionError() -> String {
         guard let session = session else { return "session closed; recreate it" }
@@ -293,6 +318,9 @@ final class SessionView: UIView {
     var fieldAcceptance: FieldChecks?
 #endif
     func take() {
+#if VIEWPORT && DEVELOPMENT
+        operationWork["viewport-takes", default: 0] += 1
+#endif
 #if FIELD && DEVELOPMENT
         worked("publication-attempt", 0)
 #endif
@@ -443,6 +471,13 @@ final class SessionView: UIView {
 #endif
             return
         }
+#if SCENE_ADMISSION_ACCEPTANCE && VIEWPORT
+        if CommandLine.arguments.contains("--viewport-frames"), let window {
+            var row = safeAreaGeometry(window)
+            row["revision"] = revision.header.revision
+            viewportFrames.append(row)
+        }
+#endif
         // The acknowledgement is after this turn's layout and before another input turn.
         // It also waits for UIKit's bar chrome, which can still move after a pop's didShow.
         acknowledgement = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue,
@@ -1040,8 +1075,25 @@ final class SessionView: UIView {
                 wake.live = true
             }
 #endif
+#if VIEWPORT
+            if let error = prepareOpeningViewport() {
+                refuse(error)
+                return
+            }
+#endif
             failure?.removeFromSuperview(); failure = nil; take()
-        } else { refuse(sessionError()) }
+        } else {
+#if VIEWPORT
+            let error = sessionError()
+            if snapshot?.header.revision == 0, !seeded("skip-refused-cold-frame"),
+               prepareOpeningViewport() == nil {
+                take()
+            }
+            refuse(error)
+#else
+            refuse(sessionError())
+#endif
+        }
     }
     func refuse(_ message: String) {
         NSLog("Exact refused: %@", message)

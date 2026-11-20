@@ -12,6 +12,8 @@ final class SceneAdmissionObserver {
     private var firstHeadDepths: [Int] = []
     private var openedAlert = false
     private var settledScope = false
+    private var showingPlain = false
+    private var reopened = false
     private weak var presentation: UIViewController?
 #if DEVELOPMENT
     private var scopeReads = 0
@@ -124,6 +126,28 @@ final class SceneAdmissionObserver {
             return true
         }
         let landscape = window.bounds.width > window.bounds.height
+#if VIEWPORT && IMAGES
+        if CommandLine.arguments.contains("--press-before-viewport"), !showingPlain,
+           let session = controller.sessions.first {
+            guard session.acknowledgement == nil else { return true }
+            guard let button = control("Show plain", in: session) else { return true }
+            showingPlain = true
+            controller.additionalSafeAreaInsets.top += 100
+            session.safeAreaInsetsDidChange()
+            // Post the press before the scheduled sample can reach the image session.
+            button.sendActions(for: .touchUpInside)
+            observer.ticks = 0
+            return true
+        }
+#endif
+        if CommandLine.arguments.contains("--reopen-viewport"), !reopened,
+           let session = controller.sessions.first {
+            reopened = true
+            observer.write(name + "-contained", controller)
+            session.open("/covered")
+            observer.ticks = 0
+            return true
+        }
         let rotates = CommandLine.arguments.contains("--rotate-admission")
         if rotates, !rotating, landscape, rotationError == nil {
             if !portraitRequested {
@@ -133,6 +157,21 @@ final class SceneAdmissionObserver {
             return true
         }
         if rotating && !landscape && rotationError == nil { return true }
+        if rotating, landscape, CommandLine.arguments.contains("--safe-area-check"),
+           let session = controller.sessions.first {
+            if !showingPlain {
+                observer.write(name + "-landscape", controller)
+                guard let button = control("Show plain", in: session) else { return true }
+                showingPlain = true
+                button.sendActions(for: .touchUpInside)
+                observer.ticks = 0
+            } else {
+                observer.write(name + "-plain", controller)
+                observer.link?.invalidate()
+                observer.link = nil
+            }
+            return true
+        }
         observer.write(rotating ? name + "-landscape" : name, controller)
         if !rotating && rotates && !landscape {
             rotating = true
@@ -158,6 +197,9 @@ final class SceneAdmissionObserver {
     func observation(_ controller: ScreenController) -> [String: Any] {
         guard let session = controller.sessions.first, let window = controller.view.window else { return [:] }
         var row: [String: Any] = ["admission": session.admissionObservation(window), "rotationError": rotationError as Any]
+#if VIEWPORT
+        row["viewportFrames"] = session.viewportFrames
+#endif
         if CommandLine.arguments.contains("--inset-colours") {
             row["insetColours"] = ["Role border", "Literal border"].map { name in
                 session.views.first { $0.value.accessibilityLabel == name }.map { id, view in
@@ -420,11 +462,6 @@ extension SessionView {
             if names[name] == nil || view is UIButton { names[name] = view }
         }
         let ids = snapshot?.all.filter { snapshot?.node($0)?.kind == SceneKind.head.rawValue } ?? []
-        let scroll = views.values.first { $0 is UIScrollView }
-        let content = byName["Scroll content"]
-        let scrollFrame = scroll.map { $0.convert($0.bounds, to: window) } ?? .zero
-        let contentFrame = content.map { $0.convert($0.bounds, to: window) } ?? .zero
-        let insets = window.safeAreaInsets
         let labels = ["Dark ink", "Light ink"]
         var access = accessibilityElements
 #if ALERTS && ACCESSIBILITY
@@ -443,7 +480,7 @@ extension SessionView {
             []
 #endif
         }
-        return [
+        let appearance: [String: Any] = [
             "backing": backing("Normal backing"),
             "sceneRefusal": snapshot.map { scene in stringBytes { exact_snapshot_error(scene.raw, $0) } } ?? "",
             "title": window.windowScene?.title ?? "",
@@ -459,11 +496,8 @@ extension SessionView {
             "ink": Dictionary(uniqueKeysWithValues: labels.compactMap { name in
                 (byName[name] as? UILabel).map { (name, rgba($0.textColor, on: $0)) }
             }),
-            "window": rect(window.bounds), "scroll": rect(scrollFrame),
-            "safeArea": [insets.top, insets.right, insets.bottom, insets.left],
-            "padding": [contentFrame.minY - scrollFrame.minY, scrollFrame.maxX - contentFrame.maxX,
-                        scrollFrame.maxY - contentFrame.maxY, contentFrame.minX - scrollFrame.minX]
         ]
+        return appearance.merging(safeAreaGeometry(window)) { kept, _ in kept }
     }
 }
 

@@ -69,6 +69,10 @@ const uint8_t *exact_images_snapshot_source(const void *, uint32_t, size_t *);
 const uint8_t *exact_snapshot_side_text(const void *, uint32_t, uint64_t, size_t *);
 
 #ifdef NATIVE_HINTS
+typedef struct { float top, right, bottom, left; } ExactSafeAreaInsets;
+int32_t exact_session_resize_with_insets(void *, float, float, float, ExactSafeAreaInsets);
+bool exact_session_viewport_cover(void *);
+uint64_t exact_session_viewport_layout_pass(void *);
 bool exact_session_native(void *, const ExactSceneTarget *, uint32_t, uint64_t, const uint8_t *, size_t);
 bool exact_session_native_decision(void *, ExactSceneNativeDecision *);
 #endif

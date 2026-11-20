@@ -1,10 +1,10 @@
 check = "cargo test -p exact-apple-tool --test scene_admission -- --ignored --test-threads=1"
 
-builds = "Links both UIKit simulator publications from the prepared catalogue."
+builds = "Links standalone UIKit simulator products and stamps the prepared resident host."
 
 exclusive = ["simulator"]
 
-prebuilt = ["cache:apple-simulator"]
+prebuilt = ["cache:apple-simulator", "cache:apple-resident"]
 
 gate = false
 platform = "macos"

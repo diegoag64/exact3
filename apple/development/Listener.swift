@@ -101,6 +101,11 @@ final class HostListener {
                     let opened = ok?["opened"] as? [String: Any]
                     let attempt = opening && opened?["Ok"] != nil ? OpenPresentation() : nil
                     if let attempt {
+                        if let error = host.prepareOpeningViewport() {
+                            host.refuse(error)
+                            send(["frameRefusal": error, "editWork": ["open-publication-attempts": attempt.attempts]])
+                            return
+                        }
                         host.hostStarted = true
                         // Seeded: the development host runs on the machine's clock and arms its wake.
                         if seed == "live-clock" { _ = exact_session_live_clock(host.session!, { hostNow() }); host.wake.live = true }
