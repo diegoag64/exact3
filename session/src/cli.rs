@@ -850,13 +850,21 @@ pub fn reopen(request: &Request) -> Outcome {
             Some(host) => Op::ReopenHost { host, checkpoint },
             None => Op::Reopen(checkpoint),
         };
-        let url = asked(client, r.host, op, pick!(Answer::Url, u => u))?;
+        let (url, text_verified) = asked(client, r.host, op, |answer| match answer {
+            Answer::Url(url) => Ok((url, None)),
+            Answer::ReopenedHost { url, text_verified } => Ok((url, Some(text_verified))),
+            other => Err(other),
+        })?;
         let checkpoint = client.checkpoint();
-        let text = format!("{url} at {checkpoint}\n");
-        Ok(Outcome::new(
-            json!({ "checkpoint": checkpoint, "url": url }),
-            text,
-        ))
+        let mut text = format!("{url} at {checkpoint}\n");
+        let mut result = json!({ "checkpoint": checkpoint, "url": url });
+        if let Some(verified) = text_verified {
+            result["text_verified"] = json!(verified);
+            if !verified {
+                text.push_str("Text was not verified for this checkpoint.\n");
+            }
+        }
+        Ok(Outcome::new(result, text))
     })
 }
 

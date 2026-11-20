@@ -471,7 +471,7 @@ impl Begun {
         } = self;
         let app = app.as_deref();
         let board_config = (dir.join("board"), hosts.clone());
-        let hosts = hosts::Running::new(hosts, &dir, app);
+        let hosts = hosts::Running::new(hosts, &dir, app, Some(tell));
         let name = dir.file_name().map(|n| n.to_string_lossy().into_owned());
         let mut state = state::State::new(engine, make, app, name.unwrap_or_default());
         state.hosted_replay = hosted_replay;
@@ -479,7 +479,7 @@ impl Begun {
             state.enable_test_work();
         }
         state.board_config = Some(board_config);
-        let closing = serve(state, (hosts, verifier), inbox, tell, carried, test_faults);
+        let closing = serve(state, (hosts, verifier), inbox, carried, test_faults);
         drop(ending);
         // A close leaves nothing of the session's: its hosts' directories went as each
         // closed, and the socket with `ending`. Anything else here is not the session's.
@@ -576,7 +576,9 @@ enum Msg {
     Attach(usize, UnixStream),
     Detach(usize),
     /// What the carrier of this generation said.
-    Carried(carried::Notice),
+    Carried,
+    /// A hosted carrier's mailbox is ready. The tag identifies this attachment.
+    Hosted(Arc<str>, Arc<()>),
 }
 
 fn accept(listener: UnixListener, calls: mpsc::Sender<Msg>, closed: Arc<AtomicBool>) {
@@ -731,7 +733,6 @@ fn serve<E: Carries + Resolved + Provenance>(
     mut state: state::State<E>,
     (mut hosts, verifier): (hosts::Running, Option<Verifier>),
     inbox: mpsc::Receiver<Msg>,
-    calls: mpsc::Sender<Msg>,
     mut carried: Option<carried::Hostless>,
     test_faults: Option<test_faults::Faults>,
 ) -> Option<(Closing, Reply)> {
@@ -770,7 +771,7 @@ fn serve<E: Carries + Resolved + Provenance>(
                     depth,
                     states,
                 };
-                let result = handles.verify(verifier.as_ref(), verify, calls.clone());
+                let result = handles.verify(verifier.as_ref(), verify, hosts.owner());
                 let _ = tell.send(reply(
                     state.checkpoint(),
                     seq,
@@ -785,8 +786,9 @@ fn serve<E: Carries + Resolved + Provenance>(
                 ));
             }
             Ok(Msg::Call(seq, Ok(Op::StartOpen { host, url }), tell)) => {
+                let owner = hosts.owner();
                 let result = handles
-                    .start(&mut hosts, host, url, calls.clone())
+                    .start(&mut hosts, host, url, owner)
                     .map(api::Answer::Handle);
                 let _ = tell.send(reply(state.checkpoint(), seq, result));
             }
@@ -801,13 +803,16 @@ fn serve<E: Carries + Resolved + Provenance>(
                 handles.wait(seq, handle, within_ms, tell, state.checkpoint())
             }
             Ok(Msg::Attach(id, stream)) => drop(streams.insert(id, stream)),
-            Ok(Msg::Carried(notice)) => {
+            Ok(Msg::Carried) => {
                 if let Some(carried) = carried.as_mut() {
-                    for ((epoch, ticket), reply) in carried.heard(notice) {
+                    carried.begin_pump(true);
+                    for ((epoch, ticket), reply) in carried.receive(Duration::ZERO) {
                         state.called(epoch, ticket, reply);
                     }
+                    carried.arm(false);
                 }
             }
+            Ok(Msg::Hosted(name, key)) => hosts.hear(&name, &key),
             Ok(Msg::Detach(id)) => drop(streams.remove(&id)),
             Ok(Msg::Close(close)) => {
                 closing = Some((close, state.checkpoint()));
@@ -903,30 +908,39 @@ fn serve<E: Carries + Resolved + Provenance>(
             let _ = h.tell.send(reply(state.checkpoint(), h.seq, h.result));
         }
         handles.wake(&state.checkpoint());
-        // A wait is checked when it arrives, after each turn and when its bound passes.
-        let moved = (state.turns(), hosts.sent) != before;
-        waiting.retain_mut(|w| {
-            if w.asked && !moved && w.by > now {
-                return true;
-            }
-            w.asked = true;
-            let held = match &w.host {
-                None => state.holds(&w.until),
-                Some(host) => hosts.holds(host, &w.until),
-            };
-            let answer = match held {
-                Ok(seen) => Ok(api::Answer::Held(seen)),
-                Err(last) if w.by <= now => {
-                    let message = format!("not within the bound; last seen: {last}");
-                    Err(Refused::new(Code::Missed, message))
+        // Reading one wait can deliver a carrier reply after another wait was checked.
+        let mut observed = before;
+        loop {
+            let current = (state.turns(), hosts.sent);
+            let moved = current != observed;
+            let now = Instant::now();
+            waiting.retain_mut(|w| {
+                if w.asked && !moved && w.by > now {
+                    return true;
                 }
-                Err(_) => return true,
-            };
-            let checkpoint =
-                (w.host.as_deref()).map_or_else(|| state.checkpoint(), |h| hosts.checkpoint(h));
-            let _ = w.tell.send(reply(checkpoint, w.seq, answer));
-            false
-        });
+                w.asked = true;
+                let held = match &w.host {
+                    None => state.holds(&w.until),
+                    Some(host) => hosts.holds(host, &w.until),
+                };
+                let answer = match held {
+                    Ok(seen) => Ok(api::Answer::Held(seen)),
+                    Err(last) if w.by <= now => {
+                        let message = format!("not within the bound; last seen: {last}");
+                        Err(Refused::new(Code::Missed, message))
+                    }
+                    Err(_) => return true,
+                };
+                let checkpoint =
+                    (w.host.as_deref()).map_or_else(|| state.checkpoint(), |h| hosts.checkpoint(h));
+                let _ = w.tell.send(reply(checkpoint, w.seq, answer));
+                false
+            });
+            if hosts.sent == current.1 {
+                break;
+            }
+            observed = current;
+        }
     }
     handles.join();
     for msg in inbox.try_iter() {
@@ -963,9 +977,12 @@ fn serve<E: Carries + Resolved + Provenance>(
 }
 
 fn carry(starts: Result<Starts, String>, tell: mpsc::Sender<Msg>) -> carried::Hostless {
-    carried::Hostless::new(starts, CarrierStarts::default(), move |notice| {
-        drop(tell.send(Msg::Carried(notice)))
-    })
+    let carrier = carried::Hostless::new(starts, CarrierStarts::default());
+    carrier.set_wake(Some(Arc::new(move || {
+        let _ = tell.send(Msg::Carried);
+    })));
+    carrier.arm(false);
+    carrier
 }
 
 /// Hand the calls the engine released to the carrier, and deliver what fails at once, until

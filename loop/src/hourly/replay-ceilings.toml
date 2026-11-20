@@ -27,6 +27,7 @@ grow = [
   [7, "The cold-entry browser comparison extends the critical path after the loop's hourly rows moved."],
   [23, "The resident Canvas pixel and work row extends the cold replay."],
   [237, "The new resident Canvas composition fixtures extend the cold simulator path."],
+  [9, "The measured session app-call row adds checkpoint and idle presentation checks to the cold simulator path."],
   [1583, "The Caltrain Home census and the expanded UIKit Canvas composition readings lengthen the cold simulator path."],
 ]
 
@@ -70,5 +71,7 @@ grow = [
   [-70, "The measured route matrix moves the rounded measured-only replay from 4528 to 4458 seconds."],
   [689, "The measured resident Canvas pixel and work row extends the simulator path."],
   [447, "The measured app-call and GPU child-container fixtures extend the simulator path."],
+  [1, "The session app-call checkpoint and idle presentation checks extend the measured simulator path."],
   [1180, "The measured Caltrain Home census and Image, drawer arity and field composition fixtures extend the simulator path."],
+  [13, "The app-call checkpoint and idle checks extend the measured simulator path after the Caltrain Home and Canvas rows join it."],
 ]

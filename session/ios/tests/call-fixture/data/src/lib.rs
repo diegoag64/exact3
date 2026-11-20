@@ -16,7 +16,25 @@ impl DataSource for App {
             .ok_or_else(|| DataError::BadArguments(source.into()))?;
         let title = match source {
             "greet" if name == "Terminate" => std::process::exit(3),
-            "greet" => format!("Hello {name}"),
+            "greet" if std::env::var_os("EXACT_TEST_GREET_COUNT").is_some() => {
+                let count = std::env::var_os("EXACT_TEST_GREET_COUNT").unwrap();
+                let previous = match std::fs::read_to_string(&count) {
+                    Ok(value) => value.parse::<usize>().unwrap(),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+                    Err(error) => return Err(DataError::Unavailable(error.to_string())),
+                };
+                let next = previous + 1;
+                std::fs::write(count, next.to_string())
+                    .map_err(|error| DataError::Unavailable(error.to_string()))?;
+                format!("Hello {name} {next}")
+            }
+            "greet" => {
+                if let Some(delay) = std::env::var_os("EXACT_TEST_GREET_DELAY_MS") {
+                    let ms = delay.to_str().unwrap().parse().unwrap();
+                    std::thread::sleep(std::time::Duration::from_millis(ms));
+                }
+                format!("Hello {name}")
+            }
             "nearest" => {
                 if let Some(marker) = std::env::var_os("EXACT_TEST_HOLD_NEAREST") {
                     std::fs::write(marker, [])

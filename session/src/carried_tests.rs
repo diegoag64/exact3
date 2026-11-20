@@ -1,5 +1,5 @@
 use super::*;
-use std::cell::Cell;
+use std::{cell::Cell, sync::mpsc};
 
 fn call(ticket: Ticket) -> Call<CapabilityInfo> {
     let capability = serde_json::from_value(serde_json::json!({
@@ -185,9 +185,9 @@ exit 17"#,
     let first_info = first.capability.clone();
     assert!(channel.ask(first).is_empty());
     // Let the reader observe the exit before the actor applies either notice.
-    let answer = channel.inbox.recv_timeout(Duration::from_secs(2)).unwrap();
-    let end = channel.inbox.recv_timeout(Duration::from_secs(2)).unwrap();
-    assert!(matches!(end.1, Heard::Ended(_)));
+    let answer = channel.carried.inbox.next(Duration::from_secs(2)).unwrap();
+    let end = channel.carried.inbox.next(Duration::from_secs(2)).unwrap();
+    assert!(matches!(end, Heard::Ended(_)));
 
     let second = call(2);
     let second_info = second.capability.clone();
@@ -205,4 +205,154 @@ exit 17"#,
         if info == &second_info && failure.message.starts_with("source2: the carrier ended")
     ));
     assert!(!channel.is_pending());
+}
+
+#[test]
+fn retired_notices_cannot_answer_a_ticket_reused_by_the_next_process() {
+    let starts = Cell::new(0);
+    let mut channel = CarrierChannel::waking(
+        Box::new(move || {
+            let run = starts.get() + 1;
+            starts.set(run);
+            shell(&format!(
+                r#"read -r line; printf '%s\n' 'exact-carrier {{"key":1,"reply":{{"Called":{{"Ok":[{run}]}}}}}}'; read -r line"#
+            ))
+        }),
+        CarrierStarts::default(),
+    );
+    let (wake, woke) = mpsc::channel();
+    channel.set_wake(Some(Arc::new(move || {
+        let _ = wake.send(());
+    })));
+    channel.ask(call(1));
+    channel.arm(false);
+    woke.recv_timeout(Duration::from_secs(2)).unwrap();
+    channel.begin_pump(true);
+    channel.retire();
+    assert!(channel.receive(Duration::ZERO).is_empty());
+    assert!(woke.try_recv().is_err());
+
+    let fresh = call(1);
+    channel.ask(fresh.clone());
+    channel.arm(false);
+    woke.recv_timeout(Duration::from_secs(2)).unwrap();
+    channel.begin_pump(true);
+    assert_eq!(
+        channel.receive(Duration::ZERO),
+        [(fresh.capability, Reply::Called(Ok(vec![2])))]
+    );
+    channel.arm(false);
+    assert!(woke.try_recv().is_err());
+}
+
+fn repeated_answers(pending: u64, seed: bool) -> Result<(), String> {
+    let mut channel = CarrierChannel::waking(
+        Box::new(move || {
+            shell(&format!(
+                r#"left={pending}
+while [ "$left" -gt 0 ]; do read -r line || exit 1; left=$((left-1)); done
+i=0
+while [ "$i" -lt 10000 ]; do
+  printf '%s\n' 'exact-carrier {{"key":1,"reply":{{"Called":{{"Ok":[1]}}}}}}' \
+                 'exact-carrier {{"key":999,"reply":{{"Called":{{"Ok":[9]}}}}}}'
+  i=$((i+1))
+done
+exit 17"#
+            ))
+        }),
+        CarrierStarts::default(),
+    );
+    let (post, posted) = mpsc::channel();
+    channel.set_wake(Some(Arc::new(move || {
+        let _ = post.send(());
+    })));
+    channel.arm(false);
+    channel.carried.inbox.lock().admit_unmatched = seed;
+    let start = Instant::now();
+    for ticket in 1..=pending {
+        assert!(channel.ask(call(ticket)).is_empty());
+    }
+    let inbox = &channel.carried.inbox;
+    let (wake, _) = inbox
+        .available
+        .wait_timeout_while(inbox.lock(), Duration::from_secs(5), |wake| !wake.ended)
+        .unwrap();
+    assert!(wake.ended, "the real carrier finished writing");
+    let queued = wake.notices.len() - 1;
+    drop(wake);
+
+    let mut turns = 0;
+    let mut delivered = Vec::new();
+    while posted.try_recv().is_ok() {
+        turns += 1;
+        channel.begin_pump(true);
+        delivered.push(channel.receive(Duration::ZERO));
+        channel.arm(false);
+    }
+    eprintln!(
+        "{pending} outstanding: {queued} queued answers, {turns} turns, {:?}",
+        start.elapsed()
+    );
+    if queued != 1 || turns != 2 {
+        return Err(format!(
+            "one answer and one end need two turns, got {queued} answers in {turns} turns"
+        ));
+    }
+    let [answer, failed] = delivered.as_slice() else {
+        unreachable!("two owner turns")
+    };
+    assert_eq!(answer, &[(call(1).capability, Reply::Called(Ok(vec![1])))]);
+    assert_eq!(
+        failed.len() as u64,
+        pending - 1,
+        "one end fails every remaining call"
+    );
+    assert!(failed
+        .iter()
+        .all(|(_, reply)| matches!(reply, Reply::Called(Err(_)))));
+    assert!(!channel.is_pending());
+    Ok(())
+}
+
+#[test]
+fn repeated_and_unsolicited_carrier_answers_take_no_queue_space_or_turns() {
+    for pending in [2, 16] {
+        repeated_answers(pending, false).unwrap();
+        assert!(repeated_answers(pending, true)
+            .unwrap_err()
+            .contains("got 20000 answers in 20001 turns"));
+    }
+}
+
+#[test]
+fn the_wake_callback_can_lock_the_mailbox() {
+    let mut channel = CarrierChannel::new(Box::new(|| {
+        shell(
+            r#"read -r a
+printf '%s\n' 'exact-carrier {"key":1,"reply":{"Called":{"Ok":[1]}}}'
+read -r b"#,
+        )
+    }));
+    let inbox = channel.carried.inbox.clone();
+    let check = inbox.clone();
+    let (tell, told) = mpsc::channel();
+    channel.set_wake(Some(Arc::new(move || {
+        let _ = tell.send(check.wake.try_lock().is_ok());
+    })));
+    channel.ask(call(1));
+    let (ready, _) = inbox
+        .available
+        .wait_timeout_while(inbox.lock(), Duration::from_secs(3), |wake| {
+            wake.notices.is_empty()
+        })
+        .unwrap();
+    assert_eq!(ready.notices.len(), 1);
+    drop(ready);
+    channel.arm(false);
+    assert_eq!(told.recv_timeout(Duration::from_secs(1)), Ok(true));
+    channel.begin_pump(true);
+    assert_eq!(
+        channel.receive(Duration::ZERO),
+        [(call(1).capability, Reply::Called(Ok(vec![1])))]
+    );
 }

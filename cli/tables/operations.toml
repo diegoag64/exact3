@@ -1211,7 +1211,8 @@ output = '''
   "required": ["checkpoint", "url"],
   "properties": {
     "checkpoint": { "type": "string", "description": "`<turns>.<digest>`: what `exact reopen` takes." },
-    "url": { "type": "string" }
+    "url": { "type": "string" },
+    "text_verified": { "type": "boolean", "description": "Whether scoped replay verified any recorded text at this checkpoint." }
   }
 }
 '''

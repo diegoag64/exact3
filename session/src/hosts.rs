@@ -3,8 +3,8 @@
 //! the opens, inputs and completions the session sent it since launch, each with the URL
 //! and requests it reached. A completion names its request by its order of release since
 //! launch, as the session first saw it among the host's requests, since a relaunched app
-//! mints its own tickets. A checkpoint is a prefix of the journal, digested from the host's
-//! name; a reopen relaunches the host and replays the prefix through the same records.
+//! mints its own tickets. A checkpoint is a prefix of the journal. Scoped checkpoints
+//! are specific to the launch that recorded them.
 //!
 //! A token edit aimed at a host is checked against the app's design file, sent to the host,
 //! and written to the file once the host has taken it: the file is the session's, so it
@@ -16,11 +16,13 @@
 use crate::api::{self, Answer as Said, Code, Refused, Until};
 use exact_diag::{ids, Applicability, Diagnostic, Fix};
 use exact_session_host::{
-    Answer, Answered, CapabilityInfo, Completion, Host, Launched, Record, Revisions, StyleAccepted,
-    Work,
+    same_request, Answer, Answered, CapabilityInfo, Completion, Host, Launched, Record, Reopened,
+    ReplayCheck, ReplayPoint, Revisions, StyleAccepted, Work,
 };
 use std::collections::BTreeMap;
+use std::hash::{BuildHasher, RandomState};
 use std::path::{Path, PathBuf};
+use std::sync::{mpsc, Arc};
 
 pub use exact_session_host::Hosts;
 
@@ -30,10 +32,43 @@ enum Sent {
     Record(Record),
     /// A completion to the request released `n`th since launch.
     Reply(usize, Completion),
+    Carrier,
 }
 
-/// A host's URL, and its outstanding requests in release order, without tickets.
-type Reached = (String, Vec<(String, String, String, bool)>);
+/// A host's URL and outstanding requests in release order. Equality ignores capabilities.
+#[derive(Clone, Debug, Default)]
+struct Reached(String, Vec<Work<CapabilityInfo>>);
+
+impl PartialEq for Reached {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+            && self.1.len() == other.1.len()
+            && self.1.iter().zip(&other.1).all(|(a, b)| same_request(a, b))
+    }
+}
+
+type ReleaseKey = (u64, u64, u64);
+
+fn release_key(capability: &CapabilityInfo) -> ReleaseKey {
+    (capability.session, capability.generation, capability.ticket)
+}
+
+#[cfg(test)]
+#[derive(Default)]
+struct ReleaseProbe {
+    lookups: usize,
+    visits: usize,
+    scan: bool,
+}
+
+struct ReplayScope {
+    /// The replay cursor and the length of the request log at each checkpoint.
+    points: Vec<(ReplayPoint, usize)>,
+    wake: Option<Arc<()>>,
+    releases: BTreeMap<ReleaseKey, usize>,
+    #[cfg(test)]
+    release_probe: ReleaseProbe,
+}
 
 pub(crate) struct Held {
     host: Launched,
@@ -42,6 +77,7 @@ pub(crate) struct Held {
     journal: Vec<Sent>,
     /// `points[n]`: the digest of the journal's first `n` events, and what they reached.
     points: Vec<(u64, Reached)>,
+    replay: Option<Box<ReplayScope>>,
     /// Every request released since launch, in order of release.
     released: Vec<CapabilityInfo>,
     /// The texts read under a test id after the journal's first `n` events.
@@ -70,6 +106,28 @@ impl Held {
     }
 
     fn remember(&mut self, work: &[Work<CapabilityInfo>]) {
+        if let Some(scope) = &mut self.replay {
+            for work in work {
+                #[cfg(test)]
+                {
+                    scope.release_probe.lookups += 1;
+                    if scope.release_probe.scan {
+                        for capability in &self.released {
+                            std::hint::black_box(capability);
+                            scope.release_probe.visits += 1;
+                        }
+                    }
+                }
+                let capability = &work.capability;
+                if let std::collections::btree_map::Entry::Vacant(entry) =
+                    scope.releases.entry(release_key(capability))
+                {
+                    entry.insert(self.released.len());
+                    self.released.push(capability.clone());
+                }
+            }
+            return;
+        }
         let fresh: Vec<_> = work
             .iter()
             .map(|w| &w.capability)
@@ -79,7 +137,22 @@ impl Held {
         self.released.extend(fresh);
     }
 
+    fn release_position(&self, capability: &CapabilityInfo) -> Option<usize> {
+        if let Some(scope) = &self.replay {
+            let &position = scope.releases.get(&release_key(capability))?;
+            return (self.released[position] == *capability).then_some(position);
+        }
+        self.released.iter().position(|c| c == capability)
+    }
+
     fn reached(&mut self) -> Result<Reached, String> {
+        if self.replay.is_some() {
+            let replay = self.host.calls().expect("scoped replay host");
+            let Reopened { at, url, work } = replay.observe()?;
+            self.at = at;
+            self.remember(&work);
+            return Ok(Self::reached_by(url, &work));
+        }
         let (url, requests) = (self.send(Record::Url), self.send(Record::Requests));
         let (Ok(Answered::Url(url)), Ok(Answered::Requests(work))) = (url.result, requests.result)
         else {
@@ -89,22 +162,77 @@ impl Held {
     }
 
     fn reached_by(url: String, work: &[Work<CapabilityInfo>]) -> Reached {
-        let request = |w: &Work<CapabilityInfo>| {
-            (
-                w.method.clone(),
-                w.url.clone(),
-                String::from_utf8_lossy(&w.body).into_owned(),
-                w.forced,
-            )
-        };
-        (url, work.iter().map(request).collect())
+        Reached(url, work.to_vec())
     }
 
     fn publish(&mut self, sent: Sent, reached: Reached) {
-        let at = self.points[self.journal.len()].0;
+        let mut at = self.points[self.journal.len()].0;
+        if let Some(scope) = &mut self.replay {
+            let replay = self.host.calls().expect("scoped replay host");
+            let points = &mut scope.points;
+            let point = replay.replay_point();
+            if points
+                .last()
+                .is_some_and(|(prior, _)| prior.answer != point.answer)
+            {
+                at = crate::digest(at, &point.answer.to_le_bytes());
+            }
+            points.push((point, self.released.len()));
+        }
         self.points
             .push((crate::digest(at, format!("{sent:?}").as_bytes()), reached));
         self.journal.push(sent);
+    }
+
+    fn note_answers(&mut self) -> Result<bool, String> {
+        if let Some(scope) = &self.replay {
+            let replay = self.host.calls().expect("scoped replay host");
+            if scope
+                .points
+                .last()
+                .is_some_and(|(prior, _)| prior.answer != replay.replay_point().answer)
+            {
+                let Reopened { at, url, work } = replay.observe()?;
+                self.at = at;
+                self.remember(&work);
+                let reached = Self::reached_by(url, &work);
+                self.publish(Sent::Carrier, reached);
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn attach_wake(&mut self, name: &str, owner: Option<&mpsc::Sender<crate::Msg>>) {
+        if let Some(scope) = &mut self.replay {
+            let host = self.host.calls().expect("scoped replay host");
+            let Some(owner) = owner else {
+                host.set_wake(None);
+                return;
+            };
+            let tag = Arc::new(());
+            let key = tag.clone();
+            let name: Arc<str> = name.into();
+            let tell = owner.clone();
+            host.set_wake(Some(Arc::new(move || {
+                let _ = tell.send(crate::Msg::Hosted(name.clone(), key.clone()));
+            })));
+            scope.wake = Some(tag);
+        }
+    }
+
+    fn detach_wake(&mut self) {
+        if self
+            .replay
+            .as_mut()
+            .and_then(|scope| scope.wake.take())
+            .is_some()
+        {
+            self.host
+                .calls()
+                .expect("scoped replay host")
+                .set_wake(None);
+        }
     }
 
     /// Send an event and, unless it was refused, journal it with what it reached.
@@ -117,6 +245,7 @@ impl Held {
                 let capability = capability.clone();
                 Record::Reply { capability, reply }
             }
+            Sent::Carrier => return Err("recorded carrier answers need scoped replay".into()),
         };
         let answer = self.send(record);
         if answer.result.as_ref().is_ok_and(Answered::admits_event) {
@@ -219,7 +348,7 @@ impl Held {
             }
         };
         let malformed = |e: String| Refused::new(Code::Malformed, e);
-        let taken = if let Launched::Staged(carrier) = &mut self.host {
+        let taken = if let Some(carrier) = self.host.staged() {
             let digest = exact_session_host::revision_of(&[], edit.before.as_bytes());
             let commit = Box::new(|| crate::edit::commit(&edit));
             match carrier.staged_style(record.clone(), &digest, commit) {
@@ -275,6 +404,7 @@ pub(crate) struct Running {
     held: BTreeMap<String, Held>,
     /// Records sent to any host, so that a wait on one is checked after each.
     pub sent: u64,
+    owner: Option<mpsc::Sender<crate::Msg>>,
 }
 
 impl Running {
@@ -295,7 +425,12 @@ impl Running {
             Err(d) => Err(d.message),
         }
     }
-    pub fn new(hosts: Hosts, dir: &Path, app: Option<&Path>) -> Running {
+    pub fn new(
+        hosts: Hosts,
+        dir: &Path,
+        app: Option<&Path>,
+        owner: Option<mpsc::Sender<crate::Msg>>,
+    ) -> Running {
         let (dir, held, sent) = (dir.to_path_buf(), BTreeMap::new(), 0);
         let app = app.map(|app| app.join("app.contract"));
         Running {
@@ -304,6 +439,32 @@ impl Running {
             app,
             held,
             sent,
+            owner,
+        }
+    }
+
+    pub fn owner(&self) -> mpsc::Sender<crate::Msg> {
+        self.owner.as_ref().expect("resident session owner").clone()
+    }
+
+    pub fn hear(&mut self, name: &str, key: &Arc<()>) {
+        let Some(held) = self.held.get_mut(name) else {
+            return;
+        };
+        let wake = held.replay.as_ref().and_then(|scope| scope.wake.as_ref());
+        if !wake.is_some_and(|tag| Arc::ptr_eq(tag, key)) {
+            return;
+        }
+        let carrier = held.host.calls().expect("scoped replay host");
+        let woke = carrier.wake();
+        let progress = held.note_answers();
+        if matches!(progress, Ok(true)) {
+            self.sent += 1;
+        }
+        if let Err(error) = woke.and(progress.map(drop)) {
+            eprintln!(
+                "{name} carrier notice refused: {error}. Inspect the host or reopen its checkpoint."
+            );
         }
     }
 
@@ -332,21 +493,40 @@ impl Running {
                 .as_deref()
                 .and_then(Path::parent)
                 .unwrap_or(Path::new("."));
-            let host = self
+            let mut host = self
                 .hosts
                 .launch_resident(carrier, app, &self.dir.join(name))
                 .map_err(failed)?;
             let (at, journal, released, reads) = (Revisions::default(), vec![], vec![], vec![]);
-            let points = vec![(crate::digest(0, name.as_bytes()), Default::default())];
+            let replay = host.calls().map(|replay| {
+                Box::new(ReplayScope {
+                    points: vec![(replay.replay_point(), 0)],
+                    wake: None,
+                    releases: BTreeMap::new(),
+                    #[cfg(test)]
+                    release_probe: ReleaseProbe::default(),
+                })
+            });
+            let initial = if replay.is_some() {
+                RandomState::new().hash_one(name)
+            } else {
+                crate::digest(0, name.as_bytes())
+            };
+            let points = vec![(initial, Default::default())];
             let mut held = Held {
                 host,
                 at,
                 journal,
                 points,
+                replay,
                 released,
                 reads,
             };
             held.points[0].1 = held.reached().map_err(failed)?;
+            if let Some(scope) = &mut held.replay {
+                scope.points[0].1 = held.released.len();
+            }
+            held.attach_wake(name, self.owner.as_ref());
             self.held.insert(name.into(), held);
         }
         Ok(self.held.get_mut(name).expect("launched"))
@@ -379,6 +559,7 @@ impl Running {
             self.sent += 1;
             return self.get(name)?.styled(app.as_deref(), record);
         }
+        let mut read = None;
         let answer = match record {
             Record::Relaunch | Record::Close => Err("the session relaunches hosts".into()),
             Record::Open(_)
@@ -387,21 +568,25 @@ impl Running {
             | Record::Back
             | Record::Scroll { .. }
             | Record::Clock { .. } => held.event(Sent::Record(record)),
-            Record::Reply { capability, reply } => {
-                match held.released.iter().position(|c| *c == capability) {
-                    Some(n) => held.event(Sent::Reply(n, reply)),
-                    None => Ok(held.send(Record::Reply { capability, reply })),
-                }
-            }
+            Record::Reply { capability, reply } => match held.release_position(&capability) {
+                Some(n) => held.event(Sent::Reply(n, reply)),
+                None => Ok(held.send(Record::Reply { capability, reply })),
+            },
             Record::Texts(id) => {
                 let answer = held.send(Record::Texts(id.clone()));
-                if let Ok(Answered::Texts(texts)) = &answer.result {
-                    held.reads.push((held.journal.len(), id, texts.clone()));
-                }
+                read = Some(id);
                 Ok(answer)
             }
             record => Ok(held.send(record)),
         };
+        let progress = held.note_answers();
+        let answer = answer.and_then(|answer| {
+            progress?;
+            if let (Some(id), Ok(Answered::Texts(texts))) = (read, &answer.result) {
+                held.reads.push((held.journal.len(), id, texts.clone()));
+            }
+            Ok(answer)
+        });
         self.sent += 1;
         let answer = serde_json::to_value(answer.map_err(malformed)?);
         answer.map(Said::Host).map_err(|e| malformed(e.to_string()))
@@ -417,6 +602,41 @@ impl Running {
             .filter(|&n| n <= held.journal.len() && held.checkpoint(n) == id)
             .ok_or(Refused::new(Code::UnknownCheckpoint, message))?;
         let not = |message: String| Refused::new(Code::NotReproduced, message);
+        if let Some(scope) = &mut held.replay {
+            let replay = held.host.calls().expect("scoped replay host");
+            let points = &mut scope.points;
+            let wanted = &held.points[n].1;
+            let first = held.reads.partition_point(|r| r.0 < n);
+            let end = held.reads.partition_point(|r| r.0 <= n);
+            let check = ReplayCheck {
+                reached: &|url, work| {
+                    let reached = Held::reached_by(url, work);
+                    if &reached == wanted {
+                        Ok(())
+                    } else {
+                        Err(format!(
+                            "the replay reaches {reached:?}, expected {wanted:?}"
+                        ))
+                    }
+                },
+                texts: &held.reads[first..end],
+            };
+            let (point, released) = points[n];
+            let Reopened { at, url, work } = replay.reopen(point, check).map_err(not)?;
+            points.truncate(n + 1);
+            held.journal.truncate(n);
+            held.points.truncate(n + 1);
+            held.reads.truncate(end);
+            held.at = at;
+            for capability in held.released.drain(released..) {
+                scope.releases.remove(&release_key(&capability));
+            }
+            held.remember(&work);
+            return Ok(Said::ReopenedHost {
+                url,
+                text_verified: first != end,
+            });
+        }
         let relaunched = held.send(Record::Relaunch).result;
         if !matches!(relaunched, Ok(Answered::Relaunched)) {
             return Err(not(format!("`{name}` did not relaunch: {relaunched:?}")));
@@ -448,42 +668,59 @@ impl Running {
     /// Refuse unsupported observations before starting a wait; freeze its default revision.
     pub fn admit_wait(&mut self, name: &str, until: &mut Until) -> Result<(), Refused> {
         let held = self.get(name)?;
-        match until {
-            Until::Presented(wanted) if wanted.is_none() => {
-                let answer = held.send(Record::Revisions);
-                match answer.result {
-                    Ok(Answered::Revisions) => *wanted = Some(answer.at.applied),
-                    other => {
-                        return Err(Refused::new(
-                            Code::Busy,
-                            format!("presented wait on `{name}`: {other:?}"),
-                        ))
+        let admitted = (|| {
+            match until {
+                Until::Presented(wanted) if wanted.is_none() => {
+                    let answer = held.send(Record::Revisions);
+                    match answer.result {
+                        Ok(Answered::Revisions) => *wanted = Some(answer.at.applied),
+                        other => {
+                            return Err(Refused::new(
+                                Code::Busy,
+                                format!("presented wait on `{name}`: {other:?}"),
+                            ))
+                        }
                     }
                 }
-            }
-            Until::State { read, .. } => {
-                let answer = match held.send(Record::State(read.clone())).result {
-                    Ok(Answered::State(values)) => values,
-                    other => Err(format!(
-                        "{other:?}; install a host that answers state reads"
-                    )),
-                };
-                if let Err(e) = crate::condition::values(until, answer) {
-                    return Err(Refused::new(
-                        Code::Busy,
-                        format!("state wait on `{name}`: {e}"),
-                    ));
+                Until::State { read, .. } => {
+                    let answer = match held.send(Record::State(read.clone())).result {
+                        Ok(Answered::State(values)) => values,
+                        other => Err(format!(
+                            "{other:?}; install a host that answers state reads"
+                        )),
+                    };
+                    if let Err(e) = crate::condition::values(until, answer) {
+                        return Err(Refused::new(
+                            Code::Busy,
+                            format!("state wait on `{name}`: {e}"),
+                        ));
+                    }
                 }
+                _ => {}
             }
-            _ => {}
+            Ok(())
+        })();
+        let progress = held
+            .note_answers()
+            .map_err(|message| Refused::new(Code::Busy, message));
+        if progress? {
+            self.sent += 1;
         }
-        Ok(())
+        admitted
     }
 
     /// Whether a wait's condition holds on the named host: what satisfied it, or the last
     /// value seen.
     pub fn holds(&mut self, name: &str, until: &Until) -> Result<String, String> {
         let held = self.get(name).map_err(|r| r.message)?;
+        let result = Self::observe_condition(held, until);
+        if held.note_answers()? {
+            self.sent += 1;
+        }
+        result
+    }
+
+    fn observe_condition(held: &mut Held, until: &Until) -> Result<String, String> {
         let (record, wanted) = match until {
             Until::State { read, .. } => {
                 let answer = match held.send(Record::State(read.clone())).result {
@@ -525,7 +762,9 @@ impl Running {
 
     /// Close the named host, if it runs, and forget it: its name and its answer, as JSON.
     fn end(&mut self, name: &str) -> Option<(String, serde_json::Value)> {
-        let mut answer = self.held.remove(name)?.host.send(Record::Close);
+        let mut held = self.held.remove(name)?;
+        held.detach_wake();
+        let mut answer = held.host.send(Record::Close);
         let dir = self.dir.join(name);
         let closed = matches!(answer.result, Ok(Answered::Closed));
         if let (true, Err(e)) = (closed && dir.exists(), std::fs::remove_dir_all(&dir)) {
@@ -554,8 +793,10 @@ impl Running {
             self.hosts.clone(),
             &self.dir,
             self.app.as_deref().and_then(Path::parent),
+            None,
         );
-        if let Some(held) = self.held.remove(name) {
+        if let Some(mut held) = self.held.remove(name) {
+            held.detach_wake();
             task.held.insert(name.into(), held);
         }
         (task, self.dir.join(name))
@@ -565,6 +806,11 @@ impl Running {
         &self.dir
     }
     pub(crate) fn adopt(&mut self, mut task: Self) {
+        if let Some(owner) = &self.owner {
+            for (name, held) in &mut task.held {
+                held.attach_wake(name, Some(owner));
+            }
+        }
         self.held.append(&mut task.held);
         self.sent += task.sent;
     }
@@ -574,3 +820,7 @@ impl Drop for Running {
         self.close();
     }
 }
+
+#[cfg(test)]
+#[path = "hosts_tests.rs"]
+mod tests;

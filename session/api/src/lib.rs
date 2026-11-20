@@ -172,6 +172,11 @@ pub enum Answer {
     Revision(Result<Option<Box<Published>>, String>),
     Opened(Result<String, Unrouted>),
     Url(String),
+    /// A scoped reopen reports whether it verified any recorded text at this checkpoint.
+    ReopenedHost {
+        url: String,
+        text_verified: bool,
+    },
     Turns(Vec<Turn>),
     /// What satisfied a wait: the texts shown, or how the work settled.
     Held(String),

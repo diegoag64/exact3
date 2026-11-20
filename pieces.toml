@@ -640,6 +640,15 @@ grow = [
   [662, "Run authored tests in isolated sessions, index typed faults by URL prefix and source, and deliver them through the journaled door before transport."],
   [8, "Expose the old literal span while keeping existing typed edit callers on their existing return type."],
   [56, "Keep the resident alive through its close reply and stop a stalled writer after one bounded wait."],
+  [83, "The hosted checkpoint retains an optional reply cursor and adopts a verified replay at one commit point."],
+  [189, "The owner drains generation-tagged carrier notices and checkpoints delivered progress."],
+  [29, "Admit carrier answers into revocable ticket slots and post one wake for queued notices."],
+  [12, "Keep cursor and wake storage on scoped resident launches only."],
+  [6, "Bind each scoped checkpoint to the launch that recorded it."],
+  [22, "Publish accepted carrier progress after refused reads and recheck waits that missed it."],
+  [15, "Compare all recorded request data and report whether scoped replay verified text."],
+  [-8, "Route every opted-in checkpoint through scoped replay and delete the legacy scope reset."],
+  [47, "Index the scoped request journal and remember HTTP work from carrier wakes."],
 ]
 # +4 (alist1) buys `scroll --to <px>` (session/src/cli.rs).
 ceiling = 5202 # 3897: +15 records the app once for engine edits, hosts and board copies; +5 retains the named refusal for an unregistered host. Includes the qualified 516 lines for handles and stages.
@@ -732,6 +741,11 @@ grow = [
   [41, "Build records carry optional publication details and step reasons on the carrier side of the device listener boundary."],
   [24, "Carry separate open, reinstall, and live plan observations beside the build decisions"],
   [8, "Report the edit preimage, flag selections, and the applied revision of an in-place plan replacement."],
+  [23, "An opt-in local replay scope carries the journal prefix and candidate observations."],
+  [3, "The local carrier door can bind and wake the resident owner."],
+  [1, "A replay cursor names an outstanding app call before reconstruction."],
+  [36, "Select a separate replay capability in the launch result and restore the staged style interface."],
+  [17, "Share the request comparison across replay and native replacement."],
 ]
 # +113: shared launch registry, Send and host-owned design revisions.
 
@@ -1237,6 +1251,13 @@ grow = [
   [21, "Keep old source ranges with accepted plan edits and report the session observations"],
   [-1, "Remove the second source scan and scope build observations to accepted installations and live listeners."],
   [93, "Verify staged compiler inputs before iOS replay and reset, and distinguish occupied simulator leases from acquisition failures."],
+  [243, "A fresh candidate replays recorded calls and the selected plan on the same simulator before it replaces the live app."],
+  [92, "The iOS pump rearms on queued carrier work and delivers an owner notice without waiting."],
+  [38, "Bound an unacknowledged listener exchange and settle a terminal carrier failure once."],
+  [2, "Deliver the failures from one process end in one owner pump."],
+  [17, "Refuse outstanding app calls at the checkpoint and in the replay candidate before adoption."],
+  [27, "Select replay only for an iOS launch whose plan has an app carrier."],
+  [-17, "Use the shared request comparison to validate iOS replacement."],
   [-6, "Use manifest validation from resident preflight."],
 ]
 # +10: shared launch entry and launched design revision.

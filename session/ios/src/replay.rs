@@ -1,11 +1,56 @@
 use super::*;
 use exact_apple_tool::calls_wire::{AppCallExchange, AppCallRequest};
 use exact_engine_api::{Call, Reply};
-use exact_session_host::{Applied, ScrollPosition, Through, Verdict, Work};
+use exact_session_host::{
+    same_request, Applied, HostedCalls, Reopened, ReplayCheck, ReplayPoint, ScrollPosition,
+    Through, Verdict, Work,
+};
 
 type Request = Work<CapabilityInfo>;
 pub(super) type Reached = (String, Vec<Request>);
 pub(super) type PendingCalls = BTreeMap<Ticket, Call<CapabilityInfo>>;
+
+#[cfg(test)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum CheckpointSeed {
+    #[default]
+    None,
+    ChangeReply,
+    Abort,
+    Scan,
+}
+
+#[cfg(test)]
+#[derive(Default)]
+pub(super) struct CheckpointProbe {
+    pub seed: std::sync::Mutex<CheckpointSeed>,
+    pub points: std::sync::atomic::AtomicUsize,
+    pub entries: std::sync::atomic::AtomicUsize,
+}
+
+#[cfg(test)]
+use std::sync::atomic::Ordering::Relaxed;
+
+pub(super) enum CheckpointEdit {
+    Rebuilt {
+        source: Option<String>,
+        design: Option<String>,
+        input: Option<BuildInput>,
+    },
+    Kept {
+        publication: KeptPublication,
+        design: String,
+    },
+}
+
+impl CheckpointEdit {
+    fn kept(&self) -> Option<&KeptPublication> {
+        match self {
+            Self::Kept { publication, .. } => Some(publication),
+            Self::Rebuilt { .. } => None,
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 enum Outcome {
@@ -63,24 +108,6 @@ pub(super) struct Recorded {
     record: Record,
     outcome: Outcome,
     request: Option<Request>,
-}
-
-fn same_request(before: &Request, after: &Request) -> bool {
-    let Work {
-        capability: _,
-        target,
-        method,
-        url,
-        headers,
-        body,
-        forced,
-    } = before;
-    target == &after.target
-        && method == &after.method
-        && url == &after.url
-        && headers == &after.headers
-        && body == &after.body
-        && forced == &after.forced
 }
 
 pub(super) fn compare(
@@ -197,7 +224,7 @@ impl Ios {
         };
         let journal = std::mem::take(&mut self.journal);
         let publications = std::mem::take(&mut self.kept_publications);
-        let restored = self.play_events(&journal, &publications, |_, _, _| Ok(()));
+        let restored = self.play_events(&journal, publications.iter(), |_, _, _| Ok(()));
         self.journal = journal;
         self.kept_publications = publications;
         let pending = restored?;
@@ -256,25 +283,33 @@ impl Ios {
         journal: &[Entry],
         after: impl FnMut(&mut Self, &Record, &Answered) -> Result<(), Box<Diagnostic>>,
     ) -> Result<PendingCalls, Box<Diagnostic>> {
-        self.play_events(journal, &[], after)
+        self.play_events(journal, std::iter::empty(), after)
     }
 
-    fn play_events(
+    fn play_events<'a>(
         &mut self,
         journal: &[Entry],
-        publications: &[KeptPublication],
+        publications: impl Iterator<Item = &'a KeptPublication>,
         mut after: impl FnMut(&mut Self, &Record, &Answered) -> Result<(), Box<Diagnostic>>,
     ) -> Result<PendingCalls, Box<Diagnostic>> {
-        let mut publications = publications.iter().peekable();
+        let mut publications = publications.peekable();
         let mut calls = BTreeMap::new();
-        for (index, entry) in journal.iter().enumerate() {
+        for (point, entry) in std::iter::once(None)
+            .chain(journal.iter().map(Some))
+            .enumerate()
+        {
+            #[cfg(test)]
+            if let (Some(_), Some(probe)) = (entry, self.checkpoint_probe()) {
+                probe.entries.fetch_add(1, Relaxed);
+            }
             match entry {
-                Entry::Record(record) => self.play_record(index, record, &mut after)?,
-                Entry::AppCall(call, reply, verdict) => {
+                Some(Entry::Record(record)) => self.play_record(point - 1, record, &mut after)?,
+                Some(Entry::AppCall(call, reply, verdict)) => {
                     self.play_call(call, reply, *verdict, &mut calls)?;
                 }
+                None => {}
             }
-            while let Some(kept) = publications.next_if(|kept| kept.point == index + 1) {
+            while let Some(kept) = publications.next_if(|kept| kept.point == point) {
                 let answer = self.exchange_wire(&kept.wire)?;
                 if !matches!(answer, Answered::TokenSet(Applied::Kept)) {
                     return Err(refused(
@@ -351,6 +386,22 @@ impl Ios {
                     old.capability.ticket, old.source
                 ))
             })?;
+        #[cfg(test)]
+        let changed;
+        #[cfg(test)]
+        let reply = if old.source == "nearest"
+            && self
+                .checkpoint_probe()
+                .is_some_and(|probe| *probe.seed.lock().unwrap() == CheckpointSeed::ChangeReply)
+        {
+            changed = Reply::Called(Ok(exact_plan::Value::record(vec![
+                exact_plan::Value::from("Station near Hello First 19"),
+            ])
+            .to_bytes()));
+            &changed
+        } else {
+            reply
+        };
         let next = self.call_exchange(AppCallRequest::Deliver {
             capability: fresh.capability,
             reply: reply.clone(),
@@ -363,5 +414,171 @@ impl Ios {
         }
         remember_calls(available, next);
         Ok(())
+    }
+}
+
+impl HostedCalls for Ios {
+    fn set_wake(&mut self, wake: Option<exact_session_host::HostWake>) {
+        self.set_carrier_wake(wake);
+    }
+
+    fn wake(&mut self) -> Result<(), String> {
+        self.carrier_notice()
+    }
+
+    fn replay_point(&self) -> ReplayPoint {
+        let carrier = self.carrier.as_ref().expect("checkpoint carrier");
+        #[cfg(test)]
+        if let Some(probe) = self.checkpoint_probe() {
+            probe.points.fetch_add(1, Relaxed);
+        }
+        ReplayPoint {
+            events: self.journal.len(),
+            edits: carrier.edits.len(),
+            answer: carrier.answer,
+            pending_calls: carrier.pending(),
+        }
+    }
+
+    fn observe(&mut self) -> Result<Reopened, String> {
+        let (url, work) = self.reached().map_err(|error| error.message)?;
+        Ok(Reopened {
+            at: self.at,
+            url,
+            work,
+        })
+    }
+
+    fn reopen(&mut self, point: ReplayPoint, check: ReplayCheck<'_>) -> Result<Reopened, String> {
+        let carrier = self.carrier.as_mut().expect("checkpoint carrier");
+        if point.events > self.journal.len() || point.edits > carrier.edits.len() {
+            return Err("the iOS journal no longer holds this checkpoint".into());
+        }
+        if point.pending_calls {
+            return Err(
+                "the iOS checkpoint has outstanding app calls; reopen a settled checkpoint".into(),
+            );
+        }
+        #[cfg(test)]
+        if let Some(probe) = &carrier.probe {
+            if *probe.seed.lock().unwrap() == CheckpointSeed::Scan {
+                for entry in &self.journal {
+                    std::hint::black_box(entry);
+                    probe.entries.fetch_add(1, Relaxed);
+                }
+            }
+        }
+        let mut edits = std::mem::take(&mut carrier.edits);
+        let mut journal = std::mem::take(&mut self.journal);
+        let result = self.reopen_prefix(
+            point,
+            check,
+            &journal[..point.events],
+            &edits[..point.edits],
+        );
+        if result.is_ok() {
+            edits.truncate(point.edits);
+            journal.truncate(point.events);
+        }
+        self.carrier.as_mut().expect("checkpoint carrier").edits = edits;
+        self.journal = journal;
+        result.map_err(|error| error.message)
+    }
+}
+
+impl Ios {
+    #[cfg(test)]
+    pub(super) fn checkpoint_probe(&self) -> Option<&CheckpointProbe> {
+        self.carrier.as_ref()?.probe.as_deref()
+    }
+
+    fn reopen_prefix(
+        &mut self,
+        point: ReplayPoint,
+        check: ReplayCheck<'_>,
+        journal: &[Entry],
+        edits: &[CheckpointEdit],
+    ) -> Result<Reopened, Box<Diagnostic>> {
+        let (mut source, mut design, mut input) = (None, None, None);
+        let mut kept = edits;
+        if let Some(index) = edits
+            .iter()
+            .rposition(|edit| matches!(edit, CheckpointEdit::Rebuilt { .. }))
+        {
+            let CheckpointEdit::Rebuilt {
+                source: text,
+                design: tokens,
+                input: change,
+            } = &edits[index]
+            else {
+                unreachable!("found a rebuilt publication")
+            };
+            (source, design, input) = (text.as_ref(), tokens.as_ref(), change.clone());
+            kept = &edits[index + 1..];
+        }
+        let product = self
+            .replacement(
+                &self.private_source(),
+                source.map(String::as_str),
+                design.map(String::as_str),
+                input,
+            )
+            .map_err(refused)?;
+        let mut opens = 0;
+        let reopened = self.with_candidate(product, |candidate, _| {
+            let pending = candidate.play_events(
+                journal,
+                kept.iter().filter_map(CheckpointEdit::kept),
+                |_host, record, _| {
+                    if matches!(record, Record::Open(_)) {
+                        opens += 1;
+                        #[cfg(test)]
+                        if _host.checkpoint_probe().is_some_and(|probe| {
+                            *probe.seed.lock().unwrap() == CheckpointSeed::Abort
+                        }) {
+                            return Err(refused("checkpoint replay aborted after accepted open"));
+                        }
+                    }
+                    Ok(())
+                },
+            )?;
+            if let Some(call) = pending.values().next() {
+                return Err(refused(format!(
+                    "checkpoint replay has an unrecorded outstanding app call to {}",
+                    call.source
+                )));
+            }
+            candidate.exchange(&Record::Cancelled)?;
+            let (url, work) = candidate.reached()?;
+            (check.reached)(url.clone(), &work).map_err(refused)?;
+            for (_, id, expected) in check.texts {
+                let answer = candidate.exchange(&Record::Texts(id.clone()))?;
+                if !matches!(&answer, Answered::Texts(texts) if texts == expected) {
+                    return Err(refused(format!(
+                        "checkpoint replay reaches {id:?}: {answer:?}, expected {expected:?}"
+                    )));
+                }
+            }
+            let at = candidate.at;
+            Ok(Reopened { at, url, work })
+        })?;
+        if let Some(CheckpointEdit::Kept { design: text, .. }) = kept.last() {
+            design = Some(text);
+        }
+        self.source = source.cloned();
+        self.design = design.cloned();
+        self.open_reused = (opens != 0).then_some(opens > 1);
+        self.reinstalled = true;
+        self.kept_publications = kept
+            .iter()
+            .filter_map(CheckpointEdit::kept)
+            .cloned()
+            .collect();
+        self.restored_capabilities.clear();
+        let carrier = self.carrier.as_mut().expect("checkpoint carrier");
+        carrier.retire();
+        carrier.answer = point.answer;
+        carrier.arm();
+        Ok(reopened)
     }
 }

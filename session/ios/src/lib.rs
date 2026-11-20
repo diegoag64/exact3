@@ -53,11 +53,32 @@ pub struct Ios {
     edit_work: std::collections::BTreeMap<String, u64>,
 }
 
+#[derive(Clone)]
 struct KeptPublication {
     point: usize,
     wire: Value,
     input: BuildInput,
     applied_revision: u64,
+}
+
+/// The resident launch selects scoped replay only for a plan with an app carrier.
+pub struct ResidentIos(Ios);
+
+impl ResidentIos {
+    pub fn into_inner(self) -> Ios {
+        self.0
+    }
+}
+
+impl From<Box<ResidentIos>> for exact_session_host::Launched {
+    fn from(host: Box<ResidentIos>) -> Self {
+        let host = Box::new(host.0);
+        if host.carrier.is_some() {
+            Self::Scoped(host)
+        } else {
+            Self::Staged(host)
+        }
+    }
 }
 
 fn refused(message: impl ToString) -> Box<Diagnostic> {
@@ -78,7 +99,7 @@ fn checked<T, E: ToString>(r: Result<T, E>) -> Result<T, String> {
     r.map_err(|e| e.to_string())
 }
 impl Ios {
-    pub fn launch_at(app: &Path, dir: &Path) -> Result<Self, String> {
+    pub fn launch_at(app: &Path, dir: &Path) -> Result<ResidentIos, String> {
         let parent = dir
             .parent()
             .ok_or("the iOS copy needs a session directory")?;
@@ -86,7 +107,7 @@ impl Ios {
             .file_name()
             .and_then(|s| s.to_str())
             .ok_or("the session needs a name")?;
-        Self::launch(id, app, dir)
+        Self::launch(id, app, dir).map(ResidentIos)
     }
     /// Launch the app. Output and the lease live under `root/session`.
     pub fn launch(session: &str, app: &Path, root: &Path) -> Result<Self, String> {

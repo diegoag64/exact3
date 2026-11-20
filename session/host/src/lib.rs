@@ -27,8 +27,28 @@ mod launch;
 pub use build::BuildPublication;
 pub use build::{BuildInput, BuildRecord, BuildStatus, BuildStep};
 pub use launch::{
-    edit_token, revision, revision_of, Copy, Hosts, Launch, Launched, StagedStyle, StyleAccepted,
+    edit_token, revision, revision_of, Copy, HostWake, HostedCalls, Hosts, Launch, Launched,
+    Reopened, ReplayCheck, ReplayPoint, ScopedStyle, StagedStyle, StyleAccepted,
 };
+
+/// Compare released requests across worlds whose capabilities are minted separately.
+pub fn same_request<C, D>(before: &Work<C>, after: &Work<D>) -> bool {
+    let Work {
+        capability: _,
+        target,
+        method,
+        url,
+        headers,
+        body,
+        forced,
+    } = before;
+    target == &after.target
+        && method == &after.method
+        && url == &after.url
+        && headers == &after.headers
+        && body == &after.body
+        && forced == &after.forced
+}
 
 /// The session's own engine as a host: the one with no platform, named when none is.
 pub const ENGINE: &str = "engine";

@@ -17,6 +17,47 @@ pub trait StagedStyle: Host {
     ) -> Result<StyleAccepted, (Revisions, Box<Diagnostic>)>;
 }
 
+/// A staged launch can opt in to scoped replay with a reply journal.
+pub trait ScopedStyle: StagedStyle {
+    fn calls(&mut self) -> &mut dyn HostedCalls;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReplayPoint {
+    pub events: usize,
+    pub edits: usize,
+    pub answer: u64,
+    pub pending_calls: bool,
+}
+
+pub type CheckReached<'a> = dyn Fn(String, &[Work<CapabilityInfo>]) -> Result<(), String> + 'a;
+
+pub struct ReplayCheck<'a> {
+    pub reached: &'a CheckReached<'a>,
+    pub texts: &'a [(usize, String, Vec<String>)],
+}
+
+pub struct Reopened {
+    pub at: Revisions,
+    pub url: String,
+    pub work: Vec<Work<CapabilityInfo>>,
+}
+
+/// Post a wake to the session owner.
+pub type HostWake = Arc<dyn Fn() + Send + Sync>;
+
+pub trait HostedCalls {
+    fn replay_point(&self) -> ReplayPoint;
+    fn observe(&mut self) -> Result<Reopened, String>;
+    /// Rebuild a candidate from a held journal prefix. The live host remains authoritative
+    /// until the candidate reproduces the recorded outcomes and observations.
+    fn reopen(&mut self, point: ReplayPoint, check: ReplayCheck<'_>) -> Result<Reopened, String>;
+    /// The session owner posts this host back to itself when a carrier notice arrives.
+    fn set_wake(&mut self, wake: Option<HostWake>);
+    /// Deliver from the carrier mailbox without waiting for another notice.
+    fn wake(&mut self) -> Result<(), String>;
+}
+
 pub struct StyleAccepted {
     pub at: Revisions,
     pub applied: Applied,
@@ -24,17 +65,47 @@ pub struct StyleAccepted {
     pub work: Vec<Work<CapabilityInfo>>,
 }
 
-type StagedLaunch = Arc<dyn Fn(&Path, &Path) -> Result<Box<dyn StagedStyle>, String> + Send + Sync>;
+type StagedLaunch<T> = Arc<dyn Fn(&Path, &Path) -> Result<T, String> + Send + Sync>;
 
 #[derive(Clone)]
 enum Carrier {
     Plain(Launch),
-    Staged(StagedLaunch),
+    Staged(StagedLaunch<Launched>),
 }
 
 pub enum Launched {
     Plain(Copy),
     Staged(Box<dyn StagedStyle>),
+    Scoped(Box<dyn ScopedStyle>),
+}
+
+impl<T: StagedStyle + 'static> From<Box<T>> for Launched {
+    fn from(host: Box<T>) -> Self {
+        Self::Staged(host)
+    }
+}
+
+impl From<Box<dyn StagedStyle>> for Launched {
+    fn from(host: Box<dyn StagedStyle>) -> Self {
+        Self::Staged(host)
+    }
+}
+
+impl Launched {
+    pub fn calls(&mut self) -> Option<&mut dyn HostedCalls> {
+        match self {
+            Self::Scoped(host) => Some(host.calls()),
+            Self::Plain(_) | Self::Staged(_) => None,
+        }
+    }
+
+    pub fn staged(&mut self) -> Option<&mut dyn StagedStyle> {
+        match self {
+            Self::Plain(_) => None,
+            Self::Staged(host) => Some(host.as_mut()),
+            Self::Scoped(host) => Some(host.as_mut()),
+        }
+    }
 }
 
 impl Host for Launched {
@@ -42,6 +113,7 @@ impl Host for Launched {
         match self {
             Self::Plain(host) => host.about(),
             Self::Staged(host) => host.about(),
+            Self::Scoped(host) => host.about(),
         }
     }
 
@@ -49,6 +121,7 @@ impl Host for Launched {
         match self {
             Self::Plain(host) => host.send(record),
             Self::Staged(host) => host.send(record),
+            Self::Scoped(host) => host.send(record),
         }
     }
 }
@@ -60,7 +133,12 @@ impl Hosts {
         self.0.insert(name.into(), Carrier::Plain(launch));
         self
     }
-    pub fn carrier_with_staged_style(mut self, name: &str, launch: StagedLaunch) -> Self {
+    pub fn carrier_with_staged_style<T: Into<Launched> + 'static>(
+        mut self,
+        name: &str,
+        launch: StagedLaunch<T>,
+    ) -> Self {
+        let launch = Arc::new(move |app: &Path, dir: &Path| launch(app, dir).map(Into::into));
         self.0.insert(name.into(), Carrier::Staged(launch));
         self
     }
@@ -80,6 +158,7 @@ impl Hosts {
         Ok(match self.launch_resident(host, app, dir)? {
             Launched::Plain(host) => host,
             Launched::Staged(host) => host,
+            Launched::Scoped(host) => host,
         })
     }
     pub fn launch_resident(&self, host: &str, app: &Path, dir: &Path) -> Result<Launched, String> {
@@ -89,7 +168,7 @@ impl Hosts {
             .ok_or_else(|| format!("no carrier `{host}`; register it before launching"))?;
         let copy = match launch {
             Carrier::Plain(launch) => Launched::Plain(launch(app, dir)?),
-            Carrier::Staged(launch) => Launched::Staged(launch(app, dir)?),
+            Carrier::Staged(launch) => launch(app, dir)?,
         };
         if copy.about().host != host {
             return Err(format!("`{host}` states it is `{}`", copy.about().host));

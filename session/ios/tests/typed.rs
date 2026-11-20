@@ -245,7 +245,7 @@ impl Session {
         let hosts = exact_session::Hosts::default().carrier_with_staged_style(
             "ios",
             std::sync::Arc::new(move |app, dir| {
-                let real = Ios::launch_at(app, dir)?;
+                let real = Ios::launch_at(app, dir)?.into_inner();
                 Ok(Box::new(CheckedHost {
                     real,
                     seed,

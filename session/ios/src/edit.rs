@@ -53,7 +53,7 @@ fn edit_refusal(id: exact_diag::Id, reason: impl Into<String>) -> Box<Diagnostic
 }
 
 impl Ios {
-    fn private_source(&self) -> PathBuf {
+    pub(super) fn private_source(&self) -> PathBuf {
         self.lease.with_file_name("source").join("app.contract")
     }
 
@@ -74,6 +74,10 @@ impl Ios {
         }
         self.stop()?;
         let answer = self.reinstall(None)?;
+        if let Some(carrier) = &mut self.carrier {
+            carrier.edits.clear();
+            carrier.answer = 0;
+        }
         self.journal.clear();
         self.source = None;
         self.design = None;
@@ -124,11 +128,13 @@ impl Ios {
             file: "app.contract".into(),
             range: Some([at.line, at.col, at.line, at.end_col]),
         });
+        let input = self.carrier.as_ref().and(change.as_ref()).cloned();
         let product = self
             .replacement(&source, Some(&text), self.design.as_deref(), change)
             .map_err(|e| edit_refusal(ids::SESSION_REFUSED, e))?;
         let answer = self.replay_edit(product, &record, accept)?;
         self.source = Some(text);
+        self.remember_rebuild(input);
         Ok(answer)
     }
 
@@ -169,26 +175,45 @@ impl Ios {
             let answer = self.exchange_wire(&wire)?;
             if self.at.applied > revision || self.seed == "reload-kept" {
                 if self.seed != "reload-kept" {
-                    self.kept_publications.push(KeptPublication {
+                    let kept = KeptPublication {
                         point: self.journal.len(),
                         wire,
                         input: input.clone(),
                         applied_revision: self.at.applied,
-                    });
+                    };
+                    if let Some(carrier) = &mut self.carrier {
+                        carrier.edits.push(replay::CheckpointEdit::Kept {
+                            publication: kept.clone(),
+                            design: text.clone(),
+                        });
+                    }
+                    self.kept_publications.push(kept);
                 }
                 self.design = Some(text);
                 return Ok(answer);
             }
         }
+        let input = self.carrier.as_ref().and(change.as_ref()).cloned();
         let product = self
             .replacement(&source, self.source.as_deref(), Some(&text), change)
             .map_err(|e| edit_refusal(ids::SESSION_REFUSED, e))?;
         let answer = self.replay_edit(product, &record, |_, answer, _| Ok(answer))?;
         self.design = Some(text);
+        self.remember_rebuild(input);
         Ok(answer)
     }
 
-    fn replacement(
+    fn remember_rebuild(&mut self, input: Option<BuildInput>) {
+        if let Some(carrier) = &mut self.carrier {
+            carrier.edits.push(replay::CheckpointEdit::Rebuilt {
+                source: self.source.clone(),
+                design: self.design.clone(),
+                input,
+            });
+        }
+    }
+
+    pub(super) fn replacement(
         &self,
         source: &Path,
         typed: Option<&str>,
@@ -266,12 +291,89 @@ impl Ios {
         record: &Record,
         accept: impl FnOnce(&mut Self, Answered, replay::Reached) -> Result<T, Box<Diagnostic>>,
     ) -> Result<T, Box<Diagnostic>> {
-        self.finish_retirement().map_err(refused)?;
         let before = self.reached()?;
         let drafts = self.replay_drafts()?;
         if let Some(id) = drafts.uncommitted {
             return Err(Self::unrecorded_field(id));
         }
+        let journal = std::mem::take(&mut self.journal);
+        let result = self.with_candidate(product, |candidate, _pid| {
+            let pending = candidate.play(&journal, |_candidate, _record, _answer| {
+                #[cfg(test)]
+                if matches!(_record, Record::Type { .. })
+                    && matches!(
+                        _answer,
+                        Answered::Input {
+                            verdict: Verdict::Accepted,
+                            ..
+                        }
+                    )
+                    && matches!(
+                        _candidate.seed.as_str(),
+                        "abort-after-replayed-input" | "abort-with-exited-app"
+                    )
+                {
+                    if _candidate.seed == "abort-with-exited-app" {
+                        _candidate
+                            .device
+                            .as_mut()
+                            .unwrap()
+                            .stop(_pid)
+                            .map_err(refused)?;
+                    }
+                    return Err(refused("replacement replay aborted after accepted input"));
+                }
+                Ok(())
+            })?;
+            #[cfg(test)]
+            super::typed_tests::perturb_candidate(candidate)?;
+            #[cfg(test)]
+            if candidate.seed == "count-style-replay-extra" {
+                candidate.exchange(&Record::Open(before.0.clone()))?;
+            }
+            let answer = candidate.exchange(record)?;
+            if !matches!(
+                (record, &answer),
+                (
+                    Record::SetToken { .. },
+                    Answered::TokenSet(Applied::Replayed)
+                ) | (
+                    Record::SetStyle { .. },
+                    Answered::StyleSet(Applied::Replayed)
+                )
+            ) {
+                return Err(refused(format!(
+                    "replacement did not accept the edit: {answer:?}"
+                )));
+            }
+            let reached = candidate.reached()?;
+            replay::compare(&before, &reached)?;
+            let replayed = candidate.replay_drafts()?.fields;
+            if let Some(id) = drafts
+                .fields
+                .keys()
+                .chain(replayed.keys())
+                .find(|id| drafts.fields.get(id) != replayed.get(id))
+            {
+                return Err(Self::unrecorded_field(*id));
+            }
+            accept(candidate, answer, reached).map(|answer| (answer, pending))
+        });
+        self.journal = journal;
+        result.map(|(answer, pending)| {
+            self.adopt_calls(pending);
+            self.kept_publications.clear();
+            self.restored_capabilities.clear();
+            answer
+        })
+    }
+
+    pub(super) fn with_candidate<T>(
+        &mut self,
+        product: Publication,
+        prepare: impl FnOnce(&mut Self, i32) -> Result<T, Box<Diagnostic>>,
+    ) -> Result<T, Box<Diagnostic>> {
+        self.finish_retirement().map_err(refused)?;
         #[cfg(test)]
         self.count_edit_work("installs", 1);
         let previous_id = self.publication().identifier.clone();
@@ -300,75 +402,10 @@ impl Ios {
         let call_cursor = std::mem::take(&mut self.call_cursor);
         let pid = std::mem::take(&mut self.pid);
         let at = std::mem::take(&mut self.at);
-        let journal = std::mem::take(&mut self.journal);
-        let result = (|| {
-            self.start().map_err(refused)?;
-            let pending = self.play(&journal, |_candidate, _record, _answer| {
-                #[cfg(test)]
-                if matches!(_record, Record::Type { .. })
-                    && matches!(
-                        _answer,
-                        Answered::Input {
-                            verdict: Verdict::Accepted,
-                            ..
-                        }
-                    )
-                    && matches!(
-                        _candidate.seed.as_str(),
-                        "abort-after-replayed-input" | "abort-with-exited-app"
-                    )
-                {
-                    if _candidate.seed == "abort-with-exited-app" {
-                        _candidate
-                            .device
-                            .as_mut()
-                            .unwrap()
-                            .stop(pid)
-                            .map_err(refused)?;
-                    }
-                    return Err(refused("replacement replay aborted after accepted input"));
-                }
-                Ok(())
-            })?;
-            #[cfg(test)]
-            super::typed_tests::perturb_candidate(self)?;
-            #[cfg(test)]
-            if self.seed == "count-style-replay-extra" {
-                self.exchange(&Record::Open(before.0.clone()))?;
-            }
-            let answer = self.exchange(record)?;
-            if !matches!(
-                (record, &answer),
-                (
-                    Record::SetToken { .. },
-                    Answered::TokenSet(Applied::Replayed)
-                ) | (
-                    Record::SetStyle { .. },
-                    Answered::StyleSet(Applied::Replayed)
-                )
-            ) {
-                return Err(refused(format!(
-                    "replacement did not accept the edit: {answer:?}"
-                )));
-            }
-            let reached = self.reached()?;
-            replay::compare(&before, &reached)?;
-            let replayed = self.replay_drafts()?.fields;
-            if let Some(id) = drafts
-                .fields
-                .keys()
-                .chain(replayed.keys())
-                .find(|id| drafts.fields.get(id) != replayed.get(id))
-            {
-                return Err(Self::unrecorded_field(*id));
-            }
-            accept(self, answer, reached).map(|answer| (answer, pending))
-        })();
-        self.journal = journal;
-        let result = result.map(|(answer, pending)| {
-            self.adopt_calls(pending);
-            answer
-        });
+        let result = self
+            .start()
+            .map_err(refused)
+            .and_then(|()| prepare(self, pid));
         if let Err(error) = result {
             let device = self.device.as_mut().unwrap();
             let retired = device.uninstall(&candidate_id, self.pid);
@@ -411,14 +448,18 @@ impl Ios {
         self.retiring = Some((previous_id, pid));
         self.open_reused = None;
         self.reinstalled = false;
-        self.kept_publications.clear();
-        self.restored_capabilities.clear();
         // The source and the accepted process are already committed. Keep the old slot
         // accounted for so the next replacement or close can finish its retirement.
         let _ = self.finish_retirement();
         let _ = fs::remove_file(previous_socket);
         remove_witness(&previous_witness);
         result
+    }
+}
+
+impl exact_session_host::ScopedStyle for Ios {
+    fn calls(&mut self) -> &mut dyn exact_session_host::HostedCalls {
+        self
     }
 }
 

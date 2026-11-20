@@ -2180,6 +2180,10 @@ Its result, when it passes:
       "description": "`<turns>.<digest>`: what `exact reopen` takes.",
       "type": "string"
     },
+    "text_verified": {
+      "description": "Whether scoped replay verified any recorded text at this checkpoint.",
+      "type": "boolean"
+    },
     "url": {
       "type": "string"
     }

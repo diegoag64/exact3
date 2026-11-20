@@ -2,10 +2,11 @@
 //! first call after the session hears its end. Replies go back through the delivery door.
 use exact_engine_api::{Call, CallFailure, CallFailureKind, CapabilityInfo, Reply, Ticket};
 use exact_engine_carrier::{Carrier, Heard};
+use exact_session_host::HostWake;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
-use std::sync::{mpsc, Arc};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 /// What starts an app's carrier: given the app's directory, a command for each start, or why
@@ -47,7 +48,6 @@ impl CarrierStarts {
     }
 }
 
-pub(crate) type Notice = (u64, Heard);
 pub(crate) type Delivery<C> = (C, Reply);
 
 pub(crate) struct Carried<C> {
@@ -58,7 +58,7 @@ pub(crate) struct Carried<C> {
     generation: u64,
     sent: BTreeMap<u64, (C, String)>,
     write_failure: Option<String>,
-    tell: Arc<dyn Fn(Notice) + Send + Sync>,
+    inbox: Arc<Inbox>,
     #[cfg(test)]
     work: tests::Work,
 }
@@ -70,11 +70,7 @@ pub(crate) fn failed(source: &str, why: &str) -> Reply {
 }
 
 impl<C> Carried<C> {
-    pub fn new(
-        starts: Result<Starts, String>,
-        starts_seen: CarrierStarts,
-        tell: impl Fn(Notice) + Send + Sync + 'static,
-    ) -> Self {
+    pub fn new(starts: Result<Starts, String>, starts_seen: CarrierStarts) -> Self {
         #[cfg(not(debug_assertions))]
         let _ = starts_seen;
         Self {
@@ -85,7 +81,7 @@ impl<C> Carried<C> {
             generation: 0,
             sent: BTreeMap::new(),
             write_failure: None,
-            tell: Arc::new(tell),
+            inbox: Arc::default(),
             #[cfg(test)]
             work: tests::Work::default(),
         }
@@ -107,6 +103,7 @@ impl<C> Carried<C> {
             return vec![(capability, failed(&source, &why))];
         }
         self.sent.insert(key, (capability, source.clone()));
+        self.inbox.lock().slots.insert(key, None);
         #[cfg(test)]
         self.work.change_and_send();
         let asked = exact_engine_carrier::Asked { key, source, args };
@@ -115,12 +112,8 @@ impl<C> Carried<C> {
         vec![]
     }
 
-    pub fn heard(&mut self, (generation, heard): Notice) -> Vec<Delivery<C>> {
-        let Some(running) = self
-            .running
-            .as_mut()
-            .filter(|_| generation == self.generation)
-        else {
+    fn heard(&mut self, heard: Heard) -> Vec<Delivery<C>> {
+        let Some(running) = self.running.as_mut() else {
             return vec![];
         };
         match heard {
@@ -152,9 +145,10 @@ impl<C> Carried<C> {
         let starts = self.starts.as_ref().map_err(String::clone)?;
         self.generation += 1;
         let generation = self.generation;
-        let tell = self.tell.clone();
+        self.inbox.lock().reset(generation);
+        let inbox = self.inbox.clone();
         self.running = Some(Carrier::start(starts(), move |heard| {
-            tell((generation, heard))
+            inbox.put(generation, heard);
         })?);
         #[cfg(debug_assertions)]
         if let Some(count) = &self.starts_seen.count {
@@ -166,6 +160,7 @@ impl<C> Carried<C> {
     }
 
     fn ended(&mut self, why: &str) -> Vec<Delivery<C>> {
+        self.inbox.lock().reset(0);
         let status = self.running.take().map(Carrier::end).unwrap_or_default();
         let why = format!("the carrier ended ({why}; {status}); the next call starts another");
         #[cfg(test)]
@@ -175,13 +170,152 @@ impl<C> Carried<C> {
             .map(|(capability, source)| (capability, failed(&source, &why)))
             .collect()
     }
+    pub fn set_wake(&self, tell: Option<HostWake>) {
+        let mut wake = self.inbox.lock();
+        wake.armed = false;
+        wake.posted = false;
+        wake.tell = tell;
+    }
+
+    pub fn begin_pump(&self, notified: bool) {
+        let mut wake = self.inbox.lock();
+        wake.armed = false;
+        if notified {
+            wake.posted = false;
+        }
+    }
+
+    pub fn arm(&self, ready: bool) {
+        let tell = {
+            let mut wake = self.inbox.lock();
+            wake.armed = true;
+            wake.post(ready)
+        };
+        if let Some(tell) = tell {
+            tell();
+        }
+    }
+
+    pub fn receive(&mut self, within: Duration) -> Vec<Delivery<C>> {
+        let started = Instant::now();
+        while let Some(notice) = self.inbox.next(within.saturating_sub(started.elapsed())) {
+            let replies = self.heard(notice);
+            if !replies.is_empty() || started.elapsed() >= within {
+                return replies;
+            }
+        }
+        vec![]
+    }
+}
+
+#[derive(Default)]
+struct Inbox {
+    wake: Mutex<Wake>,
+    available: Condvar,
+}
+
+#[derive(Default)]
+struct Wake {
+    tell: Option<HostWake>,
+    generation: u64,
+    serial: u64,
+    slots: BTreeMap<Ticket, Option<u64>>,
+    notices: BTreeMap<u64, Heard>,
+    ended: bool,
+    armed: bool,
+    posted: bool,
+    #[cfg(test)]
+    admit_unmatched: bool,
+}
+
+impl Wake {
+    fn reset(&mut self, generation: u64) {
+        self.generation = generation;
+        self.serial = 0;
+        self.ended = false;
+        self.slots.clear();
+        self.notices.clear();
+    }
+
+    fn post(&mut self, ready: bool) -> Option<HostWake> {
+        if self.armed && !self.posted && (ready || !self.notices.is_empty()) {
+            let tell = self.tell.clone()?;
+            self.posted = true;
+            return Some(tell);
+        }
+        None
+    }
+
+    fn admit(&mut self, heard: &Heard) -> bool {
+        match heard {
+            Heard::Answered(answer) => {
+                #[cfg(test)]
+                if self.admit_unmatched {
+                    return true;
+                }
+                let Some(slot @ None) = self.slots.get_mut(&answer.key) else {
+                    return false;
+                };
+                *slot = Some(self.serial);
+            }
+            Heard::Ended(_) => self.ended = true,
+            Heard::WriteFailed(_) => {}
+        }
+        true
+    }
+}
+
+impl Inbox {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Wake> {
+        self.wake.lock().expect("carrier wake")
+    }
+
+    fn put(&self, generation: u64, heard: Heard) {
+        let tell = {
+            let mut wake = self.lock();
+            if generation != wake.generation || wake.ended || !wake.admit(&heard) {
+                return;
+            }
+            let serial = wake.serial;
+            wake.serial += 1;
+            wake.notices.insert(serial, heard);
+            self.available.notify_one();
+            wake.post(false)
+        };
+        if let Some(tell) = tell {
+            tell();
+        }
+    }
+
+    fn next(&self, within: Duration) -> Option<Heard> {
+        let mut wake = self.lock();
+        if !within.is_zero() && wake.notices.is_empty() {
+            wake = self
+                .available
+                .wait_timeout_while(wake, within, |wake| wake.notices.is_empty())
+                .expect("carrier wake")
+                .0;
+        }
+        let (_, heard) = wake.notices.pop_first()?;
+        if let Heard::Answered(answer) = &heard {
+            wake.slots.remove(&answer.key);
+        }
+        Some(heard)
+    }
+
+    fn cancel(&self, key: Ticket) {
+        let mut wake = self.lock();
+        if let Some(Some(serial)) = wake.slots.remove(&key) {
+            wake.notices.remove(&serial);
+        }
+    }
 }
 
 /// A resident host's carrier channel. Each call uses its engine ticket within one open
 /// generation. Replies retain their own capability and enter only through the host's door.
 pub struct CarrierChannel {
     carried: Carried<CapabilityInfo>,
-    inbox: mpsc::Receiver<Notice>,
+    owned: bool,
 }
 
 impl CarrierChannel {
@@ -192,9 +326,35 @@ impl CarrierChannel {
 
     /// Prepare a channel whose launcher reports starts to the owning session.
     pub fn with_starts(starts: Starts, starts_seen: CarrierStarts) -> Self {
-        let (tell, inbox) = mpsc::channel();
-        let carried = Carried::new(Ok(starts), starts_seen, move |v| drop(tell.send(v)));
-        Self { carried, inbox }
+        Self {
+            carried: Carried::new(Ok(starts), starts_seen),
+            owned: false,
+        }
+    }
+
+    /// A mailbox that can wake the owner when a notice arrives outside a record.
+    pub fn waking(starts: Starts, starts_seen: CarrierStarts) -> Self {
+        Self::with_starts(starts, starts_seen)
+    }
+
+    pub fn set_wake(&mut self, tell: Option<HostWake>) {
+        self.carried.set_wake(tell);
+        self.owned = true;
+    }
+
+    pub fn session_owned(&self) -> bool {
+        self.owned
+    }
+
+    /// A record waits on the mailbox itself. An owner notice also consumes its posted signal.
+    pub fn begin_pump(&mut self, notified: bool) {
+        self.carried.begin_pump(notified);
+    }
+
+    /// Rearm after leaving the pump. The lock covers the race with a notice sent just
+    /// before the pump ended. Ready replies already in the owner may also need a turn.
+    pub fn arm(&mut self, ready: bool) {
+        self.carried.arm(ready);
     }
 
     /// Send one typed call and return any immediate failures for separate delivery.
@@ -207,8 +367,9 @@ impl CarrierChannel {
         )
     }
 
-    /// Forget a cancelled ticket. Any subsequent answer for it is discarded.
+    /// Forget a cancelled ticket and discard any queued answer for it.
     pub fn cancel(&mut self, ticket: Ticket) {
+        self.carried.inbox.cancel(ticket);
         self.carried.remove(ticket);
     }
 
@@ -217,25 +378,15 @@ impl CarrierChannel {
         !self.carried.sent.is_empty()
     }
 
-    /// Wait up to `within` for typed replies or the process's failures. An empty result
-    /// means the wait elapsed. Each notice examines only its own ticket, except process
-    /// loss, which fails each pending ticket once.
+    /// Wait up to `within` for typed replies or the process's failures. Each notice
+    /// examines only its own ticket, except process loss, which fails each pending ticket once.
     pub fn receive(&mut self, within: Duration) -> Vec<(CapabilityInfo, Reply)> {
-        let started = Instant::now();
-        while let Ok(notice) = self
-            .inbox
-            .recv_timeout(within.saturating_sub(started.elapsed()))
-        {
-            let replies = self.carried.heard(notice);
-            if !replies.is_empty() || started.elapsed() >= within {
-                return replies;
-            }
-        }
-        vec![]
+        self.carried.receive(within)
     }
 
     /// Retire the carrier and discard pending work. The next start advances the generation.
     pub fn retire(&mut self) {
+        self.carried.inbox.lock().reset(0);
         self.carried.running = None;
         self.carried.write_failure = None;
         #[cfg(test)]

@@ -2,27 +2,77 @@ use super::*;
 use exact_apple_tool::calls_wire::{AppCallExchange, AppCallRequest, AppCalls};
 use exact_engine_api::{Call, Reply, Verdict};
 use exact_session::{CarrierChannel, CarrierStarts, Starts};
+use exact_session_host::HostWake;
 use std::collections::VecDeque;
+
+#[cfg(test)]
+#[derive(Clone, Copy, Default)]
+pub(super) enum WakeSeed {
+    #[default]
+    None,
+    Drop,
+    Duplicate,
+}
+
+#[cfg(test)]
+pub(super) struct IdleProbe {
+    pub presented: std::sync::mpsc::Sender<Revisions>,
+    pub wakes: std::sync::atomic::AtomicUsize,
+    pub seed: std::sync::Mutex<WakeSeed>,
+}
+
+#[derive(Clone, Copy)]
+enum Pump {
+    Record,
+    Read,
+    Notice,
+}
 
 pub(super) struct Carrier {
     channel: CarrierChannel,
     waiting: BTreeMap<Ticket, Call<CapabilityInfo>>,
     replies: VecDeque<(CapabilityInfo, Reply)>,
+    failure: Option<String>,
+    pub(super) edits: Vec<replay::CheckpointEdit>,
+    pub(super) answer: u64,
+    next_answer: u64,
+    #[cfg(test)]
+    pub(super) probe: Option<std::sync::Arc<replay::CheckpointProbe>>,
+    #[cfg(test)]
+    pub(super) idle: Option<std::sync::Arc<IdleProbe>>,
 }
 
 impl Carrier {
     pub fn new(starts: Starts, starts_seen: CarrierStarts) -> Self {
         Self {
-            channel: CarrierChannel::with_starts(starts, starts_seen),
+            channel: CarrierChannel::waking(starts, starts_seen),
             waiting: BTreeMap::new(),
             replies: VecDeque::new(),
+            failure: None,
+            edits: Vec::new(),
+            answer: 0,
+            next_answer: 0,
+            #[cfg(test)]
+            probe: None,
+            #[cfg(test)]
+            idle: None,
         }
     }
 
     pub fn retire(&mut self) {
+        self.channel.begin_pump(false);
         self.channel.retire();
         self.waiting.clear();
         self.replies.clear();
+        self.failure = None;
+    }
+
+    pub(super) fn pending(&self) -> bool {
+        !self.waiting.is_empty() || self.failure.is_some()
+    }
+
+    pub(super) fn arm(&mut self) {
+        self.channel.arm(!self.replies.is_empty());
     }
 
     fn accept(&mut self, batch: AppCallExchange) {
@@ -64,12 +114,52 @@ enum CallResponse {
 }
 
 impl Ios {
+    pub(super) fn set_carrier_wake(&mut self, wake: Option<HostWake>) {
+        let carrier = self.carrier.as_mut().expect("hosted app carrier");
+        #[cfg(test)]
+        let wake = match (wake, &carrier.idle) {
+            (Some(wake), Some(probe)) => {
+                let probe = probe.clone();
+                let wrapped: HostWake =
+                    std::sync::Arc::new(move || match *probe.seed.lock().unwrap() {
+                        WakeSeed::None => wake(),
+                        WakeSeed::Drop => {}
+                        WakeSeed::Duplicate => {
+                            wake();
+                            wake();
+                            wake();
+                        }
+                    });
+                Some(wrapped)
+            }
+            (wake, _) => wake,
+        };
+        carrier.channel.set_wake(wake);
+        carrier.arm();
+    }
+
+    pub(super) fn carrier_notice(&mut self) -> Result<(), String> {
+        #[cfg(test)]
+        if let Some(probe) = self
+            .carrier
+            .as_ref()
+            .and_then(|carrier| carrier.idle.as_ref())
+        {
+            probe
+                .wakes
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.settle_calls(Pump::Notice)
+            .map_err(|error| error.message)
+    }
+
     pub(super) fn adopt_calls(&mut self, pending: replay::PendingCalls) {
         if let Some(carrier) = &mut self.carrier {
             carrier.retire();
             for call in pending.into_values() {
                 carrier.release(call);
             }
+            carrier.arm();
         }
     }
 
@@ -98,28 +188,40 @@ impl Ios {
         let deliver = matches!(request, AppCallRequest::Deliver { .. });
         let inspect = matches!(request, AppCallRequest::Inspect);
         self.call_cursor.pending = Some(request);
-        let answer = self.read_call(&wire, seq).or_else(|error| {
+        let mut rejected = false;
+        let mut attempt = |host: &mut Self| {
+            rejected = false;
+            match host.read_call(&wire, seq)? {
+                CallResponse::Batch {
+                    seq: received,
+                    at,
+                    batch,
+                } if received == seq
+                    && batch.verdict.is_some() == deliver
+                    && batch.inspection.is_some() == inspect =>
+                {
+                    Ok((at, batch))
+                }
+                CallResponse::Rejected { error, .. } => {
+                    rejected = true;
+                    Err(refused(error))
+                }
+                CallResponse::Batch { .. } => Err(refused(
+                    "invalid app-call response: it does not answer the pending exchange",
+                )),
+            }
+        };
+        let answer = attempt(self).or_else(|error| {
             if self.stream.is_some() {
-                self.read_call(&wire, seq)
+                attempt(self)
             } else {
                 Err(error)
             }
-        })?;
-        let (received, at, batch) = match answer {
-            CallResponse::Batch { seq, at, batch } => (seq, at, batch),
-            CallResponse::Rejected { error, .. } => {
-                self.call_cursor.pending = None;
-                return Err(refused(error));
-            }
-        };
-        if received != seq
-            || batch.verdict.is_some() != deliver
-            || batch.inspection.is_some() != inspect
-        {
-            return Err(refused(
-                "invalid app-call response: it does not answer the pending exchange",
-            ));
+        });
+        if rejected {
+            self.call_cursor.pending = None;
         }
+        let (at, batch) = answer?;
         self.at = at;
         self.call_cursor.seq = seq;
         self.call_cursor.pending = None;
@@ -174,15 +276,15 @@ impl Ios {
         result.map_err(refused)
     }
 
-    fn settle_calls(&mut self) -> Result<(), Box<Diagnostic>> {
-        self.settle_calls_until(|_| false)
+    fn settle_calls(&mut self, pump: Pump) -> Result<(), Box<Diagnostic>> {
+        self.settle_calls_until(pump, |_| false)
     }
 
     #[cfg(test)]
     pub(super) fn settle_through_release(&mut self, source: &str) -> Result<(), Box<Diagnostic>> {
         let released =
             |carrier: &Carrier| carrier.waiting.values().any(|call| call.source == source);
-        self.settle_calls_until(released)?;
+        self.settle_calls_until(Pump::Record, released)?;
         if self.carrier.as_ref().is_some_and(released) {
             Ok(())
         } else {
@@ -192,12 +294,39 @@ impl Ios {
 
     fn settle_calls_until(
         &mut self,
+        pump: Pump,
         reached: impl Fn(&Carrier) -> bool,
     ) -> Result<(), Box<Diagnostic>> {
         let Some(mut carrier) = self.carrier.take() else {
             return Ok(());
         };
-        let result = self.pump_calls(&mut carrier, reached);
+        let result = if let Some(failure) = &carrier.failure {
+            Err(refused(failure))
+        } else {
+            carrier.channel.begin_pump(matches!(pump, Pump::Notice));
+            match self.pump_calls(&mut carrier, pump, reached) {
+                Ok(()) => {
+                    carrier.arm();
+                    Ok(())
+                }
+                Err(error) => {
+                    let outstanding = carrier.waiting.len();
+                    carrier.retire();
+                    // A lost acknowledgment can hide an accepted delivery. Retire the
+                    // exchange instead of writing a different reply under the same sequence.
+                    if outstanding == 0 {
+                        Err(error)
+                    } else {
+                        let failure = format!(
+                            "failed {outstanding} outstanding app call(s): {}; reopen a settled checkpoint or close the host",
+                            error.message
+                        );
+                        carrier.failure = Some(failure.clone());
+                        Err(refused(failure))
+                    }
+                }
+            }
+        };
         self.carrier = Some(carrier);
         result
     }
@@ -205,19 +334,31 @@ impl Ios {
     fn pump_calls(
         &mut self,
         carrier: &mut Carrier,
+        pump: Pump,
         reached: impl Fn(&Carrier) -> bool,
     ) -> Result<(), Box<Diagnostic>> {
         // The Mac session takes released calls after the listener answers the input.
         // Replies return in separate listener requests.
-        let until = Instant::now() + Duration::from_secs(2);
-        if !matches!(
-            self.call_cursor.pending,
-            Some(AppCallRequest::Deliver { .. })
-        ) {
+        let within = match pump {
+            Pump::Record => Duration::from_secs(2),
+            Pump::Read if !carrier.channel.is_pending() || !carrier.channel.session_owned() => {
+                Duration::from_secs(2)
+            }
+            Pump::Read | Pump::Notice => Duration::ZERO,
+        };
+        let until = Instant::now() + within;
+        if !matches!(pump, Pump::Notice)
+            && !matches!(
+                self.call_cursor.pending,
+                Some(AppCallRequest::Deliver { .. })
+            )
+        {
             carrier.accept(self.call_exchange(AppCallRequest::Take)?);
         }
         while !reached(carrier) {
-            if carrier.replies.is_empty() && carrier.channel.is_pending() {
+            if carrier.replies.is_empty()
+                && (matches!(pump, Pump::Notice) || carrier.channel.is_pending())
+            {
                 carrier.replies.extend(
                     carrier
                         .channel
@@ -238,14 +379,20 @@ impl Ios {
             let verdict = batch
                 .verdict
                 .ok_or_else(|| refused("the listener did not record a delivery verdict"))?;
+            #[cfg(test)]
+            if let (Verdict::Accepted, Some(probe)) = (verdict, &carrier.idle) {
+                let _ = probe.presented.send(self.at);
+            }
             if matches!(verdict, Verdict::Accepted | Verdict::CommitRefused) {
                 self.journal
                     .push(replay::Entry::AppCall(call.clone(), reply.clone(), verdict));
+                carrier.next_answer += 1;
+                carrier.answer = carrier.next_answer;
             }
             carrier.waiting.remove(&capability.ticket);
             carrier.replies.pop_front();
             carrier.accept(batch);
-            if Instant::now() >= until {
+            if carrier.replies.is_empty() && Instant::now() >= until {
                 return Ok(());
             }
         }
@@ -256,8 +403,11 @@ impl Ios {
         &mut self,
         record: Record,
     ) -> Result<Answered, Box<Diagnostic>> {
-        if self.carrier.is_none() {
+        let Some(carrier) = &self.carrier else {
             return self.record_event(record);
+        };
+        if let Some(failure) = &carrier.failure {
+            return Err(refused(failure));
         }
         let mutating = matches!(
             record,
@@ -270,7 +420,7 @@ impl Ios {
                 | Record::Clock { .. }
         );
         if !mutating {
-            self.settle_calls()?;
+            self.settle_calls(Pump::Read)?;
         }
         let answer = self.record_event(record)?;
         let accepted = match &answer {
@@ -278,7 +428,7 @@ impl Ios {
             other => other.admits_event(),
         };
         if mutating && accepted {
-            self.settle_calls()?;
+            self.settle_calls(Pump::Record)?;
         }
         Ok(answer)
     }

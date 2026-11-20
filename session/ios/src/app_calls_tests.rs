@@ -53,6 +53,7 @@ fn resident_app_calls() {
         ("UIKit tap", settle_uikit_tap),
         ("carrier restart and replay", restart_carrier),
         ("lost and truncated responses", retry_committed_delivery),
+        ("unrecoverable notice delivery", failed_notice_settles_calls),
         ("listener work", check_listener_work),
         (
             "pending follow-up after replacement",
@@ -123,6 +124,439 @@ fn fixture_root() -> PathBuf {
         "target/ios-app-call-fixture/{}",
         std::process::id()
     ))
+}
+
+use exact_session::{
+    api::{Answer as Said, Op},
+    client::Client,
+    Hosts,
+};
+
+fn staged_fixture(name: &str) -> caltrain::Scratch {
+    let fixture = caltrain::Scratch::at(fixture_root().with_extension(name));
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/call-fixture");
+    exact_session::copy_app(&source, &fixture.0.join("app")).unwrap();
+    fixture
+}
+
+struct CallsSession {
+    dir: PathBuf,
+    client: Client,
+    actor: Option<exact_session::Handle>,
+}
+
+impl CallsSession {
+    fn start(
+        scratch: &caltrain::Scratch,
+        fixture: &caltrain::Scratch,
+        name: &'static str,
+        setting: (&'static str, std::ffi::OsString),
+        prepare: impl Fn(&mut carrier::Carrier) + Send + Sync + 'static,
+    ) -> Self {
+        let app = fixture.0.join("app");
+        let dir = scratch.0.join("session");
+        let endpoint = scratch.0.join("host.sock");
+        let starts_seen = scratch.1.clone();
+        let hosts = Hosts::default().carrier_with_staged_style(
+            "ios",
+            std::sync::Arc::new(move |app, dir| {
+                let mut host = Ios::launch_on(name, app, dir, true, starts_seen.clone(), || {
+                    endpoint.clone()
+                })?;
+                let built = exact_session::built_carrier()(app)?;
+                let (key, value) = setting.clone();
+                let starts = Box::new(move || {
+                    let mut command = built();
+                    command.env(key, &value);
+                    command
+                });
+                let mut carrier = carrier::Carrier::new(starts, starts_seen.clone());
+                prepare(&mut carrier);
+                host.carrier = Some(carrier);
+                Ok(Box::new(ResidentIos(host)))
+            }),
+        );
+        let source = app.clone();
+        let exact_session::Started::New(actor) = exact_session::start_for(
+            Some(&app),
+            &dir,
+            move || exact_session::interim(&source),
+            hosts,
+        )
+        .unwrap() else {
+            panic!("expected a fresh session")
+        };
+        let client = Client::connect(&dir).unwrap();
+        Self {
+            dir,
+            client,
+            actor: Some(actor),
+        }
+    }
+
+    fn send(&self, record: Record) -> Answer {
+        let Said::Host(answer) = self
+            .client
+            .call(Op::Host {
+                host: "ios".into(),
+                record: serde_json::to_value(record).unwrap(),
+            })
+            .unwrap()
+        else {
+            panic!("expected an iOS host answer")
+        };
+        serde_json::from_value(answer).unwrap()
+    }
+}
+
+impl Drop for CallsSession {
+    fn drop(&mut self) {
+        let _ = exact_session::close(&self.dir);
+        self.actor.take().unwrap().join();
+    }
+}
+
+#[test]
+#[ignore = "waits for a late carrier answer on a pooled simulator"]
+fn idle_carrier_presents_without_input() {
+    use carrier::WakeSeed;
+    use std::sync::{atomic::Ordering::Relaxed, mpsc, Arc};
+
+    const BOUND: Duration = Duration::from_secs(5);
+    let fixture = staged_fixture("idle");
+    let scratch = caltrain::Scratch::new();
+    let (output, presented) = mpsc::channel();
+    let probe = Arc::new(carrier::IdleProbe {
+        presented: output,
+        wakes: Default::default(),
+        seed: Default::default(),
+    });
+    let watch = probe.clone();
+    let session = CallsSession::start(
+        &scratch,
+        &fixture,
+        "idle",
+        ("EXACT_TEST_GREET_DELAY_MS", "3000".into()),
+        move |carrier| carrier.idle = Some(watch.clone()),
+    );
+    let warm = session.send(Record::Url);
+    assert!(matches!(warm.result, Ok(Answered::Url(_))));
+    let deliver = |record: Option<Record>, expected: &str, retained| -> Result<(), String> {
+        let before = probe.wakes.load(Relaxed);
+        let start = Instant::now();
+        let (previous, handle) = if let Some(record) = record {
+            let input = session.send(record);
+            assert!(
+                matches!(
+                    input.result,
+                    Ok(Answered::Input {
+                        verdict: Verdict::Accepted,
+                        ..
+                    })
+                ),
+                "{input:?}",
+            );
+            (input.at.presented, None)
+        } else {
+            let Said::Handle(handle) = session
+                .client
+                .call(Op::StartOpen {
+                    host: "ios".into(),
+                    url: "/".into(),
+                })
+                .unwrap()
+            else {
+                panic!("expected the open handle")
+            };
+            (warm.at.presented, Some(handle.handle))
+        };
+        for _ in 0..2 {
+            let at = presented
+                .recv_timeout(BOUND.saturating_sub(start.elapsed()))
+                .map_err(|_| format!("no settled UIKit reply within {BOUND:?} without input"))?;
+            assert!(at.presented > previous, "{previous}, {at:?}");
+        }
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed >= Duration::from_secs(3) && elapsed <= BOUND,
+            "{elapsed:?}"
+        );
+        let seen = session.send(Record::Texts("next".into()));
+        assert!(matches!(seen.result, Ok(Answered::Texts(texts)) if texts == [expected]));
+        if let Some(handle) = handle {
+            let opened = session
+                .client
+                .call(Op::WaitHandle {
+                    handle,
+                    within_ms: 0,
+                })
+                .unwrap();
+            assert!(matches!(opened, Said::OpenDone(done) if done.findings.is_empty()));
+        }
+        let wakes = probe.wakes.load(Relaxed) - before;
+        if retained == 2 || retained == 16 {
+            eprintln!("{retained} retained replies: two presented deliveries, {wakes} owner wakes, {elapsed:?}");
+        }
+        if wakes != 2 {
+            return Err(format!("two replies took {wakes} owner wakes"));
+        }
+        Ok(())
+    };
+    let no_wakes = || {
+        let before = probe.wakes.load(Relaxed);
+        std::thread::sleep(Duration::from_secs(10));
+        assert_eq!(probe.wakes.load(Relaxed) - before, 0);
+        eprintln!("idle with no pending call: zero owner wakes in 10 seconds");
+    };
+    deliver(None, "Station near Hello First", 0).unwrap();
+    no_wakes();
+    let repeats =
+        std::env::var("EXACT_TEST_IDLE_REPEATS").map_or(9, |value| value.parse::<usize>().unwrap());
+    for i in 1..repeats {
+        let text = if i % 2 == 1 {
+            "Station near Hello Replacement"
+        } else {
+            "Station near Hello First"
+        };
+        deliver(Some(Record::Press("replace".into())), text, i * 2).unwrap();
+    }
+    no_wakes();
+    eprintln!("idle delivery repeats: {repeats}/{repeats}");
+
+    let point = session.client.checkpoint();
+    let before = probe.wakes.load(Relaxed);
+    #[cfg(debug_assertions)]
+    let starts = scratch.1.count();
+    let reopened = session.client.call(Op::ReopenHost {
+        host: "ios".into(),
+        checkpoint: point.clone(),
+    });
+    assert!(matches!(reopened, Ok(Said::ReopenedHost { url, text_verified: true }) if url == "/"));
+    assert_eq!(session.client.checkpoint(), point);
+    assert_eq!(probe.wakes.load(Relaxed) - before, 0);
+    #[cfg(debug_assertions)]
+    assert_eq!(scratch.1.count() - starts, 0);
+
+    let text = if repeats % 2 == 1 {
+        "Station near Hello Replacement"
+    } else {
+        "Station near Hello First"
+    };
+    let before = probe.wakes.load(Relaxed);
+    *probe.seed.lock().unwrap() = WakeSeed::Duplicate;
+    let error = deliver(Some(Record::Press("replace".into())), text, repeats * 2).unwrap_err();
+    let wakes = probe.wakes.load(Relaxed) - before;
+    assert!(wakes > 2);
+    assert_eq!(error, format!("two replies took {wakes} owner wakes"));
+    eprintln!("duplicate owner work refused: {error}");
+
+    *probe.seed.lock().unwrap() = WakeSeed::Drop;
+    let error = deliver(
+        Some(Record::Press("replace".into())),
+        text,
+        (repeats + 1) * 2,
+    )
+    .unwrap_err();
+    assert_eq!(error, "no settled UIKit reply within 5s without input");
+    eprintln!("dropped owner notice refused: {error}");
+
+    let before = session.client.checkpoint();
+    let refused = session.send(Record::Inspect("missing".into()));
+    assert!(refused.result.is_err(), "{refused:?}");
+    assert_ne!(
+        session.client.checkpoint(),
+        before,
+        "the rejected UIKit inspect hid an accepted carrier delivery"
+    );
+}
+
+#[test]
+#[ignore = "reopens recorded replies on a pooled simulator"]
+fn checkpoint_reuses_answers() {
+    use replay::CheckpointSeed;
+    use std::sync::{atomic::Ordering::Relaxed, Arc};
+
+    let fixture = staged_fixture("checkpoint");
+    let scratch = caltrain::Scratch::new();
+    let count = scratch.0.join("greet-count");
+    let probe = Arc::new(replay::CheckpointProbe::default());
+    let watch = probe.clone();
+    let session = CallsSession::start(
+        &scratch,
+        &fixture,
+        "checkpoint",
+        ("EXACT_TEST_GREET_COUNT", count.clone().into_os_string()),
+        move |carrier| carrier.probe = Some(watch.clone()),
+    );
+    let client = &session.client;
+    let send = |record| session.send(record);
+    let screen = || send(Record::Texts("next".into())).result.unwrap();
+    let reopen = |checkpoint: &str| {
+        client.call(Op::ReopenHost {
+            host: "ios".into(),
+            checkpoint: checkpoint.into(),
+        })
+    };
+    let seed = |mode| *probe.seed.lock().unwrap() = mode;
+    let replace = || {
+        assert!(matches!(
+            send(Record::Press("replace".into())).result,
+            Ok(Answered::Input {
+                verdict: Verdict::Accepted,
+                ..
+            })
+        ));
+    };
+    assert!(matches!(
+        send(Record::Open("/".into())).result,
+        Ok(Answered::Opened(Ok(_)))
+    ));
+    let measure_record = |retained| {
+        let points = probe.points.load(Relaxed);
+        let entries = probe.entries.load(Relaxed);
+        let started = Instant::now();
+        let text = screen();
+        let work = (
+            probe.points.load(Relaxed) - points,
+            probe.entries.load(Relaxed) - entries,
+        );
+        eprintln!(
+            "checkpoint read with {retained} retained events: {work:?}, {:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            work,
+            (1, 0),
+            "one cursor snapshot and no replay visits per read"
+        );
+        text
+    };
+    assert!(
+        matches!(measure_record(3), Answered::Texts(texts) if texts == ["Station near Hello First 1"])
+    );
+    let point = client.checkpoint();
+    replace();
+    assert!(
+        matches!(screen(), Answered::Texts(texts) if texts == ["Station near Hello Replacement 2"])
+    );
+
+    let style = |expected: &str| {
+        let seen = send(Record::Style {
+            test_id: "replace".into(),
+            property: "opacity".into(),
+        });
+        assert!(
+            matches!(
+                seen.result,
+                Ok(Answered::Style(Some(ref value))) if value == expected
+            ),
+            "{seen:?}"
+        );
+    };
+    let edit = client.call(Op::Host {
+        host: "ios".into(),
+        record: json!({"set_style": {"test_id": "replace", "property": "opacity", "value": "0.65"}}),
+    }).unwrap();
+    assert!(matches!(edit, Said::Edited { .. }), "{edit:?}");
+    style("0.65");
+    let later = client.checkpoint();
+    assert!(
+        matches!(reopen(&later), Ok(Said::ReopenedHost { url, text_verified: false }) if url == "/")
+    );
+    style("0.65");
+    let staged = session.dir.join("ios/checkpoint/source/app.contract");
+    let captured = staged.with_extension("held");
+    fs::rename(&staged, &captured).unwrap();
+    let refused = reopen(&point);
+    fs::rename(&captured, &staged).unwrap();
+    let error = refused.unwrap_err();
+    assert!(
+        error.message.contains("captured compiler input"),
+        "{error:?}"
+    );
+    assert_eq!(client.checkpoint(), later);
+
+    seed(CheckpointSeed::Abort);
+    let error = reopen(&point).unwrap_err();
+    seed(CheckpointSeed::None);
+    assert!(
+        error
+            .message
+            .contains("checkpoint replay aborted after accepted open"),
+        "{error:?}"
+    );
+    assert_eq!(client.checkpoint(), later);
+    assert!(
+        matches!(screen(), Answered::Texts(texts) if texts == ["Station near Hello Replacement 2"])
+    );
+    assert_eq!(fs::read_to_string(&count).unwrap(), "2");
+
+    let check_reopen = |retained| {
+        let count_before = fs::read_to_string(&count).unwrap();
+        #[cfg(debug_assertions)]
+        let starts_before = scratch.1.count();
+        let visits = probe.entries.load(Relaxed);
+        let started = Instant::now();
+        let reopened = reopen(&point);
+        assert!(
+            matches!(reopened, Ok(Said::ReopenedHost { ref url, text_verified: true }) if url == "/"),
+            "{reopened:?}"
+        );
+        assert_eq!(client.checkpoint(), point);
+        assert_eq!(fs::read_to_string(&count).unwrap(), count_before);
+        #[cfg(debug_assertions)]
+        assert_eq!(
+            scratch.1.count() - starts_before,
+            0,
+            "reopen started a carrier"
+        );
+        let visits = probe.entries.load(Relaxed) - visits;
+        eprintln!(
+            "checkpoint reopen with {retained} retained events: {visits} visits, {:?}",
+            started.elapsed()
+        );
+        if visits != 3 {
+            return Err(format!(
+                "replayed {visits} entries for a three-entry prefix"
+            ));
+        }
+        Ok(())
+    };
+    check_reopen(6).unwrap();
+    style("1");
+    assert!(matches!(screen(), Answered::Texts(texts) if texts == ["Station near Hello First 1"]));
+    for _ in 0..15 {
+        replace();
+    }
+    assert!(
+        matches!(measure_record(48), Answered::Texts(texts) if texts == ["Station near Hello Replacement 17"])
+    );
+    check_reopen(48).unwrap();
+
+    let repeats = std::env::var("EXACT_TEST_CHECKPOINT_REPEATS")
+        .map_or(1, |value| value.parse::<usize>().unwrap());
+    for _ in 0..repeats {
+        check_reopen(3).unwrap();
+    }
+    eprintln!("checkpoint replay repeats: {repeats}/{repeats}");
+
+    replace();
+    seed(CheckpointSeed::Scan);
+    let error = check_reopen(6).unwrap_err();
+    assert_eq!(error, "replayed 9 entries for a three-entry prefix");
+    eprintln!("extra journal work refused: {error}");
+
+    seed(CheckpointSeed::ChangeReply);
+    let error = reopen(&point).unwrap_err();
+    assert!(
+        error.message.contains("Station near Hello First 1"),
+        "{error:?}"
+    );
+    assert!(
+        error.message.contains("Station near Hello First 19"),
+        "{error:?}"
+    );
+    eprintln!("altered carrier answer refused: {}", error.message);
 }
 
 fn launch(target: &Path) -> (caltrain::Scratch, Ios) {
@@ -446,6 +880,63 @@ fn recovered_delivery(host: &mut Ios, seed: &str) {
     shown(host, "next", "Station near Hello First");
 }
 
+fn failed_notice_settles_calls(host: &mut Ios, _scratch: &caltrain::Scratch) {
+    use std::sync::{mpsc, Arc};
+
+    let (post, posted) = mpsc::channel();
+    host.set_carrier_wake(Some(Arc::new(move || {
+        let _ = post.send(());
+    })));
+    assert!(matches!(
+        host.record_event(Record::Open("/".into())),
+        Ok(Answered::Opened(Ok(_)))
+    ));
+    host.settle_through_release("greet").unwrap();
+    posted.recv_timeout(Duration::from_secs(3)).unwrap();
+
+    let (client, peer) = UnixStream::pair().unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let peer = std::thread::spawn(move || {
+        let mut reader = BufReader::new(peer);
+        let mut attempts = vec![];
+        loop {
+            let mut line = vec![];
+            if exact_session_host::read_reply(&mut reader, &mut line).unwrap() == 0 {
+                return attempts;
+            }
+            attempts.push(line);
+            writeln!(reader.get_mut(), "{{}}").unwrap();
+        }
+    });
+    let listener = host.stream.replace(BufReader::new(client));
+    let before = host.at;
+    let journal = host.journal.len();
+    let failure = host.carrier_notice().unwrap_err();
+    let repeated = host.carrier_notice().unwrap_err();
+    host.stream = listener;
+    let attempts = peer.join().unwrap();
+    host.set_carrier_wake(None);
+    assert_eq!(attempts.len(), 2, "one delivery and one retry");
+    assert_eq!(
+        attempts[0], attempts[1],
+        "the retry carries the same delivery"
+    );
+    assert!(
+        failure.contains("failed 1 outstanding app call"),
+        "{failure}"
+    );
+    assert!(failure.contains("invalid app-call response"), "{failure}");
+    assert_eq!(repeated, failure);
+    assert_eq!(host.at, before);
+    assert_eq!(host.journal.len(), journal);
+    assert!(
+        posted.try_recv().is_err(),
+        "a terminal failure posted another wake"
+    );
+}
+
 fn refuse_malformed_responses(host: &mut Ios, _scratch: &caltrain::Scratch) {
     use std::panic::{catch_unwind, AssertUnwindSafe};
 
@@ -527,7 +1018,7 @@ fn settle_uikit_tap(host: &mut Ios, _scratch: &caltrain::Scratch) {
 }
 
 fn adopt_pending_follow_up(host: &mut Ios, scratch: &caltrain::Scratch) {
-    use exact_session_host::{Applied, StagedStyle};
+    use exact_session_host::{Applied, HostedCalls, ReplayCheck, ReplayPoint, StagedStyle};
     use std::cell::Cell;
 
     #[cfg(debug_assertions)]
@@ -562,6 +1053,8 @@ fn adopt_pending_follow_up(host: &mut Ios, scratch: &caltrain::Scratch) {
     assert_eq!(before.calls.len(), 2);
     assert_eq!(before.calls[1].source, "nearest");
     assert_eq!(before.calls[1].settled, None);
+
+    let outstanding = host.replay_point();
 
     let edit = Record::SetStyle {
         test_id: "replace".into(),
@@ -609,4 +1102,41 @@ fn adopt_pending_follow_up(host: &mut Ios, scratch: &caltrain::Scratch) {
         "only the adopted host starts a fresh carrier"
     );
     assert_eq!(inspect(host).calls[1].settled.as_deref(), Some("answered"));
+
+    let check = || ReplayCheck {
+        reached: &|_, _| Ok(()),
+        texts: &[],
+    };
+    let settled = host.replay_point();
+    let (pid, at, candidate) = (host.pid, host.at, host.candidate_number);
+    #[cfg(debug_assertions)]
+    let starts = scratch.1.count();
+    let refused = host.reopen(outstanding, check());
+    assert!(
+        matches!(&refused, Err(message) if message.contains("checkpoint has outstanding app calls")),
+        "checkpoint taken with nearest pending: {:?}",
+        refused.err()
+    );
+    assert_eq!(
+        (host.pid, host.at, host.candidate_number),
+        (pid, at, candidate)
+    );
+    assert_eq!(host.replay_point(), settled);
+
+    let changed = ReplayPoint {
+        events: outstanding.events,
+        edits: outstanding.edits,
+        ..settled
+    };
+    let refused = host.reopen(changed, check());
+    assert!(
+        matches!(&refused, Err(message) if message.contains("unrecorded outstanding app call") && message.contains("nearest")),
+        "settled checkpoint with a leftover call in its candidate: {:?}",
+        refused.err()
+    );
+    assert_eq!((host.pid, host.at), (pid, at));
+    assert_eq!(host.replay_point(), settled);
+    shown(host, "next", "Station near Hello First");
+    #[cfg(debug_assertions)]
+    assert_eq!(scratch.1.count(), starts);
 }

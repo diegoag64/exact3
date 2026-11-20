@@ -153,7 +153,7 @@ fn why_preserves_the_publication_on_a_replay_abort() {
         "ios",
         std::sync::Arc::new(|app, dir| {
             let mut host = Ios::launch_at(app, dir)?;
-            host.seed = "abort-after-replayed-input".into();
+            host.0.seed = "abort-after-replayed-input".into();
             Ok(Box::new(host))
         }),
     );

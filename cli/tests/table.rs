@@ -47,6 +47,26 @@ fn the_reference_page_is_current() {
     );
 }
 
+#[test]
+fn the_reopen_schema_admits_scoped_text_verification() {
+    let (ops, _) = run("exact ops reopen", &[]);
+    let schema = &ops.result["operations"][0]["output_schema"];
+    for verified in [false, true] {
+        let result = serde_json::json!({
+            "checkpoint": "1.0000000000000001", "url": "/", "text_verified": verified
+        });
+        let mut errors = vec![];
+        support::check(
+            schema,
+            &schema["properties"]["result"],
+            &result,
+            "$.result",
+            &mut errors,
+        );
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+}
+
 const RECORDS_WITH_AN_EDIT: &str = r#"{
   "findings": [{
     "id": "example.rename", "class": "finding", "severity": "error", "message": "m",
