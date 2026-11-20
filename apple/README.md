@@ -212,10 +212,13 @@ names and sizes. It ignores the `LC_UUID` payload. Moving a line is fine when
 the changed bytes are in the line or column fields of Rust source-location
 records. These are 24-byte anonymous linker atoms in `__DATA_CONST,__const`
 with a rebased pointer to a Rust filename.
-With a stored digest alone, the check requires content identity. If it
-refuses, inspect the reported sections and symbols. Rebuild a separate
-control if its capture is stale, and keep optional code in link units
-selected by the plan when it adds bytes or symbols.
+Without a control, the check asserts the recorded size of every ledger
+group, section and total to the byte and prints the executable's digest
+beside the stored one. A digest that differs does not fail it: a moved line
+changes the digest and no size. If a size refuses, inspect the reported
+sections and symbols. Rebuild a separate control if its capture is stale, and
+keep optional code in link units selected by the plan when it adds bytes or
+symbols.
 
 ```sh
 cargo test -p exact-apple-tool --test ratchets current_device_products_stay_within_their_ceilings -- --ignored

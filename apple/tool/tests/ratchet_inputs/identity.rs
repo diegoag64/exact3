@@ -280,6 +280,56 @@ pub fn digest(bytes: &[u8]) -> Comparison<String> {
     ))
 }
 
+pub(super) fn check_stored(
+    app: &str,
+    bytes: &[u8],
+    baseline: &serde_json::Value,
+) -> Comparison<()> {
+    use serde::Deserialize;
+    #[derive(Deserialize)]
+    struct Stored<'a> {
+        executable_bytes: u64,
+        content_sha256: &'a str,
+        sections: BTreeMap<String, u64>,
+    }
+
+    let stored =
+        Stored::deserialize(baseline).map_err(|error| format!("{app} baseline: {error}"))?;
+    let raw = Sha256::digest(bytes);
+    let image = Image::read(bytes.to_vec())?;
+    let digest = Sha256::digest(&image.bytes);
+    eprintln!(
+        "{app}: content sha256 {digest:x}, stored {}; raw sha256 {raw:x}",
+        stored.content_sha256
+    );
+    let mut failures = Vec::new();
+    if bytes.len() as u64 > stored.executable_bytes {
+        failures.push(format!(
+            "{app}: executable {} bytes exceeds stored ceiling {} bytes",
+            bytes.len(),
+            stored.executable_bytes
+        ));
+    }
+    for (name, section) in image.sections {
+        match stored.sections.get(&name) {
+            Some(&size) if section.size > size => failures.push(format!(
+                "{app}: section {name} exceeds its {size}-byte ceiling by +{} bytes",
+                section.size - size
+            )),
+            None => failures.push(format!(
+                "{app}: unrecorded section {name} measures {} bytes",
+                section.size
+            )),
+            _ => {}
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n"))
+    }
+}
+
 pub struct Artifact<'a> {
     pub executable: &'a Path,
     pub link_map: &'a Path,

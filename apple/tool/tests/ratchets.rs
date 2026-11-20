@@ -39,6 +39,20 @@ fn device_byte_acceptance_refuses_one_extra_byte() -> Result<()> {
     }
     ratchets::check(&mut evidence)?;
     for app in ["hello", "notes"] {
+        for (group, &size) in &ledgers[app] {
+            if group == exact_apple_tool::ledger::UNOWNED || group.starts_with("resource:") {
+                continue;
+            }
+            let mut seed = evidence.clone();
+            seed[app]["ledger"][group] = (size + 1).into();
+            let residual = &mut seed[app]["ledger"][exact_apple_tool::ledger::UNOWNED];
+            *residual = (residual.as_u64().unwrap() - 1).into();
+            let error = ratchets::check(&mut seed).unwrap_err().to_string();
+            assert!(error.contains(&format!(
+                "{app} {group}: recorded {size}, measured {}, difference +1 bytes exceeds its code ceiling",
+                size + 1
+            )), "{error}");
+        }
         for field in ["executable_bytes", "bundle_bytes"] {
             let mut seed = evidence.clone();
             seed[app][field] = (seed[app][field].as_u64().unwrap() + 1).into();
@@ -96,7 +110,7 @@ fn current_device_products_stay_within_their_ceilings() -> Result<()> {
         let product: build::Product = serde_json::from_value(evidence[app].clone()).unwrap();
         let swift = product.ledger.get("swift:ExactHello").copied().unwrap_or(0);
         let was = recorded[app].get("swift:ExactHello").copied().unwrap_or(0);
-        eprintln!("{app}: executable {} bytes; Swift {swift} bytes, recorded {was}, difference {:+} bytes",product.executable_bytes,swift as i64-was as i64);
+        eprintln!("{app}: executable {} bytes, bundle {} bytes; Swift {swift} bytes, recorded {was}, difference {:+} bytes",product.executable_bytes,product.bundle_bytes,swift as i64-was as i64);
         match unchanged_feature_free_product(app, &product) {
             Ok(Some(ledger)) => {
                 main_ledgers.insert(app.to_string(), ledger);
@@ -224,8 +238,6 @@ fn unchanged_feature_free_product(
 ) -> Result<Option<exact_apple_tool::ledger::Ledger>> {
     use sha2::{Digest, Sha256};
     use std::{fs, path::Path};
-    let stored: serde_json::Value = serde_json::from_str(include_str!("images/main-products.json"))
-        .map_err(|error| error.to_string())?;
     let control = std::env::var_os("EXACT_IMAGE_MAIN_PRODUCTS")
         .map(std::fs::read_to_string)
         .transpose()
@@ -233,11 +245,17 @@ fn unchanged_feature_free_product(
         .map(|text| serde_json::from_str::<serde_json::Value>(&text))
         .transpose()
         .map_err(|error| error.to_string())?;
-    let captured = control.as_ref().and_then(|products| products.get(app));
-    let baseline = captured
-        .or_else(|| stored.get(app))
-        .ok_or_else(|| format!("{app} has no device baseline; record its product"))?;
     let bytes = fs::read(&product.executable).map_err(|e| e.to_string())?;
+    let Some(baseline) = control.as_ref().and_then(|products| products.get(app)) else {
+        let stored: serde_json::Value =
+            serde_json::from_str(include_str!("images/main-products.json"))
+                .map_err(|error| error.to_string())?;
+        let baseline = stored
+            .get(app)
+            .ok_or_else(|| format!("{app} has no device baseline; record its product"))?;
+        identity::check_stored(app, &bytes, baseline)?;
+        return Ok(None);
+    };
     let digest = identity::digest(&bytes)?;
     let recorded_bytes = baseline["executable_bytes"]
         .as_u64()
@@ -249,17 +267,6 @@ fn unchanged_feature_free_product(
         "{app}: executable {} bytes, bundle {} bytes; content sha256 {digest}, baseline {recorded_digest}; raw sha256 {:x}",
         product.executable_bytes, product.bundle_bytes, Sha256::digest(&bytes)
     );
-    if captured.is_none() {
-        if product.executable_bytes != recorded_bytes || digest != recorded_digest {
-            return Err(format!(
-                "{app} changes the stored executable ({} bytes, baseline {recorded_bytes}); compare against a separate current-main device capture with EXACT_IMAGE_MAIN_PRODUCTS",
-                product.executable_bytes
-            ).into());
-        }
-        eprintln!("{app}: content-identical to the stored device baseline (LC_UUID excluded)");
-        return Ok(None);
-    }
-
     let reference_path = |field| {
         baseline[field]
             .as_str()

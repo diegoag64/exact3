@@ -1,4 +1,4 @@
-use super::{compare, digest, word, Artifact, Image};
+use super::{check_stored, compare, digest, word, Artifact, Image};
 use std::{fs, path::Path, process::Command};
 
 const RUST: &str = r#"
@@ -202,4 +202,24 @@ fn device_release_distinguishes_locations_from_linked_code_and_data() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+
+    let image = Image::read(baseline.clone()).unwrap();
+    let sections: std::collections::BTreeMap<_, _> = image
+        .sections
+        .iter()
+        .map(|(name, section)| (name.as_str(), section.size))
+        .collect();
+    let mut stored = serde_json::json!({
+        "executable_bytes": baseline.len(),
+        "content_sha256": digest(&baseline).unwrap(),
+        "sections": sections,
+    });
+    let moved = fs::read(dir.join("moved")).unwrap();
+    check_stored("location seed", &moved, &stored).unwrap();
+    stored["sections"]["__TEXT,__text"] = (sections["__TEXT,__text"] - 1).into();
+    let error = check_stored("section seed", &moved, &stored).unwrap_err();
+    assert!(
+        error.contains("__TEXT,__text") && error.contains("+1 byte"),
+        "{error}"
+    );
 }

@@ -1,5 +1,6 @@
 # Device byte totals are ceilings: growth fails; shrinkage passes, with advice past 1%.
-# apple/ledger.toml attributes these bytes by group.
+# apple/ledger.toml attributes these bytes by group. The shared list-maximum code
+# in 03bfc8d0 changes attribution within these totals.
 # Includes the image paths and the settled navigation, clipping and border projections.
 applier_lines = 2719 # Main's Canvas applier plus viewport layout, opening refusal and frame witness.
 swift_lines = 3880 # Main's Canvas witness plus viewport fitting and first-frame readback.

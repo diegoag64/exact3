@@ -1,6 +1,7 @@
 # The image plan pays for its selected scene, loader, view and natural-size host.
 # The incoming settled presenter adds 472 measured bytes to the image product.
 # Input-free construction excludes the scroll and clock roots.
+# The shared list-maximum code in 03bfc8d0 fits inside both recorded totals.
 [images]
 executable_bytes = 4612792 # 2831c737 resolves CSS logical insets from inherited direction.
 bundle_bytes = 4617895 # The 2831c737 logical-inset page and 5,103 resource bytes.
