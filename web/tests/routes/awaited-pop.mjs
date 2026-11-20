@@ -307,13 +307,13 @@ async function keptHistoryWork(page, size, mode) {
     };
     try {
       return {edits:[edit('password','private'),edit('ordinary','kept'),edit('ordinary','kept')],
-        slots:navigation.currentEntry.getState().visitState.length,calls:matrix.calls.length-calls};
+        kept:Object.hasOwn(navigation.currentEntry.getState(), 'kept'),calls:matrix.calls.length-calls};
     }finally{navigation.updateCurrentEntry=native;}
   })()`);
-  console.info('HISTORY_KEPT_WORK',JSON.stringify({mode,...work}));
-  assert.deepEqual([work.slots,work.calls],[size,0]);
+  console.info('HISTORY_KEPT_WORK',JSON.stringify({mode,size,...work}));
+  assert.deepEqual([work.kept,work.calls],[false,0]);
   assert.deepEqual(work.edits.map(e=>e.value),['private','kept','kept']);
-  assert.deepEqual(work.edits.map(e=>e.records),[0,1,0],'only changed eligible kept values write history');
+  assert.deepEqual(work.edits.map(e=>e.records),[0,0,0],'root slots write no history');
   assert.deepEqual(await page.evaluate('matrix.errors'),[]);
 }
 
@@ -329,9 +329,9 @@ async function supersededDraft(page) {
   await click('to-b');
   await page.evaluate('matrix.deliver(1)');
   const read = () => page.evaluate(`[location.pathname,matrix.text('value')]`);
-  assert.deepEqual(await read(),['/items/b','1'],'the retained visit receives its edit');
+  assert.deepEqual(await read(),['/items/b','1'],'the root edit survives a superseded traversal');
   await page.reload();
-  assert.deepEqual(await read(),['/items/b','1'],'reload restores the superseded edit');
+  assert.deepEqual(await read(),['/items/b','0'],'reload initializes the root slot');
 }
 
 async function receiptPresentation(page, kind, {frame}, mode) {
@@ -377,7 +377,7 @@ async function receiptPresentation(page, kind, {frame}, mode) {
 async function receiptScalar(page, kind, {frame}) {
   const click = id => page.evaluate(`matrix.node(${JSON.stringify(id)}).click()`);
   const read = () => page.evaluate(`[location.pathname,matrix.text('route'),matrix.text('value'),
-    navigation.currentEntry.getState()?.visitState?.[0]]`);
+    Object.hasOwn(navigation.currentEntry.getState(), 'visitState')||Object.hasOwn(navigation.currentEntry.getState(), 'kept')]`);
   await click('next');
   await click('increment');
   await click('third');
@@ -386,14 +386,15 @@ async function receiptScalar(page, kind, {frame}) {
   await click('increment');
   await click(kind);
   await click('increment');
-  const expected = kind === 'third' ? ['/items/c','/items/c','1',1] : ['/items/d','/items/d','3',3];
-  assert.deepEqual(await read(), expected, 'the accepted visit holds its own edit');
+  const url = kind === 'third' ? '/items/c' : '/items/d';
+  const expected = [url,url,'3',false];
+  assert.deepEqual(await read(), expected, 'accepted turns update the document root value');
   assert.equal(await page.evaluate('matrix.deliver()'), true);
   await frame(page);
-  assert.deepEqual(await read(), expected, 'the receipt stamps eligible kept values on the accepted entry');
+  assert.deepEqual(await read(), expected, 'the corrective receipt preserves the root value and stamps no values');
   await page.reload();
   await frame(page);
-  assert.deepEqual(await read(), expected, 'reload restores the post-navigation edit');
+  assert.deepEqual(await read(), [url,url,'0',false], 'reload starts the root value from its declaration');
   assert.deepEqual(await page.evaluate('matrix.errors'), []);
 }
 
@@ -444,7 +445,7 @@ async function compoundStamp(page) {
   await page.evaluate("matrix.changeArray=true; matrix.node('increment').click()");
   assert.equal(await page.evaluate("matrix.text('value')"),'7','the ordinary turn presents the in-place edit');
   await page.reload();
-  assert.equal(await page.evaluate("matrix.text('value')"),'7','reload restores the in-place edit');
+  assert.notEqual(await page.evaluate("matrix.text('value')"),'7','reload initializes the compound root slot');
 }
 
 async function entryRecordWork(page, size, scroll, mode) {
@@ -511,7 +512,7 @@ export function awaitedPopTests(test,run,mode,helpers,deadline) {
     ['ready',true,'focus,focusVisit:', 'focus:[],focusVisit:',
       'departure records focus and scroll together before stamping the new entry'],
     ['window',false,'current=()=>record??=readRecord()',
-      'current=()=>record=readRecord()',
+      'current=()=>readRecord()',
       'Back shares its decoded entry records'],
   ]) {
     test(`history commits entry record seed ${fixture}/${mode}`,async()=>{
@@ -591,18 +592,19 @@ export function awaitedPopTests(test,run,mode,helpers,deadline) {
   test(`history commits superseded scalar draft/${mode}`,
     ()=>run(({page})=>supersededDraft(page),mode,{fixture:'scalar-pop'}),deadline);
   test(`history commits superseded scalar draft seed/${mode}`,async()=>{
-    const seed = html => once(html,'routeDrafts.set(top,routeValues());','');
+    const seed = html => once(html,/routeRestore\(\);\s*\}\);/, 'turn(()=>write(0,0));routeRestore();});');
     await assert.rejects(()=>run(({page})=>supersededDraft(page),mode,{fixture:'scalar-pop',seed}),
-      error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]==='the retained visit receives its edit');
+      error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]==='the root edit survives a superseded traversal');
   },deadline);
   const compound = html => once(html,'function turn(body){',
     'function turn(body){if(matrix.changeArray){matrix.changeArray=false;read().find(Array.isArray)[0]=7;}');
   test(`history commits compound stamp/${mode}`,
     ()=>run(({page})=>compoundStamp(page),mode,{fixture:'scalar-object',seed:compound}),deadline);
   test(`history commits compound stamp seed/${mode}`,async()=>{
-    const seed = html => once(compound(html),"(v===null||typeof v!=='object')&&Object.is(v,current().visitState[i])","v&&typeof v==='object'||Object.is(v,current().visitState[i])");
+    const seed = html => once(compound(html),'adopt(r,view());',
+      "if(performance.getEntriesByType('navigation')[0].type==='reload')read().find(Array.isArray)[0]=7;adopt(r,view());");
     await assert.rejects(()=>run(({page})=>compoundStamp(page),mode,{fixture:'scalar-object',seed}),
-      error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]==='reload restores the in-place edit');
+      error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]==='reload initializes the compound root slot');
   },deadline);
   for (const [fixture,size] of [['ready',24],['many',192],['window',24],['window-many',192]]) {
     test(`history commits draft writes ${fixture}/${mode}`,()=>run(({page})=>draftHistoryWork(page,size,mode),mode,{fixture}),deadline);
@@ -611,7 +613,7 @@ export function awaitedPopTests(test,run,mode,helpers,deadline) {
     test(`history commits draft writes ${fixture}/${mode}`,()=>run(({page})=>keptHistoryWork(page,size,mode),mode,{fixture}),deadline);
   }
   test(`history commits draft writes seed/${mode}`,async()=>{
-    const seed = html => once(html,"if(!url&&published&&current().router===nav&&!('visitState' in current()))return;",'');
+    const seed = html => once(html,'if(!url&&published&&current().router===nav)return;','');
     await assert.rejects(()=>run(({page})=>draftHistoryWork(page,24,mode),mode,{seed}),
       error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]==='unrelated draft turn writes no history');
   },deadline);

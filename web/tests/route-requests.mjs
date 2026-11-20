@@ -370,7 +370,6 @@ async function regression(browser, origin, profile, mode, kind) {
     requestHeaders = [];
     responseCounts.clear();
     if (kind === 'persisted') cacheReply = Promise.withResolvers();
-    const before = dataRequests(page).length;
     if (kind.endsWith('-fetch') || kind === 'persisted') {
       const transport = {
         'missing-fetch': 'undefined',

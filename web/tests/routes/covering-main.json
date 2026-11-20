@@ -21,12 +21,12 @@
       }
     },
     "script": [
-      50199,
-      13075
+      52401,
+      13705
     ],
-    "reason": "+66 Brotli guards the corrective write and carries pending arrival work through the stamped entry."
+    "reason": "+630 Brotli bytes keep visit ids unique within a scope and let Forward redo a visit with its own kept rows."
   },
-  "stack-0 release /": "4407573fb405e683d78afc3443f43a2c65cebcdb682551e52e1ed2757a8d635a",
+  "stack-0 release /": "095e6436d2da8b4c3a3bfc3206b6aee0de8dfe773213e6b5e30580951b864c51",
   "stack-2 release /detail/a/more": {
     "style": {
       "visit-home": {
@@ -55,10 +55,10 @@
       }
     },
     "script": [
-      54146,
-      13768
+      56605,
+      14476
     ],
-    "reason": "+68 Brotli guards the corrective write and carries pending arrival work through the stamped entry."
+    "reason": "+708 Brotli bytes keep visit ids unique within a scope and let Forward redo a visit with its own kept rows."
   },
   "stack-0 development /detail/a/more": {
     "style": {
@@ -82,11 +82,12 @@
       }
     },
     "script": [
-      88774,
-      20886
-    ]
+      91094,
+      21542
+    ],
+    "reason": "+656 Brotli bytes keep visit ids unique within a scope and let Forward redo a visit with its own kept rows."
   },
-  "stack-0 development /": "11dcddad66a134dd82aba90f66e8f27f23e135d4ad561111136bbb47b98a7bd9",
+  "stack-0 development /": "a2f8b3a01352776d42a952090890e9154e9d7ab528eedd796444caa39fc4be57",
   "stack-2 development /detail/a/more": {
     "style": {
       "visit-home": {
@@ -115,18 +116,19 @@
       }
     },
     "script": [
-      94161,
-      21635
-    ]
+      96738,
+      22321
+    ],
+    "reason": "+686 Brotli bytes keep visit ids unique within a scope and let Forward redo a visit with its own kept rows."
   },
   "literal release /detail": "1581701c4e4dd0a0a710e7408b5d6e68f71085da3c59293d404e121a2e844b87",
   "literal release /missing": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265",
   "navigate release /detail": "ace6284c01e09cdc7df8957ec7f471c3133fc03b276a0b887be35c5b2d1f03af",
   "empty release /detail": "28cd9a5b6945b1ef864f9bea8b44f2ad52dfcab068c7f07ae93eab67eda89293",
-  "scalar release /detail": "30756af4dc25888ba795069cad3becb0b5a01a29249966d0910453f8f0db0466",
-  "literal development /detail": "03bc7ba59c103fbac3d238f691654986bfd3f96ca342099ed4c5f11f55b87774",
+  "scalar release /detail": "4ee6040bcad33cea78e26e7ff30bc4b1c0fb30a21c0d18acaec395618e76a119",
+  "literal development /detail": "ce379db9d476347b78e4ef4bcf1e83dc7fb0957e754b699c001a068f6a0f780d",
   "literal development /missing": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265",
-  "navigate development /detail": "d0a816709718c51d0021d57575eabbd2a809b9a2762cb2494424a4c4b185dc2d",
+  "navigate development /detail": "56f4d27f4eda8cbe08b98746254611519257d17dac2a650a99ebd7b97e9b627f",
   "awaited release /detail/a/more": {
     "cold": {
       "inert": true,

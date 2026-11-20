@@ -304,7 +304,7 @@ export function historyTests({test,tab}){
  },120000);
 
  test('routed history rejects a mismatched selected tab',async()=>{
-  try{await assert.rejects(()=>run(histories,s=>once(s,'out.tab=arrival.tab;','out.tab=out.tabs[0][0];')),e=>e.code==='ERR_ASSERTION'&&e.actual?.tab!==e.expected?.tab);console.info('HISTORY_SEED_REFUSED=selected tab')}finally{if(temp){rmSync(temp,{recursive:true,force:true});temp=sites=null}}
+  try{await assert.rejects(()=>run(histories,s=>once(s,'if(tab)out.tab=tab[0];','if(tab)out.tab=out.tabs[0][0];')),e=>e.code==='ERR_ASSERTION'&&e.actual?.tab!==e.expected?.tab);console.info('HISTORY_SEED_REFUSED=selected tab')}finally{if(temp){rmSync(temp,{recursive:true,force:true});temp=sites=null}}
  },120000);
  async function focus(p){
   await click(p,'tab-search');await click(p,'push-product');await p.evaluate(`const id='push-collection';(${active}).focus({preventScroll:true})`);await traverse(p,-1);
@@ -313,7 +313,19 @@ export function historyTests({test,tab}){
   assert.deepEqual(await p.evaluate('({id:document.activeElement.dataset.testid,text:document.activeElement.textContent})'),{id:'heading',text:'search'},'missing opener falls back to route heading');
  }
  acceptance('focus',focus);
- async function globalFocus(p){await click(p,'push-product');await p.evaluate(`document.querySelector('[data-testid=global-3]').focus({preventScroll:true})`);await traverse(p,-1);await traverse(p,1);assert.equal(await p.evaluate('document.activeElement.dataset.testid'),'global-3','a global row key is independent of a recreated route visit')}
+ async function globalFocus(p){
+  await click(p,'push-product');
+  const id=await p.evaluate(`(()=>{
+    document.querySelector('[data-testid=global-3]').focus({preventScroll:true});
+    const state=navigation.currentEntry.getState();
+    state.router.stack[0]=null;
+    navigation.updateCurrentEntry({state});
+    return state.router.stack.at(-1)[0];
+  })()`);
+  await traverse(p,-1);await traverse(p,1);
+  assert.notEqual(await p.evaluate('navigation.currentEntry.getState().router.stack.at(-1)[0]'),id,'unreadable ancestors use a new visit');
+  assert.equal(await p.evaluate('document.activeElement.dataset.testid'),'global-3','a global row key is independent of a recreated route visit');
+ }
  acceptance('global-focus',globalFocus);
  acceptance('global-focus release',globalFocus,'release');
  test('routed history focus refuses missing restoration and hidden targets',async()=>{
@@ -325,7 +337,8 @@ export function historyTests({test,tab}){
     await p.evaluate(`(()=>{const n=[...document.querySelectorAll('[data-testid=heading],[data-testid$=-title]')].find(n=>n.textContent==='search').parentElement.querySelector('[data-testid=push-product]');n.setAttribute('${attribute}','true')})()`);
     await traverse(p,-1);assert.equal(await p.evaluate('document.activeElement.dataset.testid'),'heading','hidden opener gets heading');
    });
-   await assert.rejects(()=>run(globalFocus,s=>once(once(s,'frame!==null&&visit!==undefined','visit!==undefined'),'p[0]===frame&&','')),e=>e.code==='ERR_ASSERTION');
+   await assert.rejects(()=>run(globalFocus,s=>once(once(s,'frame!==null&&visit!==undefined','visit!==undefined'),'p[0]===frame&&','')),
+    e=>e.code==='ERR_ASSERTION'&&e.message.startsWith('a global row key is independent'));
    await run(focus,s=>s,'release');console.info('HISTORY_SEED_REFUSED=focus restoration');
   }finally{if(temp){rmSync(temp,{recursive:true,force:true});temp=sites=null}}
  },120000);

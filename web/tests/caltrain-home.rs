@@ -12,6 +12,9 @@ mod timetable;
 use exact_kernel::{Kernel, PropId};
 use exact_runner::{ControlValue, Event, Runner};
 use serde_json::{json, Value};
+
+#[path = "support/script_bytes.rs"]
+mod script_bytes;
 use std::{fs, path::Path};
 
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
@@ -575,6 +578,31 @@ fn home_publication_and_runner_trace() {
                     "{mode}: expected one drawer artifact, found {}",
                     module.len()
                 ));
+            }
+            if !trial && !development {
+                let mut scripts = limits
+                    .get("release-scripts")
+                    .and_then(toml::Value::as_table)
+                    .cloned()
+                    .unwrap_or_default();
+                for file in files
+                    .iter()
+                    .filter_map(|file| file["file"].as_str())
+                    .filter(|file| file.ends_with(".html"))
+                {
+                    let sizes = script_bytes::inline_script_sizes(&work.join(&mode).join(file));
+                    if let Some(ceiling) = scripts.remove(file) {
+                        let ceiling: Vec<u64> = ceiling.try_into().unwrap();
+                        failures.extend(script_bytes::script_failures(file, &sizes, &ceiling));
+                    } else if !sizes.is_empty() {
+                        failures.push(format!("{file}: release scripts {sizes:?} have no ceiling"));
+                    }
+                }
+                failures.extend(
+                    scripts
+                        .keys()
+                        .map(|file| format!("{file}: script ceiling has no publication")),
+                );
             }
             if !trial {
                 failures.extend(
@@ -1245,16 +1273,16 @@ component App
 }
 
 #[test]
-fn root_color_refuses_an_option_restored_by_the_browser_visit() {
-    check_browser_restored_root_color("c", false);
+fn root_color_publishes_the_option_from_document_state() {
+    check_document_root_color("c", "#05081aff");
 }
 
 #[test]
-fn root_color_publishes_literal_arms_for_an_option_restored_by_the_browser_visit() {
-    check_browser_restored_root_color(r#""black""#, true);
+fn root_color_publishes_literal_arms_for_an_option_in_document_state() {
+    check_document_root_color(r#""black""#, "#000000ff");
 }
 
-fn check_browser_restored_root_color(some_arm: &str, publishes: bool) {
+fn check_document_root_color(some_arm: &str, color: &str) {
     let work = tempfile::tempdir().unwrap();
     fs::write(
         work.path().join("app.json"),
@@ -1293,22 +1321,12 @@ component App
             development,
             fragment: None,
         });
-        if publishes {
-            assert_eq!(result.exit_code, 0, "{:?}", result.findings);
-            let html = fs::read_to_string(out.join("index.html")).unwrap();
-            assert!(html.contains("style=\"background-color:#000000ff;\""));
-            assert!(html.contains("background-color:#ffffffff;"));
-            continue;
-        }
-        assert_ne!(result.exit_code, 0, "browser-restored root color published");
-        assert!(
-            result.findings.iter().any(|finding| finding
-                .message
-                .contains("root background option can be restored by a browser visit")),
-            "{:?}",
-            result.findings
-        );
-        assert!(!out.exists());
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        let html = fs::read_to_string(out.join("index.html")).unwrap();
+        assert!(html.contains(&format!("style=\"background-color:{color};\"")));
+        assert!(html.contains("background-color:#ffffffff;"));
+        assert!(!html.contains("visitState:"));
+        assert!(!html.contains("function keptCopy()"));
     }
 }
 

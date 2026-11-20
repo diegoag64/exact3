@@ -1,6 +1,7 @@
 # A live visit can focus its header or container after the browser resolves autofocus.
 # Visit-owned scalar state lives in browser entry state, with no page history cache.
 [routed_state]
+# The document owns the root slots and entries carry no values.
 # Scoped entry reads retain unrelated state and reset incompatible scroller positions.
 # The scope's publication check keeps incompatible history records out of the session.
 # Cold ancestors bind their declared captures and literal tables omit capture helpers.
@@ -14,10 +15,10 @@
 # This costs 96 raw bytes and 28 document / 26 script Brotli bytes.
 # The route session releases refused requests and consumes superseded receipts.
 # A guarded corrective receipt carries pending arrival work through one shared entry. +176 raw bytes.
-raw = 29130
+raw = 28859
 # A guarded corrective receipt carries pending arrival work through one shared entry. +49 Brotli bytes.
-brotli = 8505
+brotli = 8433
 # A guarded corrective receipt carries pending arrival work through one shared entry. +176 raw bytes.
-script = 27948
+script = 27677
 # A guarded corrective receipt carries pending arrival work through one shared entry. +48 Brotli bytes.
-script_brotli = 8270
+script_brotli = 8192

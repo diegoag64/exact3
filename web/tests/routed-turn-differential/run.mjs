@@ -7,6 +7,7 @@ import { awaitedPrefixes, identical, groupedFindings, pinnedFindings, selectedSe
 import { compare, rebuildDifferences } from './compare.mjs';
 import { drive, site } from './browser.mjs';
 import { contract, defaultSeeds, fixtures, height, initial, modes, reply, schedules, width } from './generate.mjs';
+import { apply as routeEvent, topOf, world } from '../routes/model/session.mjs';
 import awaited from './awaited.json';
 
 const operations = trace => trace.steps.map(s => s.id ?? s.op);
@@ -45,7 +46,7 @@ export async function browserReload(mode) {
     const traces = await drive(browser,host,jobs);
     assert.deepEqual([...checks(traces),...host.failures],[]);
     assert.equal(complete(traces,jobs).length,jobs.length,'each published journey reaches its final checkpoint');
-    const noAppRecord = bytes => assert.equal(bytes,0,'history writes zero app checkpoint bytes');
+    const noAppRecord = bytes => assert.equal(bytes,0,'history writes only route metadata and eligible own slots');
     for (const [index,{fixture,frames:[before,typed,opened,reloaded]}] of traces.slice(0,typing.length).entries()) {
       const {attribute,value} = sensitive[index];
       assert.equal(before.field?.[attribute],value,fixture+' publishes the declared field');
@@ -76,8 +77,8 @@ export async function browserReload(mode) {
 
     const probes = sensitive.filter(f=>f.scroller === false && f.attribute === 'type').map(f=>({
       ...job(f,'seed:app-history-write',[type,act('open')]),fault:'app-history-write',
-      mutate:html=>once(html,'writeRecord({scope:routeScope,router:nav})',
-        'writeRecord({scope:routeScope,router:nav,accepted:JSON.stringify(read())})'),
+      mutate:html=>once(html,'writeRecord({scope:routeScope,router:nav',
+        'writeRecord({scope:routeScope,router:nav,accepted:JSON.stringify(read())'),
     }));
     const seeded = await drive(browser,host,probes);
     assert.deepEqual([...checks(seeded),...host.failures],[]);
@@ -87,7 +88,7 @@ export async function browserReload(mode) {
       assert.equal(opened.url,'/detail/a','the seeded document opens a new entry');
       const bytes = opened.appBytes-before.appBytes;
       assert.throws(()=>noAppRecord(bytes),error=>error.code==='ERR_ASSERTION' && error.actual>0
-        && error.message.startsWith('history writes zero app checkpoint bytes'));
+        && error.message.startsWith('history writes only route metadata and eligible own slots'));
       console.info('RELOAD_SEED',JSON.stringify({mode,fixture,appBytes:bytes}));
     }
     console.info('BROWSER_RELOAD',JSON.stringify({mode,traces:traces.length,checkpoints:total(traces,'frames'),
@@ -123,6 +124,50 @@ function checks(traces) {
 
 function complete(traces, jobs) {
   return traces.filter((trace,i) => trace.frames.length === jobs[i].steps.length + 1);
+}
+
+function browserRouteAnswers(fixture, trace, frames) {
+  if (!fixture.trees) return frames;
+  const routes = fixture.trees.flatMap(tree => [
+    [tree.name, tree.root],
+    [tree.detailName, tree.detail.replace(/\/[ab]$/, '/:id'), tree.name],
+    [tree.leafName, tree.leaf.replace(/\/[ab]\//, '/:id/'), tree.detailName],
+  ]);
+  const next = new Map(fixture.trees.flatMap(tree => [
+    [tree.name, tree.detail], [tree.detailName, tree.leaf],
+  ]));
+  const ownSlots = !fixture.retired;
+  const session = world({routes, ownInitial:ownSlots ? {draft:initial.own} : {}});
+  routeEvent(session, ['cold', trace.entry]);
+  return frames.map((answer, index) => {
+    const step = trace.steps[index - 1];
+    const top = topOf(session.s.nav);
+    let event;
+    if (step?.op === 'reload') event = ['reload'];
+    if (step?.op === 'browser-back') event = ['traverse', -1];
+    if (step?.op === 'browser-forward') event = ['traverse', 1];
+    if (step?.op === 'press' && answer.accepted) {
+      if (step.id === 'open') event = ['push', next.get(top.route) ?? top.url];
+      else if (step.id === 'back') event = ['back'];
+      else if (step.id.startsWith('tab-')) event = ['select', step.id.slice(4)];
+      else if (step.id === 'touch' && ownSlots) event = ['draft', 1 - session.s.locals[top.id].draft];
+    }
+    if (event) routeEvent(session, event);
+
+    const {tab,tabs,next:counter} = session.s.nav;
+    const router = {tab,next:counter,tabs:tabs.map(({name,stack}) => [name, stack.map(visit => [
+      visit.id,visit.route,visit.url,visit.tab,Object.values(session.T.match(visit.url).params),'',
+    ])])};
+    if (!ownSlots || !Object.hasOwn(answer.state, 'own')) return {...answer,router};
+    const own = session.s.locals[topOf(session.s.nav).id].draft;
+    const label = answer.nodes['visit-label'].text;
+    const suffix = ': ' + answer.state.own;
+    assert.ok(label.endsWith(suffix), 'the runner renders the fixture’s own slot in its visit label');
+    return {...answer,router,state:{...answer.state,own},nodes:{...answer.nodes,
+      'state-own':{...answer.nodes['state-own'],text:String(own)},
+      'visit-label':{...answer.nodes['visit-label'],text:label.slice(0, -suffix.length) + ': ' + own},
+    }};
+  });
 }
 
 async function rebuild(root, host, browser, fixtures, traces, answers) {
@@ -294,7 +339,9 @@ export async function run({generated, seeds, report, seededJobs = [], verifySeed
     if (answers.length !== intact.length || answers.some((frames,i)=>frames.length !== intact[i].frames.length)) {
       throw Error('The runner did not replay every browser checkpoint');
     }
-    const normal = intact.flatMap((trace,i)=>trace.diagnosticTrial || trace.mutateRead ? [] : [{trace,frames:answers[i]}]);
+    const normal = intact.flatMap((trace,i)=>trace.diagnosticTrial || trace.mutateRead ? [] : [
+      {trace,frames:browserRouteAnswers(pages.find(f=>f.id===trace.fixture),trace,answers[i])},
+    ]);
     const work = workEvidence(pages,normal,intact.filter(t=>t.mutateRead),problems);
     const traces = normal.map(row=>row.trace), expected = normal.map(row=>row.frames);
     const comparison = normal.flatMap(({trace,frames})=>[...compare(trace,frames)]);

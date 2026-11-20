@@ -313,7 +313,8 @@ async function run(browser, engine, tree, root, profile, walk, controlled) {
       assert.deepEqual(errors, expected[2], walk.name + ' reports its expected page errors');
       if (walk.name === 'focus changed before held replacement arrives')
         assert.equal(focus, tree === 'main' ? 'edit1' : 'edit2', 'the replacement leaves the chosen control focused');
-      if (walk.name === 'silent push edit then reload') assert.equal(value, '7', 'reload presents the retained edit');
+      if (walk.name === 'silent push edit then reload')
+        assert.equal(value, tree === 'main' ? '7' : '0', 'reload presents the expected root value');
       if (walk.redirect) {
         assert.ok(trace.some(step => step.view === '/x'), 'the real timer shows the redirected visit');
         assert.equal(events.filter(([kind, type, url]) =>
@@ -333,7 +334,7 @@ async function run(browser, engine, tree, root, profile, walk, controlled) {
     if (walk.name === 'Back returns to a kept edit on a discarded entry') {
       const settled = trace.at(-1);
       assert.deepEqual([settled.address, settled.view, settled.value, errors],
-        ['/x','/x',tree === 'main' ? '7' : '0',[]], 'Back reaches /x and exposes its retained value');
+        ['/x','/x','7',[]], 'Back reaches /x and exposes its retained value');
       assert.deepEqual(settled.entries, (tree === 'main' ? ['/','/x','/b','/x','/y'] : ['/','/a','/x'])
         .map(url => [url,url]), 'the Forward entries show whether the edit’s record survived');
     }

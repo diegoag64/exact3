@@ -4,6 +4,7 @@
 # +14 raw and +2 Brotli over the row (+6 over 346) bind the default clock's setTimeout and
 # clearTimeout, which throw when called as methods of another object.
 [clock]
+# Scoped redo and corrective receipts compose with document-owned roots.
 # Scoped entry reads retain unrelated state and reset incompatible scroller positions.
 # Cold ancestors bind their declared captures and literal tables omit capture helpers.
 # Cold route frames share parameter binding and pathname construction with URL matching.
@@ -11,10 +12,10 @@
 # +14 raw / +3 Brotli: the bound default clock.
 # The routed clock fixture includes the publication scope check.
 # A guarded corrective receipt carries pending arrival work through one shared entry. +176 raw bytes.
-raw = 23934
+raw = 24490
 # The routed deadline fixture releases failed traversal requests and consumes superseded receipts.
 # A guarded corrective receipt carries pending arrival work through one shared entry. +46 Brotli bytes.
-brotli = 7630
+brotli = 7779
 helper_lines = 4
 helper_raw = 595
 helper_brotli = 352

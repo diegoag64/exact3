@@ -11,14 +11,19 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { Node } from '../../saves-hostless.mjs';
-import { world, apply, see, topOf, TODAY, RULE, SCALAR_SCHEMA } from './session.mjs';
+import { world, apply, run, see, topOf, TODAY, RULE, SAME, GO, FORM, SCALAR_SCHEMA } from './session.mjs';
 import { once } from '../../support/differential.mjs';
-import { privateDraft, sequences, SHOP, TABS } from './sequences.mjs';
+import { privateDraft, sequences, SHOP, TABS, WORDS, TRIPS, AWAY, redoScalar, redoDraft, savedDraft, savedDraftEvents, forwardJumpEvents } from './sequences.mjs';
 import { delivery, deliveryFixtures } from './delivery.mjs';
 
 const here = import.meta.dirname, repo = resolve(here, '../../../..');
 const ROWS = [['home', '/'], ['other', '/other'], ['a', '/a', 'home'], ['b', '/b', 'home'], ['more', '/a/more', 'a']];
 const SCALAR = ROWS.filter((r) => r[0] !== 'other');
+const tripSchema = { ...SCALAR_SCHEMA, trip: 'live' };
+const wrongTripSchema = { ...SCALAR_SCHEMA, trip: 'wrong-tab' };
+const tripMoves = new Map(TRIPS.filter(([op]) => !['link', 'reload', 'traverse'].includes(op))
+  .map((event, i) => [JSON.stringify(event), 'trip' + i]));
+
 
 const awaiting = {
   "swallowed receipt": [
@@ -63,7 +68,33 @@ const awaiting = {
     6
   ]
 };
+// First Forward at which URL resolution differs from redoing the entry.
+const redoWitnesses = {
+  "forward to a pushed visit stays above the leaf it was pushed from": 3,
+  "replaying tab returns shows one visit of a screen, not one per entry": 23,
+  "forward to a link that returned to a screen returns to it again": 5,
+  "forward to an entry an app Back rewrote adds no visit": 7,
+  "a second step forward, to a second visit of an address, keeps the step between": 5,
+  "forward to a second visit of another tab's address stays in its tab, above the step": 5,
+  "each of three pushes keeps its id through Back, Back, Forward, Forward": 6,
+  "pushes keep their ids after their tab is deselected and reselected": 8,
+  "a document started on a later entry redoes older visits below its counter": 6,
+  "Forward after reload redoes the push in the new document": 5,
+  "a start in a mixed history leaves the foreign counter out of its scope": 43,
+  "Forward to an entry whose visit was replaced to the address beneath it returns that visit, above the one beneath": 6,
+  "two steps back and two forward keep the leaf a push was made above": 5,
+  "a jump onto a push entry whose address a replaced visit now has: redo loses a screen from app Back": 3,
+  "typing after Forward to a second visit of an address is kept only where Forward returned to the first": 5,
+  "scalar: two entries of one visit agree on its newest values across a new document": 7,
+  "a different toolbar arrival forgets a dropped request": 5,
+  "scalar: a turn made while a requested Back is awaited leaves the departing entry its values": 10,
+  "expanded: Forward recreates a retired visit with its recorded slot": 4,
+  "Forward to a recreated visit moves only that visit's own keys": 5,
+  "Forward to a recreated visit returns focus inside the new visit": 5,
+};
 const comparable = sequences.filter(([, , events]) => !events.some(([kind]) => kind === 'edit'));
+const fixtureSchema = (form, schema, options) => schema ??
+  (form === 'expanded' && Object.hasOwn(options.ownInitial ?? {}, 'draft') ? redoDraft : SCALAR_SCHEMA);
 const scalarWitnesses = sequences.filter((row) => row[5]);
 const actionKey = ([kind, a, b]) => kind === 'set' ? kind + ':' + a + ':' + b : kind + ':' + a;
 const scalarActions = new Map([...scalarWitnesses.map(([, , events]) => events), privateDraft.events].flatMap((events) => events
@@ -73,25 +104,31 @@ const scalarActions = new Map([...scalarWitnesses.map(([, , events]) => events),
     return [actionKey(event), kind === 'set' ? a + ' = ' + JSON.stringify(b) : `nav = ${kind}(nav, ${JSON.stringify(a)})`];
   })));
 const scalarButtons = [...scalarActions.keys()];
+const scalarWitnessSchema = {...SCALAR_SCHEMA, scalarWitness:true};
+const sensitiveDraft = {...redoDraft, privateDraft:true};
 const fixtures = new Map();
 function fixture(rows, form, schema = SCALAR_SCHEMA, scroll = false) {
   const key = JSON.stringify([rows, form, schema, scroll]);
-  if (!fixtures.has(key)) fixtures.set(key, { rows, form, schema, scroll, id: String(fixtures.size) });
+  if (!fixtures.has(key)) fixtures.set(key, { rows, form, schema, scroll, id: schema.scalarWitness ? 'scalar-witness' : schema.journey === 'scalar' ? 'scalar-route' : schema.trip ? 'trip-' + schema.trip : schema.journey === 'draft' ? 'kept-' + fixtures.size : rows.length === 1 ? 'one-route-' + fixtures.size : String(fixtures.size) });
   return fixtures.get(key);
 }
-for (const [, { routes, form = 'expanded', schema }, events] of comparable) {
-  fixture(routes, form, schema);
+for (const [, options, events] of comparable) {
+  const {routes, form = 'expanded', schema} = options;
+  fixture(routes, form, fixtureSchema(form, schema, options));
   for (const [kind, rows, published] of events) if (kind === 'publish') fixture(rows, form, published);
 }
 fixture(ROWS, 'expanded');
+for (const schema of [tripSchema, wrongTripSchema]) fixture(WORDS, 'expanded', schema);
 fixture(SCALAR, 'scalar');
+fixture(SHOP, 'scalar', scalarWitnessSchema);
+fixture(SHOP, 'expanded', savedDraft);
+fixture(SHOP, 'expanded', sensitiveDraft);
 const SINGLE = [['home', '/']];
 fixture(SINGLE, 'scalar');
 fixture(TABS, 'expanded', undefined, true);
-fixtures.set('scalar-witness', { rows: SHOP, form: 'scalar', schema: SCALAR_SCHEMA, id: 'scalar-witness' });
 
 // ---- A fixture for a table. The expanded form selects tabs and Back; the scalar form has neither.
-function contract(rows, form, schema, scroll, actions) {
+export function contract(rows, form, schema, scroll) {
   const lines = ['routes nav'];
   const under = (parent, depth) => {
     for (const [name, pattern, p = null] of rows) {
@@ -103,26 +140,80 @@ function contract(rows, form, schema, scroll, actions) {
   under(null, 1);
   const expanded = form !== 'scalar';
   const initialize = {number:'0',string:'""'};
+  const {journey, trip, savedJourney} = schema;
+  const oneAddress = rows.length === 1;
+  const savedActions = savedJourney ? [
+    ['saveRoot','savedRoot = nav'], ['saveA','savedA = nav'],
+    ['savedPushB','nav = push(savedRoot, "/b")'], ['restoreA','nav = savedA'],
+  ] : [];
+  const actions = schema.scalarWitness ? [...scalarActions.values()] : [];
+  const moves = { pushA: ['push', '/a'], pushB: ['push', '/b'],
+    ...(journey === 'scalar' && { pushX: ['push', '/x'], pushC: ['push', '/c'],
+      toA: ['go', '/a'], toRoot: ['go', '/'] }) };
+  for (const [name, [, path]] of Object.entries(moves))
+    if (!rows.some(([, url]) => url === path)) delete moves[name];
   const excluded = (schema.exclusions ?? []).map(i => schema.roots[i][0]);
   return [...lines, '', 'component Fixture',
     ...schema.roots.map(([name,type]) => `  state ${name} = ${initialize[type]}`),
-    ...excluded.flatMap(name => [`  action edit_${name}(value: string)`, `    ${name} = value`]),
+    ...(savedJourney ? ['  state savedRoot = nav', '  state savedA = nav'] : []),
+    ...savedActions.flatMap(([name,body]) => [`  action ${name}`, `    ${body}`]),
     ...(actions.length ? ['  state secret = ""', '  action editSecret(value: string)', '    secret = value'] : []),
-    ...(expanded ? ['  action pick(name: string)', '    nav = select(nav, name)'] : []),
-    '  action bump', '    count = count + 1', '  action idle', '    count = count',
     ...actions.flatMap((body, i) => [`  action witness${i}`, '    ' + body]),
-    '  view', actions.length ? '    main' : '    main navigationKey=`${top(nav).id}`',
+    ...excluded.flatMap(name => [`  action edit_${name}(value: string)`, `    ${name} = value`]),
+    ...(expanded ? ['  action pick(name: string)', '    nav = select(nav, name)'] : []),
+    ...(oneAddress ? ['  action sameAddress', '    nav = push(nav, "/")'] : []),
+    '  action bump', '    count = count + 1', '  action idle', '    count = count',
+    ...(journey ? Object.entries(moves).flatMap(([name, [op, url]]) =>
+      [`  action ${name}`, `    nav = ${op}(nav, "${url}")`]) : []),
+    ...(journey === 'scalar' ? ['  action set17', '    count = 17', '  action set42', '    count = 42',
+      '  action follow(url: string)', '    nav = go(nav, url)'] : []),
+    ...(trip ? [...tripMoves].flatMap(([event, name]) => {
+      const [op, arg] = JSON.parse(event);
+      return [`  action ${name}`, `    nav = ${op}(nav${arg === undefined ? '' : ', ' + JSON.stringify(arg)})`];
+    }) : []),
+    '  view', (actions.length || oneAddress) ? '    main' : journey === 'scalar' ? '    column navigationKey=`${top(nav).id}` navigate=follow' : '    main navigationKey=`${top(nav).id}`',
+    ...(trip ? [
+      `      text ${trip === 'live' ? 'nav.tab' : '"other"'} testId="trip-selected"`,
+      '      for visit in stack(nav) key=visit.id',
+      '        text visit.url testId="trip-visit"',
+      ...[...tripMoves.values()].flatMap(name => [`      button press=${name} testId="${name}"`, `        text "${name}"`]),
+    ] : []),
+    ...(journey ? ['      text top(nav).url testId="route"', ...[
+      ...Object.keys(moves), ...(journey === 'scalar' ? ['set17', 'set42'] : []),
+    ].flatMap(name => [`      button press=${name} testId="${name}"`, `        text "${name}"`])] : []),
+    ...savedActions.flatMap(([name]) => [`      button press=${name} testId="${name}"`, `        text "${name}"`]),
+    ...(journey === 'scalar' ? ['      link href="/a" testId="linkA"', '        text "Open A"'] : []),
     ...(expanded ? ['      button appearance="none" press=pick("home") testId="tab-home"', '        text "Home"'] : []),
+    ...(journey === 'draft' && rows.some(([name, , parent]) => name === 'other' && parent === undefined)
+      ? ['      button press=pick("other") testId="tab-other"', '        text "Other"'] : []),
     '      button appearance="none" press=bump testId="bump"', '        text `${count}`', '      button press=idle testId="idle"', '        text "Idle"', '      h1 "Route"',
-    ...schema.roots.slice(1).map(([name]) => `      text \`${'${'}${name}}\``),
-    ...excluded.map(name => `      input type="password" value=${name} input=edit_${name} aria-label="Private draft"`),
-    ...(scroll ? ['      column height=40 overflow-y="auto"', '        text "Scroll" height=80'] : []),
     ...(actions.length ? ['      text secret testId="private-model"', '      text top(nav).url testId="route"',
       '      input type="password" value=secret input=editSecret aria-label="Password"'] : []),
     ...actions.flatMap((_, i) => [`      button press=witness${i} testId="witness${i}"`, '        text "Apply"']),
+    ...schema.roots.slice(1).map(([name]) => `      text \`${'${'}${name}}\``),
+    ...excluded.map(name => `      input type="password" value=${name} input=edit_${name} aria-label="Private draft"`),
+    ...(scroll ? ['      column height=40 overflow-y="auto"', '        text "Scroll" height=80'] : []),
+    ...(oneAddress ? ['      button press=sameAddress testId="same-address"', '        text "Same address"'] : []),
     '      link href="/" testId="link-home"', '        text "Home"',
     ...(expanded ? ['      for t in nav.tabs key=t.name', '        for e in t.stack key=e.id', '          column navigationKey=`${e.id}`', '            text e.name'] : ['      text top(nav).name']),
-    ''].join('\n');
+    ...(journey === 'draft' ? [
+      '            Draft()',
+      'component Draft',
+      '  state draft = ""',
+      '  action edit(value: string)',
+      '    draft = value',
+      ...(schema.privateDraft ? [
+        '  state secret = ""', '  state derived = ""',
+        '  action editSecret(value: string)', '    secret = value',
+        '  action deriveSecret', '    derived = `copied ${secret}`',
+      ] : []),
+      '  view',
+      '    input value=draft input=edit aria-label="Draft" testId="draft"',
+      ...(schema.privateDraft ? [
+        '    input type="password" value=secret input=editSecret aria-label="Private" testId="own-password"',
+        '    button press=deriveSecret testId="own-copy"', '      text derived',
+      ] : []),
+    ] : []), ''].join('\n');
 }
 function prepare(work, selection) {
   const manifest = readFileSync(join(here, '../history-app.json'));
@@ -130,7 +221,7 @@ function prepare(work, selection) {
     const app = join(work, id);
     mkdirSync(app);
     writeFileSync(join(app, 'app.json'), manifest);
-    writeFileSync(join(app, 'app.contract'), contract(rows, form, schema, scroll, id === 'scalar-witness' ? [...scalarActions.values()] : []));
+    writeFileSync(join(app, 'app.contract'), contract(rows, form, schema, scroll));
   }
   for (const [id, source] of Object.entries(deliveryFixtures)) {
     if ((selection === 'orders') !== id.startsWith('order-')) continue;
@@ -142,8 +233,8 @@ function prepare(work, selection) {
 }
 
 const sites = new Map();
-function publication(work, rows, form, schema, scroll) {
-  return site(join(work, fixture(rows, form, schema, scroll).id, 'site'));
+function publication(work, rows, form, schema, scroll, profile = 'site') {
+  return site(join(work, fixture(rows, form, schema, scroll).id, profile));
 }
 
 export function site(out, prepareScript, variant = '') {
@@ -176,11 +267,12 @@ export class Pane extends Node {
 }
 
 // ---- The emitted session over an in-memory session history.
-function emitted(site, seed, mutate, walk = false, authored = false) {
+function emitted(site, seed, mutate, walk = false, trip = false, authored = false) {
   const b = { entries: [], at: -1, keys: 0 }, origin = 'https://routes.invalid';
   const current = () => b.entries[b.at];
   let listeners, windowListeners, root, hook, focusPath, queued, active, dropStamp = false;
-  let blockReceipt, failReplace, focusCount, timers, lastReceipt, walkContext;
+  let blockReceipt, failReplace, focusCount, timers, lastReceipt, walkContext, hostWrite;
+  const addressMismatches = [];
   let submission, nextSerial = 0, forgotten, settled, turns, publications, entryWrites, historyWork;
   const click = id => {
     const node = root.querySelector('[data-testid='+id+']');
@@ -215,6 +307,9 @@ function emitted(site, seed, mutate, walk = false, authored = false) {
       return b.entries.map(view);
     },
     updateCurrentEntry({ state }) {
+      const top = state.router?.stack.at(-1)?.[2], address = local(current().url);
+      if (!hostWrite && state.scope && top !== undefined && top !== address)
+        addressMismatches.push({key:current().key, address, top});
       if (!dropStamp) current().record = structuredClone(state);
       if (walk) entryWrites.push([current().key, current().url, state.router?.stack.at(-1)[0], state.visitState?.[0]]);
       fire('currententrychange', { from: view(current(), b.at) });
@@ -367,14 +462,14 @@ function emitted(site, seed, mutate, walk = false, authored = false) {
     });
     site.script(location.pathname, mutate).runInContext(context);
     hook = root.routeCheck;
-    if (!walk && !authored && !hook?.move) throw Error('the page offers no route hook');
+    if (!walk && !trip && !authored && !hook?.move) throw Error('the page offers no route hook');
   }
   const leave = (kind, url) => { fire('navigate', departure(kind, url)); for (const f of windowListeners.pagehide ?? []) f({ persisted: false }); };
   function event([kind, a, c]) {
     if (kind === 'cold') {
       if (b.at >= 0) leave('push', a);
       b.entries.length = ++b.at;
-      b.entries.push({ key: 'k' + b.keys++, id: b.keys, url: a, record: c && {host:c.host,visitState:[c.kept?.count]} });
+      b.entries.push({ key: 'k' + b.keys++, id: b.keys, url: a, record: c && {host:c.host,kept:c.kept} });
       boot();
     } else if (['push', 'replace', 'go', 'open', 'select', 'back'].includes(kind)) {
       // The browser carries out requested traversals in order: `hold` leaves one queued for
@@ -382,7 +477,9 @@ function emitted(site, seed, mutate, walk = false, authored = false) {
       const held = queued.length;
       dropStamp = seed && kind === 'push';
       try {
-        if (authored) click('witness' + scalarButtons.indexOf(actionKey([kind, a])));
+        if (trip) click(tripMoves.get(JSON.stringify(a === undefined ? [kind] : [kind,a])));
+        else if (typeof authored === 'function') click(authored(kind, a));
+        else if (authored) click('witness' + scalarButtons.indexOf(actionKey([kind, a])));
         else hook.move(kind, a ?? '');
       } finally { dropStamp = false; }
       if (c === 'reject') {
@@ -404,8 +501,19 @@ function emitted(site, seed, mutate, walk = false, authored = false) {
       if (a === 'receipt') { blockReceipt = true; confirm(); }
       else { active = null; return tick(); }
     } else if (kind === 'replace-fails') failReplace = a;
+    else if (kind === 'edit-ancestor') {
+      const record = current().record;
+      if (a === 'missing') delete record.router.stack[0]; else record.router.stack[0] = null;
+      navigation.updateCurrentEntry({ state: record });
+    }
+    else if (kind === 'edit-address') current().url = a;
+    else if (kind === 'edit-top-id') {
+      const state = current().record;
+      state.router.stack.at(-1)[0] = a;
+      navigation.updateCurrentEntry({state});
+    }
     else if (kind === 'host-state') navigation.updateCurrentEntry({ state: a === 'foreign'
-      ? {...current().record, scope:current().record.scope + '-other', visitState:[42]}
+      ? {...current().record, scope:current().record.scope + '-other', kept:{count:42}}
       : {host:true} });
     else if (kind === 'tick') return tick();
     else if (kind === 'repeat' && lastReceipt) fire('currententrychange',lastReceipt);
@@ -442,13 +550,38 @@ function emitted(site, seed, mutate, walk = false, authored = false) {
       bump.focus();
     }
     else if (kind === 'set' && authored) click('witness' + scalarButtons.indexOf(actionKey([kind, a, c])));
+    else if (kind === 'set') click('set' + c);
+    else if (kind === 'draft') {
+      const field = shownDraft();
+      assert.ok(field, 'the selected visit has a draft field');
+      field.value = a;
+      field.dispatchEvent({type:'input'});
+    }
+    else if (['save-root','save-a','saved-push','restore-a'].includes(kind))
+      click({'save-root':'saveRoot','save-a':'saveA','saved-push':'savedPushB','restore-a':'restoreA'}[kind]);
     else if (kind === 'bump' || kind === 'idle') root.querySelector('[data-testid='+kind+']').click();
     else if (!['focus', 'scroll', 'frame', 'overlay'].includes(kind)) throw Error('no emitted form of ' + kind);
   }
-  const router = (nav) => nav && { tab: nav.tab ?? nav.stack[0][3], tabs: (nav.tabs ?? [[nav.stack[0][3], nav.stack]]).map(([name, stack]) => [name, stack.map((v) => [v[0], v[2]])]), next: nav.next };
+  const router = (nav) => nav && { tab: nav.tab ?? nav.stack.at(-1)[3], tabs: (nav.tabs ?? [[nav.stack.at(-1)[3], nav.stack]]).map(([name, stack]) => [name, stack.map((v) => v && [v[0], v[2]])]), next: nav.next };
   const scope = () => current().record?.scope;
+  const shownDraft = () => root.querySelectorAll('[data-testid=draft]').find(field => !field.closest('[inert]'));
   return {
-    event,
+    async event(input) {
+      hostWrite = ['edit-ancestor', 'edit-top-id', 'entry-next', 'host-state'].includes(input[0]);
+      try {
+        await event(input);
+        assert.deepEqual(addressMismatches, [], "every record is written at its top's address");
+      } finally { hostWrite = false; }
+    },
+    text: id => root.querySelector('[data-testid=' + id + ']').textContent,
+    tripRecord: () => router(current().record?.router),
+    tripRoute: () => {
+      const tab = root.querySelector('[data-testid=trip-selected]').textContent;
+      const stack = root.querySelectorAll('[data-testid=trip-visit]').map(row => row.textContent);
+      return JSON.stringify([tab, stack]);
+    },
+    editValue: kind => kind === 'draft' ? shownDraft()?.value ?? null
+      : Number(root.querySelector('[data-testid=bump]').textContent),
     async historyWork(eventToRun) {
       historyWork = { start: performance.now(), scans: 0, reads: [] };
       try {
@@ -457,7 +590,6 @@ function emitted(site, seed, mutate, walk = false, authored = false) {
           distinct: new Set(historyWork.reads).size, ms: performance.now() - historyWork.start };
       } finally { historyWork = null; }
     },
-    text: (id) => root.querySelector('[data-testid=' + id + ']').textContent,
     async browser([kind, arg, mode]) {
       if (kind === 'action') {
         const waiting = queued.length;
@@ -513,8 +645,9 @@ function emitted(site, seed, mutate, walk = false, authored = false) {
       ? { key: record.focus.length === focusPath.length && record.focus.every((key, i) => key === focusPath[i])
         ? 'bump' : record.focus, pane: record.focusFrame, visit: record.focusVisit } : null),
     see: () => ({
-      url: current().url, at: b.at, entries: b.entries.map((e) => e.url), live: structuredClone(hook.frame().visits),
-      records: b.entries.map((e) => (e.record?.router ? { mine: e.record.scope === scope(), router: router(e.record.router), kept: e.record.visitState?.[0] } : null)),
+      url: current().url, at: b.at, entries: b.entries.map((e) => e.url),
+      live: hook ? structuredClone(hook.frame().visits) : router(current().record.router).tabs.flatMap(([, stack])=>stack),
+      records: b.entries.map((e) => (e.record?.router ? { mine: e.record.scope === scope(), router: router(e.record.router), kept: e.record.kept } : null)),
     }),
   };
 }
@@ -522,29 +655,44 @@ function emitted(site, seed, mutate, walk = false, authored = false) {
 // The same reading of a model world.
 export function modelled(w) {
   const b = w.browser, scope = b.entries[b.at].rec?.scope;
-  const router = (nav) => ({ tab: nav.tab, tabs: nav.tabs.map((t) => [t.name, t.stack.map((v) => [v.id, v.url])]), next: nav.next });
+  const positions = kept => !w.ownKeys.length || !kept ? kept : Object.fromEntries(Object.entries(kept).map(([id,row]) => [
+    id, w.ownKeys.map(slot => row[slot]),
+  ]));
+  const router = (nav) => ({ tab: nav.tab, tabs: nav.tabs.map((t) => [t.name, t.stack.map((v) => v && [v.id, v.url])]), next: nav.next });
   return {
     url: b.entries[b.at].url, at: b.at, entries: b.entries.map((e) => e.url), live: w.s.nav.tabs.flatMap((t) => t.stack).map((v) => [v.id, v.url]),
-    records: b.entries.map((e) => (e.rec?.router ? { mine: e.rec.scope === scope, router: router(e.rec.router), kept: (w.rules.kept === 'owner' ? e.rec.kept?.[topOf(e.rec.router).id] : e.rec.kept)?.count } : null)),
+    records: b.entries.map((e) => (e.rec?.router ? { mine: e.rec.scope === scope, router: router(e.rec.router), kept: positions(e.rec.kept) } : null)),
   };
 }
 
 // Returns nothing, or the first event after which the emitted session and the model differ. The
 // fixture has one slot, so any ordinary turn of a sequence is run as a count.
-async function differs(work, options, events, rules = TODAY, seed = false, mutate = null) {
-  const { routes, form = 'expanded', initial, ownInitial, schema } = options;
-  const site = publication(work, routes, form, schema);
-  const page = emitted(site, seed, mutate);
-  const modelInitial = Object.hasOwn(ownInitial ?? {}, 'count') ? initial : { count: 0, ...initial };
-  const w = world({ routes, form, rules, initial: modelInitial, ownInitial, schema });
+async function differs(work, rows, form, events, rules = TODAY, seed = false, schema = SCALAR_SCHEMA, mutate = null, modelOptions = {}, profile = 'site') {
+  schema = fixtureSchema(form, schema === SCALAR_SCHEMA ? undefined : schema, modelOptions);
+  const site = publication(work, rows, form, schema, undefined, profile);
+  const authored = profile === 'release' && ((kind, path) => {
+    assert.equal(kind, 'push', 'the fixture supplies each authored route action');
+    return path === '/a' ? 'pushA' : 'pushB';
+  });
+  const page = emitted(site, seed, mutate, false, false, authored);
+  const {initial, ownInitial} = modelOptions;
+  const modelInitial = {count:0, ...initial};
+  const w = world({ ...modelOptions, routes:rows, form, rules, schema, initial:modelInitial,
+    ownInitial:schema.journey === 'draft' ? {draft:ownInitial?.draft ?? ''} : {} });
   const focus = events.some(([kind]) => kind === 'focus-bump');
   for (const [i, given] of events.entries()) {
-    const event = ['set', 'draft'].includes(given[0]) ? ['bump'] : given;
+    const event = !schema.journey && ['set', 'draft'].includes(given[0]) ? ['bump'] : given;
     try {
       await page.event(event[0] === 'publish' ? ['publish', publication(work, event[1], form, event[2])] : event);
       apply(w, event);
     } catch (error) { return { at: i, event, error: error.message }; }
     const a = page.see(), m = modelled(w);
+    if (schema.journey) {
+      a.edit = page.editValue(schema.journey);
+      m.edit = schema.journey === 'draft' ? see(w).own ?? null : see(w).slots.count;
+      a.display = page.text('route');
+      m.display = see(w).stack.at(-1);
+    }
     if (focus) {
       a.focus = page.focusRecords();
       m.focus = w.browser.entries.map(({ rec }) => rec?.focus ?? null);
@@ -555,28 +703,85 @@ async function differs(work, options, events, rules = TODAY, seed = false, mutat
   return null;
 }
 
+async function compareOwnerWords(work, failures, length) {
+  const alphabet = [['push','/a'], ['push','/b'], ['draft','typed'], ['reload'], ['traverse',-1], ['traverse',1]];
+  const initial = [['cold','/']];
+  const options = {ownInitial:{draft:''}};
+  const seed = source => once(source, 'out.next=Math.max(out.next,id+1);keptLoad(id);', 'out.next=Math.max(out.next,id+1);');
+  const forward = [...initial, alphabet[0], alphabet[2], alphabet[4], alphabet[5]];
+  let words = 0;
+  for (const profile of ['site', 'release']) {
+    try {
+      async function savedRouter(mutate) {
+        const page = emitted(publication(work, SHOP, 'expanded', savedDraft, undefined, profile), false, mutate, false, false,
+          () => 'pushA');
+        let visit;
+        for (const event of savedDraftEvents) {
+          await page.event(event);
+          if (event[0] === 'saved-push') visit = page.see().live.at(-1);
+        }
+        return [visit, page.text('route'), page.editValue('draft'), page.see().records.at(-1).router.next];
+      }
+      const correct = [[2,'/b'],'/a','',3];
+      assert.deepEqual(await savedRouter(), correct, 'a saved router cannot mint A’s id for B');
+      const seeded = await savedRouter(source => once(source, 'Math.max(live.next,nav.next)', 'live.next'));
+      assert.deepEqual(seeded, [[1,'/b'],'/a','B only',2], 'the stale counter leaks B’s edit to A');
+      assert.throws(() => assert.deepEqual(seeded, correct, 'a saved router cannot mint A’s id for B'));
+      console.info('ROUTE_SEED ' + profile + ' stale router leaked B only and was refused');
+    } catch (error) { failures.push({name:'saved router draft/' + profile,error:error.message}); }
+    const compare = (events, mutate = null) => differs(work, SHOP, 'expanded', events, TODAY, false, redoDraft, mutate, options, profile);
+    const sensitive = await differs(work, SHOP, 'expanded', [...forward, ['reload']], TODAY, false,
+      sensitiveDraft, null, {...options, sensitiveField:true}, profile);
+    if (sensitive) failures.push({name:`${profile} sensitive page recreates without a draft`, ...sensitive});
+    const jump = await compare(forwardJumpEvents);
+    if (jump) failures.push({name:`${profile} Forward jump restores the recorded row`, ...jump});
+    else {
+      const seeded = await compare(forwardJumpEvents, source =>
+        once(source, 'keptLoad(visit[0],saved[0]);', '{}'));
+      if (seeded?.at !== forwardJumpEvents.length - 1 || !seeded.emitted ||
+          JSON.parse(seeded.emitted).edit !== '' || JSON.parse(seeded.model).edit !== 'jump draft')
+        failures.push({name:`${profile} seed drops the reached entry’s row`, ...seeded});
+      else console.info(`ROUTE_SEED ${profile} missing fresh visit row refused at Forward jump`);
+    }
+    const bad = await compare(forward, seed);
+    if (bad?.at !== 4 || !bad.emitted || JSON.parse(bad.emitted).edit !== '')
+      failures.push({name:`${profile} seed drops Forward kept row`, ...bad});
+    else console.info(`ROUTE_SEED ${profile} missing own edit refused at Forward`);
+    async function walk(prefix) {
+      if (prefix.length) {
+        words++;
+        const result = await compare([...initial, ...prefix]);
+        if (result) failures.push({name:`${profile} kept word ${JSON.stringify(prefix)}`, ...result});
+      }
+      if (prefix.length < length) for (const event of alphabet) await walk([...prefix, event]);
+    }
+    await walk([]);
+  }
+  return words;
+}
+
 async function scalarWitness(work, profile, options, events, { event, values }) {
-  const page = emitted(site(join(work, 'scalar-witness', profile)), false, null, false, true);
-  const today = world({ ...options, rules: TODAY }), rule = world({ ...options, rules: RULE });
+  const page = emitted(publication(work, options.routes, options.form, scalarWitnessSchema, undefined, profile), false, null, false, false, true);
+  const rootOptions = { ...options, ownInitial: {}, initial: { ...options.ownInitial, ...options.initial } };
+  const today = world({ ...rootOptions, rules: TODAY }), old = world({ ...rootOptions, rules: FORM });
   let edited = false;
   for (const input of events) {
     await page.event(input);
     apply(today, input);
-    apply(rule, input);
+    apply(old, input);
     edited ||= input[0] === 'set';
     assert.equal(Number(page.text('bump')), see(today).slots.count, 'displayed count after ' + JSON.stringify(input));
-    if (!edited) assert.deepEqual(modelled(rule), modelled(today), 'both rules agree before the edit');
+    if (!edited) assert.deepEqual(see(old).slots, see(today).slots, 'both forms agree before an edit');
   }
   assert.deepEqual(events.at(-1), event, 'the witness ends at its named event');
-  const observed = [Number(page.text('bump')), see(rule).slots.count];
-  assert.deepEqual(observed, values, 'displayed count at ' + JSON.stringify(event));
-  assert.notEqual(...observed, 'both rules show the same value');
-  console.info('SCALAR seed refused at ' + JSON.stringify(event) + ': ' + observed.join(' vs '));
+  const observed = [see(old).slots.count, Number(page.text('bump'))];
+  assert.equal(observed[0], values[0], 'former form at ' + JSON.stringify(event));
+  console.info('SCALAR observed at ' + JSON.stringify(event) + ': ' + observed.join(' vs '));
 }
 
 async function compareHeldDraft(work, profile) {
   const { options, events } = privateDraft;
-  const page = emitted(site(join(work, 'scalar-witness', profile)), false, null, false, true);
+  const page = emitted(publication(work, options.routes, options.form, scalarWitnessSchema, undefined, profile), false, null, false, false, true);
   const model = world(options);
   for (const event of events) {
     await page.event(event);
@@ -585,7 +790,7 @@ async function compareHeldDraft(work, profile) {
     const { stack, slots } = see(model);
     assert.deepEqual(displayed, [stack.at(-1), slots.count, slots.secret], 'held draft after ' + JSON.stringify(event));
   }
-  assert.deepEqual([page.text('route'), Number(page.text('bump')), page.text('private-model')], ['/a', 11, '']);
+  assert.deepEqual([page.text('route'), Number(page.text('bump')), page.text('private-model')], ['/a', 11, 'held edit']);
 }
 
 // Each adversarial schedule has a direct reading in addition to model agreement.
@@ -595,30 +800,51 @@ async function adverse(work) {
   const addresses = ['/', '/a', '/b'];
   const top = page => page.see().records[page.see().at]?.router.tabs[0][1].at(-1)[1];
   const cases = [
-    ['swallowed receipt', [back,['lost','receipt'],['bump']], page => [top(page),page.see().records[1].kept], ['/a',1]],
-    ['dropped request', [back,['lost'],['bump']], page => [page.see().live.at(-1)[1],page.see().records[2].kept], ['/b',1]],
+    ['swallowed receipt', [back,['lost','receipt'],['bump']], page => [top(page),Number(page.text('bump'))], ['/a',1]],
+    ['dropped request', [back,['lost'],['bump']], page => [page.see().live.at(-1)[1],Number(page.text('bump'))], ['/b',1]],
     ['identical receipt restores once', [back,['confirm'],['repeat']],
       page => page.effects().focus.filter(path=>path==='/a').length, 1],
     ['cache return abandons the wait', [back,['return','cache'],['bump']],
-      page => [top(page),page.see().records[2].kept], ['/a',1]],
+      page => [page.see().live.at(-1)[1],top(page),Number(page.text('bump'))], ['/a','/b',1]],
     ['reverse and duplicate receipt', [back,['go','/','hold'],['confirm',1],['confirm',0,'duplicate'],['confirm',0],['confirm',0]],
       page => page.see().entries, addresses],
     ['receipt before an intermediate refusal', [back,['go','/','hold'],['confirm',1],['reject',0,'late'],['confirm',0],['confirm',0]],
       page => [page.see().url,page.effects().focus.filter(path=>path==='/').length], ['/',1]],
     ['throwing fallback', [back,['replace-fails',true],['reject'],['replace-fails',false],['bump']],
-      page => [top(page),page.see().live.at(-1)[1],page.see().records[2].kept], ['/b','/b',1]],
+      page => [top(page),page.see().live.at(-1)[1],Number(page.text('bump'))], ['/b','/b',1]],
     ['destination edit survives push', [back,['bump'],['push','/a/more'],['reject'],['go','/a']],
-      page => [page.see().url,page.see().records[page.see().at].kept], ['/a',1]],
+      page => [page.see().url,Number(page.text('bump'))], ['/a',1]],
     ['same-address replace', [back,['replace','/a'],['bump']],
-      page => [page.see().url,top(page),page.see().records[page.see().at].kept], ['/a','/a',1]],
+      page => [page.see().url,top(page),Number(page.text('bump'))], ['/a','/a',1]],
     ['late receipt from a superseded request', [back,['push','/a/more'],['go','/','hold'],['confirm']],
       page => [page.see().url,page.see().live.at(-1)[1]], ['/','/']],
     ['another lineage of this publication', [['host-state','foreign'],['traverse',-1],['traverse',1]],
-      page => page.see().records[2].kept, 42],
+      page => Number(page.text('bump')), 0],
     ['external update', [['host-state'],['idle']],
       page => [top(page),page.effects().host], ['/b',true]],
   ];
   const failures = [];
+  const editAfterRefusal = async (profile, mutate) => {
+    const site = publication(work, SHOP, 'scalar', redoScalar, undefined, profile);
+    const page = emitted(site, false, mutate, false, false, (kind, path) =>
+      kind === 'push' ? 'pushA' : 'toRoot');
+    for (const event of [['cold','/'], ['push','/a'], ['go','/','reject'], ['bump']]) await page.event(event);
+    await page.event(['reload']);
+    await page.event(['bump']);
+    await page.event(['go','/']);
+    assert.equal(page.see().at, 0, 'the app pop traverses to the original root');
+    await page.event(['traverse',1]);
+    assert.deepEqual([page.see().at, page.see().url, Number(page.text('bump'))], [1,'/a',1]);
+  };
+  for (const profile of ['site','release']) {
+    try {
+      await editAfterRefusal(profile);
+      await assert.rejects(() => editAfterRefusal(profile, script =>
+        once(script, 'else if(routeTop()[2]!==routeAddress())return;', '')),
+      error => error.code === 'ERR_ASSERTION' && error.actual?.[0]?.address === '/a' && error.actual[0].top === '/');
+      console.info('ROUTE_SEED ' + profile + ' refused the root record written at /a');
+    } catch (error) { failures.push({name:'refused pop, reload and Forward/' + profile,error:error.message}); }
+  }
   const site = publication(work, SCALAR, 'scalar');
   for (const [name, events, read, expected] of cases) {
     try {
@@ -652,7 +878,9 @@ async function adverse(work) {
       assert.notDeepEqual(read(page),expected,'mutation changed the schedule outcome');
       console.info('ADVERSE seed refused ' + name);
     } catch (error) {
-      failures.push({name:'seed '+name,error:error.message});
+      if (error.code === 'ERR_ASSERTION' && error.actual?.[0]?.address && error.actual[0].address !== error.actual[0].top)
+        console.info('ADVERSE seed refused ' + name + ': ' + JSON.stringify(error.actual[0]));
+      else failures.push({name:'seed '+name,error:error.message});
     }
   }
   return failures;
@@ -665,16 +893,18 @@ const workCases = [
   { rows: TABS, form: 'expanded', scroll: true, event: i => ['push', i%2 ? '/a' : '/item'] },
 ];
 
-async function checkStartupWork(work, { rows, form, scroll, event }, size, mutate, stamped = [0, 1, 1]) {
+async function checkStartupWork(work, { rows, form, scroll, event }, size, mutate) {
   const page = emitted(publication(work, rows, form, undefined, scroll), false, mutate);
   const cold = await page.historyWork(['cold', '/']);
   assert.deepEqual([cold.scans, cold.reads, cold.distinct], [0, 1, 1], 'cold open checks only its current entry');
   for (let i = 1; i < size; i++) await page.event(event(i));
   assert.equal(page.see().entries.length, size, 'every generated history entry was accepted');
   const boot = await page.historyWork(['traverse', -(size / 2), 'new']);
-  assert.deepEqual([boot.scans, boot.reads, boot.distinct], stamped, 'stamped start uses its expected entry reads');
+  const reading = rows.length === 1 ? [0,1,1] : [1,size,size];
+  assert.deepEqual([boot.scans, boot.reads, boot.distinct], reading,
+    rows.length === 1 ? 'one canonical address needs no counter scan' : 'stamped start reads each entry once');
   const turns = [];
-  const actions = [[['idle'], 0], [['bump'], 1], [event(size + 2), 2]];
+  const actions = [[['idle'], 0], [['bump'], 0], [event(size + 2), 2]];
   for (const [action, limit] of actions) {
     const turn = await page.historyWork(action);
     assert.equal(turn.scans, 0, 'later turns enumerate no startup history');
@@ -687,27 +917,127 @@ async function checkStartupWork(work, { rows, form, scroll, event }, size, mutat
 async function startupCounts(work, failures) {
   for (const selection of workCases) for (const size of [8, 64]) {
     try {
-      const today = await checkStartupWork(work, selection, size);
-      console.info('ROUTE_STARTUP_WORK_AWAITED', JSON.stringify({today, rule:[1, size, size]}));
+      console.info('ROUTE_STARTUP_WORK', JSON.stringify(await checkStartupWork(work, selection, size)));
     } catch (error) {
       failures.push({ name: `startup work/${selection.form}/${selection.rows.length}/${size}`, error: error.message });
     }
   }
-  const twice = source => once(source, 'try{const d=routeURL(',
-    'try{if(record.scope)for(const entry of navigation.entries().flatMap(entry=>[entry,entry])){if(entry.index!==historyEntry().index)entry.getState();}const d=routeURL(');
+  async function oneAddressRelease(size, mutate) {
+    const site = publication(work, SINGLE, 'scalar', undefined, undefined, 'release');
+    const page = emitted(site, false, mutate, false, false, true);
+    await page.event(['cold','/']);
+    for (let i = 1; i < size; i++) await page.event(['link','/']);
+    const boot = await page.historyWork(['traverse',-size / 2,'new']);
+    assert.deepEqual([boot.scans,boot.reads], [0,1], 'one canonical address needs no release counter scan');
+    for (const event of [['traverse',-1],['traverse',1]]) await page.event(event);
+    assert.deepEqual(page.see().records.map(row => row.router.tabs[0][1]), Array.from({length:size}, () => [[0,'/']]));
+    return {size, ...boot};
+  }
   try {
-    await assert.rejects(() => checkStartupWork(work, workCases[1], 8, twice, [1,8,8]), error =>
-      error.code === 'ERR_ASSERTION' && error.message.startsWith('stamped start uses its expected entry reads') &&
+    for (const size of [8, 64]) {
+      console.info('ROUTE_ONE_ADDRESS ' + JSON.stringify(await oneAddressRelease(size)));
+      const open = "if(!nav.stack.length)nav=routeMove('open',nav,d.url,d);";
+      await assert.rejects(() => oneAddressRelease(size, source => once(source, open,
+        "if(start.scope)navigation.entries();"+open)), error =>
+        error.code === 'ERR_ASSERTION' && error.message.startsWith('one canonical address needs no release counter scan') &&
+        JSON.stringify(error.actual) === '[1,1]');
+      console.info('ROUTE_SEED one canonical address refuses a counter scan at ' + size);
+    }
+  } catch (error) { failures.push({name:'one canonical address/release',error:error.message}); }
+  try {
+    const site = publication(work, SHOP, 'scalar', redoScalar, undefined, 'release');
+    const page = emitted(site, false, source => {
+      for (const support of ['Math.max(live.next,nav.next)', 'keptCopy(', 'routeOwn=', 'keptWidth=', 'of resources.entries()'])
+        assert.ok(!source.includes(support), 'a page using only the live router and root slots ships no ' + support);
+      return source;
+    }, false, false, (kind, path) => kind === 'push' ? 'pushA' : 'toRoot');
+    for (const event of [['cold','/'],['push','/a'],['go','/'],['traverse',1]]) await page.event(event);
+    assert.deepEqual(page.see().records[1].router.tabs[0][1], [[0,'/'],[1,'/a']]);
+  } catch (error) { failures.push({name:'live router and root slots/release', error:error.message}); }
+  const twice = source => once(source, 'for(const entry of navigation.entries())',
+    'for(const entry of navigation.entries().flatMap(entry=>[entry,entry]))');
+  try {
+    await assert.rejects(() => checkStartupWork(work, workCases[1], 8, twice), error =>
+      error.code === 'ERR_ASSERTION' && error.message.startsWith('stamped start reads each entry once') &&
       JSON.stringify(error.actual) === JSON.stringify([1, 15, 8]));
     console.info('ROUTE_SEED repeated startup reads refused at 15 reads for 8 entries');
   } catch (error) { failures.push({ name: 'seed: repeated startup reads', error: error.message }); }
   const reread = source => once(source, 'function writeRecord(fields){',
-    'function writeRecord(fields){if(published)readRecord();');
+    'function writeRecord(fields){if(published){readRecord();readRecord();}');
   try {
     await assert.rejects(() => checkStartupWork(work, workCases[1], 8, reread), error =>
-      error.code === 'ERR_ASSERTION' && error.message === 'bump reads 2 entry states, limit 1');
-    console.info('ROUTE_SEED repeated live read refused at two reads for one edit');
+      error.code === 'ERR_ASSERTION' && error.message === 'push reads 3 entry states, limit 2');
+    console.info('ROUTE_SEED repeated live read refused at three reads for one push');
   } catch (error) { failures.push({ name: 'seed: repeated live read', error: error.message }); }
+}
+
+// Replay exactly the model's shared, reachable states through the publication. A trip must end
+// on the same tab and stack of addresses. Comparing every trip also identifies regressions that
+// a lower total could hide.
+async function compareTrips(work, failures, profile) {
+  const site = publication(work, WORDS, 'expanded', tripSchema, undefined, profile);
+  const counts = { taken: 0, go: 0, emitted: 0, worseSingle: 0 };
+  let different = 0, witness;
+  const shape = w => JSON.stringify([see(w).tab, see(w).stack]);
+  const recorded = page => {
+    const { tab, tabs } = page.tripRecord();
+    return JSON.stringify([tab, tabs.find(([name]) => name === tab)[1].map(([, url]) => url)]);
+  };
+  const wrongSite = publication(work, WORDS, 'expanded', wrongTripSchema, undefined, profile);
+  const wrong = emitted(wrongSite, false, null, false, true);
+  await wrong.event(['cold', '/']);
+  const endpoint = page => [page.tripRoute(), recorded(page)];
+  const seed = endpoint(wrong);
+  if (seed[0] !== '["other",["/"]]' || seed[1] !== '["home",["/"]]')
+    failures.push({name:'seed: route trip observes a wrong live tab/' + profile, error:JSON.stringify(seed)});
+  else console.info('ROUTE_SEED ' + profile + ' live tab other disagrees with recorded home');
+  let disagreements = 0, recordWitness;
+  async function walk(prefix) {
+    if (prefix.length) {
+      const events = [['cold', '/'], ...prefix];
+      const state = rules => run(world({ routes: WORDS, rules }), events);
+      const [go, redo, same] = [GO, TODAY, SAME].map(state);
+      const before = shape(go);
+      if (before === shape(redo) && before === shape(same)) {
+        for (const steps of AWAY) {
+          let at = go.browser.at;
+          if (!steps.every(step => go.browser.entries[at += step])) continue;
+          counts.taken++;
+          const trip = steps.map(step => ['traverse', step]);
+          const afterGo = shape(run(state(GO), trip));
+          const afterRedo = shape(run(state(TODAY), trip));
+          const page = emitted(site, false, null, false, true);
+          for (const event of events) await page.event(event);
+          const [start, beforeRecord] = endpoint(page);
+          for (const event of trip) await page.event(event);
+          const [end, afterRecord] = endpoint(page);
+          if (start !== beforeRecord || end !== afterRecord) {
+            disagreements++;
+            if (!recordWitness || prefix.length < recordWitness.depth)
+              recordWitness = { depth: prefix.length, name: profile + ' round-trip record ' + JSON.stringify([prefix, steps]),
+                emitted: JSON.stringify([beforeRecord, afterRecord]), model: JSON.stringify([start, end]) };
+          }
+          if (before !== afterGo) counts.go++;
+          if (start !== end) counts.emitted++;
+          if (steps.length === 2 && Math.abs(steps[0]) === 1 && before === afterGo && start !== end)
+            counts.worseSingle++;
+          if (start !== before || end !== afterRedo) {
+            different++;
+            if (!witness || prefix.length < witness.depth)
+              witness = { depth: prefix.length, name: profile + ' round trip ' + JSON.stringify([prefix, steps]),
+                emitted: JSON.stringify([start, end]), model: JSON.stringify([before, afterRedo]) };
+          }
+        }
+      }
+    }
+    if (prefix.length < 3) for (const event of TRIPS) await walk([...prefix, event]);
+  }
+  await walk([]);
+  if (witness) failures.push({ ...witness, name: witness.name + ` (${different} differences)` });
+  if (recordWitness) failures.push({ ...recordWitness, name: recordWitness.name + ` (${disagreements} differences from the live route)` });
+  if (counts.taken !== 8837 || counts.go !== 1997 || counts.emitted >= counts.go || counts.worseSingle)
+    failures.push({ name: profile + ' round-trip law', error: JSON.stringify(counts) });
+  return counts;
 }
 
 async function compare(work) {
@@ -715,45 +1045,57 @@ async function compare(work) {
   await startupCounts(work, failures);
   let words = 0;
   const injected = process.env.EXACT_ROUTE_EMITTED_SEED === '1';
-  for (const [name, options, events] of comparable) {
-    const d = await differs(work, options, events, TODAY, injected);
+  for (const [name, options, events, outcome, expected] of comparable) {
+    const d = await differs(work, options.routes, options.form ?? 'expanded', events, TODAY, injected, options.schema, null, options);
     if (d) failures.push({ name, ...d });
+    else if (options.schema?.journey && expected?.rule) {
+      const today = outcome(run(world({ ...options, rules: TODAY }), events));
+      const rule = outcome(run(world({ ...options, rules: RULE }), events));
+      if (JSON.stringify([today, rule]) !== JSON.stringify([expected.rule, expected.rule]))
+        failures.push({ name, error: 'redo ownership result differs: ' + JSON.stringify([today, rule]) });
+      else console.info('ROUTE_KEPT ' + JSON.stringify({ name, today, rule }));
+    }
   }
   const foreign = comparable.find(([name]) => name === 'a stamped entry opens cold with route added');
   const [, { routes, form }, events] = foreign;
-  const leaked = await differs(work, { routes, form }, events, TODAY, false,
+  const leaked = await differs(work, routes, form, events, TODAY, false, undefined,
     source => once(source, "typeof state.scope==='string'&&state.scope.startsWith(scopeKey)", 'true'));
   if (leaked?.at !== events.length - 1 || !leaked.emitted ||
-      JSON.parse(leaked.emitted).records.at(-1).kept !== 1) {
+      JSON.parse(leaked.emitted).live.length !== 3) {
     failures.push({ name: 'seed: foreign record adopted', ...leaked });
-  } else console.info('ROUTE_SEED foreign record adopted retained the old stack and kept value');
-  const unstamped = ['cold','/',{host:true,kept:{count:42}}];
-  const rejected = await differs(work, { routes: SCALAR, form: 'scalar' }, [unstamped], TODAY, false,
-    source => once(source, "typeof state.scope==='string'&&state.scope.startsWith(scopeKey)", '!state.scope'));
-  if (rejected?.at !== 0 || !rejected.emitted || JSON.parse(rejected.emitted).records[0].kept !== 42) {
+  } else console.info('ROUTE_SEED foreign record adopted retained the old stack');
+  const unstamped = ['cold','/',{host:true,kept:{0:['other publication']}}];
+  const rejected = await differs(work, SHOP, 'expanded', [unstamped], TODAY, false, redoDraft,
+    source => once(once(source, "typeof state.scope==='string'&&state.scope.startsWith(scopeKey)", '!state.scope'),
+      'if(nav===start.router)for', 'if(true)for'), {ownInitial:{draft:''}});
+  if (rejected?.at !== 0 || !rejected.emitted || JSON.parse(rejected.emitted).records[0].kept[0][0] !== 'other publication') {
     failures.push({ name: 'seed: unstamped kept value restored', ...rejected });
-  } else console.info('ROUTE_SEED unstamped kept value restored 42 instead of 0');
-  for (const [name, event, today, rule] of [
-    ['a new document on an older entry reuses no id', ['traverse', -4, 'new'], 1, 5],
-    ['a start in a mixed history', ['traverse', -1, 'new'], 8, 17],
+  } else console.info('ROUTE_SEED unstamped kept value refused at cold open');
+  for (const [name, event, replacement, next] of [
+    ['a new document on an older entry reuses no id', ['traverse', -4, 'new'], '', 1],
+    ['a start in a mixed history', ['traverse', -1, 'new'],
+      'if(state?.router)nav.next=Math.max(nav.next,state.router.next);', 22],
   ]) {
     const [, { routes, form = 'expanded' }, events] = comparable.find(([label]) => label.startsWith(name));
-    const difference = await differs(work, { routes, form }, events, { ...TODAY, ids: RULE.ids });
+    const difference = await differs(work, routes, form, events, TODAY, false, undefined, source => {
+      const compact = 'const next=state?.router?.next;if(state?.scope===routeScope&&next>nav.next)nav.next=next;';
+      const dynamic = 'if(state?.scope===routeScope&&state.router?.next>nav.next){nav.next=state.router.next;}';
+      return once(source, source.includes(compact) ? compact : dynamic, replacement);
+    });
     const actual = difference?.emitted && JSON.parse(difference.emitted);
-    const expected = difference?.model && JSON.parse(difference.model);
     if (!actual || JSON.stringify(difference.event) !== JSON.stringify(event) ||
-        actual.records[actual.at].router.next !== today || expected?.records[expected.at].router.next !== rule) {
-      failures.push({ name: 'awaited counter: ' + name, ...difference, error: 'the startup counter witness changed' });
-    } else console.info('ROUTE_AWAITED_COUNTER', JSON.stringify({name,today,rule}));
+        actual.records[actual.at].router.next !== next) {
+      failures.push({ name: 'seed: ' + name, error: difference?.error ?? 'the wrong counter was not observed' });
+    } else console.info('ROUTE_SEED wrong startup counter refused at ' + next);
   }
   const witness = [['cold', '/'], ['push', '/a']];
   for (const form of ['expanded', 'scalar']) {
     const name = form + ' captures focus on the departing entry';
-    const d = await differs(work, { routes: form === 'scalar' ? SCALAR : ROWS, form },
+    const d = await differs(work, form === 'scalar' ? SCALAR : ROWS, form,
       [['cold', '/'], ['focus-bump'], ['push', '/a']]);
     if (d) failures.push({ name, ...d });
   }
-  const seeded = await differs(work, { routes: ROWS }, witness, TODAY, true);
+  const seeded = await differs(work, ROWS, 'expanded', witness, TODAY, true);
   if (seeded?.at !== 1 || JSON.parse(seeded.emitted).records[1] !== null)
     failures.push({ name: 'seed: dropped push record', error: 'comparison accepted the missing record' });
   // Seeds: where the LLP's rule differs from the emitted session, the comparison must say so.
@@ -770,14 +1112,50 @@ async function compare(work) {
     if (options.form === 'scalar' || !expected?.today || JSON.stringify(expected.today) === JSON.stringify(expected.rule)) continue;
     if (events.some((e) => ['edit', 'scroll', 'draft'].includes(e[0]) || e[2] === 'reject')) continue; // Not observed here.
     seeds++;
-    if (!(await differs(work, options, events, RULE))?.emitted)
+    if (!(await differs(work, options.routes, options.form ?? 'expanded', events, RULE, false, options.schema, null, options))?.emitted)
       failures.push({ name: 'seed: ' + name, error: 'the rule passed as the emitted session' });
   }
   for (const profile of ['site', 'release']) {
     try { await compareHeldDraft(work, profile); }
     catch (error) { failures.push({ name: 'held private draft [' + profile + ']', error: error.message }); }
   }
+  const redoGuard = 'if(id!=null&&index<0&&saved.length===stack.length+1';
+  const resolveByURL = source => once(source, redoGuard, redoGuard.replace('if(', 'if(false&&'));
+  for (const [name, at] of Object.entries(redoWitnesses)) {
+    const [, options, events] = comparable.find(([label]) => label === name);
+    const {routes, form = 'expanded', schema} = options;
+    const d = await differs(work, routes, form, events, TODAY, false, schema, resolveByURL, options);
+    if (d?.at !== at || !d.emitted || JSON.stringify(d.event) !== '["traverse",1]')
+      failures.push({ name: 'seed: ' + name, error: 'URL-only resolution did not fail at Forward', ...d });
+  }
+  console.info('ROUTE_SEED URL-only resolution differs at Forward in ' + Object.keys(redoWitnesses).length + ' sequences');
+  for (const [name, at, anchor, replacement] of [
+    ['Forward to an entry of another lineage uses its URL', 4, '&&current().scope===routeScope', ''],
+    ['Forward cannot give a recorded id to a second tab', 7, '&&!out.tabs.some(([,rows])=>rows.some(visit=>visit[0]===id))', ''],
+    ['a document started on a later entry redoes older visits below its counter', 6, 'out.next=Math.max(out.next,id+1);', 'out.next=id+1;'],
+  ]) {
+    const [, {routes, form = 'expanded'}, events] = comparable.find(([label]) => label === name);
+    const d = await differs(work, routes, form, events, TODAY, false, undefined, source => once(source, anchor, replacement));
+    if (d?.at !== at || !d.emitted || JSON.stringify(d.event) !== '["traverse",1]')
+      failures.push({ name: 'seed: ' + name, error: 'the wrong identity passed Forward', ...d });
+    else console.info('ROUTE_SEED wrong identity refused at Forward: ' + name);
+  }
+  const [lateName, lateOptions, lateEvents] = comparable.find(([name]) =>
+    name === 'a mismatched record cannot lend the recorded top id to another address');
+  const borrowed = await differs(work, lateOptions.routes, lateOptions.form, lateEvents, TODAY, false,
+    lateOptions.schema, source => once(source, '&&top[2]===raw', ''));
+  const unguarded = borrowed?.emitted && JSON.parse(borrowed.emitted);
+  if (borrowed?.at !== lateEvents.length - 1 || unguarded?.url !== '/b' ||
+    JSON.stringify(unguarded.live) !== '[[0,"/"],[1,"/b"]]')
+    failures.push({ ...borrowed, name: 'seed: ' + lateName, error: 'the comparison accepted the id belonging at /a on the /b entry' });
+  else console.info('ROUTE_SEED a mismatched visit id is refused at Forward');
   const length = Number(process.env.EXACT_ROUTE_MODEL_LENGTH ?? 2);
+  const keptWords = await compareOwnerWords(work, failures, length);
+  let trips;
+  if (length >= 3) trips = {
+    development: await compareTrips(work, failures, 'site'),
+    release: await compareTrips(work, failures, 'release'),
+  };
   const alphabets = {
     expanded: [['push', '/a'], ['push', '/b'], ['replace', '/b'], ['go', '/'], ['go', '/a'], ['open', '/a/more'], ['back'], ['link', '/'],
       ['traverse', -1], ['traverse', 1], ['traverse', -2], ['reload'], ['select', 'other'], ['select', 'home'], ['bump'], ['back', undefined, 'hold'], ['confirm']],
@@ -789,7 +1167,7 @@ async function compare(work) {
     const walk = async (prefix) => {
       if (prefix.length) {
         words++;
-        const d = await differs(work, { routes: rows, form }, [['cold', '/'], ...prefix], TODAY, injected);
+        const d = await differs(work, rows, form, [['cold', '/'], ...prefix], TODAY, injected);
         // Report a difference once, by the shortest word that shows it.
         if (d && !seen.has(JSON.stringify(d.event) + d.at)) { seen.add(JSON.stringify(d.event) + d.at); failures.push({ name: `${form} ${JSON.stringify(prefix)}`, ...d }); }
       }
@@ -811,8 +1189,8 @@ async function compare(work) {
   });
   for (const name of Object.keys(awaiting)) if (!found.has(name))
     unexpected.push({name,error:'the route check passed or its awaited witness changed'});
-  for (const f of unexpected.slice(0, 12)) console.error(`DIFFERS ${f.name}\n  after ${f.at}: ${JSON.stringify(f.event)}\n  emitted ${f.emitted ?? f.error}\n  model   ${f.model ?? ''}`);
-  console.info(JSON.stringify({ sequences: comparable.length, skipped: sequences.length - comparable.length, publications: fixtures.size, focusSequences: 2, seeds: seeds + 5, words, differences: unexpected.length, awaited: found.size + 2, ms: Math.round(performance.now() - start) }));
+  for (const f of unexpected) console.error(`DIFFERS ${f.name}\n  after ${f.at}: ${JSON.stringify(f.event)}\n  emitted ${f.emitted ?? f.error}\n  model   ${f.model ?? ''}`);
+  console.info(JSON.stringify({ sequences: comparable.length, skipped: sequences.length - comparable.length, publications: fixtures.size, focusSequences: 2, seeds: seeds + 14 + (trips ? 2 : 0) + Object.keys(redoWitnesses).length, words, keptWords, trips, differences: unexpected.length, awaited: found.size, ms: Math.round(performance.now() - start) }));
   process.exit(unexpected.length ? 1 : 0);
 }
 

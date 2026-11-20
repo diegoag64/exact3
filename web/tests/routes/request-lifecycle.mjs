@@ -128,9 +128,10 @@ async function compatibleRoute(page, wait, missing) {
 export function requestLifecycleTests(test, run, mode, {wait}, deadline) {
   stampTests(test,run,mode,wait,deadline);
   for (const [missing,fixture,anchor,replacement,assertion] of [
-    ['entry ID','scalar-pop','e.index===at?current():','e.id===historyEntry().id?current():',
+    ['entry ID','scalar-pop','const state=e.index<at&&e.url===url&&e.getState();',
+      'const state=e.id!==historyEntry().id&&e.index<at&&e.url===url&&e.getState();',
       'Back preserves Forward without an entry ID'],
-    ['Array.with','ready','const stack=out.stack.slice(),last=','const stack=out.stack.with(-1,out.stack.at(-1)),last=',
+    ['Array.with','ready','out.stack=stack.slice();out.stack[last]=','out.stack=stack.with(-1,stack.at(-1));out.stack[last]=',
       'route commits without Array.with'],
   ]) {
     const check = ({page}) => compatibleRoute(page,wait,missing);

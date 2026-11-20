@@ -72,6 +72,24 @@ ${actions(scalarMoves)}
 ${buttons(scalarMoves)}
 ${links}
 `;
+export const pushOnly = `routes nav
+  home "/"
+    item "/item/:id"
+component Pushes
+  state count = 0
+  action more
+    nav = push(nav, path("item", top(nav).id))
+  action setFirst
+    count = 17
+  view
+    column
+      text top(nav).name testId="name"
+      text \`\${count}\` testId="count"
+      button press=more testId="more"
+        text "Push"
+      button press=setFirst testId="setFirst"
+        text "Edit"
+`;
 const mountedMoves = {
   ...moves,
   back:'nav = back(nav)',
@@ -113,7 +131,7 @@ const tabMoves = {
   pushDraft: 'nav = push(nav, "/draft")',
   back: mountedMoves.back,
 };
-const tabs = `routes nav
+export const tabs = `routes nav
   tab home "/"
     draft "/draft"
     b "/b"
@@ -143,13 +161,13 @@ const cases = {
     await click('back');
     await check(['/'], 0, ['/', '/list', '/receipt'], {name:'home', mounted:['/']});
   }],
-  'replacement state stays with its visit': ['scalar', async ({click, jump, check}) => {
+  'replacement leaves the document root value in place': ['scalar', async ({click, jump, check}) => {
     await click('checkout', 'setCheckout', 'receipt');
     await jump(1);
     await click('list', 'setList', 'home');
     await jump(2);
     await click('returnCheckout');
-    await check(['/', '/receipt', '/checkout'], 3, ['/', '/list', '/receipt', '/checkout'], {count:0});
+    await check(['/', '/receipt', '/checkout'], 3, ['/', '/list', '/receipt', '/checkout'], {count:73});
   }],
   'draft stays mounted through Back and Forward': ['mounted', async ({click, jump, check, type}) => {
     await click('item', 'pay', 'draft');
@@ -220,10 +238,10 @@ const cases = {
     await check(['/', '/a'], 3, history, {count:42});
     await jump(0);
     await jump(1);
-    await check(['/', '/a'], 1, history, {count:17});
+    await check(['/', '/a'], 1, history, {count:42});
     await reload();
     await jump(3);
-    await check(['/', '/a'], 3, history, {count:42});
+    await check(['/', '/a'], 3, history, {count:0});
     await click('home');
     await check(['/'], 0, history, {count:0});
   }],
@@ -261,9 +279,9 @@ const cases = {
     await click('pushOther', 'b', 'pushOther');
     await jump(2);
     await jump(3);
-    await check(['/', '/other'], 3, history, {name:'other', tab:'home'});
+    await check(['/', '/other', '/b', '/other'], 3, history, {name:'other', tab:'home'});
     await click('back');
-    await check(['/'], 0, history, {name:'home', tab:'home'});
+    await check(['/', '/other', '/b'], 2, history, {name:'b', tab:'home'});
   }],
   'a popped link reuses a replacement visit at its URL': ['mounted', async ({click, jump, check, evaluate}) => {
     const history = ['/', '/b', '/p/a', '/c', '/p/a', '/p/a'];

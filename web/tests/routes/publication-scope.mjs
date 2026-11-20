@@ -10,13 +10,14 @@ import { fixtureReady } from '../support/browser.mjs';
 import { suiteBrowser } from '../../../tools/browser/launch.mjs';
 
 const home = '/', middle = '/items/b', end = '/items/c';
-const changes = ['removedRoute', 'reorderedRoutes', 'addedSlot', 'removedSlot'];
+const changes = ['removedRoute', 'reorderedRoutes'];
+const rootChanges = ['addedSlot', 'removedSlot'];
 const button = id => `document.querySelector('[data-testid="${id}"]')`;
 const click = (page, id) => page.evaluate(button(id) + '.click()');
 const frames = page => page.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
 const read = page => page.evaluate(`(() => {
-  const {scope, router, focus, scroll, visitState} = navigation.currentEntry.getState();
-  return {scope, stack:router.stack.map(v=>v[2]), id:router.stack.at(-1)[0], next: router.next, focus:!!focus, scroll:!!scroll, kept: Array.isArray(visitState),
+  const {scope, router, focus, scroll, kept} = navigation.currentEntry.getState();
+  return {scope, stack:router.stack.map(v=>v[2]), id:router.stack.at(-1)[0], next: router.next, focus:!!focus, scroll:!!scroll, kept: kept!==undefined,
     index:navigation.currentEntry.index, path:location.pathname, active: document.activeElement.dataset.testid ?? null,
     view: ${button('route')}.textContent, value:+${button('value')}.textContent, position:${button('scroller')}.scrollTop};
 })()`);
@@ -87,7 +88,7 @@ export function publicationScopeTests({ test, tab, afterAll }) {
         ? once(readFileSync(file.name, 'utf8'), 'routeScrollRestore(!published&&!foreign)', 'routeScrollRestore(!published)')
         : scopeSeed ? once(readFileSync(file.name, 'utf8'), "typeof state.scope==='string'&&state.scope.startsWith(scopeKey)", "typeof state.scope==='string'")
         : renameSeed ? once(readFileSync(file.name, 'utf8'), /const scopeKey="[0-9a-f]{16}";/, 'const scopeKey="renamed-router-scope";')
-        : reloadSeed ? once(readFileSync(file.name, 'utf8'), 'try{const d=routeURL(', "try{if(record.router&&performance.getEntriesByType('navigation')[0].type==='reload')record.router.next++;const d=routeURL(") : file;
+        : reloadSeed ? once(readFileSync(file.name, 'utf8'), 'if(start.scope){', "if(start.scope&&performance.getEntriesByType('navigation')[0].type!=='reload'){") : file;
       return new Response(body, {status:row.status??200,headers:{'content-type':'text/html','cache-control':'no-store'}});
     }});
   }
@@ -138,7 +139,7 @@ export function publicationScopeTests({ test, tab, afterAll }) {
       }, 180_000);
     }
 
-    test(`route publication keeps a draft across a router rename/${mode}`, async () => {
+    test(`route publication keeps its router across a router rename/${mode}`, async () => {
       await (ready ??= publish());
       let publication = 'first';
       const server = serve(() => [publication, mode]), page = await tab();
@@ -151,7 +152,7 @@ export function publicationScopeTests({ test, tab, afterAll }) {
         await page.reload();
         const after = await at(page, home);
         assert.deepEqual([after.scope, after.stack, after.value],
-          [before.scope, before.stack, 1], 'renaming the router keeps the draft');
+          [before.scope, before.stack, 0], 'renaming the router keeps the stack and initializes its root slot');
         assert.deepEqual(page.errors(), []);
       } finally {
         await page.close();
@@ -186,7 +187,7 @@ export function publicationScopeTests({ test, tab, afterAll }) {
         }
       }, 180_000);
     }
-    for (const change of changes) test(`route publication opens cold after ${change}/${mode}`, async () => {
+    for (const change of [...changes, ...rootChanges]) test(`route publication adopts by route schema after ${change}/${mode}`, async () => {
       await (ready ??= publish());
       let publication = 'first';
       const server = serve(() => [publication,mode]), page = await tab(), cold = await tab();
@@ -203,8 +204,13 @@ export function publicationScopeTests({ test, tab, afterAll }) {
         const after = await at(page,end);
         await cold.navigate(server.url.origin + end);
         const direct = await at(cold,end);
-        assert.deepEqual([after.stack, after.value], [direct.stack,direct.value], 'a changed schema opens the cold stack and draft');
-        assert.notEqual(after.scope,before.scope);
+        if (rootChanges.includes(change)) {
+          assert.deepEqual([after.stack, after.value, after.scope], [before.stack,direct.value,before.scope],
+            'a change to root slots keeps the router and initializes the root value');
+        } else {
+          assert.deepEqual([after.stack, after.value], [direct.stack,direct.value], 'a changed route table opens cold');
+          assert.notEqual(after.scope,before.scope);
+        }
         assert.deepEqual([...page.errors(), ...cold.errors()], []);
       } finally {
         await page.close();
@@ -268,14 +274,14 @@ export function publicationScopeTests({ test, tab, afterAll }) {
         await page.reload();
         const rebuilt = await at(page, end);
         assert.deepEqual([rebuilt.scope, rebuilt.stack, rebuilt.value, rebuilt.position, rebuilt.focus, rebuilt.scroll],
-          [first.scope, [home, middle, end], 1, 120, true, true], 'an independently built publication adopts the record');
+          [first.scope, [home, middle, end], 0, 120, true, true], 'an independently built publication adopts the router and positions');
 
         current = 'edited';
         profile = mode === 'development' ? 'release' : 'development';
         await page.reload();
         const edited = await at(page, end);
         assert.deepEqual([edited.scope, edited.stack, edited.value, edited.position],
-          [first.scope, [home, middle, end], 1, 120], 'the other profile with an edited button label adopts the record');
+          [first.scope, [home, middle, end], 0, 120], 'the other profile with an edited button label adopts the router and positions');
         assert.equal(await page.evaluate(button('increment') + '.textContent'), '!state.scope.startsWith(scopeKey)');
 
         current = 'foreign';
@@ -343,9 +349,6 @@ export function publicationScopeTests({ test, tab, afterAll }) {
         const decided = [original.id,1,end,1,[home,middle,end,middle]];
         assert.deepEqual(page.errors(), []);
         assert.deepEqual(actual,decided,'a recreated visit preserves the Forward draft');
-        // The draft survives today because the recreated visit happens to reuse its earlier id.
-        if (visible.id !== 2) assert.equal(visible.id,3,'Forward mints another id for the edited visit');
-        assert.equal(visible.id,2,'Forward restores the recorded visit id with its draft');
       } finally {
         await page.close();
         server.stop(true);
@@ -387,14 +390,14 @@ export function publicationScopeTests({ test, tab, afterAll }) {
             "location.pathname==='/outside'&&document.readyState==='complete'");
           publication = 'first';
         }
-        const [start, visit, push, destination, fallback] = mixed ? [end,2,'next',middle,1] : [middle,3,'third',end,2];
+        const [start, visit, push, destination] = mixed ? [end,2,'next',middle] : [middle,3,'third',end];
         await page.traverseDocument(mixed ? -5 : -4);
         const older = await at(page, start);
-        assert.deepEqual([older.scope, older.id], [first.scope, visit], 'an older entry adopts its saved visit');
+        assert.deepEqual([older.scope, older.id, older.next], [first.scope, visit, 7], 'an older entry reserves the later visits of its scope');
         if (mode === 'development') {
           const work = await page.evaluate('startupHistory');
-          assert.deepEqual(work.slice(0,3), [0,1,1], 'native stamped startup reads only the current entry');
-          console.info('ROUTE_NATIVE_STARTUP_WORK_AWAITED', JSON.stringify({today:work,rule:[1,8,8]}));
+          assert.deepEqual(work.slice(0,3), [1,8,8], 'native stamped startup reads each entry once');
+          console.info('ROUTE_NATIVE_STARTUP_WORK', JSON.stringify(work));
         }
 
         const next = await page.evaluate(`(() => {
@@ -408,16 +411,13 @@ export function publicationScopeTests({ test, tab, afterAll }) {
         await page.reload();
         await click(page, push);
         const pushed = await at(page, destination);
+        assert.equal(pushed.id, 7, 'the next push uses a fresh id after reload');
         await page.evaluate('history.back()');
         assert.equal((await at(page, start)).id, visit);
         await page.evaluate('history.forward()');
-        assert.equal((await at(page, destination)).id, fallback, 'Forward keeps the live URL fallback rule');
+        const redone = await at(page, destination);
+        assert.deepEqual([redone.id, redone.next], [pushed.id, pushed.next], 'Forward redoes the push below the reserved counter');
         assert.deepEqual(page.errors(), []);
-        const actual = [older.next,pushed.id];
-        const decided = [7,7];
-        if (JSON.stringify(actual) !== JSON.stringify(decided))
-          assert.deepEqual(actual,[visit+1,visit+1],'the adopted counter supplies the next id');
-        assert.deepEqual(actual,decided,'an evicted or reloaded document reserves the later visits of its scope');
       } finally {
         await page.close();
         server.stop(true);

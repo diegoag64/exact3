@@ -1,4 +1,4 @@
-//! Build-time dependencies of values carried by scalar visits (LLP 1172.007 E4).
+//! Sensitive controls and build-time value dependencies (LLP 1172.007.000 D5).
 use crate::{plan::Plan, projection::props};
 use exact_kernel::{NodeType, PropId};
 use exact_plan::{Code, Opcode, RegionKind, Stdlib};
@@ -27,10 +27,14 @@ pub(crate) fn indices(
 
 pub(crate) type Excluded = OnceCell<Result<Vec<bool>, String>>;
 
+pub(crate) fn has_sensitive_field(plan: &Plan) -> bool {
+    plan.nodes
+        .iter()
+        .enumerate()
+        .any(|(site, node)| sensitive(plan, site, &node))
+}
+
 fn sensitive(plan: &Plan, site: usize, node: &exact_plan::NodesRow) -> bool {
-    if node.handlers.is_empty() {
-        return false;
-    }
     let property = |id, test: fn(&str) -> bool| {
         props::has_prop(plan, site, id)
             && props::literal(plan, site, id).as_deref().is_none_or(test)
@@ -68,7 +72,7 @@ fn sensitive(plan: &Plan, site: usize, node: &exact_plan::NodesRow) -> bool {
 fn excluded(plan: &Plan) -> Result<Vec<bool>, String> {
     let mut private = vec![false; plan.actions.len()];
     for (site, node) in plan.nodes.iter().enumerate() {
-        if sensitive(plan, site, &node) {
+        if !node.handlers.is_empty() && sensitive(plan, site, &node) {
             for handler in node.handlers.iter() {
                 private[plan.handler(handler).action.0 as usize] = true;
             }
@@ -79,6 +83,10 @@ fn excluded(plan: &Plan) -> Result<Vec<bool>, String> {
     }
 
     let mut graph = Graph::new(plan);
+    for (id, slot) in plan.slots.iter().enumerate() {
+        let value = graph.code(plan, slot.init, 0, graph.scope(slot.owner))?;
+        graph.edge(value, id);
+    }
     for (id, action) in plan.actions.iter().enumerate() {
         let (params, frame) = graph.actions[id];
         if private[id] {

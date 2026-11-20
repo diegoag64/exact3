@@ -84,7 +84,19 @@ fn comparison(browser: bool) {
     let mut pages: Vec<_> = programs
         .iter()
         .map(|(name, steps)| {
-            super::routes::trace(&generate::case(name, TABS, "/", steps.clone(), &[]))
+            let mut page =
+                super::routes::trace(&generate::case(name, TABS, "/", steps.clone(), &[]));
+            if *name == "retired" {
+                // The entry restores the push's identity and draft. The runner supplies the
+                // expected destination and request cancellation.
+                let pushed = page["expected"][1].clone();
+                page["expected"][4]["visit"] = pushed["visit"].clone();
+                page["expected"][4]["visits"] = pushed["visits"].clone();
+                page["expected"][4]["value"] = json!("typed");
+            } else if *name == "reload" {
+                page["expected"][3]["value"] = json!("fresh");
+            }
+            page
         })
         .collect();
     let mut seeds = json!({});
@@ -115,7 +127,7 @@ fn comparison(browser: bool) {
         ),
         (
             "wrong-tab",
-            vec![("out.tab=arrival.tab;", "out.tab=out.tabs[0][0];")],
+            vec![("if(tab)out.tab=tab[0];", "if(tab)out.tab=out.tabs[0][0];")],
         ),
     ] {
         let mutant = dir.path().join(name);
@@ -368,6 +380,9 @@ fn routes_tabs_script_cost() {
         "route-url-input.js",
         "route-url-encode.js",
         "route-instances.js",
+        "route-kept.js",
+        "route_kept.rs",
+        "route_moves.rs",
         "route-dev.js",
         "route-links.js",
         "route-href.js",

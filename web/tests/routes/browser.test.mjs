@@ -8,6 +8,7 @@ import {coldStackTests} from './cold-stack.mjs';
 import {coveringTests} from './covering.mjs';
 import {declaredSplitTests} from './declared-split.mjs';
 import {forwardFallbackTests} from './forward-fallback.mjs';
+import {redoBrowserTests} from './redo-browser.mjs';
 import {sameAddressFocusTests} from './same-address-focus.mjs';
 import assert from 'node:assert/strict';
 import {test as register, beforeAll, afterAll} from 'bun:test';
@@ -20,16 +21,8 @@ const awaiting = {
   "foreign route reload settles at the cold window offset/chromium/release/window-only": [39, "foreign reload restores the cold window and element positions"],
   "foreign route reload settles at the cold window offset/firefox/development/window-only": [40, "foreign reload restores the cold window and element positions"],
   "foreign route reload settles at the cold window offset/firefox/release/window-only": [41, "foreign reload restores the cold window and element positions"],
-  "route publication pop preserves the Forward draft after eviction/development": [36, "Forward restores the recorded visit id with its draft"],
-  "route publication pop preserves the Forward draft after eviction/release": [37, "Forward restores the recorded visit id with its draft"],
-  "route ids reserve later entries after eviction and reload/development": [42, "an evicted or reloaded document reserves the later visits of its scope"],
-  "route ids reserve later entries after eviction and reload/development/mixed": [43, "an evicted or reloaded document reserves the later visits of its scope"],
-  "route ids reserve later entries after eviction and reload/release": [44, "an evicted or reloaded document reserves the later visits of its scope"],
-  "route ids reserve later entries after eviction and reload/release/mixed": [45, "an evicted or reloaded document reserves the later visits of its scope"],
   "route publication restores the original scroller after insertion/development": [34, "an insertion preserves the original scroller position"],
   "route publication restores the original scroller after insertion/release": [35, "an insertion preserves the original scroller position"],
-  "history commits private-only intercepted link/dev": [31, "an intercepted link resets a private-only field"],
-  "history commits private-only intercepted link/release": [32, "an intercepted link resets a private-only field"],
   "covering agrees on the native literal document": [33, "native literal panes have the same cold cover"],
   "history commits mounted-fallback/dev/reselect-abort": [1, "the refused traversal rewrites the current entry to the accepted reselect"],
   "history commits mounted-fallback/release/reselect-abort": [2, "the refused traversal rewrites the current entry to the accepted reselect"],
@@ -115,6 +108,7 @@ coldStackTests({test,tab,afterAll});
 coveringTests({test,tab,afterAll});
 declaredSplitTests({test,afterAll});
 forwardFallbackTests({test,tab,afterAll});
+redoBrowserTests({test,afterAll});
 sameAddressFocusTests({test,tab,afterAll});
 tabStopTests({test,tab,afterAll});
 for (const mode of ['release','development']) {

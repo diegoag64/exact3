@@ -2,9 +2,9 @@
   "apps/web-fixture/clock": {
     "exit": 0,
     "files": {
-      "404.html": "c5818bc6be8ea15088803c235fc1f3275a599af8952a219edf8be31fb3c35505",
-      "away/index.html": "659143751743f51381e64954d8b025d3e036733268c1e6ce13b0930c2bf8170a",
-      "index.html": "0b5ef7127becf5f9c7f57e8d5f3c7ecec0d0de7710349a53ac7d936a81076b66",
+      "404.html": "30dc843d74a0c3f1a4a175936afbf31229d53df9e0d3015f6cfe9d41141f9ce9",
+      "away/index.html": "25ab19f5980adf4d65881c563ba840a926fef43db2cefc31ebb81689785a4763",
+      "index.html": "53af5164be80d840a0439b9474ce4a16444f9b6e19b42fa4106d568e1aa86504",
       "routes.json": "2bda412b48b8db38144cf3d6f4466b17b591fed7d68791fbcbb9ef182d3b3967"
     },
     "inputs_sha256": "d54ab86ce89e96c3a8a153e5d3ab88817519f9fa0c61e566316b7798ef99d07e"

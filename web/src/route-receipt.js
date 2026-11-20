@@ -1,7 +1,7 @@
 if(published&&changed&&/*tab-focus{*/!tabChanged&&traversing!==true&&/*}else{*/traversing!==true&&(tabChanged||/*}tab-focus*/now.length>=old.length&&(prev[0]!==top[0]||prev[2].split('?')[0]!==url.split('?')[0])/*tab-focus{*//*}else{*/)/*}tab-focus*/)routeArrive(top);
 published=nav;}finally{publishing--;}
 }
-function routeGates(){/*platform-gates{*/platformReplay();/*}else{*//*}platform-gates*/for(const [index,row]of resources.entries()){/*platform-gates{*/if(row.platform){platformGate(row,forced.has(index));continue;}/*}else{*//*}platform-gates*/if(forced.has(index))row.force=true;const enabled=row.gate(),identity=enabled?JSON.stringify(row.request()):null;if(!enabled){row.pending=false;row.failed=false;row.failure=null;row.active=null;}else if(identity!==row.identity||row.force){row.pending=true;row.failed=false;row.failure=null;row.active={resource:index,request:row.request(),forced:!!row.force||row.enabled===false};row.force=false;}row.identity=identity;row.enabled=enabled;}forced.clear();}
+/*route-gates{*/function routeGates(){/*platform-gates{*/platformReplay();/*}else{*//*}platform-gates*/for(const [index,row]of resources.entries()){/*platform-gates{*/if(row.platform){platformGate(row,forced.has(index));continue;}/*}else{*//*}platform-gates*/if(forced.has(index))row.force=true;const enabled=row.gate(),identity=enabled?JSON.stringify(row.request()):null;if(!enabled){row.pending=false;row.failed=false;row.failure=null;row.active=null;}else if(identity!==row.identity||row.force){row.pending=true;row.failed=false;row.failure=null;row.active={resource:index,request:row.request(),forced:!!row.force||row.enabled===false};row.force=false;}row.identity=identity;row.enabled=enabled;}forced.clear();}/*}else{*/function routeGates(){forced.clear();}/*}route-gates*/
 /*native-pop{*/function routePop({key}){
   const request=pending={key,visit:routeTop()};requests.set(key,request);
   const release=()=>{if(pending===request)pending=null;if(requests.get(key)===request)requests.delete(key);};
@@ -21,7 +21,7 @@ navigation.addEventListener('currententrychange',({navigationType/*native-pop{*/
   /*native-pop{*/const key=historyEntry().key,request=requests.get(key),active=request===pending;
   if(request){
     requests.delete(key);if(active)pending=null;
-    const top=routeTop(),target=active&&top!==request.visit&&routeTarget(top)/*kept{*/[0]/*}else{*//*}kept*/;
+    const top=routeTop(),target=active&&top!==request.visit&&routeTarget(top);
     if(target){routePop(target);return;}
     const url=top[2]!==routeAddress()&&top[2];
     if(url&&!active){
@@ -36,8 +36,7 @@ navigation.addEventListener('currententrychange',({navigationType/*native-pop{*/
     traversing=true;
     try{turn(()=>{
       nav=routeMove('go',nav,routeAddress(),undefined,current().router);
-      /*visit{*//*private-visit{*/restoreVisit/*}else{*/restore/*}private-visit*/(structuredClone(/*visit-pop{*/routeDrafts.get(routeTop())||/*}else{*//*}visit-pop*//*kept{*/current().visitState||/*}else{*//*}kept*/routeInitial));
-      /*}else{*//*}visit*/});}finally{traversing=false;}
+    });}finally{traversing=false;}
   }
   routeRestore();
 });

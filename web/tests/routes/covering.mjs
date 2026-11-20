@@ -148,8 +148,8 @@ export function coveringTests({ test, tab, afterAll }) {
     sources.push({...sources[0],id:'push-only',source:pushOnly});
     const privateVisit = readFileSync(new URL('./history-commits-private.contract',import.meta.url),'utf8');
     sources.push({id:'private-visit',entries:['/','/items/a'],source:privateVisit});
-    const kept = readFileSync(new URL('./history-commits-scalar.contract',import.meta.url),'utf8');
-    sources.push({id:'kept-visit',entries:['/','/items/a','/items/b','/items/c'],source:kept});
+    const scalarVisit = readFileSync(new URL('./history-commits-scalar.contract',import.meta.url),'utf8');
+    sources.push({id:'scalar-visit',entries:['/','/items/a','/items/b','/items/c'],source:scalarVisit});
     sources.push({id:'slot-free',entries:['/','/detail','/other'],source:`routes nav
   tab home "/"
     detail "/detail"
@@ -529,17 +529,27 @@ ${rowPane}`)});
   },180_000);
 
   test('a private-only route carries no visit values', async () => {
-    async function check(fixture) {
+    const noValues = async page => assert.equal(await page.evaluate(`navigation.entries().every(entry=>{
+      const record=entry.getState();
+      return !record||(!Object.hasOwn(record,'kept')&&!Object.hasOwn(record,'visitState'));
+    })`),true,'browser entries contain no slot values');
+    await (ready ??= publish());
+    for (const fixture of ['private-visit','scalar-visit']) {
       const dir = join(root,'sites',fixture,'release');
       const html = readFileSync(join(dir,location(dir,'/items/a').document),'utf8');
       assert.ok(html.includes('navigation.traverseTo('),'the fixture submits authored traversal');
-      assert.ok(!html.includes('routeDrafts'),'private-only page ships no retained draft map');
-      assert.ok(!html.includes('visitState:'),'private-only page ships no visit fields');
+      assert.ok(!html.includes('function keptCopy('),fixture+' ships no kept-row writer');
+      assert.ok(!html.includes('visitState:'),fixture+' ships no scalar history writer');
     }
-    await (ready ??= publish());
-    await check('private-visit');
-    await assert.rejects(()=>check('kept-visit'),
-      error=>error.code==='ERR_ASSERTION'&&error.message==='private-only page ships no retained draft map');
+    await observe('scalar-visit','release','/items/a',{check:async page=>{
+      await page.evaluate(node('increment')+'.click()');
+      assert.equal(await page.evaluate(node('value')+'.textContent'),'1');
+      await page.evaluate(node('next')+'.click()');
+      await fixtureReady(page,'open scalar detail',"location.pathname==='/items/b'");
+      await noValues(page);
+    }});
+    await assertSeed(()=>observe('stack-0','release',entry,{check:noValues}),
+      'browser entries contain no slot values');
     await observe('private-visit','release','/',{check:async page=>{
       await page.evaluate(node('private-field')+'.focus()');
       await page.call('Input.insertText',{text:'secret'});
@@ -548,8 +558,11 @@ ${rowPane}`)});
       await fixtureReady(page,'open private detail',"location.pathname==='/items/a'");
       await page.evaluate(node('private-back')+'.click()');
       await fixtureReady(page,'return to private root',"location.pathname==='/'");
-      assert.equal(await page.evaluate(node('private-field')+'.value'),'');
-      assert.equal(await page.evaluate("Object.hasOwn(navigation.currentEntry.getState(),'visitState')"),false);
+      assert.equal(await page.evaluate(node('private-field')+'.value'),'secret','the live root slot survives Back');
+      await noValues(page);
+      await page.reload();
+      assert.equal(await page.evaluate(node('private-field')+'.value'),'','reload starts the root slot from its declaration');
+      await noValues(page);
     }});
   },180_000);
 

@@ -1,8 +1,8 @@
 {
   "apps/web-fixture/navigation-shell": {
-    "404.html": "a458fc3a88f69d34416158518aada5e75603a033c28e8aec13d24fbb9579eb5c",
-    "index.html": "3c43e69d6b6c2d4a457a2c9c0aef429bcc2b0f582dce70be72d149222938e244",
+    "404.html": "05386f2946f63bb149083b502d6b7aaa6fbf60c3286fad5a3e79a6c094db45c7",
+    "index.html": "834a22c749aa773ba680ecab8d0d6645dd1b0f0913fdf6199cf8ebdcca7400a6",
     "routes.json": "0ed4b364c20c97d060c51b05c6256fd4efe67e8e119a6a0a14d98b817f51adf0",
-    "second/index.html": "0e775f754ac56a5f01c3bea35086e15580be0987d6bd3c6b6ac6cc4ccfbfd8db"
+    "second/index.html": "f8763002ab41d96391448583f524deeaa48b95d17867a32c8ee6df1aa13636be"
   }
 }

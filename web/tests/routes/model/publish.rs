@@ -9,15 +9,15 @@ fn publish(work: &Path, prepare: &str) {
     let mut publications = 0;
     for input in fs::read_dir(work).unwrap() {
         let app = input.unwrap().path();
-        let delivery = app
-            .file_name()
-            .unwrap()
-            .to_string_lossy()
-            .starts_with("delivery-");
-        let profiles: &[(bool, &str)] = if app.ends_with("scalar-witness") {
-            &[(true, "site"), (false, "release")]
-        } else if delivery {
+        let name = app.file_name().unwrap().to_string_lossy();
+        let profiles: &[(bool, &str)] = if name.starts_with("delivery-") {
             &[(true, "development"), (false, "release")]
+        } else if name.starts_with("trip-")
+            || name.starts_with("kept-")
+            || name.starts_with("scalar-")
+            || name.starts_with("one-route-")
+        {
+            &[(true, "site"), (false, "release")]
         } else {
             &[(true, "site")]
         };

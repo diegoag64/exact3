@@ -12,6 +12,11 @@ fn projection(plan: &Plan, code: Code, op: Opcode, arg: u64) -> Option<Instructi
 
 // An entry row comes from the router's stack or the stack of one of its tabs.
 pub(crate) fn entries(plan: &Plan, id: RegionsId, tabs_only: bool) -> Option<()> {
+    let tabs = entry_tabs(plan, id)?;
+    (!tabs_only || tabs.is_some()).then_some(())
+}
+
+pub(super) fn entry_tabs(plan: &Plan, id: RegionsId) -> Option<Option<RegionsId>> {
     let stack = plan.region(id);
     let keyed = |code| {
         projection(plan, code, Opcode::Field, 0)
@@ -22,18 +27,17 @@ pub(crate) fn entries(plan: &Plan, id: RegionsId, tabs_only: bool) -> Option<()>
     }
     let router = u64::from(plan.router?.0);
     let is_router = |load: Instruction| load.op == Opcode::LoadSlot && load.args[0] == router;
-    if !tabs_only
-        && projection(plan, stack.subject, Opcode::Call, Stdlib::Stack as u64)
-            .is_some_and(is_router)
-    {
-        return Some(());
+    if projection(plan, stack.subject, Opcode::Call, Stdlib::Stack as u64).is_some_and(is_router) {
+        return Some(None);
     }
     let tab =
         projection(plan, stack.subject, Opcode::Field, 1).filter(|i| i.op == Opcode::LoadItem)?;
     let scope = Scope::at_arm(plan, stack.arm?);
-    let tabs = plan.region(scope.frame_region(tab.args[0])?);
+    let tabs_id = scope.frame_region(tab.args[0])?;
+    let tabs = plan.region(tabs_id);
     let tab_source = projection(plan, tabs.subject, Opcode::Field, 1)?;
-    (tabs.kind == RegionKind::Each && is_router(tab_source) && keyed(tabs.key)).then_some(())
+    (tabs.kind == RegionKind::Each && is_router(tab_source) && keyed(tabs.key))
+        .then_some(Some(tabs_id))
 }
 
 pub(crate) fn enabled(plan: &Plan) -> bool {
@@ -191,7 +195,7 @@ pub(crate) fn scroll_session(
     let session = select_template(&session, "split-scroll-reader", split && !kinds.is_empty());
     let source = [
         session.as_str(),
-        r#"function routeCapture(){if(/*native-pop{*/publishing||!published||traversing||pending||routeAddress()!==routeTop()[2]/*}else{*/!published||traversing||publishing/*}native-pop*/)return;
+        r#"function routeCapture(){if(!published||traversing||publishing/*native-pop{*/||pending/*}else{*//*}native-pop*/||routeAddress()!==routeTop()[2])return;
 const node=document.activeElement,focus=routePath(node);"#,
         &capture,
         r#"}

@@ -312,12 +312,12 @@ async function forwardScalar(page, mode, size = 2) {
   assert.deepEqual(history, {count:nativeSize,index:nativeSize-2,roots:[nativeSize-1]}, 'the only root entry is forward');
   const work = await page.evaluate(`matrix.historyWork('root','route',{pad:${size}})`);
   assertHistoryWork(work, '/', mode);
-  assert.equal(await value(page), '7', 'pop restores the forward-only scalar visit');
+  assert.equal(await value(page), '7', 'pop leaves the root value live');
   assert.equal(work.enumerations, 1, 'scalar pop enumerates history once');
-  assert.equal(work.candidates, size, 'scalar pop examines the forward snapshot and each possible backward entry once');
-  assert.ok(work.historicalReads > 0 && work.historicalReads <= size, 'scalar pop reads at most one state per entry');
+  assert.equal(work.candidates, size, 'scalar pop examines each possible backward entry once');
+  assert.equal(work.historicalReads, 0, 'scalar pop reads no entry when no earlier URL matches');
   await toolbar(page, 1);
-  assert.equal(await value(page), '7', 'browser Forward restores the same edited root');
+  assert.equal(await value(page), '7', 'browser Forward leaves the root value live');
   return work;
 }
 
@@ -357,17 +357,17 @@ const checks = {
     assert.notEqual(await page.evaluate('navigation.currentEntry.key'), prior, 'each visit has its own browser entry');
     await page.reload();
     await frame(page);
-    assert.equal(await value(page), '1', 'reload adopts the current duplicate visit');
+    assert.equal(await value(page), '0', 'reload initializes the root value');
     await click(page, 'to-c');
     assert.ok(await wait(page, `navigation.currentEntry.key===${JSON.stringify(middle)}`), 'reload adopts the browser entry stack');
-    assert.equal(await value(page), '3', 'pop restores the middle visit');
+    assert.equal(await value(page), '0', 'pop leaves the initialized root value');
     await click(page, 'to-b');
     assert.ok(await wait(page, `navigation.currentEntry.key===${JSON.stringify(prior)}`), 'pop selects the older visit with the same URL');
-    assert.equal(await value(page), '2', 'the newer duplicate does not supply the older visit state');
+    assert.equal(await value(page), '0', 'the older duplicate shares the initialized root value');
     await toolbar(page, 1);
-    assert.equal(await value(page), '3', 'browser Forward restores the middle visit');
+    assert.equal(await value(page), '0', 'the middle visit shares the initialized root value');
     await toolbar(page, 1);
-    assert.equal(await value(page), '1', 'browser Forward restores the newer duplicate');
+    assert.equal(await value(page), '0', 'the newer duplicate shares the initialized root value');
   },
   async 'toolbar-back-twice'({page}) {
     await openDetail(page);
@@ -1131,7 +1131,7 @@ function attachProbe(source, anchor, code, before = false) {
 const evictionAnchor = 'regionViews=new Map(),regionLoads=new Map();';
 const retirementAnchor = 'if(!pending)routePop(target);';
 const retirementWorkAnchor = 'function routeRetire(value){';
-const scalarLookupAnchor = 'const back=e.index<at&&e.url===url;';
+const scalarLookupAnchor = 'const state=e.index<at&&e.url===url&&e.getState();';
 const arrivalFocusAnchor = 'const node=routeVisible(heading)?heading:pane;';
 
 function reloadClamp(html,css) {
@@ -1176,7 +1176,7 @@ function serve(site, regions, seed, fixture) {
       if (seed === 'eager-retirement' && fixture === undefined) html = attachProbe(html, retirementAnchor, 'if(target)routeRetire(nav);', true);
       if (seed === 'retirement-overwork' && fixture === undefined) html = attachProbe(html, retirementWorkAnchor,
         'if(confirmed&&confirmed!==value)for(const [,stack] of value.tabs)for(const visit of stack)$work.retirementVisits++;');
-      if (seed === 'backward-only') html = attachProbe(html, scalarLookupAnchor, 'if(!back)return false;');
+      if (seed === 'forward-read') html = attachProbe(html, scalarLookupAnchor, 'if(e.index>at)e.getState();', true);
       if (seed === 'pop-rescan') html = attachProbe(html, scalarLookupAnchor, 'navigation.entries();');
       if (seed === 'scroll-on-focus') html = attachProbe(html, arrivalFocusAnchor,
         'if(node)node.focus=()=>HTMLElement.prototype.focus.call(node);');
@@ -1454,7 +1454,7 @@ export function historyCommitTests({test, tab, afterAll}) {
     ['supersession','history-scan','push and tab change enumerate no history',['dev','release']],
     ['supersession','eager-retirement','held Back retires no visit',['dev']],
     ['supersession','retirement-overwork','retirement examines at most the prior and next visits',['dev']],
-    ['scalar-forward','backward-only','pop restores the forward-only scalar visit',['dev','release']],
+    ['scalar-forward','forward-read','scalar pop reads no entry when no earlier URL matches',['dev','release']],
     ['scalar-forward','pop-rescan','scalar pop enumerates history once',['dev','release']],
     ['retained-scroll-and-focus','scroll-on-focus','landing focus does not scroll to the offscreen heading',['dev','release']],
   ];

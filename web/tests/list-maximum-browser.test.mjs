@@ -5,6 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { suiteBrowser } from '../../tools/browser/launch.mjs';
 import { tool } from '../../tools/browser/paths.mjs';
 import { fixtureReady } from './support/browser.mjs';
+import { once } from './support/differential.mjs';
 
 const root = resolve(import.meta.dir, '../..');
 const cli = process.env.EXACT_LIST_MAXIMUM_CLI ?? tool(root, 'exact', ['-p', 'exact-cli', '--bin', 'exact']);
@@ -53,6 +54,21 @@ component App
       button press=capture testId="capture"
         text "Capture"
 `;
+function ownedVisit(source) {
+  const routed = once(source, '  home "/"', '  tab home "/"');
+  const view = once(routed, 'component App\n', `component App
+  view
+    column
+      for tab in nav.tabs key=tab.name
+        for visit in tab.stack key=visit.id
+          column navigationKey=\`\${visit.id}\`
+            Visit(query=searchParam(top(nav), "tags"))
+component Visit
+  props
+    query: string
+`);
+  return once(view, 'tags = searchParam(top(nav), "tags").split(",")', 'tags = query.split(",")');
+}
 let browser, work;
 beforeAll(async () => {
   work = mkdtempSync(join(tmpdir(), 'exact-list-maximum-'));
@@ -294,7 +310,7 @@ exact_logic_abi::export!(Rows, Rows);
         /  action submit[\s\S]*?  action capture/,
         '  state input = "a,b,c"\n  action capture',
       ).replace(/      input .*\n/, '').replace('searchParam(top(nav), "tags")', 'input')
-      : state;
+      : operation === 'visit restore' ? ownedVisit(state) : state;
     const html = publish(`${mode}-${operation.replace(' ', '-')}`, source, dev);
     await visit(html, async (page, url) => {
       const errors = [];
@@ -332,9 +348,10 @@ exact_logic_abi::export!(Rows, Rows);
       if (dev) expect(await comparisons(page)).toBe(2);
       await page.evaluate(() => {
         const entry = navigation.currentEntry.getState();
-        const slot = entry.visitState.findIndex(value => Array.isArray(value) && value.join(',') === 'a,b');
+        const row = entry.kept[entry.router.stack.at(-1)[0]];
+        const slot = row.findIndex(value => Array.isArray(value) && value.join(',') === 'a,b');
         if (slot < 0) throw Error('The accepted list was absent from the real visit record');
-        entry.visitState[slot] = ['a', 'b', 'c'];
+        row[slot] = ['a', 'b', 'c'];
         navigation.updateCurrentEntry({ state: entry });
       });
       await page.reload();
@@ -354,8 +371,8 @@ exact_logic_abi::export!(Rows, Rows);
     const source = state.replace('  state tags:', '  state batches: string[2][] = [["initial"]]\n  state tags:')
       .replace('    before = "changed"', '    before = "changed"\n    batches = batches')
       .replace('      text before testId="before"', '      text before testId="before"\n      text batches.length.toString() testId="batches"');
-    const html = publish(`${mode}-nested-visit`, source, dev);
-    await visit(html, async (page, url) => {
+    const html = publish(`${mode}-nested-visit`, ownedVisit(source), dev);
+    const exercise = (document, seeded = false) => visit(document, async (page, url) => {
       await page.goto(new URL('?tags=a,b', url).href);
       const ready = () => fixtureReady(page, 'restore nested state',
         "!!document.querySelector('[data-testid=capture]')?.onclick");
@@ -364,10 +381,11 @@ exact_logic_abi::export!(Rows, Rows);
       const restore = async (count, overflow) => {
         await page.evaluate(({ count, overflow }) => {
           const entry = navigation.currentEntry.getState();
-          const slot = entry.visitState.findIndex(value => Array.isArray(value) && Array.isArray(value[0]));
+          const row = entry.kept[entry.router.stack.at(-1)[0]];
+          const slot = row.findIndex(value => Array.isArray(value) && Array.isArray(value[0]));
           if (slot < 0) throw Error('The nested list was absent from the real visit record');
-          entry.visitState[slot] = Array.from({ length: count }, () => ['accepted']);
-          if (overflow) entry.visitState[slot][count - 1].push('other', 'extra');
+          row[slot] = Array.from({ length: count }, () => ['accepted']);
+          if (overflow) row[slot][count - 1].push('other', 'extra');
           navigation.updateCurrentEntry({ state: entry });
         }, { count, overflow });
         const start = performance.now();
@@ -381,11 +399,15 @@ exact_logic_abi::export!(Rows, Rows);
           return total;
         }
       };
+      if (seeded) return restore(64, true);
       const small = await restore(8, false);
       const large = await restore(64, false);
       if (dev) expect(large - small).toBe(56);
       await restore(64, true);
     });
+    await exercise(html);
+    const missingBound = once(html, 'keptBounds(row.slice())', 'row');
+    await expect(exercise(missingBound, true)).rejects.toThrow('Received: "64"');
   }, 30000);
 
   test(`${mode} typed write work follows the plan with tabs and scrollers`, async () => {

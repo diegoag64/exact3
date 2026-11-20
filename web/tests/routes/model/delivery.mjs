@@ -12,9 +12,10 @@ const table = (tabs, orders) => `routes nav
 ${(orders ? ['a','b','c','r','x','y','z'] : ['a','b','x','y']).map(name => `    ${name} "/${name}"`).join('\n')}
 ${tabs ? '  tab other "/other"\n' : ''}`;
 const action = (id, body) => ({id, body});
-function fixture(tabs, actions, orders = false, presentation = false, task = '', scroller = false) {
+function fixture(tabs, actions, orders = false, presentation = false, task = '', scroller = false, own = false) {
   const edits = Array.from({length: 10}, (_, i) => action('edit' + (i+1), 'count = ' + (i+1)));
-  const stack = 'text `${visit.tab}|${visit.id}|${visit.url}` testId="router-visit"\n';
+  const visit = 'text `${visit.tab}|${visit.id}|${visit.url}` testId="router-visit"\n';
+  const stack = own ? `column navigationKey=\`\${visit.id}\`\n            ${visit}            Draft(id=visit.id)\n` : visit;
   return table(tabs, orders) + 'component Walk\n  state count = 0\n  state saved = nav\n' + task +
     [...actions, ...edits].map(({id, body}, i) => `  action apply${i}\n    ${body}\n`).join('') +
     (presentation ? '  state navigations = 0\n  action follow(url: string)\n    navigations = navigations + 1\n    nav = go(nav, url)\n' : '') +
@@ -28,7 +29,20 @@ function fixture(tabs, actions, orders = false, presentation = false, task = '',
       + '      text "function routeGates(){ function turn(body){" testId="marker"\n'
       + '      text top(nav).tab testId="router-tab"\n'
       + (tabs ? '      for tab in nav.tabs key=tab.name\n        for visit in tab.stack key=visit.id\n          '
-        : '      for visit in stack(nav) key=visit.id\n        ') + stack : '');
+        : '      for visit in stack(nav) key=visit.id\n        ') + stack : '') +
+    (own ? `component Draft
+  props
+    id: number
+  state draft = 0
+  action edit(value: number)
+    draft = value
+  view
+    text \`\${id}|\${draft}\` testId="own-value"
+    button press=edit(7) testId=\`own-edit7-\${id}\`
+      text "Edit seven"
+    button press=edit(8) testId=\`own-edit8-\${id}\`
+      text "Edit eight"
+` : '');
 }
 const pushes = ['a', 'b', 'x', 'y'].map(p => action('push-' + p, `nav = push(nav, "/${p}")`));
 const saved = [action('save', 'saved = nav'), action('saved', 'nav = saved'),
@@ -65,6 +79,7 @@ export const deliveryFixtures = {
   'order-presentation': fixture(true, ordered, true, true),
   'order-redirect': fixture(true, [...ordered, action('back-push', 'redirect = true\n    nav = back(nav)'),
     action('back-replace', 'replaceDue = true\n    nav = back(nav)')], true, false, redirect),
+  'order-own': fixture(true, ordered, true, false, '', false, true),
 };
 
 function select(source, key, enabled) {
@@ -110,12 +125,17 @@ function instrument(source, id, profile, archived, seed) {
     if (id === 'scalar') {
       // The old visit runtime took the stamp's values directly and queried the native target.
       const runtime = readFileSync(new URL('./ffdc3387/visit.js', import.meta.url), 'utf8');
-      source = once(source, 'const routeInitial=structuredClone(read());restore(structuredClone(current().visitState||routeInitial));', runtime);
+      source = once(source, 'const sources=[', runtime + 'const sources=[');
+      source = once(source, /(function turn\(body\)\{[\s\S]*?)prepared=view\(\);commitView\(\);/,
+        '$1const visit=routeState();prepared=view();commitView(visit);');
+      source = once(source, 'function commitView(){patch(r,prepared);routeCommit();}',
+        'function commitView(visit){patch(r,prepared);routeCommit(visit);}');
     }
   }
   if (seed === 'toolbar') source = once(source, 'if(writing){writing=false;return;}',
     "if(writing){writing=false;return;}if(navigationType==='traverse')return;");
-  if (seed === 'kept') source = once(source, 'visitState:structuredClone(values)', 'visitState:values.map(()=>0)');
+  if (seed === 'kept') source = once(source, 'for(const [i,v]of edits)applyWrite(i,v);',
+    'for(const [i,v]of edits)applyWrite(i,v===7?0:v);');
   if (seed === 'memory') source = once(source, /requests\.delete\(key\);\s*(?=if\(active\))/, '');
   if (seed === 'always-push') source = once(source,
     'stamp(url,nav.tabs.some(([,stack])=>stack.some(e=>e===request.visit)));', 'stamp(url,true);');
@@ -136,7 +156,7 @@ const authored = {
 
 const forward = state => state.entries.slice(state.at+1).map(e=>e.url);
 const unique = xs => [...new Set(xs)];
-async function walk(make, events) {
+async function walk(make, events, archived = false) {
   const page = make();
   await page.browser(['cold','/']);
   const frames = [page.details()], failures = {};
@@ -177,6 +197,11 @@ async function walk(make, events) {
     }
     if (event[0] === 'action' && event[1].startsWith('edit') && after.entries.some(e=>e.value !== undefined))
       edits.set(after.value, {url: before.top, visit: before.visit});
+    if (!archived) {
+      const requested = event[0] === 'action' && /^edit\d+$/.test(event[1]) ? Number(event[1].slice(4)) : null;
+      const wanted = event[0] === 'reload' ? 0 : requested ?? before.value;
+      if (after.value !== wanted) fail('kept', i);
+    }
     for (const [, url, visit, value] of after.entryWrites.slice(before.entryWrites.length)) {
       const edit = edits.get(value);
       if (edit && (edit.url !== url || edit.visit !== visit)) fail('kept', i);
@@ -250,7 +275,7 @@ async function walkSet(cases, factory, count, browser) {
       const {name, fixture, events, required} = item;
       const measured = sources(item);
       assert.ok(events.length <= 10);
-      const previous = await walk(factory(fixture, profile, 'previous'), events);
+      const previous = await walk(factory(fixture, profile, 'previous'), events, true);
       const current = await walk(factory(fixture, profile, 'current'), events);
       const branches = compareForward(current, previous, events);
       if (browser && branches.length && (!name.startsWith('seed-') || Number(name.slice(5)) < 24))

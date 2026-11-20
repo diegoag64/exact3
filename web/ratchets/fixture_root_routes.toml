@@ -19,29 +19,29 @@
 # Cold slot layouts trim unused state. A decoded product query can supply a fragment.
 "404.html" = { raw = 1527, brotli = 382, closure_raw = 1527, closure_brotli = 382, script = 0, script_brotli = 0 }
 # The document links the continuation that guards corrective writes and carries pending arrival work.
-"counter/index.html" = { raw = 5383, brotli = 2026, closure_raw = 5383, closure_brotli = 2026, script = 3505, script_brotli = 1543 }
+"counter/index.html" = { raw = 5383, brotli = 2025, closure_raw = 5383, closure_brotli = 2025, script = 3505, script_brotli = 1543 }
 "docs/index.html" = { raw = 33310, brotli = 9144, closure_raw = 33625, closure_brotli = 9321, script = 0, script_brotli = 0 }
 # The document links the continuation that guards corrective writes and carries pending arrival work.
-"form/index.html" = { raw = 16067, brotli = 4427, closure_raw = 16067, closure_brotli = 4427, script = 14075, script_brotli = 4047 }
+"form/index.html" = { raw = 16067, brotli = 4415, closure_raw = 16067, closure_brotli = 4415, script = 14075, script_brotli = 4047 }
 # The document links the continuation that guards corrective writes and carries pending arrival work.
-"head/10.html" = { raw = 11640, brotli = 3933, closure_raw = 11955, closure_brotli = 4110, script = 8938, script_brotli = 3272 }
+"head/10.html" = { raw = 11640, brotli = 3922, closure_raw = 11955, closure_brotli = 4099, script = 8938, script_brotli = 3272 }
 "head/11.html" = { raw = 2622, brotli = 598, closure_raw = 2622, closure_brotli = 598, script = 0, script_brotli = 0 }
 "head/12.html" = { raw = 2854, brotli = 621, closure_raw = 2854, closure_brotli = 621, script = 0, script_brotli = 0 }
 # The document links the continuation that guards corrective writes and carries pending arrival work.
-"head/13.html" = { raw = 11655, brotli = 3932, closure_raw = 11970, closure_brotli = 4109, script = 8938, script_brotli = 3272 }
+"head/13.html" = { raw = 11655, brotli = 3931, closure_raw = 11970, closure_brotli = 4108, script = 8938, script_brotli = 3272 }
 # The document links the continuation that guards corrective writes and carries pending arrival work.
-"head/14.html" = { raw = 11653, brotli = 3937, closure_raw = 11968, closure_brotli = 4114, script = 8938, script_brotli = 3272 }
+"head/14.html" = { raw = 11653, brotli = 3927, closure_raw = 11968, closure_brotli = 4104, script = 8938, script_brotli = 3272 }
 # The document links the continuation that guards corrective writes and carries pending arrival work.
-"head/15.html" = { raw = 11654, brotli = 3932, closure_raw = 11969, closure_brotli = 4109, script = 8938, script_brotli = 3272 }
+"head/15.html" = { raw = 11654, brotli = 3930, closure_raw = 11969, closure_brotli = 4107, script = 8938, script_brotli = 3272 }
 "head/16.html" = { raw = 2385, brotli = 579, closure_raw = 2385, closure_brotli = 579, script = 0, script_brotli = 0 }
 # The document links the continuation that guards corrective writes and carries pending arrival work.
-"head/8.html" = { raw = 11636, brotli = 3916, closure_raw = 11951, closure_brotli = 4093, script = 8938, script_brotli = 3272 }
+"head/8.html" = { raw = 11636, brotli = 3927, closure_raw = 11951, closure_brotli = 4104, script = 8938, script_brotli = 3272 }
 # The document links the continuation that guards corrective writes and carries pending arrival work.
-"head/9.html" = { raw = 11637, brotli = 3923, closure_raw = 11952, closure_brotli = 4100, script = 8938, script_brotli = 3272 }
+"head/9.html" = { raw = 11637, brotli = 3926, closure_raw = 11952, closure_brotli = 4103, script = 8938, script_brotli = 3272 }
 "index.html" = { raw = 1964, brotli = 543, closure_raw = 2472, closure_brotli = 815, script = 0, script_brotli = 0 }
 # The document links the continuation that guards corrective writes and carries pending arrival work.
-"live/index.html" = { raw = 16225, brotli = 4658, closure_raw = 16225, closure_brotli = 4658, script = 14142, script_brotli = 4279 }
+"live/index.html" = { raw = 16225, brotli = 4654, closure_raw = 16225, closure_brotli = 4654, script = 14142, script_brotli = 4279 }
 "products/index.html" = { raw = 3042, brotli = 642, closure_raw = 3042, closure_brotli = 642, script = 0, script_brotli = 0 }
 # The document links the continuation that guards corrective writes and carries pending arrival work.
-"routes/3.html" = { raw = 23125, brotli = 6002, closure_raw = 23125, closure_brotli = 6002, script = 20066, script_brotli = 5533 }
-"routes/4.html" = { raw = 21837, brotli = 6105, closure_raw = 21837, closure_brotli = 6105, script = 19973, script_brotli = 5771 }
+"routes/3.html" = { raw = 23125, brotli = 6006, closure_raw = 23125, closure_brotli = 6006, script = 20066, script_brotli = 5533 }
+"routes/4.html" = { raw = 21837, brotli = 6082, closure_raw = 21837, closure_brotli = 6082, script = 19973, script_brotli = 5771 }

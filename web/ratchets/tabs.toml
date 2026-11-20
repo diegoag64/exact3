@@ -3,6 +3,7 @@
 # Browser-entry focus restoration adds 126 raw / 19 Brotli script bytes.
 # Named view functions reduce repeated source traversal during activation.
 [tabs]
+# Eligible own slots follow their live visits and roll back only edited cells.
 # Scoped entry reads retain unrelated state and reset incompatible scroller positions.
 # The scope's publication check keeps incompatible history records out of the session.
 # Cold ancestors bind their declared captures and literal tables omit capture helpers.
@@ -14,7 +15,7 @@
 # The merged navigation and spent-once source changes compose in this script.
 # Runtime scroll assembly and emitted-only factories remove 75 raw bytes and add 16 Brotli bytes.
 # The route session releases refused requests and consumes superseded receipts.
-# A guarded corrective receipt carries pending arrival work through one shared entry. +199 raw bytes.
-script = 38077
-# A guarded corrective receipt carries pending arrival work through one shared entry. +59 Brotli bytes.
-script_brotli = 10510
+# A fresh visit restores the arriving matching row. +136 raw and +36 Brotli bytes.
+# The authored layout fingerprint saves 9 Brotli bytes in the same script.
+script = 40537
+script_brotli = 11198

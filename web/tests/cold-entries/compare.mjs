@@ -247,12 +247,9 @@ try {
   });
   console.log('Press seed refused at the trusted press: 3 instead of 2.');
   assert.ok(deferred.ok, 'The deferred entry seed publishes');
-  const lostEdit = await compare(browser, deferred, cases[shallow].publications[0].full, '/',
+  const rootReload = await compare(browser, deferred, cases[shallow].publications[0].full, '/',
     [['press/reload', ['press', 'reload']]]);
-  assert.deepEqual(lostEdit.find(row => row.step === 'reload')?.fields.find(field => field.field === 'text'), {
-    field:'text', cold:'Home\n1\nPress\nDetail link', full:'Home\n2\nPress\nDetail link',
-  });
-  console.log('Deferred entry seed refused at reload: the accepted count falls from 2 to 1.');
+  assert.deepEqual(rootReload.flatMap(row => row.fields), [], 'Both publications initialize the root count on reload');
   const shallowPair = cases[shallow].publications[0];
   if (!process.env.EXACT_COLD_ENTRY_OBSERVE) {
     const focusWalk = [['link/back', scripts['link/back']]];

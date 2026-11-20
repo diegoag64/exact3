@@ -13,7 +13,6 @@ const visibleLabel = `[...document.querySelectorAll('[data-testid=visit-label]')
 const press = id => `document.querySelector('[data-testid=${id}]').click()`;
 const settled = 'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))';
 const marker = '/*}tabs*/';
-const awaitedForward = 'Forward falls back to the live ancestor at the pushed parent URL, dropping the cold leaf from the app stack before app Back.';
 function countBindings(html, excess = '') {
   const start = 'function routeAncestor(row,leaf){';
   const counted = once(html, start + 'const params=Object.create(null);', start + `
@@ -123,7 +122,7 @@ export function coldStackTests({ test, tab, afterAll }) {
   acceptance('keeps a child parameter off its root visit', '/detail/a', {
     before:['Visit home : 0', 'Visit homeDetail a: 0', 'Visit other : 0'],
     activated:'Visit homeDetail a: 0', back:['/', 'Visit home : 0', true],
-  }, 'selected?d.params:null,row.name', 'selected||row===root?d.params:null,row.name',
+  }, 'selected?d.params:null,row.name', 'selected||row.name==="home"?d.params:null,row.name',
   ['/', 'Visit home a: 0', true]);
   acceptance('fills the parent path before Back', '/detail/a/more', {
     before:['Visit home : 0', 'Visit homeDetail a: 0', 'Visit homeMore a: 0', 'Visit other : 0'],
@@ -143,7 +142,6 @@ export function coldStackTests({ test, tab, afterAll }) {
       const detail = (tabs ? root : '') + '/detail/' + (tabs ? 'b' : 'a');
       const leaf = detail + '/more';
       const newer = '/detail/z';
-      const rootLabel = `Visit ${tabs ? 'other' : 'home'} : 0`;
       const leafLabel = `Visit ${tabs ? 'otherMore b' : 'homeMore a'}: 0`;
       const detailLabel = `Visit ${tabs ? 'otherDetail b' : 'homeDetail a'}: 0`;
       const page = await tab();
@@ -173,13 +171,13 @@ export function coldStackTests({ test, tab, afterAll }) {
         assert.deepEqual(await snapshot(), {url:leaf, label:leafLabel,
           stack:[root,detail,leaf], index:0, entries:history, length:history.length});
         await page.evaluate('navigation.forward().finished');
-        const parent = {url:detail, label:detailLabel, stack:[root,detail],
+        const parent = {url:detail, label:detailLabel, stack:[root,detail,leaf,detail],
           index:1, entries:history, length:history.length};
         assert.deepEqual(await snapshot(), parent);
         if (twice) {
           await page.evaluate('navigation.forward().finished');
           assert.deepEqual(await snapshot(), {...parent, url:newer, label:'Visit homeDetail z: 0',
-            stack:[root,detail,newer], index:2});
+            stack:[...parent.stack,newer], index:2});
         }
         if (reload) {
           await page.reload();
@@ -190,14 +188,8 @@ export function coldStackTests({ test, tab, afterAll }) {
           assert.deepEqual(await snapshot(), parent);
         }
         await page.evaluate(press('back'));
-        const actual = await snapshot();
-        assert.deepEqual(actual, {...parent, url:root, label:rootLabel, stack:[root],
-          entries:[leaf, root, ...history.slice(2)]});
-        if (name === 'one push') {
-          const restored = {...parent, url:leaf, label:leafLabel, stack:[root,detail,leaf], index:0};
-          assert.throws(() => assert.deepEqual(actual, restored, awaitedForward), error =>
-            error.code === 'ERR_ASSERTION' && error.message.startsWith(awaitedForward));
-        }
+        assert.deepEqual(await snapshot(),
+          {...parent, url:leaf, label:leafLabel, stack:[root,detail,leaf], index:0});
       } finally {
         await page.close();
         active.close();

@@ -5,8 +5,9 @@
 // session.
 import assert from 'node:assert/strict';
 import { isDeepStrictEqual } from 'node:util';
-import { world, run, apply, see, broken, visitsOf, topOf, TODAY, RULE, SAME } from './session.mjs';
-import { sequences, keptSequences, leakedValue, PRIVATE_VALUES, TABS } from './sequences.mjs';
+import { world, run, apply, see, broken, visitsOf, topOf, TODAY, RULE, SAME, GO, FORM } from './session.mjs';
+import { sequences, keptSequences, leakedValue, PRIVATE_VALUES, TABS, WORDS, TRIPS, AWAY, ALPHABET, SHOP, savedDraftEvents, forwardJumpEvents } from './sequences.mjs';
+
 import { splitChecks } from './split.mjs';
 
 splitChecks(TODAY);
@@ -15,7 +16,7 @@ splitChecks(TODAY);
 export const selects = (plan) => ({
   session: plan.routed && (plan.navigates || plan.parameters || plan.scalarVisit),
   tabs: plan.roots > 1 || plan.ownedSlots || plan.callsBackOrSelect,
-  entryValues: plan.scalarVisit && !plan.ownedSlots && plan.roots === 1 && !plan.callsBackOrSelect,
+  entryValues: !plan.sensitiveField && Boolean(plan.eligibleOwnSlots),
   elementScroll: plan.scrollers > 0,
   retainedScroll: plan.scrollers > 0 && plan.roots > 1 && plan.tabStacksMounted,
   visitFrames: plan.visitFrames > 0,
@@ -25,7 +26,8 @@ const selections = [
   ['a stack-only page links no retained-tab scrolling', { routed: true, navigates: true, roots: 1, scrollers: 1 }, 'retainedScroll', false],
   ['a page without a visit frame tracks no panes', { routed: true, navigates: true, roots: 1, visitFrames: 0 }, 'visitFrames', false],
   ['a page that declares no split ships none', { routed: true, navigates: true, roots: 2, declaresSplit: false }, 'split', false],
-  ['a page with visit-owned slots keeps no values on its entries', { routed: true, navigates: true, roots: 1, ownedSlots: true, scalarVisit: true }, 'entryValues', false],
+  ['a page with an eligible visit-owned slot keeps its value on entries', { routed: true, navigates: true, roots: 1, eligibleOwnSlots: 1 }, 'entryValues', true],
+  ['a sensitive page keeps no eligible visit-owned slot', { routed: true, navigates: true, roots: 1, eligibleOwnSlots: 1, sensitiveField: true }, 'entryValues', false],
   ['a tabbed page with mounted stacks and a scroller links retained scrolling', { routed: true, navigates: true, roots: 2, scrollers: 1, tabStacksMounted: true }, 'retainedScroll', true],
 ];
 
@@ -35,32 +37,79 @@ const current = seed ? { ...TODAY, seed } : TODAY;
 let failures = 0, ran = 0;
 const fail = (name, message) => { failures++; console.error(`FAIL ${name}\n     ${message}`); };
 for (const [name, options, events, read, expected] of [...sequences, ...keptSequences]) {
-  const both = expected && typeof expected === 'object' && !Array.isArray(expected) && 'today' in expected;
+  const both = expected && typeof expected === 'object' && !Array.isArray(expected) && ('today' in expected || 'rule' in expected);
   const decided = (label) => Object.hasOwn(expected, label) ? expected[label] : expected.rule;
-  for (const [label, rules] of [['today', current], ['rule', RULE], ['same', SAME]]) {
+  const rulesets = [['today', current], ['rule', RULE], ['same', SAME]];
+  if (both && Object.hasOwn(expected, 'form')) rulesets.push(['form', FORM]);
+  if (both && Object.hasOwn(expected, 'go')) rulesets.push(['go', GO]);
+  for (const [label, rules] of rulesets) {
     ran++;
     try {
       const w = world({ ...options, rules });
       for (const event of events) {
         apply(w, event);
-        const law = ['edit','entry-next'].includes(event[0]) ? null : broken(w);
+        const law = (event[0].startsWith('edit') || ['host-state', 'entry-next'].includes(event[0])) ? null : broken(w);
         if (law && !(label === 'today' && law.startsWith(expected?.todayBreaks))) throw Error(`after ${JSON.stringify(event)}: ${law}`);
       }
       assert.deepEqual(read(w), both ? decided(label) : expected);
     } catch (error) { fail(`${name} [${label}]`, error.message.split('\n').slice(0, 6).join('\n     ')); }
   }
 }
+function savedRouter(rules) {
+  const w = world({ routes: SHOP, ownInitial:{draft:''}, rules });
+  let id;
+  for (const event of savedDraftEvents) {
+    apply(w, event);
+    if (event[0] === 'saved-push') id = see(w).ids.at(-1);
+  }
+  return [id, see(w).ids.at(-1), see(w).own, w.s.nav.next];
+}
+for (const rules of [TODAY, RULE]) {
+  ran++;
+  try {
+    assert.deepEqual(savedRouter(rules), [2,1,'',3], 'saved router identity and draft');
+    const seeded = savedRouter({ ...rules, seed:'stale-router-counter' });
+    assert.deepEqual(seeded, [1,1,'B only',2], 'the stale counter leaks B’s edit to A');
+    assert.throws(() => assert.deepEqual(seeded, [2,1,'',3], 'saved router identity and draft'));
+    console.info('SEED stale-router-counter refused: A displayed B only');
+  } catch (error) { fail('saved router', error.message); }
+}
+for (const rules of [TODAY, RULE, SAME]) for (const depth of [2, 16]) {
+  const name = 'Forward jump restores the reached entry’s row under the creation id';
+  const events = structuredClone(forwardJumpEvents);
+  events.splice(3, 0, ...Array.from({length:depth-2}, (_, i) => ['push', i%2 ? '/b' : '/a']));
+  events.at(-2)[1] = -depth;
+  events.at(-1)[1] = depth;
+  const check = rules => {
+    const w = world({ routes: SHOP, ownInitial: { draft: '' }, rules });
+    run(w, events.slice(0, -1));
+    const entry = w.browser.entries.at(-1);
+    const recorded = topOf(entry.rec.router);
+    const row = structuredClone(entry.rec.kept[recorded.id]);
+    const id = rules.fallback === 'same' ? recorded.id : w.s.nav.next;
+    const before = w.log.length;
+    apply(w, events.at(-1));
+    assert.deepEqual([topOf(w.s.nav).id, see(w).own, entry.rec.kept[id]], [id, row.draft, row], name);
+    assert.deepEqual(w.log.slice(before).filter(([kind]) => kind === 'kept-read'),
+      [['kept-read', entry.key, id, entry.key]], 'a recreated visit reads the reached entry once');
+  };
+  ran++;
+  try {
+    check(rules);
+    if (rules.fallback === 'redo')
+      assert.throws(() => check({...rules,seed:'omit-fresh-arrival-kept'}), {message:new RegExp('^' + name)});
+  } catch (error) { fail(name, error.message); }
+}
 for (const [name, plan, key, expected] of selections) {
+
   ran++;
   if (!!selects(plan)[key] !== expected) fail(name, `${key} is ${!expected}`);
 }
 
 // Every word of the events up to a length, from a cold home: the invariants hold after each event.
-const ALPHABET = [['push', '/a'], ['push', '/b'], ['replace', '/b'], ['go', '/'], ['go', '/a'], ['open', '/a/more'], ['back'], ['link', '/a'],
-  ['traverse', -1], ['traverse', 1], ['traverse', -2], ['reload'], ['select', 'other'], ['select', 'home'], ['draft', 'd'], ['back', undefined, 'hold'], ['confirm']];
-const WORDS = [['home', '/'], ['other', '/other'], ['a', '/a', 'home'], ['b', '/b', 'home'], ['more', '/a/more', 'a']];
 const SCALAR = WORDS.filter(([name]) => name !== 'other');
-const OWNED = { initial: { root: '' }, ownInitial: { draft: '', count: 0, secret: '', derived: '' }, privateSlots: ['secret', 'derived'] };
+const OWNED = { initial: { root: '', secret: '', derived: '' }, ownInitial: { draft: '', count: 0 } };
+const SENSITIVE = { ...OWNED, ownInitial: { ...OWNED.ownInitial, secret: '', derived: '' }, sensitiveField: true };
 const KEPT_EVENTS = [['set', 'root', 'session'], ['set', 'secret', PRIVATE_VALUES.secret], ['set', 'derived', PRIVATE_VALUES.derived], ['return', 'cache']];
 
 function beforeKept(w) {
@@ -77,6 +126,7 @@ function keptViolation(w, before, event, counts) {
   for (const [kind, entry, id, current] of effects) {
     if (kind === 'retire') for (const id of entry) prior.delete(id);
     if (kind !== 'kept-read') continue;
+    if (w.sensitiveField) return 'kept privacy: a sensitive page reads a kept row';
     counts.reads++;
     if (prior.has(id) || reads.has(id) || !live.includes(id) || entry !== current)
       return 'kept read: only a created visit reads its current entry once';
@@ -91,7 +141,7 @@ function keptViolation(w, before, event, counts) {
     const written = kind === 'draft' ? 'draft' : kind === 'set' ? name : kind === 'bump' ? 'count' : null;
     for (const id of live) {
       if (!prior.has(id)) continue;
-      for (const key of Object.keys(OWNED.ownInitial)) {
+      for (const key of w.ownNames) {
         if (id === before.top && key === written && !effects.some(([kind]) => kind === 'refused')) continue;
         if (!isDeepStrictEqual(w.s.locals[id]?.[key], before.live.get(id)?.[key]))
           return `kept stability: live visit ${id} changed ${key} without a write`;
@@ -101,14 +151,14 @@ function keptViolation(w, before, event, counts) {
   for (const { rec } of w.browser.entries) {
     const leaked = leakedValue(rec);
     if (leaked) return 'kept privacy: a record contains the ' + leaked + ' value';
-    if (Object.values(rec?.kept ?? {}).some((row) => OWNED.privateSlots.some((key) => Object.hasOwn(row, key))))
-      return 'kept privacy: a record contains a private slot';
+    if (w.sensitiveField && Object.hasOwn(rec ?? {}, 'kept'))
+      return 'kept privacy: a sensitive page writes a kept row';
   }
   const entry = w.browser.entries[w.browser.at];
   if (!w.s.awaited && w.s.releasedAt !== entry.key) {
     counts.settled++;
-    const expected = Object.fromEntries(live.map((id) => [id,
-      Object.fromEntries(['draft', 'count'].map((key) => [key, w.s.locals[id][key]]))]));
+    const expected = w.sensitiveField ? undefined : Object.fromEntries(live.map((id) => [id,
+      Object.fromEntries(w.ownKeys.map((key) => [key, w.s.locals[id][key]]))]));
     if (!isDeepStrictEqual(entry.rec.kept, expected))
       return 'kept coverage: the current entry lacks a copy of every live visit';
   }
@@ -125,6 +175,7 @@ for (const [label, rules, options, alphabet, owned] of [
   ['rule', RULE, { routes: WORDS, ...OWNED }, [...ALPHABET, ...KEPT_EVENTS], true],
   ['ruleScalar', RULE, { routes: SCALAR, form: 'scalar', ...OWNED },
     [...ALPHABET.filter(([kind]) => kind !== 'select'), ...KEPT_EVENTS], true],
+  ['sensitive', RULE, { routes: WORDS, ...SENSITIVE }, [...ALPHABET, ...KEPT_EVENTS], true],
   ['same', SAME, { routes: WORDS }, ALPHABET, false],
 ]) {
   const counts = keptCounts();
@@ -151,8 +202,9 @@ for (const [label, rules, options, alphabet, owned] of [
   reading.accepted = reading.delivered - reading.refused;
   if (owned) {
     Object.assign(reading, counts);
-    if (length >= 2 && (counts.liveTraversals === 0 || counts.livePops === 0 || counts.reads === 0 || reading.refused === 0))
-      fail(label, 'the generated walks must deliver live traversals, live pops, creation reads and refused turns');
+    if (length >= 2 && (counts.liveTraversals === 0 || counts.livePops === 0 ||
+      (counts.reads === 0) !== Boolean(options.sensitiveField) || reading.refused === 0))
+      fail(label, 'the generated walks must deliver live traversals, live pops, reads only for eligible pages and refused turns');
     if (reading.accepted < 0.9 * reading.delivered) fail(label, 'at least 90% of delivered turns must be accepted');
   }
 }
@@ -161,13 +213,14 @@ const keptSeeds = [
   ['change-live-kept', [['go', '/']], 'kept stability:'],
   ['read-live-kept', [['push', '/a'], ['traverse', -1]], 'kept read:'],
   ['omit-kept-visit', [['push', '/a']], 'kept coverage:'],
-  ['record-private-kept', [['set', 'secret', 'private']], 'kept privacy:'],
+  ['record-sensitive-kept', [['set', 'draft', 'ordinary']], 'kept privacy: a sensitive page writes a kept row'],
   ['capture-private-kept', [['set', 'secret', PRIVATE_VALUES.secret], ['push', '/a']], 'kept privacy: a record contains the secret value'],
   ['capture-derived-kept', [['set', 'derived', PRIVATE_VALUES.derived], ['push', '/a']], 'kept privacy: a record contains the derived value'],
 ];
 for (const [seed, events, reason] of keptSeeds) {
   for (const form of ['scalar', 'expanded']) {
-    const w = run(world({ routes: SCALAR, form, ...OWNED, rules: { ...RULE, seed } }), [['cold', '/']]);
+    const slots = reason.startsWith('kept privacy:') ? SENSITIVE : OWNED;
+    const w = run(world({ routes: SCALAR, form, ...slots, rules: { ...RULE, seed } }), [['cold', '/']]);
     let violation;
     for (const event of events) {
       const before = beforeKept(w);
@@ -274,14 +327,16 @@ for (const [form, routes] of [['scalar', SCALAR], ['expanded', SCALAR], ['expand
   }
 }
 for (const form of ['scalar', 'expanded']) for (const live of [2, 16]) {
-  const w = world({ routes: SCALAR, form, initial: OWNED.initial,
-    ownInitial: { secret: '' }, privateSlots: ['secret'], rules: RULE });
+  const w = world({ routes: SCALAR, form, ...SENSITIVE, rules: RULE });
   apply(w, ['cold', '/']);
   for (let i = 1; i < live; i++) apply(w, ['push', '/a?step=' + i]);
   keptWork(w, ['idle'], noKeptWork);
   keptWork(w, ['set', 'root', 'session'], noKeptWork);
-  keptWork(w, ['reload'], keptBound(0));
+  const edit = keptWork(w, ['set', 'draft', 'typed'], noKeptWork);
+  const reload = keptWork(w, ['reload'], keptBound(0));
+  assert.equal(see(w).own, '');
   assert.equal(Object.hasOwn(w.browser.entries[w.browser.at].rec, 'kept'), false);
+  console.info('SENSITIVE_KEPT_WORK', JSON.stringify({form, live, edit, reload}));
 }
 {
   const w = world({ routes: SCALAR, ...OWNED, rules: { ...RULE, seed: 'copy-kept-twice' } });
@@ -297,10 +352,7 @@ for (const form of ['scalar', 'expanded']) for (const live of [2, 16]) {
 // equal states, each answer to D2 repairs round trips that `go` breaks. One that it fails and `go`
 // passes must be the known case in which it never fired: an entry that holds an opened chain
 // returns as one visit.
-const TRIPS = [...ALPHABET.filter((e) => e[0] !== 'draft' && e[0] !== 'confirm' && !e[2]), ['push', '/other'], ['replace', '/a'], ['link', '/'], ['traverse', 2]];
-// A round trip: away and straight back, by one entry, by two, or by two steps of one.
-const AWAY = [[-1, 1], [1, -1], [-2, 2], [-1, -1, 1, 1], [1, 1, -1, -1]];
-const trips = { taken: 0, today: 0, rule: 0, same: 0, worse: { rule: 0, same: 0 } };
+const trips = { taken: 0, go: 0, rule: 0, same: 0, worse: { rule: 0, same: 0 } };
 if (!blocking) {
   const shape = (w) => JSON.stringify([see(w).tab, see(w).stack]);
   const trip = (prefix, rules, steps) => {
@@ -315,10 +367,10 @@ if (!blocking) {
   const walk = (prefix) => {
     if (prefix.length) {
       for (const steps of AWAY) {
-        const t = trip(prefix, TODAY, steps), r = trip(prefix, RULE, steps), s = trip(prefix, SAME, steps);
+        const t = trip(prefix, GO, steps), r = trip(prefix, RULE, steps), s = trip(prefix, SAME, steps);
         if (!t || !r || !s || t.before !== r.before || t.before !== s.before) continue;
         trips.taken++;
-        if (!t.same) trips.today++;
+        if (!t.same) trips.go++;
         for (const [label, c] of [['rule', r], ['same', s]]) {
           if (!c.same) trips[label]++;
           if (!t.same || c.same) continue;
@@ -330,7 +382,7 @@ if (!blocking) {
     if (prefix.length < Math.min(length, 3)) for (const event of TRIPS) walk([...prefix, event]);
   };
   walk([]);
-  if (trips.rule >= trips.today) fail('round trips', JSON.stringify(trips));
+  if (trips.rule >= trips.go) fail('round trips', JSON.stringify(trips));
 }
 
 // Seeded faults. The redo rule over ids a new document reuses hides a draft; a session that pushes

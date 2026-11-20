@@ -7,24 +7,39 @@ import { afterAll, beforeAll, test } from 'bun:test';
 import { RouteNode } from '../routes-hostless.mjs';
 import { documentFor } from '../routes-publication.mjs';
 import { runner } from '../routed-turn-differential/run.mjs';
-import { mounted, scalar } from './forward-fallback.mjs';
+import { once } from '../support/differential.mjs';
+import { mounted, pushOnly, scalar, tabs } from './forward-fallback.mjs';
+
+const twoTabs = once(once(tabs, '  action item\n', `  action more
+    nav = push(nav, path("item", top(nav).id))
+  action changeParent
+    nav = replace(nav, "/b")
+  action item
+`), '      for tab in nav.tabs key=tab.name', `      button press=more testId="more"
+        text "Push"
+      button press=changeParent testId="change-parent"
+        text "Replace"
+      for tab in nav.tabs key=tab.name`);
+const tabScroll = once(twoTabs, '      for tab in nav.tabs key=tab.name', `      column height=40 overflow-y="auto"
+        text "Scroll" height=80
+      for tab in nav.tabs key=tab.name`);
 
 let root;
 beforeAll(async () => {
   root = await mkdtemp(join(tmpdir(), 'exact-traversal-'));
-  await runner(root, Object.entries({scalar,mounted}).map(([id,source]) => ({id,source,entries:['/']})));
+  await runner(root, Object.entries({scalar,pushOnly,mounted,twoTabs,tabScroll}).map(([id,source]) => ({id,source,entries:['/']})));
 }, 180_000);
 afterAll(async () => {
   if (root) await rm(root, {recursive:true, force:true});
 });
 
-async function carrier(mode, fixture = 'scalar') {
+async function carrier(mode, fixture = 'scalar', mutate) {
   const site = join(root, 'sites', fixture, mode);
   const table = JSON.parse(await readFile(join(site, 'routes.json'), 'utf8'));
   const location = new URL('https://routes.invalid/');
   const entries = [{url:'/'}];
   const listeners = new Map();
-  let index = 0, serial = 0, body, inspectSaved;
+  let index = 0, serial = 0, body, inspectSaved, inspectLive, script;
   const entry = i => ({
     index:i, key:String(i), id:String(entries[i].id ?? 0), url:new URL(entries[i].url, location).href,
     getState() {
@@ -75,7 +90,7 @@ async function carrier(mode, fixture = 'scalar') {
     current(i);
     listeners.clear();
     const html = await readFile(join(site, documentFor(table, location.pathname).document), 'utf8');
-    const script = html.match(/<script>([\s\S]*?)<\/script>/)?.[1];
+    script = html.match(/<script>([\s\S]*?)<\/script>/)?.[1];
     assert.ok(script, 'published route script');
     const document = {
       head:{insertAdjacentHTML(){}}, activeElement:null,
@@ -86,16 +101,31 @@ async function carrier(mode, fixture = 'scalar') {
     document.currentScript = {parentElement:body};
     const context = vm.createContext({
       document, location, navigation, history, URL, crypto, console, performance, structuredClone, setTimeout,
-      requestAnimationFrame(){}, scrollTo(){}, addEventListener(){},
+      requestAnimationFrame(){}, scrollTo(){}, addEventListener(){}, scrollX:0, scrollY:0,
+      MutationObserver: class { observe() {} disconnect() {} },
       getComputedStyle:() => ({visibility:'visible'}),
     });
     context.self = context;
-    vm.runInContext(script, context);
+    const arrays = vm.runInContext('Array.prototype', context);
+    for (const name of ['findLastIndex', 'some']) {
+      const search = arrays[name];
+      arrays[name] = function(predicate, receiver) {
+        const first = this[0];
+        if (!inspectLive || !Array.isArray(first) || first.length !== 6 || typeof first[0] !== 'number')
+          return search.call(this, predicate, receiver);
+        return search.call(this, (row, i, rows) => {
+          inspectLive(name, row);
+          return predicate.call(receiver, row, i, rows);
+        });
+      };
+    }
+    vm.runInContext(mutate ? mutate(script) : script, context);
   }
   await boot(0);
   return {
     jump, boot, entries,
-    inspect(fn) { inspectSaved = fn; },
+    script: () => script,
+    inspect(saved, live) { inspectSaved = saved; inspectLive = live; },
     async click(...ids) {
       for (const id of ids) {
         body.querySelector(`[data-testid=${id}]`).click();
@@ -128,7 +158,105 @@ async function carrier(mode, fixture = 'scalar') {
   };
 }
 
+async function redoWork(mode, fixture, depth, mutate) {
+  const page = await carrier(mode, fixture, mutate);
+  const otherTabs = ['twoTabs','tabScroll'].includes(fixture);
+  await page.click(...Array(depth + 1).fill('more'));
+  assert.equal(page.entries.length, depth + 2, 'every generated push made an entry');
+  const saved = index => page.entries[index].state.router.stack;
+  const original = structuredClone(saved(depth));
+  const fresh = saved(depth + 1).at(-1)[0];
+  async function count(action) {
+    let rows = 0;
+    const live = {selected:0, other:0};
+    page.inspect((_, state) => {
+      const router = state?.router;
+      if (!router) return state;
+      const stack = router.stack;
+      router.stack = new Proxy(stack, {
+        get(target, key) {
+          if (typeof key === 'string' && /^\d+$/.test(key) && +key < target.length - 1) rows++;
+          return target[key];
+        },
+      });
+      return state;
+    }, (method, row) => {
+      if (method === 'findLastIndex' || row[3] === 'home') live.selected++;
+      else live.other++;
+    });
+    const start = performance.now();
+    try { await action(); } finally { page.inspect(null); }
+    return {rows, live, ms:performance.now() - start};
+  }
+  await page.jump(depth - 1);
+  const jump = await count(() => page.jump(depth + 1));
+  assert.equal(jump.rows, 0, 'unequal stacks read zero recorded ancestors');
+  assert.notEqual(saved(depth + 1).at(-1)[0], fresh, 'a long jump resolves by URL');
+  await page.jump(depth - 1);
+  const redo = await count(() => page.jump(depth));
+  assert.equal(redo.rows, depth, 'a matching traversal compares each ancestor once');
+  assert.deepEqual(redo.live, {selected:otherTabs ? 2 * depth : depth, other:otherTabs ? 1 : 0},
+    'a matching traversal checks the selected stack and the selected other-tab helper');
+  assert.deepEqual(saved(depth), original, 'redo preserves every recorded visit and its address');
+  const push = await count(() => page.click('more'));
+  assert.equal(push.rows, 0, 'an authored push compares no recorded ancestors');
+  return {mode, fixture, depth, jump, redo, push};
+}
+
+async function differentParentWork(mode, depth, mutate) {
+  const page = await carrier(mode, 'twoTabs', mutate);
+  await page.click('otherTab', ...Array(depth).fill('more'), 'homeTab', 'more', 'more');
+  const forward = page.entries.length - 1, recorded = page.entries[forward].state.router;
+  assert.equal(recorded.tabs.find(([name]) => name === 'other')[1].length, depth + 1, 'each inactive visit was accepted');
+  const destination = recorded.stack.at(-1);
+  await page.jump(forward - 1);
+  await page.click('change-parent');
+  let inactive = 0;
+  page.inspect(null, (_, visit) => { if (visit[3] === 'other') inactive++; });
+  const start = performance.now();
+  try { await page.jump(forward); } finally { page.inspect(null); }
+  const actual = page.entries[forward].state.router.stack;
+  assert.equal(actual.at(-2)[2], '/b', 'Forward keeps the changed parent');
+  assert.equal(actual.at(-1)[2], destination[2], 'Forward resolves the recorded address');
+  assert.notEqual(actual.at(-1)[0], destination[0], 'a mismatched parent rules out the recorded id');
+  assert.equal(inactive, 0, 'a mismatched parent reads zero inactive visits');
+  return {mode, depth, inactive, ms:performance.now() - start};
+}
+
 for (const mode of ['release', 'development']) {
+  test(`redo scans only the equal-length ancestors (${mode})`, async () => {
+    for (const fixture of ['scalar', 'pushOnly', 'mounted', 'twoTabs', 'tabScroll']) for (const depth of [8, 64])
+      console.info('ROUTE_REDO_WORK', JSON.stringify(await redoWork(mode, fixture, depth)));
+    const length = 'saved.length===stack.length+1';
+    const compare = '&&stack.every((e,i)=>{const v=saved[i];return v?.[0]===e[0]&&v?.[2]===e[2];})';
+    const tooEarly = source => once(once(source, '&&'+length, ''), compare, compare+'&&'+length);
+    for (const depth of [8, 64]) {
+      await assert.rejects(() => redoWork(mode, 'scalar', depth, tooEarly), error =>
+        error.code === 'ERR_ASSERTION' && error.message.startsWith('unequal stacks read zero recorded ancestors') &&
+          error.actual === depth);
+      console.info('ROUTE_REDO_WORK_SEED', JSON.stringify({mode, depth, refused:depth}));
+    }
+  });
+
+  test(`a different parent skips inactive visits (${mode})`, async () => {
+    const prefix = '&&stack.every((e,i)=>{const v=saved[i];return v?.[0]===e[0]&&v?.[2]===e[2];})';
+    const tabs = '&&!out.tabs.some(([,rows])=>rows.some(visit=>visit[0]===id))';
+    const earlyScan = source => once(once(source, tabs, ''), prefix, tabs + prefix);
+    for (const depth of [8, 64]) {
+      console.info('ROUTE_REDO_PREFIX_WORK', JSON.stringify(await differentParentWork(mode, depth)));
+      await assert.rejects(() => differentParentWork(mode, depth, earlyScan), error =>
+        error.code === 'ERR_ASSERTION' && error.message.startsWith('a mismatched parent reads zero inactive visits') &&
+        error.actual === depth + 1);
+      console.info('ROUTE_REDO_PREFIX_SEED', JSON.stringify({mode, depth, refused:depth + 1}));
+    }
+  });
+
+  test(`only several roots select the other-tab URL lookup (${mode})`, async () => {
+    const urlLookup = "out.tabs.find(t=>t[0]!==out.tab&&t[1].at(-1)?.[2]===d.url)";
+    assert.ok(!(await carrier(mode, 'mounted')).script().includes(urlLookup), 'one root ships no other-tab URL lookup');
+    assert.ok((await carrier(mode, 'twoTabs')).script().includes(urlLookup), 'two roots select the other-tab URL lookup');
+  });
+
   test(`a 64-entry jump retains only the root and destination (${mode})`, async () => {
     const page = await carrier(mode);
     await page.click(...Array(64).fill('more'));
@@ -175,13 +303,10 @@ for (const mode of ['release', 'development']) {
     const urls = ['/', '/a', '/b', '/a', '/c', '/a'];
     page.check(['/', '/a', '/b', '/a'], 5, urls);
     const { stack, next } = page.entries[5].state.router;
-    const adopted = page.entries[start].state.router;
     await page.boot(start);
     await page.jump(3);
     page.check(['/', '/a'], 3, urls);
-    const id = page.entries[3].state.router.stack.at(-1)[0];
-    assert.equal(id, start === 1 ? stack[1][0] : adopted.next);
-    if (start === 0) assert.notEqual(id, next, 'awaited: the recreated visit uses the reserved id');
+    assert.equal(page.entries[3].state.router.stack.at(-1)[0], start === 1 ? stack[1][0] : next);
     await page.jump(4);
     await page.jump(5);
     page.check(['/', '/a'], 5, urls);

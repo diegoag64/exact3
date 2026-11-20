@@ -22,6 +22,7 @@ navigation.addEventListener('currententrychange',()=>{
   if(!window.editOnEntryWrite)return;
   window.editOnEntryWrite=false;
   matrix.node('increment').click();
+  matrix.node('root').click();
 });
 </script>`);
 
@@ -40,7 +41,7 @@ async function privateLink({page}, wait) {
   assert.equal(await page.evaluate("matrix.node('private-field').value"),'outgoing visit','trusted input reaches the field');
   await page.evaluate("matrix.node('private-link').click()");
   assert.equal(await wait(page,"matrix.text('private-url')==='/items/a'"),true,'the intercepted link reaches the next visit');
-  assert.equal(await page.evaluate("matrix.node('private-field').value"),'','an intercepted link resets a private-only field');
+  assert.equal(await page.evaluate("matrix.node('private-field').value"),'outgoing visit','an intercepted link preserves a private root slot');
 }
 
 export function stampTests(test,run,mode,wait,deadline) {
@@ -51,7 +52,7 @@ export function stampTests(test,run,mode,wait,deadline) {
   test(`history commits writes no private visit field/${mode}`,
     ()=>run(async ({page})=>{await page.reload();await privateStamp(page,true);},mode,{fixture:'private',seed:compatible}),deadline);
   test(`history commits private visit field seed/${mode}`,async()=>{
-    const seed = html => once(compatible(html),'if(fields.router)delete state.visitState;','');
+    const seed = html => once(compatible(html),'delete state.visitState;','');
     await assert.rejects(()=>run(async ({page})=>{await page.reload();await privateStamp(page,true);},mode,{fixture:'private',seed}),
       error=>error.code==='ERR_ASSERTION'&&error.message.startsWith('the previous visit value is cleared'));
   },deadline);

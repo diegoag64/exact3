@@ -15,8 +15,8 @@ const destination = state => [state.visit, state.top];
 const entryForVisit = (entry, visit, url) => entry.top?.[0] === visit && entry.url === url;
 const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const signature = state => ({
-  address:state.entries[state.at].url, view:destination(state), value:state.value, focus:state.focus,
-  entries:state.entries.map(({key, url, top, value}) => [key, url, top?.[0], top?.[2], value]),
+  address:state.entries[state.at].url, view:destination(state), value:state.value, own:state.own, focus:state.focus,
+  entries:state.entries.map(({key, url, top, kept}) => [key, url, top?.[0], top?.[2], kept]),
   owed:state.owed,
 });
 
@@ -29,6 +29,7 @@ function accepts(kind, arg, before, after) {
     return equal(destination(after), stack[Math.max(0, stack.length - (value === 'twice' ? 3 : 2))]);
   }
   if (verb.startsWith('edit')) return after.value === Number(verb.slice(4));
+  if (verb === 'own' && value.startsWith('edit')) return after.own[after.visit] === Number(value.slice(4));
   if (arg === 'other' || arg === 'home') return after.router.tab === arg;
   throw Error('No acceptance observation for ' + arg);
 }
@@ -115,7 +116,7 @@ async function replay(create, walk, reading = false) {
       } else prior.set(visit, entry.key);
     }
     const edit = kept.get(state.visit);
-    if (edit && state.top === edit.url && state.value !== edit.value)
+    if (edit && state.top === edit.url && state.own[state.visit] !== edit.value)
       fail('I22', 'the displayed visit lost its accepted edit', state);
   }
   function protect(entries) {
@@ -193,8 +194,6 @@ async function replay(create, walk, reading = false) {
       if (kind === 'reload') {
         cut = at;
         if (!before.owed.length) quiet(before);
-        if (goal?.source === 'author' && kept.has(goal.visit) && !before.owed.length &&
-            goal.url !== path(addressed.url)) fail('I22', 'reload cannot recover the accepted edit', before);
         cut = at + 1;
       }
       outcome = await page.order(event);
@@ -229,8 +228,8 @@ async function replay(create, walk, reading = false) {
         }
         if (kind === 'link' && !before.entries.some(entry => entry.key === after.entries[after.at].key))
           links.add(after.entries[after.at].key);
-        if (walk.fixture === 'order-scalar' && arg.startsWith('edit'))
-          kept.set(after.visit, {url:after.top, value:after.value});
+        if (arg.startsWith('own-edit'))
+          kept.set(after.visit, {url:after.top, value:after.own[after.visit]});
         if (arg.startsWith('replace-') && changedDestination) {
           discardProtected(addressed.key);
           seenEntries.delete(entryIdentity(observedEntry(addressed)));
@@ -257,12 +256,17 @@ async function replay(create, walk, reading = false) {
     }
     if (kind === 'reload') {
       if (after.top !== path(addressed.url)) fail('I20', 'reload did not open the browser entry', after);
-      const edit = kept.get(addressed.top?.[0]);
-      if (edit && path(addressed.url) === edit.url && after.value !== edit.value)
-        fail('I22', 'reload lost an edit on the current visit', after);
+      for (const [id, edit] of kept)
+        if (after.router.tabs.some(([, stack]) => stack.some(([visit]) => visit === id)) && after.own[id] !== edit.value)
+          fail('I22', 'reload lost an edit on a live visit', after);
       if (goal?.source === 'author' && !before.owed.length && after.top !== goal.url)
         fail('I20', 'reload lost the last accepted destination', after);
       if (goal?.source === 'author') goal = undefined;
+    }
+    if (walk.fixture === 'order-scalar') {
+      const edited = admitted && kind === 'action' && /^edit\d+$/.test(arg);
+      const value = kind === 'reload' ? 0 : edited ? Number(arg.slice(4)) : before.value;
+      if (after.value !== value) fail('I22', 'a root value changes only by an accepted edit or a reload', after);
     }
     if (kind === 'external-push')
       for (const entry of after.entries) if (entry.url === arg && !entry.top) foreign.add(entry.key);
@@ -522,6 +526,26 @@ async function firefoxSeed(make, profile) {
 
 async function seeds(make, profile) {
   readingSeed();
+  const discarded = namedOrders.find(row => row.name === 'Back returns to a kept edit on a discarded entry');
+  const keptPrefix = {...discarded, events:discarded.events.slice(0,-1)};
+  const keptResult = await replay(() => make(discarded.fixture, profile), keptPrefix, true);
+  assert.equal(firstKey(keptResult.first), null, profile + ' Back keeps the edit after the entry is discarded');
+  const keptEnd = keptResult.trace.at(-1);
+  assert.deepEqual([keptEnd.address,keptEnd.view[1],keptEnd.value], ['/x','/x',7]);
+  for (const [name, seed, at, value] of [
+    ['root edit survives a late receipt and Back', 'root-changes-on-back', 5, 7],
+    ['own edit survives Forward', 'own-missing-on-forward', 4, 7],
+    ['own edit beneath the top survives reload', 'own-missing-beneath-top', 4, 7],
+  ]) {
+    const walk = namedOrders.find(row => row.name === name);
+    const control = await replay(() => make(walk.fixture, profile), walk, true);
+    const terminal = control.trace.at(-1);
+    assert.equal(firstKey(control.first), null, profile + ' settles ' + name);
+    assert.equal(walk.fixture === 'order-scalar' ? terminal.value : terminal.own[terminal.view[0]], value, JSON.stringify(control.trace));
+    const broken = await replay(() => make(walk.fixture, profile, seed), walk, true);
+    assert.equal(firstKey(broken.first), 'I22@' + at, profile + ' refuses ' + seed);
+    console.info('ROUTE_ORDER_KEPT_SEED ' + JSON.stringify({profile, seed, at, terminal}));
+  }
   const folded = namedOrders.find(walk => walk.name === 'old receipt keeps the newer folded Back');
   const foldedResult = await replay(() => make(folded.fixture, profile), folded, true);
   assert.deepEqual(foldedResult.trace.filter(({event}) => event[0] === 'arrival' || event[0] === 'drain')
@@ -661,7 +685,20 @@ async function historySeeds(make, profile) {
   console.info(`ROUTE_ORDER_HISTORY_SEEDS ${profile} settled late push PASS, stale record I8@6, lost Forward /c I12@5, lost toolbar destination /b I12@5`);
 }
 
-async function run(work, mode, selection = 'full', forcedSeed = '', acceptWorse = false, control) {
+async function guardedRecordSeed(work) {
+  const directory = mkdtempSync(join(root, 'target/order-ledger-'));
+  const file = pathToFileURL(join(directory, 'ledger.jsonl'));
+  const prior = readFileSync(ledgerPath, 'utf8');
+  writeFileSync(file, prior);
+  try {
+    assert.equal(await run(work, '--record', 'full', 'overwrite-refused-entry', false, work, file),
+      false, 'the recorder refuses a checked-in pass that fails in both publications');
+    assert.equal(readFileSync(file, 'utf8'), prior, 'the refused recording preserves the ledger');
+    console.info('ROUTE_ORDER_RECORDER_SEED I35@4 refused in both publications');
+  } finally { rmSync(directory, {recursive:true, force:true}); }
+}
+
+async function run(work, mode, selection = 'full', forcedSeed = '', acceptWorse = false, control, seedLedger) {
   const started = performance.now();
   const walks = [...namedOrders, ...generatedOrders(), ...redirectOrders()];
   const ids = walks.map(identity);
@@ -669,15 +706,17 @@ async function run(work, mode, selection = 'full', forcedSeed = '', acceptWorse 
   const classes = Object.groupBy(walks, group);
   for (const [name, floor] of Object.entries(floors))
     assert.ok((classes[name]?.length ?? 0) >= floor, name + ' generates at least ' + floor + ' walks');
-  const selected = selection === 'sample' ? sample(walks) : walks;
+  const selected = seedLedger ? walks.filter(walk => walk.name === 'committed rejects before late arrival')
+    : selection === 'sample' ? sample(walks) : walks;
   if (selection === 'sample')
     assert.equal(selected.filter(walk => walk.toolbar?.delta === 1).length, forwardSample.size, 'all sampled Forward walks exist');
   const results = Object.fromEntries(profiles.map(profile => [profile, new Map()]));
   const readings = [], acceptedChanges = [];
   const removed = mode === '--record' ? [] : undefined;
   const comparing = mode.startsWith('--compare');
-  const expected = unpack(walks, readFileSync(ledgerPath, 'utf8'), removed);
-  if (control) for (const profile of profiles) expected[profile].clear();
+  const file = seedLedger ?? ledgerPath;
+  const expected = unpack(walks, readFileSync(file, 'utf8'), removed);
+  const controlResults = control && Object.fromEntries(profiles.map(profile => [profile, new Map()]));
   if (mode === '--check' && !forcedSeed) {
     assert.throws(() => unpack(walks, '["named/no such walk",[["","I8@0"]]]'), {message:/unknown walk/});
     assert.equal(classify('I8@2', 'I8@1'), 'WORSE');
@@ -687,6 +726,7 @@ async function run(work, mode, selection = 'full', forcedSeed = '', acceptWorse 
     assert.equal(blocks('I8@2', 'I35@3', true), false);
     assert.equal(blocks('I8@2', 'I35@3', false), true);
     assert.equal(blocks(null, 'I8@2', true), true);
+    await guardedRecordSeed(work);
   }
   const inPublication = (directory, fixture, profile, seed) =>
     orderedPage(site(join(directory, 'delivery-' + fixture, profile)), seed);
@@ -705,15 +745,19 @@ async function run(work, mode, selection = 'full', forcedSeed = '', acceptWorse 
       const reading = mode === '--readings';
       const result = await replay(create, walk, reading);
       recordSummary(summaries, walk, result);
-      const baseline = control && await replay(() => inPublication(control, walk.fixture, profile), walk);
-      if (baseline) expected[profile].set(id, firstKey(baseline.first));
-      const actual = firstKey(result.first), prior = expected[profile].get(id) ?? null;
+      const baseline = control && await replay(() => inPublication(control, walk.fixture, profile, seedLedger ? seed : undefined), walk);
+      if (baseline) controlResults[profile].set(id, firstKey(baseline.first));
+      const actual = firstKey(result.first), prior = (controlResults ?? expected)[profile].get(id) ?? null;
       results[profile].set(id, actual);
       if (reading) readings.push({profile, id, actual, walk, create, ...result, page:undefined});
       {
         const verdict = classify(prior, actual);
         const pair = [prior, actual].map(key => key ? invariant(key) : 'PASS').join(' -> ');
         pairs[pair] = (pairs[pair] ?? 0) + 1;
+        if (comparing && prior !== actual && pairs[pair] <= 3) {
+          const {trace} = await replay(create, walk, true);
+          console.info('ROUTE_ORDER_CHANGED_TRACE ' + JSON.stringify({profile, id, prior, actual, trace}));
+        }
         if (prior === null && actual === null) comparison.bothPass++;
         else {
           comparison[verdict]++;
@@ -761,8 +805,7 @@ async function run(work, mode, selection = 'full', forcedSeed = '', acceptWorse 
     console.error(`${regressions} route walk regressions and ${errors.length} coverage failures`);
     if (newlyFailing) console.error(`Ledger unchanged. ${newlyFailing} passing walks now fail.`);
     else if (regressions && removed) console.error('Ledger unchanged. Review each WORSE walk before running --record --accept-worse.');
-    process.exitCode = 1;
-    return;
+    return false;
   }
   if (mode === '--readings') {
     const output = join(root, 'target/route-readings');
@@ -773,10 +816,11 @@ async function run(work, mode, selection = 'full', forcedSeed = '', acceptWorse 
     });
   }
   if (removed) {
-    assert.ok(recordLedger(ledgerPath, expected, results, regressions, acceptWorse));
+    assert.ok(recordLedger(file, expected, results, regressions, acceptWorse));
     for (const changes of acceptedChanges) console.info('ROUTE_ORDER_ACCEPTED_WORSE ' + JSON.stringify(changes));
     for (const id of removed) console.info('DROPPED ' + id + ' (walk no longer exists)');
   }
+  return true;
 }
 
 const root = resolve(import.meta.dirname, '../../../..');
@@ -826,6 +870,7 @@ if (import.meta.main) {
   assert.ok(!forcedSeed || mode === '--check' && forcedSeed === 'overwrite-refused-entry', 'unknown delivery order seed');
   const input = mode === '--compare' ? publishSource(resolve(work)) : !work ? publishSource() : null;
   try {
-    await run(input?.publications ?? resolve(work), mode, flags.includes('--sample') ? 'sample' : 'full', forcedSeed, acceptWorse, control && resolve(control));
+    if (!await run(input?.publications ?? resolve(work), mode, flags.includes('--sample') ? 'sample' : 'full',
+      forcedSeed, acceptWorse, control && resolve(control))) process.exitCode = 1;
   } finally { if (input) rmSync(input.snapshot, {recursive:true, force:true}); }
 }

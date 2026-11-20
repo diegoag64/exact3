@@ -17,13 +17,18 @@ function overwriteRefusedEntry(source) {
 
 const mutations = {
   'forget-arrival-entry': source => once(source, 'if(from===entry)entry=historyEntry();', ''),
-  'stamp-only-receipt': source => once(source, 'if(url&&!active){',
-    'if(url&&!active){stamp(false);return;}if(url&&!active){'),
+  'stamp-only-receipt': source => once(once(source, 'else if(routeTop()[2]!==routeAddress())return;', ''),
+    'if(url&&!active){', 'if(url&&!active){stamp(false);return;}if(url&&!active){'),
   'drop-forward-after-back': source => once(source, /routeRestore\(\);\s*\}\);/,
     'routeRestore();navigation.dropForward();});'),
   'push-from-wrong-entry': source => once(source, 'function stamp(url,push){',
     "function stamp(url,push){if(push&&url==='/x')navigation.stepBeforePush();"),
   'overwrite-refused-entry': overwriteRefusedEntry,
+  'root-changes-on-back': source => once(source, 'traversing=true;',
+    'traversing=true;const slots=read();slots[0]=0;restore(slots);'),
+  'own-missing-on-forward': source => once(source, 'out.next=Math.max(out.next,id+1);keptLoad(id);', 'out.next=Math.max(out.next,id+1);'),
+  'own-missing-beneath-top': source => once(source, 'for(const [id] of keptVisits())keptLoad(id);',
+    'keptLoad(routeTop()[0]);'),
   'ignore-toolbar-back': source => once(source, "if(navigationType!=='traverse'){",
     "if(navigationType==='traverse'&&navigation.personBack)return;if(navigationType!=='traverse'){"),
   'push-at-toolbar-back': source => once(source, /routeRestore\(\);\s*\}\);/,
@@ -91,7 +96,8 @@ export function orderedPage(site, seed) {
   let entryWrites;
   let submissions, attempts, settlements, faults, frames, pushNumber, pushFault, pushAction, carrier, unstamped, entryListeners;
   const click = id => {
-    const node = root.querySelector('[data-testid='+id+']');
+    if (id.startsWith('own-edit')) id += '-' + root.querySelector('[data-testid=visit]').textContent;
+    const node = root.querySelectorAll('[data-testid='+id+']').find(node => !node.closest('[inert]'));
     assert.ok(node, 'authored button ' + id);
     return node.click();
   };
@@ -433,10 +439,12 @@ export function orderedPage(site, seed) {
         refusal, router:refusal ? null : displayedRouter(),
         owed: queued.map(({key}) => key),
         entries: b.entries.map(({key, url, record}) =>
-          ({key, url, router: router(record?.router), top: record?.router?.stack.at(-1)?.slice(0, 3), value: record?.visitState?.[0]})),
+          ({key, url, router: router(record?.router), top: record?.router?.stack.at(-1)?.slice(0, 3), kept: record?.kept})),
         top:refusal ? null : root.querySelector('[data-testid=top]').textContent,
         visit:refusal ? null : Number(root.querySelector('[data-testid=visit]').textContent),
         value: Number(root.querySelector('[data-testid=count]')?.textContent),
+        own: Object.fromEntries(root.querySelectorAll('[data-testid=own-value]')
+          .map(node => node.textContent.split('|').map(Number))),
         navigations: root.querySelector('[data-testid=navigations]')?.textContent,
         attempts:attempts.slice(), settlements:settlements.slice(), faults:faults.slice(), restored:focusCount.length,
         toolbarTarget:toolbarTarget && {key:toolbarTarget.key, url:toolbarTarget.url},

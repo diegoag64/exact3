@@ -4,6 +4,7 @@
 # Public fixture script marginals are measured with native window reset in history and keyed presentation identity in focus.
 # Named view functions reduce repeated source traversal during activation.
 [history_restoration]
+# Scoped redo and corrective receipts compose with document-owned roots.
 # Scoped entry reads retain unrelated state and reset incompatible scroller positions.
 # The scope's publication check keeps incompatible history records out of the session.
 # Cold ancestors bind their declared captures and literal tables omit capture helpers.
@@ -15,6 +16,6 @@
 # Tab focus is scoped to lists whose keys are available.
 # The route session releases refused requests and consumes superseded receipts.
 # A guarded corrective receipt carries pending arrival work through one shared entry. +209 raw bytes.
-raw = 67919
+raw = 68004
 # A guarded corrective receipt carries pending arrival work through one shared entry. +49 Brotli bytes.
-brotli = 14087
+brotli = 14137

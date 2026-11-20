@@ -1,5 +1,9 @@
 use std::path::Path;
 
+#[path = "support/script_bytes.rs"]
+mod script_bytes;
+use script_bytes::{inline_script_sizes, script_failures};
+
 fn publish(name: &str, source: &str, development: bool) -> exact_op::Envelope {
     publish_with(name, source, development, |_| {})
 }
@@ -296,59 +300,77 @@ fn covered_members_fixture_publishes() {
         "                if visit.name == \"detail\"",
         "                if copy == 0",
     );
+    let mut ratchet: RedoScriptRatchet =
+        toml::from_str(include_str!("../ratchets/route_redo_scripts.toml")).unwrap();
+    let mut document_failures = Vec::new();
+    let mut check = |name: &str, source: &str, development, digest| {
+        let site = publish_with(name, source, development, |out| {
+            failures.extend(ratchet.check(name, &out.join("index.html")));
+        });
+        if digest {
+            failures.extend(covered_fallback_digest(name, &site));
+        }
+    };
     for development in [false, true] {
         let mode = if development { "dev" } else { "release" };
-        publish(&format!("member-request-{mode}"), request, development);
-        publish(
-            &format!("member-request-group-{mode}"),
-            &request_group,
-            development,
-        );
-        let owned = include_str!("fixtures/covered-owned-version.contract");
-        for rows in [8, 64] {
-            publish(
-                &format!("member-owned-version-{rows}-{mode}"),
-                &replace_fixture(owned, "range(8)", &format!("range({rows})")),
-                development,
-            );
-        }
         for (name, fixture) in [
-            ("deep-tab", deep(routed, &["if shown"])),
-            ("deep-stack", stack.clone()),
+            ("member-deep-tab", deep(routed, &["if shown"])),
+            ("member-deep-stack", stack.clone()),
             (
-                "deep-tabs-twice",
+                "member-deep-tabs-twice",
                 deep(routed, &["for copy in [0] key=copy", "if shown"]),
             ),
             (
-                "deep-second-test",
+                "member-deep-second-test",
                 deep(routed, &["if visit.name == \"collection\"", "if shown"]),
             ),
+            ("member-ordinary-panels", panels.clone()),
         ] {
-            failures.extend(covered_fallback_publication(
-                &format!("member-{name}-{mode}"),
-                &fixture,
-                development,
-            ));
+            check(&format!("{name}-{mode}"), &fixture, development, true);
         }
-        failures.extend(covered_fallback_publication(
-            &format!("member-ordinary-panels-{mode}"),
-            &panels,
-            development,
-        ));
+        for (name, fixture) in [
+            ("members", source),
+            ("member-window", &viewport),
+            ("member-scroller", &scroller),
+            ("member-equal", &equal),
+            ("member-routed-count", &routed_counts),
+            ("member-retire-window", &window_editor),
+            ("member-retire-resource", &resource_editor),
+            ("member-shared", shared),
+            ("member-shared-window", &shared_window),
+            ("member-shared-scroller", &shared_scroller),
+            ("member-shared-equal", &shared_equal),
+            ("member-routed", routed),
+            ("member-selector-3", &small_selector),
+            ("member-selector-12", &large_selector),
+            ("member-request", request),
+            ("member-request-group", &request_group),
+        ] {
+            check(&format!("{name}-{mode}"), fixture, development, false);
+        }
+        let owned = include_str!("fixtures/covered-owned-version.contract");
+        for rows in [8, 64] {
+            check(
+                &format!("member-owned-version-{rows}-{mode}"),
+                &replace_fixture(owned, "range(8)", &format!("range({rows})")),
+                development,
+                false,
+            );
+        }
         // Brotli document ceilings for each selected route runtime.
         for (name, source, release, dev) in [
-            ("member-shared", shared, 11635, 19426),
-            ("member-shared-window", &shared_window, 13663, 21665), // +61 Brotli carries the pending arrival and preserves the newer request.
-            ("member-shared-scroller", &shared_scroller, 12627, 20477), // +64 Brotli carries the pending arrival and preserves the newer request.
-            ("member-shared-equal", &shared_equal, 11593, 19476),
+            ("member-shared", shared, 12382, 20164),
+            ("member-shared-window", &shared_window, 14363, 22344),
+            ("member-shared-scroller", &shared_scroller, 13405, 21193),
+            ("member-shared-equal", &shared_equal, 12358, 20216),
             (
                 "member-routed",
                 include_str!("fixtures/covered-routed.contract"),
-                11746, // +68 Brotli guards the corrective receipt and carries the pending arrival.
-                19591,
+                12492, // Visit slots retain their accepted values and roll back edited cells.
+                20310,
             ),
-            ("member-selector-3", &small_selector, 10180, 17423), // +41 Brotli for cold style adoption and reader validation.
-            ("member-selector-12", &large_selector, 10906, 18765),
+            ("member-selector-3", &small_selector, 10367, 17528),
+            ("member-selector-12", &large_selector, 11081, 18848),
         ] {
             let site = publish(&format!("{name}-{mode}"), source, development);
             let actual = site.result["files"]
@@ -361,7 +383,7 @@ fn covered_members_fixture_publishes() {
                 .unwrap();
             let ceiling = if development { dev } else { release };
             if actual > ceiling {
-                failures.push(format!(
+                document_failures.push(format!(
                     "{name}-{mode}: {actual} B Brotli exceeds {ceiling} B"
                 ));
             }
@@ -386,19 +408,108 @@ fn covered_members_fixture_publishes() {
             development,
         );
         for gates in [1, 16] {
-            let source = gated_members(gates);
-            publish(
+            check(
                 &format!("member-gates-{gates}-{mode}"),
-                &source,
+                &gated_members(gates),
                 development,
+                false,
             );
         }
     }
-    member_vector_fixtures_publish();
+    member_vector_fixtures_publish(|name, source, development| {
+        check(name, source, development, false)
+    });
+
+    for (app, documents) in [
+        ("notes", &["404.html", "routes/1.html"][..]),
+        (
+            "web-fixture/turn-startup/8",
+            &[
+                "404.html",
+                "cart/index.html",
+                "collection/index.html",
+                "index.html",
+                "search/index.html",
+            ][..],
+        ),
+    ] {
+        for (development, profile) in [(true, "dev"), (false, "release")] {
+            let site = tempfile::tempdir().unwrap();
+            let out = site.path().join("site");
+            let result = exact_static_web::build(&exact_static_web::Build {
+                app: Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../apps")
+                    .join(app),
+                out: out.clone(),
+                development,
+                fragment: None,
+            });
+            assert_eq!(result.exit_code, 0, "{app}: {:?}", result.findings);
+            for file in documents {
+                failures.extend(ratchet.check(&format!("{app}/{file}-{profile}"), &out.join(file)));
+            }
+        }
+    }
+    failures.extend(document_failures);
+    for name in ratchet
+        .route_redo_scripts
+        .base
+        .keys()
+        .chain(ratchet.route_redo_scripts.development_ceilings.keys())
+        .chain(ratchet.route_redo_scripts.release_ceilings.keys())
+    {
+        failures.push(format!("{name} has a script limit without a publication"));
+    }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-fn member_vector_fixtures_publish() {
+#[derive(serde::Deserialize)]
+struct RedoScriptRatchet {
+    route_redo_scripts: ScriptLimits,
+}
+
+#[derive(serde::Deserialize)]
+struct ScriptLimits {
+    base: std::collections::BTreeMap<String, Vec<u64>>,
+    development_ceilings: std::collections::BTreeMap<String, Vec<u64>>,
+    release_ceilings: std::collections::BTreeMap<String, Vec<u64>>,
+}
+
+impl RedoScriptRatchet {
+    fn check(&mut self, name: &str, document: &Path) -> Vec<String> {
+        let limits = &mut self.route_redo_scripts;
+        let Some(base) = limits.base.remove(name) else {
+            return vec![format!("{name} has no script baseline")];
+        };
+        let ceiling = limits
+            .development_ceilings
+            .remove(name)
+            .or_else(|| limits.release_ceilings.remove(name))
+            .unwrap_or_else(|| base.iter().map(|bytes| bytes + 130).collect());
+        let sizes = inline_script_sizes(document);
+        script_failures(name, &sizes, &ceiling)
+    }
+}
+
+#[test]
+fn seeded_covered_member_script_ceiling_refuses_growth() {
+    assert!(script_failures("member", &[25, 39], &[25, 40]).is_empty());
+    assert!(script_failures("member", &[25], &[25, 40]).is_empty());
+    assert_eq!(
+        script_failures("member", &[600, 300], &[424, 13412]),
+        vec!["member: script 1 uses 600 B Brotli, limit 424 B"]
+    );
+    assert_eq!(
+        script_failures("member", &[25, 41], &[25, 40]),
+        vec!["member: script 2 uses 41 B Brotli, limit 40 B"]
+    );
+    assert_eq!(
+        script_failures("member", &[25, 40, 1], &[25, 40]),
+        vec!["member: 3 scripts exceed the 2 recorded"]
+    );
+}
+
+fn member_vector_fixtures_publish(mut publish: impl FnMut(&str, &str, bool)) {
     let request = include_str!("fixtures/covered-request.contract");
     let request = replace_fixture(
         request,
@@ -464,14 +575,13 @@ fn member_vector_fixtures_publish() {
     }
 }
 
-fn covered_fallback_publication(name: &str, source: &str, development: bool) -> Option<String> {
+fn covered_fallback_digest(name: &str, site: &exact_op::Envelope) -> Option<String> {
     let filename = format!("{name}.html");
     let expected = include_str!("fixtures/covered-fallback.sha256")
         .lines()
         .filter_map(|line| line.split_once("  "))
         .find_map(|(digest, file)| (file == filename).then_some(digest))
         .unwrap();
-    let site = publish(name, source, development);
     let artifact = site
         .artifacts
         .iter()

@@ -9,8 +9,10 @@
 // A check states each where they differ.
 import { isDeepStrictEqual } from 'node:util';
 
-export const TODAY = { ids: 'document', fallback: 'go', adopt: 'checked', pending: 'one', supersession: 'write', tabReturn: 'top', kept: 'form' };
+export const TODAY = { ids: 'scope', fallback: 'redo', adopt: 'checked', pending: 'one', supersession: 'write', tabReturn: 'top', kept: 'owner' };
 export const RULE = { ids: 'scope', fallback: 'redo', adopt: 'checked', pending: 'one', supersession: 'write', tabReturn: 'visit', kept: 'owner' };
+export const FORM = { ...TODAY, kept: 'form' };
+export const GO = { ...FORM, fallback: 'go' };
 export const SAME = { ...RULE, fallback: 'same' };
 
 const clone = (v) => structuredClone(v);
@@ -89,23 +91,26 @@ export function move(T, nav, op, raw) {
 }
 
 // ---- The world.
+// form: 'scalar' keeps every slot with the browser entry; 'expanded' keeps root slots with the
+// session and a visit's own slot with the visit, in memory.
 export const SCALAR_SCHEMA = { roots: [['count','number']], exclusions: [] };
-function publicationLabel(routes, form, schema, seed) {
+function publicationLabel(routes, form, schema, rules) {
   const {roots, exclusions = [], query = []} = schema;
-  const layout = form === 'scalar' && roots.length > exclusions.length
-    ? seed === 'slot-count' ? roots.length : [roots, exclusions]
-    : null;
+  const layout = rules.kept === 'form' && form === 'scalar' && roots.length > exclusions.length
+    ? rules.seed === 'slot-count' ? roots.length : [roots, exclusions]
+    : schema.own ?? null;
   return JSON.stringify([routes, query, form, layout]);
 }
 // `initial` declares session slots and `ownInitial` declares the slots each visit owns.
 // Only the current rule uses the form to decide how values are kept.
-export function world({ routes, form = 'expanded', rules = TODAY, initial = {}, schema = SCALAR_SCHEMA, ownInitial = {}, privateSlots = [],
+export function world({ routes, form = 'expanded', rules = TODAY, initial = {}, schema = SCALAR_SCHEMA, ownInitial = {},
+  sensitiveField = false, privateSlots = [],
   tabFocus = true, autofocus = [], width = 899, modal = [], split = [] }) {
   return {
-    T: table(routes), nextTable: null, publication: publicationLabel(routes, form, schema, rules.seed),
-    form, rules, initial, ownInitial, privateSlots,
+    T: table(routes), nextTable: null, publication: publicationLabel(routes, form, schema, rules),
+    form, rules, initial, ownInitial, sensitiveField, privateSlots,
     ownNames: Object.keys(ownInitial),
-    ownKeys: Object.keys(ownInitial).filter((key) => !privateSlots.includes(key)),
+    ownKeys: sensitiveField ? [] : Object.keys(ownInitial),
     tabFocus, autofocus, width, modal, split,
     browser: { entries: [], at: -1, keys: 0, queue: [], active: null }, scopes: 0, s: null,
     screen: { focus: null, win: 0, own: {}, shared: {}, overlay: false, landing: null, waiting: null },
@@ -119,19 +124,19 @@ const scalarKept = (w) => !byOwner(w) && w.form === 'scalar';
 const scalarInitial = (w) => ({ ...w.initial, ...w.ownInitial });
 const publicKeys = (w, slots) => Object.keys(slots).filter((key) => !w.privateSlots.includes(key));
 
-function readOwn(w, entry, id) {
+function readOwn(w, entry, id, from = id) {
   note(w, 'kept-read', entry.key, id, current(w).key);
-  const row = entry.rec.kept?.[id];
+  const row = entry.rec.kept?.[from];
   return row && typeof row === 'object' && !Array.isArray(row) ? clone(pick(row, w.ownKeys)) : {};
 }
 
-// Supply the entry only when boot adopts its router or Forward recreates its recorded visit.
-function createOwn(w, visits, entry) {
+// Supply the entry when boot adopts its router or a traversal creates its destination.
+function createOwn(w, visits, entry, from) {
   for (const { id, tab } of visits) {
     if (id in w.s.locals) continue;
     const initial = clone(w.ownInitial);
     if (entry && w.ownKeys.length) {
-      const kept = readOwn(w, entry, id);
+      const kept = readOwn(w, entry, id, from);
       if (w.rules.seed !== 'reset-inactive-tab' || tab === w.s.nav.tab) Object.assign(initial, kept);
     }
     w.s.locals[id] = initial;
@@ -153,7 +158,7 @@ function replaceState(w, url) {
 // ---- Records. The session writes only the current entry, in `stamp` and in `capture`.
 function keptSnapshot(w) {
   const { seed } = w.rules;
-  const keys = seed === 'record-private-kept' ? w.ownNames : w.ownKeys;
+  const keys = seed === 'record-sensitive-kept' ? w.ownNames.slice(0, 1) : w.ownKeys;
   const visits = visitsOf(w.s.nav);
   const rows = (seed === 'omit-kept-visit' ? visits.slice(-1) : visits)
     .map(({ id }) => [id, pick(w.s.locals[id], keys)]);
@@ -163,6 +168,10 @@ function keptSnapshot(w) {
 
 function stamp(w) {
   const s = w.s, e = current(w);
+  if (byOwner(w) && e.url !== topOf(s.nav).url) {
+    s.unaligned = s.releasedAt = e.key;
+    return;
+  }
   if (w.rules.seed === 'wrong-stamp-tab' && s.nav.tab === 'other') {
     e.rec = { ...e.rec, scope: s.scope, router: clone(s.nav) };
     e.rec.router.tab = 'home';
@@ -178,7 +187,7 @@ function stamp(w) {
   s.foreign = null;
   s.releasedAt = null;
   if (byOwner(w)) {
-    if (w.ownKeys.length) {
+    if (w.ownKeys.length || w.rules.seed === 'record-sensitive-kept') {
       if (w.rules.seed === 'copy-kept-twice') keptSnapshot(w);
       e.rec.kept = keptSnapshot(w);
     } else delete e.rec.kept;
@@ -196,7 +205,7 @@ function stamp(w) {
 }
 function capture(w) {
   const s = w.s, top = topOf(s.nav), e = current(w), f = w.screen.focus;
-  if (!s.published || s.awaited) return;
+  if (!s.published || s.awaited || (byOwner(w) && e.url !== top.url)) return;
   if (w.screen.waiting !== e.key) {
     e.rec = { ...e.rec, scroll: { visit: top.id, win: w.screen.win, own: w.screen.own[top.id] ?? 0, shared: { ...w.screen.shared } } };
     const list = splitList(w);
@@ -234,7 +243,7 @@ function boot(w) {
   w.screen = { ...w.screen, focus: null, own: {}, shared: {}, overlay: false, landing: null, waiting: null };
   let next = 0;
   if (rec.scope && w.rules.ids === 'scope') for (const { rec: saved } of w.browser.entries) {
-    if (saved?.scope === s.scope && saved.publication === s.publication) next = Math.max(next, saved.router?.next ?? 0);
+    if (saved?.scope === s.scope) next = Math.max(next, saved.router?.next ?? 0);
   }
   try { s.nav = move(w.T, { ...EMPTY, next }, 'open', e.url); } catch (error) { s.refused = error.message; return; }
   const adopted = adoptable(w, rec);
@@ -259,6 +268,7 @@ function turn(w, body, traversing = false) {
   const s = w.s, saved = { nav: s.nav, keptDirty: s.keptDirty, ...clone({ slots: s.slots, root: s.root, locals: s.locals }) };
   try {
     body();
+    if (s.nav.next < saved.nav.next) s.nav = { ...s.nav, next:saved.nav.next };
     if (scalarKept(w)) keptForTop(w, traversing);
     commit(w, traversing);
     return true;
@@ -399,11 +409,18 @@ function wake(w) {
 //         visit however often it is recreated; a live visit the record lists beneath its top, at
 //         its present address, is then another visit and never the one returned to
 function fallback(w, nav, e) {
-  const rec = e.rec ?? {}, stack = stackOf(nav), rule = w.rules.fallback, go = () => move(w.T, nav, 'go', e.url);
-  if (rule === 'go' || rec.scope !== w.s.scope || !rec.router) return go();
-  const saved = stackOf(rec.router), recorded = saved.at(-1);
-  const id = recorded?.id;
-  if (id === undefined || recorded.url !== e.url || visitsOf(nav).some((v) => v.id === id)) return go();
+  const rec = e.rec ?? {}, stack = stackOf(nav), rule = w.rules.fallback;
+  const saved = rec.scope === w.s.scope && rec.router ? stackOf(rec.router) : [];
+  const recorded = saved.at(-1);
+  const id = recorded?.url === e.url ? recorded.id : undefined;
+  const go = () => {
+    const out = move(w.T, nav, 'go', e.url), top = topOf(out);
+    if (id !== undefined && top.id >= nav.next && byOwner(w) && w.ownKeys.length &&
+        w.rules.seed !== 'omit-fresh-arrival-kept') createOwn(w, [top], e, id);
+    return out;
+  };
+  if (rule === 'go' || id === undefined) return go();
+  const absent = () => !visitsOf(nav).some((v) => v.id === id);
   // The visit pushed for this entry takes the id the entry recorded.
   const mint = () => {
     const out = move(w.T, nav, 'mint', e.url);
@@ -414,9 +431,13 @@ function fallback(w, nav, e) {
   };
   if (rule === 'redo') {
     if (saved.length !== stack.length + 1) return go();
-    w.reads += stack.length;
-    return stack.every((v, i) => saved[i]?.id === v.id && saved[i].url === v.url) ? mint() : go();
+    const matches = stack.every((visit, index) => {
+      w.reads++;
+      return saved[index]?.id === visit.id && saved[index].url === visit.url;
+    });
+    return matches && absent() ? mint() : go();
   }
+  if (!absent()) return go();
   const at = stack.findLastIndex((v) => v.url === e.url);
   if (at < 0) return mint();
   // A visit keeps its depth (I3), so the record is read at one row.
@@ -566,6 +587,15 @@ export function apply(w, [kind, a, b]) {
     const accepted = turn(w, () => { s.nav = move(w.T, s.nav, kind, a); });
     if (b === 'reject' && b0.queue.length > held) reject(w, b0.queue.pop());
     else if (accepted && !b && !held) while (b0.queue.length) confirm(w);
+  } else if (kind === 'save-root' || kind === 'save-a') {
+    s[kind] = s.nav;
+  } else if (kind === 'saved-push' || kind === 'restore-a') {
+    capture(w);
+    turn(w, () => {
+      const root = s['save-root'];
+      const next = w.rules.seed === 'stale-router-counter' ? root.next : Math.max(root.next,s.nav.next);
+      s.nav = kind === 'saved-push' ? move(w.T, { ...root, next }, 'push', a) : s['save-a'];
+    });
   } else if (kind === 'confirm') {
     confirm(w, a, b);
   } else if (kind === 'reject') {
@@ -599,7 +629,7 @@ export function apply(w, [kind, a, b]) {
     }
   } else if (kind === 'publish') {
     w.nextTable = table(a);
-    w.publication = publicationLabel(a, w.form, b ?? SCALAR_SCHEMA, w.rules.seed);
+    w.publication = publicationLabel(a, w.form, b ?? SCALAR_SCHEMA, w.rules);
   } else if (kind === 'entry-next') {
     const {router} = current(w).rec;
     const later = w.browser.entries.slice(b0.at + 1).some(entry => entry.rec?.router?.next > a);
@@ -641,6 +671,12 @@ export function apply(w, [kind, a, b]) {
     if (w.rules.seed === 'split-width-stamp') current(w).rec.width = a;
   } else if (kind === 'overlay') { w.screen.overlay = a;
   } else if (kind === 'frame') { frame(w);
+  } else if (kind === 'edit-ancestor') {
+    const stack = stackOf(current(w).rec.router);
+    if (a === 'missing') delete stack[0]; else stack[0] = null;
+  } else if (kind === 'edit-top-id') {
+    topOf(current(w).rec.router).id = a;
+  } else if (kind === 'edit-address') { current(w).url = a;
   } else if (kind === 'edit') { a(w); // A check rewrites the world: a foreign record, a new release.
   } else throw Error('unknown event ' + kind);
   return w;

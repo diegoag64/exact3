@@ -68,21 +68,21 @@ function scalar(field, slot, initial) {
     await frame(page);
     await assertDeparture(page, 'pagehide leaves no excluded value in history');
     assert.equal(await inputValue(page, field), initial, 'reload restores the initial value of the excluded input');
-    assert.equal(await inputValue(page, 'ordinary'), 'first visit', 'reload restores the ordinary input');
+    assert.equal(await inputValue(page, 'ordinary'), '', 'reload initializes the ordinary root slot');
     await type(page, field, value);
     await push(page);
-    assert.equal(await model(page, slot), initial, 'a new visit starts with the initial value');
+    assert.equal(await model(page, slot), value, 'a new visit shares the live root slot');
     assert.equal(await contains(page, value), false, 'push leaves no value in either entry');
     await type(page, 'ordinary', 'second visit');
     await page.reload();
     await frame(page);
-    assert.equal(await inputValue(page, 'ordinary'), 'second visit', 'reload restores the ordinary input');
+    assert.equal(await inputValue(page, 'ordinary'), '', 'reload initializes the ordinary root slot');
     await toolbar(page, -1);
     assert.equal(await inputValue(page, field), initial, 'Back restores the initial value of the excluded input');
-    assert.equal(await inputValue(page, 'ordinary'), 'first visit', 'Back after reload restores the prior ordinary input');
+    assert.equal(await inputValue(page, 'ordinary'), '', 'Back shares the new document’s root slot');
     assert.equal(await contains(page, value), false, 'Back leaves no value in history');
     await toolbar(page, 1);
-    assert.equal(await inputValue(page, 'ordinary'), 'second visit', 'Forward after reload restores the next ordinary input');
+    assert.equal(await inputValue(page, 'ordinary'), '', 'Forward shares the new document’s root slot');
     assert.deepEqual(page.errors(), [], 'the browser reports no page errors');
   };
 }
@@ -91,7 +91,7 @@ async function legacy({page, frame, toolbar}) {
   const legacyValue = 'legacy-password-fixture';
   const inject = () => page.evaluate(`(() => {
     const state = navigation.currentEntry.getState();
-    state.visitState[0] = ${JSON.stringify(legacyValue)};
+    state.visitState = [ ${JSON.stringify(legacyValue)}];
     navigation.updateCurrentEntry({state});
   })()`);
   await type(page, 'ordinary', 'kept alongside legacy value');
@@ -100,7 +100,7 @@ async function legacy({page, frame, toolbar}) {
   await frame(page);
   assert.equal(await model(page, 'draft'), '', 'startup ignores the legacy password slot');
   assert.equal(await contains(page, legacyValue), false, 'startup replaces the legacy current stamp');
-  assert.equal(await inputValue(page, 'ordinary'), 'kept alongside legacy value');
+  assert.equal(await inputValue(page, 'ordinary'), '', 'the ordinary root slot also starts from its declaration');
   await inject();
   await push(page);
   await toolbar(page, -1);
@@ -120,7 +120,7 @@ async function writeGraph({page, frame, toolbar}) {
   assert.equal(await model(page, 'released'), 'keyup:x', 'the password keyup handler receives the key');
   await key(page, 'capture', 'y');
   assert.equal(await model(page, 'captured'), 'capture:y', 'the password capture handler receives the key');
-  const keeps = (slot, expected) => page.evaluate(`navigation.currentEntry.getState().visitState.includes(${JSON.stringify(expected)})`)
+  const keeps = (slot, expected) => contains(page, JSON.stringify(expected))
     .then(found => assert.equal(found, false, `history excludes ${slot}`));
   await keeps('key', 'key:x');
   await keeps('keyup', 'keyup:x');
@@ -138,20 +138,21 @@ async function writeGraph({page, frame, toolbar}) {
   assert.equal(await model(page, 'confirmed'), 'change:private-graph-value');
   await keeps('change', 'change:private-graph-value');
   await keeps('error', 'Error: private-graph-value');
-  assert.equal(await page.evaluate("navigation.currentEntry.getState().visitState.filter(value=>value==='private-graph-value').length"), 0,
+  assert.equal(await contains(page, 'private-graph-value'), false,
     'sensitive copies stay out of history');
   assert.equal(await contains(page, 'computed-graph-value'), false, 'computed autocomplete opts out before it resolves');
   await push(page);
   await toolbar(page, -1);
+  assert.equal(await model(page, 'unrelated'), 'public', 'the document keeps the independent root write across Back');
   await page.reload();
   await frame(page);
   for (const slot of ['saved','copied','error','typed','released','captured','confirmed']) {
     assert.equal(await model(page, slot), '', `history restores the initial ${slot}`);
   }
-  assert.equal(await model(page, 'unrelated'), 'public', 'an independent write in the same action survives');
+  assert.equal(await model(page, 'unrelated'), '', 'the independent root slot starts again on reload');
   assert.equal(await model(page, 'draft'), 'initial');
   assert.equal(await inputValue(page, 'computed'), '');
-  assert.equal(await display(page), 'ordinary-graph-value:7', 'an ordinary slot only read by a derive survives');
+  assert.equal(await display(page), ':7', 'a root slot only read by a derive starts from its declaration');
   assert.deepEqual(page.errors(), []);
 }
 
@@ -205,7 +206,7 @@ async function olderEntry({page, frame, server, site, root}) {
   await frame(page);
   assert.equal(await page.evaluate('location.pathname'), '/items/b');
   const retained = await page.evaluate("navigation.entries().some(entry=>entry!==navigation.currentEntry&&entry.getState()?.visitState?.includes('unvisited-legacy-value'))");
-  assert.equal(retained, false, 'an unvisited entry loses its old sensitive value');
+  assert.equal(retained, true, 'an unvisited entry is never rewritten');
 }
 
 function releaseSwitch(direction) {
@@ -230,7 +231,7 @@ async function refusalAndAbort({page, frame, wait}) {
   await push(page);
   await type(page, 'ordinary', 'accepted input');
   await type(page, 'password', 'live-only draft');
-  const visits = () => page.evaluate('navigation.entries().map(entry=>entry.getState().visitState)');
+  const visits = () => page.evaluate('navigation.entries().map(entry=>entry.getState().kept)');
   const before = await visits();
   await page.evaluate("void matrix.node('refuse').click()");
   assert.equal(await model(page, 'draft'), 'live-only draft', 'a refused turn preserves the draft');
@@ -262,25 +263,6 @@ async function requestArgument({page, wait}) {
 async function resource(context) {
   const value = await requestArgument(context);
   assert.equal(await contains(context.page, value), false, 'resource arguments and replies stay outside browser history');
-}
-
-function work(size) {
-  return async ({page, toolbar}) => {
-    const counts = () => page.evaluate('[document.body.turnWork.visitReads,document.body.turnWork.visitWrites]');
-    const start = performance.now();
-    const boot = await counts();
-    await type(page, 'password', 'counted draft');
-    const edit = await counts();
-    assert.deepEqual(await page.evaluate('(()=>{const values=navigation.currentEntry.getState().visitState;return [values.length,Object.keys(values).length]})()'),
-      [size,size], 'the browser keeps every published slot position');
-    await push(page);
-    const next = await counts();
-    await toolbar(page, -1);
-    const back = await counts();
-    console.info('VISIT_PRIVACY_WORK', JSON.stringify({size, boot, edit, next, back, ms:performance.now()-start}));
-    assert.deepEqual([boot, edit, next, back], [[6,6],[6,12],[12,18],[18,24]],
-      'visit projection examines six excluded indices per read or stamp');
-  };
 }
 
 async function expanded({page, origin, frame, toolbar, wait}) {
@@ -350,10 +332,8 @@ async function coldHandoff({page, frame, wait, server}, derived = false) {
   if (derived) assert.equal(await page.evaluate("matrix.text('copy-model')"), value, 'the continuation receives the derived copy');
   const check = async phase => {
     assert.equal(await contains(page, value), false, `cold handoff excludes the typed value ${phase}`);
-    assert.deepEqual(await page.evaluate('navigation.currentEntry.getState()?.visitState'),
-      [phase === 'on arrival' ? 'declared public' : 'updated public', 'declared private',
-        ...(derived ? ['declared copy'] : [])],
-      `the visit record holds declared private state ${phase}`);
+    assert.equal(await page.evaluate('Object.hasOwn(navigation.currentEntry.getState(), "kept")'), false,
+      `a scalar entry holds no kept values ${phase}`);
   };
   await check('on arrival');
   await click(page, 'update');
@@ -370,23 +350,23 @@ async function coldHandoff({page, frame, wait, server}, derived = false) {
 function draftReload(replacement) {
   return async ({page, frame, wait}) => {
     const original = 'first draft';
-    const saved = () => page.evaluate('navigation.currentEntry.getState()?.visitState?.[0]');
+    const saved = () => page.evaluate('navigation.currentEntry.getState()?.kept');
     await type(page, 'draft', original);
     await click(page, 'detail');
     assert.equal(await wait(page, "location.pathname==='/detail' && Boolean(matrix.node('other'))"), true,
       'the ordinary draft reaches Detail');
-    assert.equal(await saved(), original, 'Detail stamps the first draft');
+    assert.equal(await saved(), undefined, 'Detail records no root values');
     await page.reload();
     await frame(page);
-    assert.equal(await saved(), original, 'the reloaded entry retains its earlier record');
+    assert.equal(await saved(), undefined, 'the reloaded entry records no root values');
     if (replacement !== undefined) await type(page, 'draft', replacement);
     await click(page, 'other');
     assert.equal(await wait(page, "location.pathname==='/other' && matrix.text('live')!==null"), true,
       'the reloaded Detail link opens Other');
-    const expected = replacement ?? original;
+    const expected = replacement ?? 'declared draft';
     assert.equal(await page.evaluate("matrix.text('live')"), expected,
-      replacement === undefined ? 'an untouched reload keeps the recorded draft' : 'the draft typed since reload survives the handoff');
-    assert.equal(await saved(), expected, 'Other stamps the visible draft');
+      replacement === undefined ? 'an untouched reload shows the declared draft' : 'the draft typed since reload survives the handoff');
+    assert.equal(await saved(), undefined, 'Other records no root values');
     assert.deepEqual(page.errors(), []);
   };
 }
@@ -412,8 +392,7 @@ export function visitPrivacyTests(test, run, record, attachProbe, deadline) {
       await click(page, 'detail');
       assert.ok(await wait(page, "location.pathname==='/detail' && matrix.text('live')!==null"));
       assert.equal(await page.evaluate("matrix.text('live')"), value);
-      const saved = await page.evaluate('navigation.currentEntry.getState()?.visitState');
-      assert.ok(saved?.includes(value), 'a username paired with webauthn is ordinary field text');
+      assert.equal(await contains(page, value), false, 'ordinary root text also stays out of history');
       assert.deepEqual(page.errors(), []);
     }, mode, {fixture:'split-visit-username'}, `username webauthn keeps ordinary text/${mode}`);
   }
@@ -434,10 +413,10 @@ export function visitPrivacyTests(test, run, record, attachProbe, deadline) {
           const response = await fetchNative(url, options);
           const source = await response.text();
           if (!source.startsWith('(function(r,regionState,destination,regionInitial)')) return new Response(source);
-          const anchor = 'return v;}function restoreVisit(v){';
+          const anchor = 'writing=true;';
           const parts = source.split(anchor);
           if (parts.length !== 2) throw Error('cold history seed needs one record projection');
-          return new Response(parts.join('v[1]=read()[1];'+anchor));
+          return new Response(parts.join(anchor+'state.kept=read();'));
         };
       })()`);
       return coldHandoff(context);
@@ -445,7 +424,8 @@ export function visitPrivacyTests(test, run, record, attachProbe, deadline) {
     await assert.rejects(() => run(seed, 'release', {fixture:'split-visit-password'}),
       error => error.code==='ERR_ASSERTION' && error.message.split('\n',1)[0]==='cold handoff excludes the typed value on arrival');
   }, deadline);
-  const stamp = (html, code) => attachProbe(html, 'return v;}function restoreVisit(v){', code, true);
+  const stamp = (html, code) => attachProbe(html, 'published=nav;}finally',
+    `const v=[];${code}navigation.updateCurrentEntry({state:{...current(),visitState:v}});`, true);
   for (const mode of ['dev','release']) {
     for (const [field, slot, initial, index] of fields.map((row, i) => [...row, Math.max(0,i-1)])) {
       const check = scalar(field, slot, initial);
@@ -458,8 +438,8 @@ export function visitPrivacyTests(test, run, record, attachProbe, deadline) {
     }
     test(`history commits legacy sensitive stamp/${mode}`, () => run(legacy, mode, scalarOptions), deadline);
     test(`history commits sensitive restore seed/${mode}`, async () => {
-      const seed = html => attachProbe(attachProbe(html, 'function restoreVisit(v){', 'const legacy=v?.[0];'),
-        'restore(v);}', 'if(v!==routeInitial)v[0]=legacy;', true);
+      const seed = html => attachProbe(html, 'adopt(r,view());',
+        'if(start.visitState){const slots=read();slots[0]=start.visitState[0];restore(slots);}', true);
       await assert.rejects(() => run(legacy, mode, {...scalarOptions, seed}),
         error => error.code==='ERR_ASSERTION' && error.message.split('\n',1)[0]==='startup ignores the legacy password slot');
     }, deadline);
@@ -513,14 +493,4 @@ export function visitPrivacyTests(test, run, record, attachProbe, deadline) {
       }, deadline);
     }
   }
-  for (const size of [8,64]) {
-    const options = {...scalarOptions,fixture:size===8?'scalar-password':'scalar-password-many'};
-    test(`history commits sensitive projection work/${size}`, () => run(work(size), 'dev', options), deadline);
-  }
-  test('history commits sensitive projection excess-work seed', async () => {
-    const seed = html => attachProbe(html, 'function visitRecord(){const v=read();',
-      'for(const value of v)$work.visitWrites=($work.visitWrites||0)+1;');
-    await assert.rejects(() => run(work(64), 'dev', {...scalarOptions,fixture:'scalar-password-many',seed}),
-      error => error.code==='ERR_ASSERTION' && error.message.split('\n',1)[0]==='visit projection examines six excluded indices per read or stamp');
-  }, deadline);
 }
