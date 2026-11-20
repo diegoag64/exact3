@@ -14,7 +14,9 @@ fn publish(work: &Path, prepare: &str) {
             .unwrap()
             .to_string_lossy()
             .starts_with("delivery-");
-        let profiles: &[(bool, &str)] = if delivery {
+        let profiles: &[(bool, &str)] = if app.ends_with("scalar-witness") {
+            &[(true, "site"), (false, "release")]
+        } else if delivery {
             &[(true, "development"), (false, "release")]
         } else {
             &[(true, "site")]

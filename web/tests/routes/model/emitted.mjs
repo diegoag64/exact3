@@ -11,9 +11,9 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { Node } from '../../saves-hostless.mjs';
-import { world, apply, TODAY, RULE } from './session.mjs';
+import { world, apply, see, topOf, TODAY, RULE } from './session.mjs';
 import { once } from '../../support/differential.mjs';
-import { sequences } from './sequences.mjs';
+import { privateDraft, sequences, SHOP } from './sequences.mjs';
 import { delivery, deliveryFixtures } from './delivery.mjs';
 
 const here = import.meta.dirname, repo = resolve(here, '../../../..');
@@ -64,15 +64,25 @@ const awaiting = {
   ]
 };
 const comparable = sequences.filter(([, , events]) => !events.some(([kind]) => kind === 'edit'));
+const scalarWitnesses = sequences.filter((row) => row[5]);
+const actionKey = ([kind, a, b]) => kind === 'set' ? kind + ':' + a + ':' + b : kind + ':' + a;
+const scalarActions = new Map([...scalarWitnesses.map(([, , events]) => events), privateDraft.events].flatMap((events) => events
+  .filter(([kind]) => ['push', 'go', 'set'].includes(kind))
+  .map((event) => {
+    const [kind, a, b] = event;
+    return [actionKey(event), kind === 'set' ? a + ' = ' + JSON.stringify(b) : `nav = ${kind}(nav, ${JSON.stringify(a)})`];
+  })));
+const scalarButtons = [...scalarActions.keys()];
 const fixtures = new Map();
 for (const [rows, form] of [...comparable.map(([, { routes, form = 'expanded' }]) => [routes, form]),
   [ROWS, 'expanded'], [SCALAR, 'scalar']]) {
   const key = JSON.stringify([rows, form]);
-  if (!fixtures.has(key)) fixtures.set(key, { rows, form, id: String(fixtures.size) });
+  if (!fixtures.has(key)) fixtures.set(key, { rows, form,
+    id: rows === SHOP && form === 'scalar' ? 'scalar-witness' : String(fixtures.size) });
 }
 
 // ---- A fixture for a table. The expanded form selects tabs and Back; the scalar form has neither.
-function contract(rows, form) {
+function contract(rows, form, actions) {
   const lines = ['routes nav'];
   const under = (parent, depth) => {
     for (const [name, pattern, p = null] of rows) {
@@ -84,10 +94,16 @@ function contract(rows, form) {
   under(null, 1);
   const expanded = form !== 'scalar';
   return [...lines, '', 'component Fixture', '  state count = 0',
+    ...(actions.length ? ['  state secret = ""', '  action editSecret(value: string)', '    secret = value'] : []),
     ...(expanded ? ['  action pick(name: string)', '    nav = select(nav, name)'] : []),
-    '  action bump', '    count = count + 1', '  action idle', '    count = count', '  view', '    main navigationKey=`${top(nav).id}`',
+    '  action bump', '    count = count + 1', '  action idle', '    count = count',
+    ...actions.flatMap((body, i) => [`  action witness${i}`, '    ' + body]),
+    '  view', actions.length ? '    main' : '    main navigationKey=`${top(nav).id}`',
     ...(expanded ? ['      button appearance="none" press=pick("home") testId="tab-home"', '        text "Home"'] : []),
     '      button appearance="none" press=bump testId="bump"', '        text `${count}`', '      button press=idle testId="idle"', '        text "Idle"', '      h1 "Route"',
+    ...(actions.length ? ['      text secret testId="private-model"', '      text top(nav).url testId="route"',
+      '      input type="password" value=secret input=editSecret aria-label="Password"'] : []),
+    ...actions.flatMap((_, i) => [`      button press=witness${i} testId="witness${i}"`, '        text "Apply"']),
     '      link href="/" testId="link-home"', '        text "Home"',
     ...(expanded ? ['      for t in nav.tabs key=t.name', '        for e in t.stack key=e.id', '          column navigationKey=`${e.id}`', '            text e.name'] : ['      text top(nav).name']),
     ''].join('\n');
@@ -98,7 +114,7 @@ function prepare(work, selection) {
     const app = join(work, id);
     mkdirSync(app);
     writeFileSync(join(app, 'app.json'), manifest);
-    writeFileSync(join(app, 'app.contract'), contract(rows, form));
+    writeFileSync(join(app, 'app.contract'), contract(rows, form, id === 'scalar-witness' ? [...scalarActions.values()] : []));
   }
   for (const [id, source] of Object.entries(deliveryFixtures)) {
     if ((selection === 'orders') !== id.startsWith('order-')) continue;
@@ -110,8 +126,8 @@ function prepare(work, selection) {
 }
 
 const sites = new Map();
-function publication(work, rows, form) {
-  return site(join(work, fixtures.get(JSON.stringify([rows, form])).id, 'site'));
+function publication(work, rows, form, profile = 'site') {
+  return site(join(work, fixtures.get(JSON.stringify([rows, form])).id, profile));
 }
 
 export function site(out, prepareScript, variant = '') {
@@ -144,7 +160,7 @@ export class Pane extends Node {
 }
 
 // ---- The emitted session over an in-memory session history.
-function emitted(site, seed, mutate, walk = false) {
+function emitted(site, seed, mutate, walk = false, authored = false) {
   const b = { entries: [], at: -1, keys: 0 }, origin = 'https://routes.invalid';
   const current = () => b.entries[b.at];
   let listeners, windowListeners, root, hook, focusPath, queued, active, dropStamp = false;
@@ -327,7 +343,7 @@ function emitted(site, seed, mutate, walk = false) {
     });
     site.script(location.pathname, mutate).runInContext(context);
     hook = root.routeCheck;
-    if (!walk && !hook?.move) throw Error('the page offers no route hook');
+    if (!walk && !authored && !hook?.move) throw Error('the page offers no route hook');
   }
   const leave = (kind, url) => { fire('navigate', departure(kind, url)); for (const f of windowListeners.pagehide ?? []) f({ persisted: false }); };
   function event([kind, a, c]) {
@@ -341,7 +357,10 @@ function emitted(site, seed, mutate, walk = false) {
       // `confirm`, and `reject` drops it.
       const held = queued.length;
       dropStamp = seed && kind === 'push';
-      try { hook.move(kind, a ?? ''); } finally { dropStamp = false; }
+      try {
+        if (authored) click('witness' + scalarButtons.indexOf(actionKey([kind, a])));
+        else hook.move(kind, a ?? '');
+      } finally { dropStamp = false; }
       if (c === 'reject') {
         if (queued.length > held) {
           const request = queued.pop();
@@ -392,6 +411,7 @@ function emitted(site, seed, mutate, walk = false) {
       for (let node = bump; node !== root; node = node.parentElement) focusPath.unshift(node.dataset.k);
       bump.focus();
     }
+    else if (kind === 'set' && authored) click('witness' + scalarButtons.indexOf(actionKey([kind, a, c])));
     else if (kind === 'bump' || kind === 'idle') root.querySelector('[data-testid='+kind+']').click();
     else if (!['focus', 'scroll', 'frame', 'overlay'].includes(kind)) throw Error('no emitted form of ' + kind);
   }
@@ -399,6 +419,7 @@ function emitted(site, seed, mutate, walk = false) {
   const scope = () => current().record?.scope;
   return {
     event,
+    text: (id) => root.querySelector('[data-testid=' + id + ']').textContent,
     async browser([kind, arg, mode]) {
       if (kind === 'action') {
         const waiting = queued.length;
@@ -466,15 +487,18 @@ export function modelled(w) {
   const router = (nav) => ({ tab: nav.tab, tabs: nav.tabs.map((t) => [t.name, t.stack.map((v) => [v.id, v.url])]), next: nav.next });
   return {
     url: b.entries[b.at].url, at: b.at, entries: b.entries.map((e) => e.url), live: w.s.nav.tabs.flatMap((t) => t.stack).map((v) => [v.id, v.url]),
-    records: b.entries.map((e) => (e.rec?.router ? { mine: e.rec.scope === scope, router: router(e.rec.router), kept: e.rec.kept?.count } : null)),
+    records: b.entries.map((e) => (e.rec?.router ? { mine: e.rec.scope === scope, router: router(e.rec.router), kept: (w.rules.kept === 'owner' ? e.rec.kept?.[topOf(e.rec.router).id] : e.rec.kept)?.count } : null)),
   };
 }
 
 // Returns nothing, or the first event after which the emitted session and the model differ. The
 // fixture has one slot, so any ordinary turn of a sequence is run as a count.
-async function differs(work, rows, form, events, rules = TODAY, seed = false) {
-  const site = publication(work, rows, form);
-  const page = emitted(site, seed), w = world({ routes: rows, form, rules, initial: { count: 0 } });
+async function differs(work, options, events, rules = TODAY, seed = false) {
+  const { routes, form = 'expanded', initial, ownInitial } = options;
+  const site = publication(work, routes, form);
+  const page = emitted(site, seed);
+  const modelInitial = Object.hasOwn(ownInitial ?? {}, 'count') ? initial : { count: 0, ...initial };
+  const w = world({ routes, form, rules, initial: modelInitial, ownInitial });
   const focus = events.some(([kind]) => kind === 'focus-bump');
   for (const [i, given] of events.entries()) {
     const event = ['set', 'draft'].includes(given[0]) ? ['bump'] : given;
@@ -488,6 +512,39 @@ async function differs(work, rows, form, events, rules = TODAY, seed = false) {
     if (actual !== expected) return { at: i, event, emitted: actual, model: expected };
   }
   return null;
+}
+
+async function scalarWitness(work, profile, options, events, { event, values }) {
+  const page = emitted(publication(work, options.routes, options.form, profile), false, null, false, true);
+  const today = world({ ...options, rules: TODAY }), rule = world({ ...options, rules: RULE });
+  let edited = false;
+  for (const input of events) {
+    await page.event(input);
+    apply(today, input);
+    apply(rule, input);
+    edited ||= input[0] === 'set';
+    assert.equal(Number(page.text('bump')), see(today).slots.count, 'displayed count after ' + JSON.stringify(input));
+    if (!edited) assert.deepEqual(modelled(rule), modelled(today), 'both rules agree before the edit');
+  }
+  assert.deepEqual(events.at(-1), event, 'the witness ends at its named event');
+  const observed = [Number(page.text('bump')), see(rule).slots.count];
+  assert.deepEqual(observed, values, 'displayed count at ' + JSON.stringify(event));
+  assert.notEqual(...observed, 'both rules show the same value');
+  console.info('SCALAR seed refused at ' + JSON.stringify(event) + ': ' + observed.join(' vs '));
+}
+
+async function compareHeldDraft(work, profile) {
+  const { options, events } = privateDraft;
+  const page = emitted(publication(work, options.routes, options.form, profile), false, null, false, true);
+  const model = world(options);
+  for (const event of events) {
+    await page.event(event);
+    apply(model, event);
+    const displayed = [page.text('route'), Number(page.text('bump')), page.text('private-model')];
+    const { stack, slots } = see(model);
+    assert.deepEqual(displayed, [stack.at(-1), slots.count, slots.secret], 'held draft after ' + JSON.stringify(event));
+  }
+  assert.deepEqual([page.text('route'), Number(page.text('bump')), page.text('private-model')], ['/a', 11, '']);
 }
 
 // Each adversarial schedule has a direct reading in addition to model agreement.
@@ -562,26 +619,39 @@ async function compare(work) {
   let words = 0;
   const injected = process.env.EXACT_ROUTE_EMITTED_SEED === '1';
   for (const [name, options, events] of comparable) {
-    const d = await differs(work, options.routes, options.form ?? 'expanded', events, TODAY, injected);
+    const d = await differs(work, options, events, TODAY, injected);
     if (d) failures.push({ name, ...d });
   }
   const witness = [['cold', '/'], ['push', '/a']];
   for (const form of ['expanded', 'scalar']) {
     const name = form + ' captures focus on the departing entry';
-    const d = await differs(work, form === 'scalar' ? SCALAR : ROWS, form,
+    const d = await differs(work, { routes: form === 'scalar' ? SCALAR : ROWS, form },
       [['cold', '/'], ['focus-bump'], ['push', '/a']]);
     if (d) failures.push({ name, ...d });
   }
-  const seeded = await differs(work, ROWS, 'expanded', witness, TODAY, true);
+  const seeded = await differs(work, { routes: ROWS }, witness, TODAY, true);
   if (seeded?.at !== 1 || JSON.parse(seeded.emitted).records[1] !== null)
     failures.push({ name: 'seed: dropped push record', error: 'comparison accepted the missing record' });
   // Seeds: where the LLP's rule differs from the emitted session, the comparison must say so.
   let seeds = 0;
-  for (const [name, options, events, , expected] of sequences) {
-    if (!expected?.today || JSON.stringify(expected.today) === JSON.stringify(expected.rule)) continue;
+  for (const [name, options, events, , expected, witness] of sequences) {
+    if (witness) {
+      seeds++;
+      for (const profile of ['site', 'release']) {
+        try { await scalarWitness(work, profile, options, events, witness); }
+        catch (error) { failures.push({ name: `seed: ${name} [${profile}]`, error: error.message }); }
+      }
+      continue;
+    }
+    if (options.form === 'scalar' || !expected?.today || JSON.stringify(expected.today) === JSON.stringify(expected.rule)) continue;
     if (events.some((e) => ['edit', 'scroll', 'draft'].includes(e[0]) || e[2] === 'reject')) continue; // Not observed here.
     seeds++;
-    if (!(await differs(work, options.routes, options.form ?? 'expanded', events, RULE))?.emitted) failures.push({ name: 'seed: ' + name, error: 'the rule passed as the emitted session' });
+    if (!(await differs(work, options, events, RULE))?.emitted)
+      failures.push({ name: 'seed: ' + name, error: 'the rule passed as the emitted session' });
+  }
+  for (const profile of ['site', 'release']) {
+    try { await compareHeldDraft(work, profile); }
+    catch (error) { failures.push({ name: 'held private draft [' + profile + ']', error: error.message }); }
   }
   const length = Number(process.env.EXACT_ROUTE_MODEL_LENGTH ?? 2);
   const alphabets = {
@@ -595,7 +665,7 @@ async function compare(work) {
     const walk = async (prefix) => {
       if (prefix.length) {
         words++;
-        const d = await differs(work, rows, form, [['cold', '/'], ...prefix], TODAY, injected);
+        const d = await differs(work, { routes: rows, form }, [['cold', '/'], ...prefix], TODAY, injected);
         // Report a difference once, by the shortest word that shows it.
         if (d && !seen.has(JSON.stringify(d.event) + d.at)) { seen.add(JSON.stringify(d.event) + d.at); failures.push({ name: `${form} ${JSON.stringify(prefix)}`, ...d }); }
       }

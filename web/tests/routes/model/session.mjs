@@ -7,8 +7,10 @@
 // A rule set names the decisions this model exercises. TODAY is what the emitted session does;
 // RULE is the decided behaviour; SAME varies D2 for the round-trip comparison.
 // A check states each where they differ.
-export const TODAY = { ids: 'document', fallback: 'go', adopt: 'top-url', pending: 'one', tabReturn: 'top' };
-export const RULE = { ids: 'scope', fallback: 'redo', adopt: 'checked', pending: 'one', tabReturn: 'visit' };
+import { isDeepStrictEqual } from 'node:util';
+
+export const TODAY = { ids: 'document', fallback: 'go', adopt: 'top-url', pending: 'one', tabReturn: 'top', kept: 'form' };
+export const RULE = { ids: 'scope', fallback: 'redo', adopt: 'checked', pending: 'one', tabReturn: 'visit', kept: 'owner' };
 export const SAME = { ...RULE, fallback: 'same' };
 
 const clone = (v) => structuredClone(v);
@@ -87,18 +89,45 @@ export function move(T, nav, op, raw) {
 }
 
 // ---- The world.
-// form: 'scalar' keeps every slot with the browser entry; 'expanded' keeps root slots with the
-// session and a visit's own slot with the visit, in memory.
-export function world({ routes, form = 'expanded', rules = TODAY, initial = {}, tabFocus = true, autofocus = [], wide = false, modal = [] }) {
+// `initial` declares session slots and `ownInitial` declares the slots each visit owns.
+// Only the current rule uses the form to decide how values are kept.
+export function world({ routes, form = 'expanded', rules = TODAY, initial = {}, ownInitial = {}, privateSlots = [],
+  tabFocus = true, autofocus = [], wide = false, modal = [] }) {
   return {
-    T: table(routes), form, rules, initial, tabFocus, autofocus, wide, modal,
+    T: table(routes), form, rules, initial, ownInitial, privateSlots,
+    ownNames: Object.keys(ownInitial),
+    ownKeys: Object.keys(ownInitial).filter((key) => !privateSlots.includes(key)),
+    tabFocus, autofocus, wide, modal,
     browser: { entries: [], at: -1, keys: 0, queue: [], active: null }, scopes: 0, s: null,
     screen: { focus: null, win: 0, own: {}, shared: {}, overlay: false, landing: null, waiting: null },
-    log: [], reads: 0,
+    log: [], reads: 0, turns: { delivered: 0, refused: 0 },
   };
 }
 const current = (w) => w.browser.entries[w.browser.at];
 const note = (w, ...effect) => w.log.push(effect);
+const byOwner = (w) => w.rules.kept === 'owner';
+const scalarKept = (w) => !byOwner(w) && w.form === 'scalar';
+const scalarInitial = (w) => ({ ...w.initial, ...w.ownInitial });
+const publicKeys = (w, slots) => Object.keys(slots).filter((key) => !w.privateSlots.includes(key));
+
+function readOwn(w, entry, id) {
+  note(w, 'kept-read', entry.key, id, current(w).key);
+  const row = entry.rec.kept?.[id];
+  return row && typeof row === 'object' && !Array.isArray(row) ? clone(pick(row, w.ownKeys)) : {};
+}
+
+// Supply the entry only when boot adopts its router or Forward recreates its recorded visit.
+function createOwn(w, visits, entry) {
+  for (const { id, tab } of visits) {
+    if (id in w.s.locals) continue;
+    const initial = clone(w.ownInitial);
+    if (entry && w.ownKeys.length) {
+      const kept = readOwn(w, entry, id);
+      if (w.rules.seed !== 'reset-inactive-tab' || tab === w.s.nav.tab) Object.assign(initial, kept);
+    }
+    w.s.locals[id] = initial;
+  }
+}
 
 // ---- The browser's side: entries are its own, and a record is the entry's Navigation API state.
 function pushState(w, url) {
@@ -113,6 +142,16 @@ function replaceState(w, url) {
 }
 
 // ---- Records. The session writes only the current entry, in `stamp` and in `capture`.
+function keptSnapshot(w) {
+  const { seed } = w.rules;
+  const keys = seed === 'record-private-kept' ? w.ownNames : w.ownKeys;
+  const visits = visitsOf(w.s.nav);
+  const rows = (seed === 'omit-kept-visit' ? visits.slice(-1) : visits)
+    .map(({ id }) => [id, pick(w.s.locals[id], keys)]);
+  note(w, 'kept-copy', rows.length, rows.reduce((count, [, slots]) => count + Object.keys(slots).length, 0));
+  return clone(Object.fromEntries(rows));
+}
+
 function stamp(w) {
   const s = w.s, e = current(w);
   if (w.rules.seed === 'wrong-stamp-tab' && s.nav.tab === 'other') {
@@ -120,10 +159,21 @@ function stamp(w) {
     e.rec.router.tab = 'home';
     return;
   }
+  const last = s.lastStamp;
+  if (byOwner(w) && w.rules.seed !== 'copy-identical-kept' && last?.entry === e && last.nav === s.nav
+    && e.rec?.scope === s.scope && e.rec.router === last.router && e.rec.kept === last.kept
+    && !s.keptDirty && !s.releasedAt) return;
   e.rec = { ...e.rec, scope: s.scope, router: clone(s.nav) };
   s.releasedAt = null;
-  if (w.form === 'scalar') {
-    e.rec.kept = clone(s.slots);
+  if (byOwner(w)) {
+    if (w.ownKeys.length) {
+      if (w.rules.seed === 'copy-kept-twice') keptSnapshot(w);
+      e.rec.kept = keptSnapshot(w);
+    } else delete e.rec.kept;
+    s.lastStamp = { entry: e, nav: s.nav, router: e.rec.router, kept: e.rec.kept };
+    s.keptDirty = false;
+  } else if (scalarKept(w)) {
+    e.rec.kept = clone(pick(s.slots, publicKeys(w, s.slots)));
     s.drafts.delete(topOf(s.nav).id);
   }
   const depth = {};
@@ -140,6 +190,8 @@ function capture(w) {
   }
   // A keyed path names the frame that owns it, so a recreated visit can take the record.
   if (f) e.rec = { ...e.rec, focus: { key: f.key, pane: f.pane, visit: top.id } };
+  const leaked = { 'capture-private-kept': 'secret', 'capture-derived-kept': 'derived' }[w.rules.seed];
+  if (leaked) e.rec.focus = { ...e.rec.focus, key: s.locals[top.id][leaked] };
   note(w, 'capture', e.key);
 }
 // A visit's page state ends with the first stamped router value that omits the visit (I4).
@@ -155,17 +207,22 @@ function retire(w) {
 // ---- A document starts on the current entry: a cold open, a reload, or a return after eviction.
 function boot(w) {
   const e = current(w), rec = e.rec ?? {};
-  const s = w.s = { scope: rec.scope ?? 's' + w.scopes++, nav: EMPTY, published: null, awaited: null, superseded: new Set(), drafts: new Map(), live: [], slots: clone(w.initial), root: clone(w.initial), locals: {}, left: {}, depth: {}, refused: null };
+  const scalar = scalarKept(w);
+  const s = w.s = { scope: rec.scope ?? 's' + w.scopes++, nav: EMPTY, published: null, awaited: null, superseded: new Set(),
+    drafts: scalar ? new Map() : null, live: [], slots: scalar ? clone(scalarInitial(w)) : null,
+    root: scalar ? null : clone(w.initial), locals: {}, left: {}, depth: {}, refused: null };
   w.browser.active = null;
   w.browser.queue.length = 0;
   w.screen = { ...w.screen, focus: null, own: {}, shared: {}, overlay: false, landing: null, waiting: null };
   try { s.nav = move(w.T, EMPTY, 'open', e.url); } catch (error) { s.refused = error.message; return; }
-  if (adoptable(w, rec)) s.nav = clone(rec.router);
+  const adopted = adoptable(w, rec);
+  if (adopted) s.nav = clone(rec.router);
   if (w.rules.ids === 'scope') {
     const mine = w.browser.entries.filter((x) => x.rec?.scope === s.scope && x.rec.router);
     s.nav.next = Math.max(s.nav.next, ...mine.map((x) => x.rec.router.next));
   }
-  if (w.form === 'scalar' && rec.kept) s.slots = clone(rec.kept);
+  if (byOwner(w) && adopted && w.ownNames.length) createOwn(w, visitsOf(s.nav), e);
+  if (scalar && rec.kept) s.slots = readScalar(w, rec.kept);
   note(w, 'boot', e.key);
   commit(w, false);
   // Declared scrollers return from the record; the window and focus are the browser's.
@@ -184,51 +241,59 @@ function adoptable(w, rec) {
 
 // ---- One app turn: the body changes the draft, and an accepted draft is published at once.
 function turn(w, body, traversing = false) {
-  const s = w.s, saved = clone({ nav: s.nav, slots: s.slots, root: s.root, locals: s.locals });
+  w.turns.delivered++;
+  const s = w.s, saved = { nav: s.nav, keptDirty: s.keptDirty, ...clone({ slots: s.slots, root: s.root, locals: s.locals }) };
   try {
     body();
-    if (w.form === 'scalar') keptForTop(w, traversing);
+    if (scalarKept(w)) keptForTop(w, traversing);
     commit(w, traversing);
     return true;
   } catch (error) {
     if (!error.refusal) throw error;
     Object.assign(s, saved);
+    w.turns.refused++;
     note(w, 'refused', error.message);
     return false;
   }
 }
 
-// The scalar form's slots follow the top visit: a pop takes the destination entry's values and a
-// new visit starts from the declarations.
+function readScalar(w, slots) {
+  const initial = scalarInitial(w);
+  return clone(slots ? { ...pick(initial, w.privateSlots), ...pick(slots, publicKeys(w, slots)) } : initial);
+}
+
+// The scalar form looks for the top visit's latest values, even in an entry ahead.
 function keptForTop(w, traversing) {
   const s = w.s, old = s.published && stackOf(s.published), top = topOf(s.nav);
   if (!old || traversing || top.id === old.at(-1).id) return;
-  const target = stackOf(s.nav).length < old.length ? targetOf(w, top) : null;
-  s.slots = clone(s.drafts.get(top.id) ?? target?.kept ?? w.initial);
+  const latest = stackOf(s.nav).length < old.length
+    ? w.browser.entries.findLast((entry) => recordsVisit(w, entry, top)) : null;
+  s.slots = clone(s.drafts.get(top.id) ?? readScalar(w, latest?.rec.kept));
 }
 
 // The entry an app pop returns to: the nearest earlier entry of this scope at the visit's URL that
-// was stamped with the visit on top. The scalar form also reads the visit's newest values, which
-// may sit on a later entry.
+// was stamped with the visit on top.
+const recordsVisit = (w, e, visit) => e.rec?.scope === w.s.scope && topOf(e.rec.router)?.id === visit.id;
 function targetOf(w, top) {
-  const b = w.browser, mine = (e) => e.rec?.scope === w.s.scope && topOf(e.rec.router)?.id === top.id;
-  const entry = b.entries.findLast((e, i) => i < b.at && e.url === top.url && mine(e));
-  const newest = b.entries.findLast(mine);
-  return entry || (w.form === 'scalar' && newest) ? { entry, kept: newest?.rec.kept } : null;
+  const b = w.browser;
+  return b.entries.findLast((e, i) => i < b.at && e.url === top.url && recordsVisit(w, e, top));
 }
 
 // ---- Publication of an accepted turn's navigation into session history.
 function commit(w, traversing) {
   const s = w.s, pub = s.published, nav = s.nav;
+  if (nav !== pub && w.ownNames.length && !scalarKept(w)) createOwn(w, visitsOf(nav));
   const old = pub ? stackOf(pub) : [], now = stackOf(nav), top = now.at(-1), prev = old.at(-1);
+  if (byOwner(w) && w.rules.seed === 'change-live-kept' && prev?.id === top.id && w.ownKeys.length)
+    writeSlot(w, w.ownKeys[0], 'changed without a write');
   const tabChanged = pub?.tab !== nav.tab;
   const changed = tabChanged || prev?.id !== top.id || prev?.url !== top.url;
   const popped = pub && !tabChanged && now.length < old.length;
   if (pub && prev !== undefined && prev.id !== top.id && (traversing === true || popped)) w.screen.focus = null;
-  const target = popped && !traversing && changed && (s.awaited || targetOf(w, top)?.entry);
+  const target = popped && !traversing && changed && (s.awaited || targetOf(w, top));
   const replaces = prev !== top && prev?.id === top.id;
   if (target || (s.awaited && !traversing && !changed && !replaces)) {
-    if (w.form === 'scalar') s.drafts.set(top.id, clone(s.slots));
+    if (scalarKept(w)) s.drafts.set(top.id, readScalar(w, s.slots));
     if (!s.awaited) request(w, target);
   } else {
     if ((changed || (s.awaited && replaces)) && ((pub && !traversing) || current(w).url !== top.url)) {
@@ -266,10 +331,12 @@ function follow(w) {
     if (rec.router?.tab && nav.tabs.some((t) => t.name === rec.router.tab)) nav = { ...nav, tab: rec.router.tab };
     const id = rec.router && topOf(rec.router)?.id;
     const index = stackOf(nav).findLastIndex((v) => v.id === id && v.url === e.url);
+    if (byOwner(w) && w.rules.seed === 'read-live-kept' && index >= 0 && w.ownKeys.length)
+      readOwn(w, e, id);
     s.nav = index >= 0
       ? { ...nav, tabs: nav.tabs.map((t) => (t.name === nav.tab ? { name: t.name, stack: t.stack.slice(0, index + 1) } : t)) }
       : fallback(w, nav, e);
-    if (w.form === 'scalar') s.slots = clone(s.drafts.get(topOf(s.nav).id) ?? rec.kept ?? w.initial);
+    if (scalarKept(w)) s.slots = clone(s.drafts.get(topOf(s.nav).id) ?? readScalar(w, rec.kept));
   }, true);
   restore(w, rec);
 }
@@ -284,7 +351,7 @@ function settle(w, refused) {
   s.unaligned = null;
   let saved = e.rec;
   if (e.url !== top.url || !saved?.router || topOf(saved.router).id !== top.id) {
-    const target = targetOf(w, top)?.entry;
+    const target = targetOf(w, top);
     if (target && target.key !== refused?.key) { request(w, target); return; }
     saved = target?.rec;
   }
@@ -315,13 +382,15 @@ function wake(w) {
 function fallback(w, nav, e) {
   const rec = e.rec ?? {}, stack = stackOf(nav), rule = w.rules.fallback, go = () => move(w.T, nav, 'go', e.url);
   if (rule === 'go' || rec.scope !== w.s.scope || !rec.router) return go();
-  const saved = stackOf(rec.router), id = saved.at(-1)?.id;
-  if (id === undefined || visitsOf(nav).some((v) => v.id === id)) return go();
+  const saved = stackOf(rec.router), recorded = saved.at(-1);
+  const id = recorded?.id;
+  if (id === undefined || recorded.url !== e.url || visitsOf(nav).some((v) => v.id === id)) return go();
   // The visit pushed for this entry takes the id the entry recorded.
   const mint = () => {
     const out = move(w.T, nav, 'mint', e.url);
     topOf(out).id = id;
     out.next = Math.max(nav.next, id + 1);
+    if (byOwner(w) && w.ownNames.length) createOwn(w, [topOf(out)], e);
     return out;
   };
   if (rule === 'redo') {
@@ -422,6 +491,16 @@ function reject(w, ticket) {
 
 // ---- Events.
 const VERBS = ['push', 'replace', 'go', 'open', 'select', 'back'];
+function slotsFor(w, key) {
+  if (scalarKept(w)) return w.s.slots;
+  return Object.hasOwn(w.ownInitial, key) ? w.s.locals[topOf(w.s.nav).id] : w.s.root;
+}
+
+function writeSlot(w, key, value, slots = slotsFor(w, key)) {
+  if (byOwner(w) && w.ownKeys.includes(key) && !isDeepStrictEqual(slots[key], value)) w.s.keptDirty = true;
+  slots[key] = value;
+}
+
 export function apply(w, [kind, a, b]) {
   const s = w.s, b0 = w.browser;
   if (kind === 'cold') { // A new document at a URL: a typed address, a shared link, a new tab.
@@ -476,13 +555,16 @@ export function apply(w, [kind, a, b]) {
     }
   } else if (kind === 'set') { // An ordinary turn that writes a root slot.
     wake(w);
-    turn(w, () => { (w.form === 'scalar' ? s.slots : s.root)[a] = b; });
+    turn(w, () => writeSlot(w, a, b));
   } else if (kind === 'bump' || kind === 'idle') { // An ordinary turn that counts in a root slot.
     wake(w);
-    turn(w, () => { if (kind === 'bump') { const slots = w.form === 'scalar' ? s.slots : s.root; slots.count = (slots.count ?? 0) + 1; } });
+    turn(w, () => { if (kind === 'bump') writeSlot(w, 'count', (slotsFor(w, 'count').count ?? 0) + 1); });
   } else if (kind === 'draft') {
-    wake(w); // An ordinary turn that writes the top visit's own slot.
-    turn(w, () => { s.locals[topOf(s.nav).id] = a; });
+    wake(w);
+    turn(w, () => {
+      if (b !== undefined) throw refusal('draft needs the owning visit frame');
+      writeSlot(w, 'draft', a, s.locals[topOf(s.nav).id] ??= {});
+    });
   } else if (kind === 'focus') { w.screen.focus = a === 'body' ? null : { pane: a === 'top' ? topOf(s.nav).id : a, key: b };
   } else if (kind === 'scroll') {
     if (a === 'window') w.screen.win = b; else if (a === 'own') w.screen.own[topOf(s.nav).id] = b; else w.screen.shared[a] = b;
@@ -497,10 +579,11 @@ export const run = (w, events) => events.reduce(apply, w);
 // ---- What a check reads.
 export function see(w) {
   const s = w.s, b = w.browser, top = topOf(s.nav);
+  const own = s.locals[top.id];
   return {
     url: current(w).url, at: b.at, entries: b.entries.map((e) => e.url),
     tab: s.nav.tab, stack: stackOf(s.nav).map((v) => v.url), ids: stackOf(s.nav).map((v) => v.id),
-    slots: w.form === 'scalar' ? s.slots : s.root, own: s.locals[top.id],
+    slots: scalarKept(w) ? s.slots : { ...s.root, ...pick(own, w.ownNames) }, own: own?.draft,
   };
 }
 
