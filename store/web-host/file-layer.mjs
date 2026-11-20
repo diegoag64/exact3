@@ -116,24 +116,28 @@ export function fileSystem(scope) {
       // The allowance in the store's bytes: what the origin has left and what the fixed
       // files hold, less one unit for each pool file. The browser charges a pool file's
       // unit and the store does not count it, so no hand-out can meet the quota.
-      async refresh() {
-        const {quota, usage} = (opfs && await storage.estimate?.()) || {};
+      async refresh(estimate = opfs && storage.estimate?.()) {
+        const {quota, usage} = await estimate || {};
         if (!handles.size || !Number.isSafeInteger(quota) || !Number.isSafeInteger(usage)) return;
         let held = -unit * (handles.size - 2);
         for (const handle of handles.values()) held += handle.getSize();
         files.info.allowance = BigInt(Math.max(0, quota - usage + held));
       },
       async load(pool) {
-        let found = saved;
+        let found = saved, early = [];
         if (opfs) {
+          // The listing and the storage reads begin while the lease is being taken: they touch
+          // no file, and no other handle is asked for until the lease is held.
+          early = [namesOf(directory, 2 + pool), storage.persisted?.(), storage.estimate?.()];
+          for (const read of early) read?.catch(() => {});
           const lease = await existing(() => directory.getFileHandle('0'));
           // A directory with names and no slot 0 has lost it, and is not made whole again.
-          let listed = lease ? null : await namesOf(directory, 2 + pool);
-          if (listed?.size && !listed.has(0)) refuse('CannotRecover', {reason: 'manifest file 0 is missing'});
-          await files.acquire(0, lease ?? listed?.get(0));
-          // The names are listed under the lease. A directory found empty, whose slot 0 is
-          // still empty, has no other name.
-          found = listed?.size === 0 && !handles.get(0).getSize() ? listed : await namesOf(directory, 2 + pool);
+          if (!lease && (found = await early[0]).size && !found.has(0)) refuse('CannotRecover', {reason: 'manifest file 0 is missing'});
+          await files.acquire(0, lease ?? found.get(0));
+          // Names are made and never removed: an early listing with every name, or with none
+          // beside a slot 0 still empty, holds under the lease. Another is read again.
+          found = await early[0];
+          if (found.size ? found.size < 2 + pool : handles.get(0).getSize()) found = await namesOf(directory, 2 + pool);
           // A slot that is missing beside a slot with bytes may have held the newer manifest.
           // Opening from the other would drop every commit made since, so the open is refused.
           // Slot 1 is made before any pool file, so only a directory that is new lacks it.
@@ -150,7 +154,7 @@ export function fileSystem(scope) {
         const failed = opened.find(result => result.status === 'rejected');
         if (failed) throw failed.reason;
         if (!opfs) return;
-        const [persisted] = await Promise.all([storage.persisted?.(), files.refresh()]);
+        const [persisted] = await Promise.all([early[1], files.refresh(early[2])]);
         files.info.persisted = persisted ?? null;
       },
     };

@@ -19,6 +19,7 @@ TRACE_CALLS = (
 )
 HEX = r"(?:\\x[\da-f]{2})*"
 FD = re.compile(rf"<({HEX})>")
+DESCRIPTOR = re.compile(rf"\d+<({HEX})>")
 QUOTED = re.compile(rf'"({HEX})"')
 RETURN = re.compile(r"^(\w+)\((.*)\) = (-?\d+)(.*?) <([\d.]+)>$")
 RESUME = re.compile(r"^<\.\.\. (\w+) resumed>(.*)$")
@@ -46,6 +47,10 @@ class Call:
     paths: tuple
     result: int
     args: str
+    # The thread that made the call, and the path `strace -yy` prints for the descriptor the
+    # call is made on: empty where its first argument is not a descriptor on a kept path.
+    thread: str = ""
+    descriptor: str = ""
 
     def payload(self):
         match = QUOTED.search(self.args)
@@ -88,6 +93,18 @@ class Operation:
 
 def read_calls(directory):
     base = str(directory.resolve())
+
+    def kept(value):
+        path = os.fsdecode(unhex(value)).removesuffix(" (deleted)")
+        if path.startswith(base + "/"):
+            path = path[len(base) + 1:]
+        elif path.startswith("/") and "/profile/" in path:
+            # Playwright can pass the worktree's symlink spelling to the browser.
+            path = os.path.relpath(os.path.realpath(path), base)
+        if path == "markers" or path.startswith(("profile/Default/File System", "profile/storage/default/")):
+            return path
+        return ""
+
     pending = {}
     calls = []
     with (directory / "trace").open() as lines:
@@ -111,20 +128,13 @@ def read_calls(directory):
             if name not in WRITES | {"read", "pread64"}:
                 candidates.extend(QUOTED.findall(args))
             for value in candidates:
-                path = os.fsdecode(unhex(value)).removesuffix(" (deleted)")
-                if path.startswith(base + "/"):
-                    path = path[len(base) + 1:]
-                elif path.startswith("/") and "/profile/" in path:
-                    # Playwright can pass the worktree's symlink spelling to the browser.
-                    path = os.path.relpath(os.path.realpath(path), base)
-                if path == "markers" or path.startswith((
-                    "profile/Default/File System", "profile/storage/default/"
-                )):
-                    if path not in paths:
-                        paths.append(path)
+                path = kept(value)
+                if path and path not in paths:
+                    paths.append(path)
             if paths:
                 stop = ns(time) if resumed else enter + ns(duration)
-                calls.append(Call(enter, stop, name, tuple(paths), int(result), args))
+                on = DESCRIPTOR.match(args)
+                calls.append(Call(enter, stop, name, tuple(paths), int(result), args, pid, kept(on[1]) if on else ""))
     return sorted(calls, key=lambda call: call.enter)
 
 
@@ -191,21 +201,53 @@ def within(calls, start, stop):
     return [call for call in calls if start <= call.enter and call.exit <= stop]
 
 
+# The file calls that make a traced kernel call in both browsers: `fstat` for a length, a
+# write, `ftruncate`, and `fdatasync` or `fsync` for a flush. A read's `pread64` or `read`
+# is not traced.
+TRACED = {"len", "write", "truncate", "flush"}
+
+
+def own_calls(calls, operation, threads=None):
+    """The kernel calls inside a file call that are made on a backing file's descriptor, by these threads or any."""
+    return [call for call in within(calls, operation.start, operation.stop)
+            if backing_path(call.descriptor) and (threads is None or call.thread in threads)]
+
+
+def file_threads(calls, operations):
+    """The threads that make every descriptor call on a backing file inside some traced file call.
+
+    In Chromium that is the worker's own thread. In Firefox the worker waits while a thread
+    of its process's stream transport pool makes the calls, and the pool does not always
+    give the same thread. A thread the browser uses for a call of its own falls inside a
+    file call only beside one of these, and so is not taken for one.
+    """
+    threads = set()
+    for operation in operations:
+        inside = {call.thread for call in own_calls(calls, operation)} if operation.name in TRACED else ()
+        if len(inside) == 1:
+            threads |= inside
+    return threads
+
+
 def backing_files(calls, operations):
-    """Pair each numbered create with its backing file's one O_EXCL open, by the file's identity.
+    """Pair each numbered create with its backing file's one O_EXCL open, by the file's descriptor.
 
     The worker opens its handles together, so the order of the kernel's opens says nothing
-    about which name each is for. A file call is synchronous and on one handle: the kernel
-    calls inside it name that handle's backing file through its descriptor.
+    about which name each is for. A file call is synchronous and on one handle, and its
+    kernel calls are made on that handle's descriptor by a thread that makes file calls.
+    So a file call's own kernel calls are those inside its interval that such a thread
+    makes on a descriptor, and the path `strace -yy` prints for that descriptor is the
+    name's backing file. A call inside the interval by another thread, or one that names
+    a file by path, is the browser's own and pairs nothing.
     """
+    threads = file_threads(calls, operations)
     touched, first = {}, {}
     for operation in operations:
         if operation.name in NAMING:
             continue
         first.setdefault(operation.file, operation.start)
         touched.setdefault(operation.file, set()).update(
-            call.paths[-1] for call in within(calls, operation.start, operation.stop)
-            if call.name != "close" and backing_path(call.paths[-1]))
+            call.descriptor for call in own_calls(calls, operation, threads))
     files = {}
     for operation in operations:
         if operation.name != "create":

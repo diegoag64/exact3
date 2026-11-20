@@ -838,19 +838,104 @@ async function readsFirst(name, seed) {
 // published without this worker may lack one, and no reply could say so: a loop that threw
 // would answer nothing after its first reply. An open refuses that module by the export's
 // name, and every request posted with it is answered.
+async function answers(sent) {
+  const late = new Promise(resolve => setTimeout(resolve, 2000));
+  const replies = (await Promise.all(sent.map(reply => Promise.race([reply, late])))).filter(Boolean);
+  if (replies.length < sent.length) throw Error(`the worker answered ${replies.length} of ${sent.length} requests`);
+  return replies;
+}
+
 async function mismatched(name, seed, lost) {
   const store = worker(seed);
   try {
-    const sent = [store.send('open', {name, epoch: 1n}), store.send('commit', {bytes: batch([row(1)]), strict: true}),
-      store.send('get', {bytes: Uint8Array.of(1)}), store.send('close')];
-    const late = new Promise(resolve => setTimeout(resolve, 2000));
-    const replies = (await Promise.all(sent.map(reply => Promise.race([reply, late])))).filter(Boolean);
-    if (replies.length < sent.length) throw Error(`the worker answered ${replies.length} of ${sent.length} requests`);
+    const replies = await answers([store.send('open', {name, epoch: 1n}), store.send('commit', {bytes: batch([row(1)]), strict: true}),
+      store.send('get', {bytes: Uint8Array.of(1)}), store.send('close')]);
     same(replies.map(reply => reply.refusal), [
       {kind: 'HostFailure', duringRepair: false, reason: `Error: store.wasm has no ${lost} export: publish it with this worker`},
       ...Array(3).fill({kind: 'HostFailure', reason: 'open the byte store first'})], `a module without ${lost}`);
     return replies.length;
   } finally { store.stop(); }
+}
+
+// A maintenance call of the worker's own that does not return, because the module trapped
+// or a file call threw through it, fails the handle (INTERFACE.md): every request is still
+// answered, each but `close` with the one standing refusal, the module is not entered
+// again, `close` releases the files, and the next open finds what was acknowledged.
+async function ownFailure(name, seed) {
+  const refused = replies => replies.map(reply => {
+    const {kind, reason} = reply.refusal ?? {};
+    if (kind !== 'HostFailure' || !/^the worker's own maintenance call did not return \(.+\): close the store and open it again$/.test(reason)) {
+      throw Error(`after its own call failed the worker answered ${JSON.stringify(reply.refusal ?? 'a success')}`);
+    }
+    return reason;
+  });
+  const closed = reply => same([reply.ok, reply.value], [true, null], 'close after the worker\'s own call failed');
+  const first = worker(seed), store = worker(seed), next = worker();
+  let answered = 0;
+  try {
+    if (seed !== 'own-file') {
+      // The debt is owed from the open: the four are posted together and the call fails
+      // behind the open's reply.
+      await first.call('arm');
+      const [opened, ...rest] = await answers([first.send('open', {name: `${name}-first`, epoch: 1n}),
+        first.send('commit', {bytes: batch([row(1)]), strict: true}), first.send('get', {bytes: Uint8Array.of(1)}), first.send('close')]);
+      same(opened.ok, true, 'the open before the worker\'s own call');
+      refused(rest.slice(0, 2));
+      closed(rest[2]);
+      answered += 4;
+      await open(next, `${name}-first`);
+      same(await range(next), [], 'a commit refused after the worker\'s own call failed left rows');
+      await next.call('close');
+    }
+    // An acknowledged commit that owes a freeze, then the failure behind the next commit.
+    await open(store, name, 1n, small);
+    await commit(store, [[[1], Array(300).fill(7)]]);
+    await store.call('arm');
+    const replies = await answers([store.send('commit', {bytes: batch([row(2)]), strict: true}), store.send('get', {bytes: Uint8Array.of(1)}),
+      store.send('maintain'), store.send('space'), store.send('close')]);
+    const reasons = refused(replies.slice(0, 4));
+    same(new Set(reasons).size, 1, 'one standing refusal');
+    closed(replies[4]);
+    answered += 5;
+    const {entered} = await store.call('arm');
+    await open(next, name);
+    same([await get(next, [1]), await get(next, [2])], [Array(300).fill(7), null], 'the rows after the worker\'s own call failed');
+    await next.call('close');
+    return {answered, entered};
+  } finally { first.stop(); store.stop(); next.stop(); }
+}
+
+// An open starts its listing and its two storage reads while the lease is being taken, lists
+// a whole store once, and makes no file call and takes no other handle before the lease is
+// held. A second writer is refused with no file call at all, and opens once the first is gone.
+async function openOrder(name, seed) {
+  const first = worker(), store = worker(seed), second = worker('order');
+  try {
+    await open(first, name);
+    await commit(first, [row(1)]);
+    await first.call('close');
+    await open(store, name);
+    const log = await store.call('order');
+    const held = log.indexOf('handle 0 settled');
+    if (held < 0) throw Error(`the lease was not taken: ${log}`);
+    const before = log.slice(0, held);
+    const touched = calls => calls.filter(call => call.startsWith('file ') || (call.startsWith('handle ') && !call.startsWith('handle 0')));
+    if (touched(before).length) throw Error(`a file was touched before the lease was held: ${touched(before)}`);
+    const late = ['list', 'persisted', 'estimate'].filter(call => log.includes(call) && !before.includes(call));
+    if (late.length) throw Error(`began after the lease was held: ${late}`);
+    const counts = {listings: log.filter(call => call === 'list').length, storage: before.filter(call => call === 'persisted' || call === 'estimate').length,
+      handles: log.filter(call => /^handle \w+ settled$/.test(call)).length};
+    same(counts, {listings: 1, storage: 2, handles: 2 + POOL}, 'the calls of an open');
+    const refused = await second.send('open', {name, epoch: 2n});
+    same(refused.refusal, {kind: 'Busy', duringRepair: false}, 'a second writer while the first holds the lease');
+    const tried = await second.call('order');
+    same([tried.includes('handle 0 refused'), touched(tried)], [true, []], 'the calls of a refused second writer');
+    await store.call('close');
+    await open(second, name, 2n);
+    same(await get(second, [1]), [1], 'the second writer after the first closed');
+    await second.call('close');
+    return {...counts, refused: tried.length};
+  } finally { first.stop(); store.stop(); second.stop(); }
 }
 
 async function seeded(action, reason) {
@@ -915,7 +1000,15 @@ export async function browserCases(expected) {
   // A module without an export the loop calls is refused at open, and a worker whose
   // loop throws at its first call is caught: it answers the open and nothing after.
   const answered = await mismatched('module-debt', 'module-no-debt', 'debt') + await mismatched('module-maintain', 'module-no-maintain', 'maintain');
-  faults.push(await seeded(() => mismatched('module-seed', 'module-debt-throws', 'debt'), 'the worker answered 1 of 4 requests'));
+  faults.push(await seeded(() => mismatched('module-seed', 'module-debt-throws', 'debt'), 'a module without debt'));
+  // A call of the worker's own that traps, and one whose file call throws: every request
+  // is answered and the module is not entered again. A worker whose loop lets the throw
+  // out is caught, and one that forgets the failure.
+  const own = {trap: await ownFailure('own-trap', 'own-traps'), file: await ownFailure('own-file', 'own-file')};
+  faults.push(await seeded(() => ownFailure('own-escapes', 'own-traps-escapes'), 'the worker answered 1 of 4 requests'));
+  faults.push(await seeded(() => ownFailure('own-forgets', 'own-traps-forgets'), 'after its own call failed the worker answered "a success"'));
+  const order = await openOrder('open-order', 'order');
+  faults.push(await seeded(() => openOrder('open-order-seed', 'order-reads'), 'a file was touched before the lease was held: handle 1,handle 1 settled,file read'));
   await interruptedRewrite();
   await reopen('reopen-close', undefined, false);
   await reopen('reopen-kill', undefined, true);
@@ -940,7 +1033,7 @@ export async function browserCases(expected) {
     same(late, [`${storeName('lost-free')}/${lostFree}`, `${storeName('recovery-refusals')}/p0`], 'a name was made after the first open');
     same(names.removed, [], 'a name was removed');
     if (names.made < 300) throw Error(`name floor: ${names.made} names made at first opens`);
-    return {faults, maintenance, pace, answered, writers, opfs, fallback, batches, reads, names: {made: names.made, late: late.length, busy, admitted, removed: 0, handed: names.handed, emptied: names.emptied}};
+    return {faults, maintenance, pace, answered, own, order, writers, opfs, fallback, batches, reads, names: {made: names.made, late: late.length, busy, admitted, removed: 0, handed: names.handed, emptied: names.emptied}};
   } finally { store.stop(); memory.stop(); }
 }
 

@@ -3,6 +3,8 @@
 
 use super::*;
 use exact_store_api::{Operation, MAX_BATCH_BYTES};
+
+type Opened = WebStore<CountedFiles>;
 use std::time::Duration;
 
 const UNIT: u64 = format::UNIT;
@@ -88,6 +90,13 @@ pub(super) fn written(shape: Shape, extent: u64, defect: Defect) -> (Driver, [u6
         entries += rows;
         large += u64::from(KEY + value >= OWN_BUFFER) * rows;
     }
+    closed(directory, store, [entries, large])
+}
+
+/// Flushes and closes a store whose log holds `entries`, `large` of them large, and
+/// returns its directory with the log's extent and record bytes before the two counts.
+fn closed(directory: Driver, mut store: Opened, [entries, large]: [u64; 2]) -> (Driver, [u64; 4]) {
+    let dir = Path::new("");
     store.commit(&Batch::default(), Durability::Strict).unwrap();
     let figures = [
         format::boundary(store.log.end).unwrap(),
@@ -102,15 +111,31 @@ pub(super) fn written(shape: Shape, extent: u64, defect: Defect) -> (Driver, [u6
     (directory, figures)
 }
 
-pub(super) fn reading(shape: Shape, extent: u64, defect: Defect) -> Reading {
-    let (directory, [extent, records, entries, large]) = written(shape, extent, defect);
+/// Opens the log `closed` left and counts the open. The handle is the caller's to read.
+fn opened(directory: &Driver, [extent, records, entries, large]: [u64; 4]) -> (Reading, Opened) {
     let counts = &directory.host.counts;
     counts.set(Calls::default());
     let (store, allocation, time) =
         crate::measure::measured(0, || directory.inner.open_checked(Path::new(""), 1));
     let store = store.unwrap();
-    let calls = counts.get();
     assert_eq!(store.log.record_bytes, records);
+    let reading = Reading {
+        extent,
+        records,
+        entries,
+        large,
+        calls: counts.get(),
+        allocations: allocation.calls,
+        held: allocation.bytes as usize,
+        time,
+    };
+    (reading, store)
+}
+
+pub(super) fn reading(shape: Shape, extent: u64, defect: Defect) -> Reading {
+    let (directory, figures) = written(shape, extent, defect);
+    let (reading, store) = opened(&directory, figures);
+    let entries = reading.entries;
     assert_eq!(
         store
             .get(&key(0))
@@ -130,16 +155,59 @@ pub(super) fn reading(shape: Shape, extent: u64, defect: Defect) -> Reading {
         entries
     };
     assert_eq!(seen, rows);
-    Reading {
-        extent,
-        records,
-        entries,
-        large,
-        calls,
-        allocations: allocation.calls,
-        held: allocation.bytes as usize,
-        time,
+    reading
+}
+
+/// The batches of a log whose entries are as small as a put can be: relaxed batches of 64
+/// two-byte keys with empty values, eight bytes of records an entry, so the handles are
+/// most of what the opened store holds. The orders differ in where a batch's keys fall
+/// among the keys of the batches before it.
+#[derive(Clone, Copy, Debug)]
+enum Order {
+    /// Each batch below every key before it.
+    Falling,
+    /// Each batch above every key before it.
+    Rising,
+    /// Each batch one key in every stretch of as many keys as the log has batches.
+    Interleaved,
+}
+
+const ORDERS: [Order; 3] = [Order::Falling, Order::Rising, Order::Interleaved];
+const BATCH: u64 = 64;
+
+/// The batches of 64 entries that bring a live log to the bound on what an open replays.
+fn full() -> u64 {
+    Options::default().replay_entries / BATCH
+}
+
+fn small(order: Order, batches: u64, defect: Defect) -> Reading {
+    let mut directory = directory(TestHost::default(), defect);
+    directory.inner.options = never_frozen();
+    let mut store = directory.open(Path::new(""), 1).unwrap();
+    let key = |number: u64| (number as u16).to_be_bytes().to_vec();
+    for batch in 0..batches {
+        let number = |at: u64| match order {
+            Order::Falling => (batches - 1 - batch) * BATCH + at,
+            Order::Rising => batch * BATCH + at,
+            Order::Interleaved => at * batches + batch,
+        };
+        let puts = (0..BATCH).map(|at| Operation::Put(key(number(at)), Vec::new()));
+        store
+            .commit(&Batch::new(puts).unwrap(), Durability::Relaxed)
+            .unwrap();
     }
+    let (directory, figures) = closed(directory, store, [batches * BATCH, 0]);
+    let (reading, store) = opened(&directory, figures);
+    // Every key once and in order, each with its empty value.
+    let mut next = 0;
+    let mut visit = |found: &[u8], value: &[u8]| {
+        assert_eq!((found, value), (&key(next)[..], &[][..]));
+        next += 1;
+        true
+    };
+    store.range(ALL, &mut visit).unwrap();
+    assert_eq!(next, batches * BATCH);
+    reading
 }
 
 impl Reading {
@@ -178,7 +246,17 @@ impl Reading {
             .collect()
     }
 
-    fn print(&self, shape: Shape, note: &str) {
+    /// Prints the reading and asserts every bound and the unchanged part of an open of a
+    /// whole log: no write, no cut and one flush.
+    fn accepted(&self, shape: impl std::fmt::Debug + Copy) {
+        self.print(shape, "");
+        assert_eq!(self.refused(), [""; 0], "{shape:?} at {}", self.extent);
+        let calls = self.calls;
+        assert!(calls.lengths <= 3 && calls.writes == 0 && calls.flushes == 1);
+        assert_eq!(calls.trims, 0);
+    }
+
+    fn print(&self, shape: impl std::fmt::Debug, note: &str) {
         let Self {
             extent,
             records,
@@ -199,13 +277,7 @@ impl Reading {
 fn law(sizes: &[u64]) {
     for shape in SHAPES {
         for &extent in sizes {
-            let reading = reading(shape, extent, Defect::None);
-            reading.print(shape, "");
-            assert_eq!(reading.refused(), [""; 0], "{shape:?} at {extent}");
-            // The unchanged part of an open of a whole log: no write, no cut and one flush.
-            let calls = reading.calls;
-            assert!(calls.lengths <= 3 && calls.writes == 0 && calls.flushes == 1);
-            assert_eq!(calls.trims, 0);
+            reading(shape, extent, Defect::None).accepted(shape);
         }
     }
 }
@@ -213,6 +285,17 @@ fn law(sizes: &[u64]) {
 #[test]
 fn web_open_law() {
     law(&[256 << 10, 1 << 20, 4 << 20]);
+}
+
+/// The bound on held bytes where the records are smallest and the handles are the bound's
+/// 384 KiB: a log at the bound on its entries and at an eighth of it, in each order.
+#[test]
+fn web_open_law_holds_the_smallest_entries_in_any_order() {
+    for order in ORDERS {
+        for batches in [full() / 8, full()] {
+            small(order, batches, Defect::None).accepted(order);
+        }
+    }
 }
 
 #[test]
@@ -253,6 +336,15 @@ fn seeded_open_reads_a_unit_a_call() {
 #[test]
 fn seeded_open_keeps_a_second_copy_of_the_log() {
     seeded(Defect::ReplayKeepsLog, HELD, &SHAPES);
+}
+
+#[test]
+fn seeded_open_leaves_its_leaves_half_full() {
+    // A replay that places each entry as it decodes splits a full leaf in two for the
+    // batches below it. At an eighth of the bound the 384 KiB of the law cover either.
+    let reading = small(Order::Falling, full(), Defect::ReplayInserts);
+    reading.print(Order::Falling, " seeded");
+    assert_eq!(reading.refused(), [HELD]);
 }
 
 const COMMIT: &str = "a commit allocated in proportion to its entries";

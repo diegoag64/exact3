@@ -12,8 +12,9 @@ PATH = "profile/Default/File System/000/t/00/00000002"
 PARENT = PATH.rsplit("/", 1)[0]
 
 
-def call(enter, exit, name, path, result=0, args=""):
-    return Call(enter, exit, name, (path,), result, args)
+def call(enter, exit, name, path, result=0, args="", thread="files"):
+    # An open names its file by path. Every other call here is made on a descriptor.
+    return Call(enter, exit, name, (path,), result, args, thread, "" if name == "openat" else path)
 
 
 def fixture():
@@ -100,7 +101,7 @@ class NamesMadeTogether(unittest.TestCase):
 
     def calls(self):
         excl = "AT_FDCWD, O_RDONLY|O_CREAT|O_EXCL, 0600"
-        return [call(22, 23, "openat", self.OTHER, 8, excl), call(24, 25, "openat", PATH, 9, excl),
+        return [call(22, 23, "openat", self.OTHER, 8, excl, "browser"), call(24, 25, "openat", PATH, 9, excl, "browser"),
                 call(52, 53, "fstat", PATH), call(72, 73, "fstat", self.OTHER)]
 
     def test_overlapping_creates_are_paired_by_file_identity(self):
@@ -110,6 +111,42 @@ class NamesMadeTogether(unittest.TestCase):
         self.assertEqual(list(replies), ["first-open", "close-recovered"])
         files = backing_files(self.calls(), operations)
         self.assertEqual({file: opening.paths for file, opening in files.items()}, {2: (PATH,), 3: (self.OTHER,)})
+
+    def test_the_browsers_own_call_inside_a_file_call_pairs_nothing(self):
+        operations, _ = self.read(self.EVENTS)
+        opened, other, length, last = self.calls()
+        # Inside the length of 2, on the backing file of 3: another thread's sync and its
+        # length on that file's descriptor, and a lookup of the file by its path.
+        for foreign in [
+            [call(54, 55, "fdatasync", self.OTHER, thread="browser")],
+            [call(51, 52, "fstat", self.OTHER, thread="browser"), call(54, 55, "fstat", self.OTHER, thread="browser")],
+            [replace(call(54, 55, "stat", self.OTHER, thread="browser"), descriptor="")],
+            [replace(call(54, 55, "stat", self.OTHER), descriptor="")],
+        ]:
+            with self.subTest(foreign=foreign):
+                files = backing_files([opened, other, length, *foreign, last], operations)
+                self.assertEqual({file: opening.paths for file, opening in files.items()},
+                                 {2: (PATH,), 3: (self.OTHER,)})
+        # The same sync made by the thread of the file calls is a file call's own: 2 then reaches two files.
+        with self.assertRaisesRegex(ValueError, "cannot pair numbered create 3 with one backing file: .* shared with files .2."):
+            backing_files([opened, other, length, call(54, 55, "fdatasync", self.OTHER), last], operations)
+
+    def test_file_calls_by_two_threads_of_a_pool_are_paired(self):
+        operations, _ = self.read(self.EVENTS)
+        opened, other, length, last = self.calls()
+        files = backing_files([opened, other, length, replace(last, thread="second")], operations)
+        self.assertEqual({file: opening.paths for file, opening in files.items()}, {2: (PATH,), 3: (self.OTHER,)})
+
+    def test_file_calls_no_thread_makes_alone_are_refused(self):
+        operations, _ = self.read(self.EVENTS)
+        opened, other, length, last = self.calls()
+        for calls in [
+            [opened, other, length, replace(length, thread="second"), last,
+             replace(last, thread="second")],                                 # two threads inside every file call
+            [opened, other, replace(length, descriptor=""), replace(last, descriptor="")],  # no call on a descriptor
+        ]:
+            with self.subTest(calls=calls), self.assertRaisesRegex(ValueError, r"its file calls reach \[\]"):
+                backing_files(calls, operations)
 
     def test_a_file_call_after_a_reply_is_the_workers_own(self):
         events = self.EVENTS
@@ -141,8 +178,8 @@ class NamesMadeTogether(unittest.TestCase):
         operations, _ = self.read(self.EVENTS)
         opened, other, length, last = self.calls()
         for calls in [
-            [opened, other, length, replace(last, paths=(PATH,))],        # two names reach one file
-            [opened, other, length, replace(length, enter=54, exit=55, paths=(self.OTHER,)), last],  # one name reaches two
+            [opened, other, length, call(72, 73, "fstat", PATH)],         # two names reach one file
+            [opened, other, length, call(54, 55, "fstat", self.OTHER), last],  # one name reaches two
             [opened, other, length],                                      # a name no file call reaches
             [opened, replace(other, enter=56, exit=57), length, last],    # a file made after its first file call
             [opened, other, replace(other, enter=26, exit=27), length, last],  # a file made twice

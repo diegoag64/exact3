@@ -89,9 +89,22 @@ for (const engine of ['chromium', 'firefox', 'webkit']) {
         expect([gone.claims, returned.claims]).toEqual([6, 5]);
         expect(result.checks[build].faults).toContain('a superseded writer was acknowledged');
         // A module that lacks `debt`, and one that lacks `maintain`, were each refused at open
-        // with all four requests answered; a loop that throws answered one, and was caught.
+        // with all four requests answered; a worker that does not look is caught. After a
+        // call of the worker's own that trapped, nine requests were answered and the module
+        // was not entered again, and five after a file call that threw; a loop that lets
+        // the throw out answered one of four, and one that forgets the failure a success.
         expect(result.checks[build].answered).toBe(8);
-        expect(result.checks[build].faults).toContain('the worker answered 1 of 4 requests');
+        expect(result.checks[build].own).toEqual({trap: {answered: 9, entered: 0}, file: {answered: 5, entered: 0}});
+        for (const fault of ['a module without debt', 'the worker answered 1 of 4 requests',
+          'after its own call failed the worker answered "a success"']) {
+          expect(result.checks[build].faults).toContain(fault);
+        }
+        // An open of a whole store listed its directory once and began its two storage reads
+        // before it held the lease, touched no file before that, and opened fourteen handles;
+        // a refused second writer made five calls, the listing, the storage reads and the lease
+        // asked and refused, none on a file; a worker that reads a slot before the lease is caught.
+        expect(result.checks[build].order).toEqual({listings: 1, storage: 2, handles: 14, refused: 5});
+        expect(result.checks[build].faults).toContain('a file was touched before the lease was held: handle 1,handle 1 settled,file read');
         // Without handles the writer's host could not read. With them it reads the epoch.
         expect(gone.twoHandles ? [] : gone.refusals).toEqual(gone.twoHandles ? [] : ['HostFailure', 'HostFailure']);
         expect(returned.refusals).toEqual(['Superseded', 'Superseded']);
@@ -138,10 +151,10 @@ test('the optional store fits its source and shipped byte ceilings, including se
     jsBrotli: js.reduce((count, file) => count + brotli(file), 0),
   };
   const check = ({lines, wasmBrotli, jsBrotli}) => {
-    if (lines > 410) throw Error('JavaScript exceeds 410 lines');
+    if (lines > 430) throw Error('JavaScript exceeds 430 lines');
     if (wasmBrotli + jsBrotli > 65536) throw Error('store publication exceeds 64 KiB Brotli');
   };
-  expect(() => check({...size, lines: 411})).toThrow('JavaScript exceeds 410 lines');
+  expect(() => check({...size, lines: 431})).toThrow('JavaScript exceeds 430 lines');
   expect(() => check({...size, wasmBrotli: 65537 - size.jsBrotli})).toThrow('store publication exceeds 64 KiB Brotli');
   // The working budget, under the ceiling. The pool of files and its unit cost 2,711 bytes
   // against the build before them, which was 40,808. The writer check before a rewrite
@@ -161,11 +174,14 @@ test('the optional store fits its source and shipped byte ceilings, including se
   // module without an export that queue calls costs 115 more. A replay that gathers its
   // handles and orders them once costs 1,219 more, which raises the share to 54 KiB: the
   // merge of rising runs beside the first eight bytes of each key, the leaves cut from the
-  // result, and a checksum step of sixteen tables where it was eight.
+  // result, and a checksum step of sixteen tables where it was eight. A worker that answers
+  // every request after a call of its own did not return, and an open that lists its names
+  // while it takes the lease, cost 294 more, which raises the share to 55 KiB; the module's
+  // bytes differ by a few tens between the hosts that build it.
   const lean = ({wasmBrotli, jsBrotli}) => {
-    if (wasmBrotli + jsBrotli > 55296) throw Error('store publication exceeds its 54 KiB share');
+    if (wasmBrotli + jsBrotli > 56320) throw Error('store publication exceeds its 55 KiB share');
   };
-  expect(() => lean({...size, wasmBrotli: 55297 - size.jsBrotli})).toThrow('54 KiB share');
+  expect(() => lean({...size, wasmBrotli: 56321 - size.jsBrotli})).toThrow('55 KiB share');
   console.log(`store publication ${JSON.stringify(size)}`);
   check(size);
   lean(size);

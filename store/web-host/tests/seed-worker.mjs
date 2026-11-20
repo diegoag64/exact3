@@ -15,6 +15,25 @@ if (defect === 'stale-lookup') {
     return entry;
   };
 }
+// The order of an open's calls on the origin's own files: each as it starts, and a handle
+// again as it settles. A file call is a sync handle's read, write, truncate, flush or size.
+const order = [];
+if (defect?.startsWith('order')) {
+  const record = (target, method, tag) => {
+    const real = target[method];
+    target[method] = function (...args) {
+      const call = tag(this, args);
+      order.push(call);
+      const result = real.apply(this, args);
+      if (method === 'createSyncAccessHandle') result.then(() => order.push(`${call} settled`), () => order.push(`${call} refused`));
+      return result;
+    };
+  };
+  record(FileSystemDirectoryHandle.prototype, 'entries', () => 'list');
+  record(FileSystemFileHandle.prototype, 'createSyncAccessHandle', file => `handle ${file.name}`);
+  for (const method of ['read', 'write', 'truncate', 'flush', 'getSize']) record(FileSystemSyncAccessHandle.prototype, method, () => `file ${method}`);
+  for (const method of ['persisted', 'estimate']) if (navigator.storage[method]) record(navigator.storage, method, () => method);
+}
 const memoryScope = {navigator};
 // The worker's clock, which a test stops and moves. A seeded clock is a second later at
 // each reading, so every read of the allowance looks a second old.
@@ -64,6 +83,20 @@ function makeFiles() {
     if (defect === 'quota-once' || defect === 'quota-refused') {
       const refresh = files.refresh;
       files.refresh = async () => { if (files.info.allowance === null || refusedLast) await refresh(); };
+    }
+    // A worker whose loop lets the throw of its own call out, as it did before the failure
+    // was kept, and one that forgets the failure and goes on into the module.
+    if (defect?.endsWith('escapes')) Object.defineProperty(files, 'failed', {set() { throw Error('the throw left the loop'); }});
+    if (defect?.endsWith('forgets')) Object.defineProperty(files, 'failed', {get() {}, set() {}});
+    if (defect === 'order-reads') {
+      // A worker that reads slot 1 before it holds the lease.
+      const load = files.load;
+      files.load = async pool => {
+        const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle(name);
+        await files.acquire(1, await directory.getFileHandle('1'));
+        files.handles.get(1).read(new Uint8Array(1), {at: 0});
+        return load(pool);
+      };
     }
     if (defect === 'second') {
       const load = files.load;
@@ -122,6 +155,11 @@ function imports(files, view) {
     };
   }
   const counted = Object.fromEntries(Object.entries(host).map(([name, call]) => [name, (...args) => {
+    // Armed, a file call throws through the module where the shipped one returns a code.
+    if (defect === 'own-file' && armed) {
+      thrown = true;
+      throw new DOMException('the file call threw', 'InvalidStateError');
+    }
     if (name === 'write') wrote += args[3];
     // A pool step is a truncate, or a unit written at a pool file's start.
     if (name === 'truncate' || (name === 'write' && args[1] === 0n && args[3] === 4096)) steps++;
@@ -158,6 +196,23 @@ WebAssembly.instantiateStreaming = async (response, {host}) => {
     return {instance: {exports}};
   }
   if (defect === 'module-debt-throws') return {instance: {exports: {...wasm, debt() { throw TypeError('wasm.debt is not a function'); }}}};
+  if (defect?.startsWith('own')) {
+    // A call of the worker's own that does not return. Armed, the module says a debt is
+    // owed, and its maintenance call traps (a module of one function, `unreachable`) or, in
+    // `own-file`, makes a file call that throws. `entered` counts the calls into the module
+    // after that.
+    const trap = defect !== 'own-file' && new WebAssembly.Instance(new WebAssembly.Module(Uint8Array.of(
+      0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 1, 4, 1, 0x60, 0, 0, 3, 2, 1, 0, 7, 8, 1, 4, 0x74, 0x72, 0x61, 0x70, 0, 0, 10, 5, 1, 3, 0, 0, 11))).exports.trap;
+    return {instance: {exports: Object.fromEntries(Object.entries(wasm).map(([name, call]) => [name, typeof call !== 'function' ? call : (...args) => {
+      if (thrown) entered++;
+      if (armed && name === 'debt') return 1;
+      if (armed && trap && name === 'maintain') {
+        thrown = true;
+        trap();
+      }
+      return call(...args);
+    }]))}};
+  }
   if (defect === 'none' || defect?.startsWith('debt')) {
     // The module's calls in order, each with the bytes it wrote and its pool steps: `c` a
     // commit, `m` a maintenance call and `g` a get. A seeded module says no debt is owed, or says one
@@ -193,6 +248,9 @@ let dispatch;
 // steps it took, whether its last maintenance call owed more and what it last said of the
 // debt.
 let pace, wrote = 0, steps = 0, more = false, owes = 0;
+// Whether the page armed the fault of the worker's own call, whether that call threw, and
+// the calls into the module since.
+let armed = false, thrown = false, entered = 0;
 // A worker that lets no message arrive between two maintenance calls of its own.
 if (defect === 'debt-no-yield') {
   self.MessageChannel = class {
@@ -240,6 +298,12 @@ self.onmessage = async event => {
   } else if (data.op === 'clock') {
     clock = (clock ?? now()) + data.add;
     self.postMessage({id: data.id, ok: true, value: null});
+  } else if (data.op === 'arm') {
+    armed = true;
+    self.postMessage({id: data.id, ok: true, value: {entered}});
+  } else if (data.op === 'order') {
+    // Answers the calls since the last asking.
+    self.postMessage({id: data.id, ok: true, value: order.splice(0)});
   } else if (data.op === 'pace') {
     // Answers the log since the last asking and whether the debt is still being paid.
     self.postMessage({id: data.id, ok: true, value: {log: pace ?? [], owed: owes !== 0}});

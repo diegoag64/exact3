@@ -50,7 +50,7 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports, wait
     refuse(kind, detail);
   }
   function release() {
-    if (handle) wasm.session_drop(handle);
+    if (handle && !files?.failed) wasm.session_drop(handle);
     handle = 0;
     wasm = undefined;
     files?.release();
@@ -108,6 +108,7 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports, wait
     const {op, bytes, reverse, strict, stopAfter} = message;
     if (op === 'open' || op === 'destroy') return open(message, op === 'destroy');
     if (!files) refuse('HostFailure', {reason: 'open the byte store first'});
+    if (files.failed && op !== 'close') throw files.failed;
     switch (op) {
       case 'get_many': {
         packet(bytes);
@@ -157,7 +158,7 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports, wait
         check(wasm.backpressure_count(handle));
         return fields()[0];
       case 'close':
-        check(wasm.close(handle));
+        if (!files.failed) check(wasm.close(handle));
         release();
         return null;
       default: throw TypeError('unknown byte store operation');
@@ -201,12 +202,23 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports, wait
     turn.port1.onmessage = resolve;
     turn.port2.postMessage(0);
   });
+  // One call of the worker's own, where the debt is owed and no request is ahead of it. One
+  // that throws was cut short inside the module: the failure then refuses every request but
+  // `close`, and the module is not entered again.
+  function own() {
+    try {
+      if (!wasm.debt(handle) || (waiting.length && !waits(waiting[0]))) return false;
+      if (!wasm.maintain(handle)) served();
+      return true;
+    } catch (error) {
+      files.failed = {kind: 'HostFailure', reason: `the worker's own maintenance call did not return (${error}): close the store and open it again`};
+    }
+  }
   let serving = false;
   async function pump() {
     serving = true;
     while (true) {
-      if (files && wasm.debt(handle) && (!waiting.length || waits(waiting[0]))) {
-        if (!wasm.maintain(handle)) served();
+      if (files && !files.failed && own()) {
         if (!waiting.length) await arrivals();
       } else if (waiting.length) await answer(waiting.shift());
       else break;
