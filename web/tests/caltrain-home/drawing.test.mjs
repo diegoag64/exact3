@@ -39,7 +39,7 @@ function observeDraws() {
   // Keep the platform Worker and canvas. Log each real request/reply and
   // optionally hold one delivery at the browser boundary.
   const PlatformWorker = Worker;
-  const probe = globalThis.drawProbe = { workers: [], sent: [], received: [], held: [], fills: [], hold: false };
+  const probe = globalThis.drawProbe = { workers: [], ended: [], sent: [], received: [], held: [], fills: [], hold: false };
   globalThis.Worker = class extends PlatformWorker {
     constructor(...args) {
       super(...args);
@@ -48,6 +48,10 @@ function observeDraws() {
     postMessage(data, transfer) {
       if (Array.isArray(data) && typeof data[0] === 'number') probe.sent.push([data[0], data[1], data[2].byteLength, performance.now()]);
       super.postMessage(data, transfer);
+    }
+    terminate() {
+      probe.ended.push(performance.now());
+      super.terminate();
     }
     set onmessage(handle) {
       super.onmessage = event => {
@@ -162,16 +166,19 @@ for (const mode of ['release', 'development']) {
               page.on('request', request => {
                 if (new URL(request.url()).pathname.endsWith('.wasm')) moduleRequests++;
               });
-              if (seed === 'quiet') await drawSeed(page,'**/drawers/*.js',
-                'if (attached < drawBoxes.size) retireDrawings();',
-                'if (attached < drawBoxes.size) retireDrawings();for(const record of drawCanvases.values()){if(record.sent===record.version){record.version++;requestDrawing(record);}}');
+              if (seed === 'quiet') {
+                await drawSeed(page,site.url.href,'if(!drawDepth&&drawBatch.length)publishDraw(new Map(drawBatch.splice(0)));','if(!drawDepth)publishDraw(new Map(drawBatch.splice(0)));');
+                await drawSeed(page,'**/drawers/*.js',
+                  'for (const [canvas,args] of rows) {',
+                  'for(const record of drawBoxes.values()){if(record.sent===record.version){record.version++;requestDrawing(record);}}for (const [canvas,args] of rows) {');
+              }
               if (seed === 'stale') await drawSeed(page,'**/drawers/*.js','if (!record.failed && drawAttached(record)&&record.version===version) {','if (!record.failed && drawAttached(record)) {');
               await page.addInitScript(observeDraws);
               await page.addInitScript(drawClock);
               await page.goto(site.url.href);
               await wait(page,'fills',2);
               if (seed === 'control') await mobileProfile(page);
-              expect(await page.getByTestId('authored-marker').textContent()).toBe('/*draw.accept*/');
+              expect(await page.getByTestId('authored-marker').textContent()).toBe('/*draw.end*/');
               expect(await page.getByTestId('retained').count()).toBe(rows);
               expect(moduleRequests, 'one module request per publication').toBe(1);
               expect(await count(page,'workers')).toBe(1);
@@ -217,6 +224,7 @@ for (const mode of ['release', 'development']) {
               await wait(page,'held',1);
               await click(page,'hide');
               expect(await page.getByTestId('station-row').count()).toBe(0);
+              await wait(page,'ended',1);
               const painted = await count(page,'fills');
               await page.evaluate(() => drawProbe.held.shift()());
               expect(await count(page,'fills')).toBe(painted);
@@ -289,7 +297,7 @@ for (const mode of ['release', 'development']) {
         let attempts = 0;
         try {
           if (early) await drawSeed(page,site.url.href,
-            'requestAnimationFrame(()=> requestAnimationFrame(start));',
+            'requestAnimationFrame(()=>requestAnimationFrame(start));',
             'start();',true);
           await page.addInitScript(() => {
             const raf = globalThis.requestAnimationFrame;
@@ -421,7 +429,7 @@ for (const mode of ['release', 'development']) {
           const moduleStarted = page.waitForRequest('**/drawers/*.wasm', {timeout:3000});
           moduleStarted.catch(() => {});
           if (serial) await drawSeed(page, site.url.href,
-            'for (const [node,[i]] of rows) if (r.contains(node)) load(i);', '');
+            'for(const [canvas,[i]] of pending)if(r.contains(canvas))load(i);', '');
           await page.route('**/drawers/*.js', async route => {
             opened.resolve();
             await resume.promise;

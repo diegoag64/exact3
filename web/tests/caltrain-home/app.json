@@ -9,7 +9,7 @@
   "icons": [{"src": "assets/caltrain.png", "sizes": "320x120", "type": "image/png"}],
   "app": {"id": "com.exact.caltrain.home", "name": "Caltrain Home", "origin": "https://caltrain.example"},
   "web_drawers": {
-    "map": {"wasm":"drawers/map.wasm","args":[["l",["r","s","s","n","n"]],"s",["l",["r","s","n","s","s","n"]],"n","n"]}
+    "map": {"wasm":"drawers/map.wasm","memory_pages":18,"args":[["l",["r","s","s","n","n"]],"s",["l",["r","s","n","s","s","n"]],"n","n"]}
   },
   "rust": {"module": {"package": "caltrain-home-logic"}}
 }

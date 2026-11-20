@@ -455,7 +455,7 @@ fn prepare_inner(
         refusal(
             INPUT,
             why,
-            "Declare an app-local Canvas 2D drawer and its argument shapes",
+            "Declare an app-local Canvas 2D drawer, its fixed memory size and its argument shapes",
         )
     })?;
     census.drawings = plan.facts.drawings.clone();
@@ -570,6 +570,11 @@ fn prepare_inner(
         }
     }
     let base_live = resource::live(&plan, snapshot.is_some()) && !literal_mode;
+    let without_drawing = plan
+        .facts
+        .drawings
+        .enabled()
+        .then(|| plan::Plan::new(&compiled));
     census.mixed = routed && routes.iter().any(|(url, _)| !routes::varies(&plan, url));
     let mut files = assets;
     let mut elements = BTreeMap::new();
@@ -614,24 +619,32 @@ fn prepare_inner(
             .keys()
             .cloned()
             .collect::<std::collections::BTreeSet<_>>();
-        let native = routed
-            && options.fragment.is_none()
-            && (!options.development || all_tabs.enabled)
-            && snapshot.is_none()
-            && !window_mode::enabled(&plan)
-            && !plan.facts.drawings.enabled()
-            && native_route::prove(&plan, url);
-        census.native = native && !options.development;
-        if census.native {
-            census.mixed = true;
-        }
         let mut page = projection::boot(compiled.clone(), url)
             .and_then(|mut runner| {
                 if let Some(snapshot) = &snapshot {
                     snapshot.settle(&mut runner, census)?;
                 }
+                let route_draws = plan.facts.drawings.on_route(&plan, &runner);
+                let native = routed
+                    && options.fragment.is_none()
+                    && (!options.development || all_tabs.enabled)
+                    && snapshot.is_none()
+                    && !window_mode::enabled(&plan)
+                    && !route_draws
+                    && native_route::prove(&plan, url);
+                census.native = native && !options.development;
+                census.mixed |= census.native;
+                let independent = census.native || !routed && !options.development;
+                let drawless_plan = without_drawing
+                    .as_ref()
+                    .filter(|_| independent && !route_draws);
+                let document_plan = drawless_plan.unwrap_or(&plan);
+                census.drawings.clone_from(&document_plan.facts.drawings);
+                let base_live = drawless_plan.map_or(base_live, |plan| {
+                    resource::live(plan, snapshot.is_some()) && !literal_mode
+                });
                 let publishes_runtime = !routed
-                    || routes::varies(&plan, url)
+                    || routes::varies(document_plan, url)
                     || resource::sources::platforms(&plan)
                     || window_mode::enabled(&plan);
                 let activates = !census.native && publishes_runtime;

@@ -25,6 +25,7 @@ sha2 = "0.10"
 brotlic = "0.8.4"
 exact-session-host = { path = "../session/host" }
 tempfile = "3"
+wasmparser = { version = "=0.228.0", default-features = false, features = ["std"] }
 
 # These suites also run in the library tests with their shared record reader.
 [[test]]

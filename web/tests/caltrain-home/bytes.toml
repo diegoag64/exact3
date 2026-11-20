@@ -1,28 +1,28 @@
-# Counted with the compact drawing launcher and development style index.
+# Counted with the drawing batch owner and development style index.
 
 [release."404.html"]
-raw = 285686
-brotli = 26069
+raw = 285755
+brotli = 26113
 
 [release."index.html"]
-raw = 285649
-brotli = 26047
+raw = 285718
+brotli = 26040
 
 [release."stations/index.html"]
-raw = 308591
-brotli = 26678
+raw = 308660
+brotli = 26704
 
 [development."404.html"]
-raw = 586263
-brotli = 39186
+raw = 586332
+brotli = 39273
 
 [development."index.html"]
-raw = 586226
-brotli = 39168
+raw = 586295
+brotli = 39232
 
 [development."stations/index.html"]
-raw = 609168
-brotli = 39782
+raw = 609237
+brotli = 39901
 
 [drawer]
 brotli = 2048

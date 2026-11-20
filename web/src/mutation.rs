@@ -326,7 +326,8 @@ pub(crate) fn script(
                 .drawings
                 .enabled()
                 .then(|| crate::drawing::runtime(&plan.facts.drawings))
-                .as_deref(),
+                .as_deref()
+                .map(|runtime| (runtime, crate::viewport_list::enabled(plan))),
         )?
     };
     let runtime = crate::control_emission::parts(
@@ -684,6 +685,13 @@ pub(crate) fn script(
             js.push_str("r.routeCheck.open=raw=>{const result=hostOpen(raw);if(result.Err)throw result.Err;return verdict;};");
         }
     }
+    if drawing && delivery {
+        js.push_str(concat!(
+            "const drawCommit=commitView;commitView=(...args)=>{",
+            "const n=drawBatch.length;try{drawCommit(...args);}catch(e){drawBatch.length=n;throw e;}",
+            "finishDraw();};",
+        ));
+    }
     let platform = crate::resource::sources::platforms(plan);
     if platform {
         js.push_str("document.currentScript.remove();");
@@ -1022,7 +1030,7 @@ fn transaction_with_requests(
     local: bool,
     launch: bool,
     normalized: bool,
-    drawing_runtime: Option<&str>,
+    drawing_runtime: Option<(&str, bool)>,
 ) -> Checked<String> {
     if DELIVERY_MARKERS
         .iter()

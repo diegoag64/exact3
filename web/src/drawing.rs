@@ -75,6 +75,13 @@ impl Drawings {
             if !bytes.starts_with(b"\0asm\x01\0\0\0") {
                 return Err(format!("Drawer {name} needs a WebAssembly module"));
             }
+            let pages = row["memory_pages"]
+                .as_u64()
+                .filter(|pages| (1..=65536).contains(pages))
+                .ok_or_else(|| {
+                    format!("Drawer {name}: declare the fixed memory in memory_pages")
+                })?;
+            fixed_memory(&bytes, pages).map_err(|error| format!("Drawer {name}: {error}"))?;
             inputs.insert(relative.to_string_lossy().into_owned(), bytes.clone());
             modules.insert(name.clone(), bytes);
             drawings.insert(
@@ -139,6 +146,17 @@ impl Drawings {
         !self.by_name.is_empty()
     }
 
+    pub(crate) fn on_route(&self, plan: &Plan, runner: &exact_runner::Runner<()>) -> bool {
+        if !self.enabled() {
+            return false;
+        }
+        let mut route = Plan::new(plan);
+        route.facts.route_arms = Some(crate::regions::selection(plan, runner));
+        route.nodes.iter().any(|node| {
+            self.admits(plan, &node) && crate::regions::included(&route, node.parent, node.arm)
+        })
+    }
+
     pub(crate) fn admits(&self, plan: &Plan, node: &NodesRow) -> bool {
         node.node_type == NodeType::Canvas as u8
             && node.surface.is_some_and(|id| {
@@ -150,6 +168,42 @@ impl Drawings {
                         .is_some_and(|d| d.arguments == surface.args.len as usize)
             })
     }
+}
+
+fn fixed_memory(bytes: &[u8], pages: u64) -> Result<(), String> {
+    use wasmparser::{Parser, Payload, TypeRef};
+    let expected = || format!("use one fixed memory of {pages} pages as declared in memory_pages");
+    let parse_error = |error| format!("cannot read drawer memory: {error}");
+    let mut found = false;
+    for section in Parser::new(0).parse_all(bytes) {
+        match section.map_err(parse_error)? {
+            Payload::ImportSection(imports) => {
+                for import in imports {
+                    if matches!(import.map_err(parse_error)?.ty, TypeRef::Memory(_)) {
+                        return Err(expected());
+                    }
+                }
+            }
+            Payload::MemorySection(memories) if !found && memories.count() == 1 => {
+                let memory = memories.into_iter().next().unwrap().map_err(parse_error)?;
+                if memory.memory64
+                    || memory.shared
+                    || memory.page_size_log2.is_some()
+                    || memory.initial != pages
+                    || memory.maximum != Some(pages)
+                {
+                    return Err(expected());
+                }
+                found = true;
+            }
+            Payload::MemorySection(_) => return Err(expected()),
+            _ => {}
+        }
+    }
+    if !found {
+        return Err(expected());
+    }
+    Ok(())
 }
 
 pub(crate) fn codes<'a>(plan: &'a Plan<'_>, node: &NodesRow) -> impl Iterator<Item = Code> + 'a {
@@ -193,21 +247,25 @@ pub(crate) fn runtime(drawings: &Drawings) -> String {
     )
 }
 
-const TURN_HOOKS: [(&str, &str); 3] = [
+const TURN_HOOKS: [(&str, &str); 2] = [
     (
         "/*draw.begin*/",
-        "const previousDraw=drawBatch;drawBatch=[];",
+        "const drawStart=drawBatch.length;drawDepth++;",
     ),
-    (
-        "/*draw.accept*/",
-        "if(!previousDraw){const rows=drawBatch;drawBatch=previousDraw;publishDraw(rows);}",
-    ),
-    ("/*draw.abort*/", "drawBatch=previousDraw;"),
+    ("/*draw.abort*/", "drawBatch.length=drawStart;"),
 ];
 const RUNTIME_HOOK: &str = "/*draw.runtime*/";
+const END_HOOK: &str = "/*draw.end*/";
 
-pub(crate) fn turn(source: &str, runtime: Option<&str>) -> Result<String, String> {
-    let source = crate::events::replace_once(source, RUNTIME_HOOK, runtime.unwrap_or(""))?;
+pub(crate) fn turn(source: &str, runtime: Option<(&str, bool)>) -> Result<String, String> {
+    let (script, viewport) = runtime.unwrap_or_default();
+    let end = match (runtime.is_some(), viewport) {
+        (true, true) => "finally{viewportEnd();drawDepth--;finishDraw();}",
+        (true, false) => "finally{drawDepth--;finishDraw();}",
+        (false, _) => "",
+    };
+    let source = crate::events::replace_once(source, RUNTIME_HOOK, script)?;
+    let source = crate::events::replace_once(&source, END_HOOK, end)?;
     TURN_HOOKS.iter().try_fold(source, |text, (at, code)| {
         crate::events::replace_once(&text, at, if runtime.is_some() { code } else { "" })
     })
@@ -216,15 +274,20 @@ pub(crate) fn turn(source: &str, runtime: Option<&str>) -> Result<String, String
 #[test]
 fn seeded_drawing_hooks_refuse_a_missing_or_duplicate_anchor() {
     let source = include_str!("mutation.js");
-    assert!(turn(source, Some("")).is_ok());
-    for anchor in [RUNTIME_HOOK]
+    assert!(turn(source, Some(("", true)))
+        .unwrap()
+        .contains("finally{viewportEnd();"));
+    assert!(turn(source, Some(("", false))).is_ok());
+    for anchor in [RUNTIME_HOOK, END_HOOK]
         .into_iter()
         .chain(TURN_HOOKS.map(|(at, _)| at))
     {
         for replacement in [String::new(), anchor.repeat(2)] {
-            assert!(turn(&source.replace(anchor, &replacement), Some(""))
-                .unwrap_err()
-                .contains(anchor));
+            assert!(
+                turn(&source.replace(anchor, &replacement), Some(("", false)))
+                    .unwrap_err()
+                    .contains(anchor)
+            );
         }
     }
 }

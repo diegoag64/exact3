@@ -14,6 +14,7 @@ function runDrawing(wasm, input) {
     const memory = wasm.memory.buffer;
     if (input.byteLength > 1 << 20 || input.byteLength > memory.byteLength-start)
         throw Error('drawer input exceeds module memory');
+    new Uint8Array(memory,base,120).fill(0);
     new Uint8Array(memory,start,input.byteLength).set(new Uint8Array(input));
     const count = wasm.draw_run(start,input.byteLength,base);
     if (count < 0 || count > 3) throw Error('drawer issued more than three rectangles');

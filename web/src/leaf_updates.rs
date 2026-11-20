@@ -109,6 +109,10 @@ pub(crate) fn slots<'a>(plan: &'a Plan) -> &'a BTreeSet<u32> {
                     eligible.retain(|id| !reads.contains(id));
                 }
             }
+            for argument in crate::drawing::codes(plan, &node) {
+                let reads = active::access(plan, argument, Opcode::LoadSlot);
+                eligible.retain(|id| !reads.contains(id));
+            }
         }
         for region in &plan.regions {
             let mut reads = active::access(plan, region.subject, Opcode::LoadSlot);

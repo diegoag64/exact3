@@ -1,5 +1,5 @@
 export default function installDrawing(r,load) {
-    const drawCanvases = new Map(), drawBoxes = new Map(), drawModules = new Map();
+    const drawNodes = new WeakMap(), drawBoxes = new Map(), drawModules = [];
     let drawGeneration = 0, drawResolution, drawStopped = false;
     const drawSame = (a,b) => Object.is(a,b) || Array.isArray(a) && Array.isArray(b)
         && a.length === b.length && a.every((v,i) => drawSame(v,b[i]));
@@ -21,10 +21,11 @@ export default function installDrawing(r,load) {
         return !drawStopped && r.contains(record.canvas);
     }
 
-    function drawDeliver(generation,version,reply) {
-        const record = drawCanvases.get(generation);
-        if (!record?.busy || record.sent!==version) return;
-        record.busy = false;
+    function drawDeliver(state,generation,version,reply) {
+        const record = state.current;
+        if (record?.generation!==generation || record.sent!==version) return;
+        clearTimeout(state.deadline);
+        state.current = null;
         if (!record.failed && drawAttached(record)&&record.version===version) {
             try {
                 const commands = readDrawing(reply);
@@ -43,53 +44,94 @@ export default function installDrawing(r,load) {
                 }
             } catch (error) { drawFailRecord(record,error); }
         }
-        requestDrawing(record);
+        sendDrawing(state);
     }
 
     function drawFailRecord(record,error) {
         record.failed = true;
-        console.error('Canvas 2D ' + record.name + ': ' + error.message);
+        console.error('Canvas 2D ' + record.state.name + ': ' + error.message);
     }
 
     function drawModule(index) {
-        if (drawModules.has(index)) return drawModules.get(index);
-        const [name,[layout]] = drawLayouts[index];
-        const state = {transport:null,ready:false,failed:false};
-        drawModules.set(index,state);
+        const [name,[layout,pack]] = drawLayouts[index];
+        return drawModules[index] ??= {index,name,layout,pack,records:new Set(),pending:new Set()};
+    }
+
+    function openDrawModule(state) {
+        let transport;
+        const current = () => state.transport===transport && !drawStopped;
         const fail = message => {
-            if (state.failed || drawStopped) return;
+            if (!current()) return;
             state.failed = true;
-            state.transport?.close();
-            console.error('Canvas 2D ' + name + ': ' + message + '; reload to retry');
+            closeDrawModule(state);
+            state.pending.clear();
+            console.error('Canvas 2D ' + state.name + ': ' + message + '; reload to retry');
         };
         try {
-            const module = load(index).then(result => {
+            const module = load(state.index).then(result => {
                 if (typeof result === 'number') throw Error('drawer fetch returned HTTP ' + result);
                 if (typeof result === 'string') throw Error(result);
                 return result;
             });
-            state.transport = openDrawing(module,layout,() => {
+            transport = openDrawing(module,state.layout,() => {
+                if (!current()) return;
                 state.ready = true;
-                for (const record of drawCanvases.values()) {
-                    if (record.index === index) requestDrawing(record);
-                }
-            },drawDeliver,fail);
+                sendDrawing(state);
+            },(...reply) => { if (current()) drawDeliver(state,...reply); },fail);
+            state.transport = transport;
         } catch (error) { fail(error.message); }
-        return state;
     }
 
+    function closeDrawModule(state) {
+        clearTimeout(state.deadline);
+        state.transport?.close();
+        state.transport = undefined;
+        state.ready = false;
+        state.current = null;
+    }
+
+    function restartDrawing(state,excluded) {
+        closeDrawModule(state);
+        for (const record of state.records) {
+            if (record===excluded) continue;
+            record.sent = undefined;
+            requestDrawing(record);
+        }
+    }
+
+    const canDraw = record => !record.failed && record.box?.width>0 &&
+        record.box.height>0 && record.sent!==record.version;
+
     function requestDrawing(record) {
-        if (!drawAttached(record) || record.failed || record.busy || !record.box ||
-            record.sent===record.version || record.box.width<=0 || record.box.height<=0) return;
-        const state = drawModule(record.index);
-        if (!state.ready || state.failed) return;
-        try {
-            const {args,box,scale} = record;
-            const input = drawLayouts[record.index][1][1](args,box,scale);
-            record.busy = true;
-            record.sent = record.version;
-            state.transport.submit(record.generation,record.version,input);
-        } catch (error) { drawFailRecord(record,error); }
+        const {state} = record;
+        if (state.failed || !canDraw(record)) return;
+        state.pending.add(record);
+        if (!state.transport) openDrawModule(state);
+        sendDrawing(state);
+    }
+
+    function sendDrawing(state) {
+        if (!state.ready || state.current) return;
+        for (const record of state.pending) {
+            state.pending.delete(record);
+            if (!canDraw(record) || !drawAttached(record)) continue;
+            try {
+                const {args,box,scale,generation,version} = record;
+                const input = state.pack(args,box,scale);
+                state.current = record;
+                record.sent = version;
+                state.deadline = setTimeout(() => {
+                    drawFailRecord(record,Error('draw exceeded 2000 ms'));
+                    restartDrawing(state,record);
+                },2000);
+                state.transport.submit(generation,version,input);
+                return;
+            } catch (error) {
+                clearTimeout(state.deadline);
+                state.current = null;
+                drawFailRecord(record,error);
+            }
+        }
     }
 
     function drawSize(record,box,scale) {
@@ -120,7 +162,7 @@ export default function installDrawing(r,load) {
         drawResolution.addEventListener('change',drawResolutionChanged,{once:true});
     }
     function drawResolutionChanged() {
-        for (const record of drawCanvases.values()) {
+        for (const record of drawBoxes.values()) {
             if (record.box && drawAttached(record)) drawSize(record,record.box,devicePixelRatio);
         }
         watchDrawResolution();
@@ -129,12 +171,14 @@ export default function installDrawing(r,load) {
     function commitDrawing(parent,canvas,[index,args]) {
         let record = drawBoxes.get(parent);
         if (!record || record.canvas !== canvas) {
-            if (record) drawCanvases.delete(record.generation);
+            if (record) retireDrawing(record.canvas);
             canvas.style.cssText = drawingStyle;
             canvas.setAttribute('aria-hidden','true');
             canvas.hidden = false;
-            record = {canvas,index,name:drawLayouts[index][0],generation:++drawGeneration,version:0};
-            drawCanvases.set(record.generation,record);
+            const state = drawModule(index);
+            record = {canvas,parent,state,generation:++drawGeneration,version:0};
+            state.records.add(record);
+            drawNodes.set(canvas,record);
             drawBoxes.set(parent,record);
             drawObserver.observe(parent);
             if (!drawResolution) watchDrawResolution();
@@ -142,35 +186,43 @@ export default function installDrawing(r,load) {
         if (drawSame(record.args,args)) return;
         record.args = args;
         record.version++;
-        // A fresh child is attached at the end of the patch. The observer
-        // supplies its first box.
         requestDrawing(record);
     }
 
-    function retireDrawings() {
-        for (const [box,record] of drawBoxes) {
-            if (drawAttached(record)) continue;
-            drawObserver.unobserve(box);
-            drawBoxes.delete(box);
-            drawCanvases.delete(record.generation);
-        }
+    function retireDrawing(canvas) {
+        const record = drawNodes.get(canvas);
+        if (!record) return;
+        const {state,parent} = record;
+        drawObserver.unobserve(parent);
+        drawBoxes.delete(parent);
+        drawNodes.delete(canvas);
+        state.records.delete(record);
+        state.pending.delete(record);
+        if (state.current===record) restartDrawing(state,record);
     }
+
+    const removed = new MutationObserver(changes => {
+        for (const {removedNodes} of changes) for (const node of removedNodes) {
+            if (node.nodeType!==1 || r.contains(node)) continue;
+            retireDrawing(node);
+            for (const canvas of node.querySelectorAll('canvas')) retireDrawing(canvas);
+        }
+    });
+    removed.observe(r,{childList:true,subtree:true});
+
     addEventListener('pagehide',event => {
         if (event.persisted) return;
         drawStopped = true;
+        removed.disconnect();
         drawObserver.disconnect();
         drawResolution?.removeEventListener('change',drawResolutionChanged);
-        for (const {transport} of drawModules.values()) transport?.close();
+        for (const state of drawModules) if (state) closeDrawModule(state);
+        drawModules.length = 0;
         drawBoxes.clear();
-        drawCanvases.clear();
     });
     return rows => {
-        let attached = 0;
         for (const [canvas,args] of rows) {
-            if (!r.contains(canvas)) continue;
-            commitDrawing(canvas.parentElement,canvas,args);
-            attached++;
+            if (r.contains(canvas)) commitDrawing(canvas.parentElement,canvas,args);
         }
-        if (attached < drawBoxes.size) retireDrawings();
     };
 }

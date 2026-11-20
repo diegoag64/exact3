@@ -98,7 +98,7 @@ unsafe extern "C" fn draw_run(input: *const u8, length: usize, output: *mut Rect
     let data = unsafe { slice::from_raw_parts(input, length) };
     let args = unsafe { &*input.cast::<Args>() };
     #[cfg(feature = "spin-trial")]
-    if args.a3 > 0.0 {
+    if args.a3 == 1000.0 {
         loop {
             core::hint::spin_loop();
         }
@@ -111,7 +111,14 @@ unsafe extern "C" fn draw_run(input: *const u8, length: usize, output: *mut Rect
         args.a3,
         args.a4,
         [args.width, args.height],
-        |rect, rgba, fill| sink.push(rect, rgba, fill),
+        |rect, rgba, fill| {
+            #[cfg(feature = "stale-output-trial")]
+            if args.a3 > 0.0 && sink.count == 2 {
+                sink.count += 1;
+                return;
+            }
+            sink.push(rect, rgba, fill);
+        },
     );
     sink.count
 }

@@ -351,6 +351,7 @@ grow = [
   [17, "Start the selected drawing modules beside the carrier, pass their compiled modules to the worker, and attach the launcher at the accepted-turn template."],
   [-1, "Write the drawing launcher without line separators."],
   [-15, "Share the cold-region loader's call site and let an owned temporary directory handle staging and cleanup for concurrent publications."],
+  [141, "Bound worker ownership and recovery, validate fixed drawing memory, and select drawing for independently loaded routes."],
   [115, "Keep cold and live split panes in agreement and scope activation, modal blocking and saved scrolling to their visits."],
 ]
 

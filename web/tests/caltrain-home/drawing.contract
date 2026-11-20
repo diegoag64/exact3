@@ -38,7 +38,7 @@ component App
   view
     main
       text unrelated.toString() testId="unrelated"
-      text "/*draw.accept*/" testId="authored-marker"
+      text "/*draw.end*/" testId="authored-marker"
       button press=run testId="run"
         text "Run"
       button press=hide testId="hide"

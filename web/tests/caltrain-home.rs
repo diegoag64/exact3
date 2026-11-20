@@ -1,3 +1,5 @@
+#[path = "caltrain-home/drawing_regressions.rs"]
+mod drawing_regressions;
 #[path = "caltrain-home/home_data.rs"]
 mod home_data;
 #[path = "caltrain-home/home_parity.rs"]
@@ -286,7 +288,7 @@ exact-runner = {{ path = {:?} }}
     .unwrap();
 }
 
-fn stage_drawer(app: &Path, fixture: &Path) {
+fn stage_drawer(app: &Path, fixture: &Path, trials: &[(&str, &str)]) {
     let repo = Path::new(ROOT).parent().unwrap();
     let crate_dir = app.join("drawer");
     let assets = app.join("drawers");
@@ -311,6 +313,7 @@ path = "lib.rs"
 crate-type = ["cdylib"]
 [features]
 spin-trial = []
+stale-output-trial = []
 [profile.release]
 opt-level = "z"
 lto = "fat"
@@ -341,7 +344,9 @@ panic = "abort"
         "-Clink-arg=--export=__heap_base".into(),
     ]
     .join("\x1f");
-    let target = repo.join("target");
+    let target = repo
+        .join("target/caltrain-drawers")
+        .join(app.file_name().unwrap());
     let host = std::process::Command::new("rustc")
         .arg("-vV")
         .output()
@@ -356,10 +361,12 @@ panic = "abort"
         .join(triple)
         .join("bin/llvm-strip");
     let wasm = target.join("wasm32-unknown-unknown/release/caltrain_map.wasm");
-    for (feature, destination) in [
-        (None, assets.join("map.wasm")),
-        (Some("spin-trial"), app.join("../spin.wasm")),
-    ] {
+    let variants = std::iter::once((None, assets.join("map.wasm"))).chain(
+        trials
+            .iter()
+            .map(|(feature, file)| (Some(*feature), app.parent().unwrap().join(file))),
+    );
+    for (feature, destination) in variants {
         let mut build = std::process::Command::new(env!("CARGO"));
         build.args(["build", "--release", "--target", "wasm32-unknown-unknown"]);
         if let Some(feature) = feature {
@@ -501,7 +508,7 @@ fn home_publication_and_runner_trace() {
     fs::create_dir_all(&work).unwrap();
     let app = work.join("app");
     stage(&app, &fixture);
-    stage_drawer(&app, &fixture);
+    stage_drawer(&app, &fixture, &[("spin-trial", "spin.wasm")]);
     fs::write(
         work.join("runner.json"),
         serde_json::to_vec(&trace()).unwrap(),

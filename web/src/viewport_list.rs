@@ -109,11 +109,11 @@ const TURN_HOOKS: &[(&str, &str)] = &[
         "function cacheRefuse(){",
         "function cacheRefuse(){viewportRollback();",
     ),
-    (
-        "turn.error=error;}return verdict;}",
-        "turn.error=error;}viewportEnd();return verdict;}",
-    ),
 ];
+const TURN_END: (&str, &str) = (
+    "turn.error=error;}return verdict;}",
+    "turn.error=error;}viewportEnd();return verdict;}",
+);
 pub(crate) fn finish(plan: &Plan, mut source: String) -> Checked<String> {
     if !enabled(plan) {
         return Ok(source);
@@ -121,6 +121,9 @@ pub(crate) fn finish(plan: &Plan, mut source: String) -> Checked<String> {
     let hook = crate::active::events::replace_once;
     for &(from, to) in TURN_HOOKS {
         source = hook(&source, from, to)?;
+    }
+    if !plan.facts.drawings.enabled() {
+        source = hook(&source, TURN_END.0, TURN_END.1)?;
     }
     if crate::bindings::scoped(plan) {
         source=hook(&source,"cache.delete(key.slice(2));","cache.delete(key.slice(2));if(key.startsWith('b|viewport-list:'))viewportForget(key.slice(2));")?;
@@ -279,7 +282,7 @@ viewportForget('viewport-list:0|k');viewportForget('viewport-list:1|k');assert.e
         let anchors = TURN_HOOKS
             .iter()
             .map(|(from, _)| *from)
-            .chain(["cache.delete(key.slice(2));"])
+            .chain([TURN_END.0, "cache.delete(key.slice(2));"])
             .collect::<Vec<_>>();
         let source = anchors.join(";");
         assert!(finish(&plan, source.clone()).is_ok());
