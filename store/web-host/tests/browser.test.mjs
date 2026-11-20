@@ -155,14 +155,17 @@ test('the optional store fits its source and shipped byte ceilings, including se
   // list costs 1,596 more, which raises the share from 51 KiB to 52: the freeze's three
   // constants, a run's level, the flush's and the merge's choice, a second job in flight,
   // the bound on what an open replays, the deletes that owe a merge down and the open
-  // from manifests already read. The pace of maintenance costs 610 more, which raises the
+  // from manifests already read. The pace of maintenance costs 540 more, which raises the
   // share from 52 KiB to 53: the debt and its export, what the store reports for it, and
   // the worker's queue with its own calls (LLP 1172.026.004 §5). An open's refusal of a
-  // module without an export that queue calls costs 115 more.
+  // module without an export that queue calls costs 115 more. A replay that gathers its
+  // handles and orders them once costs 1,219 more, which raises the share to 54 KiB: the
+  // merge of rising runs beside the first eight bytes of each key, the leaves cut from the
+  // result, and a checksum step of sixteen tables where it was eight.
   const lean = ({wasmBrotli, jsBrotli}) => {
-    if (wasmBrotli + jsBrotli > 54272) throw Error('store publication exceeds its 53 KiB share');
+    if (wasmBrotli + jsBrotli > 55296) throw Error('store publication exceeds its 54 KiB share');
   };
-  expect(() => lean({...size, wasmBrotli: 54273 - size.jsBrotli})).toThrow('53 KiB share');
+  expect(() => lean({...size, wasmBrotli: 55297 - size.jsBrotli})).toThrow('54 KiB share');
   console.log(`store publication ${JSON.stringify(size)}`);
   check(size);
   lean(size);

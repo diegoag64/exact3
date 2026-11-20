@@ -315,7 +315,7 @@ fn seeded_commit_allocates_per_entry() {
 }
 
 /// A reading, printed and not asserted: what a megabyte of extent and a thousand entries
-/// cost an open, and what the read, the checksum and the ordered insert cost alone.
+/// cost an open, and what the read, the checksum and the copy with its ordering cost alone.
 #[test]
 #[ignore = "hourly: the rate of replay and where its time goes"]
 fn hourly_web_open_rate() {
@@ -354,17 +354,18 @@ fn hourly_web_open_rate() {
             });
             let value = vec![42; (records / entries) as usize - KEY - 6];
             let keys: Vec<_> = (0..entries).map(key).collect();
-            let insert = median(&mut || {
+            let order = median(&mut || {
                 let mut rows = Rows::default();
                 for key in &keys {
-                    rows.apply(key, Some(&value));
+                    super::rows::gather(&mut rows, key, Some(&value));
                 }
+                rows.order();
                 std::hint::black_box(rows);
             });
             let mib = extent as f64 / (1 << 20) as f64;
             let thousands = entries as f64 / 1e3;
             println!(
-                "rate {shape:?} L {extent} R {records} n {entries}: open {open:.3} ms, {:.3} ms a MiB of extent, {:.4} ms a thousand entries; alone: read {read:.3} ms, checksum {checksum:.3} ms, insert {insert:.3} ms",
+                "rate {shape:?} L {extent} R {records} n {entries}: open {open:.3} ms, {:.3} ms a MiB of extent, {:.4} ms a thousand entries; alone: read {read:.3} ms, checksum {checksum:.3} ms, copy and order {order:.3} ms",
                 open / mib,
                 open / thousands,
             );
@@ -372,7 +373,7 @@ fn hourly_web_open_rate() {
     }
 }
 
-/// The replay's eight-table checksum against the definition, over every length to 80 at
+/// The replay's sixteen-table checksum against the definition, over every length to 80 at
 /// eight alignments and over a megabyte taken in uneven parts.
 fn wide_agrees(wide: &format::Wide) -> Result<(), &'static str> {
     let bytes: Vec<u8> = (0..1u32 << 20)
@@ -384,13 +385,13 @@ fn wide_agrees(wide: &format::Wide) -> Result<(), &'static str> {
         sum.finish()
     };
     if taken(&[b"123456789"]) != 0xe306_9283 {
-        return Err("the eight-table checksum misses the RFC 3720 check value");
+        return Err("the sixteen-table checksum misses the RFC 3720 check value");
     }
     for start in 0..8 {
         for length in 0..=80 {
             let part = &bytes[start..start + length];
             if taken(&[part]) != format::checksum(&[part]) {
-                return Err("the eight-table checksum differs from the definition");
+                return Err("the sixteen-table checksum differs from the definition");
             }
         }
     }
@@ -399,7 +400,7 @@ fn wide_agrees(wide: &format::Wide) -> Result<(), &'static str> {
         .flat_map(|part| <[&[u8]; 2]>::from(part.split_at(29)))
         .collect();
     if taken(&parts) != format::checksum(&[&bytes]) {
-        return Err("the eight-table checksum differs over parts");
+        return Err("the sixteen-table checksum differs over parts");
     }
     Ok(())
 }
@@ -411,10 +412,10 @@ fn replay_checksum_agrees_with_the_definition() {
 
 #[test]
 fn seeded_replay_checksum_table_is_refused() {
-    for table in 0..8 {
+    for table in 0..16 {
         let mut wide = format::Wide::new();
         wide.0[table][0x5a] ^= 1;
         let refusal = wide_agrees(&wide).unwrap_err();
-        println!("eight-table checksum, table {table} seeded: {refusal}");
+        println!("sixteen-table checksum, table {table} seeded: {refusal}");
     }
 }

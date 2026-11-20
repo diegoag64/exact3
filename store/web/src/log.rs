@@ -2,6 +2,7 @@ use super::format::{
     boundary, checksum, damage, entry_header, file_error, header, kind, u32_at, u64_at, Checksum,
     Wide, ENTRY_HEADER, UNIT,
 };
+use super::rows::{CARRIED, CHECKSUMMED, COPIED};
 use super::{OpenFailure, Rows};
 use exact_store_api::{validate_key, Batch, Epoch, Refusal, MAX_BATCH_BYTES};
 use exact_store_files::{FileLayer, FileNumber, Refusal as FileRefusal};
@@ -170,6 +171,7 @@ struct Reader<'a, F> {
     held: usize,
     bytes: Vec<u8>,
     wide: Wide,
+    rows: Rows,
 }
 
 impl<F: FileLayer> Reader<'_, F> {
@@ -209,11 +211,12 @@ impl<F: FileLayer> Reader<'_, F> {
             while bytes.len() < size {
                 bytes.extend_from_within(..bytes.len().min(size - bytes.len()));
             }
-            bytes[..kept.len()].copy_from_slice(&self.bytes[kept]);
+            bytes[..kept.len()].copy_from_slice(&self.bytes[kept.clone()]);
             self.bytes = bytes;
         } else {
             self.bytes.copy_within(kept.clone(), 0);
         }
+        self.rows.count(CARRIED, kept.len());
         (self.base, self.held) = (base, held);
         self.files
             .read(self.file, from, &mut self.bytes[held - more..held])
@@ -259,6 +262,7 @@ impl<F: FileLayer> Reader<'_, F> {
                 return Ok(false);
             };
             let (head, rest) = out.split_at_mut(part.len());
+            self.rows.count(COPIED, part.len());
             head.copy_from_slice(&self.bytes[part]);
             out = rest;
         }
@@ -295,6 +299,7 @@ impl<F: FileLayer> Reader<'_, F> {
         let body = end;
         let mut sum = Checksum::default();
         sum.update(&prefix);
+        self.rows.count(CHECKSUMMED, PREFIX);
         let mut left = record.length;
         while left != 0 {
             let keep = if whole { keep } else { end };
@@ -302,6 +307,13 @@ impl<F: FileLayer> Reader<'_, F> {
                 return Ok(None);
             };
             left -= part.len();
+            self.rows.count(CHECKSUMMED, part.len());
+            #[cfg(test)]
+            if self.defect == super::checks::Defect::ReplayTwice {
+                self.rows.count(CHECKSUMMED, part.len());
+                self.wide
+                    .update(&mut Checksum::default(), &self.bytes[part.clone()]);
+            }
             self.wide.update(&mut sum, &self.bytes[part]);
         }
         let mut trailer = [0; 4];
@@ -324,13 +336,7 @@ impl<F: FileLayer> Reader<'_, F> {
     /// Stores the entries of the held record that began at `start`, in their order, each
     /// key and value copied once to the memtable. Says whether they fill `left` bytes
     /// at `pos` with valid keys.
-    fn entries(
-        &mut self,
-        start: u64,
-        mut pos: u64,
-        mut left: usize,
-        rows: &mut Rows,
-    ) -> Result<bool, Refusal> {
+    fn entries(&mut self, start: u64, mut pos: u64, mut left: usize) -> Result<bool, Refusal> {
         #[cfg(test)]
         let mut seen = false;
         while left != 0 {
@@ -358,20 +364,26 @@ impl<F: FileLayer> Reader<'_, F> {
                 }
                 seen = true;
             }
-            let buffer = rows.room(size);
+            let buffer = self.rows.room(size);
             let mut copied = 0;
             while copied != size {
                 let Some(part) = self.part(start, start, &mut pos, size - copied)? else {
                     return Ok(false);
                 };
                 copied += part.len();
-                rows.buffers[buffer].extend(&self.bytes[part]);
+                self.rows.buffers[buffer].extend(&self.bytes[part]);
             }
-            let stored = &rows.buffers[buffer];
+            self.rows.count(COPIED, size);
+            let stored = &self.rows.buffers[buffer];
+            #[cfg(test)]
+            if self.defect == super::checks::Defect::ReplayTwice {
+                self.rows.count(COPIED, size);
+                std::hint::black_box(stored[stored.len() - size..].to_vec());
+            }
             if validate_key(&stored[stored.len() - size..][..key]).is_err() {
                 return Ok(false);
             }
-            rows.link(buffer, key, value);
+            self.rows.gather(buffer, key, value);
         }
         Ok(true)
     }
@@ -422,11 +434,16 @@ pub(crate) fn validate(
         held: 0,
         bytes: Vec::new(),
         wide: Wide::new(),
+        rows: Rows::default(),
         #[cfg(test)]
         defect,
         #[cfg(test)]
         ignore_checksum: defect == super::checks::Defect::Checksum,
     };
+    #[cfg(test)]
+    if defect == super::checks::Defect::ReplayInserts {
+        reader.rows.seeded = 3;
+    }
     let mut log = Log {
         end: UNIT,
         record_bytes: 0,
@@ -434,7 +451,6 @@ pub(crate) fn validate(
         through: head.first - 1,
         previous: head.previous,
     };
-    let mut rows = Rows::default();
     loop {
         let aligned = boundary(log.end)?;
         let next = log.number.checked_add(1);
@@ -464,7 +480,7 @@ pub(crate) fn validate(
         // The rows are dropped with the refusal, so an entry is applied as it decodes.
         if !reader.padding_valid
             || prefix.length > MAX_BATCH_BYTES
-            || !reader.entries(start, record.body, prefix.length, &mut rows)?
+            || !reader.entries(start, record.body, prefix.length)?
         {
             return Err(damage(
                 "complete log record has invalid entries or continuation",
@@ -504,9 +520,10 @@ pub(crate) fn validate(
     }
     #[cfg(test)]
     if defect == super::checks::Defect::ReplayKeepsLog {
-        rows.buffers.push(vec![0; head.extent as usize]);
+        reader.rows.buffers.push(vec![0; head.extent as usize]);
     }
-    Ok((log, rows, keep))
+    reader.rows.order();
+    Ok((log, reader.rows, keep))
 }
 
 pub(crate) fn repair(

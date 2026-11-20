@@ -52,14 +52,15 @@ fn crc_byte(crc: u32, byte: u8) -> u32 {
     (crc >> 8) ^ TABLE[(crc as u8 ^ byte) as usize]
 }
 
-/// Eight tables that take a checksum eight bytes a step. A replay builds them from the
-/// one table, so they cost a store that ships no byte and one that never replays no time.
-pub(crate) struct Wide(pub(crate) Box<[[u32; 256]; 8]>);
+/// Sixteen tables that take a checksum sixteen bytes a step. A replay builds them from
+/// the one table, so they cost a store that ships no byte and one that never replays no
+/// time.
+pub(crate) struct Wide(pub(crate) Box<[[u32; 256]; 16]>);
 
 impl Wide {
     pub(crate) fn new() -> Self {
-        let mut tables = Box::new([TABLE; 8]);
-        for table in 1..8 {
+        let mut tables = Box::new([TABLE; 16]);
+        for table in 1..16 {
             for index in 0..256 {
                 let prior = tables[table - 1][index];
                 tables[table][index] = (prior >> 8) ^ TABLE[prior as u8 as usize];
@@ -69,11 +70,15 @@ impl Wide {
     }
 
     pub(crate) fn update(&self, sum: &mut Checksum, bytes: &[u8]) {
-        let mut words = bytes.chunks_exact(8);
+        let mut words = bytes.chunks_exact(16);
         for word in &mut words {
-            let word = u64::from_le_bytes(word.try_into().unwrap()) ^ sum.0 as u64;
-            let step =
-                |crc, byte: usize| crc ^ self.0[7 - byte][(word >> (8 * byte)) as u8 as usize];
+            let (low, high) = word.split_at(8);
+            let low = u64::from_le_bytes(low.try_into().unwrap()) ^ sum.0 as u64;
+            let high = u64::from_le_bytes(high.try_into().unwrap());
+            let step = |crc, byte: usize| {
+                crc ^ self.0[15 - byte][(low >> (8 * byte)) as u8 as usize]
+                    ^ self.0[7 - byte][(high >> (8 * byte)) as u8 as usize]
+            };
             sum.0 = (0..8).fold(0, step);
         }
         sum.update(words.remainder());

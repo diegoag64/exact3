@@ -12,6 +12,7 @@ mod levels;
 mod maintenance;
 mod open_law;
 mod reads;
+mod replay_law;
 mod rows;
 mod run;
 mod run_law;
@@ -108,6 +109,10 @@ pub(super) enum Defect {
     ReplayByExtent,
     /// A run's deletes never owe its merge down.
     DeletesStay,
+    /// A replay that verifies each record twice and copies each entry through a scratch.
+    ReplayTwice,
+    /// A replay that orders each entry as it decodes, one insertion at a time.
+    ReplayInserts,
     /// A freeze is tried, and a merge abandoned for it, before a merge that is written
     /// is published.
     FreezeBeforeWritten,

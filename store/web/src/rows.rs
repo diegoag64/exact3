@@ -2,6 +2,8 @@
 //! and fixed-size handles to them in key order.
 
 use crate::format::ENTRY_HEADER;
+use exact_store_api::MAX_KEY_BYTES;
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::ops::Bound;
 
@@ -28,14 +30,22 @@ pub(crate) struct Rows {
     handles: Vec<Handle>,
     /// Each leaf's place in `handles` and its count, in key order. No leaf is empty.
     leaves: Vec<(u32, u32)>,
+    /// A replay's edits in the log's order, each beside the first eight bytes of its key,
+    /// until `order` places them.
+    gathered: Vec<(u64, Handle)>,
     pub(crate) put_bytes: u64,
     /// The edits applied, superseded ones included, and the longest key among them.
     pub(crate) entries: u64,
     pub(crate) longest: usize,
     key_lengths: BTreeMap<u32, u64>,
-    /// A seeded split that loses the last handle it moves.
+    /// What a development build counts of its work: bytes a replay checksummed and
+    /// copied, key compares, handle moves, and bytes a replay carried in its window.
     #[cfg(test)]
-    pub(crate) seeded: bool,
+    pub(crate) work: [std::cell::Cell<u64>; 5],
+    /// A seed: 1, a split that loses the last handle it moves; 2, a merge that keeps the
+    /// older handle of a key beside the later; 3, a replay that orders each as it comes.
+    #[cfg(test)]
+    pub(crate) seeded: u8,
 }
 
 pub(crate) type Edit<'a> = (&'a [u8], Option<&'a [u8]>);
@@ -43,7 +53,19 @@ pub(crate) type Edit<'a> = (&'a [u8], Option<&'a [u8]>);
 /// A leaf and a place in it, or the leaf after the last and zero.
 type Place = (usize, usize);
 
+pub(crate) const CHECKSUMMED: usize = 0;
+pub(crate) const COPIED: usize = 1;
+const COMPARES: usize = 2;
+const MOVES: usize = 3;
+pub(crate) const CARRIED: usize = 4;
+
 impl Rows {
+    #[inline(always)]
+    pub(crate) fn count(&self, _kind: usize, _amount: usize) {
+        #[cfg(test)]
+        self.work[_kind].set(self.work[_kind].get() + _amount as u64);
+    }
+
     pub(crate) fn max_key(&self) -> usize {
         self.key_lengths
             .last_key_value()
@@ -70,6 +92,7 @@ impl Rows {
     fn seek(&self, key: &[u8], after: bool) -> Place {
         let below = |handle: &Handle| {
             let found = self.key(*handle);
+            self.count(COMPARES, 1);
             found < key || (after && found == key)
         };
         let first = |&(at, _): &(u32, u32)| below(&self.handles[at as usize * LEAF]);
@@ -117,39 +140,143 @@ impl Rows {
         let buffer = self.room(key.len() + value.map_or(0, <[u8]>::len));
         self.buffers[buffer].extend(key);
         self.buffers[buffer].extend(value.unwrap_or_default());
-        self.link(buffer, key.len(), value.map(<[u8]>::len));
+        let handle = self.handle(buffer, key.len(), value.map(<[u8]>::len));
+        self.link(handle);
     }
 
-    /// Orders the edit whose key and value are the last bytes of `buffer`.
-    pub(crate) fn link(&mut self, buffer: usize, key: usize, value: Option<usize>) {
-        let at = self.buffers[buffer].len() - key - value.unwrap_or(0);
-        let handle = Handle {
+    /// The handle of the edit whose key and value are the last bytes of `buffer`.
+    fn handle(&mut self, buffer: usize, key: usize, value: Option<usize>) -> Handle {
+        self.entries += 1;
+        self.longest = self.longest.max(key);
+        Handle {
             buffer: buffer as u32,
-            at: at as u32,
+            at: (self.buffers[buffer].len() - key - value.unwrap_or(0)) as u32,
             key: key as u16,
             value: value.map_or(DELETE, |value| value as u32),
+        }
+    }
+
+    /// Notes an edit of a replay, in the log's order. `order` places them all at once.
+    pub(crate) fn gather(&mut self, buffer: usize, key: usize, value: Option<usize>) {
+        let handle = self.handle(buffer, key, value);
+        #[cfg(test)]
+        if self.seeded == 3 {
+            return self.link(handle);
+        }
+        let mut first = [0; 8];
+        let count = key.min(8);
+        first[..count].copy_from_slice(&self.key(handle)[..count]);
+        self.count(MOVES, 1);
+        self.gathered.push((u64::from_be_bytes(first), handle));
+    }
+
+    /// Orders the gathered handles: their runs of rising keys are merged pairwise, the
+    /// later handle of a key kept, and the whole is cut into full leaves. For n handles
+    /// in r runs, at most n (ceil(log2 r) + 1) key compares and n more handle moves.
+    pub(crate) fn order(&mut self) {
+        #[cfg(test)]
+        if self.seeded == 3 {
+            return;
+        }
+        let mut from = std::mem::take(&mut self.gathered);
+        let mut to = from.clone();
+        let compare = |older: &(u64, Handle), newer: &(u64, Handle)| {
+            self.count(COMPARES, 1);
+            if older.0 != newer.0 {
+                return older.0.cmp(&newer.0);
+            }
+            self.key(older.1).cmp(self.key(newer.1))
         };
+        let mut runs = vec![0];
+        for at in 1..from.len() {
+            if compare(&from[at - 1], &from[at]) != Ordering::Less {
+                runs.push(at);
+            }
+        }
+        runs.push(from.len());
+        while runs.len() > 2 {
+            let (mut made, mut pair) = (0, 0);
+            while pair + 1 < runs.len() {
+                let (mut older, middle) = (runs[pair], runs[pair + 1]);
+                let (mut newer, end) = (middle, runs[(pair + 2).min(runs.len() - 1)]);
+                while older < middle && newer < end {
+                    let order = compare(&from[older], &from[newer]);
+                    #[cfg(test)]
+                    let order = order.then(if self.seeded == 2 {
+                        Ordering::Less
+                    } else {
+                        order
+                    });
+                    if order == Ordering::Greater {
+                        to[made] = from[newer];
+                        (made, newer) = (made + 1, newer + 1);
+                    } else {
+                        to[made] = from[older];
+                        (made, older) = (made + usize::from(order == Ordering::Less), older + 1);
+                    }
+                }
+                for rest in [older..middle, newer..end] {
+                    to[made..made + rest.len()].copy_from_slice(&from[rest.clone()]);
+                    made += rest.len();
+                }
+                pair += 2;
+                runs[pair / 2] = made;
+            }
+            runs.truncate(runs.len() / 2 + 1);
+            self.count(MOVES, made);
+            std::mem::swap(&mut from, &mut to);
+            from.truncate(made);
+        }
+        self.count(MOVES, from.len());
+        let leaves = from.len().div_ceil(LEAF);
+        self.handles.reserve_exact(leaves * LEAF);
+        self.leaves.reserve_exact(leaves);
+        let mut lengths = [0; MAX_KEY_BYTES + 1];
+        for &(_, handle) in &from {
+            if self.handles.len() % LEAF == 0 {
+                self.leaves.push(((self.handles.len() / LEAF) as u32, 0));
+            }
+            self.handles.push(handle);
+            self.leaves.last_mut().unwrap().1 += 1;
+            if handle.value != DELETE {
+                self.put_bytes +=
+                    (ENTRY_HEADER + handle.key as usize + handle.value as usize) as u64;
+                lengths[handle.key as usize] += 1;
+            }
+        }
+        self.handles
+            .resize(self.leaves.len() * LEAF, Handle::default());
+        for (length, &puts) in lengths.iter().enumerate() {
+            if puts != 0 {
+                self.key_lengths.insert(length as u32, puts);
+            }
+        }
+    }
+
+    /// Orders one handle among those in place.
+    fn link(&mut self, handle: Handle) {
+        let key = handle.key as usize;
         let place = self.seek(self.key(handle), false);
         let prior = self
             .at(place)
             .filter(|&found| self.key(found) == self.key(handle));
+        self.count(COMPARES, usize::from(self.at(place).is_some()));
         match prior {
             Some(_) => {
+                self.count(MOVES, 1);
                 let (at, _) = self.leaves[place.0];
                 self.handles[at as usize * LEAF + place.1] = handle;
             }
             None => self.insert(place, handle),
         }
         let prior = prior.map_or(DELETE, |prior| prior.value);
-        self.entries += 1;
-        self.longest = self.longest.max(key);
         let charge = |value: u32| match value {
             DELETE => 0,
             value => (ENTRY_HEADER + key + value as usize) as u64,
         };
         self.put_bytes = self.put_bytes - charge(prior) + charge(handle.value);
         let length = key as u32;
-        match (prior != DELETE, value.is_some()) {
+        match (prior != DELETE, handle.value != DELETE) {
             (false, true) => *self.key_lengths.entry(length).or_default() += 1,
             (true, false) => {
                 let count = self.key_lengths.get_mut(&length).unwrap();
@@ -181,8 +308,9 @@ impl Rows {
             self.handles.copy_within(start + kept..start + LEAF, made);
             self.leaves[leaf].1 = kept as u32;
             let moved = LEAF - kept;
+            self.count(MOVES, moved);
             #[cfg(test)]
-            let moved = moved - usize::from(self.seeded && moved != 0);
+            let moved = moved - usize::from(self.seeded == 1 && moved != 0);
             let next = ((made / LEAF) as u32, moved as u32);
             self.leaves.insert(leaf + 1, next);
             if place > kept || kept == LEAF {
@@ -191,6 +319,7 @@ impl Rows {
         }
         let (at, count) = self.leaves[leaf];
         let start = at as usize * LEAF;
+        self.count(MOVES, count as usize - place + 1);
         self.handles
             .copy_within(start + place..start + count as usize, start + place + 1);
         self.handles[start + place] = handle;

@@ -1,4 +1,5 @@
-//! The memtable against an ordered map: the same edits, then the same answers.
+//! The memtable against an ordered map: the same edits, then the same answers, from a
+//! memtable that took each edit in turn and from one that ordered the first of them once.
 
 use crate::rows::Rows;
 use exact_store_api::Bound;
@@ -94,9 +95,21 @@ fn compare(rows: &Rows, model: &Model, random: &mut Random) -> Result<(), String
     Ok(())
 }
 
-fn agree(seeded: bool) -> Result<(usize, usize), String> {
+/// Copies an edit to the memtable as a replay does, to be ordered with the rest.
+pub(super) fn gather(rows: &mut Rows, key: &[u8], value: Option<&[u8]>) {
+    let buffer = rows.room(key.len() + value.map_or(0, <[u8]>::len));
+    rows.buffers[buffer].extend(key);
+    rows.buffers[buffer].extend(value.unwrap_or_default());
+    rows.gather(buffer, key.len(), value.map(<[u8]>::len));
+}
+
+/// The edits applied one at a time to one memtable. A second gathers the first 5,000 as
+/// a replay does, orders them once and takes the rest one at a time, as an opened store.
+fn agree(seeded: u8) -> Result<(usize, usize), String> {
+    const GATHERED: usize = 5_000;
     let mut rows = Rows::default();
-    rows.seeded = seeded;
+    let mut built = Rows::default();
+    (rows.seeded, built.seeded) = (seeded, seeded);
     let mut model = Model::new();
     let mut random = Random(0x9e37_79b9_7f4a_7c15);
     let mut ascending = 0u32;
@@ -114,26 +127,49 @@ fn agree(seeded: bool) -> Result<(usize, usize), String> {
             size => Some(vec![step as u8; size as usize * 5 - 45]),
         };
         rows.apply(&key, value.as_deref());
+        if step < GATHERED {
+            gather(&mut built, &key, value.as_deref());
+        } else {
+            built.apply(&key, value.as_deref());
+        }
+        if step + 1 == GATHERED {
+            built.order();
+        }
         model.insert(key, value);
         if step % 97 == 0 {
             compare(&rows, &model, &mut random).map_err(|error| format!("step {step}: {error}"))?;
         }
+        if step % 97 == 0 && step >= GATHERED {
+            compare(&built, &model, &mut random)
+                .map_err(|error| format!("built at once, step {step}: {error}"))?;
+        }
     }
     compare(&rows, &model, &mut random)?;
+    compare(&built, &model, &mut random).map_err(|error| format!("built at once: {error}"))?;
+    if (built.entries, built.longest) != (rows.entries, rows.longest) {
+        return Err("built at once: the edits or the longest key differ".into());
+    }
     let all = rows.range(Bound::Unbounded, Bound::Unbounded);
     Ok((all.count(), rows.buffers.len()))
 }
 
 #[test]
 fn memtable_agrees_with_an_ordered_map() {
-    let (edits, buffers) = agree(false).unwrap();
+    let (edits, buffers) = agree(0).unwrap();
     println!("memtable: {edits} keys in order in {buffers} buffers");
     assert!(edits > 4 * 256, "enough keys to split leaves");
 }
 
 #[test]
 fn seeded_memtable_split_loses_a_key() {
-    let refusal = agree(true).unwrap_err();
+    let refusal = agree(1).unwrap_err();
     println!("seeded memtable: {refusal}");
-    assert!(refusal.contains("differs"));
+    assert!(refusal.contains("differs") && !refusal.contains("built at once"));
+}
+
+#[test]
+fn seeded_memtable_merge_keeps_the_older_edit() {
+    let refusal = agree(2).unwrap_err();
+    println!("seeded memtable: {refusal}");
+    assert!(refusal.starts_with("built at once") && refusal.contains("differ"));
 }
