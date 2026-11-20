@@ -63,13 +63,11 @@ impl Limits {
             .max(measured.map_or(0.0, |t| t.seconds));
         let scaled =
             |seconds: f64| Duration::from_secs_f64(4.0 * seconds.min(timings::MAX_PHASE_SECONDS));
-        let mut run = if estimate > 0.0 {
-            scaled(estimate).max(Duration::from_secs(120))
-        } else {
-            Duration::from_secs(900)
-        };
-        let mut prepare =
-            scaled(measured.map_or(0.0, |t| t.build_seconds)).max(Duration::from_secs(600));
+        // A deadline ends a hang. It is no budget: beside the tier's other workers a check
+        // has taken twelve times its quiet reading.
+        let floor = Duration::from_secs(60 * 60);
+        let mut run = scaled(estimate).max(floor);
+        let mut prepare = scaled(measured.map_or(0.0, |t| t.build_seconds)).max(floor);
         let cold_catalogue = Duration::from_secs(90 * 60);
         if unit.is_some_and(|u| u.publishes.is_some()) {
             run = run.max(cold_catalogue);

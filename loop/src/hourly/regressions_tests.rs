@@ -761,13 +761,14 @@ fn hourly_timeout_reaps_the_sleeper_and_runs_the_next_row() {
 #[test]
 fn hourly_limits_use_wall_readings_and_protect_cold_preparation() {
     let recorded = super::timings::Timings::parse(
-        r#"{"command":"true","seconds":240.0,"build_seconds":250.0}
+        r#"{"command":"true","seconds":1200.0,"build_seconds":1000.0}
 {"command":"false","seconds":0.1,"build_seconds":0.1}
 {"command":"other","seconds":2.0,"build_seconds":2.0,"evidence":"apportioned"}"#,
         || {},
     )
     .unwrap();
-    for (command, expected) in [("true", (1000, 960)), ("false", (600, 120)), ("other", (600, 900))]
+    for (command, expected) in
+        [("true", (4000, 4800)), ("false", (3600, 3600)), ("other", (3600, 3600))]
     {
         let row = super::Command { command: command.into(), ..Default::default() };
         let limits = super::Limits::for_row(&row, None, &recorded);

@@ -824,13 +824,15 @@ and default to available processors; the test thread default also honors `RUST_T
 The record includes the resolved values as `workers` and `test_threads`.
 No hourly receipt is reused.
 
-Each admitted check gets four times its measured wall time or its larger
-`hourly_seconds` estimate, with a 120 s floor. A check with neither gets 900 s.
-The recorded wall time covers the entire check, including repeated samples. An
-apportioned replay reading can be based on processor time, so it supplies no
-deadline. Preparation gets four times its own measured wall time with a 600 s
-floor and default. Cache publishers and preparation owning the Apple catalogue
-get at least 90 minutes for a cold build.
+A deadline ends a hang; it is not a budget. Each admitted check gets four
+times its measured wall time or its larger `hourly_seconds` estimate, and at
+least an hour: the measurement is of the check alone, and beside the tier's
+other workers a check has taken twelve times that. The recorded wall time
+covers the entire check, including repeated samples. An apportioned replay
+reading can be based on processor time, so it supplies no deadline.
+Preparation gets four times its own measured wall time and at least an hour.
+Cache publishers and preparation owning the Apple catalogue get at least 90
+minutes for a cold build.
 
 An expired phase stops its process group and records `timed-out`, its phase,
 allowance and elapsed seconds, and the last output. A timed-out publisher's
