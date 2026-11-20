@@ -456,6 +456,7 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
             #[cfg(test)]
             self.defect,
         )?;
+        let before = rewrite.offset;
         rewrite.slice(
             files,
             &self.runs[rewrite.job.from..rewrite.job.to],
@@ -464,6 +465,7 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
             #[cfg(test)]
             self.defect,
         )?;
+        self.written.1 += rewrite.offset - before;
         #[cfg(test)]
         if self.defect == super::checks::Defect::EarlyReclaim && rewrite.ready().is_some() {
             self.requests.finished.extend(
@@ -728,6 +730,7 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         } else {
             self.slot
         };
+        self.written.1 += UNIT + super::manifest::MAX_BYTES as u64;
         self.pressed = false;
         self.frozen = std::mem::take(&mut self.rows);
         self.frozen_extent = end;
@@ -802,6 +805,7 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
             #[cfg(test)]
             self.defect,
         )?;
+        self.written.1 += super::manifest::MAX_BYTES as u64;
         let Some(rewrite) = slot.take() else {
             return Ok(());
         };

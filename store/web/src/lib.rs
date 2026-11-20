@@ -175,6 +175,7 @@ pub struct WebStore<F> {
     /// A commit was refused for room that maintenance can clear, so a rewrite is owed.
     pressed: bool,
     backpressure_count: u64,
+    written: (u64, u64),
     #[cfg(test)]
     defect: checks::Defect,
 }
@@ -462,6 +463,7 @@ impl<H: Host> WebDirectory<H> {
             quota,
             pressed: false,
             backpressure_count: 0,
+            written: (0, 0),
             files: RefCell::new(files),
             state,
             slot,
@@ -629,6 +631,17 @@ fn append_error(error: exact_store_files::Refusal) -> Refusal {
 }
 
 impl<F: FileLayer + FileInventory> WebStore<F> {
+    /// What a host paces maintenance by: the charged extent this handle's commits added
+    /// to the log, the bytes its maintenance wrote, and whether the logs are past two
+    /// thirds of a bound at which a commit is refused as busy.
+    pub fn written(&self) -> (u64, u64, bool) {
+        let ((records, entries), options) = (self.replay(), &self.options);
+        let near = 3 * records > 2 * options.replay_bytes
+            || 3 * entries > 2 * options.replay_entries
+            || 3 * self.uncompacted() > options.backpressure_bytes.saturating_mul(2);
+        (self.written.0, self.written.1, near)
+    }
+
     fn live(&self) -> FileNumber {
         self.state.log.unwrap_or(self.state.next - 1)
     }
@@ -681,6 +694,7 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         if flush {
             files.flush(live).map_err(append_error)?;
         }
+        self.written.0 += next - self.log.end;
         self.log = log::Log {
             end: next,
             record_bytes: self.log.record_bytes + record_bytes,

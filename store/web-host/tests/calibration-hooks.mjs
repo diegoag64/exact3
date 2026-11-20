@@ -21,6 +21,13 @@ if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScop
     }
     return real(response, {...imports, host});
   };
+  // The worker marks each reply as it posts it: the file calls after one, until the next
+  // request's, are its own maintenance.
+  const post = self.postMessage.bind(self);
+  self.postMessage = (...args) => {
+    mark('posted');
+    post(...args);
+  };
   // A fixed name is marked by the raw file the imports call it: `0`, `1`, and 2 + i for `p<i>`.
   const raw = name => name[0] === 'p' ? Number(name.slice(1)) + 2 : Number(name);
   const directory = FileSystemDirectoryHandle.prototype;

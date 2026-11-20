@@ -1,4 +1,5 @@
 use crate::{
+    debt::Debt,
     files::{pool_files, visit, WorkerFiles},
     packet::{invalid, Packet},
     pool::{Pool, FILES, PIECE},
@@ -19,6 +20,7 @@ pub struct Session {
     /// How serving the store's file requests went in the last call the store accepted, and
     /// whether the pool owes more of them.
     served: Result<bool, Refusal>,
+    debt: Debt,
     input: Vec<u8>,
     answers: Vec<Option<Value>>,
     fields: [u64; 3],
@@ -99,6 +101,7 @@ pub extern "C" fn session_new() -> Box<Session> {
         pool,
         store: None,
         served: Ok(false),
+        debt: Debt::default(),
         input: Vec::new(),
         answers: Vec::new(),
         fields: [0; 3],
@@ -175,6 +178,7 @@ pub extern "C" fn open(session: &mut Session, epoch: u64) -> u32 {
         Ok((store, served)) => {
             session.store = Some(store);
             session.served = served;
+            session.debt = Debt::default();
             session.status(Ok(()))
         }
         Err(failure) => {
@@ -251,11 +255,10 @@ pub extern "C" fn commit(session: &mut Session, strict: u32) -> u32 {
             Durability::Relaxed
         };
         let batch = Packet::new(&session.input).batch()?;
-        session
-            .store
-            .as_mut()
-            .ok_or_else(closed)?
-            .commit(&batch, durability)
+        let store = session.store.as_mut().ok_or_else(closed)?;
+        store.commit(&batch, durability)?;
+        session.debt.charge(store.written());
+        Ok(())
     })();
     session.serve(result.is_ok(), |_| Ok(()));
     session.status(result)
@@ -271,7 +274,18 @@ pub extern "C" fn maintain(session: &mut Session) -> u32 {
     session.serve(result.is_ok(), Handle::claim);
     // The caller comes again while the pool owes a step this reply had no room for.
     let owed = matches!(session.served, Ok(true));
-    session.report(result.map(|more| [(more || owed).into(), 0, 0]))
+    let more = result.map(|more| more || owed);
+    if let Some(store) = &session.store {
+        session.debt.pay(store.written(), more == Ok(true));
+    }
+    session.report(more.map(|more| [more.into(), 0, 0]))
+}
+
+/// Whether the session owes maintenance for its commits. The worker makes maintenance
+/// calls of its own after a reply while it does, before it serves the next commit.
+#[no_mangle]
+pub extern "C" fn debt(session: &Session) -> u32 {
+    (session.store.is_some() && session.debt.owed()).into()
 }
 
 #[no_mangle]

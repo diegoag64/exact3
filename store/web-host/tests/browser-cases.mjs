@@ -734,6 +734,106 @@ async function allowanceReads(name, seed, real) {
   } finally { store.stop(); }
 }
 
+// The pace of maintenance (LLP 1172.026.004 §5). The module charges a commit this many
+// bytes of maintenance for each byte it added to the log, and a call pays a unit at least.
+const CHARGE = 40;
+const shapes = {
+  // Strict batches of 100 rows and relaxed ones, under the default bounds: what an open
+  // may replay is passed before 9,000 rows where no maintenance runs.
+  batches: {rows: 9600, size: 100, strict: true},
+  relaxed: {rows: 9600, size: 100, strict: false},
+  // One-row strict commits, each a unit of extent, under the least extent bound, which
+  // 1,025 of them pass.
+  rows: {rows: 1100, size: 1, strict: true,
+    options: {sliceBytes: 4096, freezeBytes: 65536n, levelRatio: 8n, backpressureBytes: (4n << 20n) + 1n}},
+};
+
+// Waits until the worker has paid its debt, and returns the module's calls until then.
+async function drained(store) {
+  const log = [];
+  for (let state = {owed: true}; state.owed || state.log.length;) {
+    state = await store.call('pace');
+    log.push(...state.log);
+    if (state.owed) await new Promise(resolve => setTimeout(resolve, 2));
+  }
+  return log;
+}
+
+// Writes posted back to back, with no maintenance request from the caller: none is
+// refused as busy, each is followed by at most its charge in maintenance calls, and the
+// store owes nothing within one rewrite of what it holds after the last.
+async function paced(name, seed, shape) {
+  const {rows, size, strict, options} = shapes[shape];
+  const store = worker(seed);
+  try {
+    await open(store, name, 1n, options);
+    if (seed) await store.call('pace');
+    const started = performance.now();
+    const sent = [];
+    for (let at = 0; at < rows; at += size) {
+      sent.push(store.send('commit', {bytes: batch(edits(at, size, contents(7))), strict}));
+    }
+    const replies = await Promise.all(sent);
+    const time = performance.now() - started;
+    const busy = replies.filter(reply => reply.refusal?.kind === 'Busy').length;
+    if (busy) throw Error(`${busy} writes sent back to back were refused as busy`);
+    const refused = replies.find(reply => !reply.ok);
+    if (refused) throw Error(`a paced write was refused: ${refused.refusal.kind}`);
+    let calls = 0, most = 0;
+    if (seed) {
+      let allowed = 0, since = 0;
+      for (const [letter, wrote, steps] of await drained(store)) {
+        if (steps > 1) throw Error('a call of the worker held two pool steps');
+        if (letter === 'c') {
+          const added = strict ? Math.ceil(wrote / UNIT) * UNIT : wrote;
+          [allowed, since] = [Math.ceil(CHARGE * added / UNIT), 0];
+        } else if (letter === 'm' && ++since > allowed) {
+          throw Error(`a write was followed by more than its charge of ${allowed} maintenance calls`);
+        }
+        calls += letter === 'm';
+        most = Math.max(most, since);
+      }
+    }
+    const {steps} = await settle(store, 'a paced store never settled', Math.ceil((rows * 353 + (96 << 20)) / (options?.sliceBytes ?? 32768)) + 64);
+    same((await range(store, rows + 1)).length, rows, 'paced rows');
+    await store.call('close');
+    return {commits: replies.length, busy, calls, most, settle: steps - 1, ms: Math.round(time)};
+  } finally { store.stop(); }
+}
+
+// A read does not wait for the debt. No maintenance call is made between a read's arrival
+// and its answer, and a message arrives between two calls: a read posted with a commit, or
+// while the debt is paid, is answered with debt still owed.
+async function readsFirst(name, seed) {
+  const store = worker(seed);
+  const put = (at, count) => store.send('commit', {bytes: batch(edits(at, count, contents(9))), strict: true});
+  const judged = async () => {
+    const log = (await drained(store)).map(([letter]) => letter).join('');
+    const short = log.replace(/m+/g, run => `m${run.length}`);
+    if (/am+g/.test(log)) throw Error(`a read waited for the debt after it arrived: ${short}`);
+    if (!/^cm*agm+$/.test(log)) throw Error(`a read arrived only once the debt was paid: ${short}`);
+    return log;
+  };
+  try {
+    // Each commit is above the 2 MiB of log a store at rest takes before it is charged,
+    // and a slice is a unit, so each commit's debt is the many calls of its rewrite.
+    await open(store, name, 1n, {sliceBytes: 4096, freezeBytes: 256n, levelRatio: 8n, backpressureBytes: 8n << 20n});
+    await put(0, 6400);
+    await drained(store);
+    const [first] = await Promise.all([put(6400, 6400), get(store, keyFor(0))]);
+    const together = await judged();
+    const second = await put(12800, 6400);
+    const posted = performance.now();
+    await get(store, keyFor(1));
+    const wait = performance.now() - posted;
+    const after = await judged();
+    if (!first.ok || !second.ok) throw Error('a commit before a read was refused');
+    await store.call('close');
+    // The calls before each read arrived, those left behind the second, and its wait.
+    return {together: together.indexOf('a') - 1, before: after.indexOf('a') - 1, behind: after.length - after.indexOf('g') - 1, ms: wait};
+  } finally { store.stop(); }
+}
+
 async function seeded(action, reason) {
   try { await action(); }
   catch (error) {
@@ -781,6 +881,18 @@ export async function browserCases(expected) {
   faults.push(await seeded(() => allowanceReads('reads-stale-seed', 'quota-stale'), 'an allowance read began on a commit\'s path'));
   faults.push(await seeded(() => allowanceReads('reads-commit-seed', 'quota-commit'), 'an accepted commit\'s reply began an allowance read'));
   faults.push(await seeded(() => allowanceReads('reads-refused-seed', 'quota-refused'), 'the origin\'s other usage was not seen a second after the last read'));
+  // Writes sent back to back are paced on the shipped worker and, counted, on the
+  // instrumented one. A worker that pays nothing is refused, and one that pays all.
+  const pace = {};
+  await paced('paced-real', undefined, 'batches');
+  for (const shape of Object.keys(shapes)) {
+    pace[shape] = await paced(`paced-${shape}`, 'none', shape);
+    faults.push(await seeded(() => paced(`paced-none-${shape}`, 'debt-none', shape), 'writes sent back to back were refused as busy'));
+  }
+  faults.push(await seeded(() => paced('paced-all', 'debt-all', 'rows'), 'a write was followed by more than its charge'));
+  pace.reads = await readsFirst('reads-first', 'none');
+  faults.push(await seeded(() => readsFirst('reads-wait-seed', 'debt-reads-wait'), 'a read waited for the debt after it arrived'));
+  faults.push(await seeded(() => readsFirst('reads-yield-seed', 'debt-no-yield'), 'a read arrived only once the debt was paid'));
   await interruptedRewrite();
   await reopen('reopen-close', undefined, false);
   await reopen('reopen-kill', undefined, true);
@@ -805,7 +917,7 @@ export async function browserCases(expected) {
     same(late, [`${storeName('lost-free')}/${lostFree}`, `${storeName('recovery-refusals')}/p0`], 'a name was made after the first open');
     same(names.removed, [], 'a name was removed');
     if (names.made < 300) throw Error(`name floor: ${names.made} names made at first opens`);
-    return {faults, maintenance, writers, opfs, fallback, batches, reads, names: {made: names.made, late: late.length, busy, admitted, removed: 0, handed: names.handed, emptied: names.emptied}};
+    return {faults, maintenance, pace, writers, opfs, fallback, batches, reads, names: {made: names.made, late: late.length, busy, admitted, removed: 0, handed: names.handed, emptied: names.emptied}};
   } finally { store.stop(); memory.stop(); }
 }
 
@@ -836,14 +948,23 @@ async function interruptedRewrite() {
   const first = worker(), second = worker();
   const name = 'interrupted-rewrite';
   try {
-    await open(first, name);
+    // A slice is a unit and every commit owes a freeze. The run of 4,000 rows is some 350
+    // slices, and this log is under what the worker begins its own maintenance at: the 40
+    // calls below leave the one-row commit's rewrite unpublished.
+    await open(first, name, 1n, {sliceBytes: 4096, freezeBytes: 256n, levelRatio: 8n, backpressureBytes: 8n << 20n});
     await populate(first, 4000);
+    await settle(first, 'populate never settled');
+    const held = await listing(name);
+    await commit(first, [[keyFor(4000), contents(42)]]);
     for (let step = 0; step < 40; step++) {
       same(await first.call('maintain'), true, 'rewrite still in progress');
     }
-    same(await listing(name), [0, 1, 2, 3, 4, 5, 6], 'an unpublished rewrite keeps its input beside its output');
+    // The frozen log and the output are held beside the run, the log and the two files
+    // ahead: two more than at rest.
+    same((await listing(name)).length, held.length + 2, 'an unpublished rewrite keeps its input beside its output');
     first.stop();
     await retryOpen(second, name, 2n);
+    same(await get(second, keyFor(4000)), contents(42), 'abort recovered the strict row');
     same(await get(second, keyFor(3999)), contents(41), 'abort recovered the strict batch');
     await settle(second, 'aborted rewrite never republished');
     same(await get(second, keyFor(3999)), contents(41), 'republished run retained the strict batch');
@@ -999,9 +1120,10 @@ export async function workLaw() {
 export async function readings() {
   const store = worker(), reopened = worker();
   const samples = 128;
-  // `between` is the caller's maintenance after a commit, outside the timing: up to
-  // eight calls, the sustained rate's, so the logs stay under what an open may replay.
-  const between = async () => { for (let call = 0; call < 8 && await store.call('maintain'); call++); };
+  // `between` is maintenance after a commit, outside the timing: the caller's calls until
+  // nothing is owed, which clears the worker's debt, so no commit here waits behind one.
+  // What a write waits behind a debt is the fill's reading.
+  const between = async () => { while (await store.call('maintain')); };
   async function sample(call, after = () => {}) {
     const times = [];
     for (let i = 0; i < samples; i++) {
@@ -1041,6 +1163,42 @@ export async function readings() {
     await reopened.call('close');
     return {samples, strictRow, strictBatch, point, window, openMs, churn};
   } finally { store.stop(); reopened.stop(); }
+}
+
+// A reading, not a check: an empty store filled by strict batches of 100 rows, with the
+// time, each batch's wait and the bytes on disk. With `caller`, one batch at a time and,
+// on a busy reply, a maintenance request until the commit is taken, which is what a
+// worker that pays no debt asks of its caller. Without, every batch is posted at once and
+// a batch's wait is the time between the reply before it and its own.
+export async function fill(rows, caller) {
+  const store = worker();
+  try {
+    await open(store, `fill-${rows}-${caller ? 'caller' : 'paced'}`);
+    const waits = [], put = at => store.send('commit', {bytes: batch(edits(at, 100, contents(23))), strict: true});
+    let busy = 0, last = performance.now();
+    const taken = reply => {
+      if (!reply.ok && reply.refusal.kind !== 'Busy') throw Error(`fill refused: ${reply.refusal.kind}`);
+      if (!reply.ok) return busy++, false;
+      const now = performance.now();
+      waits.push(now - last);
+      last = now;
+      return true;
+    };
+    const started = last;
+    if (caller) {
+      for (let at = 0; at < rows; at += 100) while (!taken(await put(at))) await store.call('maintain');
+    } else {
+      await Promise.all(Array.from({length: rows / 100}, (_, i) => put(i * 100).then(taken)));
+    }
+    const ms = performance.now() - started;
+    const {disk} = await store.call('space');
+    const settled = await settle(store, 'a filled store never settled', 100000);
+    const total = performance.now() - started;
+    await store.call('close');
+    waits.sort((a, b) => a - b);
+    const at = p => waits[Math.ceil(waits.length * p) - 1];
+    return {rows, busy, ms, settledMs: total, settle: settled.steps - 1, disk: Number(disk), wait: {p50: at(.5), p95: at(.95), max: at(1)}};
+  } finally { store.stop(); }
 }
 
 // A reading, not a check: the platform's read alone, 4 MiB taken a unit a call and a span

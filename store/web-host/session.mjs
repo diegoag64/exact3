@@ -11,7 +11,7 @@ function uint(value, max = absent) {
   if (typeof value !== 'bigint' || value < 0n || value > max) throw TypeError('expected an unsigned store integer');
   return value;
 }
-export function serve(scope, makeFiles = fileSystem, imports = fileImports) {
+export function serve(scope, makeFiles = fileSystem, imports = fileImports, waits = data => data?.op === 'commit') {
   const directory = makeFiles(scope);
   let files, wasm, handle, rows, remaining, preparation, read;
   const view = (ptr, count) => new Uint8Array(wasm.memory.buffer, ptr >>> 0, count >>> 0);
@@ -166,27 +166,51 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports) {
     return [];
   }
 
-  let queue = Promise.resolve();
-  scope.onmessage = ({data}) => {
+  async function answer(data) {
     const id = data?.id;
-    queue = queue.then(async () => {
-      let refused = true;
-      try {
-        const value = await dispatch(data);
-        scope.postMessage({id, ok: true, value, ...(preparation && {preparation})}, transfers(value));
-        refused = preparation !== undefined;
-      } catch (error) {
-        scope.postMessage({id, ok: false, refusal: refusal(error)});
-      }
-      preparation = undefined;
-      // The allowance is read again before the next request when this one met a refusal,
-      // which may be the quota's, and after another reply but an accepted commit's once
-      // the last read is `stale`, off the next request's path.
-      const now = performance.now();
-      if (!files || !(refused || (data?.op !== 'commit' && now - read >= stale))) return;
-      read = now;
-      const fresh = files.refresh().catch(() => {});
-      if (refused) await fresh;
-    });
+    let refused = true;
+    try {
+      const value = await dispatch(data);
+      scope.postMessage({id, ok: true, value, ...(preparation && {preparation})}, transfers(value));
+      refused = preparation !== undefined;
+    } catch (error) {
+      scope.postMessage({id, ok: false, refusal: refusal(error)});
+    }
+    preparation = undefined;
+    // The allowance is read again before the next request when this one met a refusal,
+    // which may be the quota's, and after another reply but an accepted commit's once
+    // the last read is `stale`, off the next request's path.
+    const now = performance.now();
+    if (!files || !(refused || (data?.op !== 'commit' && now - read >= stale))) return;
+    read = now;
+    const fresh = files.refresh().catch(() => {});
+    if (refused) await fresh;
+  }
+
+  // The debt (LLP 1172.026.004 §5). After a reply, while the module says its commits owe
+  // maintenance, the worker makes maintenance calls of its own, each with its pool step,
+  // whose refusal the next reply carries. Only a request that `waits` stays behind them,
+  // and with none waiting the worker lets a posted message arrive between two calls, so
+  // any other request waits for one call.
+  const waiting = [], turn = new MessageChannel();
+  const arrivals = () => new Promise(resolve => {
+    turn.port1.onmessage = resolve;
+    turn.port2.postMessage(0);
+  });
+  let serving = false;
+  async function pump() {
+    serving = true;
+    while (true) {
+      if (files && wasm.debt(handle) && (!waiting.length || waits(waiting[0]))) {
+        if (!wasm.maintain(handle)) served();
+        if (!waiting.length) await arrivals();
+      } else if (waiting.length) await answer(waiting.shift());
+      else break;
+    }
+    serving = false;
+  }
+  scope.onmessage = ({data}) => {
+    waiting.push(data);
+    if (!serving) pump();
   };
 }

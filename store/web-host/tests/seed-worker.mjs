@@ -122,6 +122,9 @@ function imports(files, view) {
     };
   }
   const counted = Object.fromEntries(Object.entries(host).map(([name, call]) => [name, (...args) => {
+    if (name === 'write') wrote += args[3];
+    // A pool step is a truncate, or a unit written at a pool file's start.
+    if (name === 'truncate' || (name === 'write' && args[1] === 0n && args[3] === 4096)) steps++;
     if (counts) counts.calls[name] = (counts.calls[name] ?? 0) + 1;
     // A pool file's unit, written at its start: a hand-out.
     if (counts && name === 'write' && args[1] === 0n && args[3] === 4096) counts.units = (counts.units ?? 0) + 1;
@@ -146,8 +149,23 @@ WebAssembly.instantiateStreaming = async (response, {host}) => {
     return visit(...args);
   };
   const product = await instantiate(response, {host});
-  if (defect !== 'batch-views' && defect !== 'batch-views-missing') return product;
   const wasm = product.instance.exports;
+  if (defect === 'none' || defect?.startsWith('debt')) {
+    // The module's calls in order, each with the bytes it wrote and its pool steps: `c` a
+    // commit, `m` a maintenance call and `g` a get. A seeded module says no debt is owed, or says one
+    // is owed until maintenance owes nothing.
+    const logged = (letter, call) => (...args) => {
+      wrote = steps = 0;
+      const tag = call(...args);
+      if (letter === 'm') more = !tag && new BigUint64Array(wasm.memory.buffer, wasm.details(args[0]), 1)[0] !== 0n;
+      pace?.push([letter, wrote, steps]);
+      return tag;
+    };
+    return {instance: {exports: {...wasm, commit: logged('c', wasm.commit), maintain: logged('m', wasm.maintain),
+      get: logged('g', wasm.get),
+      debt: session => owes = defect === 'debt-none' ? 0 : defect === 'debt-all' && more ? 1 : wasm.debt(session)}}};
+  }
+  if (defect !== 'batch-views' && defect !== 'batch-views-missing') return product;
   return {instance: {exports: {...wasm, get_many(session) {
     const tag = wasm.get_many(session);
     if (tag) return tag;
@@ -163,6 +181,17 @@ WebAssembly.instantiateStreaming = async (response, {host}) => {
 };
 
 let dispatch;
+// The pace log a test asked for, the bytes the module's current call wrote and the pool
+// steps it took, whether its last maintenance call owed more and what it last said of the
+// debt.
+let pace, wrote = 0, steps = 0, more = false, owes = 0;
+// A worker that lets no message arrive between two maintenance calls of its own.
+if (defect === 'debt-no-yield') {
+  self.MessageChannel = class {
+    port1 = {};
+    port2 = {postMessage: () => queueMicrotask(() => this.port1.onmessage())};
+  };
+}
 const set = Uint8Array.prototype.set;
 Uint8Array.prototype.set = function (bytes, offset) {
   if (counts) {
@@ -191,7 +220,8 @@ serve({
     // A worker that reads again after an accepted commit's reply too.
     if (defect === 'quota-commit' && commit && reply.ok && performance.now() - readAt >= 1000) current.refresh();
   },
-}, makeFiles, imports);
+// A seeded worker makes every request wait for the debt.
+}, makeFiles, imports, ...(defect === 'debt-reads-wait' ? [() => true] : []));
 
 self.onmessage = async event => {
   const {data} = event;
@@ -202,6 +232,10 @@ self.onmessage = async event => {
   } else if (data.op === 'clock') {
     clock = (clock ?? now()) + data.add;
     self.postMessage({id: data.id, ok: true, value: null});
+  } else if (data.op === 'pace') {
+    // Answers the log since the last asking and whether the debt is still being paid.
+    self.postMessage({id: data.id, ok: true, value: {log: pace ?? [], owed: owes !== 0}});
+    pace = [];
   } else if (data.op === 'reads') {
     // Answers the counts since the last asking, and takes the number of commits to come.
     self.postMessage({id: data.id, ok: true, value: {...reads, ...(data.held && {allowance: current.info.allowance})}});
@@ -259,6 +293,7 @@ self.onmessage = async event => {
   } else {
     if (data.count) counts = {calls: {}, copies: 0, bytes: 0, readBytes: 0};
     if (data.op === 'commit') commits.add(data.id);
+    if (data.op === 'get') pace?.push(['a', 0]);
     dispatch(event);
   }
 };

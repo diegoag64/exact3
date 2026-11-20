@@ -141,28 +141,43 @@ def read_operations(directory, calls):
     return pair(markers, events)
 
 
+# The file calls the worker makes for no request: its own maintenance, after a reply.
+OWN = "worker"
+
+
 def pair(markers, events):
-    request, begin, naming = None, None, {}
+    """Pairs the worker's markers into file calls and names each by its request.
+
+    The page marks a request before it posts it and a reply when it arrives. The worker
+    marks its file calls and each reply as it posts it, so its markers are in the order
+    it worked. A file call between a request's marker and its `posted` is that request's,
+    or maintenance the worker owed before it served the request. One after `posted` is
+    the worker's own. The page's markers fall anywhere among the worker's.
+    """
+    request, posted, begin, naming = None, True, None, {}
     operations, replies = [], {}
     for call, (kind, *event) in zip(markers, events, strict=True):
         key = tuple(event[:2])
-        if kind == "request" and request is None and begin is None and not naming:
-            request = event[0]
-        elif kind == "begin" and request is not None and begin is None and key not in naming:
+        if kind == "request" and request is None:
+            request, posted = event[0], False
+        elif kind == "posted" and not posted and begin is None and not naming:
+            posted = True
+        elif kind == "begin" and begin is None and key not in naming:
             if event[0] in NAMING:
                 naming[key] = (call, event)
             else:
                 begin = (call, event)
         elif kind == "end" and (begin and tuple(begin[1][:2]) == key or begin is None and key in naming):
             start, (name, file, *args) = naming.pop(key) if begin is None else begin
-            operations.append(Operation(request, name, file, start.exit, call.enter, tuple(args), event[2]))
+            label = OWN if posted else request
+            operations.append(Operation(label, name, file, start.exit, call.enter, tuple(args), event[2]))
             begin = None
-        elif kind == "reply" and request == event[0] and begin is None and not naming and event[1]:
+        elif kind == "reply" and request == event[0] and posted and event[1]:
             replies[request] = call.enter
             request = None
         else:
             raise ValueError(f"unexpected worker marker {kind} {event}, in {request}")
-    if request is not None or not operations or "close-recovered" not in replies:
+    if request is not None or begin is not None or naming or not operations or "close-recovered" not in replies:
         raise ValueError("worker script did not reach the final close")
     return operations, replies
 

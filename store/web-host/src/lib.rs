@@ -1,6 +1,8 @@
 //! The worker's wire interface to LLP 1172.026.004.
 
 #[cfg(any(target_arch = "wasm32", test))]
+mod debt;
+#[cfg(any(target_arch = "wasm32", test))]
 mod packet;
 #[cfg(any(target_arch = "wasm32", test))]
 mod pool;

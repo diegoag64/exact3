@@ -5,7 +5,7 @@ import unittest
 
 from calibration_check import Entry, Write, failures, names
 from calibration_crash import rewrite
-from calibration_trace import Call, Operation, backing_files, pair
+from calibration_trace import OWN, Call, Operation, backing_files, pair
 
 
 PATH = "profile/Default/File System/000/t/00/00000002"
@@ -91,8 +91,8 @@ class NamesMadeTogether(unittest.TestCase):
         ["request", "first-open"], ["begin", "create", 2], ["begin", "create", 3],
         ["end", "create", 3, 0], ["end", "create", 2, 0],
         ["begin", "len", 2, None, None], ["end", "len", 2, 0],
-        ["begin", "len", 3, None, None], ["end", "len", 3, 0], ["reply", "first-open", True],
-        ["request", "close-recovered"], ["reply", "close-recovered", True],
+        ["begin", "len", 3, None, None], ["end", "len", 3, 0], ["posted"], ["reply", "first-open", True],
+        ["request", "close-recovered"], ["posted"], ["reply", "close-recovered", True],
     ]
 
     def read(self, events):
@@ -111,9 +111,24 @@ class NamesMadeTogether(unittest.TestCase):
         files = backing_files(self.calls(), operations)
         self.assertEqual({file: opening.paths for file, opening in files.items()}, {2: (PATH,), 3: (self.OTHER,)})
 
+    def test_a_file_call_after_a_reply_is_the_workers_own(self):
+        events = self.EVENTS
+        own = [["begin", "len", 2, None, None], ["end", "len", 2, 0]]
+        # The worker's call after it posted, before and after the page marked the reply and
+        # around the next request's marker, which the page makes while the worker works.
+        # A call still under way at the next request's marker is counted with that request.
+        for at, split, label in [(10, 2, OWN), (11, 2, OWN), (11, 1, "close-recovered")]:
+            late = events[:at] + own[:split] + events[at:at + 1] + own[split:] + events[at + 1:]
+            operations, replies = self.read(late)
+            self.assertEqual([op.request for op in operations], ["first-open"] * 4 + [label])
+            self.assertEqual(list(replies), ["first-open", "close-recovered"])
+
     def test_markers_out_of_shape_are_refused(self):
         events = self.EVENTS
         for wrong in [
+            events[:9] + events[10:],                          # a reply the worker never posted
+            events[:10] + [events[9]] + events[10:],           # a reply posted twice
+            events + [["begin", "len", 2, None, None]],        # a file call that never ended
             events[:2] + [events[1]] + events[2:],            # a name begun twice
             events[:3] + [events[5]] + events[3:5] + events[6:],  # a file call while a name is being made
             events[:6] + [events[7], events[6]] + events[8:],  # a file call inside a file call
