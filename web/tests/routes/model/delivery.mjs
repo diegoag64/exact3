@@ -7,32 +7,42 @@ import awaited from './delivery-awaited.json';
 const previous = name => readFileSync(new URL(`./ffdc3387/route-${name}.js`, import.meta.url), 'utf8');
 const priorSession = previous('session'), priorCommit = previous('commit'), priorReceipt = previous('receipt');
 const priorFocus = previous('focus');
-const table = tabs => `routes nav
+const table = (tabs, orders) => `routes nav
   ${tabs ? 'tab ' : ''}home "/"
-    a "/a"
-    b "/b"
-    x "/x"
-    y "/y"
+${(orders ? ['a','b','c','r','x','y','z'] : ['a','b','x','y']).map(name => `    ${name} "/${name}"`).join('\n')}
 ${tabs ? '  tab other "/other"\n' : ''}`;
 const action = (id, body) => ({id, body});
-function fixture(tabs, actions) {
+function fixture(tabs, actions, orders = false) {
   const edits = Array.from({length: 10}, (_, i) => action('edit' + (i+1), 'count = ' + (i+1)));
-  return table(tabs) + 'component Walk\n  state count = 0\n  state saved = nav\n' +
+  const stack = 'text `${visit.tab}|${visit.id}|${visit.url}` testId="router-visit"\n';
+  return table(tabs, orders) + 'component Walk\n  state count = 0\n  state saved = nav\n' +
     [...actions, ...edits].map(({id, body}, i) => `  action apply${i}\n    ${body}\n`).join('') +
     '  view\n    main\n      text top(nav).url testId="top"\n      text `${top(nav).id}` testId="visit"\n      text `${count}` testId="count"\n' +
-    [...actions, ...edits].map(({id}, i) => `      button press=apply${i} testId="${id}"\n        text "${id}"\n`).join('');
+    [...actions, ...edits].map(({id}, i) => `      button press=apply${i} testId="${id}"\n        text "${id}"\n`).join('') +
+    (orders ? '      link href="/x#details" testId="fragment-link"\n        text "Details"\n'
+      + '      text "Details" id="details" testId="details"\n'
+      + '      text "function routeGates(){ function turn(body){" testId="marker"\n'
+      + '      text top(nav).tab testId="router-tab"\n'
+      + (tabs ? '      for tab in nav.tabs key=tab.name\n        for visit in tab.stack key=visit.id\n          '
+        : '      for visit in stack(nav) key=visit.id\n        ') + stack : '');
 }
 const pushes = ['a', 'b', 'x', 'y'].map(p => action('push-' + p, `nav = push(nav, "/${p}")`));
 const saved = [action('save', 'saved = nav'), action('saved', 'nav = saved'),
   action('saved-push', 'nav = push(saved, "/a")'), action('saved-replace', 'nav = replace(saved, "/a")')];
 const shared = [...pushes, ...saved, action('go-a', 'nav = go(nav, "/a")'), action('go-home', 'nav = go(nav, "/")'),
   action('open-home', 'nav = open(nav, "/")'), action('replace-x', 'nav = replace(nav, "/x")')];
+const ordered = [...shared, action('push-c', 'nav = push(nav, "/c")'), action('push-z', 'nav = push(nav, "/z")'),
+  action('push-r', 'nav = push(nav, "/r")'), action('replace-r', 'nav = replace(nav, "/r")'),
+  action('back', 'nav = back(nav)'), action('back-twice', 'nav = back(back(nav))')];
 export const deliveryFixtures = {
   scalar: fixture(false, shared),
   tabs: fixture(true, [...shared, action('back', 'nav = back(nav)'),
     action('home', 'nav = select(nav, "home")'), action('other', 'nav = select(nav, "other")')]),
   // A saved-router store is the only operation that can select release traversal here.
   saved: fixture(true, [...pushes, ...saved.filter(a => a.id !== 'saved')]),
+  'order-tabs': fixture(true, [...ordered, action('home', 'nav = select(nav, "home")'),
+    action('other', 'nav = select(nav, "other")')], true),
+  'order-scalar': fixture(false, ordered.filter(a => !a.id.startsWith('back')), true),
 };
 
 function select(source, key, enabled) {

@@ -92,15 +92,16 @@ function contract(rows, form) {
     ...(expanded ? ['      for t in nav.tabs key=t.name', '        for e in t.stack key=e.id', '          column navigationKey=`${e.id}`', '            text e.name'] : ['      text top(nav).name']),
     ''].join('\n');
 }
-function prepare(work) {
+function prepare(work, selection) {
   const manifest = readFileSync(join(here, '../history-app.json'));
-  for (const { rows, form, id } of fixtures.values()) {
+  for (const { rows, form, id } of selection === 'orders' ? [] : fixtures.values()) {
     const app = join(work, id);
     mkdirSync(app);
     writeFileSync(join(app, 'app.json'), manifest);
     writeFileSync(join(app, 'app.contract'), contract(rows, form));
   }
   for (const [id, source] of Object.entries(deliveryFixtures)) {
+    if ((selection === 'orders') !== id.startsWith('order-')) continue;
     const app = join(work, 'delivery-' + id);
     mkdirSync(app);
     writeFileSync(join(app, 'app.json'), manifest);
@@ -113,7 +114,7 @@ function publication(work, rows, form) {
   return site(join(work, fixtures.get(JSON.stringify([rows, form])).id, 'site'));
 }
 
-function site(out, prepareScript, variant = '') {
+export function site(out, prepareScript, variant = '') {
   const key = out + variant;
   if (!sites.has(key)) {
     const table = JSON.parse(readFileSync(join(out, 'routes.json'))), scripts = new Map(), compiled = new Map();
@@ -136,7 +137,7 @@ function site(out, prepareScript, variant = '') {
   return sites.get(key);
 }
 
-class Pane extends Node {
+export class Pane extends Node {
   get isConnected() { return true; }
   closest() { for (let n = this; n; n = n.parentElement) if (n.inert || n.getAttribute('inert') !== null || n.getAttribute('hidden') !== null) return n; return null; }
   getClientRects() { return this.closest() ? [] : [{}]; }
@@ -623,7 +624,8 @@ async function compare(work) {
 
 if (import.meta.main) {
   const [, , step, work] = process.argv;
-  if (step === '--prepare') prepare(work);
+  if (step === '--prepare') prepare(work, 'existing');
+  else if (step === '--prepare-orders') prepare(work, 'orders');
   else if (step === '--compare') {
     await delivery((id, profile, variant, script) => emitted(site(join(work, 'delivery-' + id, profile), script, variant), false, null, true));
     await compare(work);

@@ -133,6 +133,7 @@ function cachePage(path, offset) {
 
 const cases = {
   single: () => probe.submit(probe.at(3), 'A'),
+  'already-current': () => probe.submit(probe.at(4), 'A'),
   distinct: () => { probe.submit(probe.at(3), 'A'); probe.submit(probe.at(2), 'B'); },
   'three-distinct': () => {
     probe.submit(probe.at(3), 'A'); probe.submit(probe.at(2), 'B'); probe.submit(probe.at(1), 'C');
@@ -220,6 +221,13 @@ async function traces(browser, engine) {
       await page.evaluate(exercise, stale);
       const trace = await record(events, name);
       assert.ok(trace.length, name + ' produced an observed event');
+      if (name === 'already-current') {
+        assert.equal(trace.filter(([kind]) => kind === 'currententrychange').length, 0);
+        for (const phase of ['committed', 'finished']) {
+          assert.ok(trace.some(([kind, label, , path]) => kind === phase && label === 'A' && path === '/d'),
+            engine + ' settles ' + phase + ' without a new entry');
+        }
+      }
     });
     if (!available) {
       console.log(JSON.stringify({engine, unavailable:'Navigation API is absent'}));
