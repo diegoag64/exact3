@@ -10,7 +10,7 @@ fn bar_publication() {
     let built = exact_static_web::build(&exact_static_web::Build {
         app,
         out: out.clone(),
-        development: false,
+        development: std::env::var_os("EXACT_BAR_DEVELOPMENT").is_some(),
         fragment: None,
     });
     assert_eq!(built.exit_code, 0, "{:?}", built.findings);

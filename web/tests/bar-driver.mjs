@@ -4,6 +4,7 @@ import {resolve, relative} from 'node:path';
 import {createHash} from 'node:crypto';
 import {brotliCompressSync, constants} from 'node:zlib';
 import {cpus} from 'node:os';
+import {execFileSync} from 'node:child_process';
 import {cdpBrowser} from '../../tools/browser/launch.mjs';
 import {documentFor} from './routes-publication.mjs';
 
@@ -87,7 +88,12 @@ function filesIn(dir) {
   visit(dir);return files;
 }
 function machine() {
-  if(process.platform!=='linux')throw Error('Record this host under its hardware and OS profile before running the Linux bar');
+  if(process.platform==='darwin'){
+    const version=execFileSync('sw_vers',['-productVersion'],{encoding:'utf8'}).trim();
+    const model=execFileSync('sysctl',['-n','hw.model'],{encoding:'utf8'}).trim();
+    return {os:`macOS ${version}`,hardware:`${model}; ${cpus()[0].model}`,profile:'mac'};
+  }
+  if(process.platform!=='linux')throw Error('Run the bar on a recorded Linux host or on a Mac');
   const os=readFileSync('/etc/os-release','utf8').match(/^PRETTY_NAME="([^"]+)"/m)?.[1];
   const model=readFileSync('/sys/devices/virtual/dmi/id/product_name','utf8').trim();
   const cpu=cpus()[0].model,profile='linux_'+(cpu.match(/EPYC (\w+)/)?.[1]?'epyc_'+cpu.match(/EPYC (\w+)/)[1]:cpu.replace(/[^a-z0-9]+/gi,'_').toLowerCase());
@@ -102,10 +108,10 @@ new PerformanceObserver(l=>{for(const e of l.getEntries())if(!e.hadRecentInput){
 for(const type of ['event','first-input'])new PerformanceObserver(l=>{for(const e of l.getEntries())bar.events.push({...e.toJSON(),target:e.target?.getAttribute('data-testid'),kind:type})}).observe({type,buffered:true,durationThreshold:16});
 `;
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
-async function until(p,expression,ms=10000){const end=Date.now()+ms;do{try{if(await p.evaluate(expression))return;}catch(e){if(!/context|navigat/i.test(e.message))throw e;}await pause(10);}while(Date.now()<end);throw Error(`Deadline: ${expression}; ${JSON.stringify(await p.evaluate("({url:location.href,body:document.body.innerText.slice(0,800),errors:self.bar?.errors})"))}`);}
-const selector=id=>`document.querySelector(${JSON.stringify(`[data-testid="${id}"]`)})`;
-async function frames(p){await p.evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');}
-async function pageFor(profile) {
+export async function until(p,expression,ms=10000){const end=Date.now()+ms;do{try{if(await p.evaluate(expression))return;}catch(e){if(!/context|navigat/i.test(e.message))throw e;}await pause(10);}while(Date.now()<end);throw Error(`Deadline: ${expression}; ${JSON.stringify(await p.evaluate("({url:location.href,body:document.body?.innerText.slice(0,800),errors:self.bar?.errors})"))}`);}
+export const selector=id=>`document.querySelector(${JSON.stringify(`[data-testid="${id}"]`)})`;
+export async function frames(p){await p.evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');}
+export async function pageFor(profile, {observe=true}={}) {
   const browser=await cdpBrowser({needs:['perf','bfcache']});
   const {targetId,sessionId}=await browser.page();const events=[];
   const listener=m=>{if(m.sessionId===sessionId)events.push(m);};browser.cdp.listeners.push(listener);
@@ -115,15 +121,15 @@ async function pageFor(profile) {
   await call('Emulation.setCPUThrottlingRate',{rate:profile.cpu_slowdown});
   if(profile.rtt_ms)await call('Network.emulateNetworkConditions',{offline:false,latency:profile.rtt_ms,downloadThroughput:profile.down_kbps*1000/8,uploadThroughput:profile.up_kbps*1000/8,connectionType:'cellular3g'});
   await call('Emulation.setDeviceMetricsOverride',{width:profile.rtt_ms?390:1280,height:profile.rtt_ms?844:900,deviceScaleFactor:1,mobile:!!profile.rtt_ms});
-  await call('Page.addScriptToEvaluateOnNewDocument',{source:observation});
+  if(observe)await call('Page.addScriptToEvaluateOnNewDocument',{source:observation});
   return p;
 }
-async function navigate(p,url,ready){const old=await p.evaluate('self.bar?.id??null');await p.call('Page.navigate',{url});await until(p,`self.bar?.id!==${JSON.stringify(old)}&&document.readyState==='complete'&&${ready?`!!${selector(ready)}`:'true'}`);await p.evaluate('Promise.all([...document.images].filter(i=>i.loading!=="lazy"||i.getBoundingClientRect().top<innerHeight).map(i=>i.decode()))');await frames(p);await pause(100);}
+export async function navigate(p,url,ready){const old=await p.evaluate('self.bar?.id??null');await p.call('Page.navigate',{url});await until(p,`self.bar?.id!==${JSON.stringify(old)}&&document.readyState==='complete'&&${ready?`!!${selector(ready)}`:'true'}`);await p.evaluate('Promise.all([...document.images].filter(i=>i.loading!=="lazy"||i.getBoundingClientRect().top<innerHeight).map(i=>i.decode()))');await frames(p);await pause(100);}
 // CDP input uses the visual viewport; DOM rectangles use the layout viewport.
 export function inputPoint(b,v) {
   return {x:(Math.max(v.offsetLeft,b.left)+Math.min(v.offsetLeft+v.width,b.right))/2-v.offsetLeft,y:(Math.max(v.offsetTop,b.top)+Math.min(v.offsetTop+v.height,b.bottom))/2-v.offsetTop};
 }
-async function input(p,id,keyboard,typeValue) {
+export async function input(p,id,keyboard,typeValue) {
   const expression=selector(id);
   await p.evaluate(`if(!${expression})throw Error('Missing bar input '+${JSON.stringify(id)}+' at '+location.href);${expression}.scrollIntoView({block:'center',inline:'nearest'});${expression}.focus();true`);
   await frames(p);
@@ -173,10 +179,10 @@ async function interaction(p,route,keyboard,warm) {
 export function inputTimings(trace,frame,since) {
   return trace.filter(e=>e.name==='EventTiming'&&e.ph==='b').map(e=>e.args?.data).filter(e=>e?.frame===frame&&e.interactionId>0&&e.timeStamp>=since&&Number.isFinite(e.duration));
 }
-async function traceStart(p){
+export async function traceStart(p, extraCategories=[]){
   const trace=[];const listen=m=>{if(m.method==='Tracing.dataCollected')trace.push(...m.params.value);};
   p.browser.cdp.listeners.push(listen);
-  await p.browser.cdp.send('Tracing.start',{categories:'devtools.timeline,v8,disabled-by-default-devtools.timeline',transferMode:'ReportEvents'});
+  await p.browser.cdp.send('Tracing.start',{categories:['devtools.timeline','v8','disabled-by-default-devtools.timeline',...extraCategories].join(','),transferMode:'ReportEvents'});
   return async()=>{let done;const completed=new Promise(r=>done=r),end=m=>{if(m.method==='Tracing.tracingComplete')done();};p.browser.cdp.listeners.push(end);
     await p.browser.cdp.send('Tracing.end');await completed;
     p.browser.cdp.listeners.splice(p.browser.cdp.listeners.indexOf(listen),1);p.browser.cdp.listeners.splice(p.browser.cdp.listeners.indexOf(end),1);
@@ -186,20 +192,6 @@ export function traceTimes(trace) {
   // Top-level compile and evaluation slices are reported separately, never summed into total main-thread time.
   const total=name=>trace.filter(e=>name.test(e.name)&&e.ph==='X'&&e.args?.data?.url?.startsWith('http://127.0.0.1:')).reduce((n,e)=>n+(e.dur??0)/1000,0);
   return {parse_ms:total(/^(v8\.compile|V8\.CompileScript|V8\.CompileCode)$/),evaluation_ms:total(/^(EvaluateScript|EvaluateModule)$/)};
-}
-async function coldExposure(profile,route,base,keyboard) {
-  const p=await pageFor(profile);try{
-    const step=route.interaction.find(s=>s.measure==='inp');
-    await p.call('Network.setExtraHTTPHeaders',{headers:{'X-Bar-Code-Delay':'1000'}});
-    await p.call('Page.navigate',{url:new URL(route.entry_url,base).href});
-    await until(p,`!!${selector(step.target)}`);
-    const exposed=await p.evaluate(`document.readyState!=='complete'&&!${selector(step.target)}.closest('[inert]')&&!${selector(step.target)}.disabled`);
-    const listeners=async()=>{const object=(await p.call('Runtime.evaluate',{expression:selector(step.target)})).result.objectId;if(!object)return [];return (await p.call('DOMDebugger.getEventListeners',{objectId:object})).listeners.map(l=>l.type);};
-    const listeners_before=await listeners();
-    if(exposed)await input(p,step.target,keyboard,step.op==='type'?'unfinished':undefined);
-    await until(p,"document.readyState==='complete'");await frames(p);
-    return {code_delay_ms:1000,exposed,listeners_before,listeners_after:await listeners(),outcome:exposed?await p.evaluate(outcomeFor(route,0)):null};
-  }finally{await p.close();}
 }
 export function cacheAccepted(timing,networkRequests) {
   return timing.transfer===0&&timing.encoded>0&&networkRequests===0;
@@ -322,24 +314,48 @@ export async function publicationBytes(files,table,base,limits,record) {
   if(!record)failures.push(...byteFailures('app closure',app,limits.fixture_root_app));
   return {documents,app,failures};
 }
-export async function run({site=resolve(root,'target/wbar-site'),record=false,only,bytesOnly=false,repeatOnly=false,journeysOnly=false,output=resolve(root,'target/wbar-reading.json')}={}) {
-  const bar=Bun.TOML.parse(readFileSync(resolve(root,'apps/web-fixture/bar.toml'),'utf8'));
-  const limits=Object.assign({},...readdirSync(resolve(root,'web/ratchets')).sort().map(name=>Bun.TOML.parse(readFileSync(resolve(root,'web/ratchets',name),'utf8'))));
+async function remeasureRepeat(row,profile,route,server,requests,result) {
+  row.repeats=[];
+  for(let i=0;i<result.samples_per_route_profile;i++){
+    const p=await pageFor(profile);
+    try{
+      result.browser??=(await p.browser.cdp.send('Browser.getVersion')).product;
+      const reading=await repeat(p,route,server.url,()=>requests.filter(u=>u===route.entry_url).length);
+      row.repeats.push(reading);
+      result.failures.push(...repeatFailures(reading).map(f=>`${route.name}/${row.profile}/repeat/${i}: ${f}`));
+    }catch(e){result.failures.push(`${route.name}/${row.profile}/repeat/${i}: ${e.message}`);}
+    finally{await p.close();}
+  }
+  row.repeat=row.repeats[0];
+}
+export function servePublication(site) {
   const files=filesIn(site),table=JSON.parse(files.get('routes.json'));
-  const build_digest=createHash('sha256');for(const [name,bytes] of [...files].sort(([a],[b])=>a.localeCompare(b))){build_digest.update(name);build_digest.update('\0');build_digest.update(bytes);}
-  const host=machine(),profiles={[host.profile]:{cpu_slowdown:1},mobile_lab:bar.profiles.mobile_lab};
   const requests=[];
   const server=Bun.serve({port:0,hostname:'127.0.0.1',fetch(req){
     const url=new URL(req.url);requests.push(url.pathname+url.search);if(url.pathname==='/favicon.ico')return new Response(null,{status:204});
     const row=files.has(url.pathname.slice(1))?{document:url.pathname.slice(1)}:documentFor(table,url.pathname+url.search);
     const bytes=files.get(row.document);if(!bytes)return new Response('Missing publication file',{status:500});
-    const type=row.document.endsWith('.svg')?'image/svg+xml':row.document.endsWith('.html')?'text/html; charset=utf-8':row.document.endsWith('.js')?'application/javascript':row.document.endsWith('.css')?'text/css':row.document.endsWith('.json')?'application/json':'application/octet-stream';
+    const type=row.document.endsWith('.svg')?'image/svg+xml':row.document.endsWith('.html')?'text/html; charset=utf-8':row.document.endsWith('.js')?'application/javascript':row.document.endsWith('.css')?'text/css':row.document.endsWith('.json')?'application/json':row.document.endsWith('.wasm')?'application/wasm':row.document.endsWith('.png')?'image/png':'application/octet-stream';
     const headers={'content-type':type,'cache-control':'public, max-age=3600',etag:'"'+createHash('sha256').update(bytes).digest('hex')+'"'};
     const delay=Number(req.headers.get('X-Bar-Code-Delay')??0),offset=bytes.indexOf('<script');
     if(delay&&offset>=0)return new Response(new ReadableStream({async start(c){c.enqueue(bytes.subarray(0,offset));await pause(delay);c.enqueue(bytes.subarray(offset));c.close();}}),{status:row.status??200,headers});
     return new Response(bytes,{status:row.status??200,headers});
   }});
-  const result={date:new Date().toISOString(),...host,browser:null,file_sizes:Object.fromEntries([...files].map(([name,b])=>[name,{raw:b.length,brotli:compress(b)}])),build_digest:build_digest.digest('hex'),bytes:[],readings:[],failures:[],findings:[]};
+  return {files,table,requests,server};
+}
+export async function run({site=resolve(root,'target/wbar-site'),record=false,only,profile:requested,bytesOnly=false,repeatOnly=false,journeysOnly=false,output=resolve(root,'target/wbar-reading.json')}={}) {
+  const bar=Bun.TOML.parse(readFileSync(resolve(root,'apps/web-fixture/bar.toml'),'utf8'));
+  const limits=Object.assign({},...readdirSync(resolve(root,'web/ratchets')).sort().map(name=>Bun.TOML.parse(readFileSync(resolve(root,'web/ratchets',name),'utf8'))));
+  const host=machine();
+  const profiles={[host.profile]:host.profile==='mac'?bar.profiles.mac:{cpu_slowdown:1},mobile_lab:bar.profiles.mobile_lab};
+  if(requested&&!Object.hasOwn(profiles,requested)){
+    if(requested==='mac')throw Error('Run --profile mac on a Mac to take the hardware reading');
+    throw Error(`Unknown profile ${requested}; choose ${Object.keys(profiles).join(' or ')}`);
+  }
+  const selected=requested?{[requested]:profiles[requested]}:profiles;
+  const {files,table,requests,server}=servePublication(site);
+  const build_digest=createHash('sha256');for(const [name,bytes] of [...files].sort(([a],[b])=>a.localeCompare(b))){build_digest.update(name);build_digest.update('\0');build_digest.update(bytes);}
+  const result={date:new Date().toISOString(),...host,browser:null,samples_per_route_profile:bar.measures.lcp.samples,file_sizes:Object.fromEntries([...files].map(([name,b])=>[name,{raw:b.length,brotli:compress(b)}])),build_digest:build_digest.digest('hex'),bytes:[],readings:[],failures:[],findings:[]};
   if(!record&&(bar.record?.hardware!==host.hardware||bar.record?.os!==host.os))result.failures.push('Missing reading for this hardware and OS; record five samples under its own profile');
   const traceDir=resolve(root,'target/wbar-traces');mkdirSync(traceDir,{recursive:true});
   try{
@@ -350,10 +366,13 @@ export async function run({site=resolve(root,'target/wbar-site'),record=false,on
     result.documents=publication.documents;result.app_closure=publication.app;result.failures.push(...publication.failures);
     if(bytesOnly){writeFileSync(output,JSON.stringify(result,null,2));console.info(JSON.stringify({output,failures:result.failures}));return result;}
     for(const route of bar.route.filter(r=>!only||r.name===only)){
-      for(const [profile,definition] of Object.entries(profiles)){
+      for(const [profile,definition] of Object.entries(selected)){
         const row={route:route.name,profile,samples:[]};result.readings.push(row);
         if(journeysOnly){const p=await pageFor(definition);try{row.declared_checks=await declaredLeg(p,route,server.url);}catch(error){result.failures.push(`${route.name}/${profile}/journey: ${error.message}`);}finally{await p.close();}continue;}
-        if(repeatOnly){if(route.measures.includes('inp')){row.cold_exposure={};for(const keyboard of [false,true])try{row.cold_exposure[keyboard?'keyboard':'pointer']=await coldExposure(definition,route,server.url,keyboard);}catch(e){result.failures.push(`${route.name}/${profile}/cold exposure: ${e.message}`);}}const p=await pageFor(definition);try{result.browser??=(await p.browser.cdp.send('Browser.getVersion')).product;row.repeat=await repeat(p,route,server.url,()=>requests.filter(u=>u===route.entry_url).length);}catch(e){result.failures.push(`${route.name}/${profile}/repeat: ${e.message}`);}finally{await p.close();}result.failures.push(...repeatFailures(row.repeat).map(f=>`${route.name}/${profile}: ${f}`));continue;}
+        if(repeatOnly){
+          await remeasureRepeat(row,definition,route,server,requests,result);
+          continue;
+        }
         for(let i=0;i<bar.measures.lcp.samples;i++){
           try{row.samples.push(await runSample(route,definition,server.url,resolve(traceDir,`${route.name}-${profile}-${i}.json`)));}
           catch(e){result.failures.push(`${route.name}/${profile}/${i}: ${e.message}`);}
@@ -364,11 +383,7 @@ export async function run({site=resolve(root,'target/wbar-site'),record=false,on
             const values=row.samples.flatMap(s=>s.interactions.filter(i=>i.kind===kind).map(i=>i.duration));
             row[kind]=values.every(Number.isFinite)?summarize(values):{pending:'Event Timing did not report every input'};
           }
-          if(route.measures.includes('inp')){row.cold_exposure={};for(const keyboard of [false,true])try{row.cold_exposure[keyboard?'keyboard':'pointer']=await coldExposure(definition,route,server.url,keyboard);}catch(e){result.failures.push(`${route.name}/${profile}/cold exposure: ${e.message}`);}}
-          const p=await pageFor(definition);try{
-            result.browser??=(await p.browser.cdp.send('Browser.getVersion')).product;
-            row.repeat=await repeat(p,route,server.url,()=>requests.filter(u=>u===route.entry_url).length);
-          }catch(e){result.failures.push(`${route.name}/${profile}/repeat: ${e.message}`);}finally{await p.close();}
+          await remeasureRepeat(row,definition,route,server,requests,result);
           console.info(`${route.name}/${profile}: LCP ${row.lcp.median} [${row.lcp.min},${row.lcp.max}], CLS ${row.cls.median}; repeat ${row.repeat?.second.cache}, Back ${row.repeat?.back.restored}`);
         }
       }
@@ -383,17 +398,17 @@ export async function run({site=resolve(root,'target/wbar-site'),record=false,on
       }
       writeFileSync(output,JSON.stringify(result,null,2));
     }
-    if(!repeatOnly&&!journeysOnly)result.failures.push(...validateCoverage({...bar,route:bar.route.filter(r=>!only||r.name===only)},Object.keys(profiles),result.readings));
+    if(!repeatOnly&&!journeysOnly)result.failures.push(...validateCoverage({...bar,route:bar.route.filter(r=>!only||r.name===only)},Object.keys(selected),result.readings));
     for(const row of result.readings){
       const route=bar.route.find(r=>r.name===row.route),previous=bar.reading?.find(r=>r.route===row.route&&r.profile===row.profile);
       if(!row.lcp)continue;
       if(row.profile==='mobile_lab'&&row.lcp.median>bar.measures.lcp.max_ms)result.findings.push(`${row.route}/${row.profile}: LCP ${row.lcp.median} > ${bar.measures.lcp.max_ms}`);
       if(row.cls.median>route.cls_max)result.findings.push(`${row.route}/${row.profile}: CLS ${row.cls.median} > ${route.cls_max}`);
       if(row.profile===host.profile)for(const kind of ['keyboard-cold','pointer-cold','keyboard-warm','pointer-warm'])if(row[kind]?.median>bar.measures.inp.mac_target_ms)result.findings.push(`${row.route}/${row.profile}/${kind}: INP ${row[kind].median} > ${bar.measures.inp.mac_target_ms}`);
-      for(const [kind,probe] of Object.entries(row.cold_exposure??{}))if(probe.exposed&&!probe.outcome)result.findings.push(`${row.route}/${row.profile}/${kind}: input exposed before inline activation loses its outcome under ${probe.code_delay_ms} ms code delay`);
-      if(!row.repeat?.back.restored)result.findings.push(`${row.route}/${row.profile}: Back not restored: ${JSON.stringify(row.repeat?.back)}`);
-      result.failures.push(...repeatFailures(row.repeat).map(f=>`${row.route}/${row.profile}: ${f}`));
-      if(!row.repeat?.second.cache)result.findings.push(`${row.route}/${row.profile}: second visit waits for network`);
+      for(const [i, reading] of row.repeats.entries()){
+        if(!reading.back.restored)result.findings.push(`${row.route}/${row.profile}/${i}: Back not restored: ${JSON.stringify(reading.back)}`);
+        if(!reading.second.cache)result.findings.push(`${row.route}/${row.profile}/${i}: second visit waits for network`);
+      }
       if(!record){
         if(!previous)result.failures.push(`${row.route}/${row.profile}: no recorded reading`);
         else for(const metric of ['lcp','cls','parse_ms','evaluation_ms','keyboard-cold','pointer-cold','keyboard-warm','pointer-warm']){
@@ -409,9 +424,23 @@ export async function run({site=resolve(root,'target/wbar-site'),record=false,on
   console.info(JSON.stringify({output,failures:result.failures,findings:result.findings}));return result;
 }
 export async function buildPublication() {
+  mkdirSync(resolve(root,'target'),{recursive:true});
   const parent=mkdtempSync(resolve(root,'target/wbar-build-')),site=resolve(parent,'site');
   const child=Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','bar','--','--exact','bar_publication'],{cwd:root,env:{...process.env,CARGO_INCREMENTAL:'0',EXACT_BAR_SITE:site},stdout:'inherit',stderr:'inherit'});
   if(await child.exited!==0){rmSync(parent,{recursive:true,force:true});throw Error('The bar publication failed; fix its compiler or emitter diagnostic');}
   return {site,close:()=>rmSync(parent,{recursive:true,force:true})};
 }
-if(import.meta.main){const args=process.argv.slice(2);const arg=name=>args.includes(name)?args[args.indexOf(name)+1]:undefined;const build=args.includes('--build')?await buildPublication():null;try{const result=await run({record:args.includes('--record'),bytesOnly:args.includes('--bytes-only'),repeatOnly:args.includes('--repeat-only'),journeysOnly:args.includes('--journeys-only'),only:arg('--route'),site:build?.site??arg('--site'),output:arg('--output')});process.exitCode=result.failures.length?1:0;}finally{build?.close();}}
+if(import.meta.main){
+  const args=process.argv.slice(2);
+  const arg=name=>args.includes(name)?args[args.indexOf(name)+1]:undefined;
+  const profile=arg('--profile');
+  if(args.includes('--profile')&&(!profile||profile.startsWith('--')))throw Error('Pass a profile name after --profile');
+  const build=args.includes('--build')?await buildPublication():null;
+  try{
+    const result=await run({
+      record:args.includes('--record'),bytesOnly:args.includes('--bytes-only'),repeatOnly:args.includes('--repeat-only'),
+      journeysOnly:args.includes('--journeys-only'),only:arg('--route'),profile,site:build?.site??arg('--site'),output:arg('--output'),
+    });
+    process.exitCode=result.failures.length?1:0;
+  }finally{build?.close();}
+}

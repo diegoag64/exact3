@@ -3,6 +3,15 @@ import {readFileSync} from 'node:fs';
 import {measureBytes, checkReading, codeBytes, codeRequestsFail, summarize, validateCoverage, inputTimings, traceTimes, inputPoint, cacheAccepted, repeatFailures, closureFiles} from './bar-driver.mjs';
 
 const bar = () => Bun.TOML.parse(readFileSync('apps/web-fixture/bar.toml', 'utf8'));
+test('the recorded bar has a complete set of repeat and Back samples', () => {
+  const definition = bar();
+  const profiles = definition.measures.lcp.profiles.filter(profile => profile !== 'phone');
+  for (const route of definition.route) for (const profile of profiles) {
+    const row = definition.reading.find(row => row.route === route.name && row.profile === profile);
+    expect(row?.repeat.http_cache, `${route.name}/${profile} HTTP cache`).toHaveLength(definition.measures.lcp.samples);
+    expect(row?.repeat.bfcache, `${route.name}/${profile} Back`).toHaveLength(definition.measures.lcp.samples);
+  }
+});
 test('bar counts inline script, all eager assets and one-byte growth through its acceptance path', () => {
   const html = Buffer.from('<script>0</script>');
   const files = new Map([['index.html', html], ['eager.js', Buffer.from('let x=1')], ['style.css', Buffer.from('a{}')], ['state.json', Buffer.from('{}')], ['support.wasm', Buffer.from([0,97,115,109])]]);
