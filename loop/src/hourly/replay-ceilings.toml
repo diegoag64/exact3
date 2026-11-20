@@ -38,6 +38,7 @@ grow = [
   [1, "The standalone build-record check builds the CLI it drives in the shared build directory."],
   [1, "The cold-entry browser subset installs its pinned browser dependencies in the shared build directory."],
   [1, "The long-session browser journey builds its two publications in the shared build directory."],
+  [1, "The app-data hourly library check prepares the evaluator and builds its Rust publications in the shared build directory."],
 ]
 
 [measured_seconds]

@@ -1,6 +1,7 @@
 """Exercise the CLI and bootstrap against an origin that serves real TLS."""
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import signal
 import socket
 import threading
 from ssl import SSLEOFError
@@ -78,6 +79,50 @@ def hosted(s, tls=True):
 
 def bootstrap(s, url, *args):
     return command(BINS / "exact-bootstrap", s.app, url, s.cache, "--", *args, env=s.env)
+
+
+def refused_after_deadline(s, folder):
+    real = shutil.which("curl")
+    downloader, finished = (Path(folder) / name for name in ("curl", "curl-finished"))
+    downloader.write_text(f"#!{sys.executable}\n" + f"""
+import os, signal, subprocess, sys
+from pathlib import Path
+parent = os.getppid()
+status = subprocess.run([{real!r}, *sys.argv[1:]]).returncode
+if parent == 1 or os.getppid() != parent:
+    sys.exit(status)
+os.kill(parent, signal.SIGSTOP)
+marker = Path({str(finished)!r})
+staged = marker.with_suffix(".tmp")
+staged.write_text(f"{{os.getpid()}} {{status}}")
+staged.replace(marker)
+sys.exit(status)
+""")
+    downloader.chmod(0o700)
+    env = dict(s.env, PATH=folder + os.pathsep + s.env["PATH"], EXACT_TOOLCHAIN_FETCH_TIMEOUT_MS="1000")
+    argv = [BINS / "exact", "update", "--json"]
+    with subprocess.Popen(argv, cwd=s.app, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as client:
+        try:
+            until = time.monotonic() + 10
+            while not finished.exists():
+                assert client.poll() is None and time.monotonic() < until, "curl did not stop the client"
+                time.sleep(0.01)
+            pid, status = finished.read_text().split()
+            assert status == "7", f"curl reported {status} for the refused connection"
+            while subprocess.run(["ps", "-o", "stat=", "-p", pid], capture_output=True, text=True).stdout.strip()[:1] not in ("", "Z"):
+                assert time.monotonic() < until, "curl did not exit"
+                time.sleep(0.01)
+            time.sleep(1)  # Let the operation deadline expire while its caller is stopped.
+        finally:
+            if client.poll() is None:
+                client.send_signal(signal.SIGCONT)
+            try:
+                stdout, stderr = client.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                client.kill()
+                client.communicate()
+                raise
+    refused(subprocess.CompletedProcess(argv, client.returncode, stdout, stderr), "toolchain.origin-connection")
 
 
 class HttpsOrigin(unittest.TestCase):
@@ -236,8 +281,10 @@ os.execv({real!r}, [{real!r}, *sys.argv[1:]])
                     port.bind(("127.0.0.1", 0))
                     location = f"https://127.0.0.1:{port.getsockname()[1]}/stream"
                     s.env["EXACT_TOOLCHAIN_ORIGIN"] = location
+                    s.env.pop("EXACT_TOOLCHAIN_FETCH_TIMEOUT_MS", None)
                     refused(s.update(), "toolchain.origin-connection")
                     refused(bootstrap(s, location, "update"), "toolchain.origin-connection")
+                    refused_after_deadline(s, folder)
                     assert keep() == before
                     s.env["EXACT_TOOLCHAIN_ORIGIN"] = server.url
                 faults = (

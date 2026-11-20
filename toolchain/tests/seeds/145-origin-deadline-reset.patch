@@ -23,10 +23,10 @@
 +        let captured = deadline.run(&object, move || {
              let mut body = Vec::new();
              let mut code = Vec::new();
-@@ -325,5 +326,5 @@
+@@ -327,5 +328,5 @@
+             if bytes.len() as u64 > limit {
+                 return Err(too_big());
              }
-         };
--        let status = match self.deadline.wait(&object, &mut child) {
-+        let status = match deadline.wait(&object, &mut child) {
-             Ok(status) => status,
-             Err(error) => {
+-            let status = self.deadline.wait(&object, &mut child)?;
++            let status = deadline.wait(&object, &mut child)?;
+             Ok((bytes, code, status))

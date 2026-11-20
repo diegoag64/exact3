@@ -258,6 +258,13 @@ impl<'a> Download<'a> {
         let named = |code, message| refuse(code, format!("{}: {message}", path.display()));
         let object = path.to_string_lossy();
         let timeout = || Deadline::expired(&object);
+        let connection_failed = |code| matches!(code, Some(5..=7));
+        let connection = || {
+            named(
+                "toolchain.origin-connection",
+                "make the configured origin reachable and retry",
+            )
+        };
         let too_big = || {
             refuse(
                 bounds,
@@ -306,27 +313,34 @@ impl<'a> Download<'a> {
             }
             Ok((body, code))
         });
-        let (bytes, code) = match captured {
-            Ok((bytes, code)) if bytes.len() as u64 <= limit => (bytes, code),
-            Ok(_) => {
-                cancel(child);
+        let captured = captured.map_err(|error| {
+            if error.code == "toolchain.io" {
+                named(
+                    "toolchain.origin-truncated",
+                    "retry with an origin serving the complete object",
+                )
+            } else {
+                error
+            }
+        });
+        let completed = captured.and_then(|(bytes, code)| {
+            if bytes.len() as u64 > limit {
                 return Err(too_big());
             }
+            let status = self.deadline.wait(&object, &mut child)?;
+            Ok((bytes, code, status))
+        });
+        let (bytes, code, status) = match completed {
+            Ok(result) => result,
             Err(error) => {
-                cancel(child);
-                return Err(if error.code == "toolchain.io" {
-                    named(
-                        "toolchain.origin-truncated",
-                        "retry with an origin serving the complete object",
-                    )
+                // A descheduled caller can miss curl's exit before its own deadline.
+                let error = if error.code == "toolchain.origin-timeout"
+                    && matches!(child.try_wait(), Ok(Some(status)) if connection_failed(status.code()))
+                {
+                    connection()
                 } else {
                     error
-                });
-            }
-        };
-        let status = match self.deadline.wait(&object, &mut child) {
-            Ok(status) => status,
-            Err(error) => {
+                };
                 cancel(child);
                 return Err(error);
             }
@@ -350,10 +364,7 @@ impl<'a> Download<'a> {
                 "configure a valid HTTPS origin URL",
             )),
             Some(28) => Err(timeout()),
-            Some(5..=7) => Err(named(
-                "toolchain.origin-connection",
-                "make the configured origin reachable and retry",
-            )),
+            code if connection_failed(code) => Err(connection()),
             Some(18 | 52 | 55 | 56) => Err(named(
                 "toolchain.origin-truncated",
                 "retry with an origin serving the complete object",

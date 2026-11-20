@@ -3,7 +3,7 @@ import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
 import {cdpBrowser} from '../../tools/browser/launch.mjs';
-import {fixtureReady} from './support/browser.mjs';
+import {fixtureDeadlineMs,fixtureReady} from './support/browser.mjs';
 let temp,browser,server,html,streaming=false,holdActivation=false,releaseActivation;
 function once(s,from,to){if(s.split(from).length!==2)throw Error('viewport seed needs exactly one anchor: '+from);return s.replace(from,to);}
 beforeAll(async()=>{
@@ -518,13 +518,30 @@ globalThis.matchMedia = query => {
  return list;
 };`;
 
-async function setPointer(send, value, native) {
- await send('Emulation.setEmulatedMedia', {features:[{name:'pointer',value}]});
- // Some Chromium builds only emulate a subset of features via setEmulatedMedia.
- if (native !== null) await send('Emulation.setTouchEmulationEnabled', {enabled:value === 'coarse'});
+const touchEmulation = (send, enabled) => send('Emulation.setTouchEmulationEnabled', {enabled});
+
+async function changeTouch(page, send, enabled) {
+ await page.evaluate(() => {
+  globalThis.pointerSettled = false;
+  const coarse = (globalThis.pointerOracle ?? matchMedia.bind(globalThis))('(pointer: coarse)');
+  coarse.addEventListener('change', () => {
+   requestAnimationFrame(() => requestAnimationFrame(() => { globalThis.pointerSettled = true; }));
+  }, {once:true});
+ });
+ await touchEmulation(send, enabled);
+ await page.waitForFunction(() => globalThis.pointerSettled, null, {timeout:fixtureDeadlineMs});
+ // Disabling touch restores the browser's own primary pointer.
+ const matches = await page.evaluate(values => {
+  const oracle = globalThis.pointerOracle ?? matchMedia.bind(globalThis);
+  return values.filter(value => oracle('(pointer: '+value+')').matches);
+ }, pointerValues);
+ expect(matches).toHaveLength(1);
+ const [value] = matches;
+ expect(enabled ? ['coarse'] : ['fine','none']).toContain(value);
+ return value;
 }
 
-async function pointerAcceptance(host, native, seed = s => s, variants = ['pointer','pointer-eight','pointer-style','pointer-compare'], headed = false) {
+async function pointerAcceptance(host, native, seed = s => s, variants = ['pointer','pointer-eight','pointer-style','pointer-compare']) {
  const readings = [];
  for (const variant of variants) for (const development of [false, true]) for (const routes of ['', '-two']) {
   const name = variant + (development ? '-dev' : '') + routes;
@@ -541,7 +558,7 @@ async function pointerAcceptance(host, native, seed = s => s, variants = ['point
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     await page.addInitScript(pointerProbe);
-    await setPointer(send, start, native);
+    if (start === 'coarse') await touchEmulation(send, true);
     const oracle = () => page.evaluate(values => values.filter(value => pointerOracle('(pointer: '+value+')').matches), pointerValues);
     const checkStyle = async value => {
      expect(await oracle()).toEqual([value]);
@@ -558,7 +575,7 @@ async function pointerAcceptance(host, native, seed = s => s, variants = ['point
     holdActivation = streaming;
     try {
      await send('Page.navigate',{url:server.url.href});
-     await page.getByTestId('pointer-style').waitFor({timeout:3000});
+     await page.getByTestId('pointer-style').waitFor({timeout:fixtureDeadlineMs});
      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
      await checkStyle(start);
      if (!onlyStyle) expect(await text()).toEqual(Array(count).fill(shown('fine')));
@@ -566,17 +583,15 @@ async function pointerAcceptance(host, native, seed = s => s, variants = ['point
      releaseActivation?.();
      holdActivation = streaming = false;
     }
-    await page.waitForLoadState('load',{timeout:3000});
+    await page.waitForLoadState('load',{timeout:fixtureDeadlineMs});
     if (!onlyStyle) expect(await text()).toEqual(Array(count).fill(shown(start)));
-    const target = start !== 'coarse' ? 'coarse' : headed ? native : 'none';
     const reading = () => page.evaluate(() => {
      const {turns, viewportSamples:samples} = document.body.turnWork ?? {};
      return {turns,samples};
     });
     const before = await reading();
     const started = performance.now();
-    await setPointer(send,target,native);
-    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const target = await changeTouch(page,send,start !== 'coarse');
     await checkStyle(target);
     if (!onlyStyle) expect(await text()).toEqual(Array(count).fill(shown(target)));
     if (compared) expect(await page.getByTestId('pointer-answer').textContent()).toBe('Unrecorded');
@@ -600,8 +615,7 @@ async function pointerAcceptance(host, native, seed = s => s, variants = ['point
       pointerOracle('(pointer: coarse)').addEventListener('change', () =>
        document.body.dispatchEvent(new Event('exact-retire')), {once:true});
      });
-     await setPointer(send,target==='coarse'?'none':'coarse',native);
-     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+     await changeTouch(page,send,target !== 'coarse');
      expect((await page.evaluate(() => pointerWork.removals)).sort()).toEqual(queries);
      expect(await text()).toEqual(Array(count).fill(shown(target)));
      expect(await reading()).toEqual(prior);
@@ -626,7 +640,7 @@ test('primary pointer CSS holds before activation and the live value changes onc
  const headed = process.env.EXACT_POINTER_HEADED === '1';
  for (const [native, options] of [['fine',headed?{headless:false,needs:['perf']}:{}], ['none',noPrimaryPointer]]) {
   const host = await suiteBrowser('chromium',options);
-  try { await pointerAcceptance(host,native,undefined,undefined,headed&&native==='fine'); }
+  try { await pointerAcceptance(host,native); }
   finally { await host.close(); }
  }
 },60000);
@@ -666,14 +680,15 @@ test('a refused pointer observation leaves the rendered state intact', async () 
    const page = await context.newPage(), cdp = await context.newCDPSession(page);
    const send = (method, params) => cdp.send(method, params);
    try {
-    await setPointer(send,'coarse','none');
+    await touchEmulation(send,true);
     await page.goto(server.url.href);
     const rendered = () => page.getByTestId('pointer').textContent();
     expect(await rendered()).toBe('coarse');
     expect(await page.getByTestId('pointer-result').textContent()).toBe('50');
-    await setPointer(send,'none','none');
-    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    expect(await page.evaluate(() => matchMedia('(pointer: none)').matches)).toBe(true);
+    const arm = page.getByTestId('pointer-arm');
+    await arm.click();
+    expect(await arm.isDisabled()).toBe(true);
+    await changeTouch(page,send,false);
     expect(await rendered()).toBe('coarse');
     expect(await page.getByTestId('pointer-result').textContent()).toBe('50');
    } finally { await context.close(); }

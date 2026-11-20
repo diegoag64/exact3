@@ -407,8 +407,8 @@ fn viewport_publication_pointer() {
         + "      button press=remember(isCoarse) testId=\"pointer-call\"\n        text \"list.addEventListener('change',platformChanged)\"\n      text answer testId=\"pointer-answer\"\n";
     let refused = POINTER.replace(
         "  view\n",
-        "  derive division = 100 / (viewport.pointer == \"none\" ? 0 : 2)\n  view\n",
-    ) + "      text `${division}` testId=\"pointer-result\"\n";
+        "  state armed = false\n  action arm\n    armed = true\n  derive division = 100 / (armed && viewport.pointer != \"coarse\" ? 0 : 2)\n  view\n",
+    ) + "      button press=arm disabled=armed testId=\"pointer-arm\"\n        text \"Arm\"\n      text `${division}` testId=\"pointer-result\"\n";
     for development in [false, true] {
         let suffix = if development { "-dev" } else { "" };
         for (name, source) in [

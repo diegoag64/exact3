@@ -1230,6 +1230,7 @@ grow = [
   [-2, "Carry a refusal's remedy as a field the constructor leaves empty, and print that or the general one; remove an ignore file made in place whose write fails and fill one of no length; name the entry and its remedy for a part whose marker does not parse where the cache cannot be written, and say an entry that is no directory is that; 2474 counted lines, 2 fewer than the 2476 before."],
   [412, "Require a readable signer ledger, a durable backup and hourly pack qualification before signing. Share directory and bounded HTTPS reads between both clients, and include age in the old-head warning."],
   [296, "Keep staging private, bind backups and qualification to their complete inputs, retain verified heads, enforce one origin deadline, and defer retained cache markers until commit."],
+  [10, "Read a completed downloader's connection status when the caller reaches the deadline before collecting it."],
 ]
 [[piece]]
 path = "vector"

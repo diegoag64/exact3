@@ -15,5 +15,5 @@
              Ok((body, code))
 -        });
 +        })();
-         let (bytes, code) = match captured {
-             Ok((bytes, code)) if bytes.len() as u64 <= limit => (bytes, code),
+         let captured = captured.map_err(|error| {
+             if error.code == "toolchain.io" {
