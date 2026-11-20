@@ -315,16 +315,44 @@ fn resident_catalogue_requires_registered_drawers() -> Result<()> {
     let contract =
         fs::read_to_string(fixture.join("app.contract")).map_err(|error| error.to_string())?;
     let plan = source.join("app.contract");
-    let anchor = "surface=broken()";
-    assert_eq!(contract.matches(anchor).count(), 1);
-    fs::write(&plan, contract.replace(anchor, "surface=unregistered()"))
-        .map_err(|error| error.to_string())?;
+    fs::write(&plan, &contract).map_err(|error| error.to_string())?;
+    let data = source.join("data/src/lib.rs");
+    let valid_data = fs::read_to_string(&data).map_err(|error| error.to_string())?;
+    fs::write(
+        &data,
+        format!("{valid_data}\ncompile_error!(\"seeded drawer build refusal\");\n"),
+    )
+    .map_err(|error| error.to_string())?;
+    let failed_build = folder.join("failed-build");
+    let refusal = Resident::launch("failed-drawer-build", &failed_build, &source)
+        .err()
+        .expect("the seeded Rust error must refuse the publication")
+        .to_string();
+    assert!(
+        refusal.contains("the data crate did not build")
+            && refusal.contains("error: seeded drawer build refusal"),
+        "{refusal}"
+    );
+    assert!(!failed_build.join("Hello.app").exists());
+    fs::write(&data, valid_data).map_err(|error| error.to_string())?;
+
+    let mut missing = contract.clone();
+    for (anchor, replacement) in [
+        ("surface=rectangle(", "surface=missingRect("),
+        ("surface=broken()", "surface=unregistered()"),
+    ] {
+        assert_eq!(missing.matches(anchor).count(), 1);
+        missing = missing.replace(anchor, replacement);
+    }
+    fs::write(&plan, missing).map_err(|error| error.to_string())?;
     let refusal = Resident::launch("missing-drawer", &folder.join("missing"), &source)
         .err()
         .expect("a real data module without the named drawer must be refused")
         .to_string();
     assert!(
-        refusal.contains("unregistered") && refusal.contains("canvas_surfaces"),
+        refusal.contains("missingRect")
+            && refusal.contains("unregistered")
+            && refusal.contains("canvas_surfaces"),
         "{refusal}"
     );
     assert!(!folder.join("missing/Hello.app").exists());

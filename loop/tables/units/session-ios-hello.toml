@@ -1,6 +1,8 @@
 check = "cargo test -p exact-session-ios --lib -- --ignored --exact resident_tests::caltrain::resident_hello_starts_no_carrier"
 exclusive = ["simulator"]
 prebuilt = ["cache:apple-resident"]
+unavailable_exit = 77
+
 gate = false
 platform = "macos"
 package = "exact-session-ios"

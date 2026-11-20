@@ -1,55 +1,12 @@
 use super::*;
 use serde_json::json;
-use std::{
-    cell::RefCell,
-    collections::BTreeMap,
-    io::Write,
-    rc::Rc,
-    time::{Duration, Instant},
-};
-
-pub(super) fn take_with_hourly_wait<T>(
-    mut take: impl FnMut() -> Result<T, TakeError>,
-) -> Result<T, TakeError> {
-    const UNAVAILABLE: i32 = 77;
-    let Some(seconds) = std::env::var_os("EXACT_IOS_POOL_WAIT_SECONDS") else {
-        return take();
-    };
-    let seconds = seconds
-        .to_str()
-        .and_then(|seconds| seconds.parse::<u64>().ok())
-        .filter(|seconds| *seconds > 0)
-        .ok_or("EXACT_IOS_POOL_WAIT_SECONDS must be a positive integer")?;
-    let result = wait_for_slot(Duration::from_secs(seconds), take);
-    if let Err(TakeError::Occupied(message)) = &result {
-        let _ = writeln!(
-            std::io::stderr().lock(),
-            "simulator unavailable after {seconds} s (exit {UNAVAILABLE}): {message}"
-        );
-        std::process::exit(UNAVAILABLE);
-    }
-    result
-}
-
-fn wait_for_slot<T>(
-    wait: Duration,
-    mut take: impl FnMut() -> Result<T, TakeError>,
-) -> Result<T, TakeError> {
-    let started = Instant::now();
-    loop {
-        let result = take();
-        let remaining = wait.saturating_sub(started.elapsed());
-        if !matches!(result, Err(TakeError::Occupied(_))) || remaining.is_zero() {
-            return result;
-        }
-        std::thread::sleep(remaining.min(Duration::from_secs(1)));
-    }
-}
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 #[derive(Default)]
 struct World {
     devices: BTreeMap<String, Value>,
     effects: Vec<Vec<String>>,
+    boot_failures: usize,
     containers: BTreeMap<String, PathBuf>,
     clipboards: BTreeMap<String, String>,
 }
@@ -95,6 +52,13 @@ impl Simctl for Fake {
             }
             "pbcopy" => {
                 w.clipboards.remove(a[1]);
+            }
+            "bootstatus" if w.boot_failures > 0 => {
+                w.boot_failures -= 1;
+                return Err(format!(
+                    "simulator bootstatus {} exceeded its deadline",
+                    a[1]
+                ));
             }
             "bootstatus" | "erase" | "uninstall" | "keychain" => {}
             _ => panic!("undeclared fake command {a:?}"),
@@ -149,6 +113,135 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.root);
     }
+}
+
+#[test]
+fn seeded_boot_wait_does_not_hold_the_pool_lock_or_reuse_the_failed_device() {
+    let f = Fixture::new("boot-timeout");
+    f.pool.sim.0.borrow_mut().boot_failures = 1;
+    let (mut row, mut claim) = f
+        .pool
+        .take(
+            Holder::current("booting", Path::new("fixture")).unwrap(),
+            "host.app",
+            1,
+            false,
+            |stage| {
+                if stage == "simulator bootstatus" {
+                    let file = File::open(f.pool.root.join("lock")).unwrap();
+                    assert!(file.try_lock().is_ok(), "bootstatus holds the pool lock");
+                    drop(file);
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+    assert_eq!(f.effects("create"), 2, "one fresh retry only");
+    assert_eq!(f.effects("shutdown"), 1);
+    assert_eq!(f.effects("delete"), 1);
+    assert_eq!(f.effects("bootstatus"), 2);
+    f.pool.release(&mut row, &mut claim, 3).unwrap();
+}
+
+#[test]
+fn seeded_second_boot_timeout_names_the_failed_device() {
+    let f = Fixture::new("second-timeout");
+    f.pool.sim.0.borrow_mut().boot_failures = 2;
+    let error = f
+        .pool
+        .take(
+            Holder::current("booting", Path::new("fixture")).unwrap(),
+            "host.app",
+            1,
+            false,
+            |_| Ok(()),
+        )
+        .err()
+        .unwrap();
+    let world = f.pool.sim.0.borrow();
+    let attempts: Vec<_> = world
+        .effects
+        .iter()
+        .filter(|a| a[0] == "bootstatus")
+        .collect();
+    assert_eq!(attempts.len(), 2);
+    assert_ne!(attempts[0][1], attempts[1][1]);
+    let error = String::from(error);
+    assert!(
+        error.contains("bootstatus") && error.contains(&attempts[1][1]),
+        "{error}"
+    );
+    assert_eq!(world.devices.len(), 1, "only the foreign device remains");
+}
+
+#[test]
+fn a_pending_create_and_an_active_boot_count_toward_the_cap() {
+    let f = Fixture::new("pending");
+    let mut keeper = None;
+    let (_, _claim) = f.pool.take(
+        Holder::current("pending", Path::new("fixture")).unwrap(),
+        "host.app",
+        1,
+        false,
+        |stage| {
+            if stage == "simulator create" {
+                keeper = Some(f.take("other", 2));
+            }
+            if stage == "simulator create" || stage == "simulator bootstatus" {
+                let leases = f.pool.registry.list().unwrap();
+                let held = leases.iter().find(|lease| lease.holder.session == "pending").unwrap();
+                assert_eq!(held.resource.contains(":pending:"), stage == "simulator create");
+                let third = f.pool.take(
+                    Holder::current("third", Path::new("fixture")).unwrap(),
+                    "third.app",
+                    3,
+                    false,
+                    |_| Ok(()),
+                );
+                assert!(matches!(third, Err(TakeError::Occupied { message, .. }) if
+                    message.contains("held by session pending") && message.contains("held by session other")));
+            }
+            Ok(())
+        },
+    ).unwrap();
+    assert_eq!(f.effects("create"), 2);
+}
+
+#[test]
+fn a_stuck_record_lock_names_the_holder() {
+    let f = Fixture::new("record-lock");
+    let _lock = f.pool.lock("seeded-holder").unwrap();
+    let error = f
+        .pool
+        .lock_until("waiter", Duration::from_millis(30))
+        .unwrap_err();
+    assert!(
+        error.contains("lock held by seeded-holder (pid") && error.contains("30ms"),
+        "{error}"
+    );
+}
+
+#[test]
+fn abort_during_a_fresh_boot_releases_the_claim_and_creation_record() {
+    let f = Fixture::new("abort");
+    let result = f.pool.take(
+        Holder::current("aborted", Path::new("fixture")).unwrap(),
+        "host.app",
+        1,
+        false,
+        |stage| {
+            if stage == "simulator bootstatus" {
+                Err("aborted by caller".into())
+            } else {
+                Ok(())
+            }
+        },
+    );
+    assert!(matches!(result, Err(TakeError::Failed(message)) if message == "aborted by caller"));
+    assert!(f.pool.registry.list().unwrap().is_empty());
+    assert!(f.pool.rows().unwrap().is_empty());
+    assert_eq!(f.effects("create"), 1);
+    assert_eq!(f.effects("delete"), 1);
 }
 
 #[test]
@@ -243,7 +336,11 @@ fn seeded_duplicate_session_and_unbounded_pool_are_refused() {
         )
     };
     let error = wait_for_slot(Duration::ZERO, &take).err().unwrap();
-    let TakeError::Occupied(error) = error else {
+    let TakeError::Occupied {
+        message: error,
+        foreign: false,
+    } = error
+    else {
         panic!("live holders must be reported as unavailable: {error:?}");
     };
     assert!(
@@ -254,6 +351,60 @@ fn seeded_duplicate_session_and_unbounded_pool_are_refused() {
     let (reused, _claim) = wait_for_slot(Duration::ZERO, take).unwrap();
     assert_eq!(reused.id, second.id);
     assert_eq!(f.effects("create"), LIMIT);
+}
+
+#[test]
+fn waiting_retries_a_foreign_holder_but_refuses_its_own_holders() {
+    let mut attempts = 0;
+    let taken = wait_for_slot(Duration::from_millis(10), || {
+        attempts += 1;
+        if attempts == 1 {
+            Err(TakeError::Occupied {
+                message: "foreign holder".into(),
+                foreign: true,
+            })
+        } else {
+            Ok("released slot")
+        }
+    });
+    assert_eq!(taken.unwrap(), "released slot");
+    assert_eq!(attempts, 2);
+
+    let mut attempts = 0;
+    let blocked = wait_for_slot(Duration::from_secs(1), || {
+        attempts += 1;
+        Err::<(), _>(TakeError::Occupied {
+            message: "own holders".into(),
+            foreign: false,
+        })
+    });
+    assert!(matches!(
+        blocked,
+        Err(TakeError::Occupied { foreign: false, .. })
+    ));
+    assert_eq!(attempts, 1);
+}
+
+#[test]
+fn a_disposable_waiter_can_take_the_slot_released_by_a_cached_device() {
+    let f = Fixture::new("disposable-after-release");
+    let (_keeper, _kc) = f.take("keeper", 1);
+    let (mut cached, mut cached_claim) = f.take("cached", 2);
+    f.pool.release(&mut cached, &mut cached_claim, 3).unwrap();
+    let (mut fresh, mut claim) = f
+        .pool
+        .take(
+            Holder::current("fresh", Path::new("fixture")).unwrap(),
+            "fresh.app",
+            4,
+            true,
+            |_| Ok(()),
+        )
+        .unwrap();
+    assert_ne!(fresh.id, cached.id);
+    assert_eq!(f.effects("delete"), 1);
+    f.pool.release(&mut fresh, &mut claim, 5).unwrap();
+    assert_eq!(f.effects("delete"), 2);
 }
 
 #[test]

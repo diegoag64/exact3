@@ -552,7 +552,10 @@ grow = [
   [88, "Preserve single admission diagnostics and keep an Image opening pending until its posted Canvas draw is presented."],
   [208, "Shape Canvas text at min-content using the shared line breaker, preserve the covered UIKit viewport, and read Home geometry and paint in development."],
   [11, "Share catalogue publication with the hourly check that restores a private store snapshot."],
+  [161, "Bound simulator commands, reap stopped waits, and retry a boot once on a fresh device."],
+  [37, "Build the Canvas archive in hourly row scratch and stage only the Cargo-reported product."],
   [604, "Bind archive keys to Rust libraries and resolved inputs, verify Cargo records and entry identity, and hand off private catalogues within one run."],
+  [10, "Keep simulator fixtures unwind-safe while remembering bundles for a fresh restart."],
 ]
 # +21 buys shared Swift source/debug/object remapping and a strict generated-path ledger; Rust catalogue paths use the release wrapper.
 # +318 buys the accessibility presenter, linked only by use: Accessibility.swift and its
@@ -1291,6 +1294,8 @@ grow = [
   [27, "Select replay only for an iOS launch whose plan has an app carrier."],
   [-17, "Use the shared request comparison to validate iOS replacement."],
   [-6, "Use manifest validation from resident preflight."],
+  [177, "Use registry claims for in-flight simulator operations and bound the pool record lock."],
+  [53, "Wait for foreign simulator holders in the hourly tier and reclaim an idle slot for a disposable open."],
 ]
 # +10: shared launch entry and launched design revision.
 

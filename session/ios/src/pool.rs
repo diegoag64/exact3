@@ -1,20 +1,23 @@
 //! Only durable creation intents and the machine registry authorize device operations.
-use exact_apple_tool::build::Product;
-use exact_session_host::lease::{now_ms, Claim, Holder, Registry};
+use exact_apple_tool::{build::Product, simulator};
+use exact_session_host::lease::{now_ms, Claim, Holder, Lease, Registry};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, File, OpenOptions, TryLockError},
+    io::{Seek, Write},
     path::{Path, PathBuf},
+    time::{Duration, Instant, SystemTime},
 };
 
 const PREFIX: &str = "exact3-session-pool-v1-";
 const LIMIT: usize = 2;
 const IDLE_MS: u64 = 600_000;
+const LOCK_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Debug)]
 enum TakeError {
-    Occupied(String),
+    Occupied { message: String, foreign: bool },
     Failed(String),
 }
 
@@ -33,9 +36,56 @@ impl From<&str> for TakeError {
 impl From<TakeError> for String {
     fn from(error: TakeError) -> Self {
         match error {
-            TakeError::Occupied(message) | TakeError::Failed(message) => message,
+            TakeError::Occupied { message, .. } | TakeError::Failed(message) => message,
         }
     }
+}
+
+fn wait_for_slot<T>(
+    wait: Duration,
+    mut take: impl FnMut() -> Result<T, TakeError>,
+) -> Result<T, TakeError> {
+    let started = Instant::now();
+    loop {
+        let result = take();
+        let remaining = wait.saturating_sub(started.elapsed());
+        if !matches!(result, Err(TakeError::Occupied { foreign: true, .. })) || remaining.is_zero()
+        {
+            return result;
+        }
+        std::thread::sleep(remaining.min(Duration::from_secs(1)));
+    }
+}
+
+fn take_with_hourly_wait<T>(
+    mut take: impl FnMut() -> Result<T, TakeError>,
+) -> Result<T, TakeError> {
+    const UNAVAILABLE: i32 = 77;
+    const DEFAULT_WAIT_SECONDS: u64 = 60;
+    if std::env::var_os("EXACT_HOURLY_SIMULATOR").as_deref() != Some(std::ffi::OsStr::new("1")) {
+        return take();
+    }
+    let seconds = match std::env::var_os("EXACT_IOS_POOL_WAIT_SECONDS") {
+        None => DEFAULT_WAIT_SECONDS,
+        Some(seconds) => seconds
+            .to_str()
+            .and_then(|seconds| seconds.parse::<u64>().ok())
+            .filter(|seconds| *seconds > 0)
+            .ok_or("EXACT_IOS_POOL_WAIT_SECONDS must be a positive integer")?,
+    };
+    let result = wait_for_slot(Duration::from_secs(seconds), take);
+    if let Err(TakeError::Occupied {
+        message,
+        foreign: true,
+    }) = &result
+    {
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "simulator unavailable after {seconds} s (exit {UNAVAILABLE}): {message}"
+        );
+        std::process::exit(UNAVAILABLE);
+    }
+    result
 }
 
 trait Simctl {
@@ -44,15 +94,21 @@ trait Simctl {
 struct Platform;
 impl Simctl for Platform {
     fn run(&self, args: &[&str]) -> Result<String, String> {
+        if matches!(
+            args[0],
+            "list" | "create" | "boot" | "bootstatus" | "shutdown" | "delete"
+        ) {
+            return simulator::simctl(args).map_err(|error| error.to_string());
+        }
         exact_apple_tool::run(
             "xcrun",
             &exact_apple_tool::strings(&[&["simctl"], args].concat()),
         )
-        .map_err(|e| e.to_string())
+        .map_err(|error| error.to_string())
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Row {
     name: String,
     id: String,
@@ -66,7 +122,11 @@ struct Row {
 }
 impl Row {
     fn resource(&self) -> String {
-        format!("simulator:pool:{}", self.id)
+        if self.id.is_empty() {
+            format!("simulator:pool:pending:{}", self.name)
+        } else {
+            format!("simulator:pool:{}", self.id)
+        }
     }
 }
 struct Pool<B> {
@@ -85,23 +145,59 @@ impl Pool<Platform> {
         })
     }
 }
+#[derive(Debug)]
+struct RecordLock(File);
+
+impl Drop for RecordLock {
+    fn drop(&mut self) {
+        let _ = self.0.set_len(0);
+    }
+}
+
 impl<B: Simctl> Pool<B> {
-    fn lock(&self) -> Result<File, String> {
+    fn lock(&self, holder: &str) -> Result<RecordLock, String> {
+        self.lock_until(holder, LOCK_WAIT)
+    }
+    fn lock_until(&self, holder: &str, wait: Duration) -> Result<RecordLock, String> {
         fs::create_dir_all(&self.root).map_err(|e| e.to_string())?;
-        let file = OpenOptions::new()
+        let mut file = OpenOptions::new()
             .create(true)
             .truncate(false)
             .read(true)
             .write(true)
             .open(self.root.join("lock"))
             .map_err(|e| e.to_string())?;
-        file.lock().map_err(|e| e.to_string())?;
-        Ok(file)
+        let started = Instant::now();
+        loop {
+            match file.try_lock() {
+                Ok(()) => break,
+                Err(TryLockError::Error(error)) => return Err(error.to_string()),
+                Err(TryLockError::WouldBlock) if started.elapsed() < wait => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(TryLockError::WouldBlock) => {
+                    let recorded = fs::read_to_string(self.root.join("lock")).unwrap_or_default();
+                    let recorded = recorded.trim();
+                    return Err(format!(
+                        "simulator pool lock held by {} exceeded its {wait:?} wait; close that holder",
+                        if recorded.is_empty() { "an unrecorded process" } else { recorded }
+                    ));
+                }
+            }
+        }
+        writeln!(file, "{holder} (pid {})", std::process::id()).map_err(|e| e.to_string())?;
+        let end = file.stream_position().map_err(|e| e.to_string())?;
+        file.set_len(end).map_err(|e| e.to_string())?;
+        Ok(RecordLock(file))
     }
     fn path(&self, row: &Row) -> PathBuf {
         self.root.join(format!("{}.json", row.name))
     }
     fn save(&self, row: &Row) -> Result<(), String> {
+        let _lock = self.lock(&row.name)?;
+        self.write_row(row)
+    }
+    fn write_row(&self, row: &Row) -> Result<(), String> {
         let next = self.path(row).with_extension("next");
         fs::write(&next, serde_json::to_vec(row).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
@@ -201,23 +297,227 @@ impl<B: Simctl> Pool<B> {
         }
         Ok(())
     }
-    fn delete(&self, row: &Row, device: &Value) -> Result<(), String> {
-        let mut row = row.clone();
-        row.id = device["udid"]
-            .as_str()
-            .ok_or("simulator id is missing")?
-            .into();
-        let _claim = self.registry.claim(
-            &row.resource(),
-            Holder::current("pool-cleanup", &self.root)?,
-            None,
-        )?;
-        if device["state"] == "Booted" {
-            self.sim.run(&["shutdown", &row.id])?;
-        }
-        self.sim.run(&["delete", &row.id])?;
-        fs::remove_file(self.path(&row)).map_err(|e| e.to_string())
+    fn inventory(&self) -> Result<(Vec<Row>, Value, Vec<Lease>), String> {
+        let rows = {
+            let _lock = self.lock("pool inventory")?;
+            self.rows()?
+        };
+        // A registry claim protects a row while simulator commands run.
+        // Take the records before the tool's snapshot so a newer intent cannot be reaped.
+        let list = self.devices()?;
+        let leases = self.registry.list()?;
+        Ok((rows, list, leases))
     }
+
+    fn claim_row(&self, row: &Row, holder: Holder) -> Result<Option<Claim>, String> {
+        let resource = row.resource();
+        let claim = match self.registry.claim(&resource, holder.clone(), None) {
+            Ok(claim) => claim,
+            Err(error) => {
+                if self
+                    .registry
+                    .list()?
+                    .iter()
+                    .any(|l| l.resource == resource && l.alive)
+                {
+                    return Ok(None);
+                }
+                // The conflicting claim can have been released before the inventory.
+                self.registry
+                    .claim(&resource, holder, None)
+                    .map_err(|_| error)?
+            }
+        };
+        let current = {
+            let _lock = self.lock(&row.name)?;
+            self.rows()?.contains(row)
+        };
+        Ok(current.then_some(claim))
+    }
+
+    fn forget(&self, row: &Row) -> Result<(), String> {
+        let _lock = self.lock(&row.name)?;
+        fs::remove_file(self.path(row)).map_err(|e| e.to_string())
+    }
+
+    fn delete(&self, row: &Row, device: Option<&Value>) -> Result<(), String> {
+        if let Some(device) = device {
+            let id = device["udid"].as_str().ok_or("simulator id is missing")?;
+            let shutdown = if device["state"] != "Shutdown" {
+                self.sim.run(&["shutdown", id]).map(drop)
+            } else {
+                Ok(())
+            };
+            self.sim
+                .run(&["delete", id])
+                .map_err(|delete| match shutdown {
+                    Ok(()) => delete,
+                    Err(shutdown) => format!("{shutdown}; {delete}"),
+                })?;
+        }
+        self.forget(row)
+    }
+
+    fn reaping(&self, row: &Row, device: Option<&Value>) -> Result<bool, String> {
+        let holder = Holder::current("pool-cleanup", &self.root)?;
+        let Some(_claim) = self.claim_row(row, holder.clone())? else {
+            return Ok(false);
+        };
+        // A recovered creation intent is keyed by name until it acquires its device id.
+        let _device_claim = if let Some(device) = device.filter(|_| row.id.is_empty()) {
+            let id = device["udid"].as_str().ok_or("simulator id is missing")?;
+            Some(
+                self.registry
+                    .claim(&format!("simulator:pool:{id}"), holder, None)?,
+            )
+        } else {
+            None
+        };
+        self.delete(row, device)?;
+        Ok(true)
+    }
+
+    fn reserve(
+        &self,
+        holder: &Holder,
+        now: u64,
+        disposable: bool,
+        fresh: bool,
+    ) -> Result<(Row, Claim, Option<Value>, Value), TakeError> {
+        let mut started = Instant::now();
+        loop {
+            if started.elapsed() >= LOCK_WAIT {
+                return Err("simulator pool ownership kept changing; retry the open".into());
+            }
+            let (rows, list, leases) = self.inventory()?;
+            let mut free = Vec::new();
+            let mut busy = Vec::new();
+            let mut foreign = false;
+            let mut changed = false;
+            for row in &rows {
+                if let Some(lease) = leases
+                    .iter()
+                    .find(|l| l.resource == row.resource() && l.alive)
+                {
+                    busy.push(lease.contention());
+                    foreign |= lease.holder.pid != holder.pid;
+                    continue;
+                }
+                let device = self.device(row, &list)?;
+                if device.is_none() || row.disposable || Self::expired(row, now) {
+                    changed |= self.reaping(row, device)?;
+                } else {
+                    free.push((row, device.expect("present device")));
+                }
+            }
+            if changed {
+                started = Instant::now();
+                continue;
+            }
+            // Prefer a clean idle record, then prefer avoiding a boot.
+            free.sort_by_key(|(r, d)| u8::from(r.idle == 0) + 2 * u8::from(d["state"] != "Booted"));
+            if let Some((row, device)) = free.first() {
+                if !disposable && !fresh {
+                    if let Some(claim) = self.claim_row(row, holder.clone())? {
+                        return Ok(((*row).clone(), claim, Some((*device).clone()), list));
+                    }
+                    continue;
+                }
+                if rows.len() >= LIMIT {
+                    if self.reaping(row, Some(device))? {
+                        started = Instant::now();
+                    }
+                    continue;
+                }
+            }
+            if rows.len() >= LIMIT {
+                if busy.is_empty() && !disposable && !fresh {
+                    continue;
+                }
+                let reason = if busy.is_empty() {
+                    "idle devices remain; wait for their cleanup".into()
+                } else {
+                    format!(
+                        "{}; close existing iOS hosts to free a device slot",
+                        busy.join("; ")
+                    )
+                };
+                return Err(TakeError::Occupied {
+                    message: format!("simulator pool limit {LIMIT}: {reason}"),
+                    foreign: foreign || busy.is_empty(),
+                });
+            }
+            let stamp = SystemTime::UNIX_EPOCH
+                .elapsed()
+                .map_err(|e| e.to_string())?
+                .as_nanos();
+            let row = Row {
+                name: format!("{PREFIX}{}-{stamp}", std::process::id()),
+                id: String::new(),
+                app: None,
+                alternate: None,
+                container: None,
+                idle: 0,
+                disposable,
+            };
+            let claim = self.registry.claim(&row.resource(), holder.clone(), None)?;
+            {
+                let _lock = self.lock(&holder.session)?;
+                if self.rows()?.len() >= LIMIT {
+                    continue;
+                }
+                self.write_row(&row)?;
+            }
+            return Ok((row, claim, None, list));
+        }
+    }
+
+    fn expired(row: &Row, now: u64) -> bool {
+        row.idle != 0 && now.saturating_sub(row.idle) >= IDLE_MS
+    }
+
+    fn create(&self, row: &Row, list: &Value) -> Result<String, String> {
+        let (runtime, device) = list["devices"]
+            .as_object()
+            .ok_or("simulator list is missing")?
+            .iter()
+            .filter(|(r, _)| r.contains("iOS"))
+            .find_map(|(r, d)| {
+                d.as_array()?
+                    .iter()
+                    .find(|d| d["isAvailable"] != false)
+                    .map(|d| (r, d))
+            })
+            .ok_or("no available iOS simulator; install an iOS runtime in Xcode")?;
+        let model = device["deviceTypeIdentifier"]
+            .as_str()
+            .ok_or("simulator model is missing")?;
+        self.sim.run(&["create", &row.name, model, runtime])
+    }
+
+    fn boot(
+        &self,
+        row: &Row,
+        booted: bool,
+        stage: &mut impl FnMut(&str) -> Result<(), String>,
+    ) -> Result<Result<(), String>, String> {
+        if !booted {
+            stage("simulator boot")?;
+            if row.app.is_some() {
+                self.sim.run(&["erase", &row.id])?;
+            }
+            if let Err(error) = self.sim.run(&["boot", &row.id]) {
+                return Ok(Err(error));
+            }
+        }
+        // Only assignment or a cleaned idle record witnesses a completed boot.
+        if !booted || row.app.is_none() && row.idle == 0 {
+            stage("simulator bootstatus")?;
+            return Ok(self.sim.run(&["bootstatus", &row.id, "-b"]).map(drop));
+        }
+        Ok(Ok(()))
+    }
+
     fn take(
         &self,
         holder: Holder,
@@ -226,130 +526,84 @@ impl<B: Simctl> Pool<B> {
         disposable: bool,
         mut stage: impl FnMut(&str) -> Result<(), String>,
     ) -> Result<(Row, Claim), TakeError> {
-        let _lock = self.lock()?;
-        let list = self.devices()?;
-        let leases = self.registry.list()?;
-        let mut free = vec![];
-        let mut count = 0;
-        let mut busy = vec![];
-        for mut row in self.rows()? {
-            let Some(device) = self.device(&row, &list)? else {
-                fs::remove_file(self.path(&row)).map_err(|e| e.to_string())?;
-                continue;
-            };
-            if row.id.is_empty() {
-                row.id = device["udid"]
-                    .as_str()
-                    .ok_or("simulator id is missing")?
-                    .into();
-                self.save(&row)?;
-            }
-            if let Some(lease) = leases
-                .iter()
-                .find(|l| l.resource == row.resource() && l.alive)
-            {
-                busy.push(lease.contention());
-                count += 1;
-            } else if row.disposable || row.idle != 0 && now.saturating_sub(row.idle) >= IDLE_MS {
-                self.delete(&row, device)?;
+        for retry in [false, true] {
+            let (mut row, mut claim, device, list) =
+                self.reserve(&holder, now, disposable, retry)?;
+            let created = device.is_none();
+            let pending = row.id.is_empty();
+            let booted = if let Some(device) = device {
+                if row.id.is_empty() {
+                    row.id = device["udid"]
+                        .as_str()
+                        .ok_or("simulator id is missing")?
+                        .into();
+                }
+                device["state"] == "Booted"
             } else {
-                if !disposable {
-                    free.push((row, device.clone()));
+                if let Err(error) = stage("simulator create") {
+                    self.forget(&row)?;
+                    return Err(error.into());
                 }
-                count += 1;
-            }
-        }
-        // An idle record is clean; prefer it to any interrupted boot or dirty holder.
-        free.sort_by_key(|(r, d)| u8::from(r.idle == 0) + 2 * u8::from(d["state"] != "Booted"));
-        let (mut row, booted) = if let Some((row, device)) = free.into_iter().next() {
-            let booted = device["state"] == "Booted";
-            (row, booted)
-        } else {
-            if count >= LIMIT {
-                if busy.is_empty() {
-                    return Err(format!(
-                        "simulator pool limit {LIMIT}: idle devices remain; wait for their cleanup before requesting a disposable device"
-                    ).into());
-                }
-                return Err(TakeError::Occupied(format!(
-                    "simulator pool limit {LIMIT}: {}; close existing iOS hosts to free a device slot",
-                    busy.join("; ")
-                )));
-            }
-            let mut row = Row {
-                name: format!("{PREFIX}{}-{now}-{count}", std::process::id()),
-                id: String::new(),
-                app: None,
-                alternate: None,
-                container: None,
-                idle: 0,
-                disposable,
+                row.id = self.create(&row, &list)?;
+                false
             };
-            let (runtime, device) = list["devices"]
-                .as_object()
-                .ok_or("simulator list is missing")?
-                .iter()
-                .filter(|(r, _)| r.contains("iOS"))
-                .find_map(|(r, d)| {
-                    d.as_array()?
-                        .iter()
-                        .find(|d| d["isAvailable"] != false)
-                        .map(|d| (r, d))
-                })
-                .ok_or("no available iOS simulator; install an iOS runtime in Xcode")?;
-            let model = device["deviceTypeIdentifier"]
-                .as_str()
-                .ok_or("simulator model is missing")?;
-            stage("simulator create")?;
-            // Persist the unique creation name before the SDK can create a device.
-            self.save(&row)?;
-            row.id = self.sim.run(&["create", &row.name, model, runtime])?;
-            self.save(&row)?;
-            (row, false)
-        };
-        let claim = self.registry.claim(&row.resource(), holder, None)?;
-        if !booted {
-            if row.app.is_some() {
-                self.sim.run(&["erase", &row.id])?;
+            if pending {
+                let real = self.registry.claim(&row.resource(), holder.clone(), None)?;
+                self.save(&row)?;
+                claim = real;
             }
-            stage("simulator boot")?;
-            self.sim.run(&["boot", &row.id])?;
+            match self.boot(&row, booted, &mut stage) {
+                Ok(Ok(())) => {
+                    self.clean(&mut row)?;
+                    row.app = Some(app.into());
+                    row.idle = 0;
+                    self.save(&row)?;
+                    return Ok((row, claim));
+                }
+                Err(error) if !created => return Err(error.into()),
+                result => {
+                    let (error, retryable) = match result {
+                        Ok(Err(error)) => (error, true),
+                        Err(error) => (error, false),
+                        Ok(Ok(())) => unreachable!(),
+                    };
+                    let cleanup = || {
+                        let list = self.devices()?;
+                        self.delete(&row, self.device(&row, &list)?)
+                    };
+                    cleanup().map_err(|cleanup| format!("{error}; cleanup failed: {cleanup}"))?;
+                    if retry || !retryable {
+                        return Err(error.into());
+                    }
+                }
+            }
         }
-        // Only assignment or a cleaned idle record witnesses a completed boot.
-        if !booted || row.app.is_none() && row.idle == 0 {
-            stage("simulator bootstatus")?;
-            self.sim.run(&["bootstatus", &row.id, "-b"])?;
-        }
-        self.clean(&mut row)?;
-        row.app = Some(app.into());
-        row.idle = 0;
-        self.save(&row)?;
-        Ok((row, claim))
+        unreachable!("the second attempt returns")
     }
+
     fn release(&self, row: &mut Row, claim: &mut Claim, now: u64) -> Result<(), String> {
-        let _lock = self.lock()?;
-        let list = self.devices()?;
-        let device = self
-            .device(row, &list)?
-            .ok_or("leased simulator is missing; inspect its ownership")?;
         if row.disposable {
-            claim.release()?;
-            self.delete(row, device)?;
+            let list = self.devices()?;
+            self.delete(row, self.device(row, &list)?)?;
         } else {
             self.clean(row)?;
             row.idle = now;
             self.save(row)?;
-            claim.release()?;
         }
-        let live = self
-            .registry
-            .list()?
-            .iter()
-            .any(|l| l.resource.starts_with("simulator:pool:") && l.alive);
-        for row in self.rows()? {
-            if !live || row.idle != 0 && now.saturating_sub(row.idle) >= IDLE_MS {
-                if let Some(device) = self.device(&row, &list)? {
-                    self.delete(&row, device)?;
+        claim.release()?;
+        let (rows, list, leases) = self.inventory()?;
+        let live = leases.iter().any(|l| {
+            l.resource.starts_with("simulator:pool:")
+                && l.alive
+                && l.holder.session != "pool-cleanup"
+        });
+        for row in rows {
+            if !live || Self::expired(&row, now) {
+                if !leases
+                    .iter()
+                    .any(|l| l.resource == row.resource() && l.alive)
+                {
+                    self.reaping(&row, self.device(&row, &list)?)?;
                 }
             }
         }
@@ -373,16 +627,10 @@ impl Device {
         stage: impl FnMut(&str) -> Result<(), String>,
     ) -> Result<Self, String> {
         let pool = Pool::machine()?;
-        #[cfg(not(test))]
-        let taken = pool.take(holder, app, now_ms(), disposable, stage);
-        #[cfg(test)]
-        let taken = {
-            let mut stage = stage;
-            tests::take_with_hourly_wait(|| {
-                pool.take(holder.clone(), app, now_ms(), disposable, &mut stage)
-            })
-        };
-        let (row, claim) = taken?;
+        let mut stage = stage;
+        let (row, claim) = take_with_hourly_wait(|| {
+            pool.take(holder.clone(), app, now_ms(), disposable, &mut stage)
+        })?;
         Ok(Self {
             id: row.id.clone(),
             pool,
@@ -401,7 +649,6 @@ impl Device {
                     "the lease holds two bundle slots; retire the edit before installing".into(),
                 );
             }
-            let _lock = self.pool.lock()?;
             self.row.alternate = Some(product.identifier.clone());
             self.pool.save(&self.row)?;
         }

@@ -2,7 +2,9 @@ check = "cargo test -p exact-apple-tool --test canvas_2d -- --ignored --nocaptur
 
 hourly_seconds = 115.49
 
-exclusive = ["simulator"]
+builds = "Builds the fixture drawer roster and selected resident Canvas archive."
+
+exclusive = ["build-directory", "simulator", "cache:carrier"]
 
 gate = false
 platform = "macos"

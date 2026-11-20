@@ -30,7 +30,9 @@ grow = [
   [9, "The measured session app-call row adds checkpoint and idle presentation checks to the cold simulator path."],
   [1583, "The Caltrain Home census and the expanded UIKit Canvas composition readings lengthen the cold simulator path."],
   [1, "The measured device catalogue reuse check extends the rounded cold replay by one second."],
+  [114, "The recorded Canvas row holds the shared build directory for its staged drawer carrier and resident link."],
   [58, "The UIKit Canvas accent and Caltrain Home coverage rows bring the cold replay to 8977.489 s."],
+  [1, "The recorded Canvas row joins the UIKit Canvas accent and Caltrain Home coverage rows at 9092.979 s."],
 ]
 
 [shared_writers]
@@ -47,6 +49,7 @@ grow = [
   [1, "The app-data hourly library check prepares the evaluator and builds its Rust publications in the shared build directory."],
   [1, "The resident Canvas row builds its selected archive in the shared build directory."],
   [2, "The Canvas composition and Caltrain Home rows build their staged drawer carriers with shared build-directory ownership."],
+  [1, "The recorded Canvas row compiles its staged drawing carrier and selected resident archive."],
   [2, "The UIKit Canvas accent and Caltrain Home coverage rows bring the 8977.489 s cold replay to 123 shared writers."],
 ]
 

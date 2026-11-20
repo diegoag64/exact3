@@ -2,11 +2,14 @@ use crate::{build::Product, root, run, sdk_tool, strings, Failure, Result, SUITE
 use serde_json::Value;
 use std::{
     fs,
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Read, Seek},
     path::PathBuf,
     process::{Child, Command, Stdio},
-    sync::mpsc::{self, Receiver},
-    time::{Duration, Instant},
+    sync::{
+        mpsc::{self, Receiver},
+        Mutex,
+    },
+    time::{Duration, Instant, SystemTime},
 };
 
 /// The app's entry events, its refusal line, and the system's request to confirm an open.
@@ -65,10 +68,148 @@ impl Drop for Events {
     }
 }
 
+/// The simulator commands used by a lease must end even when CoreSimulator stalls.
+pub fn simctl(args: &[&str]) -> Result<String> {
+    let seconds = if args.first() == Some(&"bootstatus") {
+        90
+    } else {
+        30
+    };
+    let mut command = Command::new("xcrun");
+    command.arg("simctl").args(args).current_dir(root());
+    simctl_until(command, &args.join(" "), Duration::from_secs(seconds))
+}
+
+fn simctl_until(mut command: Command, stage: &str, limit: Duration) -> Result<String> {
+    let stamp = SystemTime::UNIX_EPOCH
+        .elapsed()
+        .map_err(|e| e.to_string())?
+        .as_nanos();
+    let capture = |stream| -> Result<fs::File> {
+        let thread = std::thread::current().id();
+        let path = std::env::temp_dir().join(format!(
+            "exact-simctl-{}-{thread:?}-{stamp}-{stream}",
+            std::process::id()
+        ));
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map_err(|e| format!("capture simctl {stage}: {e}"))?;
+        fs::remove_file(path).map_err(|e| format!("unlink simctl {stage} capture: {e}"))?;
+        Ok(file)
+    };
+    let mut stdout = capture("stdout")?;
+    let mut stderr = capture("stderr")?;
+    let mut child = command
+        .stdout(stdout.try_clone().map_err(|e| e.to_string())?)
+        .stderr(stderr.try_clone().map_err(|e| e.to_string())?)
+        .spawn()
+        .map_err(|e| {
+            Failure::environment(format!("cannot start simctl {stage}: {e}; check Xcode"))
+        })?;
+    let status = wait_for_simctl(&mut child, stage, limit)?;
+    let read = |file: &mut fs::File| {
+        let mut bytes = Vec::new();
+        file.rewind()
+            .and_then(|_| file.read_to_end(&mut bytes))
+            .map_err(|e| format!("read simctl {stage}: {e}"))?;
+        Ok::<_, String>(bytes)
+    };
+    let stdout = read(&mut stdout)?;
+    if !status.success() {
+        return Err(Failure::Internal(format!(
+            "simctl {stage} refused ({status}):\n{}\n{}",
+            String::from_utf8_lossy(&stdout),
+            String::from_utf8_lossy(&read(&mut stderr)?)
+        )));
+    }
+    Ok(String::from_utf8_lossy(&stdout).trim().into())
+}
+
+fn wait_for_simctl(
+    child: &mut Child,
+    stage: &str,
+    limit: Duration,
+) -> Result<std::process::ExitStatus> {
+    let until = Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
+            result => {
+                let killed = child.kill();
+                child
+                    .wait()
+                    .map_err(|e| format!("reap simctl {stage}: {e}"))?;
+                if let Err(error) = result {
+                    return Err(format!("inspect simctl {stage}: {error}").into());
+                }
+                if let Err(error) = killed {
+                    if error.kind() != std::io::ErrorKind::InvalidInput {
+                        return Err(format!("stop stalled simctl {stage}: {error}").into());
+                    }
+                }
+                return Err(Failure::environment(format!(
+                    "simctl {stage} exceeded its {limit:?} deadline; inspect CoreSimulator"
+                )));
+            }
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stopped_simctl_wait_is_killed_and_reaped_at_the_deadline() {
+        let mut child = Command::new("/bin/sh")
+            .args([
+                "-c",
+                "kill -STOP $$; exec /usr/bin/xcrun simctl list devices -j",
+            ])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let limit = Duration::from_millis(100);
+        let before = Instant::now();
+        let error = wait_for_simctl(&mut child, "bootstatus seeded-device -b", limit).unwrap_err();
+        assert!(before.elapsed() < Duration::from_secs(5));
+        assert!(
+            error
+                .to_string()
+                .contains("bootstatus seeded-device -b exceeded its 100ms deadline"),
+            "{error}"
+        );
+        assert!(child.try_wait().unwrap().is_some());
+        assert!(exact_session_host::lease::process_identity(pid)
+            .unwrap()
+            .is_none());
+    }
+}
+
+/// Delete a device this caller owns, including one whose boot failed.
+pub fn dispose(id: &str) -> Result<()> {
+    let shutdown = simctl(&["shutdown", id]);
+    simctl(&["delete", id])
+        .map(drop)
+        .map_err(|delete| match shutdown {
+            Ok(_) => delete,
+            Err(shutdown) => format!("{shutdown}; {delete}").into(),
+        })
+}
+
 /// Owns only the simulator it creates and the PIDs it launches on that device.
 pub struct Simulator {
     pub id: String,
     pids: Vec<i32>,
+    bundles: Mutex<Vec<PathBuf>>,
+    name: String,
+    model: String,
+    runtime: String,
 }
 
 impl Simulator {
@@ -76,11 +217,8 @@ impl Simulator {
         Self::named(&format!("applier-{}", std::process::id()))
     }
     pub fn named(session: &str) -> Result<Self> {
-        let list: Value = serde_json::from_str(&sdk_tool(
-            "xcrun",
-            &strings(&["simctl", "list", "devices", "available", "-j"]),
-        )?)
-        .map_err(|e| e.to_string())?;
+        let list: Value = serde_json::from_str(&simctl(&["list", "devices", "available", "-j"])?)
+            .map_err(|e| e.to_string())?;
         let (runtime, devices) = list["devices"]
             .as_object()
             .ok_or("simulator device list is missing")?
@@ -93,21 +231,45 @@ impl Simulator {
         let model = devices[0]["deviceTypeIdentifier"]
             .as_str()
             .ok_or("simulator model is missing")?;
-        let name = format!("exact3-{session}");
-        let id = sdk_tool(
-            "xcrun",
-            &strings(&["simctl", "create", &name, model, runtime]),
-        )?;
-        let simulator = Self {
-            id,
+        let mut simulator = Self {
+            id: String::new(),
             pids: Vec::new(),
+            bundles: Mutex::new(Vec::new()),
+            name: format!("exact3-{session}"),
+            model: model.into(),
+            runtime: runtime.into(),
         };
-        sdk_tool("xcrun", &strings(&["simctl", "boot", &simulator.id]))?;
-        run(
-            "xcrun",
-            &strings(&["simctl", "bootstatus", &simulator.id, "-b"]),
-        )?;
+        simulator.fresh_boot(2)?;
         Ok(simulator)
+    }
+
+    fn boot(&self) -> Result<()> {
+        simctl(&["boot", &self.id])?;
+        simctl(&["bootstatus", &self.id, "-b"])?;
+        Ok(())
+    }
+
+    fn fresh_boot(&mut self, attempts: usize) -> Result<()> {
+        for attempt in 1..=attempts {
+            self.id = simctl(&["create", &self.name, &self.model, &self.runtime])?;
+            let Err(error) = self.boot() else {
+                return Ok(());
+            };
+            self.discard()
+                .map_err(|cleanup| format!("{error}; cleanup failed: {cleanup}"))?;
+            if attempt == attempts {
+                return Err(error);
+            }
+        }
+        unreachable!("the second attempt returns")
+    }
+
+    fn discard(&mut self) -> Result<()> {
+        if !self.id.is_empty() {
+            dispose(&self.id)?;
+            self.id.clear();
+        }
+        Ok(())
     }
 
     fn stop_all(&mut self) {
@@ -117,18 +279,29 @@ impl Simulator {
     }
     pub fn delete(&mut self) -> Result<()> {
         self.stop_all();
-        sdk_tool("xcrun", &strings(&["simctl", "shutdown", &self.id]))?;
-        sdk_tool("xcrun", &strings(&["simctl", "delete", &self.id]))?;
+        self.discard()
+    }
+
+    pub fn install(&self, product: &Product) -> Result<()> {
+        self.install_bundle(&product.bundle)?;
+        let mut bundles = self
+            .bundles
+            .lock()
+            .map_err(|_| "simulator bundle list was interrupted")?;
+        if !bundles.contains(&product.bundle) {
+            bundles.push(product.bundle.clone());
+        }
         Ok(())
     }
-    pub fn install(&self, product: &Product) -> Result<()> {
+
+    fn install_bundle(&self, bundle: &std::path::Path) -> Result<()> {
         sdk_tool(
             "xcrun",
             &strings(&[
                 "simctl",
                 "install",
                 &self.id,
-                &product.bundle.display().to_string(),
+                bundle.to_str().ok_or("bundle path is not UTF-8")?,
             ]),
         )?;
         Ok(())
@@ -277,9 +450,21 @@ impl Simulator {
     /// Stops recorded PIDs and reboots this simulator, dismissing any system alert.
     pub fn restart(&mut self) -> Result<()> {
         self.stop_all();
-        sdk_tool("xcrun", &strings(&["simctl", "shutdown", &self.id]))?;
-        sdk_tool("xcrun", &strings(&["simctl", "boot", &self.id]))?;
-        sdk_tool("xcrun", &strings(&["simctl", "bootstatus", &self.id, "-b"]))?;
+        simctl(&["shutdown", &self.id])?;
+        let Err(error) = self.boot() else {
+            return Ok(());
+        };
+        self.discard()
+            .map_err(|cleanup| format!("{error}; cleanup failed: {cleanup}"))?;
+        self.fresh_boot(1)?;
+        let bundles = self
+            .bundles
+            .get_mut()
+            .map_err(|_| "simulator bundle list was interrupted")?
+            .clone();
+        for bundle in bundles {
+            self.install_bundle(&bundle)?;
+        }
         Ok(())
     }
 
@@ -313,8 +498,7 @@ impl Simulator {
 impl Drop for Simulator {
     fn drop(&mut self) {
         self.stop_all();
-        let _ = run("xcrun", &strings(&["simctl", "shutdown", &self.id]));
-        let _ = run("xcrun", &strings(&["simctl", "delete", &self.id]));
+        let _ = self.discard();
     }
 }
 

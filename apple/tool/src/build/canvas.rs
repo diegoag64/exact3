@@ -83,7 +83,12 @@ pub unsafe extern "C" fn exact_host_canvas_session(
         flags.pop();
         flags.push_str(",'--cfg','exact_canvas_field_events']");
     }
-    let target_dir = workspace.join("target/skelios/rust-canvas-product");
+    // The hourly guard owns one compiler directory per row. Outside the tier,
+    // keep the worktree's Cargo cache for repeated local Canvas builds.
+    let target_dir = std::env::var_os("EXACT_HOURLY_PRODUCTS").map_or_else(
+        || product_directory("rust-canvas-product"),
+        |products| PathBuf::from(products).with_file_name("rust-canvas-product"),
+    );
     fs::create_dir_all(&target_dir).map_err(|error| error.to_string())?;
     let build_lock = fs::OpenOptions::new()
         .create(true)
@@ -99,7 +104,11 @@ pub unsafe extern "C" fn exact_host_canvas_session(
         )
         .into());
     }
-    run(
+    let manifest = shim
+        .join("Cargo.toml")
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    let output = run(
         "cargo",
         &strings(&[
             "build",
@@ -113,9 +122,10 @@ pub unsafe extern "C" fn exact_host_canvas_session(
                 .to_str()
                 .ok_or("canvas build output path is not UTF-8")?,
             "--manifest-path",
-            shim.join("Cargo.toml")
+            manifest
                 .to_str()
                 .ok_or("canvas manifest path is not UTF-8")?,
+            "--message-format=json-render-diagnostics",
             "--config",
             "apple/tool/release.toml",
             "--config",
@@ -123,13 +133,8 @@ pub unsafe extern "C" fn exact_host_canvas_session(
         ]),
     )?;
     let archive = out.join("libexact_canvas_product.a");
-    fs::copy(
-        target_dir
-            .join(target)
-            .join("release/libexact_canvas_product.a"),
-        &archive,
-    )
-    .map_err(|e| e.to_string())?;
+    fs::copy(product_archive(&output, &manifest)?, &archive)
+        .map_err(|e| format!("stage the Canvas product archive: {e}"))?;
     Ok(CanvasProduct {
         archive,
         drawers,
@@ -137,6 +142,38 @@ pub unsafe extern "C" fn exact_host_canvas_session(
         field_events,
         fixture: contract::Manifest::read(app)?.id == "org.exact.resident-canvas",
     })
+}
+
+fn product_archive(output: &str, manifest: &Path) -> Result<PathBuf> {
+    let mut archives = output
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|row| {
+            row["reason"] == "compiler-artifact"
+                && row["manifest_path"].as_str().map(Path::new) == Some(manifest)
+                && row["target"]["crate_types"]
+                    .as_array()
+                    .is_some_and(|types| types.iter().any(|kind| kind == "staticlib"))
+        })
+        .filter_map(|row| {
+            row["filenames"]
+                .as_array()?
+                .iter()
+                .filter_map(|path| path.as_str())
+                .map(Path::new)
+                .find(|path| path.extension().is_some_and(|ext| ext == "a"))
+                .map(Path::to_path_buf)
+        });
+    let archive = archives.next().ok_or(
+        "Cargo did not report the Canvas product archive; rebuild the app's Canvas data crate",
+    )?;
+    if archives.next().is_some() {
+        return Err(
+            "Cargo reported more than one Canvas product archive; check the generated link crate"
+                .into(),
+        );
+    }
+    Ok(archive)
 }
 
 /// The recorder owns the command discriminants imported by Swift.
@@ -147,3 +184,7 @@ pub(super) fn header() -> String {
     }
     c
 }
+
+#[cfg(test)]
+#[path = "canvas_tests.rs"]
+mod tests;

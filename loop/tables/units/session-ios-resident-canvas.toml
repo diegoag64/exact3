@@ -2,7 +2,9 @@ check = "cargo test -p exact-session-ios --test resident_canvas -- --ignored --n
 
 builds = "Builds selected Canvas archives and links simulator products from the staged app."
 
-exclusive = ["build-directory", "simulator", "target/skelios/rust-canvas-product"]
+exclusive = ["build-directory", "simulator"]
+
+unavailable_exit = 77
 
 gate = false
 platform = "macos"

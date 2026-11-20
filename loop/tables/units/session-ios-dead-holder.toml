@@ -6,6 +6,8 @@ simulator_slots = 2
 
 prebuilt = ["cache:apple-resident"]
 
+unavailable_exit = 77
+
 gate = false
 platform = "macos"
 
