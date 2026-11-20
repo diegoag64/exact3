@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { chromium } from '../../../tools/browser/launch.mjs';
+import { tool } from '../../../tools/browser/paths.mjs';
 
 export const root = resolve(import.meta.dir, '../../..');
-const exact = join(process.env.CARGO_TARGET_DIR ?? join(root, 'target'), 'debug/exact');
+const exact = tool(root, 'exact', ['-p', 'exact-cli', '--bin', 'exact']);
 export const now = () => performance.timeOrigin + performance.now();
 
 export function browserEnv(dir) {

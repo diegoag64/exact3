@@ -4,8 +4,11 @@ import {mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {suiteBrowser} from '../../tools/browser/launch.mjs';
+import {tool} from '../../tools/browser/paths.mjs';
 
-const exact = resolve(process.env.EXACT_BIN ?? 'target/debug/exact');
+const exact = process.env.EXACT_BIN === undefined
+  ? tool(resolve(import.meta.dir, '../..'), 'exact', ['-p', 'exact-cli', '--bin', 'exact'])
+  : resolve(process.env.EXACT_BIN);
 const config = readFileSync('apps/hello/app.json');
 const states = {
   controlled: 'input value=draft input=edit',

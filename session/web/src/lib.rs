@@ -71,9 +71,6 @@ impl Web {
             holder.clone(),
             None,
         )?;
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).map_err(|e| e.to_string())?;
-        let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-        let port_lease = registry.claim(&format!("port:{port}"), holder, None)?;
         if directory.reclaimed && dir.exists() {
             std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
         }
@@ -97,12 +94,10 @@ impl Web {
             build::key(&built.receipt.input["inputs_sha256"])?,
         );
         exact_session_host::stage::advance(&dir, "launch")?;
-        drop(listener);
         let spawned = Command::new("bun")
             .arg(helper)
             .arg(&dir)
             .arg(session_id)
-            .arg(port.to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -138,14 +133,18 @@ impl Web {
             launched_design,
             at: Revisions::default(),
             closed: false,
-            _leases: vec![directory, port_lease],
+            _leases: vec![directory],
         };
         let ready = host.read()?;
-        if ready["ready"] != true {
-            return Err(format!(
-                "Web launch: {ready}; check the browser installation"
-            ));
-        }
+        let port = ready["port"]
+            .as_u64()
+            .and_then(|port| u16::try_from(port).ok())
+            .filter(|&port| port != 0)
+            .ok_or_else(|| {
+                format!("Web launch: {ready}; check the browser and carrier installation")
+            })?;
+        host._leases
+            .push(registry.claim(&format!("port:{port}"), holder, None)?);
         Ok(host)
     }
     fn read(&mut self) -> Result<serde_json::Value, String> {

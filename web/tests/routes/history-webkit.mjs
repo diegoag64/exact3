@@ -8,7 +8,8 @@ const browser = await webkit.launch({headless: !process.env.DISPLAY});
 let passed = true;
 try {
   for (const publication of publications) {
-    const document = Bun.file(join(publication, 'release', 'ready', 'index.html'));
+    const release = join(publication, 'release');
+    const document = Bun.file(join(release, 'ready', 'index.html'));
     assert.ok(await document.exists(), 'missing release draft fixture');
     const server = Bun.serve({hostname:'127.0.0.1',port:0,fetch:()=>new Response(document,{headers:{'Content-Type':'text/html'}})});
     const page = await browser.newPage();

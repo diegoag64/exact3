@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
-import { createServer } from 'node:net';
 import { webCompiler } from './module.mjs';
 import { buildTreeFile } from '../web/serve.mjs';
 
@@ -35,11 +35,7 @@ async function builtPages(source, data, check) {
 
 // Runs `check` with a fetch against `render.mjs --serve` on `dist`, and stops the server after.
 async function renderServer(dist, check) {
-  const probe = createServer();
-  await new Promise(ok => probe.listen(0, '127.0.0.1', ok));
-  const port = probe.address().port;
-  await new Promise(ok => probe.close(ok));
-  const child = Bun.spawn([process.execPath, 'host/web-js/render.mjs', dist, '--serve', '--port', String(port)], {
+  const child = Bun.spawn([process.execPath, 'host/web-js/render.mjs', dist, '--serve', '--port', '0'], {
     cwd: root, stdout: 'pipe', stderr: 'pipe',
   });
   const errors = new Response(child.stderr).text();
@@ -49,21 +45,35 @@ async function renderServer(dist, check) {
       let said = '';
       for await (const bytes of child.stdout) {
         said += new TextDecoder().decode(bytes);
-        if (said.includes('serving ')) return;
+        const origin = said.match(/^http:\/\/127\.0\.0\.1:\d+\/$/m)?.[0];
+        if (origin) return origin;
       }
       throw new Error(`render server exited: ${await errors}`);
     })();
-    await Promise.race([ready, new Promise((_, no) => {
+    const origin = await Promise.race([ready, new Promise((_, no) => {
       timer = setTimeout(() => no(new Error('render server did not start')), 30000);
     })]);
     clearTimeout(timer);
-    await check((path, headers) => fetch(`http://127.0.0.1:${port}${path}`, { headers }));
+    await check((path, headers) => fetch(new URL(path, origin), { headers }));
   } finally {
     clearTimeout(timer);
     child.kill();
     await child.exited;
   }
 }
+
+test('two live render servers report distinct bound origins', async () => {
+  const dist = mkdtempSync(resolve(tmpdir(), 'exact-render-'));
+  try {
+    writeFileSync(resolve(dist, 'index.html'), '<p>Published</p>');
+    await renderServer(dist, first => renderServer(dist, async second => {
+      const a = await first('/index.html'), b = await second('/index.html');
+      expect(new URL(a.url).origin).not.toBe(new URL(b.url).origin);
+      expect(await a.text()).toBe('<p>Published</p>');
+      expect(await b.text()).toBe('<p>Published</p>');
+    }));
+  } finally { rmSync(dist, { recursive: true, force: true }); }
+}, 35000);
 
 test('routes declared at the crawler files\' paths keep them, built and served as pages', async () => {
   await builtPages(`routes nav

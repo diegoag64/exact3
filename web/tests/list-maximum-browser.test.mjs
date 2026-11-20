@@ -1,11 +1,13 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { suiteBrowser } from '../../tools/browser/launch.mjs';
+import { tool } from '../../tools/browser/paths.mjs';
 import { fixtureReady } from './support/browser.mjs';
 
 const root = resolve(import.meta.dir, '../..');
-const cli = process.env.EXACT_LIST_MAXIMUM_CLI ?? join(root, 'target/debug/exact');
+const cli = process.env.EXACT_LIST_MAXIMUM_CLI ?? tool(root, 'exact', ['-p', 'exact-cli', '--bin', 'exact']);
 const replies = `shape Row
   id: number
 source load() as shape Row[2]
@@ -53,7 +55,7 @@ component App
 `;
 let browser, work;
 beforeAll(async () => {
-  work = mkdtempSync(join(root, 'target/list-maximum-'));
+  work = mkdtempSync(join(tmpdir(), 'exact-list-maximum-'));
   browser = await suiteBrowser('chromium');
 });
 afterAll(async () => {

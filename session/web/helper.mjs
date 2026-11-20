@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {createInterface} from 'node:readline';
 import {randomBytes} from 'node:crypto';
 
-const [dir,holder,port]=process.argv.slice(2),site=join(dir,'publication');
+const [dir,holder]=process.argv.slice(2),site=join(dir,'publication');
 let routes;try{routes=JSON.parse(readFileSync(join(site,'routes.json')));}catch(error){if(error.code!=='ENOENT')throw error;routes=[{pattern:'/',document:'index.html'}];}
 if(!Array.isArray(routes))routes=Object.entries(routes).map(([pattern,document])=>({pattern,document}));
 let browser,cdp,exited,server,context,page,closing=false,booted=false;
@@ -172,14 +172,15 @@ try{
       else res.end(readFileSync(join(site,row?.document??'404.html')));
     }catch(error){res.statusCode=500;res.end(String(error));}
   });
-  await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(Number(port),'127.0.0.1',resolve);});
+  await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
   const {executable,unavailable}=chromium();if(unavailable)throw Error(unavailable);
   browser=spawn(executable,['--headless=new','--remote-debugging-pipe',`--user-data-dir=${join(dir,'profile')}`,'--no-sandbox','--no-first-run','--disable-background-networking','--disable-renderer-backgrounding','--disable-background-timer-throttling','about:blank'],{stdio:['ignore','ignore','ignore','pipe','pipe']});
   exited=new Promise((resolve,reject)=>{browser.once('exit',resolve);browser.once('error',reject);});
   cdp=new Cdp(browser.stdio[3],browser.stdio[4]);
   await fresh();
-  writeFileSync(join(dir,'resources.json'),JSON.stringify({holder,port:server.address().port,browser:browser.pid,helper:process.pid,context}));
-  emit({ready:true});
+  const {port}=server.address();
+  writeFileSync(join(dir,'resources.json'),JSON.stringify({holder,port,browser:browser.pid,helper:process.pid,context}));
+  emit({port});
   for await(const line of createInterface({input:process.stdin,crlfDelay:Infinity})){
     try{
       const result=await act(JSON.parse(line));
