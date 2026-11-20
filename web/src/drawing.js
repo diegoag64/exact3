@@ -1,11 +1,10 @@
-export default function installDrawing(r,load) {
+export default function installDrawing(r,load,pending) {
     const drawNodes = new WeakMap(), drawBoxes = new Map(), drawModules = [];
     let drawGeneration = 0, drawResolution, drawStopped = false;
     const drawSame = (a,b) => Object.is(a,b) || Array.isArray(a) && Array.isArray(b)
         && a.length === b.length && a.every((v,i) => drawSame(v,b[i]));
 
     function readDrawing(buffer) {
-        if (typeof buffer === 'string') throw Error(buffer);
         if (buffer.byteLength % 40 || buffer.byteLength > 120) throw Error('invalid rectangle reply');
         const view = new DataView(buffer), commands = [];
         for (let at = 0; at < buffer.byteLength; at += 40) {
@@ -24,9 +23,13 @@ export default function installDrawing(r,load) {
     function drawDeliver(state,generation,version,reply) {
         const record = state.current;
         if (record?.generation!==generation || record.sent!==version) return;
+        const args = state.sentArgs;
         clearTimeout(state.deadline);
         state.current = null;
-        if (!record.failed && drawAttached(record)&&record.version===version) {
+        state.sentArgs = undefined;
+        if (typeof reply==='string') {
+            if (drawAttached(record)) drawRefuseValues(record,reply,args);
+        } else if (!record.failed && drawAttached(record)&&record.version===version) {
             try {
                 const commands = readDrawing(reply);
                 const {canvas,box,scale} = record;
@@ -42,14 +45,24 @@ export default function installDrawing(r,load) {
                         ctx.fillRect(...args);
                     } else ctx.clearRect(...args);
                 }
-            } catch (error) { drawFailRecord(record,error); }
+            } catch (error) { drawFailRecord(record,error.message); }
         }
         sendDrawing(state);
     }
 
-    function drawFailRecord(record,error) {
+    function drawFailRecord(record,message) {
+        if (record.failed) return;
         record.failed = true;
-        console.error('Canvas 2D ' + record.state.name + ': ' + error.message);
+        drawReport(record,message);
+    }
+
+    function drawRefuseValues(record,message,args=record.args) {
+        record.refused = drawSame(record.args,args);
+        drawReport(record,message + '; change the drawing arguments to retry');
+    }
+
+    function drawReport(record,message) {
+        console.error('Canvas 2D ' + record.state.name + ': ' + message);
     }
 
     function drawModule(index) {
@@ -88,6 +101,7 @@ export default function installDrawing(r,load) {
         state.transport = undefined;
         state.ready = false;
         state.current = null;
+        state.sentArgs = undefined;
     }
 
     function restartDrawing(state,excluded) {
@@ -99,7 +113,12 @@ export default function installDrawing(r,load) {
         }
     }
 
-    const canDraw = record => !record.failed && record.box?.width>0 &&
+    function drawTimedOut(state,record,message) {
+        drawFailRecord(record,message);
+        restartDrawing(state,record);
+    }
+
+    const canDraw = record => !record.failed && !record.refused && record.box?.width>0 &&
         record.box.height>0 && record.sent!==record.version;
 
     function requestDrawing(record) {
@@ -120,16 +139,16 @@ export default function installDrawing(r,load) {
                 const input = state.pack(args,box,scale);
                 state.current = record;
                 record.sent = version;
-                state.deadline = setTimeout(() => {
-                    drawFailRecord(record,Error('draw exceeded 2000 ms'));
-                    restartDrawing(state,record);
-                },2000);
+                state.sentArgs = args;
+                state.deadline = setTimeout(() => drawTimedOut(state,record,'draw exceeded 2000 ms'),2000);
                 state.transport.submit(generation,version,input);
                 return;
             } catch (error) {
                 clearTimeout(state.deadline);
                 state.current = null;
-                drawFailRecord(record,error);
+                state.sentArgs = undefined;
+                if (error instanceof DrawingValueError) drawRefuseValues(record,error.message);
+                else drawFailRecord(record,error.message);
             }
         }
     }
@@ -139,7 +158,7 @@ export default function installDrawing(r,load) {
             record.scale === scale) return;
         const width = Math.round(box.width*scale), height = Math.round(box.height*scale);
         if (width > 8192 || height > 8192 || width*height > 16777216) {
-            drawFailRecord(record,Error('backing store exceeds the canvas ceiling'));
+            drawFailRecord(record,'backing store exceeds the canvas ceiling');
             return;
         }
         record.box = box;
@@ -167,6 +186,10 @@ export default function installDrawing(r,load) {
         }
         watchDrawResolution();
     }
+    function unwatchDrawResolution() {
+        drawResolution?.removeEventListener('change',drawResolutionChanged);
+        drawResolution = undefined;
+    }
 
     function commitDrawing(parent,canvas,[index,args]) {
         let record = drawBoxes.get(parent);
@@ -185,6 +208,7 @@ export default function installDrawing(r,load) {
         }
         if (drawSame(record.args,args)) return;
         record.args = args;
+        record.refused = false;
         record.version++;
         requestDrawing(record);
     }
@@ -198,7 +222,9 @@ export default function installDrawing(r,load) {
         drawNodes.delete(canvas);
         state.records.delete(record);
         state.pending.delete(record);
-        if (state.current===record) restartDrawing(state,record);
+        if (!state.records.size) closeDrawModule(state);
+        else if (state.current===record) restartDrawing(state,record);
+        if (!drawBoxes.size) unwatchDrawResolution();
     }
 
     const removed = new MutationObserver(changes => {
@@ -215,14 +241,22 @@ export default function installDrawing(r,load) {
         drawStopped = true;
         removed.disconnect();
         drawObserver.disconnect();
-        drawResolution?.removeEventListener('change',drawResolutionChanged);
+        unwatchDrawResolution();
         for (const state of drawModules) if (state) closeDrawModule(state);
         drawModules.length = 0;
         drawBoxes.clear();
     });
-    return rows => {
+    addEventListener('pageshow',event => {
+        if (!event.persisted) return;
+        for (const state of drawModules) {
+            if (state?.current) drawTimedOut(state,state.current,'draw expired on return from the page cache');
+        }
+    });
+    function commitDrawings(rows) {
         for (const [canvas,args] of rows) {
             if (r.contains(canvas)) commitDrawing(canvas.parentElement,canvas,args);
         }
-    };
+    }
+    commitDrawings(pending);
+    return rows => commitDrawings(new Map(rows));
 }

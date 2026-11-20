@@ -97,6 +97,10 @@ unsafe extern "C" fn draw_run(input: *const u8, length: usize, output: *mut Rect
     // The carrier supplies aligned, disjoint input and output ranges.
     let data = unsafe { slice::from_raw_parts(input, length) };
     let args = unsafe { &*input.cast::<Args>() };
+    #[cfg(feature = "trap-trial")]
+    if args.a3 == 1000.0 {
+        trap();
+    }
     #[cfg(feature = "spin-trial")]
     if args.a3 == 1000.0 {
         loop {

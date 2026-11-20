@@ -167,7 +167,7 @@ for (const mode of ['release', 'development']) {
                 if (new URL(request.url()).pathname.endsWith('.wasm')) moduleRequests++;
               });
               if (seed === 'quiet') {
-                await drawSeed(page,site.url.href,'if(!drawDepth&&drawBatch.length)publishDraw(new Map(drawBatch.splice(0)));','if(!drawDepth)publishDraw(new Map(drawBatch.splice(0)));');
+                await drawSeed(page,site.url.href,'if(!drawDepth&&drawBatch.length)publishDraw(drawBatch.splice(0));','if(!drawDepth)publishDraw(drawBatch.splice(0));');
                 await drawSeed(page,'**/drawers/*.js',
                   'for (const [canvas,args] of rows) {',
                   'for(const record of drawBoxes.values()){if(record.sent===record.version){record.version++;requestDrawing(record);}}for (const [canvas,args] of rows) {');
@@ -429,7 +429,7 @@ for (const mode of ['release', 'development']) {
           const moduleStarted = page.waitForRequest('**/drawers/*.wasm', {timeout:3000});
           moduleStarted.catch(() => {});
           if (serial) await drawSeed(page, site.url.href,
-            'for(const [canvas,[i]] of pending)if(r.contains(canvas))load(i);', '');
+            'pending.forEach(([i],canvas)=>{if(r.contains(canvas))load(i)});', '');
           await page.route('**/drawers/*.js', async route => {
             opened.resolve();
             await resume.promise;

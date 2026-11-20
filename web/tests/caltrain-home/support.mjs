@@ -11,13 +11,16 @@ const files = new Map([
   ['/assets/caltrain.png', ['assets/caltrain.png', 'image/png']],
 ]);
 
-export function serve(publication, compress = false) {
+export function serve(publication, compress = false, cacheable = false) {
   const cache = new Map();
   return Bun.serve({
     hostname: '127.0.0.1',
     port: 0,
     async fetch(request) {
       const path = new URL(request.url).pathname;
+      if (cacheable && path === '/outside') return new Response('Outside', {
+        headers: {'content-type': 'text/html'},
+      });
       const [file, mime] = files.get(path) ?? (
         /^(\/regions\/[0-9a-f]{64}|\/drawers\/(?:[\w-]{22}|[0-9a-f]{64}))\.js$/.test(path) ? [path.slice(1), 'application/javascript'] :
         /^\/drawers\/(?:[\w-]{22}\d+|[0-9a-f]{64})\.wasm$/.test(path) ? [path.slice(1), 'application/wasm'] : []
@@ -25,7 +28,7 @@ export function serve(publication, compress = false) {
       if (!file) return new Response(null, {status: 404});
       const asset = Bun.file(join(publication, file));
       if (!await asset.exists()) return new Response(null, {status: 404});
-      const headers = {'content-type': mime, 'cache-control': 'no-store'};
+      const headers = {'content-type': mime, 'cache-control': cacheable ? 'max-age=60' : 'no-store'};
       if (!compress) return new Response(asset, {headers});
       if (!cache.has(file)) {
         const bytes = brotliCompressSync(await asset.bytes(), {

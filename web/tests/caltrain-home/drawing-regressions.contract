@@ -22,6 +22,8 @@ component App
   derive board = [Departure(id="first", train=1, service="Local", headsign="Alpha", at=10000)]
   action move
     elapsed = elapsed + 1000
+  action rewind
+    elapsed = elapsed - 1000
   action moveExtra
     extraElapsed = extraElapsed + 2000
   action select
@@ -30,12 +32,16 @@ component App
     unrelated = unrelated + 1
   action hide
     showing = false
+  action show
+    showing = true
   action refuse
     elapsed = 1 / divisor
   view
-    main
+    main focusGuide="auto"
       button press=move testId="move"
         text "Move"
+      button press=rewind testId="rewind"
+        text "Rewind"
       button press=moveExtra testId="move-extra"
         text "Move extra"
       button press=select testId="select"
@@ -44,6 +50,8 @@ component App
         text "Quiet"
       button press=hide testId="hide"
         text "Hide"
+      button press=show testId="show"
+        text "Show"
       button press=refuse testId="refuse"
         text "Refuse"
       text unrelated.toString() testId="unrelated"

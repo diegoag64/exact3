@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { join } from 'node:path';
-import { suiteBrowser } from '../../../tools/browser/launch.mjs';
+import { cdpBrowser, suiteBrowser } from '../../../tools/browser/launch.mjs';
 import { serve } from './support.mjs';
 
 const publication = process.env.EXACT_CALTRAIN_SITE;
@@ -10,10 +10,20 @@ const frame = page => page.evaluate(() => new Promise(done => requestAnimationFr
 function observe() {
   globalThis.trains = {};
   globalThis.drawWork = { started: 0, ended: 0, sent: 0, visits: 0, cleared: 0 };
+  globalThis.drawFailures = [];
+  globalThis.drawHeld = [];
+  const report = console.error;
+  console.error = (message, ...rest) => {
+    if (message.startsWith?.('Canvas 2D map:')) drawFailures.push(message);
+    report(message, ...rest);
+  };
   const PlatformWorker = Worker;
+  let worker;
+  globalThis.dropDrawingWorker = () => PlatformWorker.prototype.terminate.call(worker);
   globalThis.Worker = class extends PlatformWorker {
     constructor(...args) {
       super(...args);
+      worker = this;
       drawWork.started++;
     }
     terminate() {
@@ -24,6 +34,43 @@ function observe() {
       if (typeof message[0] === 'number') drawWork.sent++;
       return super.postMessage(message, transfer);
     }
+    set onmessage(handle) {
+      super.onmessage = event => {
+        if (Array.isArray(event.data) && globalThis.holdDrawReply) {
+          drawHeld.push(() => handle(event));
+        } else handle(event);
+      };
+    }
+  };
+  const media = globalThis.matchMedia;
+  globalThis.matchMedia = query => {
+    const result = media(query);
+    if (query.startsWith('(resolution: ')) {
+      globalThis.drawResolutionQuery = result;
+      const add = result.addEventListener, remove = result.removeEventListener;
+      let active, wrapped;
+      result.addEventListener = function (name, listener, options) {
+        drawWork.resolution = (drawWork.resolution ?? 0) + 1;
+        active = listener;
+        wrapped = event => {
+          if (options.once) {
+            active = undefined;
+            drawWork.resolution--;
+          }
+          listener(event);
+        };
+        return add.call(this, name, wrapped, options);
+      };
+      result.removeEventListener = function (name, listener, options) {
+        if (active === listener) {
+          active = undefined;
+          drawWork.resolution--;
+          return remove.call(this, name, wrapped, options);
+        }
+        return remove.call(this, name, listener, options);
+      };
+    }
+    return result;
   };
   const contains = Node.prototype.contains;
   Node.prototype.contains = function (node) {
@@ -62,8 +109,258 @@ const position = (page, id, y) => page.waitForFunction(([id, y]) =>
   Math.abs(trains['map-' + id]?.at(-1) - y) < 1e-8, [id, y], {timeout: 2000});
 const trainY = elapsed => 21 + 108 * (10_000 - elapsed) / 1_200_000;
 const click = (page, id) => page.getByTestId(id).click();
+const pixels = page => page.locator(selector(0)).evaluate(canvas => canvas.toDataURL());
+const failures = page => page.evaluate(() => drawFailures);
+async function resizeFirstCanvas(page) {
+  await page.addStyleTag({content: '[data-testid="map-0"] { width: 600px !important }'});
+  await page.waitForFunction(selector => document.querySelector(selector).style.width === '600px', selector(0));
+}
+const work = page => page.evaluate(() => ({
+  workers: drawWork.started - drawWork.ended,
+  resolution: drawWork.resolution,
+  sent: drawWork.sent,
+}));
+
+async function editCarrier(page, edits) {
+  await page.route('**/drawers/*.js', async route => {
+    const response = await route.fetch();
+    let body = await response.text();
+    for (const [anchor, replacement] of edits) {
+      const parts = body.split(anchor);
+      expect(parts.length, anchor).toBe(2);
+      body = parts.join(replacement);
+    }
+    await route.fulfill({response, body});
+  });
+}
+
+test.skipIf(!publication)('awaited: drawer calls preserve declared record field identity', async () => {
+  await withPage('release', 'order', async (page, url) => {
+    await page.goto(url);
+    await page.waitForFunction(() => trains['map-0']?.length === 1);
+    const position = await page.evaluate(() => trains['map-0'][0]);
+    // The compiler must carry the ordered field identities through the plan
+    // and refuse a call whose record does not match its drawer declaration.
+    expect(position, 'awaited until the compiler checks record field order').not.toBeCloseTo(trainY(0), 8);
+    expect(position).toBeCloseTo(21 + 108 / 1_200_000, 8);
+    expect(await failures(page)).toEqual([]);
+  });
+});
+
+async function checkCacheReturn(mode, size, seed) {
+  const site = serve(join(publication, `drawing-regression-${mode}-${size}`), false, true);
+  const browser = await cdpBrowser({needs: ['bfcache']});
+  const {cdp} = browser, {sessionId} = await browser.page();
+  const send = (method, params) => cdp.send(method, params, sessionId, 3000);
+  const cacheMisses = [];
+  let pageEvent;
+  const receive = message => {
+    if (message.sessionId !== sessionId) return;
+    if (message.method === pageEvent?.method) pageEvent.resolve();
+    if (message.method === 'Page.backForwardCacheNotUsed') cacheMisses.push(message.params);
+  };
+  cdp.listeners.push(receive);
+  const navigate = async (method, params, event) => {
+    const {promise, resolve, reject} = Promise.withResolvers();
+    const timeout = setTimeout(() => reject(Error('Missing ' + event)), 3000);
+    pageEvent = {method: event, resolve};
+    try {
+      await Promise.all([send(method, params), promise]);
+    } finally {
+      clearTimeout(timeout);
+      pageEvent = undefined;
+    }
+  };
+  const evaluate = async expression => {
+    const result = await send('Runtime.evaluate', {expression, returnByValue: true, awaitPromise: true});
+    expect(result.exceptionDetails, expression).toBeUndefined();
+    return result.result.value;
+  };
+  const see = (condition, expected = true) => evaluate(
+    `new Promise(resolve => { const start = performance.now();
+      function check() {
+        if ((${condition}) === ${expected}) resolve(true);
+        else if (performance.now() - start > 800) resolve(false);
+        else requestAnimationFrame(check);
+      }
+      check();
+    })`,
+  );
+  const pageTransitions = seed => {
+    self.drawPage = {hide: false, show: false};
+    addEventListener('pagehide', event => {
+      drawPage.hide = event.isTrusted && event.persisted;
+      if (drawPage.hide && self.holdDrawReply) dropDrawingWorker();
+    });
+    addEventListener('pageshow', event => {
+      drawPage.show = event.isTrusted && event.persisted;
+      if (drawPage.show && seed) event.stopImmediatePropagation();
+    });
+  };
+  try {
+    await send('Page.enable');
+    await send('Page.addScriptToEvaluateOnNewDocument', {source: `(${observe})();(${pageTransitions})(${seed});`});
+    await navigate('Page.navigate', {url: site.url.href}, 'Page.loadEventFired');
+    const {entries, currentIndex} = await send('Page.getNavigationHistory');
+    const showPixels = `document.querySelector(${JSON.stringify(selector(0))}).toDataURL()`;
+    expect(await see('Object.keys(trains).length', size)).toBe(true);
+    const before = await evaluate(showPixels), started = performance.now();
+    await evaluate('self.holdDrawReply=true;document.querySelector("[data-testid=move]").click()');
+    expect(await see('drawHeld.length', 1)).toBe(true);
+    await evaluate('document.querySelector("[data-testid=move-extra]").click()');
+    await navigate('Page.navigate', {url: new URL('outside', site.url).href}, 'Page.loadEventFired');
+    await navigate('Page.navigateToHistoryEntry', {entryId: entries[currentIndex].id}, 'Page.frameNavigated');
+    expect(cacheMisses).toEqual([]);
+    expect(await see('drawPage.show')).toBe(true);
+    expect(await evaluate('drawPage')).toEqual({hide: true, show: true});
+    expect(await evaluate('drawFailures'), 'the persisted pageshow expires the in-flight draw immediately')
+      .toEqual(seed ? [] : ['Canvas 2D map: draw expired on return from the page cache']);
+    if (seed) return;
+    await evaluate('self.holdDrawReply=false;for(const deliver of drawHeld.splice(0))deliver()');
+    const expectedPositions = Array.from({length: size - 1}, (_, i) => trainY(i === 0 ? 2000 : 0));
+    expect(await see(`${JSON.stringify(expectedPositions)}.every((y,i) =>
+      trains["map-"+(i+1)]?.length===2&&Math.abs(trains["map-"+(i+1)].at(-1)-y)<1e-8)`)).toBe(true);
+    expect(await evaluate('drawWork.sent')).toBe(2 * size);
+    expect(await evaluate(showPixels)).toBe(before);
+    expect(await evaluate('drawWork.started-drawWork.ended')).toBe(size > 1 ? 1 : 0);
+    expect(await evaluate('drawWork.ended')).toBe(1);
+    console.log(JSON.stringify({mode, cached: size, recoveryMessages: size - 1, ms: performance.now() - started}));
+  } finally {
+    cdp.listeners.splice(cdp.listeners.indexOf(receive), 1);
+    await browser.close();
+    site.stop(true);
+  }
+}
 
 for (const mode of ['release', 'development']) {
+  test.skipIf(!publication)(`${mode} reports a superseded Wasm trap and draws the newest accepted input`, async () => {
+    for (const [size, seed] of [[1, false], [8, false], [1, true]]) {
+      await withPage(mode, size, async (page, url) => {
+        const sent = () => page.evaluate(() => drawWork.sent);
+        if (seed) await editCarrier(page, [[
+          'if (drawAttached(record)) drawRefuseValues(record,reply,args);',
+          'if (drawAttached(record)&&record.version===version) drawRefuseValues(record,reply,args);',
+        ]]);
+        await page.route('**/drawers/*.wasm', route => route.fulfill({
+          path: join(publication, 'regression-trap.wasm'), contentType: 'application/wasm',
+        }));
+        await page.goto(url);
+        for (let i = 0; i < size; i++) await position(page, i, trainY(0));
+        const before = await pixels(page), started = performance.now();
+        await page.evaluate(() => { self.holdDrawReply = true; });
+        await click(page, 'move');
+        await page.waitForFunction(() => drawHeld.length === 1);
+        await click(page, 'move');
+        expect(await sent()).toBe(size + 1);
+        expect(await pixels(page)).toBe(before);
+        await page.evaluate(() => drawHeld.shift()());
+        const diagnostic = 'Canvas 2D map: unreachable; change the drawing arguments to retry';
+        expect(await failures(page), 'one diagnostic for the superseded Wasm trap')
+          .toEqual(seed ? [] : [diagnostic]);
+        expect(await pixels(page)).toBe(before);
+        await page.waitForFunction(() => drawHeld.length === 1);
+        await page.evaluate(() => { self.holdDrawReply = false; drawHeld.shift()(); });
+        await position(page, 0, trainY(2000));
+        expect(await sent()).toBe(size + 2);
+        console.log(JSON.stringify({mode, size, seed, trapMessages: (await sent()) - size,
+          supersededDiagnostics: (await failures(page)).length, ms: performance.now() - started}));
+        if (seed) return;
+
+        const good = await pixels(page);
+        await page.evaluate(() => { self.holdDrawReply = true; });
+        await click(page, 'rewind');
+        await page.waitForFunction(() => drawHeld.length === 1);
+        await resizeFirstCanvas(page);
+        await page.evaluate(() => { self.holdDrawReply = false; drawHeld.shift()(); });
+        await click(page, 'quiet');
+        expect(await failures(page)).toEqual([diagnostic, diagnostic]);
+        expect(await pixels(page)).toBe(good);
+        expect(await sent()).toBe(size + 3);
+        await click(page, 'move');
+        await page.waitForFunction(() => trains['map-0'].length === 3);
+        await position(page, 0, trainY(2000));
+        expect(await sent()).toBe(size + 4);
+      });
+    }
+  }, 15_000);
+
+  for (const [kind, invalid, reason, terminal] of [
+    ['numeric kind', 'args[3]="bad"', 'drawer number needs a number', true],
+    ['record length', 'args[0]=[args[0][0].slice(0,3)]', 'drawer record differs from its declared field count', true],
+    ['non-finite number', 'args[3]=Infinity', 'drawer number needs a finite value', false],
+    ['oversized text', 'args[1]="a".repeat((1<<20)+1)', 'drawer arguments exceed 1 MiB', false],
+  ]) {
+    test.skipIf(!publication)(`${mode} classifies and reports a packing refusal for ${kind}`, async () => {
+      for (const [size, seed] of [[1, false], [8, false], [1, true]]) await withPage(mode, size, async (page, url) => {
+        const anchor = 'if (drawSame(record.args,args)) return;';
+        const edits = [[anchor, `if(args[3]===1000){args=args.slice();${invalid};}${anchor}`]];
+        if (seed) edits.push([
+          'if (error instanceof DrawingValueError) drawRefuseValues(record,error.message);',
+          `if (${terminal}) drawRefuseValues(record,error.message);`,
+        ]);
+        await editCarrier(page, edits);
+        await page.goto(url);
+        for (let i = 0; i < size; i++) await position(page, i, trainY(0));
+        const before = await pixels(page), start = performance.now();
+        await click(page, 'move');
+        const fix = terminal ? 'check the declared drawing layout' : 'change the drawing arguments to retry';
+        const expected = [`Canvas 2D map: ${reason}; ${fix}`];
+        expect(await failures(page)).toHaveLength(1);
+        await resizeFirstCanvas(page);
+        await click(page, 'quiet');
+        await frame(page);
+        expect(await pixels(page)).toBe(before);
+        expect(await failures(page)).toHaveLength(1);
+        expect((await work(page)).sent).toBe(size);
+        await click(page, 'move');
+        if (terminal !== seed) {
+          await frame(page);
+          expect((await work(page)).sent).toBe(size);
+          expect(await pixels(page)).toBe(before);
+          await click(page, 'hide');
+          await click(page, 'show');
+        }
+        await position(page, 0, trainY(2000));
+        expect((await work(page)).sent).toBe(size + 1);
+        if (!seed) expect(await failures(page)).toEqual(expected);
+        console.log(JSON.stringify({mode, size, seed, kind, resumedBeforeRemount: terminal === seed,
+          sentAfterRefusal: (await work(page)).sent - size, ms: performance.now() - start}));
+      });
+    }, 15_000);
+  }
+
+  test.skipIf(!publication)(`${mode} releases the last drawing worker and resolution listener and reopens both`, async () => {
+    for (const seed of [false, true]) await withPage(mode, 1, async (page, url) => {
+      if (seed) await editCarrier(page, [
+        ['if (!state.records.size) closeDrawModule(state);', 'if (false) closeDrawModule(state);'],
+        ['if (!drawBoxes.size) unwatchDrawResolution();', ''],
+      ]);
+      await page.goto(url);
+      await position(page, 0, trainY(0));
+      expect(await work(page)).toEqual({workers: 1, resolution: 1, sent: 1});
+      const before = await pixels(page);
+      await page.getByTestId('hide').focus();
+      await page.keyboard.press('Tab');
+      expect(await page.evaluate(() => document.activeElement.dataset.testid)).toBe('show');
+      await click(page, 'hide');
+      await frame(page);
+      expect(await page.locator(selector(0)).count()).toBe(0);
+      expect(await work(page), 'no drawing worker or resolution listener after last unmount')
+        .toEqual({workers: +seed, resolution: +seed, sent: 1});
+      if (seed) return;
+      await page.evaluate(() => drawResolutionQuery.dispatchEvent(new Event('change')));
+      expect(await work(page)).toEqual({workers: 0, resolution: 0, sent: 1});
+      await click(page, 'show');
+      await page.waitForFunction(() => trains['map-0'].length === 2);
+      expect(await pixels(page)).toBe(before);
+      expect(await work(page)).toEqual({workers: 1, resolution: 1, sent: 2});
+    });
+  }, 10_000);
+
+  test.skipIf(!publication)(`${mode} replaces an in-flight drawing worker on a real cached return`, async () => {
+    for (const [size, seed] of [[1, false], [8, false], [8, true]]) await checkCacheReturn(mode, size, seed);
+  }, 15_000);
+
   test.skipIf(!publication)(`${mode} publishes the nested accepted drawing after the outer turn`, async () => {
     for (const seed of [false, true]) {
       await withPage(mode, 8, async (page, url) => {

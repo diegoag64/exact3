@@ -314,6 +314,7 @@ crate-type = ["cdylib"]
 [features]
 spin-trial = []
 stale-output-trial = []
+trap-trial = []
 [profile.release]
 opt-level = "z"
 lto = "fat"

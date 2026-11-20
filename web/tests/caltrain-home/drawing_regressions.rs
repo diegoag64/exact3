@@ -23,6 +23,7 @@ fn drawing_regression_publications() {
         &[
             ("spin-trial", "regression-spin.wasm"),
             ("stale-output-trial", "stale-output.wasm"),
+            ("trap-trial", "regression-trap.wasm"),
         ],
     );
     for size in [1, 8, 64] {
@@ -44,6 +45,19 @@ fn drawing_regression_publications() {
             assert_eq!(result.exit_code, 0, "{mode}/{size}: {:?}", result.findings);
         }
     }
+    let source = include_str!("drawing-regressions.contract").replace(
+        "  train: number\n  service: string\n  headsign: string\n  at: number",
+        "  at: number\n  service: string\n  headsign: string\n  train: number",
+    );
+    fs::write(app.join("app.contract"), source).unwrap();
+    let result = exact_static_web::build(&exact_static_web::Build {
+        app: app.clone(),
+        out: output.join("drawing-regression-release-order"),
+        development: false,
+        fragment: None,
+    });
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+
     let source = include_str!("drawing-regressions.contract")
         .replace(
             "component App\n",

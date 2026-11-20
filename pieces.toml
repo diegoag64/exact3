@@ -353,6 +353,7 @@ grow = [
   [-15, "Share the cold-region loader's call site and let an owned temporary directory handle staging and cleanup for concurrent publications."],
   [141, "Bound worker ownership and recovery, validate fixed drawing memory, and select drawing for independently loaded routes."],
   [115, "Keep cold and live split panes in agreement and scope activation, modal blocking and saved scrolling to their visits."],
+  [39, "Classify drawer refusals and bound worker and resolution listener ownership across unmount and cached return."],
 ]
 
 [[piece]]

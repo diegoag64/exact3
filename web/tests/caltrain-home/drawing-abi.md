@@ -30,6 +30,12 @@ f64s, a packed RGBA u32 and a u32 operation (0 clear, 1 fill). The exported
 function returns the number of records. The worker clears all three records
 before each call. A trap refuses the call.
 
+Only an accepted turn releases arguments. A box or scale change reuses the
+last accepted arguments. An argument kind or record length mismatch ends the
+canvas generation. A non-finite value, input over 1 MiB or trap reports once
+for the refused input and waits for different accepted arguments. A trap
+from a superseded call also reports. The canvas keeps its last good pixels.
+
 An author of a second drawer declares, for example,
 `"memory_pages": 18, "args": [["r","n","b"],["l","s"]]`, compiles the generated layout with their
 Rust body, and reads `args.a0.f0`, `args.a0.f1` and the slice at `args.a1`.
@@ -37,6 +43,10 @@ Supported scalars are number (`n`), text (`s`) and boolean (`b`).
 A flat positional record (`r`) or list (`l`) may contain those scalars,
 and a list may instead contain flat records. Nested lists, nested records,
 options and unknown shapes have named refusals identifying the argument.
+Two same-typed fields can be swapped in the call's record while still
+matching the sequence of storage cells. The compiler must carry the
+declared ordered field identities in the surface call's plan and check
+them against the drawer declaration before publishing.
 
 At startup with D drawing rows and M distinct attached module indices, the
 document makes at most D attachment checks, one carrier request, M module
@@ -45,7 +55,12 @@ most once per document, including a failed load. The worker takes one posted
 call at a time and retains one newest queued input per canvas. A 2,000 ms
 deadline begins when a call is posted. A timeout or retirement of the active
 canvas terminates the worker and resubmits the latest inputs of its surviving
-canvases. Other modules stay active.
+canvases. A persisted return scans the module slots through the highest
+drawer index the carrier has used and expires each in-flight call. Each
+recovery makes at most one submission per surviving
+canvas of an affected module. Other modules stay active. The last canvas of
+a module closes its worker once, and the last canvas in the document removes
+one resolution listener. Mounting again reuses the compiled module.
 
 For an accepted turn with P patch rows and D drawing rows, the document
 makes P draw-presence checks and coalesces the D rows by canvas. The carrier
@@ -58,6 +73,10 @@ each occupied cell once and encodes its text once. Each result checks at most
 three commands. Retirement visits the detached subtree, and worker recovery
 visits the mounted canvases of the affected module. Geometry observes only
 affected canvases or, for a scale change, mounted drawing owners.
+A refused pack or trap reports once and produces no additional submission
+for those same accepted arguments. A late trap compares at most the cells
+of the refused arguments and can release at most one queued submission for
+the canvas's newer arguments.
 
 
 ## Shared drawing body
