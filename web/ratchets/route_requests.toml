@@ -1,7 +1,7 @@
 # Published /items/:id fixture with its declared origin, Brotli quality 11 and window 22.
 [route_requests.release]
 raw = 34432
-brotli = 9913
+brotli = 9874
 
 [route_requests.development]
 raw = 68486

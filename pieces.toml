@@ -327,6 +327,7 @@ grow = [
   [21, "Carry the Rust app-data module digest through recorded publication and name it when it changes."],
   [164, "Prepare startup requests as a batch, keep browser entry identity through handoff, and prove route-name gates closed at publication."],
   [40, "Emit compact press route rows and keep press listener ownership and template resolution local to the cold document."],
+  [12, "Place the launch request script after cold markup, take its handoff from the document body, and publish an ordinary-request lab control from the same fixture."],
 ]
 
 [[piece]]

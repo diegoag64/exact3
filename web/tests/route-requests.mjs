@@ -15,7 +15,7 @@ const seed = process.env.EXACT_ROUTE_REQUESTS_SEED;
 const expectEarly = process.env.EXACT_ROUTE_REQUESTS_EARLY === '1';
 const mainSource = process.env.EXACT_ROUTE_REQUESTS_MAIN_SRC;
 const compress = process.env.EXACT_ROUTE_REQUESTS_ENCODING === 'br';
-const frameGainMs = 50;
+const frameGainMs = 100;
 const median = values => values.slice().sort((a, b) => a - b)[Math.floor(values.length / 2)];
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const selector = id => `[data-testid="${id}"]`;
@@ -107,7 +107,7 @@ async function presented(page, condition) {
   await page.evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
 }
 
-async function read(page, browser, origin, site, leg, template, early = expectEarly) {
+async function read(page, browser, origin, site, leg, template, early = expectEarly || undefined) {
   const requests = site === 'requests';
   const ready = `Number.isFinite(reading.${requests ? 'withData' : 'first'})`;
   if (leg === 'launch') {
@@ -156,10 +156,11 @@ async function read(page, browser, origin, site, leg, template, early = expectEa
     assert.equal(sample.item?.count, 1, 'one no-store item response');
     assert.equal(sample.extra?.count, 1, 'one no-store extra response');
     assert.ok(sample.withData >= sample.first);
-    if (leg === 'launch' && early) {
+    if (leg === 'launch' && early !== undefined) {
+      assert.ok(Number.isFinite(sample.render), 'the render script has a timing mark');
       for (const request of [sample.item, sample.extra]) {
-        assert.ok(Number.isFinite(sample.render) && request.start < sample.render,
-          `route request starts before the render script (${request.start} >= ${sample.render})`);
+        assert.equal(request.start < sample.render, early,
+          `route request starts ${early ? 'before' : 'during or after'} render (${request.start}, ${sample.render})`);
       }
     } else if (leg !== 'launch') {
       assert.ok(sample.item.start >= 0 && sample.extra.start >= 0, 'requests wait for the click');
@@ -591,14 +592,13 @@ const server = Bun.serve({
       element.prepend("<script>performance.mark('head-entry')</script>", {html:true});
       const policy = '<meta name="referrer" content="no-referrer">';
       if (scenario === 'referer-meta') element.prepend(policy, {html:true});
-      if (scenario === 'referer-late') element.append(policy, {html:true});
-      if (scenario?.startsWith('route-gate')) {
-        element.append("<script>self.hadLaunch=!!document.head.querySelector('script[data-exact-route-requests]')</script>", {html:true});
-      }
       if (seed === 'paint' && !scenario && current === 'requests/release') {
-        element.append('<script src="/__delay-render.js"></script>', {html:true});
+        element.append(`<style id="paint-delay">html{visibility:hidden}</style>
+          <script>setTimeout(()=>document.getElementById('paint-delay').remove(),100)</script>`, {html:true});
       }
-    }}).on('head script[data-exact-route-requests]', {element(element) {
+    }}).on('script[data-exact-route-requests]', {element(element) {
+      if (scenario === 'referer-late')
+        element.after('<meta name="referrer" content="no-referrer">', {html:true});
       if (scenario === 'worker-takeover') element.after(`<script>{
         const worker = navigator.serviceWorker;
         self.controllerAtLaunch = !!worker.controller;
@@ -606,7 +606,8 @@ const server = Bun.serve({
         fetch('/__worker-release');
       }</script>`, {html:true});
     }}).on('body script', {element(element) {
-      if (tagged || element.getAttribute('type') || element.getAttribute('src')) return;
+      if (tagged || element.getAttribute('type') || element.getAttribute('src') ||
+          element.hasAttribute('data-exact-route-requests')) return;
       tagged = true;
       if (scenario === 'persisted') {
         // Finish loading the document while holding activation for its real history return.
@@ -633,6 +634,8 @@ const server = Bun.serve({
       }[scenario];
       const address = replace ? `history.replaceState(null,'',${JSON.stringify(replace)});` : "";
       const action = {
+        'route-gate': "self.hadLaunch=!!document.querySelector('script[data-exact-route-requests]');",
+        'route-gate-reversed': "self.hadLaunch=!!document.querySelector('script[data-exact-route-requests]');",
         'new-entry': "history.pushState(null,'',location.href);",
         'stamp-entry': `navigation.addEventListener('currententrychange', () => {
           const {key:before} = navigation.currentEntry, stamped = !!navigation.currentEntry.getState()?.router;
@@ -658,11 +661,12 @@ const server = Bun.serve({
   },
 });
 const origin = server.url.origin;
-function publishFixtures(source, out, mainOut) {
+function publishFixtures(source, out, mainOut, ordinary = false) {
   const publish = Bun.spawnSync([
     'cargo', 'test', '-p', 'exact-static-web', '--test', 'route_requests', 'publish_route_requests', '--', '--nocapture',
   ], {cwd:source, stderr:'inherit', env:{
     ...process.env, CARGO_INCREMENTAL:'0', EXACT_ROUTE_REQUESTS_OUT:out, EXACT_ROUTE_REQUESTS_ORIGIN:origin,
+    EXACT_ROUTE_REQUESTS_TEST_ORDINARY:ordinary ? '1' : '0',
     ...(source !== root ? {CARGO_TARGET_DIR:join(root, 'target/route-requests-control')} : {}),
     ...(mainOut ? {EXACT_ROUTE_REQUESTS_MAIN_OUT:mainOut} : {}),
   }});
@@ -672,9 +676,11 @@ function publishFixtures(source, out, mainOut) {
 
 try {
   const mainLaunch = 'main/requests/release';
-  const mainOut = mainSource && join(scratch, 'main');
-  if (mainSource) {
-    publishFixtures(mainSource, mainOut);
+  const compareLaunch = expectEarly && (!process.argv[2] || process.argv[2] === 'requests/release') &&
+    (!process.argv[3] || process.argv[3] === 'launch');
+  const mainOut = (mainSource || compareLaunch) && join(scratch, 'main');
+  if (mainOut) {
+    publishFixtures(mainSource ?? root, mainOut, undefined, !mainSource);
     routes.set(mainLaunch, json(join(scratch, mainLaunch, 'routes.json')));
   }
   publishFixtures(root, scratch, mainOut);
@@ -704,8 +710,7 @@ try {
         if (process.argv[3] && process.argv[3] !== leg) continue;
         console.error(`${current}/${leg} (${repetitions} samples)`);
         cell.legs[leg] = [];
-        const compare = expectEarly && current === 'requests/release' && leg === 'launch';
-        if (compare) assert.ok(mainSource, 'Set EXACT_ROUTE_REQUESTS_MAIN_SRC to the main source snapshot with the same fixture');
+        const compare = compareLaunch && current === 'requests/release' && leg === 'launch';
         const ordinary = [];
         const candidate = current;
         for (let i = 0; i < repetitions; i++) {

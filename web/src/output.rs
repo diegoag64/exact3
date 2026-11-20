@@ -26,7 +26,15 @@ pub(crate) fn open_document(title: &str, lang: &str, page: &Page, styles: (&str,
     } else {
         String::new()
     };
-    format!("<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\"><title>{}</title><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><link rel=\"icon\" href=\"data:,\">{}{order}<style>{css}body{{margin:0;font:1rem system-ui,sans-serif}}</style>{description}</head><body{mode}>{}", escape(lang), escape(title), page.request_head.html, page.html)
+    let launch = &page.request_head.html;
+    let (markup, scripts) = if launch.is_empty() {
+        (page.html.as_str(), "")
+    } else {
+        // Projection appends these two fields after the rendered markup.
+        page.html
+            .split_at(page.html.len() - page.shape_data.len() - page.activation.len())
+    };
+    format!("<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\"><title>{}</title><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><link rel=\"icon\" href=\"data:,\">{order}<style>{css}body{{margin:0;font:1rem system-ui,sans-serif}}</style>{description}</head><body{mode}>{markup}{launch}{scripts}", escape(lang), escape(title))
 }
 
 #[cfg(test)]

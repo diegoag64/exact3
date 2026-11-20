@@ -18,7 +18,8 @@ function retire(){
   /*work{*/work.retired+=held.size;/*}else{*//*}work*/for(const pending of held.values())pending.controller.abort();
   held.clear();launchEntry=entry=null;
 }
-document.currentScript.exactLaunch={routeRows,paramNames,routePathname,urlEncode,encode,formatters,fetchRequest,retire,requestArgs,
+const script=document.body.exactLaunchScript=document.currentScript;
+script.exactLaunch={routeRows,paramNames,routePathname,urlEncode,encode,formatters,fetchRequest,retire,requestArgs,
   attach(){if(navigation.currentEntry!==launchEntry)retire();},
   routeURL(raw,external){if(external&&raw===address&&entry)return entry;return routeURL(raw,external);},
   /*work{*/work,/*}else{*//*}work*/take(index,request,forced,url){

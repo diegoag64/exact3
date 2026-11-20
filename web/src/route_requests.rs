@@ -4,7 +4,7 @@ use exact_plan::{Code, Opcode, RenderPolicy, Stdlib, StrId, TypeKind, Value};
 use exact_runner::{vm, Runner};
 use std::collections::BTreeSet;
 
-pub(crate) const ACTIVATE: &str = "const launchScript=document.head.querySelector('script[data-exact-route-requests]');let launch=launchScript.exactLaunch;const {routeRows,paramNames,routeURL,routePathname,urlEncode,encode,formatters,fetchRequest,requestArgs}=launch;launch.attach();queueMicrotask(()=>{launch.retire();launch=null;launchScript.remove();});";
+pub(crate) const ACTIVATE: &str = "const launchScript=r.exactLaunchScript;delete r.exactLaunchScript;let launch=launchScript.exactLaunch;const {routeRows,paramNames,routeURL,routePathname,urlEncode,encode,formatters,fetchRequest,requestArgs}=launch;launch.attach();queueMicrotask(()=>{launch.retire();launch=null;launchScript.remove();});";
 
 #[derive(Default)]
 pub(crate) struct Launch {
@@ -13,6 +13,11 @@ pub(crate) struct Launch {
 }
 
 pub(crate) fn document(plan: &Plan, runner: &Runner<()>) -> Result<Launch, String> {
+    // The paired lab check publishes the same fixture through the ordinary request path.
+    #[cfg(debug_assertions)]
+    if std::env::var_os("EXACT_ROUTE_REQUESTS_TEST_ORDINARY").is_some_and(|mode| mode == "1") {
+        return Ok(Launch::default());
+    }
     if plan.resources.is_empty()
         || plan.facts.cold_region.is_some()
         || !super::stateful(plan)

@@ -10,7 +10,7 @@ fn publish_route_requests() {
     let out = std::env::var_os("EXACT_ROUTE_REQUESTS_OUT")
         .map(PathBuf::from)
         .unwrap_or_else(|| temp.path().join("site"));
-    let main = std::env::var_os("EXACT_ROUTE_REQUESTS_MAIN_OUT").map(PathBuf::from);
+    let control = std::env::var_os("EXACT_ROUTE_REQUESTS_MAIN_OUT").map(PathBuf::from);
     let origin = std::env::var("EXACT_ROUTE_REQUESTS_ORIGIN")
         .unwrap_or_else(|_| "https://requests.example".to_owned());
     let app = temp.path().join("fixture");
@@ -150,13 +150,13 @@ component App
             });
             assert_eq!(result.exit_code, 0, "{name}/{mode}: {:?}", result.findings);
             fs::write(site.with_extension("json"), result.result.to_string()).unwrap();
-            if let Some(main) = &main {
+            if let Some(control) = &control {
                 let selected = !matches!(
                     name.as_str(),
                     "control" | "visit" | "router-visit" | "state-preparation"
                 );
                 compared += compare_publication(
-                    &main.join(&name).join(mode),
+                    &control.join(&name).join(mode),
                     &site,
                     selected,
                     &mut differences,
@@ -167,22 +167,22 @@ component App
             }
         }
     }
-    if main.is_some() {
+    if control.is_some() {
         assert!(
             compared >= 100,
             "the fixture matrix compared only {compared} files"
         );
         assert!(
             differences.is_empty(),
-            "{compared} files compared with main:\n{}",
+            "{compared} files compared with the control publication:\n{}",
             differences.join("\n")
         );
-        println!("{compared} files match main byte for byte");
+        println!("{compared} files match the control publication byte for byte");
     }
 }
 
 fn compare_publication(
-    main: &Path,
+    control: &Path,
     site: &Path,
     selected: bool,
     differences: &mut Vec<String>,
@@ -199,7 +199,7 @@ fn compare_publication(
     };
     let actual = files(site);
     assert_eq!(
-        files(main),
+        files(control),
         actual,
         "{} publishes the same files",
         site.display()
@@ -210,7 +210,7 @@ fn compare_publication(
             continue;
         }
         compared += 1;
-        if fs::read(site.join(&name)).unwrap() != fs::read(main.join(&name)).unwrap() {
+        if fs::read(site.join(&name)).unwrap() != fs::read(control.join(&name)).unwrap() {
             differences.push(site.join(name).display().to_string());
         }
     }
