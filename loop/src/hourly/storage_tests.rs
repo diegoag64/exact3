@@ -178,3 +178,17 @@ fn boundary_stops_one_stale_tree_and_prunes_the_other() {
     assert!(report.left.is_empty(), "a partly removed directory was reported as left alone");
     assert_eq!(report.partial, [nested.join(&names[1]).strip_prefix(repo.path()).unwrap()]);
 }
+
+#[test]
+fn a_lock_released_a_moment_late_is_still_taken() {
+    let repo = Repo::new();
+    let root = repo.directory.path().canonicalize().unwrap();
+    let held = super::lock(&root).unwrap();
+    assert!(super::lock(&root).unwrap_err().starts_with("hourly-lock-busy"));
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        drop(held);
+    });
+    super::lock(&root).unwrap();
+    release.join().unwrap();
+}

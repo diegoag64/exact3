@@ -38,16 +38,22 @@ pub(super) fn lock(root: &Path) -> std::result::Result<File, String> {
             path.display()
         )
     })?;
-    file.try_lock().map_err(|e| match e {
-        TryLockError::WouldBlock => {
-            "hourly-lock-busy: this checkout already has an hourly run. Retry after it exits."
-                .into()
+    // A child another thread forked holds a copy of a released lock's descriptor until it
+    // execs, so the lock can read as held for a moment after its run ended.
+    for _ in 0..20 {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::WouldBlock) => {
+                std::thread::sleep(std::time::Duration::from_millis(50))
+            }
+            Err(TryLockError::Error(e)) => {
+                return Err(format!(
+                    "hourly-lock: cannot lock the Git directory ({e}). Check its filesystem."
+                ));
+            }
         }
-        TryLockError::Error(e) => {
-            format!("hourly-lock: cannot lock the Git directory ({e}). Check its filesystem.")
-        }
-    })?;
-    Ok(file)
+    }
+    Err("hourly-lock-busy: this checkout already has an hourly run. Retry after it exits.".into())
 }
 
 const OPEN_DIR: OFlags =
