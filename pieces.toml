@@ -394,6 +394,7 @@ grow = [[561, "Typed optional field, dialog, appearance, link, chrome and viewpo
   [30, "Generate opt-in UIKit admission for a canvas whose product selected a registered 2D drawer."],
   [120, "Carry sparse platform colour roles with generated typed fields, one paint writer and named reader refusals."],
   [46, "Validate and advance a drawing-only revision without copying side tables, and count side-row copies in development."],
+  [6, "Keep the header checks of a drawing-only advance apart from the shared apply, whose linked code must not change."],
 ]
 ceiling = 2265 # Main plus 84 typography lines, including matching core and image catalogues.
 

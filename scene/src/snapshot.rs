@@ -23,9 +23,20 @@ impl Snapshot {
     /// Apply a revision entirely or not at all: a change whose base is the held revision, or
     /// a whole snapshot newer than it.
     pub fn apply(&mut self, r: &Revision) -> Refusal {
-        let h = &r.header;
-        let whole = h.whole != 0;
-        check_header(&self.header, h)?;
+        let (h, held, whole) = (&r.header, &self.header, r.header.whole != 0);
+        if h.schema != SCHEMA {
+            return Err(format!("schema {} is not {SCHEMA}; rebuild the host's readers", h.schema));
+        }
+        if held.revision == 0 && !whole {
+            return Err("a change before any whole snapshot; publish whole first".into());
+        }
+        if held.revision != 0 && (h.session, h.generation) != (held.session, held.generation) {
+            return Err("another session or generation's revision; restart this consumer".into());
+        }
+        if !(whole || h.base == held.revision) || h.revision <= held.revision {
+            let (n, b, at) = (h.revision, h.base, held.revision);
+            return Err(format!("revision {n} on base {b} does not follow the held {at}; publish against the last acknowledged"));
+        }
         if whole && !r.removals.is_empty() {
             return Err("a whole snapshot removes nothing; send removals in a change".into());
         }
@@ -207,7 +218,9 @@ impl Snapshot {
     }
 }
 
-#[inline(always)]
+/// `Snapshot::apply`'s header checks, repeated for the selected product: a shared function
+/// changed the code linked into products that present no canvas.
+#[cfg(exact_apple_canvas)]
 fn check_header(held: &Header, h: &Header) -> Refusal {
     let whole = h.whole != 0;
     if h.schema != SCHEMA {
