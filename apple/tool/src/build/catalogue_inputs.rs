@@ -171,7 +171,10 @@ fn cargo_metadata(recipe: &[String]) -> Result<Metadata> {
     if let Some(manifest) = flag(recipe, "--manifest-path") {
         args.extend(strings(&["--manifest-path", manifest]));
     }
-    for config in recipe_configs(recipe) {
+    // The release config is checked to contain only compiler and profile settings.
+    for config in
+        recipe_configs(recipe).filter(|config| *config != RELEASE_CONFIG && !only_rustflags(config))
+    {
         args.extend(strings(&["--config", config]));
     }
     let mut metadata: Metadata =
@@ -816,6 +819,16 @@ fn config_bypass(bytes: &[u8], tool_roots: [&Path; 2], release: bool) -> Option<
     let build = config.get("build").and_then(toml::Value::as_table);
     if release && build.is_none() {
         return Some("compiler wrapper");
+    }
+    if release
+        && (config.keys().any(|key| key != "build" && key != "profile")
+            || build.is_some_and(|build| {
+                build
+                    .keys()
+                    .any(|key| key != "rustflags" && key != "rustc-wrapper")
+            }))
+    {
+        return Some("release configuration may change Cargo metadata");
     }
     if let Some(build) = build {
         if build.contains_key("build-dir") {

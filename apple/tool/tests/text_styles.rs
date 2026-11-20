@@ -15,7 +15,7 @@ const ALIGNS: [(&str, u32); 3] = [("start", 4), ("center", 1), ("end", 2)];
 // The platform intrinsic-width checks use one 1/64-point layout unit.
 const WIDTH_TOLERANCE: f64 = 1.0 / 64.0 + 1e-9;
 
-fn compare(row: &Value) -> Vec<&'static str> {
+fn style_mismatches(row: &Value) -> Vec<(&'static str, &Value, &Value)> {
     let mut failures = vec![];
     for (actual, expected, tolerance, name) in [
         ("weight", "expectedWeight", 1e-6, "weight"),
@@ -39,13 +39,20 @@ fn compare(row: &Value) -> Vec<&'static str> {
     ] {
         if !matches!((row[actual].as_f64(), row[expected].as_f64()), (Some(a), Some(b)) if a.is_finite() && b.is_finite() && (a-b).abs() <= tolerance)
         {
-            failures.push(name);
+            failures.push((name, &row[actual], &row[expected]));
         }
     }
     if row["text"].as_str().is_none() || row["text"] != row["expectedText"] {
-        failures.push("text");
+        failures.push(("text", &row["text"], &row["expectedText"]));
     }
     failures
+}
+
+fn compare(row: &Value) -> Vec<&'static str> {
+    style_mismatches(row)
+        .into_iter()
+        .map(|(name, ..)| name)
+        .collect()
 }
 
 #[test]
@@ -71,7 +78,10 @@ fn text_style_readback_refuses_five_seeded_failures() {
     }
     let mut missing = good.clone();
     missing.as_object_mut().unwrap().remove("weight");
-    assert!(compare(&missing).contains(&"weight"));
+    assert_eq!(
+        style_mismatches(&missing),
+        [("weight", &Value::Null, &good["expectedWeight"])]
+    );
 }
 
 fn fixture(remove: bool) -> String {
@@ -271,11 +281,12 @@ fn text_styles_presented() -> Result<()> {
                                 )),
                             )?;
                             let row = &answer["textStyle"];
-                            let refused = compare(row);
-                            eprintln!("remove={remove} state {state} {id}: {row}; {refused:?}");
-                            failures
-                                .extend(refused.iter().map(|f| format!("state {state} {id}: {f}")));
-                            observations.push(json!({"scheme":scheme,"category":category,"seed":seed,"remove":remove,"state":state,"id":id,"readback":row,"failures":refused}));
+                            let refused = style_mismatches(row);
+                            failures.extend(refused.iter().map(|(name, actual, expected)| {
+                                (*name, format!("{scheme}/{category} remove={remove} state {state} {id} {name}: actual {actual}, expected {expected}"))
+                            }));
+                            let names: Vec<_> = refused.iter().map(|(name, ..)| *name).collect();
+                            observations.push(json!({"scheme":scheme,"category":category,"seed":seed,"remove":remove,"state":state,"id":id,"readback":row,"failures":names}));
                         }
                         if step == 0 {
                             exchange(&mut stream, Record::Press("advance".into()), None)?;
@@ -294,7 +305,7 @@ fn text_styles_presented() -> Result<()> {
                             "weight"
                         };
                         assert!(
-                            refusals.iter().any(|f| f.ends_with(required)),
+                            refusals.iter().any(|(name, _)| *name == required),
                             "native mutation {seed} escaped the acceptance"
                         );
                         eprintln!(
@@ -315,13 +326,18 @@ fn text_styles_presented() -> Result<()> {
             serde_json::to_vec_pretty(&observations).unwrap(),
         )
         .map_err(|e| e.to_string())?;
-        Ok(failures)
+        Ok(failures.into_iter().map(|(_, detail)| detail).collect())
     })();
     let deleted = device.delete();
     let _ = fs::remove_file(socket);
     deleted?;
     let failures = result?;
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    if let Some(first) = failures.first() {
+        panic!(
+            "text_styles_presented: {first} ({} mismatches, see readback.json)",
+            failures.len()
+        );
+    }
     Ok(())
 }
 

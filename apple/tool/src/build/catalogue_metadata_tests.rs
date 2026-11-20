@@ -1,6 +1,18 @@
 use super::*;
 
 #[test]
+fn release_metadata_refuses_resolution_overrides() {
+    let release = include_str!("../../release.toml");
+    let tool_roots = [Path::new(""), Path::new("")];
+    assert_eq!(config_bypass(release.as_bytes(), tool_roots, true), None);
+    let seed = format!("paths = [\"alternate\"]\n{release}");
+    assert_eq!(
+        config_bypass(seed.as_bytes(), tool_roots, true),
+        Some("release configuration may change Cargo metadata")
+    );
+}
+
+#[test]
 fn metadata_follows_recipe_override_and_classifies_its_local_source() {
     let directory = root()
         .join("target")

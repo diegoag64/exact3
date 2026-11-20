@@ -562,6 +562,7 @@ grow = [
   [161, "Bound simulator commands, reap stopped waits, and retry a boot once on a fresh device."],
   [37, "Build the Canvas archive in hourly row scratch and stage only the Cargo-reported product."],
   [604, "Bind archive keys to Rust libraries and resolved inputs, verify Cargo records and entry identity, and hand off private catalogues within one run."],
+  [12, "Read catalogue dependency metadata without compiler-only settings and refuse a release configuration that changes resolution."],
   [3, "Refuse the development selection record by name on iOS."],
   [10, "Keep simulator fixtures unwind-safe while remembering bundles for a fresh restart."],
 ]

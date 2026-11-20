@@ -26,17 +26,24 @@ fn a_painted_stack_stays_inside_its_sheet() -> Result<()> {
             let record = walk(&mut device, &product, "/", &steps, "")?;
             let row = last(&record);
             let stack = &row["stack"];
-            eprintln!("sheet dev={development} {style}: {stack}");
-            assert_eq!(row["refusal"], "");
-            assert_eq!(stack["insidePresentedController"], true, "{row}");
-            assert_eq!(stack["ownedByPresentedController"], true, "{row}");
+            let checkpoint = format!("sheet development={development}, {style}");
+            assert_eq!(row["refusal"], "", "{checkpoint}: refusal");
+            assert_eq!(
+                stack["insidePresentedController"], true,
+                "{checkpoint}: stack inside presented controller"
+            );
+            assert_eq!(
+                stack["ownedByPresentedController"], true,
+                "{checkpoint}: stack owned by presented controller"
+            );
+            let shown = row["labels"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|label| label["text"] == "Sheet screen" && label["shown"] == true);
             assert!(
-                row["labels"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|l| l["text"] == "Sheet screen" && l["shown"] == true),
-                "{row}"
+                shown,
+                "{checkpoint}: Sheet screen visibility actual {shown}, expected true"
             );
             let f = &stack["frame"];
             let point = [
@@ -44,7 +51,11 @@ fn a_painted_stack_stays_inside_its_sheet() -> Result<()> {
                 f[1].as_f64().unwrap() + 42.,
             ];
             let colors = samples(&record, &[point]);
-            assert!(near(colors[0], [22, 138, 205]), "{colors:?} {stack}");
+            assert!(
+                near(colors[0], [22, 138, 205]),
+                "{checkpoint}: actual pixel {:?}, expected near [22, 138, 205]",
+                colors[0]
+            );
             if development && style == "light" {
                 let seed = walk(
                     &mut device,

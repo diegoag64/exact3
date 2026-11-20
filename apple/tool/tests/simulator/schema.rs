@@ -814,7 +814,7 @@ fn applier_schema_comparison() -> Result<()> {
         serde_json::to_vec_pretty(&rows).unwrap(),
     )
     .unwrap();
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    super::assert_fixture_comparisons("applier_schema_comparison", &failures);
     Ok(())
 }
 
@@ -885,7 +885,10 @@ fn applier_schema_owned_scroll_reports_the_visible_target() -> Result<()> {
         eprintln!("{}: {}", row["name"], row["failures"]);
     }
     let failures = super::products::qualify(&cases, rows);
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    super::assert_fixture_comparisons(
+        "applier_schema_owned_scroll_reports_the_visible_target",
+        &failures,
+    );
     for (seed, receipt) in [
         ("field-receipt-needs-session", "[]"),
         ("field-target-generation-zero", "[\"1/2/0\"]"),

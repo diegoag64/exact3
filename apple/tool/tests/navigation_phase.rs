@@ -489,14 +489,25 @@ fn painted_tab_roots_match_the_hostless_engine() -> Result<()> {
                             && v["ink"].as_u64().unwrap_or(0) > 0
                     });
                     let context = format!("{name} {style} development={development} state {i}");
-                    if stack["parent"] != expected_parent
-                        || &stack["frame"] != first_frame
-                        || stack["frame"][2] != row["contentArea"][2]
-                        || stack["frame"][3].as_f64().unwrap_or(0.)
-                            < row["contentArea"][3].as_f64().unwrap()
-                        || stack["backing"] != u64::from(!visible)
+                    for (name, actual, expected) in [
+                        ("parent", &stack["parent"], &json!(expected_parent)),
+                        ("frame", &stack["frame"], first_frame),
+                        ("width", &stack["frame"][2], &row["contentArea"][2]),
+                        ("backing", &stack["backing"], &json!(u64::from(!visible))),
+                    ] {
+                        if actual != expected {
+                            failures.push(format!(
+                                "{context} {name}: actual {actual}, expected {expected}"
+                            ));
+                        }
+                    }
+                    if stack["frame"][3].as_f64().unwrap_or(0.)
+                        < row["contentArea"][3].as_f64().unwrap()
                     {
-                        failures.push(format!("{context} native parent/frame/backing {stack}, expected {expected_parent}"));
+                        failures.push(format!(
+                            "{context} height: actual {}, expected at least {}",
+                            stack["frame"][3], row["contentArea"][3]
+                        ));
                     }
                     if let Some(count) = count {
                         let frame = count["frame"].as_array().unwrap();
@@ -513,10 +524,12 @@ fn painted_tab_roots_match_the_hostless_engine() -> Result<()> {
                             .zip([26, 171, 113])
                             .all(|(a, b)| a.abs_diff(b) <= 20)
                         {
-                            failures.push(format!("{context} contrasting inside paint {rgb:?}"));
+                            failures.push(format!("{context} inside paint: actual {rgb:?}, expected [26, 171, 113] within 20"));
                         }
                     } else {
-                        failures.push(format!("{context} missing presented {label}"));
+                        failures.push(format!(
+                            "{context} presented count label: actual none, expected {label}"
+                        ));
                     }
                     if visible {
                         expected[i]["paint"] = json!([1, 3, 5].map(|start| u8::from_str_radix(
@@ -538,10 +551,6 @@ fn painted_tab_roots_match_the_hostless_engine() -> Result<()> {
                     }
                 }
                 let errors = compare(&row, &expected);
-                eprintln!(
-                    "{name} {style} development={development}: {} comparison failures",
-                    errors.len()
-                );
                 failures.extend(
                     errors
                         .into_iter()
@@ -568,7 +577,15 @@ fn painted_tab_roots_match_the_hostless_engine() -> Result<()> {
             }
         }
     }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    if let Some(first) = failures.first() {
+        for failure in &failures[1..] {
+            eprintln!("{failure}");
+        }
+        panic!(
+            "painted_tab_roots_match_the_hostless_engine: {first} ({} mismatches)",
+            failures.len()
+        );
+    }
     device.delete()
 }
 

@@ -342,6 +342,11 @@ fn typed_replay_work_reports_awaited_binding_bound() {
                 "{count} rows, {seed}: {work:?}, {:.3} ms",
                 elapsed.as_secs_f64() * 1000.
             );
+            assert_eq!(
+                work.get("viewport-takes"),
+                work.get("publication-attempt"),
+                "{count} rows, {seed}: the resident viewport and publication count the same take"
+            );
             assert_eq!(work["records"], records);
             for kind in [
                 "publications",
@@ -373,8 +378,9 @@ fn typed_replay_work_reports_awaited_binding_bound() {
                     // This journal contains one cold open, whose whole frame has no retry.
                     "open-publication-attempts" => 1,
                     // Poll before and after each of eight records, once at open and once
-                    // after acknowledging its frame. Polls can find no revision to publish.
+                    // after acknowledging its frame. Both counters measure the same poll.
                     "publication-attempt" => 2 * 8 + 2,
+                    "viewport-takes" => continue,
                     "publications"
                     | "publication-attempts"
                     | "builds"
@@ -409,7 +415,7 @@ fn typed_replay_work_reports_awaited_binding_bound() {
                     }
                 };
                 if *actual > limit {
-                    exceeded.push(kind.as_str());
+                    exceeded.push((kind.as_str(), *actual, limit));
                 }
             }
             if !unbounded.is_empty() {
@@ -428,9 +434,10 @@ fn typed_replay_work_reports_awaited_binding_bound() {
                     "records",
                 ]
             };
-            if exceeded != expected {
+            let exceeded_kinds: Vec<_> = exceeded.iter().map(|(kind, _, _)| *kind).collect();
+            if exceeded_kinds != expected {
                 failures.push(format!(
-                    "{count} rows, {seed}: exceeded {exceeded:?}, expected {expected:?}"
+                    "{count} rows, {seed}: exceeded (counter, actual, limit) {exceeded:?}, expected only {expected:?}"
                 ));
             } else if records != 8 {
                 eprintln!("{count} rows: refused excess replay work {exceeded:?}");

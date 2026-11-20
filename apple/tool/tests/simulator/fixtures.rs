@@ -598,8 +598,17 @@ fn applier_fixtures() -> Result<()> {
             }
         }
     }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert_fixture_comparisons("applier_fixtures", &failures);
     Ok(())
+}
+
+fn assert_fixture_comparisons(test: &str, failures: &[String]) {
+    if let Some(first) = failures.first() {
+        for failure in &failures[1..] {
+            eprintln!("{failure}");
+        }
+        panic!("{test}: actual {first}, expected the declared fixture result");
+    }
 }
 
 #[path = "products.rs"]
