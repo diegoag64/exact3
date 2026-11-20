@@ -155,9 +155,6 @@ fn version_inputs(
     if !scope.flat {
         values.extend(scope.values(plan));
     }
-    if plan.facts.development && !membership {
-        values.insert("hostStyles".into());
-    }
     Ok(values.into_iter().collect())
 }
 fn node_inputs<'a>(plan: &'a Plan<'_>, site: NodesId) -> impl Iterator<Item = Code> + 'a {
@@ -444,10 +441,10 @@ pub(crate) fn hidden(
         members = Some(collect(&mut membership)?);
     }
     let region = if plan.facts.development {
-        let runtime = crate::viewport_list::retained(plan)?;
         if scope.flat {
-            census.view_functions.retained(&runtime)?.into()
+            census.view_functions.retained().into()
         } else {
+            let runtime = crate::tokens::retained(false);
             format!("({runtime})")
         }
     } else {
@@ -545,20 +542,7 @@ mod tests {
         )
         .unwrap();
         for seed in ["", "stale", "excess", "cold-empty", "cold-unfilled"] {
-            let view = if seed == "stale" {
-                plan.facts.development = false;
-                let stale = hidden(
-                    &plan,
-                    0,
-                    &Scope::default(),
-                    ",inert:covered",
-                    "sample()".into(),
-                    &mut Default::default(),
-                )
-                .unwrap();
-                plan.facts.development = true;
-                stale
-            } else if seed == "cold-empty" {
+            let view = if seed == "cold-empty" {
                 assert_eq!(view.matches("visible||!old||!old.value.length").count(), 1);
                 view.replace("visible||!old||!old.value.length", "visible")
             } else if seed == "cold-unfilled" {
@@ -576,19 +560,37 @@ mod tests {
             } else {
                 RUNTIME.into()
             };
+            let edit = include_str!("host-edit.js");
+            let edit = if seed == "stale" {
+                crate::events::replace_once(
+                    edit,
+                    "node.setAttribute('style',value+entry.suffix);",
+                    "void value;",
+                )
+                .unwrap()
+            } else {
+                edit.into()
+            };
             let script = format!(
-                r#"{EQUALITY}{runtime}
-const $work={{tokenRows:0}};let hostStyles={{0:'blue'}},covered=false,k='',n=0,s0=0,visits=0;
-function sample(){{return Array.from({{length:n}},(_,id)=>{{visits++;return {{id,text:'row '+id,attrs:{{'data-site':0,style:hostStyles[0],title:'row '+id}}}};}});}}
+                r#"{EQUALITY}{runtime}{edit}
+const $work={{}},hostStyles={{0:'blue'}},hidden=false;let hostSites=[],covered=false,k='',n=0,s0=0,visits=0,writes=0;
+const r={{contains:node=>node.isConnected}};
+function hostAdvance(){{}}
+function sample(){{return Array.from({{length:n}},(_,id)=>{{visits++;return {{id,text:'row '+id,attrs:{{'data-site':0,style:'!'}}}};}});}}
 const view=()=>{{s0=n;return {view};}};
-for(const size of [8,64])for(const phase of ['warm','cold','delayed']){{bindingCache.clear();regionCache.clear();visits=0;$work.tokenRows=0;covered=phase!=='warm';
+for(const size of [8,64])for(const phase of ['warm','cold','delayed']){{bindingCache.clear();regionCache.clear();hostStyles[0]='blue';visits=0;covered=phase!=='warm';
  n=phase==='delayed'?0:size;if(view().length!==n)process.exit(3);n=size;
- if(view().length!==n)process.exit(3);covered=true;view();
- const start=performance.now();hostStyles={{0:'red'}};const shown=view(),count=visits+$work.tokenRows;
- const fresh=sample();if(JSON.stringify(shown)!==JSON.stringify(fresh))process.exit(1);
- const after=visits+$work.tokenRows;for(let i=0;i<8;i++)view();
- if(count!==2*n||visits+$work.tokenRows!==after)process.exit(2);
- console.log(JSON.stringify({{n,phase,visits:count,unchanged:visits+$work.tokenRows-after,ms:performance.now()-start}}));}}
+ if(view().length!==n)process.exit(3);covered=true;
+ const rows=view(),nodes=rows.map(row=>{{
+   const node={{isConnected:true,dataset:{{site:'0'}},style:'',getAttribute(){{return this.style}},setAttribute(_,value){{this.style=value;writes++}}}};
+   hostBindStyle(node,0,row.attrs.style);return node;
+ }});
+ const start=performance.now(),before=visits;writes=0;hostSetTokens({{0:'red'}},[]);
+ if(nodes.some(node=>node.style!=='red!'))process.exit(1);
+ for(let i=0;i<8;i++)view();
+ if(before!==n||visits!==before||writes!==n)process.exit(2);
+ console.log(JSON.stringify({{n,phase,visits:visits-before,writes,ms:performance.now()-start}}));
+ for(const node of nodes)node.isConnected=false;}}
 "#
             );
             let output = std::process::Command::new("bun")
@@ -596,8 +598,13 @@ for(const size of [8,64])for(const phase of ['warm','cold','delayed']){{bindingC
                 .output()
                 .unwrap();
             assert_eq!(
-                output.status.success(),
-                seed.is_empty(),
+                output.status.code(),
+                Some(match seed {
+                    "" => 0,
+                    "stale" => 1,
+                    "excess" => 2,
+                    _ => 3,
+                }),
                 "{seed}: {}",
                 String::from_utf8_lossy(&output.stderr)
             );

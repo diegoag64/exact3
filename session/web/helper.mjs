@@ -9,7 +9,7 @@ import {randomBytes} from 'node:crypto';
 const [dir,holder]=process.argv.slice(2),site=join(dir,'publication');
 let routes;try{routes=JSON.parse(readFileSync(join(site,'routes.json')));}catch(error){if(error.code!=='ENOENT')throw error;routes=[{pattern:'/',document:'index.html'}];}
 if(!Array.isArray(routes))routes=Object.entries(routes).map(([pattern,document])=>({pattern,document}));
-let browser,cdp,exited,server,context,page,closing=false,booted=false;
+let browser,cdp,exited,server,context,page,documentId,closing=false,booted=false;
 let at={applied:0,presented:0},generation=1;
 const session=randomBytes(6).readUIntBE(0,6),emit=value=>process.stdout.write(JSON.stringify(value)+'\n');
 const call=(method,params={})=>cdp.send(method,params,page);
@@ -29,8 +29,8 @@ async function fresh(){
   const {targetId}=await cdp.send('Target.createTarget',{url:'about:blank',browserContextId:context});
   ({sessionId:page}=await cdp.send('Target.attachToTarget',{targetId,flatten:true}));
   await call('Page.enable');
-  await call('Page.addScriptToEvaluateOnNewDocument',{source:(process.env.EXACT_SESSION_HOLD_PRESENTATION?'self.exactSessionHeld=true;':'')+"self.exactSessionCold=true;self.fetch=(url,options)=>new Promise((resolve,reject)=>{options.signal.addEventListener('abort',()=>reject(new DOMException('Cancelled','AbortError')));});"});
-  booted=false;at={applied:0,presented:0};
+  await call('Page.addScriptToEvaluateOnNewDocument',{source:(process.env.EXACT_SESSION_HOLD_PRESENTATION?'self.exactSessionHeld=true;':'')+"self.exactSessionDocument=crypto.randomUUID();self.exactSessionCold=true;self.fetch=(url,options)=>new Promise((resolve,reject)=>{options.signal.addEventListener('abort',()=>reject(new DOMException('Cancelled','AbortError')));});"});
+  booted=false;documentId=undefined;at={applied:0,presented:0};
 }
 async function stop(){
   if(closing)return;closing=true;
@@ -79,6 +79,16 @@ async function inputBox(verb,id){
   const box=await input(verb,id);
   for(const type of ['mousePressed','mouseReleased'])await call('Input.dispatchMouseEvent',{type,...box,button:'left',clickCount:1});
 }
+async function keepEdit(op,value){
+  const {styles,sites}=value.publication;
+  const applied=await evaluate(`(()=>{const host=document.body?.sessionHost;
+    if(self.exactSessionDocument!==${JSON.stringify(documentId)}||!host)return false;
+    host.setTokens(${JSON.stringify(styles)},${JSON.stringify(sites)});return true;})()`);
+  if(!applied)throw new InputRefusal(op.replace('_','-'),value.name??value.test_id,
+    'The document changed before the edit; reopen the page before editing',false);
+  if(op==='set_token'){return {token_set:'kept'};}
+  return {style_set:'kept'};
+}
 async function act(record){
   const [op,value]=typeof record==='string'?[record,undefined]:Object.entries(record)[0];
   if(op==='close'){await stop();return 'closed';}
@@ -92,7 +102,8 @@ async function act(record){
         if(await evaluate(ready))break;
         await new Promise(resolve=>setTimeout(resolve,10));
       }
-      if(!await evaluate(ready))throw Error('The development publication has no session surface; rebuild it with development support');
+      documentId=await evaluate(`(${ready})?self.exactSessionDocument:null`);
+      if(!documentId)throw Error('The development publication has no session surface; rebuild it with development support');
       booted=true;
     }
     return {opened:await evaluate(`${surface}.open(${JSON.stringify(value)})`)};
@@ -106,14 +117,9 @@ async function act(record){
     if(op==='revisions')return 'revisions';
     throw Error('Open a URL before sending input or a completion');
   }
+  if(op==='set_token'||op==='set_style')return keepEdit(op,value);
   const kind=op==='type'?'input':'click',before=(await evaluate(surface+'.frame()')).input?.[kind]?.serial||0;
   switch(op){
-    case 'set_token':
-      await evaluate(`${surface}.setTokens(${JSON.stringify(value.publication.styles)},${JSON.stringify(value.publication.sites)})`);
-      return {token_set:'kept'};
-    case 'set_style':
-      await evaluate(`${surface}.setTokens(${JSON.stringify(value.publication.styles)},${JSON.stringify(value.publication.sites)})`);
-      return {style_set:'kept'};
     case 'scroll': {
       const position=await input('scroll',value.test_id,value.motion);
       await settle();

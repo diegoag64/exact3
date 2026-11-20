@@ -130,11 +130,9 @@ fn rewrite(running: &Running, stale: &Value) {
         let html = std::fs::read_to_string(&path).unwrap();
         let seed = format!("for(const [id,entry]of ['row-3','title-3'].map((id,i)=>[id,{}[i]])){{const row=hostFind(hostRows,id);if(row)hostSites[Number(row.attrs['data-site'])]=entry;}}", stale);
         // The seeded entries come from the previous build, installed after every commit.
-        let seeded = html.replace(
-            "hostRows=prepared;hostApplied++;",
-            &format!("hostRows=prepared;{seed}hostApplied++;"),
-        );
-        assert_ne!(seeded, html);
+        let anchor = "hostRows=prepared;hostAdvance();";
+        assert_eq!(html.matches(anchor).count(), 1);
+        let seeded = html.replace(anchor, &format!("hostRows=prepared;{seed}hostAdvance();"));
         std::fs::write(path, seeded).unwrap();
     }
 }
@@ -191,8 +189,8 @@ fn inspection_development_bytes_and_printed_positions() {
     let mut total = 0;
     for name in ["index.html", "routes/1.html", "404.html"] {
         let html = std::fs::read_to_string(out.join(name)).unwrap();
-        let start = html.find(",hostSites=").unwrap();
-        let value = start + ",hostSites=".len();
+        let start = html.find("let hostSites=").unwrap();
+        let value = start + "let hostSites=".len();
         let mut reader = serde_json::Deserializer::from_str(&html[value..]).into_iter::<Value>();
         let sites = reader.next().unwrap().unwrap();
         let end = value + reader.byte_offset();

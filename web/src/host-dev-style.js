@@ -5,13 +5,13 @@
         delete selection.guards;
         if(winner!==null)binding=selection.inputs[0]?.kind==='condition'?{kind:'shared',declaration:selection.candidates[winner],applying:{...entry.site.source,file:entry.file,line:entry.position[0],col:entry.position[1],end_line:entry.position[2],end_col:entry.position[3]}}:{kind:'authored',range:selection.candidates[winner]};
       }
-      let value=css?getComputedStyle(n).getPropertyValue(css):String(schema.value);
+      let value=css?getComputedStyle(n).getPropertyValue(css):String(fallback);
       if(property==='text_color'&&/^rgba?\(/.test(value)){
         const [red,green,blue,alpha=1]=value.match(/[\d.]+/g).map(Number);
         value='#'+[red,green,blue,Math.round(alpha*255)].map(v=>Math.round(v).toString(16).padStart(2,'0')).join('');
       }
       let own=binding&&n.style.getPropertyValue(css)!=='inherit',origin=own?binding:{kind:'default',owner:'css'};
-      if(!own&&schema.inherited){
+      if(!own&&inherited){
         for(let parent=n.parentElement;parent&&parent!==r;parent=parent.parentElement){
           if(hostSites[parent.dataset.site]?.origins.bindings[property]){
             origin={kind:'inherited',node:number(parent),property};

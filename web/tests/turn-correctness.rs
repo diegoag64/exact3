@@ -347,7 +347,7 @@ fn covered_members_fixture_publishes() {
                 11746, // +68 Brotli guards the corrective receipt and carries the pending arrival.
                 19591,
             ),
-            ("member-selector-3", &small_selector, 10180, 17382),
+            ("member-selector-3", &small_selector, 10180, 17423), // +41 Brotli for cold style adoption and reader validation.
             ("member-selector-12", &large_selector, 10906, 18765),
         ] {
             let site = publish(&format!("{name}-{mode}"), source, development);

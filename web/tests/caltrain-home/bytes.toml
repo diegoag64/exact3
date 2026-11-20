@@ -1,4 +1,4 @@
-# Counted on the merged route session with the compact drawing launcher.
+# Counted with the compact drawing launcher and development style index.
 
 [release."404.html"]
 raw = 285686
@@ -13,16 +13,16 @@ raw = 308591
 brotli = 26678
 
 [development."404.html"]
-raw = 599649
-brotli = 39758
+raw = 586263
+brotli = 39186
 
 [development."index.html"]
-raw = 599612
-brotli = 39732
+raw = 586226
+brotli = 39168
 
 [development."stations/index.html"]
-raw = 622554
-brotli = 40273
+raw = 609168
+brotli = 39782
 
 [drawer]
 brotli = 2048

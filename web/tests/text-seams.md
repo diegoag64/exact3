@@ -71,7 +71,6 @@ The matrix checks current combinations, not arbitrary future emitter changes.
 | regions.rs wrappers | `(()=>{` and `})();`; continuation `})` | Removes full script wrapper and appends return function. Checked presence, not duplicate cardinality. No earlier selected writer changes wrapper. |
 | regions.rs cold documents | first `<script>` through `</script>` | Removes selected inline runtime before adding region loader. User text escaped; no other writer after. Unchecked first match; later script tags remain. |
 | regions.rs loader | `/*region.kernel*/`, `/*region.paths*/`, `/*region.routes*/` | Own named points in immutable region-loader.js. Checked, no competing writer. |
-| tokens.rs rebuilt shape | scripts split by `<script`/`</script>`; `hostSites=` and `let hostStyles=` followed by one JSON value | Development shape comparison removes tables; head and helper scripts contain neither declaration. Unchecked optional absence; fragile to declaration spellings or misleading literal content. |
 | lib.rs joined document | `<style>body{margin:0` | Adds joined root height to the document shell, after viewport/head edits. No JS writer touches it; unchecked one match. |
 
 Remaining fragile seams are listed here rather than broadened by permissive

@@ -296,6 +296,24 @@ test('gated viewport resources settle after size and real request inputs',async(
   expect(await e(`document.querySelector('[data-testid=measured]').textContent`)).toBe('960');
  },s=>s);
 },60000);
+async function removeUnpinnedRow(seed=s=>s) {
+ await page('keyed-removal',800,async e=>{
+  expect(await e(`document.querySelector('[data-testid=measured]').textContent`)).toBe('800');
+  expect(await e(`document.querySelectorAll('[data-testid=removable][data-k]').length`)).toBe(1);
+  await e(`document.querySelector('[data-testid=hide]').click()`);
+  expect(await e('JSON.stringify(viewportErrors)'), 'keyed removal errors').toBe('[]');
+  expect(await e(`document.querySelectorAll('[data-testid=removable]').length`)).toBe(0);
+ },seed);
+}
+test('release viewport without window pins removes a keyed row',async()=>{
+ await removeUnpinnedRow(html=>{
+  expect(html).not.toContain('dropPins(');
+  return html;
+ });
+ await refuses(removeUnpinnedRow,html=>once(html,'node.remove();old.delete(key);',
+  "if(node.dataset.testid==='removable')try{dropPins(node)}catch(error){viewportErrors.push(error.message);throw error}node.remove();old.delete(key);"),
+  /dropPins is not defined/);
+},60000);
 test('displayed dimensions compare actual sizes and never paint baked numbers',async()=>{
  streaming=true;
  try{for(const name of ['data','data-dev'])await page(name,480,async e=>{

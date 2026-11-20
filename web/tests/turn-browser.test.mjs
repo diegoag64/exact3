@@ -64,7 +64,7 @@ async function run(n,mutate=s=>s,{echo=false,own=false,styles=false}={}){
     await evaluate("click('home')");expect(await evaluate('location.pathname')).toBe('/collection');
     expect(await evaluate("[...document.querySelectorAll('[data-testid=rows]')].find(n=>!n.closest('[inert]')).children.length")).toBe(n+1);
     if(styles){
-      readings.styleChanged=await evaluate(`(()=>{const styles=Object.fromEntries([...root.querySelectorAll('[data-site]')].map(n=>[n.dataset.site,(n.getAttribute('style')||'')+'color:rgb(1, 2, 3);']));root.sessionHost.setTokens(styles,[]);return getComputedStyle(document.querySelector('[data-testid=count]')).color==='rgb(1, 2, 3)';})()`);
+      readings.styleChanged=await evaluate(`(()=>{const count=root.querySelector('[data-testid=count]');const styles={[count.dataset.site]:(count.getAttribute('style')||'')+'color:rgb(1, 2, 3);'};root.sessionHost.setTokens(styles,[]);return getComputedStyle(count).color==='rgb(1, 2, 3)';})()`);
     }
     return readings;
   }finally{html=original;await browser.cdp.send('Target.closeTarget',{targetId})}
@@ -131,18 +131,18 @@ test('cold adoption refuses a map that discards duplicate server keys',async()=>
   console.info('TURN_SEED_REFUSED=orphan server rows');
 },30000);
 
-test('development style publication is an explicit input to the kept view',async()=>{
+test('a kept style publication repaints the presented control',async()=>{
   const rows=await run(0,s=>s,{styles:true});
   const awaited=JSON.parse(readFileSync(new URL('./turn-awaited.json',import.meta.url)));
   expect(rows.styleChanged).toBe(!awaited.includes('style-publication'));
   console.info('TURN_STYLE_PUBLICATION='+rows.styleChanged);
 },30000);
 
-test('ignoring the development style input refuses the same presented color check',async()=>{
-  const from='old=bindingCache.get(identity);if(old&&shapeSameInputs(inputs,old.inputs))';
-  const mutated=once(html,from,'old=bindingCache.get(identity);if(old&&shapeSameInputs(inputs.map((v,i)=>v===hostStyles?old.inputs[i]:v),old.inputs))');
+test('skipping a mounted reader refuses the same presented color check',async()=>{
+  const from="node.setAttribute('style',value+entry.suffix);";
+  const mutated=once(html,from,"if(node.dataset.testid!=='count')node.setAttribute('style',value+entry.suffix);");
   const rows=await run(0,()=>mutated,{styles:true});
-  expect(rows.styleChanged).toBe(false);console.info('TURN_SEED_REFUSED=development style input');
+  expect(rows.styleChanged).toBe(false);console.info('TURN_SEED_REFUSED=skipped style reader');
 },30000);
 
 test('release script times exclude development recording and retain presented outcomes',async()=>{

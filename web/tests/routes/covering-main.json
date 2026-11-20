@@ -19,16 +19,16 @@
   "stack-0 development /detail/a/more": {
     "style": "2d7296931adf529d0fb11332bdb107afcd8d5976441f67b1fdc6ab56550b76e7",
     "script": [
-      95642,
-      20965
+      88774,
+      20886
     ]
   },
-  "stack-0 development /": "f3df83741a6ee1314f79e12ed800e63405daca186ad1d417c8f95a1feb937b5f",
+  "stack-0 development /": "11dcddad66a134dd82aba90f66e8f27f23e135d4ad561111136bbb47b98a7bd9",
   "stack-2 development /detail/a/more": {
     "style": "d4f20849633afe86f3a2a8f68d0855b1d89f097aabca94e8eeb05c4ad5522fd1",
     "script": [
-      101121,
-      21690
+      94161,
+      21635
     ]
   },
   "literal release /detail": "1581701c4e4dd0a0a710e7408b5d6e68f71085da3c59293d404e121a2e844b87",
@@ -36,9 +36,9 @@
   "navigate release /detail": "ace6284c01e09cdc7df8957ec7f471c3133fc03b276a0b887be35c5b2d1f03af",
   "empty release /detail": "28cd9a5b6945b1ef864f9bea8b44f2ad52dfcab068c7f07ae93eab67eda89293",
   "scalar release /detail": "30756af4dc25888ba795069cad3becb0b5a01a29249966d0910453f8f0db0466",
-  "literal development /detail": "4cf73484a44c76d79c9b66007be07afa5111633ccc53808578593c0019712f17",
+  "literal development /detail": "03bc7ba59c103fbac3d238f691654986bfd3f96ca342099ed4c5f11f55b87774",
   "literal development /missing": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265",
-  "navigate development /detail": "bee8aeed0f1fa3e5c45d5b275e786596dcfe843a0673774abb25006a5989e765",
+  "navigate development /detail": "d0a816709718c51d0021d57575eabbd2a809b9a2762cb2494424a4c4b185dc2d",
   "awaited release /detail/a/more": {
     "cold": {
       "preview": [

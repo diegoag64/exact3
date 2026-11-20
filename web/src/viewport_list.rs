@@ -45,7 +45,7 @@ const DOM_HOOKS:&[(&str,&str)]=&[
         ("let node=old.get(row.key);", "let node=old.get(row.key);if(node)next.set(row.key,node);"),
         ("node.dataset.k=row.key;}", "node.dataset.k=row.key;}next.set(row.key,node);"),
     ];
-pub(crate) fn dom(plan: &Plan, mut source: String) -> Checked<String> {
+pub(crate) fn dom(plan: &Plan, mut source: String, retire: &str) -> Checked<String> {
     if !enabled(plan) {
         return Ok(source);
     }
@@ -63,6 +63,12 @@ pub(crate) fn dom(plan: &Plan, mut source: String) -> Checked<String> {
     } else {
         RUNTIME.to_owned()
     };
+    let remove = if retire.is_empty() {
+        "node=>node.remove()".into()
+    } else {
+        format!("node=>{{{retire}node.remove();}}")
+    };
+    runtime = hook(&runtime, "/*viewport.remove*/", &remove)?;
     for (from, to) in [
         ("/*viewport.copy*/", "$work.domScans+=parent._slots.size;"),
         ("/*viewport.foreign*/", "$work.domScans++;"),
@@ -114,18 +120,7 @@ pub(crate) fn finish(plan: &Plan, mut source: String) -> Checked<String> {
     }
     Ok(source)
 }
-pub(crate) fn retained(plan: &Plan) -> Checked<String> {
-    let source = crate::tokens::RETAINED;
-    if !enabled(plan) {
-        return Ok(source.into());
-    }
-    crate::active::events::replace_once(
-        source,
-        "  const site=row.attrs",
-        "  if(row.group)return {...row,children:refresh(row.children)};\n  const site=row.attrs",
-    )
-}
-pub(crate) fn preserve(plan: &Plan, source: String, retire_events: &str) -> Checked<String> {
+pub(crate) fn preserve(plan: &Plan, source: String, retire: &str) -> Checked<String> {
     if !crate::resource::sources::platforms(plan) {
         return Ok(source);
     }
@@ -144,17 +139,22 @@ pub(crate) fn preserve(plan: &Plan, source: String, retire_events: &str) -> Chec
     } else {
         ""
     };
-    crate::active::events::replace_once(&source,anchor,&format!("{count}const wanted=new Set({keys});for(const [key,node]of old)if(!wanted.has(key)){{{retire_events}node.remove();old.delete(key);}}{anchor}"))
+    crate::active::events::replace_once(
+        &source,
+        anchor,
+        &format!(
+            "{count}const wanted=new Set({keys});for(const [key,node]of old)if(!wanted.has(key)){{{retire}node.remove();old.delete(key);}}{anchor}"
+        ),
+    )
 }
-const ADOPT: (&str, &str) = (
-    "function adopt(parent,rows){if(parent.children.length!==rows.length)return;rows.forEach((row,i)=>{const node=parent.children[i];",
-    "function adopt(parent,rows){rows=viewportFlatten(rows);let cursor=parent.firstElementChild;rows.forEach(row=>{while(cursor&&(!cursor.dataset.k||cursor.localName!==row.tag))cursor=cursor.nextElementSibling;const node=cursor;if(!node)return;cursor=node.nextElementSibling;",
-);
-pub(crate) fn adopt(plan: &Plan, source: String) -> Checked<String> {
-    if !enabled(plan) {
-        return Ok(source);
+pub(crate) fn adopt_rows(plan: &Plan, development: bool) -> &'static str {
+    if enabled(plan) {
+        "rows=viewportFlatten(rows);let cursor=parent.firstElementChild;rows.forEach(row=>{while(cursor&&(!cursor.dataset.k||cursor.localName!==row.tag))cursor=cursor.nextElementSibling;const node=cursor;if(!node)return;cursor=node.nextElementSibling;"
+    } else if development {
+        "let children=parent.children;if(parent===r&&globalThis.exactSessionCold&&children.length!==rows.length)children=Array.from(children).filter(node=>!['script','style','template'].includes(node.localName));if(children.length!==rows.length)return;rows.forEach((row,i)=>{const node=children[i];"
+    } else {
+        "if(parent.children.length!==rows.length)return;rows.forEach((row,i)=>{const node=parent.children[i];"
     }
-    crate::active::events::replace_once(&source, ADOPT.0, ADOPT.1)
 }
 const RUNTIME: &str = r#"
 const viewportRegions=new Map(),viewportJournals=[];
@@ -170,7 +170,7 @@ function viewportCursor(parent,node){while(node&&node!==parent.end&&!node._viewp
 function viewportOld(parent){if(parent._slots){/*viewport.copy*/return new Map(parent._slots);}const old=new Map();for(const node of parent.children){/*viewport.scan*/if(!node.dataset.k)continue;old.set(old.has(node.dataset.k)?Symbol():node.dataset.k,node);}return old;}
 function viewportMove(parent,unit,cursor){viewportNodes(unit,node=>parent.insertBefore(node,cursor));}
 function viewportNodes(unit,visit){let node=unit.start;while(node){const next=node===unit.end?null:node.nextSibling;/*viewport.range*/visit(node);node=next;}}
-function viewportRange(parent,row,old,cursor){const start=document.createComment(''),end=document.createComment(''),physical=parent.physical||parent;start._viewportEdge=end._viewportEdge=true;const slots=new Map();for(const child of viewportFlatten(row.children)){/*viewport.transfer*/const node=old.get(child.key);if(node){slots.set(child.key,node);old.delete(child.key);}}const first=slots.values().next().value,last=Array.from(slots.values()).at(-1);parent.insertBefore(start,first||cursor);parent.insertBefore(end,last?last.nextSibling:cursor);return {start,end,physical,_slots:slots,get firstChild(){const node=start.nextSibling;return node===end?null:node;},insertBefore(node,before){physical.insertBefore(node,before||end);},remove(){viewportNodes(this,node=>node.remove());}};}
+function viewportRange(parent,row,old,cursor){const start=document.createComment(''),end=document.createComment(''),physical=parent.physical||parent;start._viewportEdge=end._viewportEdge=true;const slots=new Map();for(const child of viewportFlatten(row.children)){/*viewport.transfer*/const node=old.get(child.key);if(node){slots.set(child.key,node);old.delete(child.key);}}const first=slots.values().next().value,last=Array.from(slots.values()).at(-1);parent.insertBefore(start,first||cursor);parent.insertBefore(end,last?last.nextSibling:cursor);return {start,end,physical,_slots:slots,get firstChild(){const node=start.nextSibling;return node===end?null:node;},insertBefore(node,before){physical.insertBefore(node,before||end);},remove(){viewportNodes(this,/*viewport.remove*/);}};}
 "#;
 const STYLE_RUNTIME: &str = r#"
 const viewportStyles=new WeakMap();
@@ -186,13 +186,13 @@ mod tests {
         let plan = Plan::new(&compiled);
         let runtime = crate::control_emission::row_runtime();
         let source = crate::bindings::dom(&runtime, false, "", false).unwrap();
-        assert!(dom(&plan, source.clone()).is_ok());
+        assert!(dom(&plan, source.clone(), "").is_ok());
         for &(anchor, _) in DOM_HOOKS {
             for value in [String::new(), anchor.repeat(2)] {
-                assert!(dom(&plan, source.replace(anchor, &value)).is_err());
+                assert!(dom(&plan, source.replace(anchor, &value), "").is_err());
             }
         }
-        let generated = dom(&plan, source.clone()).unwrap();
+        let generated = dom(&plan, source.clone(), "").unwrap();
         assert!(preserve(&plan, generated.clone(), "").is_ok());
         for value in [
             String::new(),
@@ -204,14 +204,19 @@ mod tests {
                     "let cursor=viewportCursor(parent,parent.firstChild);",
                     &value
                 ),
-                ""
+                "",
             )
             .is_err());
         }
         let source = include_str!("mutation.js");
-        assert!(adopt(&plan, source.into()).is_ok());
-        for replacement in [String::new(), ADOPT.0.repeat(2)] {
-            assert!(adopt(&plan, source.replace(ADOPT.0, &replacement)).is_err());
+        let hooks = &[("adopt-rows", adopt_rows(&plan, false))];
+        let marker = "/*control.adopt-rows*/";
+        assert!(crate::control_emission::parts(source, hooks).is_ok());
+        for replacement in [String::new(), marker.repeat(2)] {
+            assert!(
+                crate::control_emission::parts(&source.replace(marker, &replacement), hooks)
+                    .is_err()
+            );
         }
     }
     #[test]

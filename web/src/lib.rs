@@ -699,11 +699,9 @@ fn prepare_inner(
         if census.shadow_edit.is_some() && !mode_css.is_empty() {
             census.edit_mode_css.insert(file.clone(), mode_css.clone());
         }
-        let layout_css = census.layout_defaults.css() + &mode_css + &census.pointer.css;
-        if page.viewport_activation {
-            page.html = resource::sources::paint_guard(
+        let viewport = if page.viewport_activation {
+            resource::sources::paint_guard(
                 &plan,
-                std::mem::take(&mut page.html),
                 census.fragment.is_none(),
                 page.viewport_reads.as_ref(),
             )
@@ -713,14 +711,36 @@ fn prepare_inner(
                     why,
                     "Preserve the platform activation guard",
                 )
-            })?;
+            })?
+        } else {
+            String::new()
+        };
+        let viewport_meta = viewport_meta.as_ref().map_err(Clone::clone)?;
+        if census.shadow_edit.is_some() {
+            if let Some(scripts) = &mut census.edit_scripts {
+                scripts.insert(
+                    file.clone(),
+                    tokens::EditScript {
+                        viewport,
+                        viewport_meta: viewport_meta.clone(),
+                        startup: page.request_head.html,
+                        rows: page.shape_data,
+                        activation: page.activation,
+                        tab_keys: tabs_by_document.remove(file),
+                    },
+                );
+            }
+            continue;
         }
+        if !viewport.is_empty() {
+            page.html.insert_str(0, &viewport);
+        }
+        let layout_css = census.layout_defaults.css() + &mode_css + &census.pointer.css;
         let covering = if page.covered {
             output::COVERING_CSS
         } else {
             ""
         };
-        let viewport_meta = viewport_meta.as_ref().map_err(Clone::clone)?;
         let html = match &options.fragment {
             None => {
                 let mut root_css = format!("{root_css}{layout_css}{covering}");
@@ -834,13 +854,15 @@ fn prepare_inner(
             bytes.extend_from_slice(output::DOCUMENT_END.as_bytes());
         }
     }
-    files.entry("404.html".into()).or_insert_with(|| {
-        let mut page = projection::Page::default();
-        page.html.push_str("<h1>Not found</h1>");
-        (output::open_document("Not found", lang, &page, ("", ""), "") + output::DOCUMENT_END)
-            .into_bytes()
-    });
-    if options.development {
+    if census.shadow_edit.is_none() {
+        files.entry("404.html".into()).or_insert_with(|| {
+            let mut page = projection::Page::default();
+            page.html.push_str("<h1>Not found</h1>");
+            (output::open_document("Not found", lang, &page, ("", ""), "") + output::DOCUMENT_END)
+                .into_bytes()
+        });
+    }
+    if options.development && census.shadow_edit.is_none() {
         let table = provenance::Provenance {
             version: 1,
             inputs_sha256: hash.clone(),

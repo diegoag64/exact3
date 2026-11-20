@@ -984,7 +984,6 @@ pub(crate) fn platform_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Check
 /// Hide the mount only while the measured answers differ from the snapshot.
 pub(crate) fn paint_guard(
     plan: &Plan,
-    content: String,
     document: bool,
     painted: Option<&exact_runner::viewport_reads::Reads>,
 ) -> Checked<String> {
@@ -995,7 +994,7 @@ pub(crate) fn paint_guard(
     }
     let all = exact_runner::viewport_reads::Reads::of(plan);
     if crate::viewport_pointer::declared(plan) && !all.reads("width") && !all.reads("height") {
-        return Ok(content);
+        return Ok(String::new());
     }
     let reads = painted.unwrap_or(&all);
     let baked = exact_runner::viewport::Viewport::default();
@@ -1027,7 +1026,7 @@ pub(crate) fn paint_guard(
     };
     let guard = format!("<script>(()=>{{const root=document.currentScript.parentElement,guard=document.createElement('style');guard.dataset.exactViewportPending='';guard.textContent='@media screen{{body,body *{{visibility:hidden!important}}}}';const check=()=>{{const v=[{inputs}];if(!v.every(n=>Number.isInteger(n)&&n>=0))return;if({condition})document.head.append(guard);else guard.remove();}},reveal=()=>{{guard.remove();clearTimeout(timer);removeEventListener('resize',check);removeEventListener('error',reveal);delete root._viewportReveal;}},timer=setTimeout(reveal,1000);root._viewportReveal=reveal;addEventListener('error',reveal);addEventListener('resize',check);check();document.currentScript.remove();}})();</script>");
 
-    Ok(guard + &content)
+    Ok(guard)
 }
 fn viewport_comparison(
     media: &exact_runner::viewport_reads::Media,
@@ -1207,15 +1206,14 @@ mod viewport_tests {
         }
     }
     #[test]
-    fn viewport_paint_guard_prefixes_the_document_content() {
+    fn viewport_paint_guard_is_a_standalone_script() {
         let compiled =
             contract::compile(include_str!("../tests/fixtures/viewport/data.contract")).unwrap();
         let plan = Plan::new(&compiled);
-        let content = "Authored &lt;body&gt; and platformFirst();r._viewportReveal?.();";
-        let guarded = paint_guard(&plan, content.into(), true, None).unwrap();
+        let guarded = paint_guard(&plan, true, None).unwrap();
         assert!(guarded.starts_with("<script>"));
-        assert!(guarded.ends_with(content));
-        let seed = paint_guard(&plan, content.into(), false, None).unwrap_err();
+        assert!(guarded.ends_with("</script>"));
+        let seed = paint_guard(&plan, false, None).unwrap_err();
         assert!(seed.contains("publish a standalone document"));
     }
     #[test]

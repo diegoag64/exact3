@@ -67,6 +67,23 @@ impl Running {
             "reload-kept" => source = source.replace("return {token_set:'kept'};", "await call('Page.reload');await new Promise(resolve=>setTimeout(resolve,100));return {token_set:'kept'};"),
             "style-drift" => source = source.replace("return {style_set:'kept'};", "await evaluate(`${surface}.node('not-found').style.rowGap='4px'`);return {style_set:'kept'};"),
             "style-reload" => source = source.replace("return {style_set:'kept'};", "await call('Page.reload');await new Promise(resolve=>setTimeout(resolve,100));return {style_set:'kept'};"),
+            "edit-after-reload" | "edit-after-reload-unchecked" => {
+                let anchor = "  if(op==='close'){await stop();return 'closed';}";
+                assert_eq!(source.matches(anchor).count(), 1);
+                source = source.replace(anchor, &format!(r#"  if(op==='set_token'||op==='set_style'){{
+    await evaluate('self.beforeEditReload=true');
+    await call('Page.reload');
+    const ready='!self.beforeEditReload&&!!document.body?.sessionHost';
+    for(let i=0;i<500&&!await evaluate(ready);i++)await new Promise(resolve=>setTimeout(resolve,10));
+    if(!await evaluate(ready))throw Error('The reload did not install a replacement document');
+  }}
+{anchor}"#));
+                if seed.ends_with("unchecked") {
+                    let guard = "if(self.exactSessionDocument!==${JSON.stringify(documentId)}||!host)return false;";
+                    assert_eq!(source.matches(guard).count(), 1);
+                    source = source.replace(guard, "if(!host)return false;");
+                }
+            }
             "delayed-body" | "delayed-body-unsafe" => source = source.replace(
                 "else res.end(readFileSync(join(site,row?.document??'404.html')));",
                 "else {res.write('<!doctype html><html><head><title>Loading</title>');setTimeout(()=>res.end('</head>'+readFileSync(join(site,row?.document??'404.html'))),150);}",
@@ -120,8 +137,8 @@ impl Running {
                 "missing-surface" => ("r.sessionHost=", "r.missingSurface="),
                 "accept-elsewhere" => ("if(raw!=='/')", "if(false)"),
                 _ => (
-                    "hostStyles=styles;hostSites.splice(0,hostSites.length,...sites);prepared=view();commitView();",
-                    "hostStyles=styles;hostSites.splice(0,hostSites.length,...sites);prepared=view();commitView();document.querySelector('[data-testid=\"row-2\"]').style.color='#1d4ed8';",
+                    "node.setAttribute('style',value+entry.suffix);",
+                    "if(node.dataset.testid!=='row-2')node.setAttribute('style',value+entry.suffix);",
                 ),
             };
             assert_eq!(html.matches(from).count(), 1);

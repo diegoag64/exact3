@@ -41,6 +41,7 @@ pub(crate) struct Census {
     pub fragment: Option<String>,
     pub edit_mode_css: BTreeMap<String, String>,
     pub shadow_edit: Option<ShadowEdit>,
+    pub edit_scripts: Option<BTreeMap<String, crate::tokens::EditScript>>,
     /// Some documents of this publication are static and others live, so an item may be markup in one and script in another.
     pub mixed: bool,
     expected: BTreeSet<String>,
@@ -69,9 +70,10 @@ impl Census {
             .any(|site| site["origins"].get("omitted").is_some())
     }
 
-    pub fn design() -> Self {
+    pub fn design(compare_scripts: bool) -> Self {
         Self {
             shadow_edit: Some(ShadowEdit::default()),
+            edit_scripts: compare_scripts.then(BTreeMap::new),
             ..Self::default()
         }
     }

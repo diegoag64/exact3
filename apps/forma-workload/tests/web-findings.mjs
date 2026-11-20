@@ -122,7 +122,9 @@ async function cost(dir, env, definition, retained) {
 }
 
 function proportional(counts) {
-  for (const { retained, visits } of counts) assert.equal(visits, 0, `paint edit visited ${visits} of ${retained} unchanged rows`);
+  for (const { retained, visits, reads } of counts) {
+    assert.deepEqual({ visits, reads }, { visits: 0, reads: 0 }, `paint edit visited ${visits} of ${retained} unchanged rows`);
+  }
 }
 
 async function seed(dir, env) {
@@ -150,9 +152,7 @@ try {
   for (const [name, definition] of Object.entries(profiles)) {
     const counts = [];
     for (const size of [0, 8, 64, 512]) counts.push(await cost(dir, env, definition, size));
-    proportional(counts.slice(0, 1));
-    assert.throws(() => proportional(counts), /paint edit visited [1-9]\d* of 8 unchanged rows/, 'awaited constant-work paint edit passed');
-    for (const { retained, visits } of counts.slice(1)) assert.equal(visits, retained, 'awaited full retained-row walk');
+    proportional(counts);
     costs[name] = counts;
   }
   await seed(dir, env);

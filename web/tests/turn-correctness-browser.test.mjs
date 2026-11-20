@@ -67,8 +67,8 @@ test('navigation dependencies cross enclosing tab containers in both directions'
 });
 
 test('omitting the enclosing container navigation input fails the same tab check',async()=>{
- const from="kept('n6',k,[hostStyles,s0,nav,items]";
- expect(await page('enclosed',enclosed,s=>once(s,from,"kept('n6',k,[hostStyles,s0,items]"))).not.toEqual(wantedEnclosed);
+ const from="kept('n6',k,[s0,nav,items]";
+ expect(await page('enclosed',enclosed,s=>once(s,from,"kept('n6',k,[s0,items]"))).not.toEqual(wantedEnclosed);
 });
 
 async function refusal(evaluate){return evaluate(`(()=>{const states=[[get('count').textContent,document.body.exact.verdict]];click('refuse');states.push([get('count').textContent,document.body.exact.verdict]);click('accept');states.push([get('count').textContent,document.body.exact.verdict]);return states;})()`)}
@@ -123,7 +123,7 @@ test('native blur during history publication stays inside the nested commit dept
 });
 test('non-reentrant publication is refused by the same native blur check',async()=>{
  const mutate=s=>{
-  s=once(once(once(s,',publishing=0',',publishing=false'),'publishing++;try{if(publishing>1)return;','publishing=true;try{'),'}finally{publishing--;}','}finally{publishing=false;}');
+  s=once(once(once(s,',publishing=0',',publishing=false'),'publishing++;try{if(publishing>1)return;','publishing=true;try{'),'published=nav;}finally{publishing--;}','published=nav;}finally{publishing=false;}');
   s=once(s,`if(published&&published.stack.at(-1)!==routeTop()&&(traversing===true||nav.stack.length<published.stack.length&&nav.tab===published.tab||document.activeElement?._row?.event?.[0]==='blur'))routeFocus();`,'');
   const hold = 'if(target||pending&&!traversing&&!changed&&prev===top){';
   return once(s,hold,'if(changed)routeFocus();'+hold);

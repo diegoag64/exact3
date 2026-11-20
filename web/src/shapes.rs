@@ -83,24 +83,12 @@ impl ViewFunctions {
         self.declare(&format!("{params}{flag}"), &format!("return {expr}"))
     }
 
-    pub fn retained(&mut self, source: &str) -> Result<&'static str, String> {
+    pub fn retained(&mut self) -> &'static str {
         if !self.retained {
-            self.bodies.push(hooks(
-                source.into(),
-                &[
-                    (
-                        "function(id,key,visible,version,compute,members)",
-                        "function retainedRegion(id,key,visible,version,compute,members,site)",
-                    ),
-                    (
-                        "version,compute,members),current",
-                        "version,compute,members,site),current",
-                    ),
-                ],
-            )?);
+            self.bodies.push(crate::tokens::retained(true));
             self.retained = true;
         }
-        Ok("retainedRegion")
+        "retainedRegion"
     }
 
     pub fn take(&mut self) -> String {
@@ -361,16 +349,15 @@ impl Shapes {
     fn row_function(&self, body: &str) -> String {
         self.function(None, format!("(s,k,env){{{body}}}"))
     }
-    pub fn row(&self, site: Site, row: String, dev: bool) -> Option<String> {
+    pub fn row(&self, site: Site, row: String) -> Option<String> {
         let func = self.row_function(&format!("return {row}"));
         let at = site.level;
-        let styles = if dev { "hostStyles," } else { "" };
         let value = if !site.fast || at == 2 {
             "shapeSlot(s[5])"
         } else {
             ""
         };
-        let deps = format!("[{styles}{value}]");
+        let deps = format!("[{value}]");
         let call = if site.fast && at == 2 {
             let version = self.function(None, format!("(s){{return {deps}}}"));
             format!("leaf('n'+s[2],k,{version},{func},[s[5]],s,shapeEnv)")

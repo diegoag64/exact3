@@ -237,6 +237,25 @@ fn viewport_publication() {
     );
     emit("keyed-gate", &keyed, false);
     emit("keyed-gate-dev", &keyed, true);
+    emit(
+        "keyed-removal",
+        r#"shape Window
+  width: number
+component App
+  resource viewport = exactViewport() as shape Window
+  state shown = true
+  action hide
+    shown = false
+  view
+    column
+      text `${viewport.width}` testId="measured"
+      button press=hide testId="hide"
+        text "Hide"
+      for id in (shown ? ["a"] : []) key=id
+        text id testId="removable"
+"#,
+        false,
+    );
     let ratio = "shape Window\n  width: number\ncomponent App\n  resource viewport = exactViewport() as shape Window\n  derive ratio = 100 / viewport.width\n  view\n    text `${ratio}` testId=\"ratio\"\n";
     emit("ratio", ratio, false);
     emit("ratio-dev", ratio, true);

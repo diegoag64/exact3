@@ -18,12 +18,12 @@ function hostReadRows(){hostReading=true;try{return view();}finally{hostReading=
 r.sessionHost={
   node:id=>[...r.querySelectorAll('[data-testid]')].find(n=>n.dataset.testid===id),
   texts:id=>hostTexts(hostFind(hostReadRows(),id)),
-  setTokens(styles,sites){hostStyles=styles;hostSites.splice(0,hostSites.length,...sites);prepared=view();commitView();},
+  setTokens:hostSetTokens,
   style(id,property){
     const schema=hostStyleSchema[property];if(!schema)throw Error('No schema style property '+property+'; use a schema style property');
-    const css=hostProperties[property];
+    const [fallback,css]=schema;
     const node=this.node(id);if(!node)return null;
-    if(!css)return String(schema.value);
+    if(!css)return String(fallback);
     const value=getComputedStyle(node).getPropertyValue(css);
     if(css!=='color')return value;
     if(!/^rgba?\(/.test(value))throw Error('Cannot normalise '+value+'; use an sRGB colour');
@@ -32,6 +32,7 @@ r.sessionHost={
   },
   styleTrace(id,property){
     const schema=hostStyleSchema[property];if(!schema)throw Error('No schema style property '+property+'; use a schema style property');
+    const [fallback,css,inherited]=schema;
     const nodes=[...r.querySelectorAll('[data-site]')],number=n=>nodes.indexOf(n),numeric=/^(?:node )?([0-9]+)$/.exec(id);
     const first=numeric&&Number(numeric[1])<=0xffffffff?nodes[Number(numeric[1])]:this.node(id);if(!first)throw Error('No mounted node '+id+'; use a mounted test id or node number');
     const read=n=>{

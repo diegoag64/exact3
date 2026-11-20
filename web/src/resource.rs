@@ -589,16 +589,16 @@ fn nested(
                     .filter_map(|s| serde_json::from_str::<String>(s).ok())
                     .collect(),
             );
-            let mut style = format!("style:hostStyles[{id_expr}]");
-            if let Some(ink) = link_ink {
-                style.push_str(&format!("+{ink}"));
-            }
-            for css in &live_styles {
-                style.push_str(&format!("+{css}"));
-            }
-            attrs.push(style);
-        }
-        if census.sites.is_empty() {
+            let suffix = link_ink.into_iter().chain(live_styles).collect::<Vec<_>>();
+            attrs.push(format!(
+                "style:{}",
+                if suffix.is_empty() {
+                    "''".into()
+                } else {
+                    suffix.join("+")
+                }
+            ));
+        } else {
             styles.extend(live_styles);
             if !styles.is_empty() {
                 attrs.push(format!("style:{}", styles.join("+")));
@@ -839,7 +839,7 @@ fn nested(
             row
         };
         if let Some((shapes, site)) = shape {
-            if let Some(row) = shapes.row(site, row, census.development) {
+            if let Some(row) = shapes.row(site, row) {
                 rows.push((node.order, row));
             }
             continue;

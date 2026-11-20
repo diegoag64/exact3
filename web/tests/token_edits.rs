@@ -1,0 +1,196 @@
+use exact_static_web::{Build, Design};
+use std::{fs, path::Path};
+
+fn publish(app: &Path, out: &Path, before: &str, after: &str) {
+    let source = app.join("app.contract");
+    fs::write(&source, before).unwrap();
+    let mut design = Design::read(app).unwrap();
+    let table = design
+        .prepare_source(after)
+        .unwrap_or_else(|error| panic!("{}: {error}", out.display()));
+    publications(app, out, &source, before, after, table);
+}
+
+fn publications(
+    app: &Path,
+    out: &Path,
+    input: &Path,
+    before: &str,
+    after: &str,
+    table: serde_json::Value,
+) {
+    for (path, development, text) in [
+        ("development", true, before),
+        ("development-edited", true, after),
+        ("release", false, before),
+        ("release-edited", false, after),
+    ] {
+        fs::write(input, text).unwrap();
+        let answer = exact_static_web::build(&Build {
+            app: app.into(),
+            out: out.join(path),
+            development,
+            fragment: None,
+        });
+        assert_eq!(answer.exit_code, 0, "{:?}", answer.findings);
+    }
+    fs::write(out.join("edit.json"), serde_json::to_vec(&table).unwrap()).unwrap();
+}
+
+#[test]
+fn token_edit_publications() {
+    let temp = tempfile::tempdir().unwrap();
+    let dest = std::env::var_os("EXACT_TOKEN_EDIT_PUBLICATIONS")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| temp.path().join("publications"));
+    let starter = Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/forma-starter");
+    for count in [0, 8, 64, 512] {
+        let app = temp.path().join(count.to_string());
+        fs::create_dir(&app).unwrap();
+        for name in ["app.json", "app.forma"] {
+            fs::copy(starter.join(name), app.join(name)).unwrap();
+        }
+        let authored = fs::read_to_string(starter.join("app.contract")).unwrap();
+        let anchor = "testId=\"starter-primary\" press=increment";
+        assert_eq!(authored.matches(anchor).count(), 1);
+        let before = authored.replace(anchor, &format!("{anchor} opacity=1"))
+            + &(0..count)
+                .map(|i| format!("      text \"Retained\" testId=\"retained-{i}\"\n"))
+                .collect::<String>();
+        let after = before.replace("opacity=1", "opacity=0.8");
+        publish(&app, &dest.join(count.to_string()), &before, &after);
+    }
+    for count in [8, 64, 512] {
+        let name = format!("keyed-{count}");
+        let app = temp.path().join(&name);
+        fs::create_dir(&app).unwrap();
+        fs::copy(starter.join("app.json"), app.join("app.json")).unwrap();
+        let covered = include_str!("fixtures/turn-covered.contract");
+        let input = "input value=draft";
+        let visits = "      for t in nav.tabs";
+        let scroller = "column navigationKey=`${e.id}`";
+        assert_eq!(covered.matches(input).count(), 1);
+        assert_eq!(covered.matches(visits).count(), 1);
+        assert_eq!(covered.matches(scroller).count(), 1);
+        let retained: String = (0..count)
+            .map(|i| format!("      text \"Retained\" testId=\"retained-{i}\"\n"))
+            .collect();
+        let before = covered
+            .replace(input, &format!("{input} opacity=1"))
+            .replace(
+                scroller,
+                &format!("{scroller} testId=`scroll-${{e.name}}` overflow-y=\"auto\" height=8"),
+            )
+            .replace(visits, &format!("{retained}{visits}"));
+        let after = before.replace("opacity=1", "opacity=0.8");
+        publish(&app, &dest.join(name), &before, &after);
+    }
+    for count in [8, 64, 512] {
+        let name = format!("index-{count}");
+        let app = temp.path().join(&name);
+        fs::create_dir(&app).unwrap();
+        fs::copy(starter.join("app.json"), app.join("app.json")).unwrap();
+        let before = format!(
+            r#"routes nav
+  tab home "/"
+  tab away "/away"
+component App
+  state shown = true
+  action toggle
+    shown = !shown
+  view
+    main navigationKey=`${{top(nav).id}}` testId="index-main"
+      button press=toggle testId="toggle"
+        text "Toggle"
+      for id in [23] key=id
+        text "First" opacity=1 testId="first-site"
+      for id in [3] key=id
+        text "Second" opacity=0.5 testId="second-site"
+      if shown
+        column testId="subtree"
+          for id in range({count}) key=id
+            text `${{id}}` padding=2 testId=`index-row-${{id}}`
+"#
+        );
+        let after = before
+            .replace("opacity=1", "opacity=0.8")
+            .replace("opacity=0.5", "opacity=0.6")
+            .replace("padding=2", "padding=4");
+        publish(&app, &dest.join(name), &before, &after);
+    }
+    for count in [8, 64, 512] {
+        let name = format!("shared-{count}");
+        let app = temp.path().join(&name);
+        fs::create_dir(&app).unwrap();
+        fs::copy(starter.join("app.json"), app.join("app.json")).unwrap();
+        let mut before = String::from(
+            "style Pad\n  padding=12\ncomponent App\n  state count = 0\n  action add\n    count = count + 1\n  view\n    column\n      button press=add\n        text `${count}`\n",
+        );
+        for i in 0..count {
+            before.push_str(&format!(
+                "      text \"Reader\" class=Pad testId=\"shared-{i}\"\n"
+            ));
+        }
+        publish(
+            &app,
+            &dest.join(name),
+            &before,
+            &before.replace("padding=12", "padding=16"),
+        );
+    }
+    let marker = temp.path().join("marker");
+    fs::create_dir(&marker).unwrap();
+    fs::copy(starter.join("app.json"), marker.join("app.json")).unwrap();
+    let before = include_str!("fixtures/token-shape.contract");
+    publish(
+        &marker,
+        &dest.join("marker"),
+        before,
+        &before.replace("padding=12", "padding=16"),
+    );
+
+    let conditional = temp.path().join("conditional-token");
+    fs::create_dir(&conditional).unwrap();
+    fs::copy(starter.join("app.json"), conditional.join("app.json")).unwrap();
+    fs::write(
+        conditional.join("app.contract"),
+        r#"routes nav
+  tab home "/"
+  tab away "/away"
+component App
+  state selected = true
+  action toggle
+    selected = !selected
+  view
+    main navigationKey=`${top(nav).id}`
+      button press=toggle testId="toggle"
+        text "Toggle"
+      text "Reader" color=(selected ? "note.ink" : "black") testId="awaited-color"
+"#,
+    )
+    .unwrap();
+    let input = conditional.join("app.forma");
+    let before = include_str!("../../apps/notes/app.forma");
+    fs::write(&input, before).unwrap();
+    let (after, table) = Design::read(&conditional)
+        .unwrap()
+        .prepare("note.ink", "#B91C1C")
+        .unwrap();
+    publications(
+        &conditional,
+        &dest.join("conditional-token"),
+        &input,
+        before,
+        &after,
+        table,
+    );
+
+    let pointer = temp.path().join("pointer-rule");
+    fs::create_dir(&pointer).unwrap();
+    fs::copy(starter.join("app.json"), pointer.join("app.json")).unwrap();
+    let before = include_str!("../../apps/web-fixture/viewport-pointer/style/app.contract");
+    let after = before
+        .replace("\"red\"", "\"green\"")
+        .replace("\"blue\"", "\"purple\"");
+    publish(&pointer, &dest.join("pointer-rule"), before, &after);
+}

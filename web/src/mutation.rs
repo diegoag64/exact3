@@ -329,6 +329,23 @@ pub(crate) fn script(
                 .as_deref(),
         )?
     };
+    let runtime = crate::control_emission::parts(
+        &runtime,
+        &[
+            (
+                "adopt-rows",
+                crate::viewport_list::adopt_rows(plan, development),
+            ),
+            (
+                "adopt-style",
+                if development {
+                    "hostAdoptStyle(node,row.attrs['data-site'],row.attrs.style);"
+                } else {
+                    ""
+                },
+            ),
+        ],
+    )?;
     let runtime = runtime.replace(
         "/*finite*/",
         if crate::resource::guarded(plan, None) {
@@ -461,6 +478,12 @@ pub(crate) fn script(
     let retire_pins = if window_pins { "dropPins(node);" } else { "" };
     let drawing = plan.facts.drawings.enabled();
     let mut row_hooks = controls.rows(&format!("{retire_pins}{retire_events}"));
+    if development {
+        row_hooks.attrs.insert_str(
+            0,
+            "if(name==='style'){hostBindStyle(node,row.attrs['data-site'],value);continue;}",
+        );
+    }
     if drawing {
         row_hooks
             .record
@@ -495,12 +518,18 @@ pub(crate) fn script(
             "r.contains(node)&&!node._retired&&node._press?",
         )?;
         let anchor = "if(row.text!==undefined){";
-        events::replace_once(&dom, anchor, &format!("{anchor}if(node.firstElementChild){{for(const child of node.children)retireEvents(child);node.textContent='';node._text=null;node._rows=null;}}"))?
+        events::replace_once(
+            &dom,
+            anchor,
+            &format!(
+                "{anchor}if(node.firstElementChild){{for(const child of node.children)retireEvents(child);node.textContent='';node._text=null;node._rows=null;}}"
+            ),
+        )?
     } else {
         dom
     };
-    let dom = crate::viewport_list::dom(plan, dom)?;
-    let dom = crate::viewport_list::preserve(plan, dom, retire_events)?;
+    let dom = crate::viewport_list::dom(plan, dom, retire_pins)?;
+    let dom = crate::viewport_list::preserve(plan, dom, &format!("{retire_events}{retire_pins}"))?;
     let mut dom = if routed && crate::route_scroll::enabled(plan) {
         crate::route_scroll::dom(dom, &removal, inert)?
     } else {
@@ -511,15 +540,9 @@ pub(crate) fn script(
         let hook = crate::active::events::replace_once;
         dom = hook(&dom, ROWS, &format!("{ROWS}$work.patchRows++;"))?;
     }
-    let dom = if window_pins {
-        crate::window_mode::dom(plan, dom)?
-    } else {
-        dom
-    };
     js.push_str(&dom);
     js.push_str(&row_hooks.listeners);
 
-    js = crate::viewport_list::adopt(plan, js)?;
     js = crate::leaf_updates::wire(plan, js)?;
     if census.mode_children {
         js.push_str(&crate::mode::child_runtime(window_pins));
@@ -577,30 +600,34 @@ pub(crate) fn script(
             .map(|id| plan.str(plan.slots[*id as usize].name))
             .collect::<Vec<_>>();
         let state_schema = exact_runner::runner::persist::state_schema(plan)?;
+        let (sites, styles) = if census.shadow_edit.is_some() {
+            ("[]".into(), "{}".into())
+        } else {
+            (
+                serde_json::to_string(&census.sites)
+                    .unwrap()
+                    .replace('<', "\\u003c"),
+                serde_json::to_string(&census.styles)
+                    .unwrap()
+                    .replace('<', "\\u003c"),
+            )
+        };
         js.push_str(&format!(
-            "const hostSlots={},hostTargets={targets},hostSites={},hostStateSchema={state_schema:?};",
+            "const hostSlots={},hostTargets={targets},hostStateSchema={state_schema:?};let hostSites={sites};",
             serde_json::to_string(&held)
                 .unwrap()
                 .replace('<', "\\u003c"),
-            serde_json::to_string(&census.sites)
-                .unwrap()
-                .replace('<', "\\u003c")
         ));
         let uses_shadow = plan
             .bindings
             .iter()
             .any(|b| crate::resource::shadow_binding(&b));
-        js.push_str(&format!(
-            "let hostStyles={};const hostProperties={};",
-            serde_json::to_string(&census.styles)
-                .unwrap()
-                .replace('<', "\\u003c"),
-            serde_json::json!(crate::projection::STYLES
-                .iter()
-                .filter(|(id, ..)| uses_shadow || *id != exact_kernel::StyleId::BoxShadow)
-                .map(|(id, css, _)| (id.name(), *css))
-                .collect::<std::collections::BTreeMap<_, _>>())
-        ));
+        js.push_str(&format!("const hostStyles={styles};"));
+        let css_names: std::collections::BTreeMap<_, _> = crate::projection::STYLES
+            .iter()
+            .filter(|(id, ..)| uses_shadow || *id != exact_kernel::StyleId::BoxShadow)
+            .map(|(id, css, _)| (id.name(), *css))
+            .collect();
         let defaults = exact_kernel::StyleProps::default();
         let schema = exact_kernel::StyleId::ALL
             .into_iter()
@@ -609,10 +636,13 @@ pub(crate) fn script(
                 exact_runner::agent::row_json(id, defaults.get(id), &mut value);
                 let value: serde_json::Value =
                     serde_json::from_str(&value).expect("the schema default prints JSON");
-                (
-                    id.name(),
-                    serde_json::json!({"inherited":id.inherited(),"value":value}),
-                )
+                let css = css_names.get(id.name());
+                let schema = match (css, id.inherited()) {
+                    (None, false) => serde_json::json!([value]),
+                    (Some(css), false) => serde_json::json!([value, css]),
+                    (css, true) => serde_json::json!([value, css, true]),
+                };
+                (id.name(), schema)
             })
             .collect::<std::collections::BTreeMap<_, _>>();
         js.push_str(&format!(
@@ -828,18 +858,21 @@ fn host_runtime(plan: &Plan, visit: bool, census: &Census) -> Checked<String> {
             format!("  const leaves=Array.from(leafPaint,([node,row])=>[node,hostModeEntries.get(node._row),row]);\n{commit}  const changed=hostModeChanged(leaves), next=hostModeStamp({prepared},{previous},true);\n  const {result}=changed&&next==={previous}?{{...next}}:next;\n")
         } else {
             format!("  const clean=typeof leafPaint==='undefined'||!leafPaint.size;\n{commit}  const {result}=hostModeStamp({prepared},{previous},clean);\n")
-        }, "      const entry=hostSites[n.dataset.site],css=hostProperties[property],selection=n._row?.selection?JSON.parse(n._row.selection())[property]:undefined;\n")
+        }, "      const entry=hostSites[n.dataset.site],selection=n._row?.selection?JSON.parse(n._row.selection())[property]:undefined;\n")
     } else {
         (format!("  const stamp=JSON.stringify(prepared);\n{commit}"),
-         "      const entry=hostSites[n.dataset.site],css=hostProperties[property],selection=n.dataset.selection?JSON.parse(n.dataset.selection)[property]:undefined;\n")
+         "      const entry=hostSites[n.dataset.site],selection=n.dataset.selection?JSON.parse(n.dataset.selection)[property]:undefined;\n")
     };
     if window {
         stamp.push_str("  const stamp=rows===hostStamp?.rows&&tuple===hostStamp.mode?hostStamp:{rows,mode:tuple};\n");
     }
-    let revision = format!("  if(stamp!==hostStamp){{\n    hostStamp=stamp;hostRows={prepared};hostApplied++;\n    const revision=hostApplied;\n    if(typeof requestAnimationFrame==='function'&&!self.exactSessionHeld)requestAnimationFrame(()=>requestAnimationFrame(()=>{{hostPresented=Math.max(hostPresented,revision);}}));\n  }}\n{finish}}};\n");
+    let revision = format!(
+        "  if(stamp!==hostStamp){{hostStamp=stamp;hostRows={prepared};hostAdvance();}}\n{finish}}};\n"
+    );
     let mut runtime = include_str!("host-dev-start.js").to_owned();
     runtime.push_str(&stamp);
     runtime.push_str(&revision);
+    runtime.push_str(include_str!("host-edit.js"));
     runtime.push_str(include_str!("host-dev.js"));
     runtime.push_str(selection);
     runtime.push_str(include_str!("host-dev-style.js"));

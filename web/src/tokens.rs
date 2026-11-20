@@ -1,23 +1,34 @@
-use std::path::{Path, PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+};
 
-// Covered rows keep their accepted text and attributes while the design changes.
-// Their fixed style prefix is the publication table; live style suffixes stay held.
-pub(crate) const RETAINED: &str = r#"function(id,key,visible,version,compute,members){
-const identity=id+'|'+key,old=regionCache.get(identity);
-if(!visible&&old&&old.styles!==hostStyles){
- const refresh=rows=>rows.map(row=>{
-  $work.tokenRows=($work.tokenRows||0)+1;
-  const site=row.attrs['data-site'],before=old.styles[site],after=hostStyles[site];
-  if(typeof before!=='string'||typeof after!=='string'||!row.attrs.style.startsWith(before))throw Error('Retained style differs from its publication; reopen the page');
-  const attrs={...row.attrs,style:after+row.attrs.style.slice(before.length)};
-  return {...row,attrs,...(row.children?{children:refresh(row.children)}:{})};
- });
- regionCache.set(identity,{...old,value:refresh(old.value),styles:hostStyles});
+// Covered rows keep their accepted lexical values. Their fixed style is read at the DOM write.
+pub(crate) fn retained(flat: bool) -> String {
+    let (name, site) = if flat {
+        (" retainedRegion", ",site")
+    } else {
+        ("", "")
+    };
+    format!("function{name}(id,key,visible,version,compute,members{site}){{\nconst old=regionCache.get(id+'|'+key);\nreturn region(id,key,visible||!old||!old.value.length||(typeof hostReading!=='undefined'&&hostReading),version,compute,members{site});\n}}")
 }
-const value=region(id,key,visible||!old||!old.value.length||(typeof hostReading!=='undefined'&&hostReading),version,compute,members),current=regionCache.get(identity);
-if(current)current.styles=hostStyles;
-return value;
-}"#;
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct EditScript {
+    pub viewport: String,
+    pub viewport_meta: String,
+    pub startup: String,
+    pub rows: String,
+    pub activation: String,
+    pub tab_keys: Option<bool>,
+}
+
+#[derive(PartialEq, Eq)]
+struct Shape {
+    paired_documents: BTreeSet<String>,
+    mode_css: BTreeMap<String, String>,
+    scripts: BTreeMap<String, EditScript>,
+}
 
 /// A host's launched design and source and the edits it has accepted; no file writes.
 pub struct Design {
@@ -28,7 +39,7 @@ pub struct Design {
     source: String,
     /// The current development page's scripts with their style and site tables taken out,
     /// once a typed edit has needed them.
-    shape: Option<String>,
+    shape: Option<Shape>,
 }
 impl Design {
     pub fn read(app: &Path) -> Result<Self, String> {
@@ -71,17 +82,19 @@ impl Design {
     /// scripts, which render the live page, differ from the running page's only in those
     /// tables, so applying them in place leaves it as a rebuilt page would be.
     pub fn prepare_source(&mut self, edited: &str) -> Result<serde_json::Value, String> {
-        let shape = match self.shape.take() {
-            Some(shape) => shape,
-            None => rebuilt(self, &self.source)?.1,
+        let (mut candidate, hash) = rebuilt(self, edited)?;
+        let shape = take_shape(&mut candidate);
+        let same = match &self.shape {
+            Some(current) => *current == shape,
+            None => take_shape(&mut rebuilt(self, &self.source)?.0) == shape,
         };
-        let (table, edited) = rebuilt(self, edited)?;
-        let same = edited == shape;
-        self.shape = Some(shape);
         if !same {
             return Err("The edited page differs beyond its styles, so it cannot be kept in place; reopen the page on the edited source".into());
         }
-        Ok(table)
+        self.shape.get_or_insert(shape);
+        Ok(
+            serde_json::json!({"styles":candidate.styles,"sites":candidate.sites,"inputs_sha256":hash}),
+        )
     }
     pub fn accept_source(&mut self, checked: Option<String>) -> Result<(), String> {
         self.source = checked.ok_or("The edit has no checked source; retry the edit")?;
@@ -113,11 +126,10 @@ fn prepare_design(
     })
 }
 
-/// The development page of `source` on `design`, written to no file: its styles and sites,
-/// and every document's scripts with those tables taken out.
-fn rebuilt(design: &Design, source: &str) -> Result<(serde_json::Value, String), String> {
+/// Prepare the live view with its editable tables held apart from its scripts.
+fn rebuilt(design: &Design, source: &str) -> Result<(crate::census::Census, String), String> {
     let app = design.app.canonicalize().map_err(|e| e.to_string())?;
-    let mut census = crate::census::Census::design();
+    let mut census = crate::census::Census::design(true);
     let prepared =
         prepare_design(&app, design, &design.current, source, &mut census).map_err(|e| {
             format!(
@@ -128,34 +140,19 @@ fn rebuilt(design: &Design, source: &str) -> Result<(serde_json::Value, String),
                     .join("; ")
             )
         })?;
-    let shadow = census
-        .shadow_edit
-        .take()
-        .expect("design emission records shadow schemes");
-    let mut shape = format!("Paired shadow documents {:?}\n", shadow.paired_documents);
-    if !census.edit_mode_css.is_empty() {
-        shape.push_str(&format!("Mode rules {:?}\n", census.edit_mode_css));
+    Ok((census, prepared.inputs_sha256))
+}
+
+fn take_shape(census: &mut crate::census::Census) -> Shape {
+    Shape {
+        paired_documents: census
+            .shadow_edit
+            .take()
+            .expect("edit shadow census")
+            .paired_documents,
+        mode_css: std::mem::take(&mut census.edit_mode_css),
+        scripts: census.edit_scripts.take().expect("edit script census"),
     }
-    for (name, bytes) in prepared.files.iter().filter(|(n, _)| n.ends_with(".html")) {
-        // The script renders the live page from its tables; the markup is the first paint.
-        let text = String::from_utf8_lossy(bytes);
-        let scripts = text
-            .split("<script")
-            .skip(1)
-            .map(|s| s.split("</script>").next());
-        let mut page: String = scripts.flatten().collect();
-        for table in ["hostSites=", "let hostStyles="] {
-            if let Some(at) = page.find(table).map(|i| i + table.len()) {
-                let mut values = serde_json::Deserializer::from_str(&page[at..])
-                    .into_iter::<serde_json::Value>();
-                values.next().transpose().map_err(|e| e.to_string())?;
-                page.replace_range(at..at + values.byte_offset(), "");
-            }
-        }
-        shape.push_str(&format!("{name}\n{page}\n"));
-    }
-    let table = serde_json::json!({"styles": census.styles, "sites": census.sites, "inputs_sha256": prepared.inputs_sha256});
-    Ok((table, shape))
 }
 
 /// Check against the host's design, then rebuild the development styles without writing
@@ -192,7 +189,7 @@ fn edit_tokens(
         &params.folds(&path.to_string_lossy()),
     )
     .map_err(|e| format!("{name}: {e:?}; use a known token and its declared kind"))?;
-    let mut census = crate::census::Census::design();
+    let mut census = crate::census::Census::design(false);
     let prepared = prepare_design(&app, design, &edit.text, source, &mut census).map_err(|e| {
         format!(
             "{name}: {}; repair the design before editing",
@@ -202,7 +199,7 @@ fn edit_tokens(
                 .join("; ")
         )
     })?;
-    let mut original = crate::census::Census::design();
+    let mut original = crate::census::Census::design(false);
     prepare_design(&app, design, before, source, &mut original)
         .map_err(|_| format!("{name}: rebuild the launched page before editing tokens"))?;
     if original.edit_mode_css != census.edit_mode_css {

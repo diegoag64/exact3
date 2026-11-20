@@ -13,6 +13,104 @@ fn style(host: &mut Web) -> Value {
     });
     serde_json::to_value(answer.result.unwrap()).unwrap()["style"].clone()
 }
+
+#[test]
+fn a_reload_during_preparation_refuses_both_edits_on_the_replacement() {
+    let app = tempfile::tempdir().unwrap();
+    std::fs::write(
+        app.path().join("app.json"),
+        r#"{"name":"Style edit","app":{"id":"test.style-edit","name":"Style edit"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        app.path().join("app.forma"),
+        include_str!("../../../../apps/notes/app.forma"),
+    )
+    .unwrap();
+    std::fs::write(
+        app.path().join("app.contract"),
+        r#"component App
+  state count = 0
+  action add
+    count = count + 1
+  view
+    column
+      button press=add
+        text "Add"
+      text `${count}` testId="value" color="note.ink" opacity=1
+"#,
+    )
+    .unwrap();
+    for (record, colour, opacity) in [
+        (
+            Record::SetToken {
+                name: "note.ink".into(),
+                value: "#B91C1C".into(),
+            },
+            "#b91c1cff",
+            "1",
+        ),
+        (
+            Record::SetStyle {
+                test_id: "value".into(),
+                property: "opacity".into(),
+                value: "0.5".into(),
+            },
+            "#1d4ed8ff",
+            "0.5",
+        ),
+    ] {
+        let values = "(()=>{const h=document.body.sessionHost;return [h.style('value','text_color'),h.style('value','opacity'),h.frame().at.applied];})()";
+        let mut control = Running::app("", app.path());
+        assert!(control.host.send(Record::Open("/".into())).result.is_ok());
+        assert!(control.host.send(record.clone()).result.is_ok());
+        assert_eq!(
+            control.probe(values).as_array().unwrap()[..2],
+            [json!(colour), json!(opacity)]
+        );
+
+        for seed in ["edit-after-reload", "edit-after-reload-unchecked"] {
+            let mut running = Running::app(seed, app.path());
+            let opened = running.host.send(Record::Open("/".into()));
+            assert!(opened.result.is_ok(), "{opened:?}");
+            let before = running.host.about().design.clone();
+            let publication =
+                serde_json::to_value(running.host.send(Record::Build).result.unwrap()).unwrap();
+            let answer = running.host.send(record.clone());
+            if seed.ends_with("unchecked") {
+                assert!(
+                    matches!(
+                        answer.result,
+                        Ok(Answered::TokenSet(_) | Answered::StyleSet(_))
+                    ),
+                    "{answer:?}"
+                );
+                assert_eq!(running.probe(values), json!([colour, opacity, 1]));
+                eprintln!(
+                    "document guard seed applied the edit to the replacement: {:?}",
+                    answer.result
+                );
+                continue;
+            }
+            let refusal = answer
+                .result
+                .expect_err("the replacement document must refuse the edit");
+            assert!(
+                refusal
+                    .message
+                    .contains("The document changed before the edit"),
+                "{refusal:?}"
+            );
+            assert_eq!(answer.at, opened.at);
+            assert_eq!(running.host.about().design, before);
+            assert_eq!(
+                serde_json::to_value(running.host.send(Record::Build).result.unwrap()).unwrap(),
+                publication
+            );
+            assert_eq!(running.probe(values), json!(["#1d4ed8ff", "1", 0]));
+        }
+    }
+}
 fn state(running: &mut Running) -> Value {
     running.probe("(()=>{const h=document.body.sessionHost;return [h.frame().url,h.texts('title'),h.frame().requests,h.state({paths:['draft','draftOf'],schema:h.stateSchema}),document.activeElement?.dataset.testid];})()")
 }

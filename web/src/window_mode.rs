@@ -192,19 +192,6 @@ pub(crate) fn turn(plan: &Plan, mut source: String, pins: bool) -> Result<String
     Ok(source)
 }
 
-#[rustfmt::skip]
-pub(crate) fn dom(plan: &Plan, mut source: String) -> Result<String, String> {
-    for (selected, anchor, replacement) in [
-        (crate::resource::sources::platforms(plan), "node.remove();old.delete(key);", "dropPins(node);node.remove();old.delete(key);"),
-        (crate::viewport_list::enabled(plan), "viewportNodes(this,node=>node.remove());", "viewportNodes(this,node=>{dropPins(node);node.remove();});"),
-    ] {
-        if selected {
-            source = hook(&source, anchor, replacement)?;
-        }
-    }
-    Ok(source)
-}
-
 /// A press with only one whole-tuple assignment needs no view transaction.
 pub(crate) fn bare(plan: &Plan) -> Option<u32> {
     if plan.axes.len() != 1
