@@ -208,15 +208,17 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports, wait
   });
   // One call of the worker's own, where the debt is owed and no request is ahead of it. One
   // that throws was cut short inside the module: the failure then refuses every request but
-  // `close`, and the module is not entered again.
-  function own() {
+  // `close`, and the module is not entered again. No reply follows these calls, so the
+  // allowance is read here, and the loop waits for the read: in place of a call when the
+  // last read is `stale`, the call then asked for again as `fresh`, and after a call the
+  // module refused, which may be the quota's.
+  function own(fresh) {
     try {
       if (!(wasm.debt(handle) || alone) || (waiting.length && !waits(waiting[0]))) return false;
-      if (wasm.maintain(handle)) alone = false;
-      else {
-        alone &&= fields()[0] !== 0n;
-        served();
-      }
+      if (!fresh && performance.now() - read >= stale) return reread();
+      if (wasm.maintain(handle)) return alone = false, reread();
+      alone &&= fields()[0] !== 0n;
+      served();
       return true;
     } catch (error) {
       files.failed = {kind: 'HostFailure', reason: `the worker's own maintenance call did not return (${error}): close the store and open it again`};
@@ -225,7 +227,9 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports, wait
   async function pump() {
     serving = true;
     while (true) {
-      if (files && !files.failed && own()) {
+      let made = files && !files.failed && own();
+      while (made?.then) made = (await made, own(true));
+      if (made) {
         if (!waiting.length) await arrivals();
       } else if (waiting.length) {
         // A pool step refused in a call of the worker's own may be the quota's: the

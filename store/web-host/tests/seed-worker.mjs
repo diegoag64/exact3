@@ -39,27 +39,30 @@ const memoryScope = {navigator};
 // each reading, so every read of the allowance looks a second old.
 let clock;
 const now = performance.now.bind(performance);
-performance.now = () => defect === 'quota-stale' ? (clock = (clock ?? 0) + 1000) : clock ?? now();
+performance.now = () => defect === 'quota-stale' || defect === 'debt-clock' ? (clock = (clock ?? 0) + 1000) : clock ?? now();
 // The allowance reads the worker began: all of them, and those begun while a commit the
 // page announced was still owed its reply.
 const reads = {started: 0, pending: 0};
 const commits = new Set();
-let owed = 0, readAt = 0;
-const began = () => {
+// The reads not yet settled, and the commits that entered the module with one under way.
+let owed = 0, readAt = 0, flying = 0, overlap = 0;
+const began = read => {
   pace?.push(['e', 0, 0]);
   reads.started++;
   if (owed) reads.pending++;
   readAt = performance.now();
+  flying++;
+  return read().finally(() => flying--);
 };
 const estimate = navigator.storage.estimate?.bind(navigator.storage);
-if (estimate) navigator.storage.estimate = () => (began(), estimate());
+if (estimate) navigator.storage.estimate = () => began(estimate);
 // An origin with a quota the page sets, which holds this store and what else the page says.
 const quota = {limit: 0, refused: 0, other: 0};
 let refusedLast = false;
 const charged = () => [...current?.handles.values() ?? []].reduce((sum, handle) => sum + handle.getSize(), 0);
 const quotaScope = {FileSystemFileHandle, navigator: {storage: {
   getDirectory: () => navigator.storage.getDirectory(),
-  estimate: async () => (began(), {quota: quota.limit, usage: charged() + quota.other}),
+  estimate: () => began(async () => ({quota: quota.limit, usage: charged() + quota.other})),
 }}};
 const browserFiles = fileSystem(defect === 'memory' ? memoryScope : defect?.startsWith('quota') ? quotaScope : self);
 const volatileFiles = fileSystem(memoryScope);
@@ -85,6 +88,12 @@ function makeFiles() {
     if (defect === 'debt-step-late') {
       const refresh = files.refresh;
       files.refresh = async () => { if (!stepRefused) await refresh(); };
+    }
+    // A worker whose loop reads nothing before a call of its own, however old its figure,
+    // and one that reads nothing after a call of its own that the module refused.
+    if (defect === 'quota-own-stale' || defect === 'quota-own-refused') {
+      const refresh = files.refresh;
+      files.refresh = async () => { if (defect === 'quota-own-stale' ? last !== 'd' || unanswered : !unanswered) await refresh(); };
     }
     if (defect === 'quota-once' || defect === 'quota-refused') {
       const refresh = files.refresh;
@@ -133,7 +142,7 @@ function imports(files, view) {
     // The browser charges every byte of every file, the pool's units among them.
     host.write = (file, at, ptr, count) => {
       const grows = Number(at) + count - Number(host.len(file));
-      if (grows > 0 && charged() + grows > quota.limit) return quota.refused++, -3;
+      if (grows > 0 && charged() + quota.other + grows > quota.limit) return quota.refused++, -3;
       return write(file, at, ptr, count);
     };
   }
@@ -219,15 +228,18 @@ WebAssembly.instantiateStreaming = async (response, {host}) => {
       return call(...args);
     }]))}};
   }
-  if (defect === 'none' || defect?.startsWith('debt') || defect?.startsWith('rest')) {
+  if (defect === 'none' || defect?.startsWith('debt') || defect?.startsWith('rest') || defect?.startsWith('quota-own')) {
     // The module's calls in order, each with the bytes it wrote and its pool steps: `c` a
     // commit, `m` a maintenance call made while the debt was owed, `s` one made with none
     // owed, which is a call of a store left alone or a request's, and `g` a get. A seeded
     // module says no debt is owed, or says one is owed until maintenance owes nothing.
     const logged = (letter, call) => (...args) => {
       wrote = steps = 0;
+      last = letter;
+      if (letter === 'c' && flying) overlap++;
       const tag = call(...args);
       if (letter === 'm') more = !tag && new BigUint64Array(wasm.memory.buffer, wasm.details(args[0]), 1)[0] !== 0n;
+      unanswered = letter === 'm' && tag !== 0;
       pace?.push([letter === 'm' && !owes ? 's' : letter, wrote, steps]);
       return tag;
     };
@@ -235,8 +247,8 @@ WebAssembly.instantiateStreaming = async (response, {host}) => {
       get: logged('g', wasm.get),
       // The pool step of the worker's first call of its own is refused as full, once.
       served: session => defect.startsWith('debt-step') && owes && !stepped && pace?.at(-1)?.[0] === 'm'
-        ? (stepped = stepRefused = true, pace.push(['p', 0, 0]), 6) : (stepRefused &&= pace?.at(-1)?.[0] !== 'c', wasm.served(session)),
-      debt: session => owes = defect === 'debt-none' ? 0 : defect === 'debt-all' && more ? 1 : wasm.debt(session)}}};
+        ? (stepped = stepRefused = true, pace.push(['p', 0, 0]), 6) : (stepRefused &&= pace?.at(-1)?.[0] !== 'c', last = 's', wasm.served(session)),
+      debt: session => (last = 'd', owes = defect === 'debt-none' ? 0 : defect === 'debt-all' && more ? 1 : wasm.debt(session))}}};
   }
   if (defect !== 'batch-views' && defect !== 'batch-views-missing') return product;
   return {instance: {exports: {...wasm, get_many(session) {
@@ -263,6 +275,10 @@ let pace, wrote = 0, steps = 0, more = false, owes = 0;
 let armed = false, thrown = false, entered = 0;
 // Whether a seed has refused a pool step, and whether no commit has entered the module since.
 let stepped = false, stepRefused = false;
+// The module's call the worker made last, by its letter in the pace log: `d` its question
+// of the debt, `s` its question of the pool's step, and `r` once a reply is posted. And
+// whether a maintenance call was refused with no reply posted since: a call of the worker's own.
+let last, unanswered = false;
 // A worker that lets no message arrive between two maintenance calls of its own.
 if (defect === 'debt-no-yield') {
   self.MessageChannel = class {
@@ -292,6 +308,8 @@ serve({
       counts = undefined;
     }
     refusedLast = defect === 'quota-refused' && (!reply.ok || reply.preparation !== undefined);
+    last = 'r';
+    unanswered = false;
     self.postMessage(reply, transfers);
     const commit = commits.delete(reply.id);
     if (commit && owed) owed--;
@@ -307,7 +325,10 @@ self.onmessage = async event => {
   const {data} = event;
   if (data.op === 'quota') {
     if (data.limit) quota.limit = data.limit;
-    if (data.other) quota.other = data.other;
+    if (data.other) {
+      quota.other = data.other;
+      pace?.push(['q', 0, 0]);
+    }
     self.postMessage({id: data.id, ok: true, value: quota.refused});
   } else if (data.op === 'clock') {
     clock = (clock ?? now()) + data.add;
@@ -320,8 +341,9 @@ self.onmessage = async event => {
     self.postMessage({id: data.id, ok: true, value: order.splice(0)});
   } else if (data.op === 'pace') {
     // Answers the log since the last asking and whether the debt is still being paid.
-    self.postMessage({id: data.id, ok: true, value: {log: pace ?? [], owed: owes !== 0}});
+    self.postMessage({id: data.id, ok: true, value: {log: pace ?? [], owed: owes !== 0, overlap}});
     pace = [];
+    overlap = 0;
   } else if (data.op === 'reads') {
     // Answers the counts since the last asking, and takes the number of commits to come.
     self.postMessage({id: data.id, ok: true, value: {...reads, ...(data.held && {allowance: current.info.allowance})}});

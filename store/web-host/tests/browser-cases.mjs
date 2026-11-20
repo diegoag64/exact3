@@ -766,11 +766,14 @@ async function drained(store) {
 
 // Writes posted back to back, with no maintenance request from the caller: none is
 // refused as busy, each is followed by at most its charge in maintenance calls, and the
-// store owes nothing within one rewrite of what it holds after the last.
+// store owes nothing within one rewrite of what it holds after the last. Whatever the
+// commits and the worker's own calls, it reads its allowance once a second at most, on
+// the browser's own estimate and clock.
 async function paced(name, seed, shape) {
   const {rows, size, strict, options} = shapes[shape];
   const store = worker(seed);
   try {
+    const opened = performance.now();
     await open(store, name, 1n, options);
     if (seed) await store.call('pace');
     const started = performance.now();
@@ -784,10 +787,13 @@ async function paced(name, seed, shape) {
     if (busy) throw Error(`${busy} writes sent back to back were refused as busy`);
     const refused = replies.find(reply => !reply.ok);
     if (refused) throw Error(`a paced write was refused: ${refused.refusal.kind}`);
-    let calls = 0, most = 0;
+    let calls = 0, most = 0, reads = 0;
     if (seed) {
       let allowed = 0, since = 0;
-      for (const [letter, wrote, steps] of await drained(store)) {
+      const log = await drained(store), seconds = Math.floor((performance.now() - opened + 5) / 1000);
+      reads = log.filter(([letter]) => letter === 'e').length;
+      if (reads > seconds) throw Error(`the worker read its allowance ${reads} times in ${seconds} s of a burst of ${replies.length} commits`);
+      for (const [letter, wrote, steps] of log) {
         if (steps > 1) throw Error('a call of the worker held two pool steps');
         if (letter === 'c') {
           const added = strict ? Math.ceil(wrote / UNIT) * UNIT : wrote;
@@ -803,7 +809,7 @@ async function paced(name, seed, shape) {
     const {steps} = await settle(store, 'a paced store never settled', Math.ceil((rows * 353 + (96 << 20)) / (options?.sliceBytes ?? 32768)) + 64);
     same((await range(store, rows + 1)).length, rows, 'paced rows');
     await store.call('close');
-    return {commits: replies.length, busy, calls, most, settle: steps - 1, ms: Math.round(time)};
+    return {commits: replies.length, busy, calls, most, reads, settle: steps - 1, ms: Math.round(time)};
   } finally { store.stop(); }
 }
 
@@ -824,6 +830,9 @@ async function readsFirst(name, seed) {
     // Each commit is above the 2 MiB of log a store at rest takes before it is charged,
     // and a slice is a unit, so each commit's debt is the many calls of its rewrite.
     await open(store, name, 1n, {sliceBytes: 4096, freezeBytes: 256n, levelRatio: 8n, backpressureBytes: 8n << 20n});
+    // The worker's clock is stopped: a wait for an allowance read would let the read
+    // arrive, and the seeded worker lets a message arrive nowhere else.
+    await store.call('clock', {add: 0});
     await put(0, 6400);
     await drained(store);
     const [first] = await Promise.all([put(6400, 6400), get(store, keyFor(0))]);
@@ -845,7 +854,8 @@ async function readsFirst(name, seed) {
 // would answer nothing after its first reply. An open refuses that module by the export's
 // name, and every request posted with it is answered.
 async function answers(sent) {
-  const late = new Promise(resolve => setTimeout(resolve, 2000));
+  // Firefox takes about a second to open and close a store, and more as its origin fills.
+  const late = new Promise(resolve => setTimeout(resolve, 4000));
   const replies = (await Promise.all(sent.map(reply => Promise.race([reply, late])))).filter(Boolean);
   if (replies.length < sent.length) throw Error(`the worker answered ${replies.length} of ${sent.length} requests`);
   return replies;
@@ -1000,7 +1010,8 @@ export async function browserCases(expected) {
     faults.push(await seeded(() => paced(`paced-none-${shape}`, 'debt-none', shape), 'writes sent back to back were refused as busy'));
   }
   faults.push(await seeded(() => paced('paced-all', 'debt-all', 'rows'), 'a write was followed by more than its charge'));
-  const {stepRefused, alone, aloneRead} = ownCases({worker, open, batch, edits, contents, keyFor, get, drained, settle});
+  faults.push(await seeded(() => paced('paced-clock', 'debt-clock', 'batches'), 'the worker read its allowance'));
+  const {stepRefused, alone, aloneRead, fallen, ownRead} = ownCases({worker, open, batch, edits, contents, keyFor, get, drained, settle, units: POOL * UNIT});
   pace.alone = await alone('alone', 'none');
   faults.push(await seeded(() => alone('alone-never', 'rest-never'), 'a store left alone made 0 calls'));
   faults.push(await seeded(() => alone('alone-none', 'rest-none'), 'bytes for its pauses'));
@@ -1008,6 +1019,9 @@ export async function browserCases(expected) {
   faults.push(await seeded(() => aloneRead('alone-read-seed', 'debt-no-yield'), 'a read did not arrive while a store left alone settled'));
   pace.step = await stepRefused('step-refused', 'debt-step');
   faults.push(await seeded(() => stepRefused('step-late', 'debt-step-late'), 'reserved against the allowance read before it'));
+  pace.fallen = {...await fallen('fallen', 'quota-own'), platform: await ownRead('own-read')};
+  faults.push(await seeded(() => fallen('fallen-stale', 'quota-own-stale'), 'met the quota the origin lowered under a burst'));
+  faults.push(await seeded(() => fallen('fallen-refused', 'quota-own-refused'), 'a raised quota was not read after a call of the worker\'s own was refused'));
   pace.reads = await readsFirst('reads-first', 'none');
   faults.push(await seeded(() => readsFirst('reads-wait-seed', 'debt-reads-wait'), 'a read waited for the debt after it arrived'));
   faults.push(await seeded(() => readsFirst('reads-yield-seed', 'debt-no-yield'), 'a read arrived only once the debt was paid'));

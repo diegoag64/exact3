@@ -106,6 +106,18 @@ for (const engine of ['chromium', 'firefox', 'webkit']) {
           'a read did not arrive while a store left alone settled', 'reserved against the allowance read before it']) {
           expect(result.checks[build].faults).toContain(fault);
         }
+        // A burst of 24 commits alone, posted a second after the origin's room fell under the
+        // figure the worker held: one was accepted and 23 refused with no file call, after
+        // one allowance read that no refusal asked for, and the browser's own estimate was
+        // read once before the call of a store left alone a second after its open. A worker
+        // that reads nothing before its own call, or after its own refused call, is caught.
+        expect(result.checks[build].pace.fallen).toEqual({reads: 24, refused: 23, platform: 1});
+        // Bursts of 96 and of 1,100 commits read the allowance at most once a second,
+        // whatever calls the worker made; one whose every read looks a second old is caught.
+        for (const fault of ['met the quota the origin lowered under a burst', 'the worker read its allowance',
+          'a raised quota was not read after a call of the worker\'s own was refused']) {
+          expect(result.checks[build].faults).toContain(fault);
+        }
         for (const fault of ['a module without debt', 'the worker answered 1 of 4 requests',
           'after its own call failed the worker answered "a success"']) {
           expect(result.checks[build].faults).toContain(fault);
@@ -191,7 +203,8 @@ test('the optional store fits its source and shipped byte ceilings, including se
   // bytes differ by a few tens between the hosts that build it. A charge that grows with
   // the store, the pool's count of the bytes it holds, the refusals the debt keeps, the
   // worker's settling of a store left alone and its read of the allowance behind a refused
-  // step cost 757 more, inside that share (LLP 1172.026.004 §5).
+  // step cost 757 more, inside that share (LLP 1172.026.004 §5). Its reads of the allowance
+  // before a call of its own and after one that was refused cost 105 more, inside it.
   const lean = ({wasmBrotli, jsBrotli}) => {
     if (wasmBrotli + jsBrotli > 56320) throw Error('store publication exceeds its 55 KiB share');
   };
