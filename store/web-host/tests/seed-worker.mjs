@@ -193,6 +193,12 @@ function imports(files, view) {
   // Armed, the origin has no room for a pool file's unit: every hand-out is refused, or
   // as many as the page said, after which it has room.
   if (defect?.startsWith('debt-pool')) host.write = (file, at, ptr, count) => armed && file > 1 && at === 0n && count === 4096 ? (--room || (armed = false), -3) : write(file, at, ptr, count);
+  if (defect === 'quota-own-held') {
+    // A worker that answers the store the figure of its open for ever.
+    const figure = host.allowance;
+    let first;
+    host.allowance = () => first ??= figure();
+  }
   if (defect?.startsWith('quota')) {
     // The browser charges every byte of every file, the pool's units among them.
     host.write = (file, at, ptr, count) => {
@@ -297,6 +303,7 @@ WebAssembly.instantiateStreaming = async (response, {host}) => {
       wrote = steps = 0;
       last = letter;
       if (letter === 'c' && flying) overlap++;
+      committed ||= letter === 'c';
       const tag = call(...args);
       if (letter === 'm') going = more = !tag && new BigUint64Array(wasm.memory.buffer, wasm.details(args[0]), 1)[0] !== 0n;
       unanswered = letter === 'm' && tag !== 0;
@@ -318,7 +325,8 @@ WebAssembly.instantiateStreaming = async (response, {host}) => {
         if (tag && defect.startsWith('debt-pool')) pace?.push(['p', 0, 0]);
         return defect === (left ? 'debt-pool-forgets' : 'debt-pool-rearms') ? 0 : tag;
       },
-      debt: session => (last = 'd', owes = defect === 'debt-none' ? 0 : defect === 'debt-all' && more ? 1 : wasm.debt(session))}}};
+      // A seeded module owes nothing at an open, whatever its logs hold, until a commit.
+      debt: session => (last = 'd', owes = defect === 'debt-none' || (defect === 'debt-open-waits' && !committed) ? 0 : defect === 'debt-all' && more ? 1 : wasm.debt(session))}}};
   }
   if (defect !== 'batch-views' && defect !== 'batch-views-missing') return product;
   return {instance: {exports: {...wasm, get_many(session) {
@@ -347,7 +355,7 @@ let going = false;
 // the calls into the module since.
 let armed = false, thrown = false, entered = 0, room = Infinity;
 // Whether a seed has refused a pool step, and whether no commit has entered the module since.
-let stepped = false, stepRefused = false;
+let stepped = false, stepRefused = false, committed = false;
 // The module's call the worker made last, by its letter in the pace log: `d` its question
 // of the debt, `s` its question of the pool's step, and `r` once a reply is posted. And
 // whether a maintenance call was refused with no reply posted since: a call of the worker's own.
@@ -389,10 +397,11 @@ serve({
     // A worker that reads again after an accepted commit's reply too.
     if (defect === 'quota-commit' && commit && reply.ok && performance.now() - readAt >= 1000) current.refresh();
   },
-// A seeded worker makes every request wait for the debt. One never takes a store for left
-// alone, and one takes it so at once.
-}, makeFiles, imports, defect === 'debt-reads-wait' ? () => true : undefined,
-  defect === 'rest-never' ? 2e9 : defect === 'rest-none' ? 0 : undefined);
+// A seeded worker makes every request wait for the debt, and one a commit posted with an
+// open for the calls the open owes. One never takes a store for left alone, and one takes
+// it so at once. One never tries a call again behind a refused one.
+}, makeFiles, imports, defect === 'debt-reads-wait' ? () => true : defect === 'debt-open-first' ? data => data?.op === 'commit' : undefined,
+  defect === 'rest-never' ? 2e9 : defect === 'rest-none' ? 0 : undefined, defect === 'quota-own-retry-never' ? 2e9 : undefined);
 
 self.onmessage = async event => {
   const {data} = event;
@@ -417,14 +426,17 @@ self.onmessage = async event => {
     // unless the page says `now`, where its next message must arrive behind the first call.
     while (flying) await new Promise(resolve => timeout(resolve, 1));
     if (!data.now) await new Promise(resolve => timeout(resolve, 0));
-    const armed = resting !== undefined, ran = armed && data.ms >= resting.delay;
+    // The timer armed is the rest, or the one retry behind a refused call, which is longer.
+    // A seeded worker arms that one again behind each call it tries.
+    const retry = resting?.delay >= 5000 && defect !== 'rest-never', armed = resting !== undefined && !retry;
+    const ran = resting !== undefined && data.ms >= resting.delay;
     if (ran) {
       const {run} = resting;
-      resting = undefined;
+      resting = defect === 'quota-own-retry-again' && retry ? resting : undefined;
       left = true;
       run();
     }
-    self.postMessage({id: data.id, ok: true, value: {armed, ran}});
+    self.postMessage({id: data.id, ok: true, value: {armed, ran, retry}});
   } else if (data.op === 'arm') {
     armed = !data.off;
     room = data.after ?? Infinity;

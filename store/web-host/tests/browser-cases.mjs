@@ -906,11 +906,14 @@ async function ownFailure(name, seed) {
   let answered = 0;
   try {
     if (seed !== 'own-file') {
-      // The debt is owed from the open: the four are posted together and the call fails
-      // behind the open's reply.
+      // The debt is owed from the open, and the call fails behind the open's reply. The
+      // three are posted behind that reply: a commit posted with an open is served ahead
+      // of the open's calls.
       await first.call('arm');
-      const [opened, ...rest] = await answers([first.send('open', {name: `${name}-first`, epoch: 1n}),
-        first.send('commit', {bytes: batch([row(1)]), strict: true}), first.send('get', {bytes: Uint8Array.of(1)}), first.send('close')]);
+      const sent = [first.send('open', {name: `${name}-first`, epoch: 1n})];
+      await Promise.race([sent[0], new Promise(resolve => setTimeout(resolve, 4000))]);
+      sent.push(first.send('commit', {bytes: batch([row(1)]), strict: true}), first.send('get', {bytes: Uint8Array.of(1)}), first.send('close'));
+      const [opened, ...rest] = await answers(sent);
       same(opened.ok, true, 'the open before the worker\'s own call');
       refused(rest.slice(0, 2));
       closed(rest[2]);
@@ -1039,7 +1042,7 @@ export async function browserCases(expected) {
   }
   faults.push(await seeded(() => paced('paced-all', 'debt-all', 'rows'), 'a write was followed by more than its charge'));
   faults.push(await seeded(() => paced('paced-clock', 'debt-clock', 'batches'), 'the worker read its allowance'));
-  const {stepRefused, alone, aloneRead, fallen, ownRead, outOfRoom, ownSize, slowRead, unanswered} = ownCases({worker, open, batch, edits, contents, keyFor, get, range, drained, settle, summary, units: POOL * UNIT});
+  const {stepRefused, alone, aloneRead, fallen, ownRead, outOfRoom, ownSize, slowRead, unanswered, fallenFreeze, opened, retried, retriedOnItsOwnClock} = ownCases({worker, open, batch, edits, contents, keyFor, get, range, drained, settle, summary, units: POOL * UNIT});
   pace.alone = await alone('alone', 'none');
   faults.push(await seeded(() => alone('alone-never', 'rest-never'), 'a store left alone made 0 calls'));
   faults.push(await seeded(() => alone('alone-none', 'rest-none'), 'bytes for its pauses'));
@@ -1062,6 +1065,17 @@ export async function browserCases(expected) {
   pace.slow = await slowRead('slow-read', 'quota-own-slow');
   faults.push(await seeded(() => slowRead('slow-read-seed', 'quota-own-late'), 'allowance reads in the'));
   faults.push(await seeded(unanswered, 'the worker answered nothing for 300 ms with 1 requests pending (mute) after rest ok'));
+  // The store asks before a freeze, the worker's calls begin at an open's reply, and one
+  // call is tried again behind a refused one; a worker that answers the figure of its open,
+  // one that waits for its rest, one whose commit waits for an open's calls, one that
+  // never tries again and one that tries again for ever are caught.
+  pace.room1 = {freeze: await fallenFreeze('fallen-freeze', 'quota-own'), opened: await opened('opened-owing', 'none'),
+    retried: [await retried('retried', 'quota-own', true), await retried('retried-none', 'quota-own', false), await retriedOnItsOwnClock('retried-clock')]};
+  faults.push(await seeded(() => fallenFreeze('fallen-freeze-seed', 'quota-own-held'), 'a freeze under an allowance that fell between two commits was answered'));
+  faults.push(await seeded(() => opened('opened-waits', 'debt-open-waits'), 'no call of the worker\'s own followed an open'));
+  faults.push(await seeded(() => opened('opened-first', 'debt-open-first'), 'a commit posted with an open waited for the open\'s calls'));
+  faults.push(await seeded(() => retried('retried-never', 'quota-own-retry-never', true), 'stayed unsettled though its room returned'));
+  faults.push(await seeded(() => retried('retried-again', 'quota-own-retry-again', false), 'behind the one retry a timer was armed'));
   pace.reads = await readsFirst('reads-first', 'none');
   faults.push(await seeded(() => readsFirst('reads-wait-seed', 'debt-reads-wait'), 'a read waited for the debt after it arrived'));
   faults.push(await seeded(() => readsFirst('reads-yield-seed', 'debt-no-yield'), 'a read arrived only once the debt was paid'));

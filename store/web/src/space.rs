@@ -183,6 +183,10 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
             return Ok(());
         };
         let Reservation { puts, max_key, .. } = reservation;
+        #[cfg(test)]
+        if self.defect == Defect::AsksEachCommit {
+            self.ask_allowance();
+        }
         let unit = puts != 0;
         #[cfg(test)]
         let unit = match self.defect {
@@ -198,7 +202,7 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         } else {
             charge
         };
-        if self.fits(charge)? {
+        if self.fits(charge, false)? {
             #[cfg(test)]
             if self.defect == Defect::EagerPressure {
                 self.pressed = true;
@@ -223,10 +227,17 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         Err(Refusal::Busy)
     }
 
+    /// Reads the host's allowance: one call. A freeze and a merge between levels make it
+    /// before they begin, and a commit only where the figure last read refuses it.
+    pub(crate) fn ask_allowance(&mut self) {
+        let ask = self.quota.ask.as_ref();
+        self.quota.allowance = ask.and_then(|ask| ask.read(self.files.get_mut()));
+    }
+
     /// Whether the allowance holds the second figure, and the first beside the debris the
-    /// host still holds. Before a refusal the host is asked for its allowance again, and
-    /// debris it has removed is forgotten.
-    pub(crate) fn fits(&mut self, [now, later]: [u64; 2]) -> Result<bool, Refusal> {
+    /// host still holds. Before a refusal the host is asked for its allowance again,
+    /// unless the caller has `asked`, and debris it has removed is forgotten.
+    pub(crate) fn fits(&mut self, [now, later]: [u64; 2], asked: bool) -> Result<bool, Refusal> {
         let over = |quota: &Quota<F>| {
             Some(later.max(now.saturating_add(quota.retired_bytes))) > quota.allowance
         };
@@ -234,15 +245,9 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
             return Ok(true);
         }
         #[cfg(test)]
-        let ask = self.defect != Defect::StaleAllowance;
-        #[cfg(not(test))]
-        let ask = true;
-        if ask {
-            self.quota.allowance = self
-                .quota
-                .ask
-                .as_ref()
-                .and_then(|ask| ask.read(self.files.get_mut()));
+        let asked = asked || self.defect == Defect::StaleAllowance;
+        if !asked {
+            self.ask_allowance();
         }
         if self.quota.allowance.is_none() {
             return Ok(true);

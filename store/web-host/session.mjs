@@ -11,7 +11,7 @@ function uint(value, max = absent) {
   if (typeof value !== 'bigint' || value < 0n || value > max) throw TypeError('expected an unsigned store integer');
   return value;
 }
-export function serve(scope, makeFiles = fileSystem, imports = fileImports, waits = data => data?.op === 'commit', rest = 250) {
+export function serve(scope, makeFiles = fileSystem, imports = fileImports, waits = (data, ahead) => data?.op === 'commit' && data !== ahead, rest = 250, again = 5000) {
   const directory = makeFiles(scope);
   let files, wasm, handle, rows, remaining, preparation, read, reading;
   const view = (ptr, count) => new Uint8Array(wasm.memory.buffer, ptr >>> 0, count >>> 0);
@@ -208,8 +208,11 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports, wait
   // until one owes nothing more or is refused, and a request that arrives ends them. The
   // rest is longer than the pause between two commits of a burst, which would otherwise
   // flush a memtable a third the size and write the newest run that much more often.
+  // An open over logs past two thirds of a bound owes the calls too: they begin behind its
+  // reply, after the request posted with it, `ahead`. `retry` is 1 behind a refused call
+  // and 2 once one more was tried.
   const waiting = [], turn = new MessageChannel();
-  let serving = false, alone = false, settled = true, timer;
+  let serving = false, alone = false, settled = true, timer, retry = 0, ahead;
   const arrivals = () => new Promise(resolve => {
     turn.port1.onmessage = resolve;
     turn.port2.postMessage(0);
@@ -220,14 +223,14 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports, wait
   // allowance is read here, and the loop waits for the read: in place of a call when the
   // last read is `stale`, the call then asked for again as `fresh`, and after a call the
   // module refused, which may be the quota's. A call that is refused, or whose pool step
-  // is, is the last until a request: a store left alone ends there, and no rest is armed.
+  // is, is the last until a request or the retry: a store left alone ends there, and no rest is armed.
   function own(fresh) {
     try {
-      if (!(wasm.debt(handle) || alone) || (waiting.length && !waits(waiting[0]))) return false;
+      if (!(wasm.debt(handle) || alone) || (waiting.length && !waits(waiting[0], ahead))) return false;
       if (!fresh && performance.now() - read >= stale) return reread();
       const refused = wasm.maintain(handle), more = fields()[0] !== 0n;
       if (!refused) served();
-      if (refused || preparation) settled = !(alone = false);
+      if (refused || preparation) settled = !(alone = false), retry ||= 1;
       alone &&= more;
       return refused ? reread() : true;
     } catch (error) {
@@ -246,15 +249,20 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports, wait
         // request behind it reserves against the allowance read after it.
         if (preparation && files) await reread();
         // A request served behind a refused call arms the rest again.
-        settled = false;
-        await answer(waiting.shift());
+        settled = !!(retry = 0);
+        const data = waiting.shift();
+        await answer(data);
+        ahead = data?.op === 'open' && waiting[0];
       } else break;
     }
     serving = false;
-    if (files && !files.failed && !settled) timer = setTimeout(() => {
+    // Behind a refused call no rest is armed but one retry, `again` ms later: the allowance
+    // is read and one call made, and nothing more is armed where that is refused too.
+    if (files && !files.failed && (!settled || retry === 1)) timer = setTimeout(() => {
+      if (retry) [retry, read] = [2, -Infinity];
       alone = settled = true;
       pump();
-    }, rest);
+    }, settled ? again : rest);
   }
   scope.onmessage = ({data}) => {
     clearTimeout(timer);

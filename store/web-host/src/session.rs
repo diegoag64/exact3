@@ -179,9 +179,10 @@ pub extern "C" fn open(session: &mut Session, epoch: u64) -> u32 {
     // the first, and a store left alone is settled by the worker's own.
     match session.pool.open(&session.dir, pool_files(), epoch, 0) {
         Ok((store, served)) => {
+            session.debt = Debt::default();
+            session.debt.open(store.written(), session.pool.held());
             session.store = Some(store);
             session.served = served;
-            session.debt = Debt::default();
             session.status(Ok(()))
         }
         Err(failure) => {

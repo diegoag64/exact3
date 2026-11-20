@@ -58,6 +58,8 @@ pub(crate) enum Seed {
     CommitClears,
     /// A maintenance call that succeeds after a refused one leaves the worker stopped.
     StaysStopped,
+    /// An open owes nothing, whatever its logs hold: the worker waits for its rest.
+    OpenOwesNothing,
 }
 
 /// What a session's maintenance may still have to write. `seen` is the store's pace as
@@ -139,6 +141,15 @@ impl Debt {
             self.owed = (self.owed + charge).saturating_sub(inside);
         }
         self.seen = pace;
+    }
+
+    /// At an open, with the pace of the store it recovered: where its logs are past two
+    /// thirds of a bound a flush is owed, as behind a commit refused there, so the
+    /// worker's calls begin behind the open's reply and not at its rest.
+    pub(crate) fn open(&mut self, pace: Pace, size: u64) {
+        if !self.seeded(Seed::OpenOwesNothing) {
+            self.refuse(pace, size, 0);
+        }
     }
 
     /// After a commit the store answered busy, with the batch's `share` of the bound.

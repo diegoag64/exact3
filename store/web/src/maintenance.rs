@@ -390,6 +390,8 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         let full =
             self.runs.len() == MAX_RUNS && (self.merge.is_some() || self.merge_job().is_some());
         if self.rewrite.is_none() && owed && !full && self.log.end > UNIT {
+            // The freeze is chosen and admitted on the figure the host states now.
+            self.begins();
             if let Some(job) = self.flush_job() {
                 return self.freeze_step(job);
             }
@@ -407,10 +409,18 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
             self.abandon();
         }
         if self.merge.is_none() {
+            // A merge is asked for on the figure the host states now: one between levels
+            // that it does not hold is not begun, and one of every run waits as a freeze.
+            if pressed || self.merge_job().is_some() {
+                self.begins();
+            }
             let job = if pressed { Some(all) } else { self.merge_job() };
             let Some(job) = job else {
                 return Ok(Slice::Idle);
             };
+            if let Some(short) = self.short()? {
+                return Ok(short);
+            }
             if self.ahead.checked_add(2).is_none() {
                 return Err(Refusal::Full);
             }
@@ -591,6 +601,33 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         super::space::run_bound(data, key.max(self.rows.longest).max(self.frozen.longest))
     }
 
+    /// The one allowance call of a freeze or a merge, before it begins.
+    fn begins(&mut self) {
+        #[cfg(test)]
+        if self.defect == super::checks::Defect::BeginsUnasked {
+            return;
+        }
+        self.ask_allowance();
+    }
+
+    /// Where the allowance, just read, does not hold the store as it is: waiting while
+    /// the host has a file to remove that makes the room, and full otherwise.
+    fn short(&mut self) -> Result<Option<Slice>, Refusal> {
+        let now = self.charge(self.log.end, 0, 0, false)[0];
+        #[cfg(test)]
+        let asked = self.defect != super::checks::Defect::BeginsUnasked;
+        #[cfg(not(test))]
+        let asked = true;
+        if self.fits([now, 0], asked)? {
+            return Ok(None);
+        }
+        Ok(Some(if self.awaits_removal(now) {
+            Slice::Waiting
+        } else {
+            Slice::Full
+        }))
+    }
+
     /// Gives up the merge between levels, so that a flush of every run can take its inputs.
     fn abandon(&mut self) {
         if let Some(merge) = self.merge.take() {
@@ -658,19 +695,14 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         if sealed {
             self.abandon();
         }
-        // A rewrite the allowance does not hold stays owed, and nothing changes.
-        let now = self.charge(self.log.end, 0, 0, false)[0];
-        let fits = self.fits([now, 0])?;
+        // A rewrite the allowance does not hold stays owed, and nothing changes. What a
+        // merge it abandoned wrote is the host's to remove, and the freeze waits for
+        // that where the allowance holds it then.
+        let short = self.short()?;
         #[cfg(test)]
-        let fits = fits || self.defect == super::checks::Defect::FreezeWithoutRoom;
-        if !fits {
-            // What a merge it abandoned wrote is the host's to remove, and the freeze
-            // waits for that where the allowance holds it then.
-            return Ok(if self.awaits_removal(now) {
-                Slice::Waiting
-            } else {
-                Slice::Full
-            });
+        let short = short.filter(|_| self.defect != super::checks::Defect::FreezeWithoutRoom);
+        if let Some(short) = short {
+            return Ok(short);
         }
         let old = self.live();
         let state = super::Manifest {

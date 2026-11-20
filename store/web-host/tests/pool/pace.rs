@@ -117,6 +117,7 @@ impl Session {
         let (store, served) = pool.open(&directory, files, 1, 0).unwrap();
         let mut debt = Debt::default();
         debt.seed = seed;
+        debt.open(store.written(), pool.held());
         Self {
             pool,
             names,
@@ -147,6 +148,7 @@ impl Session {
         let (store, _) = self.pool.open(&self.directory, FILES, 1, 0).unwrap();
         let mut debt = Debt::default();
         debt.seed = seed;
+        debt.open(store.written(), self.pool.held());
         Self {
             store,
             debt,
@@ -213,6 +215,60 @@ impl Session {
             if refused || calls == 1 << 12 || (alone && more == Ok(false)) {
                 return calls;
             }
+        }
+    }
+}
+
+/// A worker's timers behind a call that was refused: the shipped one tries once more,
+/// 5 s later. A seeded one never tries, and one tries again after every refusal.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Retry {
+    Once,
+    Never,
+    Always,
+}
+
+impl Session {
+    /// The worker's loop from a reply until `limit` ms pass with no request
+    /// (`session.mjs`), on a clock that only its timers move. First the calls the debt
+    /// owes. Behind them the rest, 250 ms: the calls of a store left alone, until one
+    /// owes nothing more. Behind a call that was refused, or whose pool step was, no
+    /// rest but one timer of 5 s: the allowance is read and one call made, which goes on
+    /// as a rest where it is accepted, and behind whose refusal nothing more is armed.
+    /// `at` runs as each timer fires. Returns each run of calls with its time.
+    fn left_for(
+        &mut self,
+        limit: u64,
+        retry: Retry,
+        mut at: impl FnMut(&mut Self, u64),
+    ) -> Vec<(u64, u64)> {
+        let (mut clock, mut runs, mut alone, mut tried) = (0, Vec::new(), false, false);
+        loop {
+            let (mut calls, mut refused) = (0, false);
+            while (self.debt.owed() || alone) && !refused && calls < 1 << 12 {
+                let more = self.maintain();
+                calls += 1;
+                refused = more.is_err() || self.served.is_err();
+                alone &= more == Ok(true);
+            }
+            runs.push((clock, calls));
+            let again = match retry {
+                Retry::Once => !tried,
+                Retry::Never => false,
+                Retry::Always => true,
+            };
+            // A rest behind the debt's calls, a retry behind a refusal, and nothing
+            // behind the calls of a rest or of a retry that ended unrefused.
+            let delay = match (refused, runs.len()) {
+                (true, _) if again => 5_000,
+                (false, 1) => 250,
+                _ => return runs,
+            };
+            if clock + delay > limit {
+                return runs;
+            }
+            (clock, alone, tried) = (clock + delay, true, tried || refused);
+            at(self, clock);
         }
     }
 }
@@ -802,5 +858,154 @@ fn seeded_debt_that_owes_nothing_for_a_commit_refused_for_its_size_is_refused() 
         let refused = refused_for_its_size(Seed::OwnSizeOwesNothing, shape);
         println!("{shape:?}: a commit refused for its own size that owes nothing: {refused:?}");
         assert!(!matches!(refused, Ok(sent) if sent <= 2), "{refused:?}");
+    }
+}
+
+/// A store closed with its logs at nine tenths of the bound on records and opened again,
+/// with no request posted. The worker's calls behind the open's reply, with no rest:
+/// they begin at once and leave the logs under two thirds of the bound within a flush's
+/// charge. A commit posted with the open is accepted, as it was.
+fn opened_past_two_thirds(seed: Seed, commit: bool) -> Result<u64, String> {
+    let full = exact_store_web::Pace::FULL;
+    let mut store = Session::open(seed, Options::default());
+    let (relaxed, mut from) = (Durability::Relaxed, 0);
+    while 10 * store.store.written().held < 9 * full {
+        let commit = store
+            .store
+            .commit(&batch(Shape::Relaxed, from, 100), relaxed);
+        commit.map_err(|refusal| refusal.to_string())?;
+        let step = store.pool.serve(true, &mut store.store, 1, |_| Ok(()));
+        step.map_err(|refusal| refusal.to_string())?;
+        from += 100;
+    }
+    let mut store = store.reopen();
+    if commit {
+        let commit = store.commit(&batch(Shape::Relaxed, from, 100), relaxed);
+        commit.map_err(|refusal| format!("the commit posted with the open: {refusal}"))?;
+    }
+    let (calls, held) = (store.own(), store.store.written().held);
+    let most = rate(store.pool.held()) * THIRD / UNIT as u64;
+    if calls == 0 {
+        return Err(format!(
+            "a store opened with {from} rows in its logs, past two thirds of a bound, was followed by no call until its rest"
+        ));
+    }
+    if 3 * held > 2 * full || calls > most {
+        return Err(format!(
+            "{calls} calls behind an open left the logs at {held} of {full}, where a flush is {most} units"
+        ));
+    }
+    Ok(calls)
+}
+
+#[test]
+fn the_workers_calls_begin_at_an_opens_reply_where_its_logs_are_past_two_thirds() {
+    for commit in [false, true] {
+        let calls = opened_past_two_thirds(Seed::Sound, commit).unwrap();
+        println!("an open at nine tenths of the bound on records (a commit with it: {commit}): {calls} calls, and under two thirds");
+    }
+}
+
+#[test]
+fn seeded_debt_that_owes_nothing_at_an_open_is_refused() {
+    let refused = opened_past_two_thirds(Seed::OpenOwesNothing, false).unwrap_err();
+    println!("a worker that waits for its rest: {refused}");
+    assert!(refused.contains("no call until its rest"), "{refused}");
+}
+
+/// The law of an open of a settled store (W10): no call of the worker's own and no file
+/// call behind its reply, at any size.
+#[test]
+fn an_open_of_a_settled_store_is_followed_by_no_call() {
+    for rows in [800, 6_400] {
+        let mut store = Session::open(Seed::Sound, Options::default());
+        for from in (0..rows).step_by(100) {
+            store
+                .commit(&batch(Shape::Batches, from, 100), Durability::Strict)
+                .unwrap();
+            store.own();
+        }
+        store.left_alone(false);
+        let mut store = store.reopen();
+        let files = store.file_calls();
+        let calls = store.own();
+        println!("{rows} rows, settled and opened: {calls} calls of the worker's own");
+        assert_eq!(
+            (calls, store.file_calls() - files, store.debt.owed()),
+            (0, 0, false)
+        );
+    }
+}
+
+/// A store whose freeze is owed, with a debt, on an origin that loses its room: for a
+/// pool file's unit (`unit`), or by an allowance of nothing, which the store reads before
+/// its freeze. The worker's call is refused and the store is left alone for 30 s. Where
+/// the room `returns` before the 5 s have passed the retry settles the store with no
+/// request; where it does not, the retry is the one call and nothing follows it. On an
+/// origin with no room for a unit it is two: the first empties the pool file the refused
+/// hand-out chose, and the second is refused its unit.
+fn refused_and_left_alone(retry: Retry, unit: bool, returns: bool) -> Result<u64, String> {
+    let roomy = Some(1 << 40);
+    let mut store = Session::over(Seed::Sound, Options::default(), roomy, FILES);
+    for from in (0..3_300).step_by(100) {
+        let commit = store.commit(&batch(Shape::Batches, from, 100), Durability::Strict);
+        commit.map_err(|refusal| refusal.to_string())?;
+    }
+    let room = |store: &Session, room: bool| match unit {
+        true => store.room(room),
+        false => store.allowance.set(if room { roomy } else { Some(0) }),
+    };
+    room(&store, false);
+    let runs = store.left_for(30_000, retry, |store, clock| {
+        if returns && clock == 5_000 {
+            room(store, true);
+        }
+    });
+    let refused = match unit {
+        true => store.served.is_err(),
+        false => store.store.maintain() == Err(Refusal::Full),
+    };
+    let (first, after) = (runs[0].1, runs[1..].iter().map(|run| run.1).sum::<u64>());
+    if first == 0 || first > 2 || (!returns && !refused) {
+        return Err(format!("no call was refused for room: {runs:?}"));
+    }
+    if returns {
+        room(&store, true);
+        return match store.maintain() {
+            Ok(false) if runs.len() == 2 => Ok(after),
+            _ => Err(format!(
+                "a store refused for room and left alone 30 s stayed unsettled though its room returned: {runs:?}"
+            )),
+        };
+    }
+    if runs.len() != 2 || runs[1].0 != 5_000 || after == 0 || after > 1 + u64::from(unit) {
+        return Err(format!(
+            "an origin with no room was called {after} times in 30 s behind the refusal: {runs:?}"
+        ));
+    }
+    Ok(after)
+}
+
+#[test]
+fn one_call_is_tried_again_five_seconds_behind_a_refused_one() {
+    for unit in [true, false] {
+        let settled = refused_and_left_alone(Retry::Once, unit, true).unwrap();
+        let again = refused_and_left_alone(Retry::Once, unit, false).unwrap();
+        println!("a refused call (a pool file's unit: {unit}): {settled} calls settle the store once room returned, and {again} is made where it did not");
+    }
+}
+
+#[test]
+fn seeded_workers_that_never_try_again_or_try_for_ever_are_refused() {
+    for unit in [true, false] {
+        let never = refused_and_left_alone(Retry::Never, unit, true).unwrap_err();
+        let always = refused_and_left_alone(Retry::Always, unit, false).unwrap_err();
+        println!("no retry: {never}\nretries without end: {always}");
+        assert!(never.contains("stayed unsettled"), "{never}");
+        let calls = if unit { 12 } else { 6 };
+        assert!(
+            always.contains(&format!("called {calls} times in 30 s")),
+            "{always}"
+        );
     }
 }

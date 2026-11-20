@@ -109,6 +109,12 @@ fn census(report: &schedule::Report, rewrite_flushes: usize) -> String {
     census.join(", ")
 }
 
+/// The points at which the allowance fell before a freeze, and before a merge.
+fn fallen(report: &schedule::Report) -> [usize; 2] {
+    [schedule::FALLEN_FREEZE, schedule::FALLEN_MERGE]
+        .map(|op| report.points.iter().filter(|point| point.0 == op).count())
+}
+
 fn loses_nothing(name: &str, first: usize, rewrite_flushes: usize, least: usize) {
     let start = Instant::now();
     let report = check(Defect::None, first).unwrap();
@@ -118,8 +124,10 @@ fn loses_nothing(name: &str, first: usize, rewrite_flushes: usize, least: usize)
         report.points.len() >= 60 && images >= least,
         "{images} images"
     );
+    let fallen = fallen(&report);
+    assert!(fallen[0] >= 2, "{fallen:?}");
     println!(
-        "full disk, {name}: {} refusals, {images} images, {} distinct reopened with room and with none, {} maintenance slices, {:?} wall; {census}",
+        "full disk, {name}: {} refusals, {fallen:?} of them an allowance fallen before a freeze and before a merge, {images} images, {} distinct reopened with room and with none, {} maintenance slices, {:?} wall; {census}",
         report.points.len(),
         report.distinct,
         report.slices.len(),
@@ -165,6 +173,13 @@ fn seeded_full_disk_stores_are_refused() {
             "publish",
             Some(Call::Flush),
         ),
+        // A freeze begun on the figure last read, under an allowance that fell.
+        (
+            Defect::BeginsUnasked,
+            schedule::BEGAN_JOB,
+            schedule::FALLEN_FREEZE,
+            None,
+        ),
     ] {
         // The sound store passes the same script in the check above.
         let found = check(defect, schedule::QUICK).expect_err("a seeded store was accepted");
@@ -193,11 +208,13 @@ fn a_disk_that_fills_during_a_flush_ahead_of_a_merge_loses_nothing_acknowledged(
         count(schedule::MERGE, Call::Write),
         count(schedule::MERGE, Call::Flush),
     ];
+    let fallen = fallen(&report);
     println!(
-        "full disk, a flush ahead of a merge: {} refusals, {} distinct images, {refused:?} in the flush's writes and the merge's writes and flushes",
+        "full disk, a flush ahead of a merge: {} refusals, {fallen:?} of them an allowance fallen before a freeze and before a merge, {} distinct images, {refused:?} in the flush's writes and the merge's writes and flushes",
         report.points.len(),
         report.distinct
     );
+    assert!(fallen[0] >= 3 && fallen[1] >= 1, "{fallen:?}");
     assert!(refused.iter().all(|&points| points > 0) && report.points.len() >= 80);
     // A merge that drops a delete above the oldest run is refused where the commit that
     // lands beside it reads the store.

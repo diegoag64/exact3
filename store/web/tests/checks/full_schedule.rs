@@ -1,7 +1,8 @@
 //! One script on a disk that fills. At each write, truncate and flush in turn the host
 //! refuses for space after the store thought there was room, and before each commit in turn
-//! the host's allowance says there is none. The store's full-disk check and the independent
-//! reader's comparison share it (LLP 1172.026.004 §7, check 6).
+//! the host's allowance says there is none. Before each freeze and each merge between
+//! levels in turn the allowance falls to nothing and the disk is full. The store's full-disk
+//! check and the independent reader's comparison share it (LLP 1172.026.004 §7, check 6).
 use super::crash_schedules::{cycle_key, cycle_put, serve, View};
 use exact_store_api::{Batch, Bound, Durability, Operation, Range, Refusal, Store};
 use exact_store_faults::{Crash, Files, Image};
@@ -34,6 +35,12 @@ pub const LOST: &str = "a commit acknowledged after recovery was lost";
 pub const NO_HANDLE: &str = "the next open with no room gave no readable handle";
 pub const NEVER: &str = "the scheduled fault never fired";
 pub const UNSETTLED: &str = "maintenance did not settle";
+pub const BEGAN_JOB: &str = "a freeze or a merge began though the host reported no room";
+pub const NOT_BEGUN: &str = "a freeze did not begin once the host reported room";
+/// The operations of a fall: the maintenance call that would have begun a freeze, or a
+/// merge between levels, under an allowance that fell to nothing before it.
+pub const FALLEN_FREEZE: &str = "freeze under a fallen allowance";
+pub const FALLEN_MERGE: &str = "merge under a fallen allowance";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Call {
@@ -148,6 +155,9 @@ enum Fault {
     None,
     Refuse(usize),
     Reported(usize),
+    /// The allowance falls before this maintenance call of the script, which begins a
+    /// freeze where the flag says so and a merge between levels otherwise.
+    Fallen(usize, bool),
 }
 
 pub fn view(store: &impl Store) -> Result<View, Refusal> {
@@ -185,10 +195,58 @@ struct Run<'a, B: Bench> {
     views: Vec<View>,
     commits: usize,
     slices: Vec<(&'static str, usize)>,
+    /// The maintenance calls so far that began a job, each with whether it froze: a
+    /// freeze takes two file numbers, the next log's and its output's, and a merge one.
+    begins: Vec<(usize, bool)>,
     first: usize,
 }
 
+/// The highest file number a store has asked for ahead, which a job's beginning raises.
+fn ahead(store: &impl FileRequests) -> FileNumber {
+    store.needed().iter().copied().max().unwrap_or(0)
+}
+
 impl<B: Bench> Run<'_, B> {
+    /// The maintenance call that would begin a job, under an allowance that fell to
+    /// nothing with the disk full. It changes no file and stops nothing: a freeze is
+    /// answered full and a merge is not begun. The handle reads what it acknowledged, and
+    /// with room back the next call begins the freeze and a commit is accepted.
+    fn fallen(&self, mut store: B::Store, freeze: bool) -> End {
+        let op = if freeze { FALLEN_FREEZE } else { FALLEN_MERGE };
+        self.bench.report(0);
+        self.fill.always.set(true);
+        let before = (self.fill.mutations.get(), self.disk.crash(), ahead(&store));
+        for _ in 0..2 {
+            let answer = store.maintain();
+            let after = (self.fill.mutations.get(), self.disk.crash(), ahead(&store));
+            if self.fill.take().is_some() || after != before {
+                return self.found(BEGAN_JOB, op, None);
+            }
+            let expected = match freeze {
+                true => answer == Err(Refusal::Full),
+                false => answer.is_ok(),
+            };
+            if !expected {
+                return self.found(NOT_FULL, op, None);
+            }
+            if !reads(&store, &self.acknowledged) {
+                return self.found(LEFT, op, None);
+            }
+        }
+        let cut = self.cut(op, None);
+        self.fill.always.set(false);
+        self.bench.report(ROOMY);
+        serve(self.disk, &store, true);
+        if freeze && (store.maintain() != Ok(true) || ahead(&store) == before.2) {
+            return self.found(NOT_BEGUN, op, None);
+        }
+        let put = Batch::new([cycle_put(12, 1)]).unwrap();
+        if store.commit(&put, Durability::Strict) != Ok(()) {
+            return self.found(RETRY, op, None);
+        }
+        cut
+    }
+
     fn found(&self, rule: &'static str, op: &'static str, call: Option<Call>) -> End {
         End::Found(Finding { rule, op, call })
     }
@@ -341,6 +399,12 @@ impl<B: Bench> Run<'_, B> {
             serve(self.disk, &store, true);
             let phase = self.bench.phase(&store);
             let before = self.fill.mutations.get();
+            let (call, asked) = (self.slices.len(), ahead(&store));
+            if let Fault::Fallen(at, freeze) = self.fault {
+                if at == call {
+                    return Err(self.fallen(store, freeze));
+                }
+            }
             let result = store.maintain();
             if let Some(call) = self.fill.take() {
                 match result {
@@ -355,6 +419,9 @@ impl<B: Bench> Run<'_, B> {
             self.slices
                 .push((phase, self.fill.mutations.get() - before));
             let frozen = self.bench.frozen(&store);
+            if ahead(&store) != asked {
+                self.begins.push((call, ahead(&store) >= asked + 2));
+            }
             self.store = Some(store);
             if !more {
                 serve(self.disk, self.store.as_ref().unwrap(), true);
@@ -414,12 +481,13 @@ impl<B: Bench> Run<'_, B> {
 }
 
 type Slices = Vec<(&'static str, usize)>;
+type Begins = Vec<(usize, bool)>;
 
 fn run<B: Bench>(
     make: Make<B>,
     first: usize,
     fault: Fault,
-) -> (Result<(), End>, usize, usize, Slices) {
+) -> (Result<(), End>, usize, usize, Slices, Begins) {
     let disk = Files::default();
     let fill = Rc::new(Fill::default());
     if let Fault::Refuse(at) = fault {
@@ -438,10 +506,12 @@ fn run<B: Bench>(
         views: vec![View::new()],
         commits: 0,
         slices: Vec::new(),
+        begins: Vec::new(),
         first,
     };
     let result = run.script();
-    (result, fill.mutations.get(), run.commits, run.slices)
+    let mutations = fill.mutations.get();
+    (result, mutations, run.commits, run.slices, run.begins)
 }
 
 #[derive(Debug, Default)]
@@ -455,14 +525,15 @@ pub struct Report {
 
 /// `first` is the size of the script's first value, `BIG` or `QUICK`.
 /// Runs the script with room, then once for each commit with no room reported before it,
-/// then once for each mutating call with that call refused for space. `judge` sees each
-/// distinct image of each cut.
+/// then once for each mutating call with that call refused for space, then once for each
+/// freeze and each merge between levels with the allowance fallen before the call that
+/// begins it. `judge` sees each distinct image of each cut.
 pub fn full_disk<B: Bench>(
     make: Make<B>,
     first: usize,
     judge: &mut dyn FnMut(&Cut, &Image) -> Result<(), Finding>,
 ) -> Result<Report, Finding> {
-    let (result, mutations, commits, slices) = run(make, first, Fault::None);
+    let (result, mutations, commits, slices, begins) = run(make, first, Fault::None);
     if let Err(End::Found(finding)) = result {
         return Err(finding);
     }
@@ -474,7 +545,17 @@ pub fn full_disk<B: Bench>(
     let mut seen = BTreeSet::new();
     let faults = (1..=commits)
         .map(Fault::Reported)
-        .chain((1..=mutations).map(Fault::Refuse));
+        .chain((1..=mutations).map(Fault::Refuse))
+        .chain(
+            begins
+                .iter()
+                .map(|&(call, freeze)| Fault::Fallen(call, freeze)),
+        );
+    // The script freezes twice at least, once for each of its rewrites.
+    assert!(
+        begins.iter().filter(|begin| begin.1).count() >= 2,
+        "{begins:?}"
+    );
     for fault in faults {
         let cut = match run(make, first, fault).0 {
             Err(End::Cut(cut)) => cut,

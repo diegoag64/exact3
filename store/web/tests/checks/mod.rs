@@ -13,6 +13,7 @@ mod maintenance;
 mod open_law;
 mod reads;
 mod replay_law;
+mod room;
 mod rows;
 mod run;
 mod run_law;
@@ -130,6 +131,11 @@ pub(super) enum Defect {
     CachePerRun,
     /// The cache passes over every page it holds for each page it puts.
     VictimByScan,
+    /// The host is asked for its allowance at every commit.
+    AsksEachCommit,
+    /// The host is asked only where the store's own figure refuses, so a freeze and a
+    /// merge begin on the figure last read.
+    BeginsUnasked,
 }
 
 type Writers = Rc<RefCell<BTreeSet<Epoch>>>;
@@ -142,6 +148,8 @@ struct TestHost {
     dirs: Partitions,
     fixed_inventory: bool,
     allowance: Cell<Option<u64>>,
+    /// The times the store asked for the allowance.
+    asks: Cell<u64>,
     counts: Rc<Cell<Calls>>,
     trace: Rc<RefCell<Option<Vec<exact_store_faults::Crash>>>>,
     read_trace: ReadCalls,
@@ -292,6 +300,7 @@ impl Host for TestHost {
     }
 
     fn allowance(&self, _: &CountedFiles) -> Option<u64> {
+        self.asks.set(self.asks.get() + 1);
         self.allowance.get()
     }
 }

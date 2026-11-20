@@ -31,7 +31,7 @@ fn key(row: u32) -> Vec<u8> {
 
 /// Every bound of the log and the first level at a thirty-second, so that a store of a
 /// few megabytes has three levels and merges between them.
-fn scaled() -> Options {
+pub(super) fn scaled() -> Options {
     let full = Options::default();
     Options {
         freeze_bytes: full.freeze_bytes / 32,
