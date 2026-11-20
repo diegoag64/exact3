@@ -1,6 +1,7 @@
 check = "cargo test -p exact-session-ios --lib -- --ignored --nocapture --test-threads=1 --exact resident_tests::caltrain::resident_caltrain_home"
 hourly_seconds = 1.0
-exclusive = ["simulator"]
+builds = "Builds the staged Caltrain data carrier in its app-local Cargo target."
+exclusive = ["simulator", "cache:carrier"]
 prebuilt = ["cache:apple-resident"]
 gate = false
 platform = "macos"
