@@ -82,12 +82,12 @@ for (const mode of ['release', 'development']) {
               if (seeded) {
                 await page.route('**/regions/*.js', async route => {
                   const response = await route.fetch();
-                  const anchor = 'const $clockOrigin=r._exactClockOrigin??c.now();';
+                  const anchor = '$clockOrigin=r._exactClockOrigin??=c.now();';
                   const html = await response.text();
                   const parts = html.split(anchor);
                   if (parts.length > 2) throw Error('More than one continuation clock origin');
                   replacements += parts.length - 1;
-                  await route.fulfill({response, body: parts.join('const $clockOrigin=c.now();')});
+                  await route.fulfill({response, body: parts.join('$clockOrigin=r._exactClockOrigin=c.now();')});
                 });
               }
               await page.goto(site.url.href);
@@ -138,7 +138,7 @@ for (const mode of ['release', 'development']) {
               });
               if (fake) await page.addInitScript(instrumentClock);
               if (probe === 'seed') await interceptPublication(page, site.url.href,
-                'r._exactClockOrigin=globalThis.exactClock?.now()??performance.now();', '');
+                'r._exactClockOrigin=globalThis.exactClock?.now()??performance.now();', 'void 0;');
               await page.goto(site.url.href);
               expect(await page.getByTestId('retained').count()).toBe(rows);
               await page.getByTestId('count').click();

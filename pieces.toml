@@ -335,6 +335,7 @@ grow = [
   [-8, "Share the pending arrival entry between focus and scroll and use the publication-scoped session assembly."],
   [38, "Pass both viewport policies to the document writer and validate the keyboard policy at the root."],
   [50, "Fingerprint the routes and dense kept slots, share checked entry reads, and restore cold positions when an incompatible publication owns declared scrollers."],
+  [67, "Bind hover, elapsed time and pending scheme effects to their owners, emit parent keys structurally and omit unused request delivery."],
 ]
 
 [[piece]]

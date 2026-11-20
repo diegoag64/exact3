@@ -777,7 +777,7 @@ fn dynamic(
         let entry = entry.replace('<', "\\u003c");
         format!("const routeEntry={entry};routeEntry[2]=location.pathname+location.search;const routeTop=()=>routeEntry;let nav;")
     };
-    prelude.push_str(crate::admission::clock::cold_origin(plan, timers));
+    prelude.push_str(&crate::admission::clock::cold_origin(plan, timers));
     cold_plan.facts.cold_region = Some(crate::plan::ColdRegion {
         prelude,
         has_url: dynamic_url,

@@ -112,8 +112,17 @@ fn editor_and_key_attachment_are_selected_together() {
         (true, None, true),
         (true, Some(true), false),
     ] {
-        let (helper, rows) =
-            events::row_wire(&[E::Keyup], true, false, input, &hooks, controlled, "").unwrap();
+        let (helper, rows) = events::row_wire(
+            &[E::Keyup],
+            true,
+            false,
+            input,
+            &hooks,
+            controlled,
+            "",
+            false,
+        )
+        .unwrap();
         assert!(helper.contains("function attachEvent("));
         assert!(rows.contains("if(row.event)attachEvent(node,row);"));
         assert_eq!(rows.contains("input(node);"), legacy);

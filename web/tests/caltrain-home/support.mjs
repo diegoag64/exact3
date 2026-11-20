@@ -6,6 +6,7 @@ const files = new Map([
   ['/stations', ['stations/index.html', 'text/html']],
   ['/stations/', ['stations/index.html', 'text/html']],
   ['/detail', ['detail/index.html', 'text/html']],
+  ['/middle', ['middle/index.html', 'text/html']],
   ['/404.html', ['404.html', 'text/html']],
   ['/assets/caltrain.png', ['assets/caltrain.png', 'image/png']],
 ]);

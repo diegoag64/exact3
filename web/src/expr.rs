@@ -265,6 +265,7 @@ pub(crate) struct Scope {
     pub(crate) root_background: bool,
     pub(crate) flat: bool,
     pub(crate) instances: bool,
+    pub(crate) parent_keys: bool,
     pub alternatives: bool,
     pub(crate) finite_items: bool,
     startup: bool,
@@ -338,6 +339,7 @@ impl Scope {
             startup: self.startup,
             flat: self.flat,
             instances: self.instances,
+            parent_keys: self.parent_keys,
         })
     }
     pub(crate) fn slot(&self, plan: &Plan, id: u32, index: usize) -> String {
@@ -720,7 +722,15 @@ fn lower_checked(
                     }
                     None
                 }
-                Opcode::LoadLocal => Some(locals.get(id as usize).ok_or("resource local")?.clone()),
+                Opcode::LoadLocal => {
+                    let mut value = locals.get(id as usize).ok_or("resource local")?.clone();
+                    if scope.root_background && !value.option {
+                        if let Some(slot) = value.slot.take() {
+                            value.value = crate::option_color::payload(plan, slot)?.map(Value::str);
+                        }
+                    }
+                    Some(value)
+                }
                 Opcode::JumpIfFalse => {
                     let condition = pop(&mut stack)?;
                     choices.push((
@@ -746,17 +756,7 @@ fn lower_checked(
                 Opcode::Unwrap => {
                     let mut value = pop(&mut stack)?;
                     value.option = false;
-                    value.value = if scope.root_background {
-                        value
-                            .slot
-                            .map(|id| crate::option_color::payload(plan, id))
-                            .transpose()?
-                            .flatten()
-                            .map(Value::str)
-                    } else {
-                        None
-                    };
-                    value.slot = None;
+                    value.value = None;
                     Some(value)
                 }
                 Opcode::Pop => pop(&mut stack).map(|_| None)?,
@@ -800,7 +800,7 @@ fn lower_checked(
                     let option = typed(plan.slots.get(id as usize).map(|s| s.ty));
                     Some(Entry {
                         option,
-                        slot: Some(id),
+                        slot: option.then_some(id),
                         ..entry(scope.slot(plan, id, state()?), false)
                     })
                 }

@@ -189,6 +189,8 @@ for (const mode of ['release', 'development']) {
       const scoped = [cookie.path, cookie.secure];
       await page.goto(origin + '/app/detail');
       expect(await rootScheme(page)).toBe('dark');
+      await page.goto(origin + '/app/admin');
+      expect(await page.locator('body').textContent()).toBe(cookie.name + '=dark');
       await page.goto(origin + '/sibling');
       const sibling = await page.locator('body').textContent();
       await page.goto('http://scheme.example/app/echo');
@@ -199,6 +201,45 @@ for (const mode of ['release', 'development']) {
         domain: 'scheme.example', path: '/app', secure: true}]);
       await page.goto(origin + '/app');
       expect([scoped, sibling, plain, await rootScheme(page)]).toEqual([['/app', true], '', '', 'light dark']);
+    } finally {
+      await browser.close();
+    }
+  }, 15_000);
+}
+
+for (const mode of ['release', 'development']) {
+  test.skipIf(!publication)(`${mode} scopes a route-less scheme to its publication directory and removes it for system`, async () => {
+    const app = join(publication, `scheme-only-${mode}-8`, 'index.html');
+    const browser = await suiteBrowser();
+    try {
+      const page = await browser.newPage({colorScheme: 'light'});
+      await page.route('https://scheme.example/**', route => {
+        const pathname = new URL(route.request().url()).pathname;
+        return route.fulfill(['/tools/rail/', '/tools/rail/index.html'].includes(pathname)
+          ? {path: app, contentType: 'text/html'}
+          : {body: route.request().headers().cookie ?? '', contentType: 'text/plain'});
+      });
+      const base = 'https://scheme.example';
+      await page.goto(base + '/tools/rail/index.html');
+      await page.getByTestId('dark').click();
+      const [cookie] = await page.context().cookies();
+      await page.goto(base + '/tools/rail/subpath');
+      expect(await page.locator('body').textContent()).toBe(cookie.name + '=dark');
+      await page.goto(base + '/tools/rail-yard/');
+      const neighbour = await page.locator('body').textContent();
+      await page.goto(base + '/tools/rail/');
+      expect(await rootScheme(page)).toBe('dark');
+      await page.getByTestId('system').click();
+      expect(await rootScheme(page)).toBe('light dark');
+      const kept = (await page.context().cookies()).map(cookie => cookie.value);
+      expect([cookie.path, neighbour, kept]).toEqual(['/tools/rail', '', []]);
+      await page.reload();
+      expect(await rootScheme(page)).toBe('light dark');
+      await page.context().addCookies([{name: cookie.name, value: 'system',
+        domain: cookie.domain, path: cookie.path, secure: cookie.secure}]);
+      await page.reload();
+      await page.getByTestId('system').click();
+      expect(await page.context().cookies()).toEqual([]);
     } finally {
       await browser.close();
     }
@@ -243,3 +284,55 @@ test.skipIf(!publication)('scheme-only publication keeps request transport and t
     await browser.close();
   }
 }, 15_000);
+
+for (const mode of ['release', 'development']) {
+  test.skipIf(!publication)(`${mode} keeps an outer scheme choice private during a nested focus turn`, async () => {
+    const browser = await suiteBrowser();
+    const readings = [];
+    try {
+      for (const rows of [8, 64]) {
+        const site = serve(join(publication, `scheme-late-${mode}-${rows}`));
+        try {
+          for (const [refused, seeded] of [[true, false], [false, false], [true, true]]) {
+            const page = await browser.newPage();
+            try {
+              await page.addInitScript(countCookies);
+              if (refused) await page.addInitScript(() => {
+                self.timerAttempts = 0;
+                self.exactClock = {
+                  now: () => 0,
+                  clear() {},
+                  set() {
+                    if (++self.timerAttempts === 2) throw Error('Outer timer refused');
+                    return 1;
+                  },
+                };
+              });
+              if (seeded) await interceptPublication(page, site.url.href,
+                'const previousScheme=schemeNext;schemeNext=undefined;', 'const previousScheme=schemeNext;');
+              await page.goto(site.url.href);
+              expect(await page.getByTestId('retained').count()).toBe(rows);
+              const outcome = await page.evaluate(() => self.pressAndCount('open-dialog'));
+              expect(await page.getByTestId('dialog-input').evaluate(node => document.activeElement === node)).toBe(true);
+              expect(await page.getByTestId('focused').textContent()).toBe('1');
+              if (refused) expect(await page.evaluate(() => self.timerAttempts)).toBe(2);
+              else await page.waitForFunction(() => document.querySelector('[data-testid=beats]').textContent === '1');
+              const scheme = await rootScheme(page);
+              readings.push([rows, refused, seeded, scheme, outcome.writes]);
+              console.log(JSON.stringify({mode, rows, refused, seeded, scheme, ...outcome}));
+            } finally {
+              await page.context().close();
+            }
+          }
+        } finally {
+          site.stop(true);
+        }
+      }
+      expect(readings).toEqual([8, 64].flatMap(rows => [
+        [rows, true, false, 'light dark', 0], [rows, false, false, 'dark', 1], [rows, true, true, 'dark', 1],
+      ]));
+    } finally {
+      await browser.close();
+    }
+  }, 15_000);
+}

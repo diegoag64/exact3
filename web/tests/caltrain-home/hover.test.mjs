@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
 import { join } from 'node:path';
+import { brotliCompressSync, constants } from 'node:zlib';
 import { suiteBrowser } from '../../../tools/browser/launch.mjs';
 import { interceptPublication, leaves, serve } from './support.mjs';
 
@@ -90,6 +91,7 @@ for (const mode of ['release', 'development']) {
         try {
           const errors = [], chunks = [];
           page.on('pageerror', error => errors.push(error.message));
+          page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
           page.on('request', request => {
             if (new URL(request.url()).pathname.startsWith('/regions/')) chunks.push(request.url());
           });
@@ -97,7 +99,11 @@ for (const mode of ['release', 'development']) {
           expect(await page.getByTestId('retained').count()).toBe(rows);
           await page.getByTestId('first').evaluate(node => { self.oldHoverTarget = node; });
           await page.getByTestId('link').evaluate(node => node.click());
-          await page.getByTestId('second').waitFor();
+          await page.getByTestId('second').waitFor({timeout: 2500}).catch(error => {
+            throw Error(errors.join('\n') || error.message);
+          });
+          await page.getByTestId('second').evaluate(node => node.click());
+          expect(await page.getByTestId('pressed').textContent()).toBe('true');
           expect(await page.getByTestId('first').evaluate(node => node === self.oldHoverTarget)).toBe(true);
           expect(new Set(chunks).size).toBe(mode === 'release' ? 3 : 0);
 
@@ -144,6 +150,95 @@ for (const mode of ['release', 'development']) {
         }
       }
       expect(failures).toEqual([]);
+    } finally {
+      await browser.close();
+    }
+  }, 15_000);
+}
+
+for (const mode of ['release', 'development']) {
+  test.skipIf(!publication)(`${mode} preserves a pending leave for the hot target`, async () => {
+    const browser = await suiteBrowser();
+    const readings = [];
+    try {
+      for (const rows of [8, 64]) {
+        const site = serve(join(publication, `hover-${mode}-${rows}`));
+        try {
+          for (const seeded of [false, true]) {
+            const page = await browser.newPage();
+            try {
+              if (seeded) await interceptPublication(page, site.url.href,
+                "if(event.type==='pointerleave'&&hover.hot?.node===node)hover.exit=hover.latest;",
+                "if(event.type==='pointerleave')hover.exit=hover.latest;");
+              await page.goto(site.url.href);
+              expect(await page.getByTestId('retained').count()).toBe(rows);
+              await page.getByTestId('first').hover();
+              await page.waitForFunction(() => document.querySelector('[data-testid=hot]').textContent === 'first');
+              const reading = await page.evaluate(async () => {
+                const element = id => document.querySelector(`[data-testid="${id}"]`);
+                const send = (id, phase) => element(id).dispatchEvent(new PointerEvent('pointer' + phase, {pointerType: 'mouse'}));
+                const before = Number(element('count').textContent), start = performance.now();
+                send('first', 'leave');
+                send('second', 'enter');
+                send('second', 'leave');
+                element('remove').click();
+                await new Promise(requestAnimationFrame);
+                return {hot: element('hot').textContent, turns: Number(element('count').textContent) - before, ms: performance.now() - start};
+              });
+              expect(await page.getByTestId('second').count()).toBe(0);
+              readings.push([rows, seeded, reading.hot, reading.turns]);
+              console.log(JSON.stringify({mode, rows, seeded, ...reading}));
+            } finally {
+              await page.context().close();
+            }
+          }
+        } finally {
+          site.stop(true);
+        }
+      }
+      expect(readings).toEqual([8, 64].flatMap(rows => [[rows, false, '', 1], [rows, true, 'first', 0]]));
+    } finally {
+      await browser.close();
+    }
+  }, 15_000);
+}
+
+for (const mode of ['release', 'development']) {
+  test.skipIf(!publication)(`${mode} ships only reachable hover transaction helpers`, async () => {
+    const browser = await suiteBrowser();
+    const selections = [];
+    try {
+      for (const rows of [8, 64]) {
+        const sample = join(publication, `hover-${mode}-${rows}`);
+        const routed = join(publication, `hover-cold-${mode}-${rows}`);
+        for (const [kind, site] of [['hover-only', sample], ['cold', routed]]) {
+          const html = await Bun.file(join(site, 'index.html')).text();
+          const brotli = brotliCompressSync(html, {
+            params: {[constants.BROTLI_PARAM_QUALITY]: 11, [constants.BROTLI_PARAM_LGWIN]: 22},
+          }).length;
+          const delivery = ['function carry(', 'function decodeReply(', 'function schedule('].filter(text => html.includes(text));
+          const retirement = ['function retireEvents(', 'node._retired'].filter(text => html.includes(text));
+          console.log(JSON.stringify({mode, rows, kind, raw: Buffer.byteLength(html), brotli, delivery, retirement}));
+          selections.push([rows, kind, delivery.length, retirement.length]);
+        }
+        const site = serve(routed);
+        const page = await browser.newPage();
+        try {
+          await page.goto(site.url.href);
+          expect(await page.getByTestId('retained').count()).toBe(rows);
+          await page.getByTestId('first').click();
+          expect(await page.getByTestId('pressed').textContent()).toBe('true');
+          await page.getByTestId('link').click();
+          await page.getByTestId('second').hover();
+          await page.waitForFunction(() => document.querySelector('[data-testid=hot]').textContent === 'second');
+        } finally {
+          await page.context().close();
+          site.stop(true);
+        }
+      }
+      expect(selections).toEqual([8, 64].flatMap(rows => [
+        [rows, 'hover-only', 0, 2], [rows, 'cold', 0, mode === 'release' ? 0 : 2],
+      ]));
     } finally {
       await browser.close();
     }

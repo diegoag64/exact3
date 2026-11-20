@@ -144,10 +144,10 @@ pub(crate) fn activate(plan: &Plan, page: &mut crate::projection::Page) -> Resul
 }
 
 impl Hooks {
-    pub(crate) fn for_plan(plan: &Plan) -> Self {
+    pub(crate) fn for_plan(plan: &Plan, retired_events: bool) -> Self {
         let mut hooks = Self {
             selected: crate::projection::nodes::controlled(plan),
-            retired_events: crate::active::events::hover(plan),
+            retired_events,
             development: plan.facts.development,
             routed: plan.router.is_some(),
             ..Self::default()

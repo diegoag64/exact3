@@ -524,10 +524,17 @@ component App
   state timing = false
   state requesting = false
   state beats = 0
+  state focused = 0
   resource reply = sample() when requesting as shape Reply[] else empty()
   action startTimer
     setScheme("dark")
     timing = true
+  action startDialog
+    setScheme("dark")
+    timing = true
+    showModal("scheme-dialog")
+  action focusDialog
+    focused = focused + 1
   action startRequest
     setScheme("dark")
     requesting = true
@@ -541,10 +548,15 @@ component App
         text "Start timer"
       button press=startRequest testId="request"
         text "Start request"
+      button press=startDialog testId="open-dialog"
+        text "Open dialog"
+      dialog id="scheme-dialog"
+        input focus=focusDialog autofocus=true aria-label="Dialog input" testId="dialog-input"
+      text focused.toString() testId="focused"
       text beats.toString() testId="beats"
       text reply.length.toString() testId="reply"
       for i in range({rows}) key=i
-        text "Retained"
+        text "Retained" testId="retained"
 "#
         )
     });
@@ -579,9 +591,14 @@ component App
         r#"component App
   action dark
     setScheme("dark")
+  action system
+    setScheme("system")
   view
-    button press=dark testId="dark"
-      text "Dark"
+    main
+      button press=dark testId="dark"
+        text "Dark"
+      button press=system testId="system"
+        text "System"
 "#
         .into()
     });
@@ -626,12 +643,44 @@ fn retired_input_publications() {
         )
     });
     sample_publications("contained-input", |rows| source(rows, ""));
+    sample_publications("retired-shape", |rows| {
+        format!(
+            r#"component App
+  state showing = true
+  state count = ""
+  state hovered = false
+  action retire
+    showing = false
+  action press(by: string)
+    count = count + by
+  action hover(over: bool)
+    hovered = over
+  view
+    main
+      button hover=hover testId="hover"
+        text "Hover"
+      button press=retire testId="remove"
+        text "Remove"
+      text count testId="count"
+      text hovered.toString() testId="hovered"
+      if showing
+        column
+          button press=press("A") testId="shaped-first"
+            text count
+        column
+          button press=press("B") testId="shaped-second"
+            text count
+      for i in range({rows}) key=i
+        text "Retained" testId="retained"
+"#
+        )
+    });
 }
 
 #[test]
 #[ignore = "publishes retained hover targets across deferred handoff"]
 fn hover_route_publications() {
-    sample_publications("hover-route", |rows| {
+    let route = |rows| {
         format!(
             r#"routes nav
   home "/" render=build
@@ -641,8 +690,11 @@ component App
   state showing = true
   state hot = ""
   state count = 0
+  state pressed = false
   action follow(url: string)
     nav = go(nav, url)
+  action pressSecond
+    pressed = true
   action retire
     showing = false
   action restore
@@ -656,6 +708,7 @@ component App
         text "First"
       text hot testId="hot"
       text count.toString() testId="count"
+      text pressed.toString() testId="pressed"
       if top(nav).name == "home"
         link href="/detail" testId="link"
           text "Detail"
@@ -665,12 +718,19 @@ component App
         button press=restore testId="restore"
           text "Restore"
         if showing
-          button hover=moved("second") testId="second"
+          button press=pressSecond hover=moved("second") testId="second"
             text "Second"
       for i in range({rows}) key=i
         text "Retained" testId="retained"
 "#
         )
+    };
+    sample_publications("hover-route", route);
+    sample_publications("hover-cold", |rows| {
+        let authored = route(rows);
+        let hover = r#"button hover=moved("first")"#;
+        assert_eq!(authored.matches(hover).count(), 1);
+        authored.replacen(hover, "button press=pressSecond", 1)
     });
 }
 
@@ -711,6 +771,15 @@ component App
 
 #[test]
 fn root_color_refuses_an_option_restored_by_the_browser_visit() {
+    check_browser_restored_root_color("c", false);
+}
+
+#[test]
+fn root_color_publishes_literal_arms_for_an_option_restored_by_the_browser_visit() {
+    check_browser_restored_root_color(r#""black""#, true);
+}
+
+fn check_browser_restored_root_color(some_arm: &str, publishes: bool) {
     let work = tempfile::tempdir().unwrap();
     fs::write(
         work.path().join("app.json"),
@@ -733,7 +802,8 @@ component App
       text canvas
       button press=toggle
         text "Toggle"
-"##,
+"##
+        .replace("=> c,", &format!("=> {some_arm},")),
     )
     .unwrap();
     for development in [false, true] {
@@ -748,6 +818,13 @@ component App
             development,
             fragment: None,
         });
+        if publishes {
+            assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+            let html = fs::read_to_string(out.join("index.html")).unwrap();
+            assert!(html.contains("style=\"background-color:#000000ff;\""));
+            assert!(html.contains("background-color:#ffffffff;"));
+            continue;
+        }
         assert_ne!(result.exit_code, 0, "browser-restored root color published");
         assert!(
             result.findings.iter().any(|finding| finding
@@ -785,5 +862,75 @@ component App
       else
         text "Detail page" testId="detail"
 "#.into()
+    });
+    sample_publications("instance-key-text", |rows| {
+        format!(
+            r#"routes nav
+  tab home "/" render=build
+    detail "/detail" render=request
+  tab other "/other" render=build
+  notfound render=build
+component App
+  state label = "Before"
+  action follow(url: string)
+    nav = go(nav, url)
+  action writeLabel
+    label = "}})([v,...items]))"
+  view
+    main navigate=follow navigationKey=`${{top(nav).id}}`
+      text "}})([v,...items]))" testId="literal"
+      text label testId="written"
+      button press=writeLabel testId="write"
+        text "Write"
+      for i in range({rows}) key=i
+        text "Retained" testId="retained"
+"#
+        )
+    });
+}
+
+#[test]
+#[ignore = "publishes removed focus and hover targets for a browser history traversal"]
+fn retired_visit_publications() {
+    sample_publications("retired-visit", |rows| {
+        format!(
+            r#"routes nav
+  home "/" render=build
+    middle "/middle" render=build
+      detail "/detail" render=build
+  notfound render=build
+component App
+  state entered = false
+  action follow(url: string)
+    nav = go(nav, url)
+  action middle
+    nav = push(nav, "/middle")
+  action detail
+    nav = push(nav, "/detail")
+  action previous
+    nav = back(nav)
+  action hover(inside: bool)
+    if inside
+      entered = true
+    else
+      nav = back(nav)
+  view
+    main navigate=follow navigationKey=`${{top(nav).id}}`
+      text top(nav).name testId="route"
+      if top(nav).name == "home"
+        button press=middle testId="middle"
+          text "Middle"
+      if top(nav).name == "middle"
+        button press=detail testId="detail"
+          text "Detail"
+      if top(nav).name == "detail"
+        input blur=previous aria-label="Go back on blur" testId="blur"
+        button hover=hover testId="hover"
+          text "Go back on leave"
+        text entered.toString() testId="entered"
+      for i in range({rows}) key=i
+        text "Retained" testId="retained"
+"#
+        )
     });
 }

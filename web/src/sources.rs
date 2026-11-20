@@ -138,8 +138,8 @@ const APPLY_FAILURE: &str = "function failedTurn(apply){apply({failure:['error',
 fn spent(plan: &Plan, mut runtime: String, reuse: bool) -> Checked<String> {
     let release = if crate::admission::clock::enabled(plan) && reuse {
         (
-            "tick(timing);release();scan(true);verdict='Accepted';",
-            "scan(true);schedule();tick(timing);release();verdict='Accepted';",
+            "/*clock.release*/release();scan(true);verdict='Accepted';",
+            "scan(true);schedule();/*clock.release*/release();verdict='Accepted';",
         )
     } else {
         (

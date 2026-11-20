@@ -227,3 +227,138 @@ for (const mode of ['release', 'development']) {
     }
   }, 15_000);
 }
+
+for (const mode of ['release', 'development']) {
+  test.skipIf(!publication)(`${mode} drops retired focus and hover callbacks from a departed visit`, async () => {
+    const browser = await suiteBrowser();
+    const observed = [];
+    try {
+      for (const rows of [8, 64]) {
+        const site = serve(join(publication, `retired-visit-${mode}-${rows}`));
+        try {
+          for (const seeded of [false, true]) {
+            for (const seat of ['blur', 'hover']) {
+              const page = await browser.newPage();
+              try {
+                if (seeded) await interceptPublication(page, site.url.href,
+                  'return()=>routeTop()[0]===visit;', 'return()=>true;');
+                await page.goto(site.url.href);
+                expect(await page.getByTestId('retained').count()).toBe(rows);
+                await page.getByTestId('middle').click();
+                await page.getByTestId('detail').click();
+                const target = page.getByTestId(seat);
+                if (seat === 'blur') {
+                  await target.focus();
+                  expect(await target.evaluate(node => node === document.activeElement)).toBe(true);
+                } else {
+                  await target.hover();
+                  await page.waitForFunction(() => document.querySelector('[data-testid=entered]').textContent === 'true');
+                }
+                const started = performance.now();
+                await page.evaluate(() => history.back());
+                await target.waitFor({state: 'detached'});
+                await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+                const path = new URL(page.url()).pathname;
+                const view = await page.getByTestId('route').textContent();
+                observed.push([rows, seeded, seat, path, view]);
+                console.log(JSON.stringify({mode, rows, seeded, seat, path, view, ms: performance.now() - started}));
+              } finally {
+                await page.context().close();
+              }
+            }
+          }
+        } finally {
+          site.stop(true);
+        }
+      }
+      expect(observed).toEqual([8, 64].flatMap(rows => [false, true].flatMap(seeded =>
+        ['blur', 'hover'].map(seat => [rows, seeded, seat, seeded ? '/' : '/middle', seeded ? 'home' : 'middle']))));
+    } finally {
+      await browser.close();
+    }
+  }, 15_000);
+}
+
+for (const mode of ['release', 'development']) {
+  test.skipIf(!publication)(`${mode} rejects presses on reinserted retired shape rows`, async () => {
+    const browser = await suiteBrowser();
+    const readings = [];
+    try {
+      for (const rows of [8, 64]) {
+        const site = serve(join(publication, `retired-shape-${mode}-${rows}`));
+        try {
+          for (const seeded of [false, true]) {
+            const page = await browser.newPage();
+            try {
+              if (seeded) await interceptPublication(page, site.url.href,
+                'r.contains(node)&&!node._retired&&node._press?', 'r.contains(node)&&node._press?');
+              await page.goto(site.url.href);
+              expect(await page.getByTestId('retained').count()).toBe(rows);
+              const target = await page.getByTestId('shaped-second').elementHandle();
+              expect(await target.evaluate(node => node._row.press.name)).toBe('shapeDoor');
+              await page.getByTestId('shaped-second').click();
+              expect(await page.getByTestId('count').textContent()).toBe('B');
+              await page.getByTestId('remove').click();
+              const {retired, ms} = await target.evaluate(node => {
+                const start = performance.now();
+                const retired = node._retired && !node.isConnected;
+                document.querySelector('main').append(node);
+                node.click();
+                node.remove();
+                return {retired, ms: performance.now() - start};
+              });
+              expect(retired).toBe(true);
+              const count = await page.getByTestId('count').textContent();
+              readings.push([rows, seeded, count]);
+              console.log(JSON.stringify({mode, rows, seeded, count, ms}));
+            } finally {
+              await page.context().close();
+            }
+          }
+        } finally {
+          site.stop(true);
+        }
+      }
+      expect(readings).toEqual([8, 64].flatMap(rows => [[rows, false, 'B'], [rows, true, 'BB']]));
+    } finally {
+      await browser.close();
+    }
+  }, 15_000);
+}
+
+for (const mode of ['release', 'development']) {
+  test.skipIf(!publication)(`${mode} leaves authored instance-key text intact through activation`, async () => {
+    const browser = await suiteBrowser();
+    const results = [], text = '})([v,...items]))', changed = '})([v,...items],k))';
+    try {
+      for (const rows of [8, 64]) {
+        const site = serve(join(publication, `instance-key-text-${mode}-${rows}`));
+        try {
+          for (const seeded of [false, true]) {
+            const page = await browser.newPage();
+            try {
+              if (seeded) await interceptPublication(page, site.url.href,
+                `write(0,"${text}");`, `write(0,"${changed}");`);
+              await page.goto(site.url.href);
+              expect(await page.getByTestId('retained').count()).toBe(rows);
+              expect(await page.getByTestId('written').textContent()).toBe('Before');
+              const literal = await page.getByTestId('literal').textContent();
+              const retained = await page.getByTestId('retained').first().elementHandle();
+              await page.getByTestId('write').click();
+              const written = await page.getByTestId('written').textContent();
+              results.push([rows, seeded, literal, written]);
+              expect(await retained.evaluate(node => node === document.querySelector('[data-testid=retained]'))).toBe(true);
+            } finally {
+              await page.context().close();
+            }
+          }
+        } finally {
+          site.stop(true);
+        }
+      }
+      expect(results).toEqual([8, 64].flatMap(rows => [[rows, false, text, text], [rows, true, text, changed]]));
+    } finally {
+      await browser.close();
+    }
+  }, 15_000);
+}

@@ -1,7 +1,8 @@
-const hover=r._hover??={};
+const firstHoverMount=!r._hover,hover=r._hover??={};
+if(firstHoverMount)addEventListener('pageshow',restoreHover);
 let retiredHover;
-function retireHover(node){
-  if(hover.hot?.node===node)retiredHover=hover.hot;
+function retireHover(node,owner){
+  if(hover.hot?.node===node)retiredHover={...hover.hot,owns:owner?.()};
 }
 function releaseHover(){
   if(!retiredHover)return;
@@ -10,16 +11,26 @@ function releaseHover(){
   hoverFrame();
 }
 function hoverLive(sample){return sample&&!sample.node._retired&&r.contains(sample.node);}
+function hoverLeave(sample){
+  if(!sample.owns||sample.owns())sample.deliver({type:'pointerleave',target:sample.node,stopPropagation(){}});
+}
+function restoreHover(event){
+  if(!event.persisted)return;
+  const sample=hover.removed||hover.hot;
+  if(hover.pending!==undefined)cancelAnimationFrame(hover.pending);
+  hover.pending=undefined;
+  hover.latest=hover.exit=hover.removed=hover.hot=null;
+  if(sample&&r.isConnected)hoverLeave(sample);
+}
 function hoverFrame(){
-  if(hover.pending)return;
-  hover.pending=true;
-  requestAnimationFrame(()=>{
-    hover.pending=false;
+  if(hover.pending!==undefined)return;
+  hover.pending=requestAnimationFrame(()=>{
+    hover.pending=undefined;
     if(!r.isConnected){hover.latest=hover.exit=hover.removed=hover.hot=null;return;}
     const removed=hover.removed;
     if(removed){
       hover.removed=null;
-      removed.deliver({type:'pointerleave',target:removed.node,stopPropagation(){}});
+      hoverLeave(removed);
     }else{
       const sample=hoverLive(hover.latest)?hover.latest:hoverLive(hover.exit)?hover.exit:null;
       hover.latest=hover.exit=null;
@@ -36,6 +47,6 @@ function hoverFrame(){
 function queueHover(node,deliver,event){
   if(node._retired||!r.contains(node))return;
   hover.latest={node,deliver,event};
-  if(event.type==='pointerleave')hover.exit=hover.latest;
+  if(event.type==='pointerleave'&&hover.hot?.node===node)hover.exit=hover.latest;
   hoverFrame();
 }

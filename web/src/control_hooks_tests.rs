@@ -7,7 +7,7 @@ fn seeded_control_hooks_require_each_anchor_exactly_once() {
             .replace("input=keep", "input=keep change=keep"),
     )
     .unwrap();
-    let hooks = Hooks::for_plan(&Plan::new(&plan));
+    let hooks = Hooks::for_plan(&Plan::new(&plan), false);
     let rows = hooks.rows("dropPins(node);");
     assert!(rows
         .remove()

@@ -109,19 +109,19 @@ pub(crate) fn wire(plan: &Plan, mut runtime: String) -> Result<String, String> {
 #[derive(Clone)]
 pub(crate) struct SchemeCookie {
     pub name: String,
-    pub path: String,
+    pub path: Option<String>,
 }
 
-pub(crate) fn scheme_path(plan: &Plan) -> Result<String, String> {
+pub(crate) fn scheme_path(plan: &Plan) -> Result<Option<String>, String> {
     let mut patterns = plan
         .routes
         .iter()
         .filter(|row| !row.notfound)
         .map(|row| plan.str(row.pattern).split('/').skip(1));
-    let mut prefix = patterns
-        .next()
-        .into_iter()
-        .flatten()
+    let Some(first) = patterns.next() else {
+        return Ok(None);
+    };
+    let mut prefix = first
         .take_while(|segment| !segment.is_empty() && !segment.starts_with(':'))
         .collect::<Vec<_>>();
     for pattern in patterns {
@@ -137,7 +137,7 @@ pub(crate) fn scheme_path(plan: &Plan) -> Result<String, String> {
     if path.contains(';') {
         return Err("setScheme needs an app base path without a cookie attribute delimiter".into());
     }
-    Ok(path)
+    Ok(Some(path))
 }
 
 pub(crate) fn scheme_head(cookie: Option<&SchemeCookie>) -> String {
@@ -164,8 +164,12 @@ pub(crate) fn scheme_turn(
         )?;
     }
     for (marker, code) in [
-        ("/*scheme.release*/", "releaseScheme();"),
-        ("/*scheme.abort*/", "schemeNext=undefined;"),
+        (
+            "/*scheme.begin*/",
+            "const previousScheme=schemeNext;schemeNext=undefined;",
+        ),
+        ("/*scheme.release*/", "releaseScheme(previousScheme);"),
+        ("/*scheme.abort*/", "schemeNext=previousScheme;"),
     ] {
         template = crate::active::events::replace_once(
             &template,
@@ -178,7 +182,10 @@ pub(crate) fn scheme_turn(
     }
     let cookie = cookie.ok_or("setScheme needs the app's document and its scheme cookie")?;
     let key = crate::resource::quote(&format!("{}=", cookie.name));
-    let path = crate::resource::quote(&cookie.path);
+    let path = cookie.path.as_deref().map_or_else(
+        || r"(location.pathname.replace(/(?:\/index\.html|\/)$/,'')||'/')".into(),
+        crate::resource::quote,
+    );
     Ok(format!(
         "const schemeCookie={key},schemePath={path};{}{template}",
         include_str!("scheme.js")

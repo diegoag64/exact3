@@ -1137,7 +1137,8 @@ pub(crate) fn instances(
                     .iter()
                     .any(|s| s.owner == Some(owner) && crate::resource::sources::delayed(plan, s))
                 {
-                    let body = crate::resource::children(plan, None, Some(owner), &mut instrument)?;
+                    let body =
+                        crate::resource::view(plan, None, Some(owner), &mut instrument, true)?;
                     view = code_replace(&view, &body, &format!("(routeLocal({i},k),{body})"));
                 }
             }
@@ -1170,13 +1171,6 @@ pub(crate) fn instances(
             view = code_replace(&view, &format!("s{i}"), &format!("routeLocal({i},k).value"));
             view = code_replace(&view, &format!("write({i},"), &format!("routeWrite({i},k,"));
         }
-        // Each nested key carries the parent identity, including a retained tab's name.
-        for (id, region) in plan.regions.iter().enumerate() {
-            if region.kind == exact_plan::RegionKind::Each {
-                view=view.replace(&format!("(items)=>{{const k='r{id}:'+key;"),&format!("(items,parentKey)=>{{const k=JSON.stringify([...JSON.parse(parentKey||'[]'),[{id},key]]);"));
-            }
-        }
-        view = view.replace("})([v,...items]))", "})([v,...items],k))");
     }
     if plan.facts.cold_region.is_some() {
         return Ok(view);

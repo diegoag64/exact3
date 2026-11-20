@@ -408,12 +408,13 @@ fn seeded_requests_clock_release_hook_is_required_once() {
     let plan =
         contract::compile(include_str!("../../../apps/web-fixture/clock/app.contract")).unwrap();
     let plan = crate::plan::Plan::new(&plan);
-    let runtime = crate::mutation::full_transaction().replace("/*clock.release*/", "tick(timing);");
+    let runtime = crate::mutation::full_transaction();
     assert!(wire(&plan, runtime.clone()).is_ok());
-    let hook = "tick(timing);release();scan(true);verdict='Accepted';";
+    let hook = "/*clock.release*/release();scan(true);verdict='Accepted';";
     assert_eq!(runtime.matches(hook).count(), 1);
     for replacement in ["".to_string(), format!("{hook}{hook}")] {
-        assert!(wire(&plan, runtime.replace(hook, &replacement)).is_err());
+        let refusal = wire(&plan, runtime.replace(hook, &replacement)).unwrap_err();
+        assert!(refusal.contains(hook), "{refusal}");
     }
 }
 

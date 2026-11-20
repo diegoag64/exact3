@@ -67,6 +67,7 @@ component Caltrain
   action follow(url: string)
     nav = go(nav, url)
   action openStations
+    searchFocused = false
     nav = push(nav, path("stations"))
   action goBack
     if screen == "stations"

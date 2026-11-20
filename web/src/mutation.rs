@@ -16,6 +16,16 @@ pub(crate) fn script(
     development: bool,
     authored: Option<&Plan>,
 ) -> Checked<()> {
+    use crate::active::events;
+    let plan_hover = events::hover(authored.unwrap_or(plan));
+    let cold = plan.facts.cold_region.is_some();
+    let kinds = if cold {
+        crate::regions::handlers(plan)
+    } else {
+        events::kinds(plan)
+    };
+    let hover = kinds.contains(&exact_plan::EventKind::Hover);
+    let retire = if cold { hover } else { plan_hover };
     let local = ((!development || crate::window_mode::enabled(plan) && plan.axes.len() == 1)
         && (crate::projection::nodes::controlled(plan)
             || plan.facts.live_shadow
@@ -24,12 +34,13 @@ pub(crate) fn script(
         && plan.router.is_none_or(|router| {
             plan.facts.live_shadow && !crate::routes::enabled(plan) && unread_router(plan, router)
         })
-        || crate::commands::selected(plan).scheme && !crate::commands::browser(plan))
+        || crate::commands::selected(plan).scheme && !crate::commands::browser(plan)
+        || plan_hover)
         && plan.fetches.is_empty()
         && plan.resources.is_empty()
         && plan.mutations.is_empty()
-        && plan.timers.is_empty()
-        && plan.facts.cold_region.is_none();
+        && (plan.timers.is_empty() || plan_hover)
+        && !cold;
     if !development
         && plan.router.is_some()
         && !crate::routes::stateful(plan)
@@ -84,7 +95,7 @@ pub(crate) fn script(
         }
     }
     let emitted_start = census.emitted_handlers;
-    let controls = crate::control::Hooks::for_plan(authored.unwrap_or(plan));
+    let controls = crate::control::Hooks::for_plan(authored.unwrap_or(plan), retire);
     use crate::regions::Edit;
     let mut js = crate::expr::SCRIPT_START.to_owned();
     const ROOT: &str = "const r=document.currentScript.parentElement;";
@@ -269,7 +280,7 @@ pub(crate) fn script(
     plan.facts.member_version.set(false);
     let head_helpers = plan.facts.expr_helpers.take();
     census.mode_children = false;
-    let view = view(plan, None, None, census, flat && instances);
+    let view = view(plan, None, None, census, instances);
     page.view_helpers = plan.facts.expr_helpers.get();
     plan.facts
         .expr_helpers
@@ -346,24 +357,18 @@ pub(crate) fn script(
     } else {
         runtime.replace("args.forEach(finite);", "")
     };
-    let retire = crate::active::events::hover(authored.unwrap_or(plan));
-    let kinds = if plan.facts.cold_region.is_some() {
-        crate::regions::handlers(plan)
-    } else {
-        crate::active::events::kinds(plan)
-    };
-    let hover = kinds.contains(&exact_plan::EventKind::Hover);
     let blur = retire && kinds.contains(&exact_plan::EventKind::Blur);
     let runtime = crate::active::events::retirement_turn(runtime, hover, blur)?;
     let runtime = crate::commands::scheme_turn(plan, runtime, census.scheme_cookie.as_ref())?;
     let runtime = crate::number_rows::wire(plan, runtime, true)?;
     let runtime = crate::commands::wire(plan, runtime)?;
-    let runtime = crate::admission::clock::wire(plan, runtime)?;
-    let runtime = if plan.facts.cold_region.is_none() && !local {
+    let delivery = !cold && !local;
+    let runtime = if delivery {
         crate::resource::sources::wire(plan, runtime)?
     } else {
         runtime
     };
+    let runtime = crate::admission::clock::wire(plan, runtime, delivery)?;
     let runtime =
         if !plan.facts.derive_functions.borrow().is_empty() && plan.facts.cold_region.is_none() {
             crate::active::events::replace_once(&runtime, crate::derive::equality(), "")?
@@ -422,7 +427,6 @@ pub(crate) fn script(
         (true, true) => "if(row.pins||row.mode)pinChildren(node,row);",
         (true, false) => "if(row.pins)pinChildren(node,row);",
     };
-    let cold = plan.facts.cold_region.is_some();
     let inert = if crate::routes::joined(plan) {
         if controls.change {
             "if(node.inert!==!!row.inert){node.inert=!!row.inert;if(node.inert)controlInside(node,controlEnd);}"
@@ -434,8 +438,8 @@ pub(crate) fn script(
     } else {
         ""
     };
-    use crate::active::events;
-    let multi = if cold {
+    // Retained hover targets keep their listener table when the full session takes over.
+    let multi = if cold && !plan_hover {
         census.events_multiple
     } else {
         events::multiple(plan)
@@ -453,6 +457,7 @@ pub(crate) fn script(
         &row_hooks,
         controls.event_dispatch(),
         inert,
+        routed,
     )?;
     let dom = if development && crate::window_mode::bare(plan).is_some() {
         events::replace_once(&dom, "node.onclick=row.press?node._door:null;", "if(row.press&&!node._modePress)node.addEventListener('click',node._modePress=node._door);")?

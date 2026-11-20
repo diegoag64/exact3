@@ -218,6 +218,7 @@ pub(crate) fn runtime(plan: &Plan, input: bool) -> String {
         false,
         None,
         hover(plan),
+        false,
     )
 }
 const INPUT_RUNTIME: &str = "if(row.event[0]==='input'){n.onbeforeinput=()=>{n._eventEnding=false};n.addEventListener('compositionstart',()=>{n._eventEnding=false;n._eventComposing=true});n.addEventListener('compositionend',e=>{n._eventComposing=false;run(e);n._eventEnding=true});n.addEventListener('input',e=>{if(e.isComposing||n._eventComposing)return;if(n._eventEnding){n._eventEnding=false;return}run(e)});return;}";
@@ -228,6 +229,7 @@ fn runtime_for(
     owned: bool,
     controls: Option<bool>,
     retire: bool,
+    routed: bool,
 ) -> String {
     let rows: Vec<_> = kinds
         .iter()
@@ -238,16 +240,33 @@ fn runtime_for(
     let hover = rows.iter().any(|row| row.attachment == Attachment::Hover);
     let blur = retire && kinds.contains(&EventKind::Blur);
     let mut removal = String::new();
+    let ownership = retire && (routed || owned);
+    if ownership {
+        removal.push_str(if routed {
+            "function retireOwner(){const visit=published?.stack.at(-1)?.[0];return()=>routeTop()[0]===visit;}"
+        } else {
+            "const retireOwner=()=>()=>!hidden;"
+        });
+    }
     if blur {
         removal.push_str("let retiredBlur;function releaseBlur(){const blur=retiredBlur;retiredBlur=undefined;if(blur)queueMicrotask(blur);}");
     }
     if retire {
         let focus = if blur {
-            "if(node._retireBlur&&document.activeElement===node){const blur=node._retireBlur;retiredBlur=()=>blur.call(node,{target:node,stopPropagation(){}});}"
+            let (owner, guard) = if ownership {
+                (",owns=retireOwner()", "owns()&&")
+            } else {
+                ("", "")
+            };
+            format!("if(node._retireBlur&&document.activeElement===node){{const blur=node._retireBlur{owner};retiredBlur=()=>{guard}blur.call(node,{{target:node,stopPropagation(){{}}}});}}")
         } else {
-            ""
+            String::new()
         };
-        let pointer = if hover { "retireHover(node);" } else { "" };
+        let pointer = match (hover, ownership) {
+            (true, true) => "retireHover(node,retireOwner);",
+            (true, false) => "retireHover(node);",
+            _ => "",
+        };
         removal.push_str(&format!("function retireEvents(node){{node._retired=true;{focus}{pointer}for(const child of node.children??node._slots.values())retireEvents(child);}}"));
     }
     if rows.is_empty() {
@@ -357,7 +376,7 @@ pub(crate) fn retirement_turn(
 /// Keep press/input output byte-identical when a plan reaches no new mechanism.
 pub(crate) fn wire(plan: &Plan, runtime: &str, anchor: &str) -> Result<String, String> {
     let multi = multiple(plan);
-    let helper = runtime_for(&kinds(plan), multi, true, false, None, hover(plan));
+    let helper = runtime_for(&kinds(plan), multi, true, false, None, hover(plan), false);
     if helper.is_empty() {
         return Ok(runtime.into());
     }
@@ -380,8 +399,17 @@ pub(crate) fn row_wire(
     rows: &crate::control_emission::RowHooks,
     controls: Option<bool>,
     inert: &str,
+    routed: bool,
 ) -> Result<(String, String), String> {
-    let helper = runtime_for(kinds, multi, false, cold, controls, rows.retired_events);
+    let helper = runtime_for(
+        kinds,
+        multi,
+        false,
+        cold,
+        controls,
+        rows.retired_events,
+        routed,
+    );
     let click = format!("{}node.onclick=row.press?node._door:null;", rows.click);
     let attaches = kinds.iter().any(|kind| multi || extended(*kind));
     let (click, guard) = if !attaches {

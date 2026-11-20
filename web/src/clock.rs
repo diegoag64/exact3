@@ -8,6 +8,7 @@ const HOOKS: [&str; 4] = [
     "/*clock.release*/",
     "/*clock.retire*/",
 ];
+const START: &str = "if(document.prerendering)document.addEventListener('prerenderingchange',startClock,{once:true});else startClock();";
 
 pub(crate) fn enabled(plan: &Plan) -> bool {
     !plan.timers.is_empty()
@@ -38,16 +39,16 @@ fn reads(plan: &Plan, body: exact_plan::Code) -> bool {
         .any(|op| op.op == Opcode::Call && op.args[0] == Stdlib::PerformanceNow as u64)
 }
 
-pub(crate) fn cold_origin(plan: &Plan, timers: &[&exact_plan::TimersRow]) -> &'static str {
+pub(crate) fn cold_origin(plan: &Plan, timers: &[&exact_plan::TimersRow]) -> String {
     let reads = |timer: &exact_plan::TimersRow| reads(plan, plan.action(timer.action).body);
     if plan.timers.iter().any(reads) && !timers.iter().any(|timer| reads(timer)) {
-        "r._exactClockOrigin=globalThis.exactClock?.now()??performance.now();"
+        format!("{{function startClock(){{if(r._exactClockOrigin===undefined)r._exactClockOrigin=globalThis.exactClock?.now()??performance.now();}}{START}}}")
     } else {
-        ""
+        String::new()
     }
 }
 
-pub(crate) fn wire(plan: &Plan, runtime: String) -> Result<String, String> {
+pub(crate) fn wire(plan: &Plan, runtime: String, delivery: bool) -> Result<String, String> {
     if !enabled(plan) {
         return Ok(runtime
             .replace("/*clock.sample*/", "")
@@ -55,11 +56,7 @@ pub(crate) fn wire(plan: &Plan, runtime: String) -> Result<String, String> {
             .replace(HOOKS[2], "")
             .replace(HOOKS[3], ""));
     }
-    for &anchor in if plan.facts.cold_region.is_some() {
-        &HOOKS[1..]
-    } else {
-        &HOOKS[..]
-    } {
+    for &anchor in &HOOKS[usize::from(!delivery)..] {
         let count = runtime.matches(anchor).count();
         if count != 1 {
             return Err(format!("Timer hook {anchor} occurs {count} times; restore exactly one hook in the emitted runtime"));
@@ -96,9 +93,20 @@ pub(crate) fn wire(plan: &Plan, runtime: String) -> Result<String, String> {
             }
         ));
     }
+    let runtime = if delivery {
+        runtime.replace(HOOKS[0], "c.now")
+    } else {
+        runtime
+    };
     let runtime = runtime
-        .replace(HOOKS[0], "c.now")
-        .replace(HOOKS[2], "tick(timing);")
+        .replace(
+            HOOKS[2],
+            if reads_clock {
+                "armClock(timing);"
+            } else {
+                "tick(timing);"
+            },
+        )
         .replace(HOOKS[3], "c.clear(h);")
         .replace(HOOKS[1], &format!("const timing=[{}];", keys.join(",")));
     let helper = if plan.timers.iter().any(|t| !t.once) {
@@ -106,10 +114,17 @@ pub(crate) fn wire(plan: &Plan, runtime: String) -> Result<String, String> {
     } else {
         include_str!("clock.js").into()
     };
-    let origin = match (reads_clock, plan.facts.cold_region.is_some()) {
-        (true, true) => "const $clockOrigin=c.now();r._exactClockOrigin=$clockOrigin;",
-        (true, false) => "const $clockOrigin=r._exactClockOrigin??c.now();",
-        (false, _) => "",
+    let origin = if reads_clock {
+        format!(concat!(
+            "let $clockOrigin,prerenderTiming;",
+            "function startClock(){{if(prerenderTiming&&(hidden||!r.isConnected))return;",
+            "$clockOrigin=r._exactClockOrigin??=c.now();",
+            "if(prerenderTiming)tick(prerenderTiming);prerenderTiming=undefined;}}",
+            "function armClock(timing){{if(document.prerendering)prerenderTiming=timing;else tick(timing);}}",
+            "{}",
+        ), START)
+    } else {
+        String::new()
     };
     Ok(format!(
         "const T=[{}];{helper}{origin}{runtime}",
@@ -146,7 +161,7 @@ mod tests {
         .unwrap();
         let plan = crate::plan::Plan::new(&plan);
         let runtime = include_str!("mutation.js");
-        assert!(wire(&plan, runtime.into()).is_ok());
+        assert!(wire(&plan, runtime.into(), true).is_ok());
         for &anchor in if plan.facts.cold_region.is_some() {
             &HOOKS[1..]
         } else {
@@ -156,7 +171,7 @@ mod tests {
                 runtime.replace(anchor, ""),
                 runtime.replace(anchor, &anchor.repeat(2)),
             ] {
-                let error = wire(&plan, changed).unwrap_err();
+                let error = wire(&plan, changed, true).unwrap_err();
                 assert!(error.contains(anchor), "{error}");
                 assert!(error.contains("exactly one"), "{error}");
             }
