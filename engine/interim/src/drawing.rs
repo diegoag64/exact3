@@ -521,6 +521,24 @@ impl<S: Answering> Engine for Drawing<S> {
     }
 }
 
+#[cfg(exact_native)]
+impl<S: Answering> InsetViewport for Drawing<S> {
+    fn resize_with_insets(&mut self, viewport: Viewport, insets: SafeAreaInsets) -> Verdict {
+        if !host::valid(viewport) || !super::viewport::valid_insets(insets) {
+            return Verdict::AppRefused;
+        }
+        if self.core.viewport == viewport && self.core.held_insets() == insets {
+            return Verdict::Idle;
+        }
+        self.drain_events();
+        let verdict = self.core.interim().stage_viewport(viewport, insets);
+        if verdict == Verdict::Accepted {
+            self.committed_inputs();
+        }
+        verdict
+    }
+}
+
 impl<S: Answering> Draws for Drawing<S> {
     fn take_draws(&mut self) -> Result<Vec<DrawRequest<Self::Capability>>, String> {
         self.refresh()?;

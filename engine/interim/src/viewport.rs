@@ -34,7 +34,7 @@ impl<S: Answering> Interim<S> {
             == Some("cover")
     }
 
-    fn held_insets(&self) -> SafeAreaInsets {
+    pub(super) fn held_insets(&self) -> SafeAreaInsets {
         self.runner.as_ref().map_or(self.initial_insets, |runner| {
             let env = runner.kernel().arena().env();
             SafeAreaInsets {
@@ -46,7 +46,7 @@ impl<S: Answering> Interim<S> {
         })
     }
 
-    fn stage_viewport(&mut self, viewport: Viewport, insets: SafeAreaInsets) -> Verdict {
+    pub(super) fn stage_viewport(&mut self, viewport: Viewport, insets: SafeAreaInsets) -> Verdict {
         let resize = viewport != self.viewport;
         let inset_change = insets != self.held_insets();
         let Some(runner) = self.runner.as_mut() else {
@@ -96,7 +96,7 @@ fn set_insets(kernel: &mut Kernel, insets: SafeAreaInsets) -> Result<bool, Kerne
     kernel.set_env(env)
 }
 
-fn valid_insets(
+pub(super) fn valid_insets(
     SafeAreaInsets {
         top,
         right,

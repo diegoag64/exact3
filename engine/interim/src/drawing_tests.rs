@@ -121,3 +121,46 @@ fn mixed_surface_mount_and_updates_with_a_core_drawer_roster() {
 fn mixed_surface_mount_and_updates_with_an_empty_core_roster() {
     mixed_surfaces::<false>();
 }
+
+#[cfg(exact_native)]
+#[test]
+fn a_drawer_with_its_own_source_accepts_insets_before_the_first_frame() {
+    let plan = contract::compile(concat!(
+        "component App\n  view\n",
+        "    column padding-top=\"env(safe-area-inset-top)\"\n",
+        "      canvas surface=rectangle(2) width=20 height=10\n",
+    ))
+    .unwrap()
+    .encode();
+    let core =
+        Calling::<Source<true>>::new(&plan, 7, Box::new(Fixed), DEFAULT_VIEWPORT, Links::ALL)
+            .unwrap();
+    let mut engine = Drawing::new(core, DrawSession::new(7).advance(), &["rectangle"], 2.).unwrap();
+    let insets = SafeAreaInsets {
+        top: 62.,
+        ..SafeAreaInsets::default()
+    };
+    assert_eq!(
+        engine.resize_with_insets(DEFAULT_VIEWPORT, insets),
+        Verdict::Accepted
+    );
+    engine.open("/").unwrap();
+    let frame = engine.take_canvas_revision().unwrap().unwrap();
+    assert_eq!(frame.scene.header.whole, 1);
+    let canvas = frame
+        .scene
+        .nodes
+        .iter()
+        .find(|node| node.kind == exact_scene::Kind::Canvas as u32)
+        .unwrap();
+    assert_eq!(canvas.y, 62.);
+    assert_eq!(
+        engine.acknowledge_canvas(&frame.acknowledgement),
+        Verdict::Accepted
+    );
+    assert_eq!(
+        engine.resize_with_insets(DEFAULT_VIEWPORT, insets),
+        Verdict::Idle
+    );
+    assert!(engine.take_canvas_revision().unwrap().is_none());
+}

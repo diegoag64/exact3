@@ -769,6 +769,7 @@ grow = [
   [100, "Publish cleared Canvas rows atomically, redraw after refusal, and read press handlers from changed scene rows."],
   [30, "Retry Canvas publications after an input changes following a whole refusal, and use queue capacity to retry parkable draws."],
   [4, "Borrow committed call turns from the drawing engine in the combined resident catalogue"],
+  [17, "The drawing engine accepts safe-area samples through its own event queue for any app source."],
 ]
 # +39: the development screen read and the state read (root paths in, persisted values out),
 # generic over the engine so an app that never asks links none of it; the evaluator is the session's.
