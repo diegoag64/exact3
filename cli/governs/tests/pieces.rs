@@ -14,6 +14,7 @@ mod pieces {
     }
 
     #[test]
+    #[ignore = "source-line ceilings are recorded and not enforced until M2 (LLP 1177.010 W2)"]
     fn every_fresh_piece_is_under_its_ceiling() {
         refuses_none(repository().ceilings());
     }

@@ -1,3 +1,4 @@
+# Until M2 the ceilings are recorded and not enforced (LLP 1177.010 W2): a change adds no grow pair.
 # A ceiling is its base plus grow pairs of signed lines and nonempty reasons; append one pair per change.
 # New growth entries may sit anywhere; existing entries keep their values and relative order.
 # Fold to the sum and grow = [] only in an otherwise unchanged row with no concurrent edit.
