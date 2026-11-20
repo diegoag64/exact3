@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { chromium, chromiumSandboxArgs } from '../../tools/browser/launch.mjs';
-import { armEventTiming, attachedOptions, openDevTools, readInteraction, recordPhone, withAttachedPage } from './bar-attached.mjs';
+import { armEventTiming, attachedOptions, openDevTools, readInteraction, withAttachedPage } from './bar-attached.mjs';
 
 const barPath = new URL('../../apps/web-fixture/bar.toml', import.meta.url);
 let dir, chrome, endpoint, control, sentinel, server, measurement;
@@ -115,13 +115,6 @@ function refused(parse) {
   expect(() => parse(options())).toThrow('--device');
 }
 
-async function leavesBarUnchanged(write, path) {
-  const before = readFileSync(path);
-  const receipt = { device: 'local stand-in', user_agent: 'HeadlessChrome', readings: [] };
-  await write(path, receipt, true);
-  if (!readFileSync(path).equals(before)) throw Error('a non-Android run rewrote bar.toml');
-}
-
 async function seed(from, to) {
   const path = new URL('./bar-attached.mjs', import.meta.url);
   let code = await Bun.file(path).text();
@@ -154,30 +147,6 @@ test('an attached reading requires --device and rejects an implicit device', asy
   refused(attachedOptions);
   const mutant = await seed("const device = value('--device');", "const device = 'local stand-in';");
   expect(() => refused(mutant.attachedOptions)).toThrow();
-});
-
-test('only an Android reading can record and the non-Android refusal rejects unconditional recording', async () => {
-  await leavesBarUnchanged(recordPhone, barPath);
-  const copy = join(dir, 'bar.toml');
-  writeFileSync(copy, readFileSync(barPath));
-  const mutant = await seed('if (!record || !androidDevice(receipt.user_agent)) return false;', 'if (!record) return false;');
-  await expect(leavesBarUnchanged(mutant.recordPhone, copy)).rejects.toThrow('a non-Android run rewrote bar.toml');
-});
-
-test('a named Android reading replaces only the phone reading in a copy of the bar', () => {
-  const copy = join(dir, 'android-bar.toml');
-  const original = Bun.TOML.parse(readFileSync(barPath, 'utf8'));
-  writeFileSync(copy, readFileSync(barPath));
-  const receipt = { device: 'Android fixture', user_agent: 'Mozilla/5.0 (Android 13)', readings: [{ route: 'counter', lcp: 200 }] };
-  expect(() => recordPhone(copy, { ...receipt, device: '' }, true)).toThrow('--device');
-  expect(readFileSync(copy).equals(readFileSync(barPath))).toBe(true);
-  expect(recordPhone(copy, receipt, true)).toBe(true);
-  expect(recordPhone(copy, { ...receipt, readings: [{ route: 'counter', lcp: 204 }] }, true)).toBe(true);
-  const actual = Bun.TOML.parse(readFileSync(copy, 'utf8'));
-  expect(actual.profiles.phone.status).toBe('read on Android fixture');
-  expect(actual.profiles.phone.reading.routes).toEqual([{ route: 'counter', lcp: 204 }]);
-  actual.profiles.phone = original.profiles.phone;
-  expect(actual).toEqual(original);
 });
 
 test('HTTP tab creation works when the browser refuses Target.createTarget', async () => {

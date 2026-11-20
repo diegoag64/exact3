@@ -434,7 +434,10 @@ export async function buildPublication() {
   if(await child.exited!==0){rmSync(parent,{recursive:true,force:true});throw Error('The bar publication failed; fix its compiler or emitter diagnostic');}
   return {site,close:()=>rmSync(parent,{recursive:true,force:true})};
 }
-if (import.meta.main && process.argv.includes('--attach')) {
+if (import.meta.main && process.argv.includes('--record-from')) {
+  const {recordFromMain}=await import('./bar-attached.mjs');
+  process.exitCode=recordFromMain(process.argv.slice(2));
+} else if (import.meta.main && process.argv.includes('--attach')) {
   const {attachedMain}=await import('./bar-attached.mjs');
   process.exitCode=await attachedMain(process.argv.slice(2));
 } else if(import.meta.main){

@@ -136,7 +136,7 @@ function coldControls(page, origin, network) {
   };
 }
 
-const androidDevice = ua => /\bAndroid\b/i.test(ua);
+const androidDevice = ua => typeof ua === 'string' && /\bAndroid\b/i.test(ua);
 
 export async function withAttachedPage(config, profile, observation, read) {
   if (profile.cpu_slowdown !== 1) throw Error('Attached measurements require cpu_slowdown = 1');
@@ -526,39 +526,154 @@ async function readRoute(page, route, base, requests, count, touch, failures, fi
   return row;
 }
 
-function toml(value) {
-  if (typeof value === 'string' || typeof value === 'boolean' || typeof value === 'number') return JSON.stringify(value);
-  if (Array.isArray(value)) return '[' + value.map(toml).join(', ') + ']';
-  return '{ ' + Object.entries(value).filter(([, v]) => v != null)
-    .map(([key, v]) => `${JSON.stringify(key)} = ${toml(v)}`).join(', ') + ' }';
+const milliseconds = value => Number(value.toFixed(3));
+const phoneModalities = ['touch-cold', 'touch-warm', 'keyboard-cold', 'keyboard-warm'];
+
+function readingRange({ median, min, max }) {
+  return [median, min, max].map(milliseconds);
+}
+
+function routeSummary(row, route, measures) {
+  const { samples, repeats, interactions, early_presses } = row;
+  const lcp = summarize(samples.map(sample => sample.lcp));
+  const cls = summarize(samples.map(sample => sample.cls)).max;
+  const clsLimit = Math.min(measures.cls.max, route.cls_max,
+    route.client_structural_branch ? measures.cls.max : measures.cls.no_client_structural_branch_max);
+  const disk = repeats.filter(visit => visit.second.cache && visit.second.from_disk_cache).length;
+  const restored = repeats.filter(visit => visit.back.restored).length;
+  const refusals = repeats.filter(visit => !visit.back.restored);
+  const intentional404 = route.ratchet_document === '404.html' && refusals.length > 0 &&
+    refusals.every(visit => visit.back.cdp_reasons?.some(({ reason }) => reason === 'HTTPStatusNotOK'));
+  const hasExactRefusal = repeats.some(visit => visit.back.exact_owned_reasons.length);
+  const tasks = samples.flatMap(sample => sample.startup.tasks ?? []).filter(task => task.duration_ms > 50);
+  const startup = samples.every(sample => Array.isArray(sample.startup.tasks))
+    ? [tasks.length, milliseconds(tasks.reduce((max, task) => Math.max(max, task.duration_ms), 0))]
+    : 'not read';
+  const listeners = samples.map(sample => sample.activation.listener_after_first_paint_ms).filter(Number.isFinite);
+  const presses = ['presented', 'lost', 'unexposed']
+    .map(status => early_presses.filter(press => press.status === status).length);
+
+  let missingEventTiming = false;
+  const modalities = route.measures.includes('inp') ? phoneModalities.map(kind => {
+    const inputs = interactions.filter(input => input.kind === kind);
+    if (inputs.length !== samples.length) throw Error(`Re-read ${route.name}: incomplete ${kind} inputs`);
+    const durations = inputs.map(input => input.duration).filter(Number.isFinite);
+    const presented = summarize(inputs.map(input => input.presented_ms));
+    missingEventTiming ||= durations.length !== inputs.length;
+    if (!durations.length) return ['not read', 'not read', milliseconds(presented.median), milliseconds(presented.max)];
+    const event = summarize(durations);
+    return [event.median, event.max, presented.median, presented.max].map(milliseconds);
+  }) : [];
+
+  const misses = [
+    ['lcp', lcp.median > measures.lcp.max_ms],
+    ['cls', cls > clsLimit],
+    ['inp', interactions.some(input => input.duration > measures.inp.phone_max_ms)],
+    ['repeat', disk !== repeats.length || (refusals.length > 0 && !intentional404) || hasExactRefusal],
+  ].filter(([, missed]) => missed).map(([name]) => name);
+  const verdict = misses.length ? 'fail: ' + misses.join(', ') : missingEventTiming ? 'not read: inp' : 'pass';
+
+  return [route.name, readingRange(lcp), cls, `${disk}/${repeats.length}`,
+    `${restored}/${repeats.length}${intentional404 ? ' (HTTPStatusNotOK)' : ''}`,
+    startup, listeners.length ? readingRange(summarize(listeners)) : 'native link', presses, modalities, verdict];
+}
+
+function phoneSummary(receipt, bar) {
+  const { readings, date, device, browser, build_digest, applied, not_read } = receipt;
+  const samples = bar.measures.lcp.samples;
+  if (receipt.profile !== 'phone' || receipt.publication !== 'release' ||
+      receipt.route_count !== bar.route.length || readings.length !== bar.route.length ||
+      receipt.samples_per_route !== samples) throw Error('Record a full phone receipt from a release publication');
+  const rows = bar.route.map(route => {
+    const row = readings.find(row => row.route === route.name);
+    if (!row || row.samples.length !== samples || row.repeats.length !== samples) {
+      throw Error(`Record a full phone receipt: re-read ${route.name}`);
+    }
+    return routeSummary(row, route, bar.measures);
+  });
+
+  const context = readings[0].samples[0].context;
+  const { visual_width, visual_height, scale } = context.viewport;
+  const network = applied['Network.emulateNetworkConditions'];
+  const cache = applied['Network.setCacheDisabled'];
+  const storage = applied['Storage.clearDataForOrigin'];
+  const cpu = applied['Emulation.setCPUThrottlingRate'].rate;
+  const override = applied['Emulation.setDeviceMetricsOverride'];
+  const metrics = override === null ? '"none"' :
+    `{ width = ${override.width}, height = ${override.height}, pixel_ratio = ${override.deviceScaleFactor}, mobile = ${override.mobile} }`;
+  const quote = JSON.stringify;
+  return [
+    '[profiles.phone.reading]',
+    `date = ${quote(date)}`,
+    `device = ${quote(device.trim())}`,
+    `browser = ${quote(browser)}`,
+    `build_digest = ${quote(build_digest)}`,
+    `hardware_threads = ${context.hardware_concurrency}`,
+    `memory_gb = ${context.device_memory_gb ?? '"not read"'}`,
+    `pixel_ratio = ${context.device_pixel_ratio}`,
+    `visual_viewport_css_px = ${quote([milliseconds(visual_width), milliseconds(visual_height)])}`,
+    `visual_viewport_scale = ${scale}`,
+    `applied_cpu_slowdown = ${cpu}`,
+    `applied_device_metrics_override = ${metrics}`,
+    `applied_network = { rtt_ms = ${network.latency}, down_kbps = ${network.downloadThroughput * 8 / 1000}, up_kbps = ${network.uploadThroughput * 8 / 1000} }`,
+    `applied_connection = ${quote(network.connectionType)}`,
+    `applied_offline = ${network.offline}`,
+    `applied_cache_disabled = { cold = ${cache.cold}, repeat = ${cache.repeat} }`,
+    `applied_origin_storage_cleared = ${quote(storage.storageTypes)}`,
+    'not_read = [',
+    ...not_read.map(reason => '  ' + quote(reason) + ','),
+    ']',
+    '',
+    '# Route, LCP [median,min,max], CLS max, disk hits, Back restores, tasks >50 ms [count,worst],',
+    '# last listener minus first paint [median,min,max], early presses [presented,lost,unexposed],',
+    '# input [touch cold, touch warm, keyboard cold, keyboard warm], verdict (404 is an expected Back refusal).',
+    '# Each input is [Event Timing median,max, presented median,max]. Times are milliseconds.',
+    'routes = [',
+    ...rows.map(row => '  [' + row.map(value => Array.isArray(value?.[0])
+      ? '[ ' + value.map(input => quote(input)).join(',') + ' ]' : quote(value)).join(', ') + '],'),
+    ']',
+  ];
 }
 
 export function recordPhone(path, receipt, record) {
   if (!record || !androidDevice(receipt.user_agent)) return false;
-  if (!receipt.device?.trim()) throw Error('Pass --device with the name of the Android phone');
+  if (typeof receipt.device !== 'string' || !receipt.device.trim()) throw Error('Pass --device with the name of the Android phone');
+  if (receipt.failures.length) throw Error('Cannot record the phone receipt: ' + receipt.failures.join('; '));
   const source = readFileSync(path, 'utf8');
-  const header = '[profiles.phone.reading]';
+  const bar = Bun.TOML.parse(source);
+  const addition = phoneSummary(receipt, bar);
+  if (addition.length > 60 || addition.some(line => line.length > 200)) {
+    throw Error('Phone summary exceeds 60 lines or 200 characters per line; shorten the summary before recording');
+  }
+
   const lines = source.trimEnd().split('\n');
+  const nextTable = start => lines.findIndex((line, i) => i > start && /^\[[^\]]+\]/.test(line));
   const profile = lines.indexOf('[profiles.phone]');
-  const profileEnd = lines.findIndex((line, i) => i > profile && line.startsWith('['));
+  const profileEnd = nextTable(profile);
   const status = lines.findIndex((line, i) => i > profile && (profileEnd < 0 || i < profileEnd) && line.startsWith('status = '));
   if (profile < 0 || status < 0) throw Error('bar.toml must declare a status in [profiles.phone]');
-  lines[status] = `status = ${toml('read on ' + receipt.device)}`;
-  const index = lines.indexOf(header);
-  const next = index < 0 ? -1 : lines.findIndex((line, i) => i > index && /^\[[^\]]+\]/.test(line));
-  const { readings, ...details } = receipt;
-  const addition = [header, ...Object.entries(details).filter(([, value]) => value != null)
-    .map(([name, value]) => `${name} = ${toml(value)}`), 'routes = ['];
-  for (const row of readings) {
-    addition.push('  ' + toml(row) + ',');
-  }
-  addition.push(']', '');
-  if (index < 0) lines.push('', ...addition);
-  else lines.splice(index, (next < 0 ? lines.length : next) - index, ...addition);
-  const result = lines.join('\n');
+  lines[status] = `status = ${JSON.stringify('read on ' + receipt.device.trim())}`;
+
+  const previous = lines.indexOf('[profiles.phone.reading]');
+  const start = previous < 0 ? profileEnd : previous;
+  const end = previous < 0 ? start : nextTable(previous);
+  if (start < 0) lines.push('', ...addition);
+  else lines.splice(start, (end < 0 ? lines.length : end) - start, ...addition, '');
+  const result = lines.join('\n').trimEnd() + '\n';
   Bun.TOML.parse(result);
-  writeAtomically(path, result);
+  if (result !== source) writeAtomically(path, result);
   return true;
+}
+
+export function recordFromMain(args) {
+  if (args.length !== 2 || args[0] !== '--record-from' || !args[1] || args[1].startsWith('--')) {
+    throw Error('Run --record-from <receipt> with the JSON receipt from a full phone run');
+  }
+  const receipt = JSON.parse(readFileSync(args[1], 'utf8'));
+  const recorded = recordPhone(barPath, receipt, true);
+  console.info(recorded ? `Recorded phone summary on ${receipt.device.trim()}`
+    : 'not read: the receipt User-Agent does not say Android');
+  return 0;
 }
 
 function writeAtomically(path, content) {
