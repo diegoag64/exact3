@@ -71,6 +71,8 @@ pub(crate) struct RowHooks {
     pub record: String,
     pub listeners: String,
     pub retire: String,
+    pub retired_events: bool,
+    pub after_patch: &'static str,
     pub press: &'static str,
     pub click: &'static str,
 }
@@ -82,6 +84,8 @@ impl Default for RowHooks {
             record: String::new(),
             listeners: String::new(),
             retire: String::new(),
+            retired_events: false,
+            after_patch: "",
             press: "node._press(e)",
             click: "if(row.tag!=='input')",
         }
@@ -111,6 +115,7 @@ impl RowHooks {
                 ("inert", inert),
                 ("click", click),
                 ("remove", &self.remove()),
+                ("after-patch", self.after_patch),
             ],
         )
     }

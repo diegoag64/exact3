@@ -23,7 +23,7 @@ fn seeded_routed_turn_disallows_absent_and_duplicate_template_points() {
     let runtime = transaction_template(include_str!("mutation.js"), false).unwrap();
     let plan = crate::plan::Plan::new(&plan);
     for visit in [false, true] {
-        assert!(route_turn(&plan, runtime.clone(), visit).is_ok());
+        assert!(route_turn(&plan, runtime.clone(), visit, false).is_ok());
         for anchor in [
             "sync();gates();",
             "commitView();",
@@ -33,7 +33,7 @@ fn seeded_routed_turn_disallows_absent_and_duplicate_template_points() {
         ] {
             for replacement in [String::new(), anchor.repeat(2)] {
                 assert!(
-                    route_turn(&plan, runtime.replace(anchor, &replacement), visit)
+                    route_turn(&plan, runtime.replace(anchor, &replacement), visit, false)
                         .unwrap_err()
                         .contains(anchor)
                 );

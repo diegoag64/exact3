@@ -26,6 +26,7 @@ pub(crate) struct Census {
     pub native: bool,
     pub fragment_mode: Option<String>,
     pub title: String,
+    pub scheme_cookie: Option<crate::commands::SchemeCookie>,
     pub sites: Vec<serde_json::Value>,
     pub styles: BTreeMap<usize, String>,
     pub root_height: bool,

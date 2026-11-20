@@ -1,7 +1,9 @@
 //! Publication-time app sources (LLP 1177.023 §5.4 and §6).
 use crate::{diagnostic, lowering, plan::Plan, provenance};
 use exact_diag::Diagnostic;
-use exact_plan::{builder::PlanBuilder, DerivesId, Opcode, Operand, TypeKind, TypesId, Value};
+use exact_plan::{
+    asm::Asm, builder::PlanBuilder, DerivesId, Opcode, Operand, TypeKind, TypesId, Value,
+};
 use exact_runner::{vm::instructions, DataError, DataSource};
 use std::{fs::File, io::Read, path::Path};
 
@@ -243,10 +245,18 @@ fn fold(
             let ty = row.ty;
             let value = Value::from_bytes(plan.bytes(row.initial))
                 .map_err(|_| format!("{name} has no baked answer"))?;
+            if !value.conforms(plan, ty) {
+                return Err(format!(
+                    "{name} has a baked answer outside its declared shape"
+                ));
+            }
             if row.initial_args.len == 0 {
                 return Err(format!("{name} has no baked argument identity"));
             }
-            answers.push(Some(constant(&mut b, &name, ty, &value)));
+            let mut asm = Asm::new();
+            push_answer(&mut b, &mut asm, ty, &value);
+            let body = b.code(asm);
+            answers.push(Some(b.derive(&name, ty, body)));
             positions.push(None);
         } else {
             answers.push(None);
@@ -307,6 +317,43 @@ fn fold(
 fn constant(b: &mut PlanBuilder, name: &str, ty: TypesId, value: &Value) -> DerivesId {
     let body = b.constant(value);
     b.derive(name, ty, body)
+}
+
+fn push_answer(b: &mut PlanBuilder, asm: &mut Asm, ty: TypesId, value: &Value) {
+    match value {
+        Value::Number(n) => {
+            asm.number(*n);
+        }
+        Value::Bool(flag) => {
+            asm.bool(*flag);
+        }
+        text @ exact_plan::str_value!() => {
+            asm.str(b.str(text.as_str().unwrap()));
+        }
+        Value::Unit => {
+            asm.simple(Opcode::Unit);
+        }
+        Value::Option(None) => {
+            asm.simple(Opcode::None);
+        }
+        Value::Option(Some(value)) => {
+            push_answer(b, asm, b.plan().type_(ty).elem.unwrap(), value);
+            asm.simple(Opcode::Some);
+        }
+        Value::List(items) => {
+            let elem = b.plan().type_(ty).elem.unwrap();
+            for item in items.iter() {
+                push_answer(b, asm, elem, item);
+            }
+            asm.list(items.len() as u32);
+        }
+        Value::Record(items) => {
+            for (field, item) in b.plan().type_(ty).fields.iter().zip(items.iter()) {
+                push_answer(b, asm, b.plan().field(field).ty, item);
+            }
+            asm.record(ty);
+        }
+    }
 }
 
 #[cfg(test)]

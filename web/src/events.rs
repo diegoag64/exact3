@@ -8,6 +8,7 @@ pub(crate) enum Carried {
     Checked,
     Number,
     Key,
+    Hover,
     Scroll,
     Location,
 }
@@ -15,6 +16,7 @@ pub(crate) enum Carried {
 pub(crate) enum Attachment {
     Listener,
     Capture,
+    Hover,
     Frame,
     Edge,
     Navigation,
@@ -39,7 +41,7 @@ pub(crate) const fn disposition(kind: EventKind) -> Disposition {
     match kind {
         E::Press => Disposition::Lowered(Lowered { dom: "click", inline: true, carried: Carried::None, attachment: Attachment::Listener }),
         E::Change => Disposition::Lowered(Lowered { dom: "change", inline: false, carried: Carried::Control, attachment: Attachment::Listener }),
-        E::Hover => Disposition::Refused("hover needs its own web delivery mechanism"),
+        E::Hover => Disposition::Lowered(Lowered { dom: "pointerenter", inline: false, carried: Carried::Hover, attachment: Attachment::Hover }),
         E::Focus => Disposition::Lowered(Lowered { dom: "focus", inline: false, carried: Carried::None, attachment: Attachment::Listener }),
         E::Blur => Disposition::Lowered(Lowered { dom: "blur", inline: false, carried: Carried::None, attachment: Attachment::Listener }),
         E::Key => Disposition::Lowered(Lowered { dom: "keydown", inline: false, carried: Carried::Key, attachment: Attachment::Listener }),
@@ -169,6 +171,7 @@ pub(crate) fn arguments(row: Lowered, count: usize) -> Result<Vec<&'static str>,
         Carried::Number => &[crate::control_emission::NUMBER],
         Carried::Control => &[crate::control_emission::CONTROL],
         Carried::Key => &["e.key"],
+        Carried::Hover => &["e.type==='pointerenter'"],
         Carried::Scroll => &[
             "e.target.scrollLeft",
             "e.target.scrollTop",
@@ -204,8 +207,18 @@ pub(crate) fn multiple(plan: &Plan) -> bool {
 pub(crate) fn kinds(plan: &Plan) -> Vec<EventKind> {
     plan.handlers.iter().map(|h| h.event).collect()
 }
+pub(crate) fn hover(plan: &Plan) -> bool {
+    plan.handlers.iter().any(|h| h.event == EventKind::Hover)
+}
 pub(crate) fn runtime(plan: &Plan, input: bool) -> String {
-    runtime_for(&kinds(plan), multiple(plan), input, false, None)
+    runtime_for(
+        &kinds(plan),
+        multiple(plan),
+        input,
+        false,
+        None,
+        hover(plan),
+    )
 }
 const INPUT_RUNTIME: &str = "if(row.event[0]==='input'){n.onbeforeinput=()=>{n._eventEnding=false};n.addEventListener('compositionstart',()=>{n._eventEnding=false;n._eventComposing=true});n.addEventListener('compositionend',e=>{n._eventComposing=false;run(e);n._eventEnding=true});n.addEventListener('input',e=>{if(e.isComposing||n._eventComposing)return;if(n._eventEnding){n._eventEnding=false;return}run(e)});return;}";
 fn runtime_for(
@@ -214,6 +227,7 @@ fn runtime_for(
     input: bool,
     owned: bool,
     controls: Option<bool>,
+    retire: bool,
 ) -> String {
     let rows: Vec<_> = kinds
         .iter()
@@ -221,8 +235,23 @@ fn runtime_for(
         .filter(|k| multi || extended(*k) || (input && *k == EventKind::Input))
         .filter_map(|k| admit(k).ok())
         .collect();
+    let hover = rows.iter().any(|row| row.attachment == Attachment::Hover);
+    let blur = retire && kinds.contains(&EventKind::Blur);
+    let mut removal = String::new();
+    if blur {
+        removal.push_str("let retiredBlur;function releaseBlur(){const blur=retiredBlur;retiredBlur=undefined;if(blur)queueMicrotask(blur);}");
+    }
+    if retire {
+        let focus = if blur {
+            "if(node._retireBlur&&document.activeElement===node){const blur=node._retireBlur;retiredBlur=()=>blur.call(node,{target:node,stopPropagation(){}});}"
+        } else {
+            ""
+        };
+        let pointer = if hover { "retireHover(node);" } else { "" };
+        removal.push_str(&format!("function retireEvents(node){{node._retired=true;{focus}{pointer}for(const child of node.children??node._slots.values())retireEvents(child);}}"));
+    }
     if rows.is_empty() {
-        return String::new();
+        return removal;
     }
     let mut out = if multi {
         "function attachEvent(n,row){const id=row.event.join(':');(n._events??={})[id]=row.press;"
@@ -230,9 +259,11 @@ fn runtime_for(
         "function attachEvent(n,row){n._eventRun=row.press;"
     }
     .to_string();
+    let live = if retire { "!n._retired&&" } else { "" };
     if rows.iter().any(|row| row.attachment == Attachment::Form) {
+        let form_live = if retire { "&&!n._retired" } else { "" };
         let owner = if owned { "regionState.submit=" } else { "" };
-        out=format!("r.addEventListener('submit',{owner}e=>{{const n=e.target.matches('[data-submit]')?e.target:e.target.querySelector('[data-submit]');if(n&&r.isConnected&&r.contains(n)){{e.preventDefault();n._submitRun(e)}}}});")+&out;
+        out=format!("r.addEventListener('submit',{owner}e=>{{const n=e.target.matches('[data-submit]')?e.target:e.target.querySelector('[data-submit]');if(n&&r.isConnected&&r.contains(n){form_live}){{e.preventDefault();n._submitRun(e)}}}});")+&out;
         out.push_str("if(row.event[1]==='Form'){n._submitRun=row.press;n.setAttribute('data-submit','');return;}");
     }
     if rows
@@ -242,7 +273,17 @@ fn runtime_for(
         out.push_str("if(row.event[1]==='Navigation'){n._navigateRun=row.press;n.setAttribute('data-route-navigate','');return;}");
     }
     if rows.iter().any(|row| row.attachment == Attachment::Edge) {
-        out = reach::RUNTIME.to_string() + &out;
+        let edge = if retire {
+            replace_once(
+                reach::RUNTIME,
+                "!r.contains(n)",
+                "!r.contains(n)||n._retired",
+            )
+            .expect("the selected edge template has one mounted-target door")
+        } else {
+            reach::RUNTIME.into()
+        };
+        out = edge + &out;
         out.push_str(if multi {
             "if(row.event[1]==='Edge'){n._eventRun=row.press;listEdge(n,row);return;}"
         } else {
@@ -265,8 +306,11 @@ fn runtime_for(
     } else {
         format!("{call}(e)")
     };
+    if blur {
+        out.push_str("if(row.event[0]==='blur')n._retireBlur=row.press;");
+    }
     out.push_str(&format!(
-        "{attach}const run=e=>{{if(r.isConnected&&r.contains(n)&&{call}){dispatch}}};"
+        "{attach}const run=e=>{{if(r.isConnected&&r.contains(n)&&{live}{call}){dispatch}}};"
     ));
     if controls.is_some() {
         out.push_str("if(n._control&&(row.event[0]==='input'||row.event[0]==='change'))return;");
@@ -276,13 +320,44 @@ fn runtime_for(
     if rows.iter().any(|r| r.attachment == Attachment::Frame) {
         out.push_str("if(row.event[1]==='Frame'){let pending=false;n.addEventListener('scroll',()=>{if(pending)return;pending=true;requestAnimationFrame(()=>{pending=false;run({target:n,stopPropagation(){}})})},{passive:true});return;}");
     }
+    if hover {
+        out.push_str(&format!("if(row.event[1]==='Hover'){{const deliver=e=>{call}?.call(n,e),sample=e=>{{if(e.pointerType!=='touch'||e.type==='pointerleave'&&hover.hot?.node===n)queueHover(n,deliver,e);}};n.addEventListener(row.event[0],sample);n.addEventListener('pointerleave',sample);return;}}"));
+    }
     out.push_str("n.addEventListener(row.event[0],e=>{run(e)},row.event[1]==='Capture');}");
-    out
+    if hover {
+        removal.push_str(include_str!("hover.js"));
+    }
+    removal + &out
 }
+pub(crate) fn retirement_turn(
+    mut runtime: String,
+    hover: bool,
+    blur: bool,
+) -> Result<String, String> {
+    let reset = format!(
+        "{}{}",
+        if blur { "retiredBlur=undefined;" } else { "" },
+        if hover { "retiredHover=undefined;" } else { "" }
+    );
+    let release = format!(
+        "{}{}",
+        if blur { "releaseBlur();" } else { "" },
+        if hover { "releaseHover();" } else { "" }
+    );
+    for (anchor, body) in [
+        ("/*events.begin*/", reset.as_str()),
+        ("/*events.commit*/", release.as_str()),
+        ("/*events.refuse*/", reset.as_str()),
+    ] {
+        runtime = replace_once(&runtime, anchor, body)?;
+    }
+    Ok(runtime)
+}
+
 /// Keep press/input output byte-identical when a plan reaches no new mechanism.
 pub(crate) fn wire(plan: &Plan, runtime: &str, anchor: &str) -> Result<String, String> {
     let multi = multiple(plan);
-    let helper = runtime_for(&kinds(plan), multi, true, false, None);
+    let helper = runtime_for(&kinds(plan), multi, true, false, None, hover(plan));
     if helper.is_empty() {
         return Ok(runtime.into());
     }
@@ -306,9 +381,10 @@ pub(crate) fn row_wire(
     controls: Option<bool>,
     inert: &str,
 ) -> Result<(String, String), String> {
-    let helper = runtime_for(kinds, multi, false, cold, controls);
+    let helper = runtime_for(kinds, multi, false, cold, controls, rows.retired_events);
     let click = format!("{}node.onclick=row.press?node._door:null;", rows.click);
-    let (click, guard) = if helper.is_empty() {
+    let attaches = kinds.iter().any(|kind| multi || extended(*kind));
+    let (click, guard) = if !attaches {
         (click, "")
     } else {
         (

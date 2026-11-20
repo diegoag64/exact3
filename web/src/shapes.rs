@@ -342,9 +342,16 @@ impl Shapes {
         let params = (0..handler.args.len)
             .map(|i| format!("const p{i}=s[{}];", 6 + i))
             .collect::<String>();
+        let result = if handler.event == exact_plan::EventKind::Hover {
+            "return "
+        } else {
+            ""
+        };
         self.function(
             Some(handler.action),
-            format!("(e,s,k){{e.stopPropagation();turn(({mode_arg})=>{{{params}{body}}})}}"),
+            format!(
+                "(e,s,k){{e.stopPropagation();{result}turn(({mode_arg})=>{{{params}{body}}})}}"
+            ),
         )
     }
     // A shared row receives the site record, the instance key and the ordered

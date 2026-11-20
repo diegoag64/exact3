@@ -269,7 +269,8 @@ pub(crate) fn runtime(
     plan: &crate::plan::Plan,
     html: &mut String,
     development: bool,
-) -> Result<(), String> {
+) -> Result<usize, String> {
+    let mut prefix = 0;
     let image_values = plan.bindings.iter().any(|b| {
         b.kind == exact_plan::BindingKind::Prop
             && b.id == PropId::ImageSource as u16
@@ -296,12 +297,14 @@ pub(crate) fn runtime(
     if image_values && html.contains("$image(") {
         let anchor = "<script>(()=>{";
         let helper = super::props::image_runtime();
-        hook(
-            html,
-            anchor,
-            &format!("{anchor}{helper}"),
-            "image source activation",
-        )?;
+        if html
+            .strip_prefix(anchor)
+            .is_none_or(|body| body.starts_with(anchor))
+        {
+            return Err("Restore one standalone activation wrapper for images".into());
+        }
+        html.insert_str(anchor.len(), &helper);
+        prefix = helper.len();
     }
     if html.contains("'data-symbol':") {
         hook(
@@ -338,7 +341,7 @@ pub(crate) fn runtime(
         let from = "if(node.getAttribute(name)!==String(value))node.setAttribute(name,value);";
         hook(html,from,"if(value===null)node.removeAttribute(name);else if(node.getAttribute(name)!==String(value))node.setAttribute(name,value);","boolean projection")?;
     }
-    Ok(())
+    Ok(prefix)
 }
 
 /// Element selection is fixed at build. An authored link still selects an

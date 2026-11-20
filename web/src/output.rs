@@ -34,7 +34,7 @@ pub(crate) fn open_document(title: &str, lang: &str, page: &Page, styles: (&str,
         page.html
             .split_at(page.html.len() - page.shape_data.len() - page.activation.len())
     };
-    format!("<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\"><title>{}</title><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><link rel=\"icon\" href=\"data:,\">{order}<style>{css}body{{margin:0;font:1rem system-ui,sans-serif}}</style>{description}</head><body{mode}>{markup}{launch}{scripts}", escape(lang), escape(title))
+    format!("<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\"><title>{}</title><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><link rel=\"icon\" href=\"data:,\">{order}<style>{css}body{{margin:0;font:1rem system-ui,sans-serif}}</style>{description}{}</head><body{mode}>{markup}{launch}{scripts}", escape(lang), escape(title), page.scheme_head)
 }
 
 #[cfg(test)]

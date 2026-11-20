@@ -109,6 +109,7 @@ pub(crate) fn readonly(plan: &Plan, site: usize, node: &exact_plan::NodesRow) ->
 #[derive(Default)]
 pub(crate) struct Hooks {
     selected: bool,
+    retired_events: bool,
     unread: bool,
     range: bool,
     range_reader: bool,
@@ -132,8 +133,10 @@ pub(crate) struct Hooks {
 
 pub(crate) fn activate(plan: &Plan, page: &mut crate::projection::Page) -> Result<(), String> {
     if let Some(hooks) = &page.control_hooks {
+        let activation = hooks.activation()?;
+        page.shift_activation_view(activation.len());
         page.activation
-            .insert_str(crate::expr::SCRIPT_START.len(), &hooks.activation()?);
+            .insert_str(crate::expr::SCRIPT_START.len(), &activation);
     } else if crate::projection::nodes::controlled(plan) {
         return Err("Controlled inputs need a row writer; restore the control hooks".into());
     }
@@ -144,6 +147,7 @@ impl Hooks {
     pub(crate) fn for_plan(plan: &Plan) -> Self {
         let mut hooks = Self {
             selected: crate::projection::nodes::controlled(plan),
+            retired_events: crate::active::events::hover(plan),
             development: plan.facts.development,
             routed: plan.router.is_some(),
             ..Self::default()
@@ -241,6 +245,7 @@ impl Hooks {
         let events = self.readers.then(|| compact_parts(include_str!("control/events.js"), &[
                 ("retire", &format!("{offer}{end}")),
                 ("argument", if restore { ",run,snapshot" } else { pick(!text_only, ",run") }),
+                ("live", pick(self.retired_events, "if(n._retired)return 'Dropped';")),
                 ("door", if text_only { "if(!n.isConnected||!r.contains(n))return 'Dropped';if(n.matches(':disabled,[inert],[inert] *'))return controlRepair(n),'Dropped';" } else { "if(!n._control)return run(e);if(!r.isConnected||!r.contains(n))return 'Dropped';if(n.matches(':disabled')||n.closest('[inert]'))return controlEnd(n),'Dropped';" }),
                 ("checked", pick(self.checked, "n.type==='checkbox'?{checked:n.checked}:")),
                 ("bounds", pick(self.range, ",step:n.step,min:n.min,max:n.max")),
@@ -342,7 +347,7 @@ impl Hooks {
     #[rustfmt::skip]
     pub(crate) fn rows(&self, retire: &str) -> RowHooks {
         let retire = format!("{}{retire}", pick(self.change, "controlDrop(node);"));
-        let mut hooks = RowHooks { retire, ..RowHooks::default() };
+        let mut hooks = RowHooks { retire, retired_events: self.retired_events, ..RowHooks::default() };
         if !self.selected {
             return hooks;
         }

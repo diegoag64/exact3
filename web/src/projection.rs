@@ -31,7 +31,10 @@ pub(crate) fn escape(text: &str) -> String {
 pub(crate) struct Page {
     pub html: String,
     pub root_mode: String,
+    pub scheme_head: String,
     pub activation: String,
+    pub activation_view: Option<std::ops::Range<usize>>,
+    pub region_edits: Vec<crate::regions::Edit>,
     pub request_head: crate::routes::requests::Launch,
     pub shape_data: String,
     pub control_needs: crate::control::Needs,
@@ -46,6 +49,17 @@ pub(crate) struct Page {
     pub elements: BTreeMap<String, Range>,
     pub region_links: Vec<String>,
     active: crate::active::Active,
+}
+
+impl Page {
+    pub(crate) fn shift_activation_view(&mut self, prefix: usize) {
+        if let Some(view) = &mut self.activation_view {
+            *view = view.start + prefix..view.end + prefix;
+        }
+        for edit in &mut self.region_edits {
+            edit.shift(0, prefix);
+        }
+    }
 }
 
 pub(crate) fn record_region_link(links: &mut Vec<String>, href: &str) {
@@ -243,6 +257,7 @@ pub(crate) fn project(
     let mut page = Page {
         head: runner.head(),
         root_mode: crate::window_mode::initial(plan, runner),
+        scheme_head: crate::commands::scheme_head(census.scheme_cookie.as_ref()),
         ..Page::default()
     };
     census.layout_defaults = styles::LayoutDefaults::default();
@@ -340,20 +355,21 @@ pub(crate) fn project(
         }
         page.root_height |= context.census.root_height;
         page.paired_shadow |= context.census.paired_shadow;
-        page.activation = crate::head::wire(
-            plan,
-            page.activation,
-            context.census,
-            page.control_hooks.is_none(),
-        )
-        .map_err(unsupported)?;
         if context.census.refusals.is_empty() {
             page.activation =
                 crate::viewport_list::finish(plan, std::mem::take(&mut page.activation))
                     .map_err(unsupported)?;
             crate::control::activate(plan, &mut page).map_err(unsupported)?;
-            nodes::runtime(plan, &mut page.activation, context.census.development)
+            let before = page.activation.len();
+            let prefix = nodes::runtime(plan, &mut page.activation, context.census.development)
                 .map_err(unsupported)?;
+            page.shift_activation_view(prefix);
+            if let Some(view) = &page.activation_view {
+                let suffix = page.activation.len() - before - prefix;
+                for edit in &mut page.region_edits {
+                    edit.shift(view.end, suffix);
+                }
+            }
             if plan.facts.development && crate::resource::sources::platforms(plan) {
                 page.activation = crate::turn_work::rows(&page.activation).map_err(unsupported)?;
             }

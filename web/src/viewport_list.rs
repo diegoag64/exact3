@@ -125,7 +125,7 @@ pub(crate) fn retained(plan: &Plan) -> Checked<String> {
         "  if(row.group)return {...row,children:refresh(row.children)};\n  const site=row.attrs",
     )
 }
-pub(crate) fn preserve(plan: &Plan, source: String) -> Checked<String> {
+pub(crate) fn preserve(plan: &Plan, source: String, retire_events: &str) -> Checked<String> {
     if !crate::resource::sources::platforms(plan) {
         return Ok(source);
     }
@@ -144,7 +144,7 @@ pub(crate) fn preserve(plan: &Plan, source: String) -> Checked<String> {
     } else {
         ""
     };
-    crate::active::events::replace_once(&source,anchor,&format!("{count}const wanted=new Set({keys});for(const [key,node]of old)if(!wanted.has(key)){{node.remove();old.delete(key);}}{anchor}"))
+    crate::active::events::replace_once(&source,anchor,&format!("{count}const wanted=new Set({keys});for(const [key,node]of old)if(!wanted.has(key)){{{retire_events}node.remove();old.delete(key);}}{anchor}"))
 }
 const ADOPT: (&str, &str) = (
     "function adopt(parent,rows){if(parent.children.length!==rows.length)return;rows.forEach((row,i)=>{const node=parent.children[i];",
@@ -193,7 +193,7 @@ mod tests {
             }
         }
         let generated = dom(&plan, source.clone()).unwrap();
-        assert!(preserve(&plan, generated.clone()).is_ok());
+        assert!(preserve(&plan, generated.clone(), "").is_ok());
         for value in [
             String::new(),
             "let cursor=viewportCursor(parent,parent.firstChild);".repeat(2),
@@ -203,7 +203,8 @@ mod tests {
                 generated.replace(
                     "let cursor=viewportCursor(parent,parent.firstChild);",
                     &value
-                )
+                ),
+                ""
             )
             .is_err());
         }

@@ -118,7 +118,7 @@ pub(crate) const fn function(f: Stdlib) -> Disposition {
         F::FormatTime => Lowered("$time({0},{1},{2})"),
         F::FormatDate | F::FormatNumber | F::FormatDecimal | F::FormatDay | F::CalendarDiff => Refused(INTL),
         F::T => Refused("the plan's localized strings are not carried to the page"),
-        F::PerformanceNow => Refused("the runner's monotonic clock; the page carries no clock"),
+        F::PerformanceNow => Elsewhere("the elapsed time sampled once for an admitted timer action"),
         F::Frame | F::Measure | F::RangeFrame | F::ElementFromPoint | F::ElementsFromPoint | F::QuerySelectorAll => Refused(GEOMETRY),
         F::SharedFiles => Refused("a received share's files, which the web host does not receive"),
     }
@@ -215,12 +215,16 @@ pub(crate) fn script(
     mut script: String,
     has_equality: bool,
     has_url_prelude: bool,
+    census: &crate::census::Census,
 ) -> Checked<String> {
-    let mut definitions = plan
-        .facts
-        .expr_helpers
-        .get()
-        .definitions(plan.facts.development, has_equality)?;
+    let mut definitions = crate::head::helper(plan, census);
+    definitions.push_str(
+        &plan
+            .facts
+            .expr_helpers
+            .get()
+            .definitions(plan.facts.development, has_equality)?,
+    );
     definitions.push_str(crate::routes::encoder(plan, has_url_prelude));
     script.insert_str(SCRIPT_START.len(), &definitions);
     Ok(script)
@@ -257,6 +261,8 @@ type Frame = (Option<String>, Option<String>, bool, Option<u32>);
 #[derive(Clone, Default)]
 pub(crate) struct Scope {
     pub turns: bool,
+    pub(crate) timer_clock: bool,
+    pub(crate) root_background: bool,
     pub(crate) flat: bool,
     pub(crate) instances: bool,
     pub alternatives: bool,
@@ -325,6 +331,8 @@ impl Scope {
             frames: frames.to_vec(),
             shift: self.shift + (self.frames.len() - frames.len()) as u32,
             turns: self.turns,
+            timer_clock: false,
+            root_background: self.root_background,
             alternatives: self.alternatives,
             finite_items: self.finite_items,
             startup: self.startup,
@@ -395,6 +403,7 @@ struct Entry {
     choice: Option<Box<(String, Entry, Entry)>>,
     binding: Option<(String, usize)>,
     projection: Option<(String, u32)>,
+    slot: Option<u32>,
 }
 
 fn entry(js: String, scalar: bool) -> Entry {
@@ -421,6 +430,7 @@ fn known(v: Value) -> Option<Entry> {
         choice: None,
         binding: None,
         projection: None,
+        slot: None,
     })
 }
 
@@ -733,11 +743,22 @@ fn lower_checked(
                     ));
                     None
                 }
-                Opcode::Unwrap => Some(Entry {
-                    value: None,
-                    option: false,
-                    ..pop(&mut stack)?
-                }),
+                Opcode::Unwrap => {
+                    let mut value = pop(&mut stack)?;
+                    value.option = false;
+                    value.value = if scope.root_background {
+                        value
+                            .slot
+                            .map(|id| crate::option_color::payload(plan, id))
+                            .transpose()?
+                            .flatten()
+                            .map(Value::str)
+                    } else {
+                        None
+                    };
+                    value.slot = None;
+                    Some(value)
+                }
                 Opcode::Pop => pop(&mut stack).map(|_| None)?,
                 Opcode::Jump => {
                     let (condition, saved, saved_stack, prefix, base) =
@@ -779,6 +800,7 @@ fn lower_checked(
                     let option = typed(plan.slots.get(id as usize).map(|s| s.ty));
                     Some(Entry {
                         option,
+                        slot: Some(id),
                         ..entry(scope.slot(plan, id, state()?), false)
                     })
                 }
@@ -975,6 +997,9 @@ fn lower_checked(
                         ..entry(format!("{}[{id}]", record.js), false)
                     })
                 }
+                Opcode::Call if scope.timer_clock && id == Stdlib::PerformanceNow as u32 => {
+                    Some(entry("$clockAt".into(), true))
+                }
                 Opcode::Call if scope.startup && id == Stdlib::Top as u32 => {
                     if pop(&mut stack)?.startup_record != Some(StartupRecord::Router) {
                         return Err("Startup top needs the declared router".into());
@@ -1166,7 +1191,7 @@ fn call(plan: &Plan, stack: &mut Vec<Entry>, id: u32, traps: &mut bool) -> Check
                 ..entry(print(form, &args), !option && !lists.contains(&f))
             })
         }
-        Disposition::Elsewhere(_) if plan.router.is_some() => {
+        Disposition::Elsewhere(_) if plan.router.is_some() && f != Stdlib::PerformanceNow => {
             let mut args = args.into_iter().map(|a| a.js).collect();
             Ok(entry(crate::routes::call(plan, f, &mut args)?, false))
         }

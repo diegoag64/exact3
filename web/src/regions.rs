@@ -8,9 +8,114 @@ use std::collections::{BTreeMap, BTreeSet};
 mod scalar;
 
 type Files = BTreeMap<String, Vec<u8>>;
-fn hook(source: &str, from: &str, to: &str) -> Result<String, String> {
-    active::events::replace_once(source, from, to)
+pub(crate) struct Document {
+    pub activation: std::ops::Range<usize>,
+    pub view: std::ops::Range<usize>,
+    pub edits: Vec<Edit>,
 }
+
+pub(crate) struct Edit {
+    range: std::ops::Range<usize>,
+    source: String,
+    body: Option<String>,
+}
+
+impl Edit {
+    pub(crate) fn at(start: usize, source: &str, body: Option<String>) -> Self {
+        Self {
+            range: start..start + source.len(),
+            source: source.into(),
+            body,
+        }
+    }
+
+    pub(crate) fn template(
+        start: usize,
+        template: &str,
+        source: &str,
+        body: &str,
+    ) -> Result<Self, String> {
+        let mut matches = template.match_indices(source);
+        let (offset, _) = matches
+            .next()
+            .filter(|_| matches.next().is_none())
+            .ok_or_else(|| format!("Continuation template needs one {source:?} point"))?;
+        Ok(Self::at(start + offset, source, Some(body.into())))
+    }
+
+    pub(crate) fn navigation(start: usize, template: &str) -> Result<Self, String> {
+        Self::template(
+            start,
+            template,
+            "routeInput(destination,owner);",
+            "return regionInput(destination,owner,event.signal);",
+        )
+    }
+
+    pub(crate) fn shift(&mut self, start: usize, bytes: usize) {
+        if self.range.start >= start {
+            self.range.start += bytes;
+            self.range.end += bytes;
+        }
+    }
+}
+
+fn continuation(
+    script: &str,
+    document: &Document,
+    view: &str,
+    live: &str,
+) -> Result<String, String> {
+    let end = script
+        .strip_suffix("})();</script>")
+        .ok_or("Continuation activation end")?
+        .len();
+    let mut at = crate::expr::SCRIPT_START.len();
+    if !script.starts_with(crate::expr::SCRIPT_START) {
+        return Err("Continuation activation opening".into());
+    }
+    let mut edits = document.edits.iter().collect::<Vec<_>>();
+    let start = document
+        .view
+        .start
+        .checked_sub("const view=".len())
+        .ok_or("Continuation view start")?;
+    let definition = script
+        .get(start..document.view.end)
+        .filter(|text| text.starts_with("const view="))
+        .ok_or("Continuation view definition")?;
+    let view = Edit::at(start, definition, Some(view.into()));
+    edits.push(&view);
+    edits.sort_by_key(|edit| edit.range.start);
+    let mut js = "(function(r,regionState,destination,regionInitial){".to_string();
+    for edit in edits {
+        if script.get(edit.range.clone()) != Some(edit.source.as_str())
+            || edit.range.start < at
+            || edit.range.end > end
+        {
+            return Err("Continuation edit is outside its emitted part".into());
+        }
+        js.push_str(&script[at..edit.range.start]);
+        match &edit.body {
+            Some(body) => js.push_str(body),
+            None => {
+                // Capture the outgoing focus before the first patch adopts the routed copy.
+                js.push_str(live);
+                js.push_str(concat!(
+                    "regionViews.set(routeURL(regionState.entry).row.name,eval(regionInitial[1]));",
+                    "regionViews.set(routeURL(destination).row.name,eval(regionInitial[0]));",
+                    "prepared=view();published=nav;routeCapture();patch(r,prepared);stamp();",
+                    "const regionActivate=()=>{traversing='link';try{routeInput(destination,r.querySelector('[data-route-navigate]'));}finally{traversing=false;}};",
+                ));
+            }
+        }
+        at = edit.range.end;
+    }
+    js.push_str(&script[at..end]);
+    js.push_str("return regionActivate;})");
+    Ok(js)
+}
+
 fn chunk(files: &mut Files, source: &str) -> String {
     let path = format!("regions/{:x}.js", Sha256::digest(source.as_bytes()));
     files.insert(path.clone(), source.as_bytes().to_vec());
@@ -32,7 +137,7 @@ pub(crate) fn eligible(plan: &Plan) -> bool {
     plan.router.is_some()
         && plan.resources.is_empty()
         && plan.mutations.is_empty()
-        && !crate::commands::enabled(plan)
+        && !crate::commands::browser(plan)
         && !crate::window_mode::enabled(plan)
         && plan.slots.iter().all(|s| s.owner.is_none() && !s.persist)
         && plan.slots.iter().enumerate().all(|(i, s)| {
@@ -93,32 +198,24 @@ pub(crate) fn split(
     plan: &Plan,
     documents: &[(String, String)],
     links: &BTreeMap<String, Vec<String>>,
+    scripts: &BTreeMap<String, Document>,
     files: &mut Files,
     census: &mut Census,
 ) -> Result<Vec<String>, String> {
     let mut shells = Vec::new();
-    let Some(source) = documents
+    let Some((filename, document)) = documents
         .iter()
-        .filter_map(|(_, file)| files.get(file))
-        .filter_map(|b| std::str::from_utf8(b).ok())
-        .find(|s| s.contains("const sourceNames="))
+        .find_map(|(_, filename)| scripts.get(filename).map(|document| (filename, document)))
     else {
         return Ok(shells);
     };
+    let source = std::str::from_utf8(&files[filename]).map_err(|e| e.to_string())?;
     let script = source
-        .split_once("<script>")
-        .ok_or("region script opening")?
-        .1
-        .split_once("</script>")
-        .ok_or("region script closing")?
-        .0
-        .to_owned();
-    let (head, rest) = script
-        .split_once("const view=")
-        .ok_or("region view opening")?;
-    let (full_view, tail) = rest
-        .split_once(";const sourceNames=")
-        .ok_or("region view closing")?;
+        .get(document.activation.clone())
+        .ok_or("Document activation range")?;
+    let full_view = script
+        .get(document.view.clone())
+        .ok_or("Document view range")?;
     let mut region_files = Files::new();
     let mut templates = BTreeMap::new();
     let mut selections = BTreeMap::new();
@@ -149,19 +246,13 @@ pub(crate) fn split(
         let mut local = Census::default();
         local.member_tables = Some(String::new());
         local.mixed = true;
+        local.scheme_cookie = census.scheme_cookie.clone();
         let mut page = projection::Page::default();
         crate::routes::script(&selected_plan, &mut page, &mut local)?;
         if !local.refusals.is_empty() {
             return Err(format!("Route {name} region: {:?}", local.refusals));
         }
-        let view = page
-            .activation
-            .split_once("const view=")
-            .ok_or("selected route view")?
-            .1
-            .split_once(";const sourceNames=")
-            .ok_or("selected route view end")?
-            .0;
+        let view = &page.activation[page.activation_view.ok_or("selected route view")?];
         let helpers = page.view_helpers.definitions(false, false)?;
         let tables = local.member_tables.as_deref().unwrap_or_default();
         let view = format!("(()=>{{{tables}{helpers}return ({view});}})()");
@@ -179,23 +270,7 @@ pub(crate) fn split(
     } else {
         "()=>{const name=routeTop()[1];if(!regionViews.has(name))throw Error('Region not loaded: '+name);return regionViews.get(name)();}".into()
     };
-    let shared = format!("{head}{load}const view={view};const sourceNames={tail}");
-    let shared = hook(
-        &shared,
-        "routeInput(destination,owner);",
-        "return regionInput(destination,owner,event.signal);",
-    )?;
-    let shared = if shared.contains("document.currentScript.remove();") {
-        hook(&shared, "document.currentScript.remove();", "")?
-    } else {
-        shared
-    };
-    let body = shared
-        .strip_prefix("(()=>{")
-        .and_then(|s| s.strip_suffix("})();"))
-        .ok_or("region session wrapper")?;
-    let body = hook(body, "const r=document.currentScript.parentElement;", "")?;
-    let mut shared = format!("(function(r,regionState,destination,regionInitial){{{body}}})");
+    let view = format!("{load}const view={view}");
     let slots = resource::slots(plan);
     let excluded = if crate::routes::visit_state(plan) {
         crate::visit_writes::indices(plan, slots, &census.visit_excluded)?
@@ -203,44 +278,11 @@ pub(crate) fn split(
         Vec::new()
     };
     let mut live = String::new();
-    for (index, id) in slots.iter().enumerate() {
-        let handoff = format!("regionState.slots[{index}]");
-        if excluded.binary_search(&index).is_ok() {
-            // The visit snapshot must still see the declaration. Apply the live
-            // edit after that snapshot and before the continuation's first view.
-            live.push_str(&format!("s{index}={handoff}??s{index};"));
-        } else {
-            let init = resource::sources::initial(plan, *id, census);
-            shared = hook(
-                &shared,
-                &format!("let s{index}={init};"),
-                &format!("let s{index}=Object.hasOwn(regionState.slots,{index})?{handoff}:{init};"),
-            )?;
-        }
+    for index in excluded {
+        // The visit snapshot must still see the declaration.
+        live.push_str(&format!("s{index}=regionState.slots[{index}]??s{index};"));
     }
-    let shared = hook(
-        &shared,
-        "routeURL(location.pathname+location.search+location.hash,true)",
-        "routeURL(regionState.entry||location.pathname+location.search+location.hash,true)",
-    )?;
-    // The first patch can replace the focused cold element with its routed copy.
-    let handoff = concat!(
-        "regionViews.set(routeURL(regionState.entry).row.name,eval(regionInitial[1]));",
-        "regionViews.set(routeURL(destination).row.name,eval(regionInitial[0]));",
-        "prepared=view();published=nav;routeCapture();patch(r,prepared);stamp();",
-        "const regionActivate=()=>{traversing='link';try{routeInput(destination,r.querySelector('[data-route-navigate]'));}finally{traversing=false;}};",
-    );
-    let continuation = hook(
-        &shared,
-        "adopt(r,view());turn(()=>{});",
-        &format!("{live}{handoff}"),
-    )?;
-    let continuation = format!(
-        "{}return regionActivate;}})",
-        continuation
-            .strip_suffix("})")
-            .ok_or("region continuation return")?
-    );
+    let continuation = continuation(script, document, &view, &live)?;
     let kernel = chunk(&mut region_files, &continuation);
     let rows = plan
         .routes
@@ -261,11 +303,12 @@ pub(crate) fn split(
     let fallback = plan.routes.iter().any(|route| route.notfound);
     let mut loaded = false;
     for (url, file) in documents {
-        let original = String::from_utf8(files[file].clone()).map_err(|e| e.to_string())?;
-        let Some((before, rest)) = original.split_once("<script>") else {
+        let Some(document) = scripts.get(file) else {
             continue;
         };
-        let (_, after) = rest.split_once("</script>").ok_or("cold script end")?;
+        let original = String::from_utf8(files[file].clone()).map_err(|e| e.to_string())?;
+        let before = &original[..document.activation.start];
+        let after = &original[document.activation.end..];
         let runner = projection::boot(exact_plan::Plan::clone(plan), url).map_err(|d| d.message)?;
         let Value::Record(fields) = top(plan, &runner)? else {
             return Err("region entry".into());
@@ -306,8 +349,9 @@ pub(crate) fn split(
         let script = match cold {
             Some(js) if js.is_empty() => String::new(),
             Some(js) => {
+                let origin = crate::admission::clock::cold_origin(&selected_plan, &timers);
                 let loader = loader(&kernel, manifest, press, fallback)?;
-                format!("<script>(()=>{{const r=document.currentScript.parentElement,regionState={{slots:[],entry:location.pathname+location.search}};{js}{loader}}})();</script>")
+                format!("<script>(()=>{{const r=document.currentScript.parentElement,regionState={{slots:[],entry:location.pathname+location.search}};{origin}{js}{loader}}})();</script>")
             }
             None => dynamic(
                 &selected_plan,
@@ -317,6 +361,7 @@ pub(crate) fn split(
                 &kernel,
                 manifest,
                 &census.title,
+                census.scheme_cookie.as_ref(),
                 press,
                 fallback,
             )?,
@@ -341,6 +386,7 @@ pub(crate) fn split(
                 &kernel,
                 manifest,
                 &census.title,
+                census.scheme_cookie.as_ref(),
                 press,
                 fallback,
             )?;
@@ -711,6 +757,7 @@ fn dynamic(
     kernel: &str,
     manifest: &str,
     title: &str,
+    scheme_cookie: Option<&crate::commands::SchemeCookie>,
     press: bool,
     fallback: bool,
 ) -> Result<String, String> {
@@ -722,7 +769,7 @@ fn dynamic(
         .facts
         .authored_tab_keys
         .clone_from(&plan.facts.authored_tab_keys);
-    let prelude = if dynamic_url {
+    let mut prelude = if dynamic_url {
         format!("{}const d=routeURL(location.pathname+location.search,true);const routeTop=()=>[0,d.row.name,d.url,'',paramNames.map(n=>d.params[n]||''),''];let nav;", crate::routes::prelude(plan, false))
     } else {
         let mut entry = String::new();
@@ -730,6 +777,7 @@ fn dynamic(
         let entry = entry.replace('<', "\\u003c");
         format!("const routeEntry={entry};routeEntry[2]=location.pathname+location.search;const routeTop=()=>routeEntry;let nav;")
     };
+    prelude.push_str(crate::admission::clock::cold_origin(plan, timers));
     cold_plan.facts.cold_region = Some(crate::plan::ColdRegion {
         prelude,
         has_url: dynamic_url,
@@ -757,14 +805,9 @@ fn dynamic(
     cold_plan.facts.cold_region.as_mut().unwrap().slots = reached.into_iter().collect();
     let mut local = Census::default();
     local.title = title.to_string();
+    local.scheme_cookie = scheme_cookie.cloned();
     let mut page = projection::Page::default();
     crate::routes::script(&cold_plan, &mut page, &mut local)?;
-    page.activation = crate::head::wire(
-        &cold_plan,
-        page.activation,
-        &local,
-        page.control_hooks.is_none(),
-    )?;
     crate::control::activate(&cold_plan, &mut page)?;
     projection::nodes::runtime(&cold_plan, &mut page.activation, false)?;
     let body = page
@@ -880,6 +923,18 @@ fn node_codes(plan: &Plan, cold: bool) -> Vec<Code> {
             .flat_map(|r| [r.subject, r.key]),
     );
     codes
+}
+
+#[test]
+fn seeded_continuation_template_refuses_missing_or_duplicate_points() {
+    let point = "routeInput(destination,owner);";
+    assert!(Edit::template(0, point, point, "elsewhere();").is_ok());
+    for seed in [String::new(), point.repeat(2)] {
+        let error = Edit::template(0, &seed, point, "elsewhere();")
+            .err()
+            .unwrap();
+        assert!(error.contains(point));
+    }
 }
 
 #[test]

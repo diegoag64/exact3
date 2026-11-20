@@ -1,0 +1,12 @@
+{
+  "name": "Caltrain Home",
+  "short_name": "Caltrain",
+  "id": "com.exact.caltrain.home",
+  "start_url": "/",
+  "display": "standalone",
+  "theme_color": "#1e3a5f",
+  "background_color": "#ffffff",
+  "icons": [{"src": "assets/caltrain.png", "sizes": "320x120", "type": "image/png"}],
+  "app": {"id": "com.exact.caltrain.home", "name": "Caltrain Home", "origin": "https://caltrain.example"},
+  "rust": {"module": {"package": "caltrain-home-logic"}}
+}

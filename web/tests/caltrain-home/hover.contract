@@ -1,0 +1,16 @@
+component App
+  state count = 0
+  state hot = ""
+  action moved(id: string, over: bool)
+    count = count + 1
+    hot = over ? id : ""
+  view
+    column
+      button hover=moved("first") testId="first"
+        text "First"
+      button hover=moved("second") testId="second"
+        text "Second"
+      text count.toString() testId="count"
+      text hot testId="hot"
+      for i in range(8) key=i
+        text "Retained" testId="retained"

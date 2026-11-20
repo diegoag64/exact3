@@ -26,6 +26,7 @@ pub(crate) mod mode;
 pub(crate) mod mutation;
 pub(crate) mod native_route;
 pub(crate) mod number_rows;
+mod option_color;
 pub(crate) mod output;
 pub(crate) mod plan;
 pub(crate) mod projection;
@@ -387,6 +388,17 @@ fn prepare_inner(
     };
     let mut plan = plan::Plan::new(&compiled);
     plan.facts.development = options.development;
+    if commands::selected(&plan).scheme {
+        let id = manifest["app"]["id"]
+            .as_str()
+            .ok_or_else(|| refusal(INPUT, "setScheme needs an app id", "Set app.id in app.json"))?;
+        let digest = Sha256::digest(id.as_bytes());
+        census.scheme_cookie = Some(commands::SchemeCookie {
+            name: format!("exact-scheme-{digest:x}"),
+            path: commands::scheme_path(&plan)
+                .map_err(|why| refusal(INPUT, why, "Choose a cookie-safe app base path"))?,
+        });
+    }
     let assets = assets::collect(&plan, &app).map_err(|why| {
         refusal(
             INPUT,
@@ -515,6 +527,7 @@ fn prepare_inner(
     let mut control_needs = BTreeMap::new();
     let mut readonly_sites = std::collections::BTreeSet::new();
     let mut region_links = BTreeMap::new();
+    let mut region_scripts = BTreeMap::new();
     for (url, file) in &routes {
         census.mode_css.clear();
         census.defer_cover = !routed || split_regions;
@@ -691,6 +704,18 @@ fn prepare_inner(
         if !page.region_links.is_empty() {
             region_links.insert(file.clone(), page.region_links);
         }
+        if census.split_regions {
+            if let Some(view) = page.activation_view {
+                region_scripts.insert(
+                    file.clone(),
+                    regions::Document {
+                        activation: html.len() - page.activation.len()..html.len(),
+                        view,
+                        edits: page.region_edits,
+                    },
+                );
+            }
+        }
         document_files.insert(file.clone());
         files.insert(file.clone(), html.into_bytes());
     }
@@ -715,14 +740,21 @@ fn prepare_inner(
         }
     }
     if census.split_regions {
-        let shells =
-            regions::split(&plan, &routes, &region_links, &mut files, census).map_err(|why| {
-                refusal(
-                    diagnostic::STATIC,
-                    why,
-                    "Restore the region emission boundary",
-                )
-            })?;
+        let shells = regions::split(
+            &plan,
+            &routes,
+            &region_links,
+            &region_scripts,
+            &mut files,
+            census,
+        )
+        .map_err(|why| {
+            refusal(
+                diagnostic::STATIC,
+                why,
+                "Restore the region emission boundary",
+            )
+        })?;
         if all_tabs.enabled {
             tabs_by_document.extend(
                 shells

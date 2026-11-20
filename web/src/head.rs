@@ -15,51 +15,31 @@ pub(crate) fn enabled(plan: &Plan) -> bool {
         .iter()
         .any(|n| n.node_type == exact_kernel::NodeType::Head as u8)
 }
-pub(crate) fn wire(
-    plan: &Plan,
-    html: String,
-    census: &crate::census::Census,
-    patch_row: bool,
-) -> Result<String, String> {
-    if !enabled(plan) || census.fragment.is_some() {
-        return Ok(html);
+pub(crate) fn helper(plan: &Plan, census: &crate::census::Census) -> String {
+    if patch_end(plan, census).is_empty() {
+        return String::new();
     }
-    let html = if patch_row {
-        patch(
-            plan,
-            html,
-            census,
-            "for(const node of old.values())node.remove();",
-        )?
-    } else {
-        html
-    };
-    let helper = format!(
+    format!(
         "const headDefault={};{}",
         crate::resource::quote(&census.title),
         include_str!("head.js")
-    );
-    crate::active::events::replace_once(
-        &html,
-        "<script>(()=>{",
-        &format!("<script>(()=>{{{helper}"),
     )
 }
 
-pub(crate) fn patch(
-    plan: &Plan,
-    dom: String,
-    census: &crate::census::Census,
-    removal: &str,
-) -> Result<String, String> {
-    if !enabled(plan) || census.fragment.is_some() {
-        return Ok(dom);
+pub(crate) fn patch_end(plan: &Plan, census: &crate::census::Census) -> &'static str {
+    if enabled(plan) && census.fragment.is_none() {
+        "if(parent===r)documentHead();"
+    } else {
+        ""
     }
-    crate::active::events::replace_once(
-        &dom,
-        &format!("{removal}}}"),
-        &format!("{removal}if(parent===r)documentHead();}}"),
-    )
+}
+
+pub(crate) fn simple_patch(
+    plan: &Plan,
+    template: &str,
+    census: &crate::census::Census,
+) -> Result<String, String> {
+    crate::active::events::replace_once(template, "/*head.patch-end*/", patch_end(plan, census))
 }
 fn query_independent(plan: &Plan) -> bool {
     if !plan.resources.is_empty() || !plan.mutations.is_empty() {
@@ -209,15 +189,17 @@ mod tests {
         .unwrap();
         let plan = crate::plan::Plan::new(&plan);
         let census = crate::census::Census::default();
-        let source = "<script>(()=>{for(const node of old.values())node.remove();}";
-        assert!(wire(&plan, source.into(), &census, true).is_ok());
-        for anchor in [
-            "<script>(()=>{",
-            "for(const node of old.values())node.remove();}",
-        ] {
-            for replacement in [String::new(), anchor.repeat(2)] {
-                assert!(wire(&plan, source.replace(anchor, &replacement), &census, true).is_err());
-            }
+        let anchor = "/*head.patch-end*/";
+        let template = crate::resource::RUNTIME;
+        assert!(simple_patch(&plan, template, &census)
+            .unwrap()
+            .contains("if(parent===r)documentHead();"));
+        for replacement in [String::new(), anchor.repeat(2)] {
+            assert!(
+                simple_patch(&plan, &template.replace(anchor, &replacement), &census)
+                    .unwrap_err()
+                    .contains(anchor)
+            );
         }
     }
 }

@@ -36,6 +36,11 @@ pub(crate) fn admit(
     }
     let requirements = [
         (
+            (snapshot || census.fragment.is_some()) && crate::commands::selected(plan).scheme,
+            "setScheme on a live standalone document",
+            None,
+        ),
+        (
             live && plan.resources.iter().any(|r| {
                 !crate::resource::sources::platform(plan, r)
                     && !plan.fetches.iter().any(|f| {

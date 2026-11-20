@@ -52,6 +52,12 @@ pub(super) fn script(
                 return Ok(None);
             }
             let action = plan.action(h.action);
+            if crate::active::walk(plan, vec![action.body])
+                .iter()
+                .any(|op| op.op == Opcode::Command)
+            {
+                return Ok(None);
+            }
             written.extend(active::access(plan, action.body, Opcode::StoreSlot));
             handlers.push((site, action.body));
         }

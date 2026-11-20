@@ -1017,12 +1017,6 @@ fn viewport_comparison(
     Ok(format!("{input}{op}{constant}"))
 }
 
-pub(crate) fn routed_platforms(plan: &Plan, script: String) -> Checked<String> {
-    if !platforms(plan) {
-        return Ok(script);
-    }
-    crate::active::events::replace_once(&script,"function routeGates(){for(const [index,row]of resources.entries()){","function routeGates(){platformReplay();for(const [index,row]of resources.entries()){if(row.platform){platformGate(row,forced.has(index));continue;}")
-}
 fn platform_wire(plan: &Plan, mut runtime: String) -> Checked<String> {
     if !platforms(plan) {
         return Ok(runtime);
@@ -1189,18 +1183,6 @@ mod viewport_tests {
         assert!(guarded.ends_with(content));
         let seed = paint_guard(&plan, content.into(), false, None).unwrap_err();
         assert!(seed.contains("publish a standalone document"));
-    }
-    #[test]
-    fn seeded_viewport_routed_gate_requires_its_anchor() {
-        let compiled =
-            contract::compile(include_str!("../tests/fixtures/viewport/data.contract")).unwrap();
-        let plan = Plan::new(&compiled);
-        let runtime = crate::routes::session(&plan, false, &[]).unwrap();
-        assert!(routed_platforms(&plan, runtime.clone()).is_ok());
-        let anchor = "function routeGates(){for(const [index,row]of resources.entries()){";
-        for replacement in [String::new(), anchor.repeat(2)] {
-            assert!(routed_platforms(&plan, runtime.replace(anchor, &replacement)).is_err());
-        }
     }
     #[test]
     fn viewport_mixed_reads_retain_comparisons_and_exclude_unread_fields() {

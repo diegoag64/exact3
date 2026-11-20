@@ -365,7 +365,9 @@ fn navigation_helpers(plan: &Plan, scroll: bool) -> Result<String, String> {
         &[
             (
                 "/*action*/",
-                if authored {
+                if authored && crate::active::events::hover(plan) {
+                    "if(owner){if(!owner._retired)owner._navigateRun({location:raw,stopPropagation(){}});return;}"
+                } else if authored {
                     "if(owner){owner._navigateRun({location:raw,stopPropagation(){}});return;}"
                 } else {
                     ""
@@ -706,10 +708,12 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
         if input(plan) && plan.facts.cold_region.is_none() {
             let end = "})();</script>";
             let body = script.strip_suffix(end).ok_or("route script wrapper")?;
-            script = format!(
-                "{body}{}{end}",
-                navigation_helpers(&selected, !scroll_kinds(plan).is_empty())?
-            );
+            let helpers = navigation_helpers(&selected, !scroll_kinds(plan).is_empty())?;
+            if census.split_regions {
+                page.region_edits
+                    .push(crate::regions::Edit::navigation(body.len(), &helpers)?);
+            }
+            script = format!("{body}{helpers}{end}");
         }
         page.activation = script;
         return Ok(());
@@ -742,6 +746,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
         .unwrap()
         .0;
     let runtime = format!("{helper}{runtime}").replace("node.onclick=row.press||null;", "");
+    let runtime = crate::head::simple_patch(plan, &runtime, census)?;
     js.push_str(&crate::resource::each_runtime(plan, &runtime, false)?);
     let view = crate::resource::children(plan, None, None, census)?;
     js.push_str(crate::expr::finite_helper(plan));
@@ -751,7 +756,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
     js.push_str("const view=()=>");
     js.push_str(&view);
     js.push_str(";patch(r,view());addEventListener('hashchange',()=>{nav[5]=location.hash.slice(1);patch(r,view());});})();</script>");
-    page.activation = crate::expr::script(plan, js, false, true)?;
+    page.activation = crate::expr::script(plan, js, false, true, census)?;
     Ok(())
 }
 pub(crate) fn call(
@@ -992,6 +997,8 @@ pub(crate) fn session(plan: &Plan, dev: bool, excluded: &[usize]) -> Result<Stri
         crate::route_scroll::enabled(plan),
         include_str!("route-focus.js"),
     )?;
+    let viewport = crate::resource::sources::platforms(plan);
+    let source = select_template(&source, "platform-gates", viewport);
     let source = select_template(&source, "tab-focus", plan.routes.iter().any(|r| r.tab));
     let source = select_template(&source, "path-params", path_params);
     let source = select_template(&source, "ancestor", captured_parent || captured_root);

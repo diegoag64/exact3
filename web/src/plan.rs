@@ -26,6 +26,7 @@ pub(crate) struct Facts {
     pub(crate) expr_finite: Cell<bool>,
     pub(crate) flat_view: Cell<bool>,
     pub(crate) route_inputs: BTreeSet<usize>,
+    pub(crate) visit_restored_slots: RefCell<Vec<u32>>,
     pub(crate) view_each: Cell<bool>,
     pub(crate) member_collection: Cell<bool>,
     pub(crate) member_version: Cell<bool>,

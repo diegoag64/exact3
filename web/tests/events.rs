@@ -429,6 +429,16 @@ fn cases() -> serde_json::Value {
             .iter()
             .map(|h| format!("{:?}", h.event)),
     );
+    let hover = include_str!("caltrain-home/hover.contract");
+    actual.extend(
+        contract::compile(hover)
+            .unwrap()
+            .handlers
+            .iter()
+            .map(|h| format!("{:?}", h.event)),
+    );
+    let (_hover_site, hover_result) = build_source(hover);
+    assert_eq!(hover_result.exit_code, 0, "{:?}", hover_result.findings);
     let expected: std::collections::BTreeSet<_> = (0..85)
         .filter_map(E::from_wire)
         .filter(|kind| matches!(disposition(*kind), Disposition::Lowered(_)))

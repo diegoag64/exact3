@@ -135,3 +135,67 @@ fn seeded_app_data_utf16_visits_and_argument_refusal() {
 
 #[path = "app_data_publication_tests.rs"]
 mod publication;
+
+#[test]
+fn rust_bake_preserves_nested_record_answers_when_folding_resources() {
+    let source = r#"shape Departure
+  at: number
+  train: string
+shape Station
+  north: Departure[]
+  south: Departure[]
+  platform: option<number>
+
+component App
+  resource stations = timetable() as shape Station[]
+  derive firstStation = first(stations)
+  derive north = match firstStation { case some(s) => s.north, case none => [] }
+  view
+    column
+      for d in north key=d.train
+        text d.train testId="train"
+"#;
+    let compiled = contract::compile(source).unwrap();
+    let entry = rust_plan::Entry::new(&compiled).unwrap();
+    let answer = Value::list(vec![Value::record(vec![
+        Value::list(vec![Value::record(vec![
+            Value::Number(1000.0),
+            Value::str("Limited 202"),
+        ])]),
+        Value::list(vec![]),
+        Value::some(Value::Number(3.0)),
+    ])]);
+    let wrong = Value::list(vec![Value::record(vec![
+        Value::list(vec![Value::record(vec![
+            Value::str("Limited 202"),
+            Value::Number(1000.0),
+        ])]),
+        Value::list(vec![]),
+        Value::some(Value::Number(3.0)),
+    ])]);
+    let error = entry.evaluate(|_| Ok(wrong.clone())).unwrap_err();
+    assert_eq!(error.id, "web.rust-bake-type");
+    assert_eq!(error.source.as_deref(), Some("timetable"));
+
+    let baked = entry.evaluate(|_| Ok(answer.clone())).unwrap();
+    let folded = entry.fold(baked).unwrap();
+    assert!(folded.resources.is_empty());
+    let runner = Runner::boot(
+        folded,
+        (),
+        exact_kernel::Kernel::with_monospace(),
+        Default::default(),
+        "/",
+    )
+    .unwrap();
+    let node = runner.kernel().find_by_test_id("train")[0];
+    assert_eq!(
+        runner
+            .kernel()
+            .node_by_key(node)
+            .unwrap()
+            .props
+            .str(exact_kernel::PropId::Text),
+        Some("Limited 202")
+    );
+}

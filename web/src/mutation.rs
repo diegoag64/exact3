@@ -16,19 +16,20 @@ pub(crate) fn script(
     development: bool,
     authored: Option<&Plan>,
 ) -> Checked<()> {
-    let local = (!development || crate::window_mode::enabled(plan) && plan.axes.len() == 1)
+    let local = ((!development || crate::window_mode::enabled(plan) && plan.axes.len() == 1)
         && (crate::projection::nodes::controlled(plan)
             || plan.facts.live_shadow
             || crate::mode::retained(plan))
+        && !crate::commands::enabled(plan)
+        && plan.router.is_none_or(|router| {
+            plan.facts.live_shadow && !crate::routes::enabled(plan) && unread_router(plan, router)
+        })
+        || crate::commands::selected(plan).scheme && !crate::commands::browser(plan))
         && plan.fetches.is_empty()
         && plan.resources.is_empty()
         && plan.mutations.is_empty()
         && plan.timers.is_empty()
-        && plan.facts.cold_region.is_none()
-        && !crate::commands::enabled(plan)
-        && plan.router.is_none_or(|router| {
-            plan.facts.live_shadow && !crate::routes::enabled(plan) && unread_router(plan, router)
-        });
+        && plan.facts.cold_region.is_none();
     if !development
         && plan.router.is_some()
         && !crate::routes::stateful(plan)
@@ -84,8 +85,15 @@ pub(crate) fn script(
     }
     let emitted_start = census.emitted_handlers;
     let controls = crate::control::Hooks::for_plan(authored.unwrap_or(plan));
+    use crate::regions::Edit;
     let mut js = crate::expr::SCRIPT_START.to_owned();
-    js.push_str("const r=document.currentScript.parentElement;");
+    const ROOT: &str = "const r=document.currentScript.parentElement;";
+    const REMOVE: &str = "document.currentScript.remove();";
+    if census.split_regions {
+        page.region_edits
+            .push(Edit::at(js.len(), ROOT, Some(String::new())));
+    }
+    js.push_str(ROOT);
     let launch = !page.request_head.sources.is_empty();
     if launch {
         js.push_str(crate::routes::requests::ACTIVATE);
@@ -100,7 +108,11 @@ pub(crate) fn script(
         .shapes
         .get_or_init(|| crate::shapes::Shapes::select(plan, census));
     if crate::projection::nodes::controlled(plan) {
-        js.push_str("document.currentScript.remove();");
+        if census.split_regions {
+            page.region_edits
+                .push(Edit::at(js.len(), REMOVE, Some(String::new())));
+        }
+        js.push_str(REMOVE);
     }
     if development {
         js.push_str(if crate::resource::sources::platforms(plan) {
@@ -118,6 +130,16 @@ pub(crate) fn script(
     } else {
         Vec::new()
     };
+    if visit {
+        plan.facts.visit_restored_slots.replace(
+            reached
+                .iter()
+                .copied()
+                .enumerate()
+                .filter_map(|(index, slot)| excluded.binary_search(&index).is_err().then_some(slot))
+                .collect(),
+        );
+    }
     if let Some(cold) = &plan.facts.cold_region {
         js.push_str(&cold.prelude);
     }
@@ -129,12 +151,31 @@ pub(crate) fn script(
         } else {
             js.push_str(&crate::routes::prelude(plan, page.covered));
         }
-        js.push_str(&crate::routes::session(plan, development, &excluded)?);
+        let session = crate::routes::session(plan, development, &excluded)?;
+        if census.split_regions {
+            page.region_edits.push(Edit::template(
+                js.len(),
+                &session,
+                "routeURL(location.pathname+location.search+location.hash,true)",
+                "routeURL(regionState.entry||location.pathname+location.search+location.hash,true)",
+            )?);
+        }
+        js.push_str(&session);
     }
     for (i, id) in reached.iter().enumerate() {
         census.record(format!("slot {id}"), "script");
         let init = crate::resource::sources::initial(plan, *id, census);
-        js.push_str(&format!("let s{i}={init};"));
+        let declaration = format!("let s{i}={init};");
+        if census.split_regions && excluded.binary_search(&i).is_err() {
+            page.region_edits.push(Edit::at(
+                js.len(),
+                &declaration,
+                Some(format!(
+                    "let s{i}=Object.hasOwn(regionState.slots,{i})?regionState.slots[{i}]:{init};"
+                )),
+            ));
+        }
+        js.push_str(&declaration);
     }
     js.push_str(&crate::resource::sources::root_initializers(plan, census));
     let values = (0..reached.len())
@@ -263,8 +304,8 @@ pub(crate) fn script(
             launch,
             crate::resource::sources::extended(plan),
         )?
-    }
-    .replace(
+    };
+    let runtime = runtime.replace(
         "/*finite*/",
         if crate::resource::guarded(plan, None) {
             include_str!("finite.js")
@@ -273,10 +314,11 @@ pub(crate) fn script(
         },
     );
     let runtime = if routed {
-        route_turn(plan, runtime, visit)?
+        route_turn(plan, runtime, visit, local)?
     } else {
         runtime
     };
+    let runtime = runtime.replace("/*route.prepare*/", "");
     let window_pins = census.mode_children && crate::window_mode::managed_pins(plan);
     let runtime = crate::window_mode::turn(plan, runtime, window_pins)?;
     let runtime = crate::leaf_updates::turn(plan, runtime)?;
@@ -304,6 +346,16 @@ pub(crate) fn script(
     } else {
         runtime.replace("args.forEach(finite);", "")
     };
+    let retire = crate::active::events::hover(authored.unwrap_or(plan));
+    let kinds = if plan.facts.cold_region.is_some() {
+        crate::regions::handlers(plan)
+    } else {
+        crate::active::events::kinds(plan)
+    };
+    let hover = kinds.contains(&exact_plan::EventKind::Hover);
+    let blur = retire && kinds.contains(&exact_plan::EventKind::Blur);
+    let runtime = crate::active::events::retirement_turn(runtime, hover, blur)?;
+    let runtime = crate::commands::scheme_turn(plan, runtime, census.scheme_cookie.as_ref())?;
     let runtime = crate::number_rows::wire(plan, runtime, true)?;
     let runtime = crate::commands::wire(plan, runtime)?;
     let runtime = crate::admission::clock::wire(plan, runtime)?;
@@ -371,9 +423,6 @@ pub(crate) fn script(
         (true, false) => "if(row.pins)pinChildren(node,row);",
     };
     let cold = plan.facts.cold_region.is_some();
-    let retire = if window_pins { "dropPins(node);" } else { "" };
-    let row_hooks = controls.rows(retire);
-    let removal = row_hooks.remove();
     let inert = if crate::routes::joined(plan) {
         if controls.change {
             "if(node.inert!==!!row.inert){node.inert=!!row.inert;if(node.inert)controlInside(node,controlEnd);}"
@@ -386,11 +435,16 @@ pub(crate) fn script(
         ""
     };
     use crate::active::events;
-    let (kinds, multi) = if cold {
-        (crate::regions::handlers(plan), census.events_multiple)
+    let multi = if cold {
+        census.events_multiple
     } else {
-        (events::kinds(plan), events::multiple(plan))
+        events::multiple(plan)
     };
+    let retire_events = if retire { "retireEvents(node);" } else { "" };
+    let retire_pins = if window_pins { "dropPins(node);" } else { "" };
+    let mut row_hooks = controls.rows(&format!("{retire_pins}{retire_events}"));
+    row_hooks.after_patch = crate::head::patch_end(authored.unwrap_or(plan), census);
+    let removal = row_hooks.remove();
     let (event_helpers, dom) = events::row_wire(
         &kinds,
         cold,
@@ -411,8 +465,19 @@ pub(crate) fn script(
     } else {
         dom
     };
+    let dom = if retire {
+        let dom = events::replace_once(
+            &dom,
+            "r.contains(node)&&node._press?",
+            "r.contains(node)&&!node._retired&&node._press?",
+        )?;
+        let anchor = "if(row.text!==undefined){";
+        events::replace_once(&dom, anchor, &format!("{anchor}if(node.firstElementChild){{for(const child of node.children)retireEvents(child);node.textContent='';node._text=null;node._rows=null;}}"))?
+    } else {
+        dom
+    };
     let dom = crate::viewport_list::dom(plan, dom)?;
-    let dom = crate::viewport_list::preserve(plan, dom)?;
+    let dom = crate::viewport_list::preserve(plan, dom, retire_events)?;
     let mut dom = if routed && crate::route_scroll::enabled(plan) {
         crate::route_scroll::dom(dom, &removal, inert)?
     } else {
@@ -423,7 +488,6 @@ pub(crate) fn script(
         let hook = crate::active::events::replace_once;
         dom = hook(&dom, ROWS, &format!("{ROWS}$work.patchRows++;"))?;
     }
-    let dom = crate::head::patch(authored.unwrap_or(plan), dom, census, &removal)?;
     let dom = if window_pins {
         crate::window_mode::dom(plan, dom)?
     } else {
@@ -462,6 +526,7 @@ pub(crate) fn script(
             js.push_str(&format!("const routeFrame=r.routeCheck.frame;r.routeCheck.frame=()=>({{...routeFrame(),detail:resources[{detail}].value}});"));
         }
     }
+    let mut tail_remove = None;
     if !crate::projection::nodes::controlled(plan)
         && crate::routes::joined(plan)
         && plan
@@ -470,7 +535,8 @@ pub(crate) fn script(
             .enumerate()
             .any(|(id, _)| crate::resource::navigation_shell(plan, exact_plan::NodesId(id as u32)))
     {
-        js.push_str("document.currentScript.remove();");
+        tail_remove = Some(js.len());
+        js.push_str(REMOVE);
     }
     if development {
         let targets = serde_json::json!([
@@ -548,6 +614,7 @@ pub(crate) fn script(
     if platform {
         js.push_str("document.currentScript.remove();");
     }
+    let adopt = js.len();
     js.push_str("adopt(r,view());");
     if development {
         js.push_str("if(!globalThis.exactSessionCold)");
@@ -557,16 +624,18 @@ pub(crate) fn script(
     } else {
         "turn(()=>{});})();</script>"
     });
+    let tail_length = js.len();
     page.viewport_activation = platform;
     census.handler_count(plan, census.emitted_handlers - emitted_start)?;
     if census.refusals.is_empty() && instances {
         let authored = authored.unwrap_or(plan);
         view = crate::routes::instances(plan, authored, &mut head, view, &mut js, census)?;
     }
-    head.insert_str(
-        shape_start,
-        &(definitions + &shapes.runtime(reached.len()) + &view_functions),
-    );
+    let shape_code = definitions + &shapes.runtime(reached.len()) + &view_functions;
+    head.insert_str(shape_start, &shape_code);
+    for edit in &mut page.region_edits {
+        edit.shift(shape_start, shape_code.len());
+    }
     if let Some(cold) = &plan.facts.cold_region {
         if plan.facts.route_href.get() {
             if !cold.has_url {
@@ -575,10 +644,6 @@ pub(crate) fn script(
             head.push_str(&crate::routes::href_helper(plan)?);
         }
     }
-    head.push_str("const view=()=>");
-    head.push_str(&view);
-    head.push(';');
-    head.push_str(&js);
     let equality =
         plan.facts.cold_region.is_none() || !plan.facts.derive_functions.borrow().is_empty();
     let has_url_prelude = routed
@@ -587,7 +652,34 @@ pub(crate) fn script(
             .cold_region
             .as_ref()
             .is_some_and(|cold| cold.has_url || plan.facts.route_href.get());
-    page.activation = crate::expr::script(plan, head, equality, has_url_prelude)?;
+    let head_length = head.len();
+    let mut activation = crate::expr::script(plan, head, equality, has_url_prelude, census)?;
+    for edit in &mut page.region_edits {
+        edit.shift(0, activation.len() - head_length);
+    }
+    activation.push_str("const view=");
+    let start = activation.len();
+    activation.push_str("()=>");
+    activation.push_str(&view);
+    page.activation_view = Some(start..activation.len());
+    activation.push(';');
+    if census.split_regions {
+        let end = activation.len() + js.len();
+        if let Some(remove) = tail_remove {
+            page.region_edits.push(Edit::at(
+                end - (tail_length - remove),
+                REMOVE,
+                Some(String::new()),
+            ));
+        }
+        page.region_edits.push(Edit::at(
+            end - (tail_length - adopt),
+            "adopt(r,view());turn(()=>{});",
+            None,
+        ));
+    }
+    activation.push_str(&js);
+    page.activation = activation;
     page.control_hooks = Some(controls);
     page.shape_data = shapes.data();
     Ok(())
@@ -632,7 +724,7 @@ pub(crate) fn request(plan: &Plan, f: &exact_plan::FetchesRow) -> Checked<String
     ))
 }
 
-fn route_turn(plan: &Plan, mut runtime: String, visit: bool) -> Checked<String> {
+fn route_turn(plan: &Plan, mut runtime: String, visit: bool, local: bool) -> Checked<String> {
     let gates = if crate::resource::sources::keyed(plan) {
         "sync();gates();"
     } else {
@@ -644,8 +736,22 @@ fn route_turn(plan: &Plan, mut runtime: String, visit: bool) -> Checked<String> 
         gates.into()
     };
     let commit = crate::routes::commit_call(true, visit);
+    let prepare_hook = if local {
+        "/*route.prepare*/"
+    } else {
+        "sync();gates();"
+    };
+    let prepare = if local {
+        if visit {
+            "const visit=routeState();"
+        } else {
+            ""
+        }
+    } else {
+        &prepare
+    };
+    runtime = crate::active::events::replace_once(&runtime, prepare_hook, prepare)?;
     for (anchor, replacement) in [
-        ("sync();gates();", prepare.as_str()),
         (
             "commitView();",
             if visit {

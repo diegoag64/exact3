@@ -1,5 +1,6 @@
 //! Deadlines use the runner's gate/key transition (LLP 1172.011 E10).
-use crate::{plan::Plan, resource};
+use crate::{expr::Scope, plan::Plan, resource};
+use exact_plan::{Opcode, Stdlib};
 
 const HOOKS: [&str; 4] = [
     "/*clock.sample*/()=>performance.now()",
@@ -31,6 +32,21 @@ pub(crate) fn requirement(plan: &Plan, snapshot: bool) -> Option<&'static str> {
     })
 }
 
+fn reads(plan: &Plan, body: exact_plan::Code) -> bool {
+    crate::active::walk(plan, vec![body])
+        .iter()
+        .any(|op| op.op == Opcode::Call && op.args[0] == Stdlib::PerformanceNow as u64)
+}
+
+pub(crate) fn cold_origin(plan: &Plan, timers: &[&exact_plan::TimersRow]) -> &'static str {
+    let reads = |timer: &exact_plan::TimersRow| reads(plan, plan.action(timer.action).body);
+    if plan.timers.iter().any(reads) && !timers.iter().any(|timer| reads(timer)) {
+        "r._exactClockOrigin=globalThis.exactClock?.now()??performance.now();"
+    } else {
+        ""
+    }
+}
+
 pub(crate) fn wire(plan: &Plan, runtime: String) -> Result<String, String> {
     if !enabled(plan) {
         return Ok(runtime
@@ -51,13 +67,24 @@ pub(crate) fn wire(plan: &Plan, runtime: String) -> Result<String, String> {
     }
     let mut rows = Vec::new();
     let mut keys = Vec::new();
+    let mut reads_clock = false;
     for t in &plan.timers {
+        let body = plan.action(t.action).body;
+        let timer_clock = reads(plan, body);
+        reads_clock |= timer_clock;
+        let mut scope = Scope::default();
+        scope.timer_clock = timer_clock;
         rows.push(format!(
-            "{{d:{},{}k:null,at:Infinity,f:({})=>{{{}}}}}",
+            "{{d:{},{}k:null,at:Infinity,f:({})=>{{{}{}}}}}",
             t.interval_ms,
             if t.once { "" } else { "repeat:true," },
             crate::window_mode::argument(plan),
-            resource::expr(plan, plan.action(t.action).body)?
+            if timer_clock {
+                "const $clockAt=c.now()-$clockOrigin;"
+            } else {
+                ""
+            },
+            crate::expr::lower(plan, body, &scope)?
         ));
         keys.push(format!(
             "({})?({}):null",
@@ -79,7 +106,15 @@ pub(crate) fn wire(plan: &Plan, runtime: String) -> Result<String, String> {
     } else {
         include_str!("clock.js").into()
     };
-    Ok(format!("const T=[{}];{}{runtime}", rows.join(","), helper))
+    let origin = match (reads_clock, plan.facts.cold_region.is_some()) {
+        (true, true) => "const $clockOrigin=c.now();r._exactClockOrigin=$clockOrigin;",
+        (true, false) => "const $clockOrigin=r._exactClockOrigin??c.now();",
+        (false, _) => "",
+    };
+    Ok(format!(
+        "const T=[{}];{helper}{origin}{runtime}",
+        rows.join(",")
+    ))
 }
 
 fn interval(source: &str) -> Result<String, String> {

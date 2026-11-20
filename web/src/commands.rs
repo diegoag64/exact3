@@ -16,40 +16,57 @@ const HELPER: &str = "let dialogCommands=[],dialogEffects=[];function prepareDia
 #[derive(Default)]
 pub(crate) struct Selection {
     browser: bool,
+    pub(crate) scheme: bool,
     pub window: bool,
 }
 
 pub(crate) fn enabled(plan: &Plan) -> bool {
+    let selection = selected(plan);
+    selection.browser || selection.scheme
+}
+pub(crate) fn browser(plan: &Plan) -> bool {
     selected(plan).browser
 }
 pub(crate) fn selected<'a>(plan: &'a Plan) -> &'a Selection {
     plan.facts.commands.get_or_init(|| {
         let mut seen = Selection::default();
-        for name in reached(plan) {
-            seen.window |= name == "setMode";
-            seen.browser |= name != "setMode";
+        let codes = if plan.facts.cold_region.is_some() {
+            crate::regions::codes(plan)
+        } else {
+            plan.handlers
+                .iter()
+                .map(|h| plan.action(h.action).body)
+                .chain(
+                    plan.mutations
+                        .iter()
+                        .filter_map(|m| m.then.map(|a| plan.action(a).body)),
+                )
+                .chain(plan.timers.iter().map(|t| plan.action(t.action).body))
+                .collect()
+        };
+        for name in reached(plan, codes) {
+            match name {
+                "setMode" => seen.window = true,
+                "setScheme" => seen.scheme = true,
+                _ => seen.browser = true,
+            }
         }
         seen
     })
 }
-fn reached<'a>(plan: &'a Plan) -> impl Iterator<Item = &'a str> {
-    let codes: Vec<Code> = plan
-        .handlers
-        .iter()
-        .map(|h| plan.action(h.action).body)
-        .chain(
-            plan.mutations
-                .iter()
-                .filter_map(|m| m.then.map(|a| plan.action(a).body)),
-        )
-        .chain(plan.timers.iter().map(|t| plan.action(t.action).body))
-        .collect();
+fn reached<'a>(plan: &'a Plan, codes: Vec<Code>) -> impl Iterator<Item = &'a str> {
     crate::active::walk(plan, codes)
         .into_iter()
         .filter(|i| i.op == Opcode::Command)
         .map(|i| plan.str(exact_plan::StrId(i.args[0] as u32)))
 }
 pub(crate) fn lower(plan: &Plan, name: &str, args: &[String]) -> Result<String, String> {
+    if name == "setScheme" {
+        let [value] = args else {
+            return Err("setScheme needs light, dark or system".into());
+        };
+        return Ok(format!("chooseScheme({value});"));
+    }
     if name == "setMode" {
         let [axis, value] = args else {
             return Err("setMode needs an axis and a value".into());
@@ -78,7 +95,7 @@ pub(crate) fn lower(plan: &Plan, name: &str, args: &[String]) -> Result<String, 
     Ok(format!("dialogCommands.push({argument});"))
 }
 pub(crate) fn wire(plan: &Plan, mut runtime: String) -> Result<String, String> {
-    if !enabled(plan) {
+    if !selected(plan).browser {
         return Ok(runtime
             .replace("/*turn.commands*/", "")
             .replace("/*turn.effects*/", ""));
@@ -87,6 +104,85 @@ pub(crate) fn wire(plan: &Plan, mut runtime: String) -> Result<String, String> {
         runtime = crate::active::events::replace_once(&runtime, from, to)?;
     }
     Ok(format!("{HELPER}{runtime}"))
+}
+
+#[derive(Clone)]
+pub(crate) struct SchemeCookie {
+    pub name: String,
+    pub path: String,
+}
+
+pub(crate) fn scheme_path(plan: &Plan) -> Result<String, String> {
+    let mut patterns = plan
+        .routes
+        .iter()
+        .filter(|row| !row.notfound)
+        .map(|row| plan.str(row.pattern).split('/').skip(1));
+    let mut prefix = patterns
+        .next()
+        .into_iter()
+        .flatten()
+        .take_while(|segment| !segment.is_empty() && !segment.starts_with(':'))
+        .collect::<Vec<_>>();
+    for pattern in patterns {
+        let shared = prefix
+            .iter()
+            .copied()
+            .zip(pattern)
+            .take_while(|(left, right)| left == right)
+            .count();
+        prefix.truncate(shared);
+    }
+    let path = exact_route::canonical(&format!("/{}", prefix.join("/")));
+    if path.contains(';') {
+        return Err("setScheme needs an app base path without a cookie attribute delimiter".into());
+    }
+    Ok(path)
+}
+
+pub(crate) fn scheme_head(cookie: Option<&SchemeCookie>) -> String {
+    cookie.map_or_else(String::new, |cookie| {
+        let name = &cookie.name;
+        format!(
+            "<style>html{{color-scheme:light dark}}</style><script>(()=>{{try{{const v=document.cookie.match(/(?:^|; ){name}=(light|dark|system)(?:;|$)/)?.[1];if(v&&v!=='system')document.documentElement.style.colorScheme=v;}}catch(error){{console.error('Cannot read the kept scheme',error);}}}})();</script>"
+        )
+    })
+}
+
+pub(crate) fn scheme_turn(
+    plan: &Plan,
+    mut template: String,
+    cookie: Option<&SchemeCookie>,
+) -> Result<String, String> {
+    let enabled = selected(plan).scheme;
+    let cold = plan.facts.cold_region.is_some();
+    if cold && enabled {
+        template = crate::active::events::replace_once(
+            &template,
+            "/*scheme.release*/return verdict='Accepted';",
+            "verdict='Accepted';/*scheme.release*/return verdict;",
+        )?;
+    }
+    for (marker, code) in [
+        ("/*scheme.release*/", "releaseScheme();"),
+        ("/*scheme.abort*/", "schemeNext=undefined;"),
+    ] {
+        template = crate::active::events::replace_once(
+            &template,
+            marker,
+            if enabled { code } else { "" },
+        )?;
+    }
+    if !enabled {
+        return Ok(template);
+    }
+    let cookie = cookie.ok_or("setScheme needs the app's document and its scheme cookie")?;
+    let key = crate::resource::quote(&format!("{}=", cookie.name));
+    let path = crate::resource::quote(&cookie.path);
+    Ok(format!(
+        "const schemeCookie={key},schemePath={path};{}{template}",
+        include_str!("scheme.js")
+    ))
 }
 
 #[cfg(test)]

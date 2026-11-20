@@ -27,4 +27,9 @@
 # Follow only the values that can reach a dynamic href at publication.
 # Autofill comments distinguish a conservative exclusion from ordinary username text.
 # +10 splits the shared URL prelude from the document wrapper and closes the startup lease.
-lines = 2306
+# +1 attaches authored metadata at the simple route patch boundary.
+# +1 selects viewport gates in the route template before assembly.
+# +2 rejects retired navigation owners in hover publications.
+# +2 records the continuation input boundary before appending navigation.
+# +1 formats the viewport template selection at its boundary.
+lines = 2313

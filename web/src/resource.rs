@@ -29,6 +29,7 @@ fn turns(plan: &Plan) -> bool {
         || crate::projection::nodes::controlled(plan)
         || crate::commands::enabled(plan)
         || crate::active::events::multiple(plan)
+        || crate::active::events::hover(plan)
         || crate::admission::clock::enabled(plan)
         || !plan.mutations.is_empty()
         || plan
@@ -402,7 +403,10 @@ fn nested(
                         census.record(format!("binding {}", id.0), "script");
                         return Ok(());
                     }
-                    let (css, _) = crate::expr::finite(plan, b.expr, scope, &mut |value| {
+                    let mut color_scope = scope.clone();
+                    color_scope.root_background =
+                        parent.is_none() && b.id == StyleId::BackgroundColor as u16;
+                    let (css, _) = crate::expr::finite(plan, b.expr, &color_scope, &mut |value| {
                         let (css, themed) = crate::mode::leaf(plan, &b, value, &tuples, census)?;
                         census.root_height |= parent.is_none() && css.root_height;
                         census.paired_shadow |=
@@ -685,7 +689,10 @@ fn nested(
                     };
                     format!(
                         "e=>{{e.stopPropagation();{}turn(({mode_arg})=>{{{body}}})}}",
-                        if h.event == exact_plan::EventKind::Reachend {
+                        if matches!(
+                            h.event,
+                            exact_plan::EventKind::Reachend | exact_plan::EventKind::Hover
+                        ) {
                             "return "
                         } else {
                             ""
@@ -1035,7 +1042,6 @@ pub(crate) fn each_runtime(plan: &Plan, source: &str, flat: bool) -> Checked<Str
 pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Checked<()> {
     if crate::routes::enabled(plan) || census.development && plan.router.is_some() {
         crate::routes::script(plan, page, census)?;
-        page.activation = sources::routed_platforms(plan, std::mem::take(&mut page.activation))?;
         return Ok(());
     }
     if census.development || transactional(plan) {
@@ -1125,7 +1131,8 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
     });
     js.push_str(&children(plan, None, None, census)?);
     js.push_str(if guarded { ";" } else { ")} " });
-    let mut runtime = each_runtime(plan, RUNTIME, false)?;
+    let template = crate::head::simple_patch(plan, RUNTIME, census)?;
+    let mut runtime = each_runtime(plan, &template, false)?;
     if sources::extended(plan) {
         runtime = runtime
             .replace(
@@ -1172,7 +1179,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
     }
     js.push_str("})();</script>");
     census.handler_count(plan, census.emitted_handlers)?;
-    page.activation = crate::expr::script(plan, js, false, false)?;
+    page.activation = crate::expr::script(plan, js, false, false, census)?;
     Ok(())
 }
 
