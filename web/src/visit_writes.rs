@@ -44,6 +44,10 @@ fn sensitive(plan: &Plan, site: usize, node: &exact_plan::NodesRow) -> bool {
     {
         return false;
     }
+    // HTML autofill processing step 8 falls back to the default for a token
+    // list ending in off. Excluding it here also covers ambiguous lists.
+    // Step 15 records webauthn as a credential type and keeps the preceding
+    // autofill field, so username webauthn leaves the username text ordinary.
     property(PropId::Autocomplete, |value| {
         value.split_ascii_whitespace().any(|token| {
             let token = token.to_ascii_lowercase();

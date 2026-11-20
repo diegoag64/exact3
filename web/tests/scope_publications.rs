@@ -1,4 +1,4 @@
-use exact_static_web::{build, Build};
+use exact_static_web::{build, build_with_cold_entries, Build, ColdEntries};
 use std::path::{Path, PathBuf};
 
 #[test]
@@ -29,12 +29,15 @@ fn app_publications() {
 }
 
 fn fixture_publication(output: &Path) {
-    let result = build(&Build {
-        app: Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/web-fixture"),
-        out: output.into(),
-        development: false,
-        fragment: None,
-    });
+    let result = build_with_cold_entries(
+        &Build {
+            app: Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/web-fixture"),
+            out: output.into(),
+            development: false,
+            fragment: None,
+        },
+        ColdEntries::CompareDeferred,
+    );
     assert_eq!(result.exit_code, 0, "{:?}", result.findings);
 }
 
@@ -91,12 +94,15 @@ fn publish_witness(source: &str, output: &Path, development: bool) {
     )
     .unwrap();
     std::fs::write(app.path().join("app.contract"), source).unwrap();
-    let result = build(&Build {
-        app: app.path().into(),
-        out: output.into(),
-        development,
-        fragment: None,
-    });
+    let result = build_with_cold_entries(
+        &Build {
+            app: app.path().into(),
+            out: output.into(),
+            development,
+            fragment: None,
+        },
+        ColdEntries::CompareDeferred,
+    );
     assert_eq!(result.exit_code, 0, "{:?}", result.findings);
 }
 

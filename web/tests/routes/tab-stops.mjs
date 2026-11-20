@@ -5,6 +5,7 @@ import {join} from 'node:path';
 import {brotliCompressSync, constants} from 'node:zlib';
 import {siteFor} from '../routes-browser.mjs';
 import {publication} from '../routes-publication.mjs';
+import {fixtureReady} from '../support/browser.mjs';
 import awaited from './tab-focus-awaited.json';
 
 const node = id => `document.querySelector('[data-testid="${id}"]')`;
@@ -600,13 +601,21 @@ export function tabStopTests({test,tab,afterAll}) {
       await arrow(p,'one','ArrowRight','two');
       await walk(p,'show','one','two');
     }),300000);
-    for (const kind of ['local-dead','local-dead-live','local-fixed-roles','routed-tab-elsewhere']) {
+    for (const kind of ['local-dead','local-dead-live','local-fixed-roles','routed-tab-elsewhere-deferred']) {
       test(`tab lists repair excludes ${kind}/${mode}`,()=>serve(kind,mode,async p=>{
         assert.equal(await p.evaluate("document.querySelector('[role=tablist]')"),null);
         assert.deepEqual(await listeners(p,'document'),[],
           'a document without a possible list ships no helper');
       }),300000);
     }
+    test(`tab lists repair reaches tabs in the full session/${mode}`,()=>serve('routed-tab-elsewhere',mode,async p=>{
+      await p.evaluate('self.fullTabSession = true');
+      await click(p,'elsewhere-link');
+      await fixtureReady(p,'routed tab list',"location.pathname==='/other'&&!!document.querySelector('[role=tablist]')");
+      assert.equal(await p.evaluate('self.fullTabSession'),true);
+      assert.deepEqual(await listeners(p,'document'),[['keydown',false]]);
+      await arrow(p,'one','ArrowRight','two');
+    }),300000);
     for(const kind of ['local-authored','local-mixed-keys']){
       test(`tab lists repair authored keys ${kind}/${mode}`,()=>serve(kind,mode,async p=>{
         for(const [id,seen] of [['one','ArrowRight'],['list-one','List ArrowRight']]){

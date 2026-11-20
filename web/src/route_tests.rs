@@ -16,6 +16,43 @@ use super::*;
 use std::process::Command;
 
 #[test]
+fn request_routes_preserve_the_full_session_from_entry() {
+    let scalar = include_str!("../tests/routes/history-commits-scalar.contract");
+    let item = "    item \"/items/:id\"\n";
+    assert_eq!(scalar.matches(item).count(), 1);
+    let button_only = scalar.replace(item, "    item \"/items/:id\" render=request\n");
+    let linked = include_str!("../tests/routes/cold-detail-router.contract");
+    for source in [&*button_only, linked] {
+        let (_temp, mut request) = super::regressions_tests::fixture(source);
+        request.development = false;
+        let default = build(&request);
+        request.out = request.out.with_file_name("full");
+        let full = build_with_cold_entries(&request, ColdEntries::Full);
+        assert_eq!(full.exit_code, 0, "{:?}", full.findings);
+        assert_eq!(default.exit_code, 0, "{:?}", default.findings);
+        assert!(default.result["regions"].is_null());
+        let hashes = |publication: Envelope| {
+            publication
+                .artifacts
+                .into_iter()
+                .map(|file| file.revision)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(hashes(default), hashes(full));
+    }
+}
+
+#[test]
+fn request_routes_without_history_operations_keep_the_deferred_entry() {
+    let source = include_str!("../tests/routes/cold-visit.contract");
+    let (_temp, mut request) = super::regressions_tests::fixture(source);
+    request.development = false;
+    let publication = build(&request);
+    assert_eq!(publication.exit_code, 0, "{:?}", publication.findings);
+    assert!(publication.result["regions"]["continuation"].is_string());
+}
+
+#[test]
 fn routed_publication_selects_path_binding_and_focus_landing() {
     let app = r#"component App
   state count = 0

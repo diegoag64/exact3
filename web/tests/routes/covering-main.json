@@ -1,6 +1,6 @@
 {
   "stack-0 release /detail/a/more": {
-    "style": "156edf91a9555bb3ce4746834de96721e5da17c033e7a922c214a79e6170063e",
+    "style": "8802889f4d306d319715844ce8a7b0205186eb6d7f21a74cee67e9f652045bd3",
     "script": [
       49856,
       12979
@@ -8,14 +8,14 @@
   },
   "stack-0 release /": "a41b26b22f79e99e505550606e867a8a2561bbd5caa9b39cd293b9516dd60940",
   "stack-2 release /detail/a/more": {
-    "style": "0122a6f38cc5d62086b3746dcdebc3da0f66e867302413fd726a3ef704fda46e",
+    "style": "b76359d5dd7e20874fdd84df00319623f5163dfe2e6ef3a154bb2bf8625fab2b",
     "script": [
       53803,
       13666
     ]
   },
   "stack-0 development /detail/a/more": {
-    "style": "31492f42d331a78b70911ddeea55a9cbaf7defc64d282c84ac4295e22ff61a61",
+    "style": "ac93d50d92879dc179c156ca7ca3569dd284cf0276cd33f743c21b8bcd7d0e66",
     "script": [
       95590,
       20889
@@ -23,7 +23,7 @@
   },
   "stack-0 development /": "4a6946343bf496bfabaf8fdfc4700371708b5ad2cd1bde134b2eabb2c73b7dc0",
   "stack-2 development /detail/a/more": {
-    "style": "056634b085a97c242f1692c1dcfe1b766e4a8aedcca43e8a01f7a690020aed25",
+    "style": "1667348ea7260886ef0e9d14d648c585cfdefae89ea18b547b0cbc02dfbc41a4",
     "script": [
       101225,
       21666
@@ -33,7 +33,7 @@
   "literal release /missing": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265",
   "navigate release /detail": "ace6284c01e09cdc7df8957ec7f471c3133fc03b276a0b887be35c5b2d1f03af",
   "empty release /detail": "28cd9a5b6945b1ef864f9bea8b44f2ad52dfcab068c7f07ae93eab67eda89293",
-  "scalar release /detail": "23f4882f8e7007b8d8dc1a870b63140289809353224e3963087dcd20eda1e33c",
+  "scalar release /detail": "df0126a83367653cf74de383a644b59424071a08ce8b4a6fc04c22d4ff5d188a",
   "literal development /detail": "7fe3639255ab47bd93523117dbc5448ef0f3a23dba3dd64745a6bddd4f72c3c1",
   "literal development /missing": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265",
   "navigate development /detail": "fff495c24dfdfbf7594b412370a0b8ad0b61988c9816e9fb9daf8e27571b66a0",

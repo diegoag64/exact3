@@ -1,0 +1,13 @@
+prepare = "bun install --frozen-lockfile"
+check = "cargo test -p exact-static-web --test cold-entries cold_entry_browser_subset -- --exact"
+measured_ms = 6318
+budget_ms = 12700
+readings_ms = [6169, 5911, 6058, 6089, 6318]
+
+exclusive = ["browser", "bun-install"]
+
+gate = true
+
+paths = ["web/src", "web/tests/cold-entries", "web/tests/cold-entries.rs", "tools/browser/launch.mjs", "package.json", "bun.lock"]
+
+reason = "Four generated entries compare the default and full publications in Chrome for press, reload, Back, scroll and a publication that needs the route stack. The full matrix runs in the hourly web suite."

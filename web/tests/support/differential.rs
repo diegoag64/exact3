@@ -1,4 +1,4 @@
-use exact_static_web::{build, Build};
+use exact_static_web::{build_with_cold_entries, Build, ColdEntries};
 use serde_json::Value;
 use std::{fs, path::Path, thread};
 
@@ -22,6 +22,24 @@ pub fn publish(
     manifest_fields: impl IntoIterator<Item = (&'static str, Value)>,
     modes: &[&str],
 ) -> Vec<Option<String>> {
+    publish_with_cold_entries(
+        root,
+        id,
+        source,
+        manifest_fields,
+        modes,
+        ColdEntries::Automatic,
+    )
+}
+
+pub fn publish_with_cold_entries(
+    root: &Path,
+    id: &str,
+    source: &str,
+    manifest_fields: impl IntoIterator<Item = (&'static str, Value)>,
+    modes: &[&str],
+    cold_entries: ColdEntries,
+) -> Vec<Option<String>> {
     let app = root.join("apps").join(id);
     fs::create_dir_all(&app).unwrap();
     let template = include_bytes!("../../../apps/hello/app.json");
@@ -39,12 +57,15 @@ pub fn publish(
     modes
         .iter()
         .map(|&mode| {
-            let result = build(&Build {
-                app: app.clone(),
-                out: root.join("sites").join(id).join(mode),
-                development: mode == "development",
-                fragment: None,
-            });
+            let result = build_with_cold_entries(
+                &Build {
+                    app: app.clone(),
+                    out: root.join("sites").join(id).join(mode),
+                    development: mode == "development",
+                    fragment: None,
+                },
+                cold_entries,
+            );
             (result.exit_code != 0).then(|| format!("{id}/{mode}: {:?}", result.findings))
         })
         .collect()

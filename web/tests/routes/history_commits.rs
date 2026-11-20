@@ -247,6 +247,11 @@ component Stack
             "split-visit-off-token",
             r#"autocomplete="section-login OFF name""#,
         ),
+        ("split-visit-off-last", r#"autocomplete="name off""#),
+        (
+            "split-visit-username",
+            r#"autocomplete="username webauthn""#,
+        ),
         (
             "split-visit-code",
             r#"autocomplete="section-login ONE-TIME-CODE""#,
@@ -378,12 +383,15 @@ component Stack
         fs::write(app.join("app.contract"), source).unwrap();
         for (mode, development) in [("dev", true), ("release", false)] {
             let publication = out.join(mode).join(name);
-            let built = exact_static_web::build(&exact_static_web::Build {
-                app: app.clone(),
-                out: publication.clone(),
-                development,
-                fragment: None,
-            });
+            let built = exact_static_web::build_with_cold_entries(
+                &exact_static_web::Build {
+                    app: app.clone(),
+                    out: publication.clone(),
+                    development,
+                    fragment: None,
+                },
+                exact_static_web::ColdEntries::CompareDeferred,
+            );
             if name == "split-marker" && built.exit_code != 0 {
                 assert_eq!(built.findings.len(), 1, "{:?}", built.findings);
                 fs::create_dir_all(&publication).unwrap();
@@ -453,12 +461,15 @@ component Stack
                     let publication = out
                         .join(mode)
                         .join(format!("restore-{}-{panes}-{size}", u8::from(split)));
-                    let built = exact_static_web::build(&exact_static_web::Build {
-                        app: app.clone(),
-                        out: publication.clone(),
-                        development,
-                        fragment: None,
-                    });
+                    let built = exact_static_web::build_with_cold_entries(
+                        &exact_static_web::Build {
+                            app: app.clone(),
+                            out: publication.clone(),
+                            development,
+                            fragment: None,
+                        },
+                        exact_static_web::ColdEntries::CompareDeferred,
+                    );
                     assert_eq!(built.exit_code, 0, "{publication:?}: {:?}", built.findings);
                     assert_eq!(
                         publication.join("regions").is_dir(),

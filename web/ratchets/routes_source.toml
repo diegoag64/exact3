@@ -25,4 +25,5 @@
 # Pick the href helper after lowering the document’s view.
 # Select URL encoding at its call and follow href slot writers.
 # Follow only the values that can reach a dynamic href at publication.
-lines = 2297
+# Autofill comments distinguish a conservative exclusion from ordinary username text.
+lines = 2301

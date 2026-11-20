@@ -5,7 +5,8 @@
 # Zero-specificity heading margins and pressable sizing in the reset stylesheet.
 # Measured history continuation and kept argument template spellings.
 # The route session shares its departure, entry update and arrival in the continuation.
-"@continuation" = { raw = 36684, brotli = 11073 }
+# One departure capture precedes the first routed patch.
+"@continuation" = { raw = 36699, brotli = 11076 }
 "counter" = { raw = 8531, brotli = 1673 }
 "docs" = { raw = 49320, brotli = 11262 }
 "form" = { raw = 9344, brotli = 1884 }

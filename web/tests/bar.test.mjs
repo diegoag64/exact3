@@ -76,12 +76,14 @@ test('bar refuses a cold counter over its target and a static list with script',
   expect(checkReading(good,{...good,script:0,script_brotli:0})).toContain('script exceeds ceiling');
 });
 
-test('all deferred code stays in the app ledger and repeated route requests refuse', () => {
+test('all deferred code stays in the app ledger and repeated transfers refuse', () => {
   const files=new Map([['cold.js',Buffer.from('0')],['later.js',Buffer.from('1')]]);
   const regions={continuation:'/cold.js',templates:{counter:'/later.js'}};
   const rows=codeBytes(files,regions);expect(rows.length).toBe(2);
   const cap={...rows[1]};files.set('later.js',Buffer.from('1 '));
   expect(checkReading(codeBytes(files,regions)[1],cap)).toContain('raw exceeds ceiling');
-  expect(codeRequestsFail([{url:'https://example.test/regions/a.js'}])).toEqual([]);
-  expect(codeRequestsFail([{url:'https://example.test/regions/a.js'},{url:'https://example.test/regions/a.js'}])).toHaveLength(1);
+  const transfer={url:'https://example.test/regions/a.js',cached:false};
+  const hit={...transfer,cached:true};
+  expect(codeRequestsFail([transfer,hit])).toEqual([]);
+  expect(codeRequestsFail([transfer,hit,transfer])).toHaveLength(1);
 });

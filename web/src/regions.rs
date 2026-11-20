@@ -17,6 +17,15 @@ fn chunk(files: &mut Files, source: &str) -> String {
     format!("/{path}")
 }
 
+pub(crate) fn can_defer(plan: &Plan) -> bool {
+    // A route that reads the stack or moves it from a local action can use
+    // the entries made before reaching that route.
+    crate::routes::input(plan)
+        && !active::walk(plan, codes_for(plan, true))
+            .iter()
+            .any(|op| router_operation(plan, op))
+}
+
 // The continuation uses the existing route session unchanged. Owned visits,
 // stored values and asynchronous sources retain their existing lowering.
 pub(crate) fn eligible(plan: &Plan) -> bool {
@@ -46,22 +55,7 @@ fn needs_router(plan: &Plan, timers: &[&exact_plan::TimersRow]) -> bool {
     let mut codes = node_codes(plan, true);
     codes.extend(timers.iter().flat_map(|t| timer_codes(plan, t)));
     let ops = active::walk(plan, codes);
-    let routed = |op: &vm::Instruction| {
-        writes_router(plan, op)
-            || op.op == Opcode::Call
-                && matches!(
-                    Stdlib::from_wire(op.args[0] as u8),
-                    Some(
-                        Stdlib::Stack
-                            | Stdlib::Push
-                            | Stdlib::Replace
-                            | Stdlib::Go
-                            | Stdlib::Open
-                            | Stdlib::Select
-                            | Stdlib::Back
-                    )
-                )
-    };
+    let routed = |op: &vm::Instruction| router_operation(plan, op);
     if ops.iter().any(routed) {
         return true;
     }
@@ -71,6 +65,23 @@ fn needs_router(plan: &Plan, timers: &[&exact_plan::TimersRow]) -> bool {
             && !active::access(plan, d.body, Opcode::LoadSlot).is_disjoint(&writes)
             && active::walk(plan, vec![d.body]).iter().any(routed)
     })
+}
+
+fn router_operation(plan: &Plan, op: &vm::Instruction) -> bool {
+    writes_router(plan, op)
+        || op.op == Opcode::Call
+            && matches!(
+                Stdlib::from_wire(op.args[0] as u8),
+                Some(
+                    Stdlib::Stack
+                        | Stdlib::Push
+                        | Stdlib::Replace
+                        | Stdlib::Go
+                        | Stdlib::Open
+                        | Stdlib::Select
+                        | Stdlib::Back
+                )
+            )
 }
 
 fn writes_router(plan: &Plan, op: &vm::Instruction) -> bool {
@@ -212,7 +223,18 @@ pub(crate) fn split(
         "routeURL(location.pathname+location.search+location.hash,true)",
         "routeURL(regionState.entry||location.pathname+location.search+location.hash,true)",
     )?;
-    let continuation = hook(&shared,"adopt(r,view());turn(()=>{});", &format!("{live}{}", "regionViews.set(routeURL(regionState.entry).row.name,eval(regionInitial[1]));regionViews.set(routeURL(destination).row.name,eval(regionInitial[0]));prepared=view();patch(r,prepared);published=nav;stamp();const regionActivate=()=>{traversing='link';try{routeInput(destination,r.querySelector('[data-route-navigate]'));}finally{traversing=false;}};"))?;
+    // The first patch can replace the focused cold element with its routed copy.
+    let handoff = concat!(
+        "regionViews.set(routeURL(regionState.entry).row.name,eval(regionInitial[1]));",
+        "regionViews.set(routeURL(destination).row.name,eval(regionInitial[0]));",
+        "prepared=view();published=nav;routeCapture();patch(r,prepared);stamp();",
+        "const regionActivate=()=>{traversing='link';try{routeInput(destination,r.querySelector('[data-route-navigate]'));}finally{traversing=false;}};",
+    );
+    let continuation = hook(
+        &shared,
+        "adopt(r,view());turn(()=>{});",
+        &format!("{live}{handoff}"),
+    )?;
     let continuation = format!(
         "{}return regionActivate;}})",
         continuation

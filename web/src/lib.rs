@@ -110,12 +110,33 @@ pub fn build(options: &Build) -> Envelope {
     build_recorded(options, None)
 }
 
+/// Publication choices for comparing the deferred and full session paths.
+#[derive(Clone, Copy)]
+pub enum ColdEntries {
+    Automatic,
+    Full,
+    /// Exercise the deferred emitter independently of the production admission rule.
+    CompareDeferred,
+}
+
+pub fn build_with_cold_entries(options: &Build, cold_entries: ColdEntries) -> Envelope {
+    build_for(options, None, cold_entries)
+}
+
 pub fn build_recorded(
     options: &Build,
     recording: Option<&build_record::Recording<'_>>,
 ) -> Envelope {
+    build_for(options, recording, ColdEntries::Automatic)
+}
+
+fn build_for(
+    options: &Build,
+    recording: Option<&build_record::Recording<'_>>,
+    cold_entries: ColdEntries,
+) -> Envelope {
     let start = Instant::now();
-    let prepared = prepare_for(options, &mut census::Census::default(), recording);
+    let prepared = prepare_for(options, &mut Default::default(), recording, cold_entries);
     let (outcome, hash, wasm) = match prepared {
         Ok(prepared) => {
             match output::publish_recorded(&options.out, prepared.files, prepared.receipt) {
@@ -188,15 +209,16 @@ pub(crate) fn prepare_recorded(
     options: &Build,
     census: &mut census::Census,
 ) -> Result<Prepared, Vec<Diagnostic>> {
-    prepare_for(options, census, None)
+    prepare_for(options, census, None, ColdEntries::Automatic)
 }
 
 fn prepare_for(
     options: &Build,
     census: &mut census::Census,
     recording: Option<&build_record::Recording<'_>>,
+    cold_entries: ColdEntries,
 ) -> Result<Prepared, Vec<Diagnostic>> {
-    let result = prepare_inner(options, census, recording);
+    let result = prepare_inner(options, census, recording, cold_entries);
     match (result, census.refusals.is_empty()) {
         (Ok(prepared), true) => Ok(prepared),
         (Err(d), true) => Err(vec![*d]),
@@ -235,6 +257,7 @@ fn prepare_inner(
     options: &Build,
     census: &mut census::Census,
     recording: Option<&build_record::Recording<'_>>,
+    cold_entries: ColdEntries,
 ) -> Result<Prepared, Box<Diagnostic>> {
     census.development = options.development;
     census.fragment.clone_from(&options.fragment);
@@ -480,8 +503,13 @@ fn prepare_inner(
     plan.facts.authored_tab_keys.clone_from(&all_tabs.authored);
     let mut tabs_by_document = BTreeMap::new();
     let mut document_files = std::collections::BTreeSet::new();
-    let split_regions =
-        options.fragment.is_none() && snapshot.is_none() && regions::eligible(&plan);
+    let split_regions = options.fragment.is_none()
+        && snapshot.is_none()
+        && match cold_entries {
+            ColdEntries::Automatic => regions::can_defer(&plan) && regions::eligible(&plan),
+            ColdEntries::Full => false,
+            ColdEntries::CompareDeferred => regions::eligible(&plan),
+        };
     census.split_regions = !options.development && split_regions;
     let mut control_needs = BTreeMap::new();
     let mut readonly_sites = std::collections::BTreeSet::new();

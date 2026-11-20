@@ -11,29 +11,38 @@ import {contract as routeContract, fixtures as routeFixtures} from './routed-tur
 
 const root = resolve(import.meta.dir, '../..');
 const fixture = join(import.meta.dir, 'route-loading');
-const executable = process.env.EXACT_ROUTE_LOADING_CLI ?? join(root, 'target/debug/exact');
+const executable = process.env.EXACT_ROUTE_LOADING_CLI;
 const baseline = process.env.EXACT_ROUTE_LOADING_MAIN;
 const source = readFileSync(join(fixture, 'app.contract'), 'utf8');
 const press = 'r.onpointerdown=';
 const clearPress = 'r.onkeydown=r.onpointerdown=null';
-let work, release;
+let work, release, publisher;
 
-function publish(app, name, cli = executable, dev = false) {
+function publish(app, name, cli = executable, dev = false, deferred = true) {
   const out = join(work, name);
-  const args = [cli, '--static-web', 'build', app, '--out', out, '--json'];
-  if (dev) args.push('--dev');
-  const run = Bun.spawnSync(args, {cwd: root});
+  const args = cli ? [cli, '--static-web', 'build', app, '--out', out, '--json'] :
+    [publisher, 'route_loading_publication', '--ignored', '--exact', '--nocapture'];
+  if (cli && dev) args.push('--dev');
+  const env = {...process.env, EXACT_ROUTE_LOADING_BUILD:JSON.stringify([app, out, dev, deferred])};
+  const run = Bun.spawnSync(args, {cwd:root, env});
   assert.equal(run.exitCode, 0, run.stdout.toString() + run.stderr.toString());
-  return {out, regions: JSON.parse(run.stdout).result.regions,
+  const output = run.stdout.toString();
+  const prefix = 'ROUTE_LOADING_JSON=';
+  const result = cli ? JSON.parse(output).result :
+    JSON.parse(output.split('\n').find(line => line.startsWith(prefix)).slice(prefix.length));
+  return {out, regions: result.regions,
     routes: JSON.parse(readFileSync(join(out, 'routes.json'), 'utf8'))};
 }
 
 beforeAll(async () => {
-  if (!process.env.EXACT_ROUTE_LOADING_CLI) {
-    const build = Bun.spawn(['cargo', 'build', '-p', 'exact-cli', '--bin', 'exact'], {
-      cwd: root, env: {...process.env, CARGO_INCREMENTAL: '0'}, stdout: 'inherit', stderr: 'inherit',
+  if (!executable) {
+    const build = Bun.spawn(['cargo', 'test', '-p', 'exact-static-web', '--test', 'cold-entries', '--no-run', '--message-format=json'], {
+      cwd: root, env: {...process.env, CARGO_INCREMENTAL: '0'}, stdout: 'pipe', stderr: 'inherit',
     });
+    const messages = (await new Response(build.stdout).text()).trim().split('\n').map(line => JSON.parse(line));
     assert.equal(await build.exited, 0);
+    publisher = messages.find(message => message.target?.name === 'cold-entries' && message.executable)?.executable;
+    assert.ok(publisher, 'Cargo built the route fixture publisher');
   }
   work = mkdtempSync(join(root, 'target/route-loading-'));
   release = publish(fixture, 'release');
@@ -48,6 +57,13 @@ function selected(site) {
 }
 
 test('the publisher selects the press through settled HTML anchors', () => selected(release));
+
+test.skipIf(!!executable)('the full entry carries its session without speculative template requests', () => {
+  const site = publish(fixture, 'full', undefined, false, false);
+  assert.ok(html(site, '/').includes('function stamp('));
+  assert.ok(!html(site, '/').includes(press));
+  assert.equal(site.regions, undefined);
+});
 
 function variant(name, code) {
   const app = mkdtempSync(join(work, name + '-'));
@@ -564,7 +580,7 @@ function manyRoutes(count) {
   return variant('routes-' + count, source.replace('  item ', middle + '\n  item ') + retained + '\n');
 }
 
-async function countPress(size, site, seed) {
+async function countPress(size, site, seed, continuation) {
   assert.equal(Object.keys(site.regions.templates).length, size, 'every generated route publishes');
   await drive('chromium', site, async ({page, requested, complete, arrived}) => {
     assert.equal(await page.getByTestId('retained').count(), size);
@@ -606,15 +622,28 @@ async function countPress(size, site, seed) {
     assert.ok(counts.decoded <= 3 * size, 'at most three decoded components per visited row');
     assert.equal(counts.fetch, 1, 'at most one speculative fetch');
     await eventually(complete, 'the template completes');
+    await page.evaluate(() => {
+      const key = navigation.currentEntry.key;
+      self.handoffWrites = 0;
+      navigation.addEventListener('currententrychange', () => {
+        if (navigation.currentEntry.key === key) handoffWrites++;
+      });
+    });
+    const handoffStarted = performance.now();
     await page.mouse.up();
     await arrived();
+    const writes = await page.evaluate(() => handoffWrites);
+    console.log(JSON.stringify({size, handoff:{writes, ms:performance.now()-handoffStarted}}));
+    assert.equal(writes, 2, 'the first handoff writes the departing entry at most twice');
     assert.equal(requested().length, 1);
     await page.evaluate(() => history.back());
     await page.getByTestId('open').waitFor();
     await page.evaluate(() => history.forward());
     await arrived();
     assert.equal(await page.getByTestId('item').textContent(), 'Item');
-  }, {seed});
+  }, {seed, reply(transfer) {
+    if (transfer.path === site.regions.continuation && continuation) return new Response(continuation);
+  }});
 }
 
 test('8 and 64 routes obey the same per-press bounds', async () => {
@@ -624,6 +653,12 @@ test('an excess resolver pass is refused by the same bound', async () => {
   await assert.rejects(() => countPress(8, manyRoutes(8), document =>
     replaceOnce(document, 'const name=regionTarget(a.href)', 'const name=(regionTarget(a.href),regionTarget(a.href))')),
     /one resolver pass per admitted press/);
+});
+test('an extra source entry write is refused by the handoff bound', async () => {
+  const site = manyRoutes(8);
+  const continuation = readFileSync(join(site.out, site.regions.continuation), 'utf8');
+  const seed = replaceOnce(continuation, 'published=nav;routeCapture();', 'published=nav;routeCapture();routeCapture();');
+  await assert.rejects(() => countPress(8, site, undefined, seed), /writes the departing entry at most twice/);
 });
 
 test.skipIf(!baseline || !process.env.EXACT_ROUTE_LOADING_TIMING)(
@@ -734,6 +769,8 @@ test('a 404 template refuses navigation before a held continuation and leaves th
   let fail = true;
   try {
     await drive('chromium', release, async ({page, open, arrived, transfers}) => {
+      const record = () => page.evaluate(() => navigation.currentEntry.getState());
+      const before = await record();
       await page.evaluate(() => {
         self.navigationErrors = [];
         navigation.addEventListener('navigateerror', event => navigationErrors.push(event.message));
@@ -744,6 +781,7 @@ test('a 404 template refuses navigation before a held continuation and leaves th
       assert.match(await page.evaluate(() => navigationErrors[0]), /Region HTTP 404/);
       assert.ok(transfers.some(row => row.path === continuation), 'the continuation is held by the server');
       assert.equal(new URL(page.url()).pathname, '/');
+      assert.deepEqual(await record(), before, 'a refused first link leaves its departing entry untouched');
       assert.ok(await page.evaluate(() => !!document.body.onpointerdown && !!document.body.onkeydown));
       await page.getByTestId('increment').click();
       assert.equal(await page.getByTestId('count').textContent(), '1');
@@ -774,12 +812,15 @@ for (const kind of ['template', 'continuation']) {
             () => aborted.push(new URL(event.destination.url).pathname), {once: true}));
         });
         await page.getByTestId('increment').click();
+        const records = () => page.evaluate(() => navigation.entries().map(e => e.getState() ?? null));
+        const before = await records();
         // Start the navigation using the platform click, holding just its selected body.
         await open.focus();
         await page.evaluate(() => document.querySelector('[data-testid=open]').click());
         await eventually(() => stalled, 'the click reaches the held body');
         await page.evaluate(() => navigation.back().finished);
         await eventually(() => page.evaluate(() => aborted.includes('/items/one')), 'Back aborts the destination');
+        assert.deepEqual(await records(), before, 'an aborted first link leaves the existing entries untouched');
         assert.equal(new URL(page.url()).hash, '');
         assert.equal(await page.getByTestId('item').count(), 0);
         assert.equal(await page.getByTestId('count').textContent(), '1');

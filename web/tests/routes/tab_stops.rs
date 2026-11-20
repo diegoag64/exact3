@@ -26,6 +26,7 @@ fn tab_stop_publications() {
         ("local-dead-live", dead(true)),
         ("local-fixed-roles", FIXED_ROLES.into()),
         ("routed-tab-elsewhere", ELSEWHERE.into()),
+        ("routed-tab-elsewhere-deferred", ELSEWHERE.into()),
         ("local-authored", authored(false)),
         ("local-mixed-keys", authored(true)),
         ("local-fragment", standalone(8)),
@@ -33,16 +34,24 @@ fn tab_stop_publications() {
     ] {
         std::fs::write(app.join("app.contract"), source).unwrap();
         for (mode, development) in [("release", false), ("dev", true)] {
-            let result = exact_static_web::build(&exact_static_web::Build {
-                app: app.into(),
-                out: Path::new(&output).join(kind).join(mode),
-                development,
-                fragment: match kind {
-                    "local-fragment" => Some("mount".into()),
-                    "local-fragment-second" => Some("second".into()),
-                    _ => None,
+            let cold_entries = match kind {
+                "routed-tab-elsewhere" => exact_static_web::ColdEntries::Full,
+                "routed-tab-elsewhere-deferred" => exact_static_web::ColdEntries::CompareDeferred,
+                _ => exact_static_web::ColdEntries::Automatic,
+            };
+            let result = exact_static_web::build_with_cold_entries(
+                &exact_static_web::Build {
+                    app: app.into(),
+                    out: Path::new(&output).join(kind).join(mode),
+                    development,
+                    fragment: match kind {
+                        "local-fragment" => Some("mount".into()),
+                        "local-fragment-second" => Some("second".into()),
+                        _ => None,
+                    },
                 },
-            });
+                cold_entries,
+            );
             assert_eq!(result.exit_code, 0, "{kind}/{mode}: {:?}", result.findings);
             println!("{kind}/{mode}: {}", result.result["files"]);
         }
@@ -200,7 +209,7 @@ component App
     nav = go(nav, url)
   view
     main navigationKey=`${top(nav).id}` navigate=follow
-      link href="/other"
+      link href="/other" testId="elsewhere-link"
         text "Other"
       if top(nav).name == "other"
         row role="tablist"

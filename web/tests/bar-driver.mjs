@@ -42,7 +42,13 @@ export function closureFiles(files,document,entryURL,observed=[]) {
   return [...found];
 }
 export function codeRequestsFail(requests) {
-  const seen=new Set();return requests.flatMap(row=>{const url=new URL(row.url).pathname;if(seen.has(url))return [`route code requested twice: ${url}`];seen.add(url);return [];});
+  const seen = new Set();
+  return requests.filter(row => !row.cached).flatMap(row => {
+    const url = new URL(row.url).pathname;
+    if (seen.has(url)) return [`route code transferred twice: ${url}`];
+    seen.add(url);
+    return [];
+  });
 }
 export function codeBytes(files,regions) {
   return Object.entries({'@continuation':regions.continuation,...regions.templates}).map(([name,path])=>({name,path,...measureBytes(files,[path.replace(/^\//,'')])}));
@@ -280,7 +286,9 @@ async function runSample(route,profile,base,tracePath) {
     sample.resources=resources;
     sample.interactions=[];
     sample.declared_checks=await declaredLeg(p,route,base);
-    sample.code_requests=p.events.filter(e=>e.method==='Network.responseReceived'&&new URL(e.params.response.url).pathname.startsWith('/regions/')).map(e=>({url:e.params.response.url,cached:!!e.params.response.fromDiskCache}));
+    const cacheHits = new Set(p.events.filter(e => e.method === 'Network.requestServedFromCache').map(e => e.params.requestId));
+    sample.code_requests = p.events.filter(e => e.method === 'Network.responseReceived' && new URL(e.params.response.url).pathname.startsWith('/regions/'))
+      .map(({params}) => ({url:params.response.url, cached:!!params.response.fromDiskCache || cacheHits.has(params.requestId)}));
 
     if(route.measures.includes('inp'))for(const keyboard of [false,true]){
       // A fresh document per cold modality; inline activation shares document delivery.

@@ -23,6 +23,7 @@ grow = [
   [5, "The iOS publication build query adds a simulator reader to the cold replay."],
   [198, "The measured UIKit rotation and schema rows lengthen the shared simulator path."],
   [-105, "The narrower blocking runs and combined inventory row shorten the recorded cold replay."],
+  [7, "The cold-entry browser comparison extends the critical path after the loop's hourly rows moved."],
 ]
 
 [shared_writers]
@@ -34,6 +35,7 @@ grow = [
   [5, "The store browser tests, store reader, development web store, session CLI walks and Linux store calibration add shared writers."],
   [1, "The web publication scope check builds its fixture matrices in the shared build directory."],
   [1, "The standalone build-record check builds the CLI it drives in the shared build directory."],
+  [1, "The cold-entry browser subset installs its pinned browser dependencies in the shared build directory."],
 ]
 
 [measured_seconds]

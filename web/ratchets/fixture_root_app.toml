@@ -1,6 +1,7 @@
 # The complete closure includes the measured route landing.
 # Cold documents and every deferred route chunk, each file once.
 [fixture_root_app]
+# The continuation captures departing focus before adopting the routed view.
 # Retiring cold press handlers and compact route rows change only selected documents.
 # The route-template press is counted on each selected cold document.
 # Cold ancestors bind their declared captures and literal tables omit capture helpers.
@@ -11,7 +12,7 @@
 # The route session releases refused requests and consumes superseded receipts.
 # Cold form and live omit unreachable shop arms. Only product patterns add the href helper.
 # Cold slot layouts drop unused slots. Product links accept fragments from decoded queries.
-raw = 350005
-brotli = 94296
-script = 274355
-script_brotli = 75271
+raw = 350020
+brotli = 94302
+script = 274370
+script_brotli = 75312

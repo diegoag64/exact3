@@ -392,7 +392,7 @@ function draftReload(replacement) {
 }
 
 export function visitPrivacyTests(test, run, record, attachProbe, deadline) {
-  for (const kind of ['password','off','off-case','off-padded','off-mixed','off-token','code','current','new','card','currency','amount','computed-type','computed-autocomplete']) {
+  for (const kind of ['password','off','off-case','off-padded','off-mixed','off-token','off-last','code','current','new','card','currency','amount','computed-type','computed-autocomplete']) {
     const fixture = 'split-visit-'+kind;
     record(coldHandoff, 'release', {fixture}, `cold handoff excludes ${kind}/release`);
     record(async ({page, wait}) => {
@@ -404,6 +404,18 @@ export function visitPrivacyTests(test, run, record, attachProbe, deadline) {
       assert.equal(await contains(page, value), false, 'the development link keeps the typed value private');
       assert.deepEqual(page.errors(), []);
     }, 'dev', {fixture}, `cold handoff excludes ${kind}/dev`);
+  }
+  for (const mode of ['dev','release']) {
+    record(async ({page, wait}) => {
+      const value = 'ordinary-username';
+      await type(page, 'draft', value);
+      await click(page, 'detail');
+      assert.ok(await wait(page, "location.pathname==='/detail' && matrix.text('live')!==null"));
+      assert.equal(await page.evaluate("matrix.text('live')"), value);
+      const saved = await page.evaluate('navigation.currentEntry.getState()?.visitState');
+      assert.ok(saved?.includes(value), 'a username paired with webauthn is ordinary field text');
+      assert.deepEqual(page.errors(), []);
+    }, mode, {fixture:'split-visit-username'}, `username webauthn keeps ordinary text/${mode}`);
   }
   for (const mode of ['dev','release']) {
     for (const [variant, replacement] of [

@@ -1,0 +1,7 @@
+[
+  ["counter / none / none / both / none / detail / shallow", "release", "press/reload", "reload", "text"],
+  ["input / none / none / both / none / detail / shallow", "release", "press/reload", "reload", "text"],
+  ["input / none / none / both / none / detail / shallow", "release", "type/reload", "reload", "inputs"],
+  ["web-fixture / /products", "release", "link/back", "filter-storage", "focus"],
+  ["web-fixture / /products", "release", "link/back", "back", "focus"]
+]

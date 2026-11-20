@@ -211,7 +211,10 @@ ${rowPane}`)});
     sources.push({id:'literal-resources',source:literalResources,entries:['/','/detail']});
     const nativeCold = readFileSync(new URL('./history-commits-native-cold.contract',import.meta.url),'utf8');
     sources.push({id:'native-cold',source:nativeCold,entries:['/','/other']});
-    await runner(root,sources);
+    const scalar = sources.find(source => source.id === 'scalar');
+    assert.ok(scalar, 'the comparison has a scalar route fixture');
+    await runner(root,[...sources.map(source => ({...source,entry_policy:'deferred'})),
+      {...scalar,id:'scalar-full',entry_policy:'full'}]);
   }
   afterAll(async () => {
     if (recording) await writeFile(recording,JSON.stringify(recorded,null,2)+'\n');
@@ -714,6 +717,17 @@ ${rowPane}`)});
     const duplicate = html=>once(html,'</head>',`<style>${marker}</style></head>`);
     await assertSeed(()=>observe('scalar',mode,'/detail',{check:check('home-link','/'),mutate:duplicate}),
       'one covering rule across activation');
+  },180_000);
+
+  for (const mode of modes) test(`covering keeps the full scalar entry and one stylesheet (${mode})`, async()=>{
+    await observe('scalar-full',mode,'/detail',{check:async page=>{
+      assert.ok(await page.evaluate('navigation.currentEntry.getState()?.router'));
+      assert.equal(await page.evaluate(rules),1);
+      await page.evaluate(node('home-link')+'.click()');
+      await fixtureReady(page,'full scalar Home',"location.pathname==='/'");
+      assert.deepEqual(await page.evaluate(visible),['visit-home']);
+      assert.equal(await page.evaluate(rules),1);
+    }});
   },180_000);
 
   for (const mode of modes) {

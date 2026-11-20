@@ -6,6 +6,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, fs, path::Path};
 
+#[allow(dead_code)]
 #[path = "support/differential.rs"]
 mod differential;
 use differential::fixture_jobs;
@@ -29,6 +30,17 @@ struct Fixture {
     release_only: bool,
     #[serde(default)]
     discover_home: bool,
+    #[serde(default)]
+    entry_policy: EntryPolicy,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum EntryPolicy {
+    #[default]
+    Automatic,
+    Deferred,
+    Full,
 }
 
 #[derive(Deserialize)]
@@ -104,12 +116,18 @@ fn publish(root: &Path, fixtures: &[Fixture]) {
         } else {
             &["release", "development"][..]
         };
-        differential::publish(
+        let cold_entries = match f.entry_policy {
+            EntryPolicy::Automatic => exact_static_web::ColdEntries::Automatic,
+            EntryPolicy::Deferred => exact_static_web::ColdEntries::CompareDeferred,
+            EntryPolicy::Full => exact_static_web::ColdEntries::Full,
+        };
+        differential::publish_with_cold_entries(
             root,
             &f.id,
             &f.source,
             [("web_entries", json!(f.entries))],
             modes,
+            cold_entries,
         )
     });
     let failures: Vec<_> = results.into_iter().flatten().flatten().collect();
