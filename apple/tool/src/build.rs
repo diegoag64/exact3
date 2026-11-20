@@ -27,6 +27,10 @@ pub struct Product {
 }
 
 pub fn prebuild(simulator: bool) -> Result<()> {
+    prepare_catalogue(simulator).map(drop)
+}
+
+pub(crate) fn prepare_catalogue(simulator: bool) -> Result<PathBuf> {
     catalogue::prepare(simulator)
 }
 pub fn prebuild_resident() -> Result<()> {
@@ -59,8 +63,8 @@ fn rust_archive_args(target: &str, catalogue: &str, package: &str) -> Vec<String
     ])
 }
 
-fn prebuild_piece(simulator: bool) -> Result<Vec<PathBuf>> {
-    let mut archives = vectors::prebuild(simulator)?;
+fn archive_recipes(simulator: bool) -> Vec<Vec<String>> {
+    let mut recipes = vectors::archive_recipes(simulator);
     let target = catalogue::target(simulator);
     let mut args = rust_archive_args(target, "rust", "exact-apple-session");
     let mut typography_args = args.clone();
@@ -90,18 +94,18 @@ fn prebuild_piece(simulator: bool) -> Result<Vec<PathBuf>> {
     for mut args in [native_args, admission_args] {
         for package in ["transport", "session", "images", "inputs", "image-reports"] {
             args[3] = format!("exact-apple-{package}");
-            archives.push(catalogue::compile(&args)?);
+            recipes.push(args.clone());
         }
     }
     for package in ["session", "images", "image-reports"] {
         typography_args[3] = format!("exact-apple-{package}");
-        archives.push(catalogue::compile(&typography_args)?);
+        recipes.push(typography_args.clone());
     }
     for package in ["images", "inputs", "transport", "session", "image-reports"] {
         args[3] = format!("exact-apple-{package}");
-        archives.push(catalogue::compile(&args)?);
+        recipes.push(args.clone());
     }
-    Ok(archives)
+    recipes
 }
 
 /// The archive is prebuilt separately. This operation runs only the compiler and SDK tools.
@@ -180,13 +184,13 @@ const SWIFT_OBSERVATION: &[&str] = &["-D", "OBSERVATION"];
 enum BuildAction {
     Compile,
     Link,
-    PrepareAndLink(fn(bool) -> Result<()>),
+    PrepareAndLink(fn(bool) -> Result<PathBuf>),
 }
 
 pub(crate) fn build_preparing(
     options: Options,
     source: &Path,
-    prebuild: fn(bool) -> Result<()>,
+    prebuild: fn(bool) -> Result<PathBuf>,
 ) -> Result<Product> {
     let action = BuildAction::PrepareAndLink(prebuild);
     app_product_at(options, "hello", true, false, None, source, action, None)
@@ -304,17 +308,18 @@ fn build_at(
         .transpose()?;
         Some((compiled, bytes, vector_data))
     };
-    if !reference {
-        if let BuildAction::PrepareAndLink(prebuild) = action {
-            if standalone_drawers.is_empty() {
-                prebuild(simulator)?;
-            }
+    let prepared = match action {
+        BuildAction::PrepareAndLink(prebuild) if !reference && standalone_drawers.is_empty() => {
+            Some(prebuild(simulator)?)
         }
-    }
+        _ => None,
+    };
     let app = if reference { "reference" } else { app };
     let archive_root =
         if compile_only || reference || resident.is_some() || !standalone_drawers.is_empty() {
             root().join("target/skelios")
+        } else if let Some(directory) = prepared {
+            directory
         } else {
             catalogue::read(simulator)?
         };

@@ -1,0 +1,12 @@
+check = "cargo test -p exact-apple-tool --lib catalogue_keys_select_the_changed_archive_inputs -- --ignored --nocapture"
+
+gate = false
+platform = "macos"
+
+package = "exact-apple-tool"
+
+paths = ["apple", "engine", "scene", "Cargo.lock", "rust-toolchain.toml"]
+
+requires = ["xcrun --sdk iphoneos --show-sdk-path"]
+
+reason = "The carrier edit changes 30 of 34 archive keys and retains four without compiling. Real Cargo, Rust and iPhone SDK queries also check toolchain, SDK and profile keys. The reuse check builds and compares the five base archives."

@@ -1,8 +1,8 @@
 //! Vector data is baked before linking; only a reached SVG selects either archive.
 use super::*;
-pub(super) fn prebuild(simulator: bool) -> Result<Vec<PathBuf>> {
+pub(super) fn archive_recipes(simulator: bool) -> Vec<Vec<String>> {
     let target = catalogue::target(simulator);
-    let mut archives = Vec::new();
+    let mut recipes = Vec::new();
     for (suffix, extra) in [
         ("", ""),
         ("-typography", ",'--cfg','exact_typography'"),
@@ -44,12 +44,12 @@ pub(super) fn prebuild(simulator: bool) -> Result<Vec<PathBuf>> {
                 "--config",
                 &flags,
             ]);
-            archives.push(catalogue::compile(&args)?);
+            recipes.push(args.clone());
             args[3] = "exact-apple-image-reports".into();
-            archives.push(catalogue::compile(&args)?);
+            recipes.push(args);
         }
     }
-    Ok(archives)
+    recipes
 }
 pub(super) fn swift(
     out: &Path,

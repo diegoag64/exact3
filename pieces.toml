@@ -523,6 +523,9 @@ grow = [
   [1076, "Link and present selected Canvas 2D publications, witness recovery, and count listener and replay work."],
   [219, "Wake the selected queue, settle Canvas frames by name, initialise bounded UIKit backings, and advance sparse drawings."],
   [97, "Combine resident app calls and Canvas 2D publications, and admit named GPU surfaces as UIKit child containers"],
+  [699, "Key Apple archives by compiler and source inputs, share verified immutable archive entries across worktrees, and retain the local catalogue layout."],
+  [21, "Normalize Cargo and rustup loader directories while retaining explicit loader settings in archive keys."],
+  [369, "Refuse uncertain Apple archive reuse, fingerprint declared cross-package inputs, and verify one input snapshot before committing archives."],
   [61, "Resident UIKit build admission collects the plan refusals with their authored locations."],
   [73, "Select UIKit Image with Canvas, use the shared image loader, and accept natural sizes after the same frame acknowledgement."],
   [24, "Compare each selected Canvas binding with its drawer roster before linking."],
@@ -534,6 +537,8 @@ grow = [
   [11, "Format combined publication and plan selection calls."],
   [4, "Let a catalogue's own publisher read what it has just published under the hourly tier."],
   [88, "Preserve single admission diagnostics and keep an Image opening pending until its posted Canvas draw is presented."],
+  [11, "Share catalogue publication with the hourly check that restores a private store snapshot."],
+  [604, "Bind archive keys to Rust libraries and resolved inputs, verify Cargo records and entry identity, and hand off private catalogues within one run."],
 ]
 # +21 buys shared Swift source/debug/object remapping and a strict generated-path ledger; Rust catalogue paths use the release wrapper.
 # +318 buys the accessibility presenter, linked only by use: Accessibility.swift and its

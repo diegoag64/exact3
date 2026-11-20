@@ -114,14 +114,14 @@ pub fn build_request(request: &Request) -> Outcome {
     build_request_from(
         request,
         &root().join("apps/hello/app.contract"),
-        build::prebuild,
+        build::prepare_catalogue,
     )
 }
 
 fn build_request_from(
     request: &Request,
     source: &Path,
-    prebuild: fn(bool) -> Result<()>,
+    prebuild: fn(bool) -> Result<PathBuf>,
 ) -> Outcome {
     let result = (|| {
         target(request, "build")?;

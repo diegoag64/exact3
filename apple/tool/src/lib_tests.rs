@@ -41,7 +41,7 @@ fn terminating_an_exited_process_is_done_and_a_refused_signal_is_not() {
 #[test]
 fn build_request_checks_the_plan_before_prebuilding() {
     const PREBUILD: &str = "catalogue preparation reached";
-    fn prebuild_probe(_: bool) -> Result<()> {
+    fn prebuild_probe(_: bool) -> Result<PathBuf> {
         Err(PREBUILD.into())
     }
 
@@ -71,7 +71,7 @@ fn build_request_checks_the_plan_before_prebuilding() {
             .starts_with("iOS release cannot answer app-source calls from "),
         "{finding:?}"
     );
-    let real = build_request_from(&request, &refusing, build::prebuild);
+    let real = build_request_from(&request, &refusing, build::prepare_catalogue);
     assert_eq!(real.findings[0].message, finding.message);
     let staging = root().join(format!("target/build-admission-{}", std::process::id()));
     fs::create_dir(&staging).unwrap();

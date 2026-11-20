@@ -1,0 +1,47 @@
+use super::*;
+
+#[test]
+fn metadata_follows_recipe_override_and_classifies_its_local_source() {
+    let directory = root()
+        .join("target")
+        .join(format!("archive-metadata-{}", std::process::id()));
+    let _cleanup = prebuilt::Building(directory.clone());
+    let workspace = directory.join("workspace");
+    let override_path = directory.join("override");
+    for path in [&workspace, &override_path] {
+        fs::create_dir_all(path.join("src")).unwrap();
+        fs::write(path.join("src/lib.rs"), "").unwrap();
+    }
+    let manifest = workspace.join("Cargo.toml");
+    fs::write(&manifest, "[workspace]\n[package]\nname='archive-metadata'\nversion='0.0.0'\nedition='2021'\n[dependencies]\nitoa='=1.0.18'\n").unwrap();
+    fs::write(
+        override_path.join("Cargo.toml"),
+        "[package]\nname='itoa'\nversion='1.0.18'\nedition='2021'\n",
+    )
+    .unwrap();
+    let config = directory.join("recipe.toml");
+    fs::write(
+        &config,
+        format!("paths = [{:?}]\n", override_path.to_str().unwrap()),
+    )
+    .unwrap();
+    let mut recipe = strings(&["--manifest-path", manifest.to_str().unwrap()]);
+    let mut lock = strings(&["generate-lockfile", "--offline"]);
+    lock.extend(recipe.clone());
+    run("cargo", &lock).unwrap();
+    let registry = cargo_metadata(&recipe).unwrap();
+    assert!(registry
+        .packages
+        .iter()
+        .any(|p| p.name == "itoa" && p.source.is_some()));
+    recipe.extend(strings(&["--config", config.to_str().unwrap()]));
+    let overridden = cargo_metadata(&recipe).unwrap();
+    let dependency = overridden
+        .packages
+        .iter()
+        .find(|p| p.name == "itoa")
+        .unwrap();
+    assert_eq!(dependency.manifest_path, override_path.join("Cargo.toml"));
+    assert!(dependency.source.is_none());
+    assert!(local_path(&workspace, &dependency.manifest_path).is_none());
+}

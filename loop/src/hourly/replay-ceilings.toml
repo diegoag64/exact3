@@ -29,6 +29,7 @@ grow = [
   [237, "The new resident Canvas composition fixtures extend the cold simulator path."],
   [9, "The measured session app-call row adds checkpoint and idle presentation checks to the cold simulator path."],
   [1583, "The Caltrain Home census and the expanded UIKit Canvas composition readings lengthen the cold simulator path."],
+  [1, "The measured device catalogue reuse check extends the rounded cold replay by one second."],
 ]
 
 [shared_writers]
