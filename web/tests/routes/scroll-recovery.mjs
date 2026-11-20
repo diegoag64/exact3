@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {readdirSync, readFileSync} from 'node:fs';
-import {join, relative} from 'node:path';
+import {join} from 'node:path';
+import {seedPublication, withoutDevelopmentHost} from './declared-split-bytes.mjs';
 
 const pane = (page,id='scroll') => page.evaluate(`[matrix.node('${id}').scrollLeft,matrix.node('${id}').scrollTop]`);
 const setPane = (page,id,x,y) => page.evaluate(`matrix.node('${id}').scrollTo(${x},${y})`);
@@ -77,18 +78,31 @@ export function countResetRows(matrix, seed, development) {
   };
 }
 
-export function assertStackPublication(site, mode) {
+function stackDigest(site, mode, seed) {
   const digest = createHash('sha256');
   for (const path of readdirSync(site,{recursive:true}).sort()) {
     if (path.endsWith('.html') || path.endsWith('.js') || path.endsWith('.json')) {
-      digest.update(relative(site,join(site,path))+'\0').update(readFileSync(join(site,path)));
+      let bytes = readFileSync(join(site,path));
+      if (path.endsWith('.html') && path !== '404.html') {
+        if (seed && path === 'index.html') bytes = seedPublication(bytes.toString(),seed);
+        if (mode === 'dev') bytes = withoutDevelopmentHost(bytes.toString());
+      }
+      digest.update(path+'\0').update(bytes);
     }
   }
+  return digest.digest('hex');
+}
+
+export function assertStackPublication(site, mode) {
   const expected = {
-    dev: 'd0060904350a1cffa527b79be150e36a63fcf00fb606f7c33e3fa28acf473c86',
+    dev: 'dd889bb06a97ff2b375656b4651dec97ddc2dbe7ce58fdafaf962e183e8a4b6f',
     release: '167023ccc17962266b1c13ca913954da964c41562544083c9b699ed887aa6739',
   };
-  assert.equal(digest.digest('hex'),expected[mode],'stack-only publication matches its recorded artifacts');
+  const message = 'stack-only publication matches its recorded artifacts';
+  const check = seed => assert.equal(stackDigest(site,mode,seed),expected[mode],message);
+  check();
+  assert.throws(()=>check('route'),error=>error.code==='ERR_ASSERTION' && error.message.startsWith(message));
+  if (mode === 'dev') check('host');
 }
 
 export async function retainedScrollAndFocus(page, {click,frame}) {

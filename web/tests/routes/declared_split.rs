@@ -91,7 +91,6 @@ fn declared_split_byte_record() {
     assert_eq!(CONTRACT.matches(modal).count(), 1);
     assert_eq!(CONTRACT.matches(width).count(), 1);
     let comparable = CONTRACT.replacen(modal, "", 1);
-    fixture(directory, "", CONTRACT);
     fixture(directory, "price-split", &comparable);
     fixture(
         directory,
@@ -99,7 +98,7 @@ fn declared_split_byte_record() {
         &comparable.replacen(width, "", 1),
     );
 
-    let measured = measure(directory, false);
+    let measured = measure(directory, "");
     if requested.is_some() {
         println!("{}", serde_json::to_string_pretty(&measured).unwrap());
     }
@@ -110,17 +109,21 @@ fn declared_split_byte_record() {
         "paired split byte delta differs in {changes:?}"
     );
     assert_eq!(
-        moved_deltas(&measure(directory, true), &recorded),
-        ["release"],
-        "a seeded script change only moves the release delta"
+        moved_deltas(&measure(directory, "route"), &recorded),
+        ["development", "release"],
+        "one route script byte moves both paired deltas"
+    );
+    assert!(
+        moved_deltas(&measure(directory, "host"), &recorded).is_empty(),
+        "one shared host byte preserves the paired development delta"
     );
 }
 
-fn measure(directory: &Path, seed: bool) -> serde_json::Value {
+fn measure(directory: &Path, seed: &str) -> serde_json::Value {
     let output = std::process::Command::new("bun")
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("declared-split-bytes.mjs"))
         .arg(directory)
-        .arg(if seed { "seed" } else { "" })
+        .arg(seed)
         .output()
         .unwrap();
     assert!(

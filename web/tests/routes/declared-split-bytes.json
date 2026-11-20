@@ -6,92 +6,20 @@
   },
   "profiles": {
     "development": {
-      "baseline": {
-        "document": {
-          "bytes": 86164,
-          "brotli": 19731
-        },
-        "script": {
-          "bytes": 83403,
-          "brotli": 19256
-        },
-        "style": {
-          "bytes": 146,
-          "brotli": 89
-        }
-      },
-      "split": {
-        "document": {
-          "bytes": 91241,
-          "brotli": 20893
-        },
-        "script": {
-          "bytes": 87624,
-          "brotli": 20257
-        },
-        "style": {
-          "bytes": 941,
-          "brotli": 271
-        }
-      },
       "delta": {
         "document": {
-          "bytes": 5077,
-          "brotli": 1162
+          "bytes": 5077
         },
         "script": {
-          "bytes": 4221,
-          "brotli": 1001
+          "bytes": 4221
         },
         "style": {
-          "bytes": 795,
-          "brotli": 182
+          "bytes": 795
         }
       },
-      "modalFixture": {
-        "document": {
-          "bytes": 92078,
-          "brotli": 21055
-        },
-        "script": {
-          "bytes": 88461,
-          "brotli": 20473
-        },
-        "style": {
-          "bytes": 941,
-          "brotli": 271
-        }
-      }
+      "reason": "The development host is common to both fixtures. Raw bytes cancel that shared cost. Brotli prices the complete release publications."
     },
     "release": {
-      "baseline": {
-        "document": {
-          "bytes": 46055,
-          "brotli": 11903
-        },
-        "script": {
-          "bytes": 43294,
-          "brotli": 11442
-        },
-        "style": {
-          "bytes": 146,
-          "brotli": 89
-        }
-      },
-      "split": {
-        "document": {
-          "bytes": 50912,
-          "brotli": 13055
-        },
-        "script": {
-          "bytes": 47295,
-          "brotli": 12425
-        },
-        "style": {
-          "bytes": 941,
-          "brotli": 271
-        }
-      },
       "delta": {
         "document": {
           "bytes": 4857,
@@ -104,20 +32,6 @@
         "style": {
           "bytes": 795,
           "brotli": 182
-        }
-      },
-      "modalFixture": {
-        "document": {
-          "bytes": 51598,
-          "brotli": 13219
-        },
-        "script": {
-          "bytes": 47981,
-          "brotli": 12601
-        },
-        "style": {
-          "bytes": 941,
-          "brotli": 271
         }
       }
     }

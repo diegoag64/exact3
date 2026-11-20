@@ -82,12 +82,12 @@
       }
     },
     "script": [
-      90634,
-      21400
+      56788,
+      14819
     ],
-    "reason": "+656 Brotli bytes keep visit ids unique within a scope and let Forward redo a visit with its own kept rows. The shared entry writer removes retired value fields on capture and stamp, changing compression."
+    "reason": "The development host's scripts are excluded so the budget measures the remaining activation script."
   },
-  "stack-0 development /": "77df7c0763bf757d14dcd4069d6147fb17282cc93a6119aa7a4cd99bd06827f7",
+  "stack-0 development /": "11ebbbdc8c0778a0bf30eead826fbfeff3dcf7a307c0ede5429d83189b76f0a2",
   "stack-2 development /detail/a/more": {
     "style": {
       "visit-home": {
@@ -116,19 +116,18 @@
       }
     },
     "script": [
-      96278,
-      22189
+      60818,
+      15515
     ],
-    "reason": "+686 Brotli bytes keep visit ids unique within a scope and let Forward redo a visit with its own kept rows. The shared entry writer removes retired value fields on capture and stamp, changing compression."
+    "reason": "The development host's scripts are excluded so the budget measures the remaining activation script."
   },
   "literal release /detail": "1581701c4e4dd0a0a710e7408b5d6e68f71085da3c59293d404e121a2e844b87",
   "literal release /missing": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265",
   "navigate release /detail": "ace6284c01e09cdc7df8957ec7f471c3133fc03b276a0b887be35c5b2d1f03af",
   "empty release /detail": "28cd9a5b6945b1ef864f9bea8b44f2ad52dfcab068c7f07ae93eab67eda89293",
   "scalar release /detail": "b03cc0ac3325a9c05c8a24168b1d014293176c419d0e8e29817160799af67e93",
-  "literal development /detail": "c273784ba6a0f43630c8ab3c5f12d69988ebb11337763f767b40005c9a5b9b6f",
-  "literal development /missing": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265",
-  "navigate development /detail": "c1aa033670748d52ada7f10a1467d63eef53eb82a28860c1161fec357cf8f2c0",
+  "literal development /detail": "da392681376e0c925d813d807cb2d94a8deb259fc4c38c74611a204a76f7a542",
+  "navigate development /detail": "fb3ad28d6db2b38aa1eb8a18c66b83f7cf66033bfa74b0620b14a7c7efb1407a",
   "awaited release /detail/a/more": {
     "cold": {
       "inert": true,

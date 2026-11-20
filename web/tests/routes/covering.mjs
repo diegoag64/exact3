@@ -12,6 +12,7 @@ import { fixtureReady } from '../support/browser.mjs';
 import { publicationStyle, styleDifferences } from '../support/publication-style.mjs';
 import { documentFor } from '../routes-publication.mjs';
 import { summarize } from '../bar-driver.mjs';
+import { scriptText, seedPublication, withoutDevelopmentHost } from './declared-split-bytes.mjs';
 
 const entry = '/detail/a/more';
 const marker = '[inert]{visibility:hidden}';
@@ -29,7 +30,14 @@ const settle = 'new Promise(resolve=>requestAnimationFrame(()=>requestAnimationF
 const measure = value => [Buffer.byteLength(value), brotliCompressSync(value, { params: {
   [constants.BROTLI_PARAM_QUALITY]: 11, [constants.BROTLI_PARAM_LGWIN]: 22,
 } }).length];
-const bytes = html => measure([...html.matchAll(/<script(?: [^>]*)?>([\s\S]*?)<\/script>/g)].map(([, code]) => code).join(''));
+function assertScriptBytes(actual, limit, key) {
+  assert.ok(actual.every((n,i)=>n<=limit[i]),key+' script bytes');
+}
+
+function publicationText(html, mode, seed) {
+  if (seed) html = seedPublication(html, seed);
+  return mode === 'development' ? withoutDevelopmentHost(html) : html;
+}
 
 function stackFixture(f) {
   return once(contract(f, 'https://covering.invalid'), '      text total testId="state-cart-label"',
@@ -315,10 +323,15 @@ ${rowPane}`)});
     if (recording) recorded[key] = current;
     else expected(current, baseline[key], key);
   }
-  function sameDocument(fixture, mode, path, mutate = html => html) {
+  function sameDocument(fixture, mode, path, seed) {
     const dir = join(root,'sites',fixture,mode);
     const html = readFileSync(join(dir,location(dir,path).document),'utf8');
-    compare(fixture,mode,path,digest(mutate(html)),(actual,main,key)=>assert.equal(actual,main,key+' document bytes'));
+    compare(fixture,mode,path,digest(publicationText(html,mode,seed)),(actual,main,key)=>assert.equal(actual,main,key+' document bytes'));
+  }
+  function documentSeeds(fixture, mode, path) {
+    assert.throws(()=>sameDocument(fixture,mode,path,'route'),error=>error.code==='ERR_ASSERTION' &&
+      error.message.startsWith([fixture,mode,path,'document bytes'].join(' ')));
+    if (mode==='development') sameDocument(fixture,mode,path,'host');
   }
   async function shown(page, selected, all, label) {
     assert.deepEqual(await page.evaluate(visible),[selected],label+' visible pane');
@@ -608,9 +621,11 @@ ${rowPane}`)});
       const activated = await readActivated();
       const dir = join(root,'sites',fixture,mode);
       const deep = readFileSync(join(dir,location(dir,entry).document),'utf8');
-      compare(fixture,mode,entry,{style:activated,script:bytes(deep)},(current,main,key)=>{
+      const measureScript = seed => measure(scriptText(publicationText(deep,mode,seed)));
+      const script = measureScript();
+      compare(fixture,mode,entry,{style:activated,script},(current,main,key)=>{
         sameStyles(current.style,main.style,key+' activated style');
-        assert.ok(current.script.every((n,i)=>n<=main.script[i]),key+' script bytes');
+        assertScriptBytes(current.script,main.script,key);
         console.info('COVERING_BYTES',JSON.stringify({key,main:main.script,script:current.script}));
       });
       if (recording) {
@@ -618,6 +633,11 @@ ${rowPane}`)});
         return;
       }
       const key = [fixture,mode,entry].join(' ');
+      const routeSeed = measureScript('route');
+      assert.equal(routeSeed[0],script[0]+1,'the route seed adds one measured script byte');
+      assert.throws(()=>assertScriptBytes(routeSeed,script,key),
+        {code:'ERR_ASSERTION',message:key+' script bytes'});
+      if (mode==='development') assert.deepEqual(measureScript('host'),script,'the host seed preserves script bytes');
       const displaySeed = changeDeclaration('visit-homeMore','display','flex','grid');
       await assertStyleSeed(async()=>sameStyles(await readActivated(displaySeed),baseline[key].style,key+' activated style'),
         key+' activated style',{element:'visit-homeMore',property:'display',expected:'flex',actual:'grid'});
@@ -641,8 +661,7 @@ ${rowPane}`)});
       }});
       if (!tabs) {
         sameDocument(fixture,mode,'/');
-        assert.throws(()=>sameDocument(fixture,mode,'/',html=>html+' '),
-          error=>error.code==='ERR_ASSERTION' && error.message.startsWith(fixture+' '+mode+' / document bytes'));
+        documentSeeds(fixture,mode,'/');
       }
       const reverse = html => {
         let changed = 0;
@@ -701,7 +720,7 @@ ${rowPane}`)});
       if (recording) {
         await (ready ??= publish());
         if (!joined) sameDocument(fixture,mode,'/detail');
-        if (fixture==='literal') sameDocument(fixture,mode,'/missing');
+        if (fixture==='literal' && mode==='release') sameDocument(fixture,mode,'/missing');
         return;
       }
       const prepare = split && mode==='release' ? page=>page.call('Page.addScriptToEvaluateOnNewDocument',{
@@ -733,6 +752,7 @@ ${rowPane}`)});
       if (!joined) {
         await observe(fixture,mode,'/detail',{cold:true,check:cold});
         sameDocument(fixture,mode,'/detail');
+        if (mode==='development') documentSeeds(fixture,mode,'/detail');
         const mark = html=>once(html,'</head>',`<style>${marker}</style></head>`);
         await assertSeed(()=>observe(fixture,mode,'/detail',{cold:true,check:cold,mutate:mark}),'cold document has no covering rule');
       }
@@ -741,7 +761,7 @@ ${rowPane}`)});
           assert.equal(await page.evaluate('document.title'),'Not found');
           assert.equal(await page.evaluate(rules),0);
         }});
-        sameDocument(fixture,mode,'/missing');
+        if (mode==='release') sameDocument(fixture,mode,'/missing');
       }
     },180_000);
   }
