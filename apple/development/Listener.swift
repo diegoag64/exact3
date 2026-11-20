@@ -55,7 +55,7 @@ final class HostListener {
             }
 #endif
 
-            if host.acknowledgement == nil { done() }
+            if host.presentationIsSettled { done() }
             else { host.afterPresentation = { [self] in host.afterPresentation = nil; done() } }
         }
     }
@@ -166,6 +166,38 @@ final class HostListener {
                             value["platformNodes"] = (host.snapshot?.all.sorted() ?? []).map { id -> [Any] in
                                 let view = host.views[id]
                                 return [id, host.snapshot!.parent(id), view.map { platformTexts($0, host) } ?? [], platformColour(view).map { $0 as Any } ?? NSNull()]
+                            }
+#endif
+#if CANVAS_DEVELOPMENT
+                            if seed == "measure-caltrain-home" {
+                                var work: [String: Any] = [
+                                    "draws": host.canvasWork.draws,
+                                    "drawingRows": host.canvasVisits,
+                                    "updatedNodes": host.canvasViewUpdates,
+                                    "rootVisits": host.canvasRootVisits,
+                                    "revision": revision,
+                                    "refused": host.refusedChanges,
+                                    "dark": host.traitCollection.userInterfaceStyle == .dark,
+                                ]
+                                if action["testId"] as? String == "line-map", let node = action["texts"] as? NSNumber,
+                                   let canvas = host.views[node.uint32Value] as? SceneCanvas {
+                                    work["map"] = canvas.drawing.mapInk()
+                                    work["drawerFailure"] = canvas.drawerFailure ?? ""
+                                    if let layer = host.layers[node.uint32Value], let colour = (layer.presentation() ?? layer).backgroundColor {
+                                        var white: CGFloat = 0, alpha: CGFloat = 0
+                                        if UIColor(cgColor: colour).getWhite(&white, alpha: &alpha) {
+                                            work["mapGround"] = (white * 255).rounded()
+                                        }
+                                    }
+                                }
+                                if let id = action["testId"] as? String, ["sky", "deck"].contains(id),
+                                   let node = action["texts"] as? NSNumber, let view = host.views[node.uint32Value] {
+                                    work["surfaceMounted"] = view.window != nil
+                                    work["surfaceDraws"] = view.layer is CAMetalLayer
+                                        || view.layer.sublayers?.contains { $0 is CAMetalLayer } == true
+                                        || view.subviews.contains { $0 is CanvasView }
+                                }
+                                value["canvasWork"] = work
                             }
 #endif
                             if action.keys.contains("style") { value["platformStyle"] = style(action) }
@@ -360,7 +392,11 @@ final class HostListener {
                 let rows = snapshot.all.compactMap { id -> [String: Any]? in
                     guard let view = host.views[id] as? SceneImageView, let node = snapshot.node(id) else { return nil }
                     var row = view.readback()
+#if CANVAS
+                    row["sceneSource"] = host.imageSource(snapshot, id)
+#else
                     row["sceneSource"] = stringBytes { exact_images_snapshot_source(snapshot.raw, id, $0) }
+#endif
                     row["node"] = id
                     row["sceneSize"] = [node.width, node.height]
                     return row

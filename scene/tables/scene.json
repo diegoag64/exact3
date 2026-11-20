@@ -3124,6 +3124,7 @@
     "request-close",
     "navigate"
   ],
+  "native_field_events": ["focus", "blur"],
   "native_commands": {
     "show-modal": 1,
     "close": 2,

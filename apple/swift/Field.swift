@@ -1,6 +1,17 @@
 import UIKit
 
 extension SessionView: UITextFieldDelegate {
+#if CANVAS_FIELD_EVENTS
+    func textFieldDidBeginEditing(_ field: UITextField) { fieldFocus(field, .focus) }
+    func textFieldDidEndEditing(_ field: UITextField) { fieldFocus(field, .blur) }
+    private func fieldFocus(_ field: UITextField, _ kind: SceneNativeEvent) {
+        let id = UInt32(clamping: field.tag)
+        guard views[id] === field, let snapshot, let node = snapshot.node(id),
+              !snapshot.inert(id), node.flags & SceneFlag.disabled == 0 else { return }
+        if kind == .focus && seeded("field-drops-authored-focus") { return }
+        nativeInput(id, kind)
+    }
+#endif
     func installField(_ field: UITextField) {
         field.delegate = self
         field.addTarget(self, action: #selector(edit(_:)), for: .editingChanged)

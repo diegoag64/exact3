@@ -5,8 +5,13 @@ module's drawer roster. The selected product links the app's data crate
 through the drawing carrier. A resident plan with app sources and drawers
 selects a single host catalogue that publishes both. In that resident drawing
 catalogue, a surface outside the 2D roster is a UIKit container for its
-children. The build names each such plan node and surface. The GPU presenter
-for these surfaces is awaited (LLP 1172.018 E3). UIKit supports sRGB drawers.
+children. The build names each such plan node and surface. When the plan has Image
+nodes, the drawing catalogue selects the scene's Image records and the
+UIKit image loader. A decoded size refers to the source and generation
+in the acknowledged snapshot and enters the existing engine turn before
+the next layout. Both kinds advance through the Canvas acknowledgement.
+Authored named colour roles in this catalogue use the kernel's Apple
+light and dark palette pairs. The GPU presenter for these surfaces is awaited (LLP 1172.018 E3). UIKit supports sRGB drawers.
 Build admission names a registered Canvas node whose `color-space` is
 computed or names another colour space.
 

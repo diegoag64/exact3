@@ -102,6 +102,10 @@ impl<S: Answering> Interim<S> {
         request: u64,
         value: String,
     ) -> Verdict {
+        #[cfg(exact_canvas_field_events)]
+        if matches!(kind, NativeEvent::Focus | NativeEvent::Blur) {
+            return self.native_field_event(target, kind);
+        }
         self.native_decision = NativeDecision::new(request, target.node, target.generation, 0);
         let Some(runner) = self.runner.as_mut() else {
             return Verdict::Ended;
@@ -124,6 +128,8 @@ impl<S: Answering> Interim<S> {
         let result = match kind {
             NativeEvent::Activate => dispatch(exact_plan::EventKind::Press, Raw::Press),
             NativeEvent::Close => dispatch(exact_plan::EventKind::Close, Raw::Close),
+            #[cfg(exact_canvas_field_events)]
+            NativeEvent::Focus | NativeEvent::Blur => unreachable!("a field event has no decision"),
             NativeEvent::RequestClose => {
                 // A cancellation decision belongs to this input, never an older command.
                 if !runner.take_commands().is_empty() {
@@ -174,5 +180,30 @@ impl<S: Answering> Interim<S> {
             }
         };
         committed(&mut self.at.refusal, result)
+    }
+
+    #[cfg(exact_canvas_field_events)]
+    fn native_field_event(&mut self, target: Target, kind: NativeEvent) -> Verdict {
+        let Some(runner) = self.runner.as_mut() else {
+            return Verdict::Ended;
+        };
+        let Some(node) = runner.kernel().node(target.node) else {
+            return Verdict::Dropped;
+        };
+        if node.key.generation != target.generation
+            || node.node_type != exact_kernel::NodeType::TextInput
+            || node.props.bool(exact_kernel::PropId::Disabled) == Some(true)
+        {
+            return Verdict::Dropped;
+        }
+        let (event, input) = if kind == NativeEvent::Focus {
+            (exact_plan::EventKind::Focus, Raw::Focus)
+        } else {
+            (exact_plan::EventKind::Blur, Raw::Blur)
+        };
+        if !runner.handlers_of(target.node).contains(&event) {
+            return Verdict::Accepted;
+        }
+        committed(&mut self.at.refusal, runner.dispatch(target.node, input))
     }
 }

@@ -37,6 +37,7 @@ final class SessionView: UIView {
 #if CANVAS_DEVELOPMENT
     var canvasVisits = 0
     var canvasRootVisits = 0
+    var canvasViewUpdates = 0
     var canvasWork = CanvasView.Work()
 #endif
 #if NAVIGATION
@@ -82,6 +83,13 @@ final class SessionView: UIView {
     var operationWork: [String: Int] = [:]
     var navigationTrace: [[String: Any]] = []
     var afterPresentation: (() -> Void)?
+    var presentationIsSettled: Bool {
+#if RESIDENT && CANVAS && IMAGES
+        acknowledgement == nil && nextOpenFrame == nil
+#else
+        acknowledgement == nil
+#endif
+    }
     var seedOverride: String?
     var seed: String { seedOverride ?? argument("--applier-seed") ?? "" }
 #endif
@@ -250,7 +258,14 @@ final class SessionView: UIView {
 #endif
         } }
         for id in views.keys { controlFace(id) }
+#if CANVAS && COLOUR_SCOPES
+        if traitCollection.hasDifferentColorAppearance(comparedTo: previous) {
+            DispatchQueue.main.async { [weak self] in self?.refreshAppearance() }
+        } else { refreshAppearance() }
+        setNeedsLayout()
+#else
         refreshAppearance(); setNeedsLayout()
+#endif
 #if CANVAS
         if traitCollection.hasDifferentColorAppearance(comparedTo: previous), let session,
            exact_canvas_appearance(session, traitCollection.userInterfaceStyle == .dark) { take() }
@@ -370,6 +385,15 @@ final class SessionView: UIView {
         guard let raw = taken else {
             let error = sessionError(); if !error.isEmpty { refuse(error) }
 #if RESIDENT
+#if CANVAS && IMAGES
+            if let opening, error.isEmpty, exact_canvas_waiting_on_mount(session) {
+                nextOpenFrame = opening
+#if CANVAS_ACCEPTANCE
+                canvasPixels.exerciseDeferredOpen()
+#endif
+                return
+            }
+#endif
             opening?.finish(error.isEmpty ? .presented : .refused(error))
 #endif
 #if FIELD
@@ -498,7 +522,9 @@ final class SessionView: UIView {
 #if RESIDENT
                 opening?.finish(.refused("acknowledge the open frame after presentation"))
 #endif
-                self.acknowledgement = nil; self.afterPresentation?(); return
+                self.acknowledgement = nil
+                if self.presentationIsSettled { self.afterPresentation?() }
+                return
             }
 #endif
 #if CANVAS
@@ -513,16 +539,25 @@ final class SessionView: UIView {
             if !accepted { self.refuse(self.sessionError()) }
 #endif
             self.acknowledgement = nil
+#if CANVAS_ACCEPTANCE && IMAGES
+            if accepted { self.canvasPixels.acknowledgedImageMount() }
+#endif
             DispatchQueue.main.async { [weak self] in
+#if CANVAS && IMAGES
+                if accepted { self?.flushCanvasImageSizes() }
+#endif
                 self?.take()
 #if DEVELOPMENT
-                if self?.acknowledgement == nil { self?.afterPresentation?() }
+                if self?.presentationIsSettled == true { self?.afterPresentation?() }
 #endif
             }
         }
         CFRunLoopAddObserver(CFRunLoopGetMain(), acknowledgement, .commonModes)
     }
     func worked(_ kind: String, _ id: UInt32) {
+#if CANVAS_DEVELOPMENT
+        if kind == "updated" { canvasViewUpdates += 1 }
+#endif
 #if DEVELOPMENT
         revisionWork[kind, default: []].append(id)
         if argument("--navigation-walk") != nil {
@@ -1061,7 +1096,7 @@ final class SessionView: UIView {
             self.settleFields()
 #endif
 #if DEVELOPMENT
-            if self.acknowledgement == nil { self.afterPresentation?() }
+            if self.presentationIsSettled { self.afterPresentation?() }
 #endif
         }
     }

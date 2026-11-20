@@ -5,6 +5,8 @@ final class ResidentCanvasPixels {
     private let url: URL?
     private let tiles: Int?
     private let callColour: Bool
+    private let imageCanvas: Bool
+    private let fieldFocus: Bool
     private let undrawn: Bool
     private let traitScale: Double?
     private let measure: Int?
@@ -20,6 +22,28 @@ final class ResidentCanvasPixels {
     private var rows: [String: [String: Any]] = [:]
     private var scheduled = false
     private var seeded = false
+#if IMAGES
+    private var firstImageRevision: UInt64 = 0
+    private var firstImagePaintedPixels = 0
+#if RESIDENT
+    private var exercisedDeferredOpen = false
+
+    func exerciseDeferredOpen() {
+        guard imageCanvas, !exercisedDeferredOpen, let host else { return }
+        exercisedDeferredOpen = true
+        DispatchQueue.main.async { [weak host] in host?.runPosted() }
+    }
+#endif
+
+    func acknowledgedImageMount() {
+        guard imageCanvas, firstImageRevision == 0, let host, let snapshot = host.snapshot,
+              host.views.values.contains(where: { $0 is SceneImageView }) else { return }
+        firstImageRevision = snapshot.header.revision
+        if let layer = canvas("drawing", host)?.drawing {
+            firstImagePaintedPixels = pixels(layer)["paintedPixels"] as? Int ?? 0
+        }
+    }
+#endif
 
     init(_ host: SessionView) {
         self.host = host
@@ -32,6 +56,8 @@ final class ResidentCanvasPixels {
             .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
         tiles = options?["tiles"] as? Int
         callColour = options?["callColour"] as? Bool ?? false
+        imageCanvas = options?["imageCanvas"] as? Bool ?? false
+        fieldFocus = options?["fieldFocus"] as? Bool ?? false
         undrawn = options?["undrawn"] as? Bool ?? false
         traitScale = options?["traitScale"] as? Double
         measure = options?["measure"] as? Int
@@ -92,6 +118,74 @@ final class ResidentCanvasPixels {
             else { return }
             rows["recovered"] = ["text": "Recovered"]
             finish(nil)
+            return
+        }
+#if IMAGES
+        if imageCanvas {
+            guard host.acknowledgement == nil, let snapshot = host.snapshot, let session = host.session,
+                  let image = find("picture", session),
+                  let view = host.views[image] as? SceneImageView, let node = snapshot.node(image),
+                  let drawingID = find("drawing", session),
+                  let rectangle = canvas("drawing", host)?.drawing,
+                  let paint: ExactScenePaint = snapshot.row(drawingID, .paint),
+                  let ground = host.layers[drawingID]?.backgroundColor else { return }
+            var witness = pixels(rectangle)
+            var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+            guard UIColor(cgColor: ground).getRed(&red, green: &green, blue: &blue, alpha: &alpha) else { return }
+            witness["mapGround"] = (red * 255).rounded()
+            witness["mapPaint"] = [paint.background_light, paint.background_dark]
+            witness["dark"] = host.traitCollection.userInterfaceStyle == .dark
+            guard witness["paintedPixels"] as? Int ?? 0 > 0, view.image != nil, node.height > 0 else { return }
+            witness["revision"] = snapshot.header.revision
+            witness["imageRevision"] = host.imageSource(snapshot, image) == "assets/picture.png" ? snapshot.header.revision : 0
+            witness["imageHeight"] = node.height
+            witness["imageLoaded"] = view.image != nil
+#if DEVELOPMENT
+            witness["imageDecodedOnMain"] = view.readback()["decodeMain"]
+#endif
+#if RESIDENT
+            witness["exercisedDeferredOpen"] = exercisedDeferredOpen
+#endif
+            witness["firstImageRevision"] = firstImageRevision
+            witness["firstImagePaintedPixels"] = firstImagePaintedPixels
+            phase = "done"
+            write(witness)
+            return
+        }
+#endif
+        if fieldFocus {
+            guard let session = host.session,
+                  let id = find("field", session), let field = host.views[id] as? UITextField,
+                  let status = find("status", session), let label = host.views[status] as? UILabel,
+                  let drawing = canvas("drawing", host), !drawing.drawing.bounds.isEmpty else { return }
+            switch phase {
+            case "mount":
+                guard field.becomeFirstResponder() else { return finish("UIKit refused first responder") }
+                phase = "focus"
+                published()
+            case "focus":
+                rows["focus"] = ["text": label.text ?? "", "firstResponder": field.isFirstResponder]
+                guard field.resignFirstResponder() else { return finish("UIKit retained first responder") }
+                phase = "blur"
+                published()
+            case "blur":
+                rows["blur"] = ["text": label.text ?? "", "firstResponder": field.isFirstResponder]
+#if DEVELOPMENT
+                host.seedOverride = "field-drops-authored-focus"
+                guard field.becomeFirstResponder() else { return finish("UIKit refused seeded first responder") }
+                phase = "seed"
+                published()
+#else
+                finish(nil)
+#endif
+            case "seed":
+#if DEVELOPMENT
+                rows["seed"] = ["text": label.text ?? "", "firstResponder": field.isFirstResponder]
+                host.seedOverride = nil
+#endif
+                finish(nil)
+            default: break
+            }
             return
         }
         if callColour || undrawn {

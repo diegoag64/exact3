@@ -482,3 +482,54 @@ pub extern "C" fn exact_canvas_backing_limit(
         0
     }
 }
+
+/// # Safety
+/// The session is live.
+#[cfg(exact_canvas_images)]
+#[no_mangle]
+pub unsafe extern "C" fn exact_canvas_waiting_on_mount(raw: *const c_void) -> bool {
+    let session = &*raw.cast::<Session>();
+    session
+        .engine
+        .as_ref()
+        .is_some_and(|loaded| loaded.engine.waiting_on_canvas_mount())
+}
+
+/// # Safety
+/// The session and snapshot are live, and the records and their arena are readable.
+#[cfg(exact_canvas_images)]
+#[no_mangle]
+pub unsafe extern "C" fn exact_canvas_image_sizes(
+    raw: *mut c_void,
+    snapshot: *const c_void,
+    records: *const exact_scene::NaturalImageSize,
+    count: usize,
+    arena: *const u8,
+    bytes: usize,
+) -> bool {
+    let session = &mut *raw.cast::<Session>();
+    if count == 0 {
+        return true;
+    }
+    if snapshot.is_null() || records.is_null() || (arena.is_null() && bytes != 0) {
+        return session.record(Err(
+            "image sizes need the shown snapshot and their source arena".into(),
+        ));
+    }
+    let held = &*snapshot.cast::<super::snapshot::Held>();
+    let records = slice::from_raw_parts(records, count);
+    let arena = if bytes == 0 {
+        &[]
+    } else {
+        slice::from_raw_parts(arena, bytes)
+    };
+    let result = session.engine().and_then(|loaded| {
+        match loaded.engine.image_sizes(&held.scene, records, arena) {
+            Verdict::Accepted | Verdict::Idle | Verdict::Dropped => Ok(()),
+            reason => Err(format!(
+                "image size {reason:?}; report dimensions for the shown source"
+            )),
+        }
+    });
+    session.record(result)
+}

@@ -526,7 +526,7 @@ impl<S: Answering> Interim<S> {
                 });
                 at.issued.insert(ticket, Verdict::Queued);
                 released.push(ticket);
-                if S::CALLS && runner.data().issued(&out) {
+                if record::call_issued!(self, runner, out, S) {
                     continue;
                 }
                 at.work.push(Work {
@@ -546,7 +546,7 @@ impl<S: Answering> Interim<S> {
                 }
             }
         }
-        Self::keep_cancelled(at, self.runner.as_mut(), &cancelled);
+        Self::keep_cancelled(at, self.runner.as_mut(), record::settled!(self, cancelled));
         (released, cancelled)
     }
     fn texts(&self, node: Node) -> Result<Vec<String>, Verdict> {
@@ -748,7 +748,7 @@ macro_rules! engine {
         if self.scene.in_flight() {
             return Ok(None);
         }
-        self.layout()?;
+        self.publication_layout()?;
         let me = self.interim();
         let facts = Facts {
             visits: &me.at.visits,

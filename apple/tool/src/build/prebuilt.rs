@@ -557,11 +557,8 @@ pub(super) fn stamp_with(
     let manifest = contract::Manifest::read(app)?;
     let (plan, map) = contract::compile_path_mapped(source)
         .map_err(|e| format!("app compilation refused: {e:?}"))?;
-    resident::check_styles(&plan)?;
-    let surfaces = crate::selection::resident_canvas(&plan, data_app)
-        .map_err(|error| Failure::finding(error.to_string(), &["exact", "open", "ios", "/"]))?;
+    let (surfaces, vector_data) = resident::admit(&plan, &map, app, data_app)?;
     let drawers = surfaces.drawers;
-    let vector_data = exact_vector::bake(&plan)?;
     let bytes = plan.encode();
     let calls = !Interim::app_sources(&bytes)?.is_empty();
     let kind = match (drawers.is_empty(), calls) {
@@ -581,12 +578,6 @@ pub(super) fn stamp_with(
     );
     plan_step.inputs.extend(input);
     let prepared = if kind.draws() {
-        if ["Image", "Svg"]
-            .into_iter()
-            .any(|kind| crate::selection::native(&plan, kind))
-        {
-            return Err("this Canvas 2D catalogue has no Image or Svg companion; separate those compositions".into());
-        }
         stage("compile")?;
         let host = output.path.join("canvas-host");
         fs::create_dir_all(&host).map_err(|error| error.to_string())?;
@@ -598,6 +589,7 @@ pub(super) fn stamp_with(
             drawers.clone(),
             kind,
             surfaces.has_undrawn,
+            &plan,
         )?;
         app_product_at(
             Options {

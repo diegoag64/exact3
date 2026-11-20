@@ -129,7 +129,10 @@ fn check_gpu(row: &Value) -> Result<(), String> {
 }
 
 fn output() -> PathBuf {
-    root().join(format!("target/lane/canvas/{}", std::process::id()))
+    root().join(format!(
+        "target/resident-canvas/products/{}",
+        std::process::id()
+    ))
 }
 
 fn stage(out: &Path, app: &str, witness: Value) -> Result<PathBuf, String> {
@@ -752,4 +755,183 @@ fn resident_canvas_reads_its_mounted_display_scale() -> Result<(), String> {
     check(read_witness(&path)?)?;
     drop(host);
     check(release(&staged, "canvas-display-trait")?)
+}
+
+#[test]
+#[ignore = "opens Image and Canvas together in resident and release UIKit products"]
+fn image_and_canvas_share_the_acknowledged_revision() -> Result<(), String> {
+    let out = output();
+    let staged = stage(
+        &out,
+        "image-canvas-app",
+        serde_json::json!({"imageCanvas": true}),
+    )?;
+    fs::copy(
+        root().join("apps/caltrain/assets/caltrain.png"),
+        staged.join("assets/picture.png"),
+    )
+    .map_err(|error| error.to_string())?;
+    fs::write(staged.join("app.contract"), concat!(
+        "component App\n  view\n    column\n",
+        "      image \"assets/picture.png\" width=96 object-fit=\"contain\" testId=\"picture\"\n",
+        "      canvas surface=rectangle(37,\"#d02020\") width=160 height=32 background-color=\"-exact-secondary-grouped-background\" testId=\"drawing\"\n",
+    )).map_err(|error| error.to_string())?;
+    let (host, witness) = resident(&staged, &out, "image-canvas")?;
+    let development = read_witness(&witness)?;
+    drop(host);
+    assert_eq!(development["exercisedDeferredOpen"].as_bool(), Some(true));
+    let published = release(&staged, "image-canvas-release")?;
+    assert_eq!(
+        development["imageDecodedOnMain"].as_bool(),
+        Some(false),
+        "{development}"
+    );
+    for row in [&development, &published] {
+        check_call_colour(row)?;
+        check_image_revision(row)?;
+        assert_eq!(
+            row["mapPaint"],
+            serde_json::json!([0xffffffffu32, 0x1c1c1effu32]),
+            "{row}"
+        );
+        let expected_ground = if row["dark"] == true { 28.0 } else { 255.0 };
+        assert!(
+            (row["mapGround"].as_f64().unwrap() - expected_ground).abs() < 2.0,
+            "{row}"
+        );
+        let mut seed = row.clone();
+        seed["imageRevision"] = serde_json::json!(row["revision"].as_u64().unwrap() + 1);
+        assert!(check_image_revision(&seed)
+            .unwrap_err()
+            .contains("same revision"));
+    }
+    eprintln!("resident {development}; release {published}");
+    Ok(())
+}
+
+fn check_image_revision(row: &Value) -> Result<(), String> {
+    if row["firstImageRevision"].as_u64().unwrap_or(0) == 0
+        || row["firstImagePaintedPixels"].as_u64().unwrap_or(0) == 0
+    {
+        return Err(format!(
+            "the first acknowledged Image frame omitted its Canvas: {row}"
+        ));
+    }
+    if row["imageRevision"] != row["revision"] {
+        return Err(format!(
+            "the image record and canvas did not share the same revision: {row}"
+        ));
+    }
+    if row["revision"].as_u64().unwrap_or(0) == 0
+        || row["imageHeight"].as_f64().unwrap_or(0.0) <= 0.0
+        || row["imageLoaded"] != true
+    {
+        return Err(format!(
+            "the revision did not present the decoded image with natural size: {row}"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "changes the UIKit field's first responder in resident and release Canvas hosts"]
+fn canvas_field_delivers_focus_and_blur() -> Result<(), String> {
+    let out = output();
+    let staged = stage(
+        &out,
+        "field-focus-app",
+        serde_json::json!({"fieldFocus": true}),
+    )?;
+    fs::write(
+        staged.join("app.contract"),
+        r##"component App
+  state status = "cold"
+  action focusing
+    status = "focused"
+  action blurring
+    status = "blurred"
+  view
+    column
+      input focus=focusing blur=blurring aria-label="Station" width=100 height=40 testId="field"
+      text status testId="status"
+      canvas surface=rectangle(36,"#d02020") width=160 height=32 testId="drawing"
+"##,
+    )
+    .map_err(|error| error.to_string())?;
+    let (host, witness) = resident(&staged, &out, "field-focus")?;
+    let mut development = read_witness(&witness)?;
+    drop(host);
+    let expected = serde_json::json!({
+        "focus": {"text": "focused", "firstResponder": true},
+        "blur": {"text": "blurred", "firstResponder": false},
+    });
+    let seed = development.as_object_mut().unwrap().remove("seed").unwrap();
+    let check = |phase, reading: &Value| {
+        if reading == &expected[phase] {
+            Ok(())
+        } else {
+            Err(format!(
+                "{phase}: expected a settled field action, got {reading}"
+            ))
+        }
+    };
+    for phase in ["focus", "blur"] {
+        check(phase, &development[phase])?;
+    }
+    assert_eq!(
+        seed,
+        serde_json::json!({"text": "blurred", "firstResponder": true})
+    );
+    eprintln!("field seed refused: {}", check("focus", &seed).unwrap_err());
+    let published = release(&staged, "canvas-field-focus-release")?;
+    for phase in ["focus", "blur"] {
+        check(phase, &published[phase])?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "builds the real drawer roster and checks both resident and standalone admission"]
+fn canvas_admission_names_both_argument_counts() -> Result<(), String> {
+    use exact_apple_tool::build::resident::Resident;
+
+    let staged = stage(&output(), "arity-app", serde_json::json!({}))?;
+    let source = staged.join("app.contract");
+    let author = |first: &str, second: &str| -> Result<(), String> {
+        fs::write(&source, format!(
+            "component App\n  view\n    column\n      canvas surface=rectangle({first}) width=160 height=32\n      canvas surface=rectangle({second}) width=160 height=32\n"
+        )).map_err(|error| error.to_string())
+    };
+    // The actual worker declares two arguments for rectangle.
+    let valid = r##"36,"#d02020""##;
+    author(valid, valid)?;
+    Resident::preflight("arity", &staged).map_err(|error| error.to_string())?;
+    author("36", r##"36,"#d02020",0"##)?;
+    let error = Resident::preflight("arity", &staged)
+        .expect_err("the build accepted both bad drawer arities")
+        .to_string();
+    for (node, line, count) in [(1, 4, 1), (2, 5, 3)] {
+        let expected = format!("app.contract:{line}:7: UIKit cannot present Canvas plan node {node} (surface `rectangle`). Bound argument count is {count}. The drawer declares 2.");
+        assert!(error.contains(&expected), "{error}");
+    }
+    let release = build_app_from(
+        Options {
+            simulator: true,
+            development: false,
+            reference: false,
+        },
+        "canvas-arity-release",
+        &source,
+    )
+    .expect_err("release accepted both bad drawer arities");
+    assert!(
+        release.to_string().contains("Bound argument count is 1"),
+        "{release}"
+    );
+    assert!(
+        release.to_string().contains("Bound argument count is 3"),
+        "{release}"
+    );
+    eprintln!("drawer arity seeds refused: {error}");
+    Ok(())
 }

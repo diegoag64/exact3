@@ -143,6 +143,9 @@ final class ImageLoader {
         flight.demands.removeValue(forKey: ticket)
         if flight.demands.isEmpty && !flight.decoding { flight.task?.cancel(); flights.removeValue(forKey: url) }
     }
+    // UIKit permits off-main named asset lookup on iOS 9 and later. Immutable images are safe on any thread.
+    // https://developer.apple.com/documentation/uikit/uiimage/init(named:)
+    // https://developer.apple.com/documentation/uikit/uiimage
     func loadAsset(_ name: String, pixels: CGSize, done: @escaping (Result<LoadedImage, Error>) -> Void) {
         worker.async {
             let result: Result<LoadedImage, Error> = Result {

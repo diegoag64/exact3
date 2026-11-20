@@ -2,6 +2,7 @@
 //! map is installed, for the session's reader (LLP 1172.025 A3). Read-only: nothing here
 //! changes what a turn does.
 use super::*;
+
 use exact_kernel::PropId;
 use exact_plan::EventKind;
 
@@ -107,6 +108,10 @@ impl<S: Answering> Interim<S> {
                     exact_scene::NativeEvent::Close => EventKind::Close,
                     exact_scene::NativeEvent::RequestClose => EventKind::Cancel,
                     exact_scene::NativeEvent::Navigate => EventKind::Navigate,
+                    #[cfg(exact_canvas_field_events)]
+                    exact_scene::NativeEvent::Focus => EventKind::Focus,
+                    #[cfg(exact_canvas_field_events)]
+                    exact_scene::NativeEvent::Blur => EventKind::Blur,
                 },
             ),
             Cause::Event(Event::Press { node }) => (*node, EventKind::Press),
@@ -128,3 +133,30 @@ impl<S: Answering> Interim<S> {
         (target, handler)
     }
 }
+
+// These expressions keep the shared engine's call sites and panic locations stable.
+macro_rules! call_issued {
+    ($owner:expr, $runner:expr, $call:ident, $source:ident) => {{
+        let issued = $source::CALLS && $runner.data().issued(&$call);
+        #[cfg(all(exact_canvas_draw, exact_app_calls))]
+        if issued {
+            if let Some(selection) = &mut $owner.draw_surfaces {
+                selection.issued($call.ticket, &$call.target);
+            }
+        }
+        issued
+    }};
+}
+
+macro_rules! settled {
+    ($owner:expr, $cancelled:ident) => {{
+        #[cfg(all(exact_canvas_draw, exact_app_calls))]
+        if let Some(selection) = &mut $owner.draw_surfaces {
+            for &ticket in &$cancelled {
+                selection.settled(ticket);
+            }
+        }
+        &$cancelled
+    }};
+}
+pub(super) use {call_issued, settled};

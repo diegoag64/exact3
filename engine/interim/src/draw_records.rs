@@ -14,10 +14,14 @@ pub(super) struct DrawRecords {
     ready: BTreeSet<NodeKey>,
     cleared: BTreeSet<NodeKey>,
     retirements: Vec<u64>,
+    #[cfg(exact_canvas_images)]
+    mounting: BTreeSet<NodeKey>,
     commit: Option<(u64, u64)>,
     layout: Option<(u64, u64)>,
     dark: Option<bool>,
     sequence: u64,
+    #[cfg(exact_app_calls)]
+    waiting: BTreeMap<String, BTreeSet<NodeKey>>,
     #[cfg(debug_assertions)]
     pub(super) counts: [usize; 7],
     #[cfg(debug_assertions)]
@@ -36,9 +40,15 @@ struct Record {
     recorder: u64,
     reset: bool,
     pending: bool,
+    #[cfg(exact_canvas_images)]
+    first_draw: bool,
     list: Option<DrawList>,
     failure: Option<DrawFailure>,
     gradients: Vec<u32>,
+    #[cfg(exact_app_calls)]
+    waiting: Option<String>,
+    #[cfg(exact_app_calls)]
+    resource_stamp: u64,
 }
 
 impl Record {
@@ -53,9 +63,15 @@ impl Record {
             recorder: 0,
             reset: true,
             pending: false,
+            #[cfg(exact_canvas_images)]
+            first_draw: true,
             list: None,
             failure: None,
             gradients: vec![],
+            #[cfg(exact_app_calls)]
+            waiting: None,
+            #[cfg(exact_app_calls)]
+            resource_stamp: 0,
         }
     }
 
@@ -153,18 +169,44 @@ impl DrawRecords {
                     .insert(key, Record::new(update, runner.now_ms()));
                 self.geometry.insert(key);
             }
-            self.due.insert(key);
+            self.schedule(key);
+        }
+    }
+
+    fn schedule(&mut self, key: NodeKey) {
+        #[cfg(exact_app_calls)]
+        if self.records[&key].waiting.is_some() {
+            return;
+        }
+        self.due.insert(key);
+    }
+
+    #[cfg(exact_app_calls)]
+    pub(super) fn wake(&mut self, resources: BTreeSet<String>) {
+        for resource in resources {
+            for key in self.waiting.remove(&resource).into_iter().flatten() {
+                self.records.get_mut(&key).expect("parked canvas").waiting = None;
+                self.due.insert(key);
+            }
         }
     }
 
     fn remove(&mut self, key: NodeKey) {
         if let Some(mut record) = self.records.remove(&key) {
             record.retire(&mut self.retirements);
+            #[cfg(exact_app_calls)]
+            if let Some(resource) = record.waiting.take() {
+                if let Some(keys) = self.waiting.get_mut(&resource) {
+                    keys.remove(&key);
+                }
+            }
             self.geometry.remove(&key);
             self.due.remove(&key);
             self.retry.remove(&key);
             self.ready.remove(&key);
             self.cleared.remove(&key);
+            #[cfg(exact_canvas_images)]
+            self.mounting.remove(&key);
         }
     }
 
@@ -249,7 +291,7 @@ impl DrawRecords {
         }
         record.content = Some(content);
         record.environment = environment;
-        self.due.insert(key);
+        self.schedule(key);
         true
     }
 
@@ -286,6 +328,7 @@ impl DrawRecords {
         incarnation: &DrawStamp,
         scale: f64,
         time_ms: f64,
+        #[cfg(exact_app_calls)] resources: &super::Resources,
     ) -> Result<Vec<DrawRequest<DrawingCapability>>, String> {
         let mut out = Vec::new();
         let room = std::mem::take(&mut self.room);
@@ -296,12 +339,29 @@ impl DrawRecords {
                 self.counts[3] += 1;
             }
             let record = self.records.get_mut(&key).expect("dirty canvas");
+            #[cfg(exact_app_calls)]
+            {
+                let (stamp, blocking) = resources.status(&record.inputs.name);
+                if let Some(resource) = blocking {
+                    self.waiting
+                        .entry(resource.to_owned())
+                        .or_default()
+                        .insert(key);
+                    record.waiting = Some(resource.to_owned());
+                    #[cfg(exact_canvas_images)]
+                    self.mounting.remove(&key);
+                    continue;
+                }
+                record.resource_stamp = stamp;
+            }
             let Some(content) = record.content else {
                 continue;
             };
             if (f64::from(content.width) * scale).round() < 1.
                 || (f64::from(content.height) * scale).round() < 1.
             {
+                #[cfg(exact_canvas_images)]
+                self.mounting.remove(&key);
                 continue;
             }
             self.sequence = self
@@ -313,6 +373,10 @@ impl DrawRecords {
                 record.recorder = record.version;
             }
             record.pending = true;
+            #[cfg(exact_canvas_images)]
+            if record.first_draw {
+                self.mounting.insert(key);
+            }
             let identity = record.identity(session, incarnation, key);
             out.push(DrawRequest {
                 capability: DrawingCapability(Door::Draw(identity.clone())),
@@ -365,6 +429,24 @@ impl DrawRecords {
         Ok(())
     }
 
+    #[cfg(exact_app_calls)]
+    pub(super) fn check_resources(
+        &mut self,
+        key: NodeKey,
+        resources: &super::Resources,
+    ) -> Result<(), Verdict> {
+        let record = self.records.get_mut(&key).expect("checked draw identity");
+        let (stamp, blocking) = resources.status(&record.inputs.name);
+        if record.resource_stamp == stamp && blocking.is_none() {
+            return Ok(());
+        }
+        record.invalidate(DrawCause::Arguments, &mut self.retirements);
+        self.ready.remove(&key);
+        self.retry.remove(&key);
+        self.schedule(key);
+        Err(Verdict::StaleGeneration)
+    }
+
     pub(super) fn deliver_checked(&mut self, key: NodeKey, reply: Reply) -> Verdict {
         #[cfg(debug_assertions)]
         {
@@ -393,6 +475,11 @@ impl DrawRecords {
                 Verdict::CommitRefused,
             ),
         };
+        #[cfg(exact_canvas_images)]
+        if !matches!(result, Err(DrawFailure::Full)) {
+            self.mounting.remove(&key);
+            record.first_draw = false;
+        }
         match result {
             Ok(drawing) => {
                 record.failure = None;
@@ -415,6 +502,11 @@ impl DrawRecords {
             }
         }
         verdict
+    }
+
+    #[cfg(exact_canvas_images)]
+    pub(super) fn mounting(&self) -> bool {
+        !self.mounting.is_empty()
     }
 
     pub(super) fn ready(&self) -> bool {
@@ -461,6 +553,11 @@ impl DrawRecords {
         }
         for (&key, record) in &mut self.records {
             record.invalidate(DrawCause::Geometry, &mut self.retirements);
+            #[cfg(exact_app_calls)]
+            if record.waiting.is_none() {
+                self.due.insert(key);
+            }
+            #[cfg(not(exact_app_calls))]
             self.due.insert(key);
             if record.content.is_some() {
                 self.cleared.insert(key);

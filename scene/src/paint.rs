@@ -6,6 +6,8 @@ use crate::*;
 use exact_kernel::{generated::StyleId, ColorValue, Kernel, NodeRef};
 #[cfg(not(exact_scene_colours))]
 fn pair(c: ColorValue) -> Refused<(u32, u32)> {
+    #[cfg(exact_apple_canvas)]
+    let c = literal_apple_role(c);
     match c {
         ColorValue::Fixed(c) => Ok((c.0, c.0)),
         ColorValue::LightDark(l, d) => Ok((l.0, d.0)),
@@ -135,3 +137,12 @@ macro_rules! read_pair {
     }};
 }
 pub(crate) use read_pair;
+
+#[cfg(all(exact_apple_canvas, not(exact_scene_colours)))]
+fn literal_apple_role(colour: ColorValue) -> ColorValue {
+    use exact_kernel::style::roles::{role_of, role_pair, Column};
+    match colour {
+        ColorValue::Role(id) if role_of(id).is_some() => role_pair(id, Column::Apple),
+        _ => colour,
+    }
+}

@@ -279,12 +279,10 @@ fn build_at(
                 .map_err(|error| Failure::finding(error, &fix))?;
         }
         let mut refusals = crate::selection::kind_refusals(&compiled.0, has_canvas);
-        if has_canvas
-            && ["Image", "Svg"]
-                .into_iter()
-                .any(|kind| crate::selection::native(&compiled.0, kind))
-        {
-            refusals.push("this Canvas 2D catalogue has no Image or Svg companion; separate those compositions".into());
+        if has_canvas && crate::selection::native(&compiled.0, "Svg") {
+            refusals.push(
+                "this Canvas 2D catalogue has no Svg companion; separate those compositions".into(),
+            );
         }
         let styles = crate::selection::style_refusals(&compiled.0);
         if !styles.is_empty() {
@@ -380,6 +378,7 @@ fn build_at(
     let standalone_canvas = if standalone_drawers.is_empty() {
         None
     } else {
+        let ((plan, _), _, _) = compiled.as_ref().expect("Canvas plan");
         Some(canvas::prepare(
             app_dir,
             &out,
@@ -388,10 +387,13 @@ fn build_at(
             standalone_drawers,
             ResidentKind::Canvas,
             false,
+            plan,
         )?)
     };
     let canvas_product = selected_canvas.or(standalone_canvas.as_ref());
     let canvas = canvas_product.is_some();
+    let canvas_images = canvas_product.is_some_and(|product| product.images);
+    let canvas_field_events = canvas_product.is_some_and(|product| product.field_events);
     if let Some(canvas) = canvas_product {
         fs::write(
             bundle.join("canvas-drawers.json"),
@@ -409,7 +411,8 @@ fn build_at(
                 sources.push(root().join("apple/tool/tests/vectors/Checks.swift"));
             }
         }
-        images = !canvas && (resident.is_some() || crate::selection::native(&plan, "Image"));
+        images = canvas_images
+            || !canvas && (resident.is_some() || crate::selection::native(&plan, "Image"));
         image_control_hit =
             images && (resident.is_some() || crate::selection::image_control_hit(&plan));
         accessibility = resident.is_some() || crate::selection::accessibility(&plan);
@@ -455,7 +458,7 @@ fn build_at(
         }
         alerts |= crate::selection::alerts(&plan);
         accessibility |= alerts;
-        if alerts || hrefs {
+        if alerts || hrefs || canvas_field_events {
             sources.push(root().join("apple/swift/NativeInput.swift"));
         }
         native_hints |= crate::selection::native_hints(&plan)
@@ -504,7 +507,7 @@ fn build_at(
             (false, false, false) => "exact_session_create",
             (false, false, true) => "exact_session_create_inputs",
         };
-        let create = if (images || vectors) && resident.is_none() {
+        let create = if !canvas && (images || vectors) && resident.is_none() {
             match (text_styles, inputs) {
                 (true, false) => "exact_images_create_styled",
                 (true, true) => "exact_images_create_styled_inputs",
@@ -523,9 +526,9 @@ fn build_at(
             sources.push(root().join("apple/tool/tests/images/ProductChecks.swift"));
         }
         reports = resident.is_some() || crate::selection::reports(&plan);
-        image_reports = resident.is_none() && (images || vectors) && reports;
+        image_reports = !canvas && resident.is_none() && (images || vectors) && reports;
         clock = resident.is_some() || crate::selection::clock(&plan);
-        if images || vectors {
+        if !canvas && (images || vectors) {
             let ordered_clock = clock && (image_reports || resident.is_some());
             let (image_header, image_swift) =
                 images::image_api(accessibility, image_reports, ordered_clock)?;
@@ -782,6 +785,10 @@ fn build_at(
     if canvas {
         bridge += "#include \"Canvas.h\"\n";
         bridge += &canvas::header();
+        if canvas_images {
+            bridge += "bool exact_canvas_waiting_on_mount(const void *);\n";
+            bridge += "bool exact_canvas_image_sizes(void *, const void *, const ExactSceneNaturalImageSize *, size_t, const uint8_t *, size_t);\n";
+        }
         sources.extend(
             ["CanvasPublication", "CanvasView", "ResidentCanvas"]
                 .map(|name| root().join(format!("apple/canvas/swift/{name}.swift"))),
@@ -811,6 +818,9 @@ fn build_at(
         args.extend(["-I".into(), directory.display().to_string()]);
     }
     if canvas {
+        if canvas_field_events {
+            args.extend(strings(&["-D", "CANVAS_FIELD_EVENTS"]));
+        }
         if simulator && canvas_product.is_some_and(|canvas| canvas.fixture) {
             args.extend(strings(&["-D", "CANVAS_ACCEPTANCE"]));
             sources.push(root().join("apple/tool/tests/canvas/ResidentPixels.swift"));
@@ -845,6 +855,9 @@ fn build_at(
     }
     if let Some((_, _, kind)) = resident {
         args.extend(prebuilt::Recipe::new(kind).swift_defines());
+        if canvas_images {
+            args.extend(strings(&["-D", "IMAGES", "-D", "IMAGE_CONTROL_HIT"]));
+        }
     } else {
         for (needed, flag) in [
             (scroll, "SCROLL"),

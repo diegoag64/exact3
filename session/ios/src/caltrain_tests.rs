@@ -1,6 +1,6 @@
 use super::*;
 use exact_apple_tool::calls_wire::AppCallRequest;
-use exact_engine_api::Cause;
+use exact_engine_api::{Cause, Verdict};
 
 pub(super) struct Scratch(pub(super) PathBuf, pub(super) exact_session::CarrierStarts);
 
@@ -85,6 +85,9 @@ fn resident_caltrain_home() {
             panic!("launch Caltrain: {refusal}");
         }
     };
+    host.seed = "measure-caltrain-home".into();
+    host.restart(None)
+        .expect("start the Canvas measurements before opening");
     let opened = host.send(Record::Open("/".into()));
     assert!(
         matches!(opened.result, Ok(Answered::Opened(Ok(ref url))) if url == "/"),
@@ -141,11 +144,265 @@ fn resident_caltrain_home() {
             && t.cause == Cause::Deliver(nearest.ticket)
             && t.writes.iter().any(|w| w.slot == "nearby")
     }));
+    let board = texts(&mut host, "board-north");
+    let expected_north = departure(&turns, "northBoard");
+    assert!(
+        board.iter().any(|line| line.contains(&expected_north)),
+        "the carrier's first northbound departure {expected_north} is absent in {board:?}"
+    );
+    eprintln!("Home station Mountain View with first northbound departure {expected_north}");
+    let before_map = map_ink(&mut host);
+    assert!(before_map["line"].as_u64().unwrap() > 0, "{before_map}");
+    assert!(before_map["train"].as_u64().unwrap() > 0, "{before_map}");
+    eprintln!("Home map pixels {before_map}");
+    if let Some(pictures) = std::env::var_os("EXACT_CALTRAIN_PICTURES") {
+        capture_home(&mut host, Path::new(&pictures));
+    }
+    measure_minutes(&mut host);
+
+    host.send(Record::Url);
+    let home = canvas_work(&host);
+    assert_eq!(home["refused"], 0, "{home}");
+    press(&mut host, "change-station");
+    assert!(matches!(host.send(Record::Url).result, Ok(Answered::Url(url)) if url == "/stations"));
+    assert_eq!(texts(&mut host, "station-search"), [""]);
+    let picker = canvas_work(&host);
+    eprintln!("Station control opens the picker: {home} -> {picker}");
+    let typed = host.send(Record::Type {
+        test_id: "station-search".into(),
+        text: "Palo".into(),
+    });
+    assert!(
+        matches!(
+            typed.result,
+            Ok(Answered::Input {
+                verdict: Verdict::Accepted,
+                ..
+            })
+        ),
+        "{typed:?}"
+    );
+    assert_eq!(texts(&mut host, "station-search"), ["Palo"]);
+    let before_selection = canvas_work(&host);
+    eprintln!("Station search finds the result: {picker} -> {before_selection}");
+    press(&mut host, "station-paloalto");
+    assert!(matches!(host.send(Record::Url).result, Ok(Answered::Url(url)) if url == "/"));
+    assert_eq!(texts(&mut host, "station-name"), ["Palo Alto"]);
+    let after_map = map_ink(&mut host);
+    let after = canvas_work(&host);
+    assert_eq!(after["refused"], 0, "{after}");
+    assert_eq!(
+        after["draws"].as_u64().unwrap() - before_selection["draws"].as_u64().unwrap(),
+        1,
+        "station selection should redraw the map once: {before_selection} -> {after}"
+    );
+    assert_ne!(
+        before_map["trainRow"], after_map["trainRow"],
+        "{before_map} -> {after_map}"
+    );
+    eprintln!("Station Palo Alto with updated map pixels {after_map}");
     assert_eq!(
         entries(&source),
         before,
         "Caltrain checkout changed during Home"
     );
+    if std::env::var_os("EXACT_CALTRAIN_CHECK_CENSUS").is_some() {
+        check_remaining_coverage(&mut host);
+    }
+}
+
+fn check_remaining_coverage(host: &mut Ios) {
+    let mut remaining = Vec::new();
+    let draws = |host: &mut Ios, id: &str| {
+        host.send(Record::Texts(id.into()));
+        let work = canvas_work(host);
+        assert_eq!(work["surfaceMounted"], true, "{id}: {work}");
+        work["surfaceDraws"] == true
+    };
+    if !draws(host, "sky") {
+        remaining.push("glass pixels");
+    }
+    press(host, "deck-toggle");
+    if !draws(host, "deck") {
+        remaining.push("stack pixels");
+    }
+    let table: Value =
+        serde_json::from_str(include_str!("../../../scene/tables/scene.json")).unwrap();
+    let native_events = table["native_events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(table["native_field_events"].as_array().unwrap());
+    let events = native_events.filter_map(Value::as_str).collect::<Vec<_>>();
+    for (event, missing) in [("key", "station key"), ("hover", "result hover")] {
+        if !events.contains(&event) {
+            remaining.push(missing);
+        }
+    }
+    let deck = host.send(Record::Open("/web-deck".into()));
+    if !matches!(deck.result, Ok(Answered::Opened(Ok(ref url))) if url == "/web-deck")
+        || texts(host, "deck-loaded") != ["true"]
+    {
+        eprintln!("Web deck coverage: {:?}", deck.result);
+        remaining.push("WebView");
+    }
+    assert!(
+        remaining.is_empty(),
+        "UIKit census awaiting: {}",
+        remaining.join(", ")
+    );
+}
+
+fn texts(host: &mut Ios, id: &str) -> Vec<String> {
+    let reply = host.send(Record::Texts(id.into()));
+    match reply.result {
+        Ok(Answered::Texts(texts)) => texts,
+        _ => panic!("read {id}: {reply:?}"),
+    }
+}
+
+fn press(host: &mut Ios, id: &str) {
+    let reply = host.send(Record::Press(id.into()));
+    assert!(
+        matches!(
+            reply.result,
+            Ok(Answered::Input {
+                verdict: Verdict::Accepted,
+                ..
+            })
+        ),
+        "press {id}: {reply:?}"
+    );
+}
+
+fn departure(turns: &[exact_engine_api::Turn], target: &str) -> String {
+    let write = turns
+        .iter()
+        .flat_map(|turn| &turn.writes)
+        .find(|write| write.slot == target)
+        .unwrap_or_else(|| panic!("the app did not answer {target}"));
+    let board: serde_json::Value = serde_json::from_str(&write.value).unwrap();
+    format!(
+        "Train {} · {} to {}",
+        board[0][1].as_f64().unwrap() as u64,
+        board[0][2].as_str().unwrap(),
+        board[0][3].as_str().unwrap()
+    )
+}
+
+fn canvas_work(host: &Ios) -> serde_json::Value {
+    assert!(
+        host.presentation["draws"].is_u64(),
+        "the resident Canvas work reading is missing"
+    );
+    host.presentation.clone()
+}
+
+fn map_ink(host: &mut Ios) -> serde_json::Value {
+    let start = Instant::now();
+    loop {
+        let _ = host.send(Record::Texts("line-map".into()));
+        let work = canvas_work(host);
+        assert!(
+            work["drawerFailure"].is_null() || work["drawerFailure"] == "",
+            "{work}"
+        );
+        if (work["map"]["line"].as_u64().unwrap_or(0) > 0
+            && work["map"]["train"].as_u64().unwrap_or(0) > 0)
+            || start.elapsed() > Duration::from_secs(4)
+        {
+            return work["map"].clone();
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn measure_minutes(host: &mut Ios) {
+    let calls = |host: &mut Ios| {
+        host.call_exchange(AppCallRequest::Inspect)
+            .unwrap()
+            .inspection
+            .unwrap()
+            .calls
+            .len()
+    };
+    for minute in 1..=2 {
+        let _ = host.send(Record::Url);
+        let start_work = canvas_work(host);
+        let first_call = calls(host);
+        let start = Instant::now();
+        let mut reading = 0.;
+        for _ in 0..60 {
+            let tick = host.send(Record::Clock { by_ms: Some(1000.) });
+            let Ok(Answered::Clocked { now_ms }) = tick.result else {
+                panic!("tick: {tick:?}")
+            };
+            reading = now_ms;
+        }
+        assert_eq!(reading, minute as f64 * 60_000.);
+        let _ = host.send(Record::Url);
+        let end = canvas_work(host);
+        assert_eq!(end["refused"], 0, "{end}");
+        let delta = |key: &str| end[key].as_u64().unwrap() - start_work[key].as_u64().unwrap();
+        eprintln!(
+            "Home minute {minute}: {} app calls, {} draws, {} drawing rows, {} updated nodes, {} retained-root visits, {} acknowledged revisions, {:.1} ms elapsed",
+            calls(host) - first_call, delta("draws"), delta("drawingRows"), delta("updatedNodes"),
+            delta("rootVisits"), delta("revision"), start.elapsed().as_secs_f64() * 1000.
+        );
+    }
+}
+
+fn capture_home(host: &mut Ios, path: &Path) {
+    fs::create_dir_all(path).expect("create the Caltrain picture directory");
+    let device = host.device_id().unwrap().to_owned();
+    for appearance in ["light", "dark"] {
+        checked(exact_apple_tool::run(
+            "xcrun",
+            &exact_apple_tool::strings(&["simctl", "ui", &device, "appearance", appearance]),
+        ))
+        .unwrap();
+        let started = Instant::now();
+        let mut stable_since = None;
+        let dark = appearance == "dark";
+        loop {
+            let _ = host.send(Record::Texts("line-map".into()));
+            let work = canvas_work(host);
+            if work["dark"] == dark
+                && work["mapGround"].as_f64().is_some_and(|ground| {
+                    if dark {
+                        ground < 40.
+                    } else {
+                        ground > 240.
+                    }
+                })
+            {
+                let stable = stable_since.get_or_insert_with(Instant::now);
+                if stable.elapsed() >= Duration::from_millis(300) {
+                    eprintln!("Home {appearance} map background {}", work["mapGround"]);
+                    break;
+                }
+            } else {
+                stable_since = None;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(4),
+                "capture {appearance}: {work}"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let frame = path.join(format!("caltrain-home.{appearance}.png"));
+        checked(exact_apple_tool::run(
+            "xcrun",
+            &exact_apple_tool::strings(&[
+                "simctl",
+                "io",
+                &device,
+                "screenshot",
+                frame.to_str().unwrap(),
+            ]),
+        ))
+        .unwrap();
+    }
 }
 
 #[cfg(debug_assertions)]

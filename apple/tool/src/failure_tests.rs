@@ -36,3 +36,52 @@ fn each_class_reaches_the_envelope_with_its_exit_code() {
         (4, "cli.internal".into())
     );
 }
+
+#[test]
+fn resident_plain_refusals_keep_their_failure_classes_and_text() {
+    use crate::build::resident::Resident;
+    use std::fs;
+
+    let app = crate::root().join(format!(
+        "target/resident-plain-refusals-{}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&app).unwrap();
+    fs::copy(
+        crate::root().join("apps/hello/app.json"),
+        app.join("app.json"),
+    )
+    .unwrap();
+    fs::write(
+        app.join("app.contract"),
+        "component App\n  view\n    text \"Text\" font-family=\"serif\"\n",
+    )
+    .unwrap();
+
+    let actual = ["wrong/name", "valid"].map(|session| {
+        let error = Resident::preflight(session, &app).unwrap_err();
+        let text = error.to_string();
+        (exit(error), text)
+    });
+    fs::remove_dir_all(app).unwrap();
+    let internal = (4, "cli.internal".to_owned());
+    assert_eq!(
+        actual,
+        [
+            (
+                internal.clone(),
+                "session id needs 1..40 ASCII letters, digits or hyphens".into()
+            ),
+            (
+                internal,
+                "UIKit cannot present [(0, \"font_family\")]; remove those styles or add their scene and applier translation".into()
+            )
+        ]
+    );
+
+    let separate_check = Failure::Findings(vec![
+        check_failed("first", &["cargo", "test"]),
+        check_failed("second", &["cargo", "test"]),
+    ]);
+    assert_eq!(separate_check.to_string(), "first; second");
+}

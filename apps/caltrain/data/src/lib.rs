@@ -251,7 +251,7 @@ impl DataSource for Caltrain {
 
     /// The line map is a Canvas 2D surface (LLP 1056).
     fn canvas_surfaces(&self) -> Vec<(String, usize)> {
-        vec![("map".into(), 4)]
+        vec![("map".into(), 5)]
     }
 
     fn draw_2d(

@@ -6,6 +6,12 @@ use super::*;
 mod records;
 use records::DrawRecords;
 
+#[cfg(exact_app_calls)]
+#[path = "draw_resources.rs"]
+mod resources;
+#[cfg(exact_app_calls)]
+use resources::Resources;
+
 impl<S: Answering> Interim<S> {
     pub(super) fn boot_runner(&self, url: &str) -> Result<Runner<S>, RunnerError> {
         let kernel = Kernel::new((self.measure)());
@@ -44,6 +50,19 @@ pub(super) struct Selection {
     dark: bool,
     #[cfg(exact_native)]
     pub(super) native_blocks: bool,
+    #[cfg(exact_app_calls)]
+    resources: Resources,
+}
+
+#[cfg(exact_app_calls)]
+impl Selection {
+    pub(super) fn issued(&mut self, ticket: Ticket, target: &str) {
+        self.resources.issued(ticket, target);
+    }
+
+    pub(super) fn settled(&mut self, ticket: Ticket) {
+        self.resources.settled(ticket);
+    }
 }
 
 /// Authority for HTTP, app calls or a draw on this selected engine.
@@ -75,6 +94,14 @@ pub struct Drawing<S: Answering = Declared> {
     flight: Option<Flight>,
     whole: bool,
     refused_whole: Option<DrawInputStamp>,
+    #[cfg(all(test, exact_canvas_images))]
+    image_size_work: [usize; 2],
+    #[cfg(all(test, exact_canvas_images))]
+    seed_image_size_scan: bool,
+    #[cfg(all(test, exact_canvas_images))]
+    mount_checks: std::cell::Cell<usize>,
+    #[cfg(all(test, exact_canvas_images))]
+    seed_split_canvas_mount: bool,
 }
 
 type DrawInputStamp = (u64, u64, u64);
@@ -142,6 +169,8 @@ impl<S: Answering> Drawing<S> {
         core.draw_surfaces = Some(Selection {
             drawers: drawers.iter().map(|name| (*name).to_owned()).collect(),
             dark: false,
+            #[cfg(exact_app_calls)]
+            resources: Resources::new(&core.plan, drawers),
             #[cfg(exact_native)]
             native_blocks: core.plan.router.is_some()
                 || core.plan.bindings.iter().any(|binding| {
@@ -162,6 +191,14 @@ impl<S: Answering> Drawing<S> {
             flight: None,
             whole: false,
             refused_whole: None,
+            #[cfg(all(test, exact_canvas_images))]
+            image_size_work: [0; 2],
+            #[cfg(all(test, exact_canvas_images))]
+            seed_image_size_scan: false,
+            #[cfg(all(test, exact_canvas_images))]
+            mount_checks: std::cell::Cell::new(0),
+            #[cfg(all(test, exact_canvas_images))]
+            seed_split_canvas_mount: false,
         })
     }
 
@@ -208,6 +245,23 @@ impl<S: Answering> Drawing<S> {
     }
 
     /// Whether the current flight carries drawings against an unchanged scene.
+    #[cfg(exact_canvas_images)]
+    pub fn waiting_on_canvas_mount(&self) -> bool {
+        #[cfg(test)]
+        {
+            self.mount_checks.update(|count| count + 1);
+            if self.seed_split_canvas_mount {
+                return false;
+            }
+        }
+        self.draws.mounting()
+            && self
+                .core
+                .runner
+                .as_ref()
+                .is_some_and(|runner| runner.kernel().has_type(exact_kernel::NodeType::Image))
+    }
+
     pub fn drawing_only(&self) -> bool {
         self.flight.is_some_and(|flight| flight.scene.is_none())
     }
@@ -237,6 +291,21 @@ impl<S: Answering> Drawing<S> {
         if let Some(runner) = self.core.interim().runner.as_mut() {
             self.draws.observe(runner);
         }
+        #[cfg(exact_app_calls)]
+        if let Some(selection) = &mut self.core.draw_surfaces {
+            self.draws
+                .wake(std::mem::take(&mut selection.resources.ready));
+        }
+    }
+
+    #[cfg(all(test, exact_app_calls))]
+    fn seed_resource_draw_bypass(&mut self) {
+        self.core
+            .draw_surfaces
+            .as_mut()
+            .unwrap()
+            .resources
+            .seed_bypass = true;
     }
 
     fn prepare_layout(&mut self) -> Result<(), String> {
@@ -246,6 +315,9 @@ impl<S: Answering> Drawing<S> {
         let kernel = runner.kernel();
         let stamp = (kernel.incarnation(), kernel.epoch());
         if self.since_layout != Some(stamp) {
+            #[cfg(exact_app_calls)]
+            self.core.interim().layout()?;
+            #[cfg(not(exact_app_calls))]
             self.core.interim().layout_input()?;
             self.committed_inputs();
             let kernel = self
@@ -321,6 +393,12 @@ impl<S: Answering> Drawing<S> {
         let runner = self.core.runner.as_ref().expect("checked a live canvas");
         if let Err(verdict) = self.draws.check_layout(key, runner) {
             return self.recorded(ticket, verdict, None);
+        }
+        #[cfg(exact_app_calls)]
+        if let Some(selection) = &self.core.draw_surfaces {
+            if let Err(verdict) = self.draws.check_resources(key, &selection.resources) {
+                return self.recorded(ticket, verdict, None);
+            }
         }
         let verdict = self.draws.deliver_checked(key, reply);
         self.recorded(ticket, verdict, None)
@@ -413,6 +491,17 @@ impl<S: Answering> Engine for Drawing<S> {
                 .map(|stamp| stamp.inner)
         };
         let clock = matches!(self.core.at.queue.front(), Some(Event::Clock { .. }));
+        #[cfg(exact_canvas_field_events)]
+        if let Some(Event::Native { target, kind, .. }) = self.core.at.queue.front() {
+            use exact_scene::NativeEvent::{Blur, Focus};
+            let mounted = self.flight.map(|flight| flight.stamp).or(self.shown);
+            if matches!(kind, Focus | Blur)
+                && mounted.is_none_or(|stamp| stamp.outer != target.revision)
+            {
+                let event = self.core.at.queue.pop_front().expect("queued native input");
+                return self.core.turn(Cause::Event(event), |_| Verdict::Dropped);
+            }
+        }
         let session = self.core.session;
         let revision = match self.core.at.queue.front_mut() {
             Some(Event::Shown { revision, .. }) => Some(revision),
@@ -453,6 +542,15 @@ impl<S: Answering> Engine for Drawing<S> {
                     return self.recorded(capability.0.ticket, Verdict::StaleGeneration, None);
                 }
                 let result = self.core.deliver(capability, reply);
+                #[cfg(exact_app_calls)]
+                if matches!(
+                    result,
+                    Verdict::Accepted | Verdict::CommitRefused | Verdict::Cancelled
+                ) {
+                    if let Some(selection) = &mut self.core.draw_surfaces {
+                        selection.resources.settled(capability.0.ticket);
+                    }
+                }
                 self.committed_inputs();
                 result
             }
@@ -533,6 +631,10 @@ impl<S: Answering> InsetViewport for Drawing<S> {
         self.drain_events();
         let verdict = self.core.interim().stage_viewport(viewport, insets);
         if verdict == Verdict::Accepted {
+            #[cfg(exact_app_calls)]
+            {
+                self.since_layout = None;
+            }
             self.committed_inputs();
         }
         verdict
@@ -553,6 +655,13 @@ impl<S: Answering> Draws for Drawing<S> {
             self.incarnation.stamp(),
             self.scale,
             runner.now_ms(),
+            #[cfg(exact_app_calls)]
+            &self
+                .core
+                .draw_surfaces
+                .as_ref()
+                .expect("selected drawing engine")
+                .resources,
         )
     }
 
@@ -624,6 +733,10 @@ impl<S: Answering> Draws for Drawing<S> {
         }
         self.refresh()?;
         if self.waits_after_refusal() {
+            return Ok(None);
+        }
+        #[cfg(exact_canvas_images)]
+        if self.waiting_on_canvas_mount() {
             return Ok(None);
         }
         let revision = self
@@ -740,3 +853,7 @@ impl<S: Answering> Deadlines for Drawing<S> {
 #[cfg(test)]
 #[path = "drawing_tests.rs"]
 mod tests;
+
+#[cfg(exact_canvas_images)]
+#[path = "drawing_images.rs"]
+mod images;

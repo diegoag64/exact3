@@ -38,10 +38,13 @@ pub fn assert_ignored_shards(root: &Path, prefix: &str, except: &[&str]) {
     let mut shards = 0;
     let checks = table.lines().filter_map(|line| {
         let command = line.strip_prefix("check = \"")?;
-        let command = command
-            .strip_prefix("EXACT_IOS_POOL_WAIT_SECONDS=")
-            .and_then(|assignment| assignment.split_once(' '))
-            .map_or(command, |(_, command)| command);
+        let mut command = command.strip_prefix("env ").unwrap_or(command);
+        while let Some((assignment, rest)) = command.split_once(' ') {
+            if !assignment.contains('=') {
+                break;
+            }
+            command = rest;
+        }
         command.strip_prefix(&prefix)
     });
     for check in checks {

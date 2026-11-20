@@ -5,6 +5,8 @@ pub(super) struct CanvasProduct {
     pub archive: PathBuf,
     pub drawers: Vec<String>,
     pub fixture: bool,
+    pub images: bool,
+    pub field_events: bool,
 }
 
 pub(super) fn prepare(
@@ -15,7 +17,16 @@ pub(super) fn prepare(
     drawers: Vec<String>,
     kind: ResidentKind,
     has_undrawn: bool,
+    plan: &exact_plan::Plan,
 ) -> Result<CanvasProduct> {
+    let images = crate::selection::native(plan, "Image");
+    let field_events = plan.nodes.iter().any(|node| {
+        node.node_type == exact_kernel::NodeType::TextInput as u8
+            && node.handlers.iter().any(|handler| {
+                use exact_plan::EventKind::{Blur, Focus};
+                matches!(plan.handler(handler).event, Blur | Focus)
+            })
+    });
     let workspace = root();
     let (data, package, source) = exact_engine_carrier::drawing_module(app)?;
     let patches = exact_engine_carrier::patches(
@@ -63,6 +74,15 @@ pub unsafe extern "C" fn exact_host_canvas_session(
     )
     .map_err(|e| e.to_string())?;
     let target = catalogue::target(simulator);
+    let mut flags = prebuilt::Recipe::new(kind).rust_flags(measure);
+    if images {
+        flags.pop();
+        flags.push_str(",'--cfg','exact_canvas_images']");
+    }
+    if field_events {
+        flags.pop();
+        flags.push_str(",'--cfg','exact_canvas_field_events']");
+    }
     let target_dir = workspace.join("target/skelios/rust-canvas-product");
     fs::create_dir_all(&target_dir).map_err(|error| error.to_string())?;
     let build_lock = fs::OpenOptions::new()
@@ -99,10 +119,7 @@ pub unsafe extern "C" fn exact_host_canvas_session(
             "--config",
             "apple/tool/release.toml",
             "--config",
-            &format!(
-                "build.rustflags={}",
-                prebuilt::Recipe::new(kind).rust_flags(measure)
-            ),
+            &format!("build.rustflags={flags}"),
         ]),
     )?;
     let archive = out.join("libexact_canvas_product.a");
@@ -116,6 +133,8 @@ pub unsafe extern "C" fn exact_host_canvas_session(
     Ok(CanvasProduct {
         archive,
         drawers,
+        images,
+        field_events,
         fixture: contract::Manifest::read(app)?.id == "org.exact.resident-canvas",
     })
 }

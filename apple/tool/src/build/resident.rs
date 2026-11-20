@@ -15,8 +15,41 @@ impl Resident {
             return Err("session id needs 1..40 ASCII letters, digits or hyphens".into());
         }
         fs::metadata(app.join("app.contract")).map_err(|e| e.to_string())?;
-        reject_swift(app, app)?;
-        Ok(())
+        reject_swift(app, app)
+    }
+    pub fn preflight(session: &str, app: &Path) -> Result<Option<PathBuf>> {
+        Self::check(session, app)?;
+        let id = contract::Manifest::read(app)?.id;
+        if !id.split('.').all(|label| {
+            !label.is_empty()
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        }) {
+            return Err("open ios: invalid app.id; repair ASCII labels in app.json".into());
+        }
+        let (plan, map) =
+            contract::compile_path_mapped(&app.join("app.contract")).map_err(|e| e.to_string())?;
+        let mut admission = Admission::default();
+        inspect(&plan, &map, app, app, &mut admission)?;
+        let names = Self::app_sources(&plan.encode())?;
+        let worker = if names.is_empty() {
+            None
+        } else {
+            match exact_engine_carrier::built(app) {
+                Ok(worker) => Some(worker),
+                Err(error) => {
+                    let message = format!(
+                        "open ios {id}: app sources {} need a data carrier. {error}",
+                        names.join(", ")
+                    );
+                    admission.push(message.clone().into(), message);
+                    None
+                }
+            }
+        };
+        admission.finish()?;
+        Ok(worker)
     }
     pub fn launch(session: &str, out: &Path, app: &Path) -> Result<Publication> {
         Self::launch_with(session, out, app, |_| Ok(()))
@@ -75,12 +108,93 @@ fn reject_swift(app: &Path, directory: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Refuse styles the resident catalogue cannot present, before building a carrier or bundle.
-pub fn check_styles(plan: &exact_plan::Plan) -> Result<()> {
-    let refusals = crate::selection::style_refusals(plan);
-    if refusals.is_empty() {
-        Ok(())
-    } else {
-        Err(format!("UIKit cannot present {refusals:?}; remove those styles or add their scene and applier translation").into())
+#[derive(Default)]
+struct Admission(Vec<(Failure, exact_diag::Diagnostic)>);
+
+impl Admission {
+    fn push(&mut self, original: Failure, located: String) {
+        self.0.push((
+            original,
+            crate::failure::check_failed(located, &["exact", "open", "ios", "/"]),
+        ));
     }
+
+    fn finish(mut self) -> Result<()> {
+        match self.0.len() {
+            0 => Ok(()),
+            1 => Err(self.0.pop().unwrap().0),
+            _ => Err(Failure::Admission(
+                self.0.into_iter().map(|(_, record)| record).collect(),
+            )),
+        }
+    }
+}
+
+/// Run every plan admission check before selecting or linking a resident host.
+pub(super) fn admit(
+    plan: &exact_plan::Plan,
+    map: &contract::SourceMap,
+    source_app: &Path,
+    data_app: &Path,
+) -> Result<(crate::selection::CanvasSelection, Vec<u8>)> {
+    let mut admission = Admission::default();
+    let qualified = inspect(plan, map, source_app, data_app, &mut admission)?;
+    admission.finish()?;
+    Ok(qualified)
+}
+
+fn inspect(
+    plan: &exact_plan::Plan,
+    map: &contract::SourceMap,
+    source_app: &Path,
+    data_app: &Path,
+    admission: &mut Admission,
+) -> Result<(crate::selection::CanvasSelection, Vec<u8>)> {
+    let mut canvas = crate::selection::resident_canvas(plan, data_app)?;
+    let located = |node, finding: &str| {
+        let message = finding.replace('\n', " ");
+        if let Some((file, (start, _))) = map.node(node) {
+            let file = file.strip_prefix(source_app).unwrap_or(file);
+            format!("{}:{}:{}: {message}", file.display(), start.line, start.col)
+        } else {
+            message
+        }
+    };
+    let styles = crate::selection::style_refusals(plan);
+    for (node, name) in styles {
+        let original = format!(
+            "UIKit cannot present {:?}; remove those styles or add their scene and applier translation",
+            [(node, name)]
+        );
+        let message = format!(
+            "UIKit cannot present {name} on plan node {node}; remove the style or add its scene and applier translation"
+        );
+        admission.push(original.into(), located(node as usize, &message));
+    }
+    let canvas_original = canvas.single_refusal.take();
+    for (node, message) in std::mem::take(&mut canvas.refusals) {
+        let original = Failure::finding(
+            canvas_original.as_deref().unwrap_or(&message),
+            &["exact", "open", "ios", "/"],
+        );
+        admission.push(original, located(node, &message));
+    }
+    if !canvas.drawers.is_empty() {
+        for (node, row) in plan.nodes.iter().enumerate() {
+            if row.node_type == exact_kernel::NodeType::Svg as u8 {
+                let message =
+                    "this Canvas 2D catalogue has no Svg companion; separate those compositions";
+                admission.push(
+                    message.into(),
+                    located(node, &format!("{message} (plan node {node})")),
+                );
+            }
+        }
+    }
+    let vector = exact_vector::bake(plan).unwrap_or_else(|error| {
+        let message = format!("SVG bake refused: {error}");
+        admission.push(error.into(), message);
+        Vec::new()
+    });
+    Ok((canvas, vector))
 }

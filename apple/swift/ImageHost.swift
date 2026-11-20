@@ -1,5 +1,15 @@
 import UIKit
 extension SessionView {
+#if CANVAS
+    func imageSource(_ snapshot: Snapshot, _ id: UInt32) -> String {
+        stringBytes { exact_snapshot_side_text(snapshot.raw, SceneTable.imagesource.rawValue, UInt64(id), $0) }
+    }
+
+    func flushCanvasImageSizes() {
+        if !pendingImageSizes.isEmpty { reportImageSizes() }
+    }
+#endif
+
     func imageFace(_ id: UInt32) {
         guard let snapshot = snapshot, let n = snapshot.node(id), let view = views[id] as? SceneImageView else { return }
         let row: ExactSceneImageSource? = snapshot.row(id, .imagesource)
@@ -9,7 +19,11 @@ extension SessionView {
 #else
         let imageSeed = ""
 #endif
+#if CANVAS
+        let source = row == nil ? "" : imageSource(snapshot, id)
+#else
         let source = row == nil ? "" : stringBytes { exact_images_snapshot_source(snapshot.raw, id, $0) }
+#endif
         let style: ExactSceneImageStyle? = snapshot.row(id, .imagestyle)
 #if COLOUR_SCOPES
         let tint: UIColor? = style.flatMap { style in
@@ -21,10 +35,20 @@ extension SessionView {
         let value = traitCollection.userInterfaceStyle == .dark ? style?.dark : style?.light
         let tint = style?.tint == 1 ? value.map { n in UIColor(red: CGFloat(n >> 24 & 255)/255, green: CGFloat(n >> 16 & 255)/255, blue: CGFloat(n >> 8 & 255)/255, alpha: CGFloat(n & 255)/255) } : nil
 #endif
+#if !CANVAS
         let revision = snapshot.header.revision
+#endif
         view.configure(source: source, kind: row?.kind ?? 0, fit: style?.fit ?? 0, tint: tint, label: snapshot.name(id), loader: imageLoader, seed: imageSeed) { [weak self, weak view] size in
             guard let self = self, let view = view, self.views[id] === view else {return}
+#if CANVAS
+            guard let applied = self.snapshot, let mounted = applied.node(id),
+                  mounted.generation == n.generation, self.imageSource(applied, id) == source else { return }
+            let current: ExactSceneImageSource? = applied.row(id, .imagesource)
+            guard current?.kind == row?.kind else { return }
+            let r = ExactSceneNaturalImageSize(session: applied.header.session, revision: applied.header.revision, node: id, generation: mounted.generation, width: Float(size?.width ?? 0), height: Float(size?.height ?? 0), source_offset: 0, source_count: 0)
+#else
             let r = ExactSceneNaturalImageSize(session: snapshot.header.session, revision: revision, node: id, generation: n.generation, width: Float(size?.width ?? 0), height: Float(size?.height ?? 0), source_offset: 0, source_count: 0)
+#endif
 #if RESIDENT
             if size != nil && argument("--host-seed")?.hasSuffix("previous-image-report") == true {
                 self.heldImageReport = (r, source)
@@ -50,6 +74,9 @@ extension SessionView {
 #endif
     private func reportImageSizes(onRefusal: (String) -> Void = { _ in }) {
         imageSizePosted = false
+#if CANVAS
+        guard acknowledgement == nil, let snapshot else { return }
+#endif
         let pending = pendingImageSizes; pendingImageSizes.removeAll()
         guard let session = session, !pending.isEmpty else {return}
         var arena: [UInt8] = [], records: [ExactSceneNaturalImageSize] = []
@@ -57,7 +84,13 @@ extension SessionView {
             var r = record; r.source_offset = UInt32(arena.count); r.source_count = UInt32(source.utf8.count)
             arena.append(contentsOf: source.utf8); records.append(r)
         }
-        let accepted = records.withUnsafeBufferPointer { rows in arena.withUnsafeBufferPointer { bytes in exact_images_sizes(session, rows.baseAddress, rows.count, bytes.baseAddress, bytes.count) } }
+        let accepted = records.withUnsafeBufferPointer { rows in arena.withUnsafeBufferPointer { bytes in
+#if CANVAS
+            exact_canvas_image_sizes(session, snapshot.raw, rows.baseAddress, rows.count, bytes.baseAddress, bytes.count)
+#else
+            exact_images_sizes(session, rows.baseAddress, rows.count, bytes.baseAddress, bytes.count)
+#endif
+        } }
         if !accepted {
             let error = sessionError()
             refuse(error)

@@ -329,3 +329,42 @@ fn build_record_reads_each_catalogue_input_once_per_identity_pass() {
         "hit at 8 inputs: 16 reads exceed or miss 8\nmiss at 8 inputs: 24 reads exceed or miss 16\nhit at 64 inputs: 128 reads exceed or miss 64\nmiss at 64 inputs: 192 reads exceed or miss 128"
     );
 }
+
+#[test]
+fn resident_admission_names_both_refusals_with_source_positions() {
+    let out = crate::root().join(format!("target/resident-admission-{}", std::process::id()));
+    fs::create_dir_all(&out).unwrap();
+    let source = out.join("app.contract");
+    fs::write(
+        &source,
+        concat!(
+            "component App\n  view\n    column\n",
+            "      text \"Text\" font-family=\"serif\"\n",
+            "      canvas surface=missing(1) width=12 height=12\n"
+        ),
+    )
+    .unwrap();
+    let result = super::stamp("admission", &out.join("product"), &source);
+    let Err(error) = result else {
+        panic!("resident build accepted both refusals")
+    };
+    let check = |message: &str| {
+        for finding in [
+            ["font_family", "plan node 1", "app.contract:4:7"],
+            ["missing", "plan node 2", "app.contract:5:7"],
+        ] {
+            assert!(
+                message
+                    .lines()
+                    .any(|line| finding.iter().all(|part| line.contains(part))),
+                "missing {finding:?} in {message}"
+            );
+        }
+    };
+    let error = error.to_string();
+    check(&error);
+    assert!(!out.join("product/Hello.app").exists());
+    let seeded = error.lines().next().unwrap();
+    assert!(std::panic::catch_unwind(|| check(seeded)).is_err());
+    fs::remove_dir_all(out).unwrap();
+}

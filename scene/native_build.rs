@@ -6,7 +6,17 @@ pub fn generate(table: &Value, rust: &mut String, swift: &mut String) {
         enumeration(rust, swift, "ScopeAccent", list(&table["scope_accents"]));
     }
     if let Some(events) = table["native_events"].as_array() {
-        enumeration(rust, swift, "NativeEvent", events);
+        let mut fields = events.clone();
+        fields.extend_from_slice(list(&table["native_field_events"]));
+        let (mut core_swift, mut field_swift) = (String::new(), String::new());
+        if env::var_os("CARGO_CFG_EXACT_CANVAS_FIELD_EVENTS").is_some() {
+            enumeration(rust, &mut field_swift, "NativeEvent", &fields);
+            enumeration(&mut String::new(), &mut core_swift, "NativeEvent", events);
+        } else {
+            enumeration(rust, &mut core_swift, "NativeEvent", events);
+            enumeration(&mut String::new(), &mut field_swift, "NativeEvent", &fields);
+        }
+        w!(swift, "#if CANVAS_FIELD_EVENTS\n{field_swift}#else\n{core_swift}#endif\n");
     }
     if let Some(commands) = table["native_commands"].as_object() {
         let cases =

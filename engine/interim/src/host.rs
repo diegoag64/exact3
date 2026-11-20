@@ -37,4 +37,13 @@ impl<S: Answering> Interim<S> {
         }
         Ok(())
     }
+    #[inline(always)]
+    pub(super) fn publication_layout(&mut self) -> Result<(), String> {
+        // The selected drawing engine collects layout effects before pumping its drawers.
+        #[cfg(all(exact_canvas_draw, exact_app_calls))]
+        if self.draw_surfaces.is_some() {
+            return self.layout_input();
+        }
+        self.layout()
+    }
 }

@@ -3,9 +3,9 @@
 #![forbid(unsafe_code)]
 use std::collections::BTreeMap;
 
-#[cfg(not(exact_typography))]
+#[cfg(all(not(exact_typography), not(exact_canvas_images)))]
 include!(concat!(env!("OUT_DIR"), "/scene.rs"));
-#[cfg(exact_typography)]
+#[cfg(all(exact_typography, not(exact_canvas_images)))]
 include!(concat!(env!("OUT_DIR"), "/scene-typography.rs"));
 include!("headers.rs");
 scene_headers!(TYPOGRAPHY_C_HEADER, TYPOGRAPHY_SWIFT, "-typography");
@@ -15,7 +15,7 @@ scene_headers!(C_HEADER, SWIFT, "");
 pub const ACCESSIBILITY_SWIFT: &str =
     include_str!(concat!(env!("OUT_DIR"), "/SceneAccessibility.swift"));
 pub mod access;
-#[cfg(not(exact_scene_colours))]
+#[cfg(all(not(exact_scene_colours), not(exact_canvas_images)))]
 mod paint;
 mod producer;
 mod read;
@@ -48,9 +48,31 @@ mod presented_stack;
 #[cfg(exact_native)]
 pub use presented_stack::PresentedStack;
 
-#[cfg(exact_scene_colours)]
+#[cfg(all(exact_scene_colours, not(exact_canvas_images)))]
 #[path = "paint.rs"]
 mod native_paint;
 #[cfg(exact_scene_colours)]
 #[path = "role_paint.rs"]
 mod paint;
+
+#[cfg(exact_canvas_images)]
+include!(concat!(env!("OUT_DIR"), "/scene-images-typography.rs"));
+#[cfg(exact_canvas_images)]
+mod image;
+#[cfg(exact_canvas_images)]
+mod native_paint {
+    include!(concat!(env!("OUT_DIR"), "/paint-images.rs"));
+}
+#[cfg(all(exact_canvas_images, not(exact_scene_colours)))]
+mod paint {
+    pub(crate) use super::native_paint::order;
+    pub(crate) fn record<S: crate::walk::Sink>(
+        kernel: &exact_kernel::Kernel,
+        node: &exact_kernel::NodeRef<'_>,
+        sink: &mut S,
+        colour: bool,
+    ) -> crate::Refusal {
+        super::native_paint::record(kernel, node, sink, colour)?;
+        super::image::record(node, sink)
+    }
+}

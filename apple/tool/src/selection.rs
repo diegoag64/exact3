@@ -20,10 +20,25 @@ apple_links!(names);
 pub(crate) struct CanvasSelection {
     pub drawers: Vec<String>,
     pub has_undrawn: bool,
+    pub refusals: Vec<(usize, String)>,
+    pub single_refusal: Option<String>,
 }
 
 pub(crate) fn canvas(plan: &exact_plan::Plan, app: &std::path::Path) -> Result<Vec<String>> {
-    Ok(canvas_selection(plan, app, false)?.drawers)
+    let selected = canvas_selection(plan, app, false)?;
+    if selected.refusals.is_empty() {
+        Ok(selected.drawers)
+    } else if selected.refusals.len() == 1 && selected.single_refusal.is_some() {
+        Err(selected.single_refusal.unwrap().into())
+    } else {
+        Err(selected
+            .refusals
+            .into_iter()
+            .map(|(_, message)| message)
+            .collect::<Vec<_>>()
+            .join("\n")
+            .into())
+    }
 }
 
 pub(crate) fn resident_canvas(
@@ -41,50 +56,82 @@ fn canvas_selection(
 ) -> Result<CanvasSelection> {
     let mut names = std::collections::BTreeSet::new();
     let mut surfaces = Vec::new();
+    let mut refusals = Vec::new();
     for (site, node) in plan.nodes.iter().enumerate() {
         if node.node_type != exact_kernel::NodeType::Canvas as u8 {
             continue;
         }
-        let surface = node.surface.ok_or_else(|| {
-            format!("UIKit cannot present Canvas without a surface on plan node {site}; name a registered drawer")
-        })?;
-        let name = plan.str(plan.surface(surface).name);
+        let Some(surface) = node.surface else {
+            refusals.push((site, format!("UIKit cannot present Canvas without a surface on plan node {site}; name a registered drawer")));
+            continue;
+        };
+        let surface = plan.surface(surface);
+        let name = plan.str(surface.name);
         if !resident {
-            check_canvas_colour(plan, node, site, name)?;
+            if let Err(error) = check_canvas_colour(plan, node, site, name) {
+                refusals.push((site, error.to_string()));
+            }
         }
-        surfaces.push((site, node, name));
+        surfaces.push((site, node, name, surface.args.len as usize));
         names.insert(name);
     }
-    if names.is_empty() {
+    if names.is_empty() || (!resident && !refusals.is_empty()) {
         return Ok(CanvasSelection {
             drawers: Vec::new(),
             has_undrawn: false,
+            refusals,
+            single_refusal: None,
         });
     }
-    let refuse = |why: &str| format!("UIKit cannot present Canvas {names:?}: {why}");
-    let worker = exact_engine_carrier::built_drawing(app).map_err(|error| refuse(&error))?;
-    let output = std::process::Command::new(worker)
-        .current_dir(app)
-        .arg("--drawers")
-        .output()
-        .map_err(|error| refuse(&error.to_string()))?;
-    if !output.status.success() {
-        return Err(refuse(&String::from_utf8_lossy(&output.stderr)).into());
-    }
-    let drawers: Vec<(String, usize)> =
+    let roster = (|| -> Result<Vec<(String, usize)>> {
+        let worker = exact_engine_carrier::built_drawing(app)?;
+        let output = std::process::Command::new(worker)
+            .current_dir(app)
+            .arg("--drawers")
+            .output()
+            .map_err(|error| error.to_string())?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).into_owned().into());
+        }
         serde_json::from_slice(&output.stdout).map_err(|error| {
-            refuse(&format!(
-                "the data module supplied an invalid drawer roster: {error}"
-            ))
-        })?;
-    let drawers: std::collections::BTreeSet<_> =
-        drawers.iter().map(|(name, _)| name.as_str()).collect();
+            format!("the data module supplied an invalid drawer roster: {error}").into()
+        })
+    })();
+    let drawers = match roster {
+        Ok(drawers) => drawers,
+        Err(error) => {
+            let single_refusal = Some(format!("UIKit cannot present Canvas {names:?}: {error}"));
+            refusals.extend(surfaces.into_iter().map(|(site, _, name, _)| {
+                (
+                    site,
+                    format!(
+                        "UIKit cannot present Canvas surface `{name}` on plan node {site}: {error}"
+                    ),
+                )
+            }));
+            return Ok(CanvasSelection {
+                drawers: Vec::new(),
+                has_undrawn: false,
+                refusals,
+                single_refusal,
+            });
+        }
+    };
+    let drawers: std::collections::BTreeMap<_, _> = drawers
+        .iter()
+        .map(|(name, arity)| (name.as_str(), *arity))
+        .collect();
     let selected: Vec<_> = names
-        .intersection(&drawers)
+        .iter()
+        .filter(|name| drawers.contains_key(**name))
         .map(|name| (*name).to_owned())
         .collect();
-    let missing: Vec<_> = names.difference(&drawers).copied().collect();
-    let has_undrawn = !missing.is_empty();
+    let has_undrawn = names.iter().any(|name| !drawers.contains_key(name));
+    for &(site, _, name, bound) in &surfaces {
+        if let Some(&declared) = drawers.get(name).filter(|&&declared| declared != bound) {
+            refusals.push((site, format!("UIKit cannot present Canvas plan node {site} (surface `{name}`). Bound argument count is {bound}. The drawer declares {declared}.")));
+        }
+    }
     let scene = scene_table();
     let fallback = scene["kinds"]
         .as_array()
@@ -92,21 +139,35 @@ fn canvas_selection(
         .iter()
         .find(|row| row["name"] == "Canvas")
         .and_then(|row| row["uikit_gpu_children_only"]["diagnostic"].as_str());
+    let mut single_refusal = None;
     if has_undrawn && (!resident || selected.is_empty() || fallback.is_none()) {
-        return Err(format!("UIKit cannot present Canvas surfaces {missing:?}; register each drawer in canvas_surfaces").into());
+        let missing: Vec<_> = names
+            .iter()
+            .filter(|name| !drawers.contains_key(**name))
+            .collect();
+        single_refusal = Some(format!(
+            "UIKit cannot present Canvas surfaces {missing:?}; register each drawer in canvas_surfaces"
+        ));
+        for (site, _, name, _) in &surfaces {
+            if !drawers.contains_key(name) {
+                refusals.push((*site, format!("UIKit cannot present Canvas surfaces [\"{name}\"] on plan node {site}; register the drawer in canvas_surfaces")));
+            }
+        }
     }
     if resident {
-        for (site, node, name) in surfaces
+        for (site, node, name, _) in surfaces
             .iter()
             .copied()
-            .filter(|(_, _, name)| drawers.contains(name))
+            .filter(|(_, _, name, _)| drawers.contains_key(name))
         {
-            check_canvas_colour(plan, node, site, name)?;
+            if let Err(error) = check_canvas_colour(plan, node, site, name) {
+                refusals.push((site, error.to_string()));
+            }
         }
-        if let Some(diagnostic) = fallback {
-            for (site, _, name) in surfaces
+        if let Some(diagnostic) = fallback.filter(|_| !selected.is_empty()) {
+            for (site, _, name, _) in surfaces
                 .into_iter()
-                .filter(|(_, _, name)| !drawers.contains(name))
+                .filter(|(_, _, name, _)| !drawers.contains_key(name))
             {
                 eprintln!("UIKit plan node {site}, GPU surface `{name}`: {diagnostic}");
             }
@@ -115,6 +176,8 @@ fn canvas_selection(
     Ok(CanvasSelection {
         drawers: selected,
         has_undrawn,
+        refusals,
+        single_refusal,
     })
 }
 

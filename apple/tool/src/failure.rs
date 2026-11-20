@@ -30,6 +30,8 @@ pub enum Failure {
     Environment(String),
     /// The operation ran and what it checked failed.
     Findings(Vec<Diagnostic>),
+    /// Several independent refusals from one plan's admission.
+    Admission(Vec<Diagnostic>),
     /// A defect in the tool or in the sources it builds.
     Internal(String),
 }
@@ -54,7 +56,7 @@ impl Failure {
         match self {
             Failure::Usage(..) => Class::Usage,
             Failure::Environment(_) => Class::Environment,
-            Failure::Findings(_) => Class::Finding,
+            Failure::Findings(_) | Failure::Admission(_) => Class::Finding,
             Failure::Internal(_) => Class::Internal,
         }
     }
@@ -82,7 +84,7 @@ impl Failure {
                 "The operation could not run on this machine.",
                 "Install what the message names and run the operation again",
             ),
-            Failure::Findings(findings) => findings,
+            Failure::Findings(findings) | Failure::Admission(findings) => findings,
             Failure::Internal(message) => record(
                 ids::CLI_INTERNAL,
                 message,
@@ -108,9 +110,14 @@ impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Failure::Usage(_, m) | Failure::Environment(m) | Failure::Internal(m) => f.write_str(m),
-            Failure::Findings(findings) => {
+            Failure::Findings(findings) | Failure::Admission(findings) => {
+                let separator = if matches!(self, Failure::Admission(_)) {
+                    "\n"
+                } else {
+                    "; "
+                };
                 let messages: Vec<_> = findings.iter().map(|d| d.message.as_str()).collect();
-                f.write_str(&messages.join("; "))
+                f.write_str(&messages.join(separator))
             }
         }
     }

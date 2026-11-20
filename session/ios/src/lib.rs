@@ -1,9 +1,6 @@
 //! One development app on an exclusively leased simulator (LLP 1172.025 A2a, A7).
 #![forbid(unsafe_code)]
-use exact_apple_tool::build::{
-    self,
-    resident::{Publication, Resident},
-};
+use exact_apple_tool::build::resident::{Publication, Resident};
 use exact_diag::{ids, Applicability, Fix};
 use exact_session_host::{
     About, Answer, Answered, BuildInput, CapabilityInfo, Diagnostic, Host, Record, Revisions,
@@ -118,28 +115,12 @@ impl Ios {
         endpoint: impl FnOnce() -> PathBuf,
     ) -> Result<Self, String> {
         exact_session_host::stage::advance(root, "bundle assembly")?;
-        checked(Resident::check(session, app))?;
-        let id = contract::Manifest::read(app)?.id;
-        let valid =
-            |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
-        if !id.split('.').all(valid) {
-            return Err("open ios: invalid app.id; repair ASCII labels in app.json".into());
-        }
-        let plan = contract::compile_path(&app.join("app.contract")).map_err(|e| e.to_string())?;
-        checked(build::resident::check_styles(&plan))?;
+        let worker = checked(Resident::preflight(session, app))?;
         let compiler_inputs = edit::CompilerInputs::read(app)?;
-        let names = checked(Resident::app_sources(&plan.encode()))?;
-        let carrier = if names.is_empty() {
-            None
-        } else {
-            let starts = exact_session::built_carrier()(app).map_err(|error| {
-                format!(
-                    "open ios {id}: app sources {} need a data carrier. {error}",
-                    names.join(", ")
-                )
-            })?;
-            Some(carrier::Carrier::new(starts, starts_seen))
-        };
+        let carrier = worker.map(|program| {
+            let starts = Box::new(move || std::process::Command::new(&program));
+            carrier::Carrier::new(starts, starts_seen)
+        });
         let out = root.join(session);
         let lease = out.join("lease.json");
         let holder = exact_session_host::lease::Holder::current(session, app)?;
@@ -301,7 +282,11 @@ impl Ios {
     fn answer_wire(&mut self, wire: &Value, value: Value) -> Result<Answered, Box<Diagnostic>> {
         #[cfg(test)]
         {
-            self.presentation = value["platformNodes"].clone();
+            self.presentation = if self.seed == "measure-caltrain-home" {
+                value["canvasWork"].clone()
+            } else {
+                value["platformNodes"].clone()
+            };
             if let Some(work) = value["editWork"].as_object() {
                 for (kind, count) in work {
                     let count = count.as_u64().unwrap();

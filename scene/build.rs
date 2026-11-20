@@ -373,6 +373,7 @@ mod native_build;
 mod vector_build;
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_apple_canvas)");
+    println!("cargo:rustc-check-cfg=cfg(exact_canvas_images)");
     println!("cargo:rustc-check-cfg=cfg(exact_canvas_measure)");
     for cfg in
         ["typography", "native", "scene_admission", "scene_colours", "vectors", "vector_images"]
@@ -383,7 +384,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_scene_images)");
     if scene_colours() {
         println!("cargo:rustc-cfg=exact_scene_colours");
-        if images {
+        if images || env::var_os("CARGO_CFG_EXACT_CANVAS_IMAGES").is_some() {
             println!("cargo:rustc-cfg=exact_scene_images");
         }
     }

@@ -4,7 +4,15 @@ private final class CanvasWake {
     let source = DispatchSource.makeUserDataAddSource(queue: .main)
 
     init(_ host: SessionView) {
-        source.setEventHandler { [weak host] in host?.take() }
+        source.setEventHandler { [weak host] in
+            guard let host else { return }
+            host.take()
+#if RESIDENT && IMAGES
+            if host.presentationIsSettled {
+                host.afterPresentation?()
+            }
+#endif
+        }
         source.resume()
     }
 

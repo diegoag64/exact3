@@ -1,4 +1,5 @@
 use super::*;
+use exact_apple_tool::build;
 
 #[path = "app_calls_tests.rs"]
 mod app_calls;
@@ -35,9 +36,14 @@ fn unpresentable_app_source_plan_is_refused_before_build() {
         assert!(!out.exists(), "refusal created the host output");
         error
     };
-    assert_eq!(
-        refusal(r#"font-family="monospace""#),
-        r#"UIKit cannot present [(0, "font_family")]; remove those styles or add their scene and applier translation"#
+    let both = refusal(r#"font-family="monospace""#);
+    assert!(
+        both.contains("app.contract:7:5: UIKit cannot present font_family on plan node 0"),
+        "{both}"
+    );
+    assert!(
+        both.contains("app sources greet need a data carrier"),
+        "{both}"
     );
     let without_style = refusal("");
     assert!(
