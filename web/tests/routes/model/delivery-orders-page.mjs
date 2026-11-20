@@ -10,6 +10,13 @@ function overwriteRefusedEntry(source) {
 }
 
 const mutations = {
+  'settle-late-push': source => once(source, 'if(request){',
+    `if(request){
+      if(!active&&routeTop()[2]==='/x'){stamp('/x',true);routeRestore();return;}`),
+  'drop-forward-after-back': source => once(source, /routeRestore\(\);\s*\}\);/,
+    'routeRestore();navigation.dropForward();});'),
+  'push-from-wrong-entry': source => once(source, 'function stamp(url,push){',
+    "function stamp(url,push){if(push&&url==='/x')navigation.stepBeforePush();"),
   'overwrite-refused-entry': overwriteRefusedEntry,
   'ignore-toolbar-back': source => once(source, "if(navigationType!=='traverse'){",
     "if(navigationType==='traverse'&&navigation.personBack)return;if(navigationType!=='traverse'){"),
@@ -107,6 +114,8 @@ export function orderedPage(site, seed) {
     get currentEntry() { return view(current()); },
     get transition() { return active?.transition ?? null; },
     get personBack() { return personBack; },
+    dropForward() { disposed(b.entries.splice(b.at + 1)); },
+    stepBeforePush() { b.at--; },
     canSeedPush() {
       if (seededPush) return false;
       seededPush = true;

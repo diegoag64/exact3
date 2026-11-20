@@ -7,7 +7,7 @@ import {createHash} from 'node:crypto';
 import {entryIdentity, observedEntry, readingSeed, writeReadings} from './delivery-orders-readings.mjs';
 import {site} from './emitted.mjs';
 import {orderedPage} from './delivery-orders-page.mjs';
-import {generatedOrders} from './delivery-orders-schedules.mjs';
+import {abc, arrive, back, generatedOrders, history, quiet, row, toolbar} from './delivery-orders-schedules.mjs';
 import {namedOrders} from './delivery-orders-named.mjs';
 
 const path = url => url?.split('#')[0];
@@ -39,18 +39,18 @@ function requireDelivery(coverage, event, floor, context) {
 }
 
 async function replay(create, walk, reading = false) {
-  const page = create(), visits = new Map(), kept = new Map(), refusals = new Map(), departures = [], coverage = {};
-  const foreign = new Set(), stampedVisits = new Set();
+  const page = create(), kept = new Map(), refusals = new Map(), departures = [], coverage = {};
+  const foreign = new Set(), ordinary = [];
   const pushed = new Map(), links = new Set();
   const stepped = reading ? [] : null, seenEntries = new Map();
-  let first, at, cut, goal, accepted = 0, offered = 0, lastNotice;
+  let first, at, cut, goal, position = 0, accepted = 0, offered = 0, lastNotice;
   const fail = (id, why, state) => {
     if (first) return;
     first = {id, at, why};
     if (reading) Object.assign(first, {
       cut, state:signature(state),
       seenEntries:[...seenEntries.values()],
-      visits:[...visits],
+      visits:ordinary.map(({visit, url}) => [visit, url]),
       kept:[...kept],
     });
   };
@@ -98,9 +98,11 @@ async function replay(create, walk, reading = false) {
     personDestination(state);
     if (goal?.source === 'author' && (state.top !== goal.url || state.visit !== goal.visit))
       fail('I15', 'author destination was superseded: ' + goal.url, state);
-    for (const [visit, url] of visits) {
-      if (state.entries.some(e => entryForVisit(e, visit, url))) continue;
-      fail(url.includes('#') ? 'I18' : 'I12', 'accepted visit ' + url + ' is unreachable', state);
+    const matched = new Set();
+    for (const {visit, url} of ordinary) {
+      const index = state.entries.findIndex((entry, index) => !matched.has(index) && entryForVisit(entry, visit, url));
+      if (index < 0) fail(url.includes('#') ? 'I18' : 'I12', 'accepted visit ' + url + ' is unreachable', state);
+      else matched.add(index);
     }
     const prior = new Map();
     for (const [index, entry] of state.entries.entries()) {
@@ -131,11 +133,41 @@ async function replay(create, walk, reading = false) {
       else departures.push(snapshot);
     }
   }
+  function acceptHistory(kind, arg, before, after) {
+    const {visit, top:address} = after;
+    const url = kind === 'link' ? arg : address;
+    const entry = after.entries[after.at];
+    const newVisit = !before.router.tabs.some(([, stack]) => stack.some(([id]) => id === visit));
+    const push = kind === 'link' || arg.startsWith('push-') || before.router.tab !== after.router.tab ||
+      arg.startsWith('go-') && newVisit;
+    if (push) {
+      // The browser key identifies a toolbar destination. The accepted input decides the branch.
+      const key = entryForVisit(entry, visit, url) && !before.entries.some(old => old.key === entry.key)
+        ? entry.key : undefined;
+      ordinary.length = ++position;
+      ordinary.push({visit, url, key});
+    } else if (arg.startsWith('replace-')) {
+      ordinary[position] = {visit, url, key:ordinary[position].key};
+    } else {
+      const target = ordinary.findLastIndex((old, index) => index <= position && old.visit === visit && old.url === url);
+      if (target >= 0) position = target;
+    }
+  }
+  function followToolbar(entry) {
+    let index = ordinary.findIndex(old => old.key === entry.key);
+    if (index < 0) index = ordinary.findIndex(old => old.key === undefined && entryForVisit(entry, old.visit, old.url));
+    // A stale carrier entry cannot put a visit cut by an accepted push back on the list.
+    if (index >= 0) {
+      ordinary[index].key = entry.key;
+      position = index;
+    }
+  }
   await page.cold();
   const cold = page.details();
   assert.equal(cold.marker, 'function routeGates(){ function turn(body){');
   records(cold, true);
   assert.ok(!first, 'fresh publication must open at its stamped address');
+  ordinary.push({visit:cold.visit, url:cold.top, key:cold.entries[cold.at].key});
   remember(cold);
   for ([at] of walk.events.entries()) {
     const event = walk.events[at], [kind, arg, mode] = event;
@@ -175,18 +207,12 @@ async function replay(create, walk, reading = false) {
       admitted = accepts(kind, arg, before, after);
       if (admitted) {
         accepted++;
-        const changedDestination = !equal(destination(after), destination(before));
+        const changedDestination = !equal(destination(after), destination(before)) || before.router.tab !== after.router.tab;
         if (goal?.source === 'person') goal = {source:'author', visit:after.visit, url:after.top};
         if (changedDestination || kind === 'link') {
           goal = {source:'author', visit:after.visit, url:after.top};
-          // Explicit author replacement retires the prior spelling of the same visit.
-          if (kind === 'link' || arg.startsWith('push-') || arg.startsWith('replace-') || arg === 'other' || arg === 'home')
-            visits.set(after.visit, kind === 'link' ? arg : after.top);
+          acceptHistory(kind, arg, before, after);
           if (kind === 'action' && arg.startsWith('push-')) pushed.set(after.visit, after.top);
-          const live = new Set(after.router.tabs.flatMap(([, stack]) => stack.map(([id]) => id)));
-          for (const visit of visits.keys()) {
-            if (!live.has(visit) && !stampedVisits.has(visit)) visits.delete(visit);
-          }
         }
         if (kind === 'link' && !before.entries.some(entry => entry.key === after.entries[after.at].key))
           links.add(after.entries[after.at].key);
@@ -204,13 +230,6 @@ async function replay(create, walk, reading = false) {
             discardProtected(e.key);
             seenEntries.delete(entryIdentity(observedEntry(e)));
           }
-          const retained = before.entries.slice(0, before.at + 1);
-          const forward = before.entries.slice(before.at + 1);
-          for (const [visit, url] of visits) {
-            if (forward.some(e => entryForVisit(e, visit, url) && !after.entries.some(next => next.key === e.key)) &&
-                !retained.some(e => entryForVisit(e, visit, url)))
-              visits.delete(visit);
-          }
         }
       }
     }
@@ -218,7 +237,9 @@ async function replay(create, walk, reading = false) {
       cut = at;
       personDestination(before);
       cut = at + 1;
-      const chosen = mode === 'entry-only' ? before.toolbarTarget : before.entries[before.at + arg];
+      const chosen = mode === 'entry-only' ? before.entries.find(entry => entry.key === before.toolbarTarget.key)
+        : before.entries[before.at + arg];
+      followToolbar(chosen);
       goal = {source:'person', key:chosen.key, address:chosen.url, url:path(chosen.url)};
     }
     if (kind === 'reload') {
@@ -245,7 +266,6 @@ async function replay(create, walk, reading = false) {
     if (after.faults.length > before.faults.length && kind !== 'action')
       fail('I6', 'settlement aborted after a history write refused', after);
     remember(after);
-    for (const entry of after.entries) if (entry.top) stampedVisits.add(entry.top[0]);
     records(after, false);
     if ((kind === 'toolbar' && outcome === 'delivered' || kind === 'arrival' || kind === 'drain' || kind === 'reject-phase') &&
         !after.holding.some(id => !before.holding.includes(id))) personDestination(after);
@@ -515,6 +535,49 @@ async function seeds(make, profile) {
   console.info('ROUTE_ORDER_SEEDS ' + profile + ' ignored toolbar Back I16@5, lost Forward visit I12, erased Forward snapshot I35@5, duplicate push I12@8, deadline I8@7/I15@8, same-key and handled promises, split Firefox receipt I16@8, omitted arrival I6@6, unstamped push I8@0, refused Back I35@4');
 }
 
+async function historySeeds(make, profile) {
+  const walk = namedOrders.find(walk => walk.name === 'late arrival after accepted push');
+  const open = () => make(walk.fixture, profile);
+  const [a, b, c, retreat, push, advance, arrival] = walk.events;
+  const ordinary = {...walk, events:[a, b, c, retreat, arrival, push, advance, quiet]};
+  const control = await replay(open, ordinary, true);
+  const late = await replay(() => make(walk.fixture, profile, 'settle-late-push'), walk, true);
+  const settled = ({trace}) => {
+    const {address, view, entries} = trace.at(-1);
+    return [address, view[1], entries.map(([, url]) => url)];
+  };
+  assert.equal(firstKey(control.first), null, profile + ' ordinary push after Back settles');
+  assert.equal(late.trace[6].outcome, 'delivered', profile + ' delivers the held traversal');
+  assert.equal(late.accepted, late.offered, profile + ' accepts each authored input');
+  assert.deepEqual(settled(control), ['/x', '/x', ['/', '/a', '/b', '/x']]);
+  assert.deepEqual(settled(late), settled(control), profile + ' late push fixture settles in ordinary history');
+  assert.equal(firstKey(late.first), null, profile + ' late push preserves every owed visit');
+
+  const stale = await replay(open, walk, true);
+  assert.deepEqual(settled(stale), ['/b', '/x', ['/', '/a', '/b', '/c', '/x']]);
+  assert.equal(firstKey(stale.first), 'I8@6', profile + ' catches the record stamped onto the wrong entry');
+
+  const retreatOnly = row('authored Back with Forward intact', [...abc, back, arrive(), quiet]);
+  const retained = await replay(open, retreatOnly, true);
+  assert.equal(firstKey(retained.first), null);
+  assert.deepEqual(settled(retained), ['/b', '/b', ['/', '/a', '/b', '/c']]);
+  const dropped = await replay(() => make(walk.fixture, profile, 'drop-forward-after-back'), retreatOnly, true);
+  assert.deepEqual(settled(dropped), ['/b', '/b', ['/', '/a', '/b']]);
+  assert.equal(firstKey(dropped.first), 'I12@5', profile + ' protects Forward after an authored Back');
+  assert.equal(dropped.first.why, 'accepted visit /c is unreachable');
+
+  const branch = row('push after toolbar Back', [...abc, toolbar(-1), ...history('x'), quiet]);
+  const branched = await replay(open, branch, true);
+  assert.equal(firstKey(branched.first), null);
+  assert.deepEqual(settled(branched), ['/x', '/x', ['/', '/a', '/b', '/x']]);
+  const wrong = await replay(() => make(walk.fixture, profile, 'push-from-wrong-entry'), branch, true);
+  assert.equal(wrong.trace[3].address, '/b', profile + ' delivers toolbar Back to /b');
+  assert.deepEqual(settled(wrong), ['/x', '/x', ['/', '/a', '/x']]);
+  assert.equal(firstKey(wrong.first), 'I12@5', profile + ' keeps the toolbar destination behind the new push');
+  assert.equal(wrong.first.why, 'accepted visit /b is unreachable');
+  console.info(`ROUTE_ORDER_HISTORY_SEEDS ${profile} settled late push PASS, stale record I8@6, lost Forward /c I12@5, lost toolbar destination /b I12@5`);
+}
+
 async function run(work, mode, selection = 'full', forcedSeed = '', acceptWorse = false) {
   const started = performance.now();
   const walks = [...namedOrders, ...generatedOrders()];
@@ -580,7 +643,10 @@ async function run(work, mode, selection = 'full', forcedSeed = '', acceptWorse 
         else if (name === 'toolbar at each boundary') sampleCoverage(counts.coverage);
       } catch (error) { errors.push(profile + ' ' + error.message); }
     }
-    if (mode === '--check' && !forcedSeed) await seeds(make, profile);
+    if (mode === '--check' && !forcedSeed) {
+      await seeds(make, profile);
+      await historySeeds(make, profile);
+    }
     const totals = [...summaries.values()].reduce((sum, item) =>
       ({accepted:sum.accepted + item.accepted, offered:sum.offered + item.offered}), {accepted:0, offered:0});
     console.info('ROUTE_ORDER_CLASSES ' + JSON.stringify({profile, summaries:Object.fromEntries(summaries), ...totals,
