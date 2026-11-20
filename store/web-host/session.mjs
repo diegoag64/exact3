@@ -29,6 +29,10 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports, wait
     if (!reply.ok) throw Error(`could not load byte store module (${reply.status})`);
     const {instance} = await WebAssembly.instantiateStreaming(reply, {host});
     wasm = instance.exports;
+    // The loop below calls these two outside any request, where no reply could report one
+    // missing: an open refuses a module that was not published with this worker.
+    const lost = ['debt', 'maintain'].find(name => !wasm[name]);
+    if (lost) throw Error(`store.wasm has no ${lost} export: publish it with this worker`);
     handle = wasm.session_new();
   }
   function check(code, opening = false) {

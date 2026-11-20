@@ -88,6 +88,10 @@ for (const engine of ['chromium', 'firefox', 'webkit']) {
         const {gone, returned} = result.checks[build].writers;
         expect([gone.claims, returned.claims]).toEqual([6, 5]);
         expect(result.checks[build].faults).toContain('a superseded writer was acknowledged');
+        // A module that lacks `debt`, and one that lacks `maintain`, were each refused at open
+        // with all four requests answered; a loop that throws answered one, and was caught.
+        expect(result.checks[build].answered).toBe(8);
+        expect(result.checks[build].faults).toContain('the worker answered 1 of 4 requests');
         // Without handles the writer's host could not read. With them it reads the epoch.
         expect(gone.twoHandles ? [] : gone.refusals).toEqual(gone.twoHandles ? [] : ['HostFailure', 'HostFailure']);
         expect(returned.refusals).toEqual(['Superseded', 'Superseded']);
@@ -134,10 +138,10 @@ test('the optional store fits its source and shipped byte ceilings, including se
     jsBrotli: js.reduce((count, file) => count + brotli(file), 0),
   };
   const check = ({lines, wasmBrotli, jsBrotli}) => {
-    if (lines > 406) throw Error('JavaScript exceeds 406 lines');
+    if (lines > 410) throw Error('JavaScript exceeds 410 lines');
     if (wasmBrotli + jsBrotli > 65536) throw Error('store publication exceeds 64 KiB Brotli');
   };
-  expect(() => check({...size, lines: 407})).toThrow('JavaScript exceeds 406 lines');
+  expect(() => check({...size, lines: 411})).toThrow('JavaScript exceeds 410 lines');
   expect(() => check({...size, wasmBrotli: 65537 - size.jsBrotli})).toThrow('store publication exceeds 64 KiB Brotli');
   // The working budget, under the ceiling. The pool of files and its unit cost 2,711 bytes
   // against the build before them, which was 40,808. The writer check before a rewrite
@@ -153,7 +157,8 @@ test('the optional store fits its source and shipped byte ceilings, including se
   // the bound on what an open replays, the deletes that owe a merge down and the open
   // from manifests already read. The pace of maintenance costs 610 more, which raises the
   // share from 52 KiB to 53: the debt and its export, what the store reports for it, and
-  // the worker's queue with its own calls (LLP 1172.026.004 §5).
+  // the worker's queue with its own calls (LLP 1172.026.004 §5). An open's refusal of a
+  // module without an export that queue calls costs 115 more.
   const lean = ({wasmBrotli, jsBrotli}) => {
     if (wasmBrotli + jsBrotli > 54272) throw Error('store publication exceeds its 53 KiB share');
   };

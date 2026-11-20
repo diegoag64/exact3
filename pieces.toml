@@ -1370,6 +1370,7 @@ grow = [
   [5, "An open reads the manifests once (LLP 1172.026.004.000 §3): the pool keeps its read of the slots for the store's open, with the seeded pool that reads them twice."],
   [8, "The worker reads its allowance after a reply only when its last read is a second old (INTERFACE.md, Sequencing): the constant with its reason, the time of the last read, and the rule in the reply's tail"],
   [81, "The pace of maintenance (LLP 1172.026.004 §5; INTERFACE.md): the session's debt, charged by the extent a commit added to the log and paid by what a maintenance call wrote, with its rest, its two seeds and its export (57 lines of Rust); and the worker's queue, which makes maintenance calls of its own after a reply while the debt is owed, serves any request but a commit ahead of them and lets a message arrive between two (24 lines of JavaScript, 406 in all). It buys writes posted back to back that are not refused for the bounds of the logs through 1,000,000 rows, where a caller had to retry each. The promise chain that served one message after another is deleted."],
+  [4, "An open refuses a module that lacks an export the worker's loop calls outside any request, `debt` or `maintain`, by the export's name (INTERFACE.md): unchecked, the loop threw after the open's reply and the worker answered nothing more, which is what a worker published beside a module of an earlier build did (4 lines of JavaScript)"],
 ]
 
 [[piece]]

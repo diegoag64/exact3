@@ -834,6 +834,25 @@ async function readsFirst(name, seed) {
   } finally { store.stop(); }
 }
 
+// The worker's loop calls two exports outside any request, `debt` and `maintain`. A module
+// published without this worker may lack one, and no reply could say so: a loop that threw
+// would answer nothing after its first reply. An open refuses that module by the export's
+// name, and every request posted with it is answered.
+async function mismatched(name, seed, lost) {
+  const store = worker(seed);
+  try {
+    const sent = [store.send('open', {name, epoch: 1n}), store.send('commit', {bytes: batch([row(1)]), strict: true}),
+      store.send('get', {bytes: Uint8Array.of(1)}), store.send('close')];
+    const late = new Promise(resolve => setTimeout(resolve, 2000));
+    const replies = (await Promise.all(sent.map(reply => Promise.race([reply, late])))).filter(Boolean);
+    if (replies.length < sent.length) throw Error(`the worker answered ${replies.length} of ${sent.length} requests`);
+    same(replies.map(reply => reply.refusal), [
+      {kind: 'HostFailure', duringRepair: false, reason: `Error: store.wasm has no ${lost} export: publish it with this worker`},
+      ...Array(3).fill({kind: 'HostFailure', reason: 'open the byte store first'})], `a module without ${lost}`);
+    return replies.length;
+  } finally { store.stop(); }
+}
+
 async function seeded(action, reason) {
   try { await action(); }
   catch (error) {
@@ -893,6 +912,10 @@ export async function browserCases(expected) {
   pace.reads = await readsFirst('reads-first', 'none');
   faults.push(await seeded(() => readsFirst('reads-wait-seed', 'debt-reads-wait'), 'a read waited for the debt after it arrived'));
   faults.push(await seeded(() => readsFirst('reads-yield-seed', 'debt-no-yield'), 'a read arrived only once the debt was paid'));
+  // A module without an export the loop calls is refused at open, and a worker whose
+  // loop throws at its first call is caught: it answers the open and nothing after.
+  const answered = await mismatched('module-debt', 'module-no-debt', 'debt') + await mismatched('module-maintain', 'module-no-maintain', 'maintain');
+  faults.push(await seeded(() => mismatched('module-seed', 'module-debt-throws', 'debt'), 'the worker answered 1 of 4 requests'));
   await interruptedRewrite();
   await reopen('reopen-close', undefined, false);
   await reopen('reopen-kill', undefined, true);
@@ -917,7 +940,7 @@ export async function browserCases(expected) {
     same(late, [`${storeName('lost-free')}/${lostFree}`, `${storeName('recovery-refusals')}/p0`], 'a name was made after the first open');
     same(names.removed, [], 'a name was removed');
     if (names.made < 300) throw Error(`name floor: ${names.made} names made at first opens`);
-    return {faults, maintenance, pace, writers, opfs, fallback, batches, reads, names: {made: names.made, late: late.length, busy, admitted, removed: 0, handed: names.handed, emptied: names.emptied}};
+    return {faults, maintenance, pace, answered, writers, opfs, fallback, batches, reads, names: {made: names.made, late: late.length, busy, admitted, removed: 0, handed: names.handed, emptied: names.emptied}};
   } finally { store.stop(); memory.stop(); }
 }
 

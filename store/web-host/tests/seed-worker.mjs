@@ -150,6 +150,14 @@ WebAssembly.instantiateStreaming = async (response, {host}) => {
   };
   const product = await instantiate(response, {host});
   const wasm = product.instance.exports;
+  // A module from another build, without an export the worker's loop calls; and, seeded,
+  // one whose `debt` throws when the loop calls it, as a missing export does unchecked.
+  if (defect === 'module-no-debt' || defect === 'module-no-maintain') {
+    const exports = {...wasm};
+    delete exports[defect.slice(10)];
+    return {instance: {exports}};
+  }
+  if (defect === 'module-debt-throws') return {instance: {exports: {...wasm, debt() { throw TypeError('wasm.debt is not a function'); }}}};
   if (defect === 'none' || defect?.startsWith('debt')) {
     // The module's calls in order, each with the bytes it wrote and its pool steps: `c` a
     // commit, `m` a maintenance call and `g` a get. A seeded module says no debt is owed, or says one
