@@ -254,7 +254,7 @@ fn processor_budgets_require_quiet_readings_on_the_calibrated_class() {
             repo.directory.path(),
             &mut row,
             (&units, Some(unit)),
-            std::time::Instant::now() + std::time::Duration::from_secs(10),
+            hourly::Deadline::new(std::time::Instant::now(), std::time::Duration::from_secs(10)),
             quiet.then(|| hourly::ProcessorClass::from_counts(topology)),
             true,
             |_, _, _| {
@@ -287,7 +287,7 @@ fn processor_budgets_require_quiet_readings_on_the_calibrated_class() {
         repo.directory.path(),
         &mut row,
         (&units, Some(unit)),
-        std::time::Instant::now() + std::time::Duration::from_secs(10),
+        hourly::Deadline::new(std::time::Instant::now(), std::time::Duration::from_secs(10)),
         Some(hourly::ProcessorClass::detect(repo.directory.path())),
         true,
         crate::process::shell,

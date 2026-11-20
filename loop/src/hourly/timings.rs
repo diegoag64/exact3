@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) const FILE: &str = "loop/src/hourly/recorded.jsonl";
 pub(super) const RECORDED: &str = include_str!("recorded.jsonl");
-const MAX_PHASE_SECONDS: f64 = 86_400.0;
+pub(super) const MAX_PHASE_SECONDS: f64 = 86_400.0;
 // Leave room for rounding the sum to an integer in both the ceiling and TOML growth types.
 const MAX_RECORD_SECONDS: f64 = (1_u64 << if usize::BITS < 64 { 31 } else { 52 }) as f64;
 

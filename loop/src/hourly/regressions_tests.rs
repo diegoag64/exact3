@@ -717,6 +717,209 @@ fn nested_guard(
 }
 
 #[test]
+fn hourly_timeout_reaps_the_sleeper_and_runs_the_next_row() {
+    use std::time::Duration;
+
+    let repo = Repo::new();
+    let root = repo.directory.path();
+    deadline_rows(&repo, "run");
+    let guard = super::artifacts::Guard::new(root, repo.cache.path(), false, 1).unwrap();
+    let executable = std::env::current_exe().unwrap();
+    let executable = executable.to_string_lossy().replace('\'', "'\\''");
+    let child = "hourly::regressions_tests::dispatch_sleeping_hourly_row";
+    let run = |scenario| {
+        nested_guard(
+            &guard,
+            &format!("EXACT_LOOP_DEADLINE_FIXTURE={scenario} '{executable}' --ignored --exact --nocapture {child}"),
+            scenario,
+            Duration::from_secs(6),
+        )
+    };
+    let seed = run("unbounded").err().expect("the old deadline must block the next row");
+    assert!(seed.contains("within 6s; stopped 1 separate groups"), "{seed}");
+    assert!(root.join("target/sleeper.pid").is_file(), "the seed must reach the waiting child");
+    assert!(!root.join("target/deadline-records").exists(), "an aborted tier must not publish");
+    println!("{seed}");
+    for scenario in ["run", "preparation", "requirement", "publisher"] {
+        std::fs::remove_file(root.join("target/sleeper.pid")).unwrap();
+        if scenario != "run" {
+            deadline_rows(&repo, scenario);
+        }
+        let output = run(scenario).unwrap();
+        assert!(output.success, "{scenario}: {}", output.log);
+        if scenario == "run" {
+            let summary = output
+                .log
+                .find("hourly: dispatch deadline bound 721 s (241 s for commands plus helper waits); cold replay estimate 60.000 s (18 workers)")
+                .unwrap_or_else(|| panic!("missing serial bound and replay estimate: {}", output.log));
+            assert!(summary < output.log.find("1 timed out").unwrap());
+        }
+        println!("{}", output.log);
+    }
+}
+
+#[test]
+fn hourly_limits_use_wall_readings_and_protect_cold_preparation() {
+    let recorded = super::timings::Timings::parse(
+        r#"{"command":"true","seconds":240.0,"build_seconds":250.0}
+{"command":"false","seconds":0.1,"build_seconds":0.1}
+{"command":"other","seconds":2.0,"build_seconds":2.0,"evidence":"apportioned"}"#,
+        || {},
+    )
+    .unwrap();
+    for (command, expected) in [("true", (1000, 960)), ("false", (600, 120)), ("other", (600, 900))]
+    {
+        let row = super::Command { command: command.into(), ..Default::default() };
+        let limits = super::Limits::for_row(&row, None, &recorded);
+        assert_eq!((limits.prepare.as_secs(), limits.run.as_secs()), expected, "{command}");
+    }
+}
+
+#[test]
+#[ignore = "subprocess entry for the bounded hourly timeout fixture"]
+fn dispatch_sleeping_hourly_row() {
+    use std::time::{Duration, Instant};
+
+    let scenario = std::env::var("EXACT_LOOP_DEADLINE_FIXTURE").unwrap();
+    let root = std::env::current_dir().unwrap();
+    let units = Units::load(&root, None).unwrap();
+    let commands = super::commands_for(&units, super::Platform::Macos)
+        .into_iter()
+        .filter(|c| c.units.iter().any(|id| id.starts_with("row-")))
+        .collect();
+    let (_, path) = super::record_run(
+        &root,
+        &root.join("target/deadline-records"),
+        &units,
+        commands,
+        (1, 1),
+        |root, units, commands, start, class| {
+            let mut layout = super::Dispatch::new(units, commands);
+            match scenario.as_str() {
+                "run" | "publisher" => layout.limits[1].run = Duration::from_secs(1),
+                "preparation" | "requirement" => layout.limits[1].prepare = Duration::from_secs(1),
+                "unbounded" => layout.limits[1].run = Duration::from_secs(60),
+                _ => panic!("unknown fixture scenario"),
+            }
+            super::dispatch(root, units, commands, start, (1, 1), class, layout)
+        },
+    )
+    .unwrap();
+    let record: super::Record = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let [first, waiting, third, rest @ ..] = record.commands.as_slice() else {
+        panic!("the fixture rows must be recorded");
+    };
+    assert!(!record.passed);
+    assert_eq!(record.status, "complete");
+    assert_eq!(record.failed_count, 1);
+    assert_eq!(record.passed_count, 2);
+    assert!(record.not_started.is_empty());
+    assert_eq!(first.status, "passed");
+    assert_eq!(waiting.status, "timed-out");
+    assert_eq!(waiting.exit_code, None);
+    assert_eq!(third.status, "passed");
+    let timeout = waiting.timeout.as_ref().unwrap();
+    if scenario == "run" {
+        assert!(first.start_offset_seconds < waiting.start_offset_seconds);
+    }
+    let (phase, offset, elapsed) = if matches!(scenario.as_str(), "run" | "publisher") {
+        (super::Phase::Run, waiting.start_offset_seconds, waiting.seconds)
+    } else {
+        (super::Phase::Preparation, waiting.build_start_offset_seconds, waiting.build_seconds)
+    };
+    assert_eq!(timeout.phase, phase);
+    assert_eq!(timeout.deadline_seconds, 1.0);
+    assert!((1.0..3.0).contains(&timeout.elapsed_seconds), "{timeout:?}");
+    assert!(offset + elapsed <= third.start_offset_seconds);
+    assert!(waiting.log_tail.as_deref().unwrap().ends_with("waiting for child\n"));
+    assert!(record.makespan_seconds < 4.0, "{record:?}");
+    if scenario == "publisher" {
+        let [reader] = rest else { panic!("the publisher's reader must be recorded") };
+        assert_eq!(reader.status, "refused");
+        assert_eq!(reader.refused_by.as_deref(), Some(waiting.command.as_str()));
+        assert_eq!(record.refused_count, 1);
+    } else {
+        assert!(rest.is_empty());
+    }
+    assert!(!root.join("target/unexpected").exists());
+    let pid = std::fs::read_to_string(root.join("target/sleeper.pid")).unwrap();
+    let pid: libc::pid_t = pid.trim().parse().unwrap();
+    let until = Instant::now() + Duration::from_secs(1);
+    while unsafe { libc::kill(pid, 0) } == 0 {
+        assert!(Instant::now() < until, "sleeper {pid} survived the unit");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
+    println!(
+        "{scenario}: sleeper {pid} gone, third row passed after {:.3} s",
+        record.makespan_seconds
+    );
+}
+
+fn deadline_rows(repo: &Repo, scenario: &str) {
+    let sleeping =
+        r#"sleep 2147483647 & echo $! > target/sleeper.pid; echo waiting for child; wait "$!""#;
+    let waiting = match scenario {
+        "run" => format!("check = '{sleeping}'\nunavailable_exit = 75\n"),
+        "requirement" => {
+            format!("check = 'touch target/unexpected'\nrequires = ['{sleeping}']\n")
+        }
+        "preparation" => format!(
+            "check = 'touch target/unexpected'\nbuild_prepare = '{sleeping}'\nbuilds = 'fixture preparation'\n"
+        ),
+        "publisher" => {
+            repo.write(
+                "leaf/src/lib.rs",
+                r#"
+#[test]
+fn wait_for_child() {
+    let mut child = std::process::Command::new("sleep").arg("2147483647").spawn().unwrap();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    std::fs::write(root.join("target/sleeper.pid"), child.id().to_string()).unwrap();
+    println!("waiting for child");
+    child.wait().unwrap();
+}
+"#,
+            );
+            "check = 'cargo test --offline -p leaf --lib -- --nocapture'\nbuilds = 'fixture publisher'\nexclusive = ['cache:fixture']\npublishes = 'cache:fixture'\n".into()
+        }
+        _ => panic!("unknown fixture scenario"),
+    };
+    let reader = if scenario == "publisher" {
+        r#"
+---
+check = "touch target/unexpected # reader"
+gate = false
+paths = ["leaf"]
+prebuilt = ["cache:fixture"]
+"#
+    } else {
+        ""
+    };
+    repo.write_units(&format!(
+        r#"
+---
+check = "true # first"
+gate = false
+paths = ["leaf"]
+hourly_seconds = 30.0
+---
+{waiting}
+gate = false
+paths = ["leaf"]
+hourly_seconds = 20.0
+---
+check = "true # third"
+gate = false
+paths = ["leaf"]
+hourly_seconds = 10.0
+{reader}
+"#
+    ));
+    repo.commit();
+}
+
+#[test]
 fn a_nested_guard_without_completion_names_the_missing_event() {
     let repo = Repo::new();
     let guard =

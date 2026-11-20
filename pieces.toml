@@ -952,6 +952,7 @@ grow = [
   , [98, "Confirm hard processor overruns after the other commands and show both readings in qualification and admission."],
   [11, "Display stale processor readings in queue verdicts and retire the command-keyed Apple trace reader."],
   [4, "Take an hourly lock that a forked child released a moment late, with its check."],
+  [329, "Bound hourly command and preparation waits, retain timeout records, and print the serial bound beside the replay estimate."],
 ]
 
 [[piece]]

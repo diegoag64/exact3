@@ -18,9 +18,14 @@ use std::path::{Component, Path, PathBuf};
 pub(super) const MIN_FREE_BYTES: u64 = 32 * 1024 * 1024 * 1024;
 
 pub(super) fn lock(root: &Path) -> std::result::Result<File, String> {
-    let git =
-        capture(root, &["git", "rev-parse", "--show-toplevel", "--absolute-git-dir"], &[], None)
-            .map_err(|e| format!("hourly-root: use the Git worktree's top level ({e})."))?;
+    let deadline = std::time::Instant::now() + super::deadlines::HELPER_LIMIT;
+    let git = capture(
+        root,
+        &["git", "rev-parse", "--show-toplevel", "--absolute-git-dir"],
+        &[],
+        Some(deadline),
+    )
+    .map_err(|e| format!("hourly-root: use the Git worktree's top level ({e})."))?;
     let git = root
         .to_str()
         .and_then(|root| git.strip_prefix(root)?.strip_prefix('\n'))

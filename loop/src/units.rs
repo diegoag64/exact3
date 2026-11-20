@@ -153,10 +153,10 @@ impl Unit {
         self.gate == Some(true)
     }
 
-    pub(crate) fn missing_requirements(
+    pub(crate) fn missing_requirements<E>(
         &self,
-        mut run: impl FnMut(&str) -> Result<Output, String>,
-    ) -> Result<Option<String>, String> {
+        mut run: impl FnMut(&str) -> Result<Output, E>,
+    ) -> Result<Option<String>, E> {
         let mut missing = Vec::new();
         for command in &self.requires {
             let output = run(command)?;

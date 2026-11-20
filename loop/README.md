@@ -824,6 +824,30 @@ and default to available processors; the test thread default also honors `RUST_T
 The record includes the resolved values as `workers` and `test_threads`.
 No hourly receipt is reused.
 
+Each admitted check gets four times its measured wall time or its larger
+`hourly_seconds` estimate, with a 120 s floor. A check with neither gets 900 s.
+The recorded wall time covers the entire check, including repeated samples. An
+apportioned replay reading can be based on processor time, so it supplies no
+deadline. Preparation gets four times its own measured wall time with a 600 s
+floor and default. Cache publishers and preparation owning the Apple catalogue
+get at least 90 minutes for a cold build.
+
+An expired phase stops its process group and records `timed-out`, its phase,
+allowance and elapsed seconds, and the last output. A timed-out publisher's
+readers are refused. Independent rows continue, and the timed-out row counts
+toward the run's failures.
+
+At dispatch start, the tier prints the sum of the scheduled phase allowances
+and helper waits beside the cold replay estimate. This serial sum bounds
+subprocess waits even when all phases run separately. The replay estimates
+elapsed time with 18 workers. Discovery and pruning precede dispatch.
+
+The process wait probes readiness and the deadline once per 5 ms sleep, with
+one initial readiness probe and a deadline check before launch. Across P
+processes and T seconds of active wait, this is at most P + 200T readiness
+probes and 2P + 200T deadline checks. Each phase computes its deadline once.
+Hourly deadline handling adds zero wait probes and stops sampling at expiry.
+
 For N distinct commands, A selected executable/filter pairs, W workers and at most R resources
 per command, the dispatcher admits each command once, launches at most 3A executables,
 and inspects at most 4N²(W+1)(R+1)² scheduling candidates, including prerequisites.

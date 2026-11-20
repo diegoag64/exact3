@@ -32,6 +32,10 @@ fn only_rows_that_declare_linux_leave_the_real_macos_command_list() {
     assert_eq!(ordered(&macos), ordered(&expected));
     let rows: usize = macos.iter().map(|command| command.units.len()).sum();
     println!("macOS: {} commands, {rows} declared rows; Linux: {} rows", macos.len(), moved.len());
+    for (host, commands) in [("macOS", &macos), ("Linux", &linux)] {
+        println!("{host}");
+        super::Dispatch::new(&units, commands).announce(&units, commands);
+    }
 }
 
 #[test]
@@ -198,7 +202,7 @@ linux_budget_ms = 100
         root,
         &mut command,
         (&units, Some(unit)),
-        std::time::Instant::now(),
+        super::Deadline::new(super::Instant::now(), super::Duration::from_secs(10)),
         Some(super::ProcessorClass::Uncalibrated),
         true,
         |_, _, _| Ok(crate::process::Output {
@@ -217,7 +221,7 @@ linux_budget_ms = 100
         root,
         &mut command,
         (&units, Some(unit)),
-        std::time::Instant::now() + std::time::Duration::from_secs(10),
+        super::Deadline::new(super::Instant::now(), super::Duration::from_secs(10)),
         None,
         true,
         crate::process::shell,

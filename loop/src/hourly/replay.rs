@@ -4,7 +4,36 @@ use crate::units::Units;
 use crate::work::Work;
 
 pub(super) type Run = (usize, f64, f64);
-const WORKERS: usize = 18;
+pub(super) const WORKERS: usize = 18;
+
+pub(super) fn estimate(
+    units: &Units,
+    commands: &[Command],
+    recorded: &timings::Timings,
+    jobs: &[schedule::Job],
+) -> Result<f64, String> {
+    let fallback: Vec<_> = jobs
+        .iter()
+        .map(|job| timings::Timing {
+            command: String::new(),
+            build_prepare: None,
+            seconds: job.seconds,
+            build_seconds: 0.0,
+            evidence: timings::Evidence::Apportioned,
+        })
+        .collect();
+    let rows: Vec<_> = commands
+        .iter()
+        .zip(&fallback)
+        .map(|(command, fallback)| {
+            recorded
+                .get(timings::identity(command.command.as_str(), unit_for(units, command)))
+                .unwrap_or(fallback)
+        })
+        .collect();
+    let (early, [cold, _]) = Projection::from_record(units, commands, recorded, &rows);
+    simulate(&cold.jobs, &cold.durations(true), &early, &Work::default(), |_| {})
+}
 
 pub(super) fn simulate(
     jobs: &[schedule::Job],

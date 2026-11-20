@@ -65,7 +65,6 @@ fn previous(
     start: Instant,
     workers: usize,
 ) -> bool {
-    let deadline = start + Duration::from_secs(365 * 24 * 3600);
     let storage = tempfile::tempdir_in(root.join("target")).unwrap();
     let baseline = capture(root, &["git", "merge-base", "HEAD", "main"], &[], None).unwrap();
     let mut original = Vec::new();
@@ -125,10 +124,12 @@ fn previous(
         command.start_offset_seconds = begun.duration_since(start).as_secs_f64();
         command.execution = "previous-cargo".into();
         let guard = artifacts::Guard::new(root, storage.path(), true, 1).unwrap();
+        let unit = unit_for(units, command);
+        let deadline = Deadline::new(begun, Limits::for_row(command, unit, &recorded).run);
         let interrupted = run_one(
             root,
             command,
-            (units, unit_for(units, command)),
+            (units, unit),
             deadline,
             Some(ProcessorClass::PerformanceMajority),
             false,

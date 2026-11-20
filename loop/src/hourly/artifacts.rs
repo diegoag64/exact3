@@ -1,11 +1,24 @@
 //! Derive artifacts from Cargo's JSON; unrecognized commands remain declared shell commands.
-use crate::process::{capture, program, Output};
+use super::deadlines::{PhaseError, HELPER_LIMIT};
+use crate::process::{capture, command_output, program, run_until, Output};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 
 type Env = BTreeMap<String, String>;
+
+fn capture_before(root: &Path, args: &[&str], deadline: Instant) -> Result<String, PhaseError> {
+    let mut command = Command::new(args[0]);
+    command.args(&args[1..]).current_dir(root);
+    let output = PhaseError::output(run_until(command, || Instant::now() >= deadline, false)?)?;
+    if output.success {
+        Ok(output.log)
+    } else {
+        Err(format!("{}: {}", args.join(" "), output.log.trim()).into())
+    }
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Plan {
     pub runs: Vec<(PathBuf, PathBuf, Env)>,
@@ -237,13 +250,13 @@ impl Plan {
         plan.build_cpu = 0;
         plan
     }
-    pub fn build(
+    pub(super) fn build(
         root: &Path,
         text: &str,
         directory: &Path,
         deadline: Instant,
         target: Option<&Path>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, PhaseError> {
         let cargo =
             parse(text).ok_or("artifact-command: declare builds with a reason for this command")?;
         let mut command = Command::new("cargo");
@@ -264,9 +277,9 @@ impl Plan {
         {
             command.arg("--").args(&cargo.args);
         }
-        let output = program(command, deadline)?;
+        let output = PhaseError::output(program(command, deadline)?)?;
         if !output.success && !cargo.words.iter().any(|w| w == "--doc") {
-            return Err(super::failure_log(&output.log, "artifact-build: "));
+            return Err(super::failure_log(&output.log, "artifact-build: ").into());
         }
         std::fs::create_dir_all(directory).map_err(|e| e.to_string())?;
         let mut result =
@@ -275,11 +288,10 @@ impl Plan {
             result.documentation = Some(output);
             return Ok(result);
         }
-        let metadata: serde_json::Value = serde_json::from_str(&capture(
+        let metadata: serde_json::Value = serde_json::from_str(&capture_before(
             root,
             &["cargo", "metadata", "--format-version", "1", "--no-deps"],
-            &[],
-            Some(deadline),
+            deadline,
         )?)
         .map_err(|e| e.to_string())?;
         let words: Vec<_> = cargo.words.iter().map(String::as_str).collect();
@@ -311,7 +323,7 @@ impl Plan {
         let packages: Vec<_> =
             metadata["packages"].as_array().unwrap().iter().filter(|p| selected(p)).collect();
         if packages.is_empty() {
-            return Err(format!("artifact-package-selection: no package resolves from {named:?} excluding {excluded:?}; use an existing workspace package name with -p"));
+            return Err(format!("artifact-package-selection: no package resolves from {named:?} excluding {excluded:?}; use an existing workspace package name with -p").into());
         }
         let has_doctests = packages.iter().any(|p| {
             p["targets"].as_array().unwrap().iter().any(|t| {
@@ -332,7 +344,7 @@ impl Plan {
             if !cargo.args.is_empty() {
                 docs.arg("--").args(&cargo.args);
             }
-            let docs = program(docs, deadline)?;
+            let docs = PhaseError::output(program(docs, deadline)?)?;
             result.build_cpu += docs.cpu_ms;
             result.documentation = Some(docs);
         }
@@ -343,7 +355,7 @@ impl Plan {
             .or_else(|| std::env::var("RUSTUP_TOOLCHAIN").ok())
         {
             Some(toolchain) => toolchain,
-            None => capture(root, &["rustup", "show", "active-toolchain"], &[], Some(deadline))?
+            None => capture_before(root, &["rustup", "show", "active-toolchain"], deadline)?
                 .split_whitespace()
                 .next()
                 .ok_or(
@@ -484,7 +496,7 @@ impl Plan {
                 "RUST_TEST_THREADS",
                 env.get("RUST_TEST_THREADS").cloned().unwrap_or_else(|| threads.to_string()),
             );
-            let output = program(command, deadline)?;
+            let output = command_output(program(command, deadline))?;
             total.elapsed_ms += output.elapsed_ms;
             total.cpu_ms += output.cpu_ms;
             total.success &= output.success;
@@ -493,6 +505,9 @@ impl Plan {
             }
             total.timed_out |= output.timed_out;
             total.log.push_str(&output.log);
+            if total.timed_out {
+                return Ok(total);
+            }
         }
         if let Some(docs) = &self.documentation {
             total.success &= docs.success;
@@ -532,7 +547,12 @@ impl Guard {
     ) -> Result<Self, String> {
         let physical = root.canonicalize().map_err(|e| e.to_string())?;
         let directory = tempfile::tempdir_in(directory).map_err(|e| e.to_string())?;
-        let real = capture(root, &["sh", "-c", "command -v cargo"], &[], None)?;
+        let real = capture(
+            root,
+            &["sh", "-c", "command -v cargo"],
+            &[],
+            Some(Instant::now() + HELPER_LIMIT),
+        )?;
         let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
         // Private fixture workspaces retain their own build directories and Cargo behavior.
         let audit = directory.path().join("audit");
@@ -619,7 +639,7 @@ exec xcrun "$@"
     pub fn own_target(&mut self, target: &Path) {
         self.target = Some(target.into());
     }
-    pub fn prepare(&mut self, text: &str, deadline: Instant) -> Result<Output, String> {
+    pub fn prepare(&mut self, text: &str, deadline: Instant) -> Result<Output, PhaseError> {
         if parse(text).is_some_and(|c| c.words[1] == "build") {
             let start = Instant::now();
             let target = self.target.as_deref();
@@ -633,7 +653,7 @@ exec xcrun "$@"
                 ..Output::default()
             })
         } else {
-            self.shell(text, deadline)
+            PhaseError::output(self.shell(text, deadline)?)
         }
     }
     fn environment(&self, command: &mut Command) {
