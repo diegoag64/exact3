@@ -25,6 +25,8 @@ mod calls_tests;
 mod carried;
 pub mod cli;
 pub mod client;
+#[cfg(test)]
+mod close_tests;
 mod condition;
 pub mod edit;
 mod handles;
@@ -481,9 +483,9 @@ impl Begun {
         drop(ending);
         // A close leaves nothing of the session's: its hosts' directories went as each
         // closed, and the socket with `ending`. Anything else here is not the session's.
-        if let Some((tell, reply)) = closing {
+        if let Some((close, reply)) = closing {
             let _ = std::fs::remove_dir(&dir);
-            let _ = tell.send(reply);
+            close.answer(reply);
         }
     }
 }
@@ -570,6 +572,7 @@ enum Msg {
     /// A verify's handle, and its receipt as the handle's verdict.
     Verified(String, api::OpenVerdict, Instant),
     Call(u64, Result<Op, Refused>, mpsc::Sender<Reply>),
+    Close(Closing),
     Attach(usize, UnixStream),
     Detach(usize),
     /// What the carrier of this generation said.
@@ -623,6 +626,9 @@ fn connection(id: usize, stream: UnixStream, calls: &mpsc::Sender<Msg>) {
                 let message = format!("request {} arrived where {next} was due", r.seq);
                 (r.seq, Err((Code::OutOfOrder, message)))
             }
+            Ok(Request { seq, op: Op::Close }) => {
+                return close_connection(seq, out, lines.into_inner(), calls);
+            }
             Ok(r) => {
                 next += 1;
                 (r.seq, Ok(r.op))
@@ -638,6 +644,59 @@ fn connection(id: usize, stream: UnixStream, calls: &mpsc::Sender<Msg>) {
         if send(&mut out, &reply).is_err() {
             return;
         }
+    }
+}
+
+const CLOSE_WRITE_BOUND: Duration = Duration::from_millis(250);
+
+struct Closing {
+    seq: u64,
+    tell: mpsc::Sender<Reply>,
+    written: mpsc::Receiver<()>,
+    stream: UnixStream,
+}
+
+impl Closing {
+    fn answer(self, reply: Reply) {
+        if self.tell.send(reply).is_err() {
+            return;
+        }
+        // Keep the resident alive until its final reply is flushed. A peer that stops
+        // reading can block the writer, so end that write when the wait expires.
+        let wait = |bound| self.written.recv_timeout(bound);
+        #[cfg(test)]
+        let result = close_tests::wait_for_write(CLOSE_WRITE_BOUND, wait);
+        #[cfg(not(test))]
+        let result = wait(CLOSE_WRITE_BOUND);
+        if result == Err(Woke::Timeout) {
+            let _ = self.stream.shutdown(std::net::Shutdown::Write);
+        }
+    }
+}
+
+fn close_connection(seq: u64, mut out: UnixStream, stream: UnixStream, calls: &mpsc::Sender<Msg>) {
+    let (tell, told) = mpsc::channel();
+    let (done, written) = mpsc::channel();
+    let close = Closing {
+        seq,
+        tell,
+        written,
+        stream,
+    };
+    let reply = if calls.send(Msg::Close(close)).is_ok() {
+        told.recv().ok()
+    } else {
+        None
+    };
+    let reply = reply.unwrap_or_else(|| refused(seq, Code::Closed, CLOSED));
+    #[cfg(test)]
+    if matches!(reply.result, Ok(api::Answer::Closed(_))) {
+        close_tests::before_write(&mut out);
+    }
+    if send(&mut out, &reply).is_ok() {
+        #[cfg(test)]
+        close_tests::flushed();
+        let _ = done.send(());
     }
 }
 
@@ -675,7 +734,7 @@ fn serve<E: Carries + Resolved + Provenance>(
     calls: mpsc::Sender<Msg>,
     mut carried: Option<carried::Hostless>,
     test_faults: Option<test_faults::Faults>,
-) -> Option<(mpsc::Sender<Reply>, Reply)> {
+) -> Option<(Closing, Reply)> {
     let (mut waiting, mut streams, mut closing) = (Vec::<Waiting>::new(), BTreeMap::new(), None);
     let mut handles = handles::Handles::default();
     let mut held = Vec::<Held>::new();
@@ -750,8 +809,8 @@ fn serve<E: Carries + Resolved + Provenance>(
                 }
             }
             Ok(Msg::Detach(id)) => drop(streams.remove(&id)),
-            Ok(Msg::Call(seq, Ok(Op::Close), tell)) => {
-                closing = Some((tell, seq, state.checkpoint()));
+            Ok(Msg::Close(close)) => {
+                closing = Some((close, state.checkpoint()));
                 break;
             }
             Ok(Msg::Call(
@@ -897,7 +956,10 @@ fn serve<E: Carries + Resolved + Provenance>(
         let _ = stream.shutdown(std::net::Shutdown::Read);
     }
     let result = Ok(api::Answer::Closed(ended));
-    closing.map(|(tell, seq, checkpoint)| (tell, reply(checkpoint, seq, result)))
+    closing.map(|(close, checkpoint)| {
+        let reply = reply(checkpoint, close.seq, result);
+        (close, reply)
+    })
 }
 
 fn carry(starts: Result<Starts, String>, tell: mpsc::Sender<Msg>) -> carried::Hostless {
