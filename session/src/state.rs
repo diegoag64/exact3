@@ -7,6 +7,8 @@
 //! it and replays the prefix; replay must give the same turn records.
 use crate::api::{self, Answer, Code, Mount, Op, Refused, Revisions, Until};
 use crate::Carries;
+#[path = "selection.rs"]
+mod selection;
 use exact_engine_api::{
     Answered, CallFailure, CapabilityInfo, Cause, Engine, Event, Question, Reply, Ticket, Verdict,
     Viewport, Work,
@@ -144,6 +146,8 @@ pub(crate) struct State<E: Engine> {
     /// the session's first typed edit and after its last.
     pub(super) app: Option<PathBuf>,
     source: Option<(Vec<u8>, Vec<u8>)>,
+    selection: selection::History,
+    source_revision: Option<Result<String, String>>,
     #[cfg(test)]
     ignore_cursor: bool,
     /// `digests[n]`: of the journal's first `n` entries, how many moved the session, and
@@ -203,6 +207,8 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             kept: None,
             app: app.map(Path::to_path_buf),
             source: None,
+            selection: Default::default(),
+            source_revision: app.map(exact_session_host::revision),
             #[cfg(test)]
             ignore_cursor: false,
             digests,
@@ -232,9 +238,19 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         self.journal.len() as u64
     }
     pub fn checkpoint(&self) -> String {
-        self.checkpoint_at(self.journal.len(), self.between.len())
+        self.selection.checkpoint(
+            self.checkpoint_parts(self.journal.len(), self.between.len()),
+            self.selection.len(),
+        )
     }
+
     fn checkpoint_at(&self, n: usize, cursor: usize) -> String {
+        let count = self.selection.through((n, cursor));
+        self.selection
+            .checkpoint(self.checkpoint_parts(n, cursor), count)
+    }
+
+    fn checkpoint_parts(&self, n: usize, cursor: usize) -> (u64, u64) {
         let (moved, at) = self.digests[n];
         let digest = self.between[..cursor]
             .iter()
@@ -243,8 +259,9 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             .iter()
             .filter(|(_, op)| matches!(op, Op::Studio { .. }))
             .count();
-        api::checkpoint(moved + boards as u64, digest)
+        (moved + boards as u64, digest)
     }
+
     pub fn handle(&mut self, op: Op) -> Result<Answer, Refused> {
         use Op::{Acknowledge, Refuse, Resize, TakeRevision};
         if let Op::Studio { op, bounds } = op {
@@ -260,6 +277,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         let file = self.design.as_ref().filter(|_| edit).map(read);
         let mut reply = None;
         let answer = match op {
+            Op::Selection { query, .. } => return Ok(Answer::Selection(self.select(query))),
             Op::State(read) => Answer::State(self.read_state(&read)),
             Op::Screen => Answer::Screen(self.engine.screen()),
             Op::Post(event) => Answer::Verdict(self.engine.post(event)),
@@ -344,6 +362,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         let edited = edit && matches!(answer, Answer::Answered(_));
         if let (true, Some(file), Some(path)) = (edited, file, &self.design) {
             self.kept = Some((self.kept.take().map_or(file, |k| k.0), read(path)));
+            self.source_revision = self.app.as_deref().map(exact_session_host::revision);
         }
         // A refused edit wrote nothing, and is not an event of the checkpoint.
         if let Some(op) = host.filter(|_| edited || !edit) {
@@ -562,9 +581,12 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
     /// Replace the engine with a fresh one replayed to checkpoint `id`.
     fn reopen(&mut self, id: &str) -> Result<Answer, Refused> {
         let message = format!("no checkpoint {id} on this session's journal");
-        let (n, cursor) =
-            (self.located(id)).ok_or(Refused::new(Code::UnknownCheckpoint, message))?;
-        self.restored(n, cursor, (!self.hosted_replay).then_some(id))
+        let (n, cursor, selected) = self
+            .located_selection(id)
+            .ok_or(Refused::new(Code::UnknownCheckpoint, message))?;
+        let result = self.restored(n, cursor, (!self.hosted_replay).then_some(id))?;
+        self.selection.truncate(selected);
+        Ok(result)
     }
     /// [`State::rebuild`] from the app's files as they stood at turn `n` and between-turn
     /// call `cursor`: the design as opened, which the replay's token edits write again, and
@@ -694,14 +716,22 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
     }
     /// The journal's turns and between-turn calls checkpoint `id` names, if it is on it.
     fn located(&self, id: &str) -> Option<(usize, usize)> {
-        api::parse_checkpoint(id)?;
+        self.located_selection(id).map(|(n, cursor, _)| (n, cursor))
+    }
+
+    fn located_selection(&self, id: &str) -> Option<(usize, usize, usize)> {
+        let (count, _) = api::parse_checkpoint(id)?;
         (0..self.digests.len()).find_map(|n| {
-            (0..=self.between.len())
-                .find(|&p| {
-                    self.between[..p].iter().all(|(at, _)| *at <= n)
-                        && self.checkpoint_at(n, p) == id
-                })
-                .map(|p| (n, p))
+            (0..=self.between.len()).find_map(|cursor| {
+                if !self.between[..cursor].iter().all(|(at, _)| *at <= n) {
+                    return None;
+                }
+                let base = self.checkpoint_parts(n, cursor);
+                let selected = usize::try_from(count.checked_sub(base.0)?).ok()?;
+                (self.selection.includes((n, cursor), selected)
+                    && self.selection.checkpoint(base, selected) == id)
+                    .then_some((n, cursor, selected))
+            })
         })
     }
     /// Replay to turn `n` and between-turn call `cursor`, from the app the engine's maker
@@ -779,6 +809,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         self.shown = self.scene();
         self.journal.truncate(n);
         self.between.truncate(cursor);
+        self.source_revision = self.app.as_deref().map(exact_session_host::revision);
         self.digests.truncate(n + 1);
         self.revisions.truncate(n);
         self.seen = self.revisions.last().copied().unwrap_or_default();

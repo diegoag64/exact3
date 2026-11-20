@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {createInterface} from 'node:readline';
 import {randomBytes} from 'node:crypto';
 
-const [dir,holder]=process.argv.slice(2),site=join(dir,'publication');
+const [dir,holder,launchRevision]=process.argv.slice(2),site=join(dir,'publication');
 let routes;try{routes=JSON.parse(readFileSync(join(site,'routes.json')));}catch(error){if(error.code!=='ENOENT')throw error;routes=[{pattern:'/',document:'index.html'}];}
 if(!Array.isArray(routes))routes=Object.entries(routes).map(([pattern,document])=>({pattern,document}));
 let browser,cdp,exited,server,context,page,documentId,closing=false,booted=false;
@@ -105,6 +105,32 @@ async function editFrame(record){
   throw new InputRefusal(op.replace('_','-'),value.name??value.test_id,
     'The document changed after the edit; reopen the session at its last checkpoint',false);
 }
+async function selectNode(candidate){
+  if(!booted)return {at,result:{Ok:{selection_read:{Err:'not_mounted'}}}};
+  const picked=await evaluate(`(async()=>{
+    const host=document.body?.sessionHost;
+    if(!host)return null;
+    const before=host.selectionRevision();
+    if(before.applied!==before.presented)
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    if(document.body?.sessionHost!==host)return null;
+    const at=host.selectionRevision();
+    if(at.applied!==at.presented)return null;
+    const reading=host.selectionNode(${JSON.stringify(candidate)});
+    if(reading.Ok)reading.Ok.source_revision=self.exactSessionDocument===${JSON.stringify(documentId)}?
+      ${JSON.stringify(candidate.source_revision)}:${JSON.stringify(launchRevision)};
+    return {at,result:{Ok:{selection_read:reading}}};
+  })()`);
+  if(!picked)throw Error('The selected presentation changed; wait for it to present and try select again');
+  return picked;
+}
+function readSelected(host,{node,presented,property}){
+  const at=host.selectionRevision();
+  if(at.applied!==presented||at.presented!==presented)
+    throw Error('The presentation changed while reading the selection; read it again');
+  return property===null?{inspected:host.inspectNode(node)}:
+    {style_trace:host.styleTrace('node '+node,property)};
+}
 async function act(record){
   const [op,value]=typeof record==='string'?[record,undefined]:Object.entries(record)[0];
   if(op==='close'){await stop();return 'closed';}
@@ -159,6 +185,7 @@ async function act(record){
       await call('Page.navigateToHistoryEntry',{entryId:previous.id});
       break;
     }
+    case 'selected': return evaluate(`(${readSelected})(${surface},${JSON.stringify(value)})`);
     case 'inspect': return {inspected:await evaluate(`${surface}.inspect(${JSON.stringify(value)})`)};
     case 'state': return {state:await evaluate(`${surface}.state(${JSON.stringify(value)})`)};
     case 'mounted': return {mounted:await evaluate(`${surface}.mounted(${JSON.stringify(value)})`)};
@@ -205,7 +232,9 @@ try{
   emit({port});
   for await(const line of createInterface({input:process.stdin,crlfDelay:Infinity})){
     try{
-      const record=JSON.parse(line),result=await act(record);
+      const record=JSON.parse(line);
+      if(record.select_node){emit(await selectNode(record.select_node));continue;}
+      const result=await act(record);
       if(result.token_set||result.style_set)at=await editFrame(record);
       else if(booted&&!closing){at=(await evaluate(surface+'.frame()')).at;if(at.applied!==at.presented||record==='back')at=(await settle()).at;}
       emit({at,result:{Ok:result}});

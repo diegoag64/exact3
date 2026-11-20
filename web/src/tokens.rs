@@ -48,6 +48,7 @@ impl Shape {
 pub struct Design {
     app: PathBuf,
     fragment: Option<String>,
+    selection: bool,
     launched: (String, String),
     current: String,
     source: String,
@@ -96,6 +97,7 @@ impl Design {
         Ok(Self {
             app: app.into(),
             fragment: None,
+            selection: false,
             launched: (current.clone(), source.clone()),
             current,
             source,
@@ -106,6 +108,13 @@ impl Design {
             launched_paint: None,
             #[cfg(test)]
             seed: Default::default(),
+        })
+    }
+    /// The resident browser's development publication admits session selection.
+    pub fn read_session(app: &Path) -> Result<Self, String> {
+        Ok(Self {
+            selection: true,
+            ..Self::read(app)?
         })
     }
     /// Read the design of a fragment published into this mount id.
@@ -119,6 +128,7 @@ impl Design {
     pub fn publish(&mut self, out: &Path) -> exact_op::Envelope {
         let mut census = crate::census::Census::design();
         census.edit_only = false;
+        census.session_selection = self.selection;
         census.paint = Some(crate::paint_edit::Preparation {
             install_ranges: true,
             ..Default::default()
@@ -286,6 +296,7 @@ fn prepare_design(
     census: &mut crate::census::Census,
     checked: Option<&crate::Compiled>,
 ) -> Result<crate::Prepared, Vec<exact_diag::Diagnostic>> {
+    census.session_selection = host.selection;
     let build = crate::Build {
         app: app.into(),
         out: Default::default(),

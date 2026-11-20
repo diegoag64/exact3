@@ -482,3 +482,22 @@ fn platform_input_refusals_distinguish_absence_from_ineligible_controls() {
     let pressed = run(&["press", "web", "enabled"]);
     assert_eq!(pressed["result"]["through"], "platform", "{pressed}");
 }
+
+#[test]
+fn the_workload_selects_a_mounted_node_in_the_resident_browser() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let tools = serde_json::json!({"CARGO_BIN_EXE_exact": binary()});
+    let result = Command::new("bun")
+        .args(["test", "apps/forma-workload/tests/web-selection.test.mjs"])
+        .current_dir(repo)
+        .env("EXACT_TEST_TOOLS", tools.to_string())
+        .output()
+        .expect("run the Forma selection check with Bun");
+    assert!(
+        result.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
+    eprintln!("{}", String::from_utf8_lossy(&result.stderr));
+}

@@ -80,17 +80,21 @@ fn a_host_the_session_cannot_hold_is_refused_by_name() {
     assert_eq!(errors[0].message, "`show` does not run on `ios`");
 }
 
-/// The driving session rows list `web` and `ios`, whose host the parser hands
-/// to the session (`exact open web /` and `exact set-token web …` outside an app are the
-/// session's refusal, not the parser's). `record` is engine-only; `why` also reads host style records.
+/// The parser hands each accepted host to the session. The record reader
+/// uses the engine, and the selection pair also serves the web carrier.
 #[test]
 fn session_rows_take_the_hosts_they_list() {
     let session_rows = exact_cli::table::OPERATIONS.iter().filter(|o| o.engine);
     let listed: Vec<(&str, usize)> = session_rows.map(|o| (o.verb, o.hosts.len())).collect();
-    assert_eq!(listed.len(), 20, "{listed:?}");
-    let engine_only = |v: &str| v == "record";
-    let expected = |&(v, n): &(&str, usize)| n == if engine_only(v) { 0 } else { 2 };
-    assert!(listed.iter().all(expected), "{listed:?}");
+    assert_eq!(listed.len(), 22, "{listed:?}");
+    for op in exact_cli::table::OPERATIONS.iter().filter(|op| op.engine) {
+        let hosts: &[&str] = match op.verb {
+            "record" => &[],
+            "select" | "deselect" => &["web"],
+            _ => &["web", "ios"],
+        };
+        assert_eq!(op.hosts, hosts, "{}", op.verb);
+    }
 
     let run = |words: &[&str]| {
         let words: Vec<String> = words.iter().map(|w| w.to_string()).collect();

@@ -39,19 +39,7 @@ pub struct Recorded {
     pub unmounted: Vec<Mount>,
 }
 
-/// A node's identity across turns: the plan site that made it and the keys of the rows it
-/// is under, outermost first.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct Mount {
-    pub site: u64,
-    pub keys: Vec<String>,
-}
-
-impl Display for Mount {
-    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
-        write!(f, "site {} [{}]", self.site, self.keys.join(", "))
-    }
-}
+pub use exact_session_host::selection::Mount;
 
 /// What caused a turn. A target is a node's test id, or `node <n>` for a node with none.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

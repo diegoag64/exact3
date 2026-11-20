@@ -1,10 +1,10 @@
 // CARGO_INCREMENTAL=0 bun web/tests/paint-preparation.mjs /tmp/paint-preparation.json [baseline.json]
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { browserEnv, command, now, trace } from '../../apps/forma-workload/tests/web-browser.mjs';
+import { browserEnv, command, now, passed, trace } from '../../apps/forma-workload/tests/web-browser.mjs';
 import { edit, inStarter, profiles, style } from '../../apps/forma-workload/tests/web-reading.mjs';
 
 const [output, baseline] = process.argv.slice(2);
@@ -226,7 +226,7 @@ async function refusals(app, env, browser) {
     return { at: host.frame().at, value: host.style(id, 'opacity'),
       later: host.inspect('retained-0').site.source, omitted };
   }, target);
-  const build = async () => (await command(app, env, 'why', 'web', 'web/publication')).answer.result.why.build;
+  const build = async (dir = app) => passed(await command(dir, env, 'why', 'web', 'web/publication')).why.build;
   const before = await snapshot(), beforeBuild = await build();
 
   const check = async (message, hasCompileError) => {
@@ -267,11 +267,19 @@ async function refusals(app, env, browser) {
     }
     assert.equal(actual.omitted.col, before.omitted.col + bytes);
     assert.equal(actual.omitted.end_col, before.omitted.end_col + bytes);
-    const fresh = (await command(app, env, '--static-web', 'build', '.', '--dev',
-      '--out', join(app, 'fresh-' + index))).answer;
-    assert.equal(fresh.verdict, 'pass', JSON.stringify(fresh.findings));
-    assert.equal((await build()).key, fresh.receipt.input.inputs_sha256,
-      'resident publication receipt uses the fresh accepted source key');
+    const fresh = mkdtempSync(join(tmpdir(), 'exact-paint-fresh-'));
+    try {
+      cpSync(app, fresh, { recursive: true, filter: path => path !== join(app, '.exact') });
+      passed(await command(fresh, env, 'open', 'web', '/'));
+      assert.equal((await build()).key, (await build(fresh)).key,
+        'resident publication receipt uses the fresh accepted source key');
+    } finally {
+      try {
+        passed(await command(fresh, env, 'close'));
+      } finally {
+        rmSync(fresh, { recursive: true, force: true });
+      }
+    }
   }
   console.log('Compiler refusal retained its imported range. A source-stage abort kept all accepted records. Two later values shifted both provenance readers.');
 }

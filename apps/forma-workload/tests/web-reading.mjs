@@ -140,17 +140,30 @@ export async function inStarter(dir, env, definition, visit, prepare) {
   }
 }
 
+export async function measuredSelection(app, env, { page }) {
+  const target = step('select-starter').node;
+  assert.equal(await page(id => {
+    const box = document.body.sessionHost.node(id).getBoundingClientRect();
+    return document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)
+      ?.closest('[data-testid]')?.dataset.testid;
+  }, target), target);
+  const at = await frame(page);
+  const call = await command(app, env, 'select', 'web', target);
+  const { selection, checkpoint } = passed(call);
+  assert.equal(selection.node.test_id, target);
+  assert.equal(selection.presented_revision, at.presented);
+  assert.match(selection.source_revision, /^[0-9a-f]{16}$/);
+  const authored = readFileSync(join(app, selection.place.file));
+  assert.match(authored.subarray(selection.place.start, selection.place.end).toString(), /button testId="starter-primary"/);
+  return { ...result(call), checkpoint, source: snapshot(app), frame: at };
+}
+
 async function starter(dir, env, definition) {
   return inStarter(dir, env, definition, async (app, carrier) => {
     const { browser, page } = carrier;
     const rows = {}, initial = source(app), input = snapshot(app), initialFrame = await frame(page);
     const target = step('select-starter').node;
-    assert.equal(await page(id => {
-      const box = document.body.sessionHost.node(id).getBoundingClientRect();
-      return document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)
-        ?.closest('[data-testid]')?.dataset.testid;
-    }, target), target);
-    rows['select-starter'] = refusal(await command(app, env, 'select', 'web', target), /^`select` is not a verb$/);
+    rows['select-starter'] = await measuredSelection(app, env, carrier);
 
     const inspect = await command(app, env, 'inspect', 'web', step('inspect-starter').node);
     const inspected = passed(inspect);
@@ -210,7 +223,9 @@ async function duo(dir, env) {
 }
 
 if (import.meta.main) {
-  assert(process.argv[2], 'give a path outside the worktree for the reading JSON');
+  const selectOnly = process.argv.includes('--select-only');
+  const output = process.argv.slice(2).find(arg => arg !== '--select-only');
+  assert(output, 'give a path outside the worktree for the reading JSON');
   const dir = mkdtempSync(join(tmpdir(), 'forma-web-'));
   const runs = [];
   let worst;
@@ -218,6 +233,12 @@ if (import.meta.main) {
     const env = browserEnv(dir);
     for (const [name, definition] of Object.entries(profiles)) {
       for (let repeat = 1; repeat <= 5; repeat++) {
+        if (selectOnly) {
+          const sample = await inStarter(dir, env, definition, (app, browser) => measuredSelection(app, env, browser));
+          runs.push({ profile: name, repeat, rows: { 'select-starter': sample } });
+          console.log(name, repeat, 'select-starter', sample.ms.toFixed(2), 'ms');
+          continue;
+        }
         const { entries, ...starterRun } = await starter(dir, env, definition);
         runs.push({ profile: name, repeat, ...starterRun, duo: await duo(dir, env) });
         const { ms } = starterRun.rows['typed-spacing'];
@@ -225,8 +246,8 @@ if (import.meta.main) {
         console.log(`${name} ${repeat}: typed spacing ${ms.toFixed(2)} ms`);
       }
     }
-    writeFileSync(process.argv[2], JSON.stringify({ profiles, runs }, null, 2));
-    writeFileSync(process.argv[2] + '.typed-spacing-trace.json', JSON.stringify(worst));
+    writeFileSync(output, JSON.stringify({ profiles, runs }, null, 2));
+    if (worst) writeFileSync(output + '.typed-spacing-trace.json', JSON.stringify(worst));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -283,18 +283,7 @@ fn mounted_keys_follow_emitted_frames_and_refuse_missing_or_reversed_keys() {
 
 #[test]
 fn mounted_frame_work_is_bounded_and_refuses_excess_reads() {
-    let source = include_str!("../../../../web/src/host-dev-style.js");
-    let start = "  mounted:sites=>";
-    let end = "  // `wait web --state`";
-    assert_eq!(source.matches(start).count(), 1);
-    assert_eq!(source.matches(end).count(), 1);
-    let method = source
-        .split_once(start)
-        .unwrap()
-        .1
-        .split_once(end)
-        .unwrap()
-        .0;
+    let method = include_str!("../../../../web/src/host-dev-mount.js");
     // For one selected site, N mounted elements and D lexical frames per element,
     // one native query enumerates N elements; the decoder then reads at most
     // N + M*(3 + 8D) node fields/frame entries (M selected).
@@ -304,7 +293,7 @@ fn mounted_frame_work_is_bounded_and_refuses_excess_reads() {
 let reads=0,queries=0;
 const parse=JSON.parse;
 JSON.parse=text=>{{const frames=parse(text);return new Proxy(frames,{{get(a,k){{if(/^\d+$/.test(String(k))){{reads++;return new Proxy(a[k],{{get(f,j){{if(/^\d+$/.test(String(j)))reads++;return f[j];}}}});}}return a[k];}}}});}};
-const r={{querySelectorAll:()=>{{queries++;return nodes;}}}},check={{mounted:sites=>{method}}};
+const r={{querySelectorAll:()=>{{queries++;return nodes;}}}},check={{mounted:(sites,elements=[...r.querySelectorAll('[data-site]')])=>elements.{method}}};
 let nodes=[];
 for(const n of [8,64]){{
  nodes=Array.from({{length:n}},(_,id)=>({{parentElement:r,dataset:new Proxy({{site:'3',testid:'row-'+id,k:'n3'+JSON.stringify([[4,'"outer:[]":0'],[5,id+':2']])}},{{get(a,k){{reads++;return a[k];}}}})}}));

@@ -369,6 +369,7 @@ grow = [
   [39, "Classify drawer refusals and bound worker and resolution listener ownership across unmount and cached return."],
   [259, "Retain the published script and input roles, bind prepared paint to accepted revisions, hash the staged source, and check theme-bound readers and printed declarations."],
   [11, "Confine full style reconciliation to kept edits and keep ordinary publication on its existing patch path."],
+  [67, "Select the authored-site reader only in resident development publications and share the mount decoder."],
   [196, "Verify Wasm worker exports, remove custom sections, select drawing writers, and record two awaited data checks."],
   [82, "Read earlier drawer signatures and check active data, start sections, and fixed call memory at publication."],
   [22, "Resolve a checked Forma dial in the existing web preparation and name when a paired shadow changes the installed scheme policy."],
@@ -557,6 +558,7 @@ grow = [
   [161, "Bound simulator commands, reap stopped waits, and retry a boot once on a fresh device."],
   [37, "Build the Canvas archive in hourly row scratch and stage only the Cargo-reported product."],
   [604, "Bind archive keys to Rust libraries and resolved inputs, verify Cargo records and entry identity, and hand off private catalogues within one run."],
+  [3, "Refuse the development selection record by name on iOS."],
   [10, "Keep simulator fixtures unwind-safe while remembering bundles for a fresh restart."],
 ]
 # +21 buys shared Swift source/debug/object remapping and a strict generated-path ledger; Rust catalogue paths use the release wrapper.
@@ -679,6 +681,7 @@ grow = [
   [15, "Compare all recorded request data and report whether scoped replay verified text."],
   [-8, "Route every opted-in checkpoint through scoped replay and delete the legacy scope reset."],
   [47, "Index the scoped request journal and remember HTTP work from carrier wakes."],
+  [442, "Journal mounted selection and reopen it with authored identity, resolve omitted reader targets, and print the selection checkpoint."],
   [13, "Resolve the app directory once at session startup so hosted edits and provenance use the same paths."],
   [200, "Check typed source insertions and replacements by schema, stage web design and Contract preimages together with the host, and coalesce contiguous offers by declaration."],
 ]
@@ -782,6 +785,7 @@ grow = [
   [1, "A replay cursor names an outstanding app call before reconstruction."],
   [36, "Select a separate replay capability in the launch result and restore the staged style interface."],
   [17, "Share the request comparison across replay and native replacement."],
+  [152, "Exchange a presented selection read and reuse the existing mount identity in the host records."],
   [5, "Carry a design staging callback and a publication claim through the kept edit interface."],
 ]
 # +113: shared launch registry, Send and host-owned design revisions.
@@ -1330,6 +1334,7 @@ grow = [
   [4, "Claim a prepared edit at the document boundary before sending it to the browser."],
   [1, "Advance the resident receipt after the design accepts the prepared revision."],
   [17, "Read the presentation receipt in the document that accepted the edit and refuse one that left before the receipt."],
+  [42, "Read the selected node and source revision from one settled document in the browser carrier."],
   [16, "Send staged design edits through the same kept browser carrier and claim their publication after preparation."],
 ]
 # +29: shared launch entry and revisions of the page's held source and design.

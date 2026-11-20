@@ -34,36 +34,3 @@
   },
   // Lookup returns emitter row keys in lexical order, without duplicate-key ordinals.
   // Scoped identities carry all enclosing [region, key] frames; legacy rows carry one.
-  mounted:sites=>[...r.querySelectorAll('[data-site]')].filter(n=>sites.includes(+n.dataset.site)).map(n=>{
-    const keys=[];let row;
-    for(let e=n;e&&e!==r;e=e.parentElement){
-      const identity=e.dataset.k||'',scoped=/^(?:n\d+|m\d+-\d+)(\[.*)$/s.exec(identity);
-      if(scoped){
-        let frames;try{frames=JSON.parse(scoped[1]);}catch{throw Error('Invalid emitted row frames; rebuild the development publication');}
-        if(!Array.isArray(frames)||frames.some(f=>!Array.isArray(f)||f.length!==2||!Number.isInteger(f[0])||typeof f[1]!=='string'||!/:\d+$/.test(f[1])))throw Error('Invalid emitted row frame; rebuild the development publication');
-        keys.push(...frames.map(([,key])=>key.slice(0,key.lastIndexOf(':'))));break;
-      }
-      const m=/^n\d+(r\d+:.*):\d+$/.exec(identity);if(m&&m[1]!==row){row=m[1];keys.unshift(row.slice(row.indexOf(':')+1));}
-    }
-    return {site:+n.dataset.site,keys,node:null,test_id:n.dataset.testid??null};
-  }),
-  // `wait web --state`: each root state path's committed value in the persisted text form
-  // (records positional, `none` as null); the session evaluates the expression.
-  stateSchema:hostStateSchema,
-  state:({paths,schema})=>{
-    if(schema!==hostStateSchema)return {Err:'state schema mismatch. Close and open the app on the current source.'};
-    const held=read(),out=[];
-    for(const path of paths){
-      const i=hostSlots.indexOf(path);
-      if(i<0)return {Err:'state `'+path+'` is not held by this page; wait on the text it shows'};
-      out.push(JSON.stringify(held[i],(k,v)=>v===undefined?null:typeof v==='number'&&!Number.isFinite(v)?String(v):v)??'null');
-    }
-    return {Ok:out};
-  },
-  open:hostOpen,
-  frame:()=>({at:{applied:hostApplied,presented:hostPresented},url:hostURL(),verdict,
-    input:hostInput,requests:work.flatMap(w=>{const e=book.get(capabilities.find(c=>c.ticket===w.ticket));return e.status==='Pending'?[{...w,target:e.resource===undefined?hostTargets[1][e.mutation]:hostTargets[0][e.resource]}]:[];}),
-    capabilities,cancelled:cancelled.slice()}),
-  cancelled:()=>cancelled.splice(0),
-  reply:(ticket,reply)=>complete(capabilities.find(c=>c.ticket===ticket),reply)
-};

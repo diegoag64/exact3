@@ -918,6 +918,10 @@ fn serve<E: Carries + Resolved + Provenance>(
                         Ok(api::Answer::Why(hosts.why_build(&subject).map(Box::new))),
                         None,
                     ),
+                    Ok(Op::Selection {
+                        host: Some(host),
+                        query,
+                    }) => (hosts.selection(&host, query), Some(host)),
                     Ok(Op::Host { host, record }) => (hosts.record(&host, record), Some(host)),
                     Ok(Op::ReopenHost { host, checkpoint }) => {
                         (hosts.reopen(&host, &checkpoint), Some(host))

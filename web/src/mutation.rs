@@ -968,6 +968,16 @@ fn host_runtime(plan: &Plan, visit: bool, census: &Census) -> Checked<String> {
     runtime.push_str(include_str!("host-dev.js"));
     runtime.push_str(selection);
     runtime.push_str(include_str!("host-dev-style.js"));
+    runtime.push_str(if census.session_selection {
+        "  mounted:(sites,elements=[...r.querySelectorAll('[data-site]')])=>elements."
+    } else {
+        "  mounted:sites=>[...r.querySelectorAll('[data-site]')]."
+    });
+    runtime.push_str(include_str!("host-dev-mount.js"));
+    runtime.push_str(include_str!("host-dev-end.js"));
+    if census.session_selection {
+        runtime.push_str(include_str!("host-dev-selection.js"));
+    }
     if modes {
         if leaves {
             runtime.push_str(include_str!("host-mode-leaves.js"));

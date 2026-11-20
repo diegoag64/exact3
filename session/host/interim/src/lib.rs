@@ -192,6 +192,11 @@ impl Interim {
             Record::Reply { capability, reply } => {
                 Answered::Replied(said!(self, Op::Answer { capability, reply }, Said::Verdict))
             }
+            Record::SelectNode(_) | Record::Selected { .. } => {
+                return Err(Box::new(
+                    self.about.refusal(record.verb().expect("selection verb")),
+                ));
+            }
             Record::Inspect(id) => {
                 let node = self.target(&id)?;
                 let asked = (

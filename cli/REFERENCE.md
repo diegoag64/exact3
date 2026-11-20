@@ -21,6 +21,8 @@ Verbs:
   type             Set a field's text, as one turn.
   back             Go Back, as the platform's Back does.
   show             Read screen or node text.
+  select           Select a mounted node in the development session.
+  deselect         Clear the development session's selection.
   requests         List the work the app released that is not yet answered.
   answer           Answer one outstanding request with a response file or a failure.
   wait             Wait for a condition or handle.
@@ -1348,7 +1350,7 @@ exact show: Read screen or node text.
 
 Usage: exact show [host] [test-id]
 
-Without a test id, read the screen. With one, read its subtree's texts and field values in tree order.
+Without a test id, read the screen. With one, read its subtree's texts and field values in tree order. Also print the selection when one has been made.
 
 Hosts: web, ios; or none, for the session's engine.
 Target: <test-id>, optional. The node's test id.
@@ -1369,6 +1371,9 @@ Its result, when it passes:
       "description": "`<turns>.<digest>`: what `exact reopen` takes.",
       "type": "string"
     },
+    "selection": {
+      "type": "object"
+    },
     "target": {
       "type": "string"
     },
@@ -1383,6 +1388,167 @@ Its result, when it passes:
     "checkpoint",
     "target",
     "texts"
+  ],
+  "type": "object"
+}
+```
+
+## `select`
+
+```text
+exact select: Select a mounted node in the development session.
+
+Usage: exact select [host] [test-id-or-node] [--point <string>]
+
+Give a test id, a current node number as "node <n>", or --point x,y in web viewport
+pixels. A missing or ambiguous target is refused. The answer carries the node,
+authored range, source revision and presented revision.
+
+Hosts: web; or none, for the session's engine.
+Target: <test-id-or-node>, optional. The mounted node's test id or node number.
+Arguments:
+  --point <string>  optional. Web viewport coordinates x,y in CSS pixels.
+Global flags: --json, --strict, --help.
+Side effects: none.
+Progress: none. Cancellation: instant.
+Refusals: session.no-app, session.not-running, session.no-target, session.refused, and the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "checkpoint": {
+      "type": "string"
+    },
+    "selection": {
+      "additionalProperties": false,
+      "properties": {
+        "node": {
+          "additionalProperties": false,
+          "properties": {
+            "keys": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "node": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "site": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "test_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "site",
+            "keys",
+            "node",
+            "test_id"
+          ],
+          "type": "object"
+        },
+        "place": {
+          "additionalProperties": false,
+          "properties": {
+            "end": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "file": {
+              "type": "string"
+            },
+            "start": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "file",
+            "start",
+            "end"
+          ],
+          "type": "object"
+        },
+        "presented_revision": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "source_revision": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "node",
+        "place",
+        "source_revision",
+        "presented_revision"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "checkpoint",
+    "selection"
+  ],
+  "type": "object"
+}
+```
+
+## `deselect`
+
+```text
+exact deselect: Clear the development session's selection.
+
+Usage: exact deselect [host]
+
+Clear the working selection on this host.
+
+Hosts: web; or none, for the session's engine.
+Target: none.
+Global flags: --json, --strict, --help.
+Side effects: none.
+Progress: none. Cancellation: instant.
+Refusals: session.no-app, session.not-running, session.refused, and the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "checkpoint": {
+      "type": "string"
+    },
+    "selection": {
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "const": "unselected"
+        }
+      },
+      "required": [
+        "reason"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "checkpoint",
+    "selection"
   ],
   "type": "object"
 }
@@ -1679,15 +1845,15 @@ Its result, when it passes:
 ```text
 exact provenance: Look up the compiler nodes at a source place or test id.
 
-Usage: exact provenance [host] <place-or-test-id>
+Usage: exact provenance [host] [place-or-test-id]
 
 A file:line:col answers the smallest declarations containing the position,
 including their inner lines. A rendered test id answers its declaration through
 inspect's side table. Node numbers are plan sites; repeated instances share one.
-A place producing nothing is refused as session.no-target.
+A place producing nothing is refused as session.no-target. With no target, read the selected declaration.
 
 Hosts: web, ios; or none, for the session's engine.
-Target: <place-or-test-id>, required. A file:line:col or test id.
+Target: <place-or-test-id>, optional. A file:line:col or test id.
 Global flags: --json, --strict, --help.
 Side effects: none.
 Progress: none. Cancellation: instant.
@@ -1870,14 +2036,14 @@ Its result, when it passes:
 ```text
 exact inspect: Print where a node was declared and the tokens its style read.
 
-Usage: exact inspect [host] <test-id>
+Usage: exact inspect [host] [test-id]
 
 The declaration's file and text, and each style property with the design token
 it resolved through. The style observations text_color and row_gap include their
-presented value and literal or token origin, with the token's design place.
+presented value and literal or token origin, with the token's design place. With no target, read the selected node.
 
 Hosts: web, ios; or none, for the session's engine.
-Target: <test-id>, required. The node's test id.
+Target: <test-id>, optional. The node's test id.
 Global flags: --json, --strict, --help.
 Side effects: none.
 Progress: none. Cancellation: instant.
@@ -2201,18 +2367,18 @@ Its result, when it passes:
 ```text
 exact style: Print the value a style property has on a node.
 
-Usage: exact style [host] <test-id> <property>
+Usage: exact style [host] [test-id] <property>
 
-The resolved value and source chain for any schema style property. Reading moves no checkpoint.
+The resolved value and source chain for any schema style property. Reading moves no checkpoint. Use --property with no target to read the selected node.
 
 Hosts: web, ios; or none, for the session's engine.
-Target: <test-id>, required. The node's test id.
+Target: <test-id>, optional. The node's test id.
 Arguments:
   <property>  required. A schema style property.
 Global flags: --json, --strict, --help.
 Side effects: none.
 Progress: none. Cancellation: instant.
-Refusals: session.no-app, session.not-running, session.no-target, and the parser's.
+Refusals: session.no-app, session.not-running, session.no-target, session.refused, and the parser's.
 `exact explain <id>` explains a refusal.
 ```
 

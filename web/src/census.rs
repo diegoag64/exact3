@@ -20,6 +20,7 @@ pub(crate) struct Census {
     pub defer_cover: bool,
     pub pattern_cover: bool,
     pub development: bool,
+    pub(crate) session_selection: bool,
     pub(crate) visit_excluded: crate::visit_writes::Excluded,
     pub emitted_live: bool,
     pub live_shadow: bool,

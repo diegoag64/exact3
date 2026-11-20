@@ -4,6 +4,7 @@
 //! another stream. Every reply carries the checkpoint the session stood at after it.
 #![forbid(unsafe_code)]
 mod handles;
+pub use exact_session_host::selection;
 pub use handles::*;
 mod record;
 use exact_engine_api::{
@@ -24,6 +25,10 @@ pub struct Request {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Op {
+    Selection {
+        host: Option<String>,
+        query: selection::Query,
+    },
     StyleTrace {
         target: String,
         property: String,
@@ -157,6 +162,7 @@ pub struct Reply {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Answer {
+    Selection(Result<selection::Selection, String>),
     Studio(Result<exact_studio_api::Said, exact_studio_api::Refused>),
     StyleTrace(Result<exact_style_api::StyleTrace, String>),
     Design(String),

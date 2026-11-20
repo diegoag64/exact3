@@ -62,8 +62,8 @@ date = "2026-11-20"
 browser = "Chrome/156.0.8078.4"
 host = "Linux x86_64, AMD EPYC 9454"
 revision = "7e73909b"
-method = "Five clean resident sessions per profile. The five checked writes use a packaged release CLI. Earlier readings retain their debug CLI samples. An edit ends at the Chromium compositor feedback for the renderer frame that paints the change. The host’s later presented revision, the DOM value and checked source correlate the frame with the operation. Observations end at the CLI answer. p95 uses nearest rank. LAN hop is absent on loopback."
-coverage = "Six declared steps ran. Starter node selection and two edits refuse. The mobile accent p95 exceeds its paint budget. Duo Lab refuses development and release publication; eight dependent steps are blocked."
+method = "Five clean resident sessions per profile. The five checked writes use a packaged release CLI. Selection and the earlier readings retain their debug CLI samples. An edit ends at the Chromium compositor feedback for the renderer frame that paints the change. The host’s later presented revision, the DOM value and checked source correlate the frame with the operation. Observations end at the CLI answer. p95 uses nearest rank. LAN hop is absent on loopback."
+coverage = "Seven declared steps ran. Two edits refuse. The mobile accent p95 exceeds its paint budget. Duo Lab refuses development and release publication; eight dependent steps are blocked."
 source_correlation = "Earlier readings record input and presentation timestamps, checkpoint, key and source digest. The checked writes compare the exact source change and the live CSS value with the release page and record the preparation stages."
 
 [web_reading.classes.paint]
@@ -81,10 +81,10 @@ status = "within"
 steps = ["typed-spacing", "type-size"]
 
 [web_reading.classes.none]
-count = 20
-median_ms = 16.20
+count = 30
+median_ms = 14.79
 p95_ms = 20.84
-steps = ["inspect-starter", "explain-accent"]
+steps = ["select-starter", "inspect-starter", "explain-accent"]
 
 [web_reading.profiles.unthrottled]
 viewport = [1280, 900]
@@ -106,10 +106,10 @@ status = "within"
 steps = ["typed-spacing", "type-size"]
 
 [web_reading.profiles.unthrottled.classes.none]
-count = 10
-median_ms = 13.15
+count = 15
+median_ms = 11.07
 p95_ms = 19.92
-steps = ["inspect-starter", "explain-accent"]
+steps = ["select-starter", "inspect-starter", "explain-accent"]
 
 [web_reading.profiles.mobile_lab]
 viewport = [390, 844]
@@ -133,10 +133,10 @@ status = "within"
 steps = ["typed-spacing", "type-size"]
 
 [web_reading.profiles.mobile_lab.classes.none]
-count = 10
-median_ms = 16.40
+count = 15
+median_ms = 16.09
 p95_ms = 24.03
-steps = ["inspect-starter", "explain-accent"]
+steps = ["select-starter", "inspect-starter", "explain-accent"]
 
 [web_reading.source]
 starter_input_sha256 = "6d2cb9758d9cba333f458ebacc9ed87e3b918a260ad79965f81a9704f0adfe21"
@@ -154,10 +154,21 @@ open_refusal = "`web` did not launch: Development publication: [Diagnostic { id:
 steps = ["inspect-lab", "explain-pane", "tint-pane", "select-panes", "lab-spacing", "undo-spacing", "save-session", "reopen-session"]
 
 [web_reading.steps.select-starter]
-status = "refused"
-detail = "The browser hit the control at its displayed bounds. The session has no verb for selecting that node as a Studio inspection target."
-source = "cli/tables/operations.toml; apps/studio/app.contract:53"
-refusal = "`select` is not a verb"
+status = "ran"
+detail = "The real Chromium page hit starter-primary at its displayed bounds. Select named that node, its authored range, the source revision and the presented revision."
+source = "apps/forma-starter/app.contract:12:9"
+method = "Five clean resident sessions per profile, from debug CLI submission to its answer. p95 uses nearest rank."
+
+[web_reading.steps.select-starter.unthrottled]
+samples_ms = [8.89, 11.30, 11.07, 10.22, 11.13]
+median_ms = 11.07
+p95_ms = 11.30
+
+
+[web_reading.steps.select-starter.mobile_lab]
+samples_ms = [16.09, 15.24, 17.26, 14.89, 14.68]
+median_ms = 15.24
+p95_ms = 17.26
 
 [web_reading.steps.inspect-starter]
 status = "ran"

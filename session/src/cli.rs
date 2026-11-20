@@ -18,6 +18,8 @@ use std::process::{Command, Stdio};
 #[path = "lookup.rs"]
 mod lookup;
 pub use lookup::{lookup, provenance};
+mod selection;
+pub use selection::{deselect, select};
 
 type Done = Result<Outcome, Diagnostic>;
 
@@ -609,11 +611,24 @@ fn shown(r: &Request, client: &Client) -> Result<Vec<String>, Diagnostic> {
 }
 
 pub fn show(request: &Request) -> Outcome {
+    use crate::api::selection::{Absence, Query, Selection};
     run(request, |r, client| {
         let texts = shown(r, client)?;
-        let text = format!("{}\n", texts.join("\n"));
-        let (checkpoint, target) = (client.checkpoint(), target(r));
-        let result = json!({ "checkpoint": checkpoint, "target": target, "texts": texts });
+        let mut text = format!("{}\n", texts.join("\n"));
+        let mut result = json!({ "target": target(r), "texts": texts });
+        if r.host != Some("ios") {
+            let selected = selection::ask_selection(r, client, Query::Current)?;
+            if selected
+                != (Selection::Absent {
+                    reason: Absence::Unselected,
+                })
+            {
+                text.push_str(&selection::describe(&selected));
+                text.push('\n');
+            }
+            result["selection"] = json!(selected);
+        }
+        result["checkpoint"] = json!(client.checkpoint());
         Ok(Outcome::new(result, text))
     })
 }
@@ -753,17 +768,18 @@ pub fn wait(request: &Request) -> Outcome {
 
 pub fn inspect(request: &Request) -> Outcome {
     run(request, |r, client| {
-        let (file, site) = lookup::site(r, client)?;
+        let subject = selection::subject(r, client)?;
+        subject.check_source(&r.cwd)?;
+        let (file, site) = lookup::site(r, client, &subject)?;
         let source = std::fs::read_to_string(r.cwd.join(&file)).unwrap_or_default();
         let range = site.source.start as usize..site.source.end as usize;
         let text = source.get(range).unwrap_or_default();
         let token = |(p, t): &(String, String)| json!({ "property": p, "token": t });
         let tokens: Vec<Value> = site.tokens.iter().map(token).collect();
-        let (place, styles) = lookup::inspection(r, client, &file, &site)?;
+        let (place, styles) = lookup::inspection(r, client, &file, &site, &subject)?;
         let shown = format!("{file}: {text}\n{:?}\n", site.tokens);
-        let (checkpoint, target) = (client.checkpoint(), target(r));
         let result = json!({
-            "checkpoint": checkpoint, "target": target, "file": file, "text": text, "tokens": tokens, "place": place, "styles": styles,
+            "checkpoint": client.checkpoint(), "target": subject.label, "file": file, "text": text, "tokens": tokens, "place": place, "styles": styles,
         });
         Ok(Outcome::new(result, shown))
     })

@@ -15,6 +15,7 @@
 //! it fresh. The host's directory, which the session keyed, goes once the host has closed.
 use crate::api::{self, Answer as Said, Code, Refused, Until};
 use exact_diag::{ids, Applicability, Diagnostic, Fix};
+use exact_session_host::selection::{Mount, Query, Selection};
 use exact_session_host::{
     same_request, Answer, Answered, CapabilityInfo, CheckedStyle, CheckedToken, Completion, Host,
     Launched, Record, Reopened, ReplayCheck, ReplayPoint, Revisions, StyleAccepted, Work,
@@ -33,6 +34,7 @@ enum Sent {
     /// A completion to the request released `n`th since launch.
     Reply(usize, Completion),
     Carrier,
+    Selection(Option<Mount>),
 }
 
 /// A host's URL and outstanding requests in release order. Equality ignores capabilities.
@@ -44,6 +46,17 @@ impl PartialEq for Reached {
         self.0 == other.0
             && self.1.len() == other.1.len()
             && self.1.iter().zip(&other.1).all(|(a, b)| same_request(a, b))
+    }
+}
+
+enum PointReached {
+    Observed(Reached),
+    Prior(usize),
+}
+
+impl From<Reached> for PointReached {
+    fn from(reached: Reached) -> Self {
+        Self::Observed(reached)
     }
 }
 
@@ -76,12 +89,13 @@ pub(crate) struct Held {
     /// Each event sent since launch.
     journal: Vec<Sent>,
     /// `points[n]`: the digest of the journal's first `n` events, and what they reached.
-    points: Vec<(u64, Reached)>,
+    points: Vec<(u64, PointReached)>,
     replay: Option<Box<ReplayScope>>,
     /// Every request released since launch, in order of release.
     released: Vec<CapabilityInfo>,
     /// The texts read under a test id after the journal's first `n` events.
     reads: Vec<(usize, String, Vec<String>)>,
+    selection: Vec<(usize, Option<Mount>)>,
 }
 
 impl Held {
@@ -165,7 +179,21 @@ impl Held {
         Reached(url, work.to_vec())
     }
 
-    fn publish(&mut self, sent: Sent, reached: Reached) {
+    fn reached_at(&self, point: usize) -> usize {
+        match self.points[point].1 {
+            PointReached::Observed(_) => point,
+            PointReached::Prior(prior) => prior,
+        }
+    }
+
+    fn observation(&self, point: usize) -> &Reached {
+        let PointReached::Observed(reached) = &self.points[self.reached_at(point)].1 else {
+            unreachable!("a checkpoint refers directly to the last observation");
+        };
+        reached
+    }
+
+    fn publish(&mut self, sent: Sent, reached: impl Into<PointReached>) {
         let mut at = self.points[self.journal.len()].0;
         if let Some(scope) = &mut self.replay {
             let replay = self.host.calls().expect("scoped replay host");
@@ -179,8 +207,12 @@ impl Held {
             }
             points.push((point, self.released.len()));
         }
+        let input = match &sent {
+            Sent::Selection(change) => format!("selection {change:?}"),
+            other => format!("{other:?}"),
+        };
         self.points
-            .push((crate::digest(at, format!("{sent:?}").as_bytes()), reached));
+            .push((crate::digest(at, input.as_bytes()), reached.into()));
         self.journal.push(sent);
     }
 
@@ -245,6 +277,7 @@ impl Held {
                 let capability = capability.clone();
                 Record::Reply { capability, reply }
             }
+            Sent::Selection(_) => unreachable!("selection replays without a carrier record"),
             Sent::Carrier => return Err("recorded carrier answers need scoped replay".into()),
         };
         let answer = self.send(record);
@@ -385,7 +418,7 @@ impl Held {
         self.at = at;
         // A kept edit changes only the style and provenance records. The
         // accepted URL and outstanding work remain the checkpoint's own.
-        let reached = self.points[self.journal.len()].1.clone();
+        let reached = PointReached::Prior(self.reached_at(self.journal.len()));
         self.publish(Sent::Record(record), reached);
         Ok(())
     }
@@ -660,7 +693,7 @@ impl Running {
             } else {
                 crate::digest(0, name.as_bytes())
             };
-            let points = vec![(initial, Default::default())];
+            let points = vec![(initial, PointReached::Observed(Reached::default()))];
             let mut held = Held {
                 host,
                 at,
@@ -669,8 +702,9 @@ impl Running {
                 replay,
                 released,
                 reads,
+                selection: vec![],
             };
-            held.points[0].1 = held.reached().map_err(failed)?;
+            held.points[0].1 = held.reached().map_err(failed)?.into();
             if let Some(scope) = &mut held.replay {
                 scope.points[0].1 = held.released.len();
             }
@@ -683,6 +717,40 @@ impl Running {
     /// The named host's checkpoint; empty when it is not running.
     pub fn checkpoint(&self, name: &str) -> String {
         (self.held.get(name)).map_or(String::new(), |h| h.checkpoint(h.journal.len()))
+    }
+
+    pub fn selection(&mut self, name: &str, query: Query) -> Result<Said, Refused> {
+        let Some(held) = self.held.get_mut(name) else {
+            if query == Query::Current {
+                return Ok(Said::Selection(Ok(Selection::unselected())));
+            }
+            return Err(Refused::new(
+                Code::Busy,
+                format!("open `{name}` before selecting a node"),
+            ));
+        };
+        let current = held.selection.last().and_then(|(_, mount)| mount.as_ref());
+        let result = match query.candidate(current) {
+            Some(candidate) => {
+                let answer = held.host.send(Record::SelectNode(candidate));
+                match answer.result {
+                    Ok(Answered::SelectionRead(found)) => {
+                        Selection::from_read(found, answer.at.presented)
+                    }
+                    Ok(other) => Err(format!("selection received {other:?}; reopen the host")),
+                    Err(error) => Err(error.message),
+                }
+            }
+            None => Ok(Selection::unselected()),
+        };
+        if let Ok(selected) = &result {
+            if let Some(change) = query.change(selected, current) {
+                let reached = PointReached::Prior(held.reached_at(held.journal.len()));
+                held.publish(Sent::Selection(change.clone()), reached);
+                held.selection.push((held.journal.len(), change));
+            }
+        }
+        Ok(Said::Selection(result))
     }
 
     pub fn checked_edit(
@@ -776,10 +844,13 @@ impl Running {
             .filter(|&n| n <= held.journal.len() && held.checkpoint(n) == id)
             .ok_or(Refused::new(Code::UnknownCheckpoint, message))?;
         let not = |message: String| Refused::new(Code::NotReproduced, message);
+        let reached_at = held.reached_at(n);
         if let Some(scope) = &mut held.replay {
             let replay = held.host.calls().expect("scoped replay host");
             let points = &mut scope.points;
-            let wanted = &held.points[n].1;
+            let PointReached::Observed(wanted) = &held.points[reached_at].1 else {
+                unreachable!("a checkpoint observation");
+            };
             let first = held.reads.partition_point(|r| r.0 < n);
             let end = held.reads.partition_point(|r| r.0 <= n);
             let check = ReplayCheck {
@@ -798,6 +869,7 @@ impl Running {
             let (point, released) = points[n];
             let Reopened { at, url, work } = replay.reopen(point, check).map_err(not)?;
             points.truncate(n + 1);
+            held.selection.retain(|(after, _)| *after <= n);
             held.journal.truncate(n);
             held.points.truncate(n + 1);
             held.reads.truncate(end);
@@ -815,11 +887,16 @@ impl Running {
         if !matches!(relaunched, Ok(Answered::Relaunched)) {
             return Err(not(format!("`{name}` did not relaunch: {relaunched:?}")));
         }
-        let (events, wanted) = (held.journal.split_off(0), held.points[n].1.clone());
+        let (events, wanted) = (held.journal.split_off(0), held.observation(n).clone());
         held.points.truncate(1);
         held.released.clear();
         held.reads.retain(|r| r.0 <= n);
         for (i, sent) in events.into_iter().take(n).enumerate() {
+            if matches!(sent, Sent::Selection(_)) {
+                let reached = PointReached::Prior(held.reached_at(i));
+                held.publish(sent, reached);
+                continue;
+            }
             match held.event(sent).map_err(not)?.result {
                 Ok(answer) if answer.admits_event() => {}
                 Ok(answer) => return Err(not(format!("event {i} replays refused: {answer:?}"))),
@@ -836,7 +913,11 @@ impl Running {
         }
         let changed = "; the app or the host changed since";
         let differs = differs.map(|d| not(format!("the replay reaches {d}{changed}")));
-        differs.map_or(Ok(Said::Url(reached.0)), Err)
+        if let Some(error) = differs {
+            return Err(error);
+        }
+        held.selection.retain(|(after, _)| *after <= n);
+        Ok(Said::Url(reached.0))
     }
 
     /// Refuse unsupported observations before starting a wait; freeze its default revision.

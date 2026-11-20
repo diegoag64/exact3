@@ -81,6 +81,8 @@ pub fn read_reply(from: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<usi
     }
 }
 
+pub mod selection;
+
 /// What the session asks of a host.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -125,6 +127,13 @@ pub enum Record {
     },
     /// Where the first node with this test id came from.
     Inspect(String),
+    SelectNode(selection::Candidate),
+    /// Read the node number from the same presentation as the selection answer.
+    Selected {
+        node: u32,
+        presented: u64,
+        property: Option<String>,
+    },
     /// Every node presented now that one of these plan sites made: `lookup`'s answer.
     Mounted(Vec<u64>),
     /// Apply a design token's new value, in place or by relaunch and journal replay.
@@ -176,6 +185,9 @@ impl Record {
             Record::Requests => "requests",
             Record::Reply { .. } => "answer",
             Record::Inspect(_) => "inspect",
+            Record::SelectNode(_) => "select",
+            Record::Selected { property: None, .. } => "inspect",
+            Record::Selected { .. } => "style",
             Record::Mounted(_) => "lookup",
             Record::SetToken { .. } | Record::Style { .. } => "set-token",
             Record::SetStyle { .. } => "set-style",
@@ -239,6 +251,7 @@ pub enum Answered {
         file: String,
         site: Site,
     },
+    SelectionRead(Result<selection::Found, selection::Absence>),
     /// The nodes presented now that the asked plan sites made, in tree order.
     Mounted(Vec<exact_engine_api::Mounted>),
     /// A token edit applied, and how.

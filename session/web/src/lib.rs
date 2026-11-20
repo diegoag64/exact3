@@ -49,13 +49,15 @@ impl Web {
         Self::start(app, scratch, session_id, &helper)
     }
     fn start(app: &Path, scratch: &Path, session_id: &str, helper: &Path) -> Result<Self, String> {
-        let mut design = exact_static_web::Design::read(app)?;
+        let mut design = exact_static_web::Design::read_session(app)?;
         let current_design = match std::fs::read_to_string(app.join("app.forma")) {
             Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
             Err(e) => return Err(e.to_string()),
         };
         let launched_design = current_design.clone();
+        let source_revision =
+            exact_session_host::revision_of(current_design.as_bytes(), design.source().as_bytes());
         if session_id.is_empty()
             || !session_id
                 .bytes()
@@ -99,6 +101,7 @@ impl Web {
             .arg(helper)
             .arg(&dir)
             .arg(session_id)
+            .arg(&source_revision)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -115,7 +118,7 @@ impl Web {
             BufReader::new(child.stdout.take().unwrap()),
         );
         let about = About {
-            design: exact_session_host::revision(app)?,
+            design: source_revision,
             host: "web".into(),
             platform: Some("web".into()),
             refuses: vec!["clock".into()],
@@ -165,6 +168,9 @@ impl Web {
                 .flatten()
         };
         let mut wire = serde_json::to_value(record).map_err(|e| e.to_string())?;
+        if matches!(record, Record::SelectNode(_)) {
+            wire["select_node"]["source_revision"] = serde_json::json!(self.about.design);
+        }
         let (mut design, mut source) = (None, None);
         let mut publication = None;
         if let Record::SetToken { name, value } = record {
@@ -274,10 +280,12 @@ impl Web {
             self.design.reset();
             self.current_design = self.launched_design.clone();
         }
-        self.about.design = exact_session_host::revision_of(
-            self.current_design.as_bytes(),
-            self.design.source().as_bytes(),
-        );
+        if !matches!(record, Record::SelectNode(_)) {
+            self.about.design = exact_session_host::revision_of(
+                self.current_design.as_bytes(),
+                self.design.source().as_bytes(),
+            );
+        }
         Ok(answer)
     }
     fn refused(&self, id: exact_diag::Id, message: String) -> Answer {
@@ -409,6 +417,11 @@ impl Web {
                 }
                 answer
             }
+            Err(error) if matches!(record, Record::Selected { .. }) => self.refused_for(
+                exact_diag::ids::SESSION_REFUSED,
+                error,
+                record.verb().expect("selected reader verb"),
+            ),
             Err(error) => self.refused(
                 if matches!(
                     record,

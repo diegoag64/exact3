@@ -79,7 +79,7 @@ refusals = [
 # Raised by the hostless verify (LLP 1172.025 A8): one verb, `verify`, its page, its two
 # bounded arguments and its line in the list, inside the help-byte budget's reserve.
 [budget]
-verbs = 39 # Hostless authored tests add one operation after the toolchain update.
+verbs = 41 # Add select and its inverse deselect (LLP 1172.020 E7).
 # +1428 buys scroll and clock: two input pages, arguments, named refusals and list entries.
 # +1000 reserves the provenance page and inspection fields.
 # +36 buys `requests` saying it lists app calls (LLP 1172.005 E20).
@@ -87,7 +87,7 @@ verbs = 39 # Hostless authored tests add one operation after the toolchain updat
 # +192 buys `why` for a node and an absent test id (LLP 1172.025 A3): its page names them.
 # +5446 buys the measured board operations, their refusals and checkpoint.
 # +540 buys the hostless test page and its entry in the list.
-help_bytes = 29001 # The update page also names its HTTPS origin.
+help_bytes = 30601 # Reserve 1,600 bytes for selection, its inverse and the readers that use it.
 
 [[flag]]
 name = "json"
@@ -679,7 +679,7 @@ output = '''
 [[operation]]
 verb = "show"
 summary = "Read screen or node text."
-description = """Without a test id, read the screen. With one, read its subtree's texts and field values in tree order."""
+description = """Without a test id, read the screen. With one, read its subtree's texts and field values in tree order. Also print the selection when one has been made."""
 handler = "exact_session::cli::show"
 hosts = ["web", "ios"]
 engine = true
@@ -697,10 +697,60 @@ output = '''
   "properties": {
     "checkpoint": { "type": "string", "description": "`<turns>.<digest>`: what `exact reopen` takes." },
     "target": { "type": "string" },
-    "texts": { "type": "array", "items": { "type": "string" } }
+    "texts": { "type": "array", "items": { "type": "string" } },
+    "selection": { "type": "object" }
   }
 }
 '''
+
+[[operation]]
+verb = "select"
+summary = "Select a mounted node in the development session."
+description = """
+Give a test id, a current node number as "node <n>", or --point x,y in web viewport
+pixels. A missing or ambiguous target is refused. The answer carries the node,
+authored range, source revision and presented revision."""
+handler = "exact_session::cli::select"
+hosts = ["web"]
+engine = true
+target = { name = "test-id-or-node", required = false, help = "The mounted node's test id or node number." }
+args = [{ name = "point", type = "string", required = false, help = "Web viewport coordinates x,y in CSS pixels." }]
+side_effects = []
+progress = "none"
+cancellation = "instant"
+refusals = ["session.no-app", "session.not-running", "session.no-target", "session.refused"]
+refused = '{"type":"object","additionalProperties":false,"required":["checkpoint"],"properties":{"checkpoint":{"type":"string"}}}'
+output = '''
+{"type":"object","additionalProperties":false,"required":["checkpoint","selection"],"properties":{
+  "checkpoint":{"type":"string"},
+  "selection":{"type":"object","additionalProperties":false,"required":["node","place","source_revision","presented_revision"],"properties":{
+    "node":{"type":"object","additionalProperties":false,"required":["site","keys","node","test_id"],"properties":{
+      "site":{"type":"integer","minimum":0},"keys":{"type":"array","items":{"type":"string"}},
+      "node":{"type":"integer","minimum":0},"test_id":{"type":["string","null"]}
+    }},
+    "place":{"type":"object","additionalProperties":false,"required":["file","start","end"],"properties":{
+      "file":{"type":"string"},"start":{"type":"integer","minimum":0},"end":{"type":"integer","minimum":0}
+    }},
+    "source_revision":{"type":"string"},
+    "presented_revision":{"type":"integer","minimum":0}
+  }}
+}}
+'''
+
+[[operation]]
+verb = "deselect"
+summary = "Clear the development session's selection."
+description = "Clear the working selection on this host."
+handler = "exact_session::cli::deselect"
+hosts = ["web"]
+engine = true
+side_effects = []
+progress = "none"
+cancellation = "instant"
+refusals = ["session.no-app", "session.not-running", "session.refused"]
+refused = '{"type":"object","additionalProperties":false,"required":["checkpoint"],"properties":{"checkpoint":{"type":"string"}}}'
+output = '{"type":"object","additionalProperties":false,"required":["checkpoint","selection"],"properties":{"checkpoint":{"type":"string"},"selection":{"type":"object","additionalProperties":false,"required":["reason"],"properties":{"reason":{"const":"unselected"}}}}}'
+
 
 [[operation]]
 verb = "requests"
@@ -836,11 +886,11 @@ description = """
 A file:line:col answers the smallest declarations containing the position,
 including their inner lines. A rendered test id answers its declaration through
 inspect's side table. Node numbers are plan sites; repeated instances share one.
-A place producing nothing is refused as session.no-target."""
+A place producing nothing is refused as session.no-target. With no target, read the selected declaration."""
 handler = "exact_session::cli::provenance"
 hosts = ["web", "ios"]
 engine = true
-target = { name = "place-or-test-id", required = true, help = "A file:line:col or test id." }
+target = { name = "place-or-test-id", required = false, help = "A file:line:col or test id." }
 side_effects = []
 progress = "none"
 cancellation = "instant"
@@ -968,11 +1018,11 @@ summary = "Print where a node was declared and the tokens its style read."
 description = """
 The declaration's file and text, and each style property with the design token
 it resolved through. The style observations text_color and row_gap include their
-presented value and literal or token origin, with the token's design place."""
+presented value and literal or token origin, with the token's design place. With no target, read the selected node."""
 handler = "exact_session::cli::inspect"
 hosts = ["web", "ios"]
 engine = true
-target = { name = "test-id", required = true, help = "The node's test id." }
+target = { name = "test-id", required = false, help = "The node's test id." }
 side_effects = []
 progress = "none"
 cancellation = "instant"
@@ -1220,16 +1270,16 @@ output = '''
 [[operation]]
 verb = "style"
 summary = "Print the value a style property has on a node."
-description = """The resolved value and source chain for any schema style property. Reading moves no checkpoint."""
+description = """The resolved value and source chain for any schema style property. Reading moves no checkpoint. Use --property with no target to read the selected node."""
 handler = "exact_session::cli::style"
 hosts = ["web", "ios"]
 engine = true
-target = { name = "test-id", required = true, help = "The node's test id." }
+target = { name = "test-id", required = false, help = "The node's test id." }
 args = [{ name = "property", type = "string", required = true, help = "A schema style property.", positional = true }]
 side_effects = []
 progress = "none"
 cancellation = "instant"
-refusals = ["session.no-app", "session.not-running", "session.no-target"]
+refusals = ["session.no-app", "session.not-running", "session.no-target", "session.refused"]
 refused = '{ "type": "object", "description": "Refused once the session answered: the checkpoint it stands at.", "additionalProperties": false, "required": ["checkpoint"], "properties": { "checkpoint": { "type": "string" } } }'
 output = '''
 {

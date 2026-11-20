@@ -116,33 +116,40 @@ fn text(trace: &StyleTrace, app: &Path) -> Result<String, String> {
     }
     Ok(out)
 }
+pub(super) fn read_trace(
+    host: Option<&str>,
+    client: &Client,
+    subject: &selection::Subject,
+    property: &str,
+) -> Result<StyleTrace, Diagnostic> {
+    match host {
+        None => ask(
+            client,
+            Op::StyleTrace {
+                target: subject.address.clone(),
+                property: property.into(),
+            },
+            pick!(Answer::StyleTrace, t => t),
+        )?
+        .map_err(|error| explained(ids::SESSION_NO_TARGET, error)),
+        Some(host) => match on(client, host, subject.host_read(Some(property)))? {
+            Hosted::StyleTrace(trace) => Ok(trace),
+            answer => Err(other(answer)),
+        },
+    }
+}
+
 pub fn read(request: &Request, why: bool) -> Outcome {
     run(request, |r, client| {
         let property = request.string("property").unwrap_or_default().to_string();
         exact_style::style_property(&property).map_err(|e| explained(ids::SESSION_NO_TARGET, e))?;
-        let subject = target(r).to_string();
-        let trace = match r.host {
-            None => ask(
-                client,
-                Op::StyleTrace {
-                    target: subject.clone(),
-                    property: property.clone(),
-                },
-                pick!(Answer::StyleTrace, t=>t),
-            )?
-            .map_err(|e| explained(ids::SESSION_NO_TARGET, e))?,
-            Some(host) => match on(
-                client,
-                host,
-                Record::StyleTrace {
-                    test_id: subject.clone(),
-                    property: property.clone(),
-                },
-            )? {
-                Hosted::StyleTrace(trace) => trace,
-                answer => return Err(other(answer)),
-            },
+        let subject = if why {
+            selection::Subject::named(target(r))
+        } else {
+            selection::subject(r, client)?
         };
+        subject.check_source(&r.cwd)?;
+        let trace = read_trace(r.host, client, &subject, &property)?;
         let value = trace
             .first()
             .ok_or_else(|| internal("the style reader returned no record"))?
@@ -150,9 +157,9 @@ pub fn read(request: &Request, why: bool) -> Outcome {
             .clone();
         let text = text(&trace, &r.cwd).map_err(|e| explained(ids::SESSION_NO_TARGET, e))?;
         let result = if why {
-            json!({"checkpoint":client.checkpoint(),"session":session_name(r),"subject":subject,"text":text,"why":{"style":trace}})
+            json!({"checkpoint":client.checkpoint(),"session":session_name(r),"subject":subject.label,"text":text,"why":{"style":trace}})
         } else {
-            json!({"checkpoint":client.checkpoint(),"target":subject,"property":property,"value":value,"origin":trace[0].origin,"chain":trace})
+            json!({"checkpoint":client.checkpoint(),"target":subject.label,"property":property,"value":value,"origin":trace[0].origin,"chain":trace})
         };
         Ok(Outcome::new(result, text))
     })

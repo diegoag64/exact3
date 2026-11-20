@@ -46,6 +46,9 @@ impl Handles {
             }
             Op::Wait {
                 host: Some(host), ..
+            }
+            | Op::Selection {
+                host: Some(host), ..
             } => host,
             _ => return None,
         };

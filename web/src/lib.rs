@@ -612,6 +612,9 @@ fn prepare_inner(
     }
     digest.update(plan.encode());
     digest.update([u8::from(options.development)]);
+    if census.session_selection {
+        digest.update(b"exact-session-selection\0");
+    }
     digest.update(options.fragment.as_deref().unwrap_or("").as_bytes());
     let hash = format!("{:x}", digest.finalize());
     if comparing.is_some() {

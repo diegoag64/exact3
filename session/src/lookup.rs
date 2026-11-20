@@ -6,14 +6,25 @@ fn failure(why: impl Into<String>) -> Diagnostic {
     explained(ids::SESSION_REFUSED, why)
 }
 
-pub(super) fn site(r: &Request, client: &Client) -> Result<(String, Site), Diagnostic> {
+pub(super) fn site(
+    r: &Request,
+    client: &Client,
+    subject: &selection::Subject,
+) -> Result<(String, Site), Diagnostic> {
     match r.host {
-        Some(host) => match on(client, host, Record::Inspect(target(r).into()))? {
+        Some(host) => match on(client, host, subject.host_read(None))? {
             Hosted::Inspected { file, site } => Ok((file, site)),
             other => Err(super::other(other)),
         },
         None => {
-            let node = find(client, target(r))?;
+            let node = match r.target {
+                Some(_) => find(client, &subject.address)?,
+                None => subject
+                    .address
+                    .strip_prefix("node ")
+                    .and_then(|n| n.parse().ok())
+                    .ok_or_else(|| internal("selected node number is invalid"))?,
+            };
             let Answered::Site(site) = sync(client, Question::Site { node })? else {
                 return Err(internal("the node answered no site"));
             };
@@ -36,9 +47,10 @@ fn place(path: &str, range: [u32; 2], position: [u32; 4]) -> Value {
 /// follows the existing Inspect record in the other direction, without another host op.
 pub fn provenance(request: &Request) -> Outcome {
     run(request, |r, client| {
+        let subject = selection::subject(r, client)?;
+        subject.check_source(&r.cwd)?;
         let (nodes, table) = development(r)?;
-        let subject = target(r);
-        let mut parts = subject.rsplitn(3, ':');
+        let mut parts = subject.address.rsplitn(3, ':');
         let parsed = (|| {
             Some((
                 parts.next()?.parse::<u32>().ok()?,
@@ -49,7 +61,7 @@ pub fn provenance(request: &Request) -> Outcome {
         let nodes = match parsed {
             Some((col, line, file)) => table.nodes_at(file, line, col),
             None => {
-                let (file, site) = site(r, client)?;
+                let (file, site) = site(r, client, &subject)?;
                 (0..nodes)
                     .filter_map(|id| {
                         let at = table.get(0, id as u64)?;
@@ -61,7 +73,7 @@ pub fn provenance(request: &Request) -> Outcome {
         };
         if nodes.is_empty() {
             return Err(explained(ids::SESSION_NO_TARGET,
-                format!("`{subject}` produced no node; choose a declaration's source position or a rendered test id")));
+                format!("`{}` produced no node; choose a declaration's source position or a rendered test id", subject.label)));
         }
         let nodes: Vec<_> = nodes
             .into_iter()
@@ -69,7 +81,7 @@ pub fn provenance(request: &Request) -> Outcome {
             .collect();
         let text = serde_json::to_string_pretty(&nodes).expect("nodes serialize");
         Ok(Outcome::new(
-            json!({"checkpoint":client.checkpoint(),"subject":subject,"nodes":nodes}),
+            json!({"checkpoint":client.checkpoint(),"subject":subject.label,"nodes":nodes}),
             text,
         ))
     })
@@ -163,6 +175,7 @@ pub(super) fn inspection(
     client: &Client,
     file: &str,
     site: &Site,
+    subject: &selection::Subject,
 ) -> Result<(Value, Vec<Value>), Diagnostic> {
     let (plan, map) = contract::compile_path_mapped(&r.cwd.join("app.contract"))
         .map_err(|e| failure(e.to_string()))?;
@@ -200,29 +213,36 @@ pub(super) fn inspection(
         if !["text_color", "row_gap"].contains(&property) {
             continue;
         }
-        let test_id = target(r).to_string();
-        let value = match r.host {
-            Some(host) => match on(
-                client,
-                host,
-                Record::Style {
-                    test_id,
-                    property: property.into(),
+        let test_id = subject.address.clone();
+        let value = if r.target.is_none() {
+            style_reader::read_trace(r.host, client, subject, property)?
+                .into_iter()
+                .next()
+                .map(|row| row.value)
+        } else {
+            match r.host {
+                Some(host) => match on(
+                    client,
+                    host,
+                    Record::Style {
+                        test_id,
+                        property: property.into(),
+                    },
+                )? {
+                    Hosted::Style(value) => Ok(value),
+                    answer => return Err(other(answer)),
                 },
-            )? {
-                Hosted::Style(value) => Ok(value),
-                answer => return Err(other(answer)),
-            },
-            None => ask(
-                client,
-                Op::Style {
-                    test_id,
-                    property: property.into(),
-                },
-                pick!(Answer::Style,v=>v),
-            )?,
-        }
-        .map_err(failure)?;
+                None => ask(
+                    client,
+                    Op::Style {
+                        test_id,
+                        property: property.into(),
+                    },
+                    pick!(Answer::Style,v=>v),
+                )?,
+            }
+            .map_err(failure)?
+        };
         let origin = match site.tokens.iter().find(|(p, _)| p == property) {
             Some((_, name)) => {
                 let token = designs
