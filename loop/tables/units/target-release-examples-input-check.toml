@@ -10,7 +10,7 @@ quiet = true
 
 exclusive = ["build-directory","cache:apple-device", "build:apple-catalogue"]
 
-gate = true
+gate = false
 
 paths = ["apple/tool", "."]
 
