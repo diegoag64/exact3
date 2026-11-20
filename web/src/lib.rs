@@ -9,6 +9,7 @@ mod app_data;
 pub use app_data::rust_plan::{Entry as RustBakeEntry, Refusal as RustBakeRefusal};
 pub(crate) mod assets;
 pub(crate) mod bindings;
+pub mod build_record;
 pub(crate) mod census;
 pub(crate) mod commands;
 mod control;
@@ -67,7 +68,7 @@ pub fn usage(message: impl Into<String>) -> Envelope {
         Outcome::refused(vec![diagnostic::refusal(
             diagnostic::USAGE,
             message,
-            "Use build APP --out NEW_DIRECTORY [--dev] [--fragment ID] [--json]",
+            "Use build APP --out NEW_DIRECTORY [--dev] [--fragment ID] [--previous DIRECTORY] [--json]",
         )]),
         Receipt {
             tool: "exact-static-web".into(),
@@ -97,6 +98,7 @@ pub(crate) struct Prepared {
     closure: serde_json::Value,
     control_needs: BTreeMap<String, control::Needs>,
     warnings: Vec<Diagnostic>,
+    receipt: Option<build_record::Receipt>,
 }
 
 /// Run publication preparation, collecting its refusals without writing output.
@@ -105,30 +107,40 @@ pub fn check(options: &Build) -> Vec<Diagnostic> {
 }
 
 pub fn build(options: &Build) -> Envelope {
+    build_recorded(options, None)
+}
+
+pub fn build_recorded(
+    options: &Build,
+    recording: Option<&build_record::Recording<'_>>,
+) -> Envelope {
     let start = Instant::now();
-    let (outcome, hash, wasm) = match prepare(options) {
-        Ok(prepared) => match output::publish(&options.out, prepared.files) {
-            Ok(mut outcome) => {
-                outcome.result["closure"] = prepared.closure;
-                outcome.findings = prepared.warnings;
-                if !prepared.control_needs.is_empty() {
-                    outcome.result["control_needs"] = json!(prepared.control_needs);
+    let prepared = prepare_for(options, &mut census::Census::default(), recording);
+    let (outcome, hash, wasm) = match prepared {
+        Ok(prepared) => {
+            match output::publish_recorded(&options.out, prepared.files, prepared.receipt) {
+                Ok(mut outcome) => {
+                    outcome.result["closure"] = prepared.closure;
+                    outcome.findings = prepared.warnings;
+                    if !prepared.control_needs.is_empty() {
+                        outcome.result["control_needs"] = json!(prepared.control_needs);
+                    }
+                    if let Some(regions) = prepared.regions {
+                        outcome.result["regions"] = regions;
+                    }
+                    (
+                        outcome,
+                        Some(prepared.inputs_sha256),
+                        prepared.app_data_wasm_sha256,
+                    )
                 }
-                if let Some(regions) = prepared.regions {
-                    outcome.result["regions"] = regions;
-                }
-                (
-                    outcome,
+                Err(d) => (
+                    Outcome::refused(vec![*d]),
                     Some(prepared.inputs_sha256),
-                    prepared.app_data_wasm_sha256,
-                )
+                    None,
+                ),
             }
-            Err(d) => (
-                Outcome::refused(vec![*d]),
-                Some(prepared.inputs_sha256),
-                None,
-            ),
-        },
+        }
         Err(d) => (Outcome::refused(d), None, None),
     };
     let mut outcome = outcome;
@@ -176,7 +188,15 @@ pub(crate) fn prepare_recorded(
     options: &Build,
     census: &mut census::Census,
 ) -> Result<Prepared, Vec<Diagnostic>> {
-    let result = prepare_inner(options, census);
+    prepare_for(options, census, None)
+}
+
+fn prepare_for(
+    options: &Build,
+    census: &mut census::Census,
+    recording: Option<&build_record::Recording<'_>>,
+) -> Result<Prepared, Vec<Diagnostic>> {
+    let result = prepare_inner(options, census, recording);
     match (result, census.refusals.is_empty()) {
         (Ok(prepared), true) => Ok(prepared),
         (Err(d), true) => Err(vec![*d]),
@@ -214,6 +234,7 @@ fn compile_publication(
 fn prepare_inner(
     options: &Build,
     census: &mut census::Census,
+    recording: Option<&build_record::Recording<'_>>,
 ) -> Result<Prepared, Box<Diagnostic>> {
     census.development = options.development;
     census.fragment.clone_from(&options.fragment);
@@ -367,7 +388,7 @@ fn prepare_inner(
     census.plan(&plan);
     let mut digest = Sha256::new();
     digest.update(b"exact-static-web-v1\0");
-    for (name, bytes) in inputs {
+    for (name, bytes) in &inputs {
         digest.update((name.len() as u64).to_le_bytes());
         digest.update(name);
         digest.update((bytes.len() as u64).to_le_bytes());
@@ -381,6 +402,17 @@ fn prepare_inner(
     digest.update([u8::from(options.development)]);
     digest.update(options.fragment.as_deref().unwrap_or("").as_bytes());
     let hash = format!("{:x}", digest.finalize());
+    let receipt = recording
+        .map(|options| {
+            build_record::Receipt::new(
+                options,
+                &hash,
+                app.clone(),
+                inputs,
+                app_data_wasm_sha256.as_deref(),
+            )
+        })
+        .transpose()?;
     let exact_paths = match manifest.get("web_host") {
         None => false,
         Some(v) if v == "exact-path" => true,
@@ -715,6 +747,7 @@ fn prepare_inner(
             .collect(),
         files,
         inputs_sha256: hash,
+        receipt,
         app_data_wasm_sha256,
     })
 }

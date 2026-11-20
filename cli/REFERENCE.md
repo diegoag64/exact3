@@ -2362,10 +2362,10 @@ exact why: Explain a request, state, node, style or build target from its record
 
 Usage: exact why [host] <subject> [<property>]
 
-Explain requests, state, nodes and absent test ids from the record. A property reads the node's style origin chain. `<host>/publication` reads a web build's existing key, changed source range and step reuse. An unchanged open reports its reused key. Other builds have no session record yet. Reading neither builds nor moves a checkpoint.
+Read the causal record, or give a property for a node's style origin chain. `<host>/publication` reads a session build's key, source ranges and step reuse. `./output` or an absolute path reads a standalone receipt. Reads leave publications and checkpoints unchanged.
 
 Hosts: web, ios; or none, for the session's engine.
-Target: <subject>, required. A ticket, state path, test id, `node <n>` or `<host>/publication`.
+Target: <subject>, required. A ticket, state path, test id, `node <n>`, `<host>/publication` or `./output`.
 Arguments:
   <property>  optional. A style property to explain on this node.
 Global flags: --json, --strict, --help.
@@ -2401,8 +2401,6 @@ Its result, when it passes:
     }
   },
   "required": [
-    "checkpoint",
-    "session",
     "subject",
     "text",
     "why"

@@ -1307,11 +1307,11 @@ output = '''
 [[operation]]
 verb = "why"
 summary = "Explain a request, state, node, style or build target from its record."
-description = """Explain requests, state, nodes and absent test ids from the record. A property reads the node's style origin chain. `<host>/publication` reads a web build's existing key, changed source range and step reuse. An unchanged open reports its reused key. Other builds have no session record yet. Reading neither builds nor moves a checkpoint."""
-handler = "exact_session::cli::why"
+description = """Read the causal record, or give a property for a node's style origin chain. `<host>/publication` reads a session build's key, source ranges and step reuse. `./output` or an absolute path reads a standalone receipt. Reads leave publications and checkpoints unchanged."""
+handler = "crate::build_why::why"
 hosts = ["web", "ios"]
 engine = true
-target = { name = "subject", required = true, help = "A ticket, state path, test id, `node <n>` or `<host>/publication`." }
+target = { name = "subject", required = true, help = "A ticket, state path, test id, `node <n>`, `<host>/publication` or `./output`." }
 args = [{name="property",type="string",required=false,positional=true,help="A style property to explain on this node."}]
 side_effects = []
 progress = "none"
@@ -1322,7 +1322,7 @@ output = '''
 {
   "type": "object",
   "additionalProperties": false,
-  "required": ["checkpoint", "session", "subject", "text", "why"],
+  "required": ["subject", "text", "why"],
   "properties": {
     "checkpoint": { "type": "string", "description": "`<turns>.<digest>`: what `exact reopen` takes." },
     "session": { "type": "string" },

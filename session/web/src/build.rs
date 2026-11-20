@@ -42,43 +42,6 @@ pub(super) fn reused(record: &mut BuildRecord) {
     record.previous_key = Some(record.key.clone());
     record.steps = vec![step("publication", BuildStatus::Reused, vec![])];
 }
-/// The source bytes already held by the host delimit the changed old range.
-pub(super) fn changed(file: &str, before: &str, after: &str) -> Option<BuildInput> {
-    if before == after {
-        return None;
-    }
-    let mut left = before
-        .bytes()
-        .zip(after.bytes())
-        .take_while(|(a, b)| a == b)
-        .count();
-    while !before.is_char_boundary(left) || !after.is_char_boundary(left) {
-        left -= 1;
-    }
-    let suffix = before[left..]
-        .bytes()
-        .rev()
-        .zip(after[left..].bytes().rev())
-        .take_while(|(a, b)| a == b)
-        .count();
-    let mut right = before.len() - suffix;
-    while !before.is_char_boundary(right) {
-        right += 1;
-    }
-    let position = |at: usize| {
-        let text = &before[..at];
-        let line = text.bytes().filter(|b| *b == b'\n').count() as u32 + 1;
-        let col = text.rsplit('\n').next().unwrap().len() as u32 + 1;
-        [line, col]
-    };
-    let [line, col] = position(left);
-    let [end_line, end_col] = position(right);
-    Some(BuildInput {
-        file: file.into(),
-        range: Some([line, col, end_line, end_col]),
-    })
-}
-
 #[cfg(test)]
 #[path = "build_tests.rs"]
 mod tests;

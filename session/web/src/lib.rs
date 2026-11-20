@@ -161,7 +161,7 @@ impl Web {
             let (text, table) = self.design.prepare(name, value)?;
             publication = Some((
                 build::key(&table["inputs_sha256"])?,
-                build::changed("app.forma", &self.current_design, &text),
+                exact_session_host::BuildInput::changed("app.forma", &self.current_design, &text),
             ));
             wire["set_token"]["publication"] = table;
             design = Some(text);
@@ -177,7 +177,11 @@ impl Web {
             let table = self.design.prepare_source(&text)?;
             publication = Some((
                 build::key(&table["inputs_sha256"])?,
-                build::changed("app.contract", self.design.source(), &text),
+                exact_session_host::BuildInput::changed(
+                    "app.contract",
+                    self.design.source(),
+                    &text,
+                ),
             ));
             wire["set_style"]["publication"] = table;
             source = Some(text);

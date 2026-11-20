@@ -194,6 +194,9 @@ fn cli_selection(web: bool) {
                 let trace = &named["result"]["why"]["style"];
                 accepts(trace, lines[revision], reason, revision)
                     .unwrap_or_else(|e| panic!("{id}/{revision}: {e}: {named}"));
+                if web && reason == "mode" {
+                    assert_eq!(trace[0]["value"], ["4px", "8px"][revision], "{named}");
+                }
                 eprintln!("WHY {id}/{revision}: {}", named["result"]["text"]);
                 let n = trace[0]["node"].as_u64().unwrap();
                 for number in [n.to_string(), format!("node {n}")] {
@@ -219,6 +222,67 @@ fn selected_declarations_reach_cli_by_id_and_number() {
 #[ignore = "real browser selection acceptance runs hourly"]
 fn hourly_selected_declarations_reach_web_by_id_and_number() {
     cli_selection(true);
+    let scratch = support::Scratch::new("selection-release");
+    let mut sites = Vec::new();
+    for (state, value) in [("false", "4px"), ("true", "8px")] {
+        let app = scratch.0.join(state);
+        fixture(&app);
+        if state == "true" {
+            let path = app.join("app.contract");
+            let source = std::fs::read_to_string(&path).unwrap();
+            assert_eq!(source.matches("state on = false").count(), 1);
+            std::fs::write(
+                path,
+                source.replacen("state on = false", "state on = true", 1),
+            )
+            .unwrap();
+        }
+        let out = scratch.0.join(format!("{state}-site"));
+        let build = std::process::Command::new(support::exact_binary())
+            .args(["--static-web", "build"])
+            .arg(&app)
+            .arg("--out")
+            .arg(&out)
+            .output()
+            .unwrap();
+        assert!(build.status.success(), "{build:?}");
+        sites.push((out.join("index.html"), value));
+    }
+
+    let probe = std::process::Command::new("bun")
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(".."))
+        .args(["-e", r#"
+            import { pathToFileURL } from 'node:url';
+            import { suiteBrowser } from './tools/browser/launch.mjs';
+            const [compact, roomy] = process.argv.slice(-2).map(p => pathToFileURL(p).href);
+            const { browser, newPage } = await suiteBrowser('chromium', { timeout: 10000 });
+            try {
+              const cold = await newPage({ javaScriptEnabled: false });
+              const live = await newPage();
+              for (const page of [cold, live]) page.setDefaultTimeout(10000);
+              const gap = page => page.getByTestId('mode').evaluate(node => getComputedStyle(node).rowGap);
+              await cold.goto(compact);
+              await live.goto(compact);
+              const values = [await gap(cold), await gap(live)];
+              const flip = live.getByTestId('flip');
+              await flip.click();
+              await cold.goto(roomy);
+              values.push(await gap(cold), await gap(live));
+              await flip.click();
+              values.push(await gap(live));
+              console.log(JSON.stringify(values));
+            } finally {
+              await browser.close();
+            }
+        "#])
+        .args(sites.iter().map(|(file, _)| file))
+        .output()
+        .unwrap();
+    assert!(probe.status.success(), "{probe:?}");
+    let values: Vec<String> = serde_json::from_slice(&probe.stdout).unwrap();
+    let (compact, roomy) = (sites[0].1, sites[1].1);
+    assert_eq!(values, [compact, compact, roomy, roomy, compact]);
+    println!("release mode gaps {values:?}");
 }
 
 #[test]

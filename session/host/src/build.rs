@@ -67,6 +67,44 @@ pub struct BuildInput {
     /// Absent when the edit has no old range.
     pub range: Option<[u32; 4]>,
 }
+impl BuildInput {
+    /// Delimit the changed old source range using the bytes held at acceptance.
+    pub fn changed(file: &str, before: &str, after: &str) -> Option<Self> {
+        if before == after {
+            return None;
+        }
+        let mut left = before
+            .bytes()
+            .zip(after.bytes())
+            .take_while(|(a, b)| a == b)
+            .count();
+        while !before.is_char_boundary(left) || !after.is_char_boundary(left) {
+            left -= 1;
+        }
+        let suffix = before[left..]
+            .bytes()
+            .rev()
+            .zip(after[left..].bytes().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let mut right = before.len() - suffix;
+        while !before.is_char_boundary(right) {
+            right += 1;
+        }
+        let position = |at: usize| {
+            let text = &before[..at];
+            let line = text.bytes().filter(|b| *b == b'\n').count() as u32 + 1;
+            let col = text.rsplit('\n').next().unwrap().len() as u32 + 1;
+            [line, col]
+        };
+        let [line, col] = position(left);
+        let [end_line, end_col] = position(right);
+        Some(Self {
+            file: file.into(),
+            range: Some([line, col, end_line, end_col]),
+        })
+    }
+}
 impl Display for BuildInput {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         write!(f, "input {}", self.file)?;

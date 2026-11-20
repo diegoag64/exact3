@@ -1379,6 +1379,7 @@ dependencies = [
  "exact-route",
  "exact-runner",
  "exact-scene",
+ "exact-session-host",
  "exact-style",
  "serde",
  "serde_json",

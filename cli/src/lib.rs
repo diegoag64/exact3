@@ -6,6 +6,7 @@
 //! names. Help, schemas and the reference page are rendered from those rows.
 //! Every command returns one [`exact_op::Envelope`].
 
+pub mod build_why;
 pub mod help;
 pub mod parse;
 pub mod reference;

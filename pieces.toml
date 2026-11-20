@@ -311,6 +311,7 @@ grow = [
   [16, "Use the cold entry’s selected writers to keep a disabled timer out of documents that cannot arm it."],
   [-4, "Keep the fragment operand analysis with its only route caller."],
   [10, "Format the cold handoff and timer proof at the pinned Rust edition."],
+  [231, "Record standalone publication inputs, compare the previous accepted inputs and commit a sibling receipt."],
   [498, "Select and fold known Rust app-data answers through the optional evaluator, bind their Wasm digest, and share first-frame validation with the source-free runner."],
   [78, "Release cold press handlers at handoff and collect pressable reader and element links while projecting the document."],
   [536, "Lower primary pointer comparisons to first-paint CSS and select a coalesced subscription for executable reads. The web piece has 18975 counted source lines."],
@@ -318,6 +319,8 @@ grow = [
   [15, "Select the routed session by document and retain its view for a press to an unfetched route."],
   [76, "Keep total scalar derives on the leaf update using admitted formatter digits and bounded literal range operands and writes."],
   [55, "Find which cold timer gates can arm from reachable writers and treat request queries as unknown."],
+  [4, "Initialize the shared build record's optional publication details and step reason in standalone web bakes on desktop."],
+  [21, "Carry the Rust app-data module digest through recorded publication and name it when it changes."],
 ]
 
 [[piece]]
@@ -341,6 +344,7 @@ grow = [
   [23, "Dispatch the signed directory-origin update and report the proposed or accepted toolchain."],
   [13, "Report uncertainty after a sync error and preserve the exact toolchain refusal in the envelope."],
   [2, "Name the command's own app to the part fetch, for a bootstrap that names none."],
+  [87, "Address standalone build records by output directory and identify their toolchain and previous publication."],
   [19, "Report a verified old head as a distinct check finding while retaining the update result."],
 ]
 # +29: table-driven board commands and shared carrier registration; measured below the +220 budget.
@@ -664,6 +668,7 @@ grow = [
   [9, "Both host journals use the same acceptance rule for opens and replies."],
   [14, "A typed state read carries the schema fingerprint alongside its paths."],
   [24, "Bound host replies before the stream reader copies them."],
+  [37, "Share the changed old source range with standalone publication records."],
   [41, "Build records carry optional publication details and step reasons on the carrier side of the device listener boundary."],
   [24, "Carry separate open, reinstall, and live plan observations beside the build decisions"],
   [8, "Report the edit preimage, flag selections, and the applied revision of an in-place plan replacement."],
@@ -1170,6 +1175,7 @@ grow = [
   [122, "The carrier retains its publication receipt and accepted edit ranges, and reports page reuse; six existing spare lines cover the rest of the 128-line change"],
   [-2, "Reuse the shared bounded reply reader."],
   [54, "Check whether the present DOM target accepts the requested input and return named refusals before dispatch."],
+  [-31, "Move source-range delimiting to the shared build-record type."],
   [3, "Declare the optional publication details and step reasons unused by web receipts."],
 ]
 # +29: shared launch entry and revisions of the page's held source and design.

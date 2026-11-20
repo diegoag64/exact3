@@ -9,11 +9,13 @@ fn changed_ranges_cover_replacements_insertions_deletions_and_unicode() {
         ("a\nb", "a\nx\nb", [2, 1, 2, 1]),
     ] {
         assert_eq!(
-            changed("app.contract", before, after).unwrap().range,
+            BuildInput::changed("app.contract", before, after)
+                .unwrap()
+                .range,
             Some(range)
         );
     }
-    assert_eq!(changed("app.contract", "same", "same"), None);
+    assert_eq!(BuildInput::changed("app.contract", "same", "same"), None);
 }
 #[test]
 fn seeded_wrong_input_is_refused_by_the_build_acceptance() {
@@ -21,7 +23,7 @@ fn seeded_wrong_input_is_refused_by_the_build_acceptance() {
     edited(
         &mut record,
         "b".repeat(64),
-        changed("app.contract", "opacity=0.4", "opacity=0.6"),
+        BuildInput::changed("app.contract", "opacity=0.4", "opacity=0.6"),
     );
     let accepts = |r: &BuildRecord| {
         r.steps[0]

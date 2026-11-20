@@ -8,7 +8,16 @@ pub fn main() {
     let (args, mut envelope) = match given {
         Ok(args) => {
             let envelope = match parse(&args) {
-                Ok(options) => exact_static_web::build(&options),
+                Ok(options) => match exact_cli::build_why::revision() {
+                    Ok(revision) => exact_static_web::build_recorded(
+                        &options.build,
+                        Some(&exact_static_web::build_record::Recording {
+                            toolchain: &revision,
+                            previous: options.previous.as_deref(),
+                        }),
+                    ),
+                    Err(message) => exact_static_web::usage(message),
+                },
                 Err(message) => exact_static_web::usage(message),
             };
             (args, envelope)
@@ -36,7 +45,12 @@ pub fn main() {
     std::process::exit(envelope.exit_code);
 }
 
-pub(super) fn parse(args: &[String]) -> Result<exact_static_web::Build, String> {
+pub(super) struct Options {
+    build: exact_static_web::Build,
+    previous: Option<PathBuf>,
+}
+
+pub(super) fn parse(args: &[String]) -> Result<Options, String> {
     if args.first().map(String::as_str) != Some("build") {
         return Err("Expected build APP --out DIRECTORY".into());
     }
@@ -46,6 +60,7 @@ pub(super) fn parse(args: &[String]) -> Result<exact_static_web::Build, String> 
         .ok_or("Expected an app directory")?;
     let mut out = None;
     let mut fragment = None;
+    let mut previous = None;
     let mut development = false;
     let mut json = false;
     let mut i = 2;
@@ -53,16 +68,16 @@ pub(super) fn parse(args: &[String]) -> Result<exact_static_web::Build, String> 
         match args[i].as_str() {
             "--dev" if !development => development = true,
             "--json" if !json => json = true,
-            flag @ ("--out" | "--fragment") => {
+            flag @ ("--out" | "--fragment" | "--previous") => {
                 i += 1;
                 let value = args
                     .get(i)
                     .filter(|s| !s.starts_with('-'))
                     .ok_or_else(|| format!("{flag} needs a value"))?;
-                let slot = if flag == "--out" {
-                    &mut out
-                } else {
-                    &mut fragment
+                let slot = match flag {
+                    "--out" => &mut out,
+                    "--fragment" => &mut fragment,
+                    _ => &mut previous,
                 };
                 if slot.replace(value.clone()).is_some() {
                     return Err(format!("{flag} is repeated"));
@@ -72,10 +87,13 @@ pub(super) fn parse(args: &[String]) -> Result<exact_static_web::Build, String> 
         }
         i += 1;
     }
-    Ok(exact_static_web::Build {
-        app: PathBuf::from(app),
-        out: PathBuf::from(out.ok_or("Expected --out DIRECTORY")?),
-        development,
-        fragment,
+    Ok(Options {
+        build: exact_static_web::Build {
+            app: PathBuf::from(app),
+            out: PathBuf::from(out.ok_or("Expected --out DIRECTORY")?),
+            development,
+            fragment,
+        },
+        previous: previous.map(PathBuf::from),
     })
 }

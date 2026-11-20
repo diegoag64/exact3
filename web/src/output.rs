@@ -29,9 +29,18 @@ pub(crate) fn open_document(title: &str, lang: &str, page: &Page, styles: (&str,
     format!("<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\"><title>{}</title><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><link rel=\"icon\" href=\"data:,\">{order}<style>{css}body{{margin:0;font:1rem system-ui,sans-serif}}</style>{description}</head><body{mode}>{}", escape(lang), escape(title), page.html)
 }
 
+#[cfg(test)]
 pub(crate) fn publish(
     out: &Path,
     files: BTreeMap<String, Vec<u8>>,
+) -> Result<Outcome, Box<Diagnostic>> {
+    publish_recorded(out, files, None)
+}
+
+pub(crate) fn publish_recorded(
+    out: &Path,
+    files: BTreeMap<String, Vec<u8>>,
+    receipt: Option<crate::build_record::Receipt>,
 ) -> Result<Outcome, Box<Diagnostic>> {
     if out.exists() {
         return Err(refusal(
@@ -98,6 +107,7 @@ pub(crate) fn publish(
             });
             measured.push(json!({"file":name, "raw":bytes.len(), "brotli":brotli}));
         }
+        let mut receipt = receipt.map(|r| r.stage(out, &stage)).transpose()?;
         std::fs::rename(&stage, out).map_err(|e| {
             refusal(
                 IO,
@@ -105,6 +115,9 @@ pub(crate) fn publish(
                 "Choose a new output destination in a writable parent and retry",
             )
         })?;
+        if let Some(receipt) = &mut receipt {
+            receipt.disable_cleanup(true);
+        }
         let mut outcome = Outcome::new(
             json!({"files":measured}),
             format!("Built {} files", files.len()),
