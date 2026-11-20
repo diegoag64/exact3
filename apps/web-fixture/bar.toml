@@ -592,3 +592,135 @@ cause = "Chrome refuses the intentional HTTP 404 with HTTPStatusNotOK and Browsi
 [region_delivery]
 policy = "content-named code fetched with navigation; no idle or intent preload; the initial handoff fetches source, destination and continuation in parallel; subsequent new routes fetch one chunk; visited routes fetch none"
 cart = "literal transient root state; one accepted in-memory handoff; reload initializes zero; no storage or app state in history"
+
+[journey_record]
+fixture = "turn-journey"
+date = "2026-11-20T03:11:50.716Z"
+browser = "Chrome/156.0.8078.4"
+os = "Ubuntu 24.04.4 LTS"
+machine_class = "linux x64, AMD EPYC 9454 48-Core Processor"
+profile = "mobile_lab"
+samples_per_publication_and_size = 5
+retained_sizes = [0, 64, 256, 1024]
+page_size = 32
+presentation_limit_ms = 200
+count_order = ["scheduling", "invalidation", "derives", "bindings", "writes", "rows", "copies", "generated"]
+turns_per_input = 1
+repeated_derives = 0
+unchanged_bindings = 0
+awaited = []
+script_ms = "Application FunctionCall trace slices in the event window with nested time counted once."
+presented_ms = "Event Timing for the trusted keydown or click matched to the asserted visible outcome."
+counting = "V8 coverage and call probes in a separate journey. Each recorded count vector agrees in all five samples."
+
+[[journey_reading]]
+publication = "release"
+retained = 0
+"shown-type" = { counts = [21, 120, 1, 2, 3, 0, 0, 0], script_ms = { median = 1.408, spread = 1.236, samples = [2.185, 1.832, 1.334, 0.949, 1.408] }, presented_ms = { median = 17.187, spread = 0.938, samples = [17.187, 17.882, 16.968, 17.151, 17.906] } }
+"shown-add" = { counts = [17, 109, 0, 1, 3, 0, 0, 0], script_ms = { median = 1.138, spread = 0.297, samples = [1.138, 1.303, 1.352, 1.055, 1.101] }, presented_ms = { median = 12.991, spread = 1.633, samples = [14.098, 12.991, 12.71, 14.247, 12.614] } }
+"tab-away" = { counts = [29, 171, 0, 2, 12, 0, 0, 0], script_ms = { median = 3.994, spread = 0.761, samples = [4.112, 4.545, 3.784, 3.992, 3.994] }, presented_ms = { median = 17.056, spread = 2.875, samples = [18.163, 16.229, 17.056, 16.994, 19.104] } }
+"covered-type" = { counts = [21, 111, 1, 2, 3, 0, 0, 0], script_ms = { median = 0.972, spread = 0.851, samples = [0.947, 1.782, 1.418, 0.931, 0.972] }, presented_ms = { median = 16.693, spread = 1.231, samples = [17.774, 17.211, 16.622, 16.693, 16.543] } }
+"covered-add" = { counts = [17, 103, 0, 1, 3, 0, 0, 0], script_ms = { median = 0.702, spread = 0.535, samples = [0.702, 0.643, 1.03, 0.495, 1.007] }, presented_ms = { median = 14.077, spread = 2.815, samples = [14.509, 13.952, 14.077, 11.694, 14.475] } }
+"return" = { counts = [28, 180, 0, 2, 7, 0, 0, 0], script_ms = { median = 2.691, spread = 0.890, samples = [3.12, 2.586, 2.75, 2.691, 2.23] }, presented_ms = { median = 15.089, spread = 1.419, samples = [15.784, 14.701, 14.365, 15.089, 15.389] } }
+"page" = { counts = [328, 1093, 1, 129, 551, 128, 0, 32], script_ms = { median = 9.171, spread = 1.179, samples = [9.203, 9.564, 9.171, 8.385, 8.659] }, presented_ms = { median = 21.468, spread = 2.833, samples = [21.899, 22.828, 20.922, 21.468, 19.995] } }
+
+[[journey_reading]]
+publication = "release"
+retained = 64
+"shown-type" = { counts = [21, 111, 1, 2, 3, 0, 0, 0], script_ms = { median = 0.873, spread = 1.076, samples = [1.299, 0.223, 0.873, 0.788, 1.299] }, presented_ms = { median = 17.958, spread = 1.724, samples = [19.182, 17.665, 17.958, 18.207, 17.458] } }
+"shown-add" = { counts = [17, 103, 0, 1, 3, 0, 0, 0], script_ms = { median = 0.516, spread = 0.705, samples = [0.971, 0.266, 0.55, 0.419, 0.516] }, presented_ms = { median = 14.676, spread = 2.218, samples = [13.538, 15.756, 15.34, 13.989, 14.676] } }
+"tab-away" = { counts = [29, 187, 0, 2, 7, 0, 0, 0], script_ms = { median = 4.829, spread = 0.618, samples = [5.13, 4.967, 4.738, 4.829, 4.512] }, presented_ms = { median = 14.679, spread = 0.862, samples = [15.123, 14.405, 14.679, 15.262, 14.4] } }
+"covered-type" = { counts = [21, 111, 1, 2, 3, 0, 0, 0], script_ms = { median = 0.800, spread = 0.807, samples = [1.149, 0.8, 1.362, 0.588, 0.555] }, presented_ms = { median = 17.200, spread = 11.517, samples = [17.962, 17.04, 6.547, 18.064, 17.2] } }
+"covered-add" = { counts = [17, 103, 0, 1, 3, 0, 0, 0], script_ms = { median = 0.680, spread = 0.175, samples = [0.757, 0.647, 0.68, 0.739, 0.582] }, presented_ms = { median = 14.560, spread = 1.664, samples = [13.921, 14.667, 14.77, 13.106, 14.56] } }
+"return" = { counts = [28, 177, 0, 2, 7, 0, 0, 0], script_ms = { median = 4.176, spread = 0.702, samples = [4.373, 4.109, 4.517, 4.176, 3.815] }, presented_ms = { median = 16.986, spread = 1.390, samples = [16.909, 17.146, 15.756, 16.986, 17.106] } }
+"quantity" = { counts = [294, 2592, 0, 32, 36, 128, 0, 0], script_ms = { median = 4.428, spread = 0.792, samples = [4.957, 4.428, 4.165, 4.431, 4.183] }, presented_ms = { median = 19.362, spread = 1.288, samples = [19.362, 18.873, 20.161, 19.147, 19.7] } }
+"page" = { counts = [328, 1519, 1, 129, 583, 160, 0, 0], script_ms = { median = 7.359, spread = 0.764, samples = [6.938, 7.514, 7.558, 6.794, 7.359] }, presented_ms = { median = 16.779, spread = 1.462, samples = [16.989, 17.301, 16.19, 15.839, 16.779] } }
+"page-revisit" = { counts = [328, 1519, 1, 129, 583, 160, 0, 0], script_ms = { median = 9.313, spread = 1.357, samples = [9.814, 9.313, 8.895, 8.457, 9.48] }, presented_ms = { median = 17.445, spread = 2.343, samples = [19.38, 17.445, 18.018, 17.346, 17.037] } }
+
+[[journey_reading]]
+publication = "release"
+retained = 256
+"shown-type" = { counts = [21, 111, 1, 2, 3, 0, 0, 0], script_ms = { median = 0.496, spread = 0.677, samples = [0.832, 0.155, 0.492, 0.496, 0.632] }, presented_ms = { median = 17.857, spread = 0.438, samples = [18.06, 18.028, 17.857, 17.701, 17.622] } }
+"shown-add" = { counts = [17, 103, 0, 1, 3, 0, 0, 0], script_ms = { median = 0.498, spread = 0.811, samples = [0.279, 0.723, 0.498, 0.135, 0.946] }, presented_ms = { median = 15.510, spread = 2.272, samples = [15.51, 15.135, 15.692, 16.205, 13.933] } }
+"tab-away" = { counts = [29, 187, 0, 2, 7, 0, 0, 0], script_ms = { median = 4.218, spread = 0.745, samples = [4.302, 4.218, 4.54, 3.795, 3.817] }, presented_ms = { median = 15.414, spread = 2.654, samples = [15.414, 15.666, 13.573, 15.266, 16.227] } }
+"covered-type" = { counts = [21, 111, 1, 2, 3, 0, 0, 0], script_ms = { median = 0.751, spread = 0.250, samples = [0.696, 0.73, 0.946, 0.751, 0.924] }, presented_ms = { median = 17.704, spread = 1.015, samples = [18.297, 17.282, 17.717, 17.357, 17.704] } }
+"covered-add" = { counts = [17, 103, 0, 1, 3, 0, 0, 0], script_ms = { median = 0.712, spread = 0.747, samples = [0.127, 0.831, 0.252, 0.712, 0.874] }, presented_ms = { median = 13.929, spread = 1.100, samples = [14.809, 14.006, 13.709, 13.929, 13.879] } }
+"return" = { counts = [28, 177, 0, 2, 7, 0, 0, 0], script_ms = { median = 4.312, spread = 2.766, samples = [3.592, 6.358, 3.931, 4.312, 4.678] }, presented_ms = { median = 16.639, spread = 2.268, samples = [16.997, 17.814, 16.487, 15.546, 16.639] } }
+"quantity" = { counts = [294, 2592, 0, 32, 36, 128, 0, 0], script_ms = { median = 3.276, spread = 2.884, samples = [4.001, 5.777, 3.264, 2.893, 3.276] }, presented_ms = { median = 18.996, spread = 2.061, samples = [18.996, 20.507, 19.637, 18.555, 18.446] } }
+"page" = { counts = [328, 1519, 1, 129, 583, 160, 0, 0], script_ms = { median = 5.427, spread = 4.975, samples = [5.427, 10.005, 5.427, 5.03, 5.512] }, presented_ms = { median = 17.243, spread = 6.311, samples = [17.243, 22.851, 16.54, 17.287, 17.047] } }
+"page-revisit" = { counts = [328, 1519, 1, 129, 583, 160, 0, 0], script_ms = { median = 6.318, spread = 4.085, samples = [6.41, 9.742, 6.239, 5.657, 6.318] }, presented_ms = { median = 16.232, spread = 2.356, samples = [16.217, 18.544, 16.385, 16.188, 16.232] } }
+
+[[journey_reading]]
+publication = "release"
+retained = 1024
+"shown-type" = { counts = [21, 111, 1, 2, 3, 0, 0, 0], script_ms = { median = 0.797, spread = 0.414, samples = [0.95, 0.809, 0.797, 0.777, 0.536] }, presented_ms = { median = 17.748, spread = 1.916, samples = [18.158, 19.402, 17.748, 17.486, 17.606] } }
+"shown-add" = { counts = [17, 103, 0, 1, 3, 0, 0, 0], script_ms = { median = 0.637, spread = 0.522, samples = [0.494, 0.812, 1.003, 0.637, 0.481] }, presented_ms = { median = 15.494, spread = 2.420, samples = [15.494, 13.301, 13.747, 15.58, 15.721] } }
+"tab-away" = { counts = [29, 187, 0, 2, 7, 0, 0, 0], script_ms = { median = 4.137, spread = 0.808, samples = [3.814, 4.514, 4.602, 3.794, 4.137] }, presented_ms = { median = 14.797, spread = 0.920, samples = [14.359, 14.879, 14.797, 14.08, 15] } }
+"covered-type" = { counts = [21, 111, 1, 2, 3, 0, 0, 0], script_ms = { median = 0.974, spread = 1.169, samples = [0.938, 0.974, 1.851, 0.682, 1.078] }, presented_ms = { median = 17.407, spread = 1.454, samples = [18.204, 17.392, 17.407, 16.75, 17.854] } }
+"covered-add" = { counts = [17, 103, 0, 1, 3, 0, 0, 0], script_ms = { median = 0.519, spread = 0.819, samples = [0.145, 0.964, 0.756, 0.519, 0.147] }, presented_ms = { median = 14.809, spread = 1.267, samples = [15.312, 14.045, 15.248, 14.809, 14.17] } }
+"return" = { counts = [28, 177, 0, 2, 7, 0, 0, 0], script_ms = { median = 3.729, spread = 1.517, samples = [3.729, 4.988, 4.035, 3.625, 3.471] }, presented_ms = { median = 16.720, spread = 1.260, samples = [16.72, 16.12, 17.01, 17.287, 16.027] } }
+"quantity" = { counts = [294, 2592, 0, 32, 36, 128, 0, 0], script_ms = { median = 3.849, spread = 0.853, samples = [3.849, 3.914, 3.575, 3.519, 4.372] }, presented_ms = { median = 19.430, spread = 1.567, samples = [19.955, 19.342, 19.757, 18.388, 19.43] } }
+"page" = { counts = [328, 1519, 1, 129, 583, 160, 0, 0], script_ms = { median = 5.108, spread = 1.258, samples = [5.609, 5.247, 4.965, 5.108, 4.351] }, presented_ms = { median = 16.919, spread = 1.520, samples = [16.919, 16.764, 17.452, 16.941, 15.932] } }
+"page-revisit" = { counts = [328, 1519, 1, 129, 583, 160, 0, 0], script_ms = { median = 5.140, spread = 1.007, samples = [5.14, 5.335, 5.641, 4.634, 4.904] }, presented_ms = { median = 16.878, spread = 1.137, samples = [16.602, 17.642, 16.505, 16.878, 17.07] } }
+
+[[journey_reading]]
+publication = "development"
+retained = 0
+"shown-type" = { counts = [21, 127, 1, 2, 3, 0, 0, 0], script_ms = { median = 2.603, spread = 1.170, samples = [2.603, 1.791, 2.961, 2.427, 2.832] }, presented_ms = { median = 17.559, spread = 1.579, samples = [17.559, 16.569, 17.394, 17.888, 18.148] } }
+"shown-add" = { counts = [17, 116, 0, 1, 3, 0, 0, 0], script_ms = { median = 1.242, spread = 0.701, samples = [1.3, 0.887, 1.258, 0.599, 1.242] }, presented_ms = { median = 12.966, spread = 0.612, samples = [12.781, 13.184, 12.818, 13.393, 12.966] } }
+"tab-away" = { counts = [28, 188, 0, 2, 7, 0, 0, 0], script_ms = { median = 4.343, spread = 0.379, samples = [4.416, 4.343, 4.115, 4.494, 4.3] }, presented_ms = { median = 16.977, spread = 1.688, samples = [16.165, 17.853, 17.429, 16.977, 16.773] } }
+"covered-type" = { counts = [21, 118, 1, 2, 3, 0, 0, 0], script_ms = { median = 1.135, spread = 0.981, samples = [2, 1.135, 1.019, 1.104, 1.192] }, presented_ms = { median = 17.168, spread = 1.634, samples = [17.746, 18.026, 16.771, 16.392, 17.168] } }
+"covered-add" = { counts = [17, 110, 0, 1, 3, 0, 0, 0], script_ms = { median = 1.200, spread = 0.635, samples = [1.07, 1.392, 0.787, 1.422, 1.2] }, presented_ms = { median = 14.124, spread = 1.271, samples = [13.867, 14.124, 15.138, 13.904, 14.236] } }
+"return" = { counts = [28, 188, 0, 2, 7, 0, 0, 0], script_ms = { median = 3.151, spread = 0.959, samples = [2.838, 3.797, 3.317, 3.134, 3.151] }, presented_ms = { median = 14.831, spread = 4.371, samples = [14.831, 15.306, 18.302, 14.177, 13.931] } }
+"page" = { counts = [328, 1101, 1, 129, 711, 128, 0, 32], script_ms = { median = 9.449, spread = 0.635, samples = [9.021, 9.449, 8.976, 9.611, 9.495] }, presented_ms = { median = 21.911, spread = 1.680, samples = [20.413, 21.463, 21.911, 22.093, 21.928] } }
+
+[[journey_reading]]
+publication = "development"
+retained = 64
+"shown-type" = { counts = [21, 118, 1, 2, 3, 0, 0, 0], script_ms = { median = 1.555, spread = 0.790, samples = [1.18, 1.555, 1.273, 1.87, 1.97] }, presented_ms = { median = 18.087, spread = 1.421, samples = [17.245, 18.087, 17.337, 18.485, 18.666] } }
+"shown-add" = { counts = [17, 110, 0, 1, 3, 0, 0, 0], script_ms = { median = 1.272, spread = 0.457, samples = [1.592, 1.456, 1.135, 1.178, 1.272] }, presented_ms = { median = 14.764, spread = 1.810, samples = [14.764, 14.112, 13.717, 15.527, 15.265] } }
+"tab-away" = { counts = [29, 196, 0, 2, 7, 0, 0, 0], script_ms = { median = 5.107, spread = 0.450, samples = [5.022, 5.406, 5.16, 4.956, 5.107] }, presented_ms = { median = 15.662, spread = 1.636, samples = [14.695, 16.331, 14.977, 16.01, 15.662] } }
+"covered-type" = { counts = [21, 118, 1, 2, 3, 0, 0, 0], script_ms = { median = 1.411, spread = 0.357, samples = [1.455, 1.411, 1.235, 1.29, 1.592] }, presented_ms = { median = 17.862, spread = 1.266, samples = [17.294, 17.862, 18.358, 17.092, 17.992] } }
+"covered-add" = { counts = [17, 110, 0, 1, 3, 0, 0, 0], script_ms = { median = 1.020, spread = 0.655, samples = [0.894, 1.549, 1.02, 1.421, 0.969] }, presented_ms = { median = 14.647, spread = 1.843, samples = [14.647, 15.335, 13.844, 14.633, 15.687] } }
+"return" = { counts = [28, 185, 0, 2, 7, 0, 0, 0], script_ms = { median = 4.667, spread = 0.600, samples = [4.417, 5.017, 4.588, 4.863, 4.667] }, presented_ms = { median = 16.415, spread = 1.955, samples = [16.415, 15.809, 15.901, 16.644, 17.764] } }
+"quantity" = { counts = [294, 2700, 0, 32, 36, 128, 0, 0], script_ms = { median = 5.852, spread = 1.012, samples = [5.852, 6.589, 5.623, 5.935, 5.577] }, presented_ms = { median = 19.416, spread = 0.644, samples = [19.416, 19.62, 19.052, 19.696, 19.309] } }
+"page" = { counts = [328, 1527, 1, 129, 743, 160, 0, 0], script_ms = { median = 9.954, spread = 2.113, samples = [9.123, 9.642, 11.236, 9.954, 9.957] }, presented_ms = { median = 18.697, spread = 2.398, samples = [19.3, 18.349, 20.747, 18.457, 18.697] } }
+"page-revisit" = { counts = [328, 1527, 1, 129, 743, 160, 0, 0], script_ms = { median = 7.994, spread = 1.433, samples = [7.994, 7.363, 7.57, 8.796, 8.325] }, presented_ms = { median = 17.683, spread = 0.904, samples = [17.683, 17.808, 16.904, 17.769, 17.171] } }
+
+[[journey_reading]]
+publication = "development"
+retained = 256
+"shown-type" = { counts = [21, 118, 1, 2, 3, 0, 0, 0], script_ms = { median = 1.272, spread = 1.170, samples = [1.272, 0.597, 1.767, 1.513, 1.016] }, presented_ms = { median = 17.983, spread = 2.882, samples = [17.578, 18.47, 17.983, 18.206, 15.588] } }
+"shown-add" = { counts = [17, 110, 0, 1, 3, 0, 0, 0], script_ms = { median = 1.074, spread = 0.446, samples = [0.779, 1.074, 1.082, 1.06, 1.225] }, presented_ms = { median = 15.477, spread = 1.228, samples = [15.477, 15.893, 15.687, 15.384, 14.665] } }
+"tab-away" = { counts = [29, 196, 0, 2, 7, 0, 0, 0], script_ms = { median = 4.415, spread = 1.263, samples = [4.101, 5.364, 5.038, 4.32, 4.415] }, presented_ms = { median = 15.694, spread = 1.710, samples = [16.031, 16.407, 14.697, 15.694, 15.237] } }
+"covered-type" = { counts = [21, 118, 1, 2, 3, 0, 0, 0], script_ms = { median = 0.858, spread = 1.271, samples = [0.805, 0.85, 2.076, 0.858, 1.508] }, presented_ms = { median = 17.306, spread = 1.625, samples = [17.306, 17.043, 18.668, 17.083, 17.638] } }
+"covered-add" = { counts = [17, 110, 0, 1, 3, 0, 0, 0], script_ms = { median = 1.063, spread = 0.419, samples = [1.172, 1.203, 0.784, 0.898, 1.063] }, presented_ms = { median = 13.733, spread = 0.951, samples = [13.533, 14.392, 13.733, 14.484, 13.717] } }
+"return" = { counts = [28, 185, 0, 2, 7, 0, 0, 0], script_ms = { median = 4.019, spread = 1.089, samples = [3.979, 3.747, 4.019, 4.836, 4.09] }, presented_ms = { median = 17.089, spread = 2.182, samples = [17.089, 17.269, 17.836, 16.619, 15.654] } }
+"quantity" = { counts = [294, 2700, 0, 32, 36, 128, 0, 0], script_ms = { median = 4.598, spread = 1.406, samples = [4.524, 4.491, 5.897, 4.832, 4.598] }, presented_ms = { median = 18.837, spread = 1.564, samples = [18.525, 19.426, 18.918, 17.862, 18.837] } }
+"page" = { counts = [328, 1527, 1, 129, 743, 160, 0, 0], script_ms = { median = 6.834, spread = 1.233, samples = [6.941, 6.699, 7.932, 6.834, 6.766] }, presented_ms = { median = 17.085, spread = 0.869, samples = [16.895, 17.61, 17.764, 17.085, 17.018] } }
+"page-revisit" = { counts = [328, 1527, 1, 129, 743, 160, 0, 0], script_ms = { median = 5.505, spread = 1.589, samples = [5.579, 5.505, 6.686, 5.378, 5.097] }, presented_ms = { median = 16.364, spread = 2.518, samples = [17.489, 15.141, 16.364, 16.313, 17.659] } }
+
+[[journey_reading]]
+publication = "development"
+retained = 1024
+"shown-type" = { counts = [21, 118, 1, 2, 3, 0, 0, 0], script_ms = { median = 0.833, spread = 0.289, samples = [0.833, 1.024, 1.033, 0.785, 0.744] }, presented_ms = { median = 18.127, spread = 1.168, samples = [17.609, 18.318, 17.15, 18.127, 18.281] } }
+"shown-add" = { counts = [17, 110, 0, 1, 3, 0, 0, 0], script_ms = { median = 0.890, spread = 0.636, samples = [0.774, 0.858, 1.41, 0.89, 1.132] }, presented_ms = { median = 15.426, spread = 1.922, samples = [15.731, 15.426, 16.424, 14.502, 15.362] } }
+"tab-away" = { counts = [29, 196, 0, 2, 7, 0, 0, 0], script_ms = { median = 4.508, spread = 1.239, samples = [4.196, 5.361, 4.79, 4.508, 4.122] }, presented_ms = { median = 15.509, spread = 2.723, samples = [16.029, 16.853, 14.13, 14.425, 15.509] } }
+"covered-type" = { counts = [21, 118, 1, 2, 3, 0, 0, 0], script_ms = { median = 1.497, spread = 0.968, samples = [1.337, 1.498, 2.037, 1.069, 1.497] }, presented_ms = { median = 17.291, spread = 1.082, samples = [17.124, 17.291, 18.058, 16.976, 17.71] } }
+"covered-add" = { counts = [17, 110, 0, 1, 3, 0, 0, 0], script_ms = { median = 1.198, spread = 0.736, samples = [1, 1.198, 1.519, 1.621, 0.885] }, presented_ms = { median = 13.906, spread = 1.511, samples = [13.216, 13.667, 13.906, 14.41, 14.727] } }
+"return" = { counts = [28, 185, 0, 2, 7, 0, 0, 0], script_ms = { median = 4.180, spread = 0.876, samples = [4.841, 4.18, 4.732, 4.06, 3.965] }, presented_ms = { median = 16.815, spread = 0.653, samples = [16.815, 16.541, 16.855, 17.194, 16.606] } }
+"quantity" = { counts = [294, 2700, 0, 32, 36, 128, 0, 0], script_ms = { median = 3.733, spread = 0.466, samples = [3.782, 3.853, 3.733, 3.413, 3.387] }, presented_ms = { median = 18.869, spread = 2.503, samples = [19.967, 18.07, 19.225, 17.464, 18.869] } }
+"page" = { counts = [328, 1527, 1, 129, 743, 160, 0, 0], script_ms = { median = 5.317, spread = 0.618, samples = [5.074, 5.25, 5.692, 5.523, 5.317] }, presented_ms = { median = 17.261, spread = 2.447, samples = [17.516, 17.013, 17.602, 17.261, 15.155] } }
+"page-revisit" = { counts = [328, 1527, 1, 129, 743, 160, 0, 0], script_ms = { median = 6.548, spread = 1.370, samples = [7.498, 6.785, 6.548, 6.128, 6.213] }, presented_ms = { median = 16.519, spread = 1.815, samples = [16.519, 17.624, 15.809, 17.097, 16.105] } }
+
+[[journey_growth]]
+publication = "release"
+inputs_per_sample = 31
+max_counts = [328, 1511, 1, 130, 584, 160, 992, 32]
+max_presented_ms = 39.334
+
+[[journey_growth]]
+publication = "development"
+inputs_per_sample = 31
+max_counts = [328, 1519, 1, 130, 744, 160, 992, 32]
+max_presented_ms = 38.144

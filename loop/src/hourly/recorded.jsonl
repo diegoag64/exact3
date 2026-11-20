@@ -400,3 +400,4 @@
 {"command":"cargo test -p exact-loop --lib tests::followup -- --skip an_awaited_red_row_is_listed_apart --skip declared_unavailable_exit_is_skipped --skip extraction_rows_accept_a_configured_path --skip interruption_during_the_first_of_three","seconds":0.898723,"build_seconds":0.1042755,"evidence":"apportioned"}
 {"command":"cargo test -p exact-engine-api --test completions -- --exact inventory::completion_inventory completion_matrix","seconds":0.52798,"build_seconds":1.8782166249999999,"evidence":"apportioned"}
 {"command":"cargo test -p exact-engine-api && env RUSTFLAGS='--cfg exact_canvas_draw' cargo test -p exact-engine-api --test completions","seconds":34.712,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"CARGO_INCREMENTAL=0 CHROME_NO_SANDBOX=1 bun test web/tests/turn-journey-browser.test.mjs","seconds":134.86,"build_seconds":0.0,"evidence":"apportioned"}
