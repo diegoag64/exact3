@@ -6,6 +6,11 @@ use std::time::Instant;
 struct WebBench(Driver);
 
 fn bench(defect: Defect) -> impl Fn(Files, Rc<Fill>) -> WebBench {
+    bench_at(defect, Options::default().level_bytes)
+}
+
+/// The bench with the newest level's target at `level_bytes`.
+fn bench_at(defect: Defect, level_bytes: u64) -> impl Fn(Files, Rc<Fill>) -> WebBench {
     move |disk, fill| {
         let host = TestHost {
             fill,
@@ -14,8 +19,8 @@ fn bench(defect: Defect) -> impl Fn(Files, Rc<Fill>) -> WebBench {
         let mut driver = directory(host, defect);
         driver.inner.options = Options {
             slice_bytes: 256 * 1024,
-            rewrite_floor: 1,
-            rewrite_ratio: NonZeroU64::MAX,
+            freeze_bytes: 1,
+            level_bytes,
             ..Options::default()
         };
         WebBench(driver)
@@ -38,11 +43,13 @@ impl Bench for WebBench {
     }
 
     fn phase(&self, store: &Self::Store) -> &'static str {
-        match (&store.retired, &store.rewrite) {
-            (Some(_), _) => "reclaim",
-            (None, Some(rewrite)) if rewrite.ready().is_some() => "publish",
-            (None, Some(_)) => "rewrite",
-            (None, None) => "freeze",
+        match (&store.retired, &store.rewrite, &store.merge) {
+            (Some(_), ..) => "reclaim",
+            (None, Some(rewrite), _) if rewrite.ready().is_some() => "publish",
+            (None, Some(_), Some(_)) => schedule::AHEAD,
+            (None, Some(_), None) => "rewrite",
+            (None, None, Some(_)) => schedule::MERGE,
+            (None, None, None) => "freeze",
         }
     }
 
@@ -164,4 +171,48 @@ fn seeded_full_disk_stores_are_refused() {
         assert_eq!(found, Finding { rule, op, call });
         println!("{rule}: {op} {call:?}");
     }
+}
+
+/// The schedule over a list of levels. With the newest level's target at 64 bytes the
+/// second run owes a merge into the first, a commit lands while that merge runs, and its
+/// flush goes ahead of the merge. Every mutating call of the merge and of the flush ahead
+/// of it is refused once for space, and every image is reopened with room and with none.
+#[test]
+fn a_disk_that_fills_during_a_flush_ahead_of_a_merge_loses_nothing_acknowledged() {
+    let make = bench_at(Defect::None, 64);
+    let report = full_disk(&make, schedule::QUICK, &mut |cut, image| {
+        reopen(&make, cut, image)
+    })
+    .unwrap();
+    let count = |op: &str, call: Call| {
+        let here = |point: &&(&str, Option<Call>, usize)| point.0 == op && point.1 == Some(call);
+        report.points.iter().filter(here).count()
+    };
+    let refused = [
+        count(schedule::AHEAD, Call::Write),
+        count(schedule::MERGE, Call::Write),
+        count(schedule::MERGE, Call::Flush),
+    ];
+    println!(
+        "full disk, a flush ahead of a merge: {} refusals, {} distinct images, {refused:?} in the flush's writes and the merge's writes and flushes",
+        report.points.len(),
+        report.distinct
+    );
+    assert!(refused.iter().all(|&points| points > 0) && report.points.len() >= 80);
+    // A merge that drops a delete above the oldest run is refused where the commit that
+    // lands beside it reads the store.
+    let seeded = bench_at(Defect::MergeDropsDelete, 64);
+    let found = full_disk(&seeded, schedule::QUICK, &mut |cut, image| {
+        reopen(&seeded, cut, image)
+    })
+    .unwrap_err();
+    let (rule, op) = (schedule::LEFT, "strict commit");
+    assert_eq!(
+        found,
+        Finding {
+            rule,
+            op,
+            call: None
+        }
+    );
 }

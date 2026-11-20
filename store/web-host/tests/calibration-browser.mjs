@@ -18,7 +18,8 @@ if (!await Bun.file(publication).exists()) throw Error('build the web profile of
 const replay = mode === 'replay' ? await Bun.file(join(directory, 'plan.json')).json() : null;
 const markers = openSync(join(directory, 'markers'), 'wx');
 const scripts = new Set(['/worker.mjs', '/session.mjs', '/file-layer.mjs',
-  '/tests/calibration-worker.mjs', '/tests/calibration-hooks.mjs', '/tests/calibration-page.mjs']);
+  '/tests/calibration-worker.mjs', '/tests/calibration-hooks.mjs', '/tests/calibration-page.mjs',
+  '/tests/pool-size.mjs']);
 const site = Bun.serve({hostname: '127.0.0.1', port: replay?.port ?? 0, async fetch(request) {
   const path = new URL(request.url).pathname;
   if (path === '/mark' && request.method === 'POST') {

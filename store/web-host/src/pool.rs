@@ -7,8 +7,9 @@ use exact_store_web::{Host, OpenFailure, Requests, WebDirectory, WebStore};
 use std::{cell::RefCell, path::Path, rc::Rc, vec::Vec};
 
 pub(crate) const UNIT: usize = 4096;
-/// Two logs, two runs and two files asked for ahead are held at once. Two more are the margin.
-pub(crate) const FILES: usize = 8;
+/// Two logs, four runs, the outputs of a flush and of a merge, and two files asked for
+/// ahead are held at once. Two more are the margin.
+pub(crate) const FILES: usize = 12;
 /// A write above this is issued as pieces that meet on unit boundaries.
 pub(crate) const PIECE: usize = 1 << 20;
 /// Raw files 0 and 1 are the manifest's slots. Pool file `i` is raw file `FIRST + i`.
@@ -43,6 +44,7 @@ pub(crate) enum Seed {
     Unclaimed,
     Unchecked,
     ExtraCall,
+    ReadsManifestsTwice,
     UnalignedPieces,
 }
 
@@ -295,7 +297,12 @@ impl<F: FileLayer> Pool<F> {
         steps: usize,
     ) -> Result<(WebStore<Self>, Result<bool, Refusal>), OpenFailure> {
         self.scan(files)?;
-        if let Some(first) = dir.bootstrap_file(Path::new(""))? {
+        // The manifests are read once: the worker holds both slots through the open.
+        let read = dir.read_manifests(Path::new(""))?;
+        if self.0.borrow().seeded(Seed::ReadsManifestsTwice) {
+            dir.read_manifests(Path::new(""))?;
+        }
+        if let Some(first) = read.first_log() {
             // A manifest that reserves a log above 2 is valid and names no file, so every
             // other numbered file is debris, taken back before the log is handed out. With
             // no manifest the reserved log is 2, and the store's open says what the files are.
@@ -312,7 +319,7 @@ impl<F: FileLayer> Pool<F> {
                     refusal => refusal,
                 })?;
         }
-        let mut store = dir.open_checked(Path::new(""), epoch)?;
+        let mut store = dir.open_read(Path::new(""), epoch, Some(read))?;
         let served = self.serve(true, &mut store, steps, |_| Ok(()));
         Ok((store, served))
     }

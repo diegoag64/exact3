@@ -61,7 +61,7 @@ pub(super) struct Reading {
 pub(super) fn written(shape: Shape, extent: u64, defect: Defect) -> (Driver, [u64; 4]) {
     let dir = Path::new("");
     let mut directory = directory(TestHost::default(), defect);
-    directory.inner.options.rewrite_floor = u64::MAX;
+    directory.inner.options = never_frozen();
     let mut store = directory.open(dir, 1).unwrap();
     let (mut entries, mut large) = (0, 0);
     // The closing flush takes the last unit, and the model disk holds 16 MiB a file.
@@ -271,10 +271,7 @@ fn commit_allocations(rows: u64, defect: Defect) -> Result<usize, &'static str> 
         .reserve(8 << 20);
     let directory = WebDirectory {
         defect,
-        options: Options {
-            rewrite_floor: u64::MAX,
-            ..Options::default()
-        },
+        options: never_frozen(),
         ..WebDirectory::new(volume.clone())
     };
     let mut store = directory.open(Path::new(""), 1).unwrap();

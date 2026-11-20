@@ -99,9 +99,14 @@ pub trait Bench {
     /// What the host says it will allow from now on.
     fn report(&self, allowance: u64);
     /// "freeze", "rewrite", "publish" or "reclaim" where the bench can tell, else "maintain".
+    /// A bench with levels answers `MERGE` while a merge between levels runs alone and
+    /// `AHEAD` while a flush runs ahead of one.
     fn phase(&self, store: &Self::Store) -> &'static str;
     fn frozen(&self, store: &Self::Store) -> bool;
 }
+
+pub const MERGE: &str = "merge";
+pub const AHEAD: &str = "flush ahead of a merge";
 
 pub type Make<'a, B> = &'a dyn Fn(Files, Rc<Fill>) -> B;
 
@@ -362,6 +367,11 @@ impl<B: Bench> Run<'_, B> {
                 } else {
                     self.commit(Durability::Relaxed, vec![cycle_put(9, 20)])?;
                 }
+                interleaved += 1;
+            } else if interleaved == 2 && self.bench.phase(self.store.as_ref().unwrap()) == MERGE {
+                // A commit lands while a merge between levels runs, where a bench has
+                // levels: its flush goes ahead of that merge.
+                self.commit(Durability::Strict, vec![cycle_put(12, 20)])?;
                 interleaved += 1;
             }
         }

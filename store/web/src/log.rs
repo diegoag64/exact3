@@ -89,12 +89,18 @@ pub(crate) fn framed_length(start: u64, bytes: usize) -> usize {
     bytes + CONTINUATION * bytes.saturating_sub(first).div_ceil(PAGE - CONTINUATION)
 }
 
+/// A batch's bytes as a record, and its entries: what an open replays of it.
+pub(crate) fn measure(batch: &Batch) -> (u64, u64) {
+    let entry = |(bytes, count), (key, value): (&[u8], Option<&[u8]>)| {
+        let length = ENTRY_HEADER + key.len() + value.map_or(0, <[u8]>::len);
+        (bytes + length as u64, count + 1)
+    };
+    batch.entries().fold((RECORD_OVERHEAD as u64, 0), entry)
+}
+
 pub(crate) fn encode(batch: &Batch, log: &Log, number: u64) -> (Vec<u8>, u32, u64) {
-    let length = batch
-        .entries()
-        .map(|(key, value)| ENTRY_HEADER + key.len() + value.map_or(0, <[u8]>::len))
-        .sum::<usize>();
-    let record_bytes = length + RECORD_OVERHEAD;
+    let record_bytes = measure(batch).0 as usize;
+    let length = record_bytes - RECORD_OVERHEAD;
     let mut record = Frame {
         bytes: Vec::with_capacity(framed_length(log.end, record_bytes)),
         left: (UNIT - log.end % UNIT) as usize,

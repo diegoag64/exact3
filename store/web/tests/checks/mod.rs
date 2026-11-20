@@ -8,6 +8,7 @@ mod full;
 mod full_schedule;
 mod jobs;
 mod law;
+mod levels;
 mod maintenance;
 mod open_law;
 mod reads;
@@ -99,6 +100,14 @@ pub(super) enum Defect {
     RangePastDelete,
     MergeDropsDelete,
     UnorderedList,
+    FreezeByRun,
+    FlushIntoSealed,
+    NeverMergesDown,
+    MergeBlocksFlush,
+    /// The logs are bounded by their extent alone, as before the replay bound.
+    ReplayByExtent,
+    /// A run's deletes never owe its merge down.
+    DeletesStay,
 }
 
 type Writers = Rc<RefCell<BTreeSet<Epoch>>>;
@@ -283,8 +292,8 @@ impl Driver {
         slots.retain(|&file, _| file <= 1);
         let mut snapshot = Files::from_image(slots);
         // The driver opens handles outside the store call, with independent call indices.
-        let latest = manifest::latest(&mut snapshot);
-        for number in [Some(0), Some(1), latest.ok().and_then(bootstrap)]
+        let first = manifest::latest(&mut snapshot).ok().map(Manifests);
+        for number in [Some(0), Some(1), first.and_then(|read| read.first_log())]
             .into_iter()
             .flatten()
         {
@@ -387,17 +396,56 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
             },
             _ => return false,
         };
-        let idle = self.rewrite.is_none() && self.retired.is_none() && self.stopped.is_none();
+        // A job leaves the runs of the other job in flight alone.
+        let (flush, merge) = (self.rewrite.as_ref(), self.merge.as_ref());
+        let free = match job.frozen {
+            true => flush.is_none() && merge.is_none_or(|merge| merge.job.from >= job.to),
+            false => merge.is_none() && flush.is_none_or(|flush| flush.job.to <= job.from),
+        };
+        let idle = free && self.retired.is_none() && self.stopped.is_none();
         if !idle || (job.frozen && self.log.end == format::UNIT) {
             return false;
         }
         self.plan = Some(job);
+        self.chosen = true;
         true
     }
 
     /// The numbers of the runs, newest first.
     pub(super) fn listed(&self) -> Vec<FileNumber> {
         self.runs.iter().map(|run| run.file.number).collect()
+    }
+}
+
+/// Options under which a store keeps one run at any size and refuses no commit as busy,
+/// for the laws of one run.
+fn one_run() -> Options {
+    Options {
+        level_bytes: u64::MAX,
+        backpressure_bytes: u64::MAX,
+        replay_bytes: u64::MAX,
+        replay_entries: u64::MAX,
+        ..Options::default()
+    }
+}
+
+/// These options with the logs bounded by their extent alone, for the checks of that
+/// bound: their logs hold more records than an open may be left to replay.
+fn by_extent(options: Options) -> Options {
+    Options {
+        replay_bytes: u64::MAX,
+        replay_entries: u64::MAX,
+        ..options
+    }
+}
+
+/// Options under which a log is never frozen for its length.
+fn never_frozen() -> Options {
+    Options {
+        freeze_bytes: u64::MAX,
+        freeze_entries: u64::MAX,
+        freeze_extent: u64::MAX,
+        ..one_run()
     }
 }
 

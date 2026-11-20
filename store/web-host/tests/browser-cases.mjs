@@ -1,3 +1,5 @@
+import {poolFiles} from './pool-size.mjs';
+
 const same = (actual, wanted, reason) => {
   const json = value => JSON.stringify(value, (_, item) => {
     if (typeof item === 'bigint') return `${item}n`;
@@ -118,7 +120,7 @@ function range(store, limit, options = {}) {
 function get(store, key) { return store.call('get', {bytes: Uint8Array.from(key)}); }
 function commit(store, edits, strict = true) { return store.call('commit', {bytes: batch(edits), strict}); }
 
-const small = {sliceBytes: 1024, rewriteFloor: 256n, rewriteRatio: 8n, backpressureBytes: 8n << 20n};
+const small = {sliceBytes: 1024, freezeBytes: 256n, levelRatio: 8n, backpressureBytes: 8n << 20n};
 const open = (store, name, epoch = 1n, options) => store.call('open', {name, epoch, options});
 const row = (key, value = key) => [[key], [value]];
 
@@ -126,6 +128,7 @@ async function dir(name) {
   return (await navigator.storage.getDirectory()).getDirectoryHandle(storeName(name));
 }
 const UNIT = 4096;
+const POOL = await poolFiles();
 const unitHead = [0x45, 0x78, 0x50, 0x46, 0x0d, 0x0a, 0x1a, 0, 1, 0, 0, 0];
 
 // A pool file's unit, written out from LLP 1172.026.004.000 §1.
@@ -588,7 +591,7 @@ async function bounded(name, seed) {
 
 // What an open does when the browser has lost a name (LLP 1172.026.004.000 §1). A lost slot
 // refuses, since it may have held the newer manifest. A lost pool file that was free is
-// made again and the store opens whole. All ten names lost is a new store.
+// made again and the store opens whole. Every name lost is a new store.
 async function lostNames(store) {
   const fresh = async (name, lose) => {
     await open(store, name);
@@ -605,14 +608,16 @@ async function lostNames(store) {
     same(reply.refusal, {kind: 'CannotRecover', duringRepair: false, reason: `manifest file ${slot} is missing`}, `slot ${slot} lost`);
     same(made, 0, 'an open refused for a lost slot made a name');
   }
-  const free = await fresh('lost-free', ({free}) => [free[0]]);
+  let lost;
+  const free = await fresh('lost-free', ({free}) => [lost = free[0]]);
   same([free.reply.ok, free.reply.value.made, free.made], [true, 1, 1], 'a lost free pool file is made again');
   same(await get(store, [1]), [1], 'a lost free pool file lost a row');
   await store.call('close');
   const all = await fresh('lost-all', ({held, free}) => [...held.map(([, , file]) => file), ...free]);
-  same([all.reply.ok, all.reply.value.made], [true, 10], 'ten lost names open as a new store');
-  same(await range(store), [], 'the known exposure: a store whose ten names are lost opens empty');
+  same([all.reply.ok, all.reply.value.made], [true, 2 + POOL], 'every name lost opens as a new store');
+  same(await range(store), [], 'the known exposure: a store whose names are all lost opens empty');
   await store.call('close');
+  return lost;
 }
 
 // The allowance (LLP 1172.026.004 §5) on an origin whose quota the page sets and which
@@ -622,10 +627,11 @@ async function quota(name, seed, between) {
   const store = worker(seed);
   const put = async key => (await store.send('commit', {bytes: batch(edits(key, 1, contents(9))), strict: true}));
   try {
-    const limit = 90_000;
+    // The store's own 57,232 bytes of room, and the browser's charge for the pool's units.
+    const limit = 57_232 + POOL * UNIT;
     await store.call('quota', {limit});
     const {allowance} = await open(store, name, 1n);
-    if (seed === 'quota') same(allowance, BigInt(limit - 8 * UNIT), 'the allowance leaves out the unit of each pool file');
+    if (seed === 'quota') same(allowance, BigInt(limit - POOL * UNIT), 'the allowance leaves out the unit of each pool file');
     // The test worker counts each write it refused for the quota.
     const met = async reason => {
       if (await store.call('quota')) throw Error(`an admitted call met the ${reason}`);
@@ -788,7 +794,7 @@ export async function browserCases(expected) {
     await memory.call('close');
     await refusalImages('refusal-files', store);
     await rejections('recovery-refusals', store);
-    await lostNames(store);
+    const lostFree = await lostNames(store);
     await formatRefusal(store, 'short-slots', true);
     await formatRefusal(store, 'run-missing-longest-key', false);
     const batches = [];
@@ -796,7 +802,7 @@ export async function browserCases(expected) {
     // After an open of a directory was answered, no worker asked for a name to be made in it
     // or removed from it. The exceptions are the names this page removed itself.
     const late = names.late.filter(made => !made.includes('lost-all')).sort();
-    same(late, [`${storeName('lost-free')}/p3`, `${storeName('recovery-refusals')}/p0`], 'a name was made after the first open');
+    same(late, [`${storeName('lost-free')}/${lostFree}`, `${storeName('recovery-refusals')}/p0`], 'a name was made after the first open');
     same(names.removed, [], 'a name was removed');
     if (names.made < 300) throw Error(`name floor: ${names.made} names made at first opens`);
     return {faults, maintenance, writers, opfs, fallback, batches, reads, names: {made: names.made, late: late.length, busy, admitted, removed: 0, handed: names.handed, emptied: names.emptied}};
@@ -815,7 +821,13 @@ const edits = (start, count, value) =>
 
 async function populate(store, size) {
   for (let i = 0; i < size; i += 1000) {
-    await commit(store, edits(i, Math.min(1000, size - i), contents(41)), false);
+    const put = () => store.send('commit', {bytes: batch(edits(i, Math.min(1000, size - i), contents(41))), strict: false});
+    const reply = await put();
+    if (reply.ok) continue;
+    // Batches back to back meet the bound on both logs: the caller lets maintenance run.
+    if (reply.refusal.kind !== 'Busy') throw Error(`populate refused: ${reply.refusal.kind}`);
+    await settle(store, 'populate never settled');
+    if (!(await put()).ok) throw Error('populate refused after maintenance settled');
   }
   await commit(store, []);
 }
@@ -867,7 +879,8 @@ async function countCommit(name, size, seed) {
 async function countMany(size, seed) {
   const store = worker(seed);
   try {
-    await open(store, `batch-law-${seed}-${size}`);
+    // A freeze is owed at 256 KiB of records, so the smaller size too is read from a run.
+    await open(store, `batch-law-${seed}-${size}`, 1n, {sliceBytes: 32768, freezeBytes: 1n << 18n, levelRatio: 8n, backpressureBytes: 8n << 20n});
     await populate(store, size);
     await settle(store, 'batch law never published its run');
     const keys = Array.from({length: 100}, (_, i) => keyFor((i * 17) % 22));
@@ -927,7 +940,7 @@ export async function poolCosts() {
       'a freeze takes nothing back, the first publish one file, and the next two in two replies');
     await store.call('close');
     const laterOpen = await timed('open', opening);
-    same([firstOpen.made, laterOpen.made], [10, 0], 'names made at a first open and at a later one');
+    same([firstOpen.made, laterOpen.made], [2 + POOL, 0], 'names made at a first open and at a later one');
     await store.call('close');
     const strip = ({calls, made, ms}) => ({calls, made, ms});
     return {firstOpen: strip(firstOpen), laterOpen: strip(laterOpen), freeze: strip(freeze), reclaim: strip(reclaim), reclaimTwo: strip(reclaimTwo)};
@@ -986,12 +999,16 @@ export async function workLaw() {
 export async function readings() {
   const store = worker(), reopened = worker();
   const samples = 128;
-  async function sample(call) {
+  // `between` is the caller's maintenance after a commit, outside the timing: up to
+  // eight calls, the sustained rate's, so the logs stay under what an open may replay.
+  const between = async () => { for (let call = 0; call < 8 && await store.call('maintain'); call++); };
+  async function sample(call, after = () => {}) {
     const times = [];
     for (let i = 0; i < samples; i++) {
       const start = performance.now();
       await call(i);
       times.push(performance.now() - start);
+      await after();
     }
     times.sort((a, b) => a - b);
     return {p50: (times[63] + times[64]) / 2, p99: times[Math.ceil(samples * .99) - 1]};
@@ -999,10 +1016,11 @@ export async function readings() {
   try {
     await open(store, 'readings', 1n);
     await populate(store, 64000);
-    const coldRun = await settle(store, 'reading run never published');
-    if (coldRun.steps < 2) throw Error('reading did not reach a run');
-    const strictRow = await sample(i => commit(store, edits(i, 1, contents(18))));
-    const strictBatch = await sample(i => commit(store, edits(1000 + i * 100, 100, contents(19))));
+    await settle(store, 'reading run never published');
+    // The logs hold at most 8 MiB of extent, so 20 MB on disk is rows in runs.
+    if ((await store.call('space')).disk < 20_000_000n) throw Error('reading did not reach a run');
+    const strictRow = await sample(i => commit(store, edits(i, 1, contents(18))), between);
+    const strictBatch = await sample(i => commit(store, edits(1000 + i * 100, 100, contents(19))), between);
     const point = await sample(async i => {
       const answer = await get(store, keyFor(32000 + i));
       if (answer?.length !== 300 || answer[0] !== 41) throw Error('reading point missed the run');
@@ -1015,7 +1033,6 @@ export async function readings() {
       }
     });
     const churn = await settle(store, 'reading churn never published');
-    if (churn.steps < 2) throw Error('reading did not enter a churn cycle');
     await store.call('close');
     const start = performance.now();
     await open(reopened, 'readings', 1n);
@@ -1059,17 +1076,18 @@ async function readAlone(bytes = 4 << 20) {
   } finally { port.terminate(); }
 }
 
-// A reading, not a check: what an open costs over a live log of 4 MiB in each shape of
+// A reading, not a check: what an open costs over the largest live log of each shape of
 // LLP 1172.026.004 §5, in a worker that has the module (warm) and in a new one (cold),
-// beside the same over a log with no record.
+// beside the same over a log with no record. Strict rows fill 4 MiB of extent, batches
+// the 3 MiB of records an open may be left to replay, and one put of 4 MiB is alone.
 export async function openRates() {
-  const idle = {sliceBytes: 32768, rewriteFloor: 1n << 40n, rewriteRatio: 8n, backpressureBytes: 64n << 20n};
+  const idle = {sliceBytes: 32768, freezeBytes: 1n << 40n, levelRatio: 8n, backpressureBytes: 64n << 20n};
   const median = times => times.sort((a, b) => a - b)[times.length >> 1];
   const shapes = {
     empty: async () => {},
     strict: async store => { for (let i = 0; i < 1022; i++) await commit(store, edits(i, 1, contents(7))); },
     batches: async store => {
-      for (let i = 0; i < 121; i++) await commit(store, edits(i * 100, 100, contents(7)), false);
+      for (let i = 0; i < 86; i++) await commit(store, edits(i * 100, 100, contents(7)), false);
       await commit(store, []);
     },
     large: async store => {

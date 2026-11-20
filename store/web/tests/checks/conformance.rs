@@ -83,8 +83,7 @@ fn seeds(seeds: u64) {
     let mut publications = 0;
     for seed in 0..seeds {
         let mut driver = Driver::new(TestHost::default());
-        driver.inner.options.rewrite_floor = 1;
-        driver.inner.options.rewrite_ratio = NonZeroU64::new(1024).unwrap();
+        driver.inner.options.freeze_bytes = 1;
         driver.inner.options.slice_bytes = 256 * 1024;
         let factory = WithMaintenance {
             driver,
@@ -416,7 +415,7 @@ fn missing_bootstrap_file_defers_open() {
     let directory = WebDirectory::new(TestHost::with_disk(disk.clone()));
     disk.create(0).unwrap();
     disk.create(1).unwrap();
-    assert_eq!(directory.bootstrap_file(dir), Ok(Some(2)));
+    assert_eq!(directory.read_manifests(dir).unwrap().first_log(), Some(2));
     let before = disk.crash();
     assert!(matches!(directory.open(dir, 1), Err(Refusal::Busy)));
     assert_eq!(disk.crash(), before);
@@ -468,6 +467,7 @@ fn pressure_seeds(seeds: u64, cycles: usize) {
     for seed in 0..seeds {
         let mut driver = Driver::new(TestHost::default());
         driver.inner.options.backpressure_bytes = exact_store_api::MAX_BATCH_BYTES as u64 + 1;
+        driver.inner.options = by_extent(driver.inner.options);
         driver.inner.options.slice_bytes = 512 * 1024;
         driver.inner = driver.inner.with_commit_slice_limit(64);
         let disk = driver.prepare(dir);
@@ -573,9 +573,8 @@ fn compare_small_slices(rows: u8, defect: Defect) -> Result<usize, &'static str>
     let path = Path::new("resume");
     let mut driver = Driver::new(TestHost::default());
     driver.inner.options = Options {
-        rewrite_floor: 1,
+        freeze_bytes: 1,
         slice_bytes: manifest::MAX_BYTES,
-        rewrite_ratio: NonZeroU64::new(1024).unwrap(),
         ..Options::default()
     };
     let disk = driver.prepare(path);

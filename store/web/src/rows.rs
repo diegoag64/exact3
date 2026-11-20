@@ -29,6 +29,9 @@ pub(crate) struct Rows {
     /// Each leaf's place in `handles` and its count, in key order. No leaf is empty.
     leaves: Vec<(u32, u32)>,
     pub(crate) put_bytes: u64,
+    /// The edits applied, superseded ones included, and the longest key among them.
+    pub(crate) entries: u64,
+    pub(crate) longest: usize,
     key_lengths: BTreeMap<u32, u64>,
     /// A seeded split that loses the last handle it moves.
     #[cfg(test)]
@@ -138,6 +141,8 @@ impl Rows {
             None => self.insert(place, handle),
         }
         let prior = prior.map_or(DELETE, |prior| prior.value);
+        self.entries += 1;
+        self.longest = self.longest.max(key);
         let charge = |value: u32| match value {
             DELETE => 0,
             value => (ENTRY_HEADER + key + value as usize) as u64,

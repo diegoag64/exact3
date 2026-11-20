@@ -148,6 +148,10 @@ fn verify(
     if !same || reader.runs != listed {
         return Err(What::Reader);
     }
+    if defect == Defect::MergeDropsDelete {
+        // That seed is judged on the job the schedule chose, not on those settling starts.
+        store.defect = Defect::None;
+    }
     settle(&disk, &mut store).map_err(|_| What::Settle)?;
     read_rows(&store, What::Settle)
 }
@@ -174,7 +178,7 @@ fn explore(
     let mut job = None;
     loop {
         serve(&disk, &store, false);
-        let phase = match &store.rewrite {
+        let phase = match store.rewrite.as_ref().or(store.merge.as_ref()) {
             _ if store.retired.is_some() => Phase::Reclaim,
             Some(rewrite) if rewrite.ready().is_some() => Phase::Publish,
             Some(_) => Phase::Rewrite,
@@ -184,7 +188,7 @@ fn explore(
         let more = store.maintain().unwrap();
         let mut cuts = driver.host.trace.take().unwrap();
         cuts.push(disk.crash());
-        if let Some(rewrite) = &store.rewrite {
+        if let Some(rewrite) = store.rewrite.as_ref().or(store.merge.as_ref()) {
             job = Some((rewrite.job, rewrite.file));
         }
         // The lists a manifest named: the one before the job, and the one its publish leaves.
@@ -212,11 +216,107 @@ fn explore(
             break;
         }
     }
-    assert!(interleaved && store.rewrite.is_none());
+    assert!(interleaved && store.rewrite.is_none() && store.merge.is_none());
     let (job, output) = job.unwrap();
     assert_eq!(store.listed().len(), before.len() + 1 - (job.to - job.from));
     assert!(store.listed().contains(&output));
     Ok((checked.len(), calls))
+}
+
+/// A merge of two runs with a flush that the policy starts after `after` of the merge's
+/// calls and runs ahead of it: on top of the list where the merge holds the newest run,
+/// and with the newest run where it does not. Crashes before every file call of every
+/// call and after each. Answers the images verified and whether both jobs were in flight.
+fn explore_pair(
+    merge: Chosen,
+    after: usize,
+    defect: Defect,
+    search: (usize, usize),
+) -> Result<(usize, bool), Finding> {
+    let (image, mut rows) = source();
+    let disk = Files::from_image(image);
+    let mut driver = directory(TestHost::with_disk(disk.clone()), defect);
+    driver.inner.options.slice_bytes = 1_200;
+    let mut store = driver.open(Path::new(DIR), 1).unwrap();
+    assert!(store.choose_job(merge), "{merge:?}");
+    // Every list a manifest has named so far.
+    let mut lists = vec![store.listed()];
+    let (mut checked, mut calls, mut both) = (BTreeSet::new(), 0, false);
+    loop {
+        serve(&disk, &store, false);
+        if calls == after {
+            let edits = vec![delete(5), delete(31), put(7, 4, 40), put(32, 4, 300)];
+            commit(&mut store, &mut rows, edits);
+            store.options.freeze_bytes = 0;
+        }
+        let phase = match (&store.rewrite, &store.merge) {
+            _ if store.retired.is_some() => Phase::Reclaim,
+            (Some(job), _) | (None, Some(job)) if job.ready().is_some() => Phase::Publish,
+            (None, None) => Phase::Start,
+            _ => Phase::Rewrite,
+        };
+        driver.host.trace.replace(Some(Vec::new()));
+        let more = store.maintain().map_err(|_| (phase, What::Settle))?;
+        let mut cuts = driver.host.trace.take().unwrap();
+        cuts.push(disk.crash());
+        both |= store.rewrite.is_some() && store.merge.is_some();
+        if !lists.contains(&store.listed()) {
+            lists.push(store.listed());
+        }
+        for crash in cuts {
+            for image in crash.states(17, search.0, search.1).images.into_keys() {
+                if checked.insert((image.clone(), rows.clone())) {
+                    verify(&image, &rows, &lists, defect).map_err(|what| (phase, what))?;
+                }
+            }
+        }
+        calls += 1;
+        serve(&disk, &store, true);
+        if !more {
+            break;
+        }
+    }
+    Ok((checked.len(), both))
+}
+
+/// Both merges, with the flush begun after each of the merge's calls in `steps`.
+fn every_pair(steps: impl Iterator<Item = usize> + Clone, search: (usize, usize), floor: usize) {
+    let start = std::time::Instant::now();
+    for merge in [Chosen::Newest, Chosen::Oldest] {
+        let (mut images, mut pairs) = (0, 0);
+        for after in steps.clone() {
+            let (checked, both) = explore_pair(merge, after, Defect::None, search).unwrap();
+            images += checked;
+            pairs += usize::from(both);
+        }
+        println!("a flush ahead of {merge:?}: {images} crash images, both jobs in flight in {pairs} schedules");
+        assert!(
+            images >= floor && pairs >= 1,
+            "{merge:?}: {images} images, {pairs} schedules"
+        );
+    }
+    println!("pairs: {:?}", start.elapsed());
+}
+
+#[test]
+fn a_flush_ahead_of_a_merge_recovers_at_every_cut() {
+    every_pair([1].into_iter(), (12, 3), 40);
+}
+
+#[test]
+#[ignore = "hourly: the flush begun after every call of each merge, with a wider search"]
+fn hourly_a_flush_ahead_of_a_merge_recovers_at_every_cut() {
+    every_pair(0..12, (96, 16), 400);
+}
+
+/// A flush into the run a merge holds leaves that merge reading a run its inputs are
+/// not, and its publication loses what the flush put there.
+#[test]
+fn seeded_flush_into_a_sealed_run_is_refused() {
+    let found = explore_pair(Chosen::Newest, 1, Defect::FlushIntoSealed, (12, 3));
+    println!("a flush into a sealed run: {found:?}");
+    assert!(found.is_err(), "{found:?}");
+    assert!(explore_pair(Chosen::Oldest, 1, Defect::FlushIntoSealed, (12, 3)).is_ok());
 }
 
 /// The frozen memtable on top as a new run, over the newest run, over every run, and the
@@ -754,6 +854,150 @@ fn reading_of_a_window_inside_deleted_keys() {
     );
     // Each block of deletes and each block of hidden rows once, and the window's own.
     assert!(reads[0].0 <= 10_000 / 88 + 2 && reads[1].0 <= 10_050 / 11 + 2);
+}
+
+/// What a window through deletes costs under the policy: the deletes each listed run
+/// holds, the entries of the logs, the blocks and pages a cold window of 50 rows read
+/// from each run, the bytes it read, its median time and the bytes the deletes wrote.
+#[derive(Debug)]
+struct Window {
+    deletes: Vec<u64>,
+    logged: u64,
+    reads: Vec<(u64, u64)>,
+    bytes: u64,
+    time: std::time::Duration,
+    written: u64,
+}
+
+/// A store of `rows` rows written through the policy, then `deleted` adjacent keys
+/// deleted in batches of 100, every twentieth strict, at one maintenance call a commit,
+/// from a quarter of the way in, and maintenance run to idle after them if `settled`.
+/// The window starts at the first deleted key and is read in a store just opened.
+fn window_through_deletes(rows: u32, deleted: u32, settled: bool, defect: Defect) -> Window {
+    let volume = Volume::new();
+    let mut directory = WebDirectory::new(volume.clone());
+    directory.defect = defect;
+    let mut store = directory.open(Path::new(DIR), 1).unwrap();
+    let call = |store: &mut WebStore<Volume>| {
+        volume.serve(store);
+        store.maintain().unwrap()
+    };
+    let commit = |store: &mut WebStore<Volume>, edits: Vec<Operation>, strict: bool| {
+        let (batch, modes) = (
+            Batch::new(edits).unwrap(),
+            [Durability::Relaxed, Durability::Strict],
+        );
+        while let Err(refusal) = store.commit(&batch, modes[usize::from(strict)]) {
+            assert_eq!(refusal, Refusal::Busy);
+            call(store);
+        }
+        call(store);
+    };
+    for start in (0..rows).step_by(100) {
+        commit(
+            &mut store,
+            (start..start + 100).map(|row| put(row, 1, VALUE)).collect(),
+            false,
+        );
+    }
+    while call(&mut store) {}
+    let before = volume.counts.get().written_bytes;
+    for (batch, start) in (rows / 4..rows / 4 + deleted).step_by(100).enumerate() {
+        commit(
+            &mut store,
+            (start..start + 100).map(delete).collect(),
+            batch % 20 == 19,
+        );
+    }
+    while settled && call(&mut store) {}
+    let written = volume.counts.get().written_bytes - before;
+    let deletes = store.runs.iter().map(|run| run.deletes).collect();
+    let logged = store.replay().1;
+    drop(store);
+    let (mut times, mut reading) = (Vec::new(), None);
+    for _ in 0..5 {
+        let store = directory.open(Path::new(DIR), 1).unwrap();
+        let low = key_bytes(rows / 4);
+        let range = Range {
+            lo: Bound::Included(&low),
+            limit: 50,
+            ..ALL
+        };
+        let mut seen = Vec::new();
+        volume.counts.set(Calls::default());
+        let time = std::time::Instant::now();
+        let (reads, twice) = traced(&volume, &store, || {
+            let visit = &mut |key: &[u8], _: &[u8]| {
+                seen.push(key.to_vec());
+                true
+            };
+            store.range(range, visit).unwrap();
+        });
+        times.push(time.elapsed());
+        assert!(!twice && seen.len() == 50 && seen[0] == key_bytes(rows / 4 + deleted));
+        reading = Some((reads, volume.counts.get().read_bytes));
+    }
+    times.sort();
+    let (reads, bytes) = reading.unwrap();
+    Window {
+        deletes,
+        logged,
+        reads,
+        bytes,
+        time: times[2],
+        written,
+    }
+}
+
+const WINDOW: &str = "a window read more blocks than the deletes above the oldest run allow";
+
+/// The law of a window through deletes (W10). With maintenance idle, a run above the
+/// oldest holds at most `level_deletes` deletes, since more owe its merge down, and the
+/// logs at most the entries a freeze is owed at. A cold window of 50 rows that starts
+/// inside adjacent deleted keys reads a block for each 11 rows those deletes hide, a
+/// block for each 88 deletes a run holds, and eight more.
+fn window_law(
+    rows: u32,
+    deleted: u32,
+    settled: bool,
+    defect: Defect,
+) -> Result<Window, &'static str> {
+    let window = window_through_deletes(rows, deleted, settled, defect);
+    let options = Options::default();
+    let above = &window.deletes[..window.deletes.len() - 1];
+    let held: u64 = above.iter().sum();
+    let blocks: u64 = window.reads.iter().map(|read| read.0).sum();
+    let hidden = window.logged.min(u64::from(deleted)) + held;
+    println!("a cold 50-row window inside {deleted} deleted keys of {rows} rows, settled {settled}: {blocks} blocks, {} B, {:?} | deletes in the listed runs {:?}, {} entries in the logs, {} B written by the deletes",
+        window.bytes, window.time, window.deletes, window.logged, window.written);
+    let idle = !settled
+        || above
+            .iter()
+            .all(|&deletes| deletes <= options.level_deletes);
+    if !idle || blocks > (hidden + 50) / 11 + held / 88 + 8 {
+        return Err(WINDOW);
+    }
+    Ok(window)
+}
+
+#[test]
+fn a_window_through_deletes_reads_what_the_policy_leaves_above_the_oldest_run() {
+    // Stopped half way and at the end, the deletes are in the logs: a freeze is owed
+    // at 8,192 entries, and its flush is under way at the second stop.
+    let half = window_law(64_000, 5_000, false, Defect::None).unwrap();
+    let whole = window_law(64_000, 10_000, false, Defect::None).unwrap();
+    assert!(half.logged >= 5_000 && whole.logged >= 10_000);
+    // At rest the run of deletes has been merged down.
+    let rest = window_law(64_000, 10_000, true, Defect::None).unwrap();
+    assert!(rest.deletes.iter().all(|&deletes| deletes == 0) && rest.logged <= 8_192);
+    // A store of an eighth the rows keeps one run, which drops each delete it is given.
+    let small = window_law(8_000, 1_000, true, Defect::None).unwrap();
+    assert_eq!(small.deletes, [0]);
+    // A store whose deletes stay in the newer run is refused, and writes less.
+    assert_eq!(
+        window_law(64_000, 10_000, true, Defect::DeletesStay).err(),
+        Some(WINDOW)
+    );
 }
 
 const OPENS: &str = "an open of a list read or allocated what the law does not give it";

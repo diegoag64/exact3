@@ -59,22 +59,28 @@ impl Rig {
     pub fn eager_directory(&self) -> WebDirectory<Self> {
         let options = Options {
             slice_bytes: 256 * 1024,
-            rewrite_floor: 1,
-            rewrite_ratio: core::num::NonZeroU64::MAX,
+            freeze_bytes: 1,
             ..Options::default()
         };
         WebDirectory::with_options(self.clone(), options).unwrap()
     }
 
+    /// The comparison's logs may hold more than an open is left to replay (a 4 MiB entry
+    /// and a commit after it), so they are bounded by their extent alone.
     pub fn directory(&self) -> WebDirectory<Self> {
-        WebDirectory::new(self.clone())
+        let options = Options {
+            replay_bytes: u64::MAX,
+            replay_entries: u64::MAX,
+            ..Options::default()
+        };
+        WebDirectory::with_options(self.clone(), options).unwrap()
     }
 
     pub fn rewriting_directory(&self, slice_bytes: usize) -> WebDirectory<Self> {
         WebDirectory::with_options(
             self.clone(),
             Options {
-                rewrite_floor: 1,
+                freeze_bytes: 1,
                 slice_bytes,
                 ..Options::default()
             },
@@ -88,7 +94,8 @@ impl Rig {
         slots.retain(|number, _| *number < 2);
         let bootstrap = Self::new(Files::from_image(slots))
             .directory()
-            .bootstrap_file(dir());
+            .read_manifests(dir())
+            .map(|read| read.first_log());
         for number in [Some(0), Some(1), bootstrap.as_ref().ok().copied().flatten()]
             .into_iter()
             .flatten()

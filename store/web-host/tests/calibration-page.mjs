@@ -1,6 +1,7 @@
 import {mark} from './calibration-hooks.mjs';
+import {poolFiles} from './pool-size.mjs';
 
-const options = {sliceBytes: 1024, rewriteFloor: 256n, rewriteRatio: 8n, backpressureBytes: 8n << 20n};
+const options = {sliceBytes: 1024, freezeBytes: 256n, levelRatio: 8n, backpressureBytes: 8n << 20n};
 const commits = [
   ['strict-1', 1, true, 8], ['relaxed-1', 1, false, 8],
   ['strict-100', 100, true, 8], ['relaxed-100', 100, false, 8],
@@ -73,8 +74,9 @@ export async function exercise({trace, full, largeTail}) {
   const expected = [];
   const fields = full ? {...openFields, options: {...options, sliceBytes: 32768}} : openFields;
   try {
+    const pool = await poolFiles();
     const {storage, durable, made} = accept(await store.call('first-open', 'open', fields));
-    if (made !== 10) throw Error(`the first open made ${made} names`);
+    if (made !== 2 + pool) throw Error(`the first open made ${made} names for a pool of ${pool}`);
     if (storage !== 'opfs' || durable !== false) throw Error('expected real OPFS with unverified durability');
     for (const [label, count, strict, size] of commits) {
       const length = full && label === 'strict-large' ? 330 : count;
@@ -90,7 +92,8 @@ export async function exercise({trace, full, largeTail}) {
     const present = [];
     for await (const name of dir.keys()) present.push(name);
     // The fixed names of the first open, and no other: the pool made none and removed none.
-    if (present.sort().join() !== '0,1,p0,p1,p2,p3,p4,p5,p6,p7') throw Error(`unexpected names ${present}`);
+    const fixed = ['0', '1', ...Array.from({length: pool}, (_, i) => `p${i}`)];
+    if (present.sort().join() !== fixed.sort().join()) throw Error(`unexpected names ${present}`);
     const extra = row(expected.length + 1, 8);
     await call('strict-after-publish', 'commit', {bytes: packet([extra]), strict: true});
     expected.push(extra);
@@ -111,7 +114,7 @@ export async function exercise({trace, full, largeTail}) {
       compare([[large[0], value]], [large]);
       await call('split-close', 'close');
     }
-    return {steps, rows: expected.length, present};
+    return {steps, rows: expected.length, present, pool};
   } finally { store.stop(); }
 }
 

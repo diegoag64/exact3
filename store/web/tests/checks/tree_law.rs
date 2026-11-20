@@ -33,8 +33,8 @@ fn written(
 
 pub(super) fn options() -> Options {
     Options {
-        backpressure_bytes: 1 << 30,
-        ..Options::default()
+        freeze_bytes: 0,
+        ..one_run()
     }
 }
 

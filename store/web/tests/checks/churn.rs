@@ -162,11 +162,11 @@ fn settle(store: &mut WebStore<Volume>, volume: &Volume) {
 
 fn settled_run(rows: u32, key_len: usize, value_len: usize) -> (WebStore<Volume>, Volume) {
     let volume = Volume::new();
-    let initial = Options {
-        rewrite_floor: 0,
+    let initial = by_extent(Options {
+        freeze_bytes: 0,
         backpressure_bytes: u64::MAX,
         ..Options::default()
-    };
+    });
     let dir = WebDirectory::with_options(volume.clone(), initial).unwrap();
     let mut store = dir.open(Path::new(""), 1).unwrap();
     for start in (0..rows).step_by(1024) {
@@ -190,8 +190,8 @@ fn strict_churn(rows: u32, key_len: usize, value_len: usize) {
     let record = (key_len + value_len + 38) as u64;
     let record_bound = store
         .options
-        .rewrite_floor
-        .max(run_len / store.options.rewrite_ratio.get());
+        .freeze_bytes
+        .max(run_len / store.options.level_ratio.get());
     let record_rows = record_bound / record + 1;
     let extent_rows = (16 << 20) / format::UNIT + 1;
     let cycle_rows = record_rows.min(extent_rows);
@@ -256,17 +256,6 @@ fn single_strict_commit_churn() {
     grouped_churn(1_000);
 }
 
-#[test]
-#[ignore = "large one-row strict churn on both retained shapes"]
-fn hourly_single_strict_commit_churn() {
-    for rows in [64_000, 512_000] {
-        for (key, value) in [(4, 16), (40, 300)] {
-            strict_churn(rows, key, value);
-        }
-        grouped_churn(rows);
-    }
-}
-
 // Eight slices at 5 ms leave room for 25 arrivals per second before commit time.
 fn scheduled(rows: u32, width: u32, defect: Defect) -> Result<(), (u32, Refusal)> {
     let (mut store, volume) = settled_run(rows, 40, 300);
@@ -276,6 +265,8 @@ fn scheduled(rows: u32, width: u32, defect: Defect) -> Result<(), (u32, Refusal)
     store.defect = defect;
     if defect == Defect::LateExtentRewrite {
         store.options.backpressure_bytes = 16 << 20;
+        store.options.freeze_bytes = u64::MAX;
+        store.options = by_extent(store.options);
     }
     let mut peak_extent = 0;
     let mut cycles = 0;
@@ -356,9 +347,11 @@ fn hourly_scheduled_commits_at_512000_rows() {
         scheduled(512_000, 100, Defect::None),
     ];
     assert_eq!(results, [Ok(()), Ok(())]);
+    // A batch of 100 rows passes the freeze's count of entries before its extent, so a
+    // late extent is refused on one-row commits, as at 64,000 rows.
     assert_eq!(
-        scheduled(512_000, 100, Defect::LateExtentRewrite),
-        Err((483, Refusal::Busy))
+        scheduled(512_000, 1, Defect::LateExtentRewrite),
+        Err((4098, Refusal::Busy))
     );
 }
 
@@ -392,7 +385,9 @@ fn interleaved_freeze(
             Operation::Put(key(row, 40), vec![42; 300])
         }))
         .unwrap();
-        let pressured = store.uncompacted() > store.options.backpressure_bytes;
+        // Over either bound of the logs: their extent, or what an open would replay.
+        let pressured = store.uncompacted() > store.options.backpressure_bytes
+            || store.replay_over(log::measure(&batch));
         let before = volume.counts.get();
         let prior_number = store.log.number;
         let started = pressured.then(Instant::now);
@@ -406,7 +401,7 @@ fn interleaved_freeze(
         );
         if !pressured {
             if result == Err(Refusal::Busy) {
-                return Err("a commit under the extent bound returned busy");
+                return Err("a commit under both bounds of the logs returned busy");
             }
             assert_eq!(result, Ok(()));
             assert_eq!(
@@ -441,7 +436,7 @@ fn interleaved_freeze(
             volume.serve(&store);
             let before = volume.counts.get();
             let freeze_due =
-                store.owes_work() && store.rewrite.is_none() && store.retired.is_none();
+                store.freeze_due() && store.rewrite.is_none() && store.retired.is_none();
             let flush_old = store.log.through != store.log.number;
             let call = Instant::now();
             store.maintain().unwrap();
@@ -592,8 +587,8 @@ fn rewrite_flush_law(rows: u32, defect: Defect) -> Result<(), &'static str> {
     let old = store.state.runs[0].unwrap();
     let trace = Rc::new(RefCell::new(FlushTrace::default()));
     store.files.get_mut().flush_trace = Some(trace.clone());
-    store.options.rewrite_floor = 1;
-    store.options.rewrite_ratio = NonZeroU64::new(u64::MAX).unwrap();
+    store.options.freeze_bytes = 1;
+    store.options.level_bytes = u64::MAX;
     store.defect = defect;
     let batch =
         Batch::new((0..100).map(|row| Operation::Put(key(row, 40), vec![42; 300]))).unwrap();

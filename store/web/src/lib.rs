@@ -41,10 +41,24 @@ pub trait Host {
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
     pub slice_bytes: usize,
-    pub rewrite_floor: u64,
-    pub rewrite_ratio: NonZeroU64,
+    /// A freeze is owed once the live log passes one of these: its bytes of records,
+    /// its entries, or its charged extent beyond the header.
+    pub freeze_bytes: u64,
+    pub freeze_entries: u64,
+    pub freeze_extent: u64,
+    /// The length at which a run leaves the newest level, and how many times longer
+    /// a run is before it leaves the level below.
+    pub level_bytes: u64,
+    pub level_ratio: NonZeroU64,
+    /// The deletes a run above the oldest may hold before it owes its merge down.
+    pub level_deletes: u64,
+    /// The charged extent of both logs above which a commit is refused as busy.
     pub backpressure_bytes: u64,
-    /// The most bytes of index pages a run keeps beside its root.
+    /// The most an open replays: a commit that would leave both logs more bytes of
+    /// records or more entries is refused as busy, unless the logs hold no record.
+    pub replay_bytes: u64,
+    pub replay_entries: u64,
+    /// The most bytes of index pages the listed runs keep beside their roots.
     pub index_cache_bytes: usize,
 }
 
@@ -52,9 +66,15 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             slice_bytes: 32 * 1024,
-            rewrite_floor: 256 * 1024,
-            rewrite_ratio: NonZeroU64::new(8).unwrap(),
-            backpressure_bytes: 64 * 1024 * 1024,
+            freeze_bytes: 1024 * 1024,
+            freeze_entries: 8192,
+            freeze_extent: 4 * 1024 * 1024,
+            level_bytes: 8 * 1024 * 1024,
+            level_ratio: NonZeroU64::new(8).unwrap(),
+            level_deletes: 2048,
+            backpressure_bytes: 8 * 1024 * 1024,
+            replay_bytes: 3 * 1024 * 1024,
+            replay_entries: 3 * 8192,
             index_cache_bytes: 4 * 1024 * 1024,
         }
     }
@@ -128,12 +148,22 @@ pub struct WebStore<F> {
     runs: Vec<run::Run>,
     frozen: Rows,
     frozen_extent: u64,
+    /// The frozen log's bytes of records.
+    frozen_records: u64,
     #[cfg(test)]
     prepared_cut: Option<u64>,
+    /// The flush: the job that takes the frozen memtable.
     rewrite: Option<Rewrite>,
+    /// The merge between levels, which a flush runs ahead of.
+    merge: Option<Rewrite>,
+    /// The lowest file number no log and no job's output has taken.
+    ahead: FileNumber,
     /// The job a check has chosen in place of maintenance's own.
     #[cfg(test)]
     plan: Option<Job>,
+    /// A check has chosen a job, so maintenance starts no merge of its own.
+    #[cfg(test)]
+    chosen: bool,
     /// The files a published run replaced, to hand back in the next maintenance call.
     retired: Option<[Option<FileNumber>; MAX_RUNS + 1]>,
     options: Options,
@@ -183,11 +213,25 @@ impl<F> FileRequests for WebStore<F> {
     }
 }
 
+/// The manifests as one read found them. An open that is given them reads the slots no
+/// second time: its host holds both slots from that read to the open.
+pub struct Manifests(Option<(FileNumber, Manifest)>);
+
+impl Manifests {
+    /// The initial log to open ahead, where no manifest names a log.
+    pub fn first_log(&self) -> Option<FileNumber> {
+        match self.0 {
+            Some((_, state)) => state.log.is_none().then_some(state.next - 1),
+            None => Some(2),
+        }
+    }
+}
+
 impl<H: Host> WebDirectory<H> {
-    /// With both manifest handles open, returns the initial log to open ahead.
-    pub fn bootstrap_file(&self, dir: &Path) -> Result<Option<FileNumber>, Refusal> {
+    /// With both manifest handles open, reads the manifests.
+    pub fn read_manifests(&self, dir: &Path) -> Result<Manifests, Refusal> {
         let mut files = self.host.files(dir)?;
-        Ok(bootstrap(manifest::latest(&mut files)?))
+        Ok(Manifests(manifest::latest(&mut files)?))
     }
 
     /// Publishes the empty directory and returns the host's removal requests.
@@ -230,12 +274,28 @@ impl<H: Host> WebDirectory<H> {
     where
         H: 'static,
     {
+        self.open_read(dir, epoch, None)
+    }
+
+    /// An open from manifests already read, or from a read of its own.
+    pub fn open_read(
+        &self,
+        dir: &Path,
+        epoch: Epoch,
+        read: Option<Manifests>,
+    ) -> Result<WebStore<H::Files>, OpenFailure>
+    where
+        H: 'static,
+    {
         let mut files = self.host.files(dir)?;
         let present = files.present();
         if !present.contains(&0) || !present.contains(&1) {
             return Err(Refusal::Busy.into());
         }
-        let latest = manifest::latest(&mut files)?;
+        let latest = match read {
+            Some(read) => read.0,
+            None => manifest::latest(&mut files)?,
+        };
         let (mut slot, mut state) = match latest {
             Some((slot, state)) => (slot, state),
             None => {
@@ -294,7 +354,7 @@ impl<H: Host> WebDirectory<H> {
             files.len(live).map_err(file_error)?;
         }
         let mut frozen = Rows::default();
-        let mut frozen_extent = 0;
+        let (mut frozen_extent, mut frozen_records) = (0, 0);
         let mut first = state.first.max(1);
         if let Some(file) = state.frozen {
             let head =
@@ -315,6 +375,7 @@ impl<H: Host> WebDirectory<H> {
             }
             first = last.number.checked_add(1).ok_or(Refusal::Full)?;
             frozen_extent = boundary(last.end)?;
+            frozen_records = last.record_bytes;
             frozen = rows;
         }
         let head = log::head(&mut files, live, state.log.is_none())?;
@@ -389,18 +450,15 @@ impl<H: Host> WebDirectory<H> {
                 files.flush(slot).map_err(file_error)?;
             }
         }
-        let rewrite = state
-            .frozen
-            .map(|_| Rewrite::new(next, first - 1, Job::all(runs.len()), true));
-        let requests = if stopped.is_none() {
-            Requests {
-                needed: upcoming(next, state.frozen.is_some()),
-                finished,
-            }
-        } else {
-            Requests::default()
+        let requests = Requests {
+            needed: Vec::new(),
+            finished: if stopped.is_none() {
+                finished
+            } else {
+                Vec::new()
+            },
         };
-        Ok(WebStore {
+        let mut store = WebStore {
             quota,
             pressed: false,
             backpressure_count: 0,
@@ -412,20 +470,37 @@ impl<H: Host> WebDirectory<H> {
             runs,
             frozen,
             frozen_extent,
+            frozen_records,
             #[cfg(test)]
             prepared_cut: None,
             #[cfg(test)]
             plan: None,
+            #[cfg(test)]
+            chosen: false,
             finished_cursor: 0,
             options: self.options,
             commit_slice_limit: self.commit_slice_limit,
-            rewrite,
+            rewrite: None,
+            merge: None,
+            ahead: next,
             retired: None,
             stopped,
             requests,
             #[cfg(test)]
             defect: self.defect,
-        })
+        };
+        store.share_cache();
+        if store.state.frozen.is_some() {
+            // A flush cut short begins again, with the job this list now gives it.
+            let job = store.flush_job().unwrap_or(Job::all(store.runs.len()));
+            store.begin(first - 1, job);
+            if store.stopped.is_some() {
+                store.requests.needed.clear();
+            }
+        } else if store.stopped.is_none() {
+            store.requests.needed = upcoming(next);
+        }
+        Ok(store)
     }
 
     fn check_epoch(&self, requested: Epoch, recorded: Epoch) -> Result<(), Refusal> {
@@ -494,13 +569,6 @@ impl<H: Host + 'static> StoreDirectory for WebDirectory<H> {
 
     fn destroy(&self, dir: &Path) -> Result<(), Refusal> {
         self.destroy_checked(dir).map(|_| ())
-    }
-}
-
-fn bootstrap(latest: Option<(FileNumber, Manifest)>) -> Option<FileNumber> {
-    match latest {
-        Some((_, state)) => state.log.is_none().then_some(state.next - 1),
-        None => Some(2),
     }
 }
 
@@ -674,7 +742,12 @@ impl<F: FileLayer + FileInventory> Store for WebStore<F> {
         let already_flushed = self.log.through == self.log.number;
         #[cfg(test)]
         let already_flushed = already_flushed && self.defect != checks::Defect::RepeatPressureFlush;
-        if flush_only && already_flushed && self.uncompacted() > self.options.backpressure_bytes {
+        // Over either bound of the logs: their charged extent, or what an open replays.
+        let record = log::measure(batch);
+        let over = |store: &Self| {
+            store.uncompacted() > store.options.backpressure_bytes || store.replay_over(record)
+        };
+        if flush_only && already_flushed && over(self) {
             return Ok(());
         }
         let reservation = self.reservation(batch, durability);
@@ -694,7 +767,7 @@ impl<F: FileLayer + FileInventory> Store for WebStore<F> {
                 limit
             };
             for _ in 0..limit {
-                if self.uncompacted() <= self.options.backpressure_bytes {
+                if !over(self) {
                     break;
                 }
                 match self.maintenance_step(true) {
@@ -713,7 +786,7 @@ impl<F: FileLayer + FileInventory> Store for WebStore<F> {
                 }
                 self.reserve(reservation)?;
             }
-            if self.uncompacted() > self.options.backpressure_bytes {
+            if over(self) {
                 return Err(Refusal::Busy);
             }
         }

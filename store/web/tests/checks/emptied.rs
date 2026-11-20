@@ -14,6 +14,10 @@ struct Tight {
     peak: Rc<Cell<u64>>,
     refused: Rc<Cell<u64>>,
     written: Rc<Cell<u64>>,
+    /// The most runs the store listed when it was served, and the times it was served
+    /// with a flush and a merge both in flight.
+    runs: Rc<Cell<usize>>,
+    both: Rc<Cell<u64>>,
 }
 
 impl Tight {
@@ -41,7 +45,10 @@ impl Tight {
             .sum()
     }
 
-    fn serve(&self, requests: &impl FileRequests) {
+    fn serve(&self, requests: &WebStore<Tight>) {
+        self.runs.set(self.runs.get().max(requests.runs.len()));
+        let both = requests.rewrite.is_some() && requests.merge.is_some();
+        self.both.set(self.both.get() + u64::from(both));
         let mut files = self.files.borrow_mut();
         for file in requests.finished() {
             files.remove(file);
@@ -159,7 +166,9 @@ struct Shape {
     allowance: u64,
     batch: u32,
     value: usize,
-    rewrite_floor: u64,
+    freeze_bytes: u64,
+    /// The length at which a run leaves the newest level.
+    level_bytes: u64,
     mode: Durability,
 }
 
@@ -188,6 +197,8 @@ struct Emptied {
     peak: u64,
     rewrites: u64,
     written: u64,
+    runs: usize,
+    both: u64,
 }
 
 enum Tried {
@@ -226,7 +237,8 @@ fn opened(shape: Shape, defect: Defect) -> (Tight, WebStore<Tight>) {
         defect,
         ..WebDirectory::new(volume.clone())
     };
-    directory.options.rewrite_floor = shape.rewrite_floor;
+    directory.options.freeze_bytes = shape.freeze_bytes;
+    directory.options.level_bytes = shape.level_bytes;
     let store = directory.open(Path::new(""), 1).unwrap();
     (volume, store)
 }
@@ -342,15 +354,18 @@ fn emptied(shape: Shape, defect: Defect) -> Result<Emptied, (Stuck, String)> {
         peak: volume.peak.get(),
         rewrites,
         written,
+        runs: volume.runs.get(),
+        both: volume.both.get(),
     })
 }
 
-const fn shape(allowance: u64, batch: u32, value: usize, rewrite_floor: u64) -> Shape {
+const fn shape(allowance: u64, batch: u32, value: usize, freeze_bytes: u64) -> Shape {
     Shape {
         allowance,
         batch,
         value,
-        rewrite_floor,
+        freeze_bytes,
+        level_bytes: 8 << 20,
         mode: Durability::Strict,
     }
 }
@@ -396,7 +411,7 @@ const LARGE: [Shape; 3] = [
 /// the next, after at most 4,096 / 2 s rewrites that each free less than a unit.
 fn rewrite_bound(shape: Shape, rows: u32) -> u64 {
     let commits = u64::from(rows / shape.batch) * u64::from(shape.batch.min(2));
-    if shape.batch > 1 || shape.mode != Durability::Strict || shape.rewrite_floor != FLOOR {
+    if shape.batch > 1 || shape.mode != Durability::Strict || shape.freeze_bytes != FLOOR {
         // A refused batch is made again a row at a time.
         return commits.max(u64::from(rows));
     }
@@ -425,6 +440,7 @@ fn the_law_holds(shapes: &[Shape]) {
             peak,
             rewrites,
             written,
+            ..
         } = emptied;
         println!(
             "emptied: allowance {} B, {:?} batches of {} rows of {} B, floor {}: {rows} rows, run {run} B, {full} B when full, {deleted} B with every row deleted, least {low} B, peak {peak} B, {rewrites} rewrites and {written} B written while deleting, {:?}",
@@ -432,7 +448,7 @@ fn the_law_holds(shapes: &[Shape]) {
             shape.mode,
             shape.batch,
             shape.value,
-            shape.rewrite_floor,
+            shape.freeze_bytes,
             start.elapsed()
         );
         assert!(
@@ -602,7 +618,8 @@ fn seeded_rewrite_that_freezes_without_room() {
 fn a_put_a_delete_and_a_rewrite_reserve_the_texts_figures() {
     for rows in [0u32, 3_000, 24_000] {
         let volume = Tight::new(1 << 40);
-        let directory = WebDirectory::new(volume.clone());
+        let options = by_extent(Options::default());
+        let directory = WebDirectory::with_options(volume.clone(), options).unwrap();
         let mut store = directory.open(Path::new(""), 1).unwrap();
         for first in (0..rows).step_by(1_000) {
             let batch = puts(first..first + 1_000, 300);
@@ -674,6 +691,9 @@ struct Walked {
     rewrites: u64,
     held: usize,
     ended: u64,
+    /// The most runs listed, and the calls made with both jobs in flight.
+    runs: usize,
+    both: u32,
 }
 
 /// A delete of at most 80 rows under 40-byte keys, a record of at most 3,712 bytes: it is
@@ -734,7 +754,26 @@ fn largest_put(allowance: u64) -> usize {
 /// after that refusal's maintenance the disk holds the emptied store's 4,412 bytes and
 /// a run of those puts, with nothing of the history.
 fn walk(allowance: u64, seed: u64, steps: u32, defect: Defect) -> Result<Walked, String> {
+    walk_at(
+        allowance,
+        seed,
+        steps,
+        defect,
+        Options::default().level_bytes,
+    )
+}
+
+/// The walk with the newest level's target at `level`, so that an allowance far under
+/// the default target holds a list of levels and both jobs.
+fn walk_at(
+    allowance: u64,
+    seed: u64,
+    steps: u32,
+    defect: Defect,
+    level: u64,
+) -> Result<Walked, String> {
     let (volume, mut store) = opened(shape(allowance, 1, 0, FLOOR), defect);
+    store.options.level_bytes = level;
     let mut model = BTreeMap::<u32, usize>::new();
     let mut walk = Walk(seed);
     let mut walked = Walked::default();
@@ -780,6 +819,20 @@ fn walk(allowance: u64, seed: u64, steps: u32, defect: Defect) -> Result<Walked,
                 for _ in 0..=walk.below(8) {
                     volume.serve(&store);
                     walked.slices += 1;
+                    walked.runs = walked.runs.max(store.runs.len());
+                    if store.rewrite.is_some() && store.merge.is_some() {
+                        walked.both += 1;
+                        // The merge's output is counted beside the flush's. A merge of
+                        // every run holds nothing beyond the standing reservation.
+                        let both = store.charge(store.log.end, 0, 0, false)[0];
+                        let merge = store.merge.take();
+                        let one = store.charge(store.log.end, 0, 0, false)[0];
+                        let reserve = merge.as_ref().map_or(0, |merge| merge.reserve);
+                        store.merge = merge;
+                        if both - one != reserve {
+                            return Err(said(ONE_JOB.into()));
+                        }
+                    }
                     match store.maintain() {
                         Ok(true) => {}
                         Ok(false) => break,
@@ -821,7 +874,17 @@ fn walk(allowance: u64, seed: u64, steps: u32, defect: Defect) -> Result<Walked,
     let mut live = 0;
     for row in 0.. {
         let large = Batch::new([Operation::Put(key(u32::MAX - row), vec![7; value])]).unwrap();
-        match store.commit(&large, Durability::Strict) {
+        let mut taken = store.commit(&large, Durability::Strict);
+        // A put above what an open may replay waits for the logs to empty: busy with no
+        // rewrite made owed is that bound's answer and not the allowance's.
+        for _ in 0..3 {
+            if taken != Err(Refusal::Busy) || store.pressed {
+                break;
+            }
+            settle(&mut store, &volume).map_err(|error| said(format!("{error}")))?;
+            taken = store.commit(&large, Durability::Strict);
+        }
+        match taken {
             Ok(()) => live += value as u64 + 46,
             Err(Refusal::Busy) => {
                 settle(&mut store, &volume).map_err(|error| said(format!("{error}")))?;
@@ -845,8 +908,9 @@ fn walk(allowance: u64, seed: u64, steps: u32, defect: Defect) -> Result<Walked,
         }
     }
     walked.rewrites = (store.state.generation - generation) / 2;
-    assert_eq!(volume.refused.get(), 0, "the host refused a write");
-    assert!(volume.peak.get() <= allowance);
+    if volume.refused.get() != 0 || volume.peak.get() > allowance {
+        return Err(format!("allowance {allowance}, seed {seed}: {HOST}"));
+    }
     Ok(walked)
 }
 
@@ -925,6 +989,27 @@ fn seeded_stores_are_refused_by_the_walk() {
     }
 }
 
+const ONE_JOB: &str = "the reservation does not count both jobs' outputs";
+const HOST: &str = "the host refused a write or held more than the allowance";
+
+/// With the newest level's target at a sixty-fourth of the allowance a walk holds a
+/// list of levels, and a flush runs ahead of a merge between them.
+#[test]
+fn a_generated_history_with_levels_ends_emptied_and_takes_a_put() {
+    let mut most = [0; 2];
+    for allowance in [500_000, 1 << 20, 2_500_000] {
+        for seed in 0..3 {
+            let walked = walk_at(allowance, seed, 400, Defect::None, allowance / 64).unwrap();
+            most = [most[0].max(walked.runs), most[1] + walked.both as usize];
+            println!("levels: allowance {allowance}, seed {seed}: {walked:?}");
+        }
+    }
+    assert!(
+        most[0] >= 3 && most[1] > 0,
+        "the walks held {most:?} runs and calls of both jobs"
+    );
+}
+
 const NOT_THE_TEXT: &str = "the reservation is not the figure the text states";
 
 /// LLP 1172.026.004 §5's worst case: an old run, a log at the extent bound and one batch
@@ -935,10 +1020,12 @@ fn worst_case(backpressure: u64, defect: Defect) -> Result<(u64, u64, u64), &'st
     const MIB_OF_ROWS: u32 = 3_000;
     let dir = Path::new("");
     let volume = Tight::new(u64::MAX / 4);
-    let options = Options {
+    let options = by_extent(Options {
         backpressure_bytes: backpressure,
+        freeze_bytes: FLOOR,
+        freeze_extent: backpressure / 4,
         ..Options::default()
-    };
+    });
     let directory = WebDirectory {
         defect,
         ..WebDirectory::with_options(volume.clone(), options).unwrap()
@@ -1049,4 +1136,193 @@ fn index(blocks: u64, key: u64) -> u64 {
         pages = pages.div_ceil(4_092 / (18 + key));
     }
     bytes + 4
+}
+
+/// A shape under a list of levels: the newest level's target at a sixty-fourth of the
+/// allowance, and a freeze owed at `freeze_bytes` of records.
+const fn leveled(shape: Shape, freeze_bytes: u64) -> Shape {
+    Shape {
+        level_bytes: shape.allowance / 64,
+        freeze_bytes,
+        ..shape
+    }
+}
+
+/// The six shapes with their freeze's bound at a quarter of the level target, or after
+/// any record where the shape's own is. Beside each: the most runs its store lists, and
+/// whether a flush and a merge are ever in flight together. A store of one row lists one
+/// run, and one of two rows has no merge behind its flush.
+const LEVELED: [(Shape, usize, bool); 6] = [
+    (leveled(SHAPES[0], 71), 2, false),
+    (leveled(SHAPES[1], 67), 1, false),
+    (leveled(SHAPES[2], 93), 4, true),
+    (leveled(SHAPES[3], 1), 4, true),
+    (leveled(SHAPES[4], 9_765), 4, true),
+    (leveled(SHAPES[5], 9_765), 4, true),
+];
+/// The three large shapes. One-row commits freeze after any record. Batches larger than
+/// the eight slices between commits keep a flush in flight, and a merge starts only when
+/// none is, so those two stores list four runs and never have both jobs at once.
+const LEVELED_LARGE: [(Shape, usize, bool); 3] = [
+    (leveled(LARGE[0], 1), 4, true),
+    (leveled(LARGE[1], 131_072), 4, false),
+    (leveled(LARGE[2], 131_072), 4, false),
+];
+
+/// "A full store can be emptied" over a list of levels: every clause of the law on each
+/// shape, with the count of runs and of both jobs that shows the list was there.
+fn the_law_holds_with_levels(shapes: &[(Shape, usize, bool)]) {
+    for &(shape, runs, both) in shapes {
+        let start = Instant::now();
+        let emptied = emptied(shape, Defect::None)
+            .unwrap_or_else(|(stuck, said)| panic!("the law broke ({stuck:?}), {shape:?}: {said}"));
+        println!(
+            "emptied with levels: allowance {} B, {:?} batches of {} rows of {} B, freeze {} B, level {} B: {} rows, at most {} runs, {} calls with both jobs, {} B when full, {} B with every row deleted, {} publications and {} B written while deleting, {:?}",
+            shape.allowance, shape.mode, shape.batch, shape.value, shape.freeze_bytes, shape.level_bytes,
+            emptied.rows, emptied.runs, emptied.both, emptied.full, emptied.deleted, emptied.rewrites, emptied.written, start.elapsed()
+        );
+        assert_eq!((emptied.runs, emptied.both > 0), (runs, both), "{shape:?}");
+    }
+}
+
+#[test]
+fn a_full_store_with_levels_is_emptied_by_deletes_and_maintenance() {
+    the_law_holds_with_levels(&LEVELED);
+}
+
+#[test]
+#[ignore = "runs of 16 MiB under levels, and a flush for each of 3,462 deletes"]
+fn hourly_a_full_store_with_levels_and_a_large_run_is_emptied() {
+    the_law_holds_with_levels(&LEVELED_LARGE);
+}
+
+/// The least allowance at which a store that lists `runs` runs of one 300-byte row each
+/// admits one more strict row of 300 bytes, beside the text's figure for it: four units,
+/// the two manifests and the listed runs, and the bound of the run that holds every row.
+fn least_over_a_list(runs: u32) -> (u64, u64) {
+    let roomy = Tight::new(1 << 30);
+    let mut store = WebDirectory::new(roomy.clone())
+        .open(Path::new(""), 1)
+        .unwrap();
+    for row in 0..runs {
+        store
+            .commit(&puts(row..row + 1, 300), Durability::Strict)
+            .unwrap();
+        assert!(store.choose_job(Chosen::Flush(0)));
+        settle(&mut store, &roomy).unwrap();
+    }
+    assert_eq!(store.runs.len(), runs as usize);
+    let listed: u64 = store.runs.iter().map(|run| run.file.length).sum();
+    let data = store.runs.iter().map(|run| run.data_bytes()).sum::<u64>() + 346;
+    drop(store);
+    let files = roomy.files.borrow().clone();
+    let admits = |allowance: u64| {
+        let volume = Tight::new(allowance);
+        volume.files.replace(files.clone());
+        let mut store = WebDirectory::new(volume.clone())
+            .open(Path::new(""), 1)
+            .unwrap();
+        let admitted = store
+            .commit(&puts(runs..runs + 1, 300), Durability::Strict)
+            .is_ok();
+        assert_eq!(volume.refused.get(), 0);
+        admitted
+    };
+    let (mut refused, mut admitted) = (roomy.used(), roomy.used() + (1 << 20));
+    assert!(!admits(refused) && admits(admitted));
+    while admitted - refused > 1 {
+        let middle = (refused + admitted) / 2;
+        if admits(middle) {
+            admitted = middle;
+        } else {
+            refused = middle;
+        }
+    }
+    let figure =
+        4 * format::UNIT + 2 * manifest::MAX_BYTES as u64 + listed + space::run_bound(data, 40);
+    (admitted, figure)
+}
+
+/// The least allowances over a list: with no run it is the 17,306 bytes of a new store,
+/// and each listed run adds its length and its row's part of the bound.
+#[test]
+fn the_least_allowance_that_admits_a_put_is_the_texts_figure_over_a_list() {
+    let least: Vec<_> = (0..=3).map(least_over_a_list).collect();
+    println!("least allowance over a list of 0 to 3 runs, measured and stated: {least:?}");
+    assert_eq!(least[0], (17_306, 17_306));
+    assert!(
+        least.iter().all(|(measured, stated)| measured == stated),
+        "{least:?}"
+    );
+}
+
+/// Both jobs' outputs on disk under a full allowance (LLP 1172.026.004 §5). Runs above
+/// the oldest hold deletes of keys no run holds, which the bound of the job of every run
+/// does not count, since that job drops them. A merge of the two newest has written its
+/// output and a flush on top of it has begun when puts fill the allowance. Maintenance
+/// then writes the flush's output: the host refuses no write and holds no more than the
+/// allowance. Returns the puts admitted and the two outputs' reservations.
+fn both_outputs(allowance: u64, defect: Defect) -> Result<[u64; 3], &'static str> {
+    const DELETES: u32 = 2_000;
+    let absent = |part: u32| {
+        let rows = (part + 1) * 1_000_000..(part + 1) * 1_000_000 + DELETES;
+        Batch::new(rows.map(|row| Operation::Delete(key(row)))).unwrap()
+    };
+    let volume = Tight::new(allowance);
+    let mut directory = WebDirectory::new(volume.clone());
+    directory.options = never_frozen();
+    let mut store = directory.open(Path::new(""), 1).unwrap();
+    let flushed = |store: &mut WebStore<Tight>, batch: &Batch| {
+        store.commit(batch, Durability::Relaxed).unwrap();
+        assert!(store.choose_job(Chosen::Flush(0)));
+        settle(store, &volume).unwrap();
+    };
+    flushed(&mut store, &puts(0..1, 300));
+    flushed(&mut store, &absent(0));
+    flushed(&mut store, &absent(1));
+    assert!(store.choose_job(Chosen::Newest));
+    while store
+        .merge
+        .as_ref()
+        .is_none_or(|merge| merge.ready().is_none())
+    {
+        volume.serve(&store);
+        assert_eq!(store.maintain(), Ok(true));
+    }
+    store.commit(&absent(2), Durability::Relaxed).unwrap();
+    assert!(store.choose_job(Chosen::Flush(0)));
+    volume.serve(&store);
+    assert_eq!(store.maintain(), Ok(true));
+    let reserved = [&store.rewrite, &store.merge].map(|job| job.as_ref().unwrap().reserve);
+    assert!(reserved[0] > 40_000 && reserved[1] > 80_000, "{reserved:?}");
+    store.defect = defect;
+    let mut admitted = 0;
+    while store
+        .commit(&puts(admitted + 1..admitted + 2, 300), Durability::Relaxed)
+        .is_ok()
+    {
+        admitted += 1;
+    }
+    let settled = settle(&mut store, &volume);
+    if settled.is_err() || volume.refused.get() != 0 || volume.peak.get() > allowance {
+        return Err(HOST);
+    }
+    Ok([u64::from(admitted), reserved[0], reserved[1]])
+}
+
+#[test]
+fn a_flush_and_a_merge_in_flight_both_have_their_room() {
+    for allowance in [1_000_000, 8_000_000] {
+        let [admitted, flush, merge] = both_outputs(allowance, Defect::None).unwrap();
+        println!("both jobs in flight under {allowance} B: {admitted} puts admitted beside reservations of {flush} and {merge} B");
+        assert!(admitted > 0);
+    }
+}
+
+/// A put that reserves its log record alone is admitted past the room the outputs need.
+#[test]
+fn seeded_put_that_reserves_no_rewrite_meets_the_host_with_both_jobs_in_flight() {
+    for allowance in [1_000_000, 8_000_000] {
+        assert_eq!(both_outputs(allowance, Defect::LogOnlyPut), Err(HOST));
+    }
 }

@@ -12,7 +12,7 @@ const target = resolve(root, process.env.CARGO_TARGET_DIR ?? 'target');
 const product = profile => join(target, 'wasm32-unknown-unknown', profile, 'exact_store_web_host.wasm');
 const shipped = ['worker.mjs', 'session.mjs', 'file-layer.mjs'];
 const scripts = new Set(['/worker.mjs', '/session.mjs', '/file-layer.mjs', '/tests/seed-worker.mjs',
-  '/tests/counting-worker.mjs', '/tests/name-counts.mjs', '/tests/browser-cases.mjs']);
+  '/tests/counting-worker.mjs', '/tests/name-counts.mjs', '/tests/browser-cases.mjs', '/tests/pool-size.mjs']);
 
 function server() {
   return Bun.serve({hostname: '127.0.0.1', port: 0, fetch({url}) {
@@ -110,7 +110,9 @@ for (const engine of ['chromium', 'firefox', 'webkit']) {
       await browser?.close();
       site.stop(true);
     }
-  }, 60_000);
+  // Firefox on Linux syncs its name database in fourteen transactions at an open and
+  // sixteen to twenty at a close (LLP 1172.026.004.000 §1), about a second for the pair.
+  }, 300_000);
 }
 
 test('the optional store fits its source and shipped byte ceilings, including seeded growth', async () => {
@@ -141,11 +143,15 @@ test('the optional store fits its source and shipped byte ceilings, including se
   // read holds, the cache of pages and the writer's levels (LLP 1172.026.004.000 §7). A
   // list of up to four runs costs 3,248 more: the list in the manifest and its order at
   // open, deletes in a run, the filter in each leaf entry, the merge of every listed run
-  // in a range and in a job, and a job over a stretch of the list.
+  // in a range and in a job, and a job over a stretch of the list. The policy over that
+  // list costs 1,596 more, which raises the share from 51 KiB to 52: the freeze's three
+  // constants, a run's level, the flush's and the merge's choice, a second job in flight,
+  // the bound on what an open replays, the deletes that owe a merge down and the open
+  // from manifests already read.
   const lean = ({wasmBrotli, jsBrotli}) => {
-    if (wasmBrotli + jsBrotli > 52224) throw Error('store publication exceeds its 51 KiB share');
+    if (wasmBrotli + jsBrotli > 53248) throw Error('store publication exceeds its 52 KiB share');
   };
-  expect(() => lean({...size, wasmBrotli: 52225 - size.jsBrotli})).toThrow('51 KiB share');
+  expect(() => lean({...size, wasmBrotli: 53249 - size.jsBrotli})).toThrow('52 KiB share');
   console.log(`store publication ${JSON.stringify(size)}`);
   check(size);
   lean(size);

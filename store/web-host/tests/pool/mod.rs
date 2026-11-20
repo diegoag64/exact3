@@ -474,8 +474,8 @@ fn worker_open(names: &Image, one_slot: bool) -> Result<Rows, String> {
     reopened(names, Seed::Sound, 1)
 }
 
-/// Every subset of the ten names lost, from one image in `step` of those the cycle's cuts
-/// leave. Losing all ten opens a new store, which is the first open's known exposure.
+/// Every subset of the fourteen names lost, from one image in `step` of those the cycle's cuts
+/// leave. Losing all fourteen opens a new store, which is the first open's known exposure.
 /// Anything less is refused or opens with the rows the whole directory holds, never an
 /// older state. Returns the opens that were whole, refused and new.
 fn lost_names(step: usize, one_slot: bool) -> Result<[usize; 3], String> {
@@ -1038,6 +1038,34 @@ fn counted(seed: Seed) -> Result<(), String> {
     Ok(())
 }
 
+/// The lengths and reads of the manifest's slots in an open of a store of `commits`
+/// strict commits.
+fn slot_calls_of_an_open(seed: Seed, commits: u8) -> u64 {
+    let rig = Rig::new(Files::default(), PIECE, Seed::Sound);
+    let mut store = rig.open(1).unwrap();
+    for commit in 0..commits {
+        let row = Batch::new([Operation::Put(vec![commit; 40], vec![9; 300])]).unwrap();
+        store.commit(&row, Durability::Strict).unwrap();
+    }
+    drop(store);
+    let again = Rig::new(rig.disk.clone(), PIECE, seed);
+    let _store = again.open(1).unwrap();
+    let slots = again.trace.borrow().slots;
+    slots
+}
+
+/// An open reads the manifests once (W10): the host's read finds the log to hand out and
+/// the store opens from it, so the slots are read as many times after 16 commits as
+/// after 128, and a pool that reads them again for the store is refused by the count.
+#[test]
+fn an_open_reads_the_manifests_once() {
+    let sound = [16, 128].map(|commits| slot_calls_of_an_open(Seed::Sound, commits));
+    let twice = slot_calls_of_an_open(Seed::ReadsManifestsTwice, 16);
+    println!("slot lengths and reads in an open: {sound:?}, and {twice} where the manifests are read twice");
+    // A length and a read of each slot.
+    assert_eq!((sound, twice), ([4, 4], 8));
+}
+
 #[test]
 fn the_pool_adds_no_file_call_to_a_numbered_file_call() {
     assert_eq!(counted(Seed::Sound), Ok(()));
@@ -1138,7 +1166,7 @@ fn a_hand_out_at_the_bound_is_busy_until_a_file_is_taken_back() {
 }
 
 /// Strict commits and the maintenance they ask for on a host that holds `limit` bytes
-/// across its ten names and charges every one, a pool file's unit included, as a browser
+/// across its fourteen names and charges every one, a pool file's unit included, as a browser
 /// does. It states `stated` as its allowance. Returns the commits admitted before the
 /// store answers full.
 fn charged(limit: u64, stated: u64) -> Result<u32, String> {
@@ -1181,7 +1209,7 @@ fn charged(limit: u64, stated: u64) -> Result<u32, String> {
 
 /// The allowance leaves out the unit of every pool file (LLP 1172.026.004 §5), so on a host
 /// that charges raw bytes no call the store admits meets the host's limit, whatever the
-/// limit. The module states the host's figure less eight units.
+/// limit. The module states the host's figure less twelve units.
 #[test]
 fn no_admitted_call_meets_the_limit_of_a_host_that_charges_raw_bytes() {
     let units = (FILES * UNIT) as u64;
@@ -1209,11 +1237,11 @@ fn seeded_host_that_states_its_raw_limit_as_the_allowance_is_refused() {
 }
 
 /// The browser's least figures (LLP 1172.026.004 §5): the engine's and the pool's units.
-/// A host that holds 49,930 bytes admits a strict row of 300 bytes under a 40-byte key and
+/// A host that holds 66,458 bytes admits a strict row of 300 bytes under a 40-byte key and
 /// one that holds a byte less does not, and the store emptied again is 4,412 numbered
 /// bytes and one unit for each of the four files it holds.
 #[test]
-fn the_least_host_that_admits_a_put_holds_the_engines_figure_and_eight_units() {
+fn the_least_host_that_admits_a_put_holds_the_engines_figure_and_twelve_units() {
     let units = (FILES * UNIT) as u64;
     let row = Batch::new([Operation::Put(vec![7; 40], vec![9; 300])]).unwrap();
     let put = |limit: u64| {

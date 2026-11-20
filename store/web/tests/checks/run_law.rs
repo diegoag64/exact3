@@ -99,10 +99,12 @@ impl Slices {
 fn law(rows: u32, defect: Defect, churn_all: bool) -> Result<(), &'static str> {
     let dir = Path::new("");
     let volume = Volume::new();
+    // The laws of one run: the levels are off, and a freeze is owed at an eighth of the run.
     let options = Options {
-        rewrite_floor: 16 * 1024,
-        backpressure_bytes: 256 << 20,
-        ..Options::default()
+        freeze_bytes: (16 * 1024).max(u64::from(rows) * LOGICAL_ROW / 8),
+        freeze_entries: u64::MAX,
+        freeze_extent: u64::MAX,
+        ..one_run()
     };
     let directory = WebDirectory::with_options(volume.clone(), options).unwrap();
     let mut store = directory.open(dir, 1).unwrap();
@@ -119,7 +121,6 @@ fn law(rows: u32, defect: Defect, churn_all: bool) -> Result<(), &'static str> {
     let mut initial = Slices::default();
     initial.drain(&volume, &mut store)?;
     assert_eq!(initial.publications, 1);
-    let file = store.state.runs[0].unwrap();
     let actual_run = store.runs.first().unwrap();
     let blocks = u64::from(rows).div_ceil(PER_BLOCK);
     assert_eq!(
@@ -254,9 +255,7 @@ fn law(rows: u32, defect: Defect, churn_all: bool) -> Result<(), &'static str> {
     }
 
     // Give the commit work to defer, while remaining below the pressure bound.
-    let trigger = options
-        .rewrite_floor
-        .max(file.length / options.rewrite_ratio.get());
+    let trigger = options.freeze_bytes;
     let mut added = 0;
     while store.log.record_bytes <= trigger {
         let end = (added + BATCH).min(rows);
@@ -315,9 +314,7 @@ fn law(rows: u32, defect: Defect, churn_all: bool) -> Result<(), &'static str> {
         (churn_bytes + charged_padding) as f64 / (u64::from(rows) * LOGICAL_ROW) as f64;
 
     // Read near the ordinary rewrite threshold without starting another rewrite.
-    let trigger = options
-        .rewrite_floor
-        .max(store.state.runs[0].unwrap().length / options.rewrite_ratio.get());
+    let trigger = options.freeze_bytes;
     let extra = (trigger
         .saturating_sub(store.log.record_bytes)
         .saturating_sub(4096)

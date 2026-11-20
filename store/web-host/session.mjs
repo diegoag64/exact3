@@ -67,11 +67,11 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports) {
       if (!destroy) uint(epoch);
       await start();
       if (options !== undefined) {
-        const {sliceBytes, rewriteFloor, rewriteRatio, backpressureBytes} = options;
+        const {sliceBytes, freezeBytes, levelRatio, backpressureBytes} = options;
         if (!Number.isInteger(sliceBytes) || sliceBytes < 0 || sliceBytes > 0xffffffff) {
           throw TypeError('sliceBytes must be a u32');
         }
-        check(wasm.options(handle, sliceBytes, uint(rewriteFloor), uint(rewriteRatio), uint(backpressureBytes)));
+        check(wasm.options(handle, sliceBytes, uint(freezeBytes), uint(levelRatio), uint(backpressureBytes)));
       }
       files = await directory(name, !destroy);
       if (!files) {

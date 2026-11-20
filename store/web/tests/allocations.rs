@@ -118,6 +118,10 @@ fn fixture(rows: u32, width: usize) -> TestFiles {
         files.clone(),
         Options {
             backpressure_bytes: 256 << 20,
+            replay_bytes: u64::MAX,
+            replay_entries: u64::MAX,
+            freeze_bytes: 0,
+            level_bytes: u64::MAX,
             ..Options::default()
         },
     )

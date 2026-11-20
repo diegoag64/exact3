@@ -7,7 +7,8 @@ fn cycle(defect: Defect) -> Result<usize, &'static str> {
         fixed_inventory: true,
         ..TestHost::default()
     };
-    let directory = directory(host, defect);
+    let mut directory = directory(host, defect);
+    directory.inner.options.freeze_bytes = 256 * 1024;
     let disk = directory.prepare(dir);
     let mut store = directory.inner.open(dir, 1).unwrap();
     let batch = Batch::new([Operation::Put(vec![7], vec![42; 300_000])]).unwrap();
@@ -90,6 +91,7 @@ fn an_unserved_host_defers_only_after_the_backpressure_bound() {
     let mut driver = Driver::new(TestHost::default());
     driver.inner = driver.inner.with_commit_slice_limit(256);
     driver.inner.options.backpressure_bytes = exact_store_api::MAX_BATCH_BYTES as u64 + 1;
+    driver.inner.options = by_extent(driver.inner.options);
     let disk = driver.prepare(dir);
     let mut store = driver.inner.open(dir, 1).unwrap();
     for key in [1, 2] {
@@ -122,7 +124,7 @@ fn an_unserved_host_defers_only_after_the_backpressure_bound() {
 fn below_bound(defect: Defect) -> Result<(), &'static str> {
     let dir = Path::new("");
     let mut driver = directory(TestHost::default(), defect);
-    driver.inner.options.rewrite_floor = 1;
+    driver.inner.options.freeze_bytes = 1;
     let disk = driver.prepare(dir);
     let mut store = driver.inner.open(dir, 1).unwrap();
     store.commit(&Batch::default(), Durability::Strict).unwrap();
@@ -375,7 +377,7 @@ const PADDED_TRIGGER: &str = "log padding started an ordinary rewrite before the
 fn log_record_trigger(defect: Defect) -> Result<(), &'static str> {
     let dir = Path::new("");
     let mut driver = directory(TestHost::default(), defect);
-    driver.inner.options.rewrite_floor = 128;
+    driver.inner.options.freeze_bytes = 128;
     let disk = driver.prepare(dir);
     let mut store = driver.inner.open(dir, 1).unwrap();
     let batch = Batch::new([Operation::Put(vec![7; 4], vec![42; 16])]).unwrap();
@@ -427,6 +429,7 @@ fn pressured_commit_check(empty: bool, defect: Defect) -> Result<(), &'static st
     let dir = Path::new("");
     let mut driver = directory(TestHost::default(), defect);
     driver.inner.options.backpressure_bytes = exact_store_api::MAX_BATCH_BYTES as u64 + 1;
+    driver.inner.options = by_extent(driver.inner.options);
     driver.inner.options.slice_bytes = 512 * 1024;
     let disk = driver.prepare(dir);
     let mut store = driver.inner.open(dir, 1).unwrap();
@@ -515,6 +518,7 @@ fn callers_can_leave_all_slices_to_maintenance() {
     let mut driver = Driver::new(TestHost::default());
     driver.inner = driver.inner.with_commit_slice_limit(0);
     driver.inner.options.backpressure_bytes = exact_store_api::MAX_BATCH_BYTES as u64 + 1;
+    driver.inner.options = by_extent(driver.inner.options);
     let disk = driver.prepare(dir);
     let mut store = driver.inner.open(dir, 1).unwrap();
     for key in [1, 2] {
@@ -533,7 +537,7 @@ fn callers_can_leave_all_slices_to_maintenance() {
 fn freeze_keeps_commits_that_arrive_before_the_host_opens_the_log() {
     let dir = Path::new("");
     let mut driver = Driver::new(TestHost::default());
-    driver.inner.options.rewrite_floor = 1;
+    driver.inner.options.freeze_bytes = 1;
     let mut disk = driver.prepare(dir);
     let mut store = driver.inner.open(dir, 1).unwrap();
     let original = store.state;

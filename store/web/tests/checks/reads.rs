@@ -39,7 +39,7 @@ fn drain(store: &mut WebStore<CountedFiles>, disk: &Files) {
 fn read_layers(defect: Defect) -> Result<(), &'static str> {
     let dir = Path::new("");
     let mut directory = directory(TestHost::default(), defect);
-    directory.inner.options.rewrite_floor = 80;
+    directory.inner.options.freeze_bytes = 80;
     directory.inner.options.slice_bytes = 184;
     let disk = directory.prepare(dir);
     let mut store = directory.inner.open(dir, 1).unwrap();

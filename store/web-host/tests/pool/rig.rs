@@ -37,6 +37,8 @@ impl Calls {
 pub struct Trace {
     pub cuts: Option<Vec<Crash>>,
     pub calls: Calls,
+    /// The lengths and reads among them of the manifest's two slots.
+    pub slots: u64,
     /// The count of logs in the manifest written last.
     pub manifest_logs: u32,
     /// Each write issued to a raw file: the call's number, the file, the offset and the length.
@@ -67,6 +69,7 @@ impl Raw {
         }
         let mut trace = self.trace.borrow_mut();
         count(&mut trace.calls);
+        trace.slots += u64::from(file < 2 && !changes);
         if trace.serving && changes {
             let call = trace.calls.total();
             trace.served.push(call);
@@ -247,7 +250,7 @@ impl Rig {
     /// A rewrite is due after any record, in slices of `slice_bytes`.
     pub fn rewriting(&self, slice_bytes: usize) -> WebDirectory<Rig> {
         let options = Options {
-            rewrite_floor: 1,
+            freeze_bytes: 1,
             slice_bytes,
             ..Options::default()
         };

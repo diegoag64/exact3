@@ -31,7 +31,7 @@ fn rows(store: &impl Store) -> Result<View, Refusal> {
 
 fn source() -> Image {
     let mut directory = Driver::new(TestHost::default());
-    directory.inner.options.rewrite_floor = 1;
+    directory.inner.options.freeze_bytes = 1;
     let disk = directory.prepare(Path::new(DIR));
     let store = directory.inner.open(Path::new(DIR), 1).unwrap();
     crash_schedules::run_source(&disk, store, |store| {
@@ -87,7 +87,7 @@ fn schedule(
         disk.fail_at(call, FileRefusal::NoSpace);
     }
     let mut driver = directory(TestHost::with_disk(disk.clone()), defect);
-    driver.inner.options.rewrite_floor = 1;
+    driver.inner.options.freeze_bytes = 1;
     driver.inner.options.slice_bytes = 1200;
     let dir = Path::new(DIR);
     let store = driver.open(dir, 1).unwrap();

@@ -280,10 +280,8 @@ impl Cache {
         } else {
             limit
         };
-        while self.held + size > limit {
-            let oldest = (0..self.pages.len()).min_by_key(|&at| self.pages[at].0);
-            let Some(oldest) = oldest else { return };
-            self.held -= self.pages.remove(oldest).1.entries.len() + CHECKSUM;
+        if !self.trim(size, limit) {
+            return;
         }
         let at = self
             .pages
@@ -294,7 +292,27 @@ impl Cache {
     }
 }
 
+impl Cache {
+    /// Drops the pages least recently used until `size` more bytes fit under `limit`,
+    /// or says that they cannot.
+    fn trim(&mut self, size: usize, limit: usize) -> bool {
+        while self.held + size > limit {
+            let oldest = (0..self.pages.len()).min_by_key(|&at| self.pages[at].0);
+            let Some(oldest) = oldest else { return false };
+            self.held -= self.pages.remove(oldest).1.entries.len() + CHECKSUM;
+        }
+        true
+    }
+}
+
 impl Run {
+    /// Sets the most bytes of pages the run keeps, and drops what is over it.
+    pub(crate) fn keep(&self, limit: usize) {
+        let mut cache = self.cache.borrow_mut();
+        cache.limit = limit;
+        cache.trim(0, limit);
+    }
+
     fn new(
         file: File,
         (max_key, last, deletes): (usize, u64, u64),

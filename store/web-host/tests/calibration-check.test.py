@@ -3,7 +3,7 @@
 from dataclasses import replace
 import unittest
 
-from calibration_check import Entry, Write, failures
+from calibration_check import Entry, Write, failures, names
 from calibration_crash import rewrite
 from calibration_trace import Call, Operation, backing_files, pair
 
@@ -72,6 +72,16 @@ class CalibrationSeeds(unittest.TestCase):
         self.assertIn("name 2 lacks a name-index sync", failures(ops, entries, writes, calls[1:]))
         self.assertIn("name 2 lacks a backing-directory sync",
                       failures(ops, entries, writes, [calls[0], replace(calls[1], enter=2), calls[2]]))
+
+
+    def test_the_names_made_follow_the_pool(self):
+        entry = fixture()[1][2]
+        made = {file: entry for file in range(14)}
+        self.assertEqual(names(made, 12), [])
+        # A page or a pool that keeps another count: ten names for a pool of twelve.
+        self.assertEqual(names({file: entry for file in range(10)}, 12),
+                         ["10 names were made for the two slots and a pool of 12"])
+        self.assertEqual(names(made, 8), ["14 names were made for the two slots and a pool of 8"])
 
 
 class NamesMadeTogether(unittest.TestCase):

@@ -178,9 +178,13 @@ fn seeded_builds_do_not_read_the_fixture() {
         (Defect::KeepDeleted, MAINTAINED),
     ] {
         for name in IMAGES {
+            // The flush that image resumes takes the newest of its three runs, which
+            // holds no key its frozen log deletes, so that seed changes nothing there.
+            let spared = name == "merging" && defect == Defect::KeepDeleted;
+            let wanted = if spared { Ok(()) } else { Err(reason) };
             assert_eq!(
                 opens(&fixture::files(name), &rows, defect),
-                Err(reason),
+                wanted,
                 "{name}"
             );
         }
@@ -202,7 +206,7 @@ fn written() -> ([Image; 3], Wanted) {
     let volume = Volume::new();
     let options = Options {
         slice_bytes: 1_200,
-        rewrite_floor: 1,
+        freeze_bytes: 1,
         ..Options::default()
     };
     let build = WebDirectory::with_options(volume.clone(), options).unwrap();

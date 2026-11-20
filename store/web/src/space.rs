@@ -135,11 +135,7 @@ impl Reservation {
 /// `unit`. The second is later: that rewrite's run beside its log, one such record and
 /// the rewrite after it. A rewrite under way has its next log already.
 fn need(end: u64, held: u64, frozen: bool, data: u64, key: usize, unit: bool) -> [u64; 2] {
-    // Each pair of consecutive blocks needs at least 4,092 data bytes. Every term is a
-    // length the store holds in a file or in memory, so the sums stay far below 2^64.
-    let blocks = 2 * (data / (UNIT - 4)) + 2;
-    let output =
-        data + blocks * 4 + crate::run::index_bound(blocks, key as u64) + crate::run::EMPTY - 4;
+    let output = run_bound(data, key);
     let next = (end + framed_length(end, UNIT as usize) as u64).next_multiple_of(UNIT);
     let (header, later) = if frozen { (0, next) } else { (UNIT, 2 * UNIT) };
     let fixed = 2 * MAX_BYTES as u64 + output;
@@ -147,7 +143,30 @@ fn need(end: u64, held: u64, frozen: bool, data: u64, key: usize, unit: bool) ->
     [fixed + header + now + held, fixed + later + UNIT + output]
 }
 
+/// The most bytes a run of `data` bytes of entries takes under keys of at most `key`.
+pub(crate) fn run_bound(data: u64, key: usize) -> u64 {
+    // Each pair of consecutive blocks needs at least 4,092 data bytes. Every term is a
+    // length the store holds in a file or in memory, so the sums stay far below 2^64.
+    let blocks = 2 * (data / (UNIT - 4)) + 2;
+    data + blocks * 4 + crate::run::index_bound(blocks, key as u64) + crate::run::EMPTY - 4
+}
+
 impl<F: FileLayer + FileInventory> WebStore<F> {
+    /// Whether the allowance, as last read, holds `more` bytes beside the store as it is
+    /// and its standing reservation. It asks the host nothing.
+    pub(crate) fn holds(&self, more: u64) -> bool {
+        let now = self.charge(self.log.end, 0, 0, false)[0];
+        self.quota
+            .allowance
+            .is_none_or(|allowance| now + more + self.quota.retired_bytes <= allowance)
+    }
+
+    /// Whether the allowance holds `now` once the host has removed the files it was
+    /// handed back.
+    pub(crate) fn awaits_removal(&self, now: u64) -> bool {
+        self.quota.retired_bytes != 0 && Some(now) <= self.quota.allowance
+    }
+
     pub(crate) fn reservation(&self, batch: &Batch, mode: Durability) -> Option<Reservation> {
         self.quota.allowance.map(|_| Reservation::new(batch, mode))
     }
@@ -189,8 +208,10 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         // No store holds this batch in less: two manifests, two log units, the record
         // and a run of its puts.
         let alone = 2 * (MAX_BYTES as u64 + UNIT) + reservation.record as u64 + puts;
-        let clears =
-            self.log.end > UNIT || self.frozen_extent != 0 || self.quota.retired_bytes != 0;
+        let clears = self.log.end > UNIT
+            || self.frozen_extent != 0
+            || self.quota.retired_bytes != 0
+            || self.runs.len() > 1;
         if !clears || Some(alone) > self.quota.allowance {
             return Err(Refusal::Full);
         }
@@ -239,8 +260,11 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
     /// `need` for this store with its live log ending at `end` and `puts` more put bytes
     /// under keys of at most `key` bytes.
     pub(crate) fn charge(&self, end: u64, puts: u64, key: usize, unit: bool) -> [u64; 2] {
-        // Every run is charged as retained: maintenance's own job rewrites them all.
-        let (mut run, mut retained_data, mut retained_key) = (0, 0, 0);
+        // Every run is charged as retained, for the job of every run that a refusal for
+        // room makes owed. Any other job in flight holds its output's bound beside that.
+        let jobs =
+            [&self.rewrite, &self.merge].map(|job| job.as_ref().map_or(0, |job| job.reserve));
+        let (mut run, mut retained_data, mut retained_key) = (jobs[0] + jobs[1], 0, 0);
         for held in &self.runs {
             run += held.file.length;
             retained_data += held.data_bytes();

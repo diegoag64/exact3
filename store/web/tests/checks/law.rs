@@ -9,7 +9,7 @@ fn batch(keys: std::ops::Range<u32>) -> Batch {
 fn measure(rows: u32, defect: Defect) -> Result<(), &'static str> {
     let dir = Path::new("");
     let mut directory = directory(TestHost::default(), defect);
-    directory.inner.options.rewrite_floor = u64::MAX;
+    directory.inner.options = never_frozen();
     let counts = &directory.host.counts;
     let mut store = directory.open(dir, 1).unwrap();
     for start in (0..rows).step_by(1_000) {

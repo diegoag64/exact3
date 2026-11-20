@@ -12,7 +12,7 @@ from calibration_trace import SYNCS, WRITES, backing_files, missing, read_calls,
 
 
 # The raw files the fixture flushes: the two slots and the five pool files the host hands
-# out. It makes ten names, all at the first open.
+# out. Every name is made at the first open: the two slots and the module's pool.
 FLUSHED = set(range(7))
 
 
@@ -149,7 +149,14 @@ def failures(operations, entries, writes, calls):
     return errors
 
 
-def check(directory, engine):
+def names(entries, pool):
+    # The first open makes the two slots and the module's pool, and nothing else.
+    if len(entries) != 2 + pool:
+        return [f"{len(entries)} names were made for the two slots and a pool of {pool}"]
+    return []
+
+
+def check(directory, engine, pool):
     calls = read_calls(directory)
     operations, replies = read_operations(directory, calls)
     openings = backing_files(calls, operations)
@@ -164,7 +171,7 @@ def check(directory, engine):
     if (flushed != FLUSHED or not any(op.name == "truncate" for op in operations) or
             split_probe != [(12336, 1048528), (1060864, 2136)]):
         raise ValueError(f"incomplete fixture coverage: flushed files {sorted(flushed)}, large write {split_probe}")
-    errors = failures(operations, entries, writes, calls)
+    errors = failures(operations, entries, writes, calls) + names(entries, pool)
     counts = Counter(op.name for op in operations)
     print(f"{engine} calibration checked {counts['flush']} flushes, {counts['write']} file-layer writes, "
           f"{len(writes)} kernel writes, and {len(flushed)} flushed names of {len(entries)}", flush=True)
@@ -187,8 +194,8 @@ def hourly():
                     continue
                 ran = True
                 path = Path(directory) / engine
-                record(path, engine, "check")
-                errors.extend((engine, error) for error in check(path, engine))
+                pool = record(path, engine, "check")["pool"]
+                errors.extend((engine, error) for error in check(path, engine, pool))
             except (OSError, ValueError, subprocess.SubprocessError) as error:
                 message = f"{engine} calibration failed: {error}"
                 print(message, flush=True)

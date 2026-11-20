@@ -129,21 +129,21 @@ pub extern "C" fn details(session: &Session) -> *const u64 {
 pub extern "C" fn options(
     session: &mut Session,
     slice_bytes: usize,
-    rewrite_floor: u64,
-    rewrite_ratio: u64,
+    freeze_bytes: u64,
+    level_ratio: u64,
     backpressure_bytes: u64,
 ) -> u32 {
     let result = (|| {
         if session.store.is_some() {
             return Err(Refusal::Busy);
         }
-        let rewrite_ratio = NonZeroU64::new(rewrite_ratio).ok_or_else(invalid)?;
+        let level_ratio = NonZeroU64::new(level_ratio).ok_or_else(invalid)?;
         session.dir = Directory::with_options(
             session.pool.clone(),
             Options {
                 slice_bytes,
-                rewrite_floor,
-                rewrite_ratio,
+                freeze_bytes,
+                level_ratio,
                 backpressure_bytes,
                 ..Options::default()
             },
