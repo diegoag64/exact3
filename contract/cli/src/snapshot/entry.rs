@@ -35,6 +35,13 @@ pub enum Declaration {
 }
 
 impl Declaration {
+    pub(crate) fn source(&self) -> &str {
+        match self {
+            Self::Watch(entry) => &entry.source,
+            Self::Widget(_) | Self::Activity(_) => "app.contract",
+        }
+    }
+
     /// The manifest's category for this compiled entry.
     pub fn kind(&self) -> &'static str {
         match self {
@@ -62,13 +69,63 @@ pub fn compile_entries(
     app: &Path,
     manifest: &Manifest,
 ) -> Result<BTreeMap<String, Entry>, Vec<CompileError>> {
-    inspect_entries(app, manifest, CaptureSites::None, |_, entry, _| entry)
+    inspect_entries(app, manifest, CaptureSites::None, None, |_, entry, _| entry)
+}
+
+/// Place the selected entry's build warnings without changing its compiled plan.
+pub fn entry_build_warnings(
+    app: &Path,
+    manifest: &Manifest,
+    name: &str,
+    entry: &Entry,
+) -> Vec<CompileError> {
+    use contract_lower::termination::{plan_warnings, plan_warnings_mapped};
+
+    let warnings = plan_warnings(&entry.plan);
+    if warnings.is_empty() {
+        return Vec::new();
+    }
+    let bytes = entry.plan.encode();
+    let mapped = inspect_entries(
+        app,
+        manifest,
+        CaptureSites::Mapped,
+        Some(name),
+        |_, candidate, mapped| {
+            let (sites, sources) = mapped?;
+            if candidate.plan.encode() != bytes {
+                return None;
+            }
+            Some(
+                plan_warnings_mapped(&entry.plan, sites)
+                    .into_iter()
+                    .map(|warning| sources.resolve(CompileError::warning(warning)))
+                    .collect(),
+            )
+        },
+    )
+    .ok()
+    .and_then(|mut entries| entries.remove(name))
+    .flatten();
+    // Keep the original warning if the source cannot map the plan that will be written.
+    mapped.unwrap_or_else(|| {
+        let source = app.join(entry.declaration.source());
+        warnings
+            .into_iter()
+            .map(|finding| {
+                let mut warning = CompileError::warning(finding);
+                warning.file = Some(source.clone().into());
+                warning
+            })
+            .collect()
+    })
 }
 
 pub(crate) fn inspect_entries<T>(
     app: &Path,
     manifest: &Manifest,
     capture: CaptureSites,
+    only: Option<&str>,
     mut inspect: impl FnMut(&str, Entry, Option<(&Sites, &crate::sources::Sources)>) -> T,
 ) -> Result<BTreeMap<String, T>, Vec<CompileError>> {
     let widgets = manifest
@@ -92,7 +149,10 @@ pub(crate) fn inspect_entries<T>(
     let (file, sources) = crate::sources::load(&path, &src, app)?;
     let mut entries = BTreeMap::new();
     let mut errors = Vec::new();
-    for widget in widgets {
+    for widget in widgets
+        .into_iter()
+        .filter(|w| only.is_none_or(|name| name == w.kind))
+    {
         match compile_widget(file.clone(), &widget, Some(app), capture) {
             Ok((mut plan, sites)) => {
                 plan.app_id.clone_from(&manifest.id);
@@ -107,7 +167,10 @@ pub(crate) fn inspect_entries<T>(
             Err(all) => errors.extend(all.into_iter().map(|e| sources.resolve(e))),
         }
     }
-    for activity in activities {
+    for activity in activities
+        .into_iter()
+        .filter(|a| only.is_none_or(|name| name == a.kind))
+    {
         match super::activities::compile_file(file.clone(), &activity, Some(app), capture) {
             Ok((mut plan, sites)) => {
                 plan.app_id.clone_from(&manifest.id);
@@ -122,7 +185,7 @@ pub(crate) fn inspect_entries<T>(
             Err(all) => errors.extend(all.into_iter().map(|e| sources.resolve(e))),
         }
     }
-    if let Some(watch) = watch {
+    if let Some(watch) = watch.filter(|_| only.is_none_or(|name| name == WATCH_KIND)) {
         match crate::watch::compile_watch_with_sites(app, &watch, capture) {
             Ok((mut plan, map)) => {
                 plan.app_id.clone_from(&manifest.id);

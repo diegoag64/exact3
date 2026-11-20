@@ -4,31 +4,44 @@ use exact_plan::{Plan, RegionKind};
 use std::collections::HashSet;
 
 macro_rules! body_kinds {
-    ($($kind:ident => $name:literal: $count:expr),+ $(,)?) => {
+    ($($kind:ident => $name:literal: $table:ident [$($field:ident),*] $(where $filter:expr)?),+ $(,)?) => {
         #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
         pub(super) enum Kind { $($kind),+ }
 
         const NAMES: &[&str] = &[$($name),+];
 
+        #[cfg(test)]
+        const CODE_COLUMNS: &[(&str, &[&str])] = &[
+            $((stringify!($table), &[$(stringify!($field)),*])),+
+        ];
+
         fn expected(plan: &Plan) -> BodyCounts {
-            BodyCounts([$($count(plan)),+])
+            BodyCounts([$({
+                let fields: &[&str] = &[$(stringify!($field)),*];
+                let rows = body_kinds!(@count plan.$table $(; $filter)?);
+                rows * fields.len().max(1)
+            }),+])
         }
     };
+    (@count $rows:expr) => { $rows.len() };
+    (@count $rows:expr; $filter:expr) => { $rows.iter().filter($filter).count() };
 }
 
 body_kinds! {
-    Action => "actions": |p: &Plan| p.actions.len(),
-    Derive => "derives": |p: &Plan| p.derives.len(),
-    Binding => "render bindings": |p: &Plan| p.bindings.len(),
-    Region => "render regions": |p: &Plan| p.regions.len(),
-    Key => "render keys": |p: &Plan| p.regions.iter().filter(|r| r.kind == RegionKind::Each).count(),
-    Handler => "handlers": |p: &Plan| p.handlers.len(),
-    Argument => "arguments": |p: &Plan| p.args.len(),
-    Timer => "timer expressions": |p: &Plan| 2 * p.timers.len(),
-    Sequence => "sequence expressions": |p: &Plan| 8 * p.sequences.len(),
-    SurfaceArgument => "surface arguments": |p: &Plan| p.surface_args.len(),
-    State => "state initializers": |p: &Plan| p.slots.len(),
-    Resource => "resources": |p: &Plan| p.resources.len(),
+    Action => "actions": actions [body],
+    Derive => "derives": derives [body],
+    Binding => "render bindings": bindings [expr],
+    Region => "render regions": regions [subject],
+    // Non-loop keys contain a constant that no runner evaluates.
+    Key => "render keys": regions [key] where |r| r.kind == RegionKind::Each,
+    // These rows own expressions in args. Count the owner and args separately.
+    Handler => "handlers": handlers [],
+    Argument => "arguments": args [expr],
+    Timer => "timer expressions": timers [gate, key],
+    Sequence => "sequence expressions": sequences [gate, key, tracks, bpm, from, count_in, clock, clock_out],
+    SurfaceArgument => "surface arguments": surface_args [expr],
+    State => "state initializers": slots [init],
+    Resource => "resources": resources [],
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -73,3 +86,7 @@ impl Visited {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "coverage_tests.rs"]
+mod tests;

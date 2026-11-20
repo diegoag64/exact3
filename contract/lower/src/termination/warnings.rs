@@ -5,10 +5,19 @@ use contract_types::Checked;
 use exact_plan::{Plan, RegionKind};
 use std::collections::{HashMap, HashSet};
 
+const INCOMPLETE_REMEDY: &str = " This is a fault in the analysis, not in the app. Report this diagnostic with its source location.";
+
 /// Format diagnostics for an admitted plan that has no source map.
 pub fn plan_warnings(plan: &Plan) -> Vec<LowerError> {
     let mut warnings = Vec::new();
     append_for(plan, None, None, &mut warnings);
+    warnings
+}
+
+/// Place list-step diagnostics on the source of the admitted plan.
+pub fn plan_warnings_mapped(plan: &Plan, mapped: &Sites) -> Vec<LowerError> {
+    let mut warnings = Vec::new();
+    append_for(plan, None, Some(mapped), &mut warnings);
     warnings
 }
 
@@ -74,6 +83,8 @@ pub(super) fn format_for(
                 Bound::FromInput(input) => analysis_note(input),
                 _ => None,
             };
+            let mut incomplete =
+                matches!(estimate.steps, Bound::FromInput(Input::AnalysisIncomplete));
             let mut message = match &estimate.steps {
                 _ if analysis.is_some() => {
                     format!("{} while checking {site}.", analysis.unwrap())
@@ -85,7 +96,9 @@ pub(super) fn format_for(
                     "{site} has an upper bound of {n} list steps in one evaluation. The limit is 65,536."
                 ),
                 bound => {
-                    let inputs = names.read(plan, bound, visits, #[cfg(test)] seed);
+                    let (inputs, contains_incomplete) =
+                        names.read(plan, bound, visits, #[cfg(test)] seed);
+                    incomplete = contains_incomplete;
                     match bound {
                         Bound::FromInput(_) => format!(
                             "{inputs} can change the list-step work in {site}. The compiler cannot establish that it stays within 65,536 steps."
@@ -96,15 +109,23 @@ pub(super) fn format_for(
                     }
                 }
             };
-            match estimate.steps {
-                Bound::FromInput(Input::AnalysisSnapshotLimit) => message.push_str(
-                    " Evaluate the nested conditional in a local before constructing the expression that holds it.",
+            let limit_edit = match estimate.steps {
+                Bound::FromInput(Input::AnalysisSnapshotLimit) => Some(
+                    " Evaluate the nested conditional in a local before constructing the expression that holds it",
                 ),
-                Bound::FromInput(Input::AnalysisCallbackLimit) => message.push_str(
-                    " Move a nested callback into a separate evaluation.",
-                ),
-                _ if analysis.is_none() => remedies(&mut message, estimate.remedies),
-                _ => {}
+                Bound::FromInput(Input::AnalysisCallbackLimit) => {
+                    Some(" Move a nested callback into a separate evaluation")
+                }
+                _ => None,
+            };
+            if let Some(edit) = limit_edit {
+                message.push_str(edit);
+                message.push_str(", then rebuild: what the limit hid is reported next.");
+            } else if analysis.is_none() {
+                remedies(&mut message, estimate.remedies);
+            }
+            if incomplete {
+                message.push_str(INCOMPLETE_REMEDY);
             }
             let at_render = matches!(
                 estimate.site,
@@ -133,6 +154,7 @@ pub(super) fn format_for(
                 }
             }
             for input in inputs {
+                let incomplete = input == Input::AnalysisIncomplete;
                 let reason = analysis_note(input);
                 let input = Names::input(&mut names.inputs, plan, input, visits);
                 if span.line != 0 && !row_findings.insert((span, input.to_owned())) {
@@ -141,7 +163,9 @@ pub(super) fn format_for(
                 let mut message = format!(
                     "The compiler cannot bound the instances of {site} from this input ({input})."
                 );
-                if reason.is_none() {
+                if incomplete {
+                    message.push_str(INCOMPLETE_REMEDY);
+                } else if reason.is_none() {
                     message.push_str(
                         " Cap the unbounded subjects of this loop and its enclosing loops.",
                     );
@@ -191,7 +215,7 @@ pub(super) fn unbounded_rows(plan: &Plan, estimate: &SiteBound) -> bool {
 #[derive(Default)]
 struct Names {
     inputs: HashMap<Input, String>,
-    causes: HashMap<usize, String>,
+    causes: HashMap<usize, (String, bool)>,
 }
 
 impl Names {
@@ -201,26 +225,32 @@ impl Names {
         bound: &Bound,
         visits: &mut Visits,
         #[cfg(test)] seed: super::tests::Seed,
-    ) -> &str {
+    ) -> (&str, bool) {
         match bound {
-            Bound::FromInput(input) => Self::input(&mut self.inputs, plan, *input, visits),
+            Bound::FromInput(input) => (
+                Self::input(&mut self.inputs, plan, *input, visits),
+                *input == Input::AnalysisIncomplete,
+            ),
             Bound::FromInputs(inputs) => {
                 let root = inputs.root();
                 #[cfg(test)]
                 if matches!(seed, super::tests::Seed::ReformatNames) {
                     self.causes.remove(&root);
                 }
-                self.causes.entry(root).or_insert_with(|| {
+                let (names, incomplete) = self.causes.entry(root).or_insert_with(|| {
                     let mut names = String::new();
+                    let mut incomplete = false;
                     for input in inputs.values_counted(visits) {
                         if !names.is_empty() {
                             names.push_str(", ");
                         }
+                        incomplete |= input == Input::AnalysisIncomplete;
                         names.push_str(Self::input(&mut self.inputs, plan, input, visits));
                     }
                     visits.count(names.len());
-                    names
-                })
+                    (names, incomplete)
+                });
+                (names, *incomplete)
             }
             Bound::AtMost(_) => unreachable!("a numeric bound has no named inputs"),
         }
@@ -377,7 +407,7 @@ fn analysis_note(input: Input) -> Option<&'static str> {
             Some("The analysis reached its 256-value branch snapshot limit")
         }
         Input::AnalysisCallbackLimit => Some("The analysis reached its callback nesting limit"),
-        Input::AnalysisIncomplete => Some("The analysis could not interpret this body"),
+        Input::AnalysisIncomplete => Some("The analysis could not interpret 1 affected body site"),
         _ => None,
     }
 }

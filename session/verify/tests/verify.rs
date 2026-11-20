@@ -469,6 +469,40 @@ fn termination_requires_independent_render_body_coverage() {
     let omitted = serde_json::to_value(omitted.claim(Fact::Termination)).unwrap();
     assert_eq!(normal["verdict"], "held", "{normal}");
     assert_eq!(omitted["verdict"], "unknown", "{omitted}");
-    assert!(omitted["obligation"].as_str().unwrap().contains("render bindings"), "{omitted}");
+    let obligation = omitted["obligation"].as_str().unwrap();
+    for part in [
+        "main entry `app`",
+        "app.contract",
+        "render bindings (0 of 12 visited)",
+        "This is a fault in the analysis, not in the app.",
+        "Report this coverage mismatch",
+    ] {
+        assert!(obligation.contains(part), "missing {part:?}: {omitted}");
+    }
     println!("{omitted}");
+}
+
+#[test]
+fn seeded_unmapped_entry_keeps_termination_open() {
+    let app =
+        std::env::temp_dir().join(format!("exact-verify-unmapped-entry-{}", std::process::id()));
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(
+        app.join("app.contract"),
+        include_str!("../../../contract/cli/tests/fixtures/termination/widget.txt"),
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("app.json"),
+        include_str!("../../../contract/cli/tests/fixtures/termination/widget.json"),
+    )
+    .unwrap();
+    let observed = receipt(&app, &seeded(Seed::TerminationUnmappedEntry));
+    std::fs::remove_dir_all(&app).unwrap();
+    let claim = observed.claim(Fact::Termination);
+    let Outcome::Unknown { obligation } = claim.outcome() else {
+        panic!("expected unknown for unmapped widget, got {claim}");
+    };
+    assert!(obligation.contains("widget `bounds`") && obligation.contains("source map"), "{claim}");
+    states_every_fact(&observed).unwrap();
 }

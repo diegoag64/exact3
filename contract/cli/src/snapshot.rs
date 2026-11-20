@@ -29,7 +29,9 @@ pub const VIEWPORT_SLOT: &str = "snapshot_viewport";
 /// them with the person's choices at render.
 pub const CONFIGURATION_SLOT: &str = "snapshot_configuration";
 pub(crate) use entry::inspect_entries;
-pub use entry::{compile, compile_entries, write_entries, Declaration, Entry};
+pub use entry::{
+    compile, compile_entries, entry_build_warnings, write_entries, Declaration, Entry,
+};
 
 use crate::CompileError;
 use contract_lower::tags::{attr_valued, AttrTarget};

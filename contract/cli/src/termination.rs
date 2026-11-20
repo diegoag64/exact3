@@ -31,7 +31,7 @@ pub struct Termination {
 pub struct AppTermination {
     /// The main and each successfully compiled auxiliary entry.
     pub entries: Vec<EntryTermination>,
-    /// A manifest or auxiliary entry that could not be checked.
+    /// A manifest, entry or warning placement that could not be checked.
     pub refused: Vec<String>,
 }
 
@@ -41,48 +41,76 @@ pub struct EntryTermination {
     pub kind: &'static str,
     /// The manifest entry's identifier.
     pub name: String,
+    /// The entry source relative to the app directory.
+    pub source: String,
     /// Bounds and named findings from this plan.
     pub report: Termination,
 }
 
 /// Check the running plan and the same auxiliary entries the manifest build admits.
-pub fn check_app_termination(plan: &Plan, app: &Path) -> Result<AppTermination, String> {
-    check_app(plan, app, true)
+pub fn check_app_termination(plan: &Plan, app: &Path) -> AppTermination {
+    check_app(plan, app, true, CaptureSites::Mapped)
 }
 
 /// Seed the body coverage check with a pass that skips the render bindings.
 #[doc(hidden)]
-pub fn check_app_termination_omitting_bindings(
-    plan: &Plan,
-    app: &Path,
-) -> Result<AppTermination, String> {
-    check_app(plan, app, false)
+pub fn check_app_termination_omitting_bindings(plan: &Plan, app: &Path) -> AppTermination {
+    check_app(plan, app, false, CaptureSites::Mapped)
 }
 
-fn check_app(plan: &Plan, app: &Path, render_bindings: bool) -> Result<AppTermination, String> {
+/// Seed an auxiliary entry compile that does not return a source map.
+#[doc(hidden)]
+pub fn check_app_termination_without_entry_maps(plan: &Plan, app: &Path) -> AppTermination {
+    check_app(plan, app, true, CaptureSites::None)
+}
+
+fn check_app(
+    plan: &Plan,
+    app: &Path,
+    render_bindings: bool,
+    capture: CaptureSites,
+) -> AppTermination {
+    let source = "app.contract";
+    let (report, unplaced) = check_plan(
+        plan,
+        &app.join(source),
+        Check::with_render_bindings(plan, render_bindings),
+    );
     let mut entries = vec![EntryTermination {
         kind: "main",
         name: "app".into(),
-        report: check_plan(
-            plan,
-            &app.join("app.contract"),
-            Check::with_render_bindings(plan, render_bindings),
-        )?,
+        source: source.into(),
+        report,
     }];
-    let refused = match Manifest::read(app) {
+    let mut refused = Vec::new();
+    if let Some(error) = unplaced {
+        refused.push(format!(
+            "Cannot place termination warnings for main entry `app` ({source}): {error}"
+        ));
+    }
+    let errors: Vec<String> = match Manifest::read(app) {
         Ok(manifest) => crate::snapshot::inspect_entries(
             app,
             &manifest,
-            CaptureSites::Mapped,
+            capture,
+            None,
             |name, entry, mapped| {
                 let check = Check::with_render_bindings(&entry.plan, render_bindings);
                 let mut report = summarize(&entry.plan, &check);
-                if let Some(mapped) = mapped {
-                    report.warnings = warnings(check, mapped);
+                if check.has_warnings() {
+                    if let Some(mapped) = mapped {
+                        report.warnings = warnings(check, mapped);
+                    } else {
+                        let kind = entry.declaration.kind();
+                        refused.push(format!(
+                            "Cannot place termination warnings for {kind} `{name}`: the compiler returned no source map. Run exact verify again."
+                        ));
+                    }
                 }
                 entries.push(EntryTermination {
                     kind: entry.declaration.kind(),
                     name: name.into(),
+                    source: entry.declaration.source().into(),
                     report,
                 });
             },
@@ -94,20 +122,26 @@ fn check_app(plan: &Plan, app: &Path, render_bindings: bool) -> Result<AppTermin
         .collect(),
         Err(error) => vec![error],
     };
-    Ok(AppTermination { entries, refused })
+    refused.extend(errors);
+    AppTermination { entries, refused }
 }
 
 /// Check the built plan once. The walked plan's source map is needed only to place warnings.
 pub fn check_termination(plan: &Plan, path: &Path) -> Result<Termination, String> {
-    check_plan(plan, path, Check::new(plan))
+    let (report, unplaced) = check_plan(plan, path, Check::new(plan));
+    unplaced.map_or(Ok(report), Err)
 }
 
-fn check_plan(plan: &Plan, path: &Path, check: Check<'_>) -> Result<Termination, String> {
+fn check_plan(plan: &Plan, path: &Path, check: Check<'_>) -> (Termination, Option<String>) {
     let mut report = summarize(plan, &check);
     if check.has_warnings() {
-        report.warnings = warnings(check, source_map(path, plan)?.parts());
+        let map = match source_map(path, plan) {
+            Ok(map) => map,
+            Err(error) => return (report, Some(error)),
+        };
+        report.warnings = warnings(check, map.parts());
     }
-    Ok(report)
+    (report, None)
 }
 
 fn summarize(plan: &Plan, check: &Check<'_>) -> Termination {
@@ -150,7 +184,11 @@ fn warnings(check: Check<'_>, (sites, sources): (&Sites, &Sources)) -> Vec<Compi
 }
 
 fn source_map(path: &Path, plan: &Plan) -> Result<SourceMap, String> {
-    let (mapped, map) = crate::compile_path_mapped(path).map_err(|error| error.to_string())?;
+    let (mapped, map) = crate::compile_path_mapped(path).map_err(|error| {
+        format!(
+            "The mapped compile failed. Resolve the diagnostic and run exact verify again. {error}"
+        )
+    })?;
     if mapped.encode() != plan.encode() {
         return Err(
             "the app changed while locating termination warnings. Run exact verify again.".into(),

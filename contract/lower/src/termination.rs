@@ -25,7 +25,7 @@ mod tests;
 mod values;
 mod warnings;
 pub(crate) use warnings::append as append_warnings;
-pub use warnings::plan_warnings;
+pub use warnings::{plan_warnings, plan_warnings_mapped};
 
 /// The runner's per-evaluation list-step limit, held to its VM in the compiler tests.
 pub const LIST_STEP_LIMIT: u64 = 65_536;

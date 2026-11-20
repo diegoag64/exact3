@@ -56,8 +56,9 @@ pub use contract_analyze::SuggestionCheck;
 pub use properties::{check_properties_path, check_suggestions_path, properties, tests};
 use termination::compile_file_warned;
 pub use termination::{
-    check_app_termination, check_app_termination_omitting_bindings, check_termination,
-    AppTermination, EntryTermination, Termination,
+    check_app_termination, check_app_termination_omitting_bindings,
+    check_app_termination_without_entry_maps, check_termination, AppTermination, EntryTermination,
+    Termination,
 };
 pub use watch::compile_watch;
 mod tests_json;

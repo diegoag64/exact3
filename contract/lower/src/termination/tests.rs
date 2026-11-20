@@ -409,3 +409,86 @@ fn seeded_omission_of_render_instances_is_refused() {
     assert!(refusal.ends_with("got []"), "{refusal}");
     println!("{refusal}");
 }
+
+#[test]
+fn incomplete_analysis_identifies_the_fault_and_affected_body() {
+    let file = contract_syntax::parse(LITERAL).unwrap();
+    let checked = contract_types::check_all(&file, true, crate::tags::style, None).unwrap();
+    let analysis = contract_analyze::check(&checked).unwrap();
+    let (plan, mapped) =
+        crate::lower_all(&checked, &analysis, None, true, crate::Profile::Web, None).unwrap();
+    let mut check = Check::new(&plan);
+    let action = check
+        .bounds
+        .iter_mut()
+        .find(|b| matches!(b.site, Site::Action(_)))
+        .unwrap();
+    assert_eq!(action.steps, Bound::AtMost(132_612));
+    action.steps = Bound::FromInput(Input::AnalysisIncomplete);
+    let mut observed = Vec::new();
+    check.warnings(&mapped.unwrap(), |site, warning| {
+        if matches!(site, Site::Action(_)) {
+            observed.push(warning);
+        }
+    });
+    let [warning] = observed.as_slice() else {
+        panic!("{observed:?}")
+    };
+    assert_ne!(warning.span.line, 0, "{warning:?}");
+    for part in [
+        "1 affected body site",
+        "action `compute`",
+        "Report this diagnostic",
+        "This is a fault in the analysis, not in the app.",
+    ] {
+        assert!(
+            warning.message.contains(part),
+            "missing {part:?}: {warning:?}"
+        );
+    }
+}
+
+#[test]
+fn callback_nesting_remedy_names_the_followup_analysis() {
+    use exact_plan::{asm::Asm, builder::PlanBuilder, Opcode};
+
+    let check = |depth| {
+        let mut code = Asm::new();
+        let ends: Vec<_> = (0..depth).map(|_| code.label()).collect();
+        for &end in &ends {
+            code.number(1.0).list(1).each_item(Opcode::Map, end);
+        }
+        code.number(0.0);
+        for end in ends.into_iter().rev() {
+            code.simple(Opcode::Return)
+                .place(end)
+                .simple(Opcode::Pop)
+                .number(0.0);
+        }
+        let mut builder = PlanBuilder::new(0, 1);
+        let body = builder.code(code);
+        builder.action("compute", &[], &[], body);
+        let plan = builder.finish().unwrap().redecode().unwrap();
+        let analysis = Check::new(&plan);
+        assert_eq!(
+            analysis.coverage().rows().find(|row| row.0 == "actions"),
+            Some(("actions", 1, 1))
+        );
+        plan_warnings(&plan)
+    };
+    assert!(check(64).is_empty());
+    let warnings = check(65);
+    let [warning] = warnings.as_slice() else {
+        panic!("{warnings:?}")
+    };
+    assert!(
+        warning.message.contains("callback nesting limit"),
+        "{warning:?}"
+    );
+    assert!(
+        warning
+            .message
+            .contains("then rebuild: what the limit hid is reported next"),
+        "{warning:?}"
+    );
+}

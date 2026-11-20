@@ -66,7 +66,7 @@ fn options(args: &[String]) -> Option<Options<'_>> {
             _ => return None,
         }
     }
-    // An entry plan has no source map yet: `--map` with `--entry` is refused.
+    // The build exports a source map only for the app plan.
     if (map || entry.is_some()) && output.is_none()
         || (map || stdin || profile.is_some()) && entry.is_some()
     {
@@ -116,17 +116,10 @@ fn build_entry(input: &str, kind: &str, output: &str, json: bool, errors_only: b
             1,
         );
     };
-    let warnings: Vec<_> = if errors_only {
+    let warnings = if errors_only {
         Vec::new()
     } else {
-        contract_lower::termination::plan_warnings(&entry.plan)
-            .into_iter()
-            .map(|finding| {
-                let mut warning = contract::CompileError::warning(finding);
-                warning.file = Some(Path::new(input).into());
-                warning
-            })
-            .collect()
+        contract::snapshot::entry_build_warnings(dir, &manifest, kind, entry)
     };
     let bytes = entry.plan.encode();
     if let Err(error) = write_output(output, &bytes) {

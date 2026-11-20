@@ -78,7 +78,7 @@ pub fn termination(mut checked: contract::AppTermination, app: &Path, seed: Opti
         total.max_list_steps = total.max_list_steps.max(report.max_list_steps);
         total.declared_maxima += report.declared_maxima;
         let owner = if entry.kind == "main" {
-            "main".to_owned()
+            "main entry `app`".to_owned()
         } else {
             format!("{} `{}`", entry.kind, entry.name)
         };
@@ -87,22 +87,21 @@ pub fn termination(mut checked: contract::AppTermination, app: &Path, seed: Opti
             counts.push(format!("{kind} {visited}/{expected}"));
             if visited != expected {
                 warnings.push(format!(
-                    "{owner}: Incomplete analysis of {kind} ({visited} of {expected} visited)."
+                    "{}: {owner}: Incomplete analysis of {kind} ({visited} of {expected} visited). This is a fault in the analysis, not in the app. Report this coverage mismatch with the entry and counts.",
+                    entry.source,
                 ));
             }
         }
         coverage_lines.push(format!("{owner}: {}", counts.join(", ")));
         for diagnostic in report.warnings {
-            let file = diagnostic.file.as_deref().unwrap_or(Path::new("app.contract"));
+            let file = diagnostic.file.as_deref().unwrap_or(Path::new(&entry.source));
             let file = file.strip_prefix(&app).unwrap_or(file).display();
             let span = diagnostic.span;
             let mut at = format!("{file}");
             if span.line != 0 {
                 at.push_str(&format!(":{span}"));
             }
-            let entry_label =
-                if entry.kind == "main" { String::new() } else { format!("{owner}: ") };
-            warnings.push(format!("{at}: {entry_label}{}", diagnostic.message));
+            warnings.push(format!("{at}: {owner}: {}", diagnostic.message));
         }
     }
     let coverage =

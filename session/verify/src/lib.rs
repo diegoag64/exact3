@@ -19,6 +19,8 @@ mod requests;
 mod results;
 mod seed;
 mod served;
+#[cfg(test)]
+mod termination_tests;
 mod urls;
 mod walk;
 mod world;
@@ -105,6 +107,8 @@ pub enum Seed {
     ResultRedirectsDuplicate,
     /// Skips render binding bodies in the termination analysis.
     TerminationOmitsRender,
+    /// Compiles the auxiliary entry without its warning locations.
+    TerminationUnmappedEntry,
     /// Drops one compiler warning from the termination obligation.
     TerminationDropsWarning,
     /// Drops the refusal of an unread scene before reporting claims.
@@ -162,9 +166,11 @@ fn walked(
 ) -> Result<Receipt, String> {
     let plan = compiled.plan();
     let termination = if options.seed == Some(Seed::TerminationOmitsRender) {
-        contract::check_app_termination_omitting_bindings(plan, app)?
+        contract::check_app_termination_omitting_bindings(plan, app)
+    } else if options.seed == Some(Seed::TerminationUnmappedEntry) {
+        contract::check_app_termination_without_entry_maps(plan, app)
     } else {
-        contract::check_app_termination(plan, app)?
+        contract::check_app_termination(plan, app)
     };
     let router = plan.router.map(|s| plan.str(plan.slot(s).name).to_string());
     let router = router.unwrap_or_default();

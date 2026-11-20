@@ -718,6 +718,7 @@ grow = [
   [-51, "Use the authored test driver for HTTP and app-call witnesses and remove the network-only replay and missing-word paths."],
   [56, "Decide Termination from compiler bounds and name every outstanding advisory at its source place."],
   [29, "Compare the verifier’s body visits with the compiler’s independent plan counts for every manifest entry."],
+  [4, "Keep the receipt when Termination cannot place warnings and name coverage faults with their entry and counts."],
 ]
 
 [[piece]]

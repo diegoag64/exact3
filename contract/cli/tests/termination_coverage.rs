@@ -405,3 +405,105 @@ fn constant_outer_loop_keeps_the_inner_region_obligation() {
     let capped = source.replace("in items", "in items.slice(0, 1)");
     assert!(render_findings("inner-fixed", &capped).is_empty());
 }
+
+#[test]
+fn entry_build_collapses_repeated_render_warnings_at_the_authored_loop() {
+    use std::{fs, process::Command};
+
+    let app = std::env::temp_dir().join(format!("exact-entry-warning-site-{}", std::process::id()));
+    fs::create_dir_all(&app).unwrap();
+    let source = app.join("app.contract");
+    let output = app.join("app.plan");
+    fs::write(
+        &source,
+        r#"shape Props
+  items: number[]
+component App
+  state items: number[] = [1, 2]
+  view
+    Widget(items=items)
+component Widget
+  props
+    items: number[]
+  view
+    column
+      Rows(values=items)
+      Rows(values=items)
+component Rows
+  props
+    values: number[]
+  view
+    column
+      for value, i in values.map(n => n) key=i
+        text value.toString()
+"#,
+    )
+    .unwrap();
+    fs::write(
+        app.join("app.json"),
+        r#"{"app":{"id":"example.bounds","name":"Bounds"},"widgets":[{"kind":"bounds","title":"Bounds","description":"Bounds","component":"Widget","props":"Props","refresh":"read","families":["systemSmall"],"preview":{"items":[1,2]}}]}"#,
+    )
+    .unwrap();
+    let build = |flags: &[&str]| {
+        let run = Command::new(env!("CARGO_BIN_EXE_contract"))
+            .args(["build", "--json", "-o"])
+            .arg(&output)
+            .arg(&source)
+            .args(flags)
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{run:?}");
+        let warnings: Vec<serde_json::Value> = serde_json::from_slice(&run.stdout).unwrap();
+        (fs::read(&output).unwrap(), warnings)
+    };
+    let (_, main) = build(&[]);
+    let (entry, warnings) = build(&["--entry", "bounds"]);
+    let quiet = build(&["--entry", "bounds", "--errors-only"]);
+    fs::remove_dir_all(&app).unwrap();
+
+    assert_eq!(main.len(), 1, "{main:?}");
+    assert_eq!(main[0]["line"], 19);
+    let [warning] = warnings.as_slice() else {
+        panic!("expected one widget warning: {warnings:?}")
+    };
+    for field in ["id", "file", "line", "col", "end_col"] {
+        assert_eq!(warning[field], main[0][field], "{field}: {warning}");
+    }
+    assert!(warning["message"]
+        .as_str()
+        .unwrap()
+        .contains("entry `bounds`"));
+    assert_eq!(quiet, (entry, vec![]));
+}
+
+#[test]
+fn hoisting_a_snapshot_limited_conditional_names_the_hidden_list_input() {
+    let conditional = "flag ? items.map(n => n).length : 0";
+    let literals = "0, ".repeat(256);
+    let compile = |binding: &str, last: &str| {
+        let source = format!(
+            "component App\n  state result = 0\n  action compute(flag: bool, items: number[])\n{binding}    result = [{literals}{last}].length\n  view\n    text result.toString()\n"
+        );
+        let (plan, warnings) = contract::compile_warned(&source);
+        plan.unwrap().redecode().unwrap();
+        let [warning] = warnings.as_slice() else {
+            panic!("{warnings:?}")
+        };
+        assert_eq!(warning.id, "lower-termination-bound");
+        warning.message.clone()
+    };
+    let before = compile("", conditional);
+    let after = compile(&format!("    let last = {conditional}\n"), "last");
+    assert!(
+        before.contains("256-value branch snapshot limit"),
+        "{before}"
+    );
+    assert!(
+        after.contains("Input `items`") && !after.contains("snapshot limit"),
+        "{after}"
+    );
+    assert!(
+        before.contains("then rebuild: what the limit hid is reported next"),
+        "{before}"
+    );
+}
