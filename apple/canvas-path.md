@@ -1,11 +1,14 @@
 # From a Canvas 2D drawer to the surface
 
 The Apple build selects Canvas 2D from the plan's surface nodes and the data
-module's drawer roster. Every surface needs a registered drawer. The selected
-product links the app's data crate through the drawing carrier. A UIKit
-product without that catalogue refuses Canvas by name. A GPU surface needs
-its own presenter. UIKit supports sRGB canvases. Build admission names a
-Canvas node whose `color-space` is computed or names another colour space.
+module's drawer roster. The selected product links the app's data crate
+through the drawing carrier. A resident plan with app sources and drawers
+selects a single host catalogue that publishes both. In that resident drawing
+catalogue, a surface outside the 2D roster is a UIKit container for its
+children. The build names each such plan node and surface. The GPU presenter
+for these surfaces is awaited (LLP 1172.018 E3). UIKit supports sRGB drawers.
+Build admission names a registered Canvas node whose `color-space` is
+computed or names another colour space.
 
 The worker owns the data source and calls it through the shared draw ABI. A
 request carries its engine incarnation, canvas lifetime, argument version,

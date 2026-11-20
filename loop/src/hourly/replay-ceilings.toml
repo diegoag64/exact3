@@ -26,6 +26,7 @@ grow = [
   [0, "The measured route matrix leaves the rounded full replay at 6706 seconds."],
   [7, "The cold-entry browser comparison extends the critical path after the loop's hourly rows moved."],
   [23, "The resident Canvas pixel and work row extends the cold replay."],
+  [237, "The new resident Canvas composition fixtures extend the cold simulator path."],
 ]
 
 [shared_writers]
@@ -41,6 +42,7 @@ grow = [
   [1, "The long-session browser journey builds its two publications in the shared build directory."],
   [1, "The app-data hourly library check prepares the evaluator and builds its Rust publications in the shared build directory."],
   [1, "The resident Canvas row builds its selected archive in the shared build directory."],
+  [2, "The Canvas composition and Caltrain Home rows build their staged drawer carriers with shared build-directory ownership."],
 ]
 
 [measured_seconds]
@@ -66,4 +68,5 @@ grow = [
   [473, "The resident input row has a measured reading in place of an apportioned one, with the colour refusal case added."],
   [-70, "The measured route matrix moves the rounded measured-only replay from 4528 to 4458 seconds."],
   [689, "The measured resident Canvas pixel and work row extends the simulator path."],
+  [447, "The measured app-call and GPU child-container fixtures extend the simulator path."],
 ]

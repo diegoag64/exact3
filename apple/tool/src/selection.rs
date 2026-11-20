@@ -17,9 +17,30 @@ macro_rules! names {
 }
 apple_links!(names);
 
-/// A resident plan gets the drawing catalogue only after checking its data crate.
+pub(crate) struct CanvasSelection {
+    pub drawers: Vec<String>,
+    pub has_undrawn: bool,
+}
+
 pub(crate) fn canvas(plan: &exact_plan::Plan, app: &std::path::Path) -> Result<Vec<String>> {
+    Ok(canvas_selection(plan, app, false)?.drawers)
+}
+
+pub(crate) fn resident_canvas(
+    plan: &exact_plan::Plan,
+    app: &std::path::Path,
+) -> Result<CanvasSelection> {
+    canvas_selection(plan, app, true)
+}
+
+/// A Canvas surface is 2D when the app data source registers its name.
+fn canvas_selection(
+    plan: &exact_plan::Plan,
+    app: &std::path::Path,
+    resident: bool,
+) -> Result<CanvasSelection> {
     let mut names = std::collections::BTreeSet::new();
+    let mut surfaces = Vec::new();
     for (site, node) in plan.nodes.iter().enumerate() {
         if node.node_type != exact_kernel::NodeType::Canvas as u8 {
             continue;
@@ -28,35 +49,17 @@ pub(crate) fn canvas(plan: &exact_plan::Plan, app: &std::path::Path) -> Result<V
             format!("UIKit cannot present Canvas without a surface on plan node {site}; name a registered drawer")
         })?;
         let name = plan.str(plan.surface(surface).name);
-        if let Some(binding) = node
-            .bindings
-            .iter()
-            .map(|id| plan.binding(id))
-            .find(|binding| {
-                binding.kind == exact_plan::BindingKind::Prop
-                    && binding.id == exact_kernel::PropId::ColorSpace as u16
-            })
-        {
-            use exact_plan::{Opcode, StrId};
-            let bytes = plan.read_code(plan.code(binding.expr)).0;
-            let colour = match bytes {
-                [op, index @ .., ret]
-                    if *op == Opcode::Str as u8
-                        && index.len() == 4
-                        && *ret == Opcode::Return as u8 =>
-                {
-                    plan.str(StrId(u32::from_le_bytes(index.try_into().unwrap())))
-                }
-                _ => "computed",
-            };
-            if colour != "srgb" {
-                return Err(format!("UIKit cannot present Canvas plan node {site} (surface `{name}`): color-space `{colour}`; use `srgb`").into());
-            }
+        if !resident {
+            check_canvas_colour(plan, node, site, name)?;
         }
+        surfaces.push((site, node, name));
         names.insert(name);
     }
     if names.is_empty() {
-        return Ok(Vec::new());
+        return Ok(CanvasSelection {
+            drawers: Vec::new(),
+            has_undrawn: false,
+        });
     }
     let refuse = |why: &str| format!("UIKit cannot present Canvas {names:?}: {why}");
     let worker = exact_engine_carrier::built_drawing(app).map_err(|error| refuse(&error))?;
@@ -76,12 +79,77 @@ pub(crate) fn canvas(plan: &exact_plan::Plan, app: &std::path::Path) -> Result<V
         })?;
     let drawers: std::collections::BTreeSet<_> =
         drawers.iter().map(|(name, _)| name.as_str()).collect();
+    let selected: Vec<_> = names
+        .intersection(&drawers)
+        .map(|name| (*name).to_owned())
+        .collect();
     let missing: Vec<_> = names.difference(&drawers).copied().collect();
-    if !missing.is_empty() {
+    let has_undrawn = !missing.is_empty();
+    let scene = scene_table();
+    let fallback = scene["kinds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "Canvas")
+        .and_then(|row| row["uikit_gpu_children_only"]["diagnostic"].as_str());
+    if has_undrawn && (!resident || selected.is_empty() || fallback.is_none()) {
         return Err(format!("UIKit cannot present Canvas surfaces {missing:?}; register each drawer in canvas_surfaces").into());
     }
-    Ok(names.into_iter().map(str::to_owned).collect())
+    if resident {
+        for (site, node, name) in surfaces
+            .iter()
+            .copied()
+            .filter(|(_, _, name)| drawers.contains(name))
+        {
+            check_canvas_colour(plan, node, site, name)?;
+        }
+        if let Some(diagnostic) = fallback {
+            for (site, _, name) in surfaces
+                .into_iter()
+                .filter(|(_, _, name)| !drawers.contains(name))
+            {
+                eprintln!("UIKit plan node {site}, GPU surface `{name}`: {diagnostic}");
+            }
+        }
+    }
+    Ok(CanvasSelection {
+        drawers: selected,
+        has_undrawn,
+    })
 }
+
+fn check_canvas_colour(
+    plan: &exact_plan::Plan,
+    node: exact_plan::NodesRow,
+    site: usize,
+    name: &str,
+) -> Result<()> {
+    if let Some(binding) = node
+        .bindings
+        .iter()
+        .map(|id| plan.binding(id))
+        .find(|binding| {
+            binding.kind == exact_plan::BindingKind::Prop
+                && binding.id == exact_kernel::PropId::ColorSpace as u16
+        })
+    {
+        use exact_plan::{Opcode, StrId};
+        let bytes = plan.read_code(plan.code(binding.expr)).0;
+        let colour = match bytes {
+            [op, index @ .., ret]
+                if *op == Opcode::Str as u8 && index.len() == 4 && *ret == Opcode::Return as u8 =>
+            {
+                plan.str(StrId(u32::from_le_bytes(index.try_into().unwrap())))
+            }
+            _ => "computed",
+        };
+        if colour != "srgb" {
+            return Err(format!("UIKit cannot present Canvas plan node {site} (surface `{name}`): color-space `{colour}`; use `srgb`").into());
+        }
+    }
+    Ok(())
+}
+
 pub fn swift(bytes: &[u8]) -> Result<(String, String)> {
     Ok(swift_registry(bytes)?.0)
 }
@@ -232,10 +300,12 @@ pub fn native(plan: &exact_plan::Plan, kind: &str) -> bool {
         })
 }
 
+fn scene_table() -> serde_json::Value {
+    serde_json::from_str(include_str!("../../../scene/tables/scene.json")).expect("scene schema")
+}
+
 pub(crate) fn kind_refusals(plan: &exact_plan::Plan, draws: bool) -> Vec<String> {
-    let scene: serde_json::Value =
-        serde_json::from_str(include_str!("../../../scene/tables/scene.json"))
-            .expect("scene schema");
+    let scene = scene_table();
     scene["kinds"]
         .as_array()
         .unwrap()

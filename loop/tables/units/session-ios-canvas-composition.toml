@@ -1,0 +1,12 @@
+check = "cargo test -p exact-session-ios --test resident_canvas -- --ignored --nocapture --test-threads=1 --exact resident_call_answer_paints_canvas resident_gpu_surface_presents_its_children"
+
+builds = "Builds and links resident Canvas catalogues from staged data crates."
+exclusive = ["build-directory", "simulator", "cache:carrier", "target/skelios/rust-canvas-product"]
+
+gate = false
+platform = "macos"
+package = "exact-session-ios"
+paths = ["apple", "scene", "session/ios", "engine/interim", "engine/carrier"]
+requires = ["xcrun --find simctl", "xcrun --sdk iphonesimulator --show-sdk-path"]
+
+reason = "UIKit displays an app answer as text and Canvas pixels, and a GPU surface presents its laid-out children without mounting a drawing leaf."

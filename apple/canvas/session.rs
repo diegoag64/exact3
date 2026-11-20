@@ -5,7 +5,7 @@ use exact_engine_api::{
     Viewport,
 };
 use exact_engine_carrier::{DrawCarrier, DrawWork};
-use exact_engine_interim::{Declared, Drawing, DrawingCapability, Linked};
+use exact_engine_interim::{Drawing, DrawingCapability, Linked};
 use std::{
     collections::VecDeque,
     sync::{
@@ -14,7 +14,10 @@ use std::{
     },
 };
 
-pub(crate) type Interim = Drawing<Declared>;
+#[cfg(exact_app_calls)]
+pub type Interim = Drawing<exact_engine_interim::AppSources>;
+#[cfg(not(exact_app_calls))]
+pub(crate) type Interim = Drawing<exact_engine_interim::Declared>;
 
 type WakeCallback = extern "C" fn(usize);
 type ReplyChannel = (DrawingCapability, Reply);
@@ -194,7 +197,7 @@ pub unsafe fn create<D: exact_engine_carrier::DrawingSource>(
     links: *mut c_void,
     scale: f64,
     (context, signal, release): (usize, WakeCallback, WakeCallback),
-    open: bool,
+    has_undrawn: bool,
 ) -> *mut c_void {
     let wake = Wake {
         context,
@@ -223,7 +226,7 @@ pub unsafe fn create<D: exact_engine_carrier::DrawingSource>(
                 .surface
                 .map(|surface| plan.str(plan.surface(surface).name))
                 .unwrap_or("");
-            if !drawers.contains(&name) {
+            if !drawers.contains(&name) && (!has_undrawn || name.is_empty()) {
                 return Err(format!("UIKit cannot present Canvas surface `{name}`; register its 2D drawer and rebuild"));
             }
         }
@@ -263,9 +266,6 @@ pub unsafe fn create<D: exact_engine_carrier::DrawingSource>(
             #[cfg(exact_canvas_measure)]
             work: [0; 5],
         });
-        if open && !session.open("/") {
-            return Err(session.error);
-        }
         Ok(session)
     })();
     match made {

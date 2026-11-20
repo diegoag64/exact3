@@ -386,6 +386,8 @@ fn build_at(
             simulator,
             development,
             standalone_drawers,
+            ResidentKind::Canvas,
+            false,
         )?)
     };
     let canvas_product = selected_canvas.or(standalone_canvas.as_ref());
@@ -770,7 +772,7 @@ fn build_at(
     } else {
         bridge.into()
     };
-    if resident.is_some_and(|(_, _, kind)| kind == ResidentKind::Calls) {
+    if resident.is_some_and(|(_, _, kind)| kind.calls()) {
         sources.push(root().join("apple/development/AppCalls.swift"));
         bridge += &format!(
             "#include \"{}\"\n",

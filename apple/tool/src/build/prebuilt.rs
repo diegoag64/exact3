@@ -48,6 +48,17 @@ pub(super) enum ResidentKind {
     Core,
     Calls,
     Canvas,
+    CanvasCalls,
+}
+
+impl ResidentKind {
+    pub(super) fn draws(self) -> bool {
+        matches!(self, Self::Canvas | Self::CanvasCalls)
+    }
+
+    pub(super) fn calls(self) -> bool {
+        matches!(self, Self::Calls | Self::CanvasCalls)
+    }
 }
 
 pub(super) struct Recipe {
@@ -64,11 +75,12 @@ impl Recipe {
             ResidentKind::Core => "rust-vectors-native",
             ResidentKind::Calls => "rust-app-calls",
             ResidentKind::Canvas => "rust-canvas-draw",
+            ResidentKind::CanvasCalls => "rust-canvas-calls",
         }
     }
 
     fn packages(&self) -> &'static [&'static str] {
-        if self.kind == ResidentKind::Calls {
+        if self.kind.calls() {
             &[
                 "exact-apple-development",
                 "exact-apple-tool",
@@ -84,6 +96,7 @@ impl Recipe {
             ResidentKind::Core => "resident-all-v1",
             ResidentKind::Calls => "resident-app-calls-v1",
             ResidentKind::Canvas => "resident-canvas-draw-v1",
+            ResidentKind::CanvasCalls => "resident-canvas-calls-v1",
         };
         input_key(self.packages(), SDK, &format!("{TRIPLE};{version}"), read)
     }
@@ -95,8 +108,9 @@ impl Recipe {
                 ",'--cfg','exact_vectors','--cfg','exact_vector_images','--cfg','exact_app_calls'"
             }
             ResidentKind::Canvas => ",'--cfg','exact_canvas_draw','--cfg','exact_apple_canvas'",
+            ResidentKind::CanvasCalls => ",'--cfg','exact_canvas_draw','--cfg','exact_apple_canvas','--cfg','exact_app_calls'",
         };
-        let counts = if measure && self.kind == ResidentKind::Canvas {
+        let counts = if measure && self.kind.draws() {
             ",'--cfg','exact_canvas_measure'"
         } else {
             ""
@@ -139,7 +153,7 @@ impl Recipe {
         ]
         .into_iter()
         .filter(|flag| {
-            self.kind != ResidentKind::Canvas
+            !self.kind.draws()
                 || !matches!(
                     *flag,
                     "IMAGE_REPORTS"
@@ -150,9 +164,9 @@ impl Recipe {
                         | "ACCESSIBILITY_ACCEPTANCE"
                 )
         })
-        .chain((self.kind == ResidentKind::Calls).then_some("APP_CALLS"))
+        .chain((self.kind.calls()).then_some("APP_CALLS"))
         .chain(
-            (self.kind == ResidentKind::Canvas)
+            (self.kind.draws())
                 .then_some("CANVAS CANVAS_DEVELOPMENT")
                 .into_iter()
                 .flat_map(str::split_whitespace),
@@ -164,13 +178,13 @@ impl Recipe {
         let swift = strings(&[SWIFT_OPTIMIZATION])
             .into_iter()
             .chain(
-                (self.kind != ResidentKind::Canvas)
+                (!self.kind.draws())
                     .then_some(SWIFT_IMAGES)
                     .into_iter()
                     .flat_map(strings),
             )
             .chain(
-                (self.kind != ResidentKind::Canvas)
+                (!self.kind.draws())
                     .then_some(SWIFT_VECTORS)
                     .into_iter()
                     .flat_map(strings),
@@ -190,7 +204,7 @@ impl Recipe {
             ("rust flag selection".into(), self.rust_flags(true)),
             (
                 "rust features".into(),
-                if self.kind == ResidentKind::Calls {
+                if self.kind.calls() {
                     "app-calls"
                 } else {
                     "default"
@@ -544,8 +558,9 @@ pub(super) fn stamp_with(
     let (plan, map) = contract::compile_path_mapped(source)
         .map_err(|e| format!("app compilation refused: {e:?}"))?;
     resident::check_styles(&plan)?;
-    let drawers = crate::selection::canvas(&plan, data_app)
+    let surfaces = crate::selection::resident_canvas(&plan, data_app)
         .map_err(|error| Failure::finding(error.to_string(), &["exact", "open", "ios", "/"]))?;
+    let drawers = surfaces.drawers;
     let vector_data = exact_vector::bake(&plan)?;
     let bytes = plan.encode();
     let calls = !Interim::app_sources(&bytes)?.is_empty();
@@ -553,7 +568,7 @@ pub(super) fn stamp_with(
         (true, false) => ResidentKind::Core,
         (true, true) => ResidentKind::Calls,
         (false, false) => ResidentKind::Canvas,
-        (false, true) => return Err("the resident Canvas 2D catalogue needs an app-source adapter; remove app sources from this plan".into()),
+        (false, true) => ResidentKind::CanvasCalls,
     };
     let mut plan_step = step(
         "hello.plan",
@@ -565,7 +580,7 @@ pub(super) fn stamp_with(
         },
     );
     plan_step.inputs.extend(input);
-    let prepared = if kind == ResidentKind::Canvas {
+    let prepared = if kind.draws() {
         if ["Image", "Svg"]
             .into_iter()
             .any(|kind| crate::selection::native(&plan, kind))
@@ -575,7 +590,15 @@ pub(super) fn stamp_with(
         stage("compile")?;
         let host = output.path.join("canvas-host");
         fs::create_dir_all(&host).map_err(|error| error.to_string())?;
-        let canvas = super::canvas::prepare(data_app, &host, true, true, drawers.clone())?;
+        let canvas = super::canvas::prepare(
+            data_app,
+            &host,
+            true,
+            true,
+            drawers.clone(),
+            kind,
+            surfaces.has_undrawn,
+        )?;
         app_product_at(
             Options {
                 simulator: true,
@@ -629,7 +652,7 @@ pub(super) fn stamp_with(
     let plist = plist_with_network(&identifier, &manifest.name, true);
     fs::write(bundle.join("Info.plist"), &plist).map_err(|e| e.to_string())?;
     fs::write(bundle.join("hello.plan"), &bytes).map_err(|e| e.to_string())?;
-    if kind == ResidentKind::Canvas {
+    if kind.draws() {
         fs::write(
             bundle.join("canvas-drawers.json"),
             serde_json::to_vec(&drawers).map_err(|e| e.to_string())?,

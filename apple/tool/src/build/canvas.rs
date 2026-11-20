@@ -13,6 +13,8 @@ pub(super) fn prepare(
     simulator: bool,
     measure: bool,
     drawers: Vec<String>,
+    kind: ResidentKind,
+    has_undrawn: bool,
 ) -> Result<CanvasProduct> {
     let workspace = root();
     let (data, package, source) = exact_engine_carrier::drawing_module(app)?;
@@ -22,12 +24,13 @@ pub(super) fn prepare(
     )?;
     let shim = out.join("canvas-link");
     fs::create_dir_all(&shim).map_err(|e| e.to_string())?;
+    let app_calls = if kind.calls() { ", \"app-calls\"" } else { "" };
     let manifest = format!(
         "[package]\nname = \"exact-canvas-product\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\
          [lib]\npath = \"link.rs\"\ncrate-type = [\"staticlib\"]\n\
          [dependencies]\napp-data = {{ path = {data:?}, package = {package:?} }}\n\
          exact-apple-session = {{ path = {:?}, features = [\"canvas-draw\"] }}\n\
-         exact-apple-development = {{ path = {:?}, features = [\"canvas-draw\"] }}\n\
+         exact-apple-development = {{ path = {:?}, features = [\"canvas-draw\"{app_calls}] }}\n\
          exact-engine-api = {{ path = {:?} }}\n\
          [workspace]\n\n{patches}",
         workspace.join("apple"),
@@ -52,11 +55,10 @@ pub unsafe extern "C" fn exact_host_canvas_session(
 ) -> *mut c_void {{
     exact_apple_session::canvas::create(
         || app_data::{source}, (bytes, len), id, Viewport {{ width, height, font }},
-        measure, links, scale, (wake, signal, release), {open},
+        measure, links, scale, (wake, signal, release), {has_undrawn},
     )
 }}
 "#,
-            open = false,
         ),
     )
     .map_err(|e| e.to_string())?;
@@ -99,7 +101,7 @@ pub unsafe extern "C" fn exact_host_canvas_session(
             "--config",
             &format!(
                 "build.rustflags={}",
-                prebuilt::Recipe::new(ResidentKind::Canvas).rust_flags(measure)
+                prebuilt::Recipe::new(kind).rust_flags(measure)
             ),
         ]),
     )?;

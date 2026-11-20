@@ -3,8 +3,20 @@ use crate::calls_wire::{
     AppCallExchange, AppCallInspection, AppCallRecord, AppCallRequest,
     AppCalls as AppCallRequestWire,
 };
+#[cfg(exact_apple_canvas)]
+use exact_apple_session::canvas::Interim as CallEngine;
 use exact_engine_api::{Call, Calls as _, Reply};
-use exact_engine_interim::{Capability, Interim};
+use exact_engine_interim::{AppSources, Calling};
+#[cfg(not(exact_apple_canvas))]
+type CallEngine = Calling<AppSources>;
+type Capability = <CallEngine as Engine>::Capability;
+
+fn calling(engine: &CallEngine) -> &Calling<AppSources> {
+    #[cfg(exact_apple_canvas)]
+    return engine.calling();
+    #[cfg(not(exact_apple_canvas))]
+    engine
+}
 use std::collections::BTreeMap;
 
 #[derive(Default)]
@@ -71,7 +83,7 @@ impl AppCalls {
                 let held = self
                     .held
                     .get_mut(&capability.ticket)
-                    .filter(|held| Interim::info(&held.capability) == *capability);
+                    .filter(|held| CallEngine::info(&held.capability) == *capability);
                 let verdict = held.map_or(Verdict::UnknownCapability, |held| {
                     held.deliver(engine, reply.clone())
                 });
@@ -91,7 +103,7 @@ impl AppCalls {
                      source,
                      args,
                  }| {
-                    let info = Interim::info(&capability);
+                    let info = CallEngine::info(&capability);
                     self.held.insert(
                         info.ticket,
                         Held {
@@ -112,7 +124,7 @@ impl AppCalls {
             )
             .collect::<Vec<_>>();
         // The HTTP loader drains its own cancellations. App calls read the committed suffix.
-        for turn in engine.call_turns(self.next_turn) {
+        for turn in calling(engine).call_turns(self.next_turn) {
             self.next_turn = turn.index + 1;
             result.work.turns += 1;
             for &ticket in &turn.cancelled {
@@ -128,7 +140,7 @@ impl AppCalls {
             .into_iter()
             .filter(|call| self.held[&call.capability.ticket].settled.is_none())
             .collect();
-        result.work.ticket_visits = engine
+        result.work.ticket_visits = calling(engine)
             .source()
             .map_or(0, |source| source.take_ticket_visits(self.seed_scan));
         Ok(result)
@@ -252,10 +264,8 @@ impl<'a> PressTurn<'a> {
     }
 }
 
-impl PressTurns
-    for exact_loader::Loaded<exact_engine_interim::Calling<exact_engine_interim::AppSources>>
-{
+impl PressTurns for exact_loader::Loaded<CallEngine> {
     fn press_turns(&self) -> PressTurn<'_> {
-        PressTurn(self.engine.latest_turn())
+        PressTurn(calling(&self.engine).latest_turn())
     }
 }

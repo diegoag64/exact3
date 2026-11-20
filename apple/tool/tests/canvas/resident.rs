@@ -22,6 +22,112 @@ fn resident_canvas_presents_only_accepted_drawings() -> Result<(), String> {
     check_pixels(&read_witness(&witness)?)
 }
 
+#[test]
+#[ignore = "opens an app with app calls and a Canvas drawer on a pooled simulator"]
+fn resident_call_answer_paints_canvas() -> Result<(), String> {
+    let out = output();
+    let staged = stage(&out, "call-app", serde_json::json!({"callColour": true}))?;
+    fs::write(
+        staged.join("app.contract"),
+        include_str!("call-answer.contract"),
+    )
+    .map_err(|error| error.to_string())?;
+    let (mut host, witness) = resident(&staged, &out, "call-canvas")?;
+    let text = |host: &mut Ios| host.send(Record::Texts("answer".into())).result;
+    let shown = text(&mut host);
+    if !matches!(shown, Ok(Answered::Texts(ref texts)) if texts == &["#d02020"]) {
+        return Err(format!("call answer did not reach UIKit: {shown:?}"));
+    }
+    let before = read_witness(&witness)?;
+    check_call_colour(&before)?;
+    eprintln!("app answer #d02020: {before}");
+    let pressed = host.send(Record::Press("wrong-colour".into()));
+    assert!(
+        matches!(
+            pressed.result,
+            Ok(Answered::Input {
+                verdict: exact_session_host::Verdict::Accepted,
+                ..
+            })
+        ),
+        "{pressed:?}"
+    );
+    let seeded = wait_for_witness(&witness, |row| row["width"] == 62)?;
+    assert_eq!(seeded["fill"], serde_json::json!([32, 80, 208]), "{seeded}");
+    assert!(matches!(text(&mut host), Ok(Answered::Texts(texts)) if texts == ["#d02020"]));
+    let refusal = check_call_colour(&seeded).unwrap_err();
+    assert!(
+        refusal.starts_with("the call answer did not paint its colour"),
+        "{refusal}"
+    );
+    eprintln!("substituted drawer input refused: {refusal}");
+    Ok(())
+}
+
+fn check_call_colour(row: &Value) -> Result<(), String> {
+    if row["fill"] != serde_json::json!([208, 32, 32])
+        || row["paintedPixels"].as_u64().unwrap_or(0) == 0
+    {
+        return Err(format!("the call answer did not paint its colour: {row}"));
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "opens a resident GPU fallback with a registered Canvas drawer on a pooled simulator"]
+fn resident_gpu_surface_presents_its_children() -> Result<(), String> {
+    let out = output();
+    let staged = stage(&out, "gpu-app", serde_json::json!({"undrawn": true}))?;
+    fs::write(
+        staged.join("app.contract"),
+        include_str!("undrawn.contract"),
+    )
+    .map_err(|error| error.to_string())?;
+    let release = build_app_from(
+        Options {
+            simulator: true,
+            development: false,
+            reference: false,
+        },
+        "gpu-canvas-release",
+        &staged.join("app.contract"),
+    )
+    .expect_err("standalone release still needs a renderer for every surface");
+    assert!(
+        release.to_string().contains("Canvas surfaces [\"shader\"]"),
+        "{release}"
+    );
+    let (mut host, witness) = resident(&staged, &out, "gpu-canvas")?;
+    let text = host.send(Record::Texts("surface-child".into())).result;
+    assert!(matches!(text, Ok(Answered::Texts(texts)) if texts == ["Child inside surface"]));
+    let row = read_witness(&witness)?;
+    check_call_colour(&row)?;
+    check_gpu(&row["surface"])?;
+    let paint = check_gpu(&row["paintSeed"]).unwrap_err();
+    assert!(paint.starts_with("GPU surface painted"), "{paint}");
+    let layout = check_gpu(&row["layoutSeed"]).unwrap_err();
+    assert!(layout.starts_with("GPU surface child box"), "{layout}");
+    eprintln!(
+        "children-only surface: {}; seeds refused: {paint}; {layout}",
+        row["surface"]
+    );
+    Ok(())
+}
+
+fn check_gpu(row: &Value) -> Result<(), String> {
+    if row["alpha"] != 0 || row["drawingLeaves"] != 0 {
+        return Err(format!(
+            "GPU surface painted or mounted a drawing leaf: {row}"
+        ));
+    }
+    if row["box"] != serde_json::json!([220, 90])
+        || row["child"] != serde_json::json!([8, 6, 170, 24])
+    {
+        return Err(format!("GPU surface child box differs from layout: {row}"));
+    }
+    Ok(())
+}
+
 fn output() -> PathBuf {
     root().join(format!("target/lane/canvas/{}", std::process::id()))
 }
@@ -79,24 +185,32 @@ fn launch(staged: &Path, out: &Path, name: &str) -> Result<(Ios, PathBuf), Strin
 }
 
 fn read_witness(path: &Path) -> Result<Value, String> {
+    wait_for_witness(path, |_| true)
+}
+
+fn wait_for_witness(path: &Path, ready: impl Fn(&Value) -> bool) -> Result<Value, String> {
     let start = Instant::now();
     loop {
         match fs::read(path) {
             Ok(bytes) => {
-                return serde_json::from_slice(&bytes).map_err(|error| error.to_string());
+                let row = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+                if ready(&row) {
+                    return Ok(row);
+                }
+                if start.elapsed() >= Duration::from_secs(25) {
+                    return Err(format!("the canvas witness did not settle: {row}"));
+                }
             }
             Err(error)
                 if error.kind() == std::io::ErrorKind::NotFound
-                    && start.elapsed() < Duration::from_secs(25) =>
-            {
-                std::thread::sleep(Duration::from_millis(20));
-            }
+                    && start.elapsed() < Duration::from_secs(25) => {}
             Err(error) => {
                 return Err(format!(
                     "the presented canvas witness did not write: {error}"
-                ))
+                ));
             }
         }
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 

@@ -110,6 +110,12 @@ impl<S: Answering> std::ops::DerefMut for Drawing<S> {
 }
 
 impl<S: Answering> Drawing<S> {
+    /// The development listener reads the call journal from the engine that owns it.
+    #[cfg(exact_app_calls)]
+    pub fn calling(&self) -> &Calling<S> {
+        &self.core
+    }
+
     /// Attach the selected path before boot. Names come from the selected data module.
     /// The session owner supplies a fresh incarnation for each open or restore.
     pub fn new(

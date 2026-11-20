@@ -1,11 +1,10 @@
 check = "cargo test -p exact-session-ios --lib -- --ignored --nocapture --test-threads=1 --exact resident_tests::caltrain::resident_caltrain_home"
 hourly_seconds = 1.0
-builds = "Builds the staged Caltrain data carrier in its app-local Cargo target."
-exclusive = ["simulator", "cache:carrier"]
-prebuilt = ["cache:apple-resident"]
+builds = "Builds the staged app query carrier, drawer roster and selected resident product."
+exclusive = ["build-directory", "simulator", "cache:carrier", "target/skelios/rust-canvas-product"]
 gate = false
 platform = "macos"
 package = "exact-session-ios"
 paths = ["session/ios", "session/host", "engine", "apple", "scene", "apps/caltrain"]
-awaited = { reason = "Caltrain Home needs the Canvas surfaces its plan declares.", until = "The resident UIKit host presents the Home Canvas surfaces.", diagnostic = 'launch Caltrain: UIKit cannot present Canvas surface `glass` on plan node 29, surface `map` on plan node 95, surface `stack` on plan node 107, surface `stack` on plan node 156, surface `map` on plan node 268, surface `stack` on plan node 280, surface `stack` on plan node 329. Remove these nodes or use a host that presents their surfaces.' }
-reason = "Caltrain Home checks the calls and resulting station. Only the recorded UIKit presentation refusal is awaited."
+awaited = { reason = "The Home logo needs Image records in the resident Canvas 2D catalogue.", until = "The resident UIKit catalogue publishes Canvas drawings and Image records in one scene.", diagnostic = 'launch Caltrain: this Canvas 2D catalogue has no Image or Svg companion; separate those compositions' }
+reason = "Caltrain Home checks the calls and resulting station. The resident Canvas and Image composition refusal is awaited."

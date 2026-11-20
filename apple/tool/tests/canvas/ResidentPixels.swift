@@ -4,6 +4,8 @@ final class ResidentCanvasPixels {
     private weak var host: SessionView?
     private let url: URL?
     private let tiles: Int?
+    private let callColour: Bool
+    private let undrawn: Bool
     private let traitScale: Double?
     private let measure: Int?
     private let failed: String?
@@ -29,6 +31,8 @@ final class ResidentCanvasPixels {
         let options = marker.flatMap { try? Data(contentsOf: $0) }
             .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
         tiles = options?["tiles"] as? Int
+        callColour = options?["callColour"] as? Bool ?? false
+        undrawn = options?["undrawn"] as? Bool ?? false
         traitScale = options?["traitScale"] as? Double
         measure = options?["measure"] as? Int
         failed = options?["failed"] as? String
@@ -88,6 +92,30 @@ final class ResidentCanvasPixels {
             else { return }
             rows["recovered"] = ["text": "Recovered"]
             finish(nil)
+            return
+        }
+        if callColour || undrawn {
+            guard let drawing = canvas("drawing", host)?.drawing else { return }
+            let row = pixels(drawing)
+            guard row["paintedPixels"] as? Int ?? 0 > 0 else { return }
+            if undrawn {
+                guard let surface = canvas("undrawn", host), let session = host.session,
+                      let id = find("surface-child", session), let child = host.views[id] else { return }
+                var witness = row
+                witness["surface"] = container(surface, child)
+                let originalColour = surface.backgroundColor
+                surface.backgroundColor = .magenta
+                witness["paintSeed"] = container(surface, child)
+                surface.backgroundColor = originalColour
+                let originalFrame = child.frame
+                child.frame.origin.x += 16
+                witness["layoutSeed"] = container(surface, child)
+                child.frame = originalFrame
+                phase = "done"
+                write(witness)
+            } else {
+                write(row)
+            }
             return
         }
         if let tiles {
@@ -250,6 +278,16 @@ final class ResidentCanvasPixels {
         do {
             try JSONSerialization.data(withJSONObject: witness, options: [.sortedKeys]).write(to: url, options: .atomic)
         } catch { NSLog("Exact canvas witness: %@", error.localizedDescription) }
+    }
+
+    private func container(_ surface: SceneCanvas, _ child: UIView) -> [String: Any] {
+        let box = child.convert(child.bounds, to: surface)
+        return [
+            "alpha": surface.backgroundColor?.cgColor.alpha ?? 0,
+            "drawingLeaves": surface.subviews.filter { $0 is CanvasView }.count,
+            "box": [surface.bounds.width, surface.bounds.height],
+            "child": [box.minX, box.minY, box.width, box.height],
+        ]
     }
 
     private func canvas(_ test: String, _ host: SessionView) -> SceneCanvas? {

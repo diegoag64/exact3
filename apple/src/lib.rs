@@ -378,7 +378,7 @@ impl Session {
 #[cfg(exact_native)]
 mod native;
 
-#[cfg(exact_app_calls)]
+#[cfg(all(exact_app_calls, not(exact_apple_canvas)))]
 #[path = "app_calls.rs"]
 mod exact_engine_selected;
 #[cfg(not(any(exact_app_calls, exact_apple_canvas)))]

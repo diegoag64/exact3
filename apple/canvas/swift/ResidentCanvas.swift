@@ -70,18 +70,17 @@ func settleCanvasPublication(
 }
 
 final class SceneCanvas: UIView {
-    let drawing = CanvasView(frame: .zero)
     var drawerFailure: String?
 
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        drawing.isUserInteractionEnabled = false
-        drawing.isAccessibilityElement = false
-        drawing.layer.zPosition = -.greatestFiniteMagnitude
-        addSubview(drawing)
-    }
+    lazy var drawing: CanvasView = {
+        let view = CanvasView(frame: .zero)
+        view.isUserInteractionEnabled = false
+        view.isAccessibilityElement = false
+        view.layer.zPosition = -.greatestFiniteMagnitude
+        addSubview(view)
+        return view
+    }()
 
-    required init?(coder: NSCoder) { preconditionFailure("create a canvas from its scene row") }
 }
 
 final class CanvasFrame {

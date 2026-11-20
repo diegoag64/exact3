@@ -4,8 +4,11 @@ use exact_runner::{DataError, DataSource, Value};
 pub struct App;
 
 impl DataSource for App {
-    fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, DataError> {
-        Err(DataError::UnknownSource(source.into()))
+    fn query(&mut self, source: &str, args: &[Value]) -> Result<Value, DataError> {
+        match (source, args) {
+            ("colour", []) => Ok(Value::record(vec![Value::from("#d02020")])),
+            _ => Err(DataError::UnknownSource(source.into())),
+        }
     }
 
     fn canvas_surfaces(&self) -> Vec<(String, usize)> {
