@@ -473,30 +473,115 @@ export function ownCases({worker, open, batch, edits, contents, keyFor, get, ran
   // The same retry on the worker's own timers and clock, which no test holds: the origin
   // alone is the page's. The store is left for more than a second, so that it is at rest
   // and the worker's figure is a second old. It takes a commit and its origin loses its
-  // room: at its rest the worker reads that before its call, which is refused. The room
-  // returns at once, and nothing is posted for six seconds: the one retry has then
-  // settled the store.
-  async function retriedOnItsOwnClock(name) {
-    const store = worker('quota-own');
+  // room, both posted in one turn, so the fall is the origin's before the rest that follows
+  // the commit's reply: at its rest the worker reads that before its call, which is
+  // refused. The room returns, and nothing is posted until the one retry has settled the
+  // store. No wait here is a sample: each ends when the calls it waits for are counted, or
+  // fails at `limit` ms; the one fixed wait is 300 ms in which a sound worker makes no call.
+  async function retriedOnItsOwnClock(name, seed = 'quota-own', limit = 30000) {
+    const store = worker(seed);
     const wait = time => new Promise(resolve => setTimeout(resolve, time));
-    const calls = async () => (await store.call('pace')).log.filter(([letter]) => letter === 's' || letter === 'm').length;
+    // The calls of the worker's own since the last asking, counted until `done` says so.
+    const calls = async (done = () => true) => {
+      for (let made = 0, from = performance.now(); ; await wait(20)) {
+        const state = await store.call('pace');
+        made += state.log.filter(([letter]) => letter === 's' || letter === 'm').length;
+        if (done(made, state) || performance.now() - from > limit) return made;
+      }
+    };
     try {
       await store.call('quota', {limit: 1 << 24});
       await open(store, name, 1n, small);
       await wait(1300);
       await calls();
-      const first = await store.send('commit', {bytes: batch(edits(0, 1, contents(7))), strict: true});
+      const [first] = await Promise.all([store.send('commit', {bytes: batch(edits(0, 1, contents(7))), strict: true}), store.call('quota', {other: 1 << 24})]);
       if (!first.ok) throw Error(`a commit of a store at rest was refused: ${first.refusal.kind}`);
-      await store.call('quota', {other: 1 << 24});
-      await wait(600);
-      const refused = await calls();
+      // The rest's call, and a rest more in which a worker that armed one calls again.
+      const refused = await calls(made => made > 0) + (await wait(300), await calls());
       await store.call('quota', {other: 1});
-      await wait(6000);
-      const retried = await calls(), owed = await store.send('maintain');
+      // The retry's calls, until the last of them left a store left alone no other.
+      const retried = await calls((made, state) => made > 0 && !state.going), owed = await store.send('maintain');
       if (refused !== 1 || !retried || owed.value !== false) throw Error(`on its own clock a store refused for room made ${refused} calls at its rest and ${retried} at its retry, and a maintenance request was then answered ${owed.refusal?.kind ?? owed.value}`);
       await store.call('close');
       return retried;
     } finally { store.stop(); }
+  }
+
+  // One more try behind a refused pool step (INTERFACE.md), on a rest and a clock the page
+  // holds. A new store left alone is handed the files it asked for ahead, and its origin
+  // has no room for the first unit: the call whose step is refused is the last, no rest is
+  // armed behind it, and one timer of 5 s is. Where the room `returns`, the retry's steps
+  // are accepted: the worker goes on as at a rest to a store that owes nothing, and the
+  // reply to the next request carries no refusal. Where it does not, the retry makes the
+  // call that empties the pool file the refused hand-out chose and the call refused its
+  // unit, and nothing is armed behind them.
+  async function stepRetried(name, seed, returns) {
+    const store = worker(seed);
+    try {
+      await store.call('rest');
+      await open(store, name);
+      await store.call('clock', {add: 0});
+      await store.call('pace');
+      await store.call('arm', returns ? {after: 1} : {});
+      const refused = await leftAlone(store, 2);
+      const behind = await store.call('rest', {ms: 250});
+      if (refused.log !== 'sp' || behind.armed) throw Error(`a new store left alone on an origin with no room for a pool file made the calls ${summary(refused.log)} and armed a rest: ${behind.armed}`);
+      if (!behind.retry) throw Error('no retry was armed behind a refused pool step of the worker\'s own');
+      // The retry's calls, until the last left a store left alone no other; a worker that
+      // stops while one is left is given 2,000 polls in which it makes none.
+      let log = '', state = {going: (await store.call('rest', {ms: 5000})).ran};
+      for (let idle = 0; state.going && idle < 2000; idle = state.log.length ? 0 : idle + 1) log += letters((state = await store.call('pace')).log);
+      const after = await store.call('rest', {ms: 5000});
+      if (!log || after.armed || after.retry) throw Error(`behind the one retry of a pool step a timer was armed: ${JSON.stringify(after)} after ${summary(log)}`);
+      const owed = await store.send('maintain');
+      if (returns ? state.going || owed.value !== false || owed.preparation : log !== 'essp' || owed.preparation?.kind !== 'Full') {
+        throw Error(`a pool step accepted behind a refused one ${returns ? 'left the worker stopped' : 'was not followed by the unit\'s call'}: the retry made the calls ${summary(log)}, and a maintenance request was answered ${owed.refusal?.kind ?? owed.value} with ${owed.preparation?.kind}`);
+      }
+      await store.call('close');
+      return log.replace(/[^s]/g, '').length;
+    } finally { store.stop(); }
+  }
+
+  // A commit behind a refused open waits for the debt as any commit does (INTERFACE.md):
+  // only a commit posted with an open that was accepted goes ahead of the worker's calls.
+  // A store takes, in one turn of the page, a commit that is charged some hundred calls,
+  // a second open, which is refused as busy, and a second commit. Another takes the same
+  // with a read in the open's place: both second commits enter the module behind as many
+  // calls, the whole charge of the first.
+  async function behindRefusedOpen(name, seed) {
+    const between = async (store, name, second) => {
+      await store.call('rest');
+      await open(store, name, 1n, small);
+      await store.call('clock', {add: 0});
+      await store.call('pace');
+      const put = (at, count) => store.send('commit', {bytes: batch(edits(at, count, contents(6))), strict: true});
+      const replies = await Promise.all([put(0, 6400), store.send(second, second === 'open' ? {name, epoch: 1n} : {bytes: Uint8Array.from(keyFor(0))}), put(6400, 1)]);
+      const log = letters(await drained(store)).replace(/[^cm]/g, '');
+      await store.call('close');
+      return {kinds: replies.map(reply => reply.ok ? 'ok' : reply.refusal.kind).join(), calls: log.indexOf('c', 1) - 1};
+    };
+    const stores = [worker(seed), worker(seed)];
+    try {
+      const [opened, read] = [await between(stores[0], name, 'open'), await between(stores[1], `${name}-read`, 'get')];
+      if (opened.kinds !== 'ok,Busy,ok' || read.kinds !== 'ok,ok,ok') throw Error(`a commit, a second open and a commit were answered ${opened.kinds}, and with a read ${read.kinds}`);
+      if (read.calls < 100) throw Error(`calls floor: a commit behind a read waited for ${read.calls} calls`);
+      if (opened.calls !== read.calls) throw Error(`a commit behind a refused open entered the module behind ${opened.calls} calls, and one behind a read behind ${read.calls}`);
+      return opened.calls;
+    } finally { for (const each of stores) each.stop(); }
+  }
+
+  // The two cases above with their seeds, run from here: `browser-cases.mjs` is at its
+  // limit of lines. A worker that arms no timer behind a refused pool step is caught, one
+  // that keeps a step's refusal across a step that was accepted, and one whose commit
+  // goes ahead of the debt behind any open.
+  async function later(seeded, faults) {
+    const step = [await stepRetried('step-retried', 'debt-pool', true), await stepRetried('step-retried-none', 'debt-pool', false)];
+    faults.push(await seeded(() => stepRetried('step-untried', 'debt-pool-untried', true), 'no retry was armed behind a refused pool step'));
+    faults.push(await seeded(() => stepRetried('step-kept', 'debt-pool-kept', true), 'a pool step accepted behind a refused one left the worker stopped'));
+    faults.push(await seeded(() => stepRetried('step-kept-none', 'debt-pool-kept', false), 'was not followed by the unit\'s call'));
+    const behind = await behindRefusedOpen('open-refused', 'none');
+    faults.push(await seeded(() => behindRefusedOpen('open-refused-seed', 'debt-open-any'), 'a commit behind a refused open entered the module behind'));
+    return {step, behind};
   }
 
   // Work in flight is done when no request waits (INTERFACE.md). With the rest held and a
@@ -553,5 +638,5 @@ export function ownCases({worker, open, batch, edits, contents, keyFor, get, ran
     } finally { store.stop(); }
   }
 
-  return {stepRefused, alone, aloneRead, fallen, ownRead, outOfRoom, ownSize, slowRead, unanswered, fallenFreeze, opened, retried, retriedOnItsOwnClock, idle};
+  return {stepRefused, alone, aloneRead, fallen, ownRead, outOfRoom, ownSize, slowRead, unanswered, fallenFreeze, opened, retried, retriedOnItsOwnClock, idle, stepRetried, behindRefusedOpen, later};
 }

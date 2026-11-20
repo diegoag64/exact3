@@ -209,9 +209,9 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports, wait
   // rest is longer than the pause between two commits of a burst, which would otherwise
   // flush a memtable a third the size and write the newest run that much more often.
   // An open over logs past two thirds of a bound owes the calls too: they begin behind its
-  // reply, after the request posted with it, `ahead`. `retry` is 1 behind a refused call
-  // and 2 once one more was tried. Where the module says 2, work is in flight that a
-  // threshold owes: the worker makes one call when no request waits, a commit included.
+  // reply, after the request posted with it, `ahead`, which an open that was refused has
+  // not. `retry` is 1 behind a refused call and 2 once one more was tried. Where the module
+  // says 2, work is in flight: one call is made when no request waits, a commit included.
   const waiting = [], turn = new MessageChannel();
   let serving = false, alone = false, settled = true, timer, retry = 0, ahead;
   const arrivals = () => new Promise(resolve => {
@@ -223,15 +223,15 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports, wait
   // `close`, and the module is not entered again. No reply follows these calls, so the
   // allowance is read here, and the loop waits for the read: in place of a call when the
   // last read is `stale`, the call then asked for again as `fresh`, and after a call the
-  // module refused, which may be the quota's. A call that is refused, or whose pool step
-  // is, is the last until a request or the retry: a store left alone ends there, and no rest is armed.
+  // module refused, which may be the quota's. A call that is refused, or whose own pool step is, is
+  // the last until a request or the retry, and no rest is armed; an accepted step ends an earlier refusal.
   function own(fresh) {
     try {
       const owed = wasm.debt(handle);
       if (!(owed || alone) || (waiting.length && !(owed === 1 && waits(waiting[0], ahead)))) return false;
       if (!fresh && performance.now() - read >= stale) return reread();
       const refused = wasm.maintain(handle), more = fields()[0] !== 0n;
-      if (!refused) served();
+      if (!refused) served(preparation = undefined);
       if (refused || preparation) settled = !(alone = false), retry ||= 1;
       alone &&= more;
       return refused ? reread() : true;
@@ -252,9 +252,9 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports, wait
         if (preparation && files) await reread();
         // A request served behind a refused call arms the rest again.
         settled = !!(retry = 0);
-        const data = waiting.shift();
+        const data = waiting.shift(), held = files;
         await answer(data);
-        ahead = data?.op === 'open' && waiting[0];
+        ahead = data?.op === 'open' && !held && waiting[0];
       } else break;
     }
     serving = false;

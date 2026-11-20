@@ -167,6 +167,18 @@ for (const engine of ['chromium', 'firefox', 'webkit']) {
           'stayed unsettled though its room returned', 'behind the one retry a timer was armed']) {
           expect(result.checks[build].faults).toContain(fault);
         }
+        // Behind a refused pool step one retry is armed: it makes the two calls of an
+        // origin with no room, and goes on to a settled store, whose next reply carries no
+        // refusal, where the room returned. A commit behind a refused open waits for the
+        // whole charge of the commit before it. A worker that arms no retry there, one
+        // that keeps a refusal across an accepted step and one whose commit goes ahead
+        // behind any open are caught.
+        const {step, behind} = result.checks[build].pace.later;
+        expect([step[1], step[0] > 2, behind >= 100]).toEqual([2, true, true]);
+        for (const fault of ['no retry was armed behind a refused pool step', 'a pool step accepted behind a refused one left the worker stopped',
+          'was not followed by the unit\'s call', 'a commit behind a refused open entered the module behind']) {
+          expect(result.checks[build].faults).toContain(fault);
+        }
         // Past two thirds of a bound, the worker's calls with no request waiting left the
         // store at rest with its rest held, and no commit entered the module behind more
         // than one of them; a worker that waits for its rest is caught.

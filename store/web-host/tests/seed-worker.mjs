@@ -69,8 +69,8 @@ const began = read => {
 // runs when the page says that many milliseconds have passed with no request.
 const timeout = self.setTimeout.bind(self), cancel = self.clearTimeout.bind(self);
 let holds = false, resting, left = false;
-// A seeded worker arms no rest once its origin has room again.
-self.setTimeout = (run, delay) => !holds ? timeout(run, delay) : defect === 'debt-pool-unarmed' && !room ? undefined : (resting = {run, delay});
+// A seeded worker arms no rest once its origin has room again, and one arms no retry.
+self.setTimeout = (run, delay) => !holds ? timeout(run, delay) : (defect === 'debt-pool-unarmed' && !room) || (defect === 'debt-pool-untried' && delay >= 5000) ? undefined : (resting = {run, delay});
 self.clearTimeout = token => token === resting ? (resting = undefined) : cancel(token);
 // An estimate that takes two seconds of the clock a test stepped. A seeded one moves the
 // clock once the worker has stamped its read, as a worker that stamps a read's start sees it.
@@ -325,7 +325,10 @@ WebAssembly.instantiateStreaming = async (response, {host}) => {
         const tag = wasm.served(session);
         if (tag) going = false;
         if (tag && defect.startsWith('debt-pool')) pace?.push(['p', 0, 0]);
-        return defect === (left ? 'debt-pool-forgets' : 'debt-pool-rearms') ? 0 : tag;
+        // A seeded worker keeps a step's refusal across a step of its own call that was
+        // accepted, until a reply carries it.
+        kept = tag || (left && defect === 'debt-pool-kept' ? kept : 0);
+        return defect === (left ? 'debt-pool-forgets' : 'debt-pool-rearms') ? 0 : kept;
       },
       // A seeded module owes nothing at an open, whatever its logs hold, until a commit.
       // One never says work is in flight, so its worker waits for its rest.
@@ -363,6 +366,9 @@ let stepped = false, stepRefused = false, committed = false;
 // of the debt, `s` its question of the pool's step, and `r` once a reply is posted. And
 // whether a maintenance call was refused with no reply posted since: a call of the worker's own.
 let last, unanswered = false;
+// The refusal a seeded worker keeps, and the commits that arrived next behind an open.
+let kept = 0, prior;
+const behind = new WeakSet();
 // A worker that lets no message arrive between two maintenance calls of its own.
 if (defect === 'debt-no-yield') {
   self.MessageChannel = class {
@@ -393,7 +399,7 @@ serve({
     }
     refusedLast = defect === 'quota-refused' && (!reply.ok || reply.preparation !== undefined);
     last = 'r';
-    unanswered = false;
+    unanswered = !!(kept = 0);
     self.postMessage(reply, transfers);
     const commit = commits.delete(reply.id);
     if (commit && owed) owed--;
@@ -402,8 +408,9 @@ serve({
   },
 // A seeded worker makes every request wait for the debt, and one a commit posted with an
 // open for the calls the open owes. One never takes a store for left alone, and one takes
-// it so at once. One never tries a call again behind a refused one.
-}, makeFiles, imports, defect === 'debt-reads-wait' ? () => true : defect === 'debt-open-first' ? data => data?.op === 'commit' : undefined,
+// it so at once. One never tries a call again behind a refused one. One serves a commit
+// ahead of the debt behind any open, a refused one too.
+}, makeFiles, imports, defect === 'debt-reads-wait' ? () => true : defect === 'debt-open-first' ? data => data?.op === 'commit' : defect === 'debt-open-any' ? data => data?.op === 'commit' && !behind.has(data) : undefined,
   defect === 'rest-never' ? 2e9 : defect === 'rest-none' ? 0 : undefined, defect === 'quota-own-retry-never' ? 2e9 : undefined);
 
 self.onmessage = async event => {
@@ -513,6 +520,8 @@ self.onmessage = async event => {
     if (data.count) counts = {calls: {}, copies: 0, bytes: 0, readBytes: 0};
     left = false;
     if (data.op === 'commit') commits.add(data.id);
+    if (data.op === 'commit' && prior === 'open') behind.add(data);
+    prior = data.op;
     if (data.op === 'get') pace?.push(['a', 0]);
     if (data.op === 'commit' && defect?.startsWith('debt-idle')) pace?.push(['k', 0]);
     dispatch(event);
