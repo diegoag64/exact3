@@ -140,6 +140,8 @@ pub enum DrawFailure {
     UnknownSurface(String),
     Drawer(String),
     Unavailable(String),
+    /// Queue backpressure. The drawer has not run.
+    Full,
 }
 
 /// A drawing sent with the scene revision that owns it.

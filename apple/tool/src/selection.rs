@@ -16,6 +16,72 @@ macro_rules! names {
     };
 }
 apple_links!(names);
+
+/// A resident plan gets the drawing catalogue only after checking its data crate.
+pub(crate) fn canvas(plan: &exact_plan::Plan, app: &std::path::Path) -> Result<Vec<String>> {
+    let mut names = std::collections::BTreeSet::new();
+    for (site, node) in plan.nodes.iter().enumerate() {
+        if node.node_type != exact_kernel::NodeType::Canvas as u8 {
+            continue;
+        }
+        let surface = node.surface.ok_or_else(|| {
+            format!("UIKit cannot present Canvas without a surface on plan node {site}; name a registered drawer")
+        })?;
+        let name = plan.str(plan.surface(surface).name);
+        if let Some(binding) = node
+            .bindings
+            .iter()
+            .map(|id| plan.binding(id))
+            .find(|binding| {
+                binding.kind == exact_plan::BindingKind::Prop
+                    && binding.id == exact_kernel::PropId::ColorSpace as u16
+            })
+        {
+            use exact_plan::{Opcode, StrId};
+            let bytes = plan.read_code(plan.code(binding.expr)).0;
+            let colour = match bytes {
+                [op, index @ .., ret]
+                    if *op == Opcode::Str as u8
+                        && index.len() == 4
+                        && *ret == Opcode::Return as u8 =>
+                {
+                    plan.str(StrId(u32::from_le_bytes(index.try_into().unwrap())))
+                }
+                _ => "computed",
+            };
+            if colour != "srgb" {
+                return Err(format!("UIKit cannot present Canvas plan node {site} (surface `{name}`): color-space `{colour}`; use `srgb`").into());
+            }
+        }
+        names.insert(name);
+    }
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    let refuse = |why: &str| format!("UIKit cannot present Canvas {names:?}: {why}");
+    let worker = exact_engine_carrier::built_drawing(app).map_err(|error| refuse(&error))?;
+    let output = std::process::Command::new(worker)
+        .current_dir(app)
+        .arg("--drawers")
+        .output()
+        .map_err(|error| refuse(&error.to_string()))?;
+    if !output.status.success() {
+        return Err(refuse(&String::from_utf8_lossy(&output.stderr)).into());
+    }
+    let drawers: Vec<(String, usize)> =
+        serde_json::from_slice(&output.stdout).map_err(|error| {
+            refuse(&format!(
+                "the data module supplied an invalid drawer roster: {error}"
+            ))
+        })?;
+    let drawers: std::collections::BTreeSet<_> =
+        drawers.iter().map(|(name, _)| name.as_str()).collect();
+    let missing: Vec<_> = names.difference(&drawers).copied().collect();
+    if !missing.is_empty() {
+        return Err(format!("UIKit cannot present Canvas surfaces {missing:?}; register each drawer in canvas_surfaces").into());
+    }
+    Ok(names.into_iter().map(str::to_owned).collect())
+}
 pub fn swift(bytes: &[u8]) -> Result<(String, String)> {
     Ok(swift_registry(bytes)?.0)
 }
@@ -166,7 +232,7 @@ pub fn native(plan: &exact_plan::Plan, kind: &str) -> bool {
         })
 }
 
-pub(crate) fn kind_refusals(plan: &exact_plan::Plan) -> Vec<String> {
+pub(crate) fn kind_refusals(plan: &exact_plan::Plan, draws: bool) -> Vec<String> {
     let scene: serde_json::Value =
         serde_json::from_str(include_str!("../../../scene/tables/scene.json"))
             .expect("scene schema");
@@ -176,6 +242,9 @@ pub(crate) fn kind_refusals(plan: &exact_plan::Plan) -> Vec<String> {
         .iter()
         .filter_map(|row| {
             let reason = row["uikit_refusal"].as_str()?;
+            if draws && row["uikit_drawer"] == true {
+                return None;
+            }
             native(plan, row["name"].as_str().unwrap()).then(|| reason.to_owned())
         })
         .collect()

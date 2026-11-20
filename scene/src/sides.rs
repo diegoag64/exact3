@@ -115,3 +115,16 @@ impl Visit for Apply<'_> {
         held.extend(R::of(self.rows).iter().map(|(k, v)| (*k, v.clone())));
     }
 }
+
+#[cfg(exact_canvas_measure)]
+pub(crate) fn count_rows(held: &Sides) -> usize {
+    struct Count<'a>(&'a Sides, usize);
+    impl Visit for Count<'_> {
+        fn side<R: Side>(&mut self) {
+            self.1 += R::of(self.0).len();
+        }
+    }
+    let mut count = Count(held, 0);
+    each_side(&mut count);
+    count.1
+}

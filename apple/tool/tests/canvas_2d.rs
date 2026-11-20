@@ -152,6 +152,43 @@ fn recorded_commands_admit_the_map_subset_and_name_unsupported_operations() {
     }
 }
 
+#[test]
+fn the_recorded_replay_names_each_other_opcode() {
+    use exact_apple_tool::recorded_canvas::commands;
+    use exact_canvas::list::{Op, Writer};
+
+    let mut supported = 0;
+    let mut refused = 0;
+    for op in (1..=Op::ClipPath as u32).filter_map(Op::from_code) {
+        let mut writer = Writer::new();
+        let operands = match op {
+            Op::SetTransform => vec![1., 0., 0., 1., 0., 0.],
+            Op::LineWidth => vec![1.],
+            _ => vec![0.; op.arity().unwrap_or(0)],
+        };
+        writer.op(op, &operands);
+        match commands(&writer.finish()) {
+            Ok(commands) => {
+                assert_eq!(commands.len(), 1, "{}", op.name());
+                supported += 1;
+            }
+            Err(error) => {
+                assert_eq!(
+                    error,
+                    format!(
+                        "UIKit Canvas refuses {}: record only supported Canvas 2D commands",
+                        op.name()
+                    )
+                );
+                refused += 1;
+            }
+        }
+    }
+    assert_eq!(supported, 15);
+    assert!(refused > 30);
+    eprintln!("{supported} replayed and {refused} refused recorder opcodes");
+}
+
 fn fixture_recordings() -> Result<String> {
     use exact_apple_tool::recorded_canvas::commands;
     use exact_canvas::Context2d;
@@ -236,5 +273,133 @@ fn unsupported_canvases_are_named_before_bundle_assembly() -> Result<()> {
         );
         assert!(matches!(error, exact_apple_tool::Failure::Findings(_)));
     }
+    fs::copy(
+        root().join("apple/tool/tests/canvas/resident/app.contract"),
+        &source,
+    )
+    .map_err(|error| error.to_string())?;
+    let refusal = build_app_from(
+        Options {
+            simulator: true,
+            development: false,
+            reference: false,
+        },
+        "canvas-admission",
+        &source,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        refusal.contains("surface `rectangle`") && refusal.contains("surface `broken`"),
+        "{refusal}"
+    );
+    eprintln!("fixture without a drawer catalogue refused: {refusal}");
     Ok(())
+}
+
+#[test]
+#[ignore = "builds the data drawer roster and the selected resident simulator catalogue"]
+fn resident_catalogue_requires_registered_drawers() -> Result<()> {
+    use exact_apple_tool::build::resident::Resident;
+
+    let fixture = root().join("apple/tool/tests/canvas/resident");
+    let folder = root().join(format!(
+        "target/lane/canvas-selection-{}",
+        std::process::id()
+    ));
+    let source = folder.join("input/app");
+    fs::create_dir_all(source.join("data/src")).map_err(|error| error.to_string())?;
+    for file in ["app.json", "data/Cargo.toml", "data/src/lib.rs"] {
+        fs::copy(fixture.join(file), source.join(file)).map_err(|error| error.to_string())?;
+    }
+    let contract =
+        fs::read_to_string(fixture.join("app.contract")).map_err(|error| error.to_string())?;
+    let plan = source.join("app.contract");
+    let anchor = "surface=broken()";
+    assert_eq!(contract.matches(anchor).count(), 1);
+    fs::write(&plan, contract.replace(anchor, "surface=unregistered()"))
+        .map_err(|error| error.to_string())?;
+    let refusal = Resident::launch("missing-drawer", &folder.join("missing"), &source)
+        .err()
+        .expect("a real data module without the named drawer must be refused")
+        .to_string();
+    assert!(
+        refusal.contains("unregistered") && refusal.contains("canvas_surfaces"),
+        "{refusal}"
+    );
+    assert!(!folder.join("missing/Hello.app").exists());
+    eprintln!("unregistered drawer refused: {refusal}");
+
+    fs::write(&plan, &contract).map_err(|error| error.to_string())?;
+    let product = Resident::launch("canvas", &folder.join("canvas"), &source)?;
+    assert!(live_canvas_constructor(&product)?);
+    let selection = &product.build().publication.as_ref().unwrap().selection;
+    assert_eq!(selection["catalogue"], "rust-canvas-draw");
+    assert!(selection["rust flag selection"].contains("'exact_canvas_draw'"));
+
+    let mut removed = 0;
+    let mut control = String::new();
+    for line in contract.lines() {
+        if let Some(canvas) = line.trim_start().strip_prefix("canvas surface=") {
+            let (_, box_and_test_id) = canvas
+                .split_once(" width=")
+                .ok_or("fixture canvas needs a width")?;
+            let indent = &line[..line.len() - line.trim_start().len()];
+            control.push_str(&format!("{indent}view width={box_and_test_id}"));
+            removed += 1;
+        } else {
+            control.push_str(line);
+        }
+        control.push('\n');
+    }
+    assert_eq!(removed, 2, "remove only the fixture's two canvases");
+    fs::write(&plan, control).map_err(|error| error.to_string())?;
+    let control = Resident::launch("canvas", &folder.join("control"), &source)?;
+    assert!(!live_canvas_constructor(&control)?);
+    let selection = &control.build().publication.as_ref().unwrap().selection;
+    assert_eq!(selection["catalogue"], "rust-vectors-native");
+    assert!(!selection["rust flag selection"].contains("'exact_canvas_draw'"));
+
+    eprintln!(
+        "resident simulator executable bytes: {} -> {}",
+        control.executable_bytes, product.executable_bytes
+    );
+    let groups: std::collections::BTreeSet<_> =
+        control.ledger.keys().chain(product.ledger.keys()).collect();
+    for group in groups {
+        let bytes = |app: &Product| i128::from(app.ledger.get(group).copied().unwrap_or(0));
+        let difference = bytes(&product) - bytes(&control);
+        if difference != 0 {
+            eprintln!("{group}: {difference:+} bytes");
+        }
+    }
+    Ok(())
+}
+
+fn live_canvas_constructor(product: &Product) -> Result<bool> {
+    let map = product
+        .bundle
+        .parent()
+        .ok_or("product has no link directory")?
+        .join("link.map");
+    let map = fs::read(map).map_err(|error| error.to_string())?;
+    let map = String::from_utf8_lossy(&map);
+    let live = map
+        .split_once("# Symbols:\n")
+        .ok_or("link map has no live symbols")?
+        .1;
+    let live = live
+        .split_once("# Dead Stripped Symbols:")
+        .map_or(live, |(live, _)| live);
+    Ok(live.lines().any(|line| {
+        let mut fields = line.splitn(3, '\t');
+        let _address = fields.next();
+        let bytes = fields
+            .next()
+            .and_then(|field| u64::from_str_radix(field.trim_start_matches("0x"), 16).ok());
+        bytes.is_some_and(|bytes| bytes > 0)
+            && fields
+                .next()
+                .is_some_and(|field| field.ends_with("] _exact_host_canvas_session"))
+    }))
 }

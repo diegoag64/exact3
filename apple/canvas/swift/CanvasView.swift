@@ -1,12 +1,43 @@
 import UIKit
 
+#if CANVAS
+final class CanvasBackingBudget {
+    let physical = ProcessInfo.processInfo.physicalMemory
+    var charged: UInt64 = 0
+}
+#endif
+
 final class CanvasView: UIView, CanvasPresenting {
+    private var presented: (revision: UInt64, box: CGRect)?
+#if CANVAS
+    private var backing: CGContext?
+    private var bitmap: CGImage?
+    private var replay = Replay()
+    var budget: CanvasBackingBudget?
+    private var charge: UInt64 = 0
+#if CANVAS_ACCEPTANCE
+    enum AllocationSeed { case fail, dropPrevious }
+    var allocationSeed: AllocationSeed?
+#endif
+
+    deinit { budget?.charged -= charge }
+#else
     private var drawing: CanvasPublication?
+#endif
+
+    private struct Replay {
+        var transform = CGAffineTransform.identity
+        var path = CGMutablePath()
+#if CANVAS_DEVELOPMENT
+        var segments = 0
+#endif
+    }
 #if CANVAS_DEVELOPMENT
     struct Work: Equatable {
         var draws = 0
         var commands = 0
         var pathSegments = 0
+        var marks = 0
         var milliseconds = 0.0
     }
     private(set) var work = Work()
@@ -33,52 +64,160 @@ final class CanvasView: UIView, CanvasPresenting {
         }
     }
 
+#if !CANVAS
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if let scale = window?.screen.scale, scale != contentScaleFactor {
-            contentScaleFactor = scale
+        if window != nil, traitCollection.displayScale != contentScaleFactor {
+            contentScaleFactor = traitCollection.displayScale
         }
     }
-
-    func present(_ canvas: CanvasPublication) {
-#if CANVAS_DEVELOPMENT
-        if seed == "stale-list" && drawing != nil && drawing?.revision != canvas.revision { return }
-        if seed == "quiet-redraw" { setNeedsDisplay() }
 #endif
-        let boxChanged = drawing?.box != canvas.box
-        guard boxChanged || drawing?.revision != canvas.revision else { return }
+
+    @discardableResult
+    func present(_ canvas: CanvasPublication) -> String? {
+#if CANVAS_DEVELOPMENT
+        if seed == "stale-list" && presented != nil && presented?.revision != canvas.revision { return nil }
+        if seed == "quiet-redraw" { invalidate() }
+#endif
+        let boxChanged = presented?.box != canvas.box
+        guard boxChanged || presented?.revision != canvas.revision else { return nil }
+#if CANVAS
+        let reset = canvas.reset || boxChanged
+        if canvas.scale > 0 {
+            if let failure = updateBacking(canvas, reset: reset) { return failure }
+            if contentScaleFactor != canvas.scale { contentScaleFactor = canvas.scale }
+        } else if reset { clearBacking() }
+#else
         drawing = canvas
+#endif
+        presented = (canvas.revision, canvas.box)
         if boxChanged { frame = canvas.box }
+        invalidate()
+        return nil
+    }
+
+    private func invalidate() {
+#if CANVAS_DEVELOPMENT
+        work.marks += 1
+#endif
         setNeedsDisplay()
     }
 
-    override func draw(_ rect: CGRect) {
-        guard let drawing, let context = UIGraphicsGetCurrentContext() else { return }
-#if CANVAS_DEVELOPMENT
-        let start = CACurrentMediaTime()
-        var segments = 0
-        defer {
-            work.draws += 1
-            work.commands += drawing.commands.count
-            work.milliseconds += (CACurrentMediaTime() - start) * 1000
+#if CANVAS
+    private func clearBacking() {
+        bitmap = nil
+        backing = nil
+        replay = Replay()
+        budget?.charged -= charge
+        charge = 0
+    }
+
+    private func updateBacking(_ canvas: CanvasPublication, reset: Bool) -> String? {
+        guard let budget else { preconditionFailure("attach the session's canvas budget before presenting") }
+        let size = canvas.box.size, scale = canvas.scale
+        let width = UInt64(exactly: (size.width * scale).rounded()) ?? UInt64.max
+        let height = UInt64(exactly: (size.height * scale).rounded()) ?? UInt64.max
+        let hasCommands = !canvas.commands.isEmpty
+        let replacing = reset || backing == nil
+        let retained = hasCommands && replacing ? budget.charged : budget.charged - charge
+        let limit = exact_canvas_backing_limit(width, height, retained, budget.physical)
+        if limit != 0 {
+            clearBacking()
+            frame = .zero
+            presented = nil
+            invalidate()
+            switch limit {
+            case 1: return "backing exceeds the native canvas side limit"
+            case 2: return "backing exceeds the native canvas area limit"
+            default: return "backing exceeds the native canvas memory budget"
+            }
         }
+        if !hasCommands {
+            if reset { clearBacking() }
+            return nil
+        }
+        let context: CGContext?
+#if CANVAS_ACCEPTANCE
+        if let allocationSeed {
+            self.allocationSeed = nil
+            if allocationSeed == .dropPrevious { clearBacking(); invalidate() }
+            context = nil
+        } else {
+            context = replacing ? makeBacking(Int(width), Int(height), scale) : backing
+        }
+#else
+        context = replacing ? makeBacking(Int(width), Int(height), scale) : backing
 #endif
+        guard let context else { return "could not allocate the canvas backing" }
+        var next = replacing ? Replay() : replay
+        drawCommands(canvas.commands, in: context, state: &next)
+        // A reused context follows the recorder even if UIKit cannot snapshot it.
+        if !replacing { replay = next }
+        guard let image = context.makeImage() else { return "could not create a canvas backing image" }
+        if replacing {
+            budget.charged -= charge
+            charge = 8 * width * height
+            budget.charged += charge
+            backing = context
+        }
+        replay = next
+        bitmap = image
+        return nil
+    }
+
+    private func makeBacking(_ width: Int, _ height: Int, _ scale: CGFloat) -> CGContext? {
+        guard width > 0, height > 0, let rgb = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                      bytesPerRow: 0, space: rgb, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        context.translateBy(x: 0, y: CGFloat(height))
+        context.scaleBy(x: scale, y: -scale)
+        context.setFillColor(CGColor(gray: 0, alpha: 1))
+        context.setStrokeColor(CGColor(gray: 0, alpha: 1))
+        context.setLineWidth(1)
+        return context
+    }
+#endif
+
+    override func draw(_ rect: CGRect) {
+        guard let context = UIGraphicsGetCurrentContext() else { return }
+#if CANVAS
+        guard let bitmap else { return }
+        context.saveGState()
+        context.translateBy(x: 0, y: bounds.height)
+        context.scaleBy(x: 1, y: -1)
+        context.draw(bitmap, in: bounds)
+        context.restoreGState()
+#else
+        guard let drawing else { return }
         context.saveGState()
         defer { context.restoreGState() }
         let black = CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1)
         context.setFillColor(black)
         context.setStrokeColor(black)
         context.setLineWidth(1)
+        var state = Replay()
+        drawCommands(drawing.commands, in: context, state: &state)
+#endif
+    }
 
-        var transform = CGAffineTransform.identity
-        var path = CGMutablePath()
-        for command in drawing.commands {
+    private func drawCommands<Commands: Sequence>(_ commands: Commands, in context: CGContext, state: inout Replay)
+        where Commands.Element == CanvasCommand {
 #if CANVAS_DEVELOPMENT
+        let start = CACurrentMediaTime()
+        defer {
+            work.draws += 1
+            work.milliseconds += (CACurrentMediaTime() - start) * 1000
+        }
+#endif
+        for command in commands {
+#if CANVAS_DEVELOPMENT
+            work.commands += 1
             switch command {
-            case .beginPath: segments = 0
-            case .move, .line, .quad, .cubic, .closePath: segments += 1
-            case .fill: work.pathSegments += segments
-            case .stroke: work.pathSegments += 2 * segments
+            case .beginPath: state.segments = 0
+            case .move, .line, .quad, .cubic, .closePath: state.segments += 1
+            case .fill: work.pathSegments += state.segments
+            case .stroke: work.pathSegments += 2 * state.segments
             default: break
             }
 #endif
@@ -87,29 +226,29 @@ final class CanvasView: UIView, CanvasPresenting {
 #if CANVAS_DEVELOPMENT
                 if seed == "ignore-transform" { continue }
 #endif
-                transform = matrix
+                state.transform = matrix
             case let .fillColor(color): context.setFillColor(color)
             case let .strokeColor(color): context.setStrokeColor(color)
             case let .lineWidth(width): context.setLineWidth(width)
-            case .beginPath: path = CGMutablePath()
-            case let .move(point): path.move(to: point)
+            case .beginPath: state.path = CGMutablePath()
+            case let .move(point): state.path.move(to: point)
             case let .line(point):
-                if path.isEmpty { path.move(to: point) } else { path.addLine(to: point) }
-            case let .quad(control, end): path.addQuadCurve(to: end, control: control)
-            case let .cubic(first, second, end): path.addCurve(to: end, control1: first, control2: second)
-            case .closePath: path.closeSubpath()
+                if state.path.isEmpty { state.path.move(to: point) } else { state.path.addLine(to: point) }
+            case let .quad(control, end): state.path.addQuadCurve(to: end, control: control)
+            case let .cubic(first, second, end): state.path.addCurve(to: end, control1: first, control2: second)
+            case .closePath: state.path.closeSubpath()
             case let .fill(rule):
-                context.addPath(path)
+                context.addPath(state.path)
                 context.fillPath(using: rule)
             case .stroke:
                 // Stroke in user space so the current matrix affects the pen.
-                var inverse = transform.inverted()
-                let userPath = path.copy(using: &inverse)!
-                transformed(context, transform) { context.addPath(userPath); context.strokePath() }
+                var inverse = state.transform.inverted()
+                guard let userPath = state.path.copy(using: &inverse) else { continue }
+                transformed(context, state.transform) { context.addPath(userPath); context.strokePath() }
             case let .fillRect(rect):
-                transformed(context, transform) { context.fill(rect) }
+                transformed(context, state.transform) { context.fill(rect) }
             case let .strokeRect(rect):
-                transformed(context, transform) {
+                transformed(context, state.transform) {
                     let box = rect.standardized
                     if box.width > 0 && box.height > 0 {
                         context.stroke(box)
@@ -123,7 +262,7 @@ final class CanvasView: UIView, CanvasPresenting {
 #if CANVAS_DEVELOPMENT
                 if seed == "drop-rect" { continue }
 #endif
-                transformed(context, transform) { context.clear(rect) }
+                transformed(context, state.transform) { context.clear(rect) }
             }
         }
     }

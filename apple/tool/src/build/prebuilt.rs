@@ -34,7 +34,7 @@ pub fn key() -> Result<String> {
 }
 
 fn key_with(read: impl Fn(&Path) -> std::io::Result<Vec<u8>>) -> Result<String> {
-    Ok(Recipe::new(false).key(read)?.key)
+    Ok(Recipe::new(ResidentKind::Core).key(read)?.key)
 }
 
 const SDK: &str = "iphonesimulator";
@@ -43,25 +43,32 @@ const ARCHIVE: &str = "libexact_apple_development.a";
 const LINK: &str = "resident link";
 const CHECKSUM: &str = "executable.sha256";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ResidentKind {
+    Core,
+    Calls,
+    Canvas,
+}
+
 pub(super) struct Recipe {
-    calls: bool,
+    kind: ResidentKind,
 }
 
 impl Recipe {
-    pub(super) fn new(calls: bool) -> Self {
-        Self { calls }
+    pub(super) fn new(kind: ResidentKind) -> Self {
+        Self { kind }
     }
 
     pub(super) fn archive(&self) -> &'static str {
-        if self.calls {
-            "rust-app-calls"
-        } else {
-            "rust-vectors-native"
+        match self.kind {
+            ResidentKind::Core => "rust-vectors-native",
+            ResidentKind::Calls => "rust-app-calls",
+            ResidentKind::Canvas => "rust-canvas-draw",
         }
     }
 
     fn packages(&self) -> &'static [&'static str] {
-        if self.calls {
+        if self.kind == ResidentKind::Calls {
             &[
                 "exact-apple-development",
                 "exact-apple-tool",
@@ -73,24 +80,31 @@ impl Recipe {
     }
 
     fn key(&self, read: impl Fn(&Path) -> std::io::Result<Vec<u8>>) -> Result<Identity> {
-        let version = if self.calls {
-            "resident-app-calls-v1"
-        } else {
-            "resident-all-v1"
+        let version = match self.kind {
+            ResidentKind::Core => "resident-all-v1",
+            ResidentKind::Calls => "resident-app-calls-v1",
+            ResidentKind::Canvas => "resident-canvas-draw-v1",
         };
         input_key(self.packages(), SDK, &format!("{TRIPLE};{version}"), read)
     }
 
-    fn rust_flags(&self) -> String {
-        let calls = if self.calls {
-            ",'--cfg','exact_app_calls'"
+    pub(super) fn rust_flags(&self, measure: bool) -> String {
+        let selected = match self.kind {
+            ResidentKind::Core => ",'--cfg','exact_vectors','--cfg','exact_vector_images'",
+            ResidentKind::Calls => {
+                ",'--cfg','exact_vectors','--cfg','exact_vector_images','--cfg','exact_app_calls'"
+            }
+            ResidentKind::Canvas => ",'--cfg','exact_canvas_draw','--cfg','exact_apple_canvas'",
+        };
+        let counts = if measure && self.kind == ResidentKind::Canvas {
+            ",'--cfg','exact_canvas_measure'"
         } else {
             ""
         };
-        format!("['--cfg','exact_typography','--cfg','exact_native','--cfg','exact_scene_admission','--cfg','exact_vectors','--cfg','exact_vector_images'{calls}]")
+        format!("['--cfg','exact_typography','--cfg','exact_native','--cfg','exact_scene_admission'{selected}{counts}]")
     }
 
-    pub(super) fn swift_defines(&self) -> impl Iterator<Item = String> {
+    pub(super) fn swift_defines(&self) -> impl Iterator<Item = String> + '_ {
         [
             "RESIDENT",
             "SCROLL",
@@ -124,15 +138,43 @@ impl Recipe {
             "DEVELOPMENT",
         ]
         .into_iter()
-        .chain(self.calls.then_some("APP_CALLS"))
+        .filter(|flag| {
+            self.kind != ResidentKind::Canvas
+                || !matches!(
+                    *flag,
+                    "IMAGE_REPORTS"
+                        | "IMAGES"
+                        | "IMAGE_CONTROL_HIT"
+                        | "VECTORS"
+                        | "IMAGE_ACCESSIBILITY_ACCEPTANCE"
+                        | "ACCESSIBILITY_ACCEPTANCE"
+                )
+        })
+        .chain((self.kind == ResidentKind::Calls).then_some("APP_CALLS"))
+        .chain(
+            (self.kind == ResidentKind::Canvas)
+                .then_some("CANVAS CANVAS_DEVELOPMENT")
+                .into_iter()
+                .flat_map(str::split_whitespace),
+        )
         .flat_map(|flag| strings(&["-D", flag]))
     }
 
     fn selection(&self, sdk: String) -> BTreeMap<String, String> {
         let swift = strings(&[SWIFT_OPTIMIZATION])
             .into_iter()
-            .chain(strings(SWIFT_IMAGES))
-            .chain(strings(SWIFT_VECTORS))
+            .chain(
+                (self.kind != ResidentKind::Canvas)
+                    .then_some(SWIFT_IMAGES)
+                    .into_iter()
+                    .flat_map(strings),
+            )
+            .chain(
+                (self.kind != ResidentKind::Canvas)
+                    .then_some(SWIFT_VECTORS)
+                    .into_iter()
+                    .flat_map(strings),
+            )
             .chain(strings(SWIFT_NATIVE_HINTS))
             .chain(strings(SWIFT_SCENE_ADMISSION))
             .chain(self.swift_defines())
@@ -145,10 +187,15 @@ impl Recipe {
             ("deployment target".into(), TRIPLE.into()),
             ("mode".into(), "development".into()),
             ("sdk".into(), sdk),
-            ("rust flag selection".into(), self.rust_flags()),
+            ("rust flag selection".into(), self.rust_flags(true)),
             (
                 "rust features".into(),
-                if self.calls { "app-calls" } else { "default" }.into(),
+                if self.kind == ResidentKind::Calls {
+                    "app-calls"
+                } else {
+                    "default"
+                }
+                .into(),
             ),
             ("swift flag selection".into(), swift),
         ])
@@ -348,7 +395,7 @@ fn workspace(work: &Path) -> Result<()> {
 
 /// A cache miss announces compilation; a hit never enters the compilation stage.
 pub fn prepare(stage: impl FnMut(&str) -> Result<()>) -> Result<PathBuf> {
-    Ok(prepare_for(false, stage)?.host)
+    Ok(prepare_for(ResidentKind::Core, stage)?.host)
 }
 
 struct Prepared {
@@ -367,8 +414,8 @@ fn step(name: &str, status: BuildStatus, reason: impl Into<String>) -> BuildStep
     }
 }
 
-fn prepare_for(calls: bool, mut stage: impl FnMut(&str) -> Result<()>) -> Result<Prepared> {
-    let recipe = Recipe::new(calls);
+fn prepare_for(kind: ResidentKind, mut stage: impl FnMut(&str) -> Result<()>) -> Result<Prepared> {
+    let recipe = Recipe::new(kind);
     let identity = || recipe.key(|file| fs::read(file));
     let Identity { key, sdk } = identity()?;
     let cache = cache()?;
@@ -390,7 +437,7 @@ fn prepare_for(calls: bool, mut stage: impl FnMut(&str) -> Result<()>) -> Result
             steps,
         });
     }
-    if !calls && super::catalogue::declared("cache:apple-resident") {
+    if kind == ResidentKind::Core && super::catalogue::declared("cache:apple-resident") {
         return Err(Failure::environment(format!(
             "resident simulator host {key} was not published; rerun the resident_host publisher"
         )));
@@ -409,9 +456,9 @@ fn prepare_for(calls: bool, mut stage: impl FnMut(&str) -> Result<()>) -> Result
     );
     rust_args.extend(strings(&[
         "--config",
-        &format!("build.rustflags={}", recipe.rust_flags()),
+        &format!("build.rustflags={}", recipe.rust_flags(true)),
     ]));
-    if calls {
+    if kind == ResidentKind::Calls {
         rust_args.extend(strings(&["--features", "app-calls"]));
     }
     let archive = if catalogue::compile_resident(&mut rust_args)? {
@@ -436,9 +483,10 @@ fn prepare_for(calls: bool, mut stage: impl FnMut(&str) -> Result<()>) -> Result
         "host",
         false,
         false,
-        Some(("host", &work, calls)),
+        Some(("host", &work, kind)),
         &root().join("apple/development/app.contract"),
         BuildAction::Link,
+        None,
     )?;
     let link = step(
         LINK,
@@ -470,12 +518,22 @@ fn prepare_for(calls: bool, mut stage: impl FnMut(&str) -> Result<()>) -> Result
 }
 
 pub(super) fn stamp(session: &str, out: &Path, source: &Path) -> Result<Publication> {
-    stamp_with(session, Output::claim(out)?, source, |_| Ok(()), None, None)
+    let data_app = source.parent().ok_or("app source needs a directory")?;
+    stamp_with(
+        session,
+        Output::claim(out)?,
+        source,
+        data_app,
+        |_| Ok(()),
+        None,
+        None,
+    )
 }
 pub(super) fn stamp_with(
     session: &str,
     output: Output<'_>,
     source: &Path,
+    data_app: &Path,
     mut stage: impl FnMut(&str) -> Result<()>,
     previous: Option<&Publication>,
     input: Option<BuildInput>,
@@ -486,11 +544,17 @@ pub(super) fn stamp_with(
     let (plan, map) = contract::compile_path_mapped(source)
         .map_err(|e| format!("app compilation refused: {e:?}"))?;
     resident::check_styles(&plan)?;
-    crate::recorded_canvas::check_plan(&plan)
-        .map_err(|error| Failure::finding(error, &["exact", "open", "ios", "/"]))?;
+    let drawers = crate::selection::canvas(&plan, data_app)
+        .map_err(|error| Failure::finding(error.to_string(), &["exact", "open", "ios", "/"]))?;
     let vector_data = exact_vector::bake(&plan)?;
     let bytes = plan.encode();
     let calls = !Interim::app_sources(&bytes)?.is_empty();
+    let kind = match (drawers.is_empty(), calls) {
+        (true, false) => ResidentKind::Core,
+        (true, true) => ResidentKind::Calls,
+        (false, false) => ResidentKind::Canvas,
+        (false, true) => return Err("the resident Canvas 2D catalogue needs an app-source adapter; remove app sources from this plan".into()),
+    };
     let mut plan_step = step(
         "hello.plan",
         BuildStatus::Rebuilt,
@@ -501,7 +565,55 @@ pub(super) fn stamp_with(
         },
     );
     plan_step.inputs.extend(input);
-    let prepared = prepare_for(calls, &mut stage)?;
+    let prepared = if kind == ResidentKind::Canvas {
+        if ["Image", "Svg"]
+            .into_iter()
+            .any(|kind| crate::selection::native(&plan, kind))
+        {
+            return Err("this Canvas 2D catalogue has no Image or Svg companion; separate those compositions".into());
+        }
+        stage("compile")?;
+        let host = output.path.join("canvas-host");
+        fs::create_dir_all(&host).map_err(|error| error.to_string())?;
+        let canvas = super::canvas::prepare(data_app, &host, true, true, drawers.clone())?;
+        app_product_at(
+            Options {
+                simulator: true,
+                development: true,
+                reference: false,
+            },
+            "host",
+            false,
+            false,
+            Some(("host", &host, kind)),
+            &root().join("apple/development/app.contract"),
+            BuildAction::Link,
+            Some(&canvas),
+        )?;
+        let recipe = Recipe::new(kind);
+        let identity = recipe.key(|path| fs::read(path))?;
+        let key =
+            digest(&fs::read(host.join("Hello.app/Hello")).map_err(|error| error.to_string())?);
+        Prepared {
+            host,
+            key,
+            selection: recipe.selection(identity.sdk),
+            steps: [
+                step(
+                    ARCHIVE,
+                    BuildStatus::Rebuilt,
+                    "linked the selected data crate and Canvas 2D adapter",
+                ),
+                step(
+                    LINK,
+                    BuildStatus::Rebuilt,
+                    "linked the app-specific Canvas 2D host",
+                ),
+            ],
+        }
+    } else {
+        prepare_for(kind, &mut stage)?
+    };
     let mut steps = Vec::with_capacity(5);
     steps.push(plan_step);
     steps.extend(prepared.steps);
@@ -517,6 +629,13 @@ pub(super) fn stamp_with(
     let plist = plist_with_network(&identifier, &manifest.name, true);
     fs::write(bundle.join("Info.plist"), &plist).map_err(|e| e.to_string())?;
     fs::write(bundle.join("hello.plan"), &bytes).map_err(|e| e.to_string())?;
+    if kind == ResidentKind::Canvas {
+        fs::write(
+            bundle.join("canvas-drawers.json"),
+            serde_json::to_vec(&drawers).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+    }
     fs::write(bundle.join("vectors.bin"), vector_data).map_err(|e| e.to_string())?;
     let sites = map.development_table(&bytes, app)?;
     // XST carries the plan digest in its header.
@@ -585,7 +704,7 @@ pub(super) fn stamp_with(
             live_plan_revision: None,
         }),
     };
-    Ok(Publication::new(product, record, output))
+    Ok(Publication::new(product, record, output, data_app))
 }
 
 fn validate(host: &Path, key: &str) -> Result<()> {

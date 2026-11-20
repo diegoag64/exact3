@@ -37,6 +37,11 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
             window.tintColor = UIColor(red: 27.0 / 255, green: 110.0 / 255, blue: 71.0 / 255, alpha: 1)
         }
 #endif
+#if CANVAS_ACCEPTANCE
+        if Bundle.main.url(forResource: "canvas-witness", withExtension: "json", subdirectory: "assets") != nil {
+            window.overrideUserInterfaceStyle = .light
+        }
+#endif
         window.rootViewController = controller
         self.window = window
         window.makeKeyAndVisible()
@@ -124,6 +129,9 @@ final class ScreenController: UIViewController {
         for i in 0..<count {
             let session = SessionView(frame: slot(i, of: area), identity: UInt64(i + 1))
             sessions.append(session)
+#if CANVAS_ACCEPTANCE
+            session.canvasPixels.prepareTraitsOnMount()
+#endif
             view.addSubview(session)
 #if !RESIDENT
             session.open(location)

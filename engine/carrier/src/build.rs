@@ -11,13 +11,16 @@ const FIX: &str = "an app's sources are answered by its data crate: a Cargo pack
 /// kept under `<app>/.exact/carrier`. Building is long work: a first build compiles the
 /// runner the crate is written against.
 pub fn built(app: &Path) -> Result<PathBuf, String> {
-    let data = app.join("data");
-    let manifest = std::fs::read_to_string(data.join("Cargo.toml"))
-        .map_err(|e| format!("{}: {e}; {FIX}", data.join("Cargo.toml").display()))?;
-    let data = data.canonicalize().map_err(|e| e.to_string())?;
-    let package = package(&manifest).ok_or(format!("data/Cargo.toml names no package; {FIX}"))?;
-    let lib = std::fs::read_to_string(data.join("src/lib.rs")).unwrap_or_default();
-    let source = source(&lib)?;
+    build(app, false)
+}
+
+/// Build the worker selected by a plan that declares Canvas 2D surfaces.
+pub fn built_drawing(app: &Path) -> Result<PathBuf, String> {
+    build(app, true)
+}
+
+fn build(app: &Path, drawing: bool) -> Result<PathBuf, String> {
+    let (data, package, source) = drawing_module(app)?;
     let toolchain = std::env::current_exe().and_then(std::fs::metadata);
     let toolchain = toolchain.map_err(|e| format!("the session's own executable: {e}"))?;
     let mut digest = files(&data, 0, &data);
@@ -25,7 +28,11 @@ pub fn built(app: &Path) -> Result<PathBuf, String> {
         digest,
         format!("{:?}{:?}", toolchain.len(), toolchain.modified().ok()).as_bytes(),
     );
-    let root = app.join(".exact/carrier");
+    let root = app.join(if drawing {
+        ".exact/drawing"
+    } else {
+        ".exact/carrier"
+    });
     let dir = root.join(format!("{digest:016x}"));
     let exe = dir.join("carrier");
     if exe.is_file() {
@@ -52,9 +59,10 @@ pub fn built(app: &Path) -> Result<PathBuf, String> {
             patches(&root_manifest, &tree)?
         ),
     )?;
+    let serve = if drawing { "serve_drawing" } else { "serve" };
     write(
         "main.rs",
-        &format!("fn main() {{\n    exact_engine_carrier::serve(app_data::{source});\n}}\n"),
+        &format!("fn main() {{\n    exact_engine_carrier::{serve}(app_data::{source});\n}}\n"),
     )?;
     for kept in ["Cargo.lock", "rust-toolchain.toml"] {
         write(
@@ -63,8 +71,13 @@ pub fn built(app: &Path) -> Result<PathBuf, String> {
         )?;
     }
     let target = root.join("target");
-    let output = Command::new("cargo")
-        .args(["build", "--offline", "--quiet", "--manifest-path"])
+    let mut cargo = Command::new("cargo");
+    cargo.args(["build", "--offline", "--quiet"]);
+    if drawing {
+        cargo.args(["--config", "build.rustflags=['--cfg','exact_canvas_draw']"]);
+    }
+    let output = cargo
+        .arg("--manifest-path")
         .arg(dir.join("Cargo.toml"))
         .arg("--target-dir")
         .arg(&target)
@@ -86,6 +99,18 @@ pub fn built(app: &Path) -> Result<PathBuf, String> {
     std::fs::copy(target.join("debug/exact-carrier"), &fresh).map_err(|e| e.to_string())?;
     std::fs::rename(&fresh, &exe).map_err(|e| e.to_string())?;
     Ok(exe)
+}
+
+/// Locate the unit data source that the generated carrier owns.
+pub fn drawing_module(app: &Path) -> Result<(PathBuf, String, String), String> {
+    let data = app.join("data");
+    let manifest = std::fs::read_to_string(data.join("Cargo.toml"))
+        .map_err(|e| format!("{}: {e}; {FIX}", data.join("Cargo.toml").display()))?;
+    let data = data.canonicalize().map_err(|e| e.to_string())?;
+    let package = package(&manifest).ok_or(format!("data/Cargo.toml names no package; {FIX}"))?;
+    let lib = std::fs::read_to_string(data.join("src/lib.rs")).unwrap_or_default();
+    let source = source(&lib)?;
+    Ok((data, package, source))
 }
 
 /// The package a manifest names.
@@ -117,7 +142,7 @@ fn source(lib: &str) -> Result<String, String> {
 
 /// The tree's `[patch.crates-io]` section, its paths made absolute, so that the carrier
 /// compiles the crates the session did.
-fn patches(manifest: &str, tree: &Path) -> Result<String, String> {
+pub fn patches(manifest: &str, tree: &Path) -> Result<String, String> {
     let header = "[patch.crates-io]";
     let found = manifest.matches(header).count();
     if found != 1 {

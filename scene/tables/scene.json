@@ -1159,6 +1159,7 @@
         "Canvas"
       ],
       "uikit_refusal": "Canvas. Add a UIKit surface and renderer or remove the Canvas.",
+      "uikit_drawer": true,
       "role": "none",
       "flags": [],
       "tier": {

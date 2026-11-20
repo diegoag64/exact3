@@ -9,7 +9,10 @@ pub(super) struct DrawRecords {
     records: HashMap<NodeKey, Record>,
     geometry: BTreeSet<NodeKey>,
     due: BTreeSet<NodeKey>,
+    retry: BTreeSet<NodeKey>,
+    room: usize,
     ready: BTreeSet<NodeKey>,
+    cleared: BTreeSet<NodeKey>,
     retirements: Vec<u64>,
     commit: Option<(u64, u64)>,
     layout: Option<(u64, u64)>,
@@ -143,6 +146,7 @@ impl DrawRecords {
                 }
                 record.invalidate(DrawCause::Arguments, &mut self.retirements);
                 record.inputs = update;
+                self.retry.remove(&key);
                 self.ready.remove(&key);
             } else {
                 self.records
@@ -158,7 +162,9 @@ impl DrawRecords {
             record.retire(&mut self.retirements);
             self.geometry.remove(&key);
             self.due.remove(&key);
+            self.retry.remove(&key);
             self.ready.remove(&key);
+            self.cleared.remove(&key);
         }
     }
 
@@ -229,6 +235,7 @@ impl DrawRecords {
         }
         if record.content.is_some() {
             let cause = if moved {
+                self.cleared.insert(key);
                 DrawCause::Geometry
             } else {
                 DrawCause::Style
@@ -238,6 +245,7 @@ impl DrawRecords {
             }
             record.invalidate(cause, &mut self.retirements);
             self.ready.remove(&key);
+            self.retry.remove(&key);
         }
         record.content = Some(content);
         record.environment = environment;
@@ -280,7 +288,9 @@ impl DrawRecords {
         time_ms: f64,
     ) -> Result<Vec<DrawRequest<DrawingCapability>>, String> {
         let mut out = Vec::new();
-        for key in std::mem::take(&mut self.due) {
+        let room = std::mem::take(&mut self.room);
+        let retry = std::iter::from_fn(|| self.retry.pop_first()).take(room);
+        for key in retry.chain(std::mem::take(&mut self.due)) {
             #[cfg(debug_assertions)]
             {
                 self.counts[3] += 1;
@@ -326,8 +336,18 @@ impl DrawRecords {
         Ok(out)
     }
 
+    pub(super) fn queue_room(&mut self, room: usize) {
+        self.room = room;
+    }
+
     pub(super) fn retirements(&mut self) -> Vec<u64> {
         std::mem::take(&mut self.retirements)
+    }
+
+    pub(super) fn surface(&self, key: NodeKey) -> Option<&str> {
+        self.records
+            .get(&key)
+            .map(|record| record.inputs.name.as_str())
     }
 
     pub(super) fn failure(&self, key: NodeKey) -> Option<&DrawFailure> {
@@ -375,11 +395,22 @@ impl DrawRecords {
         };
         match result {
             Ok(drawing) => {
+                record.failure = None;
                 record.list = Some(drawing);
                 self.ready.insert(key);
             }
+            Err(DrawFailure::Full) => {
+                self.retry.insert(key);
+            }
             Err(failure) => {
                 record.retire(&mut self.retirements);
+                if verdict == Verdict::Accepted {
+                    record.list = Some(DrawList {
+                        lists: Vec::new(),
+                        wants_frame: false,
+                    });
+                    self.ready.insert(key);
+                }
                 record.failure = Some(failure);
             }
         }
@@ -387,7 +418,7 @@ impl DrawRecords {
     }
 
     pub(super) fn ready(&self) -> bool {
-        !self.ready.is_empty()
+        !self.ready.is_empty() || !self.cleared.is_empty()
     }
 
     pub(super) fn publish(
@@ -398,16 +429,22 @@ impl DrawRecords {
         revision: u64,
     ) -> Vec<CanvasDrawing> {
         let mut drawings = Vec::new();
-        for key in std::mem::take(&mut self.ready) {
-            let record = self.records.get_mut(&key).expect("ready canvas");
-            let list = record.list.take().expect("a ready canvas has a list");
+        let mut changed = std::mem::take(&mut self.ready);
+        changed.append(&mut self.cleared);
+        for key in changed {
+            let record = self.records.get_mut(&key).expect("changed canvas");
+            let list = record.list.take();
+            let reset = list.is_none() || std::mem::take(&mut record.reset);
             drawings.push(CanvasDrawing {
                 identity: record.identity(session, incarnation, key),
                 content: record.content.expect("a draw has a box"),
                 scale,
                 revision,
-                reset: std::mem::take(&mut record.reset),
-                list,
+                reset,
+                list: list.unwrap_or_else(|| DrawList {
+                    lists: Vec::new(),
+                    wants_frame: false,
+                }),
             });
         }
         #[cfg(debug_assertions)]
@@ -425,8 +462,13 @@ impl DrawRecords {
         for (&key, record) in &mut self.records {
             record.invalidate(DrawCause::Geometry, &mut self.retirements);
             self.due.insert(key);
+            if record.content.is_some() {
+                self.cleared.insert(key);
+            }
         }
         self.ready.clear();
+        self.retry.clear();
+        self.room = 0;
     }
 }
 

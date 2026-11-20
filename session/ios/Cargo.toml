@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
+[[test]]
+name = "resident_canvas"
+path = "../../apple/tool/tests/canvas/resident.rs"
+
 [dependencies]
 exact-session-host = { path = "../host" }
 exact-apple-tool = { path = "../../apple/tool" }

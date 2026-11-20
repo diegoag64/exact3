@@ -590,10 +590,14 @@ name = "exact-apple-session"
 version = "0.1.0"
 dependencies = [
  "contract",
+ "exact-canvas",
  "exact-engine-api",
+ "exact-engine-carrier",
  "exact-engine-interim",
  "exact-kernel",
  "exact-loader",
+ "exact-plan",
+ "exact-runner",
  "exact-scene",
  "serde_json",
  "toml 0.8.23",
@@ -609,6 +613,7 @@ dependencies = [
  "exact-canvas",
  "exact-diag",
  "exact-engine-api",
+ "exact-engine-carrier",
  "exact-engine-images",
  "exact-engine-interim",
  "exact-engine-slice",

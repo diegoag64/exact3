@@ -8,6 +8,7 @@ publish = false
 crate-type = ["staticlib", "rlib"]
 [features]
 app-calls = ["dep:serde"]
+canvas-draw = ["exact-apple-session/canvas-draw"]
 
 [dependencies]
 exact-style = { path = "../../engine/style" }
@@ -26,4 +27,4 @@ exact-kernel = { path = "../../kernel" }
 sha2 = "0.10"
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_native)', 'cfg(exact_app_calls)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_native)', 'cfg(exact_app_calls)', 'cfg(exact_canvas_draw)', 'cfg(exact_apple_canvas)'] }

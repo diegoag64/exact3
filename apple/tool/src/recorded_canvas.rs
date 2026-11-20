@@ -1,25 +1,19 @@
 //! Lower a recorded Canvas 2D list into typed commands for the selected UIKit renderer.
-use exact_canvas::list::{self, Op, Record};
+use exact_canvas::list::{Op, Record};
+
+#[allow(dead_code)]
+#[path = "../../canvas/commands.rs"]
+pub(crate) mod replay;
 
 /// Refuse a malformed or unsupported list before generating Swift commands.
 pub fn commands(bytes: &[u8]) -> Result<Vec<String>, String> {
-    if bytes.len() > list::SEAL_BYTES {
-        return Err("UIKit Canvas list exceeds one recording; supply a sealed list".into());
-    }
-    list::records(bytes)
-        .map_err(|error| error.to_string())?
-        .into_iter()
-        .map(command)
-        .collect()
+    replay::records(bytes)?.into_iter().map(command).collect()
 }
 
 fn command(record: Record<'_>) -> Result<String, String> {
     use Op::*;
     let op = record.op;
-    let refusal = |why| format!("UIKit Canvas refuses {}: {why}", op.name());
-    if !record.operands().all(f64::is_finite) {
-        return Err(refusal("record finite operands"));
-    }
+    replay::validate(&record)?;
     let at = |i| format!("{:?}", record.at(i));
     let point = |i| format!("CGPoint(x: {}, y: {})", at(i), at(i + 1));
     let rect = || {
@@ -34,20 +28,10 @@ fn command(record: Record<'_>) -> Result<String, String> {
     let text = match op {
         SetTransform => {
             let [a, b, c, d, x, y] = std::array::from_fn(|index| record.at(index));
-            let determinant = a * d - b * c;
-            let inverse = [d, -b, -c, a, c * y - d * x, b * x - a * y];
-            if !determinant.is_finite() || !inverse.iter().all(|n| (*n / determinant).is_finite()) {
-                return Err(refusal("record an invertible matrix"));
-            }
             format!(".setTransform(CGAffineTransform(a: {a:?}, b: {b:?}, c: {c:?}, d: {d:?}, tx: {x:?}, ty: {y:?}))")
         }
         FillColor | StrokeColor => {
             let [r, g, b, a] = std::array::from_fn(|index| record.at(index));
-            if ![r, g, b].iter().all(|c| (0.0..=255.0).contains(c)) || !(0.0..=1.0).contains(&a) {
-                return Err(refusal(
-                    "record an sRGB color with channels in 0–255 and alpha in 0–1",
-                ));
-            }
             let method = if op == FillColor {
                 "fillColor"
             } else {
@@ -56,8 +40,7 @@ fn command(record: Record<'_>) -> Result<String, String> {
             let (r, g, b) = (r / 255.0, g / 255.0, b / 255.0);
             format!(".{method}(CGColor(srgbRed: {r:?}, green: {g:?}, blue: {b:?}, alpha: {a:?}))")
         }
-        LineWidth if record.at(0) > 0.0 => format!(".lineWidth({})", at(0)),
-        LineWidth => return Err(refusal("record a positive line width")),
+        LineWidth => format!(".lineWidth({})", at(0)),
         BeginPath => ".beginPath".into(),
         MoveTo => format!(".move({})", point(0)),
         LineTo => format!(".line({})", point(0)),
@@ -70,13 +53,12 @@ fn command(record: Record<'_>) -> Result<String, String> {
         ),
         ClosePath => ".closePath".into(),
         Fill if record.at(0) == 0.0 => ".fill(.winding)".into(),
-        Fill if record.at(0) == 1.0 => ".fill(.evenOdd)".into(),
-        Fill => return Err(refusal("record a nonzero or evenodd fill rule")),
+        Fill => ".fill(.evenOdd)".into(),
         Stroke => ".stroke".into(),
         FillRect => format!(".fillRect({})", rect()),
         StrokeRect => format!(".strokeRect({})", rect()),
         ClearRect => format!(".clearRect({})", rect()),
-        _ => return Err(refusal("record only supported Canvas 2D commands")),
+        _ => unreachable!("format only validated UIKit replay commands"),
     };
     Ok(text)
 }

@@ -388,7 +388,9 @@ grow = [[561, "Typed optional field, dialog, appearance, link, chrome and viewpo
   [3, "Carry authored reading direction to text and fields and combine decorative image semantics into one role row."],
   [56, "Generate the selected scene admission catalogue and count reading-order visits in development."],
   [10, "Select admission-only publishers outside shared panic locations for byte-identical native products."],
+  [30, "Generate opt-in UIKit admission for a canvas whose product selected a registered 2D drawer."],
   [120, "Carry sparse platform colour roles with generated typed fields, one paint writer and named reader refusals."],
+  [46, "Validate and advance a drawing-only revision without copying side tables, and count side-row copies in development."],
 ]
 ceiling = 2265 # Main plus 84 typography lines, including matching core and image catalogues.
 
@@ -481,6 +483,9 @@ grow = [
   [42, "Check capacity before transferring companion inputs, skip unscoped publications, and select the image hit override by plan ancestry"],
   [33, "Restore multiline layout in the resident Swift listener and Rust session after source-location changes become admissible"],
   [28, "Share the resident Swift and Rust selections using the existing checksum format, include the resident image hit selection, and initialize the live plan revision."],
+  [125, "Read the app data module drawer roster, refuse missing surfaces, and select a separate resident Canvas 2D build recipe."],
+  [1076, "Link and present selected Canvas 2D publications, witness recovery, and count listener and replay work."],
+  [219, "Wake the selected queue, settle Canvas frames by name, initialise bounded UIKit backings, and advance sparse drawings."],
 ]
 # +21 buys shared Swift source/debug/object remapping and a strict generated-path ledger; Rust catalogue paths use the release wrapper.
 # +318 buys the accessibility presenter, linked only by use: Accessibility.swift and its
@@ -746,6 +751,9 @@ grow = [
   [17, "Compare the live and published companion scenes with the same selected facts before accepting an offset."],
   [119, "Republish live canvases after refusal, compare draw epochs and resolved style, partition GPU output, and count retained canvas and native visits."],
   [217, "Selected drawing keeps shown input stamps and session incarnation authority, and settles only the drawing inputs affected by accepted turns."],
+  [24, "A settled unavailable draw can retry once after worker progress, with no visit to another retained canvas."],
+  [100, "Publish cleared Canvas rows atomically, redraw after refusal, and read press handlers from changed scene rows."],
+  [30, "Retry Canvas publications after an input changes following a whole refusal, and use queue capacity to retry parkable draws."],
 ]
 # +39: the development screen read and the state read (root paths in, persisted values out),
 # generic over the engine so an app that never asks links none of it; the evaluator is the session's.
@@ -783,6 +791,9 @@ grow = [
   [23, "Each carrier writes on an interruptible worker and reports failures through the answer channel."],
   [115, "Post selected Canvas 2D requests to a worker that runs the data crate through the draw ABI and owns its recorders."],
   [47, "Carry the resolved drawing environment and settle current and queued capabilities when a selected executor unwinds or closes."],
+  [38, "Build the selected data crate's drawer roster and post one typed failure for each overflow request."],
+  [19, "Share data module discovery between the roster and the selected UIKit product, and validate completed drawing commands on the worker."],
+  [27, "Track actual drawer queue capacity and signal its transition from full to writable."],
 ]
 
 [[piece]]

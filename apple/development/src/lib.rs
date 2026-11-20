@@ -41,6 +41,9 @@ pub unsafe extern "C" fn exact_host_scrolled(
     target: *const exact_apple_images::Target,
     offset: f64,
 ) -> bool {
+    #[cfg(exact_apple_canvas)]
+    return exact_apple_images::inputs::exact_session_scrolled(raw, session, target, offset);
+    #[cfg(not(exact_apple_canvas))]
     exact_apple_images::scroll(raw, session, target, offset)
 }
 /// # Safety
@@ -305,6 +308,7 @@ pub unsafe extern "C" fn exact_host_alert_action(
     target: *const exact_scene::Target,
 ) -> bool {
     let listener = &mut *raw.cast::<Listener>();
+    #[cfg(not(exact_apple_canvas))]
     if !exact_apple_images::drain_input(session) {
         return false;
     }
@@ -383,7 +387,6 @@ session_constructor!(
     PlatformStyledMeasure,
     boot_styled
 );
-
 #[cfg(exact_app_calls)]
 mod calls;
 #[cfg(exact_app_calls)]

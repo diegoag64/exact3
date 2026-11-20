@@ -25,6 +25,17 @@ final class SessionView: UIView {
     var installedColourScopes = Set<UInt32>()
 #endif
     private(set) var failure: UILabel?
+#if CANVAS
+    let canvasBudget = CanvasBackingBudget()
+#endif
+#if CANVAS_ACCEPTANCE
+    lazy var canvasPixels = ResidentCanvasPixels(self)
+#endif
+#if CANVAS_DEVELOPMENT
+    var canvasVisits = 0
+    var canvasRootVisits = 0
+    var canvasWork = CanvasView.Work()
+#endif
 #if NAVIGATION
     var navigation: [UInt32: UINavigationController] = [:]
     var controllers: [UInt64: UIViewController] = [:]
@@ -88,6 +99,7 @@ final class SessionView: UIView {
         self.identity = identity
         super.init(frame: frame)
         backgroundColor = .systemBackground; viewport = frame.size
+#if !CANVAS
         do {
             guard let url = Bundle.main.url(forResource: "hello", withExtension: "plan") else {
                 throw NSError(domain: "embed a compiled plan; rebuild the bundle", code: 1)
@@ -113,16 +125,23 @@ final class SessionView: UIView {
             }
 #endif
             guard session != nil else { throw NSError(domain: "session creation refused; inspect the app log", code: 1) }
-#if CLOCK && !RESIDENT
+#if CLOCK && !RESIDENT && !CANVAS
             if !exact_session_live_clock(session!, { hostNow() }) { throw NSError(domain: sessionError(), code: 1) }
             wake.live = true
 #endif
             take()
         } catch { refuse(String(describing: error)) }
+#endif
     }
-#if NAVIGATION || DOCUMENT_HEAD
+#if NAVIGATION || DOCUMENT_HEAD || CANVAS
     override func didMoveToWindow() {
         super.didMoveToWindow()
+#if CANVAS
+        if window != nil, session == nil {
+            do { session = try makeMountedCanvasSession(); take() }
+            catch { refuse(String(describing: error)) }
+        }
+#endif
 #if DOCUMENT_HEAD
         if snapshot?.header.revision != 0 { presentDocumentTitle() }
 #endif
@@ -219,6 +238,10 @@ final class SessionView: UIView {
         } }
         for id in views.keys { controlFace(id) }
         refreshAppearance(); setNeedsLayout()
+#if CANVAS
+        if traitCollection.hasDifferentColorAppearance(comparedTo: previous), let session,
+           exact_canvas_appearance(session, traitCollection.userInterfaceStyle == .dark) { take() }
+#endif
 #if ROUTED_PAINT
         if traitCollection.hasDifferentColorAppearance(comparedTo: previous) { navigationAncestors.removeAll(); layoutEntries() }
 #endif
@@ -311,7 +334,12 @@ final class SessionView: UIView {
 #if RESIDENT
         opening?.attempts += 1
 #endif
-        guard let raw = exact_session_take(session) else {
+#if CANVAS
+        let taken = exact_canvas_take(session)
+#else
+        let taken = exact_session_take(session)
+#endif
+        guard let raw = taken else {
             let error = sessionError(); if !error.isEmpty { refuse(error) }
 #if RESIDENT
             opening?.finish(error.isEmpty ? .presented : .refused(error))
@@ -321,23 +349,79 @@ final class SessionView: UIView {
 #endif
             return
         }
+#if CANVAS
+        let canvasFrame = CanvasFrame(raw)
+        var revision = Revision(canvasFrame)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+#else
         var revision = Revision(raw)
+#endif
 #if DEVELOPMENT
         if revision.header.whole == 0 && ["wrong-base", "drops-refusal", "accepts-wrong-base", "keeps-failure"].contains(seed) {
             revision = Revision(exact_revision_wrong_base(revision.raw)!)
         }
 #endif
+#if CANVAS_ACCEPTANCE
+        if canvasPixels.refuseNextDrawing(revision) { revision = Revision(exact_revision_wrong_base(revision.raw)!) }
+#endif
         do {
 #if VECTORS
             if vectorCatalogue == nil { try loadVectors() }
 #endif
-            try apply(revision) } catch {
+#if CANVAS
+            if canvasFrame.drawingOnly, let snapshot {
+#if CANVAS_DEVELOPMENT && CANVAS_ACCEPTANCE
+                let seed = canvasPixels.seedSideCopies()
+#else
+                let seed = false
+#endif
+                guard exact_canvas_apply_drawing(session, snapshot.raw, revision.raw, seed) else {
+                    throw NSError(domain: stringBytes { exact_snapshot_error(snapshot.raw, $0) }, code: 1)
+                }
+            } else {
+                try apply(revision)
+            }
+            canvasFrame.present(self, revision: revision.header.revision)
+            failure?.removeFromSuperview(); failure = nil
+#if CANVAS_ACCEPTANCE
+            canvasPixels.published()
+#endif
+#else
+            try apply(revision)
+#endif
+        } catch {
+#if CANVAS_ACCEPTANCE
+            canvasPixels.refused(error)
+#endif
             var ack = ExactSceneAcknowledgement(session: revision.header.session, revision: revision.header.revision, generation: revision.header.generation)
+#if CANVAS
+            if revision.header.whole != 0 {
+                var message = String(describing: error)
+                if !seeded("drops-refusal"), !settleCanvasPublication(session, &ack, refused: true) {
+                    message += "; " + sessionError()
+                }
+#if DEVELOPMENT
+                refusedChanges += 1
+#endif
+#if RESIDENT
+                opening?.finish(.refused(message))
+#endif
+                refuse(message)
+                return
+            }
+#endif
 #if RESIDENT
             if let opening {
                 refusedChanges += 1
                 let message = String(describing: error)
-                if seed != "drops-refusal", revision.header.whole == 0, exact_session_refuse(session, &ack) {
+#if CANVAS
+                let retry = seed != "drops-refusal" && settleCanvasPublication(session, &ack, refused: true)
+#else
+                let retry = seed != "drops-refusal" && revision.header.whole == 0 && exact_session_refuse(session, &ack)
+#endif
+                if retry {
                     if argument("--host-seed") == "misattributes-open-frame-retry" { opening.finish(.refused(message)) }
                     nextOpenFrame = opening
                     take()
@@ -352,7 +436,11 @@ final class SessionView: UIView {
             refusedChanges += 1
             if seed == "drops-refusal" { return }
 #endif
+#if CANVAS
+            if settleCanvasPublication(session, &ack, refused: true) { take() }
+#else
             if revision.header.whole == 0 && exact_session_refuse(session, &ack) { take() }
+#endif
             return
         }
         // The acknowledgement is after this turn's layout and before another input turn.
@@ -378,11 +466,16 @@ final class SessionView: UIView {
                 self.acknowledgement = nil; self.afterPresentation?(); return
             }
 #endif
+#if CANVAS
+            let accepted = settleCanvasPublication(session, &ack, refused: false)
+#else
+            let accepted = exact_session_acknowledge(session, &ack)
+#endif
 #if RESIDENT
-            if exact_session_acknowledge(session, &ack) { opening?.finish(.presented) }
+            if accepted { opening?.finish(.presented) }
             else { let error = self.sessionError(); opening?.finish(.refused(error)); self.refuse(error) }
 #else
-            if !exact_session_acknowledge(session, &ack) { self.refuse(self.sessionError()) }
+            if !accepted { self.refuse(self.sessionError()) }
 #endif
             self.acknowledgement = nil
             DispatchQueue.main.async { [weak self] in
@@ -456,7 +549,14 @@ final class SessionView: UIView {
         }
         let movedRoots = revision.children.prefix(Int(revision.header.roots)).filter { snapshot.parent($0) >= 0 }
         geometry += movedRoots
+#if CANVAS_DEVELOPMENT
+        let oldRoots = snapshot.all.filter {
+            canvasRootVisits += 1
+            return snapshot.parent($0) < 0
+        }
+#else
         let oldRoots = snapshot.all.filter { snapshot.parent($0) < 0 }
+#endif
         let rootsChanged = oldRoots != Array(revision.children.prefix(Int(revision.header.roots)))
 #if NAVIGATION
         let removedEntries = Set(revision.removals.filter { $0.table == SceneTable.entry.rawValue }.map { $0.key })
@@ -776,6 +876,9 @@ final class SessionView: UIView {
 #if IMAGES
             if n.kind == SceneKind.image.rawValue { type = SceneImageView.self }
 #endif
+#if CANVAS
+            if n.kind == SceneKind.canvas.rawValue { type = SceneCanvas.self }
+#endif
 #if VECTORS
             if n.kind == SceneKind.svg.rawValue { type = SceneVectorView.self }
 #endif
@@ -931,6 +1034,12 @@ final class SessionView: UIView {
         guard let session = session else { return }
         let bytes = Array(location.utf8)
         if bytes.withUnsafeBufferPointer({ exact_session_open(session, $0.baseAddress, $0.count) }) {
+#if CANVAS && CLOCK && !RESIDENT
+            if !wake.live {
+                guard exact_session_live_clock(session, { hostNow() }) else { return refuse(sessionError()) }
+                wake.live = true
+            }
+#endif
             failure?.removeFromSuperview(); failure = nil; take()
         } else { refuse(sessionError()) }
     }

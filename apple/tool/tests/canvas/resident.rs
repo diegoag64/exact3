@@ -1,0 +1,641 @@
+use exact_apple_tool::{
+    build::{build_app_from, Options, Product},
+    root, run,
+    simulator::Simulator,
+    strings,
+};
+use exact_session_host::{Answered, Host, Record};
+use exact_session_ios::Ios;
+use serde_json::Value;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+#[test]
+#[ignore = "launches a resident app on a pooled simulator and reads presented canvas pixels"]
+fn resident_canvas_presents_only_accepted_drawings() -> Result<(), String> {
+    let out = output();
+    let staged = stage(&out, "app", serde_json::json!({}))?;
+    let (_host, witness) = resident(&staged, &out, "canvas")?;
+    check_pixels(&read_witness(&witness)?)
+}
+
+fn output() -> PathBuf {
+    root().join(format!("target/lane/canvas/{}", std::process::id()))
+}
+
+fn stage(out: &Path, app: &str, witness: Value) -> Result<PathBuf, String> {
+    let staged = out.join(app);
+    exact_session::copy_app(&root().join("apple/tool/tests/canvas/resident"), &staged)
+        .map_err(|error| error.to_string())?;
+    fs::create_dir_all(staged.join("assets")).map_err(|error| error.to_string())?;
+    fs::write(
+        staged.join("assets/canvas-witness.json"),
+        witness.to_string(),
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(staged)
+}
+
+fn resident(staged: &Path, out: &Path, name: &str) -> Result<(Ios, PathBuf), String> {
+    let (mut host, path) = launch(staged, out, name)?;
+    let opened = host
+        .send(Record::Open("/".into()))
+        .result
+        .map_err(|error| error.message)?;
+    if !matches!(opened, Answered::Opened(Ok(ref url)) if url == "/") {
+        return Err(format!(
+            "UIKit did not present the opened canvas: {opened:?}"
+        ));
+    }
+    Ok((host, path))
+}
+
+fn launch(staged: &Path, out: &Path, name: &str) -> Result<(Ios, PathBuf), String> {
+    let host = Ios::launch(name, staged, out)?;
+    let device = host
+        .device_id()
+        .ok_or("resident is missing its simulator lease")?;
+    let product =
+        fs::read(out.join(name).join("product.json")).map_err(|error| error.to_string())?;
+    let product: Product = serde_json::from_slice(&product).map_err(|error| error.to_string())?;
+    let data = run(
+        "xcrun",
+        &strings(&[
+            "simctl",
+            "get_app_container",
+            device,
+            &product.identifier,
+            "data",
+        ]),
+    )
+    .map_err(|error| error.to_string())?;
+    Ok((
+        host,
+        Path::new(&data).join("Documents/canvas-resident.json"),
+    ))
+}
+
+fn read_witness(path: &Path) -> Result<Value, String> {
+    let start = Instant::now();
+    loop {
+        match fs::read(path) {
+            Ok(bytes) => {
+                return serde_json::from_slice(&bytes).map_err(|error| error.to_string());
+            }
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    && start.elapsed() < Duration::from_secs(25) =>
+            {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(error) => {
+                return Err(format!(
+                    "the presented canvas witness did not write: {error}"
+                ))
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "builds and launches the release Canvas 2D product on a simulator"]
+fn release_canvas_presents_only_accepted_drawings() -> Result<(), String> {
+    let staged = stage(&output(), "release-app", serde_json::json!({}))?;
+    check_pixels(&release(&staged, "canvas-witness")?)
+}
+
+fn release(staged: &Path, name: &str) -> Result<Value, String> {
+    let product = build_app_from(
+        Options {
+            simulator: true,
+            development: false,
+            reference: false,
+        },
+        name,
+        &staged.join("app.contract"),
+    )
+    .map_err(|error| error.to_string())?;
+    let mut device = Simulator::named(&format!("canvas-release-{}", std::process::id()))
+        .map_err(|error| error.to_string())?;
+    let result = (|| {
+        device
+            .install(&product)
+            .map_err(|error| error.to_string())?;
+        let pid = device
+            .start(&product, &[])
+            .map_err(|error| error.to_string())?;
+        device
+            .tree(&product, "canvas-resident.json", pid)
+            .map_err(|error| error.to_string())
+    })();
+    let deleted = device.delete().map_err(|error| error.to_string());
+    let row = result?;
+    deleted?;
+    Ok(row)
+}
+
+fn check_pixels(row: &Value) -> Result<(), String> {
+    eprintln!("{row}");
+    let mut failures = Vec::new();
+    if let Some(error) = row["error"]["message"].as_str() {
+        failures.push(error.to_owned());
+    }
+    for (phase, color, width) in [
+        ("mount", [208, 32, 32], 36),
+        ("refused", [208, 32, 32], 36),
+        ("press", [32, 80, 208], 62),
+        ("rotation", [32, 80, 208], 62),
+        ("dark", [32, 176, 96], 62),
+    ] {
+        let actual = &row[phase];
+        if actual["fill"] != serde_json::json!(color)
+            || actual["width"] != width
+            || actual["outsideAlpha"] != 0
+        {
+            failures.push(format!("{phase}: wrong rectangle pixels: {actual}"));
+        }
+    }
+    if row["press"]["boxWidth"]
+        .as_u64()
+        .zip(row["rotation"]["boxWidth"].as_u64())
+        .is_none_or(|(before, after)| before == after)
+    {
+        failures.push("rotation did not change the canvas box".into());
+    }
+    if !row["refused"]["reason"]
+        .as_str()
+        .is_some_and(|reason| reason.contains("does not follow the held"))
+    {
+        failures.push(format!(
+            "wrong-base seed did not reach scene refusal: {}",
+            row["refused"]
+        ));
+    }
+    if row["broken"]["paintedPixels"] != 0
+        || row["broken"]["failure"] != "broken: fixture drawer refused"
+    {
+        failures.push(format!(
+            "broken canvas did not settle blank with its named failure: {}",
+            row["broken"]
+        ));
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n"))
+    }
+}
+
+#[test]
+#[ignore = "presents twenty live drawers in development and release on iOS simulators"]
+fn twenty_live_canvas_views_draw_past_the_worker_queue() -> Result<(), String> {
+    let out = output();
+    let staged = stage(&out, "tiles", serde_json::json!({"tiles": 20}))?;
+    let contract = |seed| -> Result<(), String> {
+        let mut source = String::from("component Tiles\n  view\n    column gap=2\n");
+        for index in 0..20 {
+            let fill = if seed && index == 19 { 0 } else { 5 };
+            source += &format!(
+                r##"      canvas surface=rectangle({fill},"#14954a") width=20 height=16 testId="tile-{index}""##,
+            );
+            source.push('\n');
+        }
+        fs::write(staged.join("app.contract"), source).map_err(|error| error.to_string())
+    };
+    contract(false)?;
+    let (host, path) = resident(&staged, &out, "canvas-tiles")?;
+    check_tiles(&read_witness(&path)?)?;
+    drop(host);
+    check_tiles(&release(&staged, "canvas-tiles")?)?;
+
+    contract(true)?;
+    let (_seed, path) = resident(&staged, &out, "canvas-tiles-seed")?;
+    let refusal = check_tiles(&read_witness(&path)?).unwrap_err();
+    eprintln!("seed refused: {refusal}");
+    assert!(refusal.starts_with("19/20 painted tiles"), "{refusal}");
+    Ok(())
+}
+
+fn check_tiles(row: &Value) -> Result<(), String> {
+    let tiles = row["tiles"]
+        .as_array()
+        .ok_or("the tile witness did not settle")?;
+    let painted = tiles
+        .iter()
+        .filter(|tile| {
+            tile["fill"] == serde_json::json!([20, 149, 74])
+                && tile["width"] == 5
+                && tile["outsideAlpha"] == 0
+                && tile["paintedPixels"].as_u64().is_some_and(|n| n > 0)
+        })
+        .count();
+    let count = format!("{painted}/20 painted tiles");
+    if painted != 20 || tiles.len() != 20 {
+        return Err(format!("{count}: {tiles:?}"));
+    }
+    eprintln!("{count}");
+    Ok(())
+}
+
+#[test]
+#[ignore = "counts Canvas work on both sides of the resident simulator listener"]
+fn one_canvas_changes_with_constant_listener_and_replay_work() -> Result<(), String> {
+    let out = output();
+    let staged = stage(&out, "cost", serde_json::json!({"measure": 2}))?;
+    let mut failures = Vec::new();
+    for (count, retained, seed) in [
+        (2, 0, false),
+        (16, 0, false),
+        (16, 200, false),
+        (16, 200, true),
+    ] {
+        work_fixture(&staged, count, retained, seed)?;
+        let leg = if seed { "seed" } else { "control" };
+        let name = format!("canvas-cost-{count}-{retained}-{leg}");
+        let (mut host, path) = resident(&staged, &out, &name)?;
+        await_witness(&path, "mount")?;
+        let start = Instant::now();
+        pressed(&mut host, "change")?;
+        let changed = await_witness(&path, "press")?;
+        let change_ms = start.elapsed().as_secs_f64() * 1000.;
+        let start = Instant::now();
+        pressed(&mut host, "quiet")?;
+        let quiet = await_witness(&path, "quiet")?;
+        let quiet_ms = start.elapsed().as_secs_f64() * 1000.;
+        fs::write(
+            out.join(format!("{name}-work.json")),
+            serde_json::json!({
+                "pressMilliseconds": change_ms, "quietMilliseconds": quiet_ms,
+                "changed": changed, "settled": quiet,
+            })
+            .to_string(),
+        )
+        .map_err(|error| error.to_string())?;
+        let result = check_work(&changed, &quiet);
+        eprintln!(
+            "canvases={count} unrelated={retained} seed={seed} press={change_ms:.3}ms quiet={quiet_ms:.3}ms {quiet}"
+        );
+        if seed {
+            let refusal = result.unwrap_err();
+            eprintln!("excess work refused: {refusal}");
+            assert!(
+                refusal.contains("the press visited another canvas"),
+                "{refusal}"
+            );
+            assert!(
+                refusal.contains("drawing-only publication copied"),
+                "{refusal}"
+            );
+            assert!(changed["press"]["sideCopies"]
+                .as_u64()
+                .is_some_and(|rows| rows >= 200));
+        } else if let Err(error) = result {
+            failures.push(format!(
+                "{count} canvases with {retained} unrelated nodes: {error}"
+            ));
+        }
+        let roots = quiet["quiet"]["rootVisits"]
+            .as_u64()
+            .ok_or("missing root visits")?;
+        if roots > 0 {
+            eprintln!("awaited text delta: {roots} retained root candidates; expected 0");
+        }
+    }
+    if !failures.is_empty() {
+        return Err(failures.join("\n"));
+    }
+    for (count, retained) in [(2, 0), (16, 200)] {
+        work_fixture(&staged, count, retained, false)?;
+        let row = release(&staged, &format!("canvas-cost-{count}-{retained}"))?;
+        check_work_pixels(&row)?;
+    }
+    Ok(())
+}
+
+fn work_fixture(staged: &Path, count: usize, retained: usize, seed: bool) -> Result<(), String> {
+    let mut source = r#"component Work
+  state wide = false
+  state quiet = false
+  action change
+    wide = true
+  action settle
+    quiet = true
+  view
+    column gap=2
+      button press=change testId="change"
+        text "Change"
+      button press=settle testId="quiet"
+        text "Quiet"
+      text (quiet ? "Settled" : "Waiting") width=80 height=18 testId="sentinel"
+"#
+    .to_owned();
+    source += r##"      canvas surface=rectangle(wide ? 8 : 5, wide ? "#d02020" : "#14954a") width=20 height=16 testId="tile-0""##;
+    source.push('\n');
+    for index in 1..count {
+        source += &format!(
+            r##"      canvas surface=rectangle(5,"#14954a") width=20 height=16 testId="tile-{index}""##,
+        );
+        source.push('\n');
+    }
+    for _ in 0..retained {
+        source.push_str("      text \"Retained\" position=\"absolute\" top=600 width=8 height=8\n");
+    }
+    fs::write(staged.join("app.contract"), source).map_err(|error| error.to_string())?;
+    fs::write(
+        staged.join("assets/canvas-witness.json"),
+        serde_json::json!({"measure": count, "scan": seed, "copySides": seed}).to_string(),
+    )
+    .map_err(|error| error.to_string())
+}
+
+fn pressed(host: &mut Ios, target: &str) -> Result<(), String> {
+    let answer = host
+        .send(Record::Press(target.into()))
+        .result
+        .map_err(|error| error.message)?;
+    if matches!(
+        answer,
+        Answered::Input {
+            verdict: exact_session_host::Verdict::Accepted,
+            through: exact_session_host::Through::Platform
+        }
+    ) {
+        Ok(())
+    } else {
+        Err(format!("UIKit press {target}: {answer:?}"))
+    }
+}
+
+fn await_witness(path: &Path, phase: &str) -> Result<Value, String> {
+    let start = Instant::now();
+    loop {
+        if let Ok(bytes) = fs::read(path) {
+            let row: Value = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+            if row.get(phase).is_some() {
+                return Ok(row);
+            }
+        }
+        if start.elapsed() >= Duration::from_secs(25) {
+            return Err(format!("the Canvas work witness did not reach {phase}"));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn check_work(changed: &Value, quiet: &Value) -> Result<(), String> {
+    check_work_pixels(quiet)?;
+    let press = &changed["press"];
+    let mut excess = Vec::new();
+    if press["visits"] != 1 {
+        excess.push("the press visited another canvas".to_owned());
+    }
+    if press["sideCopies"] != 0 || quiet["quiet"]["sideCopies"] != 0 {
+        excess.push(format!(
+            "drawing-only publication copied {} retained side rows",
+            press["sideCopies"]
+        ));
+    }
+    if !excess.is_empty() {
+        return Err(excess.join("\n"));
+    }
+    for field in ["requests", "replies", "rows", "draws", "marks"] {
+        if press[field] != 1 || quiet["quiet"][field] != 0 {
+            return Err(format!("{field}: press {press}, quiet {}", quiet["quiet"]));
+        }
+    }
+    if press["commands"] != 3
+        || press["commandReads"] != 3
+        || quiet["quiet"]["visits"] != 0
+        || quiet["quiet"]["commands"] != 0
+        || quiet["quiet"]["commandReads"] != 0
+    {
+        return Err(format!(
+            "command work: press {press}, quiet {}",
+            quiet["quiet"]
+        ));
+    }
+    Ok(())
+}
+
+fn check_work_pixels(row: &Value) -> Result<(), String> {
+    if row["mount"]["width"] != 5
+        || row["press"]["width"] != 8
+        || row["press"]["fill"] != serde_json::json!([208, 32, 32])
+        || row["quiet"]["width"] != 8
+        || row["retained"]["changed"] != 0
+    {
+        return Err(format!(
+            "Canvas work witness changed the wrong pixels: {row}"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "reports the first unimplemented command in two installed iOS products"]
+fn a_registered_drawer_refuses_its_first_unimplemented_command_by_surface() -> Result<(), String> {
+    let out = output();
+    let staged = stage(&out, "unsupported", serde_json::json!({"failed": "bad"}))?;
+    fs::write(
+        staged.join("app.contract"),
+        r#"component Unsupported
+  view
+    canvas surface=unsupported() width=32 height=24 testId="bad"
+"#,
+    )
+    .map_err(|error| error.to_string())?;
+    let check = |row: Value| -> Result<(), String> {
+        eprintln!("{row}");
+        let actual = &row["failed"];
+        if actual["paintedPixels"] != 0 || actual["failure"] !=
+            "unsupported: UIKit Canvas refuses Save: record only supported Canvas 2D commands"
+        {
+            return Err(format!("the first unsupported command did not settle blank by name: {actual}"));
+        }
+        Ok(())
+    };
+    let (host, path) = resident(&staged, &out, "canvas-unsupported")?;
+    check(read_witness(&path)?)?;
+    drop(host);
+    check(release(&staged, "canvas-unsupported")?)
+}
+
+#[test]
+#[ignore = "checks the platform bitmap limit in supported UIKit publications"]
+fn resident_canvas_names_an_oversized_backing() -> Result<(), String> {
+    let out = output();
+    let staged = stage(&out, "limit", serde_json::json!({"limit": true}))?;
+    fs::write(
+        staged.join("app.contract"),
+        r##"component Oversized
+  view
+    canvas surface=rectangle(5,"#14954a") width=33000 height=16 testId="oversized"
+"##,
+    )
+    .map_err(|error| error.to_string())?;
+    let check = |row: Value| {
+        let row = &row["limit"];
+        eprintln!("{row}");
+        if row["paintedPixels"] != 0
+            || !row["failure"]
+                .as_str()
+                .is_some_and(|error| error.contains("side limit"))
+        {
+            return Err(format!(
+                "an oversized canvas must paint nothing and name its side limit: {row}"
+            ));
+        }
+        Ok(())
+    };
+    let (host, path) = resident(&staged, &out, "canvas-limit")?;
+    check(read_witness(&path)?)?;
+    drop(host);
+    check(release(&staged, "canvas-limit")?)
+}
+
+#[test]
+#[ignore = "seeds failure to create a replacement backing in the resident UIKit product"]
+fn resident_canvas_keeps_pixels_when_backing_allocation_fails() -> Result<(), String> {
+    let out = output();
+    let staged = stage(
+        &out,
+        "allocation",
+        serde_json::json!({"allocation": "fail"}),
+    )?;
+    let check = |witness: Value| {
+        let mut after = witness["allocation"].clone();
+        eprintln!("{after}");
+        let failure = after
+            .as_object_mut()
+            .and_then(|row| row.remove("failure"))
+            .ok_or("failed allocation did not report a canvas failure")?;
+        if after != witness["mount"]
+            || !failure
+                .as_str()
+                .is_some_and(|message| message.contains("could not allocate the canvas backing"))
+        {
+            return Err(format!(
+                "allocation failure did not preserve the mounted bitmap: {witness}"
+            ));
+        }
+        Ok(())
+    };
+    let (host, path) = resident(&staged, &out, "canvas-allocation")?;
+    check(read_witness(&path)?)?;
+    drop(host);
+    check(release(&staged, "canvas-allocation")?)?;
+    let seeded = stage(
+        &out,
+        "allocation-seed",
+        serde_json::json!({"allocation": "drop-previous"}),
+    )?;
+    let (_host, path) = resident(&seeded, &out, "canvas-allocation-seed")?;
+    let refusal = check(read_witness(&path)?).unwrap_err();
+    eprintln!("discarded bitmap seed refused: {refusal}");
+    assert!(refusal.starts_with("allocation failure did not preserve the mounted bitmap"));
+    Ok(())
+}
+
+#[test]
+#[ignore = "reopens a presentable route in the same simulator session after UIKit refuses a whole frame"]
+fn resident_canvas_reopens_after_a_whole_refusal() -> Result<(), String> {
+    let out = output();
+    let staged = stage(
+        &out,
+        "whole-refusal",
+        serde_json::json!({"recoverWhole": true}),
+    )?;
+    fs::write(
+        staged.join("app.contract"),
+        r##"routes nav
+  refused "/"
+  good "/good"
+component App
+  view
+    main
+      column navigationKey=`${top(nav).id}`
+        if top(nav).name == "refused"
+          view role="feed" aria-label="Unavailable"
+        else
+          text "Recovered" testId="recovered"
+        canvas surface=rectangle(5,"#14954a") width=20 height=16
+"##,
+    )
+    .map_err(|error| error.to_string())?;
+    let (mut host, _) = launch(&staged, &out, "canvas-whole-refusal")?;
+    let rejected = host.send(Record::Open("/".into()));
+    match rejected.result {
+        Err(error) if error.message.contains("does not present feed") => {
+            eprintln!("{}", error.message)
+        }
+        other => {
+            return Err(format!(
+                "the first whole frame did not reach UIKit's feed refusal: {other:?}"
+            ))
+        }
+    }
+    assert_eq!(rejected.at.presented, 0);
+    let recovered = host.send(Record::Open("/good".into()));
+    if !matches!(recovered.result, Ok(Answered::Opened(Ok(ref url))) if url == "/good")
+        || recovered.at.presented == 0
+    {
+        return Err(format!(
+            "the next route did not present after a refused whole frame: {recovered:?}"
+        ));
+    }
+    let texts = host.send(Record::Texts("recovered".into())).result;
+    if !matches!(&texts, Ok(Answered::Texts(visible)) if visible == &["Recovered"]) {
+        return Err(format!("the next route's text was not visible: {texts:?}"));
+    }
+    let check = |row: Value| {
+        if row["recovered"]["text"] != "Recovered"
+            || !row["refusal"]["reason"]
+                .as_str()
+                .is_some_and(|reason| reason.contains("does not present feed"))
+        {
+            return Err(format!(
+                "the refused whole frame did not recover to the good route: {row}"
+            ));
+        }
+        eprintln!("{row}");
+        Ok(())
+    };
+    drop(host);
+    check(release(&staged, "canvas-whole-refusal")?)
+}
+
+#[test]
+#[ignore = "UIKit supplies the Canvas backing scale from the attached view's display trait"]
+fn resident_canvas_reads_its_mounted_display_scale() -> Result<(), String> {
+    let out = output();
+    let staged = stage(
+        &out,
+        "display-trait",
+        serde_json::json!({"tiles": 1, "traitScale": 2}),
+    )?;
+    fs::write(
+        staged.join("app.contract"),
+        r##"component App
+  view
+    canvas surface=rectangle(5,"#14954a") width=20 height=16 testId="tile-0"
+"##,
+    )
+    .map_err(|error| error.to_string())?;
+    let check = |row: Value| {
+        let tile = &row["tiles"][0];
+        eprintln!("{tile}");
+        if tile["scale"] != 2 || tile["width"] != 5 || tile["paintedPixels"] != 240 {
+            return Err(format!(
+                "the canvas did not draw with its mounted 2x display trait: {tile}"
+            ));
+        }
+        Ok(())
+    };
+    let (host, path) = resident(&staged, &out, "canvas-display-trait")?;
+    check(read_witness(&path)?)?;
+    drop(host);
+    check(release(&staged, "canvas-display-trait")?)
+}

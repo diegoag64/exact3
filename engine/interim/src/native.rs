@@ -3,6 +3,14 @@ use super::*;
 use exact_scene::{NativeDecision, NativeEvent, Target};
 impl<S: Answering> Interim<S> {
     pub(super) fn native_blocks(&mut self) -> Result<(), String> {
+        #[cfg(exact_canvas_draw)]
+        if self
+            .draw_surfaces
+            .as_ref()
+            .is_some_and(|selection| !selection.native_blocks)
+        {
+            return Ok(());
+        }
         let Some(r) = self.runner.as_mut() else {
             return Ok(());
         };

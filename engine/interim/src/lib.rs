@@ -203,7 +203,7 @@ pub struct Interim<S: Answering = Declared> {
     #[cfg(exact_native)]
     native_decision: exact_scene::NativeDecision,
     #[cfg(exact_canvas_draw)]
-    draw_surfaces: Option<std::collections::BTreeSet<String>>,
+    draw_surfaces: Option<drawing::Selection>,
     #[cfg(all(exact_canvas_draw, exact_native, debug_assertions))]
     draw_native_visits: std::cell::Cell<[usize; 2]>,
 }
@@ -751,10 +751,21 @@ macro_rules! engine {
             routes: &me.at.routes,
             ..Facts::default()
         };
-        #[cfg(exact_native)]
+        #[cfg(all(exact_native, not(exact_canvas_draw)))]
         let pressed=me.native_pressed();
-        #[cfg(exact_native)]
+        #[cfg(all(exact_native, not(exact_canvas_draw)))]
         let facts=Facts {pressed:Some(&|id|pressed.contains(&id)),..presented_stack::facts(&me.at,facts)};
+        #[cfg(all(exact_native, exact_canvas_draw))]
+        let bulk = me.draw_surfaces.is_none().then(|| me.native_pressed());
+        #[cfg(all(exact_native, exact_canvas_draw))]
+        let pressed = |id| match &bulk {
+            Some(pressed) => pressed.contains(&id),
+            None => me.runner.as_ref().is_some_and(|runner| {
+                runner.handlers_of(id).contains(&exact_plan::EventKind::Press)
+            }),
+        };
+        #[cfg(all(exact_native, exact_canvas_draw))]
+        let facts = Facts { pressed: Some(&pressed), ..presented_stack::facts(&me.at, facts) };
         me.runner
             .as_ref()
             .map(|r| me.scene.next(r.kernel(), &facts))

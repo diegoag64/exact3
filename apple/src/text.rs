@@ -118,6 +118,12 @@ impl Session {
         measure: Box<dyn StyledPlatform>,
         links: impl Into<exact_engine_interim::Linked>,
     ) -> Result<Self, String> {
+        #[cfg(exact_apple_canvas)]
+        {
+            let _ = (bytes, id, width, height, font, measure, links);
+            Err("create this product with its selected canvas constructor".into())
+        }
+        #[cfg(not(exact_apple_canvas))]
         Self::prepared::<OPEN>(Interim::from_styled_plan_inputs::<INPUTS>(
             bytes,
             id,
@@ -162,6 +168,8 @@ pub unsafe fn create_styled<const INPUTS: bool>(
         carried: BTreeMap::new(),
         output: String::new(),
         settle: |_| {},
+        #[cfg(exact_apple_canvas)]
+        canvas: None,
     })))
     .cast()
 }

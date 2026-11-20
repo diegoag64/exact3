@@ -485,3 +485,49 @@ fn seeded_a_top_entry_not_yet_realised_left_out_of_its_stack() {
     let refusal = under_an_unrealised_push(true).unwrap_err();
     assert!(refusal.contains("is not inert"), "{refusal}");
 }
+
+#[cfg(exact_apple_canvas)]
+#[test]
+fn drawing_only_advance_keeps_the_scene_and_refuses_invalid_headers() {
+    let walk = notes(Seed::Unseeded);
+    let tables = walk.applied.first().unwrap();
+    let mut producer = Producer::new(7, 1).unwrap();
+    let whole = producer.next(tables.clone()).unwrap().unwrap();
+    let mut held = Snapshot::default();
+    held.apply(&whole).unwrap();
+    let before = held.header;
+    let change = Revision {
+        header: Header {
+            revision: before.revision + 1,
+            base: before.revision,
+            tables: 0,
+            whole: 0,
+            ..before
+        },
+        children: tables.roots.clone(),
+        ..Revision::default()
+    };
+    for mutation in [0, 1, 2, 3, 4, 5, 6, 7] {
+        let mut invalid = change.clone();
+        match mutation {
+            0 => invalid.header.session += 1,
+            1 => invalid.header.generation += 1,
+            2 => invalid.header.base += 1,
+            3 => invalid.header.schema += 1,
+            4 => invalid.header.revision = before.revision,
+            5 => invalid.header.whole = 1,
+            6 => invalid.header.roots += 1,
+            7 => invalid.utf8.push(b'x'),
+            _ => unreachable!(),
+        }
+        assert!(held.advance_drawing(&invalid).is_err(), "mutation {mutation}");
+        assert_eq!(held.header, before);
+        assert_eq!(&held.tables(), tables);
+    }
+    let mut general = held.clone();
+    general.apply(&change).unwrap();
+    held.advance_drawing(&change).unwrap();
+    assert_eq!(held.header, general.header);
+    assert_eq!(held.tables(), general.tables());
+    assert_eq!(&held.tables(), tables);
+}

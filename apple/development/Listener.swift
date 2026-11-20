@@ -157,10 +157,12 @@ final class HostListener {
                             if action["edited"] as? Bool == true, seed == "edit-drift", let node = host.snapshot?.all.first(where: { host.views[$0] is UITextField }) {
                                 (host.views[node] as? UITextField)?.textColor = .magenta
                             }
+#if !CANVAS
                             value["platformNodes"] = (host.snapshot?.all.sorted() ?? []).map { id -> [Any] in
                                 let view = host.views[id]
                                 return [id, host.snapshot!.parent(id), view.map { platformTexts($0, host) } ?? [], platformColour(view).map { $0 as Any } ?? NSNull()]
                             }
+#endif
                             if action.keys.contains("style") { value["platformStyle"] = style(action) }
                             if let path = argument("--text-reference"), let node = action["style"] as? NSNumber {
                                 let reference = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: path))) as! [String: Any]

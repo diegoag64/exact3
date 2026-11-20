@@ -9,9 +9,10 @@ use records::DrawRecords;
 impl<S: Answering> Interim<S> {
     pub(super) fn boot_runner(&self, url: &str) -> Result<Runner<S>, RunnerError> {
         let kernel = Kernel::new((self.measure)());
-        let viewport =
+        let mut viewport =
             exact_runner::Viewport::sized(self.viewport.width as f64, self.viewport.height as f64);
-        if let Some(drawers) = &self.draw_surfaces {
+        if let Some(selection) = &self.draw_surfaces {
+            viewport.preferences.dark = selection.dark;
             return Runner::boot_with_canvas_draws(
                 self.links,
                 self.plan.clone(),
@@ -19,7 +20,7 @@ impl<S: Answering> Interim<S> {
                 kernel,
                 viewport,
                 url,
-                drawers,
+                &selection.drawers,
             );
         }
         Runner::boot_with_delivery_linked(
@@ -34,6 +35,13 @@ impl<S: Answering> Interim<S> {
             url,
         )
     }
+}
+
+pub(super) struct Selection {
+    drawers: std::collections::BTreeSet<String>,
+    dark: bool,
+    #[cfg(exact_native)]
+    pub(super) native_blocks: bool,
 }
 
 /// Authority for HTTP, app calls or a draw on this selected engine.
@@ -64,7 +72,10 @@ pub struct Drawing<S: Answering = Declared> {
     shown: Option<PublicationStamp>,
     flight: Option<Flight>,
     whole: bool,
+    refused_whole: Option<DrawInputStamp>,
 }
+
+type DrawInputStamp = (u64, u64, u64);
 
 struct SceneHead {
     header: exact_scene::Header,
@@ -81,6 +92,21 @@ struct PublicationStamp {
 struct Flight {
     stamp: PublicationStamp,
     scene: Option<Acknowledgement>,
+    whole_at: Option<DrawInputStamp>,
+}
+
+impl<S: Answering> std::ops::Deref for Drawing<S> {
+    type Target = Interim<S>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.core
+    }
+}
+
+impl<S: Answering> std::ops::DerefMut for Drawing<S> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.core
+    }
 }
 
 impl<S: Answering> Drawing<S> {
@@ -105,7 +131,17 @@ impl<S: Answering> Drawing<S> {
         if !scale.is_finite() || scale <= 0. {
             return Err("supply a positive finite Canvas 2D scale".into());
         }
-        core.draw_surfaces = Some(drawers.iter().map(|name| (*name).to_owned()).collect());
+        core.draw_surfaces = Some(Selection {
+            drawers: drawers.iter().map(|name| (*name).to_owned()).collect(),
+            dark: false,
+            #[cfg(exact_native)]
+            native_blocks: core.plan.router.is_some()
+                || core.plan.bindings.iter().any(|binding| {
+                    use exact_kernel::PropId::{NavigationKey, SemanticTag};
+                    binding.kind == exact_plan::BindingKind::Prop
+                        && (binding.id == NavigationKey as u16 || binding.id == SemanticTag as u16)
+                }),
+        });
         Ok(Self {
             core,
             incarnation,
@@ -117,7 +153,37 @@ impl<S: Answering> Drawing<S> {
             shown: None,
             flight: None,
             whole: false,
+            refused_whole: None,
         })
+    }
+
+    /// Follow the window's appearance unless the app asks for a scheme.
+    pub fn set_platform_dark(&mut self, dark: bool) -> Result<bool, String> {
+        let core = self.core.interim();
+        let selection = core
+            .draw_surfaces
+            .as_mut()
+            .expect("selected drawing engine");
+        let Some(runner) = core.runner.as_mut() else {
+            selection.dark = dark;
+            return Ok(false);
+        };
+        let mut preferences = runner.viewport().preferences;
+        if preferences.dark == dark {
+            return Ok(false);
+        }
+        preferences.dark = dark;
+        runner
+            .set_preferences(preferences)
+            .map_err(|error| format!("canvas appearance refused: {error:?}"))?;
+        selection.dark = dark;
+        self.committed_inputs();
+        Ok(true)
+    }
+
+    pub fn draw_surface(&self, node: Node) -> Option<&str> {
+        let key = self.core.runner.as_ref()?.kernel().node(node)?.key;
+        self.draws.surface(key)
     }
 
     /// Drain the GPU surface updates from accepted runner commits.
@@ -126,6 +192,37 @@ impl<S: Answering> Drawing<S> {
             .runner
             .as_mut()
             .map_or_else(Vec::new, Runner::take_surface_updates)
+    }
+
+    /// Retry at most the number of slots the session's drawer can accept.
+    pub fn draw_queue_room(&mut self, room: usize) {
+        self.draws.queue_room(room);
+    }
+
+    /// Whether the current flight carries drawings against an unchanged scene.
+    pub fn drawing_only(&self) -> bool {
+        self.flight.is_some_and(|flight| flight.scene.is_none())
+    }
+
+    fn input_stamp(&self) -> Option<DrawInputStamp> {
+        let kernel = self.core.runner.as_ref()?.kernel();
+        Some((
+            kernel.incarnation(),
+            kernel.epoch(),
+            kernel.publication_serial(),
+        ))
+    }
+
+    fn waits_after_refusal(&mut self) -> bool {
+        let Some(refused) = self.refused_whole else {
+            return false;
+        };
+        if self.input_stamp() == Some(refused) {
+            return true;
+        }
+        self.refused_whole = None;
+        self.draws.repaint();
+        false
     }
 
     fn committed_inputs(&mut self) {
@@ -419,6 +516,9 @@ impl<S: Answering> Engine for Drawing<S> {
 impl<S: Answering> Draws for Drawing<S> {
     fn take_draws(&mut self) -> Result<Vec<DrawRequest<Self::Capability>>, String> {
         self.refresh()?;
+        if self.waits_after_refusal() {
+            return Ok(vec![]);
+        }
         let Some(runner) = &self.core.runner else {
             return Ok(vec![]);
         };
@@ -485,8 +585,10 @@ impl<S: Answering> Draws for Drawing<S> {
             self.whole = true;
         }
         self.flight = None;
-        self.draws.repaint();
-        self.shown = None;
+        self.refused_whole = flight.whole_at;
+        if self.refused_whole.is_none() {
+            self.draws.repaint();
+        }
         Verdict::Accepted
     }
 
@@ -495,6 +597,9 @@ impl<S: Answering> Draws for Drawing<S> {
             return Ok(None);
         }
         self.refresh()?;
+        if self.waits_after_refusal() {
+            return Ok(None);
+        }
         let revision = self
             .issued
             .checked_add(1)
@@ -562,6 +667,9 @@ impl<S: Answering> Draws for Drawing<S> {
                 inner,
             },
             scene: scene_ack,
+            whole_at: (scene.header.whole != 0)
+                .then(|| self.input_stamp())
+                .flatten(),
         });
         let h = scene.header;
         Ok(Some(CanvasPublication {

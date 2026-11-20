@@ -9,6 +9,8 @@ pub struct Publication {
     #[serde(skip)]
     build: BuildRecord,
     #[serde(skip)]
+    data_app: PathBuf,
+    #[serde(skip)]
     _output: fs::File,
 }
 
@@ -37,10 +39,16 @@ impl std::ops::Deref for Publication {
 }
 
 impl Publication {
-    pub(super) fn new(product: Product, build: BuildRecord, output: Output<'_>) -> Self {
+    pub(super) fn new(
+        product: Product,
+        build: BuildRecord,
+        output: Output<'_>,
+        data_app: &Path,
+    ) -> Self {
         Self {
             product,
             build,
+            data_app: data_app.to_path_buf(),
             _output: output.lock,
         }
     }
@@ -60,6 +68,7 @@ impl Publication {
             session,
             Output::claim(out)?,
             source,
+            &self.data_app,
             |_| Ok(()),
             Some(self),
             input,

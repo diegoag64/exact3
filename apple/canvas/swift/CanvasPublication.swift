@@ -33,7 +33,13 @@ enum CanvasCommand {
 struct CanvasPublication {
     let box: CGRect
     let revision: UInt64
+#if CANVAS
+    let commands: LazyMapSequence<UnsafeBufferPointer<ExactCanvasCommand>, CanvasCommand>
+    let scale: CGFloat
+    let reset: Bool
+#else
     let commands: [CanvasCommand]
+#endif
 }
 
 /// Project one accepted Canvas node into one layer-backed UIKit view using
@@ -46,5 +52,5 @@ struct CanvasPublication {
 /// that copy. Count path segments at each paint, including repeated paints
 /// of a retained path. Applying the same box and revision visits no commands.
 protocol CanvasPresenting {
-    func present(_ canvas: CanvasPublication)
+    @discardableResult func present(_ canvas: CanvasPublication) -> String?
 }

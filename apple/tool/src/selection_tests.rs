@@ -287,11 +287,39 @@ fn native_metadata_and_appearance_follow_plan_records() {
     assert!(!native(&prose, "Head"));
     assert!(!landmarks(&prose));
     assert!(!colour_scopes(&prose));
-    assert!(kind_refusals(&prose).is_empty());
+    assert!(kind_refusals(&prose, false).is_empty());
 
     let fixture = contract::compile(include_str!("../tests/scene_admission/app.contract")).unwrap();
     assert!(native(&fixture, "Head"));
     assert!(landmarks(&fixture));
     assert!(colour_scopes(&fixture));
-    assert!(kind_refusals(&fixture).is_empty());
+    assert!(kind_refusals(&fixture, false).is_empty());
+}
+
+#[test]
+fn canvas_colour_admission_names_the_node_and_attribute() {
+    let source = |colour: &str| {
+        contract::compile(&format!(
+            "component App\n  state shade = \"display-p3\"\n  view\n    canvas surface=rectangle(2) color-space={colour}\n"
+        ))
+        .unwrap()
+    };
+    let fixture_root = std::path::Path::new("unused-canvas-roster");
+    for (colour, refused) in [("\"display-p3\"", "display-p3"), ("shade", "computed")] {
+        let plan = source(colour);
+        let result = canvas(&plan, fixture_root).unwrap_err().to_string();
+        assert!(
+            result.contains("Canvas plan node 0")
+                && result.contains("color-space")
+                && result.contains(refused),
+            "{result}"
+        );
+    }
+    let srgb = canvas(&source("\"srgb\""), fixture_root)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        !srgb.contains("color-space"),
+        "valid sRGB must reach roster selection: {srgb}"
+    );
 }

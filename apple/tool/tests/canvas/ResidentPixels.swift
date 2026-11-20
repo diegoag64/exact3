@@ -1,0 +1,300 @@
+import UIKit
+
+final class ResidentCanvasPixels {
+    private weak var host: SessionView?
+    private let url: URL?
+    private let tiles: Int?
+    private let traitScale: Double?
+    private let measure: Int?
+    private let failed: String?
+    private let checkLimit: Bool
+    private let recoverWhole: Bool
+    private let allocation: CanvasView.AllocationSeed?
+    private let scan: Bool
+    private let copySides: Bool
+    private var baseline: [String: Double] = [:]
+    private var retained: [NSDictionary] = []
+    private var phase = "mount"
+    private var rows: [String: [String: Any]] = [:]
+    private var scheduled = false
+    private var seeded = false
+
+    init(_ host: SessionView) {
+        self.host = host
+        let marker = Bundle.main.url(forResource: "canvas-witness", withExtension: "json", subdirectory: "assets")
+        url = marker.map { _ in
+            FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("canvas-resident.json")
+        }
+        let options = marker.flatMap { try? Data(contentsOf: $0) }
+            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        tiles = options?["tiles"] as? Int
+        traitScale = options?["traitScale"] as? Double
+        measure = options?["measure"] as? Int
+        failed = options?["failed"] as? String
+        checkLimit = options?["limit"] as? Bool ?? false
+        recoverWhole = options?["recoverWhole"] as? Bool ?? false
+        switch options?["allocation"] as? String {
+        case "fail": allocation = .fail
+        case "drop-previous": allocation = .dropPrevious
+        default: allocation = nil
+        }
+        scan = options?["scan"] as? Bool ?? false
+        copySides = options?["copySides"] as? Bool ?? false
+    }
+
+    func prepareTraitsOnMount() {
+        if #available(iOS 17.0, *), let traitScale, let host {
+            host.traitOverrides.displayScale = CGFloat(traitScale)
+        }
+    }
+
+    func refuseNextDrawing(_ revision: Revision) -> Bool {
+        if allocation != nil { return false }
+        guard url != nil, measure == nil, phase == "press", !seeded, revision.header.whole == 0,
+              revision.header.tables == 0 else { return false }
+        seeded = true
+        return true
+    }
+
+    func refused(_ error: Error) {
+        if recoverWhole, let host {
+            guard rows["refusal"] == nil else { return finish("a refused whole frame was published again without a new input") }
+            rows["refusal"] = ["reason": String(describing: error)]
+#if !RESIDENT
+            DispatchQueue.main.async { [weak host] in host?.open("/good") }
+#endif
+            return
+        }
+        guard seeded, rows["refused"] == nil, let host, let view = canvas("drawing", host) else { return }
+        rows["refused"] = pixels(view.drawing).merging(["reason": String(describing: error)]) { _, new in new }
+    }
+
+    func published() {
+        guard url != nil, phase != "done", !scheduled else { return }
+        scheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            guard let self else { return }
+            self.scheduled = false
+            self.sample()
+        }
+    }
+
+    private func sample() {
+        guard let host, let window = host.window else { return }
+        if recoverWhole {
+            guard rows["refusal"] != nil, host.failure == nil,
+                  host.views.values.contains(where: { ($0 as? UILabel)?.text == "Recovered" && $0.window != nil })
+            else { return }
+            rows["recovered"] = ["text": "Recovered"]
+            finish(nil)
+            return
+        }
+        if let tiles {
+            let views = (0..<tiles).compactMap { canvas("tile-\($0)", host)?.drawing }
+            guard views.count == tiles, views.allSatisfy({ !$0.bounds.isEmpty }) else { return }
+            phase = "done"
+            write(["tiles": views.map(pixels)])
+            return
+        }
+        if checkLimit {
+            guard let view = canvas("oversized", host),
+                  view.drawerFailure != nil || !view.drawing.bounds.isEmpty else { return }
+            rows["limit"] = pixels(view.drawing).merging(["failure": view.drawerFailure ?? ""]) { _, new in new }
+            finish(nil)
+            return
+        }
+        if let failed {
+            guard let view = canvas(failed, host), let error = view.drawerFailure else { return }
+            rows["failed"] = pixels(view.drawing).merging(["failure": error]) { _, new in new }
+            finish(nil)
+            return
+        }
+        if let measure {
+            sampleWork(host, window, measure)
+            return
+        }
+        guard let first = canvas("drawing", host), let broken = canvas("broken", host),
+              !first.drawing.bounds.isEmpty else { return }
+        let actual = pixels(first.drawing)
+        let width = actual["width"] as? Int
+        let color = actual["fill"] as? [Int]
+        if let allocation {
+            switch phase {
+            case "mount":
+                guard width == 36, broken.drawerFailure != nil else { return }
+                rows["mount"] = actual
+                first.drawing.allocationSeed = allocation
+                phase = "press"
+                press("change", host, window)
+            case "press":
+                guard let failure = first.drawerFailure else { return }
+                rows["allocation"] = actual.merging(["failure": failure]) { _, new in new }
+                finish(nil)
+            default: break
+            }
+            return
+        }
+        switch phase {
+        case "mount":
+            guard width == 36, broken.drawerFailure != nil else { return }
+            rows["mount"] = actual
+            rows["broken"] = pixels(broken.drawing).merging(["failure": broken.drawerFailure!]) { _, new in new }
+            phase = "press"
+            press("change", host, window)
+        case "press":
+            guard width == 62, color == [32, 80, 208] else { return }
+            rows["press"] = actual
+            phase = "rotation"
+            guard let scene = window.windowScene else { return finish("canvas has no window scene") }
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: scene.interfaceOrientation.isLandscape ? .portrait : .landscapeRight)) { [weak self] error in
+                self?.finish(error.localizedDescription)
+            }
+        case "rotation":
+            guard width == 62, (actual["boxWidth"] as? Int) != rows["press"]?["boxWidth"] as? Int else { return }
+            rows["rotation"] = actual
+            phase = "dark"
+            window.overrideUserInterfaceStyle = .dark
+        case "dark":
+            guard width == 62, color == [32, 176, 96] else { return }
+            rows["dark"] = actual
+            finish(nil)
+        default: break
+        }
+    }
+
+#if CANVAS_DEVELOPMENT
+    func seedSideCopies() -> Bool { copySides && phase == "press" }
+
+    func excessViews() -> Int {
+        guard scan, phase == "press", let host else { return 0 }
+        return host.snapshot?.all.reduce(0) { seen, id in
+            seen + (host.views[id] is SceneCanvas ? 1 : 0)
+        } ?? 0
+    }
+#endif
+
+    private func sampleWork(_ host: SessionView, _ window: UIWindow, _ count: Int) {
+        guard let session = host.session else { return }
+        let views = (0..<count).compactMap { canvas("tile-\($0)", host)?.drawing }
+        guard views.count == count, views.allSatisfy({ !$0.bounds.isEmpty }), let first = views.first else { return }
+        let actual = pixels(first)
+        let work = counters(host, session)
+        let difference = work.reduce(into: [String: Double]()) { out, pair in
+            out[pair.key] = pair.value - (baseline[pair.key] ?? 0)
+        }
+        switch phase {
+        case "mount":
+            retained = views.dropFirst().map { pixels($0) as NSDictionary }
+            baseline = work
+            rows["mount"] = actual
+            phase = "press"
+#if RESIDENT
+            write(rows)
+#else
+            press("change", host, window)
+#endif
+        case "press":
+            guard actual["width"] as? Int == 8 else { return }
+            rows["press"] = actual.merging(difference) { old, _ in old }
+            baseline = work
+            phase = "quiet"
+#if RESIDENT
+            write(rows)
+#else
+            press("quiet", host, window)
+#endif
+        case "quiet":
+            guard let sentinel = find("sentinel", session), host.snapshot?.text(sentinel) == "Settled" else { return }
+            rows["quiet"] = actual.merging(difference) { old, _ in old }
+            let changed = zip(views.dropFirst(), retained).filter { (pixels($0.0) as NSDictionary) != $0.1 }.count
+            rows["retained"] = ["changed": changed]
+            finish(nil)
+        default: break
+        }
+    }
+
+    private func counters(_ host: SessionView, _ session: UnsafeMutableRawPointer) -> [String: Double] {
+#if CANVAS_DEVELOPMENT
+        var link = [Int](repeating: 0, count: 5)
+        exact_canvas_work(session, &link)
+        return [
+            "requests": Double(link[0]), "replies": Double(link[1]),
+            "rows": Double(link[2]), "commandReads": Double(link[3]), "visits": Double(host.canvasVisits),
+            "draws": Double(host.canvasWork.draws), "marks": Double(host.canvasWork.marks),
+            "commands": Double(host.canvasWork.commands), "replayMilliseconds": host.canvasWork.milliseconds,
+            "sideCopies": Double(link[4]),
+            "rootVisits": Double(host.canvasRootVisits),
+        ]
+#else
+        return [:]
+#endif
+    }
+
+    private func press(_ id: String, _ host: SessionView, _ window: UIWindow) {
+        guard let session = host.session, let button = find(id, session),
+              let control = host.views[button] as? UIControl else { return finish("missing control \(id)") }
+        let center = control.convert(CGPoint(x: control.bounds.midX, y: control.bounds.midY), to: window)
+        guard window.hitTest(center, with: nil) === control else { return finish("control \(id) is not hit at its center") }
+        control.sendActions(for: control.allControlEvents.contains(.touchUpInside) ? .touchUpInside : .primaryActionTriggered)
+    }
+
+    private func finish(_ error: String?) {
+        phase = "done"
+        if let error { rows["error"] = ["message": error] }
+        write(rows)
+    }
+
+    private func write(_ witness: [String: Any]) {
+        guard let url else { return }
+        do {
+            try JSONSerialization.data(withJSONObject: witness, options: [.sortedKeys]).write(to: url, options: .atomic)
+        } catch { NSLog("Exact canvas witness: %@", error.localizedDescription) }
+    }
+
+    private func canvas(_ test: String, _ host: SessionView) -> SceneCanvas? {
+        guard let session = host.session, let node = find(test, session) else { return nil }
+        return host.views[node] as? SceneCanvas
+    }
+}
+
+private func find(_ id: String, _ session: UnsafeMutableRawPointer) -> UInt32? {
+    // Test ids are resolved by the engine and the resulting pixels are read from UIKit.
+    let bytes = Array(id.utf8)
+    let result = bytes.withUnsafeBufferPointer { exact_canvas_test_node(session, $0.baseAddress, $0.count) }
+    return result == 0 ? nil : result
+}
+
+private func pixels(_ view: CanvasView) -> [String: Any] {
+    view.layer.displayIfNeeded()
+    let scale = view.contentScaleFactor
+    let size = view.bounds.size
+    let width = Int((size.width * scale).rounded()), height = Int((size.height * scale).rounded())
+    guard width > 0, height > 0 else { return ["paintedPixels": 0] }
+    let space = CGColorSpace(name: CGColorSpace.sRGB)!
+    let layout = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+    var bitmap = [UInt8](repeating: 0, count: width * height * 4)
+    bitmap.withUnsafeMutableBytes { bytes in
+        let context = CGContext(data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                                bytesPerRow: width * 4, space: space, bitmapInfo: layout)!
+        context.translateBy(x: 0, y: CGFloat(height))
+        context.scaleBy(x: scale, y: -scale)
+        view.layer.render(in: context)
+    }
+    let row = min(height - 1, Int(8 * scale))
+    let first = (0..<width).first { bitmap[(row * width + $0) * 4 + 3] != 0 }
+    let fill = first.map { x in (0..<3).map { Int(bitmap[(row * width + x) * 4 + $0]) } } ?? []
+    let covered = (0..<width).filter { bitmap[(row * width + $0) * 4 + 3] != 0 }.count
+    let top = Int((4 * scale).rounded()), bottom = Int((16 * scale).rounded())
+    var outside = 0
+    for y in 0..<height {
+        let uncovered = y < top || y >= bottom ? width : width - covered
+        for x in 0..<uncovered { outside = max(outside, Int(bitmap[(y * width + x) * 4 + 3])) }
+    }
+    return [
+        "boxWidth": Int(size.width.rounded()), "width": Int((CGFloat(covered) / scale).rounded()),
+        "scale": Double(scale),
+        "fill": fill, "outsideAlpha": outside,
+        "paintedPixels": stride(from: 3, to: bitmap.count, by: 4).filter { bitmap[$0] != 0 }.count,
+    ]
+}

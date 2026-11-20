@@ -35,6 +35,8 @@ pub struct Session {
     carried: BTreeMap<String, Exchange>,
     output: String,
     settle: fn(&mut Loaded<Interim>),
+    #[cfg(exact_apple_canvas)]
+    canvas: Option<canvas::SessionDrawing>,
 }
 impl Session {
     /// A platform adapter lends its reply bytes until the next session output.
@@ -63,6 +65,12 @@ impl Session {
         measure: Box<dyn Platform>,
         links: impl Into<exact_engine_interim::Linked>,
     ) -> Result<Self, String> {
+        #[cfg(exact_apple_canvas)]
+        {
+            let _ = (bytes, id, width, height, font, measure, links);
+            Err("create this product with its selected canvas constructor".into())
+        }
+        #[cfg(not(exact_apple_canvas))]
         Self::prepared::<OPEN>(Interim::from_plan_inputs::<INPUTS>(
             bytes,
             id,
@@ -86,6 +94,8 @@ impl Session {
             carried: BTreeMap::new(),
             output: String::new(),
             settle: |_| {},
+            #[cfg(exact_apple_canvas)]
+            canvas: None,
         })
     }
     /// Borrow the session engine exclusively for one platform turn.
@@ -187,6 +197,8 @@ pub unsafe fn create<const INPUTS: bool>(
         carried: BTreeMap::new(),
         output: String::new(),
         settle: |_| {},
+        #[cfg(exact_apple_canvas)]
+        canvas: None,
     })))
     .cast()
 }
@@ -369,5 +381,13 @@ mod native;
 #[cfg(exact_app_calls)]
 #[path = "app_calls.rs"]
 mod exact_engine_selected;
-#[cfg(not(exact_app_calls))]
+#[cfg(not(any(exact_app_calls, exact_apple_canvas)))]
 use exact_engine_interim as exact_engine_selected;
+#[cfg(exact_apple_canvas)]
+#[path = "../canvas/session.rs"]
+pub mod canvas;
+#[cfg(exact_apple_canvas)]
+#[path = "../canvas/commands.rs"]
+mod canvas_commands;
+#[cfg(exact_apple_canvas)]
+use canvas as exact_engine_selected;

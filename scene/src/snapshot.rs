@@ -14,26 +14,18 @@ pub struct Snapshot {
     pub(crate) sides: Sides,
     /// The content nodes of entries covered by a later entry in their outlet: inert.
     pub(crate) covered: Ids,
+    /// Side rows copied by general applies in the selected development build.
+    #[cfg(exact_canvas_measure)]
+    pub copied_side_rows: usize,
 }
 
 impl Snapshot {
     /// Apply a revision entirely or not at all: a change whose base is the held revision, or
     /// a whole snapshot newer than it.
     pub fn apply(&mut self, r: &Revision) -> Refusal {
-        let (h, held, whole) = (&r.header, &self.header, r.header.whole != 0);
-        if h.schema != SCHEMA {
-            return Err(format!("schema {} is not {SCHEMA}; rebuild the host's readers", h.schema));
-        }
-        if held.revision == 0 && !whole {
-            return Err("a change before any whole snapshot; publish whole first".into());
-        }
-        if held.revision != 0 && (h.session, h.generation) != (held.session, held.generation) {
-            return Err("another session or generation's revision; restart this consumer".into());
-        }
-        if !(whole || h.base == held.revision) || h.revision <= held.revision {
-            let (n, b, at) = (h.revision, h.base, held.revision);
-            return Err(format!("revision {n} on base {b} does not follow the held {at}; publish against the last acknowledged"));
-        }
+        let h = &r.header;
+        let whole = h.whole != 0;
+        check_header(&self.header, h)?;
         if whole && !r.removals.is_empty() {
             return Err("a whole snapshot removes nothing; send removals in a change".into());
         }
@@ -51,6 +43,8 @@ impl Snapshot {
             |n: u32| ids.contains(&n) || (base.items.contains_key(&n) && !gone.contains(&n));
         let (mut held, removals, gone, rows, after) =
             (base.sides.clone(), &r.removals, &gone, &rows, &after);
+        #[cfg(exact_canvas_measure)]
+        let copies = crate::sides::count_rows(&held);
         let mut apply = Apply { held: &mut held, rows, removals, gone, after, result: Ok(()) };
         each_side(&mut apply);
         apply.result?;
@@ -62,12 +56,37 @@ impl Snapshot {
         if whole {
             *self = Snapshot::default();
         }
+        #[cfg(exact_canvas_measure)]
+        {
+            self.copied_side_rows += copies;
+        }
         gone.iter().for_each(|g| _ = (self.items.remove(g), self.parents.remove(g)));
         self.items.extend(items.into_iter().map(|i| (i.node.node, i)));
         self.parents.extend(parents);
         roots.iter().for_each(|r| _ = self.parents.remove(r));
         (self.roots, self.sides, self.header) = (roots, held, *h);
         self.cover();
+        Ok(())
+    }
+
+    /// Advance a Canvas-only publication. The producer keeps the held root
+    /// identities and sends no scene mutations with the drawing rows.
+    #[cfg(exact_apple_canvas)]
+    pub fn advance_drawing(&mut self, r: &Revision) -> Refusal {
+        let h = &r.header;
+        check_header(&self.header, h)?;
+        let roots = h.roots as usize;
+        if h.whole != 0
+            || h.tables != 0
+            || h.roots != self.header.roots
+            || r.children.len() != roots
+            || r.size() != size_of::<Header>() + size_of::<u32>() * roots
+        {
+            return Err(
+                "a drawing-only publication changes the scene; apply its scene rows first".into()
+            );
+        }
+        self.header = *h;
         Ok(())
     }
 
@@ -186,4 +205,23 @@ impl Snapshot {
         let covered = entries.filter(|e| e.node != 0 && top.get(&e.outlet) != Some(&e.order));
         self.covered = covered.map(|e| e.node).collect();
     }
+}
+
+#[inline(always)]
+fn check_header(held: &Header, h: &Header) -> Refusal {
+    let whole = h.whole != 0;
+    if h.schema != SCHEMA {
+        return Err(format!("schema {} is not {SCHEMA}; rebuild the host's readers", h.schema));
+    }
+    if held.revision == 0 && !whole {
+        return Err("a change before any whole snapshot; publish whole first".into());
+    }
+    if held.revision != 0 && (h.session, h.generation) != (held.session, held.generation) {
+        return Err("another session or generation's revision; restart this consumer".into());
+    }
+    if !(whole || h.base == held.revision) || h.revision <= held.revision {
+        let (n, b, at) = (h.revision, h.base, held.revision);
+        return Err(format!("revision {n} on base {b} does not follow the held {at}; publish against the last acknowledged"));
+    }
+    Ok(())
 }

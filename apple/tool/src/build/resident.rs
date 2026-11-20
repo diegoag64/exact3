@@ -34,7 +34,7 @@ impl Resident {
             fs::remove_dir_all(source.parent().unwrap()).map_err(|e| e.to_string())?;
         }
         copy(app, source.parent().unwrap())?;
-        prebuilt::stamp_with(session, output, &source, stage, None, None)
+        prebuilt::stamp_with(session, output, &source, app, stage, None, None)
     }
 }
 pub(super) fn copy(from: &Path, to: &Path) -> Result<()> {

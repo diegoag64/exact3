@@ -22,7 +22,7 @@ pub unsafe extern "C" fn exact_snapshot_create() -> *mut c_void {
 pub unsafe extern "C" fn exact_snapshot_apply(raw: *mut c_void, revision: *const c_void) -> bool {
     let h = &mut *raw.cast::<Held>();
     let r = &*revision.cast::<Revision>();
-    if let Err(e) = r.presentable(exact_scene::Host::Uikit) {
+    if let Err(e) = uikit_presentation(r) {
         h.error = e;
         return false;
     }
@@ -309,7 +309,7 @@ pub unsafe extern "C" fn exact_snapshot_apply_measured(
 ) -> bool {
     let h = &mut *raw.cast::<Held>();
     let r = &*revision.cast::<Revision>();
-    if let Err(error) = r.presentable(exact_scene::Host::Uikit) {
+    if let Err(error) = uikit_presentation(r) {
         h.error = error;
         return false;
     }
@@ -328,4 +328,29 @@ pub unsafe extern "C" fn exact_snapshot_apply_measured(
     }
     h.entries = h.scene.entries().iter().map(|(entry, _)| *entry).collect();
     true
+}
+
+fn uikit_presentation(r: &Revision) -> Result<(), String> {
+    #[cfg(exact_apple_canvas)]
+    return r.presentable_with_canvas(exact_scene::Host::Uikit);
+    #[cfg(not(exact_apple_canvas))]
+    r.presentable(exact_scene::Host::Uikit)
+}
+
+#[cfg(exact_apple_canvas)]
+impl Held {
+    pub(crate) fn apply_drawing(&mut self, revision: &Revision, seed: bool) -> bool {
+        let result = if cfg!(exact_canvas_measure) && seed {
+            self.scene.apply(revision)
+        } else {
+            self.scene.advance_drawing(revision)
+        };
+        match result {
+            Ok(()) => true,
+            Err(error) => {
+                self.error = format!("{error}; request a whole snapshot with Engine::refuse");
+                false
+            }
+        }
+    }
 }

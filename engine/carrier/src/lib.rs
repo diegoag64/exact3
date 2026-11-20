@@ -15,8 +15,16 @@ use serde::{Deserialize, Serialize};
 use std::io::{BufRead, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
-pub use build::built;
+pub use build::{built, built_drawing, drawing_module, patches};
 pub use process::{Carrier, Heard};
+
+#[cfg(exact_canvas_draw)]
+pub fn serve_drawing(data: impl DataSource) {
+    println!(
+        "{}",
+        serde_json::to_string(&data.canvas_surfaces()).expect("drawer roster encodes")
+    );
+}
 
 /// The start of each line that carries an answer.
 pub const MARK: &str = "exact-carrier ";
@@ -131,3 +139,6 @@ pub fn args_json(args: &[u8]) -> String {
 mod drawing;
 #[cfg(exact_canvas_draw)]
 pub use drawing::{DrawCarrier, DrawWork};
+
+#[cfg(exact_canvas_draw)]
+pub use exact_runner::DataSource as DrawingSource;

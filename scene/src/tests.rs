@@ -196,3 +196,22 @@ fn an_acknowledgement_of_a_replaced_revision_is_refused_by_name() {
     producer.offer(text("a")).unwrap();
     assert!(producer.acknowledge(&ack(2)).unwrap_err().contains("not published since"));
 }
+
+#[test]
+fn only_uikit_with_a_canvas_drawer_admits_a_canvas() {
+    let mut fixture = Revision {
+        nodes: vec![Node { kind: Kind::Canvas as u32, node: 4, ..Node::default() }],
+        ..Revision::default()
+    };
+    assert_eq!(
+        fixture.presentable(Host::Uikit).unwrap_err(),
+        "uikit does not present Canvas (node 4); see scene/tables/scene.json"
+    );
+    assert_eq!(fixture.presentable_with_canvas(Host::Uikit), Ok(()));
+    assert_eq!(fixture.presentable_with_canvas(Host::Painted), fixture.presentable(Host::Painted));
+    fixture.roles.push(Authored::new(4, Role::Feed as u32, 0, 0));
+    assert_eq!(
+        fixture.presentable_with_canvas(Host::Uikit).unwrap_err(),
+        "uikit does not present feed (node 4); see scene/tables/scene.json"
+    );
+}

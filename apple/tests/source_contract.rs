@@ -96,3 +96,17 @@ fn applier_and_swift_stay_within_their_ceilings() {
             <= swift
     );
 }
+
+#[test]
+fn canvas_swift_preserves_imported_settlement_names() {
+    let swift = include_str!("../canvas/swift/ResidentCanvas.swift");
+    let tokens: Vec<_> = swift.split_whitespace().collect();
+    for symbol in ["exact_session_acknowledge", "exact_session_refuse"] {
+        assert!(
+            !tokens
+                .windows(2)
+                .any(|pair| { pair[0] == "func" && pair[1].split('(').next() == Some(symbol) }),
+            "the Canvas Swift source shadows imported C function {symbol}"
+        );
+    }
+}

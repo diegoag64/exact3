@@ -1,6 +1,7 @@
 use crate::{artifact, ledger, root, run, run_swift, sdk_tool, strings, Failure, Result};
 use exact_engine_interim::Interim;
 use exact_op::Outcome;
+use prebuilt::ResidentKind;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -115,6 +116,7 @@ pub fn build_app(options: Options, app: &str) -> Result<Product> {
         &root().join(format!("apps/{app}/app.contract")),
     )
 }
+mod canvas;
 mod catalogue;
 mod images;
 mod paths;
@@ -136,11 +138,20 @@ pub fn build_resident_from(
 fn app_product(options: Options, app: &str, transport: bool, unused: bool) -> Result<Product> {
     let source = root().join(format!("apps/{app}/app.contract"));
     let action = BuildAction::Link;
-    app_product_at(options, app, transport, unused, None, &source, action)
+    app_product_at(options, app, transport, unused, None, &source, action, None)
 }
 /// Build an app source and the manifest beside it with the same selected archives.
 pub fn build_app_from(options: Options, app: &str, source: &Path) -> Result<Product> {
-    app_product_at(options, app, true, false, None, source, BuildAction::Link)
+    app_product_at(
+        options,
+        app,
+        true,
+        false,
+        None,
+        source,
+        BuildAction::Link,
+        None,
+    )
 }
 fn product_directory(name: &str) -> PathBuf {
     let shared = format!("target/skelios/{name}");
@@ -178,7 +189,7 @@ pub(crate) fn build_preparing(
     prebuild: fn(bool) -> Result<()>,
 ) -> Result<Product> {
     let action = BuildAction::PrepareAndLink(prebuild);
-    app_product_at(options, "hello", true, false, None, source, action)
+    app_product_at(options, "hello", true, false, None, source, action, None)
 }
 
 fn app_product_at(
@@ -186,19 +197,29 @@ fn app_product_at(
     app: &str,
     transport: bool,
     unused: bool,
-    resident: Option<(&str, &Path, bool)>,
+    resident: Option<(&str, &Path, ResidentKind)>,
     source: &Path,
     action: BuildAction,
+    selected_canvas: Option<&canvas::CanvasProduct>,
 ) -> Result<Product> {
-    build_at(options, app, transport, unused, resident, source, action)?
-        .ok_or_else(|| "product build ended before linking".into())
+    build_at(
+        options,
+        app,
+        transport,
+        unused,
+        resident,
+        source,
+        action,
+        selected_canvas,
+    )?
+    .ok_or_else(|| "product build ended before linking".into())
 }
 
 /// Compile the selected Swift and C sources with the target SDK, without linking an app.
 pub fn compile_app(options: Options, app: &str) -> Result<()> {
     let source = root().join(format!("apps/{app}/app.contract"));
     let action = BuildAction::Compile;
-    build_at(options, app, true, false, None, &source, action).map(drop)
+    build_at(options, app, true, false, None, &source, action, None).map(drop)
 }
 
 fn build_at(
@@ -206,9 +227,10 @@ fn build_at(
     app: &str,
     transport: bool,
     unused: bool,
-    resident: Option<(&str, &Path, bool)>,
+    resident: Option<(&str, &Path, ResidentKind)>,
     source: &Path,
     action: BuildAction,
+    selected_canvas: Option<&canvas::CanvasProduct>,
 ) -> Result<Option<Product>> {
     let compile_only = matches!(action, BuildAction::Compile);
     let app_dir = source
@@ -227,6 +249,7 @@ fn build_at(
     } else {
         "release"
     };
+    let mut standalone_drawers = Vec::new();
     let compiled = if reference {
         None
     } else {
@@ -247,9 +270,22 @@ fn build_at(
             }
         }
         // Before the kind refusals: this one names each canvas and its surface.
-        crate::recorded_canvas::check_plan(&compiled.0)
-            .map_err(|error| Failure::finding(error, &fix))?;
-        let mut refusals = crate::selection::kind_refusals(&compiled.0);
+        if selected_canvas.is_none() && !compile_only && app_dir.join("data/Cargo.toml").is_file() {
+            standalone_drawers = crate::selection::canvas(&compiled.0, app_dir)?;
+        }
+        let has_canvas = selected_canvas.is_some() || !standalone_drawers.is_empty();
+        if !has_canvas {
+            crate::recorded_canvas::check_plan(&compiled.0)
+                .map_err(|error| Failure::finding(error, &fix))?;
+        }
+        let mut refusals = crate::selection::kind_refusals(&compiled.0, has_canvas);
+        if has_canvas
+            && ["Image", "Svg"]
+                .into_iter()
+                .any(|kind| crate::selection::native(&compiled.0, kind))
+        {
+            refusals.push("this Canvas 2D catalogue has no Image or Svg companion; separate those compositions".into());
+        }
         let styles = crate::selection::style_refusals(&compiled.0);
         if !styles.is_empty() {
             let names: Vec<_> = styles
@@ -264,22 +300,26 @@ fn build_at(
         if !refusals.is_empty() {
             return Err(format!("UIKit cannot present {}", refusals.join(". ")).into());
         }
-        let vector_data = (resident.is_some() || crate::selection::native(&compiled.0, "Svg"))
-            .then(|| exact_vector::bake(&compiled.0))
-            .transpose()?;
+        let vector_data = (!has_canvas
+            && (resident.is_some() || crate::selection::native(&compiled.0, "Svg")))
+        .then(|| exact_vector::bake(&compiled.0))
+        .transpose()?;
         Some((compiled, bytes, vector_data))
     };
     if !reference {
         if let BuildAction::PrepareAndLink(prebuild) = action {
-            prebuild(simulator)?;
+            if standalone_drawers.is_empty() {
+                prebuild(simulator)?;
+            }
         }
     }
     let app = if reference { "reference" } else { app };
-    let archive_root = if compile_only || reference || resident.is_some() {
-        root().join("target/skelios")
-    } else {
-        catalogue::read(simulator)?
-    };
+    let archive_root =
+        if compile_only || reference || resident.is_some() || !standalone_drawers.is_empty() {
+            root().join("target/skelios")
+        } else {
+            catalogue::read(simulator)?
+        };
     let appearance_acceptance = (development || simulator) && app == "apple-appearance";
     let notes_checks = development && app == "notes" && resident.is_none();
     let name = format!("{platform}-{app}-{flavor}");
@@ -325,7 +365,7 @@ fn build_at(
     let mut typography = resident.is_some();
     let mut input_catalogue = false;
     let mut request_catalogue = false;
-    let mut native_hints = resident.is_some();
+    let mut native_hints = resident.is_some() || !standalone_drawers.is_empty();
     let mut document_head = resident.is_some();
     let mut landmarks = resident.is_some();
     let mut colour_scopes = resident.is_some();
@@ -337,6 +377,26 @@ fn build_at(
     let mut nav_chrome = resident.is_some();
     let mut hrefs = resident.is_some();
     let mut viewport = resident.is_some();
+    let standalone_canvas = if standalone_drawers.is_empty() {
+        None
+    } else {
+        Some(canvas::prepare(
+            app_dir,
+            &out,
+            simulator,
+            development,
+            standalone_drawers,
+        )?)
+    };
+    let canvas_product = selected_canvas.or(standalone_canvas.as_ref());
+    let canvas = canvas_product.is_some();
+    if let Some(canvas) = canvas_product {
+        fs::write(
+            bundle.join("canvas-drawers.json"),
+            serde_json::to_vec(&canvas.drawers).map_err(|error| error.to_string())?,
+        )
+        .map_err(|error| error.to_string())?;
+    }
     let mut sources = vec![root().join("apple/swift/App.swift")];
     if let Some(((plan, map), bytes, vector_data)) = compiled {
         vectors = vector_data.is_some();
@@ -347,7 +407,7 @@ fn build_at(
                 sources.push(root().join("apple/tool/tests/vectors/Checks.swift"));
             }
         }
-        images = resident.is_some() || crate::selection::native(&plan, "Image");
+        images = !canvas && (resident.is_some() || crate::selection::native(&plan, "Image"));
         image_control_hit =
             images && (resident.is_some() || crate::selection::image_control_hit(&plan));
         accessibility = resident.is_some() || crate::selection::accessibility(&plan);
@@ -366,7 +426,7 @@ fn build_at(
         document_head |= crate::selection::native(&plan, "Head");
         landmarks |= crate::selection::landmarks(&plan);
         colour_scopes |= crate::selection::colour_scopes(&plan);
-        scene_admission = document_head || landmarks || colour_scopes;
+        scene_admission = canvas || document_head || landmarks || colour_scopes;
         if colour_scopes {
             sources.push(root().join("apple/swift/ColourScopes.swift"));
         }
@@ -411,15 +471,17 @@ fn build_at(
             sources.push(root().join("apple/tool/tests/alerts/Checks.swift"));
         }
         typography |= crate::selection::typography(&plan) || native_hints;
-        let ((mut header, mut registry), router) = if resident.is_some() {
+        let ((mut header, mut registry), router) = if resident.is_some() || canvas {
             (prebuilt::links(), true)
         } else {
             crate::selection::swift_registry(&bytes)?
         };
         navigation = router;
-        appearance = colour_scopes || crate::selection::appearance(&plan);
+        appearance = canvas || colour_scopes || crate::selection::appearance(&plan);
         routed_paint = navigation && (resident.is_some() || crate::selection::emits_paint(&plan));
-        text_styles = resident.is_some() || crate::selection::text_styles(&plan) || typography;
+        text_styles =
+            canvas || resident.is_some() || crate::selection::text_styles(&plan) || typography;
+        typography |= canvas;
         if text_styles {
             sources.push(root().join("apple/swift/TextStyle.swift"));
         }
@@ -487,7 +549,9 @@ fn build_at(
         } else {
             "measureText"
         };
-        registry += &format!("func createAppSession(_ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: Float, _ h: Float, _ font: Float) -> UnsafeMutableRawPointer? {{ {create}(b,n,id,w,h,font,{measure},appLinks()) }}\n");
+        if !canvas {
+            registry += &format!("func createAppSession(_ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: Float, _ h: Float, _ font: Float) -> UnsafeMutableRawPointer? {{ {create}(b,n,id,w,h,font,{measure},appLinks()) }}\n");
+        }
         if !text_styles {
             registry += "extension SessionView { func styledFont(_ id: UInt32, _ font: UIFont) -> UIFont { font }; func styleText(_ label: UILabel, _ id: UInt32) {} }\n";
         }
@@ -556,7 +620,7 @@ fn build_at(
                 out.join("SceneAccessibility.swift"),
                 root().join("apple/swift/Accessibility.swift"),
             ]);
-            if development && (app == "product-tabs" || resident.is_some()) {
+            if development && (app == "product-tabs" || resident.is_some() && !canvas) {
                 sources.extend(
                     ["Checks", "Reference", "Tree"]
                         .map(|n| root().join(format!("apple/tool/tests/accessibility/{n}.swift"))),
@@ -587,7 +651,7 @@ fn build_at(
         if assets.is_dir() {
             fs::remove_dir_all(&assets).map_err(|e| e.to_string())?;
         }
-        if images && app_dir.join("assets").is_dir() {
+        if (images || canvas) && app_dir.join("assets").is_dir() {
             images::copy_assets(&app_dir.join("assets"), &bundle.join("assets"))?;
         }
         fs::write(bundle.join("hello.plan"), bytes).map_err(|e| e.to_string())?;
@@ -706,11 +770,19 @@ fn build_at(
     } else {
         bridge.into()
     };
-    if resident.is_some_and(|(_, _, calls)| calls) {
+    if resident.is_some_and(|(_, _, kind)| kind == ResidentKind::Calls) {
         sources.push(root().join("apple/development/AppCalls.swift"));
         bridge += &format!(
             "#include \"{}\"\n",
             root().join("apple/development/AppCalls.h").display()
+        );
+    }
+    if canvas {
+        bridge += "#include \"Canvas.h\"\n";
+        bridge += &canvas::header();
+        sources.extend(
+            ["CanvasPublication", "CanvasView", "ResidentCanvas"]
+                .map(|name| root().join(format!("apple/canvas/swift/{name}.swift"))),
         );
     }
     fs::write(out.join("Bridge.h"), bridge).map_err(|e| e.to_string())?;
@@ -736,6 +808,16 @@ fn build_at(
     for directory in [out.clone(), root().join("apple/include")] {
         args.extend(["-I".into(), directory.display().to_string()]);
     }
+    if canvas {
+        if simulator && canvas_product.is_some_and(|canvas| canvas.fixture) {
+            args.extend(strings(&["-D", "CANVAS_ACCEPTANCE"]));
+            sources.push(root().join("apple/tool/tests/canvas/ResidentPixels.swift"));
+        }
+        args.extend(strings(&["-D", "CANVAS"]));
+        if development {
+            args.extend(strings(&["-D", "CANVAS_DEVELOPMENT"]));
+        }
+    }
     if images {
         args.extend(strings(SWIFT_IMAGES));
     }
@@ -759,8 +841,8 @@ fn build_at(
             args.extend(strings(&["-Xlinker", "-no_function_starts"]));
         }
     }
-    if let Some((_, _, calls)) = resident {
-        args.extend(prebuilt::Recipe::new(calls).swift_defines());
+    if let Some((_, _, kind)) = resident {
+        args.extend(prebuilt::Recipe::new(kind).swift_defines());
     } else {
         for (needed, flag) in [
             (scroll, "SCROLL"),
@@ -885,7 +967,9 @@ fn build_at(
         run_swift(&args, swift_cache_root)?;
         return Ok(None);
     }
-    if !reference {
+    if let Some(canvas) = canvas_product {
+        args.push(canvas.archive.display().to_string());
+    } else if !reference {
         let target = catalogue::target(simulator);
         let piece = if resident.is_some() {
             "development"
@@ -921,8 +1005,8 @@ fn build_at(
         } else {
             "rust"
         };
-        let catalogue = if let Some((_, _, calls)) = resident {
-            prebuilt::Recipe::new(calls).archive().into()
+        let catalogue = if let Some((_, _, kind)) = resident {
+            prebuilt::Recipe::new(kind).archive().into()
         } else if vectors && images {
             format!("{catalogue}-images")
         } else {

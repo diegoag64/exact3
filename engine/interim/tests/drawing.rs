@@ -288,12 +288,10 @@ fn a_committed_box_change_retires_a_parked_draw() {
     assert_eq!(engine.take_draw_retirements(), [parked.recorder]);
     let current = request(&mut engine);
     assert_eq!((parked.content.width, current.content.width), (20., 40.));
-    assert!(engine
-        .take_canvas_revision()
-        .unwrap()
-        .unwrap()
-        .drawings
-        .is_empty());
+    let canvas = engine.take_canvas_revision().unwrap().unwrap().drawings;
+    assert_eq!(canvas.len(), 1);
+    assert_eq!(canvas[0].content, current.content);
+    assert!(canvas[0].reset && canvas[0].list.lists.is_empty());
 }
 
 fn check_failure(seed: bool) -> Result<(), &'static str> {
@@ -319,7 +317,14 @@ fn check_failure(seed: bool) -> Result<(), &'static str> {
         return Err("the current drawer failure was lost");
     }
     assert_eq!(engine.turns(0).last().unwrap().verdict, Verdict::Accepted);
-    assert!(engine.take_canvas_revision().unwrap().is_none());
+    let blank = engine.take_canvas_revision().unwrap().unwrap();
+    assert_eq!(blank.drawings.len(), 1);
+    assert_eq!(blank.drawings[0].identity.node, node);
+    assert!(blank.drawings[0].reset && blank.drawings[0].list.lists.is_empty());
+    assert_eq!(
+        engine.acknowledge_canvas(&blank.acknowledgement),
+        Verdict::Accepted
+    );
     press(&mut engine, "bump", Verdict::Accepted);
     assert!(engine.draw_failure(node).is_none());
     Ok(())
@@ -380,7 +385,10 @@ fn a_refused_or_superseded_publication_does_not_reuse_a_drawing() {
     );
     let whole = engine.take_canvas_revision().unwrap().unwrap();
     assert_eq!(whole.scene.header.whole, 1);
-    assert!(whole.drawings.is_empty());
+    assert!(whole
+        .drawings
+        .iter()
+        .all(|draw| draw.reset && draw.list.lists.is_empty()));
     shown.apply(&whole.scene).unwrap();
     assert_eq!(
         engine.acknowledge_canvas(&whole.acknowledgement),
@@ -416,39 +424,26 @@ fn a_refused_or_superseded_publication_does_not_reuse_a_drawing() {
     assert_eq!(rebuilt.drawings[0].list, publication.drawings[0].list);
 }
 
-// The fixture has one column, five buttons and their labels, one loop label,
-// and N canvases. At most three layout calls each make two native tree passes.
-// At most five calls enumerate the handler sites, each over at most N + 16
-// sites. Receipt coverage carries at most eight changed keys in these turns.
-// The draw registry visits one changed row and draws it once for an argument
-// update. The unrelated turn neither visits drawing geometry nor draws.
+// A press updates one drawing record. Its reply and publication cost one step each.
+// A quiet turn emits no drawing work. These fixtures have no native layout consumers.
 #[cfg(debug_assertions)]
-fn check_counts(
-    actual: [usize; 7],
-    visits: [usize; 6],
-    retained: usize,
-    changed: bool,
-) -> Result<(), String> {
+fn check_counts(actual: [usize; 7], visits: [usize; 6], changed: bool) -> Result<(), String> {
     let expected = if changed { [1, 0, 1, 1, 1, 1] } else { [0; 6] };
     if actual[0] > 8 || actual[1..] != expected || visits[..3] != [0; 3] {
         return Err(format!(
             "receipt/update/box/due/request/reply/publication counts {actual:?}; scans {visits:?}"
         ));
     }
-    let nodes = retained + 14;
-    let listener_passes = if changed { 4 } else { 3 };
-    check_native_visits(
-        visits,
-        [4 * nodes, listener_passes * nodes, 6 * listener_passes],
-    )
+    check_native_visits(visits)
 }
 
 #[cfg(debug_assertions)]
-fn check_native_visits(visits: [usize; 6], selected: [usize; 3]) -> Result<(), String> {
-    let expected = if cfg!(exact_native) { selected } else { [0; 3] };
+fn check_native_visits(visits: [usize; 6]) -> Result<(), String> {
     let actual = &visits[3..];
-    if actual != expected {
-        return Err(format!("native visits {actual:?}; expected {expected:?}"));
+    if actual != [0; 3] {
+        return Err(format!(
+            "native visits {actual:?}; expected no retained scan"
+        ));
     }
     Ok(())
 }
@@ -513,7 +508,7 @@ fn count_draw_work(seed: bool) -> Result<(), String> {
         {
             let changed = std::array::from_fn(|i| engine.draw_counts()[i] - before[i]);
             let visits = visits_since(&engine, before_visits);
-            if let Err(reason) = check_counts(changed, visits, retained, true) {
+            if let Err(reason) = check_counts(changed, visits, true) {
                 failures.push(format!("{retained} canvases, changed input: {reason}"));
             }
             println!(
@@ -542,7 +537,7 @@ fn count_draw_work(seed: bool) -> Result<(), String> {
         {
             let unchanged = std::array::from_fn(|i| engine.draw_counts()[i] - before[i]);
             let visits = visits_since(&engine, before_visits);
-            if let Err(reason) = check_counts(unchanged, visits, retained, false) {
+            if let Err(reason) = check_counts(unchanged, visits, false) {
                 failures.push(format!("{retained} canvases, unrelated input: {reason}"));
             }
             println!(
@@ -565,24 +560,15 @@ fn draw_registry_and_native_preprocessing_have_measured_visit_bounds() {
 
 #[cfg(all(exact_native, debug_assertions))]
 #[test]
-fn seeded_native_visit_count_from_the_smaller_fixture_is_refused() {
-    for (changed, small, large) in [
-        (true, [0, 0, 0, 64, 64, 24], [0, 0, 0, 120, 120, 24]),
-        (false, [0, 0, 0, 64, 48, 18], [0, 0, 0, 120, 90, 18]),
+fn seeded_retained_native_scan_is_refused() {
+    for (changed, draws, seed) in [
+        (true, [0, 1, 0, 1, 1, 1, 1], [0, 0, 0, 64, 64, 24]),
+        (false, [1, 0, 0, 0, 0, 0, 0], [0, 0, 0, 64, 48, 18]),
     ] {
-        let draws = if changed {
-            [0, 1, 0, 1, 1, 1, 1]
-        } else {
-            [1, 0, 0, 0, 0, 0, 0]
-        };
-        check_counts(draws, small, 2, changed).unwrap();
-        check_counts(draws, large, 16, changed).unwrap();
-        let refused = check_counts(draws, small, 16, changed);
-        assert!(
-            refused.is_err(),
-            "sixteen canvases accepted the two-canvas counts {small:?}"
-        );
-        println!("refused native count seed: {}", refused.unwrap_err());
+        check_counts(draws, [0; 6], changed).unwrap();
+        let refused = check_counts(draws, seed, changed).unwrap_err();
+        assert!(refused.contains("expected no retained scan"), "{refused}");
+        println!("refused native count seed: {refused}");
     }
 }
 
@@ -1205,8 +1191,7 @@ fn expired_commit_history_counts_its_canvas_visits() {
         // every track and then its box. Neither changes this fixture's canvas inputs.
         assert_eq!(counts[1..], [0, retained, 0, 0, 0, 0]);
         assert_eq!(visits[..3], [retained, 0, 0]);
-        let nodes = retained + 2;
-        check_native_visits(visits, [4 * nodes, 3 * nodes, 0]).unwrap();
+        check_native_visits(visits).unwrap();
     }
 }
 
@@ -1242,16 +1227,7 @@ fn expired_layout_history_counts_its_canvas_visits() {
         );
         assert_eq!(counts[1..], [0, retained, 0, 0, 0, 0]);
         assert_eq!(visits[..3], [0, retained, 0]);
-        let nodes = retained + 14;
-        check_native_visits(
-            visits,
-            [
-                2 * (RESIZES + 1) * nodes,
-                (RESIZES + 2) * nodes,
-                6 * (RESIZES + 2),
-            ],
-        )
-        .unwrap();
+        check_native_visits(visits).unwrap();
     }
 }
 

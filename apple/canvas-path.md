@@ -1,42 +1,55 @@
 # From a Canvas 2D drawer to the surface
 
-The current web publisher refuses drawing surfaces. The web reference is
-the JavaScript host at `9d95ed765`. Its generated binding calls `c2` in
-`host/web-js/pieces.js` with the surface name, evaluated arguments, their
-types where known, and any authored argument names. After the commit applies,
-`host/web-js/canvas2d.js` records the mount or argument change and calls
-Caltrain's Rust data module through `exact_logic_draw`. The browser supplies
-the content box in CSS pixels and device scale through `ResizeObserver`.
-The request also carries the backing size in pixels, clock and draw cause,
-resolved drawing style, canvas lifetime, size generation and sequence.
+The Apple build selects Canvas 2D from the plan's surface nodes and the data
+module's drawer roster. Every surface needs a registered drawer. The selected
+product links the app's data crate through the drawing carrier. A UIKit
+product without that catalogue refuses Canvas by name. A GPU surface needs
+its own presenter. UIKit supports sRGB canvases. Build admission names a
+Canvas node whose `color-space` is computed or names another colour space.
 
-The first draw waits for geometry and the data module. The host draws again
-on changed arguments, backing size or scale, and relevant style or asset
-changes. Animation ticks require a frame request from the drawer. Caltrain's
-`map` clears the full box, fills up to two rectangles and requests no frame.
-Its one-second clock changes an argument. `exact_logic_draw` returns ordered
-binary command lists, a frame request bit and any draw error. The web glue
-replays the lists into the matching lifetime and generation's retained
-`CanvasRenderingContext2D`, on a drawing leaf below the ordinary children.
-The bitmap and context persist across lists in the same generation.
-For `map`, the full clear and explicit fill colors make each drawing
-independent of the previous bitmap and context state.
+The worker owns the data source and calls it through the shared draw ABI. A
+request carries its engine incarnation, canvas lifetime, argument version,
+content box, scale and drawing environment. The completion crosses the
+engine's typed door. The engine hands UIKit a scene and its drawing rows in
+one publication. A changed box clears its previous backing in that
+publication. A refused publication keeps the old pixels. The engine
+schedules each live canvas with a fresh recorder after a delta refusal.
+After a whole refusal it waits for changed input before scheduling a draw.
 
-The copied runner evaluates surface arguments in the committing turn. A
-`SurfaceUpdate` carries a kernel view ID, surface name, named or positional
-mode, argument names and values. With the 2D engine linked, `publish_surfaces`
-routes updates for names in `DataSource::canvas_surfaces` to its drawer;
-`take_surface_updates` drains the remainder for GPU consumers. The 2D result
-is `take_canvas_lists`: a view, lifetime, size generation, draw sequence,
-backing parameters and ordered command bytes. It has no scene revision.
+The drawing leaf sits below the node's ordinary children. It uses a retained
+transparent sRGB Core Graphics bitmap in content-box coordinates, with
+the display scale mapping points to pixels. The session reads its own view's
+display trait when the view joins a window and passes that scale to the drawer.
+The backing scale is fixed for the session. A display change while the view is
+mounted does not rebuild the backing. The leaf applies an accepted list once
+and UIKit displays its image in the view's drawing context. A backing fits the
+native side, area and session memory limits before Core Graphics allocates it.
+The canvas reports its node and the limit or allocation failure. A failed
+replacement keeps the last image.
+[Core Graphics bitmap snapshots](https://developer.apple.com/documentation/coregraphics/cgcontext/makeimage()),
+[UIKit drawing](https://developer.apple.com/documentation/uikit/uiview/draw(_:)),
+[UIKit content scale](https://developer.apple.com/documentation/uikit/uiview/contentscalefactor)
 
-The resident iOS path has no draw completion. Its carrier invokes
-`DataSource::query` and returns a value checked against `plan.sources`.
-Caltrain registers `map` in `canvas_surfaces` and implements it in `draw_2d`.
-The path that can call it already has a shared codec in `logic/abi/src/draw.rs`.
-A native carrier needs a selected draw request and completion through the
-engine door using that codec. The engine needs to bind the completion to
-the committed node, arguments and box that issued it. The runner's size
-generation and sequence alone allow a parked reply to land after an argument
-change at the same size. Retire superseded draws and their recorder state.
-Accept current lists with the scene revision that carries the canvas record.
+## Awaited scale change check
+
+Mount a session at 2x, draw a rectangle, and change the mounted view's display
+trait to 3x without changing its arguments or content box. The new backing
+should use 3x with the same logical rectangle. The current session keeps the 2x
+backing until a new session is created.
+
+## Replay vocabulary
+
+The shared recorder's `Op` type defines the commands. UIKit replays
+`SetTransform`, `FillColor`, `StrokeColor`, `LineWidth`, `BeginPath`,
+`MoveTo`, `LineTo`, `QuadTo`, `CubicTo`, `ClosePath`, `Fill`, `Stroke`,
+`FillRect`, `StrokeRect` and `ClearRect`. The validator checks finite
+operands, invertible transforms, sRGB color components, positive line
+widths and the two fill rules.
+
+When the build has the recording, it validates every command before
+generating the native product. A compiled Rust drawer's roster declares
+surface names and argument counts. Its commands depend on executing its
+code with live inputs. At the first draw that emits an unsupported command,
+the worker refuses the first such command in recording order. The session
+reports the surface and command names, clears the drawing, and retires its
+recorder. A partial recording never reaches the view.

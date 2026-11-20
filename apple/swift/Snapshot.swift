@@ -3,7 +3,13 @@ final class Revision: SceneRevision {
     let raw: UnsafeMutableRawPointer
     var header: ExactSceneHeader { exact_revision_header(raw).pointee }
     init(_ raw: UnsafeMutableRawPointer) { self.raw = raw }
+#if CANVAS
+    private var combined: CanvasFrame?
+    convenience init(_ frame: CanvasFrame) { self.init(frame.scene); combined = frame }
+    deinit { if combined == nil { exact_revision_release(raw) } }
+#else
     deinit { exact_revision_release(raw) }
+#endif
     func rows(_ array: SceneArray, _ count: inout Int) -> UnsafeRawPointer? { exact_revision_rows(raw, array.rawValue, &count) }
 }
 func stringBytes(_ read: (UnsafeMutablePointer<Int>) -> UnsafePointer<UInt8>?) -> String {

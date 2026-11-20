@@ -372,6 +372,8 @@ mod image_body;
 mod native_build;
 mod vector_build;
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(exact_apple_canvas)");
+    println!("cargo:rustc-check-cfg=cfg(exact_canvas_measure)");
     for cfg in
         ["typography", "native", "scene_admission", "scene_colours", "vectors", "vector_images"]
     {
@@ -671,6 +673,33 @@ extension ExactSceneNode {
 "#,
     );
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let drawing = list(&table["kinds"]).iter().filter(|row| row["uikit_drawer"] == true);
+    let drawing = lines(drawing, |row| format!("Kind::{} => true,", s(row)));
+    w!(
+        rust,
+        r#"
+#[cfg(any(exact_apple_canvas, test))]
+impl Revision {{
+    /// Check a revision for a UIKit catalogue whose plan's canvases all have 2D drawers.
+    pub fn presentable_with_canvas(&self, host: Host) -> Refusal {{
+        let kinds = self.nodes.iter().map(|n| {{
+            (Kind::of(n.kind).map(|k| {{
+                let drawn = host == Host::Uikit && match k {{ {drawing} _ => false }};
+                (k.presented(host) || drawn, k.name())
+            }}), n.node)
+        }});
+        let roles = self.roles.iter().map(|r| (Role::of(r.role).map(|v| (v.presented(host), v.name())), r.node));
+        match kinds.chain(roles).find(|(r, _)| !matches!(r, Some((true, _)))) {{
+            None => Ok(()),
+            Some((r, node)) => Err(format!(
+                "{{}} does not present {{}} (node {{node}}); see scene/tables/scene.json",
+                host.name(), r.map_or("a value outside the scene's table", |r| r.1)
+            )),
+        }}
+    }}
+}}
+"#
+    );
     fs::write(out.join(format!("scene{suffix}.rs")), rust).unwrap();
     if !colours {
         fs::write(out.join(format!("Scene{suffix}.h")), c).unwrap();
