@@ -1,8 +1,8 @@
 //! A worker's side of the pool in the crash model: the fixed names as raw files of the
 //! faulting disk, the pool over them and the store over the pool, joined as the module
-//! joins them (`Pool::open`, `Pool::destroy` and `Pool::after`).
+//! joins them (`Pool::open`, `Pool::destroy` and `Pool::serve`).
 //!
-//! The worker makes every fixed name when it loads. Here a missing name is made when the
+//! The worker makes every fixed name at its first open. Here a missing name is made when the
 //! pool first changes it. Both leave an empty file, which the pool reads as free.
 use super::pool::{Pool, Seed, FILES};
 use exact_store_api::{Batch, Durability, Epoch, Range, Refusal, Space, Store, Value};
@@ -150,8 +150,7 @@ pub struct Rig {
     /// The pool files this worker holds.
     pub files: Rc<Cell<usize>>,
     /// The pool steps in an open's reply and in a commit's or a maintenance call's. The
-    /// module takes one in each. The checks that read an open's whole inventory take every
-    /// step in the open.
+    /// module takes none in an open and one in each of the others.
     pub steps: Rc<Cell<(usize, usize)>>,
     /// What the host states as its allowance.
     pub allowance: Rc<Cell<Option<u64>>>,
@@ -194,7 +193,7 @@ impl Rig {
             held: Rc::default(),
             retried: Rc::default(),
             files: Rc::new(Cell::new(FILES)),
-            steps: Rc::new(Cell::new((usize::MAX, 1))),
+            steps: Rc::new(Cell::new((0, 1))),
             allowance: Rc::default(),
         }
     }
@@ -247,6 +246,13 @@ impl Rig {
         self.open_in(&WebDirectory::new(self.clone()), epoch)
     }
 
+    /// An open and the steps it left, as the calls of a worker left alone take them.
+    pub fn settled(&self, epoch: Epoch) -> Result<Served, OpenFailure> {
+        let mut store = self.open(epoch)?;
+        store.steps()?;
+        Ok(store)
+    }
+
     /// A rewrite is due after any record, in slices of `slice_bytes`.
     pub fn rewriting(&self, slice_bytes: usize) -> WebDirectory<Rig> {
         let options = Options {
@@ -286,6 +292,15 @@ impl Served {
             .rig
             .serve(result.is_ok(), &mut self.store, steps, claim);
         self.rig.served(served)
+    }
+}
+
+impl Served {
+    /// The pool steps the store's requests ask for, each as a call of the worker's own
+    /// takes it: one step in a call, after the writer check.
+    pub fn steps(&mut self) -> Result<(), Refusal> {
+        while self.serve(&Ok(()), WebStore::claim)? {}
+        Ok(())
     }
 }
 

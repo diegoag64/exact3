@@ -79,7 +79,7 @@ export function fileSystem(scope) {
     const directory = root && (await existing(() => root.getDirectoryHandle(name)) ??
       (create && (await create, await root.getDirectoryHandle(name, {create: true}))));
     if (opfs && !directory) return null;
-    if (!opfs && !memory.has(name) && create) memory.set(name, new Map());
+    if (!opfs && !memory.has(name) && create) memory.set(name, (await create, new Map()));
     const saved = memory.get(name);
     if (!opfs && !saved) return null;
     const handles = new Map();

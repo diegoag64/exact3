@@ -1,5 +1,6 @@
 import {poolFiles, builtRate} from './pool-size.mjs';
 import {ownCases} from './own-cases.mjs';
+import {readAndLeft, refusedOpens} from './open-cases.mjs';
 
 const same = (actual, wanted, reason) => {
   const json = value => JSON.stringify(value, (_, item) => {
@@ -1068,6 +1069,15 @@ export async function browserCases(expected) {
   // loop throws at its first call is caught: it answers the open and nothing after.
   const answered = await mismatched('module-debt', 'module-no-debt', 'debt') + await mismatched('module-maintain', 'module-no-maintain', 'maintain');
   faults.push(await seeded(() => mismatched('module-seed', 'module-debt-throws', 'debt'), 'a module without debt'));
+  // An open refused for its options or for its module, over a store that exists, leaves the
+  // lease free, as the lease comes and taken late; a worker that keeps it is caught.
+  const refusedOpen = {}, helpers = {worker, open, same, get, listing};
+  for (const seed of [undefined, 'lease-late', 'lease-late-debt']) refusedOpen[seed ?? 'shipped'] = await refusedOpens(helpers, `refused-open-${seed}`, seed);
+  faults.push(await seeded(() => refusedOpens(helpers, 'refused-open-seed', 'lease-late-kept'), 'an open after a refused open was answered Busy'));
+  // A new store opened, read and closed holds its first log alone, and one left a second
+  // also the two files asked for ahead; a worker that never rests is caught.
+  const left = await readAndLeft(helpers, 'read-left');
+  faults.push(await seeded(() => readAndLeft(helpers, 'read-left-seed', 'rest-never'), 'a store read and left a second holds the files [[2],[2]]'));
   // A call of the worker's own that traps, and one whose file call throws: every request
   // is answered and the module is not entered again. A worker whose loop lets the throw
   // out is caught, and one that forgets the failure.
@@ -1103,7 +1113,7 @@ export async function browserCases(expected) {
     same(late, [`${storeName('lost-free')}/${lostFree}`, `${storeName('recovery-refusals')}/p0`], 'a name was made after the first open');
     same(names.removed, [], 'a name was removed');
     if (names.made < 300) throw Error(`name floor: ${names.made} names made at first opens`);
-    return {faults, maintenance, pace, answered, own, order, writers, opfs, fallback, batches, reads, names: {made: names.made, late: late.length, busy, admitted, removed: 0, handed: names.handed, emptied: names.emptied}};
+    return {faults, maintenance, pace, answered, refusedOpen, left, own, order, writers, opfs, fallback, batches, reads, names: {made: names.made, late: late.length, busy, admitted, removed: 0, handed: names.handed, emptied: names.emptied}};
   } finally { store.stop(); memory.stop(); }
 }
 

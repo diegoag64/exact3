@@ -14,7 +14,9 @@ use std::collections::BTreeSet;
 #[allow(dead_code)]
 #[path = "../../../web/tests/checks/crash_schedules.rs"]
 mod crash_schedules;
+mod lengths;
 mod pace;
+mod read_only;
 mod rig;
 
 const ALL: Range<'static> = Range {
@@ -55,7 +57,11 @@ struct Pooled<const SEED: usize, const PIECES: usize>(Served);
 impl<const SEED: usize, const PIECES: usize> Subject for Pooled<SEED, PIECES> {
     fn open(files: Files, epoch: u64) -> Result<Self, OpenError> {
         let rig = Rig::new(files, PIECES * UNIT, SEEDS[SEED]);
-        let store = rig.open(epoch).map_err(|failure| {
+        // The explorer's rule is that a refused file call refuses its commit, and a pool
+        // step refused in a commit's reply leaves the commit accepted. So its subject is a
+        // worker left alone after its open, whose own calls have taken the steps the open
+        // left; the maintenance cycle below takes them in the replies, as a busy worker does.
+        let store = rig.settled(epoch).map_err(|failure| {
             let error = match failure.refusal {
                 Refusal::CannotRecover(_) => return OpenError::CannotRecover,
                 Refusal::Full => FileRefusal::NoSpace,
@@ -194,13 +200,20 @@ fn named(image: &Image) -> (BTreeSet<u32>, u32) {
     (files, if runs == 0 { 0 } else { word(slot, 40) })
 }
 
-/// Opens a crash image as a new worker would and returns its rows. The inventory after
-/// the open is the files the manifest names and the files the store asked for, and no other.
+/// Opens a crash image as a new worker would and returns its rows. The open takes no
+/// step, so it can leave a finished file held and a needed one not: the rows are read
+/// there, and again once the worker's own calls have taken the steps. The inventory is
+/// then the files the manifest names and the files the store asked for, and no other.
 fn reopened(image: &Image, seed: Seed, epoch: u64) -> Result<Rows, String> {
     let rig = Rig::new(Files::from_image(image.clone()), PIECE, seed);
-    let store = rig
+    let mut store = rig
         .open(epoch)
         .map_err(|failure| failure.refusal.to_string())?;
+    let found = rows(&store);
+    store.steps().map_err(|refusal| refusal.to_string())?;
+    if rows(&store) != found {
+        return Err("the steps an open left changed the rows".into());
+    }
     let (mut wanted, _) = named(&rig.disk.crash().resolve("-").unwrap());
     wanted.extend(store.store.needed());
     wanted.extend([0, 1]);
@@ -213,7 +226,7 @@ fn reopened(image: &Image, seed: Seed, epoch: u64) -> Result<Rows, String> {
     if rig.short.get() != 0 {
         return Err("the pool was too small".into());
     }
-    Ok(rows(&store))
+    Ok(found)
 }
 
 fn crash_images(crash: &exact_store_faults::Crash, search: (usize, usize)) -> Vec<Image> {
@@ -253,7 +266,7 @@ fn cycle(
         rig.disk.fail_at(call, FileRefusal::NoSpace);
     }
     rig.retried.set(retry.then_some(0));
-    rig.steps.set((usize::MAX, REPLY_STEPS.get()));
+    rig.steps.set((0, REPLY_STEPS.get()));
     let store = match rig.open_in(&rig.rewriting(1200), 1) {
         Ok(store) => store,
         Err(failure) if fail_at.is_some() => {
@@ -402,15 +415,15 @@ fn seeded_worker_that_takes_two_pool_steps_in_a_reply_is_refused() {
     assert_eq!(finding.as_deref(), Some(expected));
 }
 
-/// The module's open takes one pool step and each later reply one more (W10). After a
-/// first open the reply that hands out the last file makes the writer check's two lengths
-/// and two reads, one write and one flush, and an idle call with nothing owed makes no call.
+/// The module's open takes no pool step and each later reply one (W10). After a first
+/// open the pool holds the first log alone, and each of the two replies that hand out a
+/// file asked for ahead makes the writer check's two lengths and two reads, one write and
+/// one flush. An idle call with nothing owed makes no call.
 #[test]
-fn an_open_and_each_reply_after_it_take_one_pool_step() {
+fn an_open_takes_no_pool_step_and_each_reply_after_it_one() {
     let rig = Rig::new(Files::default(), PIECE, Seed::Sound);
-    rig.steps.set((1, 1));
     let mut store = rig.open(1).unwrap();
-    assert_eq!(rig.pool.present(), [0, 1, 2, 3]);
+    assert_eq!(rig.pool.present(), [0, 1, 2]);
     let calls = |before: rig::Calls| {
         let after = rig.calls();
         [
@@ -421,12 +434,14 @@ fn an_open_and_each_reply_after_it_take_one_pool_step() {
             after.flushes - before.flushes,
         ]
     };
-    let before = rig.calls();
-    assert_eq!(store.maintain(), Ok(false));
-    assert_eq!(
-        (rig.pool.present(), calls(before)),
-        (vec![0, 1, 2, 3, 4], [2, 2, 1, 0, 1])
-    );
+    for (held, more) in [(4, true), (5, false)] {
+        let before = rig.calls();
+        assert_eq!(store.maintain(), Ok(more));
+        assert_eq!(
+            (rig.pool.present(), calls(before)),
+            ((0..held).collect(), [2, 2, 1, 0, 1])
+        );
+    }
     let before = rig.calls();
     assert_eq!((store.maintain(), calls(before)), (Ok(false), [0; 5]));
 }
@@ -617,7 +632,7 @@ fn destroyed(seed: Seed) -> Result<usize, String> {
 /// no file, so the next open takes the old files back before it hands out the first log.
 fn opened_after_a_destroy_over_a_full_pool(seed: Seed) -> Result<Rows, String> {
     let rig = Rig::new(Files::default(), PIECE, Seed::Sound);
-    let mut store = rig.open(1).unwrap();
+    let mut store = rig.settled(1).unwrap();
     store.commit(&put(1), Durability::Strict).unwrap();
     drop(store);
     let mut disk = rig.disk.clone();
@@ -783,7 +798,8 @@ fn seeded_pool_that_trusts_a_unit_whose_checksum_fails_is_refused() {
 /// host prepares nothing: the pool file it would take is one the second writer may hold.
 fn superseded_host(seed: Seed) -> Result<(), &'static str> {
     let control = Rig::new(Files::default(), PIECE, Seed::Sound);
-    drop(control.open(1).unwrap());
+    let whole = exact_store_web::WebDirectory::new(control.clone());
+    drop(control.pool.open(&whole, FILES, 1, usize::MAX).unwrap());
     let (call, ..) = *control.trace.borrow().writes.last().unwrap();
     let disk = Files::default();
     disk.fail_at(
@@ -826,7 +842,8 @@ fn superseded_host(seed: Seed) -> Result<(), &'static str> {
 /// and serves nothing. A rewrite slice makes the check before it writes.
 fn superseded_maintenance(seed: Seed) -> Result<(), &'static str> {
     let control = Rig::new(Files::default(), PIECE, Seed::Sound);
-    drop(control.open(1).unwrap());
+    let whole = exact_store_web::WebDirectory::new(control.clone());
+    drop(control.pool.open(&whole, FILES, 1, usize::MAX).unwrap());
     let (call, ..) = *control.trace.borrow().writes.last().unwrap();
     let disk = Files::default();
     disk.fail_at(call as usize, FileRefusal::Host("refused".into()));
@@ -914,7 +931,7 @@ fn seeded_host_that_prepares_a_file_without_the_claim_is_refused() {
 #[test]
 fn two_pool_files_holding_one_number_refuse_the_open_without_a_change() {
     let rig = Rig::new(Files::default(), PIECE, Seed::Sound);
-    drop(rig.open(1).unwrap());
+    drop(rig.settled(1).unwrap());
     let mut image = rig.disk.crash().resolve("-").unwrap();
     image.insert(6, image[&3].clone());
     let copy = Rig::new(Files::from_image(image), PIECE, Seed::Sound);
@@ -988,7 +1005,9 @@ fn a_unit_of_another_layout_refuses_the_open_without_a_change() {
 /// kind, whatever the store retains: a strict commit below backpressure is two lengths, two
 /// reads, one write and one flush after 16 commits and after 128. A hand-out is one write
 /// and one flush, a take-back one truncate and one flush, an inventory one length for each
-/// pool file and one read for each that holds bytes, and requests already served are no call.
+/// pool file and one read for each that holds at least a unit, and requests already served
+/// are no call. A pool file of 1 byte, and one of 4,095, is not read: it is free and not
+/// known to be empty, so a hand-out empties it first.
 /// A numbered file's length is no raw call, and an inventory allocates its two vectors
 /// once each, over a pool that holds no file, two and eight.
 fn counted(seed: Seed) -> Result<(), String> {
@@ -1075,7 +1094,29 @@ fn counted(seed: Seed) -> Result<(), String> {
     }
     assert_eq!(step(&[], &[20, 21, 22, 23, 24, 25]), [6, 0, 6]);
     inventory(&Rig::new(pool.disk.clone(), PIECE, seed), 8);
-    println!("an inventory over no file, two and eight held: {allocations:?} allocations");
+    let mut image = pool.disk.crash().resolve("-").unwrap();
+    for (raw, bytes) in [(2 + 10, 1), (2 + 11, UNIT - 1)] {
+        image.insert(raw, std::rc::Rc::new(vec![7; bytes]));
+    }
+    let short = Rig::new(Files::from_image(image), PIECE, seed);
+    inventory(&short, 8);
+    let (held, before) = (short.pool.present(), short.calls());
+    let filled = short
+        .pool
+        .serve(true, &mut Asked(&[], &[40, 41, 42, 43]), 9, |_| Ok(()));
+    let after = short.calls();
+    // Two units in the empty files, then a truncate and a unit in each short one.
+    let steps = [
+        after.writes - before.writes,
+        after.trims - before.trims,
+        after.flushes - before.flushes,
+    ];
+    if (held.len(), filled.clone(), steps) != (10, Ok(false), [4, 2, 6]) {
+        return Err(format!(
+            "an inventory over two short pool files held {held:?}, and four hand-outs after it were {filled:?} in {steps:?}"
+        ));
+    }
+    println!("an inventory over no file, two, eight and eight beside two short files: {allocations:?} allocations");
     if allocations.iter().any(|&count| count > 2) {
         return Err(format!("an inventory allocated {allocations:?} times"));
     }
@@ -1137,7 +1178,7 @@ fn seeded_pool_that_asks_a_numbered_files_length_is_refused() {
 #[test]
 fn seeded_pool_that_grows_its_inventory_is_refused() {
     let finding = counted(Seed::GrowsInventory).unwrap_err();
-    assert_eq!(finding, "an inventory allocated [6, 6, 6] times");
+    assert_eq!(finding, "an inventory allocated [6, 6, 6, 6] times");
 }
 
 #[test]

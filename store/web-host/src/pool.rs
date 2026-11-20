@@ -49,6 +49,7 @@ pub(crate) enum Seed {
     AsksLength,
     GrowsInventory,
     TrustsLength,
+    LengthAfterFlush,
 }
 
 struct State<F> {
@@ -186,13 +187,14 @@ impl<F: FileLayer> State<F> {
             Slot::Written(_) => {}
             Slot::Empty => {
                 self.slots[slot] = Slot::Chosen(number);
-                self.raw.write(file, 0, &unit(number))?;
+                let wrote = self.raw.write(file, 0, &unit(number));
+                self.moved(slot, wrote)?;
                 self.lengths[slot] = UNIT as u64;
                 self.slots[slot] = Slot::Written(number);
             }
             _ => {
                 // A unit written before this truncate is flushed could outlive it, over old bytes.
-                self.raw.truncate(file, 0)?;
+                self.cut(slot)?;
                 if !self.seeded(Seed::UnitOverStaleBytes) {
                     self.raw.flush(file)?;
                 }
@@ -222,11 +224,24 @@ impl<F: FileLayer> State<F> {
     }
 
     /// Passes on how a write or a truncate of a pool file went. One that was refused
-    /// leaves a length that is not known.
+    /// leaves a length that is not known. So after every call that can change a pool
+    /// file's length, or fail after one did, its record is its length or it is unsure.
     fn moved(&mut self, slot: usize, went: Result<(), FileRefusal>) -> Result<(), FileRefusal> {
         let lost = went.is_err() && slot < self.lengths.len() && !self.seeded(Seed::TrustsLength);
         self.unsure |= u64::from(lost) << (slot & 63);
         went
+    }
+
+    /// Truncates a pool file to nothing. Its record is nothing from then, whatever the
+    /// flush that follows says: the bytes are gone, and the store's room counts none.
+    fn cut(&mut self, slot: usize) -> Result<(), FileRefusal> {
+        let cut = self.raw.truncate(FIRST + slot as FileNumber, 0);
+        self.moved(slot, cut)?;
+        if !self.seeded(Seed::LengthAfterFlush) {
+            self.lengths[slot] = 0;
+            self.unsure &= !(1 << slot);
+        }
+        Ok(())
     }
 
     /// Takes back a finished file: emptied and flushed, its pool file is free.
@@ -242,8 +257,7 @@ impl<F: FileLayer> State<F> {
         if self.seeded(Seed::FreedByUnit) {
             self.raw.write(file, 0, &[0; UNIT])?;
         } else {
-            let cut = self.raw.truncate(file, 0);
-            self.moved(slot, cut)?;
+            self.cut(slot)?;
         }
         self.raw.flush(file)?;
         (self.slots[slot], self.lengths[slot]) = (Slot::Empty, 0);
@@ -269,7 +283,15 @@ impl<F: FileLayer> Pool<F> {
         self.0.borrow_mut().seed = seed;
     }
 
-    /// The bytes the pool's files hold: the store's size, as the debt reads it.
+    /// Each pool file's recorded length, and none where it is not known.
+    #[cfg(test)]
+    pub(crate) fn records(&self) -> Vec<Option<u64>> {
+        let pool = self.0.borrow();
+        let known = |(slot, &length)| (pool.unsure >> slot & 1 == 0).then_some(length);
+        pool.lengths.iter().enumerate().map(known).collect()
+    }
+
+    /// The bytes the pool's files hold, an unsure one as last recorded: the store's size, as the debt reads it.
     pub(crate) fn held(&self) -> u64 {
         self.0.borrow().lengths.iter().sum()
     }

@@ -214,7 +214,10 @@ impl Subject for Pooled {
             )));
         }
         let rig = Rig::new(files, 2 * UNIT, Seed::Sound);
-        let store = rig.open(epoch).map_err(|failure| {
+        // A worker left alone after its open, whose own calls have taken the pool steps the
+        // open left: the explorer's rule is that a refused file call refuses its commit, and
+        // a pool step refused in a commit's reply leaves the commit accepted.
+        let store = rig.settled(epoch).map_err(|failure| {
             let error = match failure.refusal {
                 Refusal::CannotRecover(_) => return OpenError::CannotRecover,
                 Refusal::Full => FileRefusal::NoSpace,
@@ -310,7 +313,7 @@ fn hourly_recovered_images_agree_through_the_pool() {
 /// An image of the fixed names with a store in it, and the raw file holding its log.
 fn held_image() -> (Image, FileNumber) {
     let rig = Rig::new(Files::default(), PIECE, Seed::Sound);
-    let mut store = rig.open(1).unwrap();
+    let mut store = rig.settled(1).unwrap();
     store
         .commit(&Batch::new([put(1, 9)]).unwrap(), Durability::Strict)
         .unwrap();

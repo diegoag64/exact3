@@ -13,7 +13,7 @@ const product = profile => join(target, 'wasm32-unknown-unknown', profile, 'exac
 const shipped = ['worker.mjs', 'session.mjs', 'file-layer.mjs'];
 const scripts = new Set(['/worker.mjs', '/session.mjs', '/file-layer.mjs', '/tests/seed-worker.mjs',
   '/tests/counting-worker.mjs', '/tests/name-counts.mjs', '/tests/browser-cases.mjs', '/tests/own-cases.mjs',
-  '/tests/pool-size.mjs']);
+  '/tests/open-cases.mjs', '/tests/pool-size.mjs']);
 
 function server() {
   return Bun.serve({hostname: '127.0.0.1', port: 0, fetch({url}) {
@@ -96,6 +96,20 @@ for (const engine of ['chromium', 'firefox', 'webkit']) {
         // the throw out answered one of four, and one that forgets the failure a success.
         expect(result.checks[build].answered).toBe(8);
         expect(result.checks[build].own).toEqual({trap: {answered: 9, entered: 0}, file: {answered: 5, entered: 0}});
+        // An open refused for its options, by the worker and by the module, and one for a
+        // module without `debt`, each over a store that exists, left the lease free: the
+        // next open in that worker was accepted, with the lease taken as it comes and 30 ms
+        // after the module. A worker that releases before the lease's handle arrives is caught.
+        const refusedOptions = ['TypeError: sliceBytes must be a u32', 'invalid byte store request'];
+        expect(result.checks[build].refusedOpen).toEqual({shipped: refusedOptions, 'lease-late': refusedOptions,
+          'lease-late-debt': ['Error: store.wasm has no debt export: publish it with this worker']});
+        expect(result.checks[build].faults).toContain('an open after a refused open was answered Busy');
+        // An open took no pool step and eight reads none: the store closed at once held its
+        // first log alone. Left a second with no request, the worker's rest took the two
+        // steps the open left, though the store owed no maintenance. A worker that never
+        // rests is caught.
+        expect(result.checks[build].left).toEqual([[2], [2, 3, 4]]);
+        expect(result.checks[build].faults).toContain('a store read and left a second holds the files [[2],[2]]');
         // A commit behind a pool step refused in a call of the worker's own was served
         // after the allowance was read again; a worker that reads after its reply is caught.
         // A burst wrote the same with and without the worker's settling, a store left alone
@@ -186,6 +200,32 @@ for (const engine of ['chromium', 'firefox', 'webkit']) {
   }, 900_000);
 }
 
+// A name is made only once the module and the options are accepted (INTERFACE.md), in the
+// memory fallback as in the origin's files: a refused open of a new name leaves nothing
+// for an open that makes none to find. A file system that makes its directory before it
+// waits for the acceptance is caught.
+test('a refused open of a new name leaves no memory store, and one made early is caught', async () => {
+  const {fileSystem} = await import('../file-layer.mjs');
+  const left = async directory => {
+    const refused = Promise.reject(Error('the options were refused'));
+    // The session's open: the directory, then its load, and the refusal ends one of them.
+    const open = async () => (await directory('new', refused))?.load(refused);
+    await expect(open()).rejects.toThrow('the options were refused');
+    return directory('new', false);
+  };
+  const sound = fileSystem({navigator: {}});
+  expect(await left(sound)).toBe(null);
+  expect(await sound('new', Promise.resolve(12))).not.toBe(null);
+  expect(await sound('new', false)).not.toBe(null);
+  const early = fileSystem({navigator: {}});
+  const seeded = async (name, create) => {
+    const files = await early(name, create && Promise.resolve(12));
+    await create;
+    return files;
+  };
+  expect(await left(seeded)).not.toBe(null);
+});
+
 test('the optional store fits its source and shipped byte ceilings, including seeded growth', async () => {
   const texts = await Promise.all(shipped.map(name => Bun.file(new URL(`../${name}`, import.meta.url)).text()));
   const wasm = Buffer.from(await Bun.file(product('web')).arrayBuffer());
@@ -234,7 +274,9 @@ test('the optional store fits its source and shipped byte ceilings, including se
   // before a call of its own and after one that was refused cost 105 more, inside it. A
   // refused pool step taken as a refused call, the charge of a commit refused for its own
   // size, a rest that is not armed behind a refused call and an allowance read stamped
-  // when it completes, one at a time, cost 362 more, which raises the share to 56 KiB.
+  // when it completes, one at a time, cost 362 more, which raises the share to 56 KiB. A
+  // pool file's record kept through the pool's own calls, a refused open that waits for
+  // its files' load and a memory directory made after acceptance cost 163 more, inside it.
   const lean = ({wasmBrotli, jsBrotli}) => {
     if (wasmBrotli + jsBrotli > 57344) throw Error('store publication exceeds its 56 KiB share');
   };

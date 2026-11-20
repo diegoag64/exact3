@@ -79,7 +79,7 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports, wait
         return wasm.pool();
       })).catch(() => {});
       files = await directory(name, !destroy && ready);
-      await Promise.all([files?.load(ready), ready]);
+      await (files ? files.load(ready).finally(() => ready) : ready);
       if (files) {
         read = performance.now();
         check(destroy ? wasm.destroy(handle) : wasm.open(handle, epoch), !destroy);
@@ -89,7 +89,7 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports, wait
       release();
       return null;
     } catch (error) {
-      // The load settles first, so it sets nothing in a session already released.
+      // The files' load has ended and the module's settles here: no handle and no module arrive in a session already released.
       await ready?.catch(() => {});
       release();
       const detail = refusal(error);

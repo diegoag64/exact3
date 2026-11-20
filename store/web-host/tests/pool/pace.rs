@@ -114,7 +114,7 @@ impl Session {
         let allowance = Rc::new(Cell::new(allowance));
         let origin = Origin(pool.clone(), allowance.clone());
         let directory = WebDirectory::with_options(origin, options).unwrap();
-        let (store, served) = pool.open(&directory, files, 1, 1).unwrap();
+        let (store, served) = pool.open(&directory, files, 1, 0).unwrap();
         let mut debt = Debt::default();
         debt.seed = seed;
         Self {
@@ -144,7 +144,7 @@ impl Session {
     fn reopen(self) -> Self {
         let seed = self.debt.seed;
         self.directory.close(self.store).unwrap();
-        let (store, _) = self.pool.open(&self.directory, FILES, 1, 1).unwrap();
+        let (store, _) = self.pool.open(&self.directory, FILES, 1, 0).unwrap();
         let mut debt = Debt::default();
         debt.seed = seed;
         Self {
@@ -759,8 +759,10 @@ fn seeded_worker_that_drops_a_refused_pool_step_is_refused() {
 fn refused_for_its_size(seed: Seed, shape: Shape) -> Result<u64, String> {
     let mut store = Session::open(seed, Options::default());
     let relaxed = Durability::Relaxed;
-    if store.maintain() != Ok(false) || !store.debt.resting() {
-        return Err("a new store was not at rest".into());
+    // An open takes no pool step: the calls of a new store left alone hand out the two
+    // files asked for ahead, one in each.
+    if store.left_alone(false) != 2 || !store.debt.resting() {
+        return Err("a new store left alone was not at rest in two calls".into());
     }
     // 4,500 rows are 1.5 MiB of records, and 13,000 entries are over half of 24,576.
     let (rows, size) = match shape {

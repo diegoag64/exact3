@@ -117,6 +117,17 @@ function makeFiles() {
         files.handles.get(2).flush();
       };
     }
+    // The lease taken late: slot 0's handle is asked for 30 ms after the module's load has
+    // settled, so a refusal of the module or of the options lands first. `lease-late-kept`
+    // is a worker whose load ends at that refusal: it releases before the handle arrives.
+    if (defect?.startsWith('lease-late')) {
+      const {acquire, load} = files;
+      files.acquire = async (index, entry) => {
+        for (let waited = 0; index === 0 && (!loaded || waited < 30); waited += loaded ? 5 : 0) await new Promise(done => timeout(done, 5));
+        return acquire(index, entry);
+      };
+      if (defect === 'lease-late-kept') files.load = ready => Promise.race([load(ready), ready.then(() => new Promise(() => {}))]);
+    }
     if (defect === 'small' || defect === 'small-stuck') {
       // A pool of four files, which the store fills at its first freeze.
       const load = files.load;
@@ -240,6 +251,8 @@ function imports(files, view) {
 }
 
 const instantiate = WebAssembly.instantiateStreaming;
+// The modules this worker has loaded.
+let loaded = 0;
 WebAssembly.instantiateStreaming = async (response, {host}) => {
   const visit = host.visit;
   host.visit = (...args) => {
@@ -250,11 +263,13 @@ WebAssembly.instantiateStreaming = async (response, {host}) => {
   const wasm = product.instance.exports;
   // A module from another build, without an export the worker's loop calls; and, seeded,
   // one whose `debt` throws when the loop calls it, as a missing export does unchecked.
-  if (defect === 'module-no-debt' || defect === 'module-no-maintain') {
+  // `lease-late-debt` is such a module at the worker's first load and a whole one after.
+  if (defect === 'module-no-debt' || defect === 'module-no-maintain' || (defect === 'lease-late-debt' && !loaded++)) {
     const exports = {...wasm};
-    delete exports[defect.slice(10)];
+    delete exports[defect.split('-').pop()];
     return {instance: {exports}};
   }
+  loaded++;
   if (defect === 'module-debt-throws') return {instance: {exports: {...wasm, debt() { throw TypeError('wasm.debt is not a function'); }}}};
   if (defect?.startsWith('own')) {
     // A call of the worker's own that does not return. Armed, the module says a debt is
