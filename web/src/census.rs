@@ -15,6 +15,7 @@ pub(crate) struct Census {
     pub events_multiple: bool,
     pub regions: Option<serde_json::Value>,
     pub split_regions: bool,
+    pub route_launch: bool,
     pub defer_cover: bool,
     pub pattern_cover: bool,
     pub development: bool,

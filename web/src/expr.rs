@@ -261,6 +261,7 @@ pub(crate) struct Scope {
     pub(crate) instances: bool,
     pub alternatives: bool,
     pub(crate) finite_items: bool,
+    startup: bool,
     frames: Vec<Frame>,
     shift: u32,
 }
@@ -326,6 +327,7 @@ impl Scope {
             turns: self.turns,
             alternatives: self.alternatives,
             finite_items: self.finite_items,
+            startup: self.startup,
             flat: self.flat,
             instances: self.instances,
         })
@@ -373,6 +375,12 @@ impl Scope {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StartupRecord {
+    Router,
+    Entry,
+}
+
 /// A printed value: its script, whether it is a number, string or bool,
 /// whether it is an option, a failure record, and its value when the build
 /// knows it.
@@ -382,6 +390,7 @@ struct Entry {
     scalar: bool,
     option: bool,
     failure: bool,
+    startup_record: Option<StartupRecord>,
     value: Option<Value>,
     choice: Option<Box<(String, Entry, Entry)>>,
     binding: Option<(String, usize)>,
@@ -407,6 +416,7 @@ fn known(v: Value) -> Option<Entry> {
         scalar,
         option,
         failure: false,
+        startup_record: None,
         value: Some(v),
         choice: None,
         binding: None,
@@ -465,6 +475,17 @@ fn optional_result(f: Stdlib) -> bool {
 /// Code `code` as a script expression, or the statements of an action.
 pub(crate) fn expr(plan: &Plan, code: Code) -> Checked<String> {
     lower(plan, code, &Scope::default())
+}
+
+pub(crate) fn startup(plan: &Plan, code: Code) -> Checked<String> {
+    lower(
+        plan,
+        code,
+        &Scope {
+            startup: true,
+            ..Scope::default()
+        },
+    )
 }
 
 /// Code `code` as script inside `scope`.
@@ -609,6 +630,7 @@ fn lower_checked(
                             format!("(()=>{{if({condition}){{{yes_statements}return {};}}else{{{no_statements}return {};}}}})()",yes.js,no.js)
                         };
                         let mut result = entry(js, yes.scalar && no.scalar);
+                        result.startup_record = yes.startup_record.or(no.startup_record);
                         if pure {
                             result = match (scope.finite_items, test.value) {
                                 (true, Some(Value::Bool(true))) => yes,
@@ -747,7 +769,11 @@ fn lower_checked(
                     None
                 }
                 Opcode::LoadSlot if plan.router.is_some_and(|r| r.0 == id) => {
-                    Some(entry("nav".into(), false))
+                    let name = if scope.startup { "undefined" } else { "nav" };
+                    Some(Entry {
+                        startup_record: scope.startup.then_some(StartupRecord::Router),
+                        ..entry(name.into(), false)
+                    })
                 }
                 Opcode::LoadSlot => {
                     let option = typed(plan.slots.get(id as usize).map(|s| s.ty));
@@ -771,7 +797,7 @@ fn lower_checked(
                         errors.as_deref_mut(),
                         traps,
                     )?;
-                    if guarded(plan, None) {
+                    if !scope.startup && guarded(plan, None) {
                         let t = plan.type_(d.ty);
                         let ty = t
                             .elem
@@ -890,6 +916,9 @@ fn lower_checked(
                 }
                 Opcode::Eq | Opcode::Ne => {
                     let (b, a) = (pop(&mut stack)?, pop(&mut stack)?);
+                    if [a.startup_record, b.startup_record].contains(&Some(StartupRecord::Router)) {
+                        return Err("Startup reads use the router only through top".into());
+                    }
                     let not = if i.op == Opcode::Ne { "!" } else { "" };
                     Some(entry(
                         if plan.mutations.is_empty() && (a.scalar || b.scalar) {
@@ -927,6 +956,14 @@ fn lower_checked(
                 }
                 Opcode::Field => {
                     let record = pop(&mut stack)?;
+                    if record.startup_record.is_some_and(|kind| {
+                        kind != StartupRecord::Entry || !matches!(id, 1 | 2 | 4)
+                    }) {
+                        return Err(
+                            "Startup reads can use only the route name, URL and path parameters"
+                                .into(),
+                        );
+                    }
                     if record.failure && id != 0 && plan.mutations.is_empty() {
                         return Err(
                         "resource failure projection beyond code: its message is the host's text"
@@ -936,6 +973,15 @@ fn lower_checked(
                     Some(Entry {
                         projection: Some((record.js.clone(), id)),
                         ..entry(format!("{}[{id}]", record.js), false)
+                    })
+                }
+                Opcode::Call if scope.startup && id == Stdlib::Top as u32 => {
+                    if pop(&mut stack)?.startup_record != Some(StartupRecord::Router) {
+                        return Err("Startup top needs the declared router".into());
+                    }
+                    Some(Entry {
+                        startup_record: Some(StartupRecord::Entry),
+                        ..entry("routeTop()".into(), false)
                     })
                 }
                 Opcode::Call => Some(call(plan, &mut stack, id, traps)?),

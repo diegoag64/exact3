@@ -8,6 +8,8 @@ use crate::{
 };
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
+#[path = "route_requests.rs"]
+pub(crate) mod requests;
 
 pub(crate) fn input(plan: &Plan) -> bool {
     plan.router.is_some()
@@ -516,6 +518,10 @@ pub(crate) fn documents(plan: &Plan, exact_paths: bool) -> DocumentResult {
     Ok((documents, serde_json::to_vec(&rows).unwrap(), shells))
 }
 pub(crate) fn prelude(plan: &Plan, covered_in_head: bool) -> String {
+    crate::output::covering_script_if(joined(plan) && !covered_in_head) + &url_prelude(plan)
+}
+
+fn url_prelude(plan: &Plan) -> String {
     let mut names = vec![];
     for r in &plan.routes {
         for name in plan
@@ -542,8 +548,7 @@ pub(crate) fn prelude(plan: &Plan, covered_in_head: bool) -> String {
     let url = select_template(&url, "query-params", !plan.query_params.is_empty());
     let url = select_template(&url, "fallback", plan.routes.iter().any(|r| r.notfound));
     format!(
-        "{}const {{routeRows,paramNames,queryNames}}={};{}{}{}",
-        crate::output::covering_script_if(joined(plan) && !covered_in_head),
+        "const {{routeRows,paramNames,queryNames}}={};{}{}{}",
         data.to_string().replace('<', "\\u003c"),
         include_str!("route-url-input.js")
             .lines()

@@ -86,6 +86,13 @@ pub(crate) fn script(
     let controls = crate::control::Hooks::for_plan(authored.unwrap_or(plan));
     let mut js = crate::expr::SCRIPT_START.to_owned();
     js.push_str("const r=document.currentScript.parentElement;");
+    let launch = !page.request_head.sources.is_empty();
+    if launch {
+        js.push_str(crate::routes::requests::ACTIVATE);
+        if development {
+            js.push_str("r.routeRequestWork=launch.work;");
+        }
+    }
     js.push_str(&controls.bootstrap()?);
     let shape_start = js.len();
     let shapes = plan
@@ -115,7 +122,13 @@ pub(crate) fn script(
         js.push_str(&cold.prelude);
     }
     if routed {
-        js.push_str(&crate::routes::prelude(plan, page.covered));
+        if launch {
+            js.push_str(&crate::output::covering_script_if(
+                crate::routes::joined(plan) && !page.covered,
+            ));
+        } else {
+            js.push_str(&crate::routes::prelude(plan, page.covered));
+        }
         js.push_str(&crate::routes::session(plan, development, &excluded)?);
     }
     for (i, id) in reached.iter().enumerate() {
@@ -152,45 +165,13 @@ pub(crate) fn script(
         ));
     }
     js.push_str("const sources=[");
-    for f in &plan.fetches {
-        if crate::resource::sources::carried(plan, f) {
-            js.push_str(&crate::resource::sources::request(plan, f)?);
-            js.push(',');
-            continue;
-        }
-        let params = plan
-            .fetch_parts(f.params)
-            .map(|(name, _)| name)
-            .collect::<Vec<_>>();
-        let body = if plan.str(f.body).is_empty() {
-            "''".into()
+    for (index, f) in plan.fetches.iter().enumerate() {
+        if page.request_head.sources.contains(&index) {
+            js.push_str(&format!("formatters[{index}]"));
         } else {
-            format!(
-                "JSON.stringify({{{}}})",
-                params
-                    .iter()
-                    .enumerate()
-                    .map(|(i, name)| format!("{}:args[{i}]", quote(name)))
-                    .collect::<Vec<_>>()
-                    .join(",")
-            )
-        };
-        js.push_str(&format!(
-            "args=>({{method:{},url:{},body:{body},headers:{}}}),",
-            quote(plan.str(f.method)),
-            params
-                .iter()
-                .enumerate()
-                .fold(quote(plan.str(f.url)), |url, (i, name)| format!(
-                    "{url}.replaceAll({},encode(args[{i}]))",
-                    quote(&format!("{{{name}}}"))
-                )),
-            if plan.str(f.body).is_empty() {
-                "[['Accept','application/json']]"
-            } else {
-                "[['Accept','application/json'],['Content-Type','application/json']]"
-            }
-        ));
+            js.push_str(&request(plan, f)?);
+        }
+        js.push(',');
     }
     js.push_str("],resources=[");
     for (i, row) in plan.resources.iter().enumerate() {
@@ -276,7 +257,12 @@ pub(crate) fn script(
     let runtime = if plan.facts.cold_region.is_some() {
         include_str!("region-turn.js").to_owned()
     } else {
-        transaction_template(include_str!("mutation.js"), local)?
+        transaction_with_requests(
+            include_str!("mutation.js"),
+            local,
+            launch,
+            crate::resource::sources::extended(plan),
+        )?
     }
     .replace(
         "/*finite*/",
@@ -607,6 +593,45 @@ pub(crate) fn script(
     Ok(())
 }
 
+pub(crate) fn request(plan: &Plan, f: &exact_plan::FetchesRow) -> Checked<String> {
+    if crate::resource::sources::carried(plan, f) {
+        return crate::resource::sources::request(plan, f);
+    }
+    let params = plan
+        .fetch_parts(f.params)
+        .map(|(name, _)| name)
+        .collect::<Vec<_>>();
+    let body = if plan.str(f.body).is_empty() {
+        "''".into()
+    } else {
+        format!(
+            "JSON.stringify({{{}}})",
+            params
+                .iter()
+                .enumerate()
+                .map(|(i, name)| format!("{}:args[{i}]", quote(name)))
+                .collect::<Vec<_>>()
+                .join(",")
+        )
+    };
+    Ok(format!(
+        "args=>({{method:{},url:{},body:{body},headers:{}}})",
+        quote(plan.str(f.method)),
+        params
+            .iter()
+            .enumerate()
+            .fold(quote(plan.str(f.url)), |url, (i, name)| format!(
+                "{url}.replaceAll({},encode(args[{i}]))",
+                quote(&format!("{{{name}}}"))
+            )),
+        if plan.str(f.body).is_empty() {
+            "[['Accept','application/json']]"
+        } else {
+            "[['Accept','application/json'],['Content-Type','application/json']]"
+        }
+    ))
+}
+
 fn route_turn(plan: &Plan, mut runtime: String, visit: bool) -> Checked<String> {
     let gates = if crate::resource::sources::keyed(plan) {
         "sync();gates();"
@@ -798,14 +823,25 @@ fn unread_router(plan: &Plan, router: exact_plan::SlotsId) -> bool {
 
 // Local turns omit delivery and scheduling from the same turn template.
 const DELIVERY_MARKERS: [&str; 3] = ["/*delivery{*/", "/*}else{*/", "/*}delivery*/"];
+#[cfg(test)]
 pub(crate) fn transaction_template(source: &str, local: bool) -> Checked<String> {
+    transaction_with_requests(source, local, false, false)
+}
+
+fn transaction_with_requests(
+    source: &str,
+    local: bool,
+    launch: bool,
+    normalized: bool,
+) -> Checked<String> {
     if DELIVERY_MARKERS
         .iter()
         .any(|marker| source.matches(marker).count() != 30)
     {
         return Err("Restore the delivery alternatives in the transaction template".into());
     }
-    Ok(crate::routes::select_template(source, "delivery", !local))
+    let source = crate::routes::requests::wire_transport(source, launch, normalized)?;
+    Ok(crate::routes::select_template(&source, "delivery", !local))
 }
 
 #[cfg(test)]

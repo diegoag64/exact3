@@ -389,7 +389,7 @@ pub(crate) fn continues(plan: &Plan, runner: &Runner<()>) -> Result<bool, String
         || !scalar::script(&selected, runner, &timers)?.is_some_and(|js| js.is_empty()))
 }
 
-fn top(plan: &Plan, runner: &Runner<()>) -> Result<Value, String> {
+pub(crate) fn top(plan: &Plan, runner: &Runner<()>) -> Result<Value, String> {
     let routing = exact_runner::runner::routing(plan)
         .map_err(|e| format!("{e:?}"))?
         .ok_or("region router")?;
@@ -410,33 +410,37 @@ fn name_guards<'a>(plan: &'a Plan<'_>) -> &'a [(usize, bool)] {
                 if r.kind != RegionKind::When {
                     return None;
                 }
-                // Route-name comparisons, booleans and their branches are invariant until
-                // the cold session retires. Short-circuit and/or save an operand in a local.
-                // Transitive derive reads must prove the same property.
-                let ops = active::walk(plan, vec![r.subject]);
-                ops.iter()
-                    .all(|i| match i.op {
-                        Opcode::LoadSlot => plan.router.is_some_and(|r| r.0 == i.args[0] as u32),
-                        Opcode::Field => i.args[0] == 1,
-                        Opcode::Call => i.args[0] == Stdlib::Top as u64,
-                        Opcode::Str
-                        | Opcode::Bool
-                        | Opcode::LoadDerive
-                        | Opcode::Eq
-                        | Opcode::Ne
-                        | Opcode::Not
-                        | Opcode::BindLocal
-                        | Opcode::LoadLocal
-                        | Opcode::DropLocal
-                        | Opcode::Jump
-                        | Opcode::JumpIfFalse
-                        | Opcode::Return => true,
-                        _ => false,
-                    })
-                    .then(|| (id, ops.iter().any(|i| i.op == Opcode::BindLocal)))
+                route_name_guard(plan, r.subject).map(|short_circuit| (id, short_circuit))
             })
             .collect()
     })
+}
+
+pub(crate) fn route_name_guard(plan: &Plan, code: Code) -> Option<bool> {
+    // Route-name comparisons, booleans and their branches are invariant until
+    // the cold session retires. Short-circuit and/or save an operand in a local.
+    // Transitive derive reads must prove the same property.
+    let ops = active::walk(plan, vec![code]);
+    ops.iter()
+        .all(|i| match i.op {
+            Opcode::LoadSlot => plan.router.is_some_and(|r| r.0 == i.args[0] as u32),
+            Opcode::Field => i.args[0] == 1,
+            Opcode::Call => i.args[0] == Stdlib::Top as u64,
+            Opcode::Str
+            | Opcode::Bool
+            | Opcode::LoadDerive
+            | Opcode::Eq
+            | Opcode::Ne
+            | Opcode::Not
+            | Opcode::BindLocal
+            | Opcode::LoadLocal
+            | Opcode::DropLocal
+            | Opcode::Jump
+            | Opcode::JumpIfFalse
+            | Opcode::Return => true,
+            _ => false,
+        })
+        .then(|| ops.iter().any(|i| i.op == Opcode::BindLocal))
 }
 
 pub(crate) fn selection(plan: &Plan, runner: &Runner<()>) -> BTreeMap<u32, usize> {
@@ -449,7 +453,7 @@ pub(crate) fn selection(plan: &Plan, runner: &Runner<()>) -> BTreeMap<u32, usize
     }
     selected
 }
-fn evaluate(plan: &Plan, runner: &Runner<()>, code: Code) -> Result<Value, String> {
+pub(crate) fn evaluate(plan: &Plan, runner: &Runner<()>, code: Code) -> Result<Value, String> {
     evaluate_with(plan, runner, code, None).map(|v| v.value)
 }
 

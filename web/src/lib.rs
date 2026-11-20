@@ -511,6 +511,7 @@ fn prepare_inner(
             ColdEntries::CompareDeferred => regions::eligible(&plan),
         };
     census.split_regions = !options.development && split_regions;
+    census.route_launch = options.fragment.is_none() && snapshot.is_none();
     let mut control_needs = BTreeMap::new();
     let mut readonly_sites = std::collections::BTreeSet::new();
     let mut region_links = BTreeMap::new();

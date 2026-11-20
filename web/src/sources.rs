@@ -218,14 +218,6 @@ pub(crate) fn wire(plan: &Plan, mut runtime: String) -> Checked<String> {
         .find("function snapshot(")
         .ok_or("source snapshot hook absent")?;
     runtime.replace_range(start..end, "");
-    // A transport handles transport errors. A delivery defect is never recast as a network reply.
-    let from = ".then(async response=>complete(capability,{status:response.status,body:await response.text()})).catch(error=>complete(capability,{kind:error.name==='AbortError'?'Refused':error.name==='TimeoutError'?'Timeout':'Network',message:error.message}));";
-    let to = ".then(async response=>({status:response.status,body:await response.text()})).catch(error=>({kind:error.name==='AbortError'?'Refused':error.name==='TimeoutError'?'Timeout':'Network',message:error.message})).then(reply=>complete(capability,reply));";
-    if runtime.matches(from).count() != 1 {
-        return Err("source transport delivery hook must match exactly once".into());
-    }
-    runtime = runtime.replace(from, to);
-
     if plan.fetches.iter().any(|f| !plan.str(f.pointer).is_empty()) {
         let pointers = plan
             .fetches
@@ -274,7 +266,6 @@ mod tests {
             "turn(apply({failure:['error',turn.error.message,'']}))",
             "function scalar(",
             "function snapshot(",
-            ".then(async response=>complete(capability,",
         ] {
             assert!(runtime.contains(hook));
             assert!(

@@ -26,7 +26,7 @@ pub(crate) fn open_document(title: &str, lang: &str, page: &Page, styles: (&str,
     } else {
         String::new()
     };
-    format!("<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\"><title>{}</title><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><link rel=\"icon\" href=\"data:,\">{order}<style>{css}body{{margin:0;font:1rem system-ui,sans-serif}}</style>{description}</head><body{mode}>{}", escape(lang), escape(title), page.html)
+    format!("<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\"><title>{}</title><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><link rel=\"icon\" href=\"data:,\">{}{order}<style>{css}body{{margin:0;font:1rem system-ui,sans-serif}}</style>{description}</head><body{mode}>{}", escape(lang), escape(title), page.request_head.html, page.html)
 }
 
 #[cfg(test)]

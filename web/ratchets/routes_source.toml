@@ -26,4 +26,5 @@
 # Select URL encoding at its call and follow href slot writers.
 # Follow only the values that can reach a dynamic href at publication.
 # Autofill comments distinguish a conservative exclusion from ordinary username text.
-lines = 2301
+# +10 splits the shared URL prelude from the document wrapper and closes the startup lease.
+lines = 2306

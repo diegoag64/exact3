@@ -32,6 +32,7 @@ pub(crate) struct Page {
     pub html: String,
     pub root_mode: String,
     pub activation: String,
+    pub request_head: crate::routes::requests::Launch,
     pub shape_data: String,
     pub control_needs: crate::control::Needs,
     pub control_hooks: Option<crate::control::Hooks>,
@@ -328,6 +329,10 @@ pub(crate) fn project(
         )?;
     }
     if live {
+        if context.census.route_launch {
+            page.request_head =
+                crate::routes::requests::document(plan, runner).map_err(unsupported)?;
+        }
         if !context.census.emitted_live || context.census.refusals.is_empty() {
             context.census.emitted_live = true;
             let result = crate::resource::script(plan, &mut page, context.census);

@@ -1,7 +1,7 @@
 import { parseAst } from 'rolldown/parseAst';
 
 const globals = new Set(`
-  Array Boolean Date Error Infinity JSON Map Math NaN Number Object Promise RangeError
+  Array Boolean Date Error Infinity JSON Map Math NaN Number Object Promise Proxy RangeError
   RegExp Set String Symbol TypeError URL URLSearchParams WeakMap WeakSet undefined
   AbortController Blob CSS CustomEvent DOMException Element Event FormData Headers
   HTMLElement HTMLInputElement IntersectionObserver MutationObserver Node ResizeObserver
