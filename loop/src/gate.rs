@@ -821,7 +821,7 @@ fn run(
                 miss.observed_ms, miss.deps_files
             );
             if let Some(failure) = failure.as_mut() {
-                failure.push_str("\n");
+                failure.push('\n');
                 failure.push_str(&reason);
             } else if over {
                 failure = Some(format!("unit-budget-exceeded: {reason}; hard bound is ten times measured and over 5000 ms processor; reduce this unit"));
