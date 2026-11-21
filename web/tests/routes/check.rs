@@ -489,6 +489,7 @@ fn routes_check_stays_under_its_line_ceiling() {
         "web/tests/routes/scroll-ownership.mjs",
         "web/tests/routes/scroll-ownership/blur-two-tabs.contract",
         "web/tests/routes/scroll-ownership/cold-link-placement.contract",
+        "web/tests/routes/scroll-ownership/cold-link.mjs",
         "web/tests/routes/scroll-ownership/deferred-refusal.contract",
         "web/tests/routes/scroll-ownership/departures-before-placement.contract",
         "web/tests/routes/scroll-ownership/fallback-back.contract",
@@ -567,7 +568,8 @@ fn seeded_routes_ceiling_refuses_growth() {
 // The shortened split stack adds pixel controls, carry seeds and counted row walks.
 // The split list checks root replacement, acceptance-time width and the connected outgoing tab.
 // Count the selector adapter, native work probes and row scrollers.
-const ROUTES_CHECK_CEILING: usize = 19307;
+// The cold-link journeys count canonical arrivals, restored positions and the pending-load race.
+const ROUTES_CHECK_CEILING: usize = 19663;
 fn ceiling(lines: usize) {
     assert!(
         lines <= ROUTES_CHECK_CEILING,

@@ -14,5 +14,5 @@ function routeCommit(){publishing++;try{if(publishing>1)return;
   if(target||pending&&!traversing&&!changed&&prev===top){
     if(!pending)routePop(target);
   }else /*}else{*//*}native-pop*/{stamp(
-    (changed/*native-pop{*/||pending&&prev!==top/*}else{*//*}native-pop*/)&&(published&&!traversing||routeAddress()!==url)&&url,
+    (changed/*native-pop{*/||pending&&prev!==top/*}else{*//*}native-pop*//*continuation{*/||traversing===true/*}else{*//*}continuation*/)&&(published&&!traversing||routeAddress()!==url)&&url,
     published&&!traversing&&/*tabs{*/(tabChanged||/*}else{*//*}tabs*//*stack-prefix{*/now.length>old.length&&old.every((e,i)=>e[0]===now[i][0])/*}else{*/old.length<now.length/*}stack-prefix*//*tabs{*/)/*}else{*//*}tabs*/);/*native-pop{*/pending=null;/*}else{*//*}native-pop*/}

@@ -2,6 +2,8 @@
 # One ceiling mechanism for every cold document and its complete delivered closure.
 # The route continuation retains entry focus and resets the document on new navigation; its address changes cold-document compression.
 [fixture_root_routes]
+# The changed continuation address changes cold document and inline script compression.
+# The continuation that restores cold entries changes the referring documents’ compression.
 # The fragment-free continuation changes how its content address compresses in each referring document.
 # The shorter route continuation changes the content address in the HTML and inline bootstrap.
 # A continuation stages demand and validates its factories before retiring the entry.
@@ -25,41 +27,41 @@
 # The continuation address counts the entry cleanup from 049ceb3e and the request delivery cut.
 # Timer handoff or its continuation address changes this reading.
 # The continuation address adds 30 Brotli bytes to the inline script while the document keeps its size.
-"counter/index.html" = { raw = 5300, brotli = 2035, closure_raw = 5300, closure_brotli = 2035, script = 3422, script_brotli = 1546 }
+"counter/index.html" = { raw = 5300, brotli = 2037, closure_raw = 5300, closure_brotli = 2037, script = 3422, script_brotli = 1550 }
 "docs/index.html" = { raw = 33310, brotli = 9144, closure_raw = 33625, closure_brotli = 9321, script = 0, script_brotli = 0 }
 # The continuation address counts the entry cleanup from 049ceb3e and the request delivery cut.
 # The new address adds 13 Brotli bytes to this document. The app closure saves 133.
 # Timer handoff or its continuation address changes this reading.
-"form/index.html" = { raw = 15984, brotli = 4420, closure_raw = 15984, closure_brotli = 4420, script = 13992, script_brotli = 4054 }
+"form/index.html" = { raw = 15984, brotli = 4422, closure_raw = 15984, closure_brotli = 4422, script = 13992, script_brotli = 4050 }
 # The shorter continuation has a new address after omitting request delivery. The address still selects entry cleanup (049ceb3e).
 # Timer handoff or its continuation address changes this reading.
-"head/10.html" = { raw = 11557, brotli = 3923, closure_raw = 11872, closure_brotli = 4100, script = 8855, script_brotli = 3262 }
+"head/10.html" = { raw = 11557, brotli = 3925, closure_raw = 11872, closure_brotli = 4102, script = 8855, script_brotli = 3266 }
 "head/11.html" = { raw = 2622, brotli = 598, closure_raw = 2622, closure_brotli = 598, script = 0, script_brotli = 0 }
 "head/12.html" = { raw = 2854, brotli = 621, closure_raw = 2854, closure_brotli = 621, script = 0, script_brotli = 0 }
 # The continuation address compresses to fewer script bytes after the request delivery cut.
 # Timer handoff or its continuation address changes this reading.
 # The continuation address adds one Brotli byte to the paper lamp document.
-"head/13.html" = { raw = 11572, brotli = 3934, closure_raw = 11887, closure_brotli = 4111, script = 8855, script_brotli = 3262 }
+"head/13.html" = { raw = 11572, brotli = 3935, closure_raw = 11887, closure_brotli = 4112, script = 8855, script_brotli = 3266 }
 # The continuation address compresses to fewer script bytes after the request delivery cut.
 # Timer handoff or its continuation address changes this reading.
-"head/14.html" = { raw = 11570, brotli = 3923, closure_raw = 11885, closure_brotli = 4100, script = 8855, script_brotli = 3262 }
+"head/14.html" = { raw = 11570, brotli = 3923, closure_raw = 11885, closure_brotli = 4100, script = 8855, script_brotli = 3266 }
 # The compressed closure includes the continuation address for entry cleanup (049ceb3e) with request delivery omitted.
 # Timer handoff or its continuation address changes this reading.
-"head/15.html" = { raw = 11571, brotli = 3946, closure_raw = 11886, closure_brotli = 4123, script = 8855, script_brotli = 3262 }
+"head/15.html" = { raw = 11571, brotli = 3932, closure_raw = 11886, closure_brotli = 4109, script = 8855, script_brotli = 3266 }
 "head/16.html" = { raw = 2385, brotli = 579, closure_raw = 2385, closure_brotli = 579, script = 0, script_brotli = 0 }
 # The continuation address compresses to fewer script bytes after the request delivery cut.
 # Timer handoff or its continuation address changes this reading.
-"head/8.html" = { raw = 11553, brotli = 3922, closure_raw = 11868, closure_brotli = 4099, script = 8855, script_brotli = 3262 }
+"head/8.html" = { raw = 11553, brotli = 3914, closure_raw = 11868, closure_brotli = 4091, script = 8855, script_brotli = 3266 }
 # The continuation address compresses to fewer script bytes after the request delivery cut.
 # Timer handoff or its continuation address changes this reading.
-"head/9.html" = { raw = 11554, brotli = 3929, closure_raw = 11869, closure_brotli = 4106, script = 8855, script_brotli = 3262 }
+"head/9.html" = { raw = 11554, brotli = 3945, closure_raw = 11869, closure_brotli = 4122, script = 8855, script_brotli = 3266 }
 "index.html" = { raw = 1964, brotli = 543, closure_raw = 2472, closure_brotli = 815, script = 0, script_brotli = 0 }
 # The shorter continuation has a new address after omitting request delivery. It retains the live timer and entry cleanup (049ceb3e).
 # Timer handoff or its continuation address changes this reading.
-"live/index.html" = { raw = 16279, brotli = 4725, closure_raw = 16279, closure_brotli = 4725, script = 14196, script_brotli = 4342 }
+"live/index.html" = { raw = 16279, brotli = 4749, closure_raw = 16279, closure_brotli = 4749, script = 14196, script_brotli = 4344 }
 "products/index.html" = { raw = 3042, brotli = 642, closure_raw = 3042, closure_brotli = 642, script = 0, script_brotli = 0 }
 # The document links the continuation that guards corrective writes and carries pending arrival work.
 # Timer handoff or its continuation address changes this reading.
-"routes/3.html" = { raw = 23042, brotli = 6018, closure_raw = 23042, closure_brotli = 6018, script = 19983, script_brotli = 5534 }
+"routes/3.html" = { raw = 23042, brotli = 6004, closure_raw = 23042, closure_brotli = 6004, script = 19983, script_brotli = 5533 }
 # Timer handoff or its continuation address changes this reading.
-"routes/4.html" = { raw = 21754, brotli = 6096, closure_raw = 21754, closure_brotli = 6096, script = 19890, script_brotli = 5760 } # The continuation address counts the entry cleanup from 049ceb3e and the request delivery cut.
+"routes/4.html" = { raw = 21754, brotli = 6097, closure_raw = 21754, closure_brotli = 6097, script = 19890, script_brotli = 5766 } # The continuation address counts the entry cleanup from 049ceb3e and the request delivery cut.

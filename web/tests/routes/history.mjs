@@ -218,7 +218,7 @@ export function historyTests({test,tab}){
    s=>once(s,'let fields=focus.length?','let fields=false?')],
   ['selected tab focus yields to Back','Back restores the opener instead of the selected tab',
    s=>once(once(s,'document.activeElement?.blur();',"if(!document.activeElement?.matches('[role=tab]'))document.activeElement?.blur();"),
-    'function routeRestore(record=current()){',"function routeRestore(record=current()){if(document.activeElement?.matches('[role=tab]'))return;")],
+    'let node=routeNode(record.focus',"if(document.activeElement?.matches('[role=tab]'))return;let node=routeNode(record.focus")],
   ['unattended navigation uses browser focus indication','browser alone selects the focus ring',
    s=>once(s,focusCall,'node.focus({preventScroll:true,focusVisible:true});')],
   ['popped pane releases its DOM','retired pane can be collected',
@@ -237,9 +237,9 @@ export function historyTests({test,tab}){
   ['query and fragment keep the current focus','same-visit query does no landing',
    s=>once(s,"(prev[0]!==top[0]||prev[2].split('?')[0]!==url.split('?')[0])",'true')],
   ['refusal and abort preserve the restored target','refusal preserves Forward focus',
-   s=>once(s,'function routeRestore(record=current()){',`function routeRestore(record=current()){
+   s=>once(s,'let node=routeNode(record.focus',`
     if(window.seenFocusRefusal&&location.pathname==='/products/a')
-      record.focus=['missing'];`)]
+      record.focus=['missing'];let node=routeNode(record.focus`)]
  ];
  for(const mode of ['dev','release'])test('routed history landing seeds '+mode,async()=>{
   try{

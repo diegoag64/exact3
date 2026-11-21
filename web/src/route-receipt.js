@@ -19,7 +19,8 @@ published=nav;}finally{publishing--;}
     /*native-pop{*/if(!publishing&&navigationType)pending=null;/*}else{*//*}native-pop*/
     return;
   }
-  /*native-pop{*/const key=historyEntry().key,request=requests.get(key),active=request===pending;
+/*continuation{*/  /*route-scroll{*/let previous;/*}else{*//*}route-scroll*/
+/*}else{*//*}continuation*/  /*native-pop{*/const key=historyEntry().key,request=requests.get(key),active=request===pending;
   if(request){
     requests.delete(key);if(active)pending=null;
     const top=routeTop(),target=active&&top!==request.visit&&routeTarget(top);
@@ -34,12 +35,15 @@ published=nav;}finally{publishing--;}
     }
     stamp(url);
   }else/*}else{*//*}native-pop*/{/*native-pop{*/requests.clear();pending=null;/*}else{*//*}native-pop*/
-    traversing=true;
+/*continuation{*/    /*route-scroll{*/previous=routeTop();/*}else{*//*}route-scroll*/
+/*}else{*//*}continuation*/    traversing=true;
     try{turn(()=>{
-      nav=routeMove('go',nav,routeAddress(),undefined,current().router);
+      /*continuation{*/const raw=routeAddress(),arrival=current().router;
+      nav=routeMove('go',nav,raw,arrival?undefined:routeURL(raw,true),arrival);
+      /*}else{*/nav=routeMove('go',nav,routeAddress(),undefined,current().router);/*}continuation*/
     });}finally{traversing=false;}
   }
-  routeRestore();
+  routeRestore(/*continuation{*//*route-scroll{*/undefined,previous===routeTop()/*}else{*//*}route-scroll*//*}else{*//*}continuation*/);
 });
 addEventListener('pageshow',({persisted})=>{
   if(persisted){record=null;/*startup{*/if(adoption)return;/*}else{*//*}startup*//*native-pop{*/pending=null;requests.clear();/*}else{*//*}native-pop*//*route-scroll{*/routeScrollRestore(true);/*}else{*//*}route-scroll*/}

@@ -47,7 +47,7 @@ export async function coldLinkPlacement(page, {dir, regions}) {
   return [trace.settled, trace.frames > 0];
 }
 
-export function publishUnsplit(root, fixture) {
+function publishUnsplit(root, fixture) {
   const name = fixture + '-full';
   const app = join(root, fixture), out = join(root, 'sites', name, 'release');
   const result = Bun.spawnSync(['cargo', 'test', '-q', '-p', 'exact-static-web', '--test',
@@ -58,42 +58,327 @@ export function publishUnsplit(root, fixture) {
   return name;
 }
 
-export async function fragmentHandoff(page, publication, seed) {
-  if (publication) await page.route('**/regions/*.js', route => {
+async function serveRegions(page, publication, seed) {
+  if (!publication) return;
+  await page.route('**/regions/*.js', route => {
     const path = new URL(route.request().url()).pathname;
     const file = join(publication.dir, path);
     if (!seed || path !== publication.regions.continuation)
       return route.fulfill({path:file, contentType:'text/javascript'});
-    const body = once(readFileSync(file, 'utf8'), 'regionState.entry||location.pathname+location.search,true)',
-      'regionState.entry||location.pathname+location.search+location.hash,true)');
-    return route.fulfill({body, contentType:'text/javascript'});
+    return route.fulfill({body:seed(readFileSync(file, 'utf8')), contentType:'text/javascript'});
   });
-  const step = await page.evaluate(async () => {
-    await navigation.navigate('#stay').finished;
-    const entry = navigation.currentEntry;
-    const result = await new Promise((resolve, reject) => {
+}
+
+function firstLink(page, link = 'open') {
+  return page.evaluate(link => {
+    const {key} = navigation.currentEntry;
+    return new Promise((resolve, reject) => {
       const timeout = setTimeout(() => reject(Error('The first routed link did not settle')), 5000);
-      const settle = result => { clearTimeout(timeout); resolve(result); };
+      const settle = result => { clearTimeout(timeout); resolve({key,...result}); };
       navigation.addEventListener('navigatesuccess', () => settle({}), {once:true});
       navigation.addEventListener('navigateerror', ({error}) => {
         settle({refusal:[error?.reason, error?.detail]});
       }, {once:true});
-      scrollProbe.click('open');
+      scrollProbe.click(link);
     });
-    return {...result, entry:entry.key};
-  });
+  }, link);
+}
+
+async function fragmentHandoff(page, publication, seed) {
+  await serveRegions(page, publication, seed);
+  await page.evaluate(() => navigation.navigate('#stay').finished.then(() => {}));
+  const step = await firstLink(page);
   if (step.refusal) return {refusal:step.refusal};
   const addresses = [], screens = [];
   const record = async id => {
     addresses.push(await page.evaluate(() => location.pathname + location.search + location.hash));
     screens.push(await page.getByTestId(id).textContent({timeout:5000}));
   };
-  const fragment = await page.evaluate(key =>
-    navigation.entries().find(entry => entry.key === key)?.getState()?.router?.stack.at(-1)?.[5] ?? null, step.entry);
+  const recordTop = await page.evaluate(key => {
+    const top = navigation.entries().find(entry => entry.key === key)?.getState()?.router?.stack.at(-1);
+    return top ? [top[2],top[5]] : null;
+  }, step.key);
   await record('item');
   await page.goBack({timeout:5000});
+  const returned = await page.evaluate(() => navigation.currentEntry.key);
   await record('open');
   await page.goForward({timeout:5000});
   await record('item');
-  return {addresses, screens, fragment};
+  return {addresses, screens, recordTop, sameKey:returned === step.key};
+}
+
+async function coldEntryJourney(page, publication, seed, {fragments, offset, moves}) {
+  await serveRegions(page, publication, seed);
+  await page.evaluate(offset => { scrollProbe.node('pane').scrollTop = offset; }, offset);
+  const keys = [], arrivals = [];
+  async function read() {
+    const {key, state, visit} = await page.evaluate(async () => {
+      await scrollProbe.settle();
+      const {node} = scrollProbe;
+      return {
+        key:navigation.currentEntry.key,
+        visit:navigation.currentEntry.getState()?.router?.stack.at(-1)?.[2] ?? null,
+        state:[(node('item') ?? node('open'))?.textContent,
+          location.pathname+location.search+location.hash, node('pane')?.scrollTop],
+      };
+    });
+    assert.ok(key, 'every step has a browser entry key');
+    if (!keys.includes(key)) keys.push(key);
+    const step = [...state, keys.indexOf(key)];
+    return [...step, visit];
+  }
+  await read();
+  for (const fragment of fragments) {
+    await page.evaluate(fragment => navigation.navigate(fragment).finished.then(() => {}), fragment);
+    await read();
+  }
+  assert.equal((await firstLink(page)).refusal, undefined, 'the first link is accepted');
+  await read();
+  for (const move of moves) {
+    if (typeof move === 'number') {
+      const browser = await page.context().newCDPSession(page);
+      try {
+        const {currentIndex, entries} = await browser.send('Page.getNavigationHistory');
+        await browser.send('Page.navigateToHistoryEntry', {entryId:entries[currentIndex-2].id});
+        await page.waitForFunction(key => navigation.currentEntry.key === key, keys[move], {timeout:5000});
+      } finally {
+        await browser.detach();
+      }
+    } else {
+      await page[move === 'back' ? 'goBack' : 'goForward']({timeout:5000});
+    }
+    arrivals.push(await read());
+  }
+  return arrivals;
+}
+
+function offsetAndFocus(page) {
+  return page.evaluate(async () => {
+    await scrollProbe.settle();
+    const entry = navigation.currentEntry;
+    return [entry.key, location.pathname+location.search+location.hash,
+      entry.getState()?.router?.stack.at(-1)?.[2] ?? null,
+      scrollProbe.node('pane').scrollTop, document.activeElement?.dataset.testid ?? null];
+  });
+}
+
+async function secondReturn(page, publication, link) {
+  await serveRegions(page, publication);
+  const {key, refusal} = await firstLink(page, link);
+  assert.equal(refusal, undefined, 'the first link is accepted');
+  await page.goBack({timeout:5000});
+  const [firstKey, address, visit] = await offsetAndFocus(page);
+  await page.evaluate(() => {
+    scrollProbe.node('pane').scrollTop = 320;
+    scrollProbe.node('increment').focus({preventScroll:true});
+  });
+  await page.goForward({timeout:5000});
+  const forward = await offsetAndFocus(page);
+  await page.goBack({timeout:5000});
+  const [secondKey, returned, recorded, offset, focus] = await offsetAndFocus(page);
+  return {first:[firstKey === key,address,visit], forward:forward[1],
+    second:[secondKey === key,returned,recorded,offset,focus]};
+}
+
+async function waitingLoad(page, publication, seed) {
+  await serveRegions(page, publication, seed);
+  const first = await page.evaluate(async () => {
+    scrollProbe.node('pane').scrollTop = 320;
+    await navigation.navigate('#first').finished;
+    const {key} = navigation.currentEntry;
+    await navigation.navigate('#stay').finished;
+    return key;
+  });
+  const {refusal} = await firstLink(page);
+  assert.equal(refusal, undefined, 'the first link is accepted');
+  await page.evaluate(() => {
+    scrollProbe.click('increment');
+    const style = document.createElement('style');
+    style.textContent = '[data-testid="pane"]{height:1060px!important;min-height:1060px!important;max-height:1060px!important}';
+    document.head.append(style);
+  });
+  await page.goBack({timeout:5000});
+  return page.evaluate(async first => {
+    const {node, settle, hold, release, placementFrames} = scrollProbe;
+    await settle();
+    const pane = node('pane'), late = node('late-pane');
+    const older = {
+      saved:navigation.currentEntry.getState()?.scroll?.nodes[0][2],
+      clamped:pane.scrollTop,
+    };
+    late.scrollTop = 250;
+    hold();
+    const load = () => late.dispatchEvent(new Event('load'));
+    const before = placementFrames();
+    load();
+    const waiting = placementFrames()-before;
+    const arrival = placementFrames(), start = performance.now();
+    await navigation.traverseTo(first).finished;
+    const saved = !!navigation.currentEntry.getState()?.scroll;
+    load();
+    const frames = placementFrames()-arrival;
+    release();
+    await settle();
+    return {older, waiting, address:location.pathname+location.hash, late:late.scrollTop, frames, saved,
+      rows:document.querySelectorAll('[data-testid^="ordinary-"]').length,
+      marker:node('authored-markers')?.textContent, ms:performance.now()-start};
+  }, first);
+}
+
+export function coldEntryTests({test, label, observe, prepare}) {
+  const fixture = 'cold-link-placement', query = '/?campaign=mail';
+  let full;
+  function paths() {
+    const {root, publication} = prepare();
+    full ??= publishUnsplit(root, fixture);
+    return {full, publication};
+  }
+  const release = (name, entry, journey) => observe(name, entry, journey, 'chromium', 'release');
+  const named = (name, check) => test(label(name, 'chromium', 'release'), check, 60_000);
+  const startWithFragment = source => once(source, 'regionState.entry||location.pathname+location.search,true)',
+    'regionState.entry||location.pathname+location.search+location.hash,true)');
+  const omitStamp = source => once(source, 'published=nav;routeCapture();patch(r,source);stamp();',
+    'published=nav;routeCapture();patch(r,source);');
+  const authored = source => once(source, 'arrival?undefined:routeURL(raw,true)', 'undefined');
+  const home = (address, pane, key) => ['Open item',address,pane,key];
+  async function refuses(run, seed, reason, actual, expected) {
+    await assert.rejects(() => run(seed), error => {
+      assert.equal(error.code, 'ERR_ASSERTION');
+      assert.equal(error.message.split('\n', 1)[0], reason);
+      assert.deepEqual(error.actual, actual);
+      assert.deepEqual(error.expected, expected);
+      console.info('Cold-entry seed refused:', reason);
+      return true;
+    });
+  }
+
+  named('cold-link-fragment', async () => {
+    const {full, publication} = paths();
+    const journey = (name, build, seed) => release(name, '/', page => fragmentHandoff(page, build, seed));
+    const unsplit = await journey(full);
+    const reason = 'the handoff records the departing visit and returns to its key';
+    const expected = [['/',''],true];
+    async function check(seed) {
+      const deferred = await journey(fixture, publication, seed);
+      assert.deepEqual(deferred.addresses, unsplit.addresses);
+      assert.deepEqual(deferred.screens, unsplit.screens);
+      assert.deepEqual(deferred.addresses, ['/items/one','/#stay','/items/one']);
+      assert.deepEqual(deferred.screens, ['Item','Open item','Item']);
+      assert.deepEqual([deferred.recordTop,deferred.sameKey], expected, reason);
+    }
+    await check();
+    await refuses(check, omitStamp, reason, [null,true], expected);
+    assert.deepEqual(await journey(fixture, publication, startWithFragment), {refusal:['Syntax','fragment']});
+  });
+
+  named('cold-entry-query', async () => {
+    const {full, publication} = paths();
+    const dropFragment = source => once(source, "(traversing===true?location.hash:'')", "''");
+    const keepRaw = source => once(source, 'routeAddress()!==url)&&url',
+      'routeAddress()!==url&&!(traversing===true&&!current().router))&&url');
+    const cases = [
+      {fragments:[], moves:['back','forward'], hash:'', key:0},
+      {fragments:['#stay'], moves:['back','forward'], hash:'#stay', key:1},
+      {fragments:['#first','#stay'], moves:[1,'forward','forward'], hash:'#first', key:1},
+    ];
+    for (const {fragments, moves, hash, key} of cases) {
+      const scenario = {fragments, offset:0, moves};
+      const journey = (name, build, seed) => release(name, query,
+        page => coldEntryJourney(page, build, seed, scenario));
+      const unsplit = await journey(full);
+      const expected = [...home('/'+hash,0,key), '/'];
+      const reason = 'Back stamps the canonical arrival at the same browser key';
+      async function check(seed) {
+        const deferred = await journey(fixture, publication, seed);
+        assert.deepEqual(deferred[0], expected, reason);
+        assert.deepEqual(deferred, unsplit);
+      }
+      assert.deepEqual(unsplit[0], expected);
+      await check();
+      if (!hash)
+        await refuses(check, keepRaw, reason, [...home(query,0,key), null], expected);
+      if (hash === '#stay')
+        await refuses(check, dropFragment, reason, [...home('/',0,key), '/'], expected);
+      if (hash === '#first')
+        await refuses(check, authored, reason, ['Item',query+hash,0,key,null], expected);
+    }
+  });
+
+  named('cold-entry-second-return', async () => {
+    const {full, publication} = paths();
+    for (const [entry, canonical, link, destination] of [
+      [query, '/', 'open', '/items/one'],
+      ['/items/%6Fne', '/items/one', 'deferred', '/other/two'],
+    ]) {
+      const expected = {first:[true,canonical,canonical], forward:destination,
+        second:[true,canonical,canonical,320,'increment']};
+      assert.deepEqual(await release(full, entry, page => secondReturn(page, null, link)), expected);
+      assert.deepEqual(await release(fixture, entry, page => secondReturn(page, publication, link)), expected);
+    }
+  });
+
+  named('cold-entry-query-departing-offset', async () => {
+    const {publication} = paths();
+    const scenario = {fragments:[], offset:320, moves:['back']};
+    const arrivals = await release(fixture, query,
+      page => coldEntryJourney(page, publication, null, scenario));
+    assert.equal(arrivals[0][2], 320, 'Back restores the departing cold query entry at 320');
+  });
+
+  named('cold-entry-scroll', async () => {
+    const {full, publication} = paths();
+    const run = (name, build, seed) => release(name, '/', page => waitingLoad(page, build, seed));
+    const older = {saved:320, clamped:140};
+    const expected = {older, waiting:1, address:'/#first', late:250, frames:0, saved:false};
+    const requeued = {...expected, late:0, frames:2};
+    const unsplitExpected = {...requeued, saved:true};
+    const markerText = 'arrival?undefined:routeURL(raw,true) /*continuation{*/';
+    async function trace(name, build, seed, rows) {
+      const {ms, rows:shown, marker, ...result} = await run(name, build, seed);
+      assert.equal(shown, rows);
+      assert.equal(marker, rows ? markerText : undefined);
+      console.info('Cold-entry restore work:', JSON.stringify({name, rows, seed:!!seed, ms, ...result}));
+      return result;
+    }
+    assert.deepEqual(await trace(full, null, null, 0), unsplitExpected);
+    const reason = 'a same-visit arrival without a scroll record cancels the older wait before load';
+    const early = "if(restore==='same'&&!saved){routeScrollWaiting=null;return;}";
+    const resetLoop = 'for(const node of routeScrollers()){node.scrollLeft=0;node.scrollTop=0;}';
+    const withoutEarly = source => once(once(source, early, ''), resetLoop,
+      "if(restore!=='same'||saved)"+resetLoop);
+    const {work} = prepare();
+    const selections = [[0, fixture, publication], ...[8,64].map(rows => {
+      const name = fixture+'-'+rows;
+      return [rows, name, work.get(name)];
+    })];
+    for (const [rows, name, build] of selections) {
+      assert.ok(build?.regions.continuation, name);
+      const check = async seed => assert.deepEqual(await trace(name, build, seed, rows), expected, reason);
+      await check();
+      await refuses(check, withoutEarly, reason, requeued, expected);
+    }
+  });
+
+  named('cold-entry-unsplit-restore', () => {
+    const {root, publication} = prepare();
+    full ??= publishUnsplit(root, fixture);
+    const html = readFileSync(join(root, 'sites', full, 'release', 'index.html'), 'utf8');
+    const restore = source => source.match(/node\?\.focus\(\{preventScroll:true\}\);(routeScrollRestore\([^;]+\);)/)?.[1];
+    const expected = 'routeScrollRestore(true);';
+    const selected = restore(readFileSync(join(publication.dir, publication.regions.continuation), 'utf8'));
+    const reason = 'cold-link-placement-full emits the ordinary scroll restore call';
+    const check = source => assert.equal(restore(source), expected, reason);
+    check(html);
+    assert.equal(selected, "routeScrollRestore(sameVisit?'same':true);");
+    const seed = once(html, 'node?.focus({preventScroll:true});' + expected,
+      'node?.focus({preventScroll:true});' + selected);
+    assert.throws(() => check(seed), error => {
+      assert.equal(error.code, 'ERR_ASSERTION');
+      assert.equal(error.message.split('\n', 1)[0], reason);
+      assert.equal(error.actual, selected);
+      assert.equal(error.expected, expected);
+      console.info('Cold-entry seed refused:', reason);
+      return true;
+    });
+  });
 }

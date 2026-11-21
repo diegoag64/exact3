@@ -18,6 +18,7 @@ import {fixtureDeadlineMs} from '../support/browser.mjs';
 import {emittedTests} from '../routes-publication.mjs';import {keyboardTests} from '../keyboard-browser.mjs';
 
 const awaiting = {
+  "scroll ownership cold-entry-query-departing-offset/chromium/release": [149, "Back restores the departing cold query entry at 320"],
   ...scrollOwnershipAwaited([
     // Before a restore's frame, the departure overwrites saved offsets with live ones.
     [108, 'depart-before-restore'],

@@ -78,7 +78,7 @@ function writeRecord(fields){
 }
 /*startup{*/let routeScope;const routeAddress=()=>location.pathname+location.search;/*}else{*/const start=current(),routeScope=start.scope||scopeKey+crypto.randomUUID(),routeAddress=()=>location.pathname+location.search;/*}startup*/
 function stamp(url,push){
-  if(url){history[push?'pushState':'replaceState'](null,'',url/*startup{*/+(!published?location.hash:'')/*}else{*//*}startup*/);record=null;}
+  if(url){history[push?'pushState':'replaceState'](null,'',url/*startup{*/+(!published/*continuation{*/||traversing===true/*}else{*//*}continuation*/?location.hash:'')/*}else{*//*continuation{*/+(traversing===true?location.hash:'')/*}else{*//*}continuation*//*}startup*/);record=null;}
   else if(routeTop()[2]!==routeAddress())return;
   /*stamp-skip{*/if(!url&&published&&current().router===nav/*owner-kept{*/&&!keptVersion/*}else{*//*}owner-kept*/)return;
   /*}else{*//*}stamp-skip*//*owner-kept{*/const router=nav,version=keptVersion,kept=keptCopy();/*}else{*//*}owner-kept*/

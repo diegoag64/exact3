@@ -7,7 +7,7 @@ import {suiteBrowser} from '../../../tools/browser/launch.mjs';
 import {tool} from '../../../tools/browser/paths.mjs';
 import {site} from '../routed-turn-differential/browser.mjs';
 import {once} from '../support/differential.mjs';
-import {coldLinkPlacement, fragmentHandoff, publishUnsplit} from './scroll-ownership/cold-link.mjs';
+import {coldEntryTests, coldLinkPlacement} from './scroll-ownership/cold-link.mjs';
 
 const modes = ['development', 'release'];
 const detailBackCheck = 'Detail restores to the origin after a link before its reset frame';
@@ -1064,9 +1064,12 @@ export function scrollOwnershipTests({test, afterAll}) {
     fixtures.add('deferred-refusal');
     fixtures.add('fallback-back');
     fixtures.add('split-handler');
+    for (const rows of [8,64]) fixtures.add('cold-link-placement-'+rows);
     for (const fixture of ['apple-appearance', 'literal-store', 'literal-link']) fixtures.add(fixture);
     for (const fixture of fixtures) {
-      const deferred = fixture === 'deferred-refusal' || fixture === 'cold-link-placement';
+      const coldLink = fixture.startsWith('cold-link-placement');
+      const coldRows = coldLink ? Number(fixture.slice('cold-link-placement'.length + 1)) : 0;
+      const deferred = fixture === 'deferred-refusal' || coldLink;
       const appearance = fixture === 'apple-appearance';
       const app = appearance ? join(repo, 'apps', fixture) : join(root, fixture);
       if (!appearance) {
@@ -1105,6 +1108,11 @@ export function scrollOwnershipTests({test, afterAll}) {
             '          for visit in tab.stack key=visit.id',
             ...rows.map(row => '    ' + row),
           ].join('\n')));
+        } else if (coldRows) {
+          const source = readFileSync(join(import.meta.dir, 'scroll-ownership', 'cold-link-placement.contract'), 'utf8');
+          const rows = Array.from({length:coldRows}, (_, i) => `      text "Ordinary row" testId="ordinary-${i}"\n`).join('');
+          writeFileSync(contract, source + rows +
+            '      text "arrival?undefined:routeURL(raw,true) /*continuation{*/" testId="authored-markers"\n');
         } else copyFileSync(join(import.meta.dir, 'scroll-ownership', fixture + '.contract'), contract);
       }
       for (const mode of modes) {
@@ -1260,23 +1268,10 @@ export function scrollOwnershipTests({test, afterAll}) {
     assert.deepEqual(trace, {task:[600,320], settled:[600,320]}, deferredCheck);
   };
   test(label('deferred-refusal', 'chromium', 'release'), () => checkDeferred(), 30_000);
-  test(label('cold-link-fragment', 'chromium', 'release'), async () => {
+  coldEntryTests({test, label, observe, prepare() {
     if (!host) publish();
-    const fixture = 'cold-link-placement';
-    const publication = deliveries.get(fixture);
-    const journey = (name, build, seed) => observe(name, '/',
-      page => fragmentHandoff(page, build, seed), 'chromium', 'release');
-    const full = publishUnsplit(root, fixture);
-    const unsplit = await journey(full);
-    const deferred = await journey(fixture, publication);
-    console.info('COLD_LINK_FRAGMENT', JSON.stringify({unsplit, deferred}));
-    assert.deepEqual(deferred.addresses, unsplit.addresses);
-    assert.deepEqual(deferred.screens, unsplit.screens);
-    assert.deepEqual(deferred.addresses, ['/items/one', '/#stay', '/items/one']);
-    assert.deepEqual(deferred.screens, ['Item', 'Open item', 'Item']);
-    if (unsplit.fragment === 'stay') assert.equal(deferred.fragment, 'stay');
-    assert.deepEqual(await journey(fixture, publication, true), {refusal:['Syntax', 'fragment']});
-  }, 60_000);
+    return {root, publication:deliveries.get('cold-link-placement'), work:deliveries};
+  }});
   test(label('seed-deferred-refusal', 'chromium', 'release'), () => seededFailure(
     () => checkDeferred(true), deferredCheck, {task:[0,0], settled:[0,0]}, {task:[600,320], settled:[600,320]}), 30_000);
 
